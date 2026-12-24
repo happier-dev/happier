@@ -2,7 +2,7 @@ import * as React from 'react';
 import { Platform, View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 import { HAPPIER_COMPOSER_STATUS_BADGE_METRICS } from '@happier-dev/plugin-ui/presentation';
-import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { ActionExecuteFailure, ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ExecutionRunPublicState } from '@happier-dev/protocol/execution/runs/responseSchemas';
 
 import type { AgentInputStatusBadge } from '@/components/sessions/agentInput/agentInputContracts';
@@ -21,9 +21,11 @@ import { hasSessionSideQuestionPromotion } from '@/sync/domains/session/subagent
 import {
   addSessionSideQuestionToMessage,
   promoteSessionSideQuestion,
+  readPrivateSideQuestionAnswer,
   retrySideQuestion,
   startSessionSideQuestion,
   stopAndDismissSessionSideQuestion,
+  stopSessionSideQuestion,
 } from '@/sync/domains/session/subagents/sideQuestions/sessionSideQuestionActions';
 import {
   collapseSessionSideQuestion,
@@ -59,6 +61,8 @@ const NO_REFERENCES: readonly ExecutionRunHeaderReference[] = Object.freeze([]);
  */
 export type SideQuestionCollapseMotion = Readonly<{ collapse: (commit: () => void) => void }>;
 
+export type SideQuestionPrivateAnswer = Readonly<{ runId: string; text?: string; failure?: string }>;
+
 type SideQuestionPresentationBase = Readonly<{
   open: boolean;
   /** Where this opening came from: `chip` when a collapsed question reopened, `field` when it was just asked. */
@@ -78,6 +82,8 @@ export type SessionSideQuestionRun = SideQuestionPresentation & Readonly<{
   runState: ExecutionRunPublicState | null;
   /** A Stop (or Stop and dismiss) that did not take: the owner's typed sentence, until the next attempt. */
   controlFailure: string | null;
+  /** The answer of a question outside its Session, once read (`run.machineId`); its transcript never holds one. */
+  privateAnswer: SideQuestionPrivateAnswer | null;
   stop: () => void;
   /** Asks the same question again (a stopped, failed or unreachable Run); the question is kept. */
   askAgain: () => Promise<void>;
@@ -141,26 +147,24 @@ export function useSessionSideQuestion(
   const asking = !refusal && !savedRun && state.presentation === 'open';
   const runId = run?.runId ?? null;
   const trackedRunId = promoted ? null : savedRun?.runId ?? null;
+  const runMachineId = savedRun?.machineId;
+  const source = React.useMemo<ExecutionRunHeaderReference['source'] | null>(
+    () => !trackedRunId ? null : runMachineId
+      ? { kind: 'execution_run', machineId: runMachineId, runId: trackedRunId }
+      : { kind: 'execution_run', sessionId, runId: trackedRunId },
+    [trackedRunId, runMachineId, sessionId],
+  );
   const references = React.useMemo<readonly ExecutionRunHeaderReference[]>(
-    () =>
-      trackedRunId
-        ? [
-            {
-              source: { kind: 'execution_run', sessionId, runId: trackedRunId },
-              demanded: true,
-              refreshKey: trackedRunId,
-            },
-          ]
-        : NO_REFERENCES,
-    [trackedRunId, sessionId],
+    () => source ? [{ source, demanded: true, refreshKey: source.runId }] : NO_REFERENCES,
+    [source],
   );
   const headers = useExecutionRunHeaders(
     trackedRunId ? accountLifetime : null,
     references,
   );
   const read =
-    trackedRunId && headers.owner
-      ? headers.owner.read({ kind: 'execution_run', sessionId, runId: trackedRunId })
+    source && headers.owner
+      ? headers.owner.read(source)
       : null;
   const readRun = read?.run;
   const unavailable = read?.unavailable;
@@ -269,7 +273,7 @@ export function useSessionSideQuestion(
     try {
       result = await stopAndDismissSessionSideQuestion(
         current,
-        currentRun.runId,
+        currentRun,
         latest.current.status.dismissStops,
         actionExecutor,
       );
@@ -332,16 +336,7 @@ export function useSessionSideQuestion(
       (async () => {
         let result: ActionExecuteResult | null = null;
         try {
-          result = await actionExecutor.execute(
-            'execution.run.stop',
-            { sessionId, runId: currentRun.runId, sideQuestion: true },
-            {
-              surface: 'ui',
-              defaultSessionId: sessionId,
-              serverId: current.scope.serverId,
-              expectedAccountId: current.scope.accountId,
-            },
-          );
+          result = await stopSessionSideQuestion(current, currentRun, actionExecutor);
         } catch {
           result = null;
         }
@@ -350,7 +345,24 @@ export function useSessionSideQuestion(
       })(),
       { tag: 'sideQuestion.stop' },
     );
-  }, [actionExecutor, sessionId, target]);
+  }, [actionExecutor, target]);
+
+  // A question outside its Session keeps its answer in the Run: read it when the finished question is open.
+  const [privateAnswer, setPrivateAnswer] = React.useState<SideQuestionPrivateAnswer | null>(null);
+  const readsPrivateAnswer = Boolean(run?.machineId) && phase === 'answered' && state.presentation === 'open';
+  const hasPrivateAnswer = privateAnswer?.runId === runId && privateAnswer?.text !== undefined;
+  React.useEffect(() => {
+    const current = target();
+    if (!readsPrivateAnswer || hasPrivateAnswer || !current || !runId || !runMachineId) return;
+    let active = true;
+    void readPrivateSideQuestionAnswer(current, { runId, machineId: runMachineId }, actionExecutor)
+      .catch((): ActionExecuteFailure => ({ ok: false, errorCode: 'action_failed', error: 'action_failed' }))
+      .then(result => {
+        if (active) setPrivateAnswer(result.ok ? { runId, text: result.text }
+          : { runId, failure: resolveActionExecutionErrorMessage(result, t('sideQuestion.failed')) });
+      });
+    return () => { active = false; };
+  }, [actionExecutor, hasPrivateAnswer, readsPrivateAnswer, runId, runMachineId, target]);
 
   const addToMessage = React.useCallback(
     (answer: string, selectedText?: string) => {
@@ -389,6 +401,7 @@ export function useSessionSideQuestion(
   const runState = readRun ?? null;
   const open = state.presentation === 'open';
   const runControlFailure = controlFailure && controlFailure.runId === runId ? controlFailure.message : null;
+  const runPrivateAnswer = privateAnswer && privateAnswer.runId === runId ? privateAnswer : null;
   return React.useMemo<SessionSideQuestion | null>(
     () =>
       refusal
@@ -400,6 +413,7 @@ export function useSessionSideQuestion(
             status,
             runState,
             controlFailure: runControlFailure,
+            privateAnswer: runPrivateAnswer,
             open,
             openOrigin: openOrigin.current,
             setOpen,
@@ -426,6 +440,7 @@ export function useSessionSideQuestion(
       retry,
       run,
       runControlFailure,
+      runPrivateAnswer,
       runState,
       setOpen,
       status,
@@ -490,6 +505,20 @@ export function SideQuestionChipMark(
       )}
     </View>
   );
+}
+
+/** A reader has no message field for `/btw`: the same place in the status row opens the question field. */
+export function buildSideQuestionEntryBadge(open: () => void): AgentInputStatusBadge {
+  return {
+    key: 'session-side-question-ask',
+    placement: 'withStatus',
+    label: t('sideQuestion.askPlaceholder'),
+    testID: 'session-side-question-entry',
+    tone: 'neutral',
+    emphasis: 'quiet',
+    icon: () => <SideQuestionChipMark mark="question" />,
+    onPress: open,
+  };
 }
 
 /**

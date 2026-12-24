@@ -22,6 +22,7 @@ export const sideQuestion = createSideQuestionTranslations({
     addSelectionToMessage: "Afegeix la selecció al missatge",
     readingConversation: "Llegint la conversa",
     offlineOn: ({ machine }: { machine: string }) => `${machine} està desconnectada. Aquesta pregunta no pot començar fins que torni.`,
+    noComputer: "Cap dels teus ordinadors està en línia per respondre.",
     stopFailed: "No s’ha pogut aturar aquesta pregunta.",
     askPlaceholder: "Fes una pregunta addicional",
     ask: "Pregunta",

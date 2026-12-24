@@ -99,6 +99,22 @@ it.each([false, true])('starts one side question with Machine inventory only for
   if (explicit) expect(request).toMatchObject({ backendTarget: parseBackendTargetKeyV2(agentTargetKey) });
   else expect(request).not.toHaveProperty('backendTarget');
 });
+
+it("keeps a side question about another person's Session outside it and says where it runs", async () => {
+  const deps = createDeps({
+    machinesAgentsList: vi.fn(async () => ({ items: [] })),
+    readSideQuestionLaunchPreferences: async () => ({ machineId: 'my-machine', detached: true,
+      runner: { v: 1, modelSelection: { agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: null, modelId: 'model-1' } },
+      replay: { kind: 'side_question.v1', strategy: 'recent_messages', maxSeedChars: 12000, transcriptAccess: true } }),
+  });
+  const result = await createActionExecutor(deps).execute('subagents.side_question.start', { sessionId: 's1', question: 'Why?' }, UI_CALLER);
+  expect(result).toMatchObject({ ok: true, result: { runId: 'run_1', machineId: 'my-machine' } });
+  expect(deps.executionRunStart).toHaveBeenCalledExactlyOnceWith(null, expect.objectContaining({
+    intent: 'side_question', replay: { kind: 'side_question.v1', sessionId: 's1', strategy: 'recent_messages', maxSeedChars: 12000, transcriptAccess: true },
+  }), expect.objectContaining({ targetMachineId: 'my-machine' }));
+  // A launch origin would name the Session to everyone who reads the Run.
+  expect(vi.mocked(deps.executionRunStart!).mock.calls[0]?.[1]).not.toHaveProperty('launchOrigin');
+});
 const UI_RUNTIME_ACCOUNT_CONTEXT = {
   ...UI_CALLER,
   serverId: 'server_1',

@@ -294,6 +294,8 @@ export type ExecutionRunLaunchOrigin = z.infer<typeof ExecutionRunLaunchOriginSc
 
 export const ExecutionRunSideQuestionReplayRequestSchema = lazyZodSchema(() => z.strictObject({
   kind: z.literal('side_question.v1'),
+  /** The Session a detached question is about. An attached question is about its own Session. */
+  sessionId: z.optional(z.string().check(z.trim(), z.minLength(1))),
   strategy: HappierReplayStrategySchema,
   maxSeedChars: HappierReplayWireMaxSeedCharsSchema,
   transcriptAccess: z.boolean(),

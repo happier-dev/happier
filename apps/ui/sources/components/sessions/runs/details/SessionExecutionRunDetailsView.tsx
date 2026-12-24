@@ -28,6 +28,7 @@ import { t } from '@/text';
 import { useMachinePresenceSummary } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 import { readExecutionRunAgentActivityStatus, resolveAgentActivityStatusPresentation } from '@/components/sessions/agents/presentation/sessionAgentActivityPresentation';
 import { SessionRunWorkNotifications } from '@/components/sessions/work/RunWorkNotifications';
+import { executionRunStopInput } from '@/components/sessions/runs/executionRunStopInput';
 import { renderExecutionRunStructuredMeta } from '@/components/sessions/runs/renderExecutionRunStructuredMeta';
 import { SessionExecutionRunInfoCard } from '@/components/sessions/runs/details/SessionExecutionRunInfoCard';
 import { VoiceRunWatchControl } from '@/components/sessions/runs/details/VoiceRunWatchControl';
@@ -722,6 +723,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
             ? t('sessionPages.newRun.transcriptReadOnly')
             : t('sessionPages.newRun.daemonReadOnly')
         : null;
+    const loadedIntent = state.status === 'loaded' ? state.run?.intent : undefined;
     const stopRun = React.useCallback(() => {
         if (isStopping) return;
         fireAndForget((async () => {
@@ -731,7 +733,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
             setIsStopping(true);
             let transportIssued = false;
             try {
-                const result = await executeAction('execution.run.stop', { sessionId: props.sessionId, runId: props.runId }, {
+                const result = await executeAction('execution.run.stop', executionRunStopInput(props.sessionId, { runId: props.runId, intent: loadedIntent }), {
                     ...runOperation,
                     onTransportIssued: () => { transportIssued = true; },
                 });
@@ -761,7 +763,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
                 setIsStopping(false);
             }
         })(), { tag: 'SessionExecutionRunDetailsView.stopRun' });
-    }, [actionScopeIsCurrent, executeAction, runOperation, isStopping, load, props.runId, props.sessionId]);
+    }, [actionScopeIsCurrent, executeAction, runOperation, isStopping, load, loadedIntent, props.runId, props.sessionId]);
     const deleteRun = React.useCallback(() => {
         const machineId = props.workspace?.machineId;
         if (isDeleting || !machineId) return;

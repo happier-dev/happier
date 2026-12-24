@@ -464,6 +464,8 @@ import { voiceSessionManager } from '@/voice/session/voiceSession';
 import { VOICE_AGENT_GLOBAL_SESSION_ID } from '@/voice/agent/voiceAgentGlobalSessionId';
 import { teleportVoiceAgentToSessionRoot } from '@/voice/agent/teleportVoiceAgentToSessionRoot';
 import { storage } from '@/sync/domains/state/storage';
+import { resolveVisibleMachinesForActiveServerFromState } from '@/sync/store/domains/machines/resolveMachinesForActiveServerFromState';
+import { chooseSharedSessionQuestionMachine, resolveSharedSessionQuestionRunner } from './sharedSessionSideQuestion';
 import { resolveLocalFeaturePolicyEnabled } from '@/sync/domains/features/featureLocalPolicy';
 import { resolveSessionForkReplayOptions } from '@/sync/domains/sessionFork/resolveSessionForkReplayOptions';
 import { resetVoiceAgentPersistenceState } from '@/voice/persistence/resetVoiceAgentPersistenceState';
@@ -3151,15 +3153,24 @@ function deferActionPort<T>(create: () => T): () => T {
     readActionsSettings: () => resolveExecutorActionsSettingsV1(readAccountSettingsSnapshot()),
     readSideQuestionLaunchPreferences: async (sessionId, context) => {
       if (!accountContext) return { ok: false, errorCode: 'admission_unavailable', error: 'admission_unavailable' };
-      const { target } = await readAccountSessionControlTarget(accountContext, sessionId, context.signal);
-      if (!target) return { ok: false, errorCode: 'execution_run_target_not_selected', error: 'execution_run_target_not_selected' };
+      const { session, target } = await readAccountSessionControlTarget(accountContext, sessionId, context.signal);
       const settings = readAccountSettingsSnapshot();
-      return {
-        machineId: target.machineId,
-        runner: settings.sideQuestionRunnerV1,
-        replay: { kind: 'side_question.v1', strategy: settings.sideQuestionReplayStrategy,
-          maxSeedChars: settings.sideQuestionReplayMaxSeedChars, transcriptAccess: settings.sideQuestionTranscriptAccess },
-      };
+      const replay = { kind: 'side_question.v1' as const, strategy: settings.sideQuestionReplayStrategy,
+        maxSeedChars: settings.sideQuestionReplayMaxSeedChars, transcriptAccess: settings.sideQuestionTranscriptAccess };
+      const targetMissing = { ok: false as const, errorCode: 'execution_run_target_not_selected', error: 'execution_run_target_not_selected' };
+      if (session && !isSessionAccessOwner(session.access, session.accessLevel)) {
+        // Another person's Session: their Agent and account never answer, so the question runs where the asker may run things.
+        const state = storage.getState();
+        const machineId = chooseSharedSessionQuestionMachine({ session, scope: accountContext.accountLifetime.scope,
+          machines: resolveVisibleMachinesForActiveServerFromState(state, { serverId: accountContext.serverId }),
+          recentMachinePaths: state.authoringMemory.recentMachinePaths });
+        if (!machineId) return targetMissing;
+        const answering = await resolveSharedSessionQuestionRunner({ account: accountContext, machineId, session,
+          choice: settings.sideQuestionRunnerV1, ...(context.signal ? { signal: context.signal } : {}) });
+        return answering.ok ? { machineId, detached: true, runner: answering.runner, replay } : answering;
+      }
+      if (!target) return targetMissing;
+      return { machineId: target.machineId, runner: settings.sideQuestionRunnerV1, replay };
     },
     readSettingsDeclarationOperation: anchor => {
       const settings = accountContext?.readLiveSettings();

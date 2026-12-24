@@ -22,6 +22,7 @@ export const sideQuestion = createSideQuestionTranslations({
     addSelectionToMessage: "Auswahl zur Nachricht hinzufügen",
     readingConversation: "Liest die Unterhaltung",
     offlineOn: ({ machine }: { machine: string }) => `${machine} ist offline. Diese Frage kann erst starten, wenn er wieder da ist.`,
+    noComputer: "Keiner deiner Rechner ist online, um das zu beantworten.",
     stopFailed: "Diese Nebenfrage konnte nicht gestoppt werden.",
     askPlaceholder: "Eine Nebenfrage stellen",
     ask: "Fragen",

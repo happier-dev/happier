@@ -700,6 +700,15 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
           ?? (!qualification?.hasAdmittedRequester && params.context.sessionId === sessionId
             ? await params.context.readRequesterWorkAttributionV1?.() : undefined)
           ?? actionOptions?.requesterWorkAttributionV1;
+      const { replay } = parsed.data;
+      if (replay?.kind === 'side_question.v1' && replay.sessionId) {
+        // An attached question is about its own Session.
+        if (sessionId !== null) return beforeStart(invalidParams());
+        // The Session is read with the person's own sign-in, past the limits of an Agent, a Workflow or a token.
+        if (!isSideQuestionAsker(requesterWorkAttributionV1?.accountId, caller && { ...caller, requesterWorkAttributionV1 }, 'execution.run.start')) {
+          return beforeStart({ ok: false, errorCode: 'present_user_required', error: 'Only a person can ask about a Session outside it' });
+        }
+      }
       const runAdmission = readRunAdmission(sessionId, caller,
         attachedRequesterAuthorization ?? actionOptions?.externalActionExecutionAuthorization);
       if (parsed.data.teamCredentialSessionBindingConsent?.sessionId !== undefined
@@ -1649,7 +1658,13 @@ export function createExecutionRunRpcActionExecutor(
       const retainedRunId = input && typeof input === 'object' && 'runId' in input
         && typeof input.runId === 'string' ? input.runId.trim() : '';
       const detachedRunAction = params.context.sessionId === null && actionId.startsWith('execution.run.');
-      const requesterAttribution = projectRpcRequesterWorkAttribution(context, context?.serverId ?? params.context.serverId);
+      const requesterServerId = context?.serverId ?? params.context.serverId;
+      // This computer's own daemon hands a detached request over with its admitted Action, as a start reads it.
+      const localRequester = detachedRunAction
+        ? readRequesterAccountActionContext(context?.externalActionExecutionAuthorization) : null;
+      const requesterAttribution = projectRpcRequesterWorkAttribution(context, requesterServerId)
+        ?? (localRequester ? projectRpcRequesterWorkAttribution({ callerInputAuthorization: localRequester.authorization },
+          requesterServerId) : undefined);
       // Get admits the exact Run in its read owner, then uses that record for the response.
       if (detachedRunAction && retainedRunId && actionId !== EXECUTION_RUN_GET_ACTION_ID_V1) {
         if (!await params.manager.getForRequest(retainedRunId, null, requesterAttribution)) return executionRunNotFound();

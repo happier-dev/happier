@@ -2,7 +2,7 @@ import type { Message } from '@happier-dev/session-core/messages';
 import type { ActionExecuteFailure, ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { SIDE_QUESTION_PROMOTE_ACTION_ID, SIDE_QUESTION_START_ACTION_ID } from '@happier-dev/protocol/actions/actionIds';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
-import { ExecutionRunStartResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { ExecutionRunGetResponseSchema, ExecutionRunStartResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import type { SessionComposerActionExecutor } from '@/sync/domains/input/slashCommands/executeSessionComposerResolution';
 import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
@@ -17,6 +17,7 @@ import {
     openSessionSideQuestionRefusal,
     readSessionSideQuestionState,
     setSessionSideQuestionRefusalPresentation,
+    type SessionSideQuestionRunRef,
     type SessionSideQuestionTarget,
 } from './sessionSideQuestionUiState';
 
@@ -82,6 +83,38 @@ const actionContext = ({ scope, sessionId }: SessionSideQuestionTarget) => ({
     surface: 'ui' as const, defaultSessionId: sessionId, serverId: scope.serverId, expectedAccountId: scope.accountId,
 });
 
+/** How one question's Run is reached: through its Session, or on the computer it runs on outside that Session. */
+export function sideQuestionRunAddress(
+    { sessionId }: SessionSideQuestionTarget, run: Pick<SessionSideQuestionRunRef, 'runId' | 'machineId'>,
+) {
+    return run.machineId ? { sessionId: null, runId: run.runId } : { sessionId, runId: run.runId };
+}
+
+export function stopSessionSideQuestion(
+    target: SessionSideQuestionTarget,
+    run: Pick<SessionSideQuestionRunRef, 'runId' | 'machineId'>,
+    executor: SessionComposerActionExecutor,
+    context: ActionExecutorContext = actionContext(target),
+): Promise<ActionExecuteResult> {
+    return executor.execute('execution.run.stop', { ...sideQuestionRunAddress(target, run), sideQuestion: true },
+        run.machineId ? { ...context, executionRunTargetMachineId: run.machineId } : context);
+}
+
+/** The finished answer of a question outside its Session. Its text is in the Run alone, never in the transcript. */
+export async function readPrivateSideQuestionAnswer(
+    target: SessionSideQuestionTarget,
+    run: Pick<SessionSideQuestionRunRef, 'runId' | 'machineId'>,
+    executor: SessionComposerActionExecutor,
+): Promise<Readonly<{ ok: true; text: string }> | ActionExecuteFailure> {
+    const result = await executor.execute('execution.run.get', sideQuestionRunAddress(target, run),
+        { ...actionContext(target), ...(run.machineId ? { executionRunTargetMachineId: run.machineId } : {}) });
+    if (!result.ok) return result;
+    const read = ExecutionRunGetResponseSchema.safeParse(result.result);
+    return read.success && read.data.run.runId === run.runId && typeof read.data.latestToolResult === 'string'
+        ? { ok: true, text: read.data.latestToolResult }
+        : { ok: false, errorCode: 'invalid_response', error: 'invalid_response' };
+}
+
 type StartSideQuestionOptions = Readonly<{
     isCurrent: () => boolean;
     context?: ActionExecutorContext;
@@ -114,13 +147,13 @@ export async function startSessionSideQuestion(
         return { kind: 'refused', failure };
     }
 
-    const { runId, sidechainId } = started.data;
+    const { runId, sidechainId, machineId } = started.data;
     const stopPrevious = previous && previous.runId !== runId && options.isRunRunning?.(previous.runId) === true;
-    openSessionSideQuestion(target, { runId, sidechainId, question });
+    openSessionSideQuestion(target, { runId, sidechainId, question, ...(machineId ? { machineId } : {}) });
     return {
         kind: 'started',
         stopPrevious: stopPrevious
-            ? executor.execute('execution.run.stop', { sessionId: target.sessionId, runId: previous.runId, sideQuestion: true }, context)
+            ? stopSessionSideQuestion(target, previous, executor, context)
             : null,
     };
 }
@@ -137,15 +170,15 @@ export async function retrySideQuestion(
 
 export async function stopAndDismissSessionSideQuestion(
     target: SessionSideQuestionTarget,
-    runId: string,
+    run: Pick<SessionSideQuestionRunRef, 'runId' | 'machineId'>,
     running: boolean,
     executor: SessionComposerActionExecutor,
 ): Promise<ActionExecuteResult> {
     const result = running
-        ? await executor.execute('execution.run.stop', { sessionId: target.sessionId, runId, sideQuestion: true }, actionContext(target))
+        ? await stopSessionSideQuestion(target, run, executor)
         : { ok: true as const, result: null };
     if (result.ok && areServerAccountScopesEqual(target.scope, getActiveServerAccountScope())) {
-        dismissSessionSideQuestion(target, runId);
+        dismissSessionSideQuestion(target, run.runId);
     }
     return result;
 }

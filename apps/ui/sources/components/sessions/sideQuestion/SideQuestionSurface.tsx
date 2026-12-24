@@ -45,7 +45,6 @@ import { resolveExecutionRunVisibleMessages } from '@/sync/domains/session/subag
 import type { SideQuestionStatus } from '@/sync/domains/session/subagents/sideQuestions/sideQuestionStatus';
 import { useSessionSidechainMessages } from '@/sync/domains/state/storage';
 import { useServerScopedMachineLabel } from '@/sync/store/hooks';
-import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { useClipboardWrite } from '@/hooks/ui/useClipboardWrite';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { t } from '@/text';
@@ -54,6 +53,7 @@ import {
   canContinueSideQuestionAsSideChat,
   joinSideQuestionCaption,
   presentSideQuestionContext,
+  presentSideQuestionRefusal,
   resolveSideQuestionFix,
   type SideQuestionFix,
 } from './sideQuestionPresentation';
@@ -82,6 +82,8 @@ type SideQuestionSurfaceProps = Readonly<{
   sessionId: string;
   serverId: string | null;
   refusalMachineId: string | null;
+  /** Whether this person may write in the Session. A reader keeps the answer to themselves. */
+  canWrite: boolean;
   /** The composer's status row: the surface rises above it at its width. */
   anchorRef: React.RefObject<any>;
   /** The chip: a collapse contracts into it and a reopen rises from it. */
@@ -126,7 +128,7 @@ export function SideQuestionSurface(props: SideQuestionSurfaceProps) {
             serverId={props.serverId}
             readOnly
           >
-            <SideQuestionBody sideQuestion={sideQuestion} sessionId={props.sessionId} serverId={props.serverId} frame={frame} />
+            <SideQuestionBody sideQuestion={sideQuestion} sessionId={props.sessionId} serverId={props.serverId} canWrite={props.canWrite} frame={frame} />
           </AppSessionTranscriptSourceProvider>
         );
       }}
@@ -198,7 +200,7 @@ function SideQuestionRefusalBody({ sideQuestion, frame, serverId, machineId }: R
         <SideQuestionOfflineLine serverId={serverId} machineId={machineId} insetX={insetX} />
       ) : (
         <Text style={[styles.failure, { paddingHorizontal: insetX }]} testID="session-side-question-failure" accessibilityLiveRegion="polite">
-          {resolveActionExecutionErrorMessage(failure, t('sideQuestion.failed'))}
+          {presentSideQuestionRefusal(failure)}
         </Text>
       )}
       {fix ? (
@@ -294,12 +296,14 @@ function presentFailureLine(status: SideQuestionStatus): string | null {
 }
 
 function SideQuestionBody(
-  props: Pick<SideQuestionSurfaceProps, 'sessionId' | 'serverId'> & Readonly<{ sideQuestion: SessionSideQuestionRun; frame: SurfaceFrame }>,
+  props: Pick<SideQuestionSurfaceProps, 'sessionId' | 'serverId' | 'canWrite'> & Readonly<{ sideQuestion: SessionSideQuestionRun; frame: SurfaceFrame }>,
 ) {
   const { theme } = useUnistyles();
   const windowWidth = useWindowWidth();
-  const { sideQuestion, sessionId, serverId, frame } = props;
-  const { run, status, runState } = sideQuestion;
+  const { sideQuestion, sessionId, serverId, canWrite, frame } = props;
+  const { run, status, runState, privateAnswer } = sideQuestion;
+  // Outside another person's Session the Run holds the answer; that Session's transcript never does.
+  const isPrivate = run.machineId !== undefined;
   const root = useSurfaceBodyRoot(sideQuestion, frame);
   const answerRef = React.useRef<View>(null);
   // The surface's words stand on the composer field's own text inset (optical alignment with the typed line).
@@ -308,13 +312,13 @@ function SideQuestionBody(
   const writeClipboard = useClipboardWrite(serverId ?? source.serverId);
   const interaction = source.useInteraction();
   const parentMetadata = source.useMetadata();
-  const machineId = parentMetadata?.machineId ?? null;
+  const machineId = run.machineId ?? parentMetadata?.machineId ?? null;
   const sidechainIds = React.useMemo(
     () => [run.sidechainId],
     [run.sidechainId],
   );
   const hydration = useEnsureSidechainsLoaded({
-    enabled: true,
+    enabled: !isPrivate,
     sessionId,
     sidechainIds,
   });
@@ -322,25 +326,34 @@ function SideQuestionBody(
     sessionId,
     run.sidechainId,
   );
-  const messages = React.useMemo(
-    () => [
+  const answeredAtMs = runState?.finishedAtMs ?? runState?.startedAtMs ?? 0;
+  const privateText = privateAnswer?.text;
+  const messages = React.useMemo<Message[]>(
+    () => isPrivate
+      ? privateText
+        ? [{ kind: 'agent-text', id: run.sidechainId, localId: null, createdAt: answeredAtMs, text: privateText }]
+        : []
+      : [
       ...resolveExecutionRunVisibleMessages({
         runId: run.runId,
         messages: NO_MESSAGES,
         focusedMessages: sidechainMessages,
       }),
     ],
-    [run.runId, sidechainMessages],
+    [answeredAtMs, isPrivate, privateText, run.runId, run.sidechainId, sidechainMessages],
   );
   const loadOlder = React.useMemo(
     () => createAppSidechainHistoryLoader(sessionId, run.sidechainId),
     [run.sidechainId, sessionId],
   );
   const hydrating =
-    messages.length === 0 &&
-    isSidechainHydrationPendingStatus(
-      hydration.bySidechainId[run.sidechainId]?.status,
-    );
+    messages.length === 0 && (isPrivate
+      ? status.phase === 'answered' && privateAnswer === null
+      : isSidechainHydrationPendingStatus(
+        hydration.bySidechainId[run.sidechainId]?.status,
+      ));
+  // A question outside its Session shows no output while it runs; its Run says when the conversation was read.
+  const reading = isPrivate ? !runState?.sideQuestionContextMode : messages.length === 0;
   const answer = readSideQuestionAnswer(messages);
   // The caption names the Run that answered: its effective model and the context path it recorded, never settings.
   const { engine } = useRunAnsweringEngine({
@@ -423,7 +436,7 @@ function SideQuestionBody(
   };
 
   const working = status.phase === 'running';
-  const canContinue = canContinueSideQuestionAsSideChat(status.phase, runState?.lifecycle);
+  const canContinue = !isPrivate && canContinueSideQuestionAsSideChat(status.phase, runState?.lifecycle);
   const continueButton = (
     <RoundButton
       testID="session-side-question-continue"
@@ -434,7 +447,7 @@ function SideQuestionBody(
       onPress={continueAsSideChat}
     />
   );
-  const failureLine = presentFailureLine(status);
+  const failureLine = presentFailureLine(status) ?? privateAnswer?.failure ?? null;
   const dismissLabel = status.dismissStops
     ? t('sideQuestion.stopAndDismiss')
     : t('sideQuestion.dismiss');
@@ -491,7 +504,7 @@ function SideQuestionBody(
             metadata={parentMetadata}
             interaction={interaction}
             isInitialLoadInFlight={hydrating}
-            loadOlder={loadOlder}
+            loadOlder={isPrivate ? undefined : loadOlder}
             messageWrapperTestIdPrefix="session-side-question-message"
           />
         </View>
@@ -501,7 +514,7 @@ function SideQuestionBody(
           <TranscriptActivityLineRow
             testID="session-side-question-live"
             // Before the Run's first output it is still taking in the conversation; then it is thinking.
-            words={messages.length === 0 ? t('sideQuestion.readingConversation') : t('sideQuestion.thinking')}
+            words={reading ? t('sideQuestion.readingConversation') : t('sideQuestion.thinking')}
             sinceMs={runState?.startedAtMs ?? null}
             animate
           />
@@ -559,12 +572,14 @@ function SideQuestionBody(
               }
             />
             <View style={styles.spacer} />
-            <SideQuestionAddToMessage
-              answerRef={answerRef}
-              answer={answer}
-              onAdd={sideQuestion.addToMessage}
-            />
-            {continueButton}
+            {canWrite ? (
+              <SideQuestionAddToMessage
+                answerRef={answerRef}
+                answer={answer}
+                onAdd={sideQuestion.addToMessage}
+              />
+            ) : null}
+            {isPrivate ? null : continueButton}
           </>
         ) : working ? (
           <>

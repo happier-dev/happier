@@ -6,6 +6,7 @@ import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { ActionApprovalPendingNotice } from '@/components/approvals/ActionApprovalPendingNotice';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { ExecutionRunRow } from '@/components/sessions/runs/ExecutionRunRow';
+import { executionRunStopInput } from '@/components/sessions/runs/executionRunStopInput';
 import { readExecutionRunSessionAssociation } from '@/components/sessions/runs/readExecutionRunSessionAssociation';
 import { formatDaemonRunProcessFacts } from '@/components/sessions/runs/runListPresentation';
 import { isAcceptedPendingSessionStop, readSessionStopActionResponse, resolveSessionStopFailureMessage } from '@/components/sessions/sessionStopArchiveFlow';
@@ -189,7 +190,7 @@ export const MachineRunsSection = React.memo(function MachineRunsSection(props: 
                                 };
                                 try {
                                     const res = await stopExecution.execute('execution.run.stop',
-                                        { sessionId, runId: run.runId }, { ...(sessionId === null ? { executionRunTargetMachineId: machineId } : {}),
+                                        executionRunStopInput(sessionId, run), { ...(sessionId === null ? { executionRunTargetMachineId: machineId } : {}),
                                             onTransportIssued: () => { issued = true; } });
                                     refreshRuns = res.ok || issued;
                                     if (!res.ok && !isExecutionRunMutationCancelled(res)) {

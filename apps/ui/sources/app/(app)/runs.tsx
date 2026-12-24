@@ -9,6 +9,7 @@ import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { ExecutionRunRow } from '@/components/sessions/runs/ExecutionRunRow';
+import { executionRunStopInput } from '@/components/sessions/runs/executionRunStopInput';
 import { readExecutionRunSessionAssociation } from '@/components/sessions/runs/readExecutionRunSessionAssociation';
 import { aggregateMachineRunReads, executionRunMachineAddressKey, formatDaemonRunProcessFacts, selectMachineRunsForPresentation,
   summarizeRunListPresentation, machineRunReadFailureDetail, type MachineRunReadAggregate, type RunListUnavailableMachine } from '@/components/sessions/runs/runListPresentation';
@@ -479,7 +480,7 @@ export default function RunsScreen() {
                             if (stopSessionRequested) await stopSessionProcess();
                           };
                           try {
-                            const res = await execution.execute('execution.run.stop', { sessionId, runId: run.runId },
+                            const res = await execution.execute('execution.run.stop', executionRunStopInput(sessionId, run),
                               { ...(sessionId === null ? { executionRunTargetMachineId: machineId } : {}),
                                 onTransportIssued: () => { issued = true; } });
                             refreshRuns = res.ok || issued;

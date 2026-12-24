@@ -234,10 +234,10 @@ export function createUiExecutionRunActionDeps(scope?: ServerAccountScope, accou
         detachedExecutionRunSend: (sessionId, request, options) => withRunRequestSignal(options, async opts => sessionId === null
             ? await requesterRunAction('execution.run.send', { ...request, sessionId }, opts)
             : await sessionExecutionRunSend(sessionId, request, { serverId: opts.serverId, scope, signal: opts.signal })),
-        executionRunStop: (sessionId, request, options) => withRunRequestSignal(options, async opts => sessionId === null
-            ? await callDetachedExecutionRunRpc(SESSION_RPC_METHODS.EXECUTION_RUN_STOP, request, opts)
-            : request.sideQuestion === true
-                ? await requesterRunAction('execution.run.stop', { ...request, sessionId }, opts)
+        executionRunStop: (sessionId, request, options) => withRunRequestSignal(options, async opts => request.sideQuestion === true
+            ? await requesterRunAction('execution.run.stop', { ...request, sessionId }, opts)
+            : sessionId === null
+                ? await callDetachedExecutionRunRpc(SESSION_RPC_METHODS.EXECUTION_RUN_STOP, request, opts)
                 : await sessionExecutionRunStop(sessionId, request, { serverId: opts?.serverId, ...(scope ? { scope } : {}),
                 ...(opts?.onTransportIssued ? { onIssued: opts.onTransportIssued } : {}),
                 ...(opts?.signal ? { signal: opts.signal } : {}) })),

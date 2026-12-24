@@ -26,6 +26,7 @@ function sideQuestion(
     status,
     runState: null,
     controlFailure: null,
+    privateAnswer: null,
     open: false,
     openOrigin: 'field',
     setOpen: vi.fn(),

@@ -436,7 +436,8 @@ import type { ComposerAgentContinuationIntentV1, SessionAgentTransitionResultV1 
 import { Icon, type IconName } from "@/components/ui/icons/Icon";
 import { useNewSessionDockBlocksComposerFocus } from '@/components/sessions/new/navigation/newSessionEntry';
 import type { SessionComposerModel } from "./sessionComposerModel";
-import { buildSideQuestionStatusBadge, SIDE_QUESTION_STATUS_BADGE_KEY, useSessionSideQuestion } from "@/components/sessions/sideQuestion/useSessionSideQuestion";
+import { buildSideQuestionEntryBadge, buildSideQuestionStatusBadge, SIDE_QUESTION_STATUS_BADGE_KEY, useSessionSideQuestion } from "@/components/sessions/sideQuestion/useSessionSideQuestion";
+import { openSessionSideQuestionFromComposer } from '@/sync/domains/session/subagents/sideQuestions/sessionSideQuestionActions';
 
 // The open side question mounts the Run's transcript list; a composer without one never loads it.
 const SideQuestionSurface = React.lazy(() => import("@/components/sessions/sideQuestion/SideQuestionSurface")
@@ -1402,13 +1403,16 @@ export function useSessionComposerController({
     ]);
     const actionExecutor = React.useMemo(() => createDefaultActionExecutor(actionExecutorOptions), [actionExecutorOptions]);
     // This device's side question (`/btw`): its chip stands beside the Session's status and opens its surface.
+    // Another person's Session is answered on a computer of the asker, so its own computer says nothing here.
+    const answersOnSessionMachine = isSessionAccessOwner(session.access, session.accessLevel);
     const sideQuestion = useSessionSideQuestion({
         sessionId, accountLifetime: sessionAccountLifetime, actionExecutor,
-        machineOffline: machineReachability === 'unreachable',
+        machineOffline: answersOnSessionMachine && machineReachability === 'unreachable',
     });
-    const sideQuestionRefusalMachineId = sideQuestion?.kind === 'refused'
+    const sideQuestionRefusalMachineId = sideQuestion?.kind === 'refused' && answersOnSessionMachine
         ? (controlMachineTarget?.machineId ?? machineId ?? null)
         : null;
+    const canWriteSideQuestionAnswer = hasSessionAgentInputAccess(session);
     const sideQuestionBadge = React.useMemo(() => sideQuestion ? buildSideQuestionStatusBadge(sideQuestion, ({ anchorRef, rowRef, onRequestClose }) => (
         <React.Suspense fallback={null}>
             <SideQuestionSurface
@@ -1416,12 +1420,17 @@ export function useSessionComposerController({
                 sessionId={sessionId}
                 serverId={sessionRouteServerId}
                 refusalMachineId={sideQuestionRefusalMachineId}
+                canWrite={canWriteSideQuestionAnswer}
                 anchorRef={rowRef ?? anchorRef}
                 chipRef={anchorRef}
                 onRequestClose={onRequestClose}
             />
         </React.Suspense>
-    )) : null, [sessionId, sessionRouteServerId, sideQuestion, sideQuestionRefusalMachineId]);
+    )) : !canWriteSideQuestionAnswer && embedded === null && executionRunsEnabled && sessionAccountScope
+        // Without a message field there is no place to type `/btw`, so a reader gets the question itself.
+        ? buildSideQuestionEntryBadge(() => openSessionSideQuestionFromComposer({ scope: sessionAccountScope, sessionId }))
+        : null, [canWriteSideQuestionAnswer, embedded, executionRunsEnabled, sessionAccountScope, sessionId, sessionRouteServerId,
+        sideQuestion, sideQuestionRefusalMachineId]);
     const resumeActions = useMountedActionExecution(sessionAccountScope ?? sessionRouteServerId, { executorOptions: actionExecutorOptions });
     // Reference search has no Account data, but it is still daemon work scoped to
     // the active Account. Borrow the incumbent lifetime as a currentness fence.

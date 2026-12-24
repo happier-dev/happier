@@ -32,7 +32,7 @@ import { readSessionRolesV1 } from '@happier-dev/protocol/prompts/roles/sessionR
 import { resolveExecutionRunRoleV1 } from '@/agent/executionRuns/profiles/review/reviewRole';
 import { ReviewFollowUpIntentInputSchema } from '@/agent/reviews/followUp/reviewFollowUpIntentInput';
 import { bindRequesterReviewRunPorts, createReviewRunCustodyRefusal } from '@/agent/executionRuns/profiles/review/reviewComments';
-import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { readRequesterAccountActionContext, readRunRequesterAuthorization } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import type { AccountSettingsSnapshotResolver } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { prepareActiveAccountRoleOverrides } from '@/settings/prompts/hydratePromptLibraryCatalog';
 import { demandAdmittedRoleOverrides } from '@/session/roles/admittedRoleOverrides';
@@ -885,7 +885,7 @@ async function startAdmittedExecutionRunInWorkspace(
   let nativeForkOpened = false;
   let sideQuestionReplaySeed: string | undefined;
   const prepareSideQuestionReplay = async () => {
-    sideQuestionReplaySeed = await args.resolveSideQuestionReplaySeed?.(args.params, executionAuthorization);
+    sideQuestionReplaySeed = await args.resolveSideQuestionReplaySeed?.(args.params, executionAuthorization ?? readRunRequesterAuthorization(ingress));
   };
   const sideQuestionNativeFork = sideQuestion
     ? args.resolveSideQuestionNativeFork?.(args.params, parent, {

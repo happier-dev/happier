@@ -22,6 +22,7 @@ export const sideQuestion = createSideQuestionTranslations({
     addSelectionToMessage: "將所選內容加入訊息",
     readingConversation: "正在讀取對話",
     offlineOn: ({ machine }: { machine: string }) => `${machine} 已離線。它恢復後這個問題才能開始。`,
+    noComputer: "你的電腦都不在線上，無法回答。",
     stopFailed: "無法停止這個旁支問題。",
     askPlaceholder: "提一個旁支問題",
     ask: "提問",

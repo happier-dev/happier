@@ -501,10 +501,10 @@ export type ExecutionRunHostBridgeOptions = Readonly<{
   resolveAccountSettingsSnapshot?: import('@/settings/accountSettings/activeAccountSettingsSnapshot').AccountSettingsSnapshotResolver;
 }>;
 
-/** The daemon can't open the asker's own Agent or Provider for a Session of another Account yet. */
+/** The Session's own host would answer with its owner's Agent. The asker's question runs outside the Session. */
 const SIDE_QUESTION_RUNNER_UNAVAILABLE = {
   errorCode: 'LLM_TASK_RUNNER_UNAVAILABLE',
-  error: "Side questions in another person's session aren't available yet. Send a message to the session instead.",
+  error: "A side question about another person's session runs on a computer you can use. Update Happier and ask again.",
 } as const;
 
 /**
@@ -3488,8 +3488,9 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         },
         resolveSideQuestionReplaySeed: async (current, authorization) => {
           const replay = current.replay;
-          const sessionId = current.sessionId;
-          if (replay?.kind !== 'side_question.v1' || !sessionId) return;
+          if (replay?.kind !== 'side_question.v1') return;
+          const sessionId = current.sessionId ?? replay.sessionId;
+          if (!sessionId) return;
           const requester = readRequesterAccountActionTransportContext(authorization);
           if (!requester) throw createExecutionRunCodedError('requester_account_context_unavailable', 'Side question context requires the asking Account');
           const requesterSettings = readRequesterAccountActionContext(authorization)?.savedSecretOperationContext
@@ -3498,7 +3499,8 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
           const summaryRunner = settings?.sessionReplaySummaryRunnerV1;
           const cwd = current.cwd ?? this.cwd;
           const agentId = resolveExecutionRunRuntimeBackendId(current.runnerAgentTarget ?? current.backendTarget);
-          const renderInvocation = replay.transcriptAccess && current.permissionMode === 'read_only'
+          // Only a Run inside the Session is handed the tool that reads it.
+          const renderInvocation = current.sessionId && replay.transcriptAccess && current.permissionMode === 'read_only'
             ? buildSessionTranscriptRetrievalInvocation({
                 agentId,
                 agentCatalogEntry: resolution.engineRegistry?.contributions.agentDefinitionsById.get(agentId)?.catalogEntry ?? null,
@@ -3536,7 +3538,8 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
                       policy: resolveExecutionRunPolicy(),
                       isExecutionRunsEnabled: () => true,
                       context: {
-                        sessionId, cwd, ...(this.machineId ? { machineId: this.machineId } : {}),
+                        // Another person's Session gets no summary Run either.
+                        sessionId: current.sessionId, cwd, ...(this.machineId ? { machineId: this.machineId } : {}),
                         serverId: authorization?.binding.serverIdentityId,
                         serverUrl: requester.serverHttpBaseUrl,
                         runtimeAccountId: this.runtimeAccountId,

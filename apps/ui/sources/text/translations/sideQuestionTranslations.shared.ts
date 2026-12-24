@@ -31,6 +31,8 @@ export type SideQuestionCopy = Readonly<{
     readingConversation: string;
     /** The offline line when the Run's Machine has a name; `offline` otherwise. */
     offlineOn: (params: { machine: string }) => string;
+    /** No computer of the person (or shared with them) is online to answer on. */
+    noComputer: string;
     /** A Stop or Stop and dismiss that did not take, when its owner gave no typed sentence. */
     stopFailed: string;
     /** Bare `/btw`: the surface's own question field and its submit. */

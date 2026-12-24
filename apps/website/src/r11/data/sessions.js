@@ -1312,7 +1312,7 @@ const BTW_STEPS = [
   { id: 'continue', icon: 'chat', title: 'Keep talking', text: 'Continue it as a side chat, or add it to your next message.' },
 ];
 const BTW_FACTS = [
-  ['Stays out of the main chat', 'The question and its answer never land in the transcript the agent works from, unless you add them.'],
+  ['Stays out of the main chat', 'The question and its answer never land in the transcript the agent works from, unless you add them. In a session someone shared with you, you ask with your own agent and only you see it.'],
   ['Sees the work so far', 'With the session’s own agent it forks the conversation. Another agent or model answers from the recent messages.'],
   ['Reads, never edits', 'Read-only tools by default, so it can open a file to answer but cannot touch the task. Or turn tools off.'],
   ['You pick who answers', 'Settings → Sessions → Resume and handoff → Side questions: any agent, model, account or effort. A bare /btw reopens your last side question on any signed-in device on the same Account once the session syncs, until you continue it as a side chat.'],

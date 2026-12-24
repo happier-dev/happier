@@ -594,6 +594,7 @@ export const ExecutionRunStartResponseSchema: z.ZodMiniObject<{
         voicePolicy: typeof ExecutionRunVoiceAgentIntentInputV1Schema.shape.voicePolicy;
     }, z.core.$strict>>;
     actionInvocation: z.ZodMiniOptional<typeof ExternalActionRequesterInvocationV1Schema>;
+    machineId: z.ZodMiniOptional<z.ZodMiniString<string>>;
 }, z.core.$loose> = lazyZodSchema(() => z.looseObject({
   runId: z.string().check(z.minLength(1)),
   callId: z.string().check(z.minLength(1)),
@@ -607,6 +608,8 @@ export const ExecutionRunStartResponseSchema: z.ZodMiniObject<{
     voicePolicy: ExecutionRunVoiceAgentIntentInputV1Schema.shape.voicePolicy,
   })),
   actionInvocation: z.optional(ExternalActionRequesterInvocationV1Schema),
+  /** The computer a side question outside its Session was placed on. Later reads and Stop address it there. */
+  machineId: z.optional(z.string().check(z.minLength(1))),
 }));
 export type ExecutionRunStartResponse = z.infer<typeof ExecutionRunStartResponseSchema>;
 

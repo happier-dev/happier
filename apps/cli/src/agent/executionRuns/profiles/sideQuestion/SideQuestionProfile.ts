@@ -7,7 +7,7 @@ import type { ExecutionRunIntentProfile } from '../ExecutionRunIntentProfile';
 export function isSideQuestionAsker(
   requesterAccountId: string | undefined,
   caller: (ActionExecutorContext & Readonly<{ requesterWorkAttributionV1?: { accountId: string } }>) | undefined,
-  actionId: 'execution.run.stop' | 'execution.run.action',
+  actionId: 'execution.run.start' | 'execution.run.stop' | 'execution.run.action',
 ): boolean {
   return Boolean(caller && caller.surface !== 'voice' && requesterAccountId
     && caller.requesterWorkAttributionV1?.accountId === requesterAccountId
@@ -17,6 +17,7 @@ export function isSideQuestionAsker(
 
 export const SideQuestionProfile: ExecutionRunIntentProfile = {
   intent: 'side_question',
+  supportsDetached: true,
   listAvailableActionIds: ({ start }) => start.sessionId === null ? [] : [SIDE_QUESTION_PROMOTE_ACTION_ID],
   applyAction: ({ actionId, start, caller }) => {
     if (actionId !== SIDE_QUESTION_PROMOTE_ACTION_ID) return { ok: false, errorCode: 'execution_run_action_not_supported' };

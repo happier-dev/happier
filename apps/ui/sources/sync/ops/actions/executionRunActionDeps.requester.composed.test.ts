@@ -3,7 +3,8 @@ import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationV1Schema, projectExternalActionHttpError } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
-import { createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { projectLegacySessionAccessCapabilitiesV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
+import { createMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import nacl from 'tweetnacl';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -103,6 +104,53 @@ it.each([true, false])('admits attached Voice once through the signed Account fr
     });
     expect(started).toMatchObject({ voiceAgentId: 'voice-run', actionInvocation: invocation });
     expect(machineMethods).not.toContain('voice-session:execution.run.ensureOrStart');
+});
+
+it("asks about another person's Session on the reader's own computer, with their ready Agent", async () => {
+    await loadSyncSingletonForTests();
+    const serverId = await homes.addHome({ name: 'Shared question', serverUrl: 'https://shared-question.test',
+        serverIdentityId: 'srv_shared_question', accountId: 'requester', currentAccount: true });
+    const { ownerMetadata: _private, ...shared } = createPlainSessionCurrentProjectionRecordFixture({ id: 'their-session', active: true,
+        metadata: { machineId: 'their-computer', path: '/repo', host: 'their.test', homeDir: '/home/their' } });
+    homes.answer(serverId, '/v2/sessions/their-session', { body: { session: { ...shared,
+        share: { accessLevel: 'view', canApprovePermissions: false },
+        effectiveAccess: { v: 1, level: 'view', sources: [{ kind: 'direct', shareId: 'share' }],
+            capabilities: projectLegacySessionAccessCapabilitiesV1({ level: 'view' }) } } } });
+    const runner = { v: 1 as const, permissionMode: 'read_only' as const,
+        modelSelection: { agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: null, modelId: 'small' } };
+    const starts: unknown[] = [];
+    const reads: unknown[] = [];
+    const listing = await answerExternalActionAccountForHome(homes, serverId, { machineId: 'my-computer', actionId: 'agents.models.list', tokenEpoch: 0,
+        execute(input) { reads.push(input);
+            return { items: [], source: 'dynamic', llmTaskRunner: { ok: true, source: 'auto', runner, title: 'Small' } }; } });
+    await answerExternalActionAccountForHome(homes, serverId, { machineId: 'my-computer', actionId: 'execution.run.start', tokenEpoch: 0,
+        execute(input) { starts.push(input); return { runId: 'mine', callId: 'call', sidechainId: 'side' }; } });
+    const { storage } = await import('@/sync/domains/state/storage');
+    const online = { active: true, activeAt: Date.now(), activity: { value: { active: true, activeAt: Date.now() }, answered: true } };
+    const mine = createMachineFixture({ ...online, id: 'my-computer' });
+    const theirs = createMachineFixture({ ...online, id: 'their-computer', createdAt: mine.createdAt + 1, isShared: true, access: {
+        custodian: { accountId: 'owner', displayName: 'Owner' }, role: 'use', resourceMode: 'plain', accessState: 'ready' } });
+    storage.setState({ machines: { [mine.id]: mine, [theirs.id]: theirs }, machineListByServerId: { [serverId]: [theirs, mine] } });
+    homes.answer(serverId, 'GET /v1/machines', { body: [listing.machine] });
+
+    const result = await createFrontDoorActionExecute()('subagents.side_question.start',
+        { sessionId: 'their-session', question: 'What changed?' }, { serverId, surface: 'ui', actionCaller: { kind: 'host' } });
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { runId: 'mine', machineId: 'my-computer' } });
+    // The Session's owner chose nothing here: the reader's computer picks among its own ready Agents.
+    expect(reads).toEqual([expect.objectContaining({ purpose: 'llm_task_runner', task: 'side_question', choice: { v: 1, mode: 'auto' } })]);
+    expect(starts).toEqual([expect.objectContaining({ sessionId: null, intent: 'side_question', instructions: 'What changed?',
+        replay: expect.objectContaining({ kind: 'side_question.v1', sessionId: 'their-session' }) })]);
+
+    // Another person's computer never holds the reader's keys: it can answer about a plain Session only.
+    const { chooseSharedSessionQuestionMachine } = await import('./sharedSessionSideQuestion');
+    const choose = (encryptionMode: 'plain' | 'e2ee', machines: readonly (typeof mine)[]) => chooseSharedSessionQuestionMachine({
+        session: { encryptionMode }, scope: { serverId, accountId: 'requester' }, machines, recentMachinePaths: [] });
+    expect([choose('plain', [theirs]), choose('e2ee', [theirs]), choose('e2ee', [theirs, mine])]).toEqual(['their-computer', null, 'my-computer']);
+
+    storage.setState({ machines: {}, machineListByServerId: { [serverId]: [] } });
+    await expect(createFrontDoorActionExecute()('subagents.side_question.start', { sessionId: 'their-session', question: 'What changed?' },
+        { serverId, surface: 'ui', actionCaller: { kind: 'host' } })).resolves.toMatchObject({ ok: false, errorCode: 'execution_run_target_not_selected' });
+    expect(starts).toHaveLength(1);
 });
 
 it('settles a retained roster HTTP 409 without retrying until a real refresh trigger', async () => {

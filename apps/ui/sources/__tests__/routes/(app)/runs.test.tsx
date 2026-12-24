@@ -17,6 +17,7 @@ import { createAnsweredMachineFixture as createMachineFixture, createMachineRead
 import { EXECUTION_RUN_CAPABILITIES_DESCRIBE_FIXTURE } from '@/dev/testkit/fixtures/executionRunCapabilitiesDescribe';
 import { installBrowserRuntimeForTests } from '@/dev/testkit/harness/browserRuntimeHarness';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { answerExternalActionAccountForHome } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { installSessionActionFixture, installSessionActionRpcBoundary } from '@/dev/testkit/harness/sessionActionRpcBoundary';
 import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
@@ -479,6 +480,20 @@ describe('Runs screen', () => {
         await vi.waitFor(() => expect(detachedStopRpc).toHaveBeenCalledWith('machine-1', { runId: 'run-detached' }, { serverId: HOME_A }));
         expect(sessionStopRpc).not.toHaveBeenCalled();
         expect(machineStopRpc).not.toHaveBeenCalled();
+    });
+
+    it('stops a running side question as the person who asked', async () => {
+        daemonListRpc.mockResolvedValue({ runs: [createExecutionRun({ runId: 'run-question', happySessionId: null, intent: 'side_question' })] });
+        const screen = await renderRunsScreen();
+        const stops: unknown[] = [];
+        await answerExternalActionAccountForHome(homes, homeProfileIds[HOME_A]!, { machineId: 'machine-1', actionId: 'execution.run.stop',
+            tokenEpoch: 0, execute(input) { stops.push(input); return { ok: true }; } });
+        const stopButton = screen.findByType(ExecutionRunRow)
+            .findAll(node => typeof node.type === 'string' && node.props.accessibilityLabel === 'runs.stop.stopRunA11y')[0];
+        await pressTestInstanceAsync(stopButton);
+        await vi.waitFor(() => expect(stops).toEqual([{ sessionId: null, runId: 'run-question', sideQuestion: true }]));
+        // The computer refuses this Stop when nobody signed it.
+        expect(detachedStopRpc).not.toHaveBeenCalled();
     });
 
     it('loads the exact background route after a prior Machine request failed', async () => {

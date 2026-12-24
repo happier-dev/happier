@@ -3,7 +3,9 @@ import { ActionExecuteFailureSchema, type ActionExecuteFailure } from '@happier-
 import { serverAccountScopedResourceKey, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { createPersistentUiState, UiStatePersistenceError, usePersistentUiStateValue } from '@/sync/domains/state/persistentUiState';
 
-const RunRefSchema = z.object({ runId: z.string(), sidechainId: z.string(), question: z.string() });
+const RunRefSchema = z.object({ runId: z.string(), sidechainId: z.string(), question: z.string(),
+    /** Set when the Session belongs to another person: the Run is on this computer and never in the Session. */
+    machineId: z.optional(z.string()) });
 const RefusalSchema = z.object({ question: z.string(), failure: ActionExecuteFailureSchema });
 const StateSchema = z.object({
     presentation: z.enum(['open', 'collapsed', 'dismissed']),

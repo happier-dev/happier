@@ -10,6 +10,7 @@ import { resolveSessionComposerSend } from '@/sync/domains/input/slashCommands/r
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { fetchAndApplyMessages } from '@/sync/engine/sessions/syncSessions';
 import * as workflowActions from '@/sync/domains/workflows/callWorkflowAction';
+import { notifyExecutionRunActivity } from '@/sync/runtime/executionRuns/executionRunActivityBus';
 import {
   dismissSessionSideQuestion,
   openSessionSideQuestion,
@@ -215,6 +216,43 @@ describe('useSessionSideQuestion controls', () => {
       expect(asked?.kind).toBe('run');
       expect(asked?.kind === 'run' ? asked.run : null).toEqual(SECOND);
       expect(asked?.open).toBe(true);
+    } finally {
+      dismissSessionSideQuestion(target, SECOND.runId);
+      await hook.unmount();
+    }
+  });
+
+  it("keeps a question about another person's Session on its computer: status, answer and Stop never address the Session", async () => {
+    const run = (status: 'running' | 'succeeded') => ({ runId: SECOND.runId, callId: 'call', sidechainId: SECOND.sidechainId,
+      intent: 'side_question', permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'streaming',
+      status, startedAtMs: 1, backendTarget: { kind: 'builtInAgent', agentId: 'claude' } });
+    let status: 'running' | 'succeeded' = 'running';
+    const read = vi.spyOn(workflowActions, 'callWorkflowAction')
+      .mockImplementation(async ({ parseResult }) => parseResult({ run: run(status) }));
+    const execute = vi.fn(async (...[actionId]: unknown[]): Promise<ActionExecuteResult> => ({ ok: true,
+      result: actionId === SIDE_QUESTION_START_ACTION_ID
+        ? { runId: SECOND.runId, callId: 'call', sidechainId: SECOND.sidechainId, machineId: 'my-computer' }
+        : actionId === 'execution.run.get' ? { run: run('succeeded'), latestToolResult: 'Yes, on disk.' } : { ok: true } }));
+    const { target, hook, current } = await mount(execute);
+    try {
+      await settle(() => openSessionSideQuestion(target, null));
+      await settle(() => {
+        const asking = current();
+        return asking?.kind === 'ask' ? asking.ask(SECOND.question) : undefined;
+      });
+      expect(readSessionSideQuestionState(target).run).toEqual({ ...SECOND, machineId: 'my-computer' });
+      expect(read.mock.calls.map(([call]) => [call.input, call.context])).toEqual([[
+        expect.objectContaining({ sessionId: null, runId: SECOND.runId }), { executionRunTargetMachineId: 'my-computer' }]]);
+
+      await settle(() => { const asked = current(); if (asked?.kind === 'run') asked.stop(); });
+      expect(execute).toHaveBeenLastCalledWith('execution.run.stop', { sessionId: null, runId: SECOND.runId, sideQuestion: true },
+        expect.objectContaining({ executionRunTargetMachineId: 'my-computer' }));
+
+      status = 'succeeded';
+      await settle(() => notifyExecutionRunActivity({ serverId: scope.serverId, machineId: 'my-computer' }, { runId: SECOND.runId }));
+      await vi.waitFor(() => expect(current()).toMatchObject({ kind: 'run', privateAnswer: { text: 'Yes, on disk.' } }));
+      expect(execute).toHaveBeenLastCalledWith('execution.run.get', { sessionId: null, runId: SECOND.runId },
+        expect.objectContaining({ executionRunTargetMachineId: 'my-computer' }));
     } finally {
       dismissSessionSideQuestion(target, SECOND.runId);
       await hook.unmount();

@@ -89,7 +89,7 @@ it('paints visible Side Question deltas and reopens once while the Run header is
   });
   const run = { runId: 'run_counted', sidechainId: 'subagent_run_counted', question: 'Where is the draft?' };
   const presentation: SessionSideQuestionRun = {
-    kind: 'run', run, runState: null, open: true, openOrigin: 'chip', controlFailure: null,
+    kind: 'run', run, runState: null, privateAnswer: null, open: true, openOrigin: 'chip', controlFailure: null,
     status: { phase: 'running', mark: 'spinner', dismissStops: true, failure: null },
     setOpen() {}, async dismiss() {}, registerCollapseMotion: () => () => {},
     stop() {}, async askAgain() {}, addToMessage() {}, async promote() { return null; },
@@ -101,7 +101,7 @@ it('paints visible Side Question deltas and reopens once while the Run header is
       if (phase === 'mount') commits.surfaceMounts++;
     }}>
       <SideQuestionSurface sideQuestion={presentation} sessionId={session.id} serverId={serverId}
-        refusalMachineId={null} anchorRef={rowRef ?? anchorRef} chipRef={anchorRef} onRequestClose={onRequestClose} />
+        canWrite refusalMachineId={null} anchorRef={rowRef ?? anchorRef} chipRef={anchorRef} onRequestClose={onRequestClose} />
     </React.Profiler>
   ));
   const chip = () => container.querySelector<HTMLElement>('[data-testid="session-side-question-chip:toggle"]')!;
@@ -222,6 +222,7 @@ it('shows the offline line and keeps the question and retry after an offline adm
           sessionId="session-1"
           serverId={serverId}
           refusalMachineId={machine.id}
+          canWrite
           anchorRef={anchorRef}
           onRequestClose={() => {}}
         />
@@ -251,6 +252,47 @@ it('shows the offline line and keeps the question and retry after an offline adm
   }
 });
 
+it.each([
+  { person: 'a reader', canWrite: false },
+  { person: 'somebody who may write', canWrite: true },
+])('shows $person the private answer about another person’s Session', async ({ canWrite }) => {
+  const previous = storage.getState();
+  const serverId = getActiveServerSnapshot().serverId;
+  const session = createSessionFixture({ id: `side-question-private-${canWrite}`, serverId });
+  const sideQuestion: SessionSideQuestionRun = {
+    kind: 'run',
+    run: { runId: 'run_private', sidechainId: 'subagent_run_private', question: 'Where is the draft?', machineId: 'my-machine' },
+    runState: null, privateAnswer: { runId: 'run_private', text: 'The draft is in the shared checkout.' },
+    open: true, openOrigin: 'chip', controlFailure: null,
+    status: { phase: 'answered', mark: 'question', dismissStops: false, failure: null },
+    setOpen() {}, async dismiss() {}, registerCollapseMotion: () => () => {},
+    stop() {}, async askAgain() {}, addToMessage() {}, async promote() { return null; },
+  };
+  function Harness() {
+    const anchorRef = React.useRef<React.ComponentRef<typeof View>>(null);
+    return <><View ref={anchorRef} /><SideQuestionSurface sideQuestion={sideQuestion} sessionId={session.id}
+      serverId={serverId} canWrite={canWrite} refusalMachineId={null} anchorRef={anchorRef} onRequestClose={() => {}} /></>;
+  }
+  const has = (testId: string) => document.querySelector(`[data-testid="${testId}"]`) !== null;
+  try {
+    await act(async () => {
+      storage.getState().applySessions([session]);
+      storage.getState().applyMessagesLoaded(session.id);
+      root.render(<Harness />);
+    });
+    await vi.waitFor(() => expect(document.querySelector('[data-testid="session-side-question-body"]')?.textContent)
+      .toContain('The draft is in the shared checkout.'));
+    expect(has('session-side-question-copy')).toBe(true);
+    // A Run outside the Session has no side chat to continue in, and only a writer can put its words in the Session.
+    expect(has('session-side-question-continue')).toBe(false);
+    expect(has('session-side-question-add')).toBe(canWrite);
+  } finally {
+    await act(async () => root.unmount());
+    root = createRoot(container);
+    storage.setState(previous);
+  }
+});
+
 it('copies a Side Question answer only after the person confirms the clipboard Action', async () => {
   const previous = storage.getState();
   platform.os = 'ios';
@@ -269,7 +311,7 @@ it('copies a Side Question answer only after the person confirms the clipboard A
     const run = { runId: 'run_copy', sidechainId: 'subagent_run_copy', question: 'Where is the draft?' };
     const answer = 'The draft is in the shared checkout.';
     const sideQuestion: SessionSideQuestionRun = {
-      kind: 'run', run, runState: null, open: true, openOrigin: 'chip', controlFailure: null,
+      kind: 'run', run, runState: null, privateAnswer: null, open: true, openOrigin: 'chip', controlFailure: null,
       status: { phase: 'answered', mark: 'question', dismissStops: false, failure: null },
       setOpen() {}, async dismiss() {}, registerCollapseMotion: () => () => {},
       stop() {}, async askAgain() {}, addToMessage() {}, async promote() { return null; },
@@ -277,7 +319,7 @@ it('copies a Side Question answer only after the person confirms the clipboard A
     function Harness() {
       const anchorRef = React.useRef<React.ComponentRef<typeof View>>(null);
       return <><View ref={anchorRef} /><SideQuestionSurface sideQuestion={sideQuestion} sessionId={session.id}
-        serverId={serverId} refusalMachineId={null} anchorRef={anchorRef} onRequestClose={() => {}} /></>;
+        serverId={serverId} canWrite refusalMachineId={null} anchorRef={anchorRef} onRequestClose={() => {}} /></>;
     }
     await act(async () => {
       storage.getState().applySessions([session]);

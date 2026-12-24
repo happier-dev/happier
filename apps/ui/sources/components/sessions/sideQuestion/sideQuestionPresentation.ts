@@ -1,12 +1,14 @@
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ExecutionRunPublicState } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import type { ExecutionRunLifecycleV1 } from '@happier-dev/protocol/execution/runs/executionRunLifecycleV1';
+import { LlmTaskRunnerResolutionWireV1Schema } from '@happier-dev/protocol/llm/tasks/llmTaskRunnerSelection';
 import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/spawnSession';
 
 import type {
   SideQuestionFailure,
   SideQuestionPhase,
 } from '@/sync/domains/session/subagents/sideQuestions/sideQuestionStatus';
+import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
 
 /** The one fix a failed side question offers beside its cause line (lab btw-1129 Copy, "Failures"). */
@@ -21,7 +23,18 @@ const RUNNER_UNAVAILABLE_CODES: ReadonlySet<string> = new Set([
   SPAWN_SESSION_ERROR_CODES.AGENT_CLI_MISSING,
   SPAWN_SESSION_ERROR_CODES.AGENT_CLI_NOT_READY,
   SPAWN_SESSION_ERROR_CODES.BACKEND_DISABLED,
+  'LLM_TASK_RUNNER_UNAVAILABLE',
 ]);
+
+/** Why a question didn't start, in the words of the choice that failed; other causes keep their owner's sentence. */
+export function presentSideQuestionRefusal(refusal: ActionExecuteFailure): string {
+  if (refusal.errorCode === 'execution_run_target_not_selected') return t('sideQuestion.noComputer');
+  const runner = LlmTaskRunnerResolutionWireV1Schema.safeParse(refusal.details);
+  if (runner.success && !runner.data.ok) {
+    return t(runner.data.reason === 'no_ready_agent' ? 'llmTaskRunner.noReadyAgent' : 'llmTaskRunner.noMatchingModel');
+  }
+  return resolveActionExecutionErrorMessage(refusal, t('sideQuestion.failed'));
+}
 
 /**
  * Chooses the single fix from the typed cause. `signInAvailable` is the sign-in owner's own answer

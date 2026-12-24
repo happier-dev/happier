@@ -22,6 +22,7 @@ export const sideQuestion = createSideQuestionTranslations({
     addSelectionToMessage: "Ajouter la sélection au message",
     readingConversation: "Lecture de la conversation",
     offlineOn: ({ machine }: { machine: string }) => `${machine} est hors ligne. Cette question ne peut pas démarrer avant son retour.`,
+    noComputer: "Aucun de vos ordinateurs n’est en ligne pour répondre.",
     stopFailed: "Impossible d’arrêter cette question.",
     askPlaceholder: "Poser une question à part",
     ask: "Demander",

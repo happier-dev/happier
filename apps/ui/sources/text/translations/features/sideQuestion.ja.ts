@@ -22,6 +22,7 @@ export const sideQuestion = createSideQuestionTranslations({
     addSelectionToMessage: "選択部分をメッセージに追加",
     readingConversation: "会話を読んでいます",
     offlineOn: ({ machine }: { machine: string }) => `${machine}がオフラインです。戻るまでこの質問は開始できません。`,
+    noComputer: "回答できるオンラインのコンピューターがありません。",
     stopFailed: "このサイド質問を停止できませんでした。",
     askPlaceholder: "サイド質問をする",
     ask: "質問",

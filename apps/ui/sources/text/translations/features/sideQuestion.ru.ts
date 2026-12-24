@@ -22,6 +22,7 @@ export const sideQuestion = createSideQuestionTranslations({
     addSelectionToMessage: "Добавить выделенное в сообщение",
     readingConversation: "Читает разговор",
     offlineOn: ({ machine }: { machine: string }) => `${machine} не в сети. Вопрос начнётся, когда она вернётся.`,
+    noComputer: "Ни один из ваших компьютеров не в сети, чтобы ответить.",
     stopFailed: "Не удалось остановить этот вопрос.",
     askPlaceholder: "Задать дополнительный вопрос",
     ask: "Спросить",

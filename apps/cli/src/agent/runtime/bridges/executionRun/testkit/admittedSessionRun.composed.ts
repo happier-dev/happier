@@ -157,6 +157,8 @@ type AdmittedSessionRunOptions = Readonly<{
     guestToken: string;
     rows: readonly import('@happier-dev/protocol').SessionMessageV1[];
     observeRead(path: string, authorization: string | undefined, rowCount?: number): void;
+    /** The guest's Account and the shared Session are encrypted: how Home stores both for them. */
+    guestEncrypted?: Readonly<{ settings: string; row: Readonly<{ metadata: string; dataEncryptionKey: string }> }>;
   }>;
   observeUsagePost?: (authorization: string | undefined, body: unknown) => void;
   observeSessionUsageEmit?: (body: unknown) => void;
@@ -478,6 +480,8 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
   });
   home.addHook('preHandler', async (request, reply) => {
     if (request.url === '/v1/features') return;
+    // Home checks an installed Machine's signature here, not a sign-in.
+    if (options?.replayTranscript && request.url.endsWith('/execution-authorization/verify')) return;
     if (options?.replayTranscript && request.headers.authorization === `Bearer ${options.replayTranscript.guestToken}`) return;
     if (request.headers.authorization !== `Bearer ${token}`) {
       return reply.code(401).send({ error: 'Unauthorized' });
@@ -497,6 +501,7 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
   }));
   if (options?.replayTranscript) {
     const replay = options.replayTranscript;
+    home.post('/v1/actions/:actionId/execution-authorization/verify', async () => ({ ok: true }));
     if (!options.parentRuntime) home.get('/v2/sessions/admitted-session', async (request, reply) => {
       if (request.headers['x-happier-request-purpose'] === resolveSessionSnapshotRequestPurpose('session-replay')) {
         replay.observeRead(request.url, request.headers.authorization);
@@ -504,7 +509,8 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
       if (!parentSessionRow) return reply.code(404).send({ error: 'session-not-found' });
       if (request.headers.authorization === `Bearer ${replay.guestToken}`) {
         const { ownerMetadata: _ownerMetadata, ...sharedRow } = parentSessionRow;
-        return { session: { ...sharedRow, agentState: null, share: { accessLevel: 'edit', canApprovePermissions: false } } };
+        return { session: { ...sharedRow, ...(replay.guestEncrypted ? { ...replay.guestEncrypted.row, encryptionMode: 'e2ee' } : {}),
+          agentState: null, share: { accessLevel: 'edit', canApprovePermissions: false } } };
       }
       return { session: parentSessionRow };
     });
@@ -572,7 +578,12 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
       ...(sessionId ? { sessionAccessProbe: { v: 1, sessionId, throughCursor: 0, status: 'available' } } : {}),
     });
   });
-  home.get('/v2/account/settings', async () => ({ content: { t: 'plain', v: options?.accountSettings ?? {} }, version: 1 }));
+  const encryptedGuest = (authorization: string | undefined) => authorization === `Bearer ${options?.replayTranscript?.guestToken}`
+    ? options?.replayTranscript?.guestEncrypted : undefined;
+  home.get('/v2/account/settings', async request => {
+    const guest = encryptedGuest(request.headers.authorization);
+    return { content: guest ? { t: 'encrypted', c: guest.settings } : { t: 'plain', v: options?.accountSettings ?? {} }, version: 1 };
+  });
   home.get('/v2/account/session-follow-preferences', async (_request, reply) => {
     await options?.beforeRunReportPreferencesRead?.();
     return options?.runReportPreferencesUnavailable
@@ -591,12 +602,12 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
           release: null, uiArtifacts: [], packageAssets: [] },
       })) });
   });
-  home.get('/v1/account/encryption', async () =>
-    AccountEncryptionModeResponseSchema.parse({ mode: 'plain', updatedAt: 1 }));
+  home.get('/v1/account/encryption', async request =>
+    AccountEncryptionModeResponseSchema.parse({ mode: encryptedGuest(request.headers.authorization) ? 'e2ee' : 'plain', updatedAt: 1 }));
   // Every executable catalog row admits the persisted Account mode/currentness,
   // including ordinary Session startup, before opening its plain content.
-  home.get('/v1/account/encryption/currentness', async () => AccountEncryptionCurrentnessResponseSchema.parse({
-    mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
+  home.get('/v1/account/encryption/currentness', async request => AccountEncryptionCurrentnessResponseSchema.parse({
+    mode: encryptedGuest(request.headers.authorization) ? 'e2ee' : 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
   }));
   // The ordinary Account transport connects with its exact local Machine's
   // control binding. This opaque control key is separate from E2EE material.

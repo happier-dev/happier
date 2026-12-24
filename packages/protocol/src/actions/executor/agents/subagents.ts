@@ -30,7 +30,9 @@ export async function dispatchAgentsSubagents1(inv: Pick<CoreInvocation, 'action
     }
     const preferences = await deps.readSideQuestionLaunchPreferences(sessionId, ctx);
     if ('ok' in preferences) return preferences;
-    const { runner, replay } = preferences;
+    const { runner } = preferences;
+    // Another person's Session gets no Run, no message and no notice. The question keeps only its address.
+    const replay = preferences.detached && preferences.replay ? { ...preferences.replay, sessionId } : preferences.replay;
     const selection = 'mode' in runner ? null : resolveLlmTaskRunnerV1({ task: 'side_question', choice: runner, candidates: [] });
     if (selection?.ok === false) {
       return { ok: false, errorCode: selection.errorCode, error: selection.errorCode, details: selection };
@@ -41,11 +43,11 @@ export async function dispatchAgentsSubagents1(inv: Pick<CoreInvocation, 'action
     if (explicit && !backendTarget) return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
     const serverId = resolveServerIdForExecutionRunScope(deps, ctx, sessionId);
     const options = buildExecutionRunCallOptions(ctx.authority, serverId, ctx.signal, undefined, preferences.machineId, undefined, undefined, ctx);
-    const result = await startExecutionRunWithSelection(sessionId, {
+    const result = await startExecutionRunWithSelection(preferences.detached ? null : sessionId, {
       ...(backendTarget ? { backendTarget } : {}),
       intent: 'side_question',
       instructions: data.question,
-      launchOrigin: { kind: 'session' },
+      ...(preferences.detached ? {} : { launchOrigin: { kind: 'session' } }),
       runClass: 'bounded',
       retentionPolicy: 'resumable',
       ioMode: 'streaming',
@@ -57,7 +59,9 @@ export async function dispatchAgentsSubagents1(inv: Pick<CoreInvocation, 'action
       } : {}),
       replay,
     }, options, ctx);
-    return completeExecutionRunServiceActionResult('execution.run.start', result);
+    const started = completeExecutionRunServiceActionResult('execution.run.start', result);
+    return preferences.detached && started.ok
+      ? { ...started, result: { ...readRecord(started.result), machineId: preferences.machineId } } : started;
   }
 
       if (actionId === 'subagents.plan.start' || actionId === 'subagents.delegate.start' || actionId === 'voice_agent.start') {

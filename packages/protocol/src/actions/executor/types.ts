@@ -2113,6 +2113,8 @@ export type ActionExecutorDeps = Readonly<{
   readSideQuestionLaunchPreferences?: (sessionId: string, context: ActionExecutorContext) => Promise<
     Readonly<{
       machineId: string;
+      /** The Session belongs to another person: the question runs outside it, on a computer the asker may use. */
+      detached?: true;
       runner: import('../../account/settings/accountSettings.js').AccountSettings['sideQuestionRunnerV1'];
       replay: import('../../execution/runs/startRequest.js').ExecutionRunStartRequest['replay'];
     }> | ActionExecuteFailure>;
