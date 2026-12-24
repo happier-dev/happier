@@ -261,12 +261,11 @@ export async function keepsNoScopedSession(sessionId: string): Promise<boolean> 
     && !await isRecorded();
 }
 
-/** Drops what these stopped scoped Sessions kept to run again: nobody can use it any more. */
-export async function forgetStoppedScopedSessions(isForgotten: (stopped: StoppedScopedSession) => boolean): Promise<void> {
-  const forgotten = new Set((await listStoppedScopedSessions()).filter(isForgotten).map(({ sessionId }) => sessionId));
-  if (forgotten.size === 0) return;
+/** Drops what this stopped scoped Session kept to run again: the Session is gone. */
+export async function forgetStoppedScopedSession(sessionId: string): Promise<void> {
+  if (!(await listStoppedScopedSessions()).some(stopped => stopped.sessionId === sessionId)) return;
   for (const { trackingKey, happySessionId } of await listSessionMarkers()) {
-    if (!forgotten.has(happySessionId)) continue;
+    if (happySessionId !== sessionId) continue;
     await runWithSessionMarkerMutationLock(trackingKey, async () => {
       const existing = await readSessionMarker(trackingKey);
       if (!existing?.scopedSessionRequester) return;
@@ -275,9 +274,7 @@ export async function forgetStoppedScopedSessions(isForgotten: (stopped: Stopped
       await writeSessionMarkerUnlocked({ ...rest, scopedSessionRequester: { attribution, homeServerIdentityId } });
     });
   }
-  for (const sessionId of forgotten) {
-    await unlink(stoppedScopedSessionPath(sessionId)).catch((error: NodeJS.ErrnoException) => { if (error.code !== 'ENOENT') throw error; });
-  }
+  await unlink(stoppedScopedSessionPath(sessionId)).catch((error: NodeJS.ErrnoException) => { if (error.code !== 'ENOENT') throw error; });
 }
 
 /** Whom a scoped Session runs for, with or without a runner; null for every other Session. */

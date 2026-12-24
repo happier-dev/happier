@@ -1828,6 +1828,7 @@ export function registerSessionListingRoutes(app: Fastify) {
                 const admission = await resolveRestrictedMachineSessionDetailAdmissionInTx(tx, request);
                 if (!admission) return { status: 403, body: { error: "credential_scope_denied" } } as const;
                 if (admission === "session_archived") return { status: 409, body: { error: admission } } as const;
+                if (admission === "session_gone") return { status: 404, body: { error: "Session not found" } } as const;
 
                 if (isStatusProjection) {
                     const statusDetail = await readSessionStatusDetail({

@@ -10,7 +10,7 @@ import { logger } from '@/ui/logger';
 
 import type { DeviceLocalSecretStorage } from '../deviceLocalSecretStorage';
 import { buildSpawnSessionOptionsFromRespawnDescriptorV1 } from '../processSupervision/sessionRunnerRespawnDescriptor';
-import { forgetStoppedScopedSessions, listStoppedScopedSessions, readKeptScopedSession, type StoppedScopedSession } from '../sessionRegistry';
+import { forgetStoppedScopedSession, listStoppedScopedSessions, readKeptScopedSession, type StoppedScopedSession } from '../sessionRegistry';
 import { readScopedSessionHomeAuthority } from '../spawn/scopedSessionHomeCalls';
 import { classifyPendingActivationSpawnResult, type PendingSessionResumePort } from './activatePendingInactiveSession';
 
@@ -60,16 +60,20 @@ export async function reopenWaitingScopedSessions(host: ScopedReopenHost): Promi
   }
 }
 
-/** Reads the request that waits at the Home. When the Home answers that nobody can use this Session here any more, forgets it. */
+/**
+ * Reads the request that waits at the Home. Without access nothing runs, but the owner can let the person in again, so
+ * only a Session that is gone is forgotten.
+ */
 async function readWaitingRequest(host: ScopedReopenHost, stopped: StoppedScopedSession, detailProof: DetailProof): Promise<ScopedReopenRequest | null> {
   const { sessionId } = stopped;
   const detail = await fetchRestrictedSessionAttachDetail({ token: host.token, sessionId,
     reason: 'manual-recovery', resolveAuthorizationHeaders: detailProof }).catch((error: unknown) => {
-    if (readHomeRefusalCode(error) === 'credential_scope_denied') return null;
+    if (readHomeRefusalCode(error) === 'credential_scope_denied') return 'no_access' as const;
     throw error;
   });
+  if (detail === 'no_access') return null;
   if (!detail) {
-    await forgetStoppedScopedSessions(candidate => candidate.sessionId === sessionId);
+    await forgetStoppedScopedSession(sessionId);
     return null;
   }
   const waiting = detail.session.pendingActivationAuthorization;

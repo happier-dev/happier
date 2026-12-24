@@ -12,7 +12,6 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { RPC_ERROR_CODES, RPC_ERROR_MESSAGES } from '@happier-dev/protocol/rpcErrors';
 import type { RpcHandlerRegistrar } from '@/api/rpc/types';
 import type { LiveWorkInventoryV1 } from '../lifecycle/managedActivity';
-import { forgetStoppedScopedSessions } from '../sessionRegistry';
 import type { AgentIsolationMemberOperations } from '../agentIsolation/createAgentIsolationMemberOperations';
 
 export type CleanupRequesterMachineTerminals = (input: Readonly<{
@@ -134,8 +133,6 @@ export function registerMachineAccessLossReceiver(rpc: RpcHandlerRegistrar, opti
       const sessions = options.endRequesterSessions
         ? MachineAccessLossCustodyResponseV1Schema.safeParse(await options.endRequesterSessions(input)) : null;
       if (sessions && (!sessions.success || sessions.data.kind !== 'settled')) return incomplete('sessions');
-      await forgetStoppedScopedSessions(({ scopedSessionRequester: { attribution } }) =>
-        attribution.machineId === input.machineId && attribution.accountId === input.requesterAccountId);
       const outcome = options.memberOperations
         ? await options.memberOperations.retire({ accountId: input.requesterAccountId,
           rpcContext: context, isCurrentInstallation, cleanupOwnedWork: async () => resources })

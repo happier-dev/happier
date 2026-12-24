@@ -131,7 +131,7 @@ describe('reopening a stopped Session of another person', () => {
   });
 
   it.each([
-    ['the person lost access or deleted the Session', { status: 403, body: { error: 'credential_scope_denied' } }, false],
+    ['the person has no access', { status: 403, body: { error: 'credential_scope_denied' } }, true],
     ['the Session is gone', { status: 404, body: { error: 'Session not found' } }, false],
     ['the Session is archived', { status: 409, body: { error: 'session_archived' } }, true],
     ['the Home is not answering', { status: 503, body: { error: 'unavailable' } }, true],
@@ -155,16 +155,19 @@ describe('reopening a stopped Session of another person', () => {
     expect(await readKeptText()).toContain(typedPresetValue);
   });
 
-  it('forgets it when a reopening finds that the person lost access', async () => {
+  it.each([
+    ['keeps it', 'lost access', { status: 403, body: { error: 'credential_scope_denied' } }, true],
+    ['forgets it', 'deleted the Session', { status: 404, body: { error: 'Session not found' } }, false],
+  ] as const)('%s when a reopening finds that the person %s', async (_name, _cause, refusal, kept) => {
     const attribution = await stopGuestSession();
-    answer = () => ({ status: 403, body: { error: 'credential_scope_denied' } });
+    answer = () => refusal;
     const refused = await machine({ type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED, errorMessage: 'credential_scope_denied' });
     expect(await refused.hint({ homeId: 'home', accountId: 'guest', sessionId, machineId: 'machine', installationId: attribution.installationId })).toBe(true);
     expect(started).toHaveLength(1);
-    expect(await readKeptText()).not.toContain(typedPresetValue);
+    expect((await readKeptText()).includes(typedPresetValue)).toBe(kept);
   });
 
-  it('forgets it when the owner removes the person, and keeps it when someone else is removed', async () => {
+  it('goes on with it when the owner removes the person and lets them in again', async () => {
     const { installationId } = await stopGuestSession();
     const { registerMachineAccessLossReceiver } = await import('../externalActions/registerMachineAccessLossReceiver');
     const handlers = new Map<string, RpcHandler>();
@@ -174,9 +177,13 @@ describe('reopening a stopped Session of another person', () => {
       authorization: MACHINE_ACCESS_LOSS_SERVER_ORIGIN, signal: new AbortController().signal,
       machineAdmission: { actorAccountId: 'owner', custodianAccountId: 'owner', machineId: 'machine', installationId,
         role: 'manage', encryptionMode: 'plain' } } satisfies RpcHandlerContext);
-    expect(await remove('somebody-else')).toEqual({ kind: 'settled' });
-    expect(await readKeptText()).toContain(typedPresetValue);
     expect(await remove('guest')).toEqual({ kind: 'settled' });
-    expect(await readKeptText()).not.toMatch(/typed-into-the-preset|signed-start/u);
+    // While they have no access, the Home refuses the start and nothing runs.
+    answer = () => ({ status: 403, body: { error: 'credential_scope_denied' } });
+    const { reconnect, hint } = await machine();
+    await reconnect();
+    expect(started).toEqual([]);
+    expect(await hint({ homeId: 'home', accountId: 'guest', sessionId, machineId: 'machine', installationId })).toBe(true);
+    expect(started).toEqual([expect.objectContaining({ directory: '/stored/folder', resume: 'stored-conversation' })]);
   });
 });

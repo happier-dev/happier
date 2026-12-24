@@ -335,7 +335,7 @@ function isRestrictedMachineSessionResumeRoute(request: AuthenticatedRouteReques
 export async function resolveRestrictedMachineSessionDetailAdmissionInTx(
     tx: Tx,
     request: AuthenticatedRouteRequest,
-): Promise<Readonly<{ accountId: string; machineEnvelope: string | null; signedRuntime: boolean }> | "session_archived" | undefined> {
+): Promise<Readonly<{ accountId: string; machineEnvelope: string | null; signedRuntime: boolean }> | "session_archived" | "session_gone" | undefined> {
     if (!isRestrictedMachineSessionResumeRoute(request)) return undefined;
     const signed = request.restrictedMachineSessionAdmission?.kind === "runtime-detail"
         ? request.restrictedMachineSessionAdmission : undefined;
@@ -346,6 +346,9 @@ export async function resolveRestrictedMachineSessionDetailAdmissionInTx(
 
     const session = await readRetainedRestrictedMachineSessionPlacementInTx(tx, scope, sessionId, signed ? { admittedWork: true } : undefined);
     if (session && session.archivedAt !== null) return signed ? "session_archived" : undefined;
+    // The Machine keeps a signed start for a person who may come back, but not for a Session that is deleted.
+    if (!session && signed && !await tx.session.findFirst({ where: { OR: [{ id: sessionId }, { accountId: signed.accountId, tag: signed.tag }] },
+        select: { id: true } })) return "session_gone";
     if (!session || (!signed && session.publisherGeneration === 0n)) return undefined;
 
     const envelope = await readSessionMachineEnvelopeInTx(tx, {

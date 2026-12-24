@@ -4492,7 +4492,7 @@ describe("external Action execution authorization", () => {
                     await removeAccess();
                 }
                 const deniedDetail = await installed('GET', detailPath);
-                // The Machine drops its saved start when access ended, and keeps it for an archived Session.
+                // The Machine keeps its saved start in each case: the person can come back, and a Session can be unarchived.
                 expect.soft([deniedDetail.statusCode, deniedDetail.json()]).toEqual(end === 'the Session is archived'
                     ? [409, { error: 'session_archived' }] : [403, { error: 'credential_scope_denied' }]);
                 const deniedRejoin = await installed('POST', '/v1/sessions', birth);
@@ -4505,6 +4505,9 @@ describe("external Action execution authorization", () => {
                 } else {
                     await db.accessKey.deleteMany({ where: { sessionId } });
                     await db.session.delete({ where: { id: sessionId } });
+                    // Nothing can bring a deleted Session back, so the Machine learns that it is gone.
+                    const goneDetail = await installed('GET', detailPath);
+                    expect.soft([goneDetail.statusCode, goneDetail.json()]).toEqual([404, { error: 'Session not found' }]);
                     const deniedRecreate = await installed('POST', '/v1/sessions', birth);
                     expect.soft(deniedRecreate.statusCode, deniedRecreate.body).toBeGreaterThanOrEqual(400);
                     expect.soft(await db.session.count({ where: { accountId: requester.id, tag: birth.tag } })).toBe(0);
