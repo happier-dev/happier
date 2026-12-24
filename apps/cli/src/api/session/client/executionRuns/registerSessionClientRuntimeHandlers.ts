@@ -831,7 +831,7 @@ export function registerSessionClientRuntimeHandlers(
                     executionRun: {
                         ...request,
                         managedMcp: admittedManagedMcp ? { kind: 'prepared', facts: admittedManagedMcp }
-                            : !managedMcpExplicitlyEmpty && runAccountOperationContext
+                            : ownerCredentials && runAccountOperationContext
                                 ? { kind: 'requester', operationContext: runAccountOperationContext }
                                 : { kind: 'withheld' },
                         // The host carries a raw mode token; the canonical Session

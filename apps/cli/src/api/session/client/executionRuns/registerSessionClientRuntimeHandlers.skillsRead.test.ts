@@ -89,6 +89,7 @@ it('reads the same indexed skill through the ordinary Session RPC and its attach
       expect(plan.indexItems, JSON.stringify({ plan: plan.plan, unavailableReason: plan.unavailableReason }))
         .toContainEqual(expect.objectContaining({ skillId: 'selected', name: 'review' }));
       let current = true;
+      let ownerSignInReadable = true;
       let host: NativeAgentSessionInteractionHostBinding | undefined;
       const session = createMutableApiSessionClientFixture({ sessionId, metadata, serverBinding: { serverId: 'home', serverUrl: url },
         overrides: {
@@ -106,7 +107,8 @@ it('reads the same indexed skill through the ordinary Session RPC and its attach
       const registration = registerSessionClientRuntimeHandlers({
         rpcHandlerManager: rpc, token, serverId: 'home', serverUrl: url, session,
         sessionRuntimeControls: { resolveAccountSettingsSnapshot },
-        readOwnerAccountCredentials: async () => credentials,
+        readOwnerAccountCredentials: async () => ownerSignInReadable ? credentials : null,
+        runtimePrincipalAccountId: 'account',
         getCurrentSessionSkillItems: () => current ? readRunnerDeliveredSkillItems(plan) : null,
         metadataPath: directory, metadata, sessionId, getSessionMetadata: () => metadata,
         enqueueSessionUserMessage: unexpectedWrite, enqueueUserTextMessageCommitted: unexpectedWrite,
@@ -166,6 +168,24 @@ it('reads the same indexed skill through the ordinary Session RPC and its attach
         } finally {
           contributorLifetime.abort();
           await contributor.dispose();
+        }
+        // The settings resolver still holds the first Run's Account context here.
+        ownerSignInReadable = false;
+        const sessionScopeLifetime = new AbortController();
+        const sessionScope = await host.composeRunToolBinding({
+          ...bindingInput, signal: sessionScopeLifetime.signal, isCurrent: () => !sessionScopeLifetime.signal.aborted,
+        });
+        try {
+          if (!sessionScope.sessionMcpContext) throw new Error('Missing Session-scoped Run MCP relay');
+          const before = requests.length;
+          await expect(callSessionMcpTool({
+            source: 'happier', toolName: 'skills_read', args: input, sessionContext: sessionScope.sessionMcpContext,
+          })).resolves.toMatchObject({ ok: false, errorCode: 'unknown_tool' });
+          expect(requests).toHaveLength(before);
+        } finally {
+          sessionScopeLifetime.abort();
+          await sessionScope.dispose();
+          ownerSignInReadable = true;
         }
         const output = await rpc.handleRequest({ method: `${sessionId}:skills.read`, params: input, callerAuthority: 'present_user' });
         expect(output).toMatchObject({ skillId: 'selected' });
