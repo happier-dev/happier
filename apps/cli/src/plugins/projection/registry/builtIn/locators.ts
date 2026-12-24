@@ -2,6 +2,7 @@ import { readFileSync, statSync } from 'node:fs';
 
 import { formatPluginManifestIngestionDiagnostics, readPluginManifestReferencedPluginIdsV2 } from '@happier-dev/protocol/plugins/manifest/ingest';
 import type { PluginSourceSpecV1 } from '@happier-dev/protocol';
+import { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugins/contributions/public-types';
 import { isDynamicPluginResourceContributionV2 } from '@happier-dev/protocol/plugins/contributions/v2';
 import { assertHostCanExcludeBundledPlugin } from '@happier-dev/cli-common/bundledPluginPublicationPolicy';
 import { readCurrentBundledPluginPublicationFailures, resolveInstalledBundledPluginRootPath } from './publication';
@@ -427,7 +428,7 @@ export function listUncheckedPluginNames(contributes: Pick<ResolvedContributionR
         if (fact.unavailableCode !== 'plugin_account_census_failed') return [];
         const plugin = contributes.pluginDeclarations?.find(entry => entry.pluginId === pluginId)
             ?? loadCurrentBundledPluginLocatorResult({ pluginIds: [pluginId] }).loadedPlugins[0];
-        return [plugin?.manifest.displayName ?? pluginId];
+        return [plugin ? resolvePluginLocalizedStringV2Text(plugin.manifest.displayName) : pluginId];
     }).sort();
 }
 

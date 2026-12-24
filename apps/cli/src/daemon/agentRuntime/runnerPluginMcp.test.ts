@@ -1,3 +1,5 @@
+import { resolveBundledPluginEnablement } from '@/plugins/projection/registry/builtIn/enablement';
+import { BUNDLED_FIRST_PARTY_PLUGIN_METADATA } from '@/plugins/projection/registry/sources/generatedBundledPluginManifests';
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -52,17 +54,22 @@ it('lends the declared OAuth resource only to its live Session preparation', asy
   } finally { await runner.dispose(); await owner.dispose(); controller.abort(); }
 });
 
-it('names the plugins whose availability could not be read, and never one that is switched off', async () => {
-  const tracked: TrackedSession = { trackingKey: legacyPidSessionTrackingKey(123), pid: 123, startedBy: 'daemon', happySessionId: 'session-1' };
-  // The admitted registry is the input boundary; its facts are the ones the Account list read produces.
-  const registry = { projectMcpServerItems: async () => [], contributes: { pluginDeclarations: [
-    { pluginId: 'acme.tools', manifest: { displayName: 'Acme Tools' } },
-  ], pluginEnablementById: {
+it.each([
+  ['single plugins, one with a translated name', {
     'acme.tools': { machineEnabled: true, enabled: false, unavailableCode: 'plugin_account_census_failed' },
     'happier.agent.codex': { machineEnabled: true, enabled: false, unavailableCode: 'plugin_account_census_failed' },
     'happier.agent.claude': { accountEnabled: false, machineEnabled: true, enabled: false },
     'happier.agent.gemini': { accountEnabled: true, machineEnabled: true, enabled: true },
-  } } } as unknown as ResolvedExecutablePluginRuntimeRegistry;
+  }, ['Acme Tools', 'Codex']],
+  // Every plugin this computer ships, in the state one unanswered list request leaves them in.
+  ['the whole list', resolveBundledPluginEnablement({ pluginIds: BUNDLED_FIRST_PARTY_PLUGIN_METADATA.map(plugin => plugin.pluginId),
+    accountFailure: { failureCause: { phase: 'plugins.account_census', errorClass: 'AxiosError' } } }), 'all'],
+] as const)('still prepares the tools when Home could not answer for %s, and names what is missing', async (_case, pluginEnablementById, expected) => {
+  const tracked: TrackedSession = { trackingKey: legacyPidSessionTrackingKey(123), pid: 123, startedBy: 'daemon', happySessionId: 'session-1' };
+  // The admitted registry is the input boundary; its facts are the ones the Account list read produces.
+  const registry = { projectMcpServerItems: async () => [], contributes: { pluginDeclarations: [
+    { pluginId: 'acme.tools', manifest: { displayName: { key: 'plugin.acme.name', fallback: 'Acme Tools' } } },
+  ], pluginEnablementById } } as unknown as ResolvedExecutablePluginRuntimeRegistry;
   const controller = new AbortController();
   const owner = createDaemonRunnerPluginMcp({ acquireRegistry: async () => ({ registry, source: 'active', durableRevision: 1, release: async () => {} }),
     trackedSessions: new Map([[tracked.trackingKey, tracked]]), spawnResourceCleanupByKey: new Map(), signal: controller.signal,
@@ -71,8 +78,9 @@ it('names the plugins whose availability could not be read, and never one that i
   const runner = createRunnerPluginMcpPort({ sessionId: context.sessionId, signal: controller.signal,
     dispatch: async operation => ({ ok: true, result: await owner.dispatch(operation, context) }) });
   try {
-    const preparation = await runner.port.prepare({ catalog: { v: 1, servers: [], bindings: [] }, directory: tmpdir() });
-    expect(preparation.uncheckedPluginNames).toEqual(['Acme Tools', 'Codex']);
+    const { uncheckedPluginNames } = await runner.port.prepare({ catalog: { v: 1, servers: [], bindings: [] }, directory: tmpdir() });
+    if (expected === 'all') expect(uncheckedPluginNames).toHaveLength(BUNDLED_FIRST_PARTY_PLUGIN_METADATA.length);
+    else expect(uncheckedPluginNames).toEqual(expected);
   } finally { await runner.dispose(); await owner.dispose(); controller.abort(); }
 });
 
