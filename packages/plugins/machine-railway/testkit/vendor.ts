@@ -11,6 +11,8 @@ export function railwayVendor(guest?: ProviderConformanceWorld['guest']) {
   const sockets: { url: string; protocols: string[]; closed: boolean }[] = [];
   const writes: { path: string; parentMode: number }[] = [];
   let present = false, foreignPresent = true, failure = false, loseCreate = false, status = 'RUNNING', badFile = false, timedOut = false;
+  let sandboxName: string | null = null;
+  const neighbours: { id: string; name: string | null; status?: string }[] = [];
   let creates = 0, sandboxId = 'sandbox-one', idleTimeoutMinutes = 5, loseCheckpoint = false, deferCheckpointDelete = false, checkpointMismatch = false, deferGuestDelete = false;
   const checkpoints = new Map<string, { id: string; key: string; environmentId: string; createdAt: string }>([
     ['shared-recipe-hash', { id: 'foreign-checkpoint', key: 'shared-recipe-hash', environmentId: 'environment-one', createdAt: '2026-11-01T00:00:00Z' }],
@@ -33,7 +35,7 @@ export function railwayVendor(guest?: ProviderConformanceWorld['guest']) {
       if (!deferCheckpointDelete) for (const [key, checkpoint] of checkpoints) if (checkpoint.id === variables.id) checkpoints.delete(key);
       data = { sandboxCheckpointDelete: true };
     } else if (query.includes('sandboxCheckpoints(')) data = { sandboxCheckpoints: [...checkpoints.values()] };
-    else if (query.includes('sandboxCreate(')) { creates++; sandboxId = creates === 1 ? 'sandbox-one' : 'sandbox-' + creates; const input = variables.input as { idleTimeoutMinutes?: number } | undefined; if (typeof input?.idleTimeoutMinutes === 'number') idleTimeoutMinutes = input.idleTimeoutMinutes; present = true; data = { sandboxCreate: dto() }; if (loseCreate) throw new Error('lost create'); }
+    else if (query.includes('sandboxCreate(')) { creates++; sandboxId = creates === 1 ? 'sandbox-one' : 'sandbox-' + creates; const input = variables.input as { idleTimeoutMinutes?: number; name?: string } | undefined; sandboxName = input?.name ?? null; if (typeof input?.idleTimeoutMinutes === 'number') idleTimeoutMinutes = input.idleTimeoutMinutes; present = true; data = { sandboxCreate: dto() }; if (loseCreate) throw new Error('lost create'); }
     else if (query.includes('sandboxDestroy(')) {
       if (variables.id === 'sandbox-foreign') { foreignPresent = false; data = { sandboxDestroy: { ...dto(), id: 'sandbox-foreign', status: 'DESTROYED' } }; }
       else if (variables.id === sandboxId) { if (deferGuestDelete) status = 'DESTROYING'; else present = false; data = { sandboxDestroy: dto() }; }
@@ -49,6 +51,12 @@ export function railwayVendor(guest?: ProviderConformanceWorld['guest']) {
       const commandTimedOut = timedOut && command.includes('2>');
       data = { sandboxExec: { exitCode: commandTimedOut ? -1 : result.status ?? 1, stdout: result.stdout.toString(), stderr: result.stderr.toString(), truncated: false, timedOut: commandTimedOut } };
     } else if (query.includes('generateShellToken(')) data = { generateShellToken: 'scoped-files-token' };
+    else if (query.includes('sandboxes(')) {
+      // Two per page, live sandboxes only, as the native connection pages them.
+      const live = [...neighbours.map(entry => ({ ...dto(), status: 'RUNNING', ...entry })), ...(present ? [{ ...dto(), name: sandboxName }] : [])];
+      const start = Number(variables.after ?? 0), nodes = live.slice(start, start + 2);
+      data = { sandboxes: { edges: nodes.map(node => ({ node })), pageInfo: { hasNextPage: start + 2 < live.length, endCursor: String(start + 2) } } };
+    }
     else if (query.includes('sandbox(')) data = { sandbox: variables.id === 'sandbox-foreign'
       ? foreignPresent ? { ...dto(), id: 'sandbox-foreign', status: 'RUNNING' } : null
       : variables.id === sandboxId && present ? dto() : null };
@@ -109,7 +117,7 @@ export function railwayVendor(guest?: ProviderConformanceWorld['guest']) {
   }
   const original = Object.getOwnPropertyDescriptor(globalThis, 'WebSocket');
   Object.defineProperty(globalThis, 'WebSocket', { configurable: true, writable: true, value: Socket });
-  return { home, request, calls, sockets, writes, dto,
+  return { home, request, calls, sockets, writes, dto, neighbours,
     get present() { return present; }, get foreignPresent() { return foreignPresent; }, checkpoints, setFailure(v: boolean) { failure = v; }, loseCreate() { loseCreate = true; },
     loseCheckpoint() { loseCheckpoint = true; }, deferCheckpointDelete(v: boolean) { deferCheckpointDelete = v; }, checkpointMismatch(v: boolean) { checkpointMismatch = v; },
     deferGuestDelete(v: boolean) { deferGuestDelete = v; }, disappearGuest() { present = false; },

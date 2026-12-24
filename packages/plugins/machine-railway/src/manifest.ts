@@ -122,7 +122,7 @@ export const PLUGIN = definePlugin({
     acquire: { ...defaults, title: { key: 'plugins.machine.railway.actions.acquire', fallback: 'Create Railway sandbox' }, confirmation, dangerLevel: 'writesRemote', changesAccount: true, inputSchema: ROLE_SCHEMAS.acquireInput, resultSchema: RECONCILIATION.result,
       async run(input, context) { return input.managedId ? runtime(context).acquire(input.launch, input.managedId) : { kind: 'rejected' as const, code: 'invalid_request' as const }; } },
     reconcile: { ...defaults, title: { key: 'plugins.machine.railway.actions.reconcile', fallback: 'Recover Railway sandbox' }, dangerLevel: 'safe', inputSchema: RECONCILIATION.input, resultSchema: RECONCILIATION.result,
-      async run(input, context) { return 'nativeOperation' in input ? runtime(context).recover(input.nativeOperation) : runtime(context).recoverCorrelation(input.correlation.managedId); } },
+      async run(input, context) { return 'nativeOperation' in input ? runtime(context).recover(input.nativeOperation) : runtime(context).recoverCorrelation(input.correlation.launch.environmentId, input.correlation.managedId); } },
     bootstrap: { ...defaults, title: { key: 'plugins.machine.railway.actions.bootstrap', fallback: 'Prepare Railway guest' }, confirmation, dangerLevel: 'writesRemote', inputSchema: ROLE_SCHEMAS.bootstrapInput, resultSchema: MachineProvisionerBootstrapCarrierV1Schema,
       async run(input, context) { return runtime(context).bootstrap(input.resource); } },
     inspect: { ...defaults, title: { key: 'plugins.machine.railway.actions.inspect', fallback: 'Inspect Railway sandbox' }, dangerLevel: 'safe', inputSchema: ROLE_SCHEMAS.resourceInput, resultSchema: MachineProvisionerObservationV1Schema,

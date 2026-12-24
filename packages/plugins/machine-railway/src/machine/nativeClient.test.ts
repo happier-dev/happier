@@ -54,7 +54,7 @@ describe('Railway documented network contracts', () => {
   it('retains the filesystem without idle deletion, starts the daemon from a private file and destroys exactly that identity', async () => {
     const v = railwayVendor();
     try { const client = createRailwayNativeClient(v.request); const resource = await bound(client);
-      expect(v.calls[0]?.variables.input).toEqual({ environmentId: 'environment-one', idleTimeoutMinutes: 5 });
+      expect(v.calls[0]?.variables.input).toEqual({ environmentId: 'environment-one', idleTimeoutMinutes: 5, name: 'managed-one' });
       expect(await client.inspect(resource)).toMatchObject({ availability: 'present', power: 'running', storage: 'retained' });
       mkdirSync(join(v.home, '.happier')); chmodSync(join(v.home, '.happier'), 0o755);
       const privateWrites = v.writes.length;
@@ -67,11 +67,47 @@ describe('Railway documented network contracts', () => {
       expect(await client.inspect(resource)).toMatchObject({ availability: 'absent' });
     } finally { v.cleanup(); }
   });
-  it('does not replay an ambiguous paid create and reconciles known creating IDs by read only', async () => {
+  it.each(['RUNNING', 'FAILED', 'CREATING'])('finds the %s sandbox of a lost create answer by its own name and deletes only that one', async status => {
+    const v = railwayVendor();
+    try { const client = createRailwayNativeClient(v.request); v.loseCreate(); v.setStatus(status);
+      v.neighbours.push({ id: 'sandbox-unnamed', name: null }, { id: 'sandbox-near', name: 'managed-one-more' }, { id: 'sandbox-other', name: 'managed-two' });
+      expect(await client.acquire(launch, 'managed-one')).toMatchObject({ kind: 'unknown', recovery: { reference: 'managed-one', consoleUrl: 'https://railway.com/dashboard' } });
+      const found = await client.recoverCorrelation(launch.environmentId, 'managed-one');
+      if (status === 'CREATING') {
+        expect(found).toMatchObject({ kind: 'pending', nativeOperationRef: { value: { kind: 'acquire', sandboxId: 'sandbox-one' } } });
+        if (found.kind !== 'pending') throw new Error('Expected the lost sandbox');
+        expect(await client.destroy({ nativeOperation: found.nativeOperationRef.value })).toEqual({ kind: 'confirmed' });
+      } else {
+        expect(found).toMatchObject({ kind: 'bound', resource: { value: { sandboxId: 'sandbox-one', environmentId: 'environment-one', managedId: 'managed-one' }, origin: 'created' } });
+        if (found.kind !== 'bound') throw new Error('Expected the lost sandbox');
+        expect(await client.destroy({ resource: found.resource.value })).toEqual({ kind: 'confirmed' });
+      }
+      expect(v.present).toBe(false);
+      expect(v.calls.filter(call => call.query.includes('sandboxDestroy(')).map(call => call.variables.id)).toEqual(['sandbox-one']);
+      expect(v.calls.filter(call => call.query.includes('sandboxCreate('))).toHaveLength(1);
+    } finally { v.cleanup(); }
+  });
+  it('keeps a lost create unknown when no sandbox has the name or the list cannot be read', async () => {
+    const v = railwayVendor();
+    try { const client = createRailwayNativeClient(v.request); v.neighbours.push({ id: 'sandbox-unnamed', name: null });
+      const unconfirmed = { kind: 'unknown', recovery: { reference: 'managed-one', reason: 'railway_acquisition_unconfirmed', consoleUrl: 'https://railway.com/dashboard' } };
+      expect(await client.recoverCorrelation(launch.environmentId, 'managed-one')).toEqual(unconfirmed);
+      v.setFailure(true);
+      expect(await client.recoverCorrelation(launch.environmentId, 'managed-one')).toEqual(unconfirmed);
+    } finally { v.cleanup(); }
+  });
+  it('creates without a name when Railway would refuse the id as one', async () => {
+    const v = railwayVendor();
+    try { const client = createRailwayNativeClient(v.request);
+      expect((await client.acquire(launch, 'prepare:one/two')).kind).toBe('bound');
+      expect(v.calls[0]?.variables.input).toEqual({ environmentId: 'environment-one', idleTimeoutMinutes: 5 });
+    } finally { v.cleanup(); }
+  });
+  it('does not replay an ambiguous paid create', async () => {
     const v = railwayVendor();
     try { const client = createRailwayNativeClient(v.request); v.loseCreate();
-      const acquired = await client.acquire(launch, 'managed-one'); expect(acquired).toMatchObject({ kind: 'unknown', recovery: { reference: 'managed-one', consoleUrl: 'https://railway.com/dashboard' } });
-      expect(await client.recover({ kind: 'acquire', environmentId: 'environment-one', managedId: 'managed-one' })).toMatchObject({ kind: 'unknown' });
+      expect(await client.acquire(launch, 'managed-one')).toMatchObject({ kind: 'unknown' });
+      expect(await client.recover({ kind: 'acquire', environmentId: 'environment-one', managedId: 'managed-one' })).toMatchObject({ kind: 'bound', resource: { value: { sandboxId: 'sandbox-one' } } });
       expect(v.calls.filter(c => c.query.includes('sandboxCreate('))).toHaveLength(1);
     } finally { v.cleanup(); }
   });
@@ -106,12 +142,12 @@ describe('Railway documented network contracts', () => {
     try {
       const client = createRailwayNativeClient(v.request);
       const resource = await bound(client);
-      expect(v.calls[0]?.variables.input).toEqual({ environmentId: 'environment-one', idleTimeoutMinutes: 5 });
+      expect(v.calls[0]?.variables.input).toEqual({ environmentId: 'environment-one', idleTimeoutMinutes: 5, name: 'managed-one' });
       expect(await client.inspect(resource)).toMatchObject({ availability: 'present', power: 'running', storage: 'retained' });
       const custom = await client.acquire({ environmentId: 'environment-one', idleTimeoutMinutes: 0 }, 'managed-two');
       expect(custom.kind).toBe('bound');
       const creates = v.calls.filter(call => call.query.includes('sandboxCreate('));
-      expect(creates[1]?.variables.input).toEqual({ environmentId: 'environment-one', idleTimeoutMinutes: 0 });
+      expect(creates[1]?.variables.input).toEqual({ environmentId: 'environment-one', idleTimeoutMinutes: 0, name: 'managed-two' });
     } finally { v.cleanup(); }
   });
   it('classifies HTTP 200 GraphQL BAD_USER_INPUT on sandboxCreate as a rejected invalid_request instead of unknown', async () => {

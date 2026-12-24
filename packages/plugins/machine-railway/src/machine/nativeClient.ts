@@ -12,6 +12,11 @@ const optionalIdleTimeout = defineProtocolUnion([defineProtocolNumber(), defineP
 const nativeSchema = defineProtocolObject({ id: text, environmentId: text, status: text, idleTimeoutMinutes: optionalIdleTimeout }, open);
 const DEFAULT_IDLE_TIMEOUT_MINUTES = 5;
 const checkpointSchema = defineProtocolObject({ id: text, key: text, environmentId: text, createdAt: text }, open);
+const listSchema = defineProtocolObject({
+  edges: defineProtocolArray(defineProtocolObject({ node: defineProtocolObject({ id: text, environmentId: text, status: text, idleTimeoutMinutes: optionalIdleTimeout,
+    name: defineProtocolUnion([text, defineProtocolLiteral(null)]).optional() }, open) }, open)),
+  pageInfo: defineProtocolObject({ hasNextPage: boolean, endCursor: defineProtocolUnion([text, defineProtocolLiteral(null)]).optional() }, open),
+}, open);
 const outputSchema = defineProtocolObject({ exitCode: defineProtocolNumber({ integer: true }), stdout: defineProtocolString(), stderr: defineProtocolString(),
   truncated: boolean, timedOut: boolean }, open);
 type Native = ProtocolSchemaOutput<typeof nativeSchema>;
@@ -20,9 +25,12 @@ type Destruction = MachineProvisionerDestroyResultV1<RailwayOperation>;
 const fields = 'id environmentId status idleTimeoutMinutes';
 const createQuery = `mutation($input:SandboxCreateInput!){sandboxCreate(input:$input){${fields}}}`;
 const readQuery = `query($environmentId:String!,$id:String!){sandbox(environmentId:$environmentId,id:$id){${fields}}}`;
+const listQuery = `query($environmentId:String!,$after:String){sandboxes(environmentId:$environmentId,active:true,after:$after){edges{node{${fields} name}} pageInfo{hasNextPage endCursor}}}`;
 const destroyQuery = `mutation($environmentId:String!,$id:String!){sandboxDestroy(environmentId:$environmentId,id:$id){${fields}}}`;
 const execQuery = 'mutation($environmentId:String!,$id:String!,$command:String!,$timeoutSec:Int){sandboxExec(environmentId:$environmentId,id:$id,command:$command,timeoutSec:$timeoutSec){exitCode stdout stderr truncated timedOut}}';
 const tokenQuery = 'mutation($input:ShellTokenInput!){generateShellToken(input:$input)}';
+// Native sandbox names are unique among an environment's live sandboxes.
+const isSandboxName = (id: string) => /^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$/u.test(id);
 const pending = (operation: RailwayOperation): Acquisition => ({ kind: 'pending', nativeOperationRef: reference(operation) });
 const unknown = (id: string, reason = 'railway_acquisition_unconfirmed'): Acquisition => ({ kind: 'unknown', recovery: { reference: id, reason, consoleUrl: 'https://railway.com/dashboard' } });
 
@@ -38,9 +46,11 @@ export function createRailwayNativeClient(request: typeof fetch, signal?: AbortS
     const data = await graphql(readQuery, { environmentId: resource.environmentId, id: resource.sandboxId });
     return data.sandbox === null ? null : identity(data.sandbox, resource);
   }
+  const bound = (native: Native, managedId: string): Acquisition => ({ kind: 'bound',
+    resource: { ...reference({ sandboxId: native.id, environmentId: native.environmentId, managedId }), origin: 'created' as const } });
   function acquired(native: Native, managedId: string): Acquisition {
     const operation = { kind: 'acquire', environmentId: native.environmentId, sandboxId: native.id, managedId } as const;
-    if (native.status === 'RUNNING') return { kind: 'bound', resource: { ...reference({ sandboxId: native.id, environmentId: native.environmentId, managedId }), origin: 'created' as const } };
+    if (native.status === 'RUNNING') return bound(native, managedId);
     if (native.status === 'CREATING') return pending(operation);
     if (native.status === 'DESTROYED') return { kind: 'rejected', code: 'provider_unavailable' };
     return unknown(native.id, native.status === 'FAILED' ? 'railway_sandbox_failed' : native.status === 'DESTROYING' ? 'railway_sandbox_destroying' : 'railway_sandbox_unavailable');
@@ -61,6 +71,7 @@ export function createRailwayNativeClient(request: typeof fetch, signal?: AbortS
     try {
       const idleTimeoutMinutes = launch.data.idleTimeoutMinutes ?? DEFAULT_IDLE_TIMEOUT_MINUTES;
       const data = await graphql(createQuery, { input: { environmentId: launch.data.environmentId, idleTimeoutMinutes,
+        ...(isSandboxName(managedId) ? { name: managedId } : {}),
         ...(launch.data.checkpoint === undefined ? {} : { template: { name: launch.data.checkpoint } }) } });
       const allocated = identity(data.sandboxCreate, launch.data);
       onAllocated?.({ sandboxId: allocated.id, environmentId: allocated.environmentId, managedId });
@@ -70,17 +81,34 @@ export function createRailwayNativeClient(request: typeof fetch, signal?: AbortS
         return { kind: 'rejected', code: 'invalid_request' };
       }
       if (error instanceof NativeError && isMachineProvisionerCreateRefusal(error.status)) return { kind: 'rejected', code: error.code === 'credential_unavailable' ? 'credential_unavailable' : 'provider_unavailable' };
-      // Railway has no create idempotency key or correlation lookup: never replay an uncertain paid create.
+      // Railway has no create idempotency key: never replay an uncertain paid create. Its name finds it.
       return unknown(managedId);
     }); }
   }
-  function recoverCorrelation(managedId: string): Acquisition { return unknown(managedId); }
+  /** Finds the sandbox a create made, by the managed id it was named with. */
+  async function recoverCorrelation(environmentId: string, managedId: string): Promise<Acquisition> {
+    try {
+      let after: string | null = null;
+      do {
+        const listed = listSchema.safeParse((await graphql(listQuery, { environmentId, after })).sandboxes);
+        if (!listed.success) throw new NativeError('railway_invalid_response');
+        const found = listed.data.edges.find(({ node }) => node.name === managedId);
+        if (found) {
+          const native = identity(found.node, { environmentId });
+          // A sandbox that will not run is still the one Delete has to remove.
+          return native.status === 'CREATING' ? acquired(native, managedId) : bound(native, managedId);
+        }
+        after = listed.data.pageInfo.hasNextPage ? listed.data.pageInfo.endCursor ?? null : null;
+      } while (after !== null);
+      return unknown(managedId);
+    } catch (error) { return projectMachineProvisionerActionFailure(error, () => unknown(managedId)); }
+  }
   async function recover(input: RailwayOperation): Promise<Acquisition> {
     const parsed = RailwayOperationSchema.safeParse(input);
     if (!parsed.success || parsed.data.kind !== 'acquire') return { kind: 'rejected', code: 'invalid_request' };
     const operation = parsed.data;
     const sandboxId = operation.sandboxId;
-    if (!sandboxId) return recoverCorrelation(operation.managedId);
+    if (!sandboxId) return await recoverCorrelation(operation.environmentId, operation.managedId);
     try {
       const native = await read({ environmentId: operation.environmentId, sandboxId });
       return native ? acquired(native, operation.managedId) : { kind: 'rejected', code: 'managed_not_found' };

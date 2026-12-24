@@ -1538,7 +1538,7 @@ snapshot. Preparation excludes Boat's live fork source because it can copy a
 signed-in guest; blank and named base snapshots remain eligible. Railway uploads
 files into a fresh sandbox and saves a named
 checkpoint; a lost create response before the sandbox identity is known remains
-an explicit unknown outcome because the native API supplies no create correlation.
+an explicit unknown outcome of the preparation.
 These four providers remove their builders before returning a ready image.
 Inspection is read-only: an image whose builder still exists returns a failed
 result with cleanup identity. A new explicit Prepare uses the existing Retry
