@@ -289,7 +289,7 @@ export async function previewDiscussionSecondOpinionInTx(tx: Tx, input: Actor & 
     const reviewers: DiscussionSecondOpinionPreviewV1['reviewers'] = preparedReviewers.map(({ reviewer, runtimeAccountId, audience, disclosure }) => ({
         selection: reviewer.selection,
         ...(reviewer.participantSlotId === undefined ? {} : { participantSlotId: reviewer.participantSlotId }),
-        sourceAccess: reviewer.sourceAccess ?? (runtimeAccountId === null || runtimeAccountId === input.actorAccountId ? 'read' : 'quote_only'),
+        sourceAccess: reviewer.sourceAccess ?? 'read',
         runtimeAccountId,
         audienceAccountIds: audience,
         missingSourceAccountIds: audience.filter(accountId => !readableAccountIds.has(accountId)),

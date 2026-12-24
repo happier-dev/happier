@@ -280,6 +280,26 @@ describe('Second opinion source admission (SQLite)', () => {
         expect(await db.sessionGrant.count({ where: { principalKind: 'account', sessionId: source.id, accountId: person.id } })).toBe(0);
     });
 
+    it.each([true, false])('asks a colleague beside somebody else\'s Session once the source is shared with them (its owner reads the source: %s)', async readsSource => {
+        const { owner, reader, source, answer } = await fixture();
+        const helper = await db.account.create({ data: { encryptionMode: 'plain' } });
+        await makeShareEligibleForTest(owner.id, helper.id);
+        if (readsSource) await db.sessionGrant.create({ data: { principalKind: 'account', sessionId: source.id, createdByAccountId: owner.id, accountId: helper.id, accessLevel: 'view' } });
+        const reviewer = await db.session.create({ data: { accountId: helper.id, tag: crypto.randomUUID(), encryptionMode: 'plain', metadata: '{}' } });
+        await db.sessionGrant.create({ data: { principalKind: 'account', sessionId: reviewer.id, createdByAccountId: helper.id, accountId: owner.id, accessLevel: 'edit' } });
+        const preview = await previewDiscussionSecondOpinion({ authentication, actorAccountId: owner.id, request: {
+            source: { kind: 'session', message: { kind: 'session', session: { serverId: 'home', sessionId: source.id }, messageId: answer.id } },
+            participants: [{ kind: 'account', accountId: reader.id }],
+            reviewers: [{ selection: { kind: 'session', session: { serverId: 'home', sessionId: reviewer.id } } }],
+        } });
+        if (!preview.ok) throw new Error(preview.error);
+        const grants = resolveDiscussionSecondOpinionSourceGrantsV1(preview.value);
+        // Only the colleague is a gap sharing can close; a Session whose owner can't read the source is still not asked.
+        expect(grants).toEqual(readsSource ? { ok: true, accountIds: [reader.id] } : { ok: false, errorCode: 'discussion_access_forbidden' });
+        // Asking what would be shared shares nothing.
+        expect(await db.sessionGrant.count({ where: { sessionId: source.id, accountId: reader.id } })).toBe(0);
+    });
+
     it('does not promise a repairable source grant when the reviewer has a public audience', async () => {
         const { owner, reader, source, answer } = await fixture();
         // Keep subject eligibility admitted so only the public audience distinguishes this refusal.
