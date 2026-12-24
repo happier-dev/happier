@@ -129,10 +129,12 @@ export async function chooseDesktopCertificateIdentity({ origin, identities, fil
 
 type CertificateQuestionProps = CustomModalInjectedProps & Readonly<{
     address: string;
+    /** Why the certificate used so far doesn't work. It no longer applies once another one is chosen. */
+    problemTitle: string | undefined;
     finish: FinishDecision<HomeCertificateAttempt>;
 }>;
 
-function CertificateQuestion({ address, finish, setChrome }: CertificateQuestionProps) {
+function CertificateQuestion({ address, problemTitle, finish, setChrome }: CertificateQuestionProps) {
     const certificate = useHomeClientCertificate({ address, mode: 'connect', enabled: true });
     const onChoose = React.useCallback(() => {
         fireAndForget(certificate.choose(), { tag: 'HomeAddressDecisionQuestion.choose' });
@@ -141,12 +143,13 @@ function CertificateQuestion({ address, finish, setChrome }: CertificateQuestion
     React.useEffect(() => {
         setChrome?.({
             kind: 'card',
+            title: (candidate ? undefined : problemTitle) ?? t('homesJourneys.certificate.use'),
             footer: <ModalCardFooterActions cancel={{ onPress: () => finish(() => null) }}>
                 {candidate && phase === 'idle' ? <RoundButton testID="home-address-decision.use-certificate"
                     title={t('common.continue')} onPress={() => finish(takeCertificateAttempt)} /> : null}
             </ModalCardFooterActions>,
         });
-    }, [candidate, finish, phase, setChrome, takeCertificateAttempt]);
+    }, [candidate, finish, phase, problemTitle, setChrome, takeCertificateAttempt]);
     return <SectionContentRow showDivider={false}>
         {canChooseHomeAddressCertificate(certificate)
             ? <HomeAddressCertificateLink onPress={onChoose} testID="home-address-decision.choose-certificate" />
@@ -163,7 +166,7 @@ export function presentHomeCertificateChoice(input: Readonly<{
     const problem = failure ? describeHomeCertificateFailure(failure.code) : null;
     return awaitDecision<HomeCertificateAttempt>(signal, (finish, dismiss) => Modal.show({
         component: CertificateQuestion,
-        props: { address, finish },
+        props: { address, problemTitle: problem?.title, finish },
         chrome: {
             kind: 'card', header: 'question', phonePresentation: 'sheet', dimensions: { size: 'dialog' },
             title: problem?.title ?? t('homesJourneys.certificate.use'),

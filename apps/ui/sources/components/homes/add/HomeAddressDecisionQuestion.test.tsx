@@ -107,3 +107,23 @@ it.each(['abort', 'cancel'] as const)('cleans up the certificate if a late press
         device.staged.clear();
     }
 });
+
+it.each([
+    ['client_certificate_expired', 'homesJourneys.certificate.expiredTitle'],
+    ['client_certificate_required', 'homesJourneys.certificate.requiredTitle'],
+] as const)('stops saying %s once another certificate is chosen', async (code, title) => {
+    const screen = await renderScreen(<ModalProvider>{null}</ModalProvider>);
+    try {
+        await act(async () => { void presentHomeCertificateChoice({ address: 'https://home.example.test:8443', failure: { code } }); });
+        await vi.waitFor(() => expect(screen.findByTestId('home-address-decision.choose-certificate')).not.toBeNull());
+        expect(screen.getTextContent()).toContain(t(title));
+        await screen.pressByTestIdAsync('home-address-decision.choose-certificate');
+        await vi.waitFor(() => expect(screen.findByTestId('home-address-decision.use-certificate')).not.toBeNull());
+        expect(screen.getTextContent()).toContain('Selected certificate');
+        expect(screen.getTextContent()).not.toContain(t(title));
+        expect(screen.getTextContent()).toContain(t('homesJourneys.certificate.use'));
+    } finally {
+        await screen.unmount();
+        device.staged.clear();
+    }
+});
