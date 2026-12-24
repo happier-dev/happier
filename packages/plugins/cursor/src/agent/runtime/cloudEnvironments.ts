@@ -104,6 +104,7 @@ const run: ActionHandler<ReturnType<typeof inputs.parse>, ReturnType<typeof outp
 
 export const cursorCloudEnvironmentActions = {
   [localId]: {
+    readsAccountContent: true,
     title: { key: 'plugins.agent.cursor.actions.cloud-environments', fallback: 'List Cursor Cloud environments' },
     surfaces: ['ui', 'cli', 'agent', 'mcp', 'plugin'],
     readOnly: true, returnsContent: 'none',

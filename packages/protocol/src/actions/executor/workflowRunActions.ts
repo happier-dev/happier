@@ -66,6 +66,7 @@ import { compareWorkflowAuthoredOccurrenceOrderV1, compareWorkflowReplayOccurren
   resolveWorkflowExecutionSeedTargetV1, resolveWorkflowInvocationStructureV1, resolveWorkflowRetainedConversationAttemptV1 } from '../../workflows/workflowInvocationStructureV1.js';
 import { decodeExecutionRunResultObservation, validateExecutionRunProfileResult, type ExecutionRunProfileResultContract } from '../../execution/runs/resultContract.js';
 import { PluginJsonSchemaV2Schema } from '../../plugins/contributions/jsonSchema.js';
+import type { WorkflowTriggerActionsDependencies } from './workflowTriggerActions.js';
 import { formatQualifiedPluginActionId, parseQualifiedPluginActionId } from '../../plugins/actions/qualifiedActionId.js';
 import { readWorkflowActionOutputSchemaV1 } from '../actionCatalog.js';
 import { AgentPermissionIntentV1Schema } from '../../runtime/permissionIntentV1.js';
@@ -77,6 +78,7 @@ import { createRecoveredWorkflowInvocationProgress, normalizeWorkflowInvocationR
 import type { ActionExecutorContext, ActionExecutorDeps, HostReviewedChildrenPreparationV1, WorkflowActionExecuteArgs } from './types.js';
 import { prepareWorkflowRunApprovalPreview } from './workflowRunApproval.js';
 import { readActionAccountChangeRefusalV1 } from './accountChangeRefusal.js';
+import { pluginActionDeclarationAlwaysNeedsAccountOwner } from '../../plugins/actions/readOnly.js';
 import { materializeWorkflowTriggerActionDefinition } from './workflowTriggerConsent.js';
 import type { WorkflowRunActionOwner } from './workflowAccountActions.js';
 import { admitActionAgentStartV1, resolveActionAgentStartContextV1 } from './agentStartAdmission.js';
@@ -648,6 +650,8 @@ export type WorkflowAccountRunActionDeps = Readonly<{
   resolveSubjectServerId?: (signal?: AbortSignal) => Promise<string | null>;
   storage: Storage;
   definitions: DefinitionReader;
+  /** What a contributed Action declares, read by the Machine that has the plugin. */
+  listContributedActionDefinitions?: WorkflowTriggerActionsDependencies['listContributedActionDefinitions'];
   readPluginWorkflows?: WorkflowPluginSourceReaderV1;
   resolveEncryption: (signal?: AbortSignal) => Promise<WorkflowRunAccountEncryptionV1>;
   /** Server-admitted list sidecars need caller key material, never an exact Account cursor. */
@@ -2234,6 +2238,18 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
           && (actionInput === undefined || hasUnresolvedWorkflowValueV1(actionInput)))) continue;
         const refusal = readActionAccountChangeRefusalV1(action, actionInput, args.context);
         if (refusal) throw createActionExecuteFailureError({ ...refusal, effectAttempted: false });
+      }
+      // An installed plugin's Action says so in its declaration; one that decides by its input answers in the step.
+      const contributedRefusal = readAccountChangeRefusalV1(args.context);
+      const contributedIds = contributedRefusal ? new Set(materialized.snapshot.materializedLeaves.flatMap(leaf => {
+        const identity = leaf.kind === 'action' && leaf.actionId ? parseQualifiedPluginActionId(leaf.actionId) : null;
+        return identity ? [formatQualifiedPluginActionId(identity)] : [];
+      })) : [];
+      for (const id of contributedIds) {
+        const definition = (await deps.listContributedActionDefinitions?.({ id }, args.context))?.[0];
+        if (contributedRefusal && definition && pluginActionDeclarationAlwaysNeedsAccountOwner(definition)) {
+          throw createActionExecuteFailureError({ ...contributedRefusal, effectAttempted: false });
+        }
       }
       if (executionSeed?.kind === 'test_step') {
         const locate = createWorkflowAuthoredOccurrenceLocatorV1(materialized.snapshot.authoredDefinition, materialized.snapshot.frozenChildren);

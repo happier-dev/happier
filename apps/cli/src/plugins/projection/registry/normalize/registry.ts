@@ -325,6 +325,7 @@ export function toActionDefinition(definition: PluginActionContributionV2): Reso
     ...(definition.readOnly === undefined ? {} : { readOnly: definition.readOnly,
       sideEffectClass: projectPluginActionReadOnlySideEffectClass(definition.readOnly) }),
     ...(definition.changesAccount === undefined ? {} : { changesAccount: definition.changesAccount }),
+    ...(definition.readsAccountContent === undefined ? {} : { readsAccountContent: definition.readsAccountContent }),
     ...(definition.returnsContent === undefined ? {} : { returnsContent: definition.returnsContent }),
     ...(definition.operation ? { operation: definition.operation } : {}),
     scopes: definition.scopes,
@@ -340,6 +341,7 @@ export function toActionDefinition(definition: PluginActionContributionV2): Reso
     secretInputPaths?: PluginActionContributionV2['secretInputPaths'];
     readOnly?: PluginActionContributionV2['readOnly'];
     changesAccount?: PluginActionContributionV2['changesAccount'];
+    readsAccountContent?: PluginActionContributionV2['readsAccountContent'];
     inputSchema?: PluginActionContributionV2['inputSchema'];
     execution: PluginActionContributionV2['execution'];
   }>;

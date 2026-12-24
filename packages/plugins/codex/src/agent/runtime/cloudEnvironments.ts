@@ -126,6 +126,7 @@ const run: ActionHandler<ReturnType<typeof inputs.parse>, ReturnType<typeof outp
 
 export const codexCloudEnvironmentActions = {
   [localId]: {
+    readsAccountContent: true,
     title: { key: 'plugins.codex.text.listCodexCloudEnvironments', fallback: 'List Codex Cloud environments' },
     surfaces: ['ui', 'cli', 'agent', 'mcp', 'plugin'],
     placementBindings: [],

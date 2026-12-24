@@ -470,6 +470,7 @@ export const TRIAGE_ACCOUNT_ACTIONS: TriageAccountActions = {
         run: createTriageReadFixPullRequestsActionHandler(),
       },
 [TRIAGE_LIST_PINNED_ENTRIES_ACTION_LOCAL_ID_V1]: {
+        readsAccountContent: true,
         readOnly: true, returnsContent: 'none',
         title: { key: 'plugins.triage.text.readThePinnedEntries', fallback: 'Read the pinned entries' },
         description: 'Reads one bounded page of the entries the user pinned, newest first.',
@@ -570,6 +571,7 @@ export const TRIAGE_ACCOUNT_ACTIONS: TriageAccountActions = {
         }),
       },
 [TRIAGE_SOURCES_READ_CONFIGURED_ACTION_LOCAL_ID_V1]: {
+        readsAccountContent: true,
         readOnly: true, returnsContent: 'none',
         title: { key: 'plugins.triage.text.readTheSourcesYouConfigured', fallback: 'Read the sources you configured' },
         description: 'Reads the pull-request, issue and error-group sources the calling source has configured, so it can change or remove one.',
@@ -639,6 +641,7 @@ export const TRIAGE_ACCOUNT_ACTIONS: TriageAccountActions = {
         observeRead: createTriageReadPullRequestStatusObserver(),
       },
 [TRIAGE_READ_SAVED_VIEWS_ACTION_LOCAL_ID_V1]: {
+        readsAccountContent: true,
         readOnly: true, returnsContent: 'none',
         title: { key: 'plugins.triage.text.readTheSavedViews', fallback: 'Read the saved views' },
         description: 'Reads the saved filter and order views. Select one on this device with ui/mounted-v1 selectSavedView.',

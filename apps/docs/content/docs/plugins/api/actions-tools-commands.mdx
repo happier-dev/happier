@@ -345,6 +345,12 @@ predicate when only some inputs do this, for example
 work inside the Session, such as reading, querying or editing files. The owner's own
 requests don't change.
 
+Declare `readsAccountContent: true` when an Action answers with what that person keeps
+outside the shared Session's Project, such as their drafts or a list of every project
+at a service they connected. Happier refuses it for another person in the same way. An
+Action that reads the Session's own Project, or one record named in its input, doesn't
+need it.
+
 An Action that declares nothing still runs for another person, but it can't change your
 plugin's settings there: `set` and `reset` fail with `permission_denied`.
 

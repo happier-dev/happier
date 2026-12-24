@@ -71,6 +71,7 @@ export const emailPlugin = definePlugin({
   notificationChannels: { alerts: { declaration: { title: { key: 'plugins.channelEmail.text.email', fallback: 'Email' }, kind: 'plugin', metadata: { destinationSetup: { pluginId: EMAIL_CHANNEL_PLUGIN_ID, localId: ids.notificationSetup } } }, sender: sendEmailNotification } },
   actions: {
     [ids.notificationSetup]: {
+      readsAccountContent: true,
       title: { key: 'plugins.channel.email.actions.notifications.setup', fallback: 'Choose Email notification destination' },
       surfaces: providers.operations.notificationDestinationSetup.declaration.surfaces,
       dangerLevel: providers.operations.notificationDestinationSetup.declaration.dangerLevel,
@@ -84,12 +85,13 @@ export const emailPlugin = definePlugin({
     },
     ...imapSmtpActions,
     [ids.setup]: {
+      readsAccountContent: true,
       ...providerAction({ key: 'plugins.channel.email.actions.channel.setup-v1', fallback: 'Set up Email Channels' }, providers.operations.setup.declaration, EMAIL_SETUP_INPUT_SCHEMA.jsonSchema, setupEmailChannels),
       inputHints: EMAIL_SETUP_INPUT_HINTS,
       hostAccess: [IMAP_SMTP_CREDENTIAL_PURPOSE],
       connectedAccountPurposeBindings: [{ path: 'credentialRef', purpose: IMAP_SMTP_CREDENTIAL_PURPOSE }],
     },
-    [ids.connectionTest]: providerAction({ key: 'plugins.channel.email.actions.channel.connection-test-v1', fallback: 'Test email connection' }, providers.operations.connectionTest.declaration, providers.operations.connectionTest.declaration.input.schema.jsonSchema, testEmailConnection),
+    [ids.connectionTest]: { ...providerAction({ key: 'plugins.channel.email.actions.channel.connection-test-v1', fallback: 'Test email connection' }, providers.operations.connectionTest.declaration, providers.operations.connectionTest.declaration.input.schema.jsonSchema, testEmailConnection), readsAccountContent: true },
     [ids.resendWebhook]: {
       title: 'Receive Resend email', inputSchema: PluginWebhookActionInputSchema.jsonSchema, resultSchema: PluginWebhookActionResultSchema.jsonSchema,
       surfaces: ['plugin'], dangerLevel: 'safe',
@@ -101,8 +103,8 @@ export const emailPlugin = definePlugin({
       connectedAccountPurposeBindings: [{ path: 'credentialRef', purpose: IMAP_SMTP_CREDENTIAL_PURPOSE }],
       run: verifyResendReceipt,
     },
-    [ids.endpointResolve]: providerAction({ key: 'plugins.channel.email.actions.channel.endpoint-resolve-v1', fallback: 'Resolve mailbox destination' }, providers.operations.endpointResolve.declaration, providers.operations.endpointResolve.declaration.input.schema.jsonSchema, resolveEmailEndpoint),
-    [ids.principalResolve]: providerAction({ key: 'plugins.channel.email.actions.channel.principal-resolve-v1', fallback: 'Resolve email principal' }, providers.operations.principalResolve.declaration, providers.operations.principalResolve.declaration.input.schema.jsonSchema, resolveEmailPrincipal),
+    [ids.endpointResolve]: { ...providerAction({ key: 'plugins.channel.email.actions.channel.endpoint-resolve-v1', fallback: 'Resolve mailbox destination' }, providers.operations.endpointResolve.declaration, providers.operations.endpointResolve.declaration.input.schema.jsonSchema, resolveEmailEndpoint), readsAccountContent: true },
+    [ids.principalResolve]: { ...providerAction({ key: 'plugins.channel.email.actions.channel.principal-resolve-v1', fallback: 'Resolve email principal' }, providers.operations.principalResolve.declaration, providers.operations.principalResolve.declaration.input.schema.jsonSchema, resolveEmailPrincipal), readsAccountContent: true },
     [ids.observationsPoll]: providerAction('Poll mailbox observations', providers.operations.observationsPoll.declaration, providers.operations.observationsPoll.declaration.input.schema.jsonSchema, pollEmailObservations),
     [ids.messageDeliver]: providerAction('Deliver email message', providers.operations.messageDeliver.declaration, providers.operations.messageDeliver.declaration.input.schema.jsonSchema, deliverEmailMessage),
     [ids.deliveryReconcile]: providerAction('Reconcile email delivery', providers.operations.deliveryReconcile.declaration, providers.operations.deliveryReconcile.declaration.input.schema.jsonSchema, reconcileEmailDelivery),

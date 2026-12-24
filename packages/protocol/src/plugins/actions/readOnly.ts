@@ -40,6 +40,21 @@ export function pluginActionDeclarationChangesAccountForInput(
     return declarationHoldsForInput(declaration.changesAccount, input);
 }
 
+/** Whether this call answers with the Account's own content from outside the asking Session's Project. */
+export function pluginActionDeclarationReadsAccountContentForInput(
+    declaration: Partial<Pick<PluginActionContributionV2, 'readsAccountContent'>>,
+    input: unknown,
+): boolean {
+    return declarationHoldsForInput(declaration.readsAccountContent, input);
+}
+
+/** Whatever the input, this Action is the Account's own: a Saved Secret chosen in a Workflow isn't what decides it. */
+export function pluginActionDeclarationAlwaysNeedsAccountOwner(
+    declaration: Readonly<{ changesAccount?: unknown; readsAccountContent?: unknown; [field: string]: unknown }>,
+): boolean {
+    return declaration.changesAccount === true || declaration.readsAccountContent === true;
+}
+
 function declarationHoldsForInput(fact: PluginActionContributionV2['readOnly'], input: unknown): boolean {
     return fact === true || typeof fact === 'object' && fact !== null && evaluateInputPredicate(fact, input);
 }

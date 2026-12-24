@@ -311,6 +311,7 @@ function createDiscordPlugin() {
     },
     [CONVERSATION_NOTIFICATION_DELIVERY_ACTION_ID_V1]: notifications.action,
     [DISCORD_CHANNEL_ACTION_IDS.notificationSetup]: {
+      readsAccountContent: true,
       title: { key: 'plugins.channel.discord.actions.notifications.setup', fallback: 'Choose Discord notification destination' },
       surfaces: discordProviderOperations.notificationDestinationSetup.declaration.surfaces,
       dangerLevel: discordProviderOperations.notificationDestinationSetup.declaration.dangerLevel,
@@ -336,6 +337,7 @@ function createDiscordPlugin() {
       run: gatewayActivationBindings.runWorkerAttempt,
     },
     [DISCORD_AUTOMATION_MESSAGE_SETUP_ACTION_ID]: {
+      readsAccountContent: true,
       title: { key: 'plugins.channelDiscord.text.watchADiscordChannelForWorkflows', fallback: 'Watch a Discord channel for Workflows' },
       description: 'Resolves a Discord channel to immutable source facts for a Workflow Event.',
       surfaces: ['ui', 'plugin', 'agent', 'mcp', 'cli'],
@@ -369,6 +371,7 @@ function createDiscordPlugin() {
       run: readDiscordMessageObservationSources,
     },
     [DISCORD_CHANNEL_ACTION_IDS.setup]: {
+      readsAccountContent: true,
       title: { key: 'plugins.channel.discord.actions.discord.prepare-bot', fallback: 'Set up Discord Channels' },
       description: 'Verifies the selected Discord bot for Channels setup.',
       surfaces: discordProviderOperations.setup.declaration.surfaces,
@@ -402,6 +405,7 @@ function createDiscordPlugin() {
       run: setupDiscordChannels,
     },
     [DISCORD_CHANNEL_ACTION_IDS.connectionTest]: {
+      readsAccountContent: true,
       title: { key: 'plugins.channel.discord.actions.discord.inspect-connection', fallback: 'Test Discord connection' },
       description: 'Tests the selected Discord Channel connection.',
       surfaces: connectionTestOperation.declaration.surfaces,
@@ -416,6 +420,7 @@ function createDiscordPlugin() {
       run: testDiscordConnection,
     },
     [DISCORD_CHANNEL_ACTION_IDS.endpointResolve]: {
+      readsAccountContent: true,
       title: { key: 'plugins.channel.discord.actions.discord.choose-channel', fallback: 'Resolve Discord destination' },
       description: 'Resolves a Discord channel destination for delivery.',
       surfaces: endpointResolveOperation.declaration.surfaces,
@@ -430,6 +435,7 @@ function createDiscordPlugin() {
       run: resolveDiscordEndpoint,
     },
     [DISCORD_CHANNEL_ACTION_IDS.principalResolve]: {
+      readsAccountContent: true,
       title: { key: 'plugins.channel.discord.actions.discord.resolve-user', fallback: 'Resolve Discord member' },
       surfaces: principalResolveOperation.declaration.surfaces,
       dangerLevel: principalResolveOperation.declaration.dangerLevel,

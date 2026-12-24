@@ -229,7 +229,7 @@ const plugin = definePlugin({
         }); }
       },
     },
-    options: { ...defaults, title: { key: 'plugins.machineBoat.text.discoverBoatSandboxOptions', fallback: 'Discover Boat sandbox options' }, dangerLevel: 'safe',
+    options: { ...defaults, readsAccountContent: true, title: { key: 'plugins.machineBoat.text.discoverBoatSandboxOptions', fallback: 'Discover Boat sandbox options' }, dangerLevel: 'safe',
       inputSchema: ROLE_SCHEMAS.checkInput, resultSchema: MachineProvisionerOptionsResultV1Schema,
       async run(_input, context): Promise<MachineProvisionerOptionsResultV1> {
         const facts = await runtime(context).options().catch(rethrowNativeFailure);

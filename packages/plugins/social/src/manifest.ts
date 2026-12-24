@@ -157,7 +157,7 @@ export const actions = {
         inputSchema: defineProtocolObject({ ...providerOperand, postId: text, cursor: text.optional() }, closed), run: replies,
     },
     [ids.repliesInbox]: {
-        ...safe, ...selected, hostAccess: [...selected.hostAccess, storage], title: { key: 'plugins.social.text.readRecentRepliesToPublishedPosts', fallback: 'Read recent replies to published posts' },
+        ...safe, ...selected, readsAccountContent: true, hostAccess: [...selected.hostAccess, storage], title: { key: 'plugins.social.text.readRecentRepliesToPublishedPosts', fallback: 'Read recent replies to published posts' },
         inputSchema: defineProtocolObject({ ...providerOperand, cursor: text.optional() }, closed), run: repliesInbox,
     },
     [ids.reply]: {
@@ -167,7 +167,7 @@ export const actions = {
         run: reply,
     },
     [ids.scheduledList]: {
-        ...safe, hostAccess: [storage], title: { key: 'plugins.social.text.listScheduledSocialPosts', fallback: 'List scheduled social posts' },
+        ...safe, readsAccountContent: true, hostAccess: [storage], title: { key: 'plugins.social.text.listScheduledSocialPosts', fallback: 'List scheduled social posts' },
         inputSchema: defineProtocolObject({ cursor: text.optional(), campaign: text.optional(), summary: defineProtocolLiteral(true).optional(),
             calendar: scheduledCalendarRange.optional() }, closed),
         inputHints: { fields: [{ path: 'calendar', title: { key: 'plugins.social.text.publicationRange', fallback: 'Publication range' }, widget: 'json' as const,

@@ -733,6 +733,7 @@ function createChannelsPlugin(): ChannelsPlugin {
       },
       [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionPairingRead]: {
         ...CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.connectionPairingRead,
+        readsAccountContent: true,
         title: { key: 'plugins.channels.actions.connection.pairing-read-v1', fallback: 'Read conversation pairing' },
         description: 'Reads the exact live challenge and authenticated proposal within the current Account.',
         surfaces: ['cli', 'ui', 'agent', 'mcp', 'plugin'],
@@ -959,6 +960,7 @@ function createChannelsPlugin(): ChannelsPlugin {
       },
       [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionPrepare]: {
         ...CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.connectionPrepare,
+        readsAccountContent: true,
         title: { key: 'plugins.channels.text.prepareConversationConnection', fallback: 'Prepare conversation connection' },
         description: 'Prepares the selected conversation provider connection for setup.',
         surfaces: ['cli', 'ui', 'agent', 'mcp', 'plugin'],
@@ -983,6 +985,7 @@ function createChannelsPlugin(): ChannelsPlugin {
       },
       [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionRetest]: {
         ...CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.connectionRetest,
+        readsAccountContent: true,
         title: { key: 'plugins.channels.text.retestConversationConnection', fallback: 'Retest conversation connection' },
         description: 'Re-probes a conversation connection and reconciles its readiness.',
         surfaces: ['cli', 'ui', 'agent', 'mcp', 'plugin'],
@@ -1085,6 +1088,7 @@ function createChannelsPlugin(): ChannelsPlugin {
       },
       [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingResolve]: {
         ...CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.bindingResolve,
+        readsAccountContent: true,
         title: { key: 'plugins.channels.text.resolveConversationBindingCandidates', fallback: 'Resolve conversation binding candidates' },
         description: 'Resolves candidate conversations and principals for a binding.',
         surfaces: ['cli', 'ui', 'agent', 'mcp', 'plugin'],
@@ -1094,6 +1098,7 @@ function createChannelsPlugin(): ChannelsPlugin {
       },
       [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingAutomationTargetsList]: {
         ...CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.bindingAutomationTargetsList,
+        readsAccountContent: true,
         title: { key: 'plugins.channels.text.listWorkflowBindingTargets', fallback: 'List Workflow binding targets' },
         description: 'Lists Account Workflows and their execution consequences for conversation binding selection.',
         surfaces: ['cli', 'ui', 'agent', 'mcp', 'plugin'],

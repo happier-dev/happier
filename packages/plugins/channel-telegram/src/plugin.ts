@@ -197,6 +197,7 @@ function createTelegramPluginDefinition() {
     },
     [CONVERSATION_NOTIFICATION_DELIVERY_ACTION_ID_V1]: notifications.action,
     [TELEGRAM_CHANNEL_ACTION_IDS.notificationSetup]: {
+      readsAccountContent: true,
       title: { key: 'plugins.channel.telegram.actions.notifications.setup', fallback: 'Choose Telegram notification destination' },
       surfaces: providers.operations.notificationDestinationSetup.declaration.surfaces,
       dangerLevel: providers.operations.notificationDestinationSetup.declaration.dangerLevel,
@@ -210,6 +211,7 @@ function createTelegramPluginDefinition() {
       run: setupTelegramNotificationDestination,
     },
     [TELEGRAM_CHANNEL_ACTION_IDS.setup]: {
+      readsAccountContent: true,
       title: { key: 'plugins.channel.telegram.actions.telegram.prepare-bot', fallback: 'Set up Telegram Channels' },
       description: 'Verifies the selected Telegram bot for Channels setup.',
       inputSchema: TELEGRAM_SETUP_INPUT_PROTOCOL_SCHEMA.jsonSchema,
@@ -313,6 +315,7 @@ function createTelegramPluginDefinition() {
       run: remediateTelegramWebhook,
     },
     [TELEGRAM_CHANNEL_ACTION_IDS.connectionTest]: {
+      readsAccountContent: true,
       title: { key: 'plugins.channel.telegram.actions.telegram.inspect-connection', fallback: 'Test Telegram Channel connection' },
       description: 'Tests the selected Telegram Channel connection.',
       inputSchema: providers.operations.connectionTest.declaration.input.schema.jsonSchema,
@@ -327,6 +330,7 @@ function createTelegramPluginDefinition() {
       run: poller.testConnection,
     },
     [TELEGRAM_CHANNEL_ACTION_IDS.endpointResolve]: {
+      readsAccountContent: true,
       title: { key: 'plugins.channel.telegram.actions.telegram.choose-chat', fallback: 'Resolve Telegram chat destination' },
       description: 'Resolves a Telegram direct chat, group, supergroup, or topic for delivery; broadcast channels are unsupported.',
       inputSchema: providers.operations.endpointResolve.declaration.input.schema.jsonSchema,
@@ -380,6 +384,7 @@ function createTelegramPluginDefinition() {
       run: fetchTelegramAttachments,
     },
     [TELEGRAM_AUTOMATION_MESSAGE_SETUP_ACTION_ID]: {
+      readsAccountContent: true,
       title: { key: 'plugins.channelTelegram.text.chooseATelegramChatToWatch', fallback: 'Choose a Telegram chat to watch' },
       description: 'Resolves a Telegram chat to immutable source facts for a Workflow Event.',
       surfaces: ['ui', 'plugin', 'agent', 'mcp', 'cli'],

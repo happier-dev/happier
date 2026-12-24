@@ -3298,6 +3298,12 @@ An Action that omits the field is not judged. For example, `machine-services`'
 `http/request` declares it for a call that puts a Saved Secret in a header, and the
 Neon and Supabase `connections-save` declare it always.
 
+The optional `readsAccountContent`, in the same shape, says that the call answers with
+what the Account keeps outside the asking Session's Project, such as drafts or every
+project at a connected service. It is a plugin Action's own form of what
+`readsAccountContentV1` answers for core Actions, and the same entry refuses it in the
+same way.
+
 Two choices already belong to the owner and run for a guest who may start them. A
 child of an admitted deployment Action keeps the answer its parent received. A step
 of the owner's own saved Workflow, or of a Project file the owner approved, may use

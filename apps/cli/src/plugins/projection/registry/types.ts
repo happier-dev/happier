@@ -439,6 +439,7 @@ type ResolvedActionPresentation = Readonly<{
     secretInputPaths?: PluginActionContributionV2['secretInputPaths'];
     readOnly?: PluginActionContributionV2['readOnly'];
     changesAccount?: PluginActionContributionV2['changesAccount'];
+    readsAccountContent?: PluginActionContributionV2['readsAccountContent'];
     returnsContent?: PluginActionContributionV2['returnsContent'];
     /** Manifest Action icon retained for host-rendered catalog consumers. */
     icon?: PluginActionContributionV2['icon'];

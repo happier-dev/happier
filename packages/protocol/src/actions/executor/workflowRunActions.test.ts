@@ -1112,6 +1112,10 @@ definition:
       } }),
         resolveMaterializationContext: async () => ({ effects: { resolveTargetAvailability: async () => true,
           readActionContract: async () => ({ inputSchema: { type: 'object' }, outputSchema: {} }) } }),
+        // What an installed plugin's own Actions declare.
+        listContributedActionDefinitions: async ({ id }) => id.startsWith('acme.desk/') ? [{ ...actionSpecToActionDefinitionV1(getActionSpec('session.list')), id,
+          ...({ 'acme.desk/actions/publish': { changesAccount: true }, 'acme.desk/actions/drafts': { readsAccountContent: true },
+            'acme.desk/actions/find': { readsAccountContent: { op: 'truthy', path: 'all' } } } as Record<string, object>)[id] }] : [],
         admitProjectWorkspace: async () => ({ ok: true,
           prepareWorkspace: async () => ({ ok: true, workspaceTarget: { project: { ...project, checkoutRootPath: '/repo' } } }),
           openRepository: async () => ({ get: async () => ({ workflow, path: '.happier/workflows/shared.yaml', digest: 'd'.repeat(64),
@@ -1156,6 +1160,13 @@ definition:
         expect(await start(yaml, 'trusted', 'guest', source), yaml).toEqual({ outcome: 'permission_denied', accepted: 'null' });
         expect(await start(yaml, 'trusted', 'account-1', source), yaml).toMatchObject({ outcome: 'started' });
       }
+      // An installed plugin's Action answers the same way; one whose answer depends on its input is left to the step.
+      const plugin = (id: string) => action(`acme.desk/actions/${id}`, '{ all: { kind: literal, value: true } }');
+      for (const id of ['publish', 'drafts']) {
+        expect(await start(plugin(id), 'trusted', 'guest', source), id).toEqual({ outcome: 'permission_denied', accepted: 'null' });
+        expect(await start(plugin(id), 'trusted', 'account-1', source), id).toMatchObject({ outcome: 'started' });
+      }
+      for (const id of ['find', 'other']) expect(await start(plugin(id), 'trusted', 'guest', source), id).toMatchObject({ outcome: 'started' });
       // The secret and its address are the author's; an answer that depends on the input is given only where the input is known.
       for (const yaml of [request, action('session.delete', "{ sessionId: { kind: result, producer: { blockId: work, scope: { kind: current } }, path: [] } }")
         .replace('blocks:', `blocks:

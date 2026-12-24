@@ -298,6 +298,7 @@ type ActionContribution = Readonly<{
     /** Only matching normalized operands are admitted to a Resource's read-only Action seam. */
     readOnly?: boolean | InputPredicate;
     changesAccount?: boolean | InputPredicate;
+    readsAccountContent?: boolean | InputPredicate;
     returnsContent?: PublicActionContribution['returnsContent'];
     /** Conditional default over normalized input, optionally scoped to present-user UI. */
     confirmationWhen?: ActionConfirmationWhen;
@@ -355,6 +356,9 @@ export type PluginActionDeclaration = Readonly<{
     /** Declare it when the Action shares, gives access, saves a schedule, sign-in or connection, or changes another
      * thing that belongs to the Account it runs as. In a shared Session it then runs only when the Session owner asks. */
     changesAccount?: boolean | InputPredicate;
+    /** Declare it when the Action answers with what the Account keeps outside the Session's Project: its drafts, or a list
+     * of everything at a connected service. In a shared Session it then runs only when the Session owner asks. */
+    readsAccountContent?: boolean | InputPredicate;
     /** What this Action hands back from a computer: files, clipboard, downloads or screen.
      * It doesn't say whether the result holds encrypted Account content; transcripts and
      * conversation search return `none`. Never use it to decide decryption. */

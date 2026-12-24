@@ -175,7 +175,7 @@ export const PLUGIN = definePlugin({
         return machineCheckPresentation(await runtime(context).check({ organizationSlug: await organization(context) }));
       },
     },
-    options: { ...defaults, title: { key: 'plugins.machine.fly.actions.options', fallback: 'Discover Fly options' }, dangerLevel: 'safe',
+    options: { ...defaults, readsAccountContent: true, title: { key: 'plugins.machine.fly.actions.options', fallback: 'Discover Fly options' }, dangerLevel: 'safe',
       inputSchema: FlyLaunchQueryV1Schema, resultSchema: MachineProvisionerOptionsResultV1Schema,
       inputHints: optionsInputHints,
       async run(input, context) {

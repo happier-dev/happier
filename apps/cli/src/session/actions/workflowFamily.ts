@@ -683,6 +683,7 @@ export function createCliWorkflowFamily(
             (await import('@/daemon/workflows/requesterCustody')).createWorkflowSessionRequesterCustody(configuration.happyHomeDir, requester);
           const owner = createWorkflowRunActionOwner({
           readReviewPorts: host.readReviewPorts,
+          ...(host.listContributedActionDefinitions ? { listContributedActionDefinitions: host.listContributedActionDefinitions } : {}),
           ...(combinedRun ? { readCombinedRunHost } : {}),
           approveRepositoryReview: async (review, context) => {
             const approval = context.presentUserApproval;

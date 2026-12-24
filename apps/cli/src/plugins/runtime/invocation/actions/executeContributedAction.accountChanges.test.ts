@@ -15,6 +15,7 @@ import { PLUGIN_MANIFEST as social } from '../../../../../../../packages/plugins
 import { PLUGIN_MANIFEST as telegram } from '../../../../../../../packages/plugins/channel-telegram/src/manifest.js';
 import { PLUGIN_MANIFEST as triage } from '../../../../../../../packages/plugins/triage/src/manifest.js';
 import { PLUGIN_MANIFEST as dockerSandboxes } from '../../../../../../../packages/plugins/machine-docker-sandboxes/src/manifest.js';
+import { listRuntimeContributedActionDefinitions } from './createCommittedContributedActionDeps';
 import { executeContributedAction } from './executeContributedAction';
 
 const turnOf = (accountId: string | null, extra: Partial<ActionExecutorContext> = {}): ActionExecutorContext => ({
@@ -26,11 +27,12 @@ const turnOf = (accountId: string | null, extra: Partial<ActionExecutorContext> 
   ...extra,
 });
 
-async function run(changesAccount: PluginActionContributionV2['changesAccount'], approvalContext: ActionExecutorContext, input: JsonValue = {}) {
+async function run(changesAccount: PluginActionContributionV2['changesAccount'], approvalContext: ActionExecutorContext, input: JsonValue = {},
+  readsAccountContent?: PluginActionContributionV2['readsAccountContent']) {
   const effects: JsonValue[] = [];
   const runtimeRegistry = createExternalActionRuntime('global', 'acme.sharing', undefined, undefined, undefined, undefined, undefined,
     'safe', undefined, { surfaces: ['agent', 'plugin'], onInput: value => { effects.push(value); },
-      ...(changesAccount === undefined ? {} : { changesAccount }) });
+      ...(changesAccount === undefined ? {} : { changesAccount }), ...(readsAccountContent === undefined ? {} : { readsAccountContent }) });
   const attempt = await executeContributedAction({ runtimeRegistry, actionId: 'acme.sharing/inspect', input,
     context: { surface: 'agent' }, approvalContext });
   if (!attempt.matched) throw new Error('Expected the contributed Action');
@@ -79,6 +81,37 @@ describe('a plugin Action that changes the Account it runs as', () => {
     }
     // An Action that always changes the Account isn't about the secret.
     expect(await run(true, step('owner'), input)).toMatchObject({ effects: 0, result: { errorCode: 'permission_denied' } });
+  });
+});
+
+describe('a plugin Action that reads what the Account keeps outside the Session', () => {
+  const read = (declared: PluginActionContributionV2['readsAccountContent'], context: ActionExecutorContext, input: JsonValue = {}) =>
+    run(undefined, context, input, declared);
+
+  it('answers the Session owner and refuses another person before anything is read', async () => {
+    const afterGuest = turnOf(null, { actionRequestAttributionV1: { requestRef: 'turn', requester: null, fromAnotherPerson: true,
+      persona: { serverId: 'home', sessionId: 'shared' }, origin: null } });
+    for (const context of [turnOf('guest'), afterGuest]) {
+      expect(await read(true, context)).toMatchObject({ effects: 0, result: { ok: false, errorCode: 'permission_denied',
+        actionHandlerInvocation: 'notStarted', error: expect.stringContaining('Ask the Session owner to send this request.') } });
+    }
+    for (const context of [turnOf('owner'), turnOf(null), turnOf('guest', { runtimeAccountId: 'guest' })]) {
+      expect(await read(true, context)).toMatchObject({ effects: 1, result: { ok: true } });
+    }
+  });
+
+  it.each([{ changesAccount: true as const }, { readsAccountContent: true as const }])('tells a Workflow start what the Action declares: %o', declared => {
+    const registry = createExternalActionRuntime('global', 'acme.sharing', undefined, undefined, undefined, undefined, undefined, 'safe', undefined,
+      { surfaces: ['agent', 'plugin'], ...declared });
+    expect(listRuntimeContributedActionDefinitions(registry, { id: 'acme.sharing/actions/inspect' })).toEqual([expect.objectContaining(declared)]);
+  });
+
+  it('judges only a matching input, and a Saved Secret of the owner\u2019s Workflow opens no list of the Account', async () => {
+    const withoutSite = { op: 'not', predicate: { op: 'truthy', path: 'siteId' } } as const;
+    expect(await read(withoutSite, turnOf('guest'), {})).toMatchObject({ effects: 0, result: { errorCode: 'permission_denied' } });
+    expect(await read(withoutSite, turnOf('guest'), { siteId: 'site' })).toMatchObject({ effects: 1, result: { ok: true } });
+    const step = turnOf('guest', { admittedWorkflowStepSecrets: { actionId: 'acme.sharing/actions/inspect', savedByAccountId: 'owner' } });
+    expect(await read(true, step)).toMatchObject({ effects: 0, result: { errorCode: 'permission_denied' } });
   });
 });
 

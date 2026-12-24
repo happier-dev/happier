@@ -1,6 +1,7 @@
 import { readdirSync } from 'node:fs';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { PluginActionContributionV2Schema, type PluginActionContributionV2 } from '@happier-dev/protocol/plugins/actions/v2';
+import { pluginActionDeclarationReadsAccountContentForInput } from '@happier-dev/protocol/plugins/actions/readOnly';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { DEPLOYMENT_ROOT_ACTION_ROLES_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
@@ -83,5 +84,32 @@ describe('what our own plugins answer for another person in the Session', () => 
         ['boat', 'daytona', 'e2b'].includes(machine) ? 'renew' : '', ['digitalocean', 'hetzner'].includes(machine) ? 'snapshot' : ''].filter(Boolean).join(' ')])),
   }))('%s says these need the Session owner', (plugin, ids) => {
     expect(ids.split(' ').filter(id => actions.get(`${plugin} ${id}`)?.changesAccount !== true)).toEqual([]);
+  });
+
+  it.each(Object.entries({
+    // The owner's posts, waiting or published.
+    social: 'scheduled-list replies/inbox',
+    // Setting up a connection, and looking up places and people through the owner's own bot or mailbox.
+    channels: 'connection/prepare-v1 connection/retest-v1 connection/pairing-read-v1 binding/resolve-v1 binding/automation-targets-list-v1',
+    'channel-discord': 'notifications/setup automation/setup-channel-message-source-v1 discord/prepare-bot discord/inspect-connection discord/choose-channel discord/resolve-user',
+    'channel-slack': 'notifications/setup automation/setup-channel-message-source-v1 slack/prepare-bot slack/inspect-connection slack/choose-channel slack/resolve-user',
+    'channel-telegram': 'notifications/setup telegram/prepare-bot telegram/inspect-connection telegram/choose-chat telegram/setup-chat-event-source',
+    'channel-email': 'notifications/setup channel/setup-v1 channel/connection-test-v1 channel/endpoint-resolve-v1 channel/principal-resolve-v1',
+    // Everything a connected service holds for the owner.
+    codex: 'cloud-environments', cursor: 'cloud-environments',
+    'deploy-cloudflare': 'target-options-read workers-domain-zones-read cloudflare-named/selections-read',
+    'deploy-railway': 'target-options-read', 'deploy-vercel': 'target-options-read', 'dns-route53': 'zones-read',
+    'deployment-neon': 'projects-list-read provision-options-read', 'deployment-supabase': 'projects-list provision-options',
+    'deployment-railway': 'postgresql-list postgresql-options mysql-list mysql-options',
+    'machine-boat': 'options', 'machine-fly': 'options',
+    // What the owner pinned, saved and set up. Lists and searches of entries decide by their repository instead.
+    triage: 'marks/list-pinned-v1 views/read-v1 sources/read-configured-v1',
+  }))('%s says these answer with what the Account keeps outside the Session', (plugin, ids) => {
+    expect(ids.split(' ').filter(id => actions.get(`${plugin} ${id}`)?.readsAccountContent !== true)).toEqual([]);
+  });
+
+  it.each(['sites/list', 'keywords/list'])('seo %s answers another person about a named website, not with the whole list', id => {
+    const action = actions.get(`seo ${id}`);
+    expect(action && [{}, { siteId: 'site' }].map(input => pluginActionDeclarationReadsAccountContentForInput(action, input))).toEqual([true, false]);
   });
 });

@@ -17,7 +17,7 @@ import type { RpcHandlerContext } from '@/api/rpc/types';
 import { runTracedExternalActionStage } from '@/daemon/externalActions/externalActionPhase';
 import { isDeploymentActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { hasOwnWorkflowStepSecretsV1, readAccountChangeRefusalV1, readHostingAccountRefusalV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
-import { pluginActionRequiresPresentUserIntent, pluginActionDeclarationChangesAccountForInput, pluginActionDeclarationIsReadOnlyForInput, pluginActionDeclarationRequiresConfirmationForInput, readPluginActionFailureAuthorPayload } from '@happier-dev/protocol/plugins/actions/invocation';
+import { pluginActionRequiresPresentUserIntent, pluginActionDeclarationAlwaysNeedsAccountOwner, pluginActionDeclarationChangesAccountForInput, pluginActionDeclarationIsReadOnlyForInput, pluginActionDeclarationReadsAccountContentForInput, pluginActionDeclarationRequiresConfirmationForInput, readPluginActionFailureAuthorPayload } from '@happier-dev/protocol/plugins/actions/invocation';
 import { projectPluginActionReadOnlySideEffectClass } from '@happier-dev/protocol/plugins/actions/readOnly';
 import { APPROVAL_REQUESTER_UNAVAILABLE_MESSAGE_V1, resolveApprovalRequesterConfirmationV1 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { projectTargetActionApprovalInput } from '@happier-dev/protocol/actions/actionApprovalPresentation';
@@ -637,11 +637,11 @@ export async function executeContributedAction(params: Readonly<{
       ),
     };
   }
-  // Another person's work doesn't change the Account. Two choices weren't theirs: the child step of a deployment they were
+  // Another person's work doesn't change the Account or read what it keeps outside this Session. Two choices weren't theirs: the child step of a deployment they were
   // admitted to (any other parent only wraps their own request), and the Saved Secret in a step of the Account's own Workflow. The
-  // second answers only for Actions whose input decides: an Action that always changes the Account isn't about a secret.
+  // second answers only for Actions whose input decides: an Action that is always the Account's own isn't about a secret.
   const chosenByAccount = hasAdmittedReview && reviewedOperation !== null && isDeploymentActionIdV1(reviewedOperation.parent.actionId)
-    || contributedActionSettingsId !== null && action.definition.changesAccount !== true
+    || contributedActionSettingsId !== null && !pluginActionDeclarationAlwaysNeedsAccountOwner(action.definition)
       && hasOwnWorkflowStepSecretsV1(params.approvalContext, contributedActionSettingsId);
   // Comments, reviews and merges go out with the hosting account this Action's plugin signs in with.
   const reachesHostingService = (contributes.scmHostingProviders ?? []).some(provider => provider.pluginId === pluginId);
@@ -650,6 +650,7 @@ export async function executeContributedAction(params: Readonly<{
   const accountChangeRefusal = chosenByAccount ? null
     : actsAtHostingService ? readHostingAccountRefusalV1(params.approvalContext)
     : pluginActionDeclarationChangesAccountForInput(action.definition, params.input)
+      || pluginActionDeclarationReadsAccountContentForInput(action.definition, params.input)
       || readsAtHostingService && await readsBeyondSessionRepository(params.approvalContext, params.input) ? readAccountChangeRefusalV1(params.approvalContext) : null;
   if (accountChangeRefusal) {
     return { matched: true, result: actionHandlerNotStartedFailure(accountChangeRefusal.errorCode, accountChangeRefusal.error) };

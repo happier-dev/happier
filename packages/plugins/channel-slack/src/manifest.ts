@@ -153,6 +153,7 @@ function createSlackPlugin() {
         run: observeSlackWebhook,
       },
       [SLACK_AUTOMATION_MESSAGE_SETUP_ACTION_ID]: {
+        readsAccountContent: true,
         title: { key: 'plugins.channelSlack.text.watchASlackConversationForWorkflows', fallback: 'Watch a Slack conversation for Workflows' }, surfaces: ['ui', 'plugin', 'agent', 'mcp', 'cli'],
         dangerLevel: 'safe',
         readOnly: true, returnsContent: 'none' as const,
@@ -168,6 +169,7 @@ function createSlackPlugin() {
       },
       [CONVERSATION_NOTIFICATION_DELIVERY_ACTION_ID_V1]: notifications.action,
       [SLACK_CHANNEL_ACTION_IDS.notificationSetup]: {
+        readsAccountContent: true,
         title: { key: 'plugins.channel.slack.actions.notifications.setup', fallback: 'Choose Slack notification destination' },
         surfaces: roles.notificationDestinationSetup.declaration.surfaces,
         dangerLevel: roles.notificationDestinationSetup.declaration.dangerLevel,
@@ -187,6 +189,7 @@ function createSlackPlugin() {
         hostAccess: webAccess, connectedAccountPurposeBindings: credentialBindings, run: fetchSlackAttachments,
       },
       [SLACK_CHANNEL_ACTION_IDS.setup]: {
+        readsAccountContent: true,
         title: { key: 'plugins.channel.slack.actions.slack.prepare-bot', fallback: 'Set up Slack Channels' }, description: 'Verify the selected Slack bot for Socket Mode or the Events API.',
         surfaces: roles.setup.declaration.surfaces, dangerLevel: roles.setup.declaration.dangerLevel,
         inputSchema: SLACK_SETUP_INPUT_PROTOCOL_SCHEMA.jsonSchema, resultSchema: roles.setup.declaration.resultSchema.jsonSchema,
@@ -197,18 +200,21 @@ function createSlackPlugin() {
         run: setupSlackChannels,
       },
       [SLACK_CHANNEL_ACTION_IDS.connectionTest]: {
+        readsAccountContent: true,
         title: { key: 'plugins.channel.slack.actions.slack.inspect-connection', fallback: 'Test Slack connection' }, description: 'Verify the current Slack bot and its configured transport.',
         surfaces: roles.connectionTest.declaration.surfaces, dangerLevel: roles.connectionTest.declaration.dangerLevel,
         inputSchema: roles.connectionTest.declaration.input.schema.jsonSchema, resultSchema: roles.connectionTest.declaration.resultSchema.jsonSchema,
         hostAccess: socketAccess, connectedAccountPurposeBindings: credentialBindings, run: testSlackConnection,
       },
       [SLACK_CHANNEL_ACTION_IDS.endpointResolve]: {
+        readsAccountContent: true,
         title: { key: 'plugins.channel.slack.actions.slack.choose-channel', fallback: 'Resolve Slack conversation' }, description: 'Resolve a channel ID or workspace-qualified Channel thread ID.',
         surfaces: roles.endpointResolve.declaration.surfaces, dangerLevel: roles.endpointResolve.declaration.dangerLevel,
         inputSchema: roles.endpointResolve.declaration.input.schema.jsonSchema, resultSchema: roles.endpointResolve.declaration.resultSchema.jsonSchema,
         hostAccess: webAccess, connectedAccountPurposeBindings: credentialBindings, run: resolveSlackEndpoint,
       },
       [SLACK_CHANNEL_ACTION_IDS.principalResolve]: {
+        readsAccountContent: true,
         title: { key: 'plugins.channel.slack.actions.slack.resolve-user', fallback: 'Resolve Slack user' }, description: 'Resolve an exact Slack user ID through the authenticated workspace API.',
         surfaces: roles.principalResolve.declaration.surfaces, dangerLevel: roles.principalResolve.declaration.dangerLevel,
         inputSchema: roles.principalResolve.declaration.input.schema.jsonSchema, resultSchema: roles.principalResolve.declaration.resultSchema.jsonSchema,

@@ -190,7 +190,7 @@ const zonesResult = object({ kind: literal('ready'), zones: array(object({ zoneI
   dnsRecordAction: PluginContributionIdentityV1Schema }, closed);
 
 export const dnsActions = {
-  'zones-read': { ...common, title: { key: 'plugins.dnsRoute53.text.readHostedZones', fallback: 'Read Route 53 hosted zones' },
+  'zones-read': { ...common, readsAccountContent: true, title: { key: 'plugins.dnsRoute53.text.readHostedZones', fallback: 'Read Route 53 hosted zones' },
     description: 'List the public hosted zones the selected AWS access key can see.',
     dangerLevel: 'safe', readOnly: true, returnsContent: 'none',
     inputSchema: zonesInput, resultSchema: zonesResult,

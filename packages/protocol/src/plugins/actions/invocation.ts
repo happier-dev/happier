@@ -5,7 +5,8 @@ import type { PluginSourceCustodyV1 } from '../runtime/sourceCustody.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { evaluateInputPredicate } from '../../inputs/inputPredicates.js';
 import { pluginActionDeclarationIsReadOnlyForInput } from './readOnly.js';
-export { pluginActionDeclarationChangesAccountForInput, pluginActionDeclarationIsReadOnlyForInput } from './readOnly.js';
+export { pluginActionDeclarationAlwaysNeedsAccountOwner, pluginActionDeclarationChangesAccountForInput, pluginActionDeclarationIsReadOnlyForInput,
+  pluginActionDeclarationReadsAccountContentForInput } from './readOnly.js';
 import { AgentRuntimeJsonValueV1Schema } from '../../runtime/agentSessionV1.js';
 import { createCanonicalJsonSigningInput } from '../../crypto/canonicalJson.js';
 import { computeCanonicalDomainSeparatedHexDigest } from '../../crypto/canonicalDigest.js';

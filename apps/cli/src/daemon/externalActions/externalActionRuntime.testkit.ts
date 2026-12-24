@@ -42,6 +42,7 @@ export function createExternalActionRuntime(
     approvalScope?: PluginActionContributionV2['approvalScope'];
     readOnly?: true;
     changesAccount?: PluginActionContributionV2['changesAccount'];
+    readsAccountContent?: PluginActionContributionV2['readsAccountContent'];
     resolveEnvironmentApprovalScope?: Parameters<typeof buildTargetActionInvocationRegistry>[0]['resolveEnvironmentApprovalScope'];
     secretInputPaths?: readonly string[];
     onInput?: (input: JsonValue) => void;
@@ -92,6 +93,7 @@ export function createExternalActionRuntime(
           dangerLevel,
           ...(actionOptions.readOnly ? { readOnly: true } : {}),
           ...(actionOptions.changesAccount === undefined ? {} : { changesAccount: actionOptions.changesAccount }),
+          ...(actionOptions.readsAccountContent === undefined ? {} : { readsAccountContent: actionOptions.readsAccountContent }),
           ...(actionOptions.operation ? { operation: actionOptions.operation } : {}),
           ...(actionOptions.sessionTarget ? { sessionTarget: actionOptions.sessionTarget } : {}),
           ...(actionOptions.placementBindings === undefined ? {} : { placementBindings: actionOptions.placementBindings }),

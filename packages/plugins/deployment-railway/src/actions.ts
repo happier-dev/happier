@@ -46,13 +46,14 @@ type Runner<T> = (input: T, context: PluginAccountActionContext) => Promise<Json
 type AccountAction = PluginActionDefinition<Extract<PluginActionDeclaration, { execution: { target: 'account' } }>>;
 
 function action<T>(title: PluginLocalizedStringV2, description: string, fields: Record<string, PluginJsonSchema>, resultSchema: PluginJsonSchema,
-  run: Runner<T>, options: { fields?: NonNullable<AccountAction['inputHints']>['fields']; write?: true; optional?: string[] } = {}): AccountAction {
+  run: Runner<T>, options: { fields?: NonNullable<AccountAction['inputHints']>['fields']; write?: true; lists?: true; optional?: string[] } = {}): AccountAction {
   return {
     ...common, title, description, resultSchema, readOnly: !options.write,
     ...(options.write ? {} : { returnsContent: 'none' as const }),
     dangerLevel: options.write ? 'writesRemote' as const : 'safe' as const,
     // Its one write creates a billed database.
     ...(options.write ? { changesAccount: true as const, confirmation: { title } } : {}),
+    ...(options.lists ? { readsAccountContent: true as const } : {}),
     ...(options.fields ? { inputHints: { fields: options.fields } } : {}),
     inputSchema: deploymentTargetRoleWithNativeSelectorV1(closed({ ...fields, ...base.properties },
       [...(base.required ?? []), ...Object.keys(fields).filter(key => !options.optional?.includes(key) && !base.required?.includes(key))]), nativeSelectorSchema),
@@ -141,7 +142,7 @@ export function engineActions(engine: Engine): Record<string, AccountAction> {
         const page = await railway(context).project.readEnvironmentServicesPage(input.providerAccountId, input.railwayEnvironmentId,
           input.cursor ?? null, engines[engine].template).catch(readFailure);
         return { databases: page.choices, ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}) };
-      }, { fields: fields.slice(0, 3), optional: ['cursor'] }),
+      }, { fields: fields.slice(0, 3), optional: ['cursor'], lists: true }),
     [ids.provision]: action<SelectionInput>(name('create', `Create Railway ${label} database`),
       `Provision a ${label} database service in the reviewed Railway project and environment.`, scope, provisionResult,
       (input, context) => provision(engine, coordinates(input), context), { write: true, fields: fields.slice(0, 3) }),
@@ -166,7 +167,7 @@ export function engineActions(engine: Engine): Record<string, AccountAction> {
       }), context)),
     [ids.options]: {
       ...common, title: name('options', `List Railway ${label} picker options`),
-      description: `List choices for one ${label} setup field within the selected Railway workspace, project or environment.`, readOnly: true, returnsContent: 'none' as const, dangerLevel: 'safe' as const,
+      description: `List choices for one ${label} setup field within the selected Railway workspace, project or environment.`, readOnly: true, readsAccountContent: true, returnsContent: 'none' as const, dangerLevel: 'safe' as const,
       inputSchema: closed({ credentialRef: base.properties!.credentialRef!, credentialPrincipal: base.properties!.credentialPrincipal!,
         fieldPath: status('workspaceId', 'providerAccountId', 'railwayEnvironmentId', 'serviceId'), ...scope, cursor: text, query: { type: 'string' } },
       ['credentialRef', 'credentialPrincipal', 'fieldPath']),

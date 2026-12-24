@@ -18,6 +18,8 @@ import { listSites, listSitesInput, readSite, readSiteAndPlacement, removeSite, 
 const surfaces = ['ui', 'agent', 'mcp', 'cli', 'plugin'] as const;
 export const global = { surfaces, scopes: ['global'] as const, placementBindings: [] };
 export const safe = { ...global, dangerLevel: 'safe' as const, readOnly: true, returnsContent: 'none' as const };
+// The whole list is the Account's; a named website is what the asking Session works on.
+const withoutSite = { op: 'not' as const, predicate: { op: 'truthy' as const, path: 'siteId' } };
 export const gscBindings = [{ path: 'connectedAccount', purpose: GSC_PURPOSE }];
 export const gscNetwork = 'gsc-api';
 const execution = { target: 'account', account: { artifactId: 'account-runtime', exportName: 'activateAccount' } } as const;
@@ -125,7 +127,7 @@ const actions = {
                 signal, machineId: placement?.placement.kind === 'machine' ? placement.placement.machineId : site.homeMachineId,
             }) as Promise<AuditResult>;
         } },
-    [ids.keywordsList]: { ...safe, title: { key: 'bundledPlugins.seo.text.listReusableKeywords', fallback: 'List reusable keywords' }, inputSchema: listKeywordsInput,
+    [ids.keywordsList]: { ...safe, readsAccountContent: withoutSite, title: { key: 'bundledPlugins.seo.text.listReusableKeywords', fallback: 'List reusable keywords' }, inputSchema: listKeywordsInput,
         execution: invokingUiExecution,
         tool: { name: 'seo_keywords_list' }, cli: { path: ['seo', 'keywords', 'list'] },
         async run(input: ReturnType<typeof listKeywordsInput.parse>, context: PluginAccountActionContext) {
@@ -141,7 +143,7 @@ const actions = {
         tool: { name: 'seo_keywords_save' }, cli: { path: ['seo', 'keywords', 'save'] },
         confirmationWhen: { presentUserUi: false },
         confirmation: { title: { key: 'bundledPlugins.seo.text.saveKeywordList', fallback: 'Save keyword list' }, body: { key: 'bundledPlugins.seo.text.saveReusableKeywordsAndAnySelectedSite', fallback: 'Save reusable keywords and any selected site mappings to your Account.' } }, run: saveKeywords },
-    [ids.sitesList]: { ...safe, title: { key: 'bundledPlugins.seo.text.listSeoSites', fallback: 'List SEO sites' }, inputSchema: listSitesInput,
+    [ids.sitesList]: { ...safe, readsAccountContent: withoutSite, title: { key: 'bundledPlugins.seo.text.listSeoSites', fallback: 'List SEO sites' }, inputSchema: listSitesInput,
         execution: invokingUiExecution,
         run: listSites },
     [ids.siteMove]: { ...global, title: { key: 'bundledPlugins.seo.text.moveAnSeoSite', fallback: 'Move an SEO site' }, dangerLevel: 'writesRemote' as const, changesAccount: true,

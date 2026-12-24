@@ -13,6 +13,7 @@ function action(operation: Operation, name: string, description: string, readOnl
     inputHints: dataActionInputHints[operation],
     dangerLevel: readOnly ? 'safe' as const : operation === 'branches-delete' || operation === 'projects-delete' ? 'destructive' as const : operation === 'connections-save' ? 'writesLocal' as const : 'writesRemote' as const,
     ...(readOnly ? {} : { changesAccount: true as const }),
+    ...(operation === 'projects-list' || operation === 'provision-options' ? { readsAccountContent: true as const } : {}),
     hostAccess: ['supabase-api', 'deploy-manage'],
     connectedAccountPurposeBindings: [{ path: 'credentialRef', purpose: 'deploy-manage' }],
     ...(readOnly ? { returnsContent: 'none' as const } : { confirmation: { title } }),

@@ -66,7 +66,7 @@ async function options(input: OptionsInput, context: RailwayAccountIo,
 }
 
 export const optionsAction: PluginActionDefinition<Extract<PluginActionDeclaration, { execution: { target: 'account' } }>> = {
-  ...railwayAccountAction, title: { key: 'plugins.deployRailway.text.readRailwayTargetOptions', fallback: 'Read Railway target options' }, dangerLevel: 'safe', readOnly: true, returnsContent: 'none',
+  ...railwayAccountAction, title: { key: 'plugins.deployRailway.text.readRailwayTargetOptions', fallback: 'Read Railway target options' }, dangerLevel: 'safe', readOnly: true, readsAccountContent: true, returnsContent: 'none',
   inputSchema: { type: 'object', additionalProperties: false, properties: { credentialRef: base.credentialRef!,
     credentialPrincipal: base.credentialPrincipal!, fieldPath: { type: 'string', enum: [...paths] },
     providerAccountId: id, railwayEnvironmentId: id, creating: { type: 'boolean', const: true },

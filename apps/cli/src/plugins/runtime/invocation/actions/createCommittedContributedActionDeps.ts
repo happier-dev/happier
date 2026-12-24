@@ -73,6 +73,8 @@ function projectDefinition(definition: ResolvedActionDefinition, identity: NonNu
     ...(definition.execution === undefined ? {} : { execution: definition.execution }),
     ...(execution.success ? { executionPlacement: resolvePluginActionExecutionPlacementV2(execution.data) } : {}),
     ...(definition.sideEffectClass === undefined ? {} : { sideEffectClass: definition.sideEffectClass }),
+    ...(definition.changesAccount === undefined ? {} : { changesAccount: definition.changesAccount }),
+    ...(definition.readsAccountContent === undefined ? {} : { readsAccountContent: definition.readsAccountContent }),
     ...(definition.returnsContent === undefined ? {} : { returnsContent: definition.returnsContent }),
     ...(definition.operation === undefined ? {} : { operation: definition.operation }),
   } satisfies ActionDefinitionV1;
