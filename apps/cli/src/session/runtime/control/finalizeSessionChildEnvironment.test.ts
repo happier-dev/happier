@@ -17,6 +17,7 @@ describe('finalizeSessionChildEnvironment', () => {
       HAPPIER_STACK_TOOL_TRACE: '1',
       HAPPIER_STACK_TOOL_TRACE_DIR: '/work/traces',
       HAPPIER_STACK_TOOL_TRACE_FILE: '/work/traces/session.jsonl',
+      HAPPIER_STACK_QA_CLI_COMPILE_CACHE_DIR: '/work/cache/qa-node-compile-cache-1001',
     };
     const output = finalizeSessionChildEnvironment({
       environment,
@@ -30,6 +31,7 @@ describe('finalizeSessionChildEnvironment', () => {
       HAPPIER_STACK_TOOL_TRACE: '1',
       HAPPIER_STACK_TOOL_TRACE_DIR: '/work/traces',
       HAPPIER_STACK_TOOL_TRACE_FILE: '/work/traces/session.jsonl',
+      HAPPIER_STACK_QA_CLI_COMPILE_CACHE_DIR: '/work/cache/qa-node-compile-cache-1001',
       ...(stackProcessKind ? { HAPPIER_STACK_PROCESS_KIND: stackProcessKind, HAPPIER_LOG_LEVEL: 'debug' } : {}),
     });
     expect(environment.HAPPIER_STACK_REPO_DIR).toBe('/work/daemon-checkout');

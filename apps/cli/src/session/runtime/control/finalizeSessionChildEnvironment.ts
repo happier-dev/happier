@@ -13,6 +13,8 @@ export const LEGACY_CGROUP_SELF_MIGRATION_ENV_KEY = 'HAPPIER_DAEMON_SPAWN_SELF_M
 // Tool tracing is documented in docs/tool-normalization.md; rescue sessions
 // retain their priority adjustment through applyStackSessionPriority.
 const SESSION_STACK_ENV_KEYS = new Set([
+  // Named identities share one compile cache per user; without it each identity Home fills its own.
+  'HAPPIER_STACK_QA_CLI_COMPILE_CACHE_DIR',
   'HAPPIER_STACK_RESCUE',
   'HAPPIER_STACK_TOOL_TRACE',
   'HAPPIER_STACK_TOOL_TRACE_DIR',
