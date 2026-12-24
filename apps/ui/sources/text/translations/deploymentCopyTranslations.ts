@@ -18,6 +18,13 @@ export type DeploymentCopyTranslations = Readonly<{
   reviewDataOmit: (params: { name: string }) => string;
   restoreSkipped: (params: { names: string }) => string;
   restoreSourceChanged: string;
+  /** The copy exists; each step below says what happens to its data. */
+  restoreStarted: string;
+  restoreStarting: (params: { names: string }) => string;
+  restoreFrom: (params: { name: string; time: string }) => string;
+  restoreDone: string;
+  /** A folder backup can’t fill a copy, so the copy says that this service starts empty. */
+  folderStartsEmpty: (params: { name: string }) => string;
   openSourceEnvironment: string;
   hostBindNotIsolated: (params: { service: string }) => string;
   variableHostFolder: (params: { service: string; setting: string }) => string;
@@ -69,6 +76,11 @@ export const deploymentCopyTranslations = {
     reviewDataOmit: ({ name }) => `Leave ${name} unattached.`,
     restoreSkipped: ({ names }) => `Restore skipped for ${names}.`,
     restoreSourceChanged: "The source environment changed. Open it to start a new Duplicate review.",
+    restoreStarted: "The copy is created. Keep this page open while its data is restored; the app starts when you deploy it.",
+    restoreStarting: ({ names }) => `Starting ${names}`,
+    restoreFrom: ({ name, time }) => `${name} · backup from ${time}`,
+    restoreDone: "Data restored. Nothing else runs yet: open the environment and deploy it.",
+    folderStartsEmpty: ({ name }) => `${name} starts empty. A copy takes database dumps only, not backed-up folders.`,
     openSourceEnvironment: "Open source environment",
     volumeNotIsolated: ({ volume }) => `Compose volume ${volume} would be shared with the source. Create a new Environment with a Compose file that uses its own volume.`,
     hostBindNotIsolated: ({ service }) => `Service ${service} uses a host folder. Create a new Environment with a Compose file that uses its own volume.`,

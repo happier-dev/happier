@@ -669,7 +669,6 @@ describe('Environment draft Machine Home', () => {
   it.each(['the person picks', 'the newest is already chosen'] as const)('creates a copy with one verified PostgreSQL backup when %s', async choice => {
     const latest = choice === 'the newest is already chosen';
     const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
-    const { SectionActionButton } = await import('@/components/ui/lists/SectionActionButton');
     const { createDeploymentEnvironmentDetailV1, createDeploymentTargetLinkHeaderV1 } = await import('@happier-dev/deployments/testing/v1');
     const { DeploymentBackupConfigurationV1Schema } = await import('@happier-dev/deployments/contracts/v1');
     const { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 } = await import('@happier-dev/deployment-protocol/v1');
@@ -687,7 +686,8 @@ describe('Environment draft Machine Home', () => {
       controllerMachineId: 'runtime', projectSourceId: 'source-app' }, targetLinks: [{ targetLink: link, content: base.targetLinks[0]!.content }],
       content: { ...base.content, backup: DeploymentBackupConfigurationV1Schema.parse({ configRevision: 1,
         destinationRef: { pluginId: 'happier.backup-local', localId: 'local' }, occurrenceId: 'local', config: { path: '/source' },
-        sources: [{ kind: 'dump', sourceId: 'db', service: 'db', consistency: 'logical' }], credentialBindings: [],
+        sources: [{ kind: 'dump', sourceId: 'db', service: 'db', consistency: 'logical' },
+          { kind: 'volume', sourceId: 'uploads', service: 'files', volume: 'uploads', consistency: 'stopDuringCopy' }], credentialBindings: [],
         ownership: { environmentId, prefix: 'source' }, retention: { kind: 'keepEverything' } }),
         template: { templateRef: { sourceId: 'apps', itemId: 'pg', version: '17', ref: { kind: 'version', version: '17' } },
           definition: { kind: 'stored', contentRevision: 1, composeDigest: `sha256:${'a'.repeat(64)}` }, services: ['db'],
@@ -695,6 +695,8 @@ describe('Environment draft Machine Home', () => {
     const snapshotId = 'c'.repeat(64);
     let authored: unknown;
     let inventoryReads = 0;
+    let listBackups = () => {};
+    const backupsListed = new Promise<void>(resolve => { listBackups = resolve; });
     let copies = 0;
     let deploys = 0;
     const onSaved = vi.fn();
@@ -711,14 +713,15 @@ describe('Environment draft Machine Home', () => {
         contentArtifactId: artifact.artifactId, contentHeaderVersion: artifact.revision.headerVersion, contentBodyVersion: artifact.revision.bodyVersion };
       const copiedLink = createDeploymentTargetLinkHeaderV1({ id: copiedEnvironment.runtimeTargetLinkId, environmentId: copiedEnvironment.id,
         state: 'configured', activeDeploymentId: undefined,
-        machines: ['runtime'], members: [{ machineId: 'runtime', installationId: 'runtime-installation', state: 'active' }] });
+        machines: ['runtime'], members: [{ machineId: 'runtime', installationId: 'runtime-installation', state: 'joining' }] });
       homes.answer(serverId, `GET /v1/deployments/environments/${copiedEnvironment.id}`, { body: {
         ok: true, environment: copiedEnvironment, targetLinks: [copiedLink], secretScope: detail.secretScope,
       } });
       await answerExternalActionAccountForHome(homes, serverId, { machineId: 'runtime', installationId: 'runtime-installation',
-        actionId: 'deployments.backups.inventory', tokenEpoch: 0, execute: raw => {
+        actionId: 'deployments.backups.inventory', tokenEpoch: 0, execute: async raw => {
           expect(raw).toMatchObject({ environmentId, targetLinkId: link.id, deploymentId: 'source-deploy', configRevision: 1 });
           inventoryReads++;
+          if (latest) await backupsListed;
           return DeploymentBackupInventoryResultV1Schema.parse({ kind: 'inventory', environmentId, configRevision: 1,
             repositoryId: 'a'.repeat(64), snapshots: [{ source: { sourceId: 'db', kind: 'dump' }, snapshot: { snapshotId: 'e'.repeat(64),
               treeId: 'd'.repeat(64), hostname: 'source', time: '2026-11-08T10:00:00Z', paths: ['dump'], tags: [] },
@@ -751,10 +754,11 @@ describe('Environment draft Machine Home', () => {
         actionId: 'deployments.templates.instantiate', tokenEpoch: 0, execute: input => {
           expect(input).toMatchObject({ environment: { environmentId: copiedEnvironment.id, expectedRevision: copiedEnvironment.revision },
             destination: { kind: 'copiedDefinition', services: ['db'], source: { environmentId, expectedRevision: detail.environment.revision } } });
-          return { errorCode: 'source_changed' };
-        }, failure: () => ({ error: 'source_changed', errorCode: 'source_changed' }) });
+          return latest ? { kind: 'reattached', environmentId: copiedEnvironment.id, revision: copiedEnvironment.revision, targetLinkId: copiedLink.id }
+            : { errorCode: 'source_changed' };
+        }, failure: () => latest ? null : ({ error: 'source_changed', errorCode: 'source_changed' }) });
       await answerExternalActionAccountForHome(homes, serverId, { machineId: 'runtime', installationId: 'runtime-installation',
-        actionId: 'deployments.deploy', tokenEpoch: 0, execute: () => {
+        actionId: 'deployments.deploy', tokenEpoch: 0, deploymentSource: { id: 'source-app', revision: 1 }, execute: () => {
           deploys++;
           return null;
         }, failure: () => ({ error: 'deployment_conflict', errorCode: 'deployment_conflict' }) });
@@ -763,6 +767,12 @@ describe('Environment draft Machine Home', () => {
         onApprovalRequested={() => {}} onSaved={onSaved} onDiscard={() => {}} />);
       try {
         const id = 'project-deployments.draft.copy.native:db';
+        // A copy reviewed before the newest backup is known would start without its data.
+        if (latest) {
+          await waitForHomeGovernance(() => expect(inventoryReads).toBe(1));
+          expect(screen.findAllByType(PageHeader)[0]!.props.primaryAction.disabled).toBe(true);
+          listBackups();
+        }
         if (!latest) {
           expect(inventoryReads).toBe(0);
           expect(screen.findByTestId(`${id}.choose`)).not.toBeNull();
@@ -771,6 +781,7 @@ describe('Environment draft Machine Home', () => {
         const capture = () => screen.findAllByType(DropdownMenu).find(node => node.props.testID === `${id}.capture`);
         await waitForHomeGovernance(() => expect(capture()).toBeDefined());
         expect(inventoryReads).toBe(1);
+        expect(screen.getTextContent()).toContain('files starts empty.');
         if (latest) await waitForHomeGovernance(() => expect(capture()!.props.selectedId).toBe(snapshotId));
         else await act(async () => capture()!.props.onSelect(snapshotId));
         await act(async () => screen.findAllByType(PageHeader)[0]!.props.primaryAction.onPress());
@@ -780,25 +791,31 @@ describe('Environment draft Machine Home', () => {
         expect(copies).toBe(0);
         await act(async () => screen.findAllByType(PageHeader)[0]!.props.primaryAction.onPress());
         const restore = 'project-deployments.draft.copy.restore';
-        await waitForHomeGovernance(() => expect(screen.findAllByType(SectionActionButton)
-          .find(button => button.props.testID === `${restore}.provision`)?.props.disabled, screen.getTextContent()).toBe(false));
+        if (latest) {
+          // Create copy already said yes: its database starts by itself, and only a failure waits for the person.
+          await waitForHomeGovernance(() => expect(screen.findByTestId(`${restore}.retry`), screen.getTextContent()).not.toBeNull());
+          await screen.pressByTestIdAsync(`${restore}.failed-details-toggle`);
+          expect(screen.getTextContent()).toContain('deployment_conflict');
+          expect(deploys).toBe(1);
+          await screen.pressByTestIdAsync(`${restore}.retry`);
+          await waitForHomeGovernance(() => expect(deploys).toBe(2));
+          expect(copies).toBe(1);
+          return;
+        }
+        await waitForHomeGovernance(() => expect(screen.findByTestId(`${restore}.openSource`), screen.getTextContent()).not.toBeNull());
         expect(copies).toBe(1);
-        expect(deploys).toBe(0);
-        expect(screen.findByTestId(`${restore}.open`)).not.toBeNull();
-        await screen.pressByTestIdAsync(`${restore}.provision`);
-        await waitForHomeGovernance(() => expect(screen.findByTestId(`${restore}.openSource`)).not.toBeNull());
         expect(screen.getTextContent()).toContain('The source environment changed.');
-        expect(screen.findByTestId(`${restore}.provision`)).toBeNull();
+        expect(screen.findByTestId(`${restore}.retry`)).toBeNull();
         expect(deploys).toBe(0);
         await screen.pressByTestIdAsync(`${restore}.openSource`);
         expect(onSaved).toHaveBeenLastCalledWith(environmentId, { projectSourceId: 'source-app' });
-        await screen.pressByTestIdAsync(`${restore}.open`);
+        await act(async () => screen.findAllByType(PageHeader)[0]!.props.primaryAction.onPress());
         expect(onSaved).toHaveBeenCalledWith('copied-environment', { projectSourceId: 'source-app' });
       } finally { await screen.unmount(); }
     } finally { standardCleanup(); account.dispose(); storage.setState(previous); }
   });
 
-  it.each(['partial', 'confirmed', 'refused', 'cancelled', 'pinned-volume', 'host-bind', 'host-variable', 'repository'] as const)('settles a reviewed copy (%s)', async outcome => {
+  it.each(['partial', 'confirmed', 'refused', 'pinned-volume', 'host-bind', 'host-variable', 'repository'] as const)('settles a reviewed copy (%s)', async outcome => {
     const { ActionConfirmationReviewFacts } = await import('@/components/approvals/ActionConfirmationReview');
     const { createDeploymentEnvironmentDetailV1, createDeploymentTargetLinkHeaderV1 } = await import('@happier-dev/deployments/testing/v1');
     const { createDeploymentSecretVariableBindingV1 } = await import('@happier-dev/deployment-protocol/testing/v1');
@@ -906,27 +923,14 @@ describe('Environment draft Machine Home', () => {
       // PAGE-ACCEPT-176 R12-D6: the Review replaces the form; the form stays mounted (Back returns to it) but is not shown.
       const formStyle = screen.findByTestId('project-deployments.draft.form')?.props.style;
       expect([formStyle].flat(4).some((style: unknown) => (style as { display?: string } | null)?.display === 'none')).toBe(true);
-      const reviewTitle = header().props.primaryAction.title;
+      expect(header().props.primaryAction.title).toBe('Create copy');
       await act(async () => header().props.primaryAction.onPress());
       if (outcome !== 'partial') {
-        await waitForHomeGovernance(async () => { await act(async () => {});
-          expect(screen.findAllByType(ActionConfirmationReviewFacts)[0]?.props.preview).toMatchObject({ summary: 'Set the copied bindings' }); });
-        expect(creates).toBe(0);
-        expect(saved).toEqual([]);
-        if (outcome === 'cancelled') {
-          await act(async () => header().props.cancelAction.onPress());
-          await waitForHomeGovernance(() => expect(screen.findAllByType(ActionConfirmationReviewFacts)).toHaveLength(0));
-          expect(header().props.primaryAction.loading).toBe(false);
-          expect(creates).toBe(0);
-          await screen.unmount();
-          return;
-        }
-        // The review and its confirmation both say what the press does: Create copy (R13-D8), as Create does.
-        expect(header().props.primaryAction.title).toBe(reviewTitle);
-        await act(async () => header().props.primaryAction.onPress());
+        // The review was the question: Create copy answers it, and no second one with the Action's raw input follows.
         if (outcome === 'confirmed' || outcome === 'host-variable' || outcome === 'repository') {
           await waitForHomeGovernance(() => expect(saved).toEqual([['copied-environment', { projectSourceId: 'source-app' }]]));
           expect(creates).toBe(1);
+          expect(screen.findAllByType(ActionConfirmationReviewFacts)).toHaveLength(0);
         } else {
           await waitForHomeGovernance(() => expect(screen.findByTestId('project-deployments.draft.refused')).not.toBeNull());
           await screen.pressByTestIdAsync('project-deployments.draft.refused.details');
