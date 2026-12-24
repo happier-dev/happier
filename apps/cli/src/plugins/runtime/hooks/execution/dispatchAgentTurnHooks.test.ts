@@ -787,9 +787,17 @@ describe('agent turn hook dispatch bridge', () => {
       timestampMs: 1,
     };
 
+    // Only a declared hook makes the host load its plugin, which is what fails here.
+    const manifest = normalizePluginManifestV2({
+      schemaVersion: 2, id: 'slow.plugin', version: '1.0.0', displayName: 'Slow',
+      engines: { happier: '^1.0.0' }, runtime: { apiVersion: 1 }, entrypoints: { daemon: './daemon.mjs' },
+      contributes: { hooks: [{ id: 'request', on: 'agent.request.before', category: 'augmentation', scope: 'agent', executionKind: 'augment' }] },
+    });
+
     try {
       await expect(transformAgentRequestThroughRuntimeRegistry({
         hookHandlersByHookId: new Map(),
+        contributes: { activationTargets: [{ ...createAgentRequestRegistration(), manifest }] },
         activateContributionsOnDemand: async () => {
           throw hostileFailure;
         },
