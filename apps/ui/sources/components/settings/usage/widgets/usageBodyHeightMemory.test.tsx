@@ -64,6 +64,17 @@ describe('the Usage body height memory (sweep 1110 N3)', () => {
     expect(drawn.getCurrent()!.style).toBeUndefined();
   });
 
+  it('remembers a body whose facts land at the height its reading shape already had', async () => {
+    // No layout event follows when nothing changes size: Daily use at 390 was never remembered and opened 280 px too tall.
+    const body = await renderHook(({ facts }: { facts: boolean }) => useUsageBodyHeightMemory('home:daily', { facts, settled: facts }),
+      { initialProps: { facts: false } });
+    await act(async () => { body.getCurrent()!.onLayout(layout(184)); });
+    const remembered = () => renderHook(() => useUsageBodyRememberedHeight('home:daily'));
+    expect((await remembered()).getCurrent()).toBeNull();
+    await body.rerender({ facts: true });
+    expect((await remembered()).getCurrent()).toBe(184);
+  });
+
   it('does not hold the room Limits drew before a plan was connected', async () => {
     // Overview jumped 117 px: "No plans connected" is taller than the meters, and its room was held for them.
     const profile = storage.getState().profile;

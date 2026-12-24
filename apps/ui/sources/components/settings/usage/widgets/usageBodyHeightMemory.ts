@@ -86,14 +86,21 @@ export function useUsageBodyHeightMemory(occurrence: string, state: Readonly<{ f
     return { height, style };
   }, [key, facts, settled]);
   const written = React.useRef<Readonly<{ key: string; height: number | null }>>({ key, height: remembered.height });
-  const onLayout = React.useCallback((event: LayoutChangeEvent) => {
+  const drawn = React.useRef(0);
+  const remember = React.useCallback(() => {
     // A disclosure the person opened is closed again on the next visit: that height is not the room to hold.
     if (!facts || opened !== undefined && opened.current > 0) return;
-    const height = Math.ceil(event.nativeEvent.layout.height);
+    const height = drawn.current;
     if (!(height > 0) || written.current.key === key && written.current.height === height) return;
     written.current = { key, height };
     getPersistenceStorage().set(key, String(height));
   }, [facts, key, opened]);
+  // Facts that land at the height the reading shape already had change no size, so no layout event follows them.
+  React.useEffect(remember, [remember]);
+  const onLayout = React.useCallback((event: LayoutChangeEvent) => {
+    drawn.current = Math.ceil(event.nativeEvent.layout.height);
+    remember();
+  }, [remember]);
   return { style: remembered.style, onLayout };
 }
 
