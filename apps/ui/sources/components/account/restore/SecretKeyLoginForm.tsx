@@ -168,7 +168,7 @@ const SecretKeyLoginFormBody = React.memo(function SecretKeyLoginFormBody(props:
             });
             const authenticated = await authGetTokenAtEndpoint({
                 ...(verifiedServerFeaturesSnapshot ? { verifiedServerFeaturesSnapshot } : {}),
-                ...target, secret: input.secret, locator: input.locator, proofSuite: 'discover', acceptsHomeWithoutAddress: true,
+                ...target, secret: input.secret, locator: input.locator, proofSuite: 'discover',
                 signal: cancellation.signal, isCurrent,
                 // Restore never provisions: an unknown key comes back as account-not-found, and only the
                 // person's explicit "Create a new Account instead" resubmits through the sign-up path.

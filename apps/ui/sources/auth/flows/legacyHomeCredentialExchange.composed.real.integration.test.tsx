@@ -9,6 +9,9 @@ import {
   it,
   vi,
 } from 'vitest';
+import { randomUUID } from 'node:crypto';
+import { mkdir, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import nacl from 'tweetnacl';
 import * as privacyKit from 'privacy-kit';
 import { ACCOUNT_NOTICE_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
@@ -24,11 +27,19 @@ import {
 import { authRoutes } from '../../../../server/sources/app/api/routes/auth/authRoutes';
 import { featuresRoutes } from '../../../../server/sources/app/api/routes/features/featuresRoutes';
 import { accountRoutes } from '../../../../server/sources/app/api/routes/account/accountRoutes';
+import { machinesRoutes } from '../../../../server/sources/app/api/routes/machines/machinesRoutes';
 import { registerTeamRoutes } from '../../../../server/sources/app/teams/registerTeamRoutes';
 import { homeDomainActionPathForMethod } from '../../../../server/sources/app/api/routes/actions/homeDomainActionRoute';
+import { createInferredTailscaleAddress } from '../../../../server/sources/testkit/inferredTailscaleAddress';
 import { createAuthenticatedTestApp } from '../../../../server/sources/app/api/testkit/sqliteFastify';
 import type { Fastify as HomeApp } from '../../../../server/sources/app/api/types';
 import { db as homeDb } from '../../../../server/sources/storage/db';
+import { fetchAccountEncryptionCurrentnessFromServer } from '../../../../cli/src/api/client/accountEncryptionCurrentness';
+import { encodeBase64 as encodeCliBase64, encryptLegacy } from '../../../../cli/src/api/encryption';
+import { configuration as cliConfiguration } from '../../../../cli/src/configuration';
+import { upgradeOwnMachineContentRoot } from '../../../../cli/src/daemon/identity/upgradeMachineContentRoot';
+import { withConfiguredDaemonTestHome } from '../../../../cli/src/daemon/testkit/fakeDaemonLifecycle.testkit';
+import { readStoredCredentials, saveHttpHomeIdentityId } from '../../../../cli/src/persistence';
 
 installTokenStorageWebPlatformMocks();
 const { renderScreen } = await import('@/dev/testkit');
@@ -57,6 +68,8 @@ const { readHomeAdmission } = await import('@/sync/runtime/connectivity/homeAdmi
 const { ensureRecoveryAccountPqRecipientAtHome } = await import('./enrollCreatedAccountPq');
 const { exchangeLegacyHomeCredentialOnce } =
   await import('./legacyHomeCredentialExchange');
+const { fetchAccountEncryptionCurrentness } =
+  await import('@/sync/api/account/apiAccountEncryptionMode');
 const { captureLazyActionAccountContext } =
   await import('@/sync/ops/actions/actionAccountContext');
 
@@ -74,6 +87,8 @@ const integrationTimeout = 120_000;
 
 let database: LightSqliteHarness;
 let app: HomeApp;
+/** The same Home over a real socket, for the CLI. */
+let listeningUrl: string;
 let storage: ReturnType<typeof installLocalStorageMock> | undefined;
 let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
 let releasedTokenGenerator: Awaited<
@@ -107,7 +122,8 @@ beforeAll(async () => {
   featuresRoutes(app);
   accountRoutes(app);
   registerTeamRoutes(app, process.env);
-  await app.ready();
+  machinesRoutes(app);
+  listeningUrl = await app.listen({ host: '127.0.0.1', port: 0 });
   // The exact released 0.2 signer shape: `createToken(accountId)` without a provenance marker.
   releasedTokenGenerator = await privacyKit.createPersistentTokenGenerator({
     service: 'handy',
@@ -459,30 +475,150 @@ describe('one-time exchange of a released 0.2 Home credential (real Home routes)
     integrationTimeout,
   );
 
-  it(
-    'exchanges, signs up and signs in with the recovery key on a Home without a configured address',
-    async () => {
-      const home = await focusHome();
+  describe('a Home without a configured address', () => {
+    /** The person's saved Home: an address and an identity, no published description. */
+    async function focusHomeWithoutAddress() {
+      database.resetEnv({ HAPPIER_PUBLIC_SERVER_URL: '' });
+      const home = await adoptHomeProfile({ descriptor: { serverUrl: homeUrl, homeServerIdentityId: homeIdentity }, source: 'manual' });
+      await setActiveServerId(home.id, { scope: 'device' });
+      const { capabilities } = (await app.inject({ method: 'GET', url: '/v1/features' })).json();
+      expect(capabilities.server?.canonicalServerUrl).toBeUndefined();
+      return home;
+    }
+    const loseContentKey = (accountId: string) => homeDb.account.update({
+      where: { id: accountId }, data: { contentPublicKey: null, contentPublicKeySig: null },
+    });
+    const hasContentKey = async (accountId: string) => (await homeDb.account.findUniqueOrThrow({
+      where: { id: accountId }, select: { contentPublicKey: true } })).contentPublicKey !== null;
+
+    it('repairs, exchanges and renews an encrypted 0.2 Account in the App, then repairs and upgrades its computer', async () => {
+      const home = await focusHomeWithoutAddress();
+      const released = await seedReleasedAccount(home.id);
+      const { accountId } = released;
+      await admitStoredCredential();
+
+      // The App restores the content key a 0.2 Account may never have registered.
+      await loseContentKey(accountId);
+      await expect(fetchAccountEncryptionCurrentness(released.credentials)).resolves.toMatchObject({ mode: 'e2ee' });
+      expect(await hasContentKey(accountId)).toBe(true);
+
+      expect(await exchangeLegacyHomeCredentialOnce({ serverUrl: homeUrl, serverId: home.id }, released.credentials)).toBe(true);
+      const exchanged = await TokenStorage.getCredentialsForServerUrl(homeUrl, { serverId: home.id });
+      const renewed = await refreshStoredCredentialsForServer({ serverUrl: homeUrl, serverId: home.id, credentials: exchanged!, force: true });
+      expect(renewed!.token === exchanged!.token).toBe(false);
+      expect(parseTokenPayload(renewed!.token).sid === parseTokenPayload(exchanged!.token).sid).toBe(true);
+      expect(await ordinaryHomeStatus(home.id, renewed!)).toBe(200);
+
+      // The same Account's computer still holds its 0.2 sign-in, key and installation, and reaches the Home by its own address.
+      const machineId = randomUUID();
+      const installationKey = nacl.sign.keyPair();
+      const identity = { version: 1 as const, installationId: randomUUID(), createdAt: 1,
+        publicKey: encodeBase64(installationKey.publicKey, 'base64url'), privateKey: encodeBase64(installationKey.secretKey, 'base64url') };
+      await homeDb.machine.create({ data: { id: machineId, accountId, active: false,
+        // 0.2 sealed a computer's details with the Account's secret.
+        metadata: encodeCliBase64(encryptLegacy({ host: 'predecessor-host', platform: 'linux', happyCliVersion: '0.2.28', homeDir: '/home/predecessor', happyHomeDir: '/home/predecessor/.happier' }, released.secret)),
+        installationKeyIsPredecessor: true, installationId: identity.installationId,
+        installationPublicKey: new Uint8Array(installationKey.publicKey) } });
+      const terminalToken = await releasedTokenGenerator.new({ user: accountId, extras: { session: randomUUID() } });
+      await withConfiguredDaemonTestHome({ prefix: 'home-without-address-cli-', machineId,
+        env: { HAPPIER_SERVER_URL: listeningUrl, HAPPIER_WEBAPP_URL: listeningUrl } }, async () => {
+        const { activeServerId, serversDir, installationIdentityFile } = cliConfiguration;
+        await mkdir(join(serversDir, activeServerId), { recursive: true });
+        await writeFile(join(serversDir, activeServerId, 'access.key'),
+          JSON.stringify({ token: terminalToken, secret: encodeBase64(released.secret) }), { mode: 0o600 });
+        await writeFile(installationIdentityFile, JSON.stringify(identity), { mode: 0o600 });
+        const credentials = (await readStoredCredentials())!;
+
+        await loseContentKey(accountId);
+        await expect(fetchAccountEncryptionCurrentnessFromServer({ token: terminalToken, serverBaseUrl: listeningUrl }))
+          .resolves.toMatchObject({ mode: 'e2ee' });
+        expect(await hasContentKey(accountId)).toBe(true);
+
+        // Another device enrolls the Account; the computer then moves to a sign-in and content key of its own.
+        await enrollFromAnotherDevice(home.id, released);
+        await expect(upgradeOwnMachineContentRoot({ serverId: activeServerId, serverHttpBaseUrl: listeningUrl, homeId: homeIdentity,
+          credentials, signal: new AbortController().signal, installation: { machineId, identity } })).resolves.toBe(true);
+        expect(await homeDb.machine.findUniqueOrThrow({ where: { id: machineId }, select: { signInId: true, contentRootUpgradeV1: true } }))
+          .toEqual({ signInId: expect.any(String), contentRootUpgradeV1: expect.objectContaining({ phase: 'ready' }) });
+        expect((await readStoredCredentials())!.token === terminalToken).toBe(false);
+
+        // The Home this computer saved with its sign-in counts, not the one the address names now.
+        await loseContentKey(accountId);
+        await saveHttpHomeIdentityId({ serverId: activeServerId, serverUrl: listeningUrl, homeServerIdentityId: 'srv_saved_home', replace: true });
+        await writeFile(join(serversDir, activeServerId, 'access.key'),
+          JSON.stringify({ token: terminalToken, secret: encodeBase64(released.secret) }), { mode: 0o600 });
+        await expect(fetchAccountEncryptionCurrentnessFromServer({ token: terminalToken, serverBaseUrl: listeningUrl })).rejects.toThrow();
+        expect(await hasContentKey(accountId)).toBe(false);
+      });
+    }, integrationTimeout);
+
+    it('keeps renewing while an inferred Tailscale address comes and goes, and after the Home gets an address', async () => {
+      const home = await focusHomeWithoutAddress();
+      const released = await seedReleasedAccount(home.id);
+      // Once the Account is enrolled, its first proof signs in, so a refusal of that proof is about the address.
+      await enrollFromAnotherDevice(home.id, released);
+      await admitStoredCredential();
+      expect(await exchangeLegacyHomeCredentialOnce({ serverUrl: homeUrl, serverId: home.id }, released.credentials)).toBe(true);
+      const renew = async () => {
+        const stored = (await TokenStorage.getCredentialsForServerUrl(homeUrl, { serverId: home.id }))!;
+        const renewed = await refreshStoredCredentialsForServer({ serverUrl: homeUrl, serverId: home.id, credentials: stored, force: true });
+        expect(renewed!.token === stored.token).toBe(false);
+      };
+      const tailscale = await createInferredTailscaleAddress();
+      try {
+        database.resetEnv({ ...tailscale.env, HAPPIER_PUBLIC_SERVER_URL: '' });
+        for (const address of [null, 'https://first.tailnet.ts.net', 'https://second.tailnet.ts.net', null]) {
+          await tailscale.infer(address);
+          await renew();
+        }
+        // The Home gets its address after it issued a challenge without one: that proof no longer counts.
+        requests.length = 0;
+        intercept = (path) => {
+          if (path === '/v1/auth') database.resetEnv({ ...tailscale.env, HAPPIER_PUBLIC_SERVER_URL: homeUrl });
+          return requests.some((row) => row.path === '/v1/auth') ? Response.json({ error: 'unavailable' }, { status: 503 }) : null;
+        };
+        await expect(renew()).rejects.toThrow();
+        expect(requests.find((row) => row.path === '/v1/auth')?.status).toBe(401);
+        intercept = null;
+        await renew();
+      } finally {
+        await tailscale.close();
+      }
+    }, integrationTimeout);
+
+    it('signs up and signs in with the recovery key', async () => {
+      const home = await focusHomeWithoutAddress();
+      const target = { endpointUrl: homeUrl, serverId: home.id, serverIdentityId: homeIdentity, secret: nacl.randomBytes(32) };
+      const signedUp = parseToken((await authGetTokenAtEndpoint(target)).token);
+      expect(parseToken((await authGetTokenAtEndpoint({ ...target, requireExistingAccount: true })).token)).toBe(signedUp);
+    }, integrationTimeout);
+
+    it.each([
+      { name: 'another Home answers at the saved address',
+        change: (capabilities: Record<string, any>) => { capabilities.serverIdentity = { serverIdentityId: 'srv_another_home' }; } },
+      { name: 'the Home reports a configured address while its challenge names none',
+        change: (capabilities: Record<string, any>) => { capabilities.server = { ...capabilities.server, canonicalServerUrl: homeUrl }; } },
+    ])('renews and repairs nothing when $name', async ({ change }) => {
+      const home = await focusHomeWithoutAddress();
       const released = await seedReleasedAccount(home.id);
       await admitStoredCredential();
-      database.resetEnv({ HAPPIER_PUBLIC_SERVER_URL: '' });
-      expect(await exchangeLegacyHomeCredentialOnce({ serverUrl: homeUrl, serverId: home.id }, released.credentials)).toBe(true);
-      const stored = await TokenStorage.getCredentialsForServerUrl(homeUrl, { serverId: home.id });
-      expect(parseToken(stored!.token)).toBe(released.accountId);
-
-      const target = { endpointUrl: homeUrl, serverId: home.id, serverIdentityId: homeIdentity, secret: nacl.randomBytes(32) };
-      const signedUp = parseToken((await authGetTokenAtEndpoint({ ...target, acceptsHomeWithoutAddress: true })).token);
-      expect(parseToken((await authGetTokenAtEndpoint({
-        ...target, requireExistingAccount: true, acceptsHomeWithoutAddress: true,
-      })).token)).toBe(signedUp);
-
-      // Any other key sign-in still needs the Home's address.
+      await loseContentKey(released.accountId);
+      intercept = async (path) => {
+        if (path !== '/v1/features' && path !== '/v1/features/authenticated') return null;
+        const features = (await app.inject({ method: 'GET', url: '/v1/features' })).json();
+        change(features.capabilities);
+        return Response.json(features);
+      };
       requests.length = 0;
-      await expect(authGetTokenAtEndpoint(target)).rejects.toMatchObject({ code: 'key-sign-in-unavailable' });
+      await expect(fetchAccountEncryptionCurrentness(released.credentials)).rejects.toThrow();
+      const current = { token: released.currentToken, secret: released.credentials.secret };
+      expect(await TokenStorage.setCredentialsForServerUrl(homeUrl, { serverId: home.id }, current)).toBe(true);
+      await expect(refreshStoredCredentialsForServer({ serverUrl: homeUrl, serverId: home.id, credentials: current, force: true }))
+        .rejects.toThrow();
       expect(requests.map(({ path }) => path)).not.toContain('/v1/auth');
-    },
-    integrationTimeout,
-  );
+      expect(await hasContentKey(released.accountId)).toBe(false);
+    }, integrationTimeout);
+  });
 
   it.each(['this device', 'another device'] as const)(
     'upgrades the 0.2 credential when %s enrolls its Account between the two proofs',

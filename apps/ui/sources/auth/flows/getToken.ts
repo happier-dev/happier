@@ -62,7 +62,6 @@ type AuthTokenCoreParams = Readonly<{
      */
     issuedChallenge?: KeyChallengeV2IssueResponse;
     proofSuite: KeyChallengeProofSuite | 'discover';
-    acceptsHomeWithoutAddress?: true;
     credentialTarget: AuthCredentialTarget;
     request: AuthRequest;
     probe: () => Promise<ServerFeaturesSnapshot>;
@@ -194,6 +193,11 @@ async function authGetTokenCore(params: AuthTokenCoreParams): Promise<Readonly<{
             issuedChallenge = parsedIssue.data;
         }
         const { origin, serverIdentityId } = issuedChallenge.audience;
+        // Only the address the Home itself reports as configured counts here. One that was inferred, saved or
+        // connected to says nothing, because it can appear, change or go away between two sign-ins.
+        if (origin === null && serverFeaturesSnapshot.features.capabilities.server.canonicalServerUrl) {
+            throw createKeySignInUnavailableFailure('Authentication failed: this Home reports an address but its challenge names none.');
+        }
         const acceptAlternateOrigin =
             origin !== null
             && origin !== expectedAudience.origin
@@ -206,7 +210,6 @@ async function authGetTokenCore(params: AuthTokenCoreParams): Promise<Readonly<{
             challenge: issuedChallenge,
             expectedAudience,
             ...(acceptAlternateOrigin ? { acceptAlternateOrigin: true as const } : {}),
-            ...(params.acceptsHomeWithoutAddress ? { acceptsHomeWithoutAddress: true as const } : {}),
             ...(params.expectedAccountId ? { expectedAccountId: params.expectedAccountId } : {}),
             ...(params.requireExistingAccount ? { requireExistingAccount: true as const } : {}),
             proofSuite, purpose: credentialKind, credentialKind, locator: params.locator,
@@ -307,11 +310,6 @@ export type AuthGetTokenAtEndpointParams = Readonly<{
     onAdmittedTeam?: (teamId: string | null) => void;
     secret: Uint8Array;
     locator?: Uint8Array;
-    /**
-     * Also sign in to a Home without a configured address, whose proof names no origin.
-     * Only for the key sign-in to the Home Account: first sign-up, recovery key, stored 0.2 sign-in.
-     */
-    acceptsHomeWithoutAddress?: true;
     /** Selects the dedicated server-controlled restricted mint route. */
     credentialTarget?: 'account_directory';
     /** Reuse the exact ready snapshot already verified during explicit endpoint discovery. */
@@ -411,7 +409,6 @@ export async function authGetTokenAtEndpoint(
         ...(expectedServerIdentityId ? { expectedServerIdentityId } : {}),
         ...(params.issuedChallenge ? { issuedChallenge: params.issuedChallenge } : {}),
         proofSuite,
-        ...(params.acceptsHomeWithoutAddress ? { acceptsHomeWithoutAddress: true } : {}),
         credentialTarget,
         request,
         probe,

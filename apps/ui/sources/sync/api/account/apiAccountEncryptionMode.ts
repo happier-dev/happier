@@ -772,6 +772,12 @@ function readCapturedRepairHome(request: object) {
         serverIdentityId: getServerProfileById(serverId)?.serverIdentityId ?? null };
 }
 
+function readActiveRepairHome() {
+    const active = getActiveServerSnapshot();
+    return { ...active, homeCarrier: getActiveServerHomeCarrier(),
+        serverIdentityId: getServerProfileById(active.serverId)?.serverIdentityId ?? null };
+}
+
 async function readReportedAccountEncryptionCurrentness(
     credentials: AuthCredentials,
     options: AccountEncryptionCurrentnessReadOptions,
@@ -850,7 +856,7 @@ async function readReportedAccountEncryptionCurrentness(
                 // The repair answers only the Home this read asked. A captured request names its own Home and
                 // never recovers through the independently selected one; without that address there is no repair.
                 const target = recovery.data.recipientEnvelopeReadiness.reason === 'encryption_setup_required'
-                    ? options.request ? readCapturedRepairHome(options.request) : { ...getActiveServerSnapshot(), homeCarrier: getActiveServerHomeCarrier(), serverIdentityId: null }
+                    ? options.request ? readCapturedRepairHome(options.request) : readActiveRepairHome()
                     : null;
                 if (target && 'secret' in credentials) {
                     const stored = target.serverUrl

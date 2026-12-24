@@ -12,6 +12,7 @@ import {
 
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { createHomeKeySignIn, signHomeKeyChallenge } from "@/testkit/homeKeySignIn";
+import { createInferredTailscaleAddress } from "@/testkit/inferredTailscaleAddress";
 import { registerKeyChallengeAuthRoute } from "./registerKeyChallengeAuthRoute";
 import { db } from "@/storage/db";
 import { auth } from "@/app/auth/auth";
@@ -1077,6 +1078,73 @@ describe("registerKeyChallengeAuthRoute (lazy auth init) (integration)", () => {
             const honest = await app.inject({ method: "POST", url: "/v1/auth",
                 payload: createKeyChallengeV2LoginPayload({ challenge, signing }) });
             expect(honest.statusCode, honest.body).toBe(200);
+        } finally {
+            await app.close();
+            harness.resetEnv();
+        }
+    });
+
+    it("keeps key sign-in working while an inferred Tailscale address appears, changes and goes away", async () => {
+        const tailscale = await createInferredTailscaleAddress();
+        harness.resetEnv({ ...tailscale.env, HAPPIER_PUBLIC_SERVER_URL: "" });
+        const app = createTestApp();
+        registerKeyChallengeAuthRoute(app);
+        await app.ready();
+        try {
+            const signing = tweetnacl.sign.keyPair();
+            await db.account.create({ data: {
+                publicKey: privacyKit.encodeHex(ownedBytes(signing.publicKey)), encryptionMode: "plain",
+            } });
+            const first = "https://first.tailnet.ts.net";
+            const second = "https://second.tailnet.ts.net";
+            // Each sign-in is issued under one inferred address and redeemed under the next.
+            for (const [issuedUnder, redeemedUnder] of [[null, first], [first, first], [first, second], [second, null]] as const) {
+                await tailscale.infer(issuedUnder);
+                const issued = await app.inject({ method: "POST", url: "/v1/auth/challenge", payload: {} });
+                expect(issued.statusCode, issued.body).toBe(200);
+                const challenge = issued.json() as HomeSignInKeyChallengeIssueResponse;
+                expect(challenge.audience.origin).toBeNull();
+                await tailscale.infer(redeemedUnder);
+                const response = await app.inject({ method: "POST", url: "/v1/auth",
+                    payload: createKeyChallengeV2LoginPayload({ challenge, signing }) });
+                expect(response.statusCode, response.body).toBe(200);
+            }
+        } finally {
+            await app.close();
+            harness.resetEnv();
+            await tailscale.close();
+        }
+    });
+
+    it("refuses a proof relayed from a Home where the same key has another Account", async () => {
+        // The person's client knows no Home identity here, only the Account it expects.
+        harness.resetEnv({ HAPPIER_PUBLIC_SERVER_URL: "" });
+        const app = createTestApp();
+        registerKeyChallengeAuthRoute(app);
+        await app.ready();
+        try {
+            const signing = tweetnacl.sign.keyPair();
+            const { id } = await db.account.create({ data: {
+                publicKey: privacyKit.encodeHex(ownedBytes(signing.publicKey)), encryptionMode: "plain",
+            } });
+            const issue = async (expectedAccountId: string) => {
+                const issued = await app.inject({ method: "POST", url: "/v1/auth/challenge", payload: { expectedAccountId } });
+                expect(issued.statusCode, issued.body).toBe(200);
+                return issued.json() as HomeSignInKeyChallengeIssueResponse;
+            };
+            const redeem = async (payload: object) => (await app.inject({ method: "POST", url: "/v1/auth", payload })).statusCode;
+            const elsewhere = "account-on-the-relaying-home";
+            const signForElsewhere = async () => createKeyChallengeV2LoginPayload({
+                challenge: await issue(id), signing, expectedAccountId: elsewhere, requireExistingAccount: true,
+            });
+            expect(await redeem(await signForElsewhere())).toBe(401);
+            expect(await redeem({ ...await signForElsewhere(), expectedAccountId: id })).toBe(401);
+            expect(await redeem(createKeyChallengeV2LoginPayload({
+                challenge: await issue(elsewhere), signing, expectedAccountId: elsewhere, requireExistingAccount: true,
+            }))).toBe(401);
+            expect(await redeem(createKeyChallengeV2LoginPayload({
+                challenge: await issue(id), signing, expectedAccountId: id, requireExistingAccount: true,
+            }))).toBe(200);
         } finally {
             await app.close();
             harness.resetEnv();

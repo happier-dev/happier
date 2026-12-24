@@ -791,7 +791,7 @@ describe('key-challenge negotiation, typed failures and address trust at an expl
 
         it('signs in to the Home Account with a proof that names no address, without asking', async () => {
             serveWithoutAddress();
-            await expect(authenticate({ acceptsHomeWithoutAddress: true })).resolves.toEqual({ token: 'no-address-token' });
+            await expect(authenticate()).resolves.toEqual({ token: 'no-address-token' });
             const body = requestBody('/v1/auth');
             const { createKeyChallengeProofSigningInputV3 } = await import('@happier-dev/protocol/auth/keyChallenge');
             const { decodeBase64 } = await import('@/encryption/base64');
@@ -803,10 +803,26 @@ describe('key-challenge negotiation, typed failures and address trust at an expl
             expect(confirmBoundary).not.toHaveBeenCalled();
         });
 
-        it('is refused by every sign-in that did not opt in', async () => {
-            serveWithoutAddress();
-            await expect(authenticate()).rejects.toThrow();
+        it('is refused when the Home reports a configured address', async () => {
+            serve({
+                '/v1/features': () => jsonResponse({ features: keyChallengeEnabled, capabilities: {
+                    ...keyChallengeV2Capabilities('srv_no_address'), server: { canonicalServerUrl: 'https://configured.example.test' },
+                } }),
+                '/v1/auth/challenge': () => jsonResponse(challenge),
+                '/v1/auth': () => jsonResponse({ token: 'must-not-redeem' }),
+            });
+            await expect(authenticate()).rejects.toMatchObject({ code: 'key-sign-in-unavailable' });
             expect(requestedPaths()).toEqual(['/v1/features', '/v1/auth/challenge']);
+        });
+
+        it('never signs in to the Account directory', async () => {
+            serve({
+                '/v1/features': () => jsonResponse({ features: keyChallengeEnabled, capabilities: keyChallengeV2Capabilities('srv_no_address') }),
+                '/v1/auth/account-directory/challenge': () => jsonResponse(challenge),
+                '/v1/auth/account-directory': () => jsonResponse({ token: 'must-not-redeem' }),
+            });
+            await expect(authenticate({ credentialTarget: 'account_directory' })).rejects.toThrow();
+            expect(requestedPaths()).toEqual(['/v1/features', '/v1/auth/account-directory/challenge']);
         });
 
         it('is refused when it names another Home than the one it announced', async () => {
@@ -815,7 +831,7 @@ describe('key-challenge negotiation, typed failures and address trust at an expl
                 '/v1/auth/challenge': () => issuedChallenge({ origin: null, serverIdentityId: 'srv_other_home' }),
                 '/v1/auth': () => jsonResponse({ token: 'must-not-redeem' }),
             });
-            await expect(authenticate({ acceptsHomeWithoutAddress: true })).rejects.toMatchObject({ code: HOME_IDENTITY_MISMATCH_AUTH_CODE });
+            await expect(authenticate()).rejects.toMatchObject({ code: HOME_IDENTITY_MISMATCH_AUTH_CODE });
             expect(requestedPaths()).not.toContain('/v1/auth');
         });
     });

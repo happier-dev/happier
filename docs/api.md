@@ -847,10 +847,15 @@ proof. What a client refuses depends on what it already knows about the Home:
 - **A Home without a configured address** issues `audience.origin: null`. The
   null is part of the signed bytes, so a Home with an address refuses such a
   proof, and a Home without one refuses a proof that names an address. A client
-  signs it only for first sign-up, the recovery key and the exchange of a stored
-  0.2 sign-in. Nothing in it names the address the person selected, so a
-  dishonest Home could pass on a sign-in to a Home without an address while it
-  happens. Setting `HAPPIER_CANONICAL_SERVER_URL` closes that.
+  signs it for every key sign-in to the Home Account: sign-up, the recovery key,
+  the exchange of a stored 0.2 sign-in, quiet renewal, the repair of a missing
+  content key and a computer's upgrade. It refuses it when the Home's current
+  feature answer reports `capabilities.server.canonicalServerUrl`. An address
+  that Tailscale inferred, the client connected to or a profile saved does not
+  count, so it can appear, change or go away between two sign-ins. Nothing in the
+  proof names the address the person selected, so a dishonest Home could pass on
+  a sign-in to a Home without an address while it happens. Setting
+  `HAPPIER_CANONICAL_SERVER_URL` closes that.
 - Identity pinning itself stays trust-on-first-use in the feature probe, and a
   later identity change for the same address is refused rather than relearned.
 

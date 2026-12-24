@@ -5,6 +5,7 @@ import { createServerFetchAtEndpoint } from '@/sync/http/client';
 import { isLegacyHomeAccountToken } from '@/auth/context/credentialAuthority';
 import { parseToken, parseTokenPayload } from '@/utils/auth/parseToken';
 import { decodeBase64 } from '@/encryption/base64';
+import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import type { PreparedHomeCertificateEndpoint } from '@/sync/runtime/homeClientCertificates/runtime';
 import type { HomeCarrier } from '@/sync/runtime/homeCarrier';
 import { SERVER_PEER_LIVENESS_WINDOW_MS } from '@/sync/runtime/connectivity/serverReachabilityTuning';
@@ -68,10 +69,11 @@ export async function refreshStoredCredentialsForServer(input: Readonly<{
         if (isLegacyHomeAccountToken(stored.token)) return stored;
         if (!input.force && !tokenExpiresSoon(stored.token)) return stored;
         const { authGetTokenAtEndpoint } = await import('@/auth/flows/getToken');
+        const serverIdentityId = input.serverIdentityId ?? getServerProfileById(input.serverId)?.serverIdentityId;
         const renewed = await authGetTokenAtEndpoint({
             endpointUrl: input.serverUrl,
             serverId: input.serverId,
-            ...(input.serverIdentityId ? { serverIdentityId: input.serverIdentityId } : {}),
+            ...(serverIdentityId ? { serverIdentityId } : {}),
             ...(input.runtimeOrigin ? { runtimeOrigin: input.runtimeOrigin } : {}),
             ...(input.homeCarrier ? { homeCarrier: input.homeCarrier } : {}),
             ...(input.certificateEndpoint ? { certificateEndpoint: input.certificateEndpoint } : {}),

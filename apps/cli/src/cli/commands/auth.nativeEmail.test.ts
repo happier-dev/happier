@@ -62,13 +62,14 @@ const terminalBearer = `header.${Buffer.from(JSON.stringify({ sub: 'account-1', 
   provenance: { v: 1, kind: 'terminal', authority: 'account_automation' },
 })).toString('base64url')}.signature`;
 
-function installNativeAuthTransport(app: ReturnType<typeof fastify>, mode: 'plain' | 'e2ee' = 'plain', failRegistration = false, older = false): () => void {
+function installNativeAuthTransport(app: ReturnType<typeof fastify>, mode: 'plain' | 'e2ee' = 'plain', failRegistration = false, older = false, reportedAddress?: string): () => void {
   // Only the Home HTTP boundary is substituted; both transports see the same routes.
   const origin = 'http://account.test';
   const features = {
     features: {},
     capabilities: {
       serverIdentity: { serverIdentityId: 'srv_home' },
+      ...(reportedAddress ? { server: { canonicalServerUrl: reportedAddress } } : {}),
       ...(older ? {} : { accountStoredContentCompatibility: { v: 1, currentProtocolVersion: CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION,
         minimumProtocolVersion: CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION, declarationTransport: 'http-header-and-socket-auth-v1' } }),
     },
@@ -576,11 +577,12 @@ describe('native email and recovery CLI commands', () => {
     // A Home without a configured address says so; its identity still has to match.
     { canonicalUrl: 'https://public.account.test', audienceOrigin: null, identity: 'srv_home', succeeds: true },
     { canonicalUrl: 'https://public.account.test', audienceOrigin: null, identity: 'srv_other', succeeds: false, failureCode: 'home-identity-mismatch' },
+    { canonicalUrl: 'https://public.account.test', audienceOrigin: null, identity: 'srv_home', succeeds: false, failureCode: 'challenge_unavailable', reportedAddress: 'https://public.account.test' },
   ].flatMap((scenario, index) => (index === 0
     ? ['canonical', 'stdin', 'inline'] as const
     : index === 2 || index === 5
       ? ['canonical', 'stdin'] as const
-    : ['canonical'] as const).map((entry) => ({ ...scenario, entry, enrolled: index === 0 && entry === 'canonical' }))))('binds $entry recovery login to canonical $canonicalUrl and audience $audienceOrigin / $identity ($failRegistration)', async ({ canonicalUrl, audienceOrigin, identity, succeeds, failRegistration, failureCode, entry, enrolled }) => {
+    : ['canonical'] as const).map((entry) => ({ ...scenario, entry, enrolled: index === 0 && entry === 'canonical' }))))('binds $entry recovery login to canonical $canonicalUrl and audience $audienceOrigin / $identity ($failRegistration)', async ({ canonicalUrl, audienceOrigin, identity, succeeds, failRegistration, failureCode, entry, enrolled, reportedAddress }) => {
     env.patch({ HAPPIER_PUBLIC_SERVER_URL: canonicalUrl, HAPPIER_LOCAL_SERVER_URL: 'http://account.test', HAPPIER_ACTIVE_SERVER_ID: 'stack_qa__id_default' });
     reloadConfiguration();
     const app = fastify();
@@ -639,7 +641,7 @@ describe('native email and recovery CLI commands', () => {
     const currentness = await createAccountSealCurrentnessFixture(
       { token: terminalBearer, encryption: { type: 'legacy', secret: recoverySecret } }, 'srv_home');
     app.get('/v1/account/encryption/currentness', async () => currentness);
-    const restore = installNativeAuthTransport(app, 'e2ee', failRegistration);
+    const restore = installNativeAuthTransport(app, 'e2ee', failRegistration, false, reportedAddress);
     // A failed HTTP adapter may carry secrets in its Error text as well as
     // its attached request/response. Keep that boundary shape realistic.
     const interceptor = axios.interceptors.response.use(undefined, (error: unknown) => {

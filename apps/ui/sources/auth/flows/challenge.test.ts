@@ -39,10 +39,12 @@ describe('Account signing', () => {
 
     it.each([
         { name: 'an Account directory sign-in', purpose: 'account_directory', continuation: undefined },
-        { name: 'a certificate enrollment', purpose: 'mtls_account_enrollment', continuation: {
-            operation: { kind: 'mtls_account_enrollment', digest: 'A'.repeat(43) }, credentialKind: 'account',
-        } },
-    ] as const)('never signs $name for a Home without an address, whatever the caller accepts', async ({ purpose, continuation }) => {
+        ...([
+            'external_oauth_finalize', 'native_email_provision', 'account_encryption_migration', 'account_recovery_rotation', 'mtls_account_enrollment',
+        ] as const).map(kind => ({
+            name: kind, purpose: kind, continuation: { operation: { kind, digest: 'A'.repeat(43) }, credentialKind: 'account' as const },
+        })),
+    ])('never signs $name for a Home without an address', async ({ purpose, continuation }) => {
         await expect(authChallengeProofV3(new Uint8Array(32).fill(8), {
             challenge: {
                 challengeId: 'challenge-123', nonce: 'nonce-abc',
@@ -50,7 +52,6 @@ describe('Account signing', () => {
                 audience: { origin: null, serverIdentityId: 'srv_selected' },
             },
             expectedAudience: { origin: 'https://selected.example.test', serverIdentityId: 'srv_selected' },
-            acceptsHomeWithoutAddress: true,
             proofSuite: 'ed25519', purpose, credentialKind: 'account', continuation,
         })).rejects.toThrow();
     });

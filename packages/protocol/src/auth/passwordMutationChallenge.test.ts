@@ -62,6 +62,7 @@ describe('password mutation challenge proof', () => {
     ]) expect(createPasswordMutationChallengeSigningInputV1({ ...challenge, ...change })).not.toEqual(bytes);
     expect(PasswordMutationChallengeV1Schema.safeParse({ ...challenge, operationKind: null }).success).toBe(false);
     expect(PasswordMutationChallengeV1Schema.safeParse({ ...challenge, audience: { origin: challenge.audience.origin } }).success).toBe(false);
+    expect(PasswordMutationChallengeV1Schema.safeParse({ ...challenge, audience: { ...challenge.audience, origin: null } }).success).toBe(false);
     expect(PasswordMutationChallengeV1Schema.safeParse({ ...challenge, audience: { ...challenge.audience, extra: true } }).success).toBe(false);
   });
 });

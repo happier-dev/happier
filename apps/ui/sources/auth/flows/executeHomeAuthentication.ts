@@ -388,7 +388,6 @@ async function runExecutableHomeAuthentication(
                         ...homeTransportFields(transport),
                         signal: options.signal,
                         secret,
-                        acceptsHomeWithoutAddress: true,
                         ...(hostedTermsRequired ? { termsAcceptance: { version: HAPPIER_CLOUD_TERMS_VERSION } } : {}),
                         ...(verifiedServerFeaturesSnapshot ? { verifiedServerFeaturesSnapshot } : {}),
                         ...(options.teamAdmission?.invitationToken

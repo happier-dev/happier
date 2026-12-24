@@ -3,7 +3,6 @@ import sodium from '@/encryption/libsodium.lib';
 import {
     createHomeAddressMismatchFailure,
     createHomeIdentityMismatchFailure,
-    createKeySignInUnavailableFailure,
 } from './authenticationFailure';
 import {
     createKeyChallengeProofSigningInputV3,
@@ -41,11 +40,6 @@ type AccountChallengeParams = Readonly<{
          * endpoint issuing this challenge cannot choose for itself.
          */
         acceptAlternateOrigin?: true;
-        /**
-         * Set only by a key sign-in to the Home Account. A Home without a configured address names no origin,
-         * so its proof is not tied to the address the person selected. Every other purpose needs that tie.
-         */
-        acceptsHomeWithoutAddress?: true;
 }>;
 
 function admitChallengeSigningFacts(params: AccountChallengeParams) {
@@ -53,12 +47,9 @@ function admitChallengeSigningFacts(params: AccountChallengeParams) {
     if (params.challenge.audience.serverIdentityId !== params.expectedAudience.serverIdentityId) {
         throw createHomeIdentityMismatchFailure();
     }
-    if (params.challenge.audience.origin === null) {
-        if (params.acceptsHomeWithoutAddress !== true) {
-            throw createKeySignInUnavailableFailure('Authentication failed: this Home has no configured address.');
-        }
-    } else if (
-        params.acceptAlternateOrigin !== true
+    if (
+        params.challenge.audience.origin !== null
+        && params.acceptAlternateOrigin !== true
         && params.challenge.audience.origin !== params.expectedAudience.origin
     ) {
         throw createHomeAddressMismatchFailure();
