@@ -182,6 +182,8 @@ type AdmittedSessionRunOptions = Readonly<{
   nativeSandboxAvailable?: boolean;
   /** The Agent declares a native home, so the daemon can prepare a separate one for another person's Run. */
   agentNativeHome?: true;
+  /** What the daemon opens the Connected Accounts of this request with. */
+  connectedAccounts?(request: import('@/daemon/connectedServices/runs/materializeContract').ConnectedServiceRunMaterializeRequest): Readonly<Record<string, string>>;
   machineMetadata?: Readonly<Record<string, unknown>>;
   acpCatalog?(directory: string): ReturnType<typeof AcpCatalogRecordV1Schema.parse>;
   run(fixture: AdmittedSessionRunFixture): Promise<void>;
@@ -247,7 +249,9 @@ const createTestAgentPlugin = (skills: boolean, options?: AdmittedSessionRunOpti
           ...(options?.tools ? { tools: { delivery: 'native_mcp' as const } } : {}),
           ...(options?.nativeSandboxAvailable ? { nativeSandbox: { off: true } } : {}), skills: {
             delivery: skills ? 'session_dir' : 'none', nativeDisable: 'unsupported', liveReload: 'unsupported',
-          } } },
+          } },
+        ...(options?.connectedAccounts ? { connectedAccounts: [{ purpose: 'upstream', service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' },
+          required: false, materializationKinds: ['environment' as const], credentialKinds: ['oauth' as const] }] } : {}) },
       factory: () => ({ sessions: { open: createFixtureConversationOpener(nativeConversationOpen, nativeOpen) } }),
       sessionRunnerFactory: { module: './agent-runtime.mjs', export: 'createRuntime', runtimeApiVersion: 1 },
       ...(options?.agentNativeHome ? { connectedAccountLaunch: agentNativeHomeLaunch } : {}),
@@ -665,6 +669,10 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
     withNativeModelAccount: async (_context, read) => read({
       accountSettings: getActiveAccountSettingsSnapshot()?.rawSettings ?? null, promptCredentials: credentials,
     }),
+    // The daemon prepares a Run that names Connected Accounts; the fixture stands in only for its Account lookup.
+    ...(options?.connectedAccounts ? { resolveProviderPreparation: async () => ({ providerAccountId: accountId, machineId: attribution.machineId,
+      happyHomeDir: configuration.happyHomeDir, accountSettingsSnapshot: getActiveAccountSettingsSnapshot(),
+      readAccountSettingsSnapshot: getActiveAccountSettingsSnapshot, featureEnabled: true, readCurrentnessRefusal: async () => null }) } : {}),
   });
   const snapshots = runnerSnapshots;
   runnerServices = createRunnerDaemonPluginServicesHost({ createInvocation: async input => {
@@ -803,6 +811,14 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
         try { return { ok: true as const, result: await services.dispatch(serviceRequest) }; }
         catch (error) { return { ok: false as const, error: projectRunnerDaemonPluginServicesFailure(error, 'dispatch') }; }
       }
+      if (request.operation.kind === 'agent_start.policy.read') {
+        const { accountSettingsParse } = await import('@happier-dev/protocol');
+        const { projectRequesterAgentStartPolicyV1 } = await import('@/daemon/sessionEncryption/requesterAgentStartPolicy');
+        return { ok: true as const, result: { kind: 'agent_start.policy' as const, policy: {
+          ...projectRequesterAgentStartPolicyV1(accountSettingsParse(options?.accountSettings ?? {})), machineDriveReach: { kind: 'own_machine' as const } } } };
+      }
+      if (request.operation.kind === 'voice.authority.snapshot') return { ok: true as const, result: { kind: 'voice.authority.snapshot' as const,
+        agentSourceCustody: context.retainedAgent.sourceCustody, providers: [] } };
       throw new Error(`Unexpected runner operation: ${request.operation.kind}`);
     } },
     stopSession: async () => ({ status: 'not_found' as const }),
@@ -810,13 +826,13 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
     requestShutdown: () => undefined, onHappySessionWebhook: () => undefined,
     // The real home preparation; the fixture stands in only for the daemon's identity lookup.
     materializeConnectedServicesForExecutionRun: async input => {
-      if (!input.requesterHome) return { ok: false, errorCode: CONNECTED_SERVICE_RUN_MATERIALIZATION_ERROR_CODES.unavailable };
+      if (!input.requesterHome && !options?.connectedAccounts) return { ok: false, errorCode: CONNECTED_SERVICE_RUN_MATERIALIZATION_ERROR_CODES.unavailable };
       const { createExecutionRunRequesterHomePreparer } = await import('@/daemon/connectedServices/runs/requesterHome');
-      const home = await createExecutionRunRequesterHomePreparer({ activeServerDir: configuration.activeServerDir,
+      const home = !input.requesterHome ? { env: options!.connectedAccounts!(input), targetMaterializedRoot: null } : await createExecutionRunRequesterHomePreparer({ activeServerDir: configuration.activeServerDir,
         readIsolation: () => options?.machineRunAgentIsolation?.(attribution).read(),
         resolveBaseDir: async () => join(directory, 'requester-homes') })({ runKey: input.runId, agentId: input.agentId as CatalogAgentId,
         parentSessionId: null, sessionDirectory: input.cwd });
-      const connectedServicesBindings = { v: 2 as const, bindingsByServiceId: {} };
+      const connectedServicesBindings = options?.connectedAccounts ? input.connectedServices : { v: 2 as const, bindingsByServiceId: {} };
       return { ok: true, activationId: input.activationId, env: home?.env ?? {}, connectedServicesBindings, registration: {
         v: 1, activationId: input.activationId, runKey: input.runId, agentId: input.agentId, materializationKey: input.runId,
         connectedServicesBindings, connectedServiceSelectionsEnv: {}, sessionDirectory: input.cwd,
