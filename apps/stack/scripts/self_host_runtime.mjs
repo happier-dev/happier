@@ -66,7 +66,7 @@ import { listVersionedDirectoryIdsNewestFirst, pruneVersionedDirectories } from 
 
 const SUPPORTED_CHANNELS = new Set(PUBLIC_RELEASE_RING_IDS);
 const QUALIFIED_CONNECTED_ACCOUNTS_V4_ACTIVATION_MIGRATION =
-  '20260725100000_activate_qualified_connected_accounts_v4';
+  '20261220000100_v03_consolidated';
 const MIGRATION_NOT_APPLIED_EXIT_CODE = 3;
 const DEFAULTS = Object.freeze({
   githubRepo: 'happier-dev/happier',

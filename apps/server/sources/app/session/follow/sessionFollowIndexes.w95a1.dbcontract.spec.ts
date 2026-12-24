@@ -11,7 +11,6 @@ import { runSqliteMigrationDeploy } from "../../../../scripts/migrate.sqlite.dep
 import { generateMySqlSchemaFromPostgres, generateSqliteSchemaFromPostgres } from "../../../../scripts/schemaSync";
 
 const SERVER_ROOT = join(import.meta.dirname, "../../../..");
-const MIGRATION_ID = "20261213064500_session_follow_reverse_source_key_indexes";
 const EDGE_INDEX_NAME = "SessionFollowEdge_sourceKey_relation_dest_idx";
 const ACCOUNT_FOLLOW_INDEX_NAME = "AccountSessionFollow_sourceKey_idx";
 
@@ -88,7 +87,7 @@ async function readServerFile(relativePath: string): Promise<string> {
 }
 
 describe("W95A-1 SessionFollowEdge and AccountSessionFollow 3-engine reverse sourceKey indexes", () => {
-    it("maintains 3-engine Prisma schema sync, 63-char PG NAMEDATALEN, InnoDB budget, and additive migration parity", async () => {
+    it("maintains 3-engine Prisma schema sync, 63-char PG NAMEDATALEN, and InnoDB budget", async () => {
         expect(EDGE_INDEX_NAME.length).toBeLessThanOrEqual(63);
         expect(ACCOUNT_FOLLOW_INDEX_NAME.length).toBeLessThanOrEqual(63);
 
@@ -121,43 +120,6 @@ describe("W95A-1 SessionFollowEdge and AccountSessionFollow 3-engine reverse sou
             );
         }
 
-        const expectedDdls = [
-            {
-                path: `prisma/migrations/${MIGRATION_ID}/migration.sql`,
-                snippets: [
-                    `CREATE INDEX "${EDGE_INDEX_NAME}"`,
-                    `ON "SessionFollowEdge"("sourceKey", "relation", "destinationSessionId")`,
-                    `CREATE INDEX "${ACCOUNT_FOLLOW_INDEX_NAME}"`,
-                    `ON "AccountSessionFollow"("sourceKey")`,
-                ],
-            },
-            {
-                path: `prisma/sqlite/migrations/${MIGRATION_ID}/migration.sql`,
-                snippets: [
-                    `CREATE INDEX "${EDGE_INDEX_NAME}"`,
-                    `ON "SessionFollowEdge"("sourceKey", "relation", "destinationSessionId")`,
-                    `CREATE INDEX "${ACCOUNT_FOLLOW_INDEX_NAME}"`,
-                    `ON "AccountSessionFollow"("sourceKey")`,
-                ],
-            },
-            {
-                path: `prisma/mysql/migrations/${MIGRATION_ID}/migration.sql`,
-                snippets: [
-                    `CREATE INDEX \`${EDGE_INDEX_NAME}\``,
-                    "ON `SessionFollowEdge`(`sourceKey`, `relation`, `destinationSessionId`)",
-                    `CREATE INDEX \`${ACCOUNT_FOLLOW_INDEX_NAME}\``,
-                    "ON `AccountSessionFollow`(`sourceKey`)",
-                ],
-            },
-        ] as const;
-
-        for (const entry of expectedDdls) {
-            const sql = await readServerFile(entry.path);
-            for (const snippet of entry.snippets) {
-                expect(sql, entry.path).toContain(snippet);
-            }
-            expect(sql, entry.path).not.toMatch(/\b(?:DROP|DELETE|UPDATE)\b/i);
-        }
     });
 
     it("uses both indexes with zero temp B-tree sort and zero table scan on SQLite", async () => {

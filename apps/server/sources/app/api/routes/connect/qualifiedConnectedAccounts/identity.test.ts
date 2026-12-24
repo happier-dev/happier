@@ -104,19 +104,17 @@ describe("qualified Connected Account persistence identity", () => {
         expect(legacy.qualifiedIdentityDigest).toMatch(/^[a-f0-9]{64}$/);
     });
 
-    it("rejects a credential kind without a historical authentication mode", () => {
-        let error: unknown;
-        try {
-            resolveLegacyServiceAccountTokenIdentityFields({
-                serviceId: "openai",
-                profileId: "oauth-account",
-                credentialKind: "oauth",
-            });
-        } catch (caught) {
-            error = caught;
-        }
-        expect(error).toBeInstanceOf(Error);
-        expect(error).not.toBeInstanceOf(ReferenceError);
+    it("keeps a released sign-in kind the service no longer supports, and marks it unsupported", () => {
+        const legacy = resolveLegacyServiceAccountTokenIdentityFields({
+            serviceId: "openai",
+            profileId: "oauth-account",
+            credentialKind: "oauth",
+        });
+        expect(legacy.authenticationModeId).toBe("legacy-oauth-unsupported");
+        expect(projectQualifiedConnectedAccountPublicAuthenticationModeId({
+            service: { pluginId: legacy.servicePluginId, localId: legacy.serviceLocalId },
+            authenticationModeId: legacy.authenticationModeId,
+        })).toBeNull();
     });
 
     it("derives a legacy multi-mode credential from the stored credential kind", () => {

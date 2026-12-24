@@ -674,7 +674,7 @@ describe("Machine installation registration at the 0.3 cutover", () => {
         const holder = await auth.createToken(f.account.id, undefined, { signIn: "new", kind: "account", authority: "present_user" });
         const listPath = `/v3/automations/${automationId}/runs`;
         const headers = { authorization: `Bearer ${holder}` };
-        // 20260816231000_add_event_automations_v1 set revision zero and copied the padded, truncated Run/Automation ID.
+        // Released Run rows use revision zero and their padded, truncated Run/Automation ID.
         const [migrated] = await db.$queryRaw<Array<{ occurrenceKey: string }>>`
             UPDATE "AutomationRun"
             SET "causeTriggerRevision" = 0,

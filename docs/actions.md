@@ -7424,8 +7424,7 @@ the current revision, so enrollment emits no initial-state Event. The existing
 timeout and recovery owner retains the latest offline/online pair; ordinary
 Event admission deduplicates their stable occurrence identities across replay.
 These 0.3 development-source Events require the source stack database owner to
-deploy `20261102101034_add_machine_presence_transitions` before producer/catalog
-reload. Overwritten presence cycles are not a retained history.
+deploy the 0.3 server schema before reloading the producer and catalog. Overwritten presence cycles are not a retained history.
 
 Administrative Workflow input hints use the same strict Action schemas and the
 editor's source contracts. Saved-definition mutations retain the complete

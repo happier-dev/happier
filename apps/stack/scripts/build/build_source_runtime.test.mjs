@@ -5229,10 +5229,9 @@ test('Node source-light runs the canonical SQLite migration before startup witho
   await mkdir(fixture.path('repo'));
   await linkCanonicalServerWorkspace(fixture.path('repo'));
   const serverDir = fixture.path('repo/apps/server');
-  const migrationName = '20260927010000_add_home_settings_and_administration_events';
   const canonicalDeploy = fileURLToPath(new URL('../../../server/scripts/migrate.sqlite.deploy.ts', import.meta.url));
   const canonicalMigrations = fileURLToPath(new URL('../../../server/prisma/sqlite/migrations', import.meta.url));
-  await Promise.all(['sources', 'scripts', `prisma/sqlite/migrations/${migrationName}`]
+  await Promise.all(['sources', 'scripts', 'prisma/sqlite/migrations']
     .map(name => mkdir(join(serverDir, name), {recursive:true})));
   await writeFile(join(serverDir, 'tsconfig.json'), JSON.stringify({
     extends:fileURLToPath(new URL('../../../server/tsconfig.json', import.meta.url)),
@@ -5268,10 +5267,11 @@ test('Node source-light runs the canonical SQLite migration before startup witho
     const db=new DatabaseSync(process.argv[1]);
     console.log(JSON.stringify({retained:db.prepare('SELECT value FROM Retained').get().value,
       homeSettings:db.prepare('SELECT count(*) AS count FROM HomeSettings').get().count,
-      migrations:db.prepare('SELECT count(*) AS count FROM _prisma_migrations WHERE migration_name=?').get(process.argv[2]).count}));
+      migrations:db.prepare('SELECT count(*) AS count FROM _prisma_migrations WHERE finished_at IS NOT NULL').get().count}));
     db.close();
-  `, databasePath, migrationName]);
-  assert.deepEqual(JSON.parse(observed.stdout), {retained:'keep', homeSettings:0, migrations:1});
+  `, databasePath]);
+  const migrationCount = (await readdir(canonicalMigrations, {withFileTypes:true})).filter(entry => entry.isDirectory()).length;
+  assert.deepEqual(JSON.parse(observed.stdout), {retained:'keep', homeSettings:0, migrations:migrationCount});
 });
 
 for (const shared of [false,true]) test(`cancelling ${shared ? 'shared' : 'admitted'} source preparation retires its active worker and native service`,

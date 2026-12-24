@@ -1,7 +1,6 @@
 import { storedPlainPrivateLabel } from "@/testkit/privateLabelFixture";
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { cp, mkdir, mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
-import { DatabaseSync } from 'node:sqlite';
+import { mkdtemp, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
@@ -221,109 +220,55 @@ describe('Source catalog real SQLite owner', () => {
         });
     });
 
-    it('widens retained SQLite Sources without losing either FK child, data, indexes or integrity', async () => {
-        const migrationName = '20261027122000_project_source_optional_repository';
-        const tombstoneMigration = '20261103133000_project_source_tombstone';
-        const ownerLifetimeMigration = '20261212153000_project_source_owner_lifetime';
+    it('stores repository-free SQLite Sources with their final child relations and creator lifetime', async () => {
         const migrationsDir = fileURLToPath(new URL('../../../../prisma/sqlite/migrations/', import.meta.url));
-        const directory = await mkdtemp(join(tmpdir(), 'happier-source-nullable-upgrade-'));
-        const previousMigrations = join(directory, 'migrations');
-        const databasePath = join(directory, 'upgrade.sqlite');
-        await mkdir(previousMigrations);
-        for (const entry of await readdir(migrationsDir, { withFileTypes: true })) {
-            if (entry.isDirectory() && entry.name < ownerLifetimeMigration
-                && entry.name !== migrationName && entry.name !== tombstoneMigration) {
-                await cp(join(migrationsDir, entry.name), join(previousMigrations, entry.name), { recursive: true });
-            }
-        }
+        const directory = await mkdtemp(join(tmpdir(), 'happier-source-final-schema-'));
+        const databasePath = join(directory, 'source.sqlite');
         const client = await createDbMaintenanceClient('sqlite', renderPrismaCompatibleSqliteDatabaseUrl({ dbPath: databasePath, platform: process.platform }));
         try {
-            await applySqliteMigrations({ databasePath, migrationsDir: previousMigrations });
-            // The current client writes every Account column, including ones added after this historical schema.
-            const creator = { id: 'retained-source-creator' };
-            await client.$executeRaw`INSERT INTO "Account" ("id", "encryptionMode", "updatedAt") VALUES (${creator.id}, 'plain', CURRENT_TIMESTAMP)`;
-            const team = await client.team.create({ data: { name: 'Retained owner' } });
-            // Read the historical Source columns before the additive tombstone migration exists.
-            const retainedSourceSelect = { id: true, createdByAccountId: true, revision: true, name: true, repository: true,
-                owner: true, defaultRef: true, subdir: true, audience: true, attachments: true, createdAt: true, updatedAt: true } as const;
-            const sources = await Promise.all([
-                client.projectSource.create({ data: { createdByAccountId: creator.id, name: 'Personal retained', repository,
-                    owner: { kind: 'account', accountId: creator.id }, audience: [], attachments: [] }, select: retainedSourceSelect }),
-                client.projectSource.create({ data: { createdByAccountId: creator.id, name: 'Team retained', repository,
-                    owner: { kind: 'team', teamId: team.id }, audience: [], attachments: [] }, select: retainedSourceSelect }),
-            ]);
-            const machine = await client.machine.create({ data: { id: crypto.randomUUID(), accountId: creator.id, metadata: '{}' } });
-            const artifactId = crypto.randomUUID();
-            // The predecessor Artifact table has no current Team owner columns to return.
-            await client.$executeRaw`
-                INSERT INTO "Artifact" ("id", "accountId", "header", "body", "dataEncryptionKey", "updatedAt")
-                VALUES (${artifactId}, ${creator.id}, ${new Uint8Array([1])}, ${new Uint8Array([2])}, ${new Uint8Array([3])}, ${new Date()})
+            await applySqliteMigrations({ databasePath, migrationsDir });
+            const creator = await client.account.create({ data: { encryptionMode: 'plain' } });
+            const team = await client.team.create({ data: { name: 'Source owner' } });
+            const owner = { kind: 'team', teamId: team.id };
+            const source = await client.projectSource.create({ data: {
+                createdByAccountId: creator.id, name: 'Repository-free Source', owner, audience: [], attachments: [],
+            } });
+            const machine = await client.machine.create({ data: {
+                id: crypto.randomUUID(), accountId: creator.id, metadata: '{}',
+            } });
+            const artifact = await client.artifact.create({ data: {
+                id: crypto.randomUUID(), accountId: creator.id, header: new Uint8Array([1]),
+                body: new Uint8Array([2]), dataEncryptionKey: new Uint8Array([3]),
+            } });
+            const environment = await client.deploymentEnvironment.create({ data: {
+                projectSourceId: source.id, createdByAccountId: creator.id, protection: 'nonProduction',
+                purpose: 'standard', deployerMode: 'managers', controllerMachineId: machine.id,
+                contentArtifactId: artifact.id, contentHeaderVersion: 1, contentBodyVersion: 1,
+            } });
+            const defaults = await client.projectDeploymentDefaults.create({ data: { projectSourceId: source.id } });
+            expect(source).toMatchObject({ repository: null, owner, deletedAt: null, revision: 1 });
+            const raw = await client.$queryRaw<Array<{ absent: number | bigint }>>`
+                SELECT COUNT(*) AS absent FROM "ProjectSource" WHERE "id" = ${source.id} AND "repository" IS NULL
             `;
-            const environment = await client.deploymentEnvironment.create({ data: { projectSourceId: sources[0].id,
-                createdByAccountId: creator.id, protection: 'nonProduction', purpose: 'standard', deployerMode: 'managers',
-                controllerMachineId: machine.id, contentArtifactId: artifactId, contentHeaderVersion: 1, contentBodyVersion: 1 } });
-            const defaults = await client.projectDeploymentDefaults.create({ data: { projectSourceId: sources[0].id } });
-            const childFks = await Promise.all(['DeploymentEnvironment', 'ProjectDeploymentDefaults']
-                .map(table => client.$queryRawUnsafe(`PRAGMA foreign_key_list("${table}")`)));
-            expect(await client.projectSource.count()).toBe(2);
-            expect(await client.deploymentEnvironment.count()).toBe(1);
-            expect(await client.projectDeploymentDefaults.count()).toBe(1);
-            const upgrades = [migrationName, tombstoneMigration, ownerLifetimeMigration];
-            for (const migration of upgrades) {
-                await cp(join(migrationsDir, migration), join(previousMigrations, migration), { recursive: true });
-            }
-            expect(await applySqliteMigrations({ databasePath, migrationsDir: previousMigrations }))
-                .toEqual({ applied: upgrades });
-            expect(await applySqliteMigrations({ databasePath, migrationsDir: previousMigrations })).toEqual({ applied: [] });
-            expect(await client.projectSource.findMany({ orderBy: { id: 'asc' } }))
-                .toEqual([...sources].sort((a, b) => a.id.localeCompare(b.id)).map(source => ({ ...source, deletedAt: null })));
+            expect(Number(raw[0]?.absent)).toBe(1);
+            await expect(client.projectSource.delete({ where: { id: source.id } })).rejects.toMatchObject({ code: 'P2003' });
             expect(await client.deploymentEnvironment.findMany()).toEqual([environment]);
             expect(await client.projectDeploymentDefaults.findMany()).toEqual([defaults]);
-            expect(await Promise.all(['DeploymentEnvironment', 'ProjectDeploymentDefaults']
-                .map(table => client.$queryRawUnsafe(`PRAGMA foreign_key_list("${table}")`)))).toEqual(childFks);
             expect(await client.$queryRawUnsafe('PRAGMA index_info("ProjectSource_createdByAccountId_id_idx")'))
                 .toMatchObject([{ name: 'createdByAccountId' }, { name: 'id' }]);
-            expect(await client.$queryRawUnsafe('PRAGMA integrity_check')).toEqual([{ integrity_check: 'ok' }]);
             expect(await client.$queryRawUnsafe('PRAGMA foreign_key_check')).toEqual([]);
-            const repositoryFree = await client.projectSource.create({ data: { createdByAccountId: creator.id,
-                name: 'Stored after upgrade', owner: { kind: 'account', accountId: creator.id }, audience: [], attachments: [] } });
-            expect(repositoryFree.repository).toBeNull();
-            const sqlNull = await client.$queryRawUnsafe<Array<{ absent: number | bigint }>>(
-                'SELECT COUNT(*) AS absent FROM "ProjectSource" WHERE "id" = ? AND "repository" IS NULL', repositoryFree.id);
-            expect(Number(sqlNull[0]?.absent)).toBe(1);
-            expect(await client.projectSource.count()).toBe(3);
+
+            const creatorWithoutChildren = await client.account.create({ data: { encryptionMode: 'plain' } });
+            const teamSource = await client.projectSource.create({ data: {
+                createdByAccountId: creatorWithoutChildren.id, name: 'Team-owned Source', owner, audience: [], attachments: [],
+            } });
+            await client.account.delete({ where: { id: creatorWithoutChildren.id } });
+            expect(await client.projectSource.findUnique({ where: { id: teamSource.id } }))
+                .toMatchObject({ createdByAccountId: null, owner });
         } finally {
             await client.$disconnect();
             await rm(directory, { recursive: true, force: true });
         }
-    });
-    it('backfills retained SQLite Sources to creator ownership without deriving an owner from plural audience', async () => {
-        const retained = new DatabaseSync(':memory:');
-        try {
-            retained.exec('CREATE TABLE "Account" ("id" TEXT PRIMARY KEY)');
-            retained.exec(await readFile(new URL('../../../../prisma/sqlite/migrations/20261008131000_add_project_sources/migration.sql', import.meta.url), 'utf8'));
-            retained.exec('INSERT INTO "Account" ("id") VALUES (\'retained-creator\')');
-            const audience = ['team-a', 'team-b'].map(teamId => ({ principal: { kind: 'team', teamId }, level: 'view' }));
-            retained.prepare('INSERT INTO "ProjectSource" ("id","createdByAccountId","name","repository","audience","attachments","updatedAt") VALUES (?,?,?,?,?,?,?)')
-                .run('retained-source', 'retained-creator', 'Retained', JSON.stringify(repository), JSON.stringify(audience), '[]', '2026-10-26T00:00:00Z');
-            retained.exec(await readFile(new URL('../../../../prisma/sqlite/migrations/20261027103000_add_project_source_owner/migration.sql', import.meta.url), 'utf8'));
-            retained.prepare('UPDATE "ProjectSource" SET "owner" = NULL').run();
-            retained.exec(await readFile(new URL('../../../../prisma/sqlite/migrations/20261103133000_project_source_tombstone/migration.sql', import.meta.url), 'utf8'));
-            retained.exec(await readFile(new URL('../../../../prisma/sqlite/migrations/20261212153000_project_source_owner_lifetime/migration.sql', import.meta.url), 'utf8'));
-            const row = retained.prepare('SELECT "createdByAccountId","owner","repository","audience","revision" FROM "ProjectSource"').get();
-            expect(row).toBeDefined();
-            expect(JSON.parse(String(row?.owner))).toEqual({ kind: 'account', accountId: 'retained-creator' });
-            expect(JSON.parse(String(row?.repository))).toEqual(repository);
-            expect(JSON.parse(String(row?.audience))).toEqual(audience);
-            expect(row?.revision).toBe(1);
-            expect(retained.prepare('PRAGMA table_info("ProjectSource")').all()).toContainEqual(expect.objectContaining({ name: 'owner', notnull: 1 }));
-            expect(retained.prepare('PRAGMA foreign_key_list("ProjectSource")').all())
-                .toContainEqual(expect.objectContaining({ from: 'createdByAccountId', table: 'Account', on_delete: 'SET NULL' }));
-            retained.prepare('DELETE FROM "Account" WHERE "id" = ?').run('retained-creator');
-            expect(retained.prepare('SELECT "createdByAccountId","owner" FROM "ProjectSource"').get())
-                .toEqual({ createdByAccountId: null, owner: JSON.stringify({ kind: 'account', accountId: 'retained-creator' }) });
-            expect(retained.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
-        } finally { retained.close(); }
     });
     it('keeps one admitted owner independent of plural audience and protects owner changes with current authority and CAS', async () => {
         const [creator, administrator, outsider] = await Promise.all([account(), account(), account()]);

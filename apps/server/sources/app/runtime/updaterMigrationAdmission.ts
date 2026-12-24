@@ -9,12 +9,7 @@ export function readForwardRecoveryUpdaterRefusal(env: NodeJS.ProcessEnv): Error
     if (String(env[PERSONAL_HOME_UPDATER_FORWARD_RECOVERY_CAPABILITY_ENV] ?? '').trim()
         !== PERSONAL_HOME_UPDATER_FORWARD_RECOVERY_CAPABILITY) {
         return new Error(
-            'This irreversible migration requires a forward-recovery-capable updater. '
-            + 'Update the Happier CLI/installer, stop all server processes sharing this database, '
-            + 'and retry the update through the managed Personal Home installer. '
-            + 'Stack startup does not provide this recovery contract; for a shared-DB QA server, '
-            + 'set HAPPIER_SQLITE_AUTO_MIGRATE=0 and HAPPIER_STACK_MIGRATE_MODE=skip after the database owner has migrated it. '
-            + 'Do not set HAPPIER_UPDATER_FORWARD_RECOVERY_CAPABILITY manually or restart an older server against migrated data.',
+            'Update Happier on this computer first, then update the Home. Nothing was changed.',
         );
     }
     return null;
@@ -24,3 +19,22 @@ export function assertForwardRecoveryCapableUpdater(env: NodeJS.ProcessEnv): voi
     const refusal = readForwardRecoveryUpdaterRefusal(env);
     if (refusal) throw refusal;
 }
+
+export async function assertMysqlMigrationServerVersion(
+    query: (sql: string) => PromiseLike<readonly Readonly<{ version?: unknown }>[]>,
+): Promise<void> {
+    const [row] = await query('SELECT VERSION() AS version');
+    const version = typeof row?.version === 'string' ? row.version : '';
+    const match = /^(\d+)\.(\d+)\.(\d+)(?:$|[-+])/u.exec(version);
+    if (match) {
+        const major = Number(match[1]);
+        const minor = Number(match[2]);
+        const patch = Number(match[3]);
+        if (major > 8 || (major === 8 && (minor > 0 || patch >= 17))) return;
+    }
+    throw new Error(`Happier 0.3 requires MySQL 8.0.17 or newer. The database reported ${version || 'an unknown version'}. Nothing was changed.`);
+}
+
+export const mysqlMigrationStartNotice = 'Before upgrading an existing MySQL database, make a backup. Keep the migration process and database running until the upgrade finishes.';
+
+export const mysqlMigrationStoppedNotice = 'The MySQL upgrade stopped before it finished. Keep all Happier servers stopped. Restore the backup you made before the upgrade, then start the upgrade again.';

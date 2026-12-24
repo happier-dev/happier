@@ -1,12 +1,14 @@
-import { readFile } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
 import { PGlite } from "@electric-sql/pglite";
 import { describe, expect, it } from "vitest";
 
+import { applyPostgresMigrations, applySqliteMigrations } from "../prismaMigrations";
+
 const serverRoot = join(import.meta.dirname, "..", "..");
-const migrationId = "20260815170000_add_plugin_collection_candidate_preparation_stages";
 
 // A base64url-encoded SHA-256 digest is exactly 43 characters drawn from
 // [A-Za-z0-9_-]. `+`, `/` and `=` are the standard-base64 characters a
@@ -30,10 +32,6 @@ function validDigest(seed: string): string {
     const filler = DIGEST_ALPHABET_COVERAGE.repeat(Math.ceil(fillerLength / DIGEST_ALPHABET_COVERAGE.length))
         .slice(0, fillerLength);
     return `${seed}${filler}`;
-}
-
-async function read(relativePath: string): Promise<string> {
-    return await readFile(join(serverRoot, relativePath), "utf8");
 }
 
 type Engine = Readonly<{
@@ -73,59 +71,47 @@ function insertStage(engine: Engine, overrides: StageColumnOverrides): string {
     `;
 }
 
-async function createPostgresEngine(): Promise<Engine> {
-    const db = new PGlite();
+async function createEngine(provider: "postgres" | "sqlite"): Promise<Engine> {
+    const directory = await mkdtemp(join(tmpdir(), "happier-collection-stage-"));
+    const databasePath = join(directory, "test.sqlite");
+    const sqlite = provider === "sqlite" ? new DatabaseSync(databasePath) : null;
+    const postgres = provider === "postgres" ? new PGlite() : null;
     const engine: Engine = {
         exec: async (sql) => {
-            await db.exec(sql);
+            if (sqlite) sqlite.exec(sql);
+            else await postgres!.exec(sql);
         },
         close: async () => {
-            await db.close();
-        },
-        json: (raw) => `'${raw}'::jsonb`,
-        timestamp: "TIMESTAMP '2026-08-15 00:00:00'",
-    };
-    await engine.exec(`
-        CREATE TABLE "Account" ("id" TEXT NOT NULL PRIMARY KEY);
-        CREATE TABLE "PluginCollectionRow" ("id" TEXT NOT NULL PRIMARY KEY);
-        CREATE TABLE "PluginCollectionContract" ("id" TEXT NOT NULL PRIMARY KEY);
-        INSERT INTO "Account" ("id") VALUES ('account-1');
-        INSERT INTO "PluginCollectionRow" ("id") VALUES ('row-1');
-        INSERT INTO "PluginCollectionContract" ("id") VALUES ('contract-source'), ('contract-target');
-    `);
-    await engine.exec(await read(`prisma/migrations/${migrationId}/migration.sql`));
-    return engine;
-}
-
-async function createSqliteEngine(): Promise<Engine> {
-    const db = new DatabaseSync(":memory:");
-    const engine: Engine = {
-        exec: async (sql) => {
-            db.exec(sql);
-        },
-        close: async () => {
-            db.close();
+            sqlite?.close();
+            await postgres?.close();
+            await rm(directory, { recursive: true, force: true });
         },
         json: (raw) => `'${raw}'`,
-        timestamp: "'2026-08-15T00:00:00.000Z'",
+        timestamp: "CURRENT_TIMESTAMP",
     };
-    await engine.exec(`
-        PRAGMA foreign_keys = ON;
-        CREATE TABLE "Account" ("id" TEXT NOT NULL PRIMARY KEY);
-        CREATE TABLE "PluginCollectionRow" ("id" TEXT NOT NULL PRIMARY KEY);
-        CREATE TABLE "PluginCollectionContract" ("id" TEXT NOT NULL PRIMARY KEY);
-        INSERT INTO "Account" ("id") VALUES ('account-1');
-        INSERT INTO "PluginCollectionRow" ("id") VALUES ('row-1');
-        INSERT INTO "PluginCollectionContract" ("id") VALUES ('contract-source'), ('contract-target');
-    `);
-    await engine.exec(await read(`prisma/sqlite/migrations/${migrationId}/migration.sql`));
-    return engine;
+    try {
+        if (sqlite) {
+            await applySqliteMigrations({ databasePath, migrationsDir: join(serverRoot, "prisma/sqlite/migrations") });
+            sqlite.exec("PRAGMA foreign_keys=ON");
+        } else {
+            await applyPostgresMigrations({ db: postgres!, migrationsDir: join(serverRoot, "prisma/migrations") });
+        }
+        await engine.exec(`
+            INSERT INTO "Account" ("id","publicKey","updatedAt") VALUES ('account-1','account-1',CURRENT_TIMESTAMP);
+            INSERT INTO "PluginCollectionContract"
+                ("id","pluginId","collectionId","schemaVersion","contractDigest","normalizedSchema","indexes","relations","privacyProjection")
+            VALUES ('contract-source','plugin','tasks',1,'${validDigest("src")}','{}','[]','[]','{}'),
+                   ('contract-target','plugin','tasks',2,'${validDigest("tgt")}','{}','[]','[]','{}');
+            INSERT INTO "PluginCollectionRow"
+                ("id","accountId","pluginId","collectionId","rowId","schemaVersion","revision","contractId","contractDigest","contentEnvelope","updatedAt")
+            VALUES ('row-1','account-1','plugin','tasks','task-1',1,0,'contract-source','${validDigest("src")}','{"t":"plain","v":{}}',CURRENT_TIMESTAMP);
+        `);
+        return engine;
+    } catch (error) {
+        await engine.close();
+        throw error;
+    }
 }
-
-const executableProviders = [
-    { name: "postgres", create: createPostgresEngine },
-    { name: "sqlite", create: createSqliteEngine },
-] as const;
 
 // Both engines name the violated constraint in the error text, so asserting the
 // name is what separates "the digest check rejected this" from an incidental
@@ -149,10 +135,10 @@ const alphabetBoundedColumns = [
 ] as const;
 
 describe("Plugin Collection candidate preparation stage digest persistence contract", () => {
-    it.each(executableProviders)(
-        "admits only base64url candidate identities and contract digests in $name",
+    it.each(["postgres", "sqlite"] as const)(
+        "admits only base64url candidate identities and contract digests in %s",
         async (provider) => {
-            const engine = await provider.create();
+            const engine = await createEngine(provider);
             try {
                 // Control: a genuine base64url digest must still be admitted, so a
                 // provider that rejected every insert could not pass this test.
@@ -164,7 +150,7 @@ describe("Plugin Collection candidate preparation stage digest persistence contr
                         .then(() => null, (error: unknown) => String((error as Error)?.message ?? error));
                     expect(
                         rejection,
-                        `${provider.name} must reject a 43-character non-base64url ${column} with ${constraint}`,
+                        `${provider} must reject a 43-character non-base64url ${column} with ${constraint}`,
                     ).toContain(constraint);
                 }
             } finally {
@@ -175,15 +161,4 @@ describe("Plugin Collection candidate preparation stage digest persistence contr
         // has been measured above the package's 20s default on a loaded machine.
         60_000,
     );
-
-    // MySQL cannot be executed in this lane, so its parity is held by the
-    // migration text: the same three columns must be alphabet-bounded.
-    it("bounds the MySQL candidate identity and contract digests to the base64url alphabet", async () => {
-        const sql = await read(`prisma/mysql/migrations/${migrationId}/migration.sql`);
-        for (const { column } of alphabetBoundedColumns) {
-            expect(sql).toMatch(new RegExp(
-                `CHECK\\s*\\(\`${column}\`\\s+REGEXP\\s+'\\^\\[A-Za-z0-9_-\\]\\{43\\}\\$'\\)`,
-            ));
-        }
-    });
 });

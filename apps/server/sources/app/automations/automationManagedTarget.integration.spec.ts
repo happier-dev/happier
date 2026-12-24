@@ -1,5 +1,4 @@
 import { randomUUID } from 'node:crypto';
-import { readFileSync } from 'node:fs';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import { AUTOMATION_V3_DEFINITION_LIST_MAX_ITEMS, AutomationDefinitionDetailSchema,
@@ -177,29 +176,6 @@ describe('managed Automation target custody (SQLite)', () => {
                 expect(response.statusCode).toBe(400);
             }
         });
-    });
-
-    it('marks only structurally unrelated retained definitions as known during the migration', async () => {
-        const account = await db.account.create({ data: { encryptionMode: 'plain' } });
-        const legacyId = randomUUID();
-        const observationId = randomUUID();
-        const opaqueId = randomUUID();
-        const malformedId = randomUUID();
-        const row = (id: string) => ({ id, accountId: account.id, name: 'Migration fixture',
-            templateVersion: 1, templateCiphertext: '{}', managedTargetIndexed: false });
-        await db.automation.createMany({ data: [
-            { ...row(legacyId), targetType: 'new_session' },
-            { ...row(observationId), templateCiphertext: '{"kind":"observationOnly","templateVersion":1}' },
-            { ...row(opaqueId), templateCiphertext: JSON.stringify(createAutomationWorkflowRecipeFixture({ templateVersion: 1, directory: '/private', prompt: 'private' })) },
-            { ...row(malformedId), templateCiphertext: '{"kind":"observationOnly","templateVersion":2}' },
-        ] });
-        const sql = readFileSync(new URL('../../../prisma/sqlite/migrations/20261026111000_automation_managed_target/migration.sql', import.meta.url), 'utf8');
-        const backfill = sql.match(/UPDATE "Automation"[\s\S]*?;/)?.[0];
-        expect(backfill).toBeDefined();
-        await db.$executeRawUnsafe(backfill!);
-        await db.$executeRawUnsafe(backfill!);
-        const unknown = await listAutomationDefinitionsPage({ accountId: account.id, managedTargetUnindexed: true });
-        expect(unknown.automations.map(item => item.id).sort()).toEqual([opaqueId, malformedId].sort());
     });
 
     it('keeps relationship writes inside recipe CAS and preserves old-client rewrites as unknown', async () => {

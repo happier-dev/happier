@@ -91,7 +91,8 @@ async function main() {
       fail(`Extracted server binary not found at ${serverBin}`);
     }
 
-    const childEnv = { ...process.env };
+    // This runner never puts an older server back, so the server may upgrade its database.
+    const childEnv = { ...process.env, HAPPIER_UPDATER_FORWARD_RECOVERY_CAPABILITY: 'personal-home-update-record-v1' };
     if (withUiWeb && !String(process.env.HAPPIER_SERVER_UI_DIR ?? '').trim() && uiWebTag) {
       const uiRelease = await fetchGitHubReleaseByTag({
         githubRepo,

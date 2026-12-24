@@ -16,9 +16,7 @@ type PruneExpiredVoiceSessionLeasesParams = Readonly<{
  * Prunes expired Voice leases without changing settled usage.
  *
  * Current application cleanup paths converge here and copy the exact lease-owned grant
- * before deletion. The schema migration's deletion trigger is a bounded rolling-deploy
- * adapter for older binaries that cannot call this owner; it has the same exact source
- * value and a removal condition rather than a second quota decision.
+ * before deletion.
  */
 export async function pruneExpiredVoiceSessionLeases(
     params: PruneExpiredVoiceSessionLeasesParams,
@@ -78,8 +76,6 @@ export async function pruneExpiredVoiceSessionLeases(
                 where: {
                     id: { in: [...leaseIdChunk] },
                     // The selected cohort already passed quota-source admission.
-                    // Do not read VoiceConversation in this DELETE: MySQL's legacy
-                    // provenance trigger updates that table before detaching it.
                     expiresAt: { lt: params.cutoff },
                 },
             });

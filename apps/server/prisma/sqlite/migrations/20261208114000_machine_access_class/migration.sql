@@ -1,1 +1,0 @@
-ALTER TABLE "Machine" ADD COLUMN "accessClass" TEXT NOT NULL DEFAULT 'full';

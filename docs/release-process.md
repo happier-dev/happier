@@ -1478,7 +1478,7 @@ For the server, database migrations should be automated as part of the deploymen
 
 ### Irreversible Qualified Connected Accounts V4 activation
 
-`20260725100000_activate_qualified_connected_accounts_v4` is an explicit
+`20261220000100_v03_consolidated` is an explicit
 no-rollback boundary for old server binaries. Before its first promotion into
 each deployed server environment:
 
@@ -1532,7 +1532,7 @@ flag, product setting, or second migration ledger for this boundary.
 
 ### Account lifecycle activation (development)
 
-`20260905220000_add_team_home_governance` activates `Account.status` and
+The lifecycle carrier (`20261220000201_v03_consolidated_part` on PostgreSQL and PGlite, `20261220000200_v03_consolidated_contract` on SQLite, `20261220000200_v03_consolidated_contract` on MySQL) activates `Account.status` and
 contracts the old Account-disable RepeatKey namespace. It is independently a
 no-old-server boundary: a status-unaware server can re-admit inactive Accounts
 even if Qualified Connected Accounts V4 is absent. Before first deployment,
@@ -1570,85 +1570,16 @@ unsupported and unsafe. After failure, preserve the database/recovery artifacts,
 keep old server roles stopped, and use an approved forward recovery with a
 status-aware server rather than restarting the predecessor.
 
-### MySQL Voice conversation grant-provenance rollout
+### MySQL upgrade from 0.2
 
-`20260729102000_add_voice_conversation_grant_provenance` has a MySQL-only
-non-atomic rollout boundary. MySQL commits the column `ALTER TABLE` before the
-following compatibility trigger is installed. An old API or worker that
-deletes a Voice lease in that interval can permanently erase the only exact
-grant provenance. Prisma's migration lock does not stop those application
-writes.
+MySQL commits each schema change on its own, so an upgrade that stops part way
+can't go on by itself. Stop every Happier server that uses the database, make a
+backup, then start the 0.3 server or run `migrate:mysql:deploy` once. If the
+upgrade stops before it finishes, restore the backup you made before the
+upgrade, then start the upgrade again.
 
-Before the migration is first applied to each server environment that uses
-MySQL:
-
-1. Start a maintenance window in the hosting control plane. Stop or scale to
-   zero every old API and worker instance that can write the target database,
-   and verify that no old process or container remains. Keep all old writers
-   stopped for the complete migration window.
-2. Using the exact target database and migration identity, record:
-
-   ```sql
-   SELECT CURRENT_USER(), @@GLOBAL.log_bin, @@GLOBAL.log_bin_trust_function_creators;
-   SHOW GRANTS FOR CURRENT_USER;
-   ```
-
-   The identity must have `ALTER`, `UPDATE`, and `TRIGGER` authority for the
-   target schema. When binary logging is enabled, either
-   `log_bin_trust_function_creators` must be `ON` for trigger creation or the
-   migration identity's equivalent trigger-creation authority must already
-   have been proven against a disposable clone with the same MySQL version,
-   variables, and grants. A schema-scoped `TRIGGER` grant alone is not
-   sufficient when that server policy still rejects `CREATE TRIGGER`.
-3. Confirm that the account named by `CURRENT_USER()` will remain valid while
-   `VoiceSessionLease_preserve_conversation_grant` exists. The trigger runs
-   with its definer's authority; do not remove or invalidate that account
-   before a later migration removes or safely replaces the adapter.
-4. Only after steps 1–3, start the deployment or direct migration through the
-   hosting provider's maintenance-window procedure. If containers normally
-   migrate on startup, keep the old deployment stopped before starting the
-   first candidate container. Admit that one migration invocation with:
-
-   ```text
-   HAPPIER_DB_MIGRATION_APPROVAL=20260729102000_add_voice_conversation_grant_provenance
-   ```
-
-   The exact value is an operator attestation to the external drain and
-   definer-lifetime checks above; it is not database evidence that writers
-   stopped. The canonical MySQL migration command refuses the pending
-   migration without it.
-5. Keep the maintenance window in force until the migration has a successful
-   `finished_at` entry in `_prisma_migrations`, the trigger exists in
-   `INFORMATION_SCHEMA.TRIGGERS` with the expected definer, and current-version
-   API and worker instances are ready.
-
-Before Prisma runs, the canonical MySQL migration command checks the live
-database's migration ledger, effective schema/table grants visible to
-`SHOW GRANTS`, and the binary-logging/trusted-creator policy. It refuses the
-unsafe binary-log policy before the first `ALTER` unless the migration identity
-has provable global `SUPER` authority. After Prisma returns, it verifies the
-finished migration record and exact trigger shape/definer before the server can
-start. The same preflight and postflight cover every pending MySQL migration in
-the current tree that installs a trigger, including the Session Follow,
-provisioned-identity, and Workflow Run invariants. Those later migrations do not
-require the Voice maintenance-window approval above; the command derives their
-required table-scoped `TRIGGER` authority directly from the pending migration
-set.
-
-If migration or startup fails, keep old writers stopped. Do not restart an old
-API or worker against a schema where the columns may exist without the trigger.
-Preserve the database, correct the target privilege/configuration failure, and
-use an approved provider-specific recovery procedure before retrying DDL or
-running `prisma migrate resolve`.
-
-The repository does not enforce this transition with a GitHub promotion gate:
-the release workflow has no trusted mapping from an environment to its live
-database provider or applied Prisma state. Migration-file presence in a Git
-ref does not prove that a previous deployment applied the migration
-successfully. The SQL observations above prove trigger prerequisites, not the
-absence of external writers. The hosting or self-host operator owns the
-external drain fact and must complete this procedure before container
-entrypoints or direct `migrate:mysql:deploy` invocations apply the migration.
-The required exact-migration environment value records that external
-attestation but does not prove it; a database marker likewise cannot prove
-that external writers are actually drained.
+The migration command first checks that the database account may create the
+triggers of the pending migrations (`SHOW GRANTS`, binary logging and
+`log_bin_trust_function_creators`). It refuses before the first change if it
+can't. Afterwards it verifies the migration record and each trigger. The
+triggers run with that account's rights, so keep the account.

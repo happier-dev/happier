@@ -1,5 +1,4 @@
 import { randomUUID } from "node:crypto";
-import { readFile } from "node:fs/promises";
 import type { Prisma } from "@prisma/client";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { PluginCollectionMutationOperationV1, PluginCollectionPutMutationV1 } from "@happier-dev/protocol/plugins/data/collectionsV1";
@@ -21,8 +20,6 @@ import { buildPluginCollectionIndexValues, forgetPluginCollection, mutatePluginC
 import { readPluginCollectionAccountUsageInTx } from "./quota";
 import { backfillPluginCollectionUsageTotalsInTx } from "./usageTotals";
 import { assertPluginCollectionUsageTotalsMatchRows } from "./usageTotals.testkit";
-import { runPostgresMigrationDeploy } from '../../../../../scripts/migrate.full.deploy';
-import { PLUGIN_COLLECTION_USAGE_BACKFILLED_MIGRATION } from '../../../../../scripts/pluginCollectionUsageBackfill';
 import { createDbMaintenanceClient, onDbClientQuery } from "@/storage/prisma";
 
 const authentication = createPresentUserSessionAccessAuthentication();
@@ -276,15 +273,6 @@ describe("Collection mutation quota cost and accounting contract", () => {
                 throw new Error("Index-plan test requires its disposable PostgreSQL worker database");
             }
         }
-        const migrationRoot = provider === "sqlite" ? "sqlite/" : "";
-        const createIndexFromMigration = async (name: string) => {
-            const sql = await readFile(new URL(`../../../../../prisma/${migrationRoot}migrations/${name}/migration.sql`, import.meta.url), "utf8");
-            const statement = sql.match(/CREATE INDEX "PluginCollectionRow_account_live_idx"[\s\S]*?;/)?.[0];
-            if (!statement) throw new Error("Expected the canonical live-row index migration");
-            return statement;
-        };
-        const canonicalIndex = await createIndexFromMigration("20261030193000_plugin_collection_usage_totals");
-        const legacyIndex = await createIndexFromMigration("20260809170000_add_plugin_data_and_message_admission");
         const client = await createDbMaintenanceClient(provider, process.env.DATABASE_URL, { log: [{ emit: "event", level: "query" }] });
         const statements: Prisma.QueryEvent[] = [];
         let finishBarrier: (() => void) | undefined;
@@ -293,10 +281,6 @@ describe("Collection mutation quota cost and accounting contract", () => {
             else statements.push(event);
         });
         await client.$connect();
-        const replaceIndex = async (statement: string) => {
-            await db.$executeRawUnsafe('DROP INDEX IF EXISTS "PluginCollectionRow_account_live_idx"');
-            await db.$executeRawUnsafe(statement);
-        };
         interface PostgresPlanNode {
             "Node Type": string;
             "Relation Name"?: string;
@@ -320,69 +304,63 @@ describe("Collection mutation quota cost and accounting contract", () => {
                     const persisted = fixture.contracts.find(value => value.collectionId === "changed");
                     if (!persisted) throw new Error("Expected the changed Collection contract");
                     const indexStates = await db.pluginCollectionIndexState.findMany({ where: { accountId: fixture.accountId, collectionId: "changed" } });
-                    for (const [kind, statement] of [["legacy", legacyIndex], ["canonical", canonicalIndex]] as const) {
-                        await replaceIndex(statement);
-                        if (provider === "postgres") await db.$executeRawUnsafe('ANALYZE "PluginCollectionRow"');
-                        statements.length = 0;
-                        await updateIndexReadinessInTx({ tx: client, accountId: fixture.accountId,
-                            resolved: { encryptionMode: "plain", contractId: persisted.id,
-                                contract: readMaterializedPluginCollectionContract(persisted), indexStates } });
-                        const emitted = new Promise<void>(resolve => { finishBarrier = resolve; });
-                        await Promise.all([client.$queryRaw`SELECT 1 AS "readiness_cost_barrier"`, emitted]);
-                        finishBarrier = undefined;
-                        const query = statements.filter(event => event.query.includes("PluginCollectionRow")
-                            && /\bORDER\s+BY\b[\s\S]*?\brevision["`\]]?\s+DESC\b/i.test(event.query)).at(-1);
-                        if (!query) {
-                            console.log("[PL07-READINESS-CAPTURE] " + JSON.stringify({ provider,
-                                statements: statements.filter(event => event.query.includes("PluginCollectionRow")).map(event => event.query) }));
-                            throw new Error("Readiness did not emit its ordered maximum-revision lookup");
+                    if (provider === "postgres") await db.$executeRawUnsafe('ANALYZE "PluginCollectionRow"');
+                    statements.length = 0;
+                    await updateIndexReadinessInTx({ tx: client, accountId: fixture.accountId,
+                        resolved: { encryptionMode: "plain", contractId: persisted.id,
+                            contract: readMaterializedPluginCollectionContract(persisted), indexStates } });
+                    const emitted = new Promise<void>(resolve => { finishBarrier = resolve; });
+                    await Promise.all([client.$queryRaw`SELECT 1 AS "readiness_cost_barrier"`, emitted]);
+                    finishBarrier = undefined;
+                    const query = statements.filter(event => event.query.includes("PluginCollectionRow")
+                        && /\bORDER\s+BY\b[\s\S]*?\brevision["`\]]?\s+DESC\b/i.test(event.query)).at(-1);
+                    if (!query) {
+                        console.log("[PL07-READINESS-CAPTURE] " + JSON.stringify({ provider,
+                            statements: statements.filter(event => event.query.includes("PluginCollectionRow")).map(event => event.query) }));
+                        throw new Error("Readiness did not emit its ordered maximum-revision lookup");
+                    }
+                    const parsed: unknown = JSON.parse(query.params);
+                    if (!Array.isArray(parsed)) throw new Error("Expected readiness SQL parameters");
+                    const parameters: unknown[] = parsed;
+                    const limit = query.query.match(/\bLIMIT\s+(\$\d+|\?)/i);
+                    if (!limit) throw new Error("Expected the bounded readiness lookup");
+                    const limitPosition = limit[1] === "?"
+                        ? (query.query.slice(0, limit.index).match(/\?/g)?.length ?? 0) : Number(limit[1]!.slice(1)) - 1;
+                    // Prisma 7 query events serialize numeric parameters as strings.
+                    expect(Number(parameters[limitPosition])).toBe(1);
+                    expect(await db.pluginCollectionIndexState.findUniqueOrThrow({ where: { id: indexStates[0]!.id },
+                        select: { indexedThroughRevision: true } })).toEqual({ indexedThroughRevision: rows });
+                    if (provider === "postgres") {
+                        const result = await db.$queryRawUnsafe<Array<{ "QUERY PLAN": Array<{ Plan: PostgresPlanNode }> }>>(
+                            `EXPLAIN (ANALYZE, FORMAT JSON) ${query.query}`, ...parameters);
+                        const plan = result[0]?.["QUERY PLAN"][0]?.Plan;
+                        if (!plan) throw new Error("Expected PostgreSQL's executed readiness plan");
+                        const nodes = flattenPlan(plan);
+                        const scans = nodes.filter(node => node["Relation Name"] === "PluginCollectionRow");
+                        expect(scans.length).toBeGreaterThan(0);
+                        const rowVisits = scans.reduce((sum, node) => sum
+                            + (node["Actual Rows"] + (node["Rows Removed by Filter"] ?? 0)) * node["Actual Loops"], 0);
+                        console.log("[PL07-READINESS] " + JSON.stringify({ provider, rows, rowVisits, sql: query.query,
+                            nodes: nodes.map(node => ({ type: node["Node Type"], relation: node["Relation Name"],
+                                index: node["Index Name"], direction: node["Scan Direction"], rows: node["Actual Rows"],
+                                loops: node["Actual Loops"], removed: node["Rows Removed by Filter"] ?? 0,
+                                estimatedRows: node["Plan Rows"], startupCost: node["Startup Cost"], totalCost: node["Total Cost"] })) }));
+                        canonicalVisits.push({ rows, rowVisits });
+                        if (rows === 1_000) {
+                            const orderedIndex = scans.some(node => node["Index Name"] === "PluginCollectionRow_account_live_idx"
+                                && /Index(?: Only)? Scan/.test(node["Node Type"]) && node["Scan Direction"] === "Backward");
+                            const sorts = nodes.some(node => /Sort/.test(node["Node Type"]));
+                            expect(orderedIndex).toBe(true);
+                            expect(sorts).toBe(false);
+                            expect(rowVisits).toBe(1);
                         }
-                        const parsed: unknown = JSON.parse(query.params);
-                        if (!Array.isArray(parsed)) throw new Error("Expected readiness SQL parameters");
-                        const parameters: unknown[] = parsed;
-                        const limit = query.query.match(/\bLIMIT\s+(\$\d+|\?)/i);
-                        if (!limit) throw new Error("Expected the bounded readiness lookup");
-                        const limitPosition = limit[1] === "?"
-                            ? (query.query.slice(0, limit.index).match(/\?/g)?.length ?? 0) : Number(limit[1]!.slice(1)) - 1;
-                        // Prisma 7 query events serialize numeric parameters as strings.
-                        expect(Number(parameters[limitPosition])).toBe(1);
-                        expect(await db.pluginCollectionIndexState.findUniqueOrThrow({ where: { id: indexStates[0]!.id },
-                            select: { indexedThroughRevision: true } })).toEqual({ indexedThroughRevision: rows });
-                        if (provider === "postgres") {
-                            const result = await db.$queryRawUnsafe<Array<{ "QUERY PLAN": Array<{ Plan: PostgresPlanNode }> }>>(
-                                `EXPLAIN (ANALYZE, FORMAT JSON) ${query.query}`, ...parameters);
-                            const plan = result[0]?.["QUERY PLAN"][0]?.Plan;
-                            if (!plan) throw new Error("Expected PostgreSQL's executed readiness plan");
-                            const nodes = flattenPlan(plan);
-                            const scans = nodes.filter(node => node["Relation Name"] === "PluginCollectionRow");
-                            expect(scans.length).toBeGreaterThan(0);
-                            const rowVisits = scans.reduce((sum, node) => sum
-                                + (node["Actual Rows"] + (node["Rows Removed by Filter"] ?? 0)) * node["Actual Loops"], 0);
-                            console.log("[PL07-READINESS] " + JSON.stringify({ provider, rows, kind, rowVisits, sql: query.query,
-                                nodes: nodes.map(node => ({ type: node["Node Type"], relation: node["Relation Name"],
-                                    index: node["Index Name"], direction: node["Scan Direction"], rows: node["Actual Rows"],
-                                    loops: node["Actual Loops"], removed: node["Rows Removed by Filter"] ?? 0,
-                                    estimatedRows: node["Plan Rows"], startupCost: node["Startup Cost"], totalCost: node["Total Cost"] })) }));
-                            if (kind === "legacy") expect(rowVisits).toBeGreaterThanOrEqual(rows);
-                            else {
-                                canonicalVisits.push({ rows, rowVisits });
-                                if (rows === 1_000) {
-                                    const orderedIndex = scans.some(node => node["Index Name"] === "PluginCollectionRow_account_live_idx"
-                                        && /Index(?: Only)? Scan/.test(node["Node Type"]) && node["Scan Direction"] === "Backward");
-                                    const sorts = nodes.some(node => /Sort/.test(node["Node Type"]));
-                                    expect(orderedIndex).toBe(true);
-                                    expect(sorts).toBe(false);
-                                    expect(rowVisits).toBe(1);
-                                }
-                            }
-                        } else {
-                            const plan = await db.$queryRawUnsafe<Array<{ detail: string }>>(`EXPLAIN QUERY PLAN ${query.query}`, ...parameters);
-                            const sortsRetainedRows = plan.some(value => /USE TEMP B-TREE.*ORDER BY/i.test(value.detail));
-                            console.log("[PL07-READINESS] " + JSON.stringify({ provider, rows, kind, sortsRetainedRows,
-                                plan: plan.map(value => value.detail), sql: query.query }));
-                            expect(sortsRetainedRows).toBe(kind === "legacy");
-                            if (kind === "canonical") expect(plan.some(value => /USING (?:COVERING )?INDEX PluginCollectionRow_account_live_idx\b/.test(value.detail))).toBe(true);
-                        }
+                    } else {
+                        const plan = await db.$queryRawUnsafe<Array<{ detail: string }>>(`EXPLAIN QUERY PLAN ${query.query}`, ...parameters);
+                        const sortsRetainedRows = plan.some(value => /USE TEMP B-TREE.*ORDER BY/i.test(value.detail));
+                        console.log("[PL07-READINESS] " + JSON.stringify({ provider, rows, sortsRetainedRows,
+                            plan: plan.map(value => value.detail), sql: query.query }));
+                        expect(sortsRetainedRows).toBe(false);
+                        expect(plan.some(value => /USING (?:COVERING )?INDEX PluginCollectionRow_account_live_idx\b/.test(value.detail))).toBe(true);
                     }
                 } finally { await fixture.close(); }
             }
@@ -395,7 +373,7 @@ describe("Collection mutation quota cost and accounting contract", () => {
                 expect(large.rowVisits).toBeLessThanOrEqual(small.rowVisits);
             }
         } finally {
-            try { await replaceIndex(canonicalIndex); } finally { await client.$disconnect(); }
+            await client.$disconnect();
         }
     });
 
@@ -728,32 +706,6 @@ describe("Collection mutation quota cost and accounting contract", () => {
                 await fixture.backfill();
                 await assertPluginCollectionUsageTotalsMatchRows(fixture.accountId);
             }
-        } finally { await fixture.close(); }
-    });
-    it.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('repairs a pending totals backfill through the real PostgreSQL migration deployment', async () => {
-        const containerId = process.env.HAPPIER_DB_CONTRACT_CONTAINER_ID ?? '';
-        const poolId = process.env.VITEST_POOL_ID ?? '';
-        const databaseUrl = process.env.DATABASE_URL ?? '';
-        const url = new URL(databaseUrl);
-        if (!/^[a-f0-9]{64}$/.test(containerId) || !/^\d+$/.test(poolId)
-            || url.protocol !== 'postgresql:' || url.pathname !== `/happier_contract_${poolId}`) {
-            throw new Error('Migration recovery test requires its disposable PostgreSQL worker database');
-        }
-        const fixture = await seedAccount(3, 'changed', { prefixMaxRows: 20, backfill: false });
-        try {
-            expect((await db.account.findUniqueOrThrow({ where: { id: fixture.accountId }, select: { pluginCollectionRows: true } })).pluginCollectionRows).toBe(0n);
-            // Simulates interruption after schema expansion, before the completion migration.
-            await db.$executeRawUnsafe('DELETE FROM _prisma_migrations WHERE migration_name = $1', PLUGIN_COLLECTION_USAGE_BACKFILLED_MIGRATION);
-            const env = { ...process.env, DATABASE_URL: databaseUrl, DIRECT_URL: databaseUrl, HAPPIER_DB_PROVIDER: 'postgres' };
-            await runPostgresMigrationDeploy(env);
-            await assertPluginCollectionUsageTotalsMatchRows(fixture.accountId);
-            const repaired = await db.account.findUniqueOrThrow({ where: { id: fixture.accountId },
-                select: { pluginCollectionRows: true, pluginCollectionEncodedBytes: true } });
-            expect(repaired.pluginCollectionRows).toBe(3n);
-            await runPostgresMigrationDeploy(env);
-            expect(await db.account.findUniqueOrThrow({ where: { id: fixture.accountId },
-                select: { pluginCollectionRows: true, pluginCollectionEncodedBytes: true } })).toEqual(repaired);
-            await assertPluginCollectionUsageTotalsMatchRows(fixture.accountId);
         } finally { await fixture.close(); }
     });
 });

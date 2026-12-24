@@ -5,29 +5,12 @@ import {
     resolveLegacyServiceAccountTokenIdentityFields,
 } from "@/app/api/routes/connect/qualifiedConnectedAccounts/identity";
 
+import { portableQueryChunks } from "@/storage/portableQueryChunks";
+
 import type { SqliteMigrationExecutor } from "./sqliteMigrations";
-import { createPluginWebhookCheckIdDigestV1 } from '@/app/plugins/webhooks/checkIdDigest';
-
-export const pluginWebhookCheckIdentityMigrationName = '20261101151500_plugin_webhook_check_identity';
-export const pluginWebhookCheckIdentityPreparationDirective = 'SELECT happier_prepare_plugin_webhook_check_identity();';
-
-async function preparePluginWebhookCheckIdentity(executor: SqliteMigrationExecutor): Promise<void> {
-    if (!executor.queryRows || !executor.run) {
-        throw new Error('[sqlite-migrations] webhook check identity requires canonical query/run support');
-    }
-    await executor.exec('ALTER TABLE "PluginWebhookEndpoint" ADD COLUMN "checkIdDigest" TEXT;');
-    const rows = await executor.queryRows('SELECT "id", "checkId" FROM "PluginWebhookEndpoint"');
-    for (const row of rows) {
-        if (typeof row.id !== 'string' || typeof row.checkId !== 'string') {
-            throw new Error('[sqlite-migrations] webhook endpoint has invalid check identity');
-        }
-        await executor.run('UPDATE "PluginWebhookEndpoint" SET "checkIdDigest" = ? WHERE "id" = ?',
-            [createPluginWebhookCheckIdDigestV1(row.checkId), row.id]);
-    }
-}
 
 export const qualifiedConnectedAccountsV4MigrationName =
-    "20260725100000_activate_qualified_connected_accounts_v4";
+    "20261220000100_v03_consolidated";
 export const qualifiedConnectedAccountsV4PreparationDirective =
     "SELECT happier_prepare_qualified_connected_accounts_v4();";
 
@@ -100,6 +83,25 @@ function assertUnique(
         );
     }
     seen.add(key);
+}
+
+async function updatePreparedRows(
+    run: NonNullable<SqliteMigrationExecutor["run"]>,
+    table: string,
+    columns: readonly string[],
+    rows: readonly (readonly (string | null)[])[],
+): Promise<void> {
+    const bindingsPerValue = columns.length + 1;
+    const tuple = `(${Array.from({ length: bindingsPerValue }, () => "?").join(", ")})`;
+    const fields = columns.map(column => `"${column}"`);
+    const assignments = fields.map(field => `${field} = prepared.${field}`).join(", ");
+    for (const chunk of portableQueryChunks({ values: rows, bindingsPerValue })) {
+        await run(`
+            WITH prepared ("id", ${fields.join(", ")}) AS (VALUES ${chunk.map(() => tuple).join(", ")})
+            UPDATE "${table}" AS target SET ${assignments}
+            FROM prepared WHERE target."id" = prepared."id"
+        `, chunk.flat());
+    }
 }
 
 async function prepareQualifiedConnectedAccountsV4(
@@ -321,84 +323,33 @@ async function prepareQualifiedConnectedAccountsV4(
         });
     }
 
-    for (const credential of credentialsByLegacyIdentity.values()) {
-        await executor.run(
-            `UPDATE "ServiceAccountToken" SET
-                "service_plugin_id" = ?,
-                "service_local_id" = ?,
-                "qualified_service_digest" = ?,
-                "connected_account_id" = ?,
-                "qualified_identity_digest" = ?,
-                "authentication_mode_id" = ?
-             WHERE "id" = ?`,
-            [
-                credential.servicePluginId,
-                credential.serviceLocalId,
-                credential.qualifiedServiceDigest,
-                credential.connectedAccountId,
-                credential.qualifiedIdentityDigest,
-                credential.authenticationModeId,
-                credential.id,
-            ],
-        );
-    }
-    for (const group of groupsById.values()) {
-        await executor.run(
-            `UPDATE "ConnectedServiceAuthGroup" SET
-                "service_plugin_id" = ?,
-                "service_local_id" = ?,
-                "qualified_service_digest" = ?,
-                "qualified_group_digest" = ?,
-                "active_connected_account_id" = ?
-             WHERE "id" = ?`,
-            [
-                group.servicePluginId,
-                group.serviceLocalId,
-                group.qualifiedServiceDigest,
-                group.qualifiedGroupDigest,
-                group.activeConnectedAccountId,
-                group.id,
-            ],
-        );
-    }
-    for (const member of preparedMembers) {
-        await executor.run(
-            `UPDATE "ConnectedServiceAuthGroupMember" SET
-                "credential_id" = ?,
-                "qualified_service_digest" = ?,
-                "qualified_group_digest" = ?,
-                "qualified_identity_digest" = ?
-             WHERE "id" = ?`,
-            [
-                member.credential.id,
-                member.credential.qualifiedServiceDigest,
-                member.group.qualifiedGroupDigest,
-                member.credential.qualifiedIdentityDigest,
-                member.id,
-            ],
-        );
-    }
-    for (const usage of preparedUsageRows) {
-        await executor.run(
-            `UPDATE "ConnectedServiceUsageSource" SET
-                "service_plugin_id" = ?,
-                "service_local_id" = ?,
-                "qualified_service_digest" = ?,
-                "connected_account_id" = ?,
-                "qualified_identity_digest" = ?,
-                "credential_id" = ?
-             WHERE "id" = ?`,
-            [
-                usage.credential.servicePluginId,
-                usage.credential.serviceLocalId,
-                usage.credential.qualifiedServiceDigest,
-                usage.credential.connectedAccountId,
-                usage.credential.qualifiedIdentityDigest,
-                usage.credential.id,
-                usage.id,
-            ],
-        );
-    }
+    await updatePreparedRows(executor.run, "ServiceAccountToken", [
+        "service_plugin_id", "service_local_id", "qualified_service_digest",
+        "connected_account_id", "qualified_identity_digest", "authentication_mode_id",
+    ], Array.from(credentialsByLegacyIdentity.values(), credential => [
+        credential.id, credential.servicePluginId, credential.serviceLocalId, credential.qualifiedServiceDigest,
+        credential.connectedAccountId, credential.qualifiedIdentityDigest, credential.authenticationModeId,
+    ]));
+    await updatePreparedRows(executor.run, "ConnectedServiceAuthGroup", [
+        "service_plugin_id", "service_local_id", "qualified_service_digest",
+        "qualified_group_digest", "active_connected_account_id",
+    ], Array.from(groupsById.values(), group => [
+        group.id, group.servicePluginId, group.serviceLocalId, group.qualifiedServiceDigest,
+        group.qualifiedGroupDigest, group.activeConnectedAccountId,
+    ]));
+    await updatePreparedRows(executor.run, "ConnectedServiceAuthGroupMember", [
+        "credential_id", "qualified_service_digest", "qualified_group_digest", "qualified_identity_digest",
+    ], preparedMembers.map(({ id, credential, group }) => [
+        id, credential.id, credential.qualifiedServiceDigest, group.qualifiedGroupDigest,
+        credential.qualifiedIdentityDigest,
+    ]));
+    await updatePreparedRows(executor.run, "ConnectedServiceUsageSource", [
+        "service_plugin_id", "service_local_id", "qualified_service_digest",
+        "connected_account_id", "qualified_identity_digest", "credential_id",
+    ], preparedUsageRows.map(({ id, credential }) => [
+        id, credential.servicePluginId, credential.serviceLocalId, credential.qualifiedServiceDigest,
+        credential.connectedAccountId, credential.qualifiedIdentityDigest, credential.id,
+    ]));
 }
 
 export async function prepareSqliteMigration(
@@ -407,16 +358,6 @@ export async function prepareSqliteMigration(
     executor: SqliteMigrationExecutor,
 ): Promise<string> {
     const trimmed = sql.trimStart();
-    if (migrationName === pluginWebhookCheckIdentityMigrationName) {
-        if (!trimmed.startsWith(pluginWebhookCheckIdentityPreparationDirective)) {
-            throw new Error(`[sqlite-migrations] ${migrationName} is missing its required preparation directive`);
-        }
-        await preparePluginWebhookCheckIdentity(executor);
-        return trimmed.slice(pluginWebhookCheckIdentityPreparationDirective.length).trimStart();
-    }
-    if (sql.includes(pluginWebhookCheckIdentityPreparationDirective)) {
-        throw new Error(`[sqlite-migrations] webhook check identity preparation directive is not allowed in ${migrationName}`);
-    }
     const hasDirective = trimmed.startsWith(
         qualifiedConnectedAccountsV4PreparationDirective,
     );

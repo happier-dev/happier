@@ -1,28 +1,29 @@
-import { readFile } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { PGlite } from "@electric-sql/pglite";
 import { describe, expect, it } from "vitest";
 
+import { applyPostgresMigrations, applySqliteMigrations } from "../prismaMigrations";
+
 const root = join(import.meta.dirname, "../..");
-const migration = "20261102221000_usage_accounting_projection";
 
 describe("derived Usage accounting projection migration", () => {
-    it.each(["sqlite", "postgres"] as const)("preserves existing Accounts and stores isolated rebuildable state on %s", async provider => {
-        const sqlite = provider === "sqlite" ? new DatabaseSync(":memory:") : null;
+    it.each(["sqlite", "postgres"] as const)("stores isolated rebuildable state on %s", async provider => {
+        const dir = await mkdtemp(join(tmpdir(), "happier-usage-projection-"));
+        const databasePath = join(dir, "usage.sqlite");
+        const sqlite = provider === "sqlite" ? new DatabaseSync(databasePath) : null;
         const postgres = provider === "postgres" ? new PGlite() : null;
         const execute = async (sql: string) => { if (sqlite) sqlite.exec(sql); else await postgres!.exec(sql); };
         const query = async (sql: string) => sqlite ? sqlite.prepare(sql).all() : (await postgres!.query(sql)).rows;
         const migrations = sqlite ? "prisma/sqlite/migrations" : "prisma/migrations";
         try {
-            // The immutable provider baseline supplies the actual Account key/FK target.
-            const baseline = sqlite ? "20260122190000_baseline" : "20250713002718_initial";
-            await execute(await readFile(join(root, migrations, baseline, "migration.sql"), "utf8"));
+            const migrationsDir = join(root, migrations);
+            if (sqlite) await applySqliteMigrations({ databasePath, migrationsDir });
+            else await applyPostgresMigrations({ db: postgres!, migrationsDir });
             if (sqlite) sqlite.exec("PRAGMA foreign_keys=ON");
             await execute(`INSERT INTO "Account" ("id","publicKey","updatedAt") VALUES ('alice','alice',CURRENT_TIMESTAMP),('bob','bob',CURRENT_TIMESTAMP)`);
-            const accounts = await query('SELECT * FROM "Account" ORDER BY "id"');
-            await execute(await readFile(join(root, migrations, migration, "migration.sql"), "utf8"));
-            expect(await query('SELECT * FROM "Account" ORDER BY "id"')).toEqual(accounts);
             const payload = JSON.stringify({ subject: "native/" + "機".repeat(1000), exact: "0.0000000000000000001", body: "p".repeat(70_000) });
             const insert = (recordKey: string, accountId: string, kind: string, full: boolean) => execute(`INSERT INTO "UsageAccountingProjection"
                 ("recordKey","accountId","kind","subjectHash","itemKey","sessionId","observedAtMs","validFromMs","validUntilMs","ordinal","payload")
@@ -49,6 +50,7 @@ describe("derived Usage accounting projection migration", () => {
         } finally {
             sqlite?.close();
             await postgres?.close();
+            await rm(dir, { recursive: true, force: true });
         }
     }, 60_000);
 });

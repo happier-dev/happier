@@ -12,21 +12,11 @@ describe("schemaSync", () => {
         const row = mysql.match(/model PluginCollectionRow\s*\{([\s\S]*?)^\}/mu)?.[1] ?? '';
         expect(row).toMatch(/^\s*id\s+String\s+@db\.VarChar\(25\)\s+@id\b/mu);
 
-        for (const [name, migrationName] of [
-            ['PluginCollectionGrant', '20261113163000_grant_model_b6_consolidation'],
-            ['PluginCollectionKeyEnvelope', '20261102153000_plugin_collection_resource_grants'],
-        ]) {
+        for (const name of ['PluginCollectionGrant', 'PluginCollectionKeyEnvelope']) {
             const model = mysql.match(new RegExp(`model ${name}\\s*\\{([\\s\\S]*?)^\\}`, 'mu'))?.[1] ?? '';
             expect(model).toMatch(/^\s*rowDbId\s+String\s+@db\.VarChar\(25\)\s*$/mu);
             expect(model).toMatch(/PluginCollectionRow @relation\(fields: \[rowDbId\], references: \[id\], onDelete: Cascade\)/u);
 
-            const migration = readFileSync(join(serverRoot, 'prisma/mysql/migrations', migrationName, 'migration.sql'), 'utf8');
-            const table = migration.match(new RegExp('CREATE TABLE `' + name + '` \\(([\\s\\S]*?)\\) DEFAULT', 'u'))?.[1] ?? '';
-            expect(table).toMatch(/`rowDbId` VARCHAR\(25\) CHARACTER SET ascii COLLATE ascii_bin NOT NULL/u);
-            expect(migration).toMatch(new RegExp(
-                'CONSTRAINT `' + name + '_rowDbId_fkey` FOREIGN KEY \\(`rowDbId`\\) REFERENCES `PluginCollectionRow`\\s*\\(`id`\\) ON DELETE CASCADE',
-                'u',
-            ));
         }
     });
     it('keeps derived Usage projection hashes indexable and its JSON payload unbounded across providers', () => {
@@ -91,11 +81,6 @@ describe("schemaSync", () => {
         const maximumKeyCharacters = (3_072 / 4) - 191;
         expect(kv).toMatch(new RegExp(`^\\s*key\\s+String\\s+@db\\.VarChar\\(${maximumKeyCharacters}\\)`, "mu"));
         expect(kv).toContain("@@unique([accountId, key])");
-        const migration = readFileSync(join(serverRoot,
-            "prisma/mysql/migrations/20261009100000_preserve_exact_user_kv_keys/migration.sql"), "utf8");
-        expect(migration).toMatch(new RegExp("`key` VARCHAR\\(" + maximumKeyCharacters
-            + "\\) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL", "u"));
-        expect(migration).not.toMatch(/(?:SUBSTRING|LEFT|SHA|MD5|DROP\s+(?:TABLE|COLUMN|INDEX))/iu);
         for (const schema of [postgres, generateSqliteSchemaFromPostgres(postgres)]) {
             const unchanged = schema.match(/model UserKVStore\s*\{([\s\S]*?)^\}/mu)?.[1] ?? "";
             expect(unchanged).not.toMatch(/key\s+String\s+@db\./u);
@@ -107,8 +92,6 @@ describe("schemaSync", () => {
         const preset = mysql.match(/model ManagedMachinePreset\s*\{([\s\S]*?)^\}/mu)?.[1] ?? "";
         expect(preset).toMatch(/name\s+String\s+@db\.LongText/u);
         expect(preset).not.toMatch(/@@index\([^\n]*\bname\b/u);
-        const migration = readFileSync(join(serverRoot, "prisma/mysql/migrations/20261008143000_add_managed_machine_authority/migration.sql"), "utf8");
-        expect(migration).toMatch(/`name` LONGTEXT NOT NULL/u);
     });
     it("projects PostgreSQL Text fields to native SQLite strings without narrowing MySQL storage", () => {
         const postgres = readFileSync(join(serverRoot, "prisma/schema.prisma"), "utf8");
@@ -177,92 +160,10 @@ describe("schemaSync", () => {
         }
     });
 
-    it("keeps Session Follow edge invariants provider-complete", () => {
-        for (const providerDir of ["prisma", "prisma/sqlite"]) {
-            const migration = readFileSync(join(
-                serverRoot,
-                providerDir,
-                "migrations/20260905230000_add_session_follow_edges/migration.sql",
-            ), "utf8");
-
-            expect(migration).toMatch(/SessionFollowEdge_distinct_sessions_check/u);
-            expect(migration).toMatch(/sourceSessionId[^;]*<>[^;]*destinationSessionId/su);
-            expect(migration).toMatch(/SessionFollowEdge_frontier_nonnegative_check/u);
-            expect(migration).toMatch(/deliveredTranscriptSeq[^;]*>= 0/su);
-            expect(migration).toMatch(/deliveredReadyEventSeq[^;]*>= 0/su);
-            expect(migration).toMatch(/deliveredAgentStateVersion[^;]*>= 0/su);
-            expect(migration).toMatch(/SessionFollowEdge_deliveredTurn_pair_check/u);
-        }
-
-        const mysql = readFileSync(join(
-            serverRoot,
-            "prisma/mysql/migrations/20260905230000_add_session_follow_edges/migration.sql",
-        ), "utf8");
-        // MySQL rejects a CHECK over a column that also participates in an
-        // ON DELETE/UPDATE CASCADE foreign key (error 3823). Keep both cascade
-        // semantics and the same no-self-edge invariant through the provider's
-        // smallest supported enforcement point.
-        expect(mysql).not.toMatch(/SessionFollowEdge_distinct_sessions_check/u);
-        expect(mysql).toMatch(/CREATE TRIGGER `SessionFollowEdge_distinct_sessions_insert`/u);
-        expect(mysql).toMatch(/CREATE TRIGGER `SessionFollowEdge_distinct_sessions_update`/u);
-        expect(mysql.match(/SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'SessionFollowEdge source and destination must differ'/gu)).toHaveLength(2);
-        expect(mysql).not.toMatch(/SET NEW\.`sourceSessionId` = NULLIF/gu);
-        expect(mysql).toMatch(/SessionFollowEdge_frontier_nonnegative_check/u);
-        expect(mysql).toMatch(/SessionFollowEdge_deliveredTurn_pair_check/u);
-    });
-
-    it("keeps the public share exactly-one-subject invariant provider-complete", () => {
-        for (const providerDir of ["prisma", "prisma/sqlite"]) {
-            const migration = readFileSync(join(
-                serverRoot,
-                providerDir,
-                "migrations/20261002200000_stored_content_public_shares/migration.sql",
-            ), "utf8");
-            expect(migration).toMatch(/PublicSessionShare_subject_check/u);
-        }
-
-        const mysql = readFileSync(join(
-            serverRoot,
-            "prisma/mysql/migrations/20261002200000_stored_content_public_shares/migration.sql",
-        ), "utf8");
-        // sessionId and artifactId both participate in cascading foreign keys,
-        // so MySQL rejects the CHECK (error 3823); triggers carry the invariant.
-        expect(mysql).not.toMatch(/PublicSessionShare_subject_check/u);
-        expect(mysql).toMatch(/CREATE TRIGGER `PublicSessionShare_subject_insert`/u);
-        expect(mysql).toMatch(/CREATE TRIGGER `PublicSessionShare_subject_update`/u);
-        expect(mysql.match(/SIGNAL SQLSTATE '45000'/gu)).toHaveLength(2);
-    });
-
-    it("keeps the managed Machine preset exactly-one-owner invariant provider-complete", () => {
-        for (const providerDir of ["prisma", "prisma/sqlite"]) {
-            const migration = readFileSync(join(
-                serverRoot,
-                providerDir,
-                "migrations/20261008143000_add_managed_machine_authority/migration.sql",
-            ), "utf8");
-            expect(migration).toMatch(/ManagedMachinePreset_owner_check/u);
-        }
-
-        const mysql = readFileSync(join(
-            serverRoot,
-            "prisma/mysql/migrations/20261008143000_add_managed_machine_authority/migration.sql",
-        ), "utf8");
-        // custodianAccountId and teamId both participate in cascading foreign
-        // keys, so MySQL rejects the CHECK (error 3823); triggers carry it.
-        expect(mysql).not.toMatch(/ManagedMachinePreset_owner_check/u);
-        expect(mysql).toMatch(/CREATE TRIGGER `ManagedMachinePreset_owner_insert`/u);
-        expect(mysql).toMatch(/CREATE TRIGGER `ManagedMachinePreset_owner_update`/u);
-        expect(mysql).toMatch(/DATETIME\(3\) NOT NULL DEFAULT CURRENT_TIMESTAMP\(3\)/u);
-    });
-
     it("keeps the Automation catalog identity within MySQL's exact key boundary", () => {
         const postgres = readFileSync(join(serverRoot, "prisma/schema.prisma"), "utf8");
         const mysql = generateMySqlSchemaFromPostgres(postgres);
         const catalog = mysql.match(/model AutomationEventSourceCatalogStatus\s*\{([\s\S]*?)^\}/mu)?.[1] ?? "";
-        const migration = readFileSync(join(
-            serverRoot,
-            "prisma/mysql/migrations/20260816231000_add_event_automations_v1/migration.sql",
-        ), "utf8");
         // Plugin ids are ASCII and capped at 256 bytes by PluginIdSchema. The
         // longest catalog scope is the 12-character `durablePush:` prefix plus
         // the exact 28-character webhook endpoint id.
@@ -273,10 +174,6 @@ describe("schemaSync", () => {
         expect(catalog).toMatch(new RegExp(`^\\s*eventPluginId\\s+String\\s+@db\\.VarChar\\(${maximumPluginIdBytes}\\)`, "mu"));
         expect(catalog).toMatch(/^\s*reporterMaterializationId\s+String\s+@db\.VarChar\(256\)/mu);
         expect(catalog).toMatch(/^\s*scopeKey\s+String\s+@db\.VarChar\(40\)/mu);
-        expect(migration).toMatch(/`eventPluginId` VARCHAR\(256\) CHARACTER SET ascii COLLATE ascii_bin NOT NULL/u);
-        expect(migration).toMatch(/`reporterMaterializationId` VARCHAR\(256\) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL/u);
-        expect(migration).toMatch(/`scopeKey` VARCHAR\(40\) CHARACTER SET ascii COLLATE ascii_bin NOT NULL/u);
-
         // The generated Prisma schema cannot express MySQL column character
         // sets, so its conservative utf8mb4 budget must still fit. The real
         // migration is smaller because canonical Plugin and scope ids are ASCII.
@@ -311,28 +208,6 @@ describe("schemaSync", () => {
             expect(session).toMatch(/@@index\(\[responsibleAccountId\]\)/u);
         }
 
-        for (const providerDir of ["prisma", "prisma/sqlite", "prisma/mysql"]) {
-            const grantsMigration = readFileSync(join(
-                serverRoot,
-                providerDir,
-                "migrations/20260905230000_add_session_team_group_grants/migration.sql",
-            ), "utf8");
-            const responsibilityMigration = readFileSync(join(
-                serverRoot,
-                providerDir,
-                "migrations/20260906000000_add_session_responsible_account/migration.sql",
-            ), "utf8");
-
-            expect(grantsMigration).toMatch(/SessionTeamGrant/u);
-            expect(grantsMigration).toMatch(/SessionGroupGrant/u);
-            expect(grantsMigration).toMatch(/requiredByTeamPolicy/u);
-            expect(grantsMigration).toMatch(/effectiveAt/u);
-            expect(grantsMigration).toMatch(/ON DELETE CASCADE/u);
-            expect(grantsMigration).toMatch(/primaryTeamId/u);
-            expect(grantsMigration).toMatch(/ON DELETE SET NULL/u);
-            expect(responsibilityMigration).toMatch(/responsibleAccountId/u);
-            expect(responsibilityMigration).toMatch(/ON DELETE SET NULL/u);
-        }
     });
 
     it("preserves predecessor enum lineage and provider-safe Account Directory widths", () => {
@@ -393,45 +268,6 @@ describe("schemaSync", () => {
             }
         }
 
-        const migrations = [
-            "prisma/migrations/20260830142000_add_account_auth_encrypted_result/migration.sql",
-            "prisma/sqlite/migrations/20260830142000_add_account_auth_encrypted_result/migration.sql",
-            "prisma/mysql/migrations/20260830142000_add_account_auth_encrypted_result/migration.sql",
-        ].map((migrationPath) => readFileSync(join(serverRoot, migrationPath), "utf8"));
-
-        expect(migrations[0]).toMatch(/ADD COLUMN "tokenEncrypted" TEXT/u);
-        expect(migrations[1]).toMatch(/ADD COLUMN "tokenEncrypted" TEXT/u);
-        expect(migrations[2]).toMatch(/ADD COLUMN `tokenEncrypted` TEXT NULL/u);
-    });
-
-    it("keeps released Session and quota storage intact across Directory and approval migrations", () => {
-        for (const providerDir of ["prisma", "prisma/sqlite", "prisma/mysql"]) {
-            const migrations = [
-                "20260830120000_add_account_directory_models",
-                "20260830140000_add_home_assertion_approval_fields",
-                "20260830141000_add_qr_requested_binding_proof",
-            ].map((migrationId) => readFileSync(
-                join(serverRoot, providerDir, "migrations", migrationId, "migration.sql"),
-                "utf8",
-            )).join("\n");
-
-            expect(migrations).not.toMatch(/DROP\s+(COLUMN|INDEX|TABLE)[^;]*(unreadSince|needsAttention)/iu);
-            expect(migrations).not.toMatch(/DROP\s+(COLUMN|INDEX|TABLE)[^;]*(serviceAccount|quota)/iu);
-            expect(migrations).not.toMatch(/CREATE\s+TABLE[^;]*(approval|replay|consume|quota)/iu);
-            expect(migrations).toMatch(/ALTER\s+TABLE\s+["`]AuthPairingSession["`]/u);
-
-            const predecessorReconciliation = readFileSync(join(
-                serverRoot,
-                providerDir,
-                "migrations/20260725110000_reconcile_predecessor_migration_lineage/migration.sql",
-            ), "utf8");
-            expect(predecessorReconciliation).not.toMatch(
-                /DROP\s+(?:TABLE|INDEX|COLUMN)[^;]*(?:ServiceAccountQuotaSnapshot|serviceAccount|quota)/iu,
-            );
-            expect(predecessorReconciliation).toMatch(
-                /CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?["`]ServiceAccountQuotaSnapshot["`]/iu,
-            );
-        }
     });
 
     it("projects managed-provider protocol bounds without MySQL-only narrowing", () => {
@@ -629,49 +465,8 @@ model AutomationEventSourceStatus {
         expect(mysql.match(/reporterSourceCustody\s+Json/g)).toHaveLength(2);
     });
 
-    it("matches every Account-transition Automation staging column to the width its migration already created", () => {
-        const migration = readFileSync(
-            join(
-                import.meta.dirname,
-                "../prisma/mysql/migrations/20260815110000_add_account_encryption_transition_automation_staging/migration.sql",
-            ),
-            "utf8",
-        );
-        const generated = readFileSync(
-            join(import.meta.dirname, "../prisma/mysql/schema.prisma"),
-            "utf8",
-        );
-
-        // The migration is the authority: the generated model must not leave a
-        // staging column on MySQL's VARCHAR(191) String default, which would
-        // both misdescribe the live table and truncate a staged envelope if a
-        // later migration were generated from the model.
-        const migrationColumnTypes: readonly (readonly [string, string])[] = [
-            ["transitionId", "VARCHAR(36)"],
-            ["id", "VARCHAR(36)"],
-            ["participantKind", "VARCHAR(16)"],
-            ["participantId", "VARCHAR(256)"],
-            ["automationId", "VARCHAR(256)"],
-            ["sourceContent", "LONGTEXT"],
-            ["targetContent", "LONGTEXT"],
-        ];
-        for (const [column, sqlType] of migrationColumnTypes) {
-            expect(migration).toContain(`\`${column}\` ${sqlType}`);
-        }
-        const workflowMigration = readFileSync(
-            join(
-                import.meta.dirname,
-                "../prisma/mysql/migrations/20260908120000_add_workflow_run_invocations/migration.sql",
-            ),
-            "utf8",
-        );
-        expect(workflowMigration).toContain(
-            "MODIFY `participantKind` VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL",
-        );
-        expect(workflowMigration).toContain("MODIFY `automationId` VARCHAR(256) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NULL");
-        expect(workflowMigration).toContain("MODIFY `sourceRevision` INTEGER NULL");
-        expect(workflowMigration).toContain("'workflow_invocation'");
-
+    it("keeps final Account-transition Automation staging types on MySQL", () => {
+        const generated = readFileSync(join(serverRoot, "prisma/mysql/schema.prisma"), "utf8");
         const stageStateModel = /^model\s+AccountEncryptionTransitionAutomationStageState\s+\{[\s\S]*?^\}\s*$/m
             .exec(generated)?.[0];
         const stageModel = /^model\s+AccountEncryptionTransitionAutomationStage\s+\{[\s\S]*?^\}\s*$/m
@@ -689,7 +484,7 @@ model AutomationEventSourceStatus {
         expect(stageModel).not.toMatch(/^\s*(?:sourceContent|targetContent)\s+String\??\s*$/m);
     });
 
-    it("keeps the signed-claim receipt columns at the width its migration already created in MySQL", () => {
+    it("keeps the signed-claim receipt columns at their final widths in MySQL", () => {
         const master = `
 generator client { provider = "prisma-client-js" }
 
@@ -730,19 +525,10 @@ model AutomationWorkerClaimReceipt {
             regenerated.match(/^\s*claimResultJson String @db\.LongText$/gm),
         ).toHaveLength(1);
 
-        const migration = readFileSync(
-            join(
-                import.meta.dirname,
-                "../prisma/mysql/migrations/20260816231000_add_event_automations_v1/migration.sql",
-            ),
-            "utf8",
-        );
         const generated = readFileSync(
             join(import.meta.dirname, "../prisma/mysql/schema.prisma"),
             "utf8",
         );
-        expect(migration).toContain("`id` VARCHAR(64)");
-        expect(migration).toContain("`claimResultJson` LONGTEXT");
         const receiptModel = /^model\s+AutomationWorkerClaimReceipt\s+\{[\s\S]*?^\}\s*$/m
             .exec(generated)?.[0];
         expect(receiptModel).toBeDefined();
@@ -931,7 +717,7 @@ model WorkflowRunInvocation {
         expect(regenerated.match(/contentEnvelope\s+String\s+@db\.LongText/gmu)).toHaveLength(1);
     });
 
-    it("uses LongText for RepeatKey values without widening other value fields", () => {
+    it("uses LongText for RepeatKey values", () => {
         const master = `
 generator client {
     provider = "prisma-client-js"
@@ -959,16 +745,6 @@ model SimpleCache {
         expect(mysql).toMatch(
             /model RepeatKey \{[\s\S]*?value\s+String\s+@db\.LongText/,
         );
-        expect(mysql).toMatch(
-            /model SimpleCache \{[\s\S]*?value\s+String\n/,
-        );
-        expect(readFileSync(
-            join(
-                import.meta.dirname,
-                "../prisma/mysql/migrations/20260825120000_expand_repeat_key_value_longtext/migration.sql",
-            ),
-            "utf8",
-        )).toContain("ALTER TABLE `RepeatKey` MODIFY `value` LONGTEXT NOT NULL;");
     });
 
     it("bounds MySQL SessionSystemRecord catalog fields so composite indexes fit InnoDB", () => {

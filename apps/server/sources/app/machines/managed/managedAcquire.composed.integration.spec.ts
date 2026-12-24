@@ -2,8 +2,6 @@ import { createDeferred } from '@/testkit/createDeferred';
 import { enableSchemaValidation } from '@/app/api/utils/enableSchemaValidation';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
-import { readFile } from "node:fs/promises";
-import { DatabaseSync } from "node:sqlite";
 import { db } from "@/storage/db";
 import { observeSqliteRequests } from "@/testkit/observeSqliteRequests";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
@@ -3065,7 +3063,7 @@ describe("managed acquisition durable authority", () => {
         expect(replay).toMatchObject({ submitted: false, machine: { launch: { credentials } } });
     });
 
-    it('replays migrated setup facts and refuses a changed setup request envelope', async () => {
+    it('replays stored setup facts and refuses a changed setup request envelope', async () => {
         const homeId = `srv_${'a'.repeat(32)}`;
         const account = await db.account.create({ data: { encryptionMode: 'plain' } });
         const controller = { machineId: 'migrated-setup-controller', installationId: 'migrated-setup-installation' };
@@ -3087,22 +3085,13 @@ describe("managed acquisition durable authority", () => {
         const input = ManagedAcquireInputV1Schema.parse({ selection: legacyInput.selection, controller,
             retention: facts.retention, wakeOnAcceptedMessage: false, presetContentOverride: { content: { t: 'plain',
                 v: { v: 1, name: 'Retained setup', launch, setup, enrollmentIdentity: legacyInput.enrollmentIdentity } } } });
-        const { setup: oldDefinition, ...oldFacts } = facts;
-        const reviewedFacts = { ...oldFacts, environment: oldDefinition };
         const row = await db.managedMachine.create({ data: { homeId, custodianAccountId: account.id,
             controllerMachineId: controller.machineId, controllerInstallationId: controller.installationId,
             admittedActionRequestId: 'migrated-setup-request', presetId: preset.id, presetRevision: 0, launch,
-            retention: facts.retention, wakeOnAcceptedMessage: false, reviewedFacts,
-            admittedInput: { computeInput: { ...legacyInput, reviewedFacts }, continuation: null,
-                environmentSetup: { requestEnvelopeDigest: 'retained-envelope' } },
+            retention: facts.retention, wakeOnAcceptedMessage: false, reviewedFacts: facts,
+            admittedInput: { computeInput: legacyInput, continuation: null,
+                machineSetup: { requestEnvelopeDigest: 'retained-envelope' } },
             machineSetup: { setup, state: 'pending' } } });
-        // The provider suite deploys all of D1 to the real old-column database.
-        // This already-migrated route harness reuses its exact JSON statements
-        // to carry the stored row through the real admission/replay boundary.
-        const migration = await readFile(new URL('../../../../prisma/sqlite/migrations/20261026172000_rename_machine_setup_columns/migration.sql', import.meta.url), 'utf8');
-        const sqlite = new DatabaseSync(harness.dbPath);
-        try { sqlite.exec(migration.slice(migration.indexOf('UPDATE "ManagedMachine"'))); }
-        finally { sqlite.close(); }
         const request = { custodianAccountId: account.id, requesterAccountId: account.id,
             requestEnvelopeDigest: 'retained-envelope', input: { requestId: 'migrated-setup-request', continuationPresent: false, input } };
         expect(await admitManagedAcquire(request)).toMatchObject({ replayed: true,

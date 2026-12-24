@@ -12,7 +12,7 @@ import { db, initDbMysql } from "../sources/storage/db";
 import { resolveServerWorkspaceRoot } from "./prismaCli";
 import { runPrismaMigrateCli } from "./prismaMigrateCli";
 
-export const MYSQL_VOICE_IDENTITY_TARGET_MIGRATION = "20260710170000_add_voice_provider_conversation_keys";
+export const MYSQL_VOICE_IDENTITY_TARGET_MIGRATION = "20261220000100_v03_consolidated";
 
 export interface MysqlVoiceIdentityMigrationSequence {
     readonly preTarget: readonly string[];
@@ -89,26 +89,19 @@ interface LegacyVoiceIdentityFixture {
     readonly accountId: string;
     readonly conversationId: string;
     readonly boundLeaseId: string;
-    readonly nullLeaseId: string;
-    readonly providerOnlyLeaseId: string;
-    readonly conversationOnlyLeaseId: string;
     readonly providerId: string;
     readonly providerConversationId: string;
     readonly sessionId: string;
 }
 
-async function seedLegacyVoiceIdentityFixture(label: string): Promise<LegacyVoiceIdentityFixture> {
+async function seedLegacyVoiceIdentityFixture(): Promise<LegacyVoiceIdentityFixture> {
     const suffix = randomUUID();
     const fixture: LegacyVoiceIdentityFixture = {
         accountId: `mysql-upgrade-account-${suffix}`,
         conversationId: `mysql-upgrade-conversation-${suffix}`,
         boundLeaseId: `mysql-upgrade-bound-${suffix}`,
-        nullLeaseId: `mysql-upgrade-null-${suffix}`,
-        providerOnlyLeaseId: `mysql-upgrade-provider-only-${suffix}`,
-        conversationOnlyLeaseId: `mysql-upgrade-conversation-only-${suffix}`,
-        providerId: `mysql-upgrade-${label}-é`,
-        // The predecessor columns are VARCHAR(191). Widening belongs to the
-        // later contract release after this writer is unreachable.
+        providerId: "mysql-upgrade-released-é",
+        // The released provider conversation and session identifiers are VARCHAR(191).
         providerConversationId: ` ${"界".repeat(189)} `,
         sessionId: "🙂".repeat(191),
     };
@@ -122,31 +115,11 @@ async function seedLegacyVoiceIdentityFixture(label: string): Promise<LegacyVoic
     );
     await db.$executeRawUnsafe(
         `INSERT INTO \`VoiceSessionLease\`
-            (\`id\`, \`accountId\`, \`sessionId\`, \`periodKey\`, \`grantedBy\`, \`elevenLabsAgentId\`,
-             \`providerId\`, \`providerConversationId\`, \`expiresAt\`)
-         VALUES (?, ?, ?, '2026-07', 'contract', 'contract-agent', ?, ?, DATE_ADD(CURRENT_TIMESTAMP(3), INTERVAL 1 HOUR))`,
+            (\`id\`, \`accountId\`, \`sessionId\`, \`periodKey\`, \`grantedBy\`, \`elevenLabsAgentId\`, \`expiresAt\`)
+         VALUES (?, ?, ?, '2026-07', 'free', 'contract-agent', DATE_ADD(CURRENT_TIMESTAMP(3), INTERVAL 1 HOUR))`,
         fixture.boundLeaseId,
         fixture.accountId,
         fixture.sessionId,
-        fixture.providerId,
-        fixture.providerConversationId,
-    );
-    await db.$executeRawUnsafe(
-        `INSERT INTO \`VoiceSessionLease\`
-            (\`id\`, \`accountId\`, \`sessionId\`, \`periodKey\`, \`grantedBy\`, \`elevenLabsAgentId\`,
-             \`providerId\`, \`providerConversationId\`, \`expiresAt\`)
-         VALUES
-            (?, ?, NULL, '2026-07', 'contract', 'contract-agent', NULL, NULL, DATE_ADD(CURRENT_TIMESTAMP(3), INTERVAL 1 HOUR)),
-            (?, ?, NULL, '2026-07', 'contract', 'contract-agent', ?, NULL, DATE_ADD(CURRENT_TIMESTAMP(3), INTERVAL 1 HOUR)),
-            (?, ?, NULL, '2026-07', 'contract', 'contract-agent', NULL, ?, DATE_ADD(CURRENT_TIMESTAMP(3), INTERVAL 1 HOUR))`,
-        fixture.nullLeaseId,
-        fixture.accountId,
-        fixture.providerOnlyLeaseId,
-        fixture.accountId,
-        fixture.providerId,
-        fixture.conversationOnlyLeaseId,
-        fixture.accountId,
-        fixture.providerConversationId,
     );
     await db.$executeRawUnsafe(
         `INSERT INTO \`VoiceConversation\`
@@ -181,50 +154,19 @@ async function assertLegacyFixtureKey(
     }]);
 
     const leases = await db.$queryRawUnsafe<Array<{
-        id: string;
-        sessionId: string | null;
-        providerId: string | null;
-        providerConversationId: string | null;
+        sessionId: string;
+        providerBindingRef: string;
         providerConversationKey: string | null;
     }>>(
-        `SELECT \`id\`, \`sessionId\`, \`providerId\`, \`providerConversationId\`, \`providerConversationKey\`
-         FROM \`VoiceSessionLease\`
-         WHERE \`id\` IN (?, ?, ?, ?)
-         ORDER BY \`id\``,
+        `SELECT \`sessionId\`, \`providerBindingRef\`, \`providerConversationKey\`
+         FROM \`VoiceSessionLease\` WHERE \`id\` = ?`,
         fixture.boundLeaseId,
-        fixture.nullLeaseId,
-        fixture.providerOnlyLeaseId,
-        fixture.conversationOnlyLeaseId,
     );
-    const leasesById = new Map(leases.map((lease) => [lease.id, lease]));
-    assert.deepEqual(leasesById.get(fixture.boundLeaseId), {
-        id: fixture.boundLeaseId,
+    assert.deepEqual(leases, [{
         sessionId: fixture.sessionId,
-        providerId: fixture.providerId,
-        providerConversationId: fixture.providerConversationId,
-        providerConversationKey: expectedKey,
-    });
-    assert.deepEqual(leasesById.get(fixture.nullLeaseId), {
-        id: fixture.nullLeaseId,
-        sessionId: null,
-        providerId: null,
-        providerConversationId: null,
+        providerBindingRef: "contract-agent",
         providerConversationKey: null,
-    });
-    assert.deepEqual(leasesById.get(fixture.providerOnlyLeaseId), {
-        id: fixture.providerOnlyLeaseId,
-        sessionId: null,
-        providerId: fixture.providerId,
-        providerConversationId: null,
-        providerConversationKey: null,
-    });
-    assert.deepEqual(leasesById.get(fixture.conversationOnlyLeaseId), {
-        id: fixture.conversationOnlyLeaseId,
-        sessionId: null,
-        providerId: null,
-        providerConversationId: fixture.providerConversationId,
-        providerConversationKey: null,
-    });
+    }]);
 }
 
 async function assertPreparedSchema(): Promise<void> {
@@ -281,63 +223,6 @@ async function assertPreparedSchema(): Promise<void> {
     const indexNames = new Set(indexes.map((row) => `${row.TABLE_NAME}.${row.INDEX_NAME}`));
     assert(indexNames.has("VoiceConversation.VoiceConversation_providerId_providerConversationKey_key"));
     assert(indexNames.has("VoiceSessionLease.VoiceSessionLease_provider_binding_key_lookup_idx"));
-    assert(indexNames.has("VoiceConversation.VoiceConversation_providerId_providerConversationId_key"));
-    assert(indexNames.has("VoiceSessionLease.VoiceSessionLease_provider_binding_lookup_idx"));
-}
-
-interface CanonicalVoiceIdentityFixture {
-    readonly id: string;
-    readonly providerId: string;
-    readonly providerConversationId: string;
-    readonly providerConversationKey: string;
-}
-
-async function seedCanonicalVoiceIdentityFixture(): Promise<CanonicalVoiceIdentityFixture> {
-    const suffix = randomUUID();
-    const accountId = `mysql-upgrade-canonical-account-${suffix}`;
-    const identity = {
-        providerId: "mysql-upgrade-canonical",
-        providerConversationId: `canonical-${suffix}`,
-    };
-    const fixture: CanonicalVoiceIdentityFixture = {
-        id: `mysql-upgrade-canonical-conversation-${suffix}`,
-        ...identity,
-        providerConversationKey: deriveVoiceProviderConversationKey(identity),
-    };
-    await db.$executeRawUnsafe(
-        "INSERT INTO `Account` (`id`, `publicKey`, `updatedAt`) VALUES (?, ?, CURRENT_TIMESTAMP(3))",
-        accountId,
-        `mysql-upgrade-canonical-key-${suffix}`,
-    );
-    // This fixture intentionally targets the historical schema immediately
-    // after the identity migration. Use its exact column projection rather
-    // than the current Prisma model, which may contain later additive fields.
-    await db.$executeRawUnsafe(
-        `INSERT INTO \`VoiceConversation\`
-            (\`id\`, \`accountId\`, \`providerId\`, \`providerConversationId\`,
-             \`providerConversationKey\`, \`durationSeconds\`)
-         VALUES (?, ?, ?, ?, ?, 1)`,
-        fixture.id,
-        accountId,
-        fixture.providerId,
-        fixture.providerConversationId,
-        fixture.providerConversationKey,
-    );
-    return fixture;
-}
-
-async function assertRollbackReaderFindsCanonicalFixture(fixture: CanonicalVoiceIdentityFixture): Promise<void> {
-    const rows = await db.$queryRawUnsafe<Array<{
-        id: string;
-        providerConversationKey: string | null;
-    }>>(
-        `SELECT \`id\`, \`providerConversationKey\`
-         FROM \`VoiceConversation\`
-         WHERE \`providerId\` = ? AND \`providerConversationId\` = ?`,
-        fixture.providerId,
-        fixture.providerConversationId,
-    );
-    assert.deepEqual(rows, [{ id: fixture.id, providerConversationKey: fixture.providerConversationKey }]);
 }
 
 export async function runMysqlVoiceIdentityUpgradeContract(params: Readonly<{
@@ -367,35 +252,19 @@ export async function runMysqlVoiceIdentityUpgradeContract(params: Readonly<{
         await initDbMysql();
         await db.$connect();
         connected = true;
-        const beforePrepare = await seedLegacyVoiceIdentityFixture("before-prepare");
-
-        await copyMigrationAsset({
-            sourceMigrationsDir,
-            stagedMigrationsDir,
-            migrationName: sequence.target,
-        });
-        await deployStagedMigrations({ ...params, stageDir });
-
-        // remote-dev's exact predecessor persistence shape omits the digest.
-        const afterPrepare = await seedLegacyVoiceIdentityFixture("after-prepare");
-        await assertPreparedSchema();
-        await assertLegacyFixtureKey(beforePrepare, null);
-        await assertLegacyFixtureKey(afterPrepare, null);
-
-        const canonical = await seedCanonicalVoiceIdentityFixture();
-        await assertRollbackReaderFindsCanonicalFixture(canonical);
-
-        await startVoiceProviderIdentityBackfillWorker().done;
-        for (const fixture of [beforePrepare, afterPrepare]) {
-            await assertLegacyFixtureKey(fixture, deriveVoiceProviderConversationKey(fixture));
-        }
-
-        for (const migrationName of sequence.remaining) {
+        const fixture = await seedLegacyVoiceIdentityFixture();
+        for (const migrationName of [sequence.target, ...sequence.remaining]) {
             await copyMigrationAsset({ sourceMigrationsDir, stagedMigrationsDir, migrationName });
         }
         await deployStagedMigrations({ ...params, stageDir });
         await assertPreparedSchema();
-        await assertRollbackReaderFindsCanonicalFixture(canonical);
+        await assertLegacyFixtureKey(fixture, null);
+
+        await startVoiceProviderIdentityBackfillWorker().done;
+        await assertLegacyFixtureKey(fixture, deriveVoiceProviderConversationKey(fixture));
+
+        await deployStagedMigrations({ ...params, stageDir });
+        await assertLegacyFixtureKey(fixture, deriveVoiceProviderConversationKey(fixture));
     } finally {
         if (connected) await db.$disconnect();
         await rm(stageDir, { recursive: true, force: true });

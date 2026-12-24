@@ -45,8 +45,8 @@ test('retained server preflight deploys current source migrations and propagates
   const git = (...args) => execFileSync('git', ['-C', repoDir, ...args], { encoding: 'utf8' });
   git('init', '-q'); git('add', '.');
   git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'fixture');
-  await mkdir(join(catalog, '20261208144500_automation_session_lifecycle_u2_events'));
-  await writeFile(join(catalog, '20261208144500_automation_session_lifecycle_u2_events/migration.sql'), 'SELECT 2;');
+  await mkdir(join(catalog, '20261208144500_pending_fixture'));
+  await writeFile(join(catalog, '20261208144500_pending_fixture/migration.sql'), 'SELECT 2;');
   const request = { currentServerDir: serverDir, stackBaseDir: repoDir, env: { ...process.env, HAPPIER_DB_PROVIDER: 'sqlite', HAPPIER_STACK_SOURCE_MIRROR: '0' },
     server: { lastGreen: true, serverComponent: 'happier-server-light', dbProvider: 'sqlite',
       serverDir: join(repoDir, 'old-server'), entrypoint: join(repoDir, 'old-server/main.mjs'),

@@ -106,7 +106,7 @@ try {
   }
 
   const activationMigrationName =
-    '20260725100000_activate_qualified_connected_accounts_v4';
+    '20261220000100_v03_consolidated';
   const sourceMigrationsDir = join(
     import.meta.dirname,
     '..',
@@ -170,7 +170,7 @@ try {
     admissionRejection = error;
   }
   if (!(admissionRejection instanceof Error)
-      || !admissionRejection.message.includes('forward-recovery-capable updater')) {
+      || !admissionRejection.message.includes('Update Happier on this computer first')) {
     throw new Error('Existing SQLite data migrated without the updater recovery contract');
   }
   const unchangedDb = new Database(qualifiedDbPath);

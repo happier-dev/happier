@@ -1,4 +1,4 @@
-import { hasFinishedPrismaMigration } from '@/migrations/readPrismaMigrationLedger';
+import { hasFinishedPrismaMigration, type CreatePrismaMigrationLedgerClient } from '@/migrations/readPrismaMigrationLedger';
 import type { DbProvider } from '@/storage/db';
 import {
     runBackfilledMigrationDeployment,
@@ -11,8 +11,8 @@ export type {
     BackfilledMigrationDeployResult as SessionSystemRecordMigrationDeployResult,
 } from '@/migrations/backfilledMigrationDeployment';
 
-export const SESSION_SYSTEM_RECORD_EXPAND_MIGRATION = '20260731170000_expand_session_system_record_addresses';
-export const SESSION_SYSTEM_RECORD_CONTRACT_MIGRATION = '20260810120000_contract_session_system_record_addresses';
+export const SESSION_SYSTEM_RECORD_EXPAND_MIGRATION = '20261220000100_v03_consolidated';
+export const SESSION_SYSTEM_RECORD_CONTRACT_MIGRATION = '20261220000200_v03_consolidated_contract';
 
 export async function runSessionSystemRecordMigrationDeployment<T>(params: Readonly<{
     migrationsDir: string;
@@ -30,6 +30,7 @@ export async function runSessionSystemRecordMigrationDeployment<T>(params: Reado
 export function hasSessionSystemRecordContractMigration(params: Readonly<{
     provider: DbProvider;
     databaseUrl?: string;
+    createClient?: CreatePrismaMigrationLedgerClient;
 }>): Promise<boolean> {
     return hasFinishedPrismaMigration({ ...params, migrationName: SESSION_SYSTEM_RECORD_CONTRACT_MIGRATION });
 }

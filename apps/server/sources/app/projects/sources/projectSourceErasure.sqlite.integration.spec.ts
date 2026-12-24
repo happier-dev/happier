@@ -1,5 +1,4 @@
 import { randomUUID } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol';
 import { PROJECT_SETUP_ARTIFACT_KIND_V1, PROJECT_SETUP_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/projects/projectSetupV1';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -35,17 +34,6 @@ describe('Project Source ownership during physical Account erasure', () => {
             if (!result.ok) throw new Error(result.error);
             return result.source;
         };
-        const migratedSourceId = randomUUID();
-        // This fixture owns its disposable database. Apply the original owner backfill to an actual pre-owner row.
-        await db.$executeRaw`ALTER TABLE "ProjectSource" DROP COLUMN "owner"`;
-        await db.$executeRaw`INSERT INTO "ProjectSource" ("id", "createdByAccountId", "name", "audience", "attachments", "updatedAt")
-            VALUES (${migratedSourceId}, ${creator.id}, 'Backfilled personal Source', '[]', '[]', CURRENT_TIMESTAMP)`;
-        const ownerMigration = await readFile(new URL('../../../../prisma/sqlite/migrations/20261027103000_add_project_source_owner/migration.sql', import.meta.url), 'utf8');
-        for (const statement of ownerMigration.split(';').map(value => value.trim()).filter(Boolean)) {
-            await db.$executeRawUnsafe(statement);
-        }
-        expect(await db.projectSource.findUnique({ where: { id: migratedSourceId }, select: { owner: true } }))
-            .toEqual({ owner: { kind: 'account', accountId: creator.id } });
         const native = await create('Team native', true);
         const nativeAddress = { serverId, sourceId: native.id };
         const audience = await inTx(tx => updateProjectSourceInTx(tx, administrator.id, {
@@ -87,7 +75,7 @@ describe('Project Source ownership during physical Account erasure', () => {
         if (!moved.ok) throw new Error(moved.error);
         expect(await deleteAccountForErasure({ accountId: creator.id })).toEqual({ status: 'deleted', unconfirmedExternalSteps: [] });
         expect(await db.account.findUnique({ where: { id: creator.id } })).toBeNull();
-        expect(await db.projectSource.count({ where: { id: { in: [personal.id, retained.id, migratedSourceId] } } })).toBe(0);
+        expect(await db.projectSource.count({ where: { id: { in: [personal.id, retained.id] } } })).toBe(0);
         for (const source of [native, moved.source]) {
             const address = { serverId, sourceId: source.id };
             const open = () => inTx(tx => readProjectSourceInTx(tx, administrator.id, address));

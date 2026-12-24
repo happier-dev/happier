@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 
 export const QUALIFIED_CONNECTED_ACCOUNTS_V4_ACTIVATION_MIGRATION =
-  '20260725100000_activate_qualified_connected_accounts_v4';
+  '20261220000100_v03_consolidated';
 
 export const QUALIFIED_CONNECTED_ACCOUNTS_V4_ACTIVATION_PATHS = Object.freeze([
   Object.freeze({
@@ -27,7 +27,7 @@ export const QUALIFIED_CONNECTED_ACCOUNTS_V4_ACTIVATION_PATHS = Object.freeze([
 ]);
 
 export const ACCOUNT_SESSION_READ_STATE_BACKFILL_MIGRATION =
-  '20260905235000_add_account_session_read_state';
+  '20261220000201_v03_consolidated_part';
 
 export const ACCOUNT_SESSION_READ_STATE_BACKFILL_PATHS = Object.freeze([
   Object.freeze({
@@ -38,12 +38,12 @@ export const ACCOUNT_SESSION_READ_STATE_BACKFILL_PATHS = Object.freeze([
   Object.freeze({
     provider: 'mysql',
     label: 'MySQL',
-    path: `apps/server/prisma/mysql/migrations/${ACCOUNT_SESSION_READ_STATE_BACKFILL_MIGRATION}/migration.sql`,
+    path: `apps/server/prisma/mysql/migrations/20261220000200_v03_consolidated_contract/migration.sql`,
   }),
   Object.freeze({
     provider: 'sqlite',
     label: 'SQLite',
-    path: `apps/server/prisma/sqlite/migrations/${ACCOUNT_SESSION_READ_STATE_BACKFILL_MIGRATION}/migration.sql`,
+    path: `apps/server/prisma/sqlite/migrations/20261220000200_v03_consolidated_contract/migration.sql`,
   }),
 ]);
 

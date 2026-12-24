@@ -92,31 +92,10 @@ function expectNoFileContains(paths: string[], pattern: string): void {
 }
 
 describe("migrations (provider completeness)", () => {
-    it("renames retained Machine setup through a forward migration while preserving its original identity", () => {
-        const root = process.cwd();
-        const original = "20261009160000_add_machine_preset_environment";
-        const forward = "20261026172000_rename_machine_setup_columns";
-        const originalDigests: Record<MigrationProvider, string> = {
-            postgres: "bdf802037bae21a81f9a1c0472ba226d3927b5576b062f8925f37c091fe5e1a8",
-            sqlite: "bdf802037bae21a81f9a1c0472ba226d3927b5576b062f8925f37c091fe5e1a8",
-            mysql: "ab36ac45961fa8aa675fbd77b119cdf9bf687fc9b63ae708e2b509f5e354d473",
-        };
-        for (const provider of Object.keys(MIGRATION_PROVIDER_DIRS) as MigrationProvider[]) {
-            const migrationsDir = join(root, ...MIGRATION_PROVIDER_DIRS[provider]);
-            expect(sha256Hex(join(migrationsDir, original, "migration.sql"))).toBe(originalDigests[provider]);
-            const sql = readText(join(migrationsDir, forward, "migration.sql"));
-            const quote = provider === "mysql" ? "`" : '"';
-            expect(sql).toContain(`ALTER TABLE ${quote}ManagedMachinePreset${quote} RENAME COLUMN ${quote}environment${quote} TO ${quote}setup${quote}`);
-            expect(sql).toContain(`ALTER TABLE ${quote}ManagedMachine${quote} RENAME COLUMN ${quote}environmentSetup${quote} TO ${quote}machineSetup${quote}`);
-            expect(sql).not.toContain("_prisma_migrations");
-        }
-    });
-
     it("indexes shared folder ancestry, placement and every grant audience across providers", () => {
-        const migration = "20261208234000_artifact_shared_folders";
         for (const [provider, directory] of Object.entries(MIGRATION_PROVIDER_DIRS)) {
             const quote = provider === "mysql" ? "`" : '"';
-            const source = readText(join(process.cwd(), ...directory, migration, "migration.sql"));
+            const source = listMigrationSqlFiles(join(process.cwd(), ...directory)).map(readText).join("\n");
             const indexes = new Map([
                 ["Artifact_sharedFolderId_idx", ["sharedFolderId"]],
                 ["ArtifactSharedFolder_parentId_idx", ["parentId"]],
@@ -126,54 +105,15 @@ describe("migrations (provider completeness)", () => {
                 ["ArtifactSharedFolderGrant_teamGroupId_folderId_idx", ["teamGroupId", "folderId"]],
             ]);
             for (const [name, columns] of indexes) {
-                const ddl = source.split("\n").find(line => line.includes(`INDEX ${quote}${name}${quote}`));
-                expect(ddl, `${provider} ${name}`).toContain(`(${columns.map(column => `${quote}${column}${quote}`).join(", ")})`);
+                const ddl = source.split("\n").find(line => line.includes(`${provider === "mysql" ? "KEY" : "INDEX"} ${quote}${name}${quote}`));
+                expect(ddl?.replace(/ ASC\b|\s/g, ""), `${provider} ${name}`).toContain(`(${columns.map(column => `${quote}${column}${quote}`).join(",")})`);
             }
         }
     });
 
-    it("prepares MySQL digest identity without contracting the legacy writer", () => {
-        const root = process.cwd();
-        const migration = readText(
-            join(
-                root,
-                "prisma",
-                "mysql",
-                "migrations",
-                "20260710170000_add_voice_provider_conversation_keys",
-                "migration.sql",
-            ),
-        );
-        const createDigestIndex = migration.indexOf(
-            "CREATE UNIQUE INDEX `VoiceConversation_providerId_providerConversationKey_key`",
-        );
-        expect(createDigestIndex).toBeGreaterThanOrEqual(0);
-        expect(migration).not.toContain("DROP INDEX `VoiceConversation_providerId_providerConversationId_key`");
-        expect(migration).not.toContain("DROP INDEX `VoiceSessionLease_provider_binding_lookup_idx`");
-        expect(migration).not.toMatch(/UPDATE\s+`Voice(?:Conversation|SessionLease)`/);
-        expect(migration).not.toContain("MODIFY `providerConversationKey` CHAR(64) NOT NULL");
-    });
-
-    it("does not claim widened MySQL raw identifiers before the contract release", () => {
-        const root = process.cwd();
-        const migration = readText(
-            join(
-                root,
-                "prisma",
-                "mysql",
-                "migrations",
-                "20260710170000_add_voice_provider_conversation_keys",
-                "migration.sql",
-            ),
-        );
-        expect(migration).toContain("CREATE INDEX `VoiceSessionLease_provider_binding_key_lookup_idx`");
-        expect(migration).not.toMatch(/MODIFY\s+`providerConversationId`\s+VARCHAR\(512\)/);
-    });
-
     it("keeps Community Index exact versions and public-read indexes across providers", () => {
-        const migration = "20261206121000_community_index";
         for (const [provider, directory] of Object.entries(MIGRATION_PROVIDER_DIRS)) {
-            const sql = readText(join(process.cwd(), ...directory, migration, "migration.sql"));
+            const sql = listMigrationSqlFiles(join(process.cwd(), ...directory)).map(readText).join("\n");
             const quote = provider === "mysql" ? "`" : '"';
             const columns = (...names: string[]) => `(${names.map(name => `${quote}${name}${quote}`).join(", ")})`;
             const indexes = [
@@ -185,13 +125,13 @@ describe("migrations (provider completeness)", () => {
                 { name: "community_follow_follower_first", table: "CommunityIndexFollow", labels: ["followerAccountId", "creatorAccountId"], unique: false },
             ];
             for (const index of indexes) {
-                const prefix = `${index.unique ? "UNIQUE " : ""}INDEX ${quote}${index.name}${quote}`;
+                const prefix = `${index.unique ? "UNIQUE " : ""}${provider === "mysql" ? "KEY" : "INDEX"} ${quote}${index.name}${quote}`;
                 const target = provider === "mysql" ? "" : ` ON ${quote}${index.table}${quote}`;
-                expect(sql, provider).toContain(`${prefix}${target}${columns(...index.labels)}`);
+                expect(sql.replace(/ ASC\b|\s/g, ""), provider).toContain(`${prefix}${target}${columns(...index.labels)}`.replace(/\s/g, ""));
             }
             if (provider === "mysql") {
-                expect(sql).toContain("`version` VARCHAR(191) COLLATE utf8mb4_bin NOT NULL");
-                expect(sql).toContain("`payloadBytes` LONGBLOB NOT NULL");
+                expect(sql).toMatch(/`version` varchar\(191\) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL/i);
+                expect(sql).toMatch(/`payloadBytes` longblob NOT NULL/i);
             }
         }
     });
@@ -395,90 +335,6 @@ describe("migrations (provider completeness)", () => {
         ).toBe(true);
     });
 
-    it("uses the remote-dev SessionTurn migration identity across providers", () => {
-        const root = process.cwd();
-        const correctionMigration = "20260725110000_reconcile_predecessor_migration_lineage";
-        for (const providerPath of [
-            join(root, "prisma"),
-            join(root, "prisma", "sqlite"),
-            join(root, "prisma", "mysql"),
-        ]) {
-            expect(
-                existsSync(join(providerPath, "migrations", "20260517190000_add_session_turns", "migration.sql")),
-                providerPath,
-            ).toBe(true);
-            expect(
-                existsSync(join(providerPath, "migrations", "20260521133000_add_session_turn_rows", "migration.sql")),
-                providerPath,
-            ).toBe(false);
-            expect(
-                existsSync(join(providerPath, "migrations", correctionMigration, "migration.sql")),
-                providerPath,
-            ).toBe(true);
-        }
-    });
-
-    it("reconciles predecessor physical names at the append-only provider boundary", () => {
-        const root = process.cwd();
-        const correctionMigration = "20260725110000_reconcile_predecessor_migration_lineage";
-        const predecessorSystemRecordMigration = "20260519183000_add_session_system_records";
-
-        const postgresPredecessor = readText(
-            join(root, "prisma", "migrations", predecessorSystemRecordMigration, "migration.sql"),
-        );
-        const postgresCorrection = readText(
-            join(root, "prisma", "migrations", correctionMigration, "migration.sql"),
-        );
-        expect(postgresPredecessor).toContain(
-            'CREATE INDEX "ssr_account_session_kind_updated_id_idx"',
-        );
-        expect(postgresCorrection).toContain(
-            'ALTER INDEX "ssr_account_session_kind_updated_id_idx"\n'
-            + 'RENAME TO "SessionSystemRecord_account_kind_updated_idx"',
-        );
-
-        const mysqlPredecessor = readText(
-            join(root, "prisma", "mysql", "migrations", predecessorSystemRecordMigration, "migration.sql"),
-        );
-        const mysqlCorrection = readText(
-            join(root, "prisma", "mysql", "migrations", correctionMigration, "migration.sql"),
-        );
-        expect(mysqlPredecessor).toContain(
-            "CREATE INDEX `ssr_account_session_kind_updated_id_idx`",
-        );
-        expect(mysqlCorrection).toContain(
-            "RENAME INDEX `ssr_account_session_kind_updated_id_idx`\n"
-            + "    TO `SessionSystemRecord_account_kind_updated_idx`",
-        );
-        expect(mysqlCorrection.match(/ALTER TABLE `SessionTurn`/g)).toHaveLength(1);
-        expect(mysqlCorrection.match(/ALTER TABLE `ConnectedServiceUsageSource`/g)).toHaveLength(1);
-
-        const sqlitePredecessor = readText(
-            join(root, "prisma", "sqlite", "migrations", predecessorSystemRecordMigration, "migration.sql"),
-        );
-        const sqliteCorrection = readText(
-            join(root, "prisma", "sqlite", "migrations", correctionMigration, "migration.sql"),
-        );
-        expect(sqlitePredecessor).toContain(
-            'CREATE INDEX "ssr_account_session_kind_updated_id_idx"',
-        );
-        expect(sqliteCorrection).toContain(
-            'DROP INDEX "ssr_account_session_kind_updated_id_idx"',
-        );
-        expect(sqliteCorrection).toContain(
-            'CREATE INDEX "SessionSystemRecord_account_kind_updated_idx"',
-        );
-        expect(sqliteCorrection).not.toContain("IF EXISTS");
-        expect(sqliteCorrection.match(/IF NOT EXISTS/gu)).toHaveLength(3);
-        expect(
-            sqliteCorrection
-                .split("\n")
-                .filter((line) => line.includes("IF NOT EXISTS"))
-                .every((line) => line.includes("ServiceAccountQuotaSnapshot")),
-        ).toBe(true);
-        expect(sqliteCorrection).not.toContain("csus_paur_idx");
-    });
-
     it("does not ship primary turn projection state schema artifacts", () => {
         const root = process.cwd();
         for (const schemaPath of [
@@ -518,96 +374,20 @@ describe("migrations (released set and provider parity)", () => {
         }
     });
 
-    it("mirrors every unreleased PostgreSQL migration or verifies its provider-specific equivalent", () => {
-        const releasedPostgresNames = new Set(Object.keys(released.providers.postgres));
-        const unreleasedPostgresNames = listMigrationNames(join(root, ...MIGRATION_PROVIDER_DIRS.postgres))
-            .filter((name) => !releasedPostgresNames.has(name));
-        expect(unreleasedPostgresNames.length).toBeGreaterThan(0);
-
-        for (const provider of ["mysql", "sqlite"] as const) {
-            const providerNames = new Set(listMigrationNames(join(root, ...MIGRATION_PROVIDER_DIRS[provider])));
-            const missing = unreleasedPostgresNames.filter((name) => {
-                if (providerNames.has(name)) return false;
-                if (name === "20261021200000_shorten_overlong_index_names") {
-                    // SQLite retains these valid long names. MySQL created the short names
-                    // originally because its identifier limit forbids the PostgreSQL originals.
-                    if (provider === "mysql") {
-                        const managed = readText(join(root, ...MIGRATION_PROVIDER_DIRS.mysql, "20261008143000_add_managed_machine_authority", "migration.sql"));
-                        const follow = readText(join(root, ...MIGRATION_PROVIDER_DIRS.mysql, "20261019150100_session_follow_run_sources", "migration.sql"));
-                        expect(managed).toContain("CREATE INDEX `ManagedMachine_home_custodian_archived_idx` ON `ManagedMachine`(`homeId`, `custodianAccountId`, `archivedAt`, `createdAt`)");
-                        expect(follow).toContain("ADD INDEX `SessionFollowEdge_executionRunSource_idx` (`sourceExecutionRunSessionId`, `sourceExecutionRunId`)");
-                    }
-                    return false;
-                }
-                if (provider === "mysql" && name === "20261023233000_account_follow_source_identity_required") {
-                    // MySQL enforces this CHECK equivalent in the original INSERT/UPDATE
-                    // triggers; SQL NULL must not bypass any non-session source branch.
-                    const sql = readText(join(root, ...MIGRATION_PROVIDER_DIRS.mysql, "20261019150000_account_follow_generic_sources", "migration.sql"));
-                    for (const operation of ["insert", "update"]) {
-                        const trigger = sql.split("CREATE TRIGGER `AccountSessionFollow_source_identity_" + operation + "`")[1]?.split("END;")[0];
-                        expect(trigger).toBeDefined();
-                        expect(trigger).toContain("NEW.`sourceKey` IS NOT NULL AND BINARY NEW.`sourceKey` = BINARY CONCAT('discussion:', NEW.`sourceDiscussionId`)");
-                        expect(trigger).toContain("NEW.`sourceKey` IS NOT NULL AND BINARY LEFT(NEW.`sourceKey`, 14) = BINARY 'execution_run:'");
-                        expect(trigger).toContain("NEW.`sourceKey` IS NOT NULL AND BINARY LEFT(NEW.`sourceKey`, 13) = BINARY 'workflow_run:'");
-                    }
-                    return false;
-                }
-                if (name === "20261208144501_automation_session_lifecycle_u2_cause_check") {
-                    // PostgreSQL can't use new enum values in the transaction that adds them, so it
-                    // rebuilds the CHECK in this second migration. MySQL and SQLite rebuild the same
-                    // CHECK in 20261208144500, together with the values.
-                    const statements = readText(join(root, ...MIGRATION_PROVIDER_DIRS.postgres, name, "migration.sql"))
-                        .split(/^ALTER TABLE /mu).slice(1);
-                    expect(statements).toHaveLength(2);
-                    expect(statements[0]).toMatch(/^"AutomationRun" DROP CONSTRAINT "AutomationRun_cause_arm_check";\s*$/u);
-                    expect(statements[1]).toMatch(/^"AutomationRun" ADD CONSTRAINT "AutomationRun_cause_arm_check" CHECK /u);
-                    const quote = provider === "mysql" ? "`" : '"';
-                    const check = readText(join(root, ...MIGRATION_PROVIDER_DIRS[provider], "20261208144500_automation_session_lifecycle_u2_events", "migration.sql"))
-                        .split(`CONSTRAINT ${quote}AutomationRun_cause_arm_check${quote} CHECK `)[1] ?? "";
-                    const eventRules = (sql: string) => [...sql.replaceAll("`", '"').matchAll(/"causeSessionLifecycleEvent" IN \([^)]*\)\s+AND "causeSourceTurnId" IS (?:NOT )?NULL/gu)]
-                        .map(match => match[0].replace(/\s+/gu, " "));
-                    expect(eventRules(statements[1]!)).toHaveLength(2);
-                    expect(eventRules(check)).toEqual(eventRules(statements[1]!));
-                    for (const signal of ["contextNearLimit", "usageLimitOrAuthFailed", "sessionIdle", "costThresholdReached",
-                        "sessionPrUpdated", "turnTestsFailed", "planProposed"]) expect(check).toContain(`'${signal}'`);
-                    return false;
-                }
-                if (name === "20261117111000_action_trigger_membership_lookup") {
-                    // PostgreSQL-only partial GIN indexes over actionIdsJson (jsonb_path_ops). They are
-                    // not in schema.prisma and MySQL/SQLite have no equivalent index type; those
-                    // providers serve the same Action-phase lookup without it.
-                    const sql = readText(join(root, ...MIGRATION_PROVIDER_DIRS.postgres, name, "migration.sql"));
-                    expect(sql).toContain("USING GIN");
-                    expect(sql).not.toMatch(/ALTER TABLE|CREATE TABLE|DROP /);
-                    return false;
-                }
-                if (name === "20261201030000_discussion_attention_open_proposals") {
-                    // This partial index serves the PostgreSQL lateral query with a literal jsonb
-                    // predicate. SQLite and MySQL use the non-lateral attention query.
-                    const sql = readText(join(root, ...MIGRATION_PROVIDER_DIRS.postgres, name, "migration.sql"));
-                    expect(sql.trim()).toMatch(/^CREATE INDEX "DiscussionMessage_openProposalAttention_idx"\s+ON "DiscussionMessage" \("discussionId", "createdAt" DESC, "id" DESC\)\s+WHERE "docEditProposalDispositionV1" = '\{"state":"open"\}'::jsonb;$/u);
-                    return false;
-                }
-                return true;
-            });
-            expect(missing, `${provider} tree is missing PostgreSQL migrations`).toEqual([]);
+    it("matches the approved set of migrations after the released baseline", () => {
+        const released = readReleasedMigrationsFixture(root);
+        const expectedCount: Record<MigrationProvider, number> = {
+            postgres: 8,
+            sqlite: 3,
+            mysql: 2,
+        };
+        for (const provider of Object.keys(MIGRATION_PROVIDER_DIRS) as MigrationProvider[]) {
+            const names = listMigrationNames(join(root, ...MIGRATION_PROVIDER_DIRS[provider]));
+            const unreleased = names.filter(name => !Object.hasOwn(released.providers[provider], name));
+            expect(unreleased, provider).toHaveLength(expectedCount[provider]);
+            expect(unreleased.every(name => name.includes("_v03_consolidated")), provider).toBe(true);
         }
     });
-
-    /**
-     * The only identifier over PostgreSQL's NAMEDATALEN limit that this gate tolerates. It is owned
-     * by the account-encryption-transition program (migration
-     * `20260812210000_add_account_encryption_transition_collection_staging`), not by the Teams/Homes
-     * work, so only that program may shorten it. Entries are exact `<migration>` + `<identifier>`
-     * pairs so every other over-length identifier — including a new one in this same migration —
-     * still fails.
-     */
-    const KNOWN_OVER_LENGTH_POSTGRES_IDENTIFIERS: readonly { migration: string; identifier: string }[] = [
-        {
-            migration: "20260812210000_add_account_encryption_transition_collection_staging",
-            identifier: "AccountEncryptionTransitionCollectionStage_contract_digest_check",
-        },
-    ];
 
     it("leaves no uncorrected PostgreSQL identifier beyond the 63-character NAMEDATALEN limit", () => {
         const postgresMigrationsDir = join(root, ...MIGRATION_PROVIDER_DIRS.postgres);
@@ -620,9 +400,6 @@ describe("migrations (released set and provider parity)", () => {
                 if (match[1]) overLength.delete(match[1]);
                 const identifier = match[2] ?? match[3]!;
                 if (identifier.length <= 63) continue;
-                if (KNOWN_OVER_LENGTH_POSTGRES_IDENTIFIERS.some((known) => known.migration === name && known.identifier === identifier)) {
-                    continue;
-                }
                 overLength.set(identifier, `${name}: ${identifier}`);
             }
         }

@@ -17,7 +17,6 @@ import {
 } from "../../../../scripts/schemaSync";
 
 const SERVER_ROOT = join(import.meta.dirname, "../../../..");
-const MIGRATION_ID = "20261213075000_session_message_tool_output_retention_index";
 const INDEX_NAME = "SessionMessage_tool_output_retention_idx";
 
 type PgPlanNode = {
@@ -181,7 +180,7 @@ function buildSeedRows(params: Readonly<{
 }
 
 describe("W95B-3 SessionMessage tool-output retention partial index & keyset pagination", () => {
-    it("maintains 3-engine Prisma schema sync, 63-char PG NAMEDATALEN, InnoDB budget, and additive migration parity", async () => {
+    it("maintains 3-engine Prisma schema sync, 63-char PG NAMEDATALEN, and InnoDB budget", async () => {
         expect(INDEX_NAME.length).toBeLessThanOrEqual(63);
 
         // MySQL InnoDB utf8mb4 key_length budget for (toolOutputExpiredAfterDays INT NULL, createdAt DATETIME(3), id VARCHAR(191)):
@@ -203,45 +202,9 @@ describe("W95B-3 SessionMessage tool-output retention partial index & keyset pag
             ["mysql", mysqlSchema],
         ] as const) {
             const model = extractModel(schema, "SessionMessage");
-            expect(model, label).toContain(MIGRATION_ID);
             expect(model, label).toContain(INDEX_NAME);
         }
 
-        const expectedDdls = [
-            {
-                path: `prisma/migrations/${MIGRATION_ID}/migration.sql`,
-                snippets: [
-                    `CREATE INDEX "${INDEX_NAME}"`,
-                    `ON "SessionMessage"`,
-                    `("createdAt", "id")`,
-                    `WHERE "toolOutputBytes" IS NOT NULL AND "toolOutputExpiredAfterDays" IS NULL`,
-                ],
-            },
-            {
-                path: `prisma/sqlite/migrations/${MIGRATION_ID}/migration.sql`,
-                snippets: [
-                    `CREATE INDEX "${INDEX_NAME}"`,
-                    `ON "SessionMessage"`,
-                    `("createdAt", "id")`,
-                    `WHERE "toolOutputBytes" IS NOT NULL AND "toolOutputExpiredAfterDays" IS NULL`,
-                ],
-            },
-            {
-                path: `prisma/mysql/migrations/${MIGRATION_ID}/migration.sql`,
-                snippets: [
-                    `CREATE INDEX \`${INDEX_NAME}\``,
-                    "ON `SessionMessage`(`toolOutputExpiredAfterDays`, `createdAt`, `id`)",
-                ],
-            },
-        ] as const;
-
-        for (const entry of expectedDdls) {
-            const sql = await readServerFile(entry.path);
-            for (const snippet of entry.snippets) {
-                expect(sql, entry.path).toContain(snippet);
-            }
-            expect(sql, entry.path).not.toMatch(/\b(?:DROP|DELETE|UPDATE)\b/i);
-        }
     });
 
     it("uses SessionMessage_tool_output_retention_idx on SQLite page 1 & page 2+ and paginates deterministically across identical-createdAt ties", async () => {

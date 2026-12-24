@@ -3,6 +3,8 @@ import { join } from "node:path";
 
 import { describe, expect, it } from "vitest";
 
+import { SESSION_SYSTEM_RECORD_EXPAND_MIGRATION } from "@/app/session/systemRecords/sessionSystemRecordMigrationDeployment";
+
 const schemaPaths = [
     "prisma/schema.prisma",
     "prisma/mysql/schema.prisma",
@@ -39,17 +41,17 @@ describe("SessionSystemRecord Prisma schema", () => {
         expect(schema).not.toContain("@@index([sessionId, namespace, kind, updatedAt");
     });
 
-    it("keeps the predecessor migration immutable and expands all providers append-only", () => {
+    it("preserves the released table and expands it for all providers", () => {
         for (const providerPath of ["", "mysql/", "sqlite/"]) {
             const predecessor = readSchema(`prisma/${providerPath}migrations/20260519183000_add_session_system_records/migration.sql`);
-            const expand = readSchema(`prisma/${providerPath}migrations/20260731170000_expand_session_system_record_addresses/migration.sql`);
+            const expand = readSchema(`prisma/${providerPath}migrations/${SESSION_SYSTEM_RECORD_EXPAND_MIGRATION}/migration.sql`);
             expect(predecessor).toContain("SessionSystemRecord");
             expect(expand).toContain("ownerKind");
             expect(expand).toContain("namespaceAddressKey");
             expect(expand).toContain("recordAddressKey");
             expect(expand).toContain("version");
         }
-        const mysqlExpand = readSchema("prisma/mysql/migrations/20260731170000_expand_session_system_record_addresses/migration.sql");
+        const mysqlExpand = readSchema(`prisma/mysql/migrations/${SESSION_SYSTEM_RECORD_EXPAND_MIGRATION}/migration.sql`);
         expect(mysqlExpand).toContain("MODIFY `namespace` VARCHAR(64) NOT NULL");
         expect(mysqlExpand).toContain("MODIFY `kind` VARCHAR(64) NOT NULL");
         expect(mysqlExpand).toContain("BINARY(32)");

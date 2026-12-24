@@ -6,11 +6,7 @@ import { createDbMaintenanceClient } from "../sources/storage/db";
 import { resolveServerWorkspaceRoot } from "./prismaCli";
 import { runPrismaMigrateCli } from "./prismaMigrateCli";
 import { join } from "node:path";
-
-export const MYSQL_VOICE_GRANT_PROVENANCE_MIGRATION =
-    "20260729102000_add_voice_conversation_grant_provenance";
-
-const MYSQL_MIGRATION_APPROVAL_ENV = "HAPPIER_DB_MIGRATION_APPROVAL";
+import { assertMysqlMigrationServerVersion, mysqlMigrationStartNotice, mysqlMigrationStoppedNotice } from "../sources/app/runtime/updaterMigrationAdmission";
 
 type MysqlTriggerExpectation = Readonly<{
     name: string;
@@ -51,13 +47,7 @@ function readMysqlTriggerMigrations(): ReadonlyArray<MysqlTriggerMigration> {
         if (triggerTables.size === 0) continue;
         migrations.push({
             migrationName: entry.name,
-            requiredPrivileges: [
-                ...(entry.name === MYSQL_VOICE_GRANT_PROVENANCE_MIGRATION ? [
-                    { privilege: "ALTER", tableName: "VoiceConversation" },
-                    { privilege: "UPDATE", tableName: "VoiceConversation" },
-                ] : []),
-                ...Array.from(triggerTables, (tableName) => ({ privilege: "TRIGGER", tableName })),
-            ],
+            requiredPrivileges: Array.from(triggerTables, (tableName) => ({ privilege: "TRIGGER", tableName })),
             triggers: [],
         });
     }
@@ -158,18 +148,6 @@ async function readMigrationStates(
         }
         return [migrationName, { status: "failed" } as const];
     }));
-}
-
-function assertOperatorApproval(env: NodeJS.ProcessEnv): void {
-    const approval = String(env[MYSQL_MIGRATION_APPROVAL_ENV] ?? "").trim();
-    if (approval === MYSQL_VOICE_GRANT_PROVENANCE_MIGRATION) return;
-    throw new Error(
-        `[mysql-migration-admission] ${MYSQL_VOICE_GRANT_PROVENANCE_MIGRATION} is pending. ` +
-        "MySQL cannot atomically install its compatibility trigger with the preceding ALTER. " +
-        "Keep every old API and worker writer stopped, complete the MySQL Voice rollout preflight, " +
-        `then set ${MYSQL_MIGRATION_APPROVAL_ENV}=${MYSQL_VOICE_GRANT_PROVENANCE_MIGRATION} ` +
-        "for this migration invocation. This exact value records operator admission; it does not detect or drain writers.",
-    );
 }
 
 type ParsedGrant = Readonly<{
@@ -342,9 +320,17 @@ async function verifyTriggerPostflight(
 
 export async function runMysqlMigrationDeploy(input: Readonly<{
     database: MysqlMigrationAdmissionDatabase;
-    env: NodeJS.ProcessEnv;
     deploy(): Promise<void>;
 }>): Promise<void> {
+    const deploy = async () => {
+        try {
+            await input.deploy();
+        } catch (error) {
+            console.error(mysqlMigrationStoppedNotice);
+            throw error;
+        }
+    };
+    await assertMysqlMigrationServerVersion(sql => input.database.query(sql));
     const states = await readMigrationStates(input.database);
     const failedMigration = MYSQL_TRIGGER_MIGRATIONS.find(
         ({ migrationName }) => states.get(migrationName)?.status === "failed",
@@ -352,23 +338,21 @@ export async function runMysqlMigrationDeploy(input: Readonly<{
     if (failedMigration) {
         throw new Error(
             `[mysql-migration-admission] ${failedMigration.migrationName} has an unfinished failed ` +
-            "Prisma record. Keep old writers stopped and use an approved provider-specific recovery procedure; " +
-            "do not retry DDL or run prisma migrate resolve automatically.",
+            `Prisma record. ${mysqlMigrationStoppedNotice}`,
         );
     }
     const pendingMigrations = MYSQL_TRIGGER_MIGRATIONS.filter(
         ({ migrationName }) => states.get(migrationName)?.status === "pending",
     );
     if (pendingMigrations.length === 0) {
-        await input.deploy();
+        await deploy();
         return;
     }
 
-    if (pendingMigrations.some(({ migrationName }) => migrationName === MYSQL_VOICE_GRANT_PROVENANCE_MIGRATION)) {
-        assertOperatorApproval(input.env);
-    }
+    console.error(mysqlMigrationStartNotice);
+
     const authority = await verifyTriggerAuthority(input.database, pendingMigrations);
-    await input.deploy();
+    await deploy();
     await verifyTriggerPostflight(input.database, authority, pendingMigrations);
 }
 
@@ -382,7 +366,6 @@ export async function runMysqlMigrationDeployMain(): Promise<void> {
     try {
         await runMysqlMigrationDeploy({
             database,
-            env,
             deploy: async () => {
                 await deployServerMigrations({
                     provider: "mysql",

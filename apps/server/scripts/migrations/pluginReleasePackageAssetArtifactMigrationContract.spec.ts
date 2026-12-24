@@ -1,12 +1,14 @@
-import { readFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
 import { PGlite } from "@electric-sql/pglite";
 import { describe, expect, it } from "vitest";
 
+import { applyPostgresMigrations, applySqliteMigrations } from "../prismaMigrations";
+
 const serverRoot = join(import.meta.dirname, "..", "..");
-const migrationId = "20260812123000_add_plugin_release_package_asset_artifact";
 const relationName = "AccountPluginReleasePackageAsset";
 
 async function read(relativePath: string): Promise<string> {
@@ -19,132 +21,62 @@ function model(schema: string, name: string): string {
     return match[1];
 }
 
-describe("plugin release package-asset Artifact migration", () => {
-    const variants = [
-        {
-            name: "postgres",
-            schema: "prisma/schema.prisma",
-            migration: `prisma/migrations/${migrationId}/migration.sql`,
-            descriptorColumn: /ADD COLUMN\s+"packageAssetArchive"\s+JSONB,?/,
-            addColumn: /ADD COLUMN\s+"packageAssetArtifactId"\s+TEXT;/,
-            unique: /CREATE UNIQUE INDEX\s+"AccountPluginRelease_packageAssetArtifactId_key"\s+ON "AccountPluginRelease"\("packageAssetArtifactId"\);/,
-            foreignKey: 'FOREIGN KEY ("packageAssetArtifactId") REFERENCES "Artifact"("id") ON DELETE RESTRICT ON UPDATE CASCADE',
+describe("plugin release package-asset Artifact custody", () => {
+    it.each(["prisma/schema.prisma", "prisma/mysql/schema.prisma", "prisma/sqlite/schema.prisma"])(
+        "declares the optional descriptor and unique protected Artifact relation in %s",
+        async (path) => {
+            const schema = await read(path);
+            const release = model(schema, "AccountPluginRelease");
+            const artifact = model(schema, "Artifact");
+            expect(release).toMatch(/^\s*packageAssetArchive\s+Json\?\s*$/m);
+            expect(release).toMatch(/^\s*packageAssetArtifactId\s+String\?\s+@unique\s*$/m);
+            expect(release).toContain(`@relation("${relationName}", fields: [packageAssetArtifactId], references: [id], onDelete: Restrict)`);
+            expect(artifact).toContain(`@relation("${relationName}")`);
         },
-        {
-            name: "mysql",
-            schema: "prisma/mysql/schema.prisma",
-            migration: `prisma/mysql/migrations/${migrationId}/migration.sql`,
-            descriptorColumn: /ADD COLUMN\s+`packageAssetArchive`\s+JSON\s+NULL,?/,
-            addColumn: /ADD COLUMN\s+`packageAssetArtifactId`\s+VARCHAR\(191\)\s+NULL;/,
-            unique: /CREATE UNIQUE INDEX\s+`AccountPluginRelease_packageAssetArtifactId_key`\s+ON `AccountPluginRelease`\(`packageAssetArtifactId`\);/,
-            foreignKey: "FOREIGN KEY (`packageAssetArtifactId`) REFERENCES `Artifact`(`id`) ON DELETE RESTRICT ON UPDATE CASCADE",
-        },
-        {
-            name: "sqlite",
-            schema: "prisma/sqlite/schema.prisma",
-            migration: `prisma/sqlite/migrations/${migrationId}/migration.sql`,
-            descriptorColumn: /ALTER TABLE\s+"AccountPluginRelease"\s+ADD COLUMN\s+"packageAssetArchive"\s+JSONB;/,
-            addColumn: /ALTER TABLE\s+"AccountPluginRelease"\s+ADD COLUMN\s+"packageAssetArtifactId"\s+TEXT\s+REFERENCES\s+"Artifact"\("id"\)\s+ON DELETE RESTRICT ON UPDATE CASCADE;/,
-            unique: /CREATE UNIQUE INDEX\s+"AccountPluginRelease_packageAssetArtifactId_key"\s+ON "AccountPluginRelease"\("packageAssetArtifactId"\);/,
-            foreignKey: 'REFERENCES "Artifact"("id") ON DELETE RESTRICT ON UPDATE CASCADE',
-        },
-    ] as const;
+    );
 
-    it.each(variants)("adds a nullable immutable descriptor and one nullable unique protected Artifact relation in $name", async (variant) => {
-        const [schema, migration] = await Promise.all([
-            read(variant.schema),
-            read(variant.migration),
-        ]);
-        const release = model(schema, "AccountPluginRelease");
-        const artifact = model(schema, "Artifact");
-
-        expect(release).toMatch(/^\s*packageAssetArchive\s+Json\?\s*$/m);
-        expect(release).toMatch(/^\s*packageAssetArtifactId\s+String\?\s+@unique\s*$/m);
-        expect(release).toMatch(new RegExp(
-            `^\\s*packageAssetArtifact\\s+Artifact\\?\\s+@relation\\("${relationName}", fields: \\[packageAssetArtifactId\\], references: \\[id\\], onDelete: Restrict\\)\\s*$`,
-            "m",
-        ));
-        expect(artifact).toMatch(new RegExp(
-            `^\\s*packageAssetRelease\\s+AccountPluginRelease\\?\\s+@relation\\("${relationName}"\\)\\s*$`,
-            "m",
-        ));
-        expect(migration).toMatch(variant.descriptorColumn);
-        expect(migration).toMatch(variant.addColumn);
-        expect(migration).toMatch(variant.unique);
-        expect(migration).toContain(variant.foreignKey);
-    });
-
-    it("applies the PostgreSQL successor without inventing a descriptor and enforces the protected Artifact link", async () => {
-        const db = new PGlite();
+    it.each(["sqlite", "postgres"] as const)("enforces nullable, unique and restricted Artifact custody on %s", async (provider) => {
+        const directory = await mkdtemp(join(tmpdir(), "happier-plugin-package-asset-"));
+        const databasePath = join(directory, "asset.sqlite");
+        const sqlite = provider === "sqlite" ? new DatabaseSync(databasePath) : null;
+        const postgres = provider === "postgres" ? new PGlite() : null;
+        const execute = async (sql: string) => { if (sqlite) sqlite.exec(sql); else await postgres!.exec(sql); };
+        const query = async (sql: string) => sqlite ? sqlite.prepare(sql).all() : (await postgres!.query(sql)).rows;
         try {
-            await db.exec(`
-                CREATE TABLE "Artifact" ("id" TEXT NOT NULL PRIMARY KEY);
-                CREATE TABLE "AccountPluginRelease" ("id" TEXT NOT NULL PRIMARY KEY);
+            if (sqlite) {
+                await applySqliteMigrations({ databasePath, migrationsDir: join(serverRoot, "prisma/sqlite/migrations") });
+                sqlite.exec("PRAGMA foreign_keys=ON");
+            } else {
+                await applyPostgresMigrations({ db: postgres!, migrationsDir: join(serverRoot, "prisma/migrations") });
+            }
+            const bytes = sqlite ? "X'01'" : "decode('01','hex')";
+            await execute(`
+                INSERT INTO "Account" ("id","publicKey","encryptionMode","updatedAt")
+                VALUES ('owner','owner-key','plain',CURRENT_TIMESTAMP);
+                INSERT INTO "Artifact" ("id","accountId","header","body","dataEncryptionKey","updatedAt")
+                VALUES ('asset','owner',${bytes},${bytes},${bytes},CURRENT_TIMESTAMP);
+                INSERT INTO "AccountPluginRelease"
+                    ("id","accountId","pluginId","version","archiveDigestSha256","normalizedManifest","collectionContracts","uiSlots")
+                VALUES ('release-one','owner','fixture.plugin','1','fixture','{}','[]','[]'),
+                    ('release-two','owner','fixture.plugin','2','fixture','{}','[]','[]');
             `);
-            await db.exec(await read(`prisma/migrations/${migrationId}/migration.sql`));
-            await db.exec(`
-                INSERT INTO "AccountPluginRelease" ("id") VALUES ('legacy-release');
-                INSERT INTO "Artifact" ("id") VALUES ('asset-1'), ('asset-2');
-                UPDATE "AccountPluginRelease"
-                SET "packageAssetArchive" = '{"archiveDigestSha256":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","resources":[]}'::jsonb,
-                    "packageAssetArtifactId" = 'asset-1'
-                WHERE "id" = 'legacy-release';
-                INSERT INTO "AccountPluginRelease" ("id") VALUES ('second-release');
+            const descriptor = { archiveDigestSha256: `sha256:${"a".repeat(64)}`, resources: [] };
+            await execute(`
+                UPDATE "AccountPluginRelease" SET
+                    "packageAssetArchive" = '${JSON.stringify(descriptor)}', "packageAssetArtifactId" = 'asset'
+                WHERE "id" = 'release-one';
             `);
-            const descriptor = await db.query<{ packageAssetArchive: unknown }>(`
-                SELECT "packageAssetArchive" FROM "AccountPluginRelease" WHERE "id" = 'legacy-release'
-            `);
-            expect(descriptor.rows).toEqual([{
-                packageAssetArchive: {
-                    archiveDigestSha256: `sha256:${"a".repeat(64)}`,
-                    resources: [],
-                },
-            }]);
-            await expect(db.exec(`
-                UPDATE "AccountPluginRelease" SET "packageAssetArtifactId" = 'asset-1' WHERE "id" = 'second-release';
-            `)).rejects.toThrow();
-            await expect(db.exec(`DELETE FROM "Artifact" WHERE "id" = 'asset-1';`)).rejects.toThrow();
-            const legacy = await db.query<{ packageAssetArchive: unknown; packageAssetArtifactId: string | null }>(`
-                SELECT "packageAssetArchive", "packageAssetArtifactId"
-                FROM "AccountPluginRelease" WHERE "id" = 'second-release'
-            `);
-            expect(legacy.rows).toEqual([{
-                packageAssetArchive: null,
-                packageAssetArtifactId: null,
-            }]);
+            const rows = await query(`SELECT "packageAssetArchive","packageAssetArtifactId" FROM "AccountPluginRelease" ORDER BY "id"`);
+            expect(rows).toEqual([
+                { packageAssetArchive: sqlite ? JSON.stringify(descriptor) : descriptor, packageAssetArtifactId: "asset" },
+                { packageAssetArchive: null, packageAssetArtifactId: null },
+            ]);
+            await expect(execute(`UPDATE "AccountPluginRelease" SET "packageAssetArtifactId" = 'asset' WHERE "id" = 'release-two'`)).rejects.toThrow();
+            await expect(execute(`DELETE FROM "Artifact" WHERE "id" = 'asset'`)).rejects.toThrow();
         } finally {
-            await db.close();
+            sqlite?.close();
+            await postgres?.close();
+            await rm(directory, { recursive: true, force: true });
         }
-    });
-
-    it("applies the SQLite successor with the same nullable descriptor, unique link, and restrictive foreign key", async () => {
-        const db = new DatabaseSync(":memory:");
-        try {
-            db.exec(`
-                PRAGMA foreign_keys = ON;
-                CREATE TABLE "Artifact" ("id" TEXT NOT NULL PRIMARY KEY);
-                CREATE TABLE "AccountPluginRelease" ("id" TEXT NOT NULL PRIMARY KEY);
-            `);
-            db.exec(await read(`prisma/sqlite/migrations/${migrationId}/migration.sql`));
-            db.exec(`
-                INSERT INTO "AccountPluginRelease" ("id") VALUES ('legacy-release'), ('second-release');
-                INSERT INTO "Artifact" ("id") VALUES ('asset-1');
-                UPDATE "AccountPluginRelease"
-                SET "packageAssetArchive" = '{"archiveDigestSha256":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","resources":[]}',
-                    "packageAssetArtifactId" = 'asset-1'
-                WHERE "id" = 'legacy-release';
-            `);
-            expect(() => db.exec(`
-                UPDATE "AccountPluginRelease" SET "packageAssetArtifactId" = 'asset-1' WHERE "id" = 'second-release';
-            `)).toThrow();
-            expect(() => db.exec(`DELETE FROM "Artifact" WHERE "id" = 'asset-1';`)).toThrow();
-            const legacy = db.prepare(`
-                SELECT "packageAssetArchive", "packageAssetArtifactId"
-                FROM "AccountPluginRelease" WHERE "id" = 'second-release'
-            `).get() as { packageAssetArchive: null; packageAssetArtifactId: null };
-            expect(legacy).toEqual({ packageAssetArchive: null, packageAssetArtifactId: null });
-        } finally {
-            db.close();
-        }
-    });
+    }, 60_000);
 });

@@ -602,8 +602,7 @@ receive the legacy projection. A Team-only Home rejects direct and Group
 class or preference writes at its request validator. Role-only updates on a
 current Home preserve the class and the recipient's preference.
 
-Apply `20261211061500_machine_direct_grant_self_restriction` before loading
-the updated Home. Existing direct preferences start cleared. Team and Group
+Deploy the 0.3 server schema before loading the updated Home. Existing direct preferences start cleared. Team and Group
 preferences are scoped to a grant and a Team membership. Rolling Home back
 to Team-only code after writing a direct or Group restriction would widen the
 effective class. Keep a Home that understands those restrictions on the
@@ -732,8 +731,7 @@ request allowance is unavailable. No history migration is required.
 
 ## Scheduled Cloud Growth quota reservations (unreleased 0.3)
 
-Apply `20261209123000_cloud_growth_usage_reservation` before loading the
-affected Home API and Growth workers. This additive migration gives
+Deploy the 0.3 server schema before loading the affected Home API and Growth workers. The schema gives
 `AutomationRun` a nullable reservation bound to the original Plans bucket.
 New scheduled Search Console and Social attempts reserve through that row.
 The next claim releases the expired Search Console attempt's unit. Social
@@ -3359,9 +3357,7 @@ working-tree changes, has no managed-machine admission contract.
 ## Session external identity (unreleased 0.3)
 
 `Session.externalIdentityTag` is a new nullable column with
-`@@unique([accountId, externalIdentityTag])`, added by the additive migration
-`20261111180000_session_external_identity_tag` (PostgreSQL, SQLite, MySQL). It
-copies every `direct:v1:` creation tag into the column; `(accountId, tag)` is
+`@@unique([accountId, externalIdentityTag])`, added by the 0.3 migration for PostgreSQL, SQLite and MySQL. The migration copies every `direct:v1:` creation tag into the column; `(accountId, tag)` is
 already unique, so the copy cannot collide. 0.2 servers and clients never read
 or write it, and 0.2 rows survive unchanged: rows whose conversation identity
 exists only in encrypted metadata (0.2 handoff targets, hosted Sessions) are
@@ -4708,9 +4704,7 @@ predecessor alias, new credential, protocol epoch or persistence record is added
 ## Managed Machine setup names (unreleased 0.3)
 
 Managed Machine records use `machineSetup`; managed presets use `setup`.
-The existing `20261026172000_rename_machine_setup_columns` migration renames
-the previous development columns and their retained JSON operands for each
-database provider. Its SQL remains unchanged.
+The 0.3 schema uses the final managed Machine setup columns and JSON operands for each database provider.
 
 The prospective 0.2 frontier (`1321319f311da3d44931afd39eeac7252b6350a4`,
 including its index and working source on 2026-11-06) has no managed Machine
@@ -7717,10 +7711,7 @@ retain names newly excluded by reserved-name or configurable claim policy.
 Explicit release clears the Account name and public disclosure without reserving
 the name. Another Account, the former holder or provider fill may claim it
 immediately under the same policy and unique constraint. The response keeps
-`reservedUntilMs` for existing readers and returns null. The unread
-`ReleasedUsername` table (0.3 development only, never released) is dropped by
-migration `20261115210000_drop_dead_share_access_log_and_released_username`,
-together with the never-written direct-share `SessionShareAccessLog`. Renaming preserves the publication at the new current
+`reservedUntilMs` for existing readers and returns null. The 0.3 schema drops the development-only `ReleasedUsername` table and the direct-share `SessionShareAccessLog`. Renaming preserves the publication at the new current
 handle, including paused state and independent operator restriction. Release,
 reclaim, automatic identity unlink, erasure and reset still withdraw disclosure.
 Recovery transfers the actual current name and intent bit, but never disclosure;
@@ -11546,8 +11537,9 @@ now preserve null-input queued/claimed rows only before execution evidence
 exists across PostgreSQL, SQLite and MySQL; the migration does not invent frozen
 recipe bytes. MySQL enforces the complete input arm in insert/update triggers,
 because its cascading produced-Session foreign key cannot participate in a CHECK.
-Its preflight also refuses retained `run_started` event evidence. Effectful open
-predecessor history still refuses activation. The development claim owner now
+A Run that had begun (running, or with a start, a produced Session, a summary or
+a `run_started` event) ends as `failed` with "Interrupted by the update to 0.3"
+at the start of the upgrade; its schedule goes on. The development claim owner now
 first-freezes a safe null-input Run from its definition through the same input
 owner as new admission. The existing claim CAS commits those bytes and the lease
 together, preserving the Run's assignments and checking that no execution evidence
@@ -11966,8 +11958,7 @@ frontier has no such Actions. Matching Protocol, SDK, UI, CLI and server readers
 reload together. Retained 0.3 rows without a private selection envelope use the
 explicit one-time Account-mode migration, preserving revisions, consumed
 budgets, schedule cursors and Run history. This is not a 0.2 reader fallback.
-Apply the append-only `20261117053000_automation_parent_turn_started` migration
-before recording `parentTurnStarted`; earlier applied migrations stay unchanged.
+Deploy the 0.3 server schema before recording `parentTurnStarted`.
 
 Development Discussion-origin Runs freeze a nullable `originDiscussionId` beside
 `originSessionId` at direct admission. `originKind` remains `direct`; the new
@@ -13058,9 +13049,7 @@ machine-config login retains a source reference at the existing profile owner.
 
 Machine presence Events `machine-offline` / `machine-online` retain the existing
 timeout and recovery decisions in nullable `Machine.presenceTransitions`.
-The owner-approved append-only `20261102101034_add_machine_presence_transitions`
-migration adds the field for PostgreSQL, MySQL and SQLite without backfilling
-initial-state Events. The source stack database owner deploys pending migrations
+The 0.3 schema adds the field for PostgreSQL, MySQL and SQLite without backfilling initial-state Events. The source stack database owner deploys pending migrations
 before producer/catalog reload; shared-DB consumers never migrate that database.
 Existing presence wire DTOs remain unchanged. `machines.presence.read` exposes
 only structural latest offline/online occurrences through existing Machine
@@ -13235,9 +13224,8 @@ Live-process file-descriptor evidence from server PID 51343 identifies its
 active SQLite database as the target-scoped
 `/Users/leeroy/.happier/stacks/repo-dev-a1cc5e0671/cli/stack-state/dev-target-mac-host-dfcbfd6a94d90609/server-light/happier-server-light.sqlite`.
 A read-only check on 2026-09-23 found all 118 current source migrations applied
-with matching checksums, including the `d484…` automations migration and the
-`20260920230000_migrate_session_subagent_source_custody` migration applied on
-2026-09-21. The current `reporterSourceCustody` schema is present, and SQLite
+with matching checksums against the pre-consolidation development catalog.
+The `reporterSourceCustody` schema was present, and SQLite
 `quick_check` and foreign-key checks are clean.
 
 The live ledger has 122 applied rows. Its four ledger-only development
@@ -18600,8 +18588,7 @@ not a wildcard that matches an installed target. Preset creation guards now
 establish `launch` presence only. Installed local providers and delegated Team
 creation retain their real controller and existing declaration lookup.
 
-The single FINAL `20261031181500_managed_machine_optional_controller` transition
-makes both `ManagedMachine` controller columns nullable and constrains them to be
+The 0.3 schema makes both `ManagedMachine` controller columns nullable and constrains them to be
 present or absent together. PostgreSQL, SQLite and MySQL preserve existing paid
 rows, native references and incoming birth associations. Ordinary enrolled Machine
 identity and registration do not change. This is an unreleased source/schema
@@ -19444,13 +19431,9 @@ Team fetch or reconstructed publisher/time history is implied by these fields.
 
 ## Cloud Machine Account default (unreleased 0.3)
 
-Apply `20261210110200_cloud_machine_default_access_full` through the canonical
-migration command on PostgreSQL, SQLite and MySQL. The migration changes the
-Account column default to Full and converts the earlier development default
-from Restricted to Full. Released 0.2 Server v0.2.28 (`8b2df2ce7f9`) has
+The 0.3 schema sets the Account column default to Full on PostgreSQL, SQLite and MySQL. Released 0.2 Server v0.2.28 (`8b2df2ce7f9`) has
 neither this column nor a writer. The first GET/PUT owner (`583c5f90422`)
-exists on unreleased 0.3. Development and QA choices stored before this
-migration are included in the conversion.
+exists on unreleased 0.3.
 
 The existing GET/PUT contract continues to store the current Account choice.
 That choice affects eligible newly enrolled cloud Machines. Existing Machine

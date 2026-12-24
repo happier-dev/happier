@@ -43,7 +43,7 @@ export const PLUGIN_COLLECTION_DEFAULT_DEPLOYMENT_LIMITS_V1 = Object.freeze({
  * provider persists `schemaVersion` as a Prisma `Int`, which the MySQL provider
  * emits as `INTEGER NOT NULL` — a signed 32-bit column — in
  * `PluginCollectionContract` and `PluginCollectionRow`
- * (`apps/server/prisma/mysql/migrations/20260809170000_add_plugin_data_and_message_admission/migration.sql`).
+ * (`apps/server/prisma/mysql/schema.prisma`).
  * The column also carries the `PluginCollectionContract_identity_schema_key`
  * unique identity, so a version the column cannot hold is not a value that
  * merely fails to store: on SQLite (64-bit INTEGER) it would persist an identity
@@ -66,8 +66,7 @@ export const PLUGIN_COLLECTION_SCHEMA_VERSION_MAX = 2_147_483_647;
  * `PluginCollectionRelation.sourceRevision`,
  * `PluginCollectionIndexState.indexedThroughRevision`, and
  * `PluginCollectionCandidatePreparationStage.sourceRevision`
- * (`apps/server/prisma{,/mysql,/sqlite}/migrations/20260809170000_add_plugin_data_and_message_admission/migration.sql`
- * and `.../20260829150000_add_plugin_collection_absence_epoch/migration.sql`).
+ * (the three provider schemas under `apps/server/prisma`).
  * Allowing a larger value would not merely fail to store: SQLite would persist
  * exact-CAS currentness the other two providers can never reproduce.
  *

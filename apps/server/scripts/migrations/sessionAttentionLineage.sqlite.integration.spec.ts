@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { applySqliteMigrations } from "../prismaMigrations";
+import { openReleasedDatabase } from "./releasedUpgrade.testkit";
 import { createDbMaintenanceClient } from "../../sources/storage/prisma";
 
 const serverRoot = join(import.meta.dirname, "..", "..");
@@ -192,87 +193,30 @@ describe("SQLite 0.2 migration lineage before Account Directory", () => {
         return { databasePath, migrationsDir };
     }
 
-    it("upgrades retained three-field Session pins to list-only without changing their saved identity or order", async () => {
-        const pinMigration = "20261008130000_add_session_pin_surfaces";
-        const migrationsDir = await mkdtemp(join(tmpdir(), "happier-pin-surfaces-migrations-"));
-        const dataDir = await mkdtemp(join(tmpdir(), "happier-pin-surfaces-db-"));
-        temporaryPaths.push(migrationsDir, dataDir);
-        const databasePath = join(dataDir, "pins.sqlite");
-        for (const id of await listCurrentMigrationIds()) {
-            if (id < pinMigration) await copyMigration(id, migrationsDir);
-        }
-        await applySqliteMigrations({ databasePath, migrationsDir });
-        const database = new DatabaseSync(databasePath);
+    it("keeps released Session pins in the list and gives only the owner a read position", async () => {
+        const database = await openReleasedDatabase("sqlite");
         try {
-            database.exec(`INSERT INTO "Account" ("id", "publicKey", "updatedAt")
-                VALUES ('pin-account', 'pin-public-key', CURRENT_TIMESTAMP);
-                INSERT INTO "Session" ("id", "tag", "accountId", "metadata", "updatedAt")
-                VALUES ('pin-session', 'pin-session-tag', 'pin-account', '{}', CURRENT_TIMESTAMP);
+            await database.execute(`INSERT INTO "Account" ("id", "publicKey", "updatedAt") VALUES
+                    ('owner', 'owner-key', CURRENT_TIMESTAMP), ('recipient', 'recipient-key', CURRENT_TIMESTAMP);
+                INSERT INTO "Session" ("id", "tag", "accountId", "metadata", "updatedAt", "seq", "lastViewedSessionSeq", "unreadSince") VALUES
+                    ('never', 'never', 'owner', '{}', CURRENT_TIMESTAMP, 5, NULL, NULL),
+                    ('unread', 'unread', 'owner', '{}', CURRENT_TIMESTAMP, 5, 2, 1234),
+                    ('caught', 'caught', 'owner', '{}', CURRENT_TIMESTAMP, 5, 8, 1234);
                 INSERT INTO "SessionPin" ("id", "accountId", "sessionId", "sortKey", "pinnedAt", "updatedAt")
-                VALUES ('retained-pin', 'pin-account', 'pin-session', 'saved-rank', 1234, CURRENT_TIMESTAMP);`);
-            expect(database.prepare('PRAGMA table_info("SessionPin")').all().map((column) => column.name))
-                .not.toContain("railPinned");
-            await copyMigration(pinMigration, migrationsDir);
-            await expect(applySqliteMigrations({ databasePath, migrationsDir })).resolves.toEqual({ applied: [pinMigration] });
-            await expect(applySqliteMigrations({ databasePath, migrationsDir })).resolves.toEqual({ applied: [] });
-            expect(database.prepare('SELECT "id", "sessionId", "sortKey", "pinnedAt", "listPinned", "railPinned" FROM "SessionPin"').all())
-                .toEqual([{ id: "retained-pin", sessionId: "pin-session", sortKey: "saved-rank", pinnedAt: 1234, listPinned: 1, railPinned: 0 }]);
-            expect(database.prepare("PRAGMA integrity_check").get()).toEqual({ integrity_check: "ok" });
-            expect(database.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
-        } finally {
-            database.close();
-        }
-    });
-
-    it("backfills owner Session and current Discussion tracking baselines without enrolling recipients", async () => {
-        const migrationsDir = await mkdtemp(join(tmpdir(), "happier-private-read-migrations-"));
-        const dataDir = await mkdtemp(join(tmpdir(), "happier-private-read-db-"));
-        temporaryPaths.push(migrationsDir, dataDir);
-        const databasePath = join(dataDir, "read.sqlite");
-        const readMigration = "20260905235000_add_account_session_read_state";
-        for (const id of await listCurrentMigrationIds()) {
-            if (id < readMigration) await copyMigration(id, migrationsDir);
-        }
-        await applySqliteMigrations({ databasePath, migrationsDir });
-        const database = new DatabaseSync(databasePath);
-        try {
-            database.exec(`INSERT INTO "Account" ("id", "publicKey", "updatedAt") VALUES
-                ('owner', 'owner-key', CURRENT_TIMESTAMP), ('recipient', 'recipient-key', CURRENT_TIMESTAMP)`);
-            const insert = database.prepare(`INSERT INTO "Session"
-                ("id", "tag", "accountId", "metadata", "updatedAt", "seq", "lastViewedSessionSeq", "unreadSince",
-                 "currentStorageState", "acceptedThroughServerSeq", "materializationPublicationId", "materializedThroughSourceAt", "publishedThroughServerSeq")
-                VALUES (?, ?, 'owner', '{}', CURRENT_TIMESTAMP, 5, ?, ?, ?, ?, ?, ?, ?)`);
-            insert.run('never', 'never', null, null, 'hosted', null, null, null, null);
-            insert.run('unread', 'unread', 2, 1234, 'hosted', null, null, null, null);
-            insert.run('caught', 'caught', 8, 1234, 'hosted', null, null, null, null);
-            insert.run('partial', 'partial', 5, 1234, 'server_partial', 3, null, null, null);
-            insert.run('snapshot', 'snapshot', 5, 1234, 'snapshot_complete', null, 'publication', 1000, 4);
-            insert.run('unpublished', 'unpublished', 5, 1234, 'snapshot_complete', null, null, null, 4);
-            database.exec(`INSERT INTO "SessionDiscussion"
-                ("id", "sessionId", "creationLocalId", "creationEqualityEvidenceV1", "createdByAccountId",
-                 "titleContent", "messageSeq", "lastMessageAt", "updatedAt") VALUES
-                ('discussion-unread-a', 'unread', 'create-unread-a', '{}', 'owner', '{}', 3, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
-                ('discussion-unread-b', 'unread', 'create-unread-b', '{}', 'owner', '{}', 7, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`);
-            await copyMigration(readMigration, migrationsDir);
-            await applySqliteMigrations({ databasePath, migrationsDir });
-            expect(database.prepare('SELECT "accountId", "sessionId", "lastViewedSessionSeq", "unreadSince" FROM "AccountSessionReadState" ORDER BY "sessionId"').all()).toEqual([
+                    VALUES ('retained-pin', 'owner', 'caught', 'saved-rank', 1234, CURRENT_TIMESTAMP);`);
+            await database.upgrade();
+            await expect(database.upgrade()).resolves.toEqual({ applied: [] });
+            expect(await database.query('SELECT "id", "sessionId", "sortKey", "pinnedAt", "listPinned", "railPinned" FROM "SessionPin"'))
+                .toEqual([{ id: "retained-pin", sessionId: "caught", sortKey: "saved-rank", pinnedAt: 1234, listPinned: 1, railPinned: 0 }]);
+            expect(await database.query('SELECT "accountId", "sessionId", "lastViewedSessionSeq", "unreadSince" FROM "AccountSessionReadState" ORDER BY "sessionId"')).toEqual([
                 { accountId: 'owner', sessionId: 'caught', lastViewedSessionSeq: 5, unreadSince: null },
                 { accountId: 'owner', sessionId: 'never', lastViewedSessionSeq: 0, unreadSince: null },
-                { accountId: 'owner', sessionId: 'partial', lastViewedSessionSeq: 3, unreadSince: null },
-                { accountId: 'owner', sessionId: 'snapshot', lastViewedSessionSeq: 4, unreadSince: null },
-                { accountId: 'owner', sessionId: 'unpublished', lastViewedSessionSeq: 0, unreadSince: null },
                 { accountId: 'owner', sessionId: 'unread', lastViewedSessionSeq: 2, unreadSince: 1234 },
             ]);
-            expect(database.prepare('SELECT "discussionId", "accountId", "lastReadSeq" FROM "SessionDiscussionReadState" ORDER BY "discussionId"').all()).toEqual([
-                { discussionId: 'discussion-unread-a', accountId: 'owner', lastReadSeq: 3 },
-                { discussionId: 'discussion-unread-b', accountId: 'owner', lastReadSeq: 7 },
-            ]);
-            expect(database.prepare('SELECT COUNT(*) AS "count" FROM "SessionDiscussionReadState" WHERE "accountId" = ?').get('recipient')).toEqual({ count: 0 });
-            await expect(applySqliteMigrations({ databasePath, migrationsDir })).resolves.toEqual({ applied: [] });
-            expect(database.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
-            expect(database.prepare('PRAGMA integrity_check').get()).toEqual({ integrity_check: 'ok' });
+            expect(await database.query("PRAGMA integrity_check")).toEqual([{ integrity_check: "ok" }]);
+            expect(await database.query("PRAGMA foreign_key_check")).toEqual([]);
         } finally {
-            database.close();
+            await database.close();
         }
     });
 

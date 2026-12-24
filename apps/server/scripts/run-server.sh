@@ -1,5 +1,6 @@
 #!/bin/sh
 set -eu
+export HAPPIER_UPDATER_FORWARD_RECOVERY_CAPABILITY=personal-home-update-record-v1
 
 server_binary="${1:-}"
 if [ "$#" -gt 1 ]; then

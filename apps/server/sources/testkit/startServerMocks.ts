@@ -134,7 +134,7 @@ export function createStartServerDbMocks(options: StartServerDbMockOptions = {})
     dbConnect.mockReset().mockImplementation(async () => {})
     dbDisconnect.mockReset().mockImplementation(async () => {})
     dbQueryRawUnsafe.mockReset().mockResolvedValue([{
-      migration_name: '20260810120000_contract_session_system_record_addresses',
+      migration_name: '20261220000200_v03_consolidated_contract',
     }])
     initDbPostgres.mockReset().mockImplementation(() => {})
     initDbPglite.mockReset().mockImplementation(async () => {})

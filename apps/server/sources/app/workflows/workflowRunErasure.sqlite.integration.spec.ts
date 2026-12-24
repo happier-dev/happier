@@ -4,7 +4,7 @@ import { inTx } from '@/storage/inTx';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { detachTeamOwnedWorkflowReceiptsInTx } from './workflowRunErasure';
 import { getWorkflowRun } from './workflowRunService';
-import { describeErasedRequesterReceipts, finishRunsAndEraseRequester, seedBeforeUpgrade } from './workflowRunErasureUpgrade.testkit';
+import { describeErasedRequesterReceipts, finishRunsAndEraseRequester, seedErasureReceipts } from './workflowRunErasure.testkit';
 
 const readRuns = async (accountId: string) => (await db.automationRun.findMany({ where: { accountId }, orderBy: { id: 'asc' } }))
     .map(({ updatedAt: _updatedAt, ...run }) => run);
@@ -20,7 +20,7 @@ describe('Workflow receipts detached before a retried Account erasure', () => {
     const passes: Awaited<ReturnType<typeof readRuns>>[] = [];
     beforeAll(async () => {
         harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-receipt-retry-', initEncrypt: true, initAuth: true, initFiles: true });
-        outcome = await finishRunsAndEraseRequester(await seedBeforeUpgrade(), async ({ requester }) => {
+        outcome = await finishRunsAndEraseRequester(await seedErasureReceipts(), async ({ requester }) => {
             passes.push(await detach(requester.id), await detach(requester.id));
         });
     }, 240_000);
@@ -34,18 +34,18 @@ describe('Workflow receipts detached before a retried Account erasure', () => {
 
     it('keeps the first decision when the Workflow is gone before the retry', async () => {
         let kept: Awaited<ReturnType<typeof readRuns>> = [];
-        const { seed, previousTeam, scheduledTeam, erasure } = await finishRunsAndEraseRequester(await seedBeforeUpgrade(), async ({ requester, teamWorkflowId }) => {
+        const { seed, directTeam, scheduledTeam, erasure } = await finishRunsAndEraseRequester(await seedErasureReceipts(), async ({ requester, teamWorkflowId }) => {
             const first = await detach(requester.id);
             kept = first.filter(run => run.detachedOwnerCurrentness !== null);
             await db.artifact.delete({ where: { id: teamWorkflowId } });
             expect(await detach(requester.id)).toEqual(first);
         });
         expect(erasure).toMatchObject({ status: 'deleted' });
-        expect(kept.map(run => run.id).sort()).toEqual([previousTeam.runId, scheduledTeam.runId].sort());
+        expect(kept.map(run => run.id).sort()).toEqual([directTeam.runId, scheduledTeam.runId].sort());
         expect((await readRuns(seed.requester.id)).map(({ claimedByMachineId: _erasedMachine, ...run }) => run))
             .toEqual(kept.map(({ claimedByMachineId: _erasedMachine, ...run }) => run));
         // Reading any Run of a deleted Workflow is refused, kept or not.
-        await expect(getWorkflowRun({ accountId: seed.survivor.id, runId: previousTeam.runId })).rejects.toMatchObject({ code: 'run_not_found' });
+        await expect(getWorkflowRun({ accountId: seed.survivor.id, runId: directTeam.runId })).rejects.toMatchObject({ code: 'run_not_found' });
     });
 
     describeErasedRequesterReceipts(() => outcome);

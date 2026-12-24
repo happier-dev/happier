@@ -1,6 +1,4 @@
-import { createHash, randomUUID } from "node:crypto";
-import { readFile } from "node:fs/promises";
-import { join } from "node:path";
+import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { deriveAutomationManualOccurrenceKeyV1, deriveAutomationOccurrenceKeyV1 } from "@happier-dev/protocol";
@@ -9,28 +7,12 @@ import { db, initDbMysql, initDbPostgres, isPrismaErrorCode } from "@/storage/db
 import { AUTOMATION_RUN_TERMINAL_STATES, type AutomationRunState } from "./automationTypes";
 
 /**
- * Native-provider post-migration invariants for the consolidated unreleased
- * Automation trigger-set transition (`20260816231000_add_event_automations_v1`).
- *
- * The predecessor-data transition itself (activation preflight refusal and the
- * cause backfill) is executed by `scripts/migrations/eventAutomationsSchema.spec.ts`
- * on the PostgreSQL (PGlite) and SQLite engines, including the executable
- * deploy-twice convergence proof. This contract proves, against the native
- * PostgreSQL/MySQL database deployed by the canonical ephemeral provider harness,
- * that the deployed database carries that transition's identity and activation
- * preflight (one applied ledger record; the queued/claimed/running open-Run drain
- * guard precedes every canonical mutation; the transition never synthesizes the
- * frozen execution input it cannot know) and that the final schema enforces the
- * same durable invariants after the migration chain has been applied: the
- * nonterminal frozen execution-input CHECK
- * (rejected for every nonterminal state, retained as approved history for every
- * canonical terminal state), the trigger/manual/conversation cause arms,
- * trigger-scoped occurrence-key derivation under the one canonical
- * `(automationId, occurrenceKey)` uniqueness owner, the exact pluginEvent live arms plus the one
- * canonical tombstone arm accepted by deleted checkpointed-pull and durable-push
- * triggers while half-scrubbed deletions are rejected, mandatory reporter
- * generation provenance, and the removal of the predecessor singular-trigger and
- * dead filter fields.
+ * Durable Automation rules of the deployed native PostgreSQL/MySQL schema: the
+ * frozen execution input of a running Run, the trigger/manual/conversation cause
+ * arms, trigger-scoped occurrence keys under one Automation-scoped uniqueness,
+ * the live and deleted plugin-event arms, reporter provenance, and the absence of
+ * the 0.2 singular-trigger fields. `scripts/migrations/eventAutomationsSchema.spec.ts`
+ * upgrades released rows on the embedded engines.
  */
 type MigrationInvariantProvider = "postgres" | "mysql" | "sqlite";
 
@@ -67,10 +49,6 @@ function resolveContractProviderFromEnv(): "postgres" | "mysql" {
     }
     return normalized;
 }
-
-const MIGRATION_ID = "20260816231000_add_event_automations_v1";
-// Vitest runs this suite from the server workspace root (`apps/server`).
-const serverRoot = process.cwd();
 
 const EVENT_PLUGIN_ID = "com.happier.trigger-migration-invariants";
 
@@ -168,9 +146,6 @@ describe(
     "Automation trigger-set migration invariants (native provider contract)",
     () => {
         const provider = resolveContractProviderFromEnv();
-        const migrationRelativePath = provider === "mysql"
-            ? join("prisma", "mysql", "migrations", MIGRATION_ID, "migration.sql")
-            : join("prisma", "migrations", MIGRATION_ID, "migration.sql");
 
         beforeAll(async () => {
             if (!process.env.DATABASE_URL) {
@@ -181,65 +156,6 @@ describe(
             await db.$connect();
         });
         afterAll(async () => await db.$disconnect());
-
-        function normalizeMigrationSql(sql: string): string {
-            return sql.replace(/[`"]/g, "").replace(/\s+/g, " ").trim();
-        }
-
-        it("binds the deployed database to the transition's identity and activation preflight", async () => {
-            // Migration identity: the canonical harness deployed this exact
-            // transition, and its ledger keeps one applied record — the
-            // convergence shape a second canonical deploy must preserve.
-            const appliedRecords = await db.$queryRawUnsafe<Array<{
-                checksum: string;
-                finished_at: Date;
-                rolled_back_at: Date | null;
-            }>>(
-                provider === "mysql"
-                    ? "SELECT checksum, finished_at, rolled_back_at FROM _prisma_migrations WHERE migration_name = ?"
-                    : "SELECT checksum, finished_at, rolled_back_at FROM _prisma_migrations WHERE migration_name = $1",
-                MIGRATION_ID,
-            );
-            expect(appliedRecords).toHaveLength(1);
-            expect(appliedRecords[0]).toMatchObject({
-                checksum: expect.any(String),
-                rolled_back_at: null,
-            });
-            expect(appliedRecords[0]?.finished_at).toBeInstanceOf(Date);
-
-            // Pre-mutation rejection with no synthesis: the deployed
-            // transition refuses activation while any released open
-            // predecessor Run (queued/claimed/running, without a frozen
-            // execution input) exists, and it never fabricates those opaque
-            // recipe bytes. The guard precedes every canonical mutation, so a
-            // drained database is the only state that can reach the
-            // trigger-set schema.
-            const migrationBytes = await readFile(join(serverRoot, migrationRelativePath));
-            expect(appliedRecords[0]?.checksum).toBe(
-                createHash("sha256").update(migrationBytes).digest("hex"),
-            );
-            const migrationSql = normalizeMigrationSql(migrationBytes.toString("utf8"));
-            const preflightMarkers = [
-                migrationSql.indexOf(
-                    "Automation activation requires zero open predecessor AutomationRun rows",
-                ),
-                migrationSql.indexOf("_AutomationRun_open_frozen_input_preflight"),
-            ].filter((index) => index >= 0);
-            expect(preflightMarkers.length).toBeGreaterThan(0);
-            const preflightIndex = Math.min(...preflightMarkers);
-            expect(migrationSql).toMatch(/state IN \('queued', 'claimed', 'running'\)/);
-            const firstCanonicalMutationIndex = [
-                migrationSql.indexOf("CREATE TYPE"),
-                migrationSql.indexOf("ADD COLUMN"),
-            ]
-                .filter((index) => index >= 0)
-                .sort((left, right) => left - right)[0];
-            expect(firstCanonicalMutationIndex).toBeGreaterThan(preflightIndex);
-            expect(migrationSql).not.toMatch(/executionInputEnvelope\s*=|SET\s+executionInputEnvelope/i);
-            expect(migrationSql).not.toMatch(
-                /INSERT INTO (?:new_)?AutomationRun \([^)]*executionInputEnvelope/i,
-            );
-        });
 
         it("removed the predecessor singular-trigger columns and dead filter fields", async () => {
             const automationColumns = await db.$queryRawUnsafe<Array<{ name: string }>>(

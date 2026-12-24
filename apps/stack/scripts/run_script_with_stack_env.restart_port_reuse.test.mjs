@@ -311,7 +311,7 @@ for (const [outcome, pinned] of [
     const refusalCodec = new URL('./runtime/shared/source_reload_refusal.mjs', import.meta.url).href;
     const expected = outcome === 'supersession' ? { code: 'ESOURCESTARTSUPERSEDED' } : {
       code: 'ESHAREDDBMIGRATIONSMISSING', phase: 'server_start', retryable: false,
-      sourceStack: 'source-owner', missingMigrations: ['20261208114000_machine_access_class'],
+      sourceStack: 'source-owner', missingMigrations: ['20261208114000_pending_fixture'],
     };
     await writeFile(fixture.path('scripts', 'run.mjs'), outcome === 'supersession'
       ? `process.stdout.write(${JSON.stringify(SOURCE_START_SUPERSEDED_MARKER + '\n')});`

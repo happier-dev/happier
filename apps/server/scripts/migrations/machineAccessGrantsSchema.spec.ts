@@ -1,38 +1,42 @@
-import { readFile } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { PGlite } from "@electric-sql/pglite";
 import { describe, expect, it } from "vitest";
+import { applyPostgresMigrations, applySqliteMigrations } from "../prismaMigrations";
 
 const serverRoot = join(import.meta.dirname, "../..");
-const sharingMigration = "20261008144600_add_machine_access_grants";
 
-describe("Machine sharing migration constraints", () => {
+describe("Machine sharing storage constraints", () => {
     it.each(["sqlite", "postgres"] as const)("enforces principal tuples, roles and envelope lifetimes on %s", async (provider) => {
-        const sqlite = provider === "sqlite" ? new DatabaseSync(":memory:") : null;
+        const directory = await mkdtemp(join(tmpdir(), "happier-machine-grants-"));
+        const databasePath = join(directory, "test.sqlite");
+        const sqlite = provider === "sqlite" ? new DatabaseSync(databasePath) : null;
         const postgres = provider === "postgres" ? new PGlite() : null;
         const execute = async (sql: string) => { if (sqlite) sqlite.exec(sql); else await postgres!.exec(sql); };
         const query = async (sql: string) => sqlite ? sqlite.prepare(sql).all() : (await postgres!.query(sql)).rows;
         const migrationRoot = join(serverRoot, provider === "sqlite" ? "prisma/sqlite/migrations" : "prisma/migrations");
         try {
-            // Use the actual immutable parent migrations, not reconstructed FK fixtures.
-            for (const migration of sqlite ? ["20260122190000_baseline"] : [
-                "20250713002718_initial", "20250713004156_add_sessions", "20250812092041_add_machine_model",
-            ]) await execute(await readFile(join(migrationRoot, migration, "migration.sql"), "utf8"));
-            await execute(await readFile(join(migrationRoot, "20260905220000_add_team_home_governance", "migration.sql"), "utf8"));
-            if (sqlite) sqlite.exec("PRAGMA foreign_keys=ON");
+            if (sqlite) {
+                await applySqliteMigrations({ databasePath, migrationsDir: migrationRoot });
+                sqlite.exec("PRAGMA foreign_keys=ON");
+            } else {
+                await applyPostgresMigrations({ db: postgres!, migrationsDir: migrationRoot });
+            }
             await execute(`INSERT INTO "Account" ("id","publicKey","updatedAt") VALUES ('owner','owner',CURRENT_TIMESTAMP),('recipient','recipient',CURRENT_TIMESTAMP);
                 INSERT INTO "Machine" ("id","accountId","metadata","updatedAt") VALUES ('machine','owner','{}',CURRENT_TIMESTAMP);
                 INSERT INTO "Team" ("id","name","updatedAt") VALUES ('team','Team',CURRENT_TIMESTAMP);
-                INSERT INTO "TeamGroup" ("id","teamId","name","nameKey","updatedAt") VALUES ('group','team','Group','group',CURRENT_TIMESTAMP);`);
-            await execute(await readFile(join(migrationRoot, sharingMigration, "migration.sql"), "utf8"));
-            for (const [table, principalColumn, principal] of [
-                ["MachineAccountGrant", "accountId", "recipient"],
-                ["MachineTeamGrant", "teamId", "team"],
-                ["MachineGroupGrant", "teamGroupId", "group"],
+                INSERT INTO "TeamGroup" ("id","teamId","name","updatedAt") VALUES ('group','team','Group',CURRENT_TIMESTAMP);`);
+            for (const [kind, principalColumn, principal] of [
+                ["account", "accountId", "recipient"],
+                ["team", "teamId", "team"],
+                ["group", "teamGroupId", "group"],
             ] as const) {
+                let serial = 0;
                 const insert = (machine = "machine", recipient: string = principal, role = "view", creator = "owner") => execute(
-                    `INSERT INTO "${table}" ("machineId","${principalColumn}","accessLevel","createdByAccountId") VALUES ('${machine}','${recipient}','${role}','${creator}')`,
+                    `INSERT INTO "MachineGrant" ("id","machineId","principalKind","${principalColumn}","accessLevel","createdByAccountId")
+                     VALUES ('grant-${kind}-${serial++}','${machine}','${kind}','${recipient}','${role}','${creator}')`,
                 );
                 await expect(insert("machine", principal, "edit")).rejects.toThrow();
                 await expect(insert("missing")).rejects.toThrow();
@@ -40,8 +44,8 @@ describe("Machine sharing migration constraints", () => {
                 await expect(insert("machine", principal, "view", "missing")).rejects.toThrow();
                 await insert();
                 await expect(insert()).rejects.toThrow();
-                await execute(`UPDATE "${table}" SET "accessLevel"='admin' WHERE "machineId"='machine'`);
-                expect(await query(`SELECT "accessLevel" FROM "${table}"`)).toEqual([{ accessLevel: "admin" }]);
+                await execute(`UPDATE "MachineGrant" SET "accessLevel"='admin' WHERE "principalKind"='${kind}'`);
+                expect(await query(`SELECT "accessLevel" FROM "MachineGrant" WHERE "principalKind"='${kind}'`)).toEqual([{ accessLevel: "admin" }]);
             }
             const envelope = (machine = "machine", recipient = "recipient") => execute(
                 `INSERT INTO "MachineKeyEnvelope" ("machineId","recipientAccountId","encryptedDataKey","machineOwnerEnvelopeFingerprint","recipientContentPublicKeyFingerprint","updatedAt")
@@ -56,13 +60,12 @@ describe("Machine sharing migration constraints", () => {
             await execute('DELETE FROM "Account" WHERE "id"=\'recipient\'');
             expect(await query('SELECT * FROM "MachineKeyEnvelope"')).toEqual([]);
             await execute('DELETE FROM "Machine" WHERE "id"=\'machine\'');
-            for (const table of ["MachineAccountGrant", "MachineTeamGrant", "MachineGroupGrant"]) {
-                expect(await query(`SELECT * FROM "${table}"`)).toEqual([]);
-            }
+            expect(await query('SELECT * FROM "MachineGrant"')).toEqual([]);
             if (sqlite) expect(await query("PRAGMA foreign_key_check")).toEqual([]);
         } finally {
             sqlite?.close();
             await postgres?.close();
+            await rm(directory, { recursive: true, force: true });
         }
     }, 60_000);
 });

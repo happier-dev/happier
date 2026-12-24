@@ -5,6 +5,7 @@ import { pathToFileURL } from "node:url";
 
 import { resolveServerPrismaMigrationToolLayout } from "./prismaInstallLayout.mjs";
 import { resolveServerWorkspaceRoot, runPrismaCli } from "./prismaCli";
+import { recoverPostgresMergedMigration } from "./runtime/recoverPostgresMergedMigration";
 import { withPackagedMigrationDatasourceUrl } from "./runtime/prepareFullRuntimeMigrationSchema.mjs";
 
 type RunPrismaMigrateCliParams = Readonly<{
@@ -28,7 +29,7 @@ const DATASOURCE_URL = /^datasource db \{[^}]*^\s*url\s*=/m;
  * Prisma 6.19.2 migrator (`prisma-migrate-cli` alias, schema engine c2990dca). Prisma 7.10.1's
  * schema engine applies a PostgreSQL migration.sql statement by statement instead of as one
  * transaction, which breaks committed migrations that rely on it (ON COMMIT DROP staging tables in
- * 20260725100000_activate_qualified_connected_accounts_v4 and the session data key envelope pair)
+ * the consolidated upgrade)
  * and drops whole-file atomicity on failure. Remove this transition (run the server's own `prisma`
  * CLI here and in the packaged migrator, drop the alias and the URL staging) once Prisma's migrator
  * applies a migration file transactionally again: prismaMigrateCli.postgres.dbcontract.spec.ts
@@ -48,15 +49,36 @@ export async function runPrismaMigrateCli(params: RunPrismaMigrateCliParams): Pr
         const configPath = join(stage, "prisma.config.mjs");
         // Released schemas (upgrade fixtures) still carry their own Prisma 6 URL line.
         await writeFile(stagedSchemaPath, DATASOURCE_URL.test(schema) ? schema : withPackagedMigrationDatasourceUrl(schema));
-        const config = { schema: stagedSchemaPath, migrations: { path: join(dirname(schemaPath), "migrations") } };
+        const migrationRoot = join(dirname(schemaPath), "migrations");
+        const config = { schema: stagedSchemaPath, migrations: { path: migrationRoot } };
         await writeFile(configPath, `export default ${JSON.stringify(config)};\n`);
-        await runPrismaCli({
+        const deploy = () => runPrismaCli({
             serverRoot: params.serverRoot,
             entryPath: layout.cliEntrypoint,
             args: ["migrate", ...params.args, "--config", configPath],
             env: params.env,
             quiet: params.quiet,
         });
+        try {
+            await deploy();
+        } catch (error) {
+            const env = params.env ?? process.env;
+            const databaseUrl = env.DATABASE_URL;
+            if (params.args[0] !== "deploy" || !databaseUrl || !/^postgres(?:ql)?:\/\//u.test(databaseUrl)) throw error;
+            const recover = () => recoverPostgresMergedMigration({ provider: "postgres", databaseUrl, migrationRoot, env })
+                .catch(() => {
+                    console.error("[prisma-migrate] PostgreSQL migration recovery could not complete.");
+                    return false;
+                });
+            if (!await recover()) throw error;
+            try {
+                await deploy();
+            } catch (retryError) {
+                // The retry left an open record again. Close it, or the released server can't start either.
+                await recover();
+                throw retryError;
+            }
+        }
     } finally {
         await rm(stage, { recursive: true, force: true });
     }

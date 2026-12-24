@@ -7,9 +7,9 @@ import { PGlite } from '@electric-sql/pglite';
 import { describe, expect, it } from 'vitest';
 
 import { createPluginWebhookCheckIdDigestV1 } from '../../sources/app/plugins/webhooks/checkIdDigest';
+import { applyPostgresMigrations } from '../prismaMigrations';
 import { resolveServerScriptCommandInvocation } from '../runCommand';
 
-const migrationId = '20261101151500_plugin_webhook_check_identity';
 const migrationsDir = join(import.meta.dirname, '../../prisma/migrations');
 
 describe('PostgreSQL webhook check identity migration', () => {
@@ -43,7 +43,6 @@ describe('PostgreSQL webhook check identity migration', () => {
                 })));
             expected.sort((left, right) => left.migration_name.localeCompare(right.migration_name));
             expect((await database.query(ledgerSql)).rows).toEqual(expected);
-            expect(expected.some(entry => entry.migration_name === migrationId)).toBe(true);
             const columns = await database.query(
                 `SELECT column_name, data_type, is_nullable FROM information_schema.columns
                  WHERE table_schema = 'public' AND table_name = 'PluginWebhookEndpoint'
@@ -64,38 +63,18 @@ describe('PostgreSQL webhook check identity migration', () => {
         }
     }, 180_000);
 
-    it('backfills legacy rows with the exported canonical digest and preserves exact long Unicode check identity', async () => {
+    it('enforces exact long Unicode check identity on the deployed catalog', async () => {
         const database = new PGlite();
         try {
-            // The predecessor identity columns and unique index are the real August/October schema.
-            // Only this isolated table is needed to discriminate the new SQL backfill and index behavior.
-            await database.exec(`CREATE TABLE "PluginWebhookEndpoint" (
-                "id" TEXT PRIMARY KEY, "accountId" TEXT NOT NULL, "pluginId" TEXT NOT NULL,
-                "webhookContributionId" TEXT NOT NULL, "sourceInstanceId" TEXT,
-                "checkId" VARCHAR(128) COLLATE "C" NOT NULL DEFAULT '', "lastAcceptedAt" TIMESTAMP(3));
-                CREATE UNIQUE INDEX "plugin_webhook_endpoint_account_contribution_source_key"
-                ON "PluginWebhookEndpoint"("accountId","pluginId","webhookContributionId","sourceInstanceId","checkId");`);
-            const vectors = ['', 'ordinary-check', '雪🙂é', 'quote" and slash\\', '\b\f\n\r\t', '\u0001\u001f', '\u2028\u2029'];
-            for (const [index, checkId] of vectors.entries()) {
-                await database.query(`INSERT INTO "PluginWebhookEndpoint"
-                    ("id","accountId","pluginId","webhookContributionId","sourceInstanceId","checkId")
-                    VALUES ($1,'owner','machine-services','heartbeat',$2,$3)`, [`legacy-${index}`, `source-${index}`, checkId]);
-            }
-            await database.query(`INSERT INTO "PluginWebhookEndpoint"
-                ("id","accountId","pluginId","webhookContributionId","sourceInstanceId")
-                VALUES ('null-source','owner','machine-services','heartbeat',NULL)`);
-            await database.exec(await readFile(join(migrationsDir, migrationId, 'migration.sql'), 'utf8'));
-            const rows = await database.query<{ id: string; checkId: string; checkIdDigest: string; lastAcceptedAt: null }>(
-                `SELECT "id","checkId","checkIdDigest","lastAcceptedAt" FROM "PluginWebhookEndpoint" ORDER BY "id"`);
-            expect(rows.rows).toEqual([
-                ...vectors.map((checkId, index) => ({ id: `legacy-${index}`, checkId,
-                    checkIdDigest: createPluginWebhookCheckIdDigestV1(checkId), lastAcceptedAt: null })),
-                { id: 'null-source', checkId: '', checkIdDigest: '', lastAcceptedAt: null },
-            ]);
+            await applyPostgresMigrations({ db: database, migrationsDir });
+            await database.exec(`INSERT INTO "Account" ("id", "publicKey", "updatedAt")
+                VALUES ('owner', 'public-key', CURRENT_TIMESTAMP)`);
+            await database.exec(`INSERT INTO "PluginWebhookRoute" ("id", "opaqueRouteId", "verifierKind", "routingKind", "updatedAt")
+                VALUES ('route', 'opaque-route', 'github_hmac_sha256_v1', 'accountEndpoint', CURRENT_TIMESTAMP)`);
             const insert = (id: string, checkId: string, sourceInstanceId: string | null) => database.query(
                 `INSERT INTO "PluginWebhookEndpoint"
-                 ("id","accountId","pluginId","webhookContributionId","sourceInstanceId","checkId","checkIdDigest")
-                 VALUES ($1,'owner','machine-services','heartbeat',$2,$3,$4)`,
+                 ("id","accountId","pluginId","webhookContributionId","sourceInstanceId","checkId","checkIdDigest","routeId","routingKind","updatedAt")
+                 VALUES ($1,'owner','machine-services','heartbeat',$2,$3,$4,'route','accountEndpoint',CURRENT_TIMESTAMP)`,
                 [id, sourceInstanceId, checkId, createPluginWebhookCheckIdDigestV1(checkId)]);
             const prefix = '雪🙂'.repeat(1000);
             const first = `${prefix}a`;
@@ -103,7 +82,9 @@ describe('PostgreSQL webhook check identity migration', () => {
             await insert('long-first', first, 'shared-source');
             await insert('long-second', second, 'shared-source');
             await expect(insert('duplicate-long', first, 'shared-source')).rejects.toThrow();
+            await insert('ordinary', '', 'source-0');
             await expect(insert('duplicate-ordinary', '', 'source-0')).rejects.toThrow();
+            await insert('first-null-source', '', null);
             await insert('second-null-source', '', null);
             const stored = await database.query<{ checkId: string }>(
                 `SELECT "checkId" FROM "PluginWebhookEndpoint" WHERE "sourceInstanceId"='shared-source' ORDER BY "id"`);

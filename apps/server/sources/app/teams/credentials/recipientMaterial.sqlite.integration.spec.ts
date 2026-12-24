@@ -1,5 +1,3 @@
-import { TEAM_CREDENTIAL_RECIPIENT_MATERIAL_SEALED_MIGRATION } from "./recipientMaterialMigrationDeployment";
-import { runSqliteMigrationDeploy } from "../../../../scripts/migrate.sqlite.deploy";
 import { createTeamDirectActionMaterialFixture } from './directActionMaterial.testkit';
 import { createRotatedE2eeAccount } from "@/testkit/rotatedAccount";
 import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
@@ -26,7 +24,6 @@ import {
 import type { ProviderConnectionId } from "@happier-dev/protocol/providers/ids";
 import tweetnacl from "tweetnacl";
 import { createDbMaintenanceClient, onDbClientQuery } from "@/storage/prisma";
-import { readSealedKeyId } from '@/modules/encrypt';
 
 const TEST_CONTRIBUTION_CONTRACT_VERSION = "artifact-example-1";
 const TEST_DIRECT_CONTRIBUTION_CONTRACT_VERSION = computeCanonicalDomainSeparatedDigest(
@@ -141,40 +138,6 @@ describe("Team credential recipient material", () => {
         await expect(fixture.readCurrent({ recipientAccountId: foreign.id }))
             .resolves.toEqual({ ok: false, outcome: "unavailable", reason: "access_removed" });
 
-    });
-
-    it("migrates existing plain rows to sealed storage and still opens the admitted material", async () => {
-        const fixture = await createTeamDirectActionMaterialFixture();
-        const where = { resourceId_recipientAccountId_sourceMemberKey: {
-            resourceId: fixture.resource.id,
-            recipientAccountId: fixture.recipient.id,
-            sourceMemberKey: fixture.sourceMemberKey,
-        } };
-        await db.teamCredentialRecipientMaterial.update({
-            where,
-            data: { storedMaterial: Buffer.from(JSON.stringify(fixture.stored)) },
-        });
-        // The marker is the only migration asset change. Remove it in this disposable database
-        // to model a database which has every predecessor migration already applied.
-        await db.$executeRaw`DELETE FROM _prisma_migrations WHERE migration_name = ${TEAM_CREDENTIAL_RECIPIENT_MATERIAL_SEALED_MIGRATION}`;
-
-        const keyring = { active: { id: 'migration-test-storage', secret: 'independent-test-storage-secret' }, previous: [] };
-        const deploy = () => runSqliteMigrationDeploy({
-            env: { ...process.env, HAPPIER_SERVER_STORAGE_KEYRING: JSON.stringify(keyring) },
-            runSchemaSync: async () => {},
-        });
-        await expect(deploy()).resolves.toMatchObject({ applied: [TEAM_CREDENTIAL_RECIPIENT_MATERIAL_SEALED_MIGRATION] });
-
-        const migrated = await db.teamCredentialRecipientMaterial.findUniqueOrThrow({ where });
-        const container = JSON.parse(new TextDecoder().decode(migrated.storedMaterial));
-        expect(container).toEqual({
-            v: 1, storage: "server_sealed_json_v1", ciphertext: expect.any(String),
-        });
-        expect(readSealedKeyId(new Uint8Array(Buffer.from(container.ciphertext, 'base64')))).toBe(keyring.active.id);
-        await expect(fixture.readCurrent()).resolves.toMatchObject({ ok: true, stored: fixture.stored });
-        await expect(deploy()).resolves.toEqual({ applied: [] });
-        expect((await db.teamCredentialRecipientMaterial.findUniqueOrThrow({ where })).storedMaterial)
-            .toEqual(migrated.storedMaterial);
     });
 
     it('admits another Account’s declared finite Action once and applies direct grant withdrawal at the next admission', async () => {

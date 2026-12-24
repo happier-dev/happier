@@ -2,6 +2,8 @@ import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { qualifiedConnectedAccountsV4PreparationDirective } from './qualifiedConnectedAccountsV4SqliteMigration';
+import { SESSION_SYSTEM_RECORD_EXPAND_MIGRATION } from '@/app/session/systemRecords/sessionSystemRecordMigrationDeployment';
 
 import {
   applySqliteMigrationsFromEnvironment,
@@ -100,6 +102,9 @@ class FakeDatabase {
         },
       };
     }
+    if (/FROM "(ServiceAccountToken|ConnectedServiceAuthGroup|ConnectedServiceAuthGroupMember|ConnectedServiceUsageSource)"/.test(text)) {
+      return { all: () => [] };
+    }
     throw new Error(`Unexpected bun:sqlite query: ${text}`);
   }
 
@@ -109,6 +114,40 @@ class FakeDatabase {
 }
 
 vi.mock('bun:sqlite', () => ({ Database: FakeDatabase }));
+
+// The Bun fixture tests ledger admission. The maintenance connection sees the
+// same ledger and no Session System Records, as on a newly bootstrapped database.
+function createMaintenanceClient(_provider: string, databaseUrl: string) {
+  const state = getSqliteState(resolveSqliteDatabaseFilePath(databaseUrl));
+  const transaction = {
+    $queryRawUnsafe: async () => [],
+    sessionSystemRecord: { findMany: async () => [] },
+  };
+  return {
+    $connect: async () => undefined,
+    $disconnect: async () => undefined,
+    $transaction: async (run: (tx: typeof transaction) => Promise<unknown>) => run(transaction),
+    $queryRawUnsafe: async (query: string) => [...state.applied.keys()]
+      .filter(name => query.includes(`'${name}'`))
+      .map(migration_name => ({ migration_name })),
+  };
+}
+
+vi.mock('@/storage/prismaClientConstruction', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/storage/prismaClientConstruction')>(),
+  createDbMaintenanceClient: createMaintenanceClient,
+}));
+vi.mock('@/storage/db', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/storage/db')>(),
+  createDbMaintenanceClient: createMaintenanceClient,
+}));
+
+async function writeExpansionFixture(directory: string): Promise<void> {
+  const expand = join(directory, SESSION_SYSTEM_RECORD_EXPAND_MIGRATION);
+  await mkdir(expand);
+  await writeFile(join(expand, 'migration.sql'), qualifiedConnectedAccountsV4PreparationDirective);
+  await writeFile(join(directory, 'migration_lock.toml'), 'provider = "sqlite"\n');
+}
 
 describe('light sqlite migrations (unit)', () => {
   beforeEach(() => {
@@ -198,7 +237,7 @@ describe('light sqlite migrations (unit)', () => {
   it('records comments-only compatibility markers without executing an empty SQL statement', async () => {
     vi.stubGlobal('Bun', {});
     const dir = await mkdtemp(join(tmpdir(), 'happier-sqlite-migrations-marker-'));
-    const marker = join(dir, '20260908130000_contract_session_viewer_read_state');
+    const marker = join(dir, '20260908130000_fixture_marker');
     await mkdir(marker, { recursive: true });
     await writeFile(
       join(marker, 'migration.sql'),
@@ -216,8 +255,8 @@ describe('light sqlite migrations (unit)', () => {
 
     const res = await applySqliteMigrationsIfNeeded({ env, dataDir });
 
-    expect(res.applied).toEqual(['20260908130000_contract_session_viewer_read_state']);
-    expect(getSqliteState(dbPath).applied.has('20260908130000_contract_session_viewer_read_state')).toBe(true);
+    expect(res.applied).toEqual(['20260908130000_fixture_marker']);
+    expect(getSqliteState(dbPath).applied.has('20260908130000_fixture_marker')).toBe(true);
     expect(getSqliteState(dbPath).execStatements).not.toContain('');
   });
 
@@ -297,10 +336,10 @@ describe('light sqlite migrations (unit)', () => {
   });
 
   it.each([
-    '20260725100000_activate_qualified_connected_accounts_v4',
-    '20260905220000_add_team_home_governance',
-    '20260905235000_add_account_session_read_state',
-    '20260906160100_contract_session_data_key_envelopes',
+    '20261220000100_v03_consolidated',
+    '20261220000200_v03_consolidated_contract',
+    '20261220000200_v03_consolidated_contract',
+    '20261220000200_v03_consolidated_contract',
   ])('refuses %s on an existing database before migration writes without updater handoff', async (boundaryMigration) => {
     vi.stubGlobal('Bun', {});
     const dir = await mkdtemp(join(tmpdir(), 'happier-sqlite-migrations-v4-admission-'));
@@ -323,7 +362,7 @@ describe('light sqlite migrations (unit)', () => {
         DATABASE_URL: `file:${dbPath}`,
       },
       dataDir: dir,
-    })).rejects.toThrow(/forward-recovery-capable updater/u);
+    })).rejects.toThrow(/Update Happier on this computer first/u);
     expect(state.applied).toEqual(new Map([['20260101000000_existing', 'existing-checksum']]));
     expect(state.execStatements.every((sql) => sql.startsWith('PRAGMA '))).toBe(true);
   });
@@ -331,9 +370,10 @@ describe('light sqlite migrations (unit)', () => {
   it.each([false, true])('bootstraps an irreversible migration without updater handoff with an empty ledger (present=%s)', async (ledgerPresent) => {
     vi.stubGlobal('Bun', {});
     const dir = await mkdtemp(join(tmpdir(), 'happier-sqlite-fresh-admission-'));
-    const boundary = '20260905220000_add_team_home_governance';
+    const boundary = '20261220000200_v03_consolidated_contract';
     await mkdir(join(dir, boundary), { recursive: true });
     await writeFile(join(dir, boundary, 'migration.sql'), 'CREATE TABLE Account(id INTEGER);\n');
+    await writeExpansionFixture(dir);
     const dbPath = join(dir, 'happier.sqlite');
     const state = getSqliteState(dbPath);
     if (ledgerPresent) state.tables.add('_prisma_migrations');
@@ -341,7 +381,7 @@ describe('light sqlite migrations (unit)', () => {
     await expect(applySqliteMigrationsFromEnvironment({
       env: { DATABASE_URL: `file:${dbPath}`, HAPPIER_SQLITE_MIGRATIONS_DIR: dir },
       dataDir: dir,
-    })).resolves.toMatchObject({ applied: [boundary] });
+    })).resolves.toMatchObject({ applied: [SESSION_SYSTEM_RECORD_EXPAND_MIGRATION, boundary] });
     expect(state.tables.has('Account')).toBe(true);
     expect(state.applied.has(boundary)).toBe(true);
     expect(state.closeCount).toBe(1);
@@ -350,9 +390,10 @@ describe('light sqlite migrations (unit)', () => {
   it('keeps a legacy database without a ledger protected and skips shared-DB auto-migration', async () => {
     vi.stubGlobal('Bun', {});
     const dir = await mkdtemp(join(tmpdir(), 'happier-sqlite-legacy-admission-'));
-    const boundary = '20260905220000_add_team_home_governance';
+    const boundary = '20261220000200_v03_consolidated_contract';
     await mkdir(join(dir, boundary), { recursive: true });
     await writeFile(join(dir, boundary, 'migration.sql'), 'CREATE TABLE Widget(id INTEGER);\n');
+    await writeExpansionFixture(dir);
     const dbPath = join(dir, 'happier.sqlite');
     const state = getSqliteState(dbPath);
     state.tables.add('Account');
@@ -364,7 +405,7 @@ describe('light sqlite migrations (unit)', () => {
 
     await expect(applySqliteMigrationsIfNeeded({ env, dataDir: dir })).resolves.toEqual({ applied: [] });
     expect(state.execStatements).toEqual([]);
-    await expect(applySqliteMigrationsFromEnvironment({ env, dataDir: dir })).rejects.toThrow(/forward-recovery-capable updater/u);
+    await expect(applySqliteMigrationsFromEnvironment({ env, dataDir: dir })).rejects.toThrow(/Update Happier on this computer first/u);
     expect(state.tables).toEqual(new Set(['Account']));
     expect(state.applied.size).toBe(0);
   });
@@ -372,9 +413,10 @@ describe('light sqlite migrations (unit)', () => {
   it('starts an existing database after the capable updater has recorded the irreversible migration', async () => {
     vi.stubGlobal('Bun', {});
     const dir = await mkdtemp(join(tmpdir(), 'happier-sqlite-capable-admission-'));
-    const boundary = '20260905220000_add_team_home_governance';
+    const boundary = '20261220000200_v03_consolidated_contract';
     await mkdir(join(dir, boundary), { recursive: true });
     await writeFile(join(dir, boundary, 'migration.sql'), 'CREATE TABLE Widget(id INTEGER);\n');
+    await writeExpansionFixture(dir);
     const dbPath = join(dir, 'happier.sqlite');
     const state = getSqliteState(dbPath);
     state.tables.add('_prisma_migrations');
@@ -386,11 +428,11 @@ describe('light sqlite migrations (unit)', () => {
       HAPPIER_SQLITE_AUTO_MIGRATE: '1',
     };
     await expect(applySqliteMigrationsFromEnvironment({ env: startupEnv, dataDir: dir }))
-      .rejects.toThrow(/forward-recovery-capable updater/u);
+      .rejects.toThrow(/Update Happier on this computer first/u);
     await expect(applySqliteMigrationsFromEnvironment({
       env: { ...startupEnv, HAPPIER_UPDATER_FORWARD_RECOVERY_CAPABILITY: 'personal-home-update-record-v1' },
       dataDir: dir,
-    })).resolves.toMatchObject({ applied: [boundary] });
+    })).resolves.toMatchObject({ applied: [SESSION_SYSTEM_RECORD_EXPAND_MIGRATION, boundary] });
     expect(state.tables.has('Widget')).toBe(true);
     expect(state.applied.get('20260101000000_existing')).toBe('existing-checksum');
 

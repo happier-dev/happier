@@ -3,7 +3,7 @@
 
 usage: consolidate.py <provider> <config.json>
 
-config: job, ref (apps/server/prisma of the target revision), tag (apps/server/prisma of server-v0.2.28),
+config: job, ref (apps/server/prisma of the target revision), tag (apps/server/prisma of the released 0.2 baseline, server-v0.2.29),
         inv (inventory.py output dir), tree (app source tree with node_modules), overlay (same tree with the
         app's migration-name constants renamed to the consolidated names), prisma (6.19.2 CLI),
         pg / mysql: {container, port}, pg_semantic_query (file), names (consolidated folder names).
@@ -15,10 +15,12 @@ Generation (segmented, data-preserving by construction):
   DDL, while SQLite and PostgreSQL use `prisma migrate diff` plus a catalog patch. Each kept
   step's migration.sql is replayed at its original position, so it runs on the schema it was written
   for. Joined PostgreSQL steps use the folder's transaction. Released 0.2 folders are never touched.
+  released-rows/<provider>.sql opens the first folder: it converts or refuses the released rows that
+  0.3 does not take. upgraded_step() removes the authored steps' own checks for them.
 Proofs:
   (a) fresh install: released 0.2 chain + consolidated folders == old chain (upgrade order), semantically.
       The old chain in today's interleaved fresh-install order must also have the same schema.
-  (b) upgrade: a 0.2.28 database with sample rows, upgraded by the old chain vs. by the consolidated
+  (b) upgrade: a baseline database with sample rows, upgraded by the old chain vs. by the consolidated
       folders (both through deployServerMigrations), gives identical rows except the two logged
       migration-authored update timestamps.
 """
@@ -38,11 +40,10 @@ ACCOUNT_SIGN_OUT = "20261214100000_add_account_sign_out"
 ACCOUNT_REBUILD = "20261210110200_cloud_machine_default_access_full"
 MYSQL_ACCOUNT_CHANGE_SESSION_INDEX = "20261211081000_index_account_change_session"
 POSTGRES_AUTOMATION_STAGING = "20260815110000_add_account_encryption_transition_automation_staging"
-MYSQL_PREDECESSOR_GUARDS = (
-    (V4, "_QualifiedActivationGuard"),
-    ("20260816231000_add_event_automations_v1", "_AutomationRun_open_frozen_input_preflight"),
-    ("20260906160000_expand_session_data_key_envelopes", "session_envelope_conflicting_legacy_bytes"),
-)
+EVENT_AUTOMATIONS = "20260816231000_add_event_automations_v1"
+SESSION_ENVELOPES = "20260906160000_expand_session_data_key_envelopes"
+VOICE_GRANT = "20260729102000_add_voice_conversation_grant_provenance"
+VOICE_LEASE_REBUILD = "20261202172000_hosted_voice_lease_reservation"
 NAMES = CFG["names"]  # base (sqlite only), expand, contract
 LOG = open(os.path.join(CFG["job"], f"{PROVIDER}.log"), "a")
 
@@ -138,7 +139,7 @@ class Mysql:
 
     def copy(self, a, b):
         self.create(b)
-        dump = run(["docker", "exec", self.ctr, "mysqldump", "-uroot", "-phappier", "--routines", "--triggers", "--single-transaction", "--set-gtid-purged=OFF", a]).stdout
+        dump = run(["docker", "exec", self.ctr, "mysqldump", "-uroot", "-phappier", "--routines", "--triggers", "--hex-blob", "--single-transaction", "--set-gtid-purged=OFF", a]).stdout
         self.cli(b, dump)
 
     def execute(self, n, sql): self.cli(n, sql)
@@ -492,7 +493,7 @@ def mysql_catalog_delta(source, target):
     for key in sorted(new_fks):
         table, name = member(key)
         sql.append(f"ALTER TABLE `{table}` ADD {definition('fks', table, name)};")
-    for name in sorted(gained("triggers"), key=lambda k: (after["triggers"][k]["t"], after["triggers"][k]["ord"])):
+    for name in sorted(gained("triggers"), key=lambda k: (after["triggers"][k]["t"], after["triggers"][k]["ord"], k)):
         trigger = after["triggers"][name]
         sql.append(f"CREATE TRIGGER `{name}` {trigger['timing']} {trigger['event']} ON `{trigger['t']}` FOR EACH ROW {trigger['body']};")
     return sql
@@ -527,29 +528,6 @@ def postgres_joined_step(sql):
     return sql[:begin_start] + sql[begin_end:commit_start] + sql[commit_end:]
 
 
-def mysql_preflight_prefix(sql, guard):
-    """Use the authored predecessor checks before any permanent consolidated DDL."""
-    temporary_tables = set()
-    ddl = re.compile(r"^(CREATE|DROP)\s+TEMPORARY\s+TABLE\s+(?:IF\s+(?:NOT\s+)?EXISTS\s+)?`(\w+)`", re.I)
-    insert = re.compile(r"^INSERT\s+INTO\s+`(\w+)`", re.I)
-    for statement, _, end in statement_spans(sql):
-        match = ddl.match(statement)
-        if match:
-            operation, table = match.groups()
-            if operation.upper() == "CREATE":
-                temporary_tables.add(table)
-            elif table in temporary_tables:
-                temporary_tables.remove(table)
-                if table == guard:
-                    cleanup = "".join(f"DROP TEMPORARY TABLE `{name}`;\n" for name in sorted(temporary_tables))
-                    return sql[:end] + "\n" + cleanup
-            continue
-        match = insert.match(statement)
-        if not match or match[1] not in temporary_tables:
-            raise RuntimeError(f"MySQL preflight for {guard} must write only to temporary tables: {statement}")
-    raise RuntimeError(f"Missing authored MySQL preflight for {guard}")
-
-
 def kept_migration_names(only):
     kept = [l.split("\t")[0] for l in open(os.path.join(CFG["inv"], f"data-{PROVIDER}.tsv")).read().splitlines()[1:] if l.split("\t")[1].startswith("KEEP")]
     if PROVIDER == "mysql" and MYSQL_ACCOUNT_CHANGE_SESSION_INDEX in only:
@@ -563,8 +541,88 @@ def kept_migration_names(only):
     return kept
 
 
+def released_services():
+    """The connected services of a released Home, from the map the server itself uses."""
+    script = (
+        "import { createHash } from 'node:crypto';"
+        "import { BUNDLED_LEGACY_CONNECTED_ACCOUNT_COMPATIBILITY_BY_SERVICE_ID as services } from "
+        "'./packages/protocol/src/connect/generatedBuiltInLegacyConnectedAccountCompatibility.ts';"
+        "console.log(JSON.stringify(Object.entries(services).map(([id, entry]) => {"
+        "const { pluginId, localId } = entry.service;"
+        "const modes = { ...entry.unsupportedAuthenticationModeByCredentialKind, ...entry.authenticationModeByCredentialKind };"
+        "return [id, pluginId, localId, createHash('sha256').update(JSON.stringify(['service', pluginId, localId])).digest('hex'),"
+        "entry.defaultAuthenticationModeId, modes.oauth, modes.token];})));"
+    )
+    rows = json.loads(run(["node", "--input-type=module", "-e", script], cwd=CFG["overlay"]).stdout)
+    if not all(value and "'" not in value for row in rows for value in row):
+        raise RuntimeError("Every released connected service needs a mode for both credential kinds")
+    return rows
+
+
+def released_rows():
+    """What happens to released rows that 0.3 does not take, before the first schema change."""
+    sql = Path(__file__).with_name("released-rows").joinpath(f"{PROVIDER}.sql").read_text()
+    if sql.count("/* known services */") != 1:
+        raise RuntimeError("The released rows need one list of known services")
+    return sql.replace("/* known services */", ", ".join(f"'{row[0]}'" for row in released_services()))
+
+
+def upgraded_step(name, sql):
+    """Correct an authored step for a stopped released Home. Its predecessor checks are answered by released_rows()."""
+    def cut(start, end, keep_end=False):
+        nonlocal sql
+        i = sql.find(start)
+        j = sql.find(end, i)
+        if i < 0 or j < 0 or sql.find(start, j + len(end)) >= 0:
+            raise RuntimeError(f"Recheck the upgrade correction of {name}: {start}")
+        sql = sql[:i] + sql[j + (0 if keep_end else len(end)):]
+
+    if name == V4 and PROVIDER != "sqlite":
+        if PROVIDER == "postgres":
+            cut('CREATE TEMPORARY TABLE "_QualifiedActivationGuard"', ") violations;\n\n")
+        else:
+            cut("-- Fail closed on every legacy-data violation", "rejects the predecessor data.\n\n")
+            cut("-- MySQL's default text collation", "-- facts fail the preflight instead of being silently converted or cross-linked.\n")
+            cut("DROP TEMPORARY TABLE IF EXISTS `_QualifiedActivationGuard`;", "\nDROP TEMPORARY TABLE `_QualifiedActivationGuard`;\n\n")
+        rows = ",\n".join("    (" + ", ".join(f"'{value}'" for value in row) + ")" for row in released_services())
+        sql, count = re.subn(rf"(INSERT INTO {q_ident('_QualifiedLegacyServiceMap')} VALUES\n)[^;]*;",
+                             lambda match: match[1] + rows + ";", sql)
+        if count != 1:
+            raise RuntimeError(f"Recheck the connected service map of {name}")
+    elif name == EVENT_AUTOMATIONS:
+        cut("-- Pre-effect V2 queued/claimed Runs", {
+            "postgres": "END $$;\n\n", "sqlite": 'DROP TABLE "_AutomationRun_open_frozen_input_preflight";\n\n',
+            "mysql": "DROP TEMPORARY TABLE `_AutomationRun_open_frozen_input_preflight`;\n\n"}[PROVIDER])
+        if PROVIDER == "postgres":  # SQLite and MySQL create it here; the PostgreSQL step left it out.
+            sql = sql.rstrip() + '\n\nCREATE INDEX "AutomationRun_state_dueAt_idx" ON "AutomationRun"("state", "dueAt");\n'
+    elif name == SESSION_ENVELOPES:
+        table = q_ident("session_envelope_conflicting_legacy_bytes")
+        cut(f"CREATE TEMPORARY TABLE {table}", f"DROP {'TEMPORARY ' if PROVIDER == 'mysql' else ''}TABLE {table};\n\n")
+    elif name == VOICE_GRANT:  # the trigger served 0.2 servers that still wrote during a rolling deployment
+        cut("-- Rolling-deploy compatibility", "-- Preserve exact known provenance", keep_end=True)
+        cut(" Install the\n", "race the backfill.")
+    elif name == VOICE_LEASE_REBUILD and PROVIDER == "sqlite":
+        cut('DROP TRIGGER "VoiceSessionLease_preserve_conversation_grant";', "\n")
+        cut('CREATE TRIGGER "VoiceSessionLease_preserve_conversation_grant"', "\nEND;\n\n")
+    return sql
+
+
 def upgrade_sources(released, only):
     sources = {n: os.path.join(REF_DIR, "migrations", n) for n in only}
+
+    def correct(name, sql):
+        target = Path(JOB) / "corrected" / name
+        target.mkdir(parents=True, exist_ok=True)
+        (target / "migration.sql").write_text(sql)
+        sources[name] = str(target)
+
+    first = only[0]
+    correct(first, released_rows() + "\n" + (Path(sources[first]) / "migration.sql").read_text())
+    for name in (V4, EVENT_AUTOMATIONS, SESSION_ENVELOPES, VOICE_GRANT, VOICE_LEASE_REBUILD):
+        if name in sources:
+            authored = (Path(sources[name]) / "migration.sql").read_text()
+            if (sql := upgraded_step(name, authored)) != authored:
+                correct(name, sql)
     if PROVIDER != "sqlite" or ACCOUNT_SIGN_OUT not in released or ACCOUNT_REBUILD not in sources:
         return sources
 
@@ -575,12 +633,27 @@ def upgrade_sources(released, only):
     if sql.count(end) != 1 or sql.count('"tokenEpoch",') != 2 or '"signInEpoch"' in sql:
         raise RuntimeError("Recheck SQLite Account copy against the released sign-out migration")
     sql = sql.replace(end, ',\n    "signInEpoch" INTEGER NOT NULL DEFAULT 0' + end)
-    sql = sql.replace('"tokenEpoch",', '"tokenEpoch", "signInEpoch",')
-    target = Path(JOB) / ACCOUNT_REBUILD
-    target.mkdir(exist_ok=True)
-    (target / "migration.sql").write_text(sql)
-    sources[ACCOUNT_REBUILD] = str(target)
+    correct(ACCOUNT_REBUILD, sql.replace('"tokenEpoch",', '"tokenEpoch", "signInEpoch",'))
     return sources
+
+
+def postgres_witness(name, body):
+    # Prisma sends the file as one transaction. Each relation is introduced here and survives its commit. It
+    # distinguishes a rollback from a commit interrupted before Prisma records completion.
+    witness = {
+        "20261220000100_v03_consolidated": "AccountLiveActivityTarget",
+        "20261220000200_v03_consolidated_contract": "AccountPluginIntent",
+        "20261220000201_v03_consolidated_part": "AccountApiToken",
+        "20261220000202_v03_consolidated_part": "Discussion",
+        "20261220000203_v03_consolidated_part": "Artifact_accountId_kind_idx",
+        "20261220000204_v03_consolidated_part": "Session_accountId_externalIdentityTag_key",
+        "20261220000205_v03_consolidated_part": "ProjectSource_audience_live_gin",
+        "20261220000206_v03_consolidated_part": "Machine_active_live_id_idx",
+    }[name]
+    creates = re.compile(rf'^CREATE (?:UNIQUE )?(?:TABLE|INDEX) "{re.escape(witness)}"\s', re.MULTILINE)
+    if len(creates.findall(body)) != 1:
+        raise RuntimeError(f"Expected exactly one creation of the rollback witness {witness} in {name}")
+    return f"-- happier:postgres-rollback-witness {witness}\n{body.rstrip()}\n"
 
 
 def generate():
@@ -598,13 +671,9 @@ def generate():
     pos_a = pos_b = 0
     segs = [{"parts": [], "starts_with": None}]
     start_before = {V4} if PROVIDER == "sqlite" else set()
-    if PROVIDER == "mysql":
-        for name, guard in MYSQL_PREDECESSOR_GUARDS:
-            if name not in cps:
-                raise RuntimeError(f"Missing MySQL predecessor guard checkpoint: {name}")
-            with open(os.path.join(sources[name], "migration.sql")) as migration:
-                preflight = mysql_preflight_prefix(migration.read(), guard)
-            segs[0]["parts"].append(f"-- ==== predecessor preflight: {name}/migration.sql\n{preflight}\n")
+    if only[0] in cps:
+        raise RuntimeError(f"{only[0]} would carry the released rows twice")
+    segs[0]["parts"].append(f"-- ==== released rows\n{released_rows()}\n")
 
     def close_to(i):
         nonlocal pos_b
@@ -614,7 +683,7 @@ def generate():
         dsql = "\n".join(stmts) if stmts is not None else prisma_diff("A", "B")
         open(os.path.join(JOB, f"diff-{i:04d}.sql"), "w").write(dsql)
         if PROVIDER == "mysql":  # mysqldump cannot round-trip some trigger bodies; rebuild C from the chain
-            DB.create("C"); dep.deploy("C", pfx(pos_a), True)
+            DB.create("C"); dep.deploy("C", pfx(0), True); dep.deploy("C", pfx(pos_a), True)
         else:
             DB.copy("A", "C")
         if stmts:
@@ -650,7 +719,8 @@ def generate():
         if segs[-1]["parts"] and body.lstrip().startswith("SELECT happier_prepare_"):
             raise RuntimeError(f"{k} carries a preparation directive and must start its folder")
         kept_body = postgres_joined_step(body) if PROVIDER == "postgres" else body
-        annotation = " (transaction wrapper removed)" if kept_body != body else " (verbatim)"
+        annotation = (" (transaction wrapper removed)" if kept_body != body
+                      else " (verbatim)" if sources[k].startswith(REF_DIR) else " (corrected for the upgrade)")
         segs[-1]["parts"].append(f"-- ==== kept: {k}/migration.sql{annotation}\n{kept_body.rstrip()}\n")
         for d in ("A", "B"): dep.deploy(d, pfx(i + 1), True)
         pos_a = pos_b = i + 1
@@ -658,7 +728,7 @@ def generate():
         if k == SSR_EXPAND: segs.append({"parts": [], "starts_with": None})
     close_to(len(only))
     segs = [s for s in segs if s["parts"]]
-    # Prisma's PostgreSQL runner applies joined folders in an implicit transaction. An enum value
+    # An enum value
     # added by ALTER TYPE ... ADD VALUE cannot be used before commit (55P04), so split after that part.
     pieces = []
     for sg in segs:
@@ -690,6 +760,8 @@ def generate():
         body = text
         if "SELECT happier_prepare_" in body.split("\n", 2)[1]:
             body = body.split("\n", 1)[1]  # a preparation directive must stay the first statement
+        if PROVIDER == "postgres":
+            body = postgres_witness(name, body)
         with open(os.path.join(out, name, "migration.sql"), "w") as f: f.write(body)
         named.append((name, os.path.join(out, name)))
     log("consolidated folders: " + ", ".join(f"{n} ({os.path.getsize(os.path.join(p, 'migration.sql'))}B)" for n, p in named))
@@ -699,7 +771,7 @@ def generate():
     return released, sources, rel, named
 
 
-# ---------------------------------------------------------------- sample data on a 0.2.28 database
+# ---------------------------------------------------------------- sample data on a baseline database
 OVERRIDES = {
     "SessionSystemRecord": {"namespace": "fixture", "kind": "note"},
     "SessionPendingMessage": {"providerAction": "send"},
@@ -907,7 +979,9 @@ def main():
     report["consolidated"] = [{"name": n, "bytes": os.path.getsize(os.path.join(p, "migration.sql")),
                                "sha256": hashlib.sha256(open(os.path.join(p, "migration.sql"), "rb").read()).hexdigest()} for n, p in named]
     v_full = variant("full", rel + list(sources.items()))
-    authored = [(n, os.path.join(REF_DIR, "migrations", n)) for n in sources]
+    # A fresh interleaved install runs these two before the last released tables and columns exist.
+    early = (next(iter(sources)), ACCOUNT_REBUILD)
+    authored = [(n, os.path.join(REF_DIR, "migrations", n) if n in early else p) for n, p in sources.items()]
     interleaved = v_full if authored == list(sources.items()) else variant("interleaved", rel + authored)
     v_tag = variant("pfx-0000", rel)
     v_cons = variant("cons", rel + named)
@@ -933,7 +1007,7 @@ def main():
     )
     json.dump(report, open(os.path.join(CFG["job"], f"report-{PROVIDER}.json"), "w"), indent=1, default=str)
     log("REPORT-A " + json.dumps(report, default=str)[:3000])
-    # (b) upgrade a populated 0.2.28 database both ways.
+    # (b) upgrade a populated baseline database both ways.
     failed = {}
     for db in ("UP_OLD", "UP_CONS"):
         DB.create(db); old.deploy(db, v_tag, False)

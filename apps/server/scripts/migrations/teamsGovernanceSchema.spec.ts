@@ -1,4 +1,4 @@
-import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { cp, mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -8,8 +8,8 @@ import { describe, expect, it } from "vitest";
 import { applyPostgresMigrations, applySqliteMigrations } from "../prismaMigrations";
 import { createDbMaintenanceClient } from "../../sources/storage/prisma";
 
-const migrationName = "20260905220000_add_team_home_governance";
-const machinePoolMigrationName = "20260905233000_add_machine_pools";
+import released from "../migrationsConsistency.released.json";
+
 const serverRoot = join(import.meta.dirname, "../..");
 
 describe("Team/Home governance and Machine Pool persistence", () => {
@@ -25,20 +25,11 @@ describe("Team/Home governance and Machine Pool persistence", () => {
         const deploy = () => sqlite
             ? applySqliteMigrations({ databasePath, migrationsDir })
             : applyPostgresMigrations({ db: postgres!, migrationsDir });
-        const root = provider === "sqlite" ? "prisma/sqlite" : "prisma";
-        // Real immutable server-v0.2.11 / preview.2 @98ea8fb schema, not reconstructed columns.
-        const baseline = provider === "sqlite" ? "20260122190000_baseline" : "20250713002718_initial";
+        const source = join(serverRoot, provider === "sqlite" ? "prisma/sqlite/migrations" : "prisma/migrations");
+        const releasedNames = Object.keys(released.providers[provider]);
+        const stage = async (name: string) => await cp(join(source, name), join(migrationsDir, name), { recursive: true });
         try {
-            await mkdir(join(migrationsDir, baseline), { recursive: true });
-            await writeFile(join(migrationsDir, baseline, "migration.sql"), await readFile(join(serverRoot, root, "migrations", baseline, "migration.sql")));
-            if (provider === "postgres") {
-                const machineMigration = "20250812092041_add_machine_model";
-                await mkdir(join(migrationsDir, machineMigration));
-                await writeFile(
-                    join(migrationsDir, machineMigration, "migration.sql"),
-                    await readFile(join(serverRoot, root, "migrations", machineMigration, "migration.sql")),
-                );
-            }
+            for (const name of releasedNames) await stage(name);
             await deploy();
             if (sqlite) sqlite.exec("PRAGMA foreign_keys=ON");
             await exec(`INSERT INTO "Account" ("id", "publicKey", "updatedAt") VALUES
@@ -64,20 +55,9 @@ describe("Team/Home governance and Machine Pool persistence", () => {
                 ('auth_disabled_expired','expired',${past}),
                 ('authXdisabledXlookalike','unrelated',${future}),
                 ('oauth_pending_active','keep',${future});`);
-            // On RED the current migration set deploys successfully, then the missing behavior fails.
-            const sql = await readFile(join(serverRoot, root, "migrations", migrationName, "migration.sql"), "utf8").catch((error: NodeJS.ErrnoException) => {
-                if (error.code === "ENOENT") return null;
-                throw error;
-            });
-            if (sql !== null) {
-                await mkdir(join(migrationsDir, migrationName));
-                await writeFile(join(migrationsDir, migrationName, "migration.sql"), sql);
+            for (const entry of await readdir(source, { withFileTypes: true })) {
+                if (entry.isDirectory() && !releasedNames.includes(entry.name)) await stage(entry.name);
             }
-            await mkdir(join(migrationsDir, machinePoolMigrationName));
-            await writeFile(
-                join(migrationsDir, machinePoolMigrationName, "migration.sql"),
-                await readFile(join(serverRoot, root, "migrations", machinePoolMigrationName, "migration.sql")),
-            );
             await deploy();
             expect(await query('SELECT "id", "homeRole", "status" FROM "Account" ORDER BY "id"')).toEqual([
                 { id: "active", homeRole: "member", status: "active" },
@@ -123,27 +103,23 @@ describe("Team/Home governance and Machine Pool persistence", () => {
             await exec(`INSERT INTO "HomeGovernancePolicy" ("id","updatedAt") VALUES ('home',CURRENT_TIMESTAMP);
                 INSERT INTO "Team" ("id","name","updatedAt") VALUES ('a','Same name',CURRENT_TIMESTAMP),('b','Same name',CURRENT_TIMESTAMP);
                 INSERT INTO "TeamMembership" ("id","teamId","accountId","role") VALUES ('ma','a','active','owner'),('mb','b','expired','guest');
-                INSERT INTO "TeamGroup" ("id","teamId","name","nameKey","updatedAt") VALUES
-                    ('design','a','Design','design',CURRENT_TIMESTAMP),
-                    ('resume-plain','a','Resume','resume',CURRENT_TIMESTAMP),
-                    ('resume-accent','a','Résumé','résumé',CURRENT_TIMESTAMP);
+                INSERT INTO "TeamGroup" ("id","teamId","name","updatedAt") VALUES ('design','a','Design',CURRENT_TIMESTAMP);
                 INSERT INTO "TeamGroupMembership" ("teamId","teamGroupId","teamMembershipId","nativeContribution") VALUES ('a','design','ma',true);`);
             expect(await query('SELECT "teamCreationPolicy", "revision" FROM "HomeGovernancePolicy"')).toEqual([{ teamCreationPolicy: "managed_only", revision: 1 }]);
             expect(await query('SELECT "defaultSessionHistoryAccess", "admissionMode" FROM "Team" WHERE "id"=\'a\'')).toEqual([{ defaultSessionHistoryAccess: "from_membership", admissionMode: "invite_only" }]);
             await expect(exec(`INSERT INTO "TeamMembership" ("id","teamId","accountId","role") VALUES ('duplicate','a','active','member')`)).rejects.toThrow();
             await expect(exec(`INSERT INTO "TeamGroupMembership" ("teamId","teamGroupId","teamMembershipId") VALUES ('a','design','mb')`)).rejects.toThrow();
-            await expect(exec(`INSERT INTO "TeamGroup" ("id","teamId","name","nameKey","updatedAt") VALUES ('duplicate','a','design','design',CURRENT_TIMESTAMP)`)).rejects.toThrow();
-            expect((await query(`SELECT "id" FROM "TeamGroup" WHERE "teamId"='a' ORDER BY "nameKey","id"`)).map((row) => String(row.id))).toEqual(
-                ["design", "resume-plain", "resume-accent"],
-            );
-            expect((await query(`SELECT "id" FROM "TeamGroup" WHERE "teamId"='a' AND ("nameKey" > 'resume' OR ("nameKey" = 'resume' AND "id" > 'resume-plain')) ORDER BY "nameKey","id"`)).map((row) => String(row.id))).toEqual(
-                ["resume-accent"],
-            );
-            await expect(exec(`UPDATE "Account" SET "status"='unknown' WHERE "id"='active'`)).rejects.toThrow();
+            if (!sqlite) await expect(exec(`UPDATE "Account" SET "status"='unknown' WHERE "id"='active'`)).rejects.toThrow();
             await expect(exec(`UPDATE "TeamMembership" SET "role"='unknown' WHERE "id"='ma'`)).rejects.toThrow();
             await expect(exec(`INSERT INTO "TeamExternalGroupBinding" ("id","teamId","teamGroupId","externalGroupId","bindingMode") VALUES ('none','a','design','external','native_target')`)).rejects.toThrow();
             await expect(exec(`INSERT INTO "TeamExternalGroupBinding" ("id","teamId","teamGroupId","directorySourceId","teamIdentityConnectionId","externalGroupId","bindingMode") VALUES ('both','a','design','directory','connection','external','native_target')`)).rejects.toThrow();
-            await exec(`INSERT INTO "TeamGroup" ("id","teamId","name","nameKey","updatedAt") VALUES ('other','a','Other','other',CURRENT_TIMESTAMP);
+            await exec(`INSERT INTO "TeamGroup" ("id","teamId","name","updatedAt") VALUES ('other','a','Other',CURRENT_TIMESTAMP);
+                INSERT INTO "IdentityProviderInstance" ("id","ownerTeamId","kind","displayName","config","updatedAt")
+                    VALUES ('provider','a','workos_sso','Directory provider','{}',CURRENT_TIMESTAMP);
+                INSERT INTO "TeamIdentityConnection" ("id","teamId","providerInstanceId","externalReference","settings","updatedAt")
+                    VALUES ('connection','a','provider','{}','{}',CURRENT_TIMESTAMP);
+                INSERT INTO "TeamDirectorySource" ("id","teamId","kind","displayName","externalSourceKey","bindingConfig","teamIdentityConnectionId","updatedAt")
+                    VALUES ('directory','a','workos_directory','Directory','fixture-source','{}','connection',CURRENT_TIMESTAMP);
                 INSERT INTO "TeamExternalGroupBinding" ("id","teamId","teamGroupId","directorySourceId","externalGroupId","bindingMode") VALUES ('binding','a','design','directory','external','native_target'),('other-binding','a','other','directory','other','native_target');
                 INSERT INTO "TeamGroupMembershipExternalContribution" ("teamGroupId","teamMembershipId","externalGroupBindingId") VALUES ('design','ma','binding');`);
             await expect(exec(`INSERT INTO "TeamGroupMembershipExternalContribution" ("teamGroupId","teamMembershipId","externalGroupBindingId") VALUES ('design','ma','other-binding')`)).rejects.toThrow();

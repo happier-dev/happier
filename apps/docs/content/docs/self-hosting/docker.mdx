@@ -58,12 +58,10 @@ docker compose up -d --force-recreate
   for the reason, ACL preflight, and validation steps.
 </Callout>
 
-**MySQL upgrade warning:** before an upgrade first applies
-`20260729102000_add_voice_conversation_grant_provenance`, do not use a normal
-rolling restart. Stop every old API and worker writer, preflight the target
-migrator's trigger authority and durable definer account, and keep the
-maintenance window active until the migration and trigger are verified. Follow
-the [MySQL Voice grant-provenance rollout runbook](https://github.com/happier-dev/happier/blob/main/docs/release-process.md#mysql-voice-conversation-grant-provenance-rollout).
+**Upgrading a MySQL database from 0.2:** stop all old Happier servers and make a
+backup first. Keep the new server and the database running until the upgrade
+finishes. If it stops before that, restore the backup you made before the
+upgrade, then start the upgrade again.
 
 For strict control, pin to an immutable tag (for example `:preview-<short-sha>`) or a digest.
 
@@ -459,11 +457,9 @@ docker run --rm -p 53288:53288 \
 
 ### Full flavor (MySQL 8.0.17+)
 
-The image runs migrations before starting the server. Before this command or a
-Compose deployment upgrades an existing MySQL database, complete the
-[MySQL Voice grant-provenance rollout runbook](https://github.com/happier-dev/happier/blob/main/docs/release-process.md#mysql-voice-conversation-grant-provenance-rollout)
-if the target has not yet applied
-`20260729102000_add_voice_conversation_grant_provenance`.
+The image runs migrations before starting the server. Before it upgrades an
+existing 0.2 database, stop all old Happier servers and make a backup. The
+database account needs the `TRIGGER` right.
 
 ```bash
 : "${HANDY_MASTER_SECRET:?Load your generated HANDY_MASTER_SECRET first}" &&
@@ -858,23 +854,23 @@ For human-readable lines, set `HAPPIER_SERVER_LOG_FORMAT=pretty` in Home setting
 
 The source-built `server` target and prebuilt `relay-server` image run migrations by default. `HAPPIER_DB_PROVIDER` selects the database independently of flavor. Packaged SQLite uses its in-process startup migration owner; keep that database on persistent single-node storage.
 
-For health-managed Postgres deployments, run one migration operation before replacing API or worker containers. With the prebuilt image and the same environment as the API:
+For health-managed Postgres deployments, run one migration operation before starting the new API or worker containers. Before a 0.2 to 0.3 upgrade, stop every API and worker using it. With the prebuilt image and the same environment as the API:
 
 ```bash
-docker compose run --rm relay /opt/happier/server/happier-server-migrate
+docker compose run --rm -e RUN_MIGRATIONS=0 relay /usr/local/bin/run-server /opt/happier/server/happier-server-migrate
 docker compose up -d --force-recreate relay
 ```
 
 Set `RUN_MIGRATIONS=0` on the long-running API and worker services. The dedicated migration binary exits after completion and never starts the server. Await success before rollout; on failure, inspect the database and ledger before retrying. Source-built images use their provider migration script (`yarn --cwd apps/server migrate:deploy`); the packaged path above belongs to the prebuilt image.
 
-Application rollback does not undo schema changes. Restart the prior image only if it accepts the resulting schema; otherwise recover forward or coordinate a restore from a pre-upgrade backup.
+The 0.2 to 0.3 upgrade is one-way. If it is interrupted, keep the old API and workers stopped and resume with the same 0.3 image after inspecting the failure.
 
 Notes:
 
 - Keep migrations separate from API probes: Postgres advisory locks serialize competing migrators but cannot preserve a migration when its container is terminated by a startup health check.
 - The Kubernetes recipe uses one pre-deploy Job rather than per-pod init containers or concurrent entrypoint migrations.
-- MySQL operators must use the linked maintenance-window runbook before first
-  applying `20260729102000_add_voice_conversation_grant_provenance`; the
+- MySQL 8.0.17 or newer is required. MySQL operators must use the linked maintenance-window runbook before first
+  applying `20261220000100_v03_consolidated`; the
   migration lock does not drain old application writers.
 
 ## Kubernetes
@@ -882,7 +878,7 @@ Notes:
 Run the published `relay-server` image with the plain manifests in [the server deployment examples](https://github.com/happier-dev/happier/tree/v0.3/apps/server/deploy). This recipe is for external Postgres and S3-compatible storage. It does not install a database, object store, ingress controller, Helm chart, or External Secrets operator.
 
 <Callout type="warn">
-  Development 0.3 migration admission can refuse a manual deployment when the image bundles an irreversible transition requiring a forward-recovery-capable updater. A Kubernetes Job does not supply that recovery contract. If the migrator reports this refusal, stop and use the supported managed update workflow; do not set `HAPPIER_UPDATER_FORWARD_RECOVERY_CAPABILITY` manually. A schema-valid manifest does not certify a 0.3 upgrade or make an unreleased image available.
+  The 0.3 image entrypoint declares forward recovery for Docker and Kubernetes. Keep the Job's entrypoint in place so the packaged migrator receives that capability. To resume an interrupted 0.3 upgrade, use the same pinned image.
 </Callout>
 
 ### Prepare the image, storage, and environment
@@ -950,7 +946,7 @@ The role needs `s3:ListBucket` on the bucket, which the startup bucket check use
 
 ### Migrate before starting or upgrading the API
 
-Back up the database before an upgrade. Run one migration Job using the candidate image and the same environment as the API. The Job directly invokes the packaged migrator; it has no application probes or application startup deadline. `RUN_MIGRATIONS=0` prevents the API pods from becoming additional migration owners.
+Back up the database before an upgrade. For a 0.2 to 0.3 upgrade, stop all old API and worker pods before running the Job. Run one migration Job using the candidate image and the same environment as the API. The Job runs the packaged migrator through the image entrypoint without application probes or an application startup deadline. `RUN_MIGRATIONS=0` prevents the entrypoint and API pods from launching an additional migrator.
 
 ```bash
 # Example operator wait budget; set it from your expected migration duration.
@@ -960,7 +956,7 @@ kubectl logs --pod-running-timeout="$MIGRATION_WAIT_TIMEOUT" -f "job/$migration_
 kubectl wait --for=condition=complete "job/$migration_job" --timeout="$MIGRATION_WAIT_TIMEOUT"
 ```
 
-Only continue once the Job is `Complete`. A log-streaming or wait timeout is not proof that migration failed: inspect Job status and logs. If it fails, leave the existing API running and inspect the database and migration ledger before retrying. Do not blindly delete the Job, mark migrations applied, or roll an older binary onto a partly migrated database.
+Only start the new API and workers once the Job is `Complete`. If log streaming or waiting times out, check the Job status and logs. If the Job fails, keep the old API and workers stopped and inspect the database and migration ledger before retrying with the same image.
 
 ```bash
 kubectl apply -f server.yaml

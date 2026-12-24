@@ -1,11 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { DatabaseSync } from "node:sqlite";
-import { cp, mkdtemp, readdir, rm } from "node:fs/promises";
+import { cp, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { applySqliteMigrations, type SqliteMigrationExecutor } from "./sqliteMigrations";
 
-const migrationName = "20261002200000_stored_content_public_shares";
+import released from "../../../scripts/migrationsConsistency.released.json";
 
 describe("stored-content public-share retained SQLite upgrade", () => {
     it("runs the real migration owner with foreign keys enabled and preserves legacy shares and nonempty access logs exactly", async () => {
@@ -22,8 +22,8 @@ describe("stored-content public-share retained SQLite upgrade", () => {
             insertAppliedMigration: ({ name, checksum }) => { database.prepare("INSERT INTO _prisma_migrations (id, checksum, finished_at, migration_name, applied_steps_count) VALUES (?, ?, CURRENT_TIMESTAMP, ?, 1)").run(crypto.randomUUID(), checksum, name); },
         };
         try {
-            for (const entry of await readdir(canonicalDir, { withFileTypes: true })) {
-                if (entry.isDirectory() && entry.name < migrationName) await cp(join(canonicalDir, entry.name), join(migrationsDir, entry.name), { recursive: true });
+            for (const name of Object.keys(released.providers.sqlite)) {
+                await cp(join(canonicalDir, name), join(migrationsDir, name), { recursive: true });
             }
             database.exec("PRAGMA foreign_keys=ON");
             await applySqliteMigrations({ executor, migrationsDir });
@@ -37,24 +37,14 @@ describe("stored-content public-share retained SQLite upgrade", () => {
             `);
             const shareBefore = database.prepare("SELECT * FROM PublicSessionShare").all();
             const logsBefore = database.prepare("SELECT * FROM PublicShareAccessLog").all();
-            await cp(join(canonicalDir, migrationName), join(migrationsDir, migrationName), { recursive: true });
-            expect((await applySqliteMigrations({ executor, migrationsDir })).applied).toEqual([migrationName]);
+            await applySqliteMigrations({ executor, migrationsDir: canonicalDir });
             const sharesAfter = database.prepare("SELECT * FROM PublicSessionShare").all();
-            expect(sharesAfter.map(({ artifactId, keyDerivation, ...row }) => row)).toEqual(shareBefore);
+            expect(sharesAfter).toEqual(shareBefore.map(row => expect.objectContaining(row)));
             expect(sharesAfter[0]).toMatchObject({ artifactId: null, keyDerivation: "legacy_token_v1" });
             expect(database.prepare("SELECT * FROM PublicShareAccessLog").all()).toEqual(logsBefore);
             expect(database.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
             expect(database.prepare("PRAGMA foreign_keys").get()).toMatchObject({ foreign_keys: 1 });
-            expect((await applySqliteMigrations({ executor, migrationsDir })).applied).toEqual([]);
-            // Upgrade in chronological order, including subsequent schema additions.
-            for (const entry of await readdir(canonicalDir, { withFileTypes: true })) {
-                if (entry.isDirectory() && entry.name > migrationName) await cp(join(canonicalDir, entry.name), join(migrationsDir, entry.name), { recursive: true });
-            }
-            await applySqliteMigrations({ executor, migrationsDir });
-            expect(database.prepare("SELECT * FROM PublicSessionShare").all()).toEqual([expect.objectContaining(sharesAfter[0])]);
-            expect(database.prepare("SELECT * FROM PublicShareAccessLog").all()).toEqual(logsBefore);
-            expect(database.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
-            expect((await applySqliteMigrations({ executor, migrationsDir })).applied).toEqual([]);
+            expect((await applySqliteMigrations({ executor, migrationsDir: canonicalDir })).applied).toEqual([]);
             database.prepare("DELETE FROM PublicSessionShare WHERE id=?").run("retained-share");
             expect(database.prepare("SELECT * FROM PublicShareAccessLog").all()).toEqual([]);
         } finally {

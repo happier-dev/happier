@@ -1,14 +1,11 @@
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { existsSync } from 'node:fs';
-import { createRequire } from 'node:module';
 
 import { afterEach, describe, expect, it } from 'vitest';
 
+import { SESSION_SYSTEM_RECORD_CONTRACT_MIGRATION, SESSION_SYSTEM_RECORD_EXPAND_MIGRATION } from '../../sources/app/session/systemRecords/sessionSystemRecordMigrationDeployment';
 import { isFullRuntimeMigrationApplied, runFullRuntimeMigration } from './migrateFullRuntime';
-import { PLUGIN_COLLECTION_USAGE_EXPAND_MIGRATION, PLUGIN_COLLECTION_USAGE_BACKFILLED_MIGRATION } from '../../sources/app/plugins/data/collections/usageTotalsMigrationDeployment';
-import { loadDefaultPrismaClientModule } from '../../sources/storage/prismaClientConstruction';
 
 const tempRoots: string[] = [];
 
@@ -33,46 +30,6 @@ async function createArtifact(): Promise<{ root: string; executablePath: string 
 afterEach(async () => Promise.all(tempRoots.splice(0).map((path) => rm(path, { recursive: true, force: true }))));
 
 describe('runFullRuntimeMigration', () => {
-    it('backfills Collection usage before recording completion through the packaged migration entry', async () => {
-        const artifact = await createArtifact();
-        for (const name of [PLUGIN_COLLECTION_USAGE_EXPAND_MIGRATION, PLUGIN_COLLECTION_USAGE_BACKFILLED_MIGRATION]) {
-            await mkdir(join(artifact.root, 'prisma', 'migrations', name));
-            await writeFile(join(artifact.root, 'prisma', 'migrations', name, 'migration.sql'), 'SELECT 1;\n');
-        }
-        const require = createRequire(import.meta.url);
-        const original = loadDefaultPrismaClientModule();
-        const cached = Object.values(require.cache).find(module => module?.exports === original);
-        if (!cached) throw new Error('The active Prisma client module is missing from the require cache');
-        const events: string[] = [];
-        let completed = false;
-        // External DB-client boundary; the real deploy, stage and backfill orchestration stays intact.
-        class MaintenanceClient {
-            async $connect() {}
-            async $disconnect() {}
-            async $queryRawUnsafe() { return completed ? [{ migration_name: PLUGIN_COLLECTION_USAGE_BACKFILLED_MIGRATION }] : []; }
-            account = { findFirst: async () => { events.push('backfill'); return null; } };
-        }
-        cached.exports = { ...original, PrismaClient: MaintenanceClient };
-        const run = () => runFullRuntimeMigration({ executablePath: artifact.executablePath,
-            env: { HAPPIER_DB_PROVIDER: 'postgres', DATABASE_URL: 'postgresql://fixture/fixture' },
-            processBoundary: { async spawn(_command, args) {
-                const schemaPath = args[args.indexOf('--schema') + 1]!;
-                const completion = existsSync(join(schemaPath, '..', 'migrations', PLUGIN_COLLECTION_USAGE_BACKFILLED_MIGRATION));
-                events.push(completion ? 'complete' : 'expand');
-                completed ||= completion;
-                return { status: 0, signal: null };
-            } },
-        });
-        try {
-            await expect(run()).resolves.toBe(0);
-            expect(events.indexOf('backfill')).toBeGreaterThan(events.indexOf('expand'));
-            expect(events.indexOf('backfill')).toBeLessThan(events.indexOf('complete'));
-            events.length = 0;
-            await expect(run()).resolves.toBe(0);
-            expect(events).toEqual(['complete']);
-        } finally { cached.exports = original; }
-    });
-
     it.each([['direct-connection', true], [undefined, false], ['', false], ['  ', false]])(
         'selects optional DIRECT_URL for the Postgres migration child (case %#)', async (directUrl, usesDirect) => {
             const artifact = await createArtifact();
@@ -92,10 +49,8 @@ describe('runFullRuntimeMigration', () => {
     );
 
     it.each([
-        '20260725100000_activate_qualified_connected_accounts_v4',
-        '20260905220000_add_team_home_governance',
-        '20260905235000_add_account_session_read_state',
-        '20260906160100_contract_session_data_key_envelopes',
+        '20261220000100_v03_consolidated',
+        '20261220000201_v03_consolidated_part',
     ])('refuses %s before spawn without updater handoff', async (boundaryMigration) => {
         const artifact = await createArtifact();
         const migrationDir = join(artifact.root, 'prisma', 'migrations', boundaryMigration);
@@ -119,7 +74,7 @@ describe('runFullRuntimeMigration', () => {
             }),
             processBoundary: { async spawn() { spawned = true; return { status: 0, signal: null }; } },
         };
-        await expect(runFullRuntimeMigration(options)).rejects.toThrow(/forward-recovery-capable updater/u);
+        await expect(runFullRuntimeMigration(options)).rejects.toThrow(/Update Happier on this computer first/u);
         expect(spawned).toBe(false);
     });
 
@@ -130,15 +85,13 @@ describe('runFullRuntimeMigration', () => {
         { provider: 'postgres', hasPending: true },
     ])('requires updater handoff only for pending irreversible work ($provider, pending=$hasPending)', async ({ provider, hasPending }) => {
         const artifact = await createArtifact();
-        const name = '20260725100000_activate_qualified_connected_accounts_v4';
+        const name = SESSION_SYSTEM_RECORD_EXPAND_MIGRATION;
+        const contract = SESSION_SYSTEM_RECORD_CONTRACT_MIGRATION;
         const prismaRoot = provider === 'mysql' ? join(artifact.root, 'prisma', 'mysql') : join(artifact.root, 'prisma');
-        const migrationDir = join(prismaRoot, 'migrations', name);
-        await mkdir(migrationDir);
-        await writeFile(join(migrationDir, 'migration.sql'), 'SELECT 1;\n');
-        if (hasPending) {
-            const pendingDir = join(prismaRoot, 'migrations', '20260905220000_add_team_home_governance');
-            await mkdir(pendingDir);
-            await writeFile(join(pendingDir, 'migration.sql'), 'SELECT 1;\n');
+        for (const migrationName of [name, contract]) {
+            const migrationDir = join(prismaRoot, 'migrations', migrationName);
+            await mkdir(migrationDir);
+            await writeFile(join(migrationDir, 'migration.sql'), 'SELECT 1;\n');
         }
 
         const runtimeUrl = 'postgresql://runtime.invalid/home';
@@ -157,7 +110,7 @@ describe('runFullRuntimeMigration', () => {
                 return {
                     $connect: async () => undefined,
                     $disconnect: async () => undefined,
-                    $queryRawUnsafe: async () => [{ migration_name: name }],
+                    $queryRawUnsafe: async (sql: string) => sql.includes('VERSION()') ? [{ version: '8.0.17' }] : (hasPending ? [name] : [name, contract]).map(migration_name => ({ migration_name })),
                 };
             },
             pgliteBoundary: {
@@ -173,13 +126,13 @@ describe('runFullRuntimeMigration', () => {
         };
         const expectedUrl = provider === 'pglite' ? pgliteUrl : provider === 'postgres' ? directUrl : mysqlUrl;
         if (hasPending) {
-            await expect(runFullRuntimeMigration(options)).rejects.toThrow(/forward-recovery-capable updater/u);
+            await expect(runFullRuntimeMigration(options)).rejects.toThrow(/Update Happier on this computer first/u);
             expect(deploys).toEqual([]);
             return;
         }
         const result = await runFullRuntimeMigration(options).catch((error: unknown) => String(error));
         expect(result).toBe(0);
-        expect(ledgerConnections).toEqual([expectedUrl]);
+        expect(ledgerConnections).toEqual(provider === "mysql" ? [expectedUrl, expectedUrl, expectedUrl] : [expectedUrl, expectedUrl]);
         expect(deploys).toEqual([expectedUrl]);
         expect(sessionClosed).toBe(provider === 'pglite');
     });
@@ -190,25 +143,21 @@ describe('runFullRuntimeMigration', () => {
         await mkdir(database);
         const versionPath = join(database, 'PG_VERSION');
         await writeFile(versionPath, '17\n');
-        await mkdir(join(artifact.root, 'prisma', 'migrations', '20260725100000_activate_qualified_connected_accounts_v4'));
+        await mkdir(join(artifact.root, 'prisma', 'migrations', '20261220000100_v03_consolidated'));
         const attempts: string[] = [];
 
         await expect(runFullRuntimeMigration({
             executablePath: artifact.executablePath,
             env: { HAPPIER_DB_PROVIDER: 'pglite', HAPPIER_SERVER_LIGHT_DB_DIR: database },
             processBoundary: { async spawn() { attempts.push('deploy'); return { status: 0, signal: null }; } },
-        })).rejects.toThrow(/forward-recovery-capable updater/u);
+        })).rejects.toThrow(/Update Happier on this computer first/u);
 
         expect(await readFile(versionPath, 'utf8')).toBe('17\n');
         expect(attempts).toEqual([]);
     });
 
-    it.each([
-        '20260725100000_activate_qualified_connected_accounts_v4',
-        '20260905220000_add_team_home_governance',
-        '20260905235000_add_account_session_read_state',
-        '20260906160100_contract_session_data_key_envelopes',
-    ])('admits the current updater capability for %s', async (boundaryMigration) => {
+    it('admits the current updater capability for a pending carrier', async () => {
+        const boundaryMigration = '20261220000201_v03_consolidated_part';
         const artifact = await createArtifact();
         const migrationDir = join(artifact.root, 'prisma', 'migrations', boundaryMigration);
         await mkdir(migrationDir);
@@ -244,6 +193,11 @@ describe('runFullRuntimeMigration', () => {
         const code = await runFullRuntimeMigration({
             executablePath: artifact.executablePath,
             env: { HAPPIER_DB_PROVIDER: provider, DATABASE_URL: `${provider}://artifact/database` },
+            createClient: async () => ({
+                $connect: async () => undefined,
+                $disconnect: async () => undefined,
+                $queryRawUnsafe: async () => [{ version: '8.0.17' }],
+            }),
             processBoundary: { async spawn(_command, args, options) {
                 calls.push({ args, env: options.env });
                 return { status: 0, signal: null };
@@ -302,7 +256,7 @@ describe('isFullRuntimeMigrationApplied', () => {
             const selections: boolean[] = [];
             await expect(isFullRuntimeMigrationApplied({
                 env: { HAPPIER_DB_PROVIDER: 'postgres', DATABASE_URL: 'runtime-connection', DIRECT_URL: directUrl },
-                migrationName: '20260725100000_activate_qualified_connected_accounts_v4',
+                migrationName: '20261220000100_v03_consolidated',
                 createClient: async (_provider, databaseUrl) => {
                     selections.push(databaseUrl === (usesDirect ? 'direct-connection' : 'runtime-connection'));
                     return {
@@ -321,20 +275,20 @@ describe('isFullRuntimeMigrationApplied', () => {
         let disconnected = 0;
         const applied = await isFullRuntimeMigrationApplied({
             env: { HAPPIER_DB_PROVIDER: 'sqlite', DATABASE_URL: 'file:/data/home.sqlite' },
-            migrationName: '20260725100000_activate_qualified_connected_accounts_v4',
+            migrationName: '20261220000100_v03_consolidated',
             createClient: async () => ({
                 $connect: async () => undefined,
                 $disconnect: async () => { disconnected += 1; },
                 $queryRawUnsafe: async (query: string) => {
                     queries.push(query);
-                    return [{ migration_name: '20260725100000_activate_qualified_connected_accounts_v4' }];
+                    return [{ migration_name: '20261220000100_v03_consolidated' }];
                 },
             }),
         });
 
         expect(applied).toBe(true);
         expect(disconnected).toBe(1);
-        expect(queries[0]).toContain("'20260725100000_activate_qualified_connected_accounts_v4'");
+        expect(queries[0]).toContain("'20261220000100_v03_consolidated'");
         expect(queries[0]).toContain('finished_at IS NOT NULL');
         expect(queries[0]).toContain('rolled_back_at IS NULL');
     });
@@ -347,12 +301,12 @@ describe('isFullRuntimeMigrationApplied', () => {
         });
         await expect(isFullRuntimeMigrationApplied({
             env: { HAPPIER_DB_PROVIDER: 'postgres', DATABASE_URL: 'postgresql://db/home' },
-            migrationName: '20260725100000_activate_qualified_connected_accounts_v4',
+            migrationName: '20261220000100_v03_consolidated',
             createClient: async () => await createClient('relation _prisma_migrations does not exist'),
         })).resolves.toBe(false);
         await expect(isFullRuntimeMigrationApplied({
             env: { HAPPIER_DB_PROVIDER: 'postgres', DATABASE_URL: 'postgresql://db/home' },
-            migrationName: '20260725100000_activate_qualified_connected_accounts_v4',
+            migrationName: '20261220000100_v03_consolidated',
             createClient: async () => await createClient('connection refused'),
         })).rejects.toThrow(/connection refused/);
     });

@@ -1516,7 +1516,7 @@ model VoiceSessionLease {
     @@index([accountId, providerId, providerConversationKey], map: "VoiceSessionLease_provider_binding_key_lookup_idx")
     @@index([accountId, periodKey])
     @@index([expiresAt])
-    // Native indexes in 20261206220000_stage1_worker_partial_indexes:
+    // Native indexes in the provider migration SQL:
     // VoiceSessionLease_hosted_bridge_stale_v2_idx: (expiresAt, id)
     // WHERE providerId = happier-hosted-realtime-bridge AND claimedAt IS NOT NULL AND endedAt IS NULL.
     // PG/SQLite partial predicates; MySQL full-key counterparts (not representable in Prisma).
@@ -2186,12 +2186,12 @@ model Session {
     @@index([accountId, workspaceId, currentStorageState], map: "Session_workspace_selection_idx")
     @@index([accountId, currentStorageState, meaningfulActivityAt(sort: Desc), id(sort: Desc)], map: "Session_listing_hosted_activity_idx")
     @@index([accountId, currentStorageState, materializedThroughSourceAt(sort: Desc), id(sort: Desc)], map: "Session_listing_state_snapshot_idx")
-    // Native Account creation-order indexes live in 20261103052000_session_listing_account_keysets:
+    // Native Account creation-order indexes live in the provider migration SQL:
     // hosted/null-activity and incomplete-publication partial indexes on PG/SQLite;
     // full-key counterparts on MySQL, which has no partial-index predicate.
     @@index([accountId, archivedAt(sort: Desc)])
     @@index([lastActiveAt(sort: Asc), updatedAt(sort: Asc)])
-    // Presence deadline index is native in 20261206220000_stage1_worker_partial_indexes.
+    // Presence deadline index lives in the provider migration SQL.
     // PG/SQLite: (lastActiveAt, id) WHERE active AND archivedAt IS NULL; MySQL: full key.
     @@index([responsibleAccountId])
     @@index([primaryTeamId])
@@ -2999,7 +2999,7 @@ model SessionMessage {
     @@index([autonomousExchangeRootSessionId, autonomousExchangeRootLocalId], map: "SessionMessage_exchange_root_idx")
     @@index([sessionId, acceptedTurnId], map: "SessionMessage_accepted_turn_idx")
     @@index([sessionId, acceptedFollowOriginalKey], map: "SessionMessage_accepted_follow_original_idx")
-    // Native tool-output retention index lives in 20261213075000_session_message_tool_output_retention_index:
+    // Native tool-output retention index lives in the provider migration SQL:
     // SessionMessage_tool_output_retention_idx: (createdAt, id)
     // WHERE toolOutputBytes IS NOT NULL AND toolOutputExpiredAfterDays IS NULL on PG/SQLite;
     // full-key counterpart (toolOutputExpiredAfterDays, createdAt, id) on MySQL.
@@ -3225,7 +3225,7 @@ model UsageEvent {
     @@index([teamCredentialResourceId, observedAt])
     @@index([teamCredentialResourceId, teamCredentialActorAccountId, observedAt], map: "UsageEvent_resource_actor_observed_idx")
     @@index([teamCredentialExternalApiKeyId, observedAt])
-    // Native UsageEvent accounting lookup indexes live in 20261221000000_usage_event_accounting_lookup_indexes:
+    // Native UsageEvent accounting lookup indexes live in the provider migration SQL:
     // UsageEvent_account_retention_boundary_idx: (accountId, observedAt) WHERE scope = 'retention_boundary' on PG;
     // full-key counterpart (accountId, scope, observedAt) on SQLite/MySQL.
     // PG-only expression/partial indexes: UsageEvent_account_native_subject_idx,
@@ -3361,7 +3361,7 @@ model Machine {
     @@index([accountId, replacedByMachineId])
     @@index([accountId, replacedAt(sort: Desc)])
     @@index([accountId, revokedAt(sort: Desc)])
-    // Native indexes in 20261206220000_stage1_worker_partial_indexes:
+    // Native indexes in the provider migration SQL:
     // Machine_active_live_id_idx: (id) WHERE active AND revokedAt IS NULL AND replacedByMachineId IS NULL.
     // PG/SQLite partial predicates; MySQL full-key counterparts (not representable in Prisma).
 }
@@ -3867,7 +3867,7 @@ model AutomationTrigger {
     @@index([sourceRunId, kind, deletedAt], map: "AutomationTrigger_run_lifecycle_lookup_idx")
     @@index([subjectKind, subjectKey, deletedAt, id], map: "AutomationTrigger_subject_lookup_idx")
     @@index([consentForAutomationId, consentForTriggerId, deletedAt, id], map: "AutomationTrigger_consent_lookup_idx")
-    // Native indexes in 20261206220000_stage1_worker_partial_indexes:
+    // Native indexes in the provider migration SQL:
     // AutomationTrigger_home_monitor_scheduled_v2_idx: (eventPluginId, eventLocalId, scheduledAt, id)
     // WHERE kind = pluginEvent AND enabled AND deletedAt IS NULL AND watcherMachineId IS NULL AND scheduledAt IS NOT NULL.
     // PG/SQLite partial predicates; MySQL full-key counterparts (not representable in Prisma).
@@ -4363,7 +4363,7 @@ model ProviderAccountUsageDaySummary {
     record ProviderAccountUsageRecord @relation(fields: [accountId, recordId], references: [accountId, recordId], onDelete: Cascade, onUpdate: Cascade)
 
     @@id([accountId, recordId, dayStartAt])
-    // pauds_day_idx is owned by 20261112211000_provider_usage_pending_day_index:
+    // pauds_day_idx is defined in the provider migration SQL:
     // positive-coverage partial indexes on PG/SQLite, a functional key on MySQL.
 }
 
@@ -4927,7 +4927,7 @@ model Deployment {
     @@index([acceptedControllerMachineId, state, id])
     @@index([acceptedBuildMachineId, state, id])
     @@index([contentArtifactId])
-    // Native indexes in 20261206220000_stage1_worker_partial_indexes:
+    // Native indexes in the provider migration SQL:
     // Deployment_hosted_queued_id_idx: (id) WHERE state = queued;
     // Deployment_hosted_running_startedAt_id_idx: (startedAt, id) WHERE state = running.
     // Both require acceptedControllerMachineId IS NULL AND acceptedHostedOperation IS NOT NULL.

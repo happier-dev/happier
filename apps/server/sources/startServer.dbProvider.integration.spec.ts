@@ -1,3 +1,4 @@
+import { SESSION_SYSTEM_RECORD_CONTRACT_MIGRATION } from "./app/session/systemRecords/sessionSystemRecordMigrationDeployment";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { join } from "node:path";
 import { HAPPIER_CLOUD_PLANS_CATALOG_V1 } from "@happier-dev/protocol/plans/happierCloudPlansCatalog";
@@ -292,7 +293,7 @@ describe("startServer DB provider selection", () => {
         await expect(startServerHarness.start("full", {
             SERVER_ROLE: "api",
             HAPPIER_DB_PROVIDER: "postgres",
-        })).rejects.toThrow("20260810120000_contract_session_system_record_addresses");
+        })).rejects.toThrow(SESSION_SYSTEM_RECORD_CONTRACT_MIGRATION);
 
         expect(initializeServerIdentityCache).not.toHaveBeenCalled();
     });

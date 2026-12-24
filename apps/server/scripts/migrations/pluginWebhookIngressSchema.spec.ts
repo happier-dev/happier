@@ -1,13 +1,9 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { DatabaseSync } from "node:sqlite";
-
-import { PGlite } from "@electric-sql/pglite";
 import { describe, expect, it } from "vitest";
+import { openCurrentDatabase } from "./releasedUpgrade.testkit";
 
 const serverRoot = join(import.meta.dirname, "..", "..");
-const migrationId = "20260810130000_add_plugin_webhook_ingress_v1";
-const releaseMigrationId = "20261204000100_release_shared_webhook_installations";
 
 async function read(relativePath: string): Promise<string> {
     return await readFile(join(serverRoot, relativePath), "utf8");
@@ -40,21 +36,6 @@ function uniqueOptionalScalarPattern(field: string): RegExp {
         `^\\s*${field}\\s+String\\?(?:\\s+@db\\.[^\\s]+)?\\s+@unique\\s*$`,
         "m",
     );
-}
-
-function mysqlMigrationIdentifierNames(sql: string): string[] {
-    return Array.from(
-        sql.matchAll(/^\s*(?:(?:UNIQUE\s+)?INDEX|CONSTRAINT)\s+`([^`]+)`/gm),
-        ([, name]) => name,
-    );
-}
-
-function foreignKeyClause(sql: string, foreignKey: string): string {
-    const match = sql.match(new RegExp(`${foreignKey}[^\\n]*\\n\\s*FOREIGN KEY[^\\n]*`));
-    if (!match?.[0]) {
-        throw new Error(`foreign key ${foreignKey} not found`);
-    }
-    return match[0];
 }
 
 describe("plugin webhook ingress persistence contract", () => {
@@ -197,131 +178,31 @@ describe("plugin webhook ingress persistence contract", () => {
         expect(schema).not.toMatch(/PluginWebhook(?:Scan|Recovery|Cursor|Queue)/);
     });
 
-    it.each([
-        ["prisma/migrations", '"'],
-        ["prisma/sqlite/migrations", '"'],
-        ["prisma/mysql/migrations", "`"],
-    ] as const)("adds the five-model additive migration for %s", async (migrationRoot, quote) => {
-        const sql = await read(`${migrationRoot}/${migrationId}/migration.sql`);
-
-        for (const table of [
-            "PluginWebhookRoute",
-            "PluginWebhookEndpoint",
-            "PluginWebhookEndpointOperation",
-            "PluginWebhookCredential",
-            "PluginWebhookDelivery",
-        ]) {
-            expect(sql).toContain(`${quote}${table}${quote}`);
-        }
-        expect(sql).toContain("deliveryIdentityDigest");
-        expect(sql).toContain("providerInstallationId");
-        expect(sql).toContain("automationAdmissionUnresolved");
-        expect(sql).toContain("PluginWebhookEndpoint_detached_tombstone_check");
-        expect(foreignKeyClause(sql, "PluginWebhookEndpoint_accountId_fkey")).toContain(
-            "ON DELETE RESTRICT ON UPDATE RESTRICT",
-        );
-        expect(sql).toMatch(
-            /PluginWebhookEndpoint_detached_tombstone_check[\s\S]*?["`]enabled["`]\s*=\s*(?:FALSE|0)[\s\S]*?["`]revokedAt["`]\s+IS NULL[\s\S]*?["`]releasedAt["`]\s+IS NOT NULL[\s\S]*?["`]tombstoneExpiresAt["`]\s+IS NOT NULL/i,
-        );
-        expect(sql).toContain("PluginWebhookEndpoint_tombstoneExpiresAt_idx");
-        expect(sql).not.toContain("targetServerIdentityId");
-        expect(sql).not.toContain("previousTargetServerIdentityId");
-        expect(sql).not.toMatch(/PluginWebhook(?:Scan|Recovery|Cursor|Queue|.*Stage)/);
-    });
-
-    it.each([
-        "prisma/migrations",
-        "prisma/sqlite/migrations",
-        "prisma/mysql/migrations",
-    ] as const)("keeps every CHECK/FK intersection non-cascading in %s", async (migrationRoot) => {
-        const sql = await read(`${migrationRoot}/${migrationId}/migration.sql`);
-
-        for (const foreignKey of [
-            "PluginWebhookEndpoint_accountId_fkey",
-            "PluginWebhookRoute_currentCredentialId_fkey",
-            "PluginWebhookRoute_previousCredentialId_fkey",
-        ]) {
-            expect(foreignKeyClause(sql, foreignKey)).toContain(
-                "ON DELETE RESTRICT ON UPDATE RESTRICT",
-            );
-        }
-        expect(sql).toContain("PluginWebhookEndpoint_detached_tombstone_check");
-        expect(sql).toContain("PluginWebhookRoute_distinct_credential_check");
-        expect(sql).toMatch(/["`]accountId["`]\s+IS NOT NULL/);
-        expect(sql).toMatch(/["`]currentCredentialId["`]\s+IS NULL/);
-        expect(sql).toMatch(/["`]previousCredentialId["`]\s+IS NULL/);
-    });
-
-    it("maps every Webhook physical identifier below the MySQL native limit", async () => {
-        const routeKey = "plugin_webhook_route_operator_contribution_key";
-        const endpointKey = "plugin_webhook_endpoint_account_contribution_source_key";
-        const deliveryKey = "plugin_webhook_delivery_target_claim_idx";
-        const [postgresMigration, sqliteMigration, mysqlMigration] = await Promise.all([
-            read(`prisma/migrations/${migrationId}/migration.sql`),
-            read(`prisma/sqlite/migrations/${migrationId}/migration.sql`),
-            read(`prisma/mysql/migrations/${migrationId}/migration.sql`),
-        ]);
-        const identifierNames = mysqlMigrationIdentifierNames(mysqlMigration);
-
-        for (const migration of [postgresMigration, sqliteMigration]) {
-            expect(migration).toContain(`CREATE UNIQUE INDEX "${routeKey}"`);
-            expect(migration).toContain(`CREATE UNIQUE INDEX "${endpointKey}"`);
-            expect(migration).toContain(`CREATE INDEX "${deliveryKey}"`);
-        }
-        expect(mysqlMigration).toContain(`UNIQUE INDEX \`${routeKey}\``);
-        expect(mysqlMigration).toContain(`UNIQUE INDEX \`${endpointKey}\``);
-        expect(mysqlMigration).toContain(`INDEX \`${deliveryKey}\``);
-        expect(identifierNames).toEqual(expect.arrayContaining([routeKey, endpointKey, deliveryKey]));
-        expect(identifierNames.every((name) => name.length <= 64)).toBe(true);
-    });
-
-    it("materializes only server-scoped target facts in the SQLite migration", async () => {
-        const sqliteMigration = await read(
-            `prisma/sqlite/migrations/${migrationId}/migration.sql`,
-        );
-        const db = new DatabaseSync(":memory:");
+    it.each(["sqlite", "postgres"] as const)("keeps a shared installation reserved after its Account is gone and frees it on release on %s", async (provider) => {
+        const db = await openCurrentDatabase(provider);
+        const operation = (id: string, idempotencyKey: string, targetMachineId: string | null) => db.execute(`
+            INSERT INTO "PluginWebhookEndpointOperation" (
+                "id", "accountId", "endpointId", "operationKind", "idempotencyKey", "expectedRevision",
+                "requestTargetMachineId", "resultKind", "resultRevision", "createdAt"
+            ) VALUES (
+                '${id}', 'account-1', 'wh_ep_AAAAAAAAAAAAAAAAAAAAAA', 'revoke', '${idempotencyKey}', 2,
+                ${targetMachineId ? `'${targetMachineId}'` : "NULL"}, 'revoked', 3, CURRENT_TIMESTAMP
+            )`);
+        const endpoint = (id: string, accountId: string, installation: string) => db.execute(`
+            INSERT INTO "PluginWebhookEndpoint" (
+                "id", "routeId", "accountId", "routingKind", "providerInstallationId", "enabled", "revision", "updatedAt"
+            ) VALUES ('${id}', 'route-1', '${accountId}', 'providerInstallation', '${installation}', TRUE, 1, CURRENT_TIMESTAMP)`);
         try {
-            db.exec('PRAGMA foreign_keys = ON; CREATE TABLE "Account" ("id" TEXT NOT NULL PRIMARY KEY);');
-            db.exec(sqliteMigration);
-
-            const endpointColumns = db.prepare(
-                'PRAGMA table_info("PluginWebhookEndpoint")',
-            ).all().map((column) => (column as { name: string }).name);
-            const deliveryColumns = db.prepare(
-                'PRAGMA table_info("PluginWebhookDelivery")',
-            ).all().map((column) => (column as { name: string }).name);
-            const operationColumns = db.prepare(
-                'PRAGMA table_info("PluginWebhookEndpointOperation")',
-            ).all().map((column) => (column as { name: string }).name);
-
-            expect(endpointColumns).not.toContain("targetServerIdentityId");
-            expect(endpointColumns).not.toContain("previousTargetServerIdentityId");
-            expect(deliveryColumns).not.toContain("targetServerIdentityId");
-            expect(deliveryColumns).toContain("automationAdmissionUnresolved");
-            expect(operationColumns).toEqual(expect.arrayContaining([
-                "endpointId",
-                "idempotencyKey",
-                "operationKind",
-                "expectedRevision",
-                "resultKind",
-                "resultRevision",
-            ]));
-            expect(operationColumns).not.toEqual(expect.arrayContaining([
-                "requestTargetServerIdentityId",
-                "resultTargetServerIdentityId",
-                "requestTargetMachineInstallationId",
-                "resultTargetPluginVersion",
-            ]));
-
-            db.exec(`
-                INSERT INTO "Account" ("id") VALUES ('account-1');
+            await db.execute(`
+                INSERT INTO "Account" ("id", "publicKey", "updatedAt") VALUES ('account-1', 'key-1', CURRENT_TIMESTAMP),
+                    ('account-2', 'key-2', CURRENT_TIMESTAMP), ('account-3', 'key-3', CURRENT_TIMESTAMP);
                 INSERT INTO "PluginWebhookRoute" (
                     "id", "opaqueRouteId", "verifierKind", "routingKind",
                     "operatorPluginId", "operatorWebhookContributionId", "enabled", "policyVersion",
                     "createdAt", "updatedAt"
                 ) VALUES (
                     'route-1', 'route-opaque-1', 'github_hmac_sha256_v1', 'providerInstallation',
-                    'io.happier.github', 'github-events', 1, 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
+                    'io.happier.github', 'github-events', TRUE, 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
                 );
                 INSERT INTO "PluginWebhookEndpoint" (
                     "id", "accountId", "pluginId", "webhookContributionId", "handlerActionId",
@@ -333,7 +214,7 @@ describe("plugin webhook ingress persistence contract", () => {
                 ) VALUES (
                     'wh_ep_AAAAAAAAAAAAAAAAAAAAAA', 'account-1', 'io.happier.github', 'github-events', 'handle',
                     'source-1', 'ensure-1', 'request-1', 'githubSharedInstallationV1',
-                    'route-1', 'providerInstallation', '123', 1, 1,
+                    'route-1', 'providerInstallation', '123', TRUE, 1,
                     'machine-1', 'machine-install-1', 'materialization-1', '1.0.0',
                     CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
                 );
@@ -365,97 +246,12 @@ describe("plugin webhook ingress persistence contract", () => {
                     CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
                 );
             `);
-            expect(db.prepare(`
-                SELECT "targetMachineId", "targetMaterializationId", "targetPluginId"
-                FROM "PluginWebhookDelivery" WHERE "id" = 'delivery-1'
-            `).get()).toEqual({
-                targetMachineId: "machine-1",
-                targetMaterializationId: "materialization-1",
-                targetPluginId: "io.happier.github",
-            });
-            expect(db.prepare(`
-                SELECT "resultKind", "resultRevision", "resultTargetMaterializationId"
-                FROM "PluginWebhookEndpointOperation" WHERE "id" = 'endpoint-operation-1'
-            `).get()).toEqual({
-                resultKind: "retargeted",
-                resultRevision: 2,
-                resultTargetMaterializationId: "materialization-2",
-            });
-            expect(() => db.exec(`
-                INSERT INTO "PluginWebhookEndpointOperation" (
-                    "id", "accountId", "endpointId", "operationKind", "idempotencyKey", "expectedRevision",
-                    "resultKind", "resultRevision", "createdAt"
-                ) VALUES (
-                    'endpoint-operation-duplicate', 'account-1', 'wh_ep_AAAAAAAAAAAAAAAAAAAAAA', 'revoke', 'retarget-1', 2,
-                    'revoked', 3, CURRENT_TIMESTAMP
-                );
-            `)).toThrow();
-            expect(() => db.exec(`
-                INSERT INTO "PluginWebhookEndpointOperation" (
-                    "id", "accountId", "endpointId", "operationKind", "idempotencyKey", "expectedRevision",
-                    "requestTargetMachineId", "requestTargetMaterializationId", "requestTargetPluginId",
-                    "resultKind", "resultRevision", "createdAt"
-                ) VALUES (
-                    'endpoint-operation-invalid', 'account-1', 'wh_ep_AAAAAAAAAAAAAAAAAAAAAA', 'revoke', 'revoke-1', 2,
-                    'machine-2', 'materialization-2', 'io.happier.github',
-                    'revoked', 3, CURRENT_TIMESTAMP
-                );
-            `)).toThrow();
-        } finally {
-            db.close();
-        }
-    });
-
-    it("applies the additive PostgreSQL contract and preserves a shared tombstone on Account deletion", async () => {
-        const db = new PGlite();
-        try {
-            await db.exec('CREATE TABLE "Account" ("id" TEXT NOT NULL PRIMARY KEY);');
-            await db.exec(await read(`prisma/migrations/${migrationId}/migration.sql`));
-
-            await db.exec(`
-                INSERT INTO "Account" ("id") VALUES ('account-1');
-                INSERT INTO "PluginWebhookRoute" (
-                    "id", "opaqueRouteId", "verifierKind", "routingKind",
-                    "operatorPluginId", "operatorWebhookContributionId", "enabled", "policyVersion",
-                    "createdAt", "updatedAt"
-                ) VALUES (
-                    'route-1', 'route-opaque-1', 'github_hmac_sha256_v1', 'providerInstallation',
-                    'io.happier.github', 'github-events', TRUE, 1, NOW(), NOW()
-                );
-                INSERT INTO "PluginWebhookEndpoint" (
-                    "id", "accountId", "pluginId", "webhookContributionId", "handlerActionId",
-                    "sourceInstanceId", "ensureIdempotencyKey", "ensureRequestFingerprint", "setupKind",
-                    "routeId", "routingKind", "providerInstallationId", "enabled", "revision",
-                    "targetMachineId", "targetMachineInstallationId",
-                    "targetMaterializationId", "targetPluginVersion", "createdAt", "updatedAt"
-                ) VALUES (
-                    'wh_ep_AAAAAAAAAAAAAAAAAAAAAA', 'account-1', 'io.happier.github', 'github-events', 'handle',
-                    'source-1', 'ensure-1', 'request-1', 'githubSharedInstallationV1',
-                    'route-1', 'providerInstallation', '123', TRUE, 1,
-                    'machine-1', 'machine-install-1', 'materialization-1', '1.0.0', NOW(), NOW()
-                );
-                INSERT INTO "PluginWebhookEndpointOperation" (
-                    "id", "accountId", "endpointId", "operationKind", "idempotencyKey", "expectedRevision",
-                    "requestTargetMachineId", "requestTargetMaterializationId", "requestTargetPluginId",
-                    "resultKind", "resultRevision",
-                    "resultPreviousTargetMachineId", "resultPreviousTargetMaterializationId", "resultPreviousTargetPluginId",
-                    "resultTargetMachineId", "resultTargetMaterializationId", "resultTargetPluginId", "createdAt"
-                ) VALUES (
-                    'endpoint-operation-1', 'account-1', 'wh_ep_AAAAAAAAAAAAAAAAAAAAAA', 'retarget', 'retarget-1', 1,
-                    'machine-2', 'materialization-2', 'io.happier.github',
-                    'retargeted', 2,
-                    'machine-1', 'materialization-1', 'io.happier.github',
-                    'machine-2', 'materialization-2', 'io.happier.github', NOW()
-                );
-            `);
+            await expect(operation("reused-key", "retarget-1", null)).rejects.toThrow();
+            await expect(operation("revoke-with-target", "revoke-1", "machine-2")).rejects.toThrow();
+            await db.execute('DELETE FROM "PluginWebhookDelivery"');
             // A direct Account deletion cannot detach an active binding behind the owner's back.
-            await expect(db.exec(`
-                DELETE FROM "Account" WHERE "id" = 'account-1';
-            `)).rejects.toThrow();
-
-            // The Account deletion owner scrubs Account/plugin/target facts in the same
-            // transaction before deleting the Account through the restrictive FK.
-            await db.exec(`
+            await expect(db.execute(`DELETE FROM "Account" WHERE "id" = 'account-1'`)).rejects.toThrow();
+            await db.execute(`
                 UPDATE "PluginWebhookEndpoint"
                 SET
                     "accountId" = NULL,
@@ -476,63 +272,26 @@ describe("plugin webhook ingress persistence contract", () => {
                     "previousTargetPluginVersion" = NULL,
                     "enabled" = FALSE,
                     "revokedAt" = NULL,
-                    "releasedAt" = NOW(),
-                    "tombstoneExpiresAt" = NOW() + INTERVAL '7 days'
+                    "releasedAt" = CURRENT_TIMESTAMP,
+                    "tombstoneExpiresAt" = CURRENT_TIMESTAMP
                 WHERE "id" = 'wh_ep_AAAAAAAAAAAAAAAAAAAAAA';
                 DELETE FROM "Account" WHERE "id" = 'account-1';
             `);
+            expect(await db.query('SELECT "accountId", "routeId", "providerInstallationId" FROM "PluginWebhookEndpoint"'))
+                .toEqual([{ accountId: null, routeId: "route-1", providerInstallationId: "123" }]);
+            expect(await db.query('SELECT "id" FROM "PluginWebhookEndpointOperation"')).toEqual([]);
+            await expect(endpoint("reserved", "account-2", "123")).rejects.toThrow();
 
-            const tombstone = await db.query<{
-                accountId: string | null;
-                routeId: string;
-                providerInstallationId: string | null;
-            }>(`
-                SELECT "accountId", "routeId", "providerInstallationId"
-                FROM "PluginWebhookEndpoint"
-                WHERE "id" = 'wh_ep_AAAAAAAAAAAAAAAAAAAAAA'
-            `);
-            expect(tombstone.rows).toEqual([
-                {
-                    accountId: null,
-                    routeId: "route-1",
-                    providerInstallationId: "123",
-                },
-            ]);
-            expect((await db.query(`
-                SELECT "id" FROM "PluginWebhookEndpointOperation"
-                WHERE "id" = 'endpoint-operation-1'
-            `)).rows).toEqual([]);
-            await expect(db.exec(`
-                INSERT INTO "PluginWebhookEndpoint" (
-                    "id", "routeId", "routingKind", "providerInstallationId", "enabled", "revision",
-                    "createdAt", "updatedAt"
-                ) VALUES (
-                    'wh_ep_BBBBBBBBBBBBBBBBBBBBBB', 'route-1', 'providerInstallation', '123', FALSE, 1, NOW(), NOW()
-                );
-            `)).rejects.toThrow();
-
-            await db.exec(await read(`prisma/migrations/${releaseMigrationId}/migration.sql`));
             const installation = "a".repeat(64);
-            await db.exec(`
-                INSERT INTO "Account" ("id") VALUES ('account-2'), ('account-3');
-                INSERT INTO "PluginWebhookEndpoint" (
-                    "id", "routeId", "accountId", "routingKind", "providerInstallationId", "enabled", "revision", "updatedAt"
-                ) VALUES ('old-binding', 'route-1', 'account-2', 'providerInstallation', '${installation}', TRUE, 1, NOW());
-            `);
-            await expect(db.exec(`UPDATE "PluginWebhookEndpoint" SET "providerInstallationId" = NULL
-                WHERE "id" = 'old-binding';`)).rejects.toThrow();
-            await db.exec(`
-                UPDATE "PluginWebhookEndpoint"
-                SET "providerInstallationId" = NULL, "releasedAt" = NOW(), "enabled" = FALSE
-                WHERE "id" = 'old-binding';
-                INSERT INTO "PluginWebhookEndpoint" (
-                    "id", "routeId", "accountId", "routingKind", "providerInstallationId", "enabled", "revision", "updatedAt"
-                ) VALUES ('new-binding', 'route-1', 'account-3', 'providerInstallation', '${installation}', TRUE, 1, NOW());
-            `);
-            expect((await db.query(`SELECT "accountId" FROM "PluginWebhookEndpoint" WHERE "providerInstallationId" = $1`, [installation])).rows)
+            await endpoint("old-binding", "account-2", installation);
+            await expect(db.execute(`UPDATE "PluginWebhookEndpoint" SET "providerInstallationId" = NULL WHERE "id" = 'old-binding'`)).rejects.toThrow();
+            await db.execute(`UPDATE "PluginWebhookEndpoint" SET "providerInstallationId" = NULL, "releasedAt" = CURRENT_TIMESTAMP, "enabled" = FALSE
+                WHERE "id" = 'old-binding'`);
+            await endpoint("new-binding", "account-3", installation);
+            expect(await db.query(`SELECT "accountId" FROM "PluginWebhookEndpoint" WHERE "providerInstallationId" = '${installation}'`))
                 .toEqual([{ accountId: "account-3" }]);
         } finally {
             await db.close();
         }
-    });
+    }, 60_000);
 });

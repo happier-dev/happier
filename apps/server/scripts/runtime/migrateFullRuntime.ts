@@ -4,7 +4,12 @@ import { spawn } from 'node:child_process';
 import { stat } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { openPgliteMigrationSession } from '../pgliteMigrationSession';
-import { readForwardRecoveryUpdaterRefusal } from '../../sources/app/runtime/updaterMigrationAdmission';
+import {
+    assertMysqlMigrationServerVersion,
+    mysqlMigrationStartNotice,
+    mysqlMigrationStoppedNotice,
+    readForwardRecoveryUpdaterRefusal,
+} from '../../sources/app/runtime/updaterMigrationAdmission';
 import type { DbProvider } from '../../sources/config/databaseProvider';
 import {
     assertPrismaMigrationName,
@@ -13,6 +18,7 @@ import {
     type CreatePrismaMigrationLedgerClient,
 } from '../../sources/migrations/readPrismaMigrationLedger';
 import { resolveMigrationEnv } from '../migrationEnv';
+import { recoverPostgresMergedMigration } from './recoverPostgresMergedMigration';
 
 export interface FullRuntimeMigrationProcessBoundary {
     spawn(command: string, args: string[], options: {
@@ -151,7 +157,7 @@ export async function runFullRuntimeMigration({
         requirePath(schemaWasmPath, 'file'),
     ]);
     const refusal = readForwardRecoveryUpdaterRefusal(env);
-    const released = refusal ? await Promise.all(RELAY_RUNTIME_IRREVERSIBLE_MIGRATIONS.map(async ({ name }) => {
+    const released = (refusal || provider === 'mysql') ? await Promise.all(RELAY_RUNTIME_IRREVERSIBLE_MIGRATIONS.map(async ({ name }) => {
         const directory = await stat(join(migrationRoot, name)).catch(() => null);
         return directory?.isDirectory() ? name : null;
     })) : [];
@@ -182,9 +188,21 @@ export async function runFullRuntimeMigration({
     };
 
     try {
-        if (refusal && migrationNames.length > 0) {
+        if (provider === 'mysql') {
+            const openClient = createClient ?? (await import('../../sources/storage/prismaClientConstruction')).createDbMaintenanceClient;
+            const client = await openClient(provider, databaseUrl);
+            try {
+                await assertMysqlMigrationServerVersion(sql => client.$queryRawUnsafe(sql));
+            } finally {
+                await client.$disconnect();
+            }
+        }
+        if (migrationNames.length > 0) {
             const finished = await readFinishedPrismaMigrationNames({ provider, databaseUrl, migrationNames, createClient });
-            if (migrationNames.some((name) => !finished.has(name))) throw refusal;
+            if (migrationNames.some((name) => !finished.has(name))) {
+                if (provider === 'mysql') console.error(mysqlMigrationStartNotice);
+                if (refusal) throw refusal;
+            }
         }
         await deployServerMigrations({
             migrationsDir: migrationRoot,
@@ -192,11 +210,30 @@ export async function runFullRuntimeMigration({
             provider,
             databaseUrl,
             env,
-            deploy: stage => deploy(stage.schemaPath!),
+            createClient,
+            deploy: async stage => {
+                try {
+                    await deploy(stage.schemaPath!);
+                } catch (error) {
+                    if (!(error instanceof PackagedPrismaMigrationFailure) || provider === 'mysql') throw error;
+                    const recover = () => recoverPostgresMergedMigration({ provider, databaseUrl, migrationRoot, env });
+                    if (!await recover()) throw error;
+                    try {
+                        await deploy(stage.schemaPath!);
+                    } catch (retryError) {
+                        // The retry left an open record again. Close it, or the released server can't start either.
+                        await recover().catch(() => console.error('PostgreSQL migration recovery could not complete.'));
+                        throw retryError;
+                    }
+                }
+            },
         });
         return 0;
     } catch (error) {
-        if (error instanceof PackagedPrismaMigrationFailure) return error.exitCode;
+        if (error instanceof PackagedPrismaMigrationFailure) {
+            if (provider === 'mysql') console.error(mysqlMigrationStoppedNotice);
+            return error.exitCode;
+        }
         throw error;
     } finally {
         await pgliteSession?.close();

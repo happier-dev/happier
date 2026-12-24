@@ -1,5 +1,6 @@
 import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
+import released from "./migrationsConsistency.released.json";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -8,7 +9,7 @@ import {
 } from "./voiceProviderConversationIdentityMysqlUpgradeContract";
 
 describe("MySQL voice identity legacy-upgrade contract sequencing", () => {
-    it("splits the real migration assets immediately around the W0.10 target", () => {
+    it("starts from exactly the released MySQL migrations", () => {
         const migrationsDir = join(process.cwd(), "prisma", "mysql", "migrations");
         const migrationNames = readdirSync(migrationsDir, { withFileTypes: true })
             .filter((entry) => entry.isDirectory())
@@ -18,9 +19,9 @@ describe("MySQL voice identity legacy-upgrade contract sequencing", () => {
             targetMigration: MYSQL_VOICE_IDENTITY_TARGET_MIGRATION,
         });
 
-        expect(sequence.preTarget.at(-1)).toBe("20260701123000_add_session_runtime_activity_projection");
+        expect(sequence.preTarget).toEqual(Object.keys(released.providers.mysql).sort());
         expect(sequence.target).toBe(MYSQL_VOICE_IDENTITY_TARGET_MIGRATION);
-        expect(sequence.remaining.at(0)).toBe("20260713210000_add_session_subagent_custody");
+        expect(sequence.remaining).toHaveLength(1);
         for (const migrationName of [...sequence.preTarget, sequence.target, ...sequence.remaining]) {
             expect(existsSync(join(migrationsDir, migrationName, "migration.sql")), migrationName).toBe(true);
         }

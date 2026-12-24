@@ -1,14 +1,12 @@
 import type { DbProvider } from "@/config/databaseProvider";
 
-type PrismaMigrationLedgerRow = Readonly<{ migration_name?: unknown }>;
-
 export type CreatePrismaMigrationLedgerClient = (
     provider: DbProvider,
     databaseUrl?: string,
 ) => Promise<Readonly<{
     $connect(): Promise<void>;
     $disconnect(): Promise<void>;
-    $queryRawUnsafe(query: string): PromiseLike<readonly PrismaMigrationLedgerRow[]>;
+    $queryRawUnsafe(query: string): PromiseLike<readonly Readonly<Record<string, unknown>>[]>;
 }>>;
 
 function isMissingMigrationLedger(error: unknown): boolean {

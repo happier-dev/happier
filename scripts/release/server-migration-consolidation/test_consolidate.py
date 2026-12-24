@@ -136,24 +136,24 @@ ALTER TABLE "Child" ADD COLUMN "with""public" TEXT;"""
                 with self.assertRaisesRegex(RuntimeError, "transaction control"):
                     postgres.postgres_joined_step(control)
 
-    def test_mysql_preflight_copies_only_temporary_guard_and_cleans_up(self):
-        mysql = self.load_generator("mysql")
-        source = """-- A temporary lookup reused after the authored cut.
-DROP TEMPORARY TABLE IF EXISTS `lookup`;
-CREATE TEMPORARY TABLE `lookup` (`id` INT);
-DROP TEMPORARY TABLE IF EXISTS `guard`;
-CREATE TEMPORARY TABLE `guard` (`ok` INT PRIMARY KEY);
-INSERT INTO `guard` SELECT `id` FROM `Account`;
-DROP TEMPORARY TABLE `guard`;
-ALTER TABLE `Account` ADD COLUMN `newField` INT;
-"""
-        guarded = mysql.mysql_preflight_prefix(source, "guard")
-        self.assertIn("INSERT INTO `guard` SELECT `id` FROM `Account`;", guarded)
-        self.assertTrue(guarded.endswith("DROP TEMPORARY TABLE `lookup`;\n"))
-        self.assertNotIn("ALTER TABLE", guarded)
-        unsafe = source.replace("INSERT INTO `guard`", "INSERT INTO `Account`")
-        with self.assertRaisesRegex(RuntimeError, "temporary tables"):
-            mysql.mysql_preflight_prefix(unsafe, "guard")
+    def test_postgres_folder_names_its_witness_and_leaves_the_transaction_to_prisma(self):
+        postgres = self.load_generator("postgres")
+        body = 'CREATE TABLE "AccountPluginIntent" (\n    "id" TEXT\n);\n'
+        self.assertEqual(
+            postgres.postgres_witness("20261220000200_v03_consolidated_contract", body),
+            f"-- happier:postgres-rollback-witness AccountPluginIntent\n{body}",
+        )
+        with self.assertRaisesRegex(RuntimeError, "rollback witness"):
+            postgres.postgres_witness("20261220000200_v03_consolidated_contract", "SELECT 1;")
+
+    def test_every_released_service_reaches_the_connected_account_map(self):
+        root = str(GENERATOR.resolve().parents[3])
+        for provider in ("postgres", "mysql"):
+            generator = self.load_generator(provider)
+            generator.CFG["overlay"] = root
+            sql = generator.released_rows()
+            for service in ("openai-codex", "openai", "anthropic", "claude-subscription", "gemini", "github", "bitbucket", "antigravity"):
+                self.assertIn(f"'{service}'", sql)
 
 
 if __name__ == "__main__":

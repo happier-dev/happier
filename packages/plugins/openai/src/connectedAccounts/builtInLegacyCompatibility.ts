@@ -28,5 +28,6 @@ export const BUNDLED_LEGACY_CONNECTED_ACCOUNT_COMPATIBILITY = Object.freeze([
     exactV0_2_1ReaderQuotaProjection: true,
     defaultAuthenticationModeId: 'api-key',
     authenticationModeByCredentialKind: { token: 'api-key' },
+    unsupportedAuthenticationModeByCredentialKind: { oauth: 'legacy-oauth-unsupported' },
   },
 ] as const);

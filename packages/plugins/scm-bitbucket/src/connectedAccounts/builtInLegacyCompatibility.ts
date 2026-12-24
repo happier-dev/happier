@@ -12,5 +12,6 @@ export const BUNDLED_LEGACY_CONNECTED_ACCOUNT_COMPATIBILITY = Object.freeze([
     exactV0_2_1ReaderQuotaProjection: false,
     defaultAuthenticationModeId: 'manual',
     authenticationModeByCredentialKind: { token: 'manual' },
+    unsupportedAuthenticationModeByCredentialKind: { oauth: 'legacy-oauth-unsupported' },
   },
 ] as const);

@@ -310,7 +310,7 @@ jobs:
       - name: Run Session System Record preview upgrade contract (MySQL)
         run: node packages/tests/scripts/run-extended-db-docker.mjs --db mysql --mode session-system-record-upgrade
 
-      - name: Run Voice identity rolling-upgrade contract (MySQL)
+      - name: Run released Voice identity upgrade contract (MySQL)
         env:
           HAPPIER_DB_PROVIDER: mysql
           DATABASE_URL: mysql://root:happier@127.0.0.1:${{ job.services.mysql.ports[3306] }}/happier
@@ -321,7 +321,6 @@ jobs:
       - name: Migrate (MySQL)
         env:
           DATABASE_URL: mysql://root:happier@127.0.0.1:${{ job.services.mysql.ports[3306] }}/happier
-          HAPPIER_DB_MIGRATION_APPROVAL: 20260729102000_add_voice_conversation_grant_provenance
         run: pnpm --dir apps/server run migrate:mysql:deploy
 
       - name: Run db contract suite (MySQL)

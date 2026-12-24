@@ -5,9 +5,9 @@ usage: inventory.py <prisma-root-of-ref> <prisma-root-of-tag> <out-dir>
 Both roots are extracted `apps/server/prisma` trees (git archive). Writes, per provider:
   sets-<p>.txt   0.3-only migration names (and the released count)
   data-<p>.tsv   every 0.3-only migration with a data statement, with a static verdict:
-                 KEEP  touches rows that exist after a 0.2.28 upgrade (a 0.2 table, or a 0.3
+                 KEEP  touches rows that exist after an upgrade from the 0.2 baseline (a 0.2 table, or a 0.3
                        table already populated from 0.2 rows by an earlier KEEP step), or seeds rows
-                 DROP  only touches 0.3 tables that are empty on a 0.2.28 upgrade
+                 DROP  only touches 0.3 tables that are empty on an upgrade from the 0.2 baseline
 The verdict is static; the dry run's data comparison is the empirical check.
 """
 import os, re, sys

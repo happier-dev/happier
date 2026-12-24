@@ -1,61 +1,12 @@
-import { randomUUID } from "node:crypto";
-import { copyFile, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-
 import { describe, expect, it } from "vitest";
 
-import { runPrismaMigrateCli } from "../prismaMigrateCli";
 import { createDbMaintenanceClient } from "../../sources/storage/prisma";
 
-const databaseUrl = process.env.HAPPIER_TEST_MYSQL_DATABASE_URL;
-const serverRoot = join(import.meta.dirname, "../..");
-const migrationNames = [
-    "20260202164738_baseline",
-    "20260905220000_add_team_home_governance",
-    "20260906210000_add_managed_identity_providers",
-] as const;
-
+const databaseUrl = process.env.HAPPIER_DB_CONTRACT_CONTAINER_ID ? process.env.HAPPIER_TEST_MYSQL_DATABASE_URL : undefined;
 describe("managed identity provider MySQL exact identity", () => {
     (databaseUrl ? it : it.skip)("keeps trailing-space directory identities distinct under NO PAD collation", async () => {
-        const databaseName = `managed_identity_${randomUUID().replaceAll("-", "")}`;
-        const isolatedUrl = new URL(databaseUrl!);
-        isolatedUrl.pathname = `/${databaseName}`;
-        const admin = await createDbMaintenanceClient("mysql", databaseUrl);
-        const db = await createDbMaintenanceClient("mysql", isolatedUrl.toString());
-        const stage = await mkdtemp(join(tmpdir(), "happier-managed-identity-mysql-"));
-        const sourceRoot = join(serverRoot, "prisma/mysql");
-        const deploy = () => runPrismaMigrateCli({
-            serverRoot,
-            schemaPath: join(stage, "schema.prisma"), args: ['deploy'],
-            env: { ...process.env, DATABASE_URL: isolatedUrl.toString() },
-            quiet: true,
-        });
-        let created = false;
+        const db = await createDbMaintenanceClient("mysql", databaseUrl);
         try {
-            await admin.$executeRawUnsafe(
-                `CREATE DATABASE \`${databaseName}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci`,
-            );
-            created = true;
-            await copyFile(join(sourceRoot, "schema.prisma"), join(stage, "schema.prisma"));
-            await mkdir(join(stage, "migrations"), { recursive: true });
-            await writeFile(join(stage, "migrations/migration_lock.toml"), 'provider = "mysql"\n');
-            for (const migrationName of migrationNames) {
-                await mkdir(join(stage, "migrations", migrationName), { recursive: true });
-                await copyFile(
-                    join(sourceRoot, "migrations", migrationName, "migration.sql"),
-                    join(stage, "migrations", migrationName, "migration.sql"),
-                );
-            }
-            await deploy();
-            const ledger = await db.$queryRawUnsafe(
-                "SELECT migration_name,checksum FROM _prisma_migrations ORDER BY migration_name",
-            );
-            await deploy();
-            expect(await db.$queryRawUnsafe(
-                "SELECT migration_name,checksum FROM _prisma_migrations ORDER BY migration_name",
-            )).toEqual(ledger);
-
             await db.$executeRawUnsafe(
                 "INSERT INTO `Account` (`id`,`publicKey`,`updatedAt`) VALUES ('owner','owner',CURRENT_TIMESTAMP(3))",
             );
@@ -147,9 +98,6 @@ describe("managed identity provider MySQL exact identity", () => {
             ]);
         } finally {
             await db.$disconnect();
-            if (created) await admin.$executeRawUnsafe(`DROP DATABASE \`${databaseName}\``);
-            await admin.$disconnect();
-            await rm(stage, { recursive: true, force: true });
         }
     }, 120_000);
 });

@@ -522,13 +522,6 @@ async function prepareServerLightDataDir(params: {
         ...(params.dbProvider === 'postgres' || params.dbProvider === 'mysql'
           ? { DATABASE_URL: params.databaseUrlForExternalProvider }
           : {}),
-        ...(params.dbProvider === 'mysql'
-          ? {
-              // The Docker/E2E database is isolated and has no predecessor writers.
-              HAPPIER_DB_MIGRATION_APPROVAL:
-                '20260729102000_add_voice_conversation_grant_provenance',
-            }
-          : {}),
       },
       stdoutPath: resolve(params.testDir, 'server.migrate.stdout.log'),
       stderrPath: resolve(params.testDir, 'server.migrate.stderr.log'),

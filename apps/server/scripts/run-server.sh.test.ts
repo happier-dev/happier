@@ -370,6 +370,25 @@ esac
     expect((await readLogLines(logPath)).filter((line) => line.startsWith('MIGRATE '))).toHaveLength(1);
   });
 
+  it('allows the packaged migration Job to recover forward through the image entrypoint', async () => {
+    const migrator = join(binDir, 'happier-server-migrate');
+    await writeFile(migrator, [
+      '#!/bin/sh',
+      'test "$HAPPIER_UPDATER_FORWARD_RECOVERY_CAPABILITY" = personal-home-update-record-v1',
+    ].join('\n'), { mode: 0o755 });
+    const res = spawnSync('sh', [getScriptPath(), migrator], {
+      env: {
+        ...process.env,
+        HAPPIER_UPDATER_FORWARD_RECOVERY_CAPABILITY: '',
+        HAPPIER_DB_PROVIDER: 'postgres',
+        RUN_MIGRATIONS: '0',
+      },
+      encoding: 'utf8',
+    });
+
+    expect(res.status, res.stderr).toBe(0);
+  });
+
   it('uses the shared migration opt-out for packaged runtimes', async () => {
     const serverPath = await writeFakePackagedRuntime({ dir: tmpDir, logPath });
     const res = spawnSync('sh', [getScriptPath(), serverPath], {

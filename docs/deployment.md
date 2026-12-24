@@ -6780,9 +6780,9 @@ Key notes:
 - The image includes FFmpeg and Python for media processing.
 - In development source, `server`, `server-worker`, and `server-stress` share the existing production dependency projection. Redis validation tools stay development-only; generated Prisma clients and native runtime dependencies remain in the images.
 - The server entrypoint (`apps/server/scripts/run-server.sh`) runs `prisma migrate deploy` on startup by default (set `RUN_MIGRATIONS=0` to disable). On Postgres, it retries on advisory-lock contention.
-- Health-managed Postgres deployments use one pre-deploy Job running the prebuilt image's `/opt/happier/server/happier-server-migrate`, then start API and worker replicas with `RUN_MIGRATIONS=0`. The Job is independent of API probe deadlines. Source-built images use their provider migration script. Development 0.3 irreversible-migration admission remains owned by `apps/server/sources/app/runtime/updaterMigrationAdmission.ts`; a Kubernetes Job must not fabricate its updater capability or bypass refusal.
+- Health-managed Postgres deployments use one pre-deploy Job running the prebuilt image's `/opt/happier/server/happier-server-migrate` through the image entrypoint with `RUN_MIGRATIONS=0`. The entrypoint supplies the image's forward-recovery capability. Stop all 0.2 API and worker processes before the Job and start their 0.3 replacements with `RUN_MIGRATIONS=0` after it completes. The Job is independent of API probe deadlines. Source-built images use their provider migration script. Managed Home migration admission remains owned by `apps/server/sources/app/runtime/updaterMigrationAdmission.ts`.
 - Before a MySQL deployment first applies
-  `20260729102000_add_voice_conversation_grant_provenance`, follow the
+  `20261220000100_v03_consolidated`, follow the
   maintenance-window, old-writer drain, trigger-authority/configuration, and
   definer-lifetime preflight in `docs/release-process.md`. The MySQL migration
   command fails closed unless that pending transition has exact operator

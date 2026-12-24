@@ -1133,9 +1133,7 @@ Replay reads only demanded Machine keys; an any-Machine subscription consumes
 future native pushes without scanning Machine inventory.
 Both presence setup Actions accept an omitted `machineId` for any visible Machine;
 only exact-Machine setup reads and captures that Machine's retained revision.
-The source stack database owner must deploy the append-only
-`20261102101034_add_machine_presence_transitions` migration before loading the
-producer and catalog. The retained pair does not recover overwritten cycles
+The source stack database owner must deploy the 0.3 server schema before loading the producer and catalog. The retained pair does not recover overwritten cycles
 or promise durable delivery while the keyholding client is absent.
 Backup failure/missed
 production remains with P45.
@@ -1205,13 +1203,8 @@ store is introduced. The endpoint retains the exact saved `checkId` (up to
 2,000 characters); its existing source uniqueness index uses the endpoint
 owner’s `checkIdDigest`, avoiding MySQL key-width and PostgreSQL B-tree limits.
 The digest is an index operand, not a public identity or authorization proof.
-The append-only `20261101151500_plugin_webhook_check_identity` migration adds
-the digest nullable, backfills existing identities, then replaces the index and
-requires the digest. PostgreSQL uses its built-in SHA-256 with JSON string
-encoding; MySQL uses SHA2 with JSON_QUOTE. SQLite uses the existing canonical
-migration preparation hook and `createPluginWebhookCheckIdDigestV1`, shared
-with the endpoint owner. Deploy through the canonical migration runner before
-loading the matching generated client. Historical migrations remain unchanged.
+The 0.3 schema requires the digest and uses it in the source uniqueness index.
+Deploy through the canonical migration runner before loading the matching generated client.
 Loaded UI and actual MySQL engine checks remain unverified.
 
 ## Finite HTTP metadata (0.3 development source)

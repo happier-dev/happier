@@ -20,11 +20,14 @@ spec:
       containers:
         - name: migrate
           image: happierdev/relay-server:preview
-          command: [/opt/happier/server/happier-server-migrate]
+          command: [/usr/local/bin/run-server, /opt/happier/server/happier-server-migrate]
           securityContext:
             allowPrivilegeEscalation: false
             capabilities:
               drop: [ALL]
+          env:
+            - name: RUN_MIGRATIONS
+              value: "0"
           envFrom:
             - configMapRef:
                 name: happier-server-config

@@ -5,17 +5,18 @@ import { describe, expect, it, vi } from "vitest";
 
 import {
     MYSQL_TRIGGER_MIGRATIONS,
-    MYSQL_VOICE_GRANT_PROVENANCE_MIGRATION,
     runMysqlMigrationDeploy,
     type MysqlMigrationAdmissionDatabase,
 } from "./migrate.mysql.deploy";
+import { mysqlMigrationStoppedNotice } from "../sources/app/runtime/updaterMigrationAdmission";
 
 type QueryResult = ReadonlyArray<Record<string, unknown>>;
 
-function createDatabase(results: QueryResult[]): MysqlMigrationAdmissionDatabase & {
+function createDatabase(results: QueryResult[], version = "8.0.17"): MysqlMigrationAdmissionDatabase & {
     query: ReturnType<typeof vi.fn>;
 } {
-    const query = vi.fn(async (_sql: string, ..._values: unknown[]) => {
+    const query = vi.fn(async (sql: string, ..._values: unknown[]) => {
+        if (sql.includes("VERSION()")) return [{ version }];
         const next = results.shift();
         if (!next) throw new Error("Unexpected query");
         return next;
@@ -42,7 +43,7 @@ const capableIdentityQueries: QueryResult[] = [
     }],
     [{
         "Grants for migrator@%":
-            "GRANT SELECT, UPDATE, ALTER, TRIGGER ON `happier`.* TO `migrator`@`%`",
+            "GRANT SELECT, TRIGGER ON `happier`.* TO `migrator`@`%`",
     }],
 ];
 
@@ -74,7 +75,7 @@ describe("MySQL migration deploy admission", () => {
             })
             .map(({ migrationName, triggers }) => ({
                 migrationName,
-                triggers: triggers.filter((name) => currentDefinitions.get(name) === migrationName),
+                triggers: [...new Set(triggers)].filter((name) => currentDefinitions.get(name) === migrationName),
             }));
         const catalogTriggers = MYSQL_TRIGGER_MIGRATIONS
             .map(({ migrationName, triggers }) => ({
@@ -86,18 +87,26 @@ describe("MySQL migration deploy admission", () => {
         expect(catalogTriggers).toEqual(migrationTriggers);
     });
 
+    it("refuses MySQL 8.0.16 before deploying any migration", async () => {
+        const database = createDatabase([[{ table_count: 1n }], appliedMigrationRows()], "8.0.16");
+        const deploy = vi.fn(async () => {});
+
+        await expect(runMysqlMigrationDeploy({ database, deploy })).rejects.toThrow(/MySQL 8\.0\.17/);
+        expect(deploy).not.toHaveBeenCalled();
+    });
+
     it("skips trigger admission after every trigger migration is already applied", async () => {
         const database = createDatabase([[{ table_count: 1n }], appliedMigrationRows()]);
         const deploy = vi.fn(async () => {});
 
-        await runMysqlMigrationDeploy({ database, env: {}, deploy });
+        await runMysqlMigrationDeploy({ database, deploy });
 
         expect(deploy).toHaveBeenCalledOnce();
-        expect(database.query).toHaveBeenCalledTimes(2);
+        expect(database.query).toHaveBeenCalledTimes(3);
     });
 
     it("requires trigger authority before deploying a pending generic Follow source migration", async () => {
-        const pendingMigration = "20261024200000_execution_run_follow_machine_source";
+        const pendingMigration = "20261220000200_v03_consolidated_contract";
         const database = createDatabase([
             [{ table_count: 1n }],
             appliedMigrationRows().filter((row) => row.migration_name !== pendingMigration),
@@ -106,36 +115,33 @@ describe("MySQL migration deploy admission", () => {
         ]);
         const deploy = vi.fn(async () => {});
 
-        await expect(runMysqlMigrationDeploy({ database, env: {}, deploy }))
+        await expect(runMysqlMigrationDeploy({ database, deploy }))
             .rejects.toThrow("TRIGGER on AccountSessionFollow");
 
         expect(deploy).not.toHaveBeenCalled();
     });
 
-    it("preserves the one-time Voice operator admission when its migration is pending", async () => {
-        const database = createDatabase([...pendingMigrationQueries]);
-        const deploy = vi.fn(async () => {});
-
-        await expect(runMysqlMigrationDeploy({ database, env: {}, deploy })).rejects.toThrow(
-            `HAPPIER_DB_MIGRATION_APPROVAL=${MYSQL_VOICE_GRANT_PROVENANCE_MIGRATION}`,
-        );
-
-        expect(deploy).not.toHaveBeenCalled();
+    it("says how to go on when the upgrade stops before it finished", async () => {
+        const database = createDatabase([[{ table_count: 1n }], appliedMigrationRows()]);
+        const report = vi.spyOn(console, "error").mockImplementation(() => {});
+        try {
+            await expect(runMysqlMigrationDeploy({ database, deploy: async () => { throw new Error("stopped"); } })).rejects.toThrow("stopped");
+            expect(report).toHaveBeenCalledWith(mysqlMigrationStoppedNotice);
+        } finally {
+            report.mockRestore();
+        }
     });
 
     it("fails before Prisma when any trigger migration ledger record is unfinished", async () => {
-        const laterMigration = MYSQL_TRIGGER_MIGRATIONS[1]!.migrationName;
+        const migration = MYSQL_TRIGGER_MIGRATIONS[0]!.migrationName;
         const database = createDatabase([
             [{ table_count: 1n }],
-            [
-                ...appliedMigrationRows([MYSQL_VOICE_GRANT_PROVENANCE_MIGRATION]),
-                { migration_name: laterMigration, finished_at: null, rolled_back_at: null },
-            ],
+            [{ migration_name: migration, finished_at: null, rolled_back_at: null }],
         ]);
         const deploy = vi.fn(async () => {});
 
-        await expect(runMysqlMigrationDeploy({ database, env: {}, deploy }))
-            .rejects.toThrow(`${laterMigration} has an unfinished failed Prisma record`);
+        await expect(runMysqlMigrationDeploy({ database, deploy }))
+            .rejects.toThrow(`${migration} has an unfinished failed Prisma record`);
 
         expect(deploy).not.toHaveBeenCalled();
     });
@@ -151,14 +157,13 @@ describe("MySQL migration deploy admission", () => {
             }],
             [{
                 "Grants for migrator@%":
-                    "GRANT SELECT, UPDATE, ALTER, TRIGGER ON `happier`.* TO `migrator`@`%`",
+                    "GRANT SELECT, TRIGGER ON `happier`.* TO `migrator`@`%`",
             }],
         ]);
         const deploy = vi.fn(async () => {});
 
         await expect(runMysqlMigrationDeploy({
             database,
-            env: { HAPPIER_DB_MIGRATION_APPROVAL: MYSQL_VOICE_GRANT_PROVENANCE_MIGRATION },
             deploy,
         })).rejects.toThrow("log_bin_trust_function_creators");
 
@@ -182,7 +187,6 @@ describe("MySQL migration deploy admission", () => {
 
         await runMysqlMigrationDeploy({
             database,
-            env: { HAPPIER_DB_MIGRATION_APPROVAL: MYSQL_VOICE_GRANT_PROVENANCE_MIGRATION },
             deploy,
         });
 
@@ -191,8 +195,7 @@ describe("MySQL migration deploy admission", () => {
 
     it("checks table-scoped TRIGGER authority for every pending trigger migration", async () => {
         const database = createDatabase([
-            [{ table_count: 1n }],
-            appliedMigrationRows([MYSQL_VOICE_GRANT_PROVENANCE_MIGRATION]),
+            ...pendingMigrationQueries,
             [{
                 database_name: "happier",
                 current_user_name: "migrator@%",
@@ -206,73 +209,10 @@ describe("MySQL migration deploy admission", () => {
         ]);
         const deploy = vi.fn(async () => {});
 
-        await expect(runMysqlMigrationDeploy({ database, env: {}, deploy }))
+        await expect(runMysqlMigrationDeploy({ database, deploy }))
             .rejects.toThrow("TRIGGER on SessionFollowEdge");
 
         expect(deploy).not.toHaveBeenCalled();
-    });
-
-    it("still checks Voice UPDATE authority when the Voice trigger migration is pending", async () => {
-        const database = createDatabase([
-            ...pendingMigrationQueries,
-            [{
-                database_name: "happier",
-                current_user_name: "migrator@%",
-                log_bin_value: 0n,
-                trust_value: 0n,
-            }],
-            [{
-                "Grants for migrator@%":
-                    "GRANT SELECT, ALTER, TRIGGER ON `happier`.* TO `migrator`@`%`",
-            }],
-        ]);
-        const deploy = vi.fn(async () => {});
-
-        await expect(runMysqlMigrationDeploy({
-            database,
-            env: { HAPPIER_DB_MIGRATION_APPROVAL: MYSQL_VOICE_GRANT_PROVENANCE_MIGRATION },
-            deploy,
-        })).rejects.toThrow("UPDATE on VoiceConversation");
-
-        expect(deploy).not.toHaveBeenCalled();
-    });
-
-    it("admits later trigger migrations without inventing another operator approval", async () => {
-        const laterMigrations = MYSQL_TRIGGER_MIGRATIONS.slice(1);
-        const database = createDatabase([
-            [{ table_count: 1n }],
-            appliedMigrationRows([MYSQL_VOICE_GRANT_PROVENANCE_MIGRATION]),
-            ...capableIdentityQueries,
-            appliedMigrationRows(),
-            triggerRows(laterMigrations.flatMap(({ triggers }) => triggers)),
-        ]);
-        const deploy = vi.fn(async () => {});
-
-        await runMysqlMigrationDeploy({ database, env: {}, deploy });
-
-        expect(deploy).toHaveBeenCalledOnce();
-        expect(database.query).toHaveBeenCalledTimes(6);
-    });
-
-    it("settles a pending historical migration whose temporary triggers have been replaced", async () => {
-        const historicalMigration = "20261018213000_merge_manager_follow_relation";
-        const database = createDatabase([
-            [{ table_count: 1n }],
-            appliedMigrationRows().filter((row) => row.migration_name !== historicalMigration),
-            ...capableIdentityQueries,
-            appliedMigrationRows(),
-        ]);
-        const query = database.query.getMockImplementation()!;
-        database.query.mockImplementation(async (sql: string) => {
-            // MySQL rejects an empty IN list at the persistent-database boundary.
-            if (/\bIN\s*\(\s*\)/u.test(sql)) throw new Error("MySQL syntax error: empty IN list");
-            return query(sql);
-        });
-        const deploy = vi.fn(async () => {});
-
-        await expect(runMysqlMigrationDeploy({ database, env: {}, deploy })).resolves.toBeUndefined();
-
-        expect(deploy).toHaveBeenCalledOnce();
     });
 
     it("deploys only after admission and verifies every pending migration and trigger", async () => {
@@ -286,28 +226,25 @@ describe("MySQL migration deploy admission", () => {
 
         await runMysqlMigrationDeploy({
             database,
-            env: { HAPPIER_DB_MIGRATION_APPROVAL: MYSQL_VOICE_GRANT_PROVENANCE_MIGRATION },
             deploy,
         });
 
         expect(deploy).toHaveBeenCalledOnce();
-        expect(database.query).toHaveBeenCalledTimes(6);
+        expect(database.query).toHaveBeenCalledTimes(7);
     });
 
-    it("fails closed when Prisma returns without any expected later trigger", async () => {
-        const laterMigrations = MYSQL_TRIGGER_MIGRATIONS.slice(1);
-        const expectedTriggers = laterMigrations.flatMap(({ triggers }) => triggers);
+    it("fails closed when Prisma returns without an expected trigger", async () => {
+        const expectedTriggers = MYSQL_TRIGGER_MIGRATIONS.flatMap(({ triggers }) => triggers);
         const missingTrigger = expectedTriggers.at(-1)!;
         const database = createDatabase([
-            [{ table_count: 1n }],
-            appliedMigrationRows([MYSQL_VOICE_GRANT_PROVENANCE_MIGRATION]),
+            ...pendingMigrationQueries,
             ...capableIdentityQueries,
             appliedMigrationRows(),
             triggerRows(expectedTriggers.slice(0, -1)),
         ]);
         const deploy = vi.fn(async () => {});
 
-        await expect(runMysqlMigrationDeploy({ database, env: {}, deploy }))
+        await expect(runMysqlMigrationDeploy({ database, deploy }))
             .rejects.toThrow(missingTrigger.name);
 
         expect(deploy).toHaveBeenCalledOnce();

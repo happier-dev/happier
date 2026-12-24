@@ -18,7 +18,7 @@ test('server capture admits committed migration bytes and reports untracked and 
   const root = 'apps/server/prisma/migrations';
   const committed = '20261208000000_committed';
   const modified = '20261208000001_modified';
-  const untracked = '20261208144500_automation_session_lifecycle_u2_events';
+  const untracked = '20261208144500_uncommitted_fixture';
   for (const name of [committed, modified]) {
     await mkdir(join(repoDir, root, name), { recursive: true });
     await writeFile(join(repoDir, root, name, 'migration.sql'), 'SELECT 1;\n');

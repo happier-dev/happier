@@ -8,10 +8,10 @@ import { openEncryptedDataKeyEnvelopeV1, sealEncryptedDataKeyEnvelopeV1 } from '
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, decodePlainArtifactStoredContent, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { decryptWithDataKey, encryptWithDataKey } from '../../../cli/src/api/encryption';
 
-import { PLUGIN_COLLECTION_USAGE_EXPAND_MIGRATION } from '../../sources/app/plugins/data/collections/usageTotalsMigrationDeployment';
+import { createQualifiedConnectedAccountGroupDigest, createQualifiedConnectedAccountIdentityDigest } from '../../sources/app/api/routes/connect/qualifiedConnectedAccounts/identity';
 import { createDbMaintenanceClient, type PrismaClientType } from '../../sources/storage/prisma';
 import { runPostgresMigrationDeploy } from '../migrate.full.deploy';
-import { MYSQL_VOICE_GRANT_PROVENANCE_MIGRATION, runMysqlMigrationDeployMain } from '../migrate.mysql.deploy';
+import { runMysqlMigrationDeployMain } from '../migrate.mysql.deploy';
 import { runSqliteMigrationDeploy } from '../migrate.sqlite.deploy';
 import { applySqliteMigrations } from '../prismaMigrations';
 import { runPrismaMigrateCli } from '../prismaMigrateCli';
@@ -46,8 +46,12 @@ async function proveUpgrade(provider: Provider, client: PrismaClientType, deploy
     const account = quote('Account');
     const session = quote('Session');
     const columns = (...names: string[]) => names.map(quote).join(', ');
-    await client.$executeRawUnsafe(`INSERT INTO ${account} (${columns('id', 'publicKey', 'updatedAt')})
-        VALUES ('released-owner', 'released-public-key', CURRENT_TIMESTAMP)`);
+    await client.$executeRawUnsafe(`INSERT INTO ${account} (${columns('id', 'publicKey', 'username', 'firstName', 'lastName', 'updatedAt')})
+        VALUES ('released-owner', 'released-public-key', 'release_owner', '  Ada ', ' Lovelace  ', CURRENT_TIMESTAMP),
+        ('released-empty', 'released-empty-key', NULL, NULL, NULL, CURRENT_TIMESTAMP),
+        ('released-underscore', 'released-underscore-key', 'Old_Name', NULL, NULL, CURRENT_TIMESTAMP),
+        ('released-hyphen', 'released-hyphen-key', 'old-name', NULL, NULL, CURRENT_TIMESTAMP),
+        ('released-reserved', 'released-reserved-key', 'admin', NULL, NULL, CURRENT_TIMESTAMP)`);
     await client.$executeRawUnsafe(`INSERT INTO ${session} (${columns('id', 'accountId', 'tag', 'metadata', 'updatedAt')})
         VALUES ('released-session', 'released-owner', 'released-tag', 'released-metadata', CURRENT_TIMESTAMP)`);
     await client.$executeRawUnsafe(`INSERT INTO ${quote('SessionSystemRecord')}
@@ -62,6 +66,52 @@ async function proveUpgrade(provider: Provider, client: PrismaClientType, deploy
     await client.$executeRawUnsafe(`INSERT INTO ${quote('AccountPushToken')}
         (${columns('id', 'accountId', 'token', 'androidActionPresentationV1', 'updatedAt')})
         VALUES ('released-push-token', 'released-owner', 'test-push-token', TRUE, CURRENT_TIMESTAMP)`);
+    const token = provider === 'postgres' ? "decode('01', 'hex')" : "X'01'";
+    await client.$executeRawUnsafe(`INSERT INTO ${quote('ServiceAccountToken')}
+        (${columns('id', 'accountId', 'vendor', 'profileId', 'token', 'metadata', 'updatedAt')})
+        VALUES ('released-credential', 'released-owner', 'openai-codex', 'work', ${token}, '{"v":2,"kind":"oauth"}', CURRENT_TIMESTAMP)`);
+    await client.$executeRawUnsafe(`INSERT INTO ${quote('ConnectedServiceAuthGroup')}
+        (${columns('id', 'accountId', 'vendor', 'groupId', 'policyJson', 'activeProfileId', 'updatedAt')})
+        VALUES ('released-group', 'released-owner', 'openai-codex', 'primary', '{}', 'work', CURRENT_TIMESTAMP)`);
+    await client.$executeRawUnsafe(`INSERT INTO ${quote('ConnectedServiceAuthGroupMember')}
+        (${columns('id', 'groupDbId', 'accountId', 'vendor', 'groupId', 'profileId', 'updatedAt')})
+        VALUES ('released-member', 'released-group', 'released-owner', 'openai-codex', 'primary', 'work', CURRENT_TIMESTAMP)`);
+    await client.$executeRawUnsafe(`INSERT INTO ${quote('ServiceAccountToken')}
+        (${columns('id', 'accountId', 'vendor', 'profileId', 'token', 'metadata', 'updatedAt')})
+        VALUES ('released-antigravity', 'released-owner', 'antigravity', 'work', ${token}, '{"v":2,"kind":"oauth"}', CURRENT_TIMESTAMP),
+        ('released-openai', 'released-owner', 'openai', 'work', ${token}, '{"v":2,"kind":"oauth"}', CURRENT_TIMESTAMP)`);
+    await client.$executeRawUnsafe(`INSERT INTO ${quote('ConnectedServiceAuthGroup')}
+        (${columns('id', 'accountId', 'vendor', 'groupId', 'policyJson', 'activeProfileId', 'updatedAt')})
+        VALUES ('released-cleared-group', 'released-owner', 'openai', 'primary', '{}', 'removed', CURRENT_TIMESTAMP)`);
+    // Sign-in state, plan and computer of a Home that has been in use.
+    await client.$executeRawUnsafe(`UPDATE ${account} SET ${quote('signInEpoch')} = 3, ${quote('plan')} = 'pro', ${quote('planSource')} = 'manual',
+        ${quote('planEndsAt')} = '2030-01-01 00:00:00' WHERE ${quote('id')} = 'released-owner'`);
+    await client.$executeRawUnsafe(`UPDATE ${account} SET ${quote('plan')} = 'pro', ${quote('planSource')} = 'polar' WHERE ${quote('id')} = 'released-hyphen'`);
+    await client.$executeRawUnsafe(`INSERT INTO ${quote('Machine')} (${columns('id', 'accountId', 'metadata', 'updatedAt')})
+        VALUES ('released-machine', 'released-owner', '{}', CURRENT_TIMESTAMP)`);
+    await client.$executeRawUnsafe(`INSERT INTO ${quote('TerminalAuthRequest')} (${columns('id', 'publicKey', 'response', 'responseAccountId', 'updatedAt')})
+        VALUES ('released-open', 'terminal-open', NULL, NULL, CURRENT_TIMESTAMP),
+        ('released-answered', 'terminal-answered', 'answer', 'released-owner', CURRENT_TIMESTAMP)`);
+    await client.$executeRawUnsafe(`INSERT INTO ${quote('AccountAuthRequest')} (${columns('id', 'publicKey', 'response', 'responseAccountId', 'updatedAt')})
+        VALUES ('released-answered', 'account-answered', 'answer', 'released-owner', CURRENT_TIMESTAMP)`);
+    await client.$executeRawUnsafe(`INSERT INTO ${quote('AuthPairingSession')} (${columns('id', 'accountId', 'secretHash', 'expiresAt', 'updatedAt')})
+        VALUES ('released-pairing', 'released-owner', 'hash', '2030-01-01 00:00:00', CURRENT_TIMESTAMP)`);
+    await client.$executeRawUnsafe(`INSERT INTO ${session} (${columns('id', 'accountId', 'tag', 'metadata', 'cloudCopyLeftAt', 'updatedAt')})
+        VALUES ('released-linked', 'released-owner', 'direct:v1:linked', '{}', NULL, CURRENT_TIMESTAMP),
+        ('released-left', 'released-owner', 'left', '{}', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`);
+    const key = (hex: string) => provider === 'postgres' ? `decode('${hex}', 'hex')` : `X'${hex}'`;
+    await client.$executeRawUnsafe(`UPDATE ${session} SET ${quote('dataEncryptionKey')} = ${key('0a')} WHERE ${quote('id')} = 'released-session'`);
+    await client.$executeRawUnsafe(`INSERT INTO ${quote('SessionShare')}
+        (${columns('id', 'sessionId', 'sharedByUserId', 'sharedWithUserId', 'encryptedDataKey', 'updatedAt')})
+        VALUES ('released-share-back', 'released-session', 'released-hyphen', 'released-owner', ${key('0b')}, CURRENT_TIMESTAMP),
+        ('released-share', 'released-session', 'released-owner', 'released-hyphen', ${key('0c')}, CURRENT_TIMESTAMP)`);
+    await client.$executeRawUnsafe(`INSERT INTO ${quote('Automation')}
+        (${columns('id', 'accountId', 'name', 'scheduleKind', 'everyMs', 'targetType', 'templateCiphertext', 'nextRunAt', 'updatedAt')})
+        VALUES ('released-automation', 'released-owner', 'Nightly', 'interval', 3600000, 'new_session', '{}', '2026-08-27 10:00:00', CURRENT_TIMESTAMP)`);
+    await client.$executeRawUnsafe(`INSERT INTO ${quote('AutomationRun')}
+        (${columns('id', 'automationId', 'accountId', 'state', 'scheduledAt', 'dueAt', 'startedAt', 'updatedAt')})
+        VALUES ('released-begun', 'released-automation', 'released-owner', 'running', '2026-08-27 09:00:00', '2026-08-27 10:00:00', '2026-08-27 10:00:00', CURRENT_TIMESTAMP),
+        ('released-waiting', 'released-automation', 'released-owner', 'claimed', '2026-08-27 09:00:00', '2026-08-27 11:00:00', NULL, CURRENT_TIMESTAMP)`);
     const readLedger = () => client.$queryRawUnsafe<{ migration_name: string; checksum: string }[]>(
         'SELECT migration_name, checksum FROM _prisma_migrations WHERE finished_at IS NOT NULL AND rolled_back_at IS NULL ORDER BY migration_name',
     );
@@ -74,8 +124,9 @@ async function proveUpgrade(provider: Provider, client: PrismaClientType, deploy
     expect(upgradedLedger.map(row => row.migration_name)).toEqual(await listMigrations(provider));
     expect(upgradedLedger.filter(row => Object.hasOwn(released.providers[provider], row.migration_name))).toEqual(originalLedger);
     expect(await client.account.findUniqueOrThrow({ where: { id: 'released-owner' }, select: {
-        publicKey: true, pluginCollectionRows: true, legacySignInsRevoked: true,
-    } })).toEqual({ publicKey: 'released-public-key', pluginCollectionRows: 0n, legacySignInsRevoked: false });
+        publicKey: true, pluginCollectionRows: true, legacySignInsRevoked: true, username: true, firstName: true, lastName: true, name: true,
+    } })).toEqual({ publicKey: 'released-public-key', pluginCollectionRows: 0n, legacySignInsRevoked: false,
+        username: 'release_owner', firstName: '  Ada ', lastName: ' Lovelace  ', name: 'Ada Lovelace' });
     expect(await client.session.findUniqueOrThrow({ where: { id: 'released-session' }, select: {
         accountId: true, metadata: true,
     } })).toEqual({ accountId: 'released-owner', metadata: 'released-metadata' });
@@ -91,8 +142,58 @@ async function proveUpgrade(provider: Provider, client: PrismaClientType, deploy
     expect(await client.$queryRawUnsafe(`SELECT ${columns('accountId', 'token')}
         FROM ${quote('AccountPushToken')} WHERE ${quote('id')} = 'released-push-token' AND ${quote('androidActionPresentationV1')} = TRUE`))
         .toEqual([{ accountId: 'released-owner', token: 'test-push-token' }]);
+    const codex = { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
+    const credentialIdentity = createQualifiedConnectedAccountIdentityDigest({ service: codex, accountId: 'work' });
+    const credential = await client.serviceAccountToken.findUniqueOrThrow({ where: { id: 'released-credential' } });
+    expect(credential).toMatchObject({ servicePluginId: codex.pluginId, serviceLocalId: codex.localId, connectedAccountId: 'work',
+        qualifiedIdentityDigest: credentialIdentity, authenticationModeId: 'oauth' });
+    expect(Buffer.from(credential.token).toString('hex')).toBe('01');
+    expect(await client.connectedServiceAuthGroupMember.findUniqueOrThrow({ where: { id: 'released-member' } })).toMatchObject({
+        groupDbId: 'released-group', credentialId: 'released-credential', qualifiedIdentityDigest: credentialIdentity,
+        qualifiedGroupDigest: createQualifiedConnectedAccountGroupDigest({ service: codex, groupId: 'primary' }),
+    });
+    expect(await client.serviceAccountToken.findMany({ where: { id: { in: ['released-antigravity', 'released-openai'] } }, orderBy: { id: 'asc' },
+        select: { servicePluginId: true, authenticationModeId: true } })).toEqual([
+        { servicePluginId: 'happier.agent.antigravity', authenticationModeId: 'oauth-personal' },
+        { servicePluginId: 'happier.voice.openai', authenticationModeId: 'legacy-oauth-unsupported' },
+    ]);
+    expect((await client.connectedServiceAuthGroup.findUniqueOrThrow({ where: { id: 'released-cleared-group' } })).activeConnectedAccountId).toBeNull();
+    // The sign-in state after the upgrade.
+    expect((await client.account.findMany({ orderBy: { id: 'asc' }, select: { tokenEpoch: true } })).map(row => row.tokenEpoch)).toEqual([0, 0, 3, 0, 0]);
+    expect(await client.terminalAuthRequest.count()).toBe(0);
+    expect(await client.accountAuthRequest.count()).toBe(0);
+    expect(await client.authPairingSession.count()).toBe(0);
+    expect(await client.machine.findUniqueOrThrow({ where: { id: 'released-machine' }, select: { installationKeyIsPredecessor: true } }))
+        .toEqual({ installationKeyIsPredecessor: true });
+    expect(await client.planGrant.findMany({ select: { id: true, accountId: true, planId: true, source: true, endsAt: true } })).toEqual([
+        { id: 'legacy:released-owner', accountId: 'released-owner', planId: 'pro', source: 'legacy', endsAt: new Date('2030-01-01T00:00:00.000Z') },
+    ]);
+    expect(await client.session.findMany({ orderBy: { id: 'asc' }, select: { id: true, currentStorageState: true } })).toEqual([
+        { id: 'released-left', currentStorageState: 'machine_only' },
+        { id: 'released-linked', currentStorageState: 'legacy_external_unknown' },
+        { id: 'released-session', currentStorageState: 'hosted' },
+    ]);
+    expect((await client.sessionDataKeyEnvelope.findMany({ orderBy: { recipientAccountId: 'asc' } }))
+        .map(row => [row.recipientAccountId, Buffer.from(row.encryptedDataKey).toString('hex')])).toEqual([['released-hyphen', '0c'], ['released-owner', '0a']]);
+    expect(await client.automationRun.findMany({ orderBy: { id: 'asc' }, select: { id: true, state: true, errorMessage: true } })).toEqual([
+        { id: 'released-begun', state: 'failed', errorMessage: 'Interrupted by the update to 0.3' },
+        { id: 'released-waiting', state: 'claimed', errorMessage: null },
+    ]);
     await deploy();
     expect(await readLedger()).toEqual(upgradedLedger);
+
+    expect(await client.account.findMany({
+        orderBy: { id: 'asc' }, select: { id: true, username: true, usernameAutoFillEnabled: true },
+    })).toEqual([
+        { id: 'released-empty', username: null, usernameAutoFillEnabled: true },
+        { id: 'released-hyphen', username: 'old-name', usernameAutoFillEnabled: false },
+        { id: 'released-owner', username: 'release_owner', usernameAutoFillEnabled: false },
+        { id: 'released-reserved', username: 'admin', usernameAutoFillEnabled: false },
+        { id: 'released-underscore', username: 'Old_Name', usernameAutoFillEnabled: false },
+    ]);
+    const newAccount = await client.account.create({ data: { publicKey: 'fresh-key' } });
+    expect(newAccount.usernameAutoFillEnabled).toBe(true);
+
 }
 
 function deploySqlite(stage: string, databaseUrl: string) {
@@ -148,10 +249,10 @@ it('retains the original personal Artifact IDs, versions and content in both Acc
         for (const { id, accountId, headerVersion, bodyVersion, seq, fixture } of retained) {
             const artifact = await client.artifact.findUniqueOrThrow({ where: { id }, select: {
                 id: true, accountId: true, header: true, body: true, dataEncryptionKey: true,
-                headerVersion: true, bodyVersion: true, seq: true, account: { select: { encryptionMode: true } },
+                headerVersion: true, bodyVersion: true, seq: true, writtenByOthers: true, account: { select: { encryptionMode: true } },
             } });
             expect(artifact).toMatchObject({ id, accountId, headerVersion, bodyVersion, seq,
-                account: { encryptionMode: fixture.mode } });
+                writtenByOthers: false, account: { encryptionMode: fixture.mode } });
             expect(Buffer.from(artifact.header)).toEqual(Buffer.from(fixture.header));
             expect(Buffer.from(artifact.body)).toEqual(Buffer.from(fixture.body));
             expect(Buffer.from(artifact.dataEncryptionKey)).toEqual(Buffer.from(fixture.dataEncryptionKey));
@@ -188,55 +289,6 @@ it('upgrades a populated released Home through SQLite deploy and preserves its d
     }
 }, 120_000);
 
-it('recounts existing collection rows before later Account columns are present', async () => {
-    const stage = await mkdtemp(join(tmpdir(), 'happier-collection-recount-sqlite-'));
-    const databasePath = join(stage, 'home.sqlite');
-    const databaseUrl = 'file:' + databasePath;
-    const client = await createDbMaintenanceClient('sqlite', databaseUrl);
-    try {
-        const beforeRecount = (await listMigrations('sqlite')).filter(name => name < PLUGIN_COLLECTION_USAGE_EXPAND_MIGRATION);
-        await stageMigrations('sqlite', stage, beforeRecount);
-        await applySqliteMigrations({ databasePath, migrationsDir: join(stage, 'migrations') });
-        const accountId = 'collection-owner';
-        const contractId = 'retained-contract';
-        const pluginId = 'example.collection';
-        const collectionId = 'notes';
-        const contractDigest = 'a'.repeat(43);
-        const contentEnvelope = { t: 'plain', v: { body: 'retained note' } };
-        await client.$executeRaw`INSERT INTO "Account" ("id", "updatedAt") VALUES (${accountId}, CURRENT_TIMESTAMP)`;
-        await client.pluginCollectionContract.create({
-            data: {
-                id: contractId, pluginId, collectionId, contractDigest, schemaVersion: 1,
-                normalizedSchema: { type: 'object', properties: {} }, indexes: [], relations: [], privacyProjection: [],
-            },
-            select: { id: true },
-        });
-        await client.pluginCollectionRow.create({
-            data: { id: 'retained-row', accountId, pluginId, collectionId, contractDigest, contractId,
-                rowId: 'note', schemaVersion: 1, revision: 1, contentEnvelope },
-            select: { id: true },
-        });
-
-        await deploySqlite(stage, databaseUrl);
-
-        const usage = await client.pluginCollectionUsage.findUniqueOrThrow({
-            where: { accountId_pluginId_collectionId: { accountId, pluginId, collectionId } },
-            select: { rows: true, encodedBytes: true },
-        });
-        expect(usage.rows).toBe(1n);
-        expect(usage.encodedBytes).toBeGreaterThan(0n);
-        expect(await client.account.findUniqueOrThrow({
-            where: { id: accountId }, select: { pluginCollectionRows: true, pluginCollectionEncodedBytes: true },
-        })).toEqual({ pluginCollectionRows: usage.rows, pluginCollectionEncodedBytes: usage.encodedBytes });
-        expect(await client.pluginCollectionRow.findUniqueOrThrow({
-            where: { id: 'retained-row' }, select: { contentEnvelope: true },
-        })).toEqual({ contentEnvelope });
-    } finally {
-        await client.$disconnect();
-        await rm(stage, { recursive: true, force: true });
-    }
-}, 120_000);
-
 for (const provider of ['postgres', 'mysql'] as const) {
     const databaseUrl = process.env[provider === 'postgres' ? 'HAPPIER_TEST_POSTGRES_DATABASE_URL' : 'HAPPIER_TEST_MYSQL_DATABASE_URL'];
     (databaseUrl ? it : it.skip)(`upgrades a populated released Home through native ${provider} deploy and preserves its data`, async () => {
@@ -261,8 +313,6 @@ for (const provider of ['postgres', 'mysql'] as const) {
             await proveUpgrade(provider, client, async () => {
                 if (provider === 'postgres') return runPostgresMigrationDeploy(env);
                 vi.stubEnv('DATABASE_URL', env.DATABASE_URL);
-                // The test owns this isolated database and has no competing writers.
-                vi.stubEnv('HAPPIER_DB_MIGRATION_APPROVAL', MYSQL_VOICE_GRANT_PROVENANCE_MIGRATION);
                 try {
                     await runMysqlMigrationDeployMain();
                 } finally {

@@ -1,5 +1,4 @@
 import { randomUUID } from "node:crypto";
-import { readFileSync } from 'node:fs';
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { automationSubjectKeyV1 } from '@happier-dev/protocol/automations/automationSubjectV1';
 import { sealAutomationTriggerDefinitionStoredEnvelopeV1 } from '@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent';
@@ -582,25 +581,6 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== "postgres")("Automation defi
                 payload: { workflowDefinitionIds: definitionIds } });
             expect(denied.statusCode).toBe(403);
         } finally { await app.close(); }
-    });
-
-    it('backfills structurally unrelated retained rows without inspecting opaque Workflow content', async () => {
-        const ids = [randomUUID(), randomUUID(), randomUUID(), randomUUID()];
-        const row = (id: string) => ({ id, accountId, name: 'Migration fixture', templateVersion: 1,
-            templateCiphertext: '{}', managedTargetIndexed: false });
-        await db.automation.createMany({ data: [
-            { ...row(ids[0]!), targetType: 'new_session' },
-            { ...row(ids[1]!), templateCiphertext: '{"kind":"observationOnly","templateVersion":1}' },
-            row(ids[2]!),
-            { ...row(ids[3]!), templateCiphertext: '{"kind":"observationOnly","templateVersion":2}' },
-        ] });
-        const sql = readFileSync(new URL('../../../prisma/migrations/20261026111000_automation_managed_target/migration.sql', import.meta.url), 'utf8');
-        const backfill = sql.match(/UPDATE "Automation"[\s\S]*?;/)?.[0];
-        expect(backfill).toBeDefined();
-        await db.$executeRawUnsafe(backfill!);
-        await db.$executeRawUnsafe(backfill!);
-        const rows = await db.automation.findMany({ where: { id: { in: ids } }, select: { id: true, managedTargetIndexed: true } });
-        expect(rows.filter(row => row.managedTargetIndexed).map(row => row.id).sort()).toEqual(ids.slice(0, 2).sort());
     });
 
     it('recipe-only backfill preserves a newer metadata edit and every assignment and trigger', async () => {

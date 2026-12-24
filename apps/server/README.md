@@ -441,14 +441,8 @@ Migrations are provider-specific:
 - MySQL 8.0.17+:
   - migrations: `prisma/mysql/migrations/*`
   - deploy: `pnpm run migrate:mysql:deploy`
-  - Before first applying
-    `20260729102000_add_voice_conversation_grant_provenance`, stop every old
-    API and worker writer and complete the
-    [MySQL Voice grant-provenance rollout runbook](../../docs/release-process.md#mysql-voice-conversation-grant-provenance-rollout).
-    A normal rolling deployment or direct migration without that preflight is
-    unsafe. The canonical command checks the live trigger prerequisites before
-    Prisma and requires the runbook's exact migration admission while the
-    migration is pending.
+  - Before upgrading a 0.2 database, stop every server that uses it and make a backup. See
+    [MySQL upgrade from 0.2](../../docs/release-process.md#mysql-upgrade-from-02).
 
 DB portability contract suite:
 

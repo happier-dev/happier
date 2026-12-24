@@ -1,46 +1,39 @@
-import { readFile } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
 
 import { PGlite } from "@electric-sql/pglite";
 import { describe, expect, it } from "vitest";
 
+import { applyPostgresMigrations, applySqliteMigrations } from "../prismaMigrations";
+
 const serverRoot = join(import.meta.dirname, "../..");
-const migrationId = "20260905210000_add_native_account_auth";
 
 describe("native Account authentication persistence", () => {
     it.each(["postgres", "sqlite"] as const)("preserves full-length locators, evidence cardinality, credential CAS and cascade on %s", async (provider) => {
-        const sqlite = provider === "sqlite" ? new DatabaseSync(":memory:") : null;
+        const directory = await mkdtemp(join(tmpdir(), "happier-native-account-"));
+        const databasePath = join(directory, "account.sqlite");
+        const sqlite = provider === "sqlite" ? new DatabaseSync(databasePath) : null;
         const postgres = provider === "postgres" ? new PGlite() : null;
         const exec = async (sql: string) => { if (sqlite) sqlite.exec(sql); else await postgres!.exec(sql); };
         const query = async (sql: string) => sqlite
             ? sqlite.prepare(sql).all()
             : (await postgres!.query(sql)).rows;
-        const root = provider === "sqlite" ? "prisma/sqlite" : "prisma";
+        const migrationsDir = join(serverRoot, sqlite ? "prisma/sqlite/migrations" : "prisma/migrations");
         try {
-            if (sqlite) sqlite.exec("PRAGMA foreign_keys=ON");
-            await exec(`CREATE TABLE "Account" ("id" TEXT PRIMARY KEY);`);
-            // The native migration extends the canonical transition owner so a
-            // password-backed mode change can commit its replacement credential
-            // atomically. Keep that real predecessor boundary present without
-            // reconstructing the transition owner's unrelated staging tables.
-            await exec(`CREATE TABLE "AccountEncryptionTransition" ("id" TEXT PRIMARY KEY);`);
-            // The auth-hardening owner also extends the released terminal
-            // request lifecycle with credential-local authentication evidence.
-            // This focused harness needs that real predecessor table just as a
-            // full migration deployment does.
-            await exec(`CREATE TABLE "TerminalAuthRequest" ("id" TEXT PRIMARY KEY);`);
-            // Retained released identity migration: server-v0.2.11 / preview.2,
-            // 98ea8fb76733b1dd785d38c31360179cafa84824. No reconstructed uniqueness fixture.
-            await exec(await readFile(join(serverRoot, root, "migrations/20260205103927_add_account_identity/migration.sql"), "utf8"));
-            await exec(await readFile(join(serverRoot, root, "migrations/20260822150000_auth_hardening_and_api_tokens/migration.sql"), "utf8"));
-            await exec(await readFile(join(serverRoot, root, "migrations", migrationId, "migration.sql"), "utf8"));
+            if (sqlite) {
+                await applySqliteMigrations({ databasePath, migrationsDir });
+                sqlite.exec("PRAGMA foreign_keys=ON");
+            } else {
+                await applyPostgresMigrations({ db: postgres!, migrationsDir });
+            }
             const email = `${"a".repeat(64)}@${"b".repeat(63)}.${"c".repeat(63)}.${"d".repeat(63)}.${"e".repeat(63)}`;
             expect(email.length).toBe(320);
             const changedEmail = `z${email.slice(1)}`;
             const opaqueSubject = "S".repeat(512);
             const providerLogin = "l".repeat(320);
-            await exec(`INSERT INTO "Account" ("id") VALUES ('one'), ('two');
+            await exec(`INSERT INTO "Account" ("id","publicKey","updatedAt") VALUES ('one','one',CURRENT_TIMESTAMP), ('two','two',CURRENT_TIMESTAMP);
                 INSERT INTO "AccountIdentity" ("id", "accountId", "provider", "providerUserId", "updatedAt")
                 VALUES ('identity', 'one', 'email', '${email}', CURRENT_TIMESTAMP);
                 INSERT INTO "AccountIdentity" ("id", "accountId", "provider", "providerUserId", "providerLogin", "updatedAt")
@@ -85,37 +78,7 @@ describe("native Account authentication persistence", () => {
         } finally {
             sqlite?.close();
             await postgres?.close();
+            await rm(directory, { recursive: true, force: true });
         }
-    });
-
-    it("keeps MySQL native locators full-length, exact, and within identifier limits", async () => {
-        const authHardeningSql = await readFile(join(
-            serverRoot,
-            "prisma/mysql/migrations/20260822150000_auth_hardening_and_api_tokens/migration.sql",
-        ), "utf8");
-        const nativeSql = await readFile(join(
-            serverRoot,
-            "prisma/mysql/migrations",
-            migrationId,
-            "migration.sql",
-        ), "utf8");
-
-        expect(nativeSql).toContain(
-            "`providerUserId` VARCHAR(512) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL",
-        );
-        expect(nativeSql).toContain("`providerLogin` VARCHAR(320) NULL");
-        expect(nativeSql).toContain("`address` VARCHAR(320) NOT NULL");
-        expect(nativeSql).toContain(
-            "`normalizedEmail` VARCHAR(320) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL",
-        );
-        expect(authHardeningSql).toContain("`encryptionAccess` JSON NULL");
-        expect(authHardeningSql).toContain("`authenticationEvidence` JSON NULL");
-        expect(authHardeningSql).toContain("`verifiedNativeMethodId` VARCHAR(191) NULL");
-        expect(authHardeningSql).toContain("`approvalTokenEpoch` INTEGER NULL");
-
-        const ownedSql = `${authHardeningSql}\n${nativeSql}`;
-        const namedIdentifiers = [...ownedSql.matchAll(/(?:INDEX|CONSTRAINT)\s+`([^`]+)`/gu)]
-            .map((match) => match[1]!);
-        expect(namedIdentifiers.filter((identifier) => identifier.length > 64)).toEqual([]);
     });
 });

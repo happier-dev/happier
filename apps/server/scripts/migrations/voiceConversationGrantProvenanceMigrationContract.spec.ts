@@ -1,237 +1,72 @@
-import { readFileSync } from "node:fs";
+import { cp, mkdir, mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+
 import { PGlite } from "@electric-sql/pglite";
-import { afterEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 
-const migrationName = "20260729102000_add_voice_conversation_grant_provenance";
+import released from "../migrationsConsistency.released.json";
+import { applyPostgresMigrations, applySqliteMigrations } from "../prismaMigrations";
 
-function readMigration(provider: "postgres" | "sqlite" | "mysql"): string {
-    const providerSegments = provider === "postgres" ? [] : [provider];
-    return readFileSync(
-        join(process.cwd(), "prisma", ...providerSegments, "migrations", migrationName, "migration.sql"),
-        "utf8",
-    );
-}
+const prismaRoot = join(import.meta.dirname, "../../prisma");
+const insertLeases = `
+    INSERT INTO "VoiceSessionLease" ("id", "accountId", "grantedBy", "periodKey", "elevenLabsAgentId", "expiresAt")
+    VALUES ('lease-free', 'account', 'free', '2026-07', 'agent', CURRENT_TIMESTAMP),
+           ('lease-subscription', 'account', 'subscription', '2026-07', 'agent', CURRENT_TIMESTAMP);
+`;
+const insertConversations = `
+    INSERT INTO "VoiceConversation" ("id", "accountId", "leaseId", "providerId", "providerConversationId", "durationSeconds")
+    VALUES ('conversation-free', 'account', 'lease-free', 'elevenlabs_agents', 'provider-free', 1),
+           ('conversation-subscription', 'account', 'lease-subscription', 'elevenlabs_agents', 'provider-subscription', 1),
+           ('conversation-pruned', 'account', NULL, 'elevenlabs_agents', 'provider-pruned', 1);
+`;
 
-describe("VoiceConversation grant-provenance migration", () => {
-    let postgres: PGlite | null = null;
-
-    afterEach(async () => {
-        await postgres?.close();
-        postgres = null;
-    });
-
-    it.each([
-        ["postgres", `CREATE FUNCTION "preserveVoiceConversationGrantBeforeLeaseDelete"`, `UPDATE "VoiceConversation" AS conversation`],
-        ["sqlite", `CREATE TRIGGER "VoiceSessionLease_preserve_conversation_grant"`, `UPDATE "VoiceConversation"\nSET "grantedBy"`],
-        ["mysql", "CREATE TRIGGER `VoiceSessionLease_preserve_conversation_grant`", "UPDATE `VoiceConversation` AS conversation"],
-    ] as const)("installs the %s rolling-delete adapter before the potentially long backfill", (provider, triggerMarker, backfillMarker) => {
-        const migration = readMigration(provider);
-        expect(migration.indexOf(triggerMarker)).toBeGreaterThanOrEqual(0);
-        expect(migration.indexOf(backfillMarker)).toBeGreaterThanOrEqual(0);
-        expect(migration.indexOf(triggerMarker)).toBeLessThan(migration.indexOf(backfillMarker));
-    });
-
-    it("backfills exact known lease grants and preserves pruned legacy rows as unknown on SQLite", () => {
-        const sqlite = new DatabaseSync(":memory:");
+describe("released VoiceConversation grant provenance", () => {
+    it.each(["sqlite", "postgres"] as const)("preserves released grant provenance and account cascades on %s", async (provider) => {
+        const directory = await mkdtemp(join(tmpdir(), "happier-voice-grant-"));
+        const releasedCatalog = join(directory, "released");
+        const databasePath = join(directory, "voice.sqlite");
+        const catalog = join(prismaRoot, ...(provider === "sqlite" ? ["sqlite", "migrations"] : ["migrations"]));
+        const sqlite = provider === "sqlite" ? new DatabaseSync(databasePath) : null;
+        const postgres = provider === "postgres" ? new PGlite() : null;
+        const apply = (migrationsDir: string) => postgres
+            ? applyPostgresMigrations({ db: postgres, migrationsDir })
+            : applySqliteMigrations({ databasePath, migrationsDir });
+        const exec = async (sql: string) => {
+            if (postgres) await postgres.exec(sql);
+            else sqlite!.exec(sql);
+        };
+        const rows = async (sql: string) => postgres
+            ? (await postgres.query(sql)).rows
+            : sqlite!.prepare(sql).all();
         try {
-            sqlite.exec(`
-                PRAGMA foreign_keys = ON;
-                CREATE TABLE "VoiceSessionLease" (
-                    "id" TEXT PRIMARY KEY,
-                    "grantedBy" TEXT NOT NULL,
-                    "periodKey" TEXT NOT NULL
-                );
-                CREATE TABLE "VoiceConversation" (
-                    "id" TEXT PRIMARY KEY,
-                    "leaseId" TEXT,
-                    FOREIGN KEY ("leaseId") REFERENCES "VoiceSessionLease"("id") ON DELETE SET NULL
-                );
-                INSERT INTO "VoiceSessionLease" ("id", "grantedBy", "periodKey")
-                VALUES
-                    ('lease-free', 'free', '2026-07'),
-                    ('lease-subscription', 'subscription', '2026-07');
-                INSERT INTO "VoiceConversation" ("id", "leaseId")
-                VALUES
-                    ('conversation-free', 'lease-free'),
-                    ('conversation-subscription', 'lease-subscription'),
-                    ('conversation-pruned', NULL);
-            `);
+            await mkdir(releasedCatalog);
+            for (const migration of Object.keys(released.providers[provider])) {
+                await cp(join(catalog, migration), join(releasedCatalog, migration), { recursive: true });
+            }
+            await apply(releasedCatalog);
+            sqlite?.exec("PRAGMA foreign_keys = ON");
+            await exec(`INSERT INTO "Account" ("id", "publicKey", "updatedAt") VALUES ('account', 'voice-key', CURRENT_TIMESTAMP);`);
+            await exec(insertLeases);
+            await exec(insertConversations);
 
-            sqlite.exec(readMigration("sqlite"));
-            sqlite.exec(`
-                -- Simulate an older completion writer and cleanup worker that remain live
-                -- after the additive migration has landed.
-                INSERT INTO "VoiceSessionLease" ("id", "grantedBy", "periodKey")
-                VALUES
-                    ('rolling-free', 'free', '2026-08'),
-                    ('rolling-subscription', 'subscription', '2026-08');
-                INSERT INTO "VoiceConversation" ("id", "leaseId")
-                VALUES
-                    ('conversation-rolling-free', 'rolling-free'),
-                    ('conversation-rolling-subscription', 'rolling-subscription');
-                DELETE FROM "VoiceSessionLease"
-                WHERE "id" IN ('rolling-free', 'rolling-subscription');
-            `);
-
-            expect(
-                sqlite.prepare(`
-                    SELECT "id", "leaseId", "grantedBy", "grantPeriodKey"
-                    FROM "VoiceConversation"
-                    ORDER BY "id"
-                `).all(),
-            ).toEqual([
-                { id: "conversation-free", leaseId: "lease-free", grantedBy: "free", grantPeriodKey: "2026-07" },
+            await apply(catalog);
+            await exec(`DELETE FROM "VoiceSessionLease" WHERE "id" = 'lease-free'`);
+            expect(await rows(`
+                SELECT "id", "leaseId", "grantedBy", "grantPeriodKey" FROM "VoiceConversation" ORDER BY "id"
+            `)).toEqual([
+                { id: "conversation-free", leaseId: null, grantedBy: "free", grantPeriodKey: "2026-07" },
                 { id: "conversation-pruned", leaseId: null, grantedBy: null, grantPeriodKey: null },
-                { id: "conversation-rolling-free", leaseId: null, grantedBy: "free", grantPeriodKey: "2026-08" },
-                { id: "conversation-rolling-subscription", leaseId: null, grantedBy: "subscription", grantPeriodKey: "2026-08" },
                 { id: "conversation-subscription", leaseId: "lease-subscription", grantedBy: "subscription", grantPeriodKey: "2026-07" },
             ]);
-            const grantedByColumn = sqlite
-                .prepare(`PRAGMA table_info("VoiceConversation")`)
-                .all()
-                .find((column) => column.name === "grantedBy");
-            expect(grantedByColumn).toMatchObject({ notnull: 0 });
+            await exec(`DELETE FROM "Account" WHERE "id" = 'account'`);
+            expect(await rows(`SELECT "id" FROM "VoiceConversation"`)).toEqual([]);
+            expect(await rows(`SELECT "id" FROM "VoiceSessionLease"`)).toEqual([]);
         } finally {
-            sqlite.close();
+            sqlite?.close();
+            await postgres?.close();
+            await rm(directory, { recursive: true, force: true });
         }
-    });
-
-    it("backfills exact known lease grants and preserves pruned legacy rows as unknown on PostgreSQL", async () => {
-        postgres = new PGlite();
-        await postgres.exec(`
-            CREATE TABLE "VoiceSessionLease" (
-                "id" TEXT PRIMARY KEY,
-                "grantedBy" TEXT NOT NULL,
-                "periodKey" TEXT NOT NULL
-            );
-            CREATE TABLE "VoiceConversation" (
-                "id" TEXT PRIMARY KEY,
-                "leaseId" TEXT REFERENCES "VoiceSessionLease"("id") ON DELETE SET NULL
-            );
-            INSERT INTO "VoiceSessionLease" ("id", "grantedBy", "periodKey")
-            VALUES
-                ('lease-free', 'free', '2026-07'),
-                ('lease-subscription', 'subscription', '2026-07');
-            INSERT INTO "VoiceConversation" ("id", "leaseId")
-            VALUES
-                ('conversation-free', 'lease-free'),
-                ('conversation-subscription', 'lease-subscription'),
-                ('conversation-pruned', NULL);
-        `);
-
-        await postgres.exec(readMigration("postgres"));
-        await postgres.exec(`
-            -- Simulate an older completion writer and cleanup worker that remain live
-            -- after the additive migration has landed.
-            INSERT INTO "VoiceSessionLease" ("id", "grantedBy", "periodKey")
-            VALUES
-                ('rolling-free', 'free', '2026-08'),
-                ('rolling-subscription', 'subscription', '2026-08');
-            INSERT INTO "VoiceConversation" ("id", "leaseId")
-            VALUES
-                ('conversation-rolling-free', 'rolling-free'),
-                ('conversation-rolling-subscription', 'rolling-subscription');
-            DELETE FROM "VoiceSessionLease"
-            WHERE "id" IN ('rolling-free', 'rolling-subscription');
-        `);
-
-        const result = await postgres.query<{
-            id: string;
-            leaseId: string | null;
-            grantedBy: string | null;
-            grantPeriodKey: string | null;
-        }>(`
-            SELECT "id", "leaseId", "grantedBy", "grantPeriodKey"
-            FROM "VoiceConversation"
-            ORDER BY "id"
-        `);
-        expect(result.rows).toEqual([
-            { id: "conversation-free", leaseId: "lease-free", grantedBy: "free", grantPeriodKey: "2026-07" },
-            { id: "conversation-pruned", leaseId: null, grantedBy: null, grantPeriodKey: null },
-            { id: "conversation-rolling-free", leaseId: null, grantedBy: "free", grantPeriodKey: "2026-08" },
-            { id: "conversation-rolling-subscription", leaseId: null, grantedBy: "subscription", grantPeriodKey: "2026-08" },
-            { id: "conversation-subscription", leaseId: "lease-subscription", grantedBy: "subscription", grantPeriodKey: "2026-07" },
-        ]);
-    });
-
-    it("preserves account-cascade deletion behavior with the SQLite compatibility trigger", () => {
-        const sqlite = new DatabaseSync(":memory:");
-        try {
-            sqlite.exec(`
-                PRAGMA foreign_keys = ON;
-                CREATE TABLE "Account" ("id" TEXT PRIMARY KEY);
-                CREATE TABLE "VoiceSessionLease" (
-                    "id" TEXT PRIMARY KEY,
-                    "accountId" TEXT NOT NULL REFERENCES "Account"("id") ON DELETE CASCADE,
-                    "grantedBy" TEXT NOT NULL,
-                    "periodKey" TEXT NOT NULL
-                );
-                CREATE TABLE "VoiceConversation" (
-                    "id" TEXT PRIMARY KEY,
-                    "accountId" TEXT NOT NULL REFERENCES "Account"("id") ON DELETE CASCADE,
-                    "leaseId" TEXT REFERENCES "VoiceSessionLease"("id") ON DELETE SET NULL
-                );
-                INSERT INTO "Account" ("id") VALUES ('account-cascade');
-                INSERT INTO "VoiceSessionLease" ("id", "accountId", "grantedBy", "periodKey")
-                VALUES ('lease-cascade', 'account-cascade', 'free', '2026-07');
-                INSERT INTO "VoiceConversation" ("id", "accountId", "leaseId")
-                VALUES ('conversation-cascade', 'account-cascade', 'lease-cascade');
-            `);
-            sqlite.exec(readMigration("sqlite"));
-
-            sqlite.exec(`DELETE FROM "Account" WHERE "id" = 'account-cascade'`);
-
-            expect(sqlite.prepare(`SELECT COUNT(*) AS count FROM "VoiceSessionLease"`).get()).toEqual({ count: 0 });
-            expect(sqlite.prepare(`SELECT COUNT(*) AS count FROM "VoiceConversation"`).get()).toEqual({ count: 0 });
-        } finally {
-            sqlite.close();
-        }
-    });
-
-    it("preserves account-cascade deletion behavior with the PostgreSQL compatibility trigger", async () => {
-        postgres = new PGlite();
-        await postgres.exec(`
-            CREATE TABLE "Account" ("id" TEXT PRIMARY KEY);
-            CREATE TABLE "VoiceSessionLease" (
-                "id" TEXT PRIMARY KEY,
-                "accountId" TEXT NOT NULL REFERENCES "Account"("id") ON DELETE CASCADE,
-                "grantedBy" TEXT NOT NULL,
-                "periodKey" TEXT NOT NULL
-            );
-            CREATE TABLE "VoiceConversation" (
-                "id" TEXT PRIMARY KEY,
-                "accountId" TEXT NOT NULL REFERENCES "Account"("id") ON DELETE CASCADE,
-                "leaseId" TEXT REFERENCES "VoiceSessionLease"("id") ON DELETE SET NULL
-            );
-            INSERT INTO "Account" ("id") VALUES ('account-cascade');
-            INSERT INTO "VoiceSessionLease" ("id", "accountId", "grantedBy", "periodKey")
-            VALUES ('lease-cascade', 'account-cascade', 'free', '2026-07');
-            INSERT INTO "VoiceConversation" ("id", "accountId", "leaseId")
-            VALUES ('conversation-cascade', 'account-cascade', 'lease-cascade');
-        `);
-        await postgres.exec(readMigration("postgres"));
-
-        await postgres.exec(`DELETE FROM "Account" WHERE "id" = 'account-cascade'`);
-
-        const leaseCount = await postgres.query<{ count: number }>(`SELECT COUNT(*)::int AS count FROM "VoiceSessionLease"`);
-        const conversationCount = await postgres.query<{ count: number }>(`SELECT COUNT(*)::int AS count FROM "VoiceConversation"`);
-        expect(leaseCount.rows).toEqual([{ count: 0 }]);
-        expect(conversationCount.rows).toEqual([{ count: 0 }]);
-    });
-
-    it("keeps the MySQL transition additive and backfills only from the existing lease owner", () => {
-        const mysql = readMigration("mysql");
-        expect(mysql).toContain("ADD COLUMN `grantedBy` VARCHAR(191) NULL");
-        expect(mysql).toContain("ADD COLUMN `grantPeriodKey` VARCHAR(191) NULL");
-        expect(mysql).toContain("INNER JOIN `VoiceSessionLease` AS lease");
-        expect(mysql).toContain("SET conversation.`grantedBy` = COALESCE(conversation.`grantedBy`, lease.`grantedBy`)");
-        expect(mysql).toContain("conversation.`grantPeriodKey` = COALESCE(conversation.`grantPeriodKey`, lease.`periodKey`)");
-        expect(mysql).toContain("BEFORE DELETE ON `VoiceSessionLease`");
-        expect(mysql).toContain("OLD.`grantedBy`");
-        expect(mysql).toContain("OLD.`periodKey`");
-        expect(mysql).not.toContain("NOT NULL");
-        expect(mysql).not.toContain("DEFAULT");
     });
 });

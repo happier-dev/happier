@@ -1,27 +1,28 @@
-import { existsSync } from "node:fs";
-import { readFile } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { PGlite } from "@electric-sql/pglite";
 import { describe, expect, it } from "vitest";
+import { applyPostgresMigrations, applySqliteMigrations } from "../prismaMigrations";
 
 const root = join(import.meta.dirname, "../..");
-const migration = "20261112203500_provider_account_usage_day_summary";
-const pendingIndexMigration = "20261112211000_provider_usage_pending_day_index";
-
-describe("Provider Account quota daily summary migration", () => {
-    it.each(["sqlite", "postgres"] as const)("preserves detail and binds summaries to their exact parent on %s", async provider => {
-        const sqlite = provider === "sqlite" ? new DatabaseSync(":memory:") : null;
+describe("Provider Account quota daily summary persistence", () => {
+    it.each(["sqlite", "postgres"] as const)("binds history and summaries to their exact parent on %s", async provider => {
+        const directory = await mkdtemp(join(tmpdir(), "happier-provider-usage-day-"));
+        const databasePath = join(directory, "usage.sqlite");
+        const sqlite = provider === "sqlite" ? new DatabaseSync(databasePath) : null;
         const postgres = provider === "postgres" ? new PGlite() : null;
         const execute = async (sql: string) => { if (sqlite) sqlite.exec(sql); else await postgres!.exec(sql); };
         const query = async (sql: string) => sqlite ? sqlite.prepare(sql).all() : (await postgres!.query(sql)).rows;
         const migrations = join(root, sqlite ? "prisma/sqlite/migrations" : "prisma/migrations");
         try {
-            const baseline = sqlite ? "20260122190000_baseline" : "20250713002718_initial";
-            await execute(await readFile(join(migrations, baseline, "migration.sql"), "utf8"));
-            if (sqlite) sqlite.exec("PRAGMA foreign_keys=ON");
-            await execute(await readFile(join(migrations, "20260630162000_add_provider_account_usage_records/migration.sql"), "utf8"));
-            await execute(await readFile(join(migrations, "20261009120000_provider_account_usage_history/migration.sql"), "utf8"));
+            if (sqlite) {
+                await applySqliteMigrations({ databasePath, migrationsDir: migrations });
+                sqlite.exec("PRAGMA foreign_keys=ON");
+            } else {
+                await applyPostgresMigrations({ db: postgres!, migrationsDir: migrations });
+            }
             await execute(`INSERT INTO "Account" ("id","publicKey","updatedAt") VALUES ('alice','alice',CURRENT_TIMESTAMP),('bob','bob',CURRENT_TIMESTAMP)`);
             for (const account of ["alice", "bob"]) {
                 await execute(`INSERT INTO "ProviderAccountUsageRecord"
@@ -30,10 +31,6 @@ describe("Provider Account quota daily summary migration", () => {
                 await execute(`INSERT INTO "ProviderAccountUsageHistory" ("id","accountId","recordId","observedAt","payload")
                     VALUES ('${account}','${account}','shared-record','2026-01-01','{}')`);
             }
-            const detail = await query('SELECT * FROM "ProviderAccountUsageHistory" ORDER BY "id"');
-            const migrationPath = join(migrations, migration, "migration.sql");
-            if (existsSync(migrationPath)) await execute(await readFile(migrationPath, "utf8"));
-            expect(await query('SELECT * FROM "ProviderAccountUsageHistory" ORDER BY "id"')).toEqual(detail);
             const insert = (account: string, record: string, day: string, count = 1) => execute(`INSERT INTO "ProviderAccountUsageDaySummary"
                 ("accountId","recordId","dayStartAt","payload") VALUES ('${account}','${record}','${day}','{"v":1,"coverage":{"observationCount":${count},"frontier":null},"content":{"t":"plain","v":{"windows":[]}}}')`);
             await insert("alice", "shared-record", "2026-01-01");
@@ -42,8 +39,6 @@ describe("Provider Account quota daily summary migration", () => {
             for (let day = 0; day < 100; day++) {
                 await insert("bob", "shared-record", new Date(Date.UTC(2000, 0, 1 + day)).toISOString(), 0);
             }
-            const pendingIndexPath = join(migrations, pendingIndexMigration, "migration.sql");
-            if (existsSync(pendingIndexPath)) await execute(await readFile(pendingIndexPath, "utf8"));
             if (sqlite) {
                 let visited = 0;
                 sqlite.function("candidate_probe", () => { visited++; return 1; });
@@ -75,6 +70,7 @@ describe("Provider Account quota daily summary migration", () => {
         } finally {
             sqlite?.close();
             await postgres?.close();
+            await rm(directory, { recursive: true, force: true });
         }
     });
 });

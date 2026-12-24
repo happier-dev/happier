@@ -639,13 +639,13 @@ describe('installOrUpdateRelayRuntimeLocal sequencing', () => {
   });
 
   it.each([
-    ['20260725100000_activate_qualified_connected_accounts_v4', 0],
-    ['20260905220000_add_team_home_governance', 0],
-    ['20260905220000_add_team_home_governance', 1],
-    ['20260905235000_add_account_session_read_state', 0],
-    ['20260905235000_add_account_session_read_state', 1],
-    ['20260906160100_contract_session_data_key_envelopes', 0],
-    ['20260906160100_contract_session_data_key_envelopes', 1],
+    ['20261220000100_v03_consolidated', 0],
+    ['20261220000201_v03_consolidated_part', 0],
+    ['20261220000201_v03_consolidated_part', 1],
+    ['20261220000201_v03_consolidated_part', 0],
+    ['20261220000201_v03_consolidated_part', 1],
+    ['20261220000201_v03_consolidated_part', 0],
+    ['20261220000201_v03_consolidated_part', 1],
   ])('does not restore the previous runtime across %s (ledger exit %s)', async (boundaryMigration, ledgerStatus) => {
     const homeDir = await mkdtemp(join(tmpdir(), 'happier-cli-common-relay-runtime-irreversible-boundary-'));
     const serviceDefinitionPath = '/tmp/happier-relay-runtime.service';

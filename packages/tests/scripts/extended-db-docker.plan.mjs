@@ -214,10 +214,7 @@ export function buildExtendedDbCommandPlan({ db, mode, databaseUrl, contractFile
           kind: 'migrate',
           command: 'pnpm',
           args: ['--silent', '--filter', resolveServerAppWorkspaceName(), 'run', 'migrate:mysql:deploy'],
-          env: {
-            ...providerEnv(databaseUrl),
-            HAPPIER_DB_MIGRATION_APPROVAL: '20260729102000_add_voice_conversation_grant_provenance',
-          },
+          env: providerEnv(databaseUrl),
         }
       : {
           kind: 'migrate',

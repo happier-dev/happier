@@ -11,7 +11,6 @@ import { runSqliteMigrationDeploy } from "../../../scripts/migrate.sqlite.deploy
 import { generateMySqlSchemaFromPostgres, generateSqliteSchemaFromPostgres } from "../../../scripts/schemaSync";
 
 const SERVER_ROOT = join(import.meta.dirname, "../../..");
-const MIGRATION_ID = "20261213053000_review_comments_session_run_and_finding_identity_indexes";
 const SESSION_RUN_INDEX_NAME = "review_comments_account_session_run_updated_rev_id_idx";
 const FINDING_IDENTITY_INDEX_NAME = "review_comments_finding_identity_review_idx";
 
@@ -93,7 +92,7 @@ async function readServerFile(relativePath: string): Promise<string> {
 }
 
 describe("W94-I1 review_comments session/run and finding_identity 3-engine indexes", () => {
-    it("maintains 3-engine Prisma schema sync, 63-char PG NAMEDATALEN, InnoDB budget, and additive migration parity", async () => {
+    it("maintains 3-engine Prisma schema sync, 63-char PG NAMEDATALEN, and InnoDB budget", async () => {
         expect(SESSION_RUN_INDEX_NAME.length).toBeLessThanOrEqual(63);
         expect(FINDING_IDENTITY_INDEX_NAME.length).toBeLessThanOrEqual(63);
 
@@ -131,43 +130,6 @@ describe("W94-I1 review_comments session/run and finding_identity 3-engine index
             );
         }
 
-        const expectedDdls = [
-            {
-                path: `prisma/migrations/${MIGRATION_ID}/migration.sql`,
-                snippets: [
-                    `CREATE INDEX "${SESSION_RUN_INDEX_NAME}"`,
-                    `ON "review_comments"("account_id", "session_id", "run_id", "updated_at" DESC, "server_revision" DESC, "id" DESC)`,
-                    `CREATE INDEX "${FINDING_IDENTITY_INDEX_NAME}"`,
-                    `ON "review_comments"("finding_identity", "review_id")`,
-                ],
-            },
-            {
-                path: `prisma/sqlite/migrations/${MIGRATION_ID}/migration.sql`,
-                snippets: [
-                    `CREATE INDEX "${SESSION_RUN_INDEX_NAME}"`,
-                    `ON "review_comments"("account_id", "session_id", "run_id", "updated_at" DESC, "server_revision" DESC, "id" DESC)`,
-                    `CREATE INDEX "${FINDING_IDENTITY_INDEX_NAME}"`,
-                    `ON "review_comments"("finding_identity", "review_id")`,
-                ],
-            },
-            {
-                path: `prisma/mysql/migrations/${MIGRATION_ID}/migration.sql`,
-                snippets: [
-                    `CREATE INDEX \`${SESSION_RUN_INDEX_NAME}\``,
-                    "ON `review_comments`(`account_id`, `session_id`, `run_id`, `updated_at` DESC, `server_revision` DESC, `id` DESC)",
-                    `CREATE INDEX \`${FINDING_IDENTITY_INDEX_NAME}\``,
-                    "ON `review_comments`(`finding_identity`, `review_id`)",
-                ],
-            },
-        ] as const;
-
-        for (const entry of expectedDdls) {
-            const sql = await readServerFile(entry.path);
-            for (const snippet of entry.snippets) {
-                expect(sql, entry.path).toContain(snippet);
-            }
-            expect(sql, entry.path).not.toMatch(/\b(?:DROP|DELETE|UPDATE)\b/i);
-        }
     });
 
     it("uses both indexes with zero temp B-tree sort and zero table scan on SQLite", async () => {

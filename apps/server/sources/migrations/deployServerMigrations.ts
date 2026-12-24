@@ -1,13 +1,12 @@
-import { runPluginCollectionUsageMigrationDeployment } from "@/app/plugins/data/collections/usageTotalsMigrationDeployment";
 import {
     hasSessionSystemRecordContractMigration,
     runSessionSystemRecordMigrationDeployment,
 } from "@/app/session/systemRecords/sessionSystemRecordMigrationDeployment";
-import { runTeamCredentialRecipientMaterialMigrationDeployment } from "@/app/teams/credentials/recipientMaterialMigrationDeployment";
 import { assertSampleMasterSecretHasAccounts, usesPublishedSampleMasterSecret } from "@/modules/serverMasterSecretSetup";
 import type { DbProvider } from "@/config/databaseProvider";
 import { log } from "@/utils/logging/log";
 
+import type { CreatePrismaMigrationLedgerClient } from "./readPrismaMigrationLedger";
 import type { BackfilledMigrationStage } from "./backfilledMigrationDeployment";
 
 /** All server migration entry points apply the same application data backfills. */
@@ -15,6 +14,7 @@ export async function deployServerMigrations<T>(input: BackfilledMigrationStage 
     provider: DbProvider;
     databaseUrl?: string;
     env: NodeJS.ProcessEnv;
+    createClient?: CreatePrismaMigrationLedgerClient;
     deploy: (stage: BackfilledMigrationStage) => Promise<T>;
 }>): Promise<{ results: T[]; usesSampleMasterSecret: boolean }> {
     const usesSampleMasterSecret = usesPublishedSampleMasterSecret(input.env);
@@ -38,22 +38,15 @@ export async function deployServerMigrations<T>(input: BackfilledMigrationStage 
     }
 
     const results: T[] = [];
-    await runTeamCredentialRecipientMaterialMigrationDeployment({
+    await runSessionSystemRecordMigrationDeployment({
         ...input,
-        deploy: teamStage => runSessionSystemRecordMigrationDeployment({
-            ...teamStage,
-            isContractApplied: () => hasSessionSystemRecordContractMigration(input),
-            runFinalContractBackfill: async () => {
-                const { runSessionSystemRecordFinalContractBackfill } =
-                    await import("@/app/session/systemRecords/sessionSystemRecordBackfillExecution");
-                await runSessionSystemRecordFinalContractBackfill(input);
-            },
-            deploy: sessionStage => runPluginCollectionUsageMigrationDeployment({
-                ...input,
-                ...sessionStage,
-                deploy: async stage => { results.push(await input.deploy(stage)); },
-            }),
-        }),
+        isContractApplied: () => hasSessionSystemRecordContractMigration(input),
+        runFinalContractBackfill: async () => {
+            const { runSessionSystemRecordFinalContractBackfill } =
+                await import("@/app/session/systemRecords/sessionSystemRecordBackfillExecution");
+            await runSessionSystemRecordFinalContractBackfill(input);
+        },
+        deploy: async stage => { results.push(await input.deploy(stage)); },
     });
     return { results, usesSampleMasterSecret };
 }
