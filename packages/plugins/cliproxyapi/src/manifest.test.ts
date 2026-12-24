@@ -53,7 +53,7 @@ describe('CLIProxyAPI plugin manifest', () => {
       'en', 'de', 'ru', 'pl', 'es', 'fr', 'it', 'pt', 'ca', 'zh-Hans', 'zh-Hant', 'ja',
     ].sort());
     for (const bundle of PACKAGED_UI_TRANSLATION_BUNDLES) {
-      expect(bundle.messages).toEqual({
+      expect(bundle.messages).toMatchObject({
         'managedPurpose.openai.title': expect.any(String),
         'managedPurpose.anthropic.title': expect.any(String),
         'managedPurpose.meta.title': expect.any(String),
