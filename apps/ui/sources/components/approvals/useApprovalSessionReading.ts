@@ -12,6 +12,8 @@ import type { SessionListRenderableSession } from '@/sync/domains/session/listin
 import type { SessionListHomeObservation } from '@/sync/domains/session/listing/sessionListHomeObservation';
 import { getServerProfileById, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { useHydrateSession } from '@/hooks/session/useHydrateSessionForRoute';
+import { useSessionContentDemand } from '@/sync/domains/session/useSessionContentDemand';
+import { normalizeSessionAddress, type SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
 import { readSessionRecordingVisibility } from '@/sync/store/sessionRecordingVisibility';
 
@@ -31,6 +33,8 @@ export function readApprovalSessionName(
         ? getSessionName(session, serverId)
         : null;
 }
+
+const NO_SESSION_ADDRESSES: readonly SessionAddress[] = Object.freeze([]);
 
 export type ApprovalSessionReadingStatus = 'none' | 'resolving' | 'ready' | 'unavailable';
 export type ApprovalSessionReading = Readonly<{
@@ -59,6 +63,9 @@ export function useApprovalSessionReading(serverId: string | null, value: string
     const candidate = serverId?.trim() ? value : '';
     const row = useSessionListRenderableWithServerScope(serverId, candidate);
     const isRecordingVisible = useSessionRecordingVisibility();
+    // A listed encrypted Session has no name until a surface showing it asks for one.
+    const address = row ? normalizeSessionAddress(serverId, row.id) : null;
+    useSessionContentDemand(address ? [address] : NO_SESSION_ADDRESSES, { tag: 'approvals.readSessionName', hydrate: 'unsettled', contentDemand: 'list-display' });
     // The detail already captures a credential resolution for its decisions.
     // Fence retained rows while that authority is resolving or has retired;
     // list references keep their existing authorized-cache path without a new

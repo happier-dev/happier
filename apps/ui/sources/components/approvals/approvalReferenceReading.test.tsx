@@ -9,11 +9,12 @@ import {
     installHomeGovernanceBoundaries,
 } from '@/dev/testkit/harness/homeGovernanceHarness';
 
-// The one system boundary here: an exact Session read goes to the Home's server.
+// The one system boundary here: Session reads go to the Home's server.
 const exactRead = vi.hoisted(() => vi.fn());
+const readListRows = vi.hoisted(() => vi.fn(async (_addresses: readonly { serverId: string; sessionId: string }[]) => undefined));
 vi.mock('@/sync/sync', async importOriginal => ({
     ...await importOriginal<typeof import('@/sync/sync')>(),
-    sync: { ensureSessionVisibleForMessageRoute: exactRead },
+    sync: { ensureSessionVisibleForMessageRoute: exactRead, hydrateSessionListRows: readListRows },
 }));
 
 const harness = createHomeGovernanceHarness();
@@ -112,6 +113,21 @@ describe('approval session reference resolution', () => {
         // The cached row remains: the detail's captured resolution, not deletion in
         // a fixture, must prevent its title from leaking after credential loss.
         expect(storage.getState().sessionListRowsByServerId[home]?.requester).toBe(row);
+    });
+
+    it('names a listed Session whose encrypted title no other surface has opened yet', async () => {
+        const home = await harness.addHome({ name: 'Approval Home', serverUrl: 'https://requester.example',
+            accountId: 'account-1', serverIdentityId: 'srv_requester' });
+        const listed = (opened: boolean) => ({ ...buildSessionListRenderableFromSession(createSessionFixture({ id: 'requester', serverId: home,
+            encryptionMode: 'e2ee', metadata: opened ? { path: '/repo', host: 'requester.example', name: 'The requesting Session' } : null })),
+            encryptedContentAvailability: opened ? 'ready' as const : undefined });
+        const list = (opened: boolean) => storage.setState({ sessionListRowsByServerId: { [home]: { requester: listed(opened) } } });
+        list(false);
+        readListRows.mockImplementationOnce(async () => { list(true); return undefined; });
+        const hook = await renderHook(() => useApprovalSessionReading(home, 'requester'));
+        await act(async () => {});
+        expect(readListRows.mock.calls.map(([addresses]) => addresses)).toEqual([[{ serverId: home, sessionId: 'requester' }]]);
+        expect(hook.getCurrent()).toMatchObject({ status: 'ready', name: 'The requesting Session' });
     });
 
     describe('a requester outside the Home list pages already read', () => {
