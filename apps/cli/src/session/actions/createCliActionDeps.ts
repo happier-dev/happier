@@ -1673,7 +1673,7 @@ export function createCliActionDeps(params: CliActionDepsParams,
             return context.expectedSessionMachineId;
           }
           if (target.sessionId === readCliActionBoundSessionId(params.sessionId)
-            && !context.expectedSessionAddress) {
+            && !context.expectedSessionAddress && !context.externalActionExecutionAuthorization) {
             return await resolveCurrentSessionValue('machineId', context.signal);
           }
           const transport = await resolveTransportForSession(target.sessionId, context.signal,
