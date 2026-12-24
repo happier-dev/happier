@@ -11238,7 +11238,7 @@ const ca: HomesJourneysTranslation = {
     connect: 'Connecta',
     byAddressHelp: 'Happier comprova que el Home respon i després inicies sessió amb els mètodes d’aquell Home.',
     notAHomeLink: "Això no és un enllaç d’emparellament. Torna’l a copiar de l’altre dispositiu.",
-    homeUnreachable: 'Happier no ha pogut arribar a cap Home en aquesta adreça. Comprova l’adreça i que el Home estigui en marxa.',
+    homeUnreachable: 'Happier no ha pogut arribar a cap Home en aquesta adreça. Comprova l’adreça i que el Home estigui en marxa. En un navegador, el Home d’una empresa pot obrir-se només a la seva pròpia adreça.',
 
     anotherWay: 'Una altra manera',
     homeReachable: 'Accessible',
@@ -11348,7 +11348,7 @@ const ca: HomesJourneysTranslation = {
         untrustedTitle: 'Aquest Home no es pot verificar',
         untrustedBody: 'Aquest dispositiu no confia en el certificat propi del Home. Pregunta a qui el gestiona.',
         installBody: 'Instal·la en aquest dispositiu el certificat proporcionat per a aquest Home i torna-ho a provar.',
-        thisDevice: 'Aquest dispositiu',
+        rejectedInstallBody: 'Potser ha caducat. Demana’n un de nou, instal·la’l en aquest dispositiu i torna-ho a provar.',
         checking: 'S’està comprovant amb el Home…',
         expiredOn: ({ date }) => `Va caducar el ${date}`,
         managed: 'Gestionat per la teva organització',

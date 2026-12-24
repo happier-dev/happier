@@ -196,7 +196,7 @@ export type HomesJourneysTranslation = Readonly<{
         untrustedTitle: string;
         untrustedBody: string;
         installBody: string;
-        thisDevice: string;
+        rejectedInstallBody: string;
         checking: string;
         expiredOn: (params: Readonly<{ date: string }>) => string;
         managed: string;
@@ -277,7 +277,7 @@ export const en: HomesJourneysTranslation = {
     connect: 'Connect',
     byAddressHelp: 'Happier checks the Home answers, then you sign in with that Home’s own methods.',
     notAHomeLink: "That isn’t a pairing link. Copy it again from the other device.",
-    homeUnreachable: 'Happier couldn’t reach a Home at that address. Check the address and that the Home is running.',
+    homeUnreachable: 'Happier couldn’t reach a Home at that address. Check the address and that the Home is running. In a browser, a company’s Home may only open at its own address.',
 
     anotherWay: 'Another way',
     homeReachable: 'Reachable',
@@ -387,7 +387,7 @@ export const en: HomesJourneysTranslation = {
         untrustedTitle: 'This Home can’t be verified',
         untrustedBody: 'This device doesn’t trust the Home’s own certificate. Ask the person who runs it.',
         installBody: 'Install the certificate provided for this Home on this device, then try again.',
-        thisDevice: 'This device',
+        rejectedInstallBody: 'It may have expired. Ask for a new one, install it on this device, then try again.',
         checking: 'Checking it with the Home…',
         expiredOn: ({ date }) => `Expired ${date}`,
         managed: 'Managed by your organization',

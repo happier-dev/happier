@@ -85,7 +85,7 @@ export function describeHomeAuthenticationAction(input: Readonly<{
                 ? t('welcome.boundCertificateDescription', { certificate: certificate.label.trim() || t('homesJourneys.certificate.unnamed') })
                 : t('welcome.certificateDescription'),
             ...(certificate?.browserAvailable && execution.action !== 'connect' ? { browserChoice: t('welcome.certificateBrowserChoice') } : {}),
-            iconName: 'shield-check',
+            iconName: 'seal-check',
         };
     }
     if (execution.kind === 'email_password') {

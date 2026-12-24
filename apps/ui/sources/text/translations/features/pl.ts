@@ -11268,7 +11268,7 @@ const pl: HomesJourneysTranslation = {
     connect: 'Połącz',
     byAddressHelp: 'Happier sprawdza, czy Home odpowiada, a potem logujesz się metodami tego Home.',
     notAHomeLink: "To nie jest link parowania. Skopiuj go ponownie z drugiego urządzenia.",
-    homeUnreachable: 'Happier nie połączył się z żadnym Home pod tym adresem. Sprawdź adres i czy Home działa.',
+    homeUnreachable: 'Happier nie połączył się z żadnym Home pod tym adresem. Sprawdź adres i czy Home działa. W przeglądarce Home firmy może się otwierać tylko pod własnym adresem.',
 
     anotherWay: 'Inny sposób',
     homeReachable: 'Osiągalny',
@@ -11378,7 +11378,7 @@ const pl: HomesJourneysTranslation = {
         untrustedTitle: 'Nie można zweryfikować tego Home',
         untrustedBody: 'To urządzenie nie ufa własnemu certyfikatowi Home. Zapytaj osobę, która nim zarządza.',
         installBody: 'Zainstaluj na tym urządzeniu certyfikat przekazany dla tego Home i spróbuj ponownie.',
-        thisDevice: 'To urządzenie',
+        rejectedInstallBody: 'Mógł wygasnąć. Poproś o nowy, zainstaluj go na tym urządzeniu i spróbuj ponownie.',
         checking: 'Sprawdzanie z Home…',
         expiredOn: ({ date }) => `Wygasł ${date}`,
         managed: 'Zarządzany przez twoją organizację',

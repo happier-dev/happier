@@ -12,9 +12,9 @@ import { describeAccountServiceFailure } from './accountServiceFailurePresentati
 function describeCertificateFailure(outcome: CertificateAuthenticationFailure): Readonly<{ title: string; body?: string }> {
     switch (outcome.reason) {
         case 'certificate_required':
-            return { title: t('welcome.certificateRequiredTitle'), body: t('welcome.certificateRequiredBody') };
+            return { title: t('homesJourneys.certificate.requiredTitle'), body: t('welcome.certificateRequiredBody') };
         case 'certificate_rejected':
-            return { title: t('welcome.certificateRejectedTitle'), body: t('welcome.certificateRejectedBody') };
+            return { title: t('homesJourneys.certificate.rejectedTitle'), body: t('homesJourneys.certificate.rejectedBody') };
         case 'method_off':
             return { title: t('welcome.certificateOffTitle'), body: t('welcome.certificateOffBody') };
         case 'restore_required':
@@ -48,11 +48,11 @@ export function AuthenticationProblemStep(props: Readonly<{
     const consent = outcome.kind === 'certificate_failed' && outcome.reason === 'consent_required';
     const { title, body } = outcome.kind === 'sign_in_failed' ? outcome : describeCertificateFailure(outcome);
     return <StepForm>
-        <StepProblemHeading iconName={outcome.kind === 'sign_in_failed' ? 'sign-in' : 'shield-check'} title={title} subtitle={body} testID="home-auth-certificate-outcome" />
+        <StepProblemHeading iconName={outcome.kind === 'sign_in_failed' ? 'sign-in' : restore || consent ? 'shield-check' : 'warning-circle'} title={title} subtitle={body} testID="home-auth-certificate-outcome" />
         <StepActions onBack={props.onBack}>
             <StepPrimaryButton
                 testID="home-auth-certificate-retry"
-                title={restore ? t('common.restore') : consent ? t('common.continue') : t('common.retry')}
+                title={restore || consent ? t('common.continue') : t('common.retry')}
                 onPress={restore ?? props.onRetry}
                 disabled={props.retryDisabled}
             />

@@ -11246,7 +11246,7 @@ const it: HomesJourneysTranslation = {
     connect: 'Collega',
     byAddressHelp: 'Happier verifica che il Home risponda, poi accedi con i metodi di quel Home.',
     notAHomeLink: "Questo non è un link di associazione. Copialo di nuovo dall’altro dispositivo.",
-    homeUnreachable: 'Happier non ha raggiunto nessun Home a quell’indirizzo. Controlla l’indirizzo e che il Home sia in esecuzione.',
+    homeUnreachable: 'Happier non ha raggiunto nessun Home a quell’indirizzo. Controlla l’indirizzo e che il Home sia in esecuzione. In un browser, il Home di un’azienda potrebbe aprirsi solo al proprio indirizzo.',
 
     anotherWay: 'Un altro modo',
     homeReachable: 'Raggiungibile',
@@ -11356,7 +11356,7 @@ const it: HomesJourneysTranslation = {
         untrustedTitle: 'Impossibile verificare questo Home',
         untrustedBody: 'Questo dispositivo non si fida del certificato proprio del Home. Chiedi a chi lo gestisce.',
         installBody: 'Installa su questo dispositivo il certificato fornito per questo Home, poi riprova.',
-        thisDevice: 'Questo dispositivo',
+        rejectedInstallBody: 'Potrebbe essere scaduto. Chiedine uno nuovo, installalo su questo dispositivo, poi riprova.',
         checking: 'Verifica con l’Home in corso…',
         expiredOn: ({ date }) => `Scaduto il ${date}`,
         managed: 'Gestito dalla tua organizzazione',

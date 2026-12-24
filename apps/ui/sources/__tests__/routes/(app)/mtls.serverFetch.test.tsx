@@ -431,11 +431,11 @@ describe('MtlsCallbackScreen', () => {
     });
 
     it.each([
-        ['mtls-required', 'welcome.certificateRequiredTitle', false],
-        ['not-eligible', 'welcome.certificateRejectedTitle', false],
+        ['mtls-required', 'homesJourneys.certificate.requiredTitle', false],
+        ['not-eligible', 'homesJourneys.certificate.rejectedTitle', false],
         ['invalid-code', 'terminal.invalidConnectionLink', false],
         // A refusal carries no admission reference, and a Team sign-in must still hear why.
-        ['mtls-required', 'welcome.certificateRequiredTitle', true],
+        ['mtls-required', 'homesJourneys.certificate.requiredTitle', true],
     ])('says why the Home sent the browser back with %s', async (error, title, team) => {
         const pending = await seedPending(team);
         boundary.params = { code: '', admissionReference: undefined, error };

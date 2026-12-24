@@ -78,7 +78,7 @@ describe('HomeReachabilityGate', () => {
         unbind();
         expect(screen.getTextContent()).toContain('homesJourneys.certificate.expiredTitle');
         // A browser holds its own certificates: install the new one, then ask again.
-        if (variant === 'pane') expect(screen.getTextContent()).toContain('homesJourneys.certificate.installBody');
+        expect(screen.getTextContent()).toContain('homesJourneys.certificate.installBody');
         expect(screen.findByTestId('home-unreachable-retry')).not.toBeNull();
     });
 

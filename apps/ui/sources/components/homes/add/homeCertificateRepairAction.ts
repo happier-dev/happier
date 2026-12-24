@@ -20,7 +20,8 @@ export function createHomeCertificateRepairAction(
     if (!repair || !canPickHomeCertificateForRepair(repair.failure)) return undefined;
     return {
         testID,
-        label: t('homesJourneys.certificate.use'),
+        label: resolveHomeCertificateRemedy(repair.failure, 'native')?.action === 'replace_certificate'
+            ? t('homesJourneys.certificate.replace') : t('homesJourneys.certificate.use'),
         async onPress() {
             const { presentHomeCertificateChoice } = await import('./HomeAddressDecisionQuestion');
             const attempt = await presentHomeCertificateChoice(repair);

@@ -37,7 +37,7 @@ function ChoiceQuestion({ options, initial, finish, setChrome }: ChoiceQuestionP
         });
     }, [choice, finish, setChrome]);
     return <SectionContentRow showDivider={false}>
-        <SelectionTiles options={options} value={choice} onChange={setChoice} testIdPrefix="home-address-decision" />
+        <SelectionTiles options={options} value={choice} onChange={setChoice} maximumColumns={1} testIdPrefix="home-address-decision" />
     </SectionContentRow>;
 }
 
@@ -85,8 +85,8 @@ function presentChoices(
 
 export async function chooseHomeConnectionAddress(choice: CanonicalAddressChoice, signal?: AbortSignal): Promise<boolean> {
     const answer = await presentChoices(t('server.useCanonicalServerUrlTitle'), [
-        { id: 'entered', title: toServerUrlDisplay(choice.enteredUrl), subtitle: t('common.keep'), icon: 'link' },
-        { id: 'suggested', title: toServerUrlDisplay(choice.canonicalUrl), subtitle: t('common.use'), icon: 'house' },
+        { id: 'entered', title: toServerUrlDisplay(choice.enteredUrl), subtitle: t('server.enteredServerUrlHint'), icon: 'link' },
+        { id: 'suggested', title: toServerUrlDisplay(choice.canonicalUrl), subtitle: t('server.useCanonicalServerUrlHint'), icon: 'house' },
     ], 'entered', signal);
     return answer === 'suggested';
 }

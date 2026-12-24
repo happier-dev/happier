@@ -42,7 +42,7 @@ describe('composeWelcomeEntryModel', () => {
     });
 
     it.each((['home', 'restore', 'ways'] as const).flatMap((kind) => (['first_time', 'returning'] as const).map((userHistory) => ({ kind, userHistory }))))(
-        'offers certificate sign-in and encrypted certificate sign-up once each beside Device-key setup ($kind, $userHistory)', ({ kind, userHistory }) => {
+        'offers certificate sign-in, and encrypted certificate sign-up outside the list of an account someone already has ($kind, $userHistory)', ({ kind, userHistory }) => {
         const catalog = projectAuthEntryMethodCapabilities({
             v: 1,
             state: 'ready',
@@ -72,9 +72,8 @@ describe('composeWelcomeEntryModel', () => {
         expect(requests.some(({ execution }) => execution.kind === 'generated_key')).toBe(true);
         // A first launch keeps to its two doors, New here and Login; every other list also has certificate sign-in.
         const signIn = kind === 'home' && userHistory === 'first_time' ? [] : [{ kind: 'mtls' }];
-        expect(requests.flatMap(({ execution }) => execution.kind === 'mtls' ? [execution] : [])).toEqual([
-            ...signIn, { kind: 'mtls', action: 'provision', mode: 'keyed' },
-        ]);
+        const signUp = kind === 'restore' ? [] : [{ kind: 'mtls', action: 'provision', mode: 'keyed' }];
+        expect(requests.flatMap(({ execution }) => execution.kind === 'mtls' ? [execution] : [])).toEqual([...signIn, ...signUp]);
     });
 
     it('lists one Home\'s ways in as one list: the last-used way first when returning, a new account first when new', () => {

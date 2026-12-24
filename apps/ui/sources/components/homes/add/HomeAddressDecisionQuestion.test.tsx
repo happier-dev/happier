@@ -5,6 +5,7 @@ import { expect, it, vi } from 'vitest';
 import { renderScreen } from '@/dev/testkit';
 import { ModalProvider } from '@/modal';
 import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterActions';
+import { t } from '@/text';
 
 import { presentHomeCertificateChoice } from './HomeAddressDecisionQuestion';
 import { confirmCanonicalHomeUrl } from './homeConnectPresentation';
@@ -40,6 +41,7 @@ it('requires selecting the suggested address before continuing at a different po
     try {
         await act(async () => { answer = confirmCanonicalHomeUrl(undefined, { enteredUrl, canonicalUrl }); });
         await vi.waitFor(() => expect(screen.findByTestId('home-address-decision:suggested')).not.toBeNull());
+        expect(screen.getTextContent()).toContain(t('server.useCanonicalServerUrlHint'));
         await screen.pressByTestIdAsync('home-address-decision:suggested');
         await screen.pressByTestIdAsync('home-address-decision.continue');
         await expect(answer).resolves.toBe(true);

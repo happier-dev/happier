@@ -11155,7 +11155,7 @@ const zhHant: HomesJourneysTranslation = {
     connect: '連線',
     byAddressHelp: 'Happier 會檢查 Home 是否回應，接著你用該 Home 自己的方式登入。',
     notAHomeLink: "這不是配對連結。請從另一台裝置重新複製。",
-    homeUnreachable: 'Happier 無法在該位址連上 Home。請檢查位址以及 Home 是否正在執行。',
+    homeUnreachable: 'Happier 無法在該位址連上 Home。請檢查位址以及 Home 是否正在執行。在瀏覽器中，公司的 Home 可能只能透過它自己的位址開啟。',
 
     anotherWay: '其他方式',
     homeReachable: '可連線',
@@ -11263,7 +11263,7 @@ const zhHant: HomesJourneysTranslation = {
         untrustedTitle: '無法驗證此 Home',
         untrustedBody: '此裝置不信任該 Home 自己的憑證。請詢問管理它的人。',
         installBody: '在此裝置上安裝為此 Home 提供的憑證，然後再試一次。',
-        thisDevice: '此裝置',
+        rejectedInstallBody: '憑證可能已過期。請申請新憑證，在此裝置上安裝，然後再試一次。',
         checking: '正在與 Home 核對…',
         expiredOn: ({ date }) => `已於 ${date} 過期`,
         managed: '由你的組織管理',

@@ -11135,7 +11135,7 @@ const zhHans: HomesJourneysTranslation = {
     connect: '连接',
     byAddressHelp: 'Happier 会检查 Home 是否响应，然后你使用该 Home 自己的方式登录。',
     notAHomeLink: "这不是配对链接。请从另一台设备重新复制。",
-    homeUnreachable: 'Happier 无法在该地址连接到 Home。请检查地址以及 Home 是否正在运行。',
+    homeUnreachable: 'Happier 无法在该地址连接到 Home。请检查地址以及 Home 是否正在运行。在浏览器中，公司的 Home 可能只能通过它自己的地址打开。',
 
     anotherWay: '其他方式',
     homeReachable: '可访问',
@@ -11243,7 +11243,7 @@ const zhHans: HomesJourneysTranslation = {
         untrustedTitle: '无法验证此 Home',
         untrustedBody: '此设备不信任该 Home 自己的证书。请询问管理它的人。',
         installBody: '在此设备上安装为此 Home 提供的证书，然后重试。',
-        thisDevice: '此设备',
+        rejectedInstallBody: '证书可能已过期。请申请新证书，在此设备上安装，然后重试。',
         checking: '正在与 Home 核对…',
         expiredOn: ({ date }) => `已于 ${date} 过期`,
         managed: '由你的组织管理',

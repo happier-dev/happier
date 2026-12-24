@@ -12256,10 +12256,9 @@ const enServer = {
     'This Home isn’t saved on this device yet. Add it below to continue.',
   serverCount: ({ count }: { count: number }) =>
     `${count} ${plural({ count, singular: 'Home', plural: 'Homes' })}`,
-  useCanonicalServerUrlTitle: 'Use canonical Home address?',
-  useCanonicalServerUrlBody:
-    ({ entered, canonical }: { entered: string; canonical: string }) =>
-      `You entered ${entered}. This Home advertises ${canonical}, which should work from other devices. Use it instead?`,
+  useCanonicalServerUrlTitle: "Which Home address should this device use?",
+  enteredServerUrlHint: "The address you entered",
+    useCanonicalServerUrlHint: "Recommended by this Home. It should work from other devices too.",
   insecureHttpUrlTitle: 'Insecure Home address',
   insecureHttpUrlBody:
     'This URL uses http:// and may not work from your phone or outside your LAN. Use HTTPS if possible. Continue anyway?',
@@ -19234,7 +19233,7 @@ const enSettingsAccount = {
   certificateReviewYourAccountNamed: ({ name }: { name: string }) => `Your account, ${name}`,
   certificateManagementUnavailable: "Sign-in can’t be changed right now. Try again later.",
   certificateLastLoginMethod: "Add another usable sign-in method before disconnecting this certificate.",
-  disconnectCertificateConfirm: "This removes the certificate sign-in from this Account on all devices. The certificate on this device can still open the gateway. If the Home allows automatic enrollment, using the certificate again may create a new Account.",
+  disconnectCertificateConfirm: "You can no longer sign in to this account with this certificate, on any device. The certificate still connects you to this Home. Signing in with it again may create a separate account.",
   certificateElsewhereSummary: "Already connected to another account. Nothing was changed.",
   certificateElsewhereStepSignIn: "Sign in to the account it belongs to, and add another way to sign in there if it needs one.",
   certificateElsewhereStepDisconnect: "Disconnect the certificate from that account.",
@@ -20354,10 +20353,7 @@ const enWelcome = {
   certificateDescription: 'Use the certificate installed on this device.',
   boundCertificateDescription: ({ certificate }: { certificate: string }) => `Uses ${certificate}`,
   certificateBrowserChoice: 'Use a certificate in your browser',
-  certificateRequiredTitle: "Your Home could not verify a certificate",
-  certificateRequiredBody: "Select or install your Home’s certificate and try again. If it’s already selected, ask your Home administrator to check the gateway.",
-  certificateRejectedTitle: "This certificate isn’t accepted here",
-  certificateRejectedBody: "Check that you selected this Home’s certificate, or ask your administrator.",
+  certificateRequiredBody: "Choose or install the certificate provided for this Home, then try again. If you already did, ask the person who runs it.",
   certificateOffTitle: "Certificate sign-in is off",
   certificateOffBody: "This Home doesn’t accept certificates right now. Go back and sign in another way.",
   emailSignInDescription: 'Sign in with the email you used before.',

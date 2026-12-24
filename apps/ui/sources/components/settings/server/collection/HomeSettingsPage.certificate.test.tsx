@@ -254,7 +254,10 @@ describe('A saved Home’s certificate on this device', () => {
         expect(screen.findByTestId(`${CERTIFICATE}.problem`)).toBeNull();
     });
 
-    it('offers a certificate for the Home in use when its gateway asks for one, and not for another Home', async () => {
+    it.each([
+        ['client_certificate_required', 'homesJourneys.certificate.requiredTitle', 'homesJourneys.certificate.use'],
+        ['client_certificate_expired', 'homesJourneys.certificate.expiredTitle', 'homesJourneys.certificate.replace'],
+    ] as const)('offers a certificate for the Home in use when its gateway says %s, and not for another Home', async (code, title, press) => {
         const { storage } = await import('@/sync/domains/state/storage');
         const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
         const { publishAppliedActiveServerSnapshot } = await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
@@ -265,10 +268,11 @@ describe('A saved Home’s certificate on this device', () => {
         try {
             act(() => {
                 storage.getState().setHomeAdmission({ target: { serverId, serverUrl, generation },
-                    verdict: { kind: 'refused', code: 'client_certificate_required', retryable: false } });
+                    verdict: { kind: 'refused', code, retryable: false } });
             });
             await vi.waitFor(() => expect(screen.findByTestId(`${CERTIFICATE}.problem`)).not.toBeNull());
-            expect(screen.getTextContent()).toContain(t('homesJourneys.certificate.requiredTitle'));
+            expect(screen.getTextContent()).toContain(t(title));
+            expect(screen.getTextContent()).toContain(t(press));
             expect(screen.findByTestId(`${CERTIFICATE}.problem.choose`)).not.toBeNull();
 
             await home.addHome({ name: 'Other', serverUrl: 'https://other.example.test', accountId: null, active: false });

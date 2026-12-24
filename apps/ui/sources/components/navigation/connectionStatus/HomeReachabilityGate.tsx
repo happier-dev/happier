@@ -248,6 +248,7 @@ export function HomeReachabilityGate(props: Readonly<{
                 kind="unavailable"
                 iconName="cloud-slash"
                 title={line}
+                {...(certificate ? { reason: certificate.body, lineLayout: 'notice' as const } : {})}
                 action={action}
             />
         );

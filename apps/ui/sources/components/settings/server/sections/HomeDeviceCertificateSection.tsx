@@ -53,7 +53,7 @@ export function HomeDeviceCertificateSection(props: Readonly<{
     if (!shown) return null;
     return (
         <Reanimated.View entering={shownAtMount.current ? undefined : SECTION_ENTER} exiting={SECTION_EXIT}>
-            <ItemGroup title={t('homesJourneys.certificate.thisDevice')}>
+            <ItemGroup title={t('settingsAccount.certificateOnThisDevice')}>
                 <SectionContentRow showDivider={false}>
                     <View style={styles.stack}>
                         <HomeAddressCertificatePanel certificate={certificate} onChoose={onChoose} onRemove={onRemove} testID={props.testID} />

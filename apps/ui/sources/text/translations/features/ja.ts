@@ -11195,7 +11195,7 @@ const ja: HomesJourneysTranslation = {
     connect: '接続',
     byAddressHelp: 'Happier が Home の応答を確認したあと、その Home 独自の方法でサインインします。',
     notAHomeLink: "これはペアリングリンクではありません。もう一方のデバイスからもう一度コピーしてください。",
-    homeUnreachable: 'このアドレスで Home に接続できませんでした。アドレスと、Home が実行中かどうかを確認してください。',
+    homeUnreachable: 'このアドレスで Home に接続できませんでした。アドレスと、Home が実行中かどうかを確認してください。ブラウザーでは、会社の Home はその Home 自身のアドレスでしか開けないことがあります。',
 
     anotherWay: '別の方法',
     homeReachable: '接続可能',
@@ -11303,7 +11303,7 @@ const ja: HomesJourneysTranslation = {
         untrustedTitle: 'この Home を確認できません',
         untrustedBody: 'このデバイスは Home 自身の証明書を信頼していません。管理している人に確認してください。',
         installBody: 'この Home 用に渡された証明書をこのデバイスにインストールしてから、もう一度お試しください。',
-        thisDevice: 'このデバイス',
+        rejectedInstallBody: '有効期限が切れている可能性があります。新しい証明書を依頼し、このデバイスにインストールしてから、もう一度お試しください。',
         checking: 'Home で確認しています…',
         expiredOn: ({ date }) => `${date} に期限切れ`,
         managed: '組織によって管理されています',

@@ -305,7 +305,8 @@ export function composeWelcomeEntryModel(input: ComposeWelcomeEntryModelInput): 
     if (isRestore) {
         const directWays = homeDirect.filter((row) => row.execution.kind !== 'key_entry');
         const provider = oauthProviderOf;
-        const ways = [...directWays, ...alternateProvision];
+        // This list is for an account someone already has; creating one with a certificate stands named on Welcome.
+        const ways = [...directWays, ...alternateProvision.filter((row) => row !== certificateEnrollment)];
         const github = ways.find((row) => provider(row) === 'github');
         if (github) actions.push(methodAction(github));
         const emailLogin = directWays.find((row) => row.execution.kind === 'email_password');

@@ -65,6 +65,10 @@ export function describeHomeCertificateProblem(remedy: HomeCertificateRemedy | n
             return { ...copy, action: 'replace' };
         case 'certificate_guidance':
             // A certificate this device cannot add here: the cause, then where the certificate goes instead.
+            // A browser refused for an expired certificate hears only that it was refused.
+            if (remedy.code === 'client_certificate_rejected' && !remedy.locked) {
+                return { title: copy.title, body: t('homesJourneys.certificate.rejectedInstallBody'), action: null };
+            }
             return remedy.locked || remedy.code === 'client_certificate_unsupported' || remedy.code === 'client_certificate_locked'
                 || remedy.code === 'client_certificate_revoked'
                 ? { ...copy, action: null }

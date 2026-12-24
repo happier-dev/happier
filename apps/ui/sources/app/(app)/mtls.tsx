@@ -89,13 +89,13 @@ function certificateProblemCopy(problem: CertificateProblem): { title: string; s
             };
         case 'refused':
             return problem.cause.code === 'not-eligible'
-                ? { title: t('welcome.certificateRejectedTitle'), subtitle: t('welcome.certificateRejectedBody') }
+                ? { title: t('homesJourneys.certificate.rejectedTitle'), subtitle: t('homesJourneys.certificate.rejectedBody') }
                 : {
                     title: t('welcome.homeSignInRefusedTitle'),
                     subtitle: authenticationErrorMessage(problem.cause, problem.serverUrl) ?? t('errors.permissionDenied'),
                 };
         case 'certificate-required':
-            return { title: t('welcome.certificateRequiredTitle'), subtitle: t('welcome.certificateRequiredBody') };
+            return { title: t('homesJourneys.certificate.requiredTitle'), subtitle: t('welcome.certificateRequiredBody') };
         case 'invalid-link':
             return { title: t('terminal.invalidConnectionLink'), subtitle: t('connectedServices.errors.accountAuthenticationRestartRequired') };
         case 'e2ee-required':
@@ -103,7 +103,7 @@ function certificateProblemCopy(problem: CertificateProblem): { title: string; s
         case 'terms_acceptance_required':
             return { title: t('settings.termsOfService'), subtitle: t('settingsAccount.nativePassword.cloudTermsRequired') };
         case 'restore-required':
-            return { title: t('settingsAccount.restoreRequiredTitle'), subtitle: t('settingsAccount.restoreRequiredBody') };
+            return { title: t('welcome.certificateUnlockTitle'), subtitle: t('welcome.certificateUnlockBody') };
         case 'method-off':
             return { title: t('welcome.certificateOffTitle'), subtitle: t('welcome.certificateOffBody') };
         case 'failed':

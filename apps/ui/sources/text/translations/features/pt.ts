@@ -11232,7 +11232,7 @@ const pt: HomesJourneysTranslation = {
     connect: 'Ligar',
     byAddressHelp: 'O Happier verifica se o Home responde e depois inicia sessão com os métodos desse Home.',
     notAHomeLink: "Isto não é um link de emparelhamento. Copie-o novamente do outro dispositivo.",
-    homeUnreachable: 'O Happier não conseguiu chegar a nenhum Home nesse endereço. Verifique o endereço e se o Home está em funcionamento.',
+    homeUnreachable: 'O Happier não conseguiu chegar a nenhum Home nesse endereço. Verifique o endereço e se o Home está em funcionamento. Em um navegador, o Home de uma empresa talvez só abra no próprio endereço.',
 
     anotherWay: 'Outra forma',
     homeReachable: 'Acessível',
@@ -11342,7 +11342,7 @@ const pt: HomesJourneysTranslation = {
         untrustedTitle: 'Não é possível verificar este Home',
         untrustedBody: 'Este dispositivo não confia no certificado próprio do Home. Pergunte a quem o administra.',
         installBody: 'Instale neste dispositivo o certificado fornecido para este Home e tente de novo.',
-        thisDevice: 'Este dispositivo',
+        rejectedInstallBody: 'Pode ter expirado. Peça um novo, instale-o neste dispositivo e tente de novo.',
         checking: 'Verificando com o Home…',
         expiredOn: ({ date }) => `Expirou em ${date}`,
         managed: 'Gerenciado pela sua organização',
