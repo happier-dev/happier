@@ -31,6 +31,8 @@ import { dispatchPluginSurfaceAction } from '@/components/plugins/surfaces/plugi
 import { openMachinePathBrowserModal } from '@/components/ui/pathBrowser/openMachinePathBrowserModal';
 import { randomUUID } from '@/platform/randomUUID';
 import { t } from '@/text';
+import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
+import { storage } from '@/sync/domains/state/storageStore';
 import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { readScopedConnectedAccountActionFormOptions } from '@/sync/ops/connectedAccounts/connectedAccountFormOptions';
 import type { FreshPluginMachineExecutionOriginV1 } from '@/sync/domains/machines/administration/usePluginExecutionOriginSelection';
@@ -513,7 +515,9 @@ export async function configurePluginEventAutomationSetup(params: Readonly<{
                         const saved = readInputPath(selection.form.getInput(), 'directoryPath');
                         const directoryPath = await openMachinePathBrowserModal({ machineId, serverId,
                             title: t('session.composerBanners.promptLink.chooseFolder'),
-                            initialPath: typeof saved === 'string' ? saved : null, signal: operationScope.signal });
+                            initialPath: typeof saved === 'string' ? saved
+                                : resolveServerScopedMachine(storage.getState(), serverId, machineId)?.metadata?.homeDir ?? null,
+                            signal: operationScope.signal });
                         if (directoryPath === null) {
                             selection.form.cancel();
                             return await selection.result;

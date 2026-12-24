@@ -19,10 +19,12 @@ import type {
 import { publishDaemonMergedProjectionInputs } from '@/agents/backendCatalog/daemonContributionRegistryProjectionAdapters';
 import type { DaemonMergedProjectionInputs } from '@/agents/backendCatalog/loadDaemonMergedProjectionInputs';
 import type { PluginContributedActionDispatch } from '@/components/plugins/actions/pluginContributedActionController';
+import { createMachineFixture, createMachineMetadataFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createPluginDeclarativeModelFixture } from '@/dev/testkit/fixtures/pluginDeclarativeModelFixture';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installBundledPluginUiDeclarationsForTests } from '@/dev/testkit/mocks/bundledPluginUiAssets';
 import { replacePluginAccountAvailabilityProjection, clearPluginAccountAvailabilityProjection } from '@/sync/domains/plugins/availability/projection';
+import { storage } from '@/sync/domains/state/storageStore';
 import type { FreshPluginMachineExecutionOriginV1 } from '@/sync/domains/machines/administration/usePluginExecutionOriginSelection';
 import { buildDeploymentPushEventSeed } from '@/components/workflows/triggers/deploymentPushSetup';
 
@@ -585,12 +587,17 @@ describe('Plugin Event Automation setup orchestration', () => {
             return 'folder-browser';
         }) as typeof Modal.show);
         onTestFinished(() => show.mockRestore());
+        const { machineListByServerId, machineListStatusByServerId } = storage.getState();
+        storage.setState({ machineListStatusByServerId: { [SERVER_ID]: 'idle' }, machineListByServerId: { [SERVER_ID]: [createMachineFixture({
+            id: MACHINE_ID, metadata: createMachineMetadataFixture({ homeDir: '/home/me' }) })] } });
+        onTestFinished(() => storage.setState({ machineListByServerId, machineListStatusByServerId }));
         const dispatch = vi.fn<PluginContributedActionDispatch>(async ({ input }) => ({ ok: true as const, result: {
             v: 1, sourceInstanceId: 'folder:inbox', sourceContractVersion: 1, sourceConfig: input, displayLabel: '/srv/inbox' } }));
         const params = durablePushSetupParams(event);
         const result = await configurePluginEventAutomationSetup({ ...params, present: undefined, dispatch, observationTransport: 'checkpointedPull',
             resolveExecutionOrigin: () => executionOrigin(MATERIALIZATION_ID, eventRef.pluginId) });
-        expect(show).toHaveBeenCalledWith(expect.objectContaining({ props: expect.objectContaining({ machineId: MACHINE_ID, selectionMode: 'directory' }) }));
+        expect(show).toHaveBeenCalledWith(expect.objectContaining({ props: expect.objectContaining({
+            machineId: MACHINE_ID, selectionMode: 'directory', initialPath: '/home/me' }) }));
         if (chosen === null) {
             expect(result.kind).toBe('cancelled');
             expect(dispatch).not.toHaveBeenCalled();
