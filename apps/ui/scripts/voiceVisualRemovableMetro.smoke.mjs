@@ -13,6 +13,10 @@ test('Metro bundles the optional Voice entry with its source package absent', as
     const Metro = require('metro/private/Server').default;
     const config = await require('metro').loadConfig({ cwd: uiRoot, config: join(uiRoot, 'metro.config.js') });
     config.serializer.customSerializer = null;
+    // The Expo CLI resolves these two when it serves or exports the App for the web; here Metro runs without it.
+    const { resolveRequest } = config.resolver;
+    config.resolver.resolveRequest = (context, moduleName, platform) => moduleName.startsWith('node:') ? { type: 'empty' }
+        : resolveRequest(context, moduleName === '@react-native/assets-registry/registry' ? 'react-native-web/asset-registry' : moduleName, platform);
     const metro = new Metro(config, { watch: false });
     try {
         const { code } = await metro.build({
