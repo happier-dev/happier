@@ -20,7 +20,7 @@ import { ProjectSourcesCreateOutputV1Schema } from '@happier-dev/protocol/projec
 import { createDeploymentEnvironmentDetailV1, createDeploymentEnvironmentV1, createDeploymentReceiptDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { readDeploymentReceiptArtifactV1 } from '@happier-dev/deployment-protocol';
 import { readAccountNoticeArtifactHeaderV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
-import { attachDeploymentServiceHealthNotices } from './deploymentServiceHealthNotices';
+import { attachDeploymentServiceHealthNotices, publishDeploymentComparisonNoticeForHost } from './deploymentServiceHealthNotices';
 import { DeploymentTeardownPreviewV1Schema } from '@happier-dev/protocol/deployments/deploymentTeardownVolumesV1';
 import { DEPLOYMENT_TEARDOWN_STEPS_V1, type DeploymentTeardownResourceV1, type DeploymentTeardownStepProofV1 } from '@happier-dev/protocol/deployments/deploymentTeardownContentV1';
 import { OwnServerDeploymentInputBasisV1Schema, type DeploymentEnvironmentContentV1 } from '@happier-dev/deployments/contracts/v1';
@@ -589,8 +589,8 @@ describe('deployment teardown through the canonical Action front door', () => {
                         return page.items.flatMap(item => {
                             const header = readAccountNoticeArtifactHeaderV1(item.header);
                             return item.ownerAccountId === home.accountId && header?.healthPhase === 'open' && !header.resolved && header.source.kind === 'host'
-                                && header.source.topic === 'service_health' && 'environmentId' in header.source.subject
-                                && header.source.subject.environmentId === fixture.environment.environmentId
+                                && header.source.topic === 'service_health'
+                                && JSON.stringify(header.source.subject).includes(fixture.environment.environmentId)
                                 ? [{ kind: header.source.subject.kind, title: header.title, body: header.body }] : [];
                         });
                     });
@@ -602,11 +602,16 @@ describe('deployment teardown through the canonical Action front door', () => {
                     };
                     await docker.stopCurrentContainers();
                     await refresh('down');
-                    expect((await readOpenHealth()).map(item => item.kind).sort()).toEqual(['deployment', 'environment']);
+                    expect((await readOpenHealth()).map(item => item.kind)).toEqual(['environment']);
                     execFileSync(docker.executablePath, ['restart', ...ids]);
                     await refresh('up');
                     expect(await readOpenHealth()).toEqual([]);
                     observeStop = () => refresh('down');
+                    // Nothing observes this check any more once the Environment is gone.
+                    await publishDeploymentComparisonNoticeForHost({ credentials, serverId: home.serverId,
+                        serverHttpBaseUrl: home.baseUrl, machineId: home.machineId }, environment,
+                    { deploymentId: retainedDeploymentId, checkId: 'latency', label: 'Latency', outcome: 'regression' }, lifetime.signal);
+                    expect((await readOpenHealth()).map(item => item.kind)).toEqual(['healthCheck']);
                     const removed = await fixture.invoke('deployments.teardown', { serverId: home.serverId,
                         environmentId: fixture.environment.environmentId, reason: 'manual', removeEnvironment: true,
                         requestKey: randomUUID() });

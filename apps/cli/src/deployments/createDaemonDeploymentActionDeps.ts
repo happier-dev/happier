@@ -49,6 +49,7 @@ import { createPlatformFailureEnrollmentForHost } from './platformFailureEnrollm
 import { createPreviewEnrollmentForHost } from './previewEnrollment';
 import { deploymentAuthorizationFailure, refuseDeploymentAuthorization } from './deploymentAuthorizationFailure';
 import { logger } from '@/ui/logger';
+import { closeRemovedEnvironmentNoticesForHost } from './deploymentServiceHealthNotices';
 import { mapWithConcurrency } from '@/utils/async/mapWithConcurrency';
 import axios from '@/api/client/credentialAxios';
 import { readHttpStatus } from '@/api/client/httpStatusError';
@@ -1040,6 +1041,9 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                 const result = parsed.success ? projectDeploymentTransitionResultForHost(parsed.data, response.status) : null;
                 if (!result) return projectDeploymentTransitionOutcomeUnknownForHost({ response });
                 if (result.ok && prepared) await atHome(() => prepared.afterCommit());
+                if (result.ok && 'environmentRemoved' in result && result.environmentRemoved) {
+                    await closeRemovedEnvironmentNoticesForHost(host, request.environmentId, request.context.signal);
+                }
                 return result;
             } catch (error) { return issued ? projectDeploymentTransitionOutcomeUnknownForHost(error) : failure(errorCode(error), error); }
         },

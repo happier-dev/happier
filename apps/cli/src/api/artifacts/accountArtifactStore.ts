@@ -2854,7 +2854,7 @@ export function createAccountArtifactStore(params: Readonly<{
           : notice?.resolved === true && !content.resolved;
         if (notice) {
           const previous = AccountNoticeArtifactBodyV1Schema.parse({ v: notice.v, source: notice.source, type: notice.type,
-            resolved: health && content.healthPhase === 'recovered' ? content.resolved : notice.resolved,
+            resolved: notice.healthPhase === 'recovered' && content.healthPhase === 'recovered' ? content.resolved : notice.resolved,
             ...(notice.body === undefined ? {} : { body: notice.body }), ...(notice.page === undefined ? {} : { page: notice.page }),
             ...(notice.investigation === undefined ? {} : { investigation: notice.investigation }),
             ...(notice.reviewAttention === undefined ? {} : { reviewAttention: notice.reviewAttention }),

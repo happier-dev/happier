@@ -22,7 +22,7 @@ import type { CurrentDomainEdgeObservation } from './healthChecks/currentDomainE
 import type { CommittedAutomationEventObservationV1 } from '@/plugins/runtime/automations/automationEventActionExecutor';
 import type { MachineServiceRowV1 } from '@happier-dev/protocol/actions/specs/machine/services';
 import { HealthCheckSourceConfigV1Schema, HealthCheckTransitionV1Schema, createHealthCheckSourceInstanceIdV1,
-    healthAlertIdentityTupleV1,
+    healthAlertIdentityTupleV1, ACCOUNT_NOTICE_ARTIFACT_KIND_V1, readAccountNoticeArtifactHeaderV1,
     type ServiceHealthNoticePageV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 
@@ -83,6 +83,38 @@ export async function publishDeploymentComparisonNoticeForHost(
             : 'The check after the latest deployment found a regression.'}${change}`,
         recovered, protection: environment.protection, controllerMachineId: environment.controllerMachineId, signal,
     }, await readEnvironmentAlertDeliveryForHost(host, environment.id, signal));
+}
+
+/** A removed Environment has nothing left to recover, restart or roll back. The removal stands whether or not this succeeds. */
+export async function closeRemovedEnvironmentNoticesForHost(
+    host: Readonly<{ credentials: StoredCredentials; serverId: string; serverHttpBaseUrl: string }>,
+    environmentId: string, signal?: AbortSignal,
+): Promise<void> {
+    const accountId = readAccountIdFromToken(host.credentials.token);
+    if (!accountId) return;
+    const store = createCredentialedAccountArtifactStore(host.credentials, { serverIdentityId: host.serverId });
+    const readOpen = (value: unknown) => {
+        const header = readAccountNoticeArtifactHeaderV1(value);
+        if (header?.source.kind !== 'host' || header.source.topic !== 'service_health' || header.healthPhase !== 'open') return null;
+        const subject = header.source.subject.kind === 'healthCheck' ? header.source.subject.subject : header.source.subject;
+        return 'environmentId' in subject && subject.environmentId === environmentId ? { ...header, source: header.source } : null;
+    };
+    await runWithServerHttpBaseUrl(host.serverHttpBaseUrl, async () => {
+        let cursor: string | undefined;
+        const open: NonNullable<ReturnType<typeof readOpen>>[] = [];
+        do {
+            const page = await store.list({ kind: ACCOUNT_NOTICE_ARTIFACT_KIND_V1, ownerAccountId: accountId,
+                headerFilter: header => readOpen(header) !== null, ...(cursor ? { cursor } : {}), ...(signal ? { signal } : {}) });
+            open.push(...page.items.flatMap(item => readOpen(item.header) ?? []));
+            cursor = page.nextCursor;
+        } while (cursor);
+        for (const { source, page, title } of open) {
+            await store.writeNotice({ accountId, source, ...(page ? { page } : {}), title, type: 'update',
+                healthPhase: 'recovered', resolved: true, body: 'The Environment was removed.', ...(signal ? { signal } : {}) });
+        }
+    }).catch(error => logger.warnLocalFile('[deploymentHealth] Alerts of a removed Environment stay open', {
+        failureCause: projectActionFailureCauseV1(error, 'deployment.notice.environment_removed', { allowUnknownErrorCode: false }),
+    }));
 }
 
 type ServiceHealthNoticeSubject = Parameters<typeof healthAlertIdentityTupleV1>[0];
