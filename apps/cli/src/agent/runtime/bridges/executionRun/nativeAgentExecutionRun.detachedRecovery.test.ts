@@ -399,6 +399,7 @@ it('records an indexed skill in the starter\'s Account through the detached Run 
             const { origin, pathname } = new URL(url);
             expect(origin).toBe(serverHttpBaseUrl);
             expect(pathname).toBe(`${PROMPT_LIBRARY_ROWS_ROUTE_V1}/skill-usage`);
+            if (!body || typeof body !== 'object' || !('content' in body)) throw new Error('Missing skill usage content');
             usageWrites.push({ authorization: options?.headers?.Authorization, content: body.content });
             return { status: 200, data: { status: 'updated', revision: 2, cursor: 2 } };
         });
@@ -508,14 +509,14 @@ it('records an indexed skill in the starter\'s Account through the detached Run 
 
 it.each([
     ['refuses an explicitly selected skill whose admitted Artifact content is unavailable',
-        SessionCapabilitySelectionV1Schema.parse({ skills: { forceIncludeSkillIds: ['library'] } }), 'content_unreadable', 0, false],
-    ['keeps a non-explicit unavailable rule as an ordinary best-effort skill fallback', undefined, undefined, 1, false],
-    ['refuses before native open when its admitted Project Skill rules change', undefined, 'skill_rules_changed', 0, true],
+        SessionCapabilitySelectionV1Schema.parse({ skills: { forceIncludeSkillIds: ['library'] } }), 'content_unreadable', 0, false, false],
+    ['keeps a non-explicit unavailable rule as an ordinary best-effort skill fallback', undefined, undefined, 1, false, false],
+    ['refuses before native open when its admitted Project Skill rules change', undefined, 'skill_rules_changed', 0, true, false],
     ['refuses when native delivery rejects an explicitly selected skill',
         SessionCapabilitySelectionV1Schema.parse({ skills: { forceIncludeSkillIds: ['library'] } }), 'launch_path_unsupported', 1, false, true],
     ['reports refused native delivery of an automatic skill and starts',
         undefined, undefined, 1, false, true],
-] as const)('detached Run %s', async (_case, capabilitySelection, expectedCode, expectedOpens, withdrawRules, nativeRefusal = false) => {
+] as const)('detached Run %s', async (_case, capabilitySelection, expectedCode, expectedOpens, withdrawRules, nativeRefusal) => {
     if (nativeRefusal) {
         const directory = await createTempDir('happier-detached-skill-native-');
         const store = createSkillStore({ happyHomeDir: directory });
@@ -562,7 +563,7 @@ it.each([
     }, { readOperationContext: () => operationContext }) satisfies AccountSettingsSnapshotResolver;
     // Artifact persistence is the actual selected-skill boundary. Its rejection
     // leaves the resolved item unavailable without substituting a Session owner.
-    let skillReadable = nativeRefusal;
+    let skillReadable: boolean = nativeRefusal;
     const skillMd = '---\nname: library\ndescription: The chosen skill.\n---\nChosen skill body';
     const artifact = { id: 'library', ownerAccountId: 'requester', access: 'owner', encryptionMode: 'plain', publicAudience: 'none',
         header: encodePlainArtifactStoredContent({ v: 1, kind: 'prompt_bundle.v2', title: 'library', bundleSchemaId: 'skills.skill_md_v1' }),

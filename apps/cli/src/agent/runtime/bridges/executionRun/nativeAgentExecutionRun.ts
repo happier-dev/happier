@@ -146,7 +146,7 @@ type NativeAgentSessionContextLease = Readonly<{
     mcpServersStrictMode?: AgentSessionOpenRequest['mcpServersStrictMode'];
     mcpToolPolicy?: AgentSessionOpenRequest['mcpToolPolicy'];
     skills?: AgentSessionOpenRequest['skills'];
-    observeSkillUse?: (event: Extract<AgentSessionRuntimeEvent, { kind: 'skill-usage' }>) => Promise<void>;
+    observeSkillUse?: (event: Pick<Extract<AgentSessionRuntimeEvent, { kind: 'skill-usage' }>, 'skills'>) => Promise<void>;
     skillIndex?: string;
     capabilityNoticeSession?: Parameters<typeof publishSkillLaunchNotice>[0];
     usagePublisher?: NativeAgentSessionUsagePublisher;

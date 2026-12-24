@@ -908,7 +908,7 @@ export function registerSessionClientRuntimeHandlers(
                     ...(getMcpToolContext ? { getMcpToolContext } : {}),
                     ...(skillDelivery ? { skills: skillDelivery } : {}),
                     ...(skillDelivery && (recordAdmittedSkillUse || runAccountOperationContext) ? {
-                        observeSkillUse: async (event: Extract<import('@happier-dev/protocol').AgentSessionRuntimeEvent, { kind: 'skill-usage' }>) => {
+                        observeSkillUse: async (event: Pick<Extract<import('@happier-dev/protocol').AgentSessionRuntimeEvent, { kind: 'skill-usage' }>, 'skills'>) => {
                             if (!request.isCurrent() || request.signal.aborted) return;
                             await recordDeliveredSkillUse(event.skills, skillDelivery, async skillIds => {
                                 if (recordAdmittedSkillUse) await recordAdmittedSkillUse(skillIds);

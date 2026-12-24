@@ -86,7 +86,7 @@ export type NativeAgentSessionRunToolBinding = Readonly<{
     mcpServerIdentities?: Readonly<Record<string, import('@/mcp/runtime/assignMcpWireNames').McpServerIdentity>>;
     getMcpToolContext?: () => import('@/mcp/runtime/resolveMcpToolIdentity').McpToolPolicyContext | null;
     skills?: AgentSessionOpenRequest['skills'];
-    observeSkillUse?: (event: Extract<import('@happier-dev/protocol').AgentSessionRuntimeEvent, { kind: 'skill-usage' }>) => Promise<void>;
+    observeSkillUse?: (event: Pick<Extract<import('@happier-dev/protocol').AgentSessionRuntimeEvent, { kind: 'skill-usage' }>, 'skills'>) => Promise<void>;
     /** Prepared metadata-only fallback for this Run's actual Agent. */
     skillIndex?: string;
     /** The Project this Run took from its Session because none was chosen for it. */

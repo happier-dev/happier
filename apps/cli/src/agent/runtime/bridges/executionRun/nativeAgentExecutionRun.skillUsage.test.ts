@@ -3,10 +3,10 @@ import type { AgentRuntime, AgentSessionRuntimeEvent } from '@happier-dev/plugin
 import { AgentSessionRuntimeEventSchema } from '@happier-dev/protocol/runtime/agentSessionV1';
 import { createNativeAgentSessionInteractionHostRuntime } from './nativeAgentExecutionRun';
 import { createVoiceSessionContextLease } from './testkit/nativeSessionContext';
-import { projectRuntimeTranscriptEvent } from '@/agent/runtime/session/transcripts/projectRuntimeTranscriptEvent';
+import { recordDeliveredSkillUse } from '@/prompts/skills/runtime/recordDeliveredSkillUse';
 import * as controlClient from '@/daemon/controlClient';
 
-it('records delivered skill use from a Session-owned Run through the host projection', async () => {
+it('records delivered skill use from a Session-owned Run from an admitted turn', async () => {
     const recorded = vi.spyOn(controlClient, 'recordDaemonSkillUse').mockResolvedValue();
     const skills = { pluginRoot: '/private/run', skillsRoot: '/private/run/skills', nativeDisables: [],
         items: [{ name: 'guide', skillId: 'library-guide', digest: `sha256:${'a'.repeat(64)}`, directory: '/private/run/skills/guide' }] };
@@ -36,9 +36,8 @@ it('records delivered skill use from a Session-owned Run through the host projec
             start: { intent: 'review' as const, runClass: 'bounded' as const, retentionPolicy: 'ephemeral' as const } },
         createSessionContext: ({ services, signal }: Parameters<import('./nativeAgentExecutionRun').NativeAgentSessionContextLeaseFactory>[0]) => ({
             ...createVoiceSessionContextLease({ services, signal, async dispose() {} }), skills,
-            observeSkillUse: async (event: Extract<AgentSessionRuntimeEvent, { kind: 'skill-usage' }>) => {
-                await projectRuntimeTranscriptEvent({ session: { sessionId: 'session-parent' },
-                    event, skillDelivery: skills, usageAccount: account });
+            observeSkillUse: async (event: Pick<Extract<AgentSessionRuntimeEvent, { kind: 'skill-usage' }>, 'skills'>) => {
+                await recordDeliveredSkillUse(event.skills, skills, skillIds => controlClient.recordDaemonSkillUse({ skillIds, account }));
             },
         }),
     };

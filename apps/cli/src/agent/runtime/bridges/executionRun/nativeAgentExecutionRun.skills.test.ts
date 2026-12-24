@@ -16,7 +16,8 @@ import type { ApiSessionClient } from '@/api/session/sessionClient';
 import { createStablePluginExecService } from '@/plugins/runtime/invocation/services/exec';
 import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
 import { createVoiceSessionContextLease } from './testkit/nativeSessionContext';
-import { projectRuntimeTranscriptEvent } from '@/agent/runtime/session/transcripts/projectRuntimeTranscriptEvent';
+import { recordDaemonSkillUse } from '@/daemon/controlClient';
+import { recordDeliveredSkillUse } from '@/prompts/skills/runtime/recordDeliveredSkillUse';
 import { createNativeAgentSessionInteractionHostRuntime,
   type NativeAgentSessionContextLeaseFactory } from './nativeAgentExecutionRun';
 
@@ -71,11 +72,8 @@ it('records only acknowledged Run skill delivery without a token-usage consumer'
         ...(delivery === 'acknowledged' || delivery === 'refused' ? { skills } : {}),
         ...(delivery === 'index' ? { skillIndex: 'Use skills.read for child-review' } : {}),
         ...(delivery === 'acknowledged' || delivery === 'refused' ? {
-          // The current Session Run tool binding supplies this real transcript
-          // projection, rather than an account field on the context lease.
-          observeSkillUse: async (event: Extract<AgentSessionRuntimeEvent, { kind: 'skill-usage' }>) => {
-            const effect = projectRuntimeTranscriptEvent({ session: { sessionId: 'child-runtime-session' },
-              event, skillDelivery: skills, usageAccount: account });
+          observeSkillUse: async (event: Pick<Extract<AgentSessionRuntimeEvent, { kind: 'skill-usage' }>, 'skills'>) => {
+            const effect = recordDeliveredSkillUse(event.skills, skills, skillIds => recordDaemonSkillUse({ skillIds, account }));
             skillObservationEffects.push(effect);
             await effect;
           },
