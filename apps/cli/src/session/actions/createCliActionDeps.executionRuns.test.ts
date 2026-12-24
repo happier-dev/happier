@@ -718,6 +718,26 @@ describe('createCliActionDeps execution-run plugin bindings', () => {
     }]);
   });
 
+  it.each([
+    { who: 'a guest', requester: 'guest', approvedBy: undefined, sent: false },
+    { who: 'a guest, with the owner’s approval', requester: 'guest', approvedBy: 'owner', sent: false },
+    { who: 'the owner', requester: 'owner', approvedBy: undefined, sent: true },
+  ])('continues a Run on another computer only when its host can know who asked: $who', async ({ requester, approvedBy, sent }) => {
+    fetchSessionById.mockResolvedValue(createSessionRecordFixture({ id: 'led', encryptionMode: 'plain', active: true,
+      metadata: JSON.stringify(createTestMetadata({ machineId: 'another-machine' })) }));
+    callSessionRpc.mockResolvedValue({ ok: true });
+    const deps = createCliActionDeps({ token: ownerToken, credentials: { token: ownerToken, encryption: null }, sessionId: 'session',
+      mode: 'plain', ctx: null, serverId: 'home' });
+    const runtimeAccountContext: ActionExecutorContext = { surface: 'agent', serverId: 'home', runtimeAccountId: 'owner', defaultSessionId: 'session',
+      actionCaller: { kind: 'session', sessionId: 'session', starterDepth: 0, turnDepth: 0 },
+      actionRequestAttributionV1: { requestRef: 'turn', requester: { serverId: 'home', accountId: requester }, persona: { serverId: 'home', sessionId: 'session' }, origin: null },
+      ...(approvedBy ? { presentUserApproval: { artifactId: 'ask', actionId: 'execution.run.send', requestId: 'request', inputDigest: 'digest',
+        requestSurface: 'agent', decidingAccountId: approvedBy } } : {}) };
+    const result = await deps.detachedExecutionRunSend('led', { runId: 'run', message: 'Go on', delivery: 'prompt', resume: true }, { runtimeAccountContext });
+    expect(callSessionRpc).toHaveBeenCalledTimes(sent ? 1 : 0);
+    if (!sent) expect(result).toMatchObject({ ok: false, errorCode: 'execution_run_target_unavailable' });
+  });
+
   it('starts an attached Run through the exact local Session owner without discarding its admitted ceilings', async () => {
     await withTempDir('attached-run-admission-', async home => {
       const env = createEnvKeyScope(['HAPPIER_HOME_DIR']);

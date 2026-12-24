@@ -273,6 +273,12 @@ it.each([
         restoreTransport = () => transport?.mockRestore();
         // The real RPC adapter continues the admitted root and projects its
         // private requester into the public executor's ordinary authorization.
+        // The round is asked for by a guest's turn; the review it continues names nobody.
+        const roundRequest = { requestRef: 'guest-turn', requester: { serverId: requester.serverId, accountId: 'guest' },
+          persona: { serverId: requester.serverId, sessionId: fixture.session.sessionId }, origin: null };
+        const agentCall = { authority: 'account_automation' as const, surface: 'agent' as const, runtimeAccountId, serverId: requester.serverId,
+          actionCaller: { kind: 'session' as const, sessionId: fixture.session.sessionId, starterDepth: 0, turnDepth: 0 },
+          actionRequestAttributionV1: roundRequest };
         const startRound = async () => {
           if (sessionRpc && sessionId) return await sessionRpc.invokeLocal(SESSION_RPC_METHODS.EXECUTION_RUN_ACTION, {
             ...request, input: { fresh: false, scope: 'all_changes' },
@@ -309,8 +315,7 @@ it.each([
             executionRunTargetMachineId: requester.machineId,
           }) : actions.executionRunAction!(sessionId, request, {
             requesterWorkAttributionV1: requester,
-            ...(sessionId ? { authority: 'account_automation' as const, surface: 'agent' as const,
-              actionCaller: { kind: 'session' as const, sessionId, starterDepth: 0, turnDepth: 0 } }
+            ...(sessionId ? { ...agentCall, runtimeAccountContext: agentCall }
               : { authority: 'present_user' as const, surface: 'rpc' as const }),
           });
         };
@@ -342,6 +347,7 @@ it.each([
         const child = fixture.bridge!.get(response.result.runId);
         expect(child).toMatchObject({ requesterWorkAttributionV1: requester, roleId: role.selection.roleId, workspaceWrites: 'allow',
           intentInput: { reviewRound: { reviewId: reviewRound.reviewId, roundOrdinal: 2 }, comparison: { id: expect.any(String) } } });
+        if (sessionId && !machineIngress && !sessionOwnerIngress) expect(child).toMatchObject({ launch: { actionRequestAttributionV1: roundRequest } });
         if (hosted) {
           expect(child?.intentInput).toMatchObject({ comparison: { endpoints: { after: 'c'.repeat(40) },
             inventory: { files: [{ path: 'remote-only.ts', evidence: { state: 'available',
