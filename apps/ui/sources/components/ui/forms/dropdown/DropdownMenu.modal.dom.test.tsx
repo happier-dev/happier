@@ -496,6 +496,41 @@ it('selects a portaled dropdown option inside BaseModal without dismissing the m
     }
 });
 
+it('opens a menu inside a dialog that was closed and opened again', async () => {
+    function Harness({ visible }: Readonly<{ visible: boolean }>) {
+        const [open, setOpen] = React.useState(false);
+        return <BaseModal visible={visible} onClose={() => {}}>
+            <DropdownMenu open={open} onOpenChange={setOpen} selectedId={null} onSelect={() => {}}
+                items={[{ id: 'team-a', title: 'Team A', testID: 'reopened-option' }]}
+                trigger={({ toggle }) => <button data-testid="choose-team" onClick={toggle}>Choose</button>} />
+        </BaseModal>;
+    }
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const measure = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({
+        x: 100, y: 100, width: 200, height: 40, top: 100, left: 100, right: 300, bottom: 140, toJSON: () => ({}),
+    });
+    try {
+        await act(async () => { root.render(<Harness visible />); });
+        await act(async () => { root.render(<Harness visible={false} />); });
+        await vi.waitFor(async () => {
+            await act(async () => {});
+            expect(document.querySelector('[data-testid="choose-team"]')).toBeNull();
+        });
+        await act(async () => { root.render(<Harness visible />); });
+        await act(async () => { document.querySelector<HTMLElement>('[data-testid="choose-team"]')!.click(); });
+        await vi.waitFor(async () => {
+            await act(async () => {});
+            expect(document.querySelector('[data-testid="reopened-option"]')).not.toBeNull();
+        });
+    } finally {
+        await act(async () => { root.unmount(); });
+        measure.mockRestore();
+        container.remove();
+    }
+});
+
 it('forwards testID and disabled accessibility state onto the itemTrigger control when itemProps omits its own testID', async () => {
     const onOpenChange = vi.fn();
     const container = document.createElement('div');

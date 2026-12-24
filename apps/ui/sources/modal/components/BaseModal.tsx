@@ -217,7 +217,8 @@ export function BaseModal({
         if (!visible) return;
         const node = modalPortalHostRef.current;
         if (!node) return;
-        setModalPortalTarget((prev) => prev ?? node);
+        // A dialog that stays rendered while closed mounts a new host each time it opens.
+        setModalPortalTarget(node);
     }, [visible]);
 
     const goBack = onBack ?? onClose;
