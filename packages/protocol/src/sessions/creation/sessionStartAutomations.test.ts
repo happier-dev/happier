@@ -44,9 +44,10 @@ it('prepares a Discussion participant without arming the Role or Preset automati
   expect(birth.ok && birth.input.initialTriggers).toBeUndefined();
 });
 
-it('attaches a Crew member’s Role and Preset Automations once at birth', async () => {
+it('starts a Crew member with all its Preset holds, its Automations once', async () => {
   const { documents: { preset } } = startFacts();
-  const memberPreset = LaunchProfileV2Schema.parse({ ...preset, automations: [atBirth] });
+  const memberPreset = LaunchProfileV2Schema.parse({ ...preset, automations: [atBirth],
+    toolCalls: 'hidden', codingPromptBehaviorOverrides: { planStepsGuidance: false } });
   const memberRoleId = 'assistant';
   const override = RoleInstructionsOverrideV1Schema.parse({ roleId: memberRoleId, automations: [afterTurn] });
   const memberRole = resolveRoleDefinitionV1({ roleId: memberRoleId, settingsOverrides: { [memberRoleId]: override } });
@@ -65,6 +66,12 @@ it('attaches a Crew member’s Role and Preset Automations once at birth', async
   });
   if (!documents.ok) throw new Error(documents.errorCode);
   const input = SessionSpawnNewActionInputV2Schema.parse({ agentTarget: target, initialTriggers: [afterTurn] });
-  const birth = projectSessionSpawnStartV1(input, { documents, managed: {}, routingFor: () => routing });
-  expect(birth).toMatchObject({ ok: true, input: { initialTriggers: [afterTurn, atBirth] } });
+  const facts = { managed: {}, routingFor: () => routing };
+  expect(projectSessionSpawnStartV1(input, { ...facts, documents })).toMatchObject({ ok: true, input: {
+    initialTriggers: [afterTurn, atBirth], initialToolCalls: 'hidden', codingPromptBehaviorOverrides: { planStepsGuidance: false },
+  } });
+  // The Preset a person starts with still decides over the row's.
+  const chosen = LaunchProfileV2Schema.parse({ ...preset, toolCalls: 'shown' });
+  expect(projectSessionSpawnStartV1(input, { ...facts, documents: { ...documents, preset: chosen } }))
+    .toMatchObject({ ok: true, input: { initialToolCalls: 'shown' } });
 });

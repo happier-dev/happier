@@ -39,7 +39,12 @@ export type SessionStartRoutingV1 = Readonly<{
 type Setup = Readonly<Omit<SessionSetupBodyV1, 'defaultPermissionModeByTargetKey' | 'defaultPersistenceModeByTargetKey'>
   & Partial<Pick<SessionSetupBodyV1, 'defaultPermissionModeByTargetKey' | 'defaultPersistenceModeByTargetKey'>>>;
 
-export type SessionStartRowV1 = Setup & Readonly<{ automations?: readonly SessionInitialTriggerV1[] }>;
+/** What a Crew row's Setup brings: a Custom agent's choices, or all the launch choices its Preset holds. */
+export type SessionStartRowV1 = Setup & Readonly<{
+  automations?: readonly SessionInitialTriggerV1[];
+  codingPromptBehaviorOverrides?: CodingPromptBehaviorOverridesV1;
+  toolCalls?: TranscriptToolCalls;
+}>;
 
 type SessionStartPresetV1 = SessionStartRowV1 & ProfileCompatibilitySummary & Readonly<{
   id: string;
@@ -47,8 +52,6 @@ type SessionStartPresetV1 = SessionStartRowV1 & ProfileCompatibilitySummary & Re
   retainedAttachmentsPending?: true;
   currentPreset?: true;
   startsAs?: z.infer<typeof SessionPresetStartsAsV1Schema>;
-  codingPromptBehaviorOverrides?: CodingPromptBehaviorOverridesV1;
-  toolCalls?: TranscriptToolCalls;
 }>;
 
 /** Launch choices from an opened Preset, including privately converted released rows. */
@@ -281,7 +284,8 @@ export function prepareSessionStartV1(input: ResolveSessionStartV1Input) {
       approvalProfileId: active.approvalProfileId.value === undefined ? account.approvalProfileId : active.approvalProfileId.value,
       directory, sessionPlacement: active.placement.value, transcriptStorage,
       capabilitySelection: resolveCapabilities(sameParentTarget), projectContext: input.projectContext,
-      initialToolCalls: preset?.toolCalls, codingPromptBehaviorOverrides: preset?.codingPromptBehaviorOverrides,
+      initialToolCalls: preset?.toolCalls ?? row?.toolCalls,
+      codingPromptBehaviorOverrides: preset?.codingPromptBehaviorOverrides ?? row?.codingPromptBehaviorOverrides,
       initialTriggers: input.suppressInheritedAutomations ? input.initialTriggers?.slice()
         : mergeSessionStartAutomationsV1(input.initialTriggers, preset?.automations, row?.automations, role?.automations),
       connectedServices: active.connectedServices.flatMap(service => service.value ? [service.value] : []),
