@@ -35,8 +35,8 @@ export const LINEAR_PLUGIN = definePlugin({
       { id: 'linear-sources', kind: 'reactNative', artifact: 'linear-sources-native', requiredHostMethods: ['executeAction', 'openConnectedAccounts'] },
     ],
     settingsGroups: [{ id: 'linear', title: 'Linear', icon: 'settings', defaultRank: 40 }],
-    settingsPages: [{ id: 'triage-sources', group: { kind: 'plugin', localId: 'linear' }, title: 'PRs, Issues & Tasks',
-      subtitle: 'Choose which Linear teams appear in PRs, Issues & Tasks.', icon: 'settings', renderer: 'linear-sources', defaultRank: 10 }],
+    settingsPages: [{ id: 'triage-sources', group: { kind: 'plugin', localId: 'linear' }, title: { key: 'bundledPlugins.shared.prsIssuesTasks', fallback: 'PRs, Issues & Tasks' },
+      subtitle: { key: 'plugins.linear.text.chooseWhichLinearTeamsAppearInPrs', fallback: 'Choose which Linear teams appear in PRs, Issues & Tasks.' }, icon: 'settings', renderer: 'linear-sources', defaultRank: 10 }],
     translations: [
       { locale: "en", resourceId: "i18n-en" },
       { locale: "de", resourceId: "i18n-de" },
@@ -55,7 +55,7 @@ export const LINEAR_PLUGIN = definePlugin({
   actions: {
         ...LINEAR_ACCOUNT_ACTIONS,
         [LINEAR_ACTIONS.automationSetup]: {
-          title: 'Watch a Linear team', description: 'Trigger on an issue assignment or a comment mention in one team.',
+          title: { key: 'plugins.linear.text.watchALinearTeam', fallback: 'Watch a Linear team' }, description: 'Trigger on an issue assignment or a comment mention in one team.',
           surfaces: ['plugin', 'ui', 'agent', 'mcp', 'cli'], dangerLevel: 'safe', readOnly: true, returnsContent: 'none',
           inputSchema: LinearAutomationSetupInputSchema.jsonSchema,
           resultSchema: createPluginEventAutomationSetupResultV1JsonSchema(
@@ -96,23 +96,23 @@ export const LINEAR_PLUGIN = definePlugin({
     } },
   } }])),
   subjectKinds: {
-    issue: { label: 'Linear issue', identitySchema: TriageSourceEntryLocalRefV1Schema.jsonSchema, listAction: LINEAR_ACTIONS.listIssueSubjects },
+    issue: { label: { key: 'plugins.linear.text.linearIssue', fallback: 'Linear issue' }, identitySchema: TriageSourceEntryLocalRefV1Schema.jsonSchema, listAction: LINEAR_ACTIONS.listIssueSubjects },
   },
   connectedAccountDescriptors: {
     [LINEAR_SERVICE_ID]: {
       declaration: {
-        title: 'Linear account', description: 'Personal API key for the Linear teams you can access.',
+        title: { key: 'plugins.linear.text.linearAccount', fallback: 'Linear account' }, description: { key: 'plugins.linear.text.personalApiKeyForTheLinearTeams', fallback: 'Personal API key for the Linear teams you can access.' },
         authentication: { account: { artifactId: 'linear-account-runtime', exportName: 'activate' }, defaultModeId: LINEAR_PERSONAL_KEY, modes: [{
           id: LINEAR_PERSONAL_KEY, kind: 'manual', title: 'Personal API key', apiKey: true,
           setup: {
             url: 'https://linear.app',
-            checklist: ['In [Linear], open Settings > Account > Security & Access and create a personal API key.', 'Give it Read access, the teams you need, and the write permissions for the issue and comment actions you want to use.', 'Copy the key and paste it here.'],
-            createKeyTitle: 'Open Linear',
+            checklist: [{ key: 'plugins.linear.text.inLinearOpenSettingsAccountSecurityAccess', fallback: 'In [Linear], open Settings > Account > Security & Access and create a personal API key.' }, { key: 'plugins.linear.text.giveItReadAccessTheTeamsYou', fallback: 'Give it Read access, the teams you need, and the write permissions for the issue and comment actions you want to use.' }, { key: 'bundledPlugins.shared.copyTheKeyAndPasteItHere', fallback: 'Copy the key and paste it here.' }],
+            createKeyTitle: { key: 'plugins.linear.text.openLinear', fallback: 'Open Linear' },
           },
           credentialOrigin: 'authentication',
           directExport: { contractVersion: CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 }, outcomeReconciliation: 'none',
-          fields: [{ id: LINEAR_PERSONAL_KEY, title: 'Linear personal API key',
-            description: 'A key with Read access and the issue/comment write permissions you want to use.',
+          fields: [{ id: LINEAR_PERSONAL_KEY, title: { key: 'plugins.linear.text.linearPersonalApiKey', fallback: 'Linear personal API key' },
+            description: { key: 'plugins.linear.text.aKeyWithReadAccessAndThe', fallback: 'A key with Read access and the issue/comment write permissions you want to use.' },
             schema: { type: 'string', minLength: 1 }, secret: true }],
         }] },
       }, runtime: linearConnectedAccountRuntime, accountRuntime: linearPortableAccountRuntime,

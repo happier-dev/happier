@@ -29,8 +29,8 @@ export const JIRA_PLUGIN = definePlugin({
             { id: 'jira-source-settings', kind: 'reactNative', artifact: 'jira-settings-native', requiredHostMethods: ['executeAction', 'openConnectedAccounts'] },
         ],
         settingsGroups: [{ id: 'jira', title: 'Jira', icon: 'settings' }],
-        settingsPages: [{ id: 'jira-sources', group: { kind: 'plugin', localId: 'jira' }, title: 'PRs, Issues & Tasks',
-            subtitle: 'Choose which Jira Cloud projects appear in PRs, Issues & Tasks.', keywords: ['jira', 'issues', 'tasks'], icon: 'settings', renderer: 'jira-source-settings' }],
+        settingsPages: [{ id: 'jira-sources', group: { kind: 'plugin', localId: 'jira' }, title: { key: 'bundledPlugins.shared.prsIssuesTasks', fallback: 'PRs, Issues & Tasks' },
+            subtitle: { key: 'plugins.jira.text.chooseWhichJiraCloudProjectsAppearIn', fallback: 'Choose which Jira Cloud projects appear in PRs, Issues & Tasks.' }, keywords: ['jira', 'issues', 'tasks'], icon: 'settings', renderer: 'jira-source-settings' }],
         translations: [
           { locale: "en", resourceId: "i18n-en" },
           { locale: "de", resourceId: "i18n-de" },
@@ -49,22 +49,22 @@ export const JIRA_PLUGIN = definePlugin({
     connectedAccountDescriptors: {
         [JIRA_ACCOUNT_PURPOSE]: {
             declaration: {
-                title: 'Jira Cloud account', ui: { shortName: 'Jira Cloud' }, description: 'A Jira Cloud site and a personal Atlassian API token.',
+                title: { key: 'plugins.jira.text.jiraCloudAccount', fallback: 'Jira Cloud account' }, ui: { shortName: 'Jira Cloud' }, description: { key: 'plugins.jira.text.aJiraCloudSiteAndAPersonal', fallback: 'A Jira Cloud site and a personal Atlassian API token.' },
                 authentication: { account: { artifactId: 'jira-account-runtime', exportName: 'activate' }, defaultModeId: 'api-token', modes: [{
-                    id: 'api-token', kind: 'manual', title: 'Personal API token (without scopes)', outcomeReconciliation: 'none',
+                    id: 'api-token', kind: 'manual', title: { key: 'plugins.jira.text.personalApiTokenWithoutScopes', fallback: 'Personal API token (without scopes)' }, outcomeReconciliation: 'none',
                     setup: {
                         url: 'https://id.atlassian.com/manage-profile/security/api-tokens',
-                        checklist: ['Create an API token without scopes in your [Atlassian account]; this connection uses your Jira site URL.', 'Copy the token and enter the email address of the Atlassian account that created it.', 'Enter the Jira Cloud site that account can access.'],
-                        createKeyTitle: 'Open Atlassian API tokens',
+                        checklist: [{ key: 'plugins.jira.text.createAnApiTokenWithoutScopesIn', fallback: 'Create an API token without scopes in your [Atlassian account]; this connection uses your Jira site URL.' }, { key: 'bundledPlugins.shared.copyTheTokenAndEnterTheEmail', fallback: 'Copy the token and enter the email address of the Atlassian account that created it.' }, { key: 'plugins.jira.text.enterTheJiraCloudSiteThatAccount', fallback: 'Enter the Jira Cloud site that account can access.' }],
+                        createKeyTitle: { key: 'bundledPlugins.shared.openAtlassianApiTokens', fallback: 'Open Atlassian API tokens' },
                     },
                     credentialOrigin: 'authentication',
                     directExport: { contractVersion: CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 },
                     fields: [
-                        { id: 'email', title: 'Atlassian account email', secret: false, schema: { type: 'string', minLength: 1 } },
-                        { id: 'token', title: 'API token', secret: true, schema: { type: 'string', minLength: 1 } },
+                        { id: 'email', title: { key: 'bundledPlugins.shared.atlassianAccountEmail', fallback: 'Atlassian account email' }, secret: false, schema: { type: 'string', minLength: 1 } },
+                        { id: 'token', title: { key: 'bundledPlugins.shared.apiToken', fallback: 'API token' }, secret: true, schema: { type: 'string', minLength: 1 } },
                     ],
                     configuration: { scope: 'account', changeBehavior: 'reconnect', fields: [{
-                        id: 'site', title: 'Jira Cloud site', required: true, secret: false,
+                        id: 'site', title: { key: 'plugins.jira.text.jiraCloudSite', fallback: 'Jira Cloud site' }, required: true, secret: false,
                         semantic: 'connectedAccountOrigin', schema: { type: 'string', minLength: 1 },
                     }] },
                 }] },
@@ -75,7 +75,7 @@ export const JIRA_PLUGIN = definePlugin({
         ...JIRA_ACCOUNT_ACTIONS,
     },
     subjectKinds: {
-        issue: { label: 'Jira issue', identitySchema: TriageSourceEntryLocalRefV1Schema.jsonSchema, listAction: JIRA_ACTIONS.listIssueSubjects },
+        issue: { label: { key: 'plugins.jira.text.jiraIssue', fallback: 'Jira issue' }, identitySchema: TriageSourceEntryLocalRefV1Schema.jsonSchema, listAction: JIRA_ACTIONS.listIssueSubjects },
     },
     contributesTo: { [TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1]: { [TRIAGE_SOURCES_CONTRIBUTION_POINT_ID_V1]: {
         [JIRA_SOURCE_ID]: sources.contribute({

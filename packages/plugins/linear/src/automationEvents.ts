@@ -51,11 +51,11 @@ const actor = { type: 'object', additionalProperties: false,
 
 export const LINEAR_AUTOMATION_EVENT_CATALOG = Object.freeze([
   { kind: 'issueAssigned' as const, localId: LINEAR_AUTOMATION_EVENT_IDS.issueAssigned,
-    title: 'Linear issue assigned', description: 'An issue was assigned to the configured Linear user.',
+    title: { key: 'plugins.linear.text.linearIssueAssigned', fallback: 'Linear issue assigned' }, description: { key: 'plugins.linear.text.anIssueWasAssignedToTheConfigured', fallback: 'An issue was assigned to the configured Linear user.' },
     payloadSchema: { type: 'object', additionalProperties: false, properties: { issue: LINEAR_WEBHOOK_ISSUE_JSON_SCHEMA, actor },
       required: ['issue', 'actor'] } satisfies PluginJsonSchema },
   { kind: 'commentMentioned' as const, localId: LINEAR_AUTOMATION_EVENT_IDS.commentMentioned,
-    title: 'Linear comment mentioned', description: 'A comment contains the configured mention phrase.',
+    title: { key: 'plugins.linear.text.linearCommentMentioned', fallback: 'Linear comment mentioned' }, description: { key: 'plugins.linear.text.aCommentContainsTheConfiguredMentionPhrase', fallback: 'A comment contains the configured mention phrase.' },
     payloadSchema: { type: 'object', additionalProperties: false,
       properties: { issue: LINEAR_WEBHOOK_ISSUE_JSON_SCHEMA, actor, commentBody: nonempty }, required: ['issue', 'actor', 'commentBody'] } satisfies PluginJsonSchema },
 ]);
