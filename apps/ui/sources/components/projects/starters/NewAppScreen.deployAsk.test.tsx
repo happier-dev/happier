@@ -133,11 +133,16 @@ describe('Deploy an app’s ask in its own sheet (NewAppScreen in the modal card
 
       // The DOM's own scroll is the platform boundary; each entry keeps what the sheet's footer held when it ran.
       const reveals: boolean[] = [];
+      const scrolls: ('ask' | 'top')[] = [];
       let footerShowsDiscard = () => false;
       const config = { id: 'new-app', type: 'custom' as const, component: NewAppScreen, props: {}, ...newAppDialogPresentation() };
       const screen = await renderScreen(<CustomModal visible onClose={() => {}} config={config as never} />, {
-        createNodeMock: element => (element.props as { testID?: unknown }).testID === 'project-deployments.draft.deployAsk.host'
-          ? { scrollIntoView: () => { reveals.push(footerShowsDiscard()); } } : null,
+        createNodeMock: element => {
+          const id = (element.props as { testID?: unknown }).testID;
+          return id === 'project-deployments.draft.deployAsk.host'
+            ? { scrollIntoView: () => { reveals.push(footerShowsDiscard()); scrolls.push('ask'); } }
+            : id === 'modal-card-body-scroll' ? { scrollTo: () => { scrolls.push('top'); } } : null;
+        },
       });
       const shown = (id: string) => screen.findByTestId(id);
       footerShowsDiscard = () => shown('project-deployments.draft.deployAsk.discard') !== null;
@@ -162,6 +167,8 @@ describe('Deploy an app’s ask in its own sheet (NewAppScreen in the modal card
       expect(screen.getTextContent()).toContain(joinHappierFacts('DB_PASSWORD', t('newApp.deploy.askRemedy.unbound_variable')));
       // The footer grows by Discard after the ask opens, which would cover the ask's last line: it is shown once the footer stands.
       await settle(() => expect(reveals).toEqual([true]));
+      // The ask belongs to Setup's own screen: the card never goes back to the top of the form after showing it.
+      expect(scrolls.at(-1)).toBe('ask');
 
       // The same open dialog becomes the phone's sheet: shorter and narrower, so the ask is brought back into view.
       await act(async () => {

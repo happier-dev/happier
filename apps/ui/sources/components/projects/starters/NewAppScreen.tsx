@@ -1418,8 +1418,9 @@ export const NewAppScreen = React.memo(function NewAppScreen(
   const screenKey = step === 'auto' ? `auto:${adjustingNow ? 'adjust' : autoKind}`
     : step === 'create' ? `create:${making ? 'making' : create?.kind ?? 'making'}`
     // Once the press made something and was refused, the hand-off is its own screen: it fits what happened instead of
-    // keeping Setup's height over an empty band (DESIGN-ACCEPT-WIZARD-1201 #1).
-    : deployStep === 'configure' && deployFrame?.created ? 'deploy:handoff'
+    // keeping Setup's height over an empty band (DESIGN-ACCEPT-WIZARD-1201 #1). While the deploy ask is open nothing was
+    // refused: it stays on Setup's screen, or the card would go back to the top of the form and hide the ask.
+    : deployStep === 'configure' && deployFrame?.created && !deployFrame.revealAsk ? 'deploy:handoff'
     // The result is a screen of its own: it fits what it says, once, instead of keeping the run's height (R6-LIVE N8).
     : deployStep === 'deploying' && deployFrame?.handoff && deployFrame.handoff.phase !== 'deploying' ? 'deploy:result'
     : deployStep ? `deploy:${deployStep}` : step;
