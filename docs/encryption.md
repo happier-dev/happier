@@ -125,6 +125,18 @@ details; this list is the overview.
   the proof is needed, their message is held: the owner sees it waiting and can
   press Retry. Workflows and Automations start the Session themselves, so their
   messages are normally not held.
+- **Follow starts a stopped Session by the same rule.** On an encrypted Account
+  nobody presses anything for a Follow wake, and it carries no Account proof. So
+  only the first and the third point above can start the Session, and a Plain
+  Session stays stopped. This proves that the Session is real, not that somebody
+  follows it: the Home can still cause a wake of a genuine Session. Without that
+  evidence a followed message keeps waiting. It can start the Session later once
+  the evidence is there, and the owner can start it at any time.
+- **A returned answer needs that evidence before it is sealed.** An answer
+  carries another Session's text. When the asking Session is stopped, the
+  computer checks the same evidence first and otherwise seals nothing: the
+  answer stays open and is offered again later. A Session the Home reports as
+  running still gets its answer.
 
 ## Account-mode invariant
 

@@ -12,6 +12,9 @@ import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executo
 import { parseActionExecuteFailure, projectActionFailureCauseV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 import { buildInactiveSessionResumeSpawnOptions, type InactiveSessionResumeRuntimeOptions } from '@/daemon/sessions/runtimeSnapshot/buildInactiveSessionResumeSpawnOptions';
+import type { AccountEncryptionMode } from '@happier-dev/protocol/features/payload/capabilities/encryptionCapabilities';
+import { readProtectedSessionDataKeyScope } from '@/api/client/openSessionDataEncryptionKey';
+import { prepareUnattendedOwnSessionStart } from '@/daemon/sessions/ownSessionWakeEvidence';
 import type { StoredCredentials } from '@/persistence';
 import type { SpawnSessionOptions, SpawnSessionResult } from '@/session/shared/spawnSessionContract';
 import { createStableSpawnNonce } from '@/session/shared/spawnNonce';
@@ -232,6 +235,8 @@ export async function requestInactiveSessionResume(params: Readonly<{
   explicitResumeRequestedAt?: number;
   /** An explicit message send resumes a stopped Session; automatic wake never sets this. */
   crossesStopHold?: boolean;
+  /** Only the Home reported a reason to start, as for Follow: an encrypted Account's own Session needs its own evidence. */
+  unattendedStart?: Readonly<{ accountEncryptionMode: AccountEncryptionMode }>;
   /** Existing admitted Action context; the native Session owner retains launch custody. */
   actionContext?: ActionExecutorContext;
   externalAction?: Parameters<typeof callMachineRpc>[0]['externalAction'];
@@ -340,15 +345,28 @@ export async function requestInactiveSessionResume(params: Readonly<{
   };
 
   try {
-    const options = buildInactiveSessionResumeSpawnOptions({
+    const buildOptions = (source: Pick<Parameters<typeof buildInactiveSessionResumeSpawnOptions>[0],
+      'rawSession' | 'metadata' | 'fallbackMachineId' | 'incomingOptions'>) => buildInactiveSessionResumeSpawnOptions({
       sessionId: params.sessionId,
-      rawSession: params.rawSession,
-      metadata: params.metadata,
-      ...(params.incomingOptions ? { incomingOptions: params.incomingOptions } : {}),
+      ...source,
       ...(params.selectedWorkspaceDirectory ? { selectedWorkspaceDirectory: params.selectedWorkspaceDirectory } : {}),
       ...(typeof params.rawSession.seq === 'number' ? { initialTranscriptAfterSeq: params.rawSession.seq } : {}),
       executionAuthorization,
     });
+    // A guest's Session on this computer has its own admission and key custody.
+    const unattended = params.unattendedStart?.accountEncryptionMode === 'e2ee' && !readProtectedSessionDataKeyScope(params.credentials)
+      ? await prepareUnattendedOwnSessionStart({ credentials: params.credentials, sessionId: params.sessionId, rawSession: params.rawSession,
+        accountEncryptionMode: 'e2ee', buildOptions: ({ metadata, fallbackMachineId, resume }) => buildOptions({
+          rawSession: { runtimeActivityRevision: params.rawSession.runtimeActivityRevision }, metadata, fallbackMachineId,
+          incomingOptions: { ...params.incomingOptions, ...(resume ? { resume } : {}) },
+        }) })
+      : null;
+    if (unattended && !unattended.admitted) {
+      return refuse({ ok: false, code: 'resume_failed', runtimeFailureReason: 'encryption_material_unavailable',
+        message: 'This Session can only be started by its owner' }, 'encryption_material_unavailable');
+    }
+    const options = unattended ? unattended.options : buildOptions({ rawSession: params.rawSession, metadata: params.metadata,
+      ...(params.incomingOptions ? { incomingOptions: params.incomingOptions } : {}) });
     if (!options || options.machineId !== machineId || (!options.agentTarget && !options.backendTarget)) {
       return { ok: false, code: 'unsupported', message: 'Inactive session resume identity is incomplete' };
     }

@@ -123,6 +123,8 @@ import {
   type SessionMessageModelSelectionInput,
 } from './resolveSessionMessageModel';
 import { requestInactiveSessionResume, type InactiveSessionResumeResult } from './requestInactiveSessionResume';
+import { readProtectedSessionDataKeyScope } from '@/api/client/openSessionDataEncryptionKey';
+import { prepareUnattendedOwnSessionStart } from '@/daemon/sessions/ownSessionWakeEvidence';
 import { resolveSessionUserMessageRequestedAction } from './resolveSessionUserMessageRequestedAction';
 import { buildImmutableSessionInputEqualityEnvelopeV1 } from './sessionInputEqualityEnvelope';
 import { decodeTranscriptBody } from './transcript/transcriptBodyDecoder';
@@ -294,6 +296,8 @@ type SendSessionMessageParams = Readonly<{
   resumeInactiveSession?: boolean;
   /** Host result owner only. Never populated from authored Action or message metadata. */
   informationDelivery?: 'returned_answer' | 'session_follow' | 'file_review_note';
+  /** Follow and returned answers: nobody sent this, so starting a stopped receiver needs the receiver's own evidence. */
+  unattendedStart?: true;
   /** Source host match proof; native admission custody only, never encrypted message metadata. */
   followSources?: readonly import('@happier-dev/protocol/sessions/follow/sessionFollowSourceOccurrenceV1').SessionFollowSourceOccurrenceWitnessV1[];
   followRelations?: SessionPendingEnqueueByMachineRequestV1['followRelations'];
@@ -1983,6 +1987,15 @@ export async function sendSessionMessage(
         launch: projectSessionWakeLaunchFromMetadata(decryptedMetadata),
       }), resolveAccountProofKeys(params.credentials))
     : record;
+  // An answer carries another Session's text, so a stopped receiver is checked before anything is sealed to its key.
+  if (params.unattendedStart && params.informationDelivery === 'returned_answer' && sessionTarget.rawSession.active !== true
+    && accountEncryptionCurrentness?.mode === 'e2ee' && !readProtectedSessionDataKeyScope(params.credentials)
+    && !(await prepareUnattendedOwnSessionStart({ credentials: params.credentials, sessionId, rawSession: sessionTarget.rawSession,
+      accountEncryptionMode: 'e2ee', buildOptions: () => null })).admitted) {
+    return { ok: false, code: 'resume_failed', runtimeFailureReason: 'encryption_material_unavailable',
+      message: 'This Session can only be started by its owner',
+      admissionResult: rejectedProtectedInputBeforeAdmission('encryption_material_unavailable') };
+  }
   const content = sealSessionStoredContent({
     ...sessionTarget,
     payload,
@@ -2365,6 +2378,7 @@ export async function sendSessionMessage(
         // Automatic admission unless this send crosses a stopped Session's hold.
         executionAuthority: 'account_automation',
         crossesStopHold,
+        ...(params.unattendedStart ? { unattendedStart: { accountEncryptionMode: sessionTarget.accountEncryptionCurrentness.mode } } : {}),
         ...(params.wait === true ? { waitForReady: true } : {}),
         ...(params.incomingResumeOptions ? { incomingOptions: params.incomingResumeOptions } : {}),
         metadata: decryptedMetadata && typeof decryptedMetadata === 'object' && !Array.isArray(decryptedMetadata)

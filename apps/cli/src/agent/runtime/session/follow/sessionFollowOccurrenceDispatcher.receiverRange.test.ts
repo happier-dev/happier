@@ -6,7 +6,7 @@ import { readForegroundAgentRequestFollowEvent } from '@/agent/permissions/activ
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { normalizeSessionListFilterV1, type SessionListFilterV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
 import { SESSION_FOLLOW_ZERO_FRONTIER_V1 } from '@happier-dev/protocol/sessions/follow/sessionFollowFrontierV1';
-import { createAccountEncryptionCurrentnessFixture, createSessionNotificationContextFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import { createAccountEncryptionCurrentnessFixture, createAccountEncryptionCurrentnessRequestFixture, createEncryptedSessionContentFixture, createSessionNotificationContextFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { createSessionFollowOccurrenceDispatcher as createProductionDispatcher } from './sessionFollowOccurrenceDispatcher';
 import { createSessionFollowOccurrenceDispatcher } from './sessionFollowOccurrenceDispatcher.testkit';
 import { createAccountSessionFollowRuleCache } from './accountSessionFollowRuleCache';
@@ -23,7 +23,9 @@ import { deriveSessionFollowInputLocalIdV1 } from '@happier-dev/protocol/session
 import { seedTestServerProfile } from '@/testkit/serverProfiles';
 import { withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
 import { sealSessionFollowRuleContentV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowRuleContentCodecV1';
+import tweetnacl from 'tweetnacl';
 import { encodeBase64, encryptLegacy } from '@/api/encryption';
+import type { Credentials } from '@/persistence';
 import { createAutomationAccountEncryptionMaterialSnapshotV1 } from '@/plugins/runtime/automations/automationAccountCurrentness';
 import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
@@ -744,6 +746,58 @@ it('does not rediscover configured Run sources on an exact Session source wake',
     expect(await dispatcher.dispatchReceiverRange({ destinationSessionId: 'c222222222222222222222222',
       sourceSessionId: 'c111111111111111111111111', observations: [] })).toEqual({ receiverSessionIds: [] });
     expect(reads.mock.calls.filter(([url]) => String(url).endsWith('/follows/sessions'))).toEqual([]);
+  } finally { dispatcher.dispose(); }
+});
+
+it.each([{ keyedBy: 'the Account', starts: true }, { keyedBy: 'someone with only its public key', starts: false }] as const)(
+  'starts a stopped manager for a waiting worker only under evidence of its owner: key made by $keyedBy', async ({ keyedBy, starts }) => {
+  const log = vi.spyOn(logger, 'debug').mockImplementation(() => {});
+  const sourceSessionId = 'c111111111111111111111111';
+  const destinationSessionId = 'c222222222222222222222222';
+  const machineKey = new Uint8Array(32).fill(41);
+  const contentRoot = new Uint8Array(32).fill(42);
+  const credentials: Credentials = { token: 'e30.eyJzdWIiOiJhY2NvdW50LTEifQ.signature',
+    encryption: { type: 'dataKey', publicKey: tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey, machineKey, contentRoot } };
+  const metadata = { machineId: 'machine', path: '/receiver', host: 'host', flavor: 'codex', codexSessionId: 'native-session',
+    runtimeDescriptorV1: { v: 1, agentId: 'codex', agent: {} } };
+  const observation = SessionFollowSessionPendingObservationV1Schema.parse({ sourceSessionId, destinationSessionId, relation: 'manager',
+    attachedAt: 1, policy: { preset: 'everything' }, delivered: SESSION_FOLLOW_ZERO_FRONTIER_V1,
+    observed: { ...SESSION_FOLLOW_ZERO_FRONTIER_V1, turn: { id: 'source-turn', status: 'waiting' } } });
+  const source = createSessionRecordFixture({ id: sourceSessionId, encryptionMode: 'plain', dataEncryptionKey: null,
+    metadata: JSON.stringify(metadata), ownerAccountId: 'account-1', origin: { kind: 'none' }, seq: 0,
+    latestTurnId: 'source-turn', latestTurnStatus: 'waiting', active: true, activeAt: 0, pendingReviewRuns: 0 });
+  const destination = createSessionRecordFixture({ id: destinationSessionId, active: false,
+    ...createEncryptedSessionContentFixture({ sessionId: destinationSessionId, metadata, machineKey, contentRoot, keyMadeByAccount: starts }) });
+  const readCurrentness = createAccountEncryptionCurrentnessRequestFixture(credentials);
+  vi.spyOn(axios, 'get').mockImplementation(async url => {
+    const path = new URL(String(url)).pathname;
+    if (path.endsWith('/follows/sessions')) return { status: 200, data: { sources: [] } };
+    if (path === '/v1/account/encryption/currentness') return await readCurrentness();
+    if (path === '/v2/account/session-follow-rules') return { status: 200, data: { rules: [] } };
+    if (path === '/v2/account/session-follow-preferences') return { status: 200, data: { assigned: false, direct: false, team: false, group: false } };
+    if (path === `/v2/sessions/${sourceSessionId}`) return { status: 200, data: { session: source } };
+    if (path === `/v2/sessions/${destinationSessionId}`) return { status: 200, data: { session: destination } };
+    if (path.endsWith('/messages')) return { status: 200, data: { messages: [], hasMore: false } };
+    if (path.endsWith('/execution-runs')) return { status: 200, data: { runs: [] } };
+    return { status: 404, data: {} };
+  });
+  vi.spyOn(axios, 'post').mockImplementation(async url => new URL(String(url)).pathname === '/v3/automations/runs/workflow-storage'
+    ? { status: 200, data: { runs: [], nextCursor: null } }
+    : { status: 200, data: { ok: true, v: 1, sessionId: destinationSessionId,
+      target: { homeId: 'home', accountId: 'account-1', sessionId: destinationSessionId, machineId: 'machine', installationId: 'installation' },
+      currentSourceSessionIds: [sourceSessionId], observations: [observation] } });
+  const spawn = vi.fn(async () => ({ type: 'success' as const, sessionId: destinationSessionId }));
+  const dispatcher = createSessionFollowOccurrenceDispatcher({ accountId: 'account-1', credentials, serverId: 'home',
+    serverHttpBaseUrl: 'http://turn-follow.test', machineId: 'machine', installationId: 'installation', signal: new AbortController().signal,
+    isCurrent: async () => true, subscribeInvalidation: () => () => {}, isSessionAlreadyRunning: async () => false, spawnSession: spawn,
+    resolveSourceKeyContext: async () => ({ serverIdentityId: 'home', authority: 'account_automation', surface: 'api' }),
+    isPersonalCurrent: () => false, dispatchPersonal: async () => {} });
+  try {
+    await dispatcher.dispatchReceiverRange({ destinationSessionId, observations: [observation] });
+    expect(spawn).toHaveBeenCalledTimes(starts ? 1 : 0);
+    const held = expect.objectContaining({ destinationSessionId, sourceSessionId, phase: 'resume', status: 'held', reason: 'receiver_unavailable' });
+    if (starts) expect(log).not.toHaveBeenCalledWith('[Session Follow] Dispatch checkpoint', held);
+    else expect(log).toHaveBeenCalledWith('[Session Follow] Dispatch checkpoint', held);
   } finally { dispatcher.dispose(); }
 });
 

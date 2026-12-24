@@ -1,0 +1,104 @@
+import type { AccountEncryptionMode } from '@happier-dev/protocol/features/payload/capabilities/encryptionCapabilities';
+import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents/runtime/identity/resolveAgentIdFromSessionMetadata';
+
+import { resolveCatalogAgentId } from '@/agent/catalog/resolution';
+import { readCurrentCatalogHook } from '@/agent/catalog/runtimeEntry';
+import { withCliReadRecoveryHistory } from '@/api/client/accountKvJsonTransport';
+import type { ResourceDataKeyHistory } from '@/api/encryption/resourceDataKey';
+import { refreshOwnSessionDataKey } from '@/api/session/refreshOwnSessionDataKey';
+import type { StoredCredentials } from '@/persistence';
+import { readSessionMetadataLayoutVersion } from '@/session/metadata/sessionMetadataLayout';
+import type { SpawnSessionOptions } from '@/session/shared/spawnSessionContract';
+import { openSessionForRead } from '@/session/transport/encryption/sessionEncryptionContext';
+import type { RawSessionRecord } from '@/session/transport/http/sessionsHttp';
+import { canonicalAbsolutePathsEqual, resolveCanonicalAbsolutePath } from '@/utils/path/expandHomeDirPath';
+import { admitUnattendedOwnSessionStart, type OwnSessionLocalConversation } from '../sessionEncryption/ownMachineAccountKeys';
+import { buildExistingSessionAttachContext, type ExistingSessionAttachContext } from '../sessionEncryption/resolveExistingSessionAttachContext';
+
+type OpenedOwnSession = Awaited<ReturnType<typeof openSessionForRead>>;
+type OwnSessionWakeSource = Readonly<{
+  credentials: StoredCredentials;
+  sessionId: string;
+  rawSession: RawSessionRecord;
+  opened: OpenedOwnSession;
+  accountEncryptionMode: AccountEncryptionMode;
+}>;
+
+/** What this computer can show by itself about one Session of its own encrypted Account. Null when it may not start at all. */
+export async function readOwnSessionWakeEvidence({ credentials, sessionId, rawSession, opened, accountEncryptionMode }: OwnSessionWakeSource): Promise<Readonly<{
+  attach: ExistingSessionAttachContext;
+  accountMadeSessionKey: boolean;
+  verifyLocalNativeResume?: () => Promise<OwnSessionLocalConversation | null>;
+}> | null> {
+  const { crypto, ownerMetadata: metadata, rawOwnerMetadata: owner } = opened;
+  const metadataLayoutVersion = readSessionMetadataLayoutVersion(rawSession.metadataLayoutVersion);
+  // Account-made Session keys only exist from layout 1 on. In layout 0 anyone holding the key could have written the metadata.
+  if (!crypto || !metadata || metadataLayoutVersion === 0 && opened.keyAuthorship === 'account'
+    || owner?.sessionId !== undefined && owner.sessionId !== sessionId) return null;
+  const attach = await buildExistingSessionAttachContext({
+    rawSession, credentials, ...(crypto.mode === 'e2ee' ? { sessionCrypto: crypto.ctx } : { accountEncryptionMode }),
+    ...(owner ? { openedOwnerMetadata: owner } : {}),
+  });
+  if (!attach.ok) return null;
+  return {
+    attach,
+    // From layout 1 on, the Account seals the ids apart from the key, so they have to name this Session. Plain has no key.
+    accountMadeSessionKey: crypto.mode === 'e2ee'
+      && (crypto.ctx.encryptionVariant === 'legacy' || opened.keyAuthorship === 'account')
+      && (metadataLayoutVersion === 0 || owner?.sessionId === sessionId),
+    // Only ids under one key with the messages say something about it: not from layout 1 on, and not in a Plain Session.
+    ...(crypto.mode === 'plain' || metadataLayoutVersion !== 0 ? {} : { verifyLocalNativeResume: async () => {
+      const agent = resolveCatalogAgentId(resolveAgentIdFromSessionMetadata(metadata));
+      const vendorResumeId = attach.linkedVendorResumeId ?? attach.vendorResumeId;
+      const cwd = typeof metadata.path === 'string' ? resolveCanonicalAbsolutePath(metadata.path)?.path : undefined;
+      if (!agent || !vendorResumeId || !cwd) return null;
+      const matches = await readCurrentCatalogHook(agent, entry =>
+        entry.verifyLocalResumeWorkspace?.({ vendorResumeId, cwd }) ?? false);
+      return matches ? { vendorResumeId, cwd } : null;
+    } }),
+  };
+}
+
+/** Last step before an admitted start: it runs in the folder that was checked, under a key current custody holds. */
+export async function confirmOwnSessionWakeLaunch(input: OwnSessionWakeSource & Readonly<{
+  attach: ExistingSessionAttachContext;
+  nativeResume?: OwnSessionLocalConversation;
+  options: SpawnSessionOptions;
+  history?: ResourceDataKeyHistory;
+}>): Promise<boolean> {
+  const { attach, nativeResume, options, opened, credentials, sessionId, rawSession, history } = input;
+  if (nativeResume && !canonicalAbsolutePathsEqual(attach.existingSessionWorkspacePath ?? options.directory, nativeResume.cwd)) return false;
+  // Recovery history can prove the wake. Persist through current custody,
+  // with the existing refresh owner retaining the original key authorship.
+  return opened.keyCustody !== 'predecessor'
+    || await refreshOwnSessionDataKey({ credentials, sessionId, session: rawSession, ...(history ? { history } : {}) }) !== null;
+}
+
+/**
+ * Builds the start of a stopped Session that no person and no message asked for, such as a Follow wake. The Home alone
+ * reports what happened, so an encrypted Account's computer first checks that the Session is really the owner's.
+ */
+export async function prepareUnattendedOwnSessionStart(input: Readonly<{
+  credentials: StoredCredentials;
+  sessionId: string;
+  rawSession: RawSessionRecord;
+  accountEncryptionMode: AccountEncryptionMode;
+  buildOptions: (source: Readonly<{ metadata: Record<string, unknown>; fallbackMachineId?: string; resume?: string }>) => SpawnSessionOptions | null;
+}>): Promise<Readonly<{ admitted: true; options: SpawnSessionOptions | null }> | Readonly<{ admitted: false }>> {
+  const { credentials, sessionId, rawSession, accountEncryptionMode } = input;
+  return await withCliReadRecoveryHistory({ credentials }, async history => {
+    const opened = await openSessionForRead({ credentials, rawSession, accountEncryptionMode, history });
+    const evidence = await readOwnSessionWakeEvidence({ credentials, sessionId, rawSession, opened, accountEncryptionMode });
+    const decision = evidence && await admitUnattendedOwnSessionStart(evidence);
+    if (!evidence || !decision || !opened.ownerMetadata) return { admitted: false };
+    const { attach } = evidence;
+    const { nativeResume } = decision;
+    const fallbackMachineId = opened.rawOwnerMetadata?.system?.sessionCreationCorrespondenceV1?.recipe.execution.machineId;
+    const options = input.buildOptions({ metadata: opened.ownerMetadata, ...(fallbackMachineId ? { fallbackMachineId } : {}),
+      ...(nativeResume ? { resume: nativeResume.vendorResumeId } : {}) });
+    if (!options) return { admitted: true, options };
+    return await confirmOwnSessionWakeLaunch({ credentials, sessionId, rawSession, opened, accountEncryptionMode, attach, nativeResume,
+      options, history })
+      ? { admitted: true, options: { ...options, admittedPendingSessionAttach: { sessionId, context: attach } } } : { admitted: false };
+  });
+}

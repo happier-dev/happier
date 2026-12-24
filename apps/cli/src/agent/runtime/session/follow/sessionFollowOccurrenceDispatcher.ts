@@ -181,9 +181,13 @@ export function createSessionFollowOccurrenceDispatcher(input: Readonly<{
       && isSessionFollowFrontierEqualV1(candidate.delivered, observation.delivered)
       && isSessionFollowFrontierEqualV1(candidate.observed, observation.observed));
     if (!pending || !await current() || await input.isSessionAlreadyRunning(sessionId)) return;
-    await requestInactiveSessionResume({ credentials: input.credentials, sessionId, rawSession: receiver.rawSession,
+    const started = await requestInactiveSessionResume({ credentials: input.credentials, sessionId, rawSession: receiver.rawSession,
       metadata: receiver.metadata, requestId: randomUUID(), executionAuthority: 'account_automation',
+      unattendedStart: { accountEncryptionMode: receiver.accountEncryptionCurrentness.mode },
       spawnSession: input.spawnSession, signal: input.signal });
+    // The edge keeps its undelivered worker update: the next start of this Session reads it.
+    if (!started.ok) checkpoint({ entry: 'receiver', destinationSessionId: sessionId, sourceSessionId: observation.sourceSessionId },
+      'resume', 'held', { reason: started.code === 'held_by_person' ? 'explicit_stop' : 'receiver_unavailable' });
     return true;
   };
   const dispatchRun = async (request: RunFollowRouteRead, receiverSessionId?: string, personalOnly = false,
@@ -227,7 +231,7 @@ export function createSessionFollowOccurrenceDispatcher(input: Readonly<{
         timeoutMs: resolveSessionMessageAdmissionTimeoutMs(), message: `Followed Run ${occurrence.event.kind}: ${JSON.stringify(source)}. ${SESSION_FOLLOW_INFORMATION_NOTICE}`,
         inputAdmission: { provenance: admission.provenance,
           request: SessionInputRequestV1Schema.parse({ ...admission.request, followDeliveryV1: delivery }) },
-        followRelations: SessionFollowRelationWitnessesV1Schema.parse([relation]), informationDelivery: 'session_follow', executionAuthority: 'account_automation',
+        followRelations: SessionFollowRelationWitnessesV1Schema.parse([relation]), informationDelivery: 'session_follow', executionAuthority: 'account_automation', unattendedStart: true,
         resumeInactiveSession: selected.session.wake, ...(input.spawnSession ? { spawnSession: input.spawnSession } : {}),
         ...(features ? { serverFeaturesSnapshot: features } : {}), signal: input.signal }));
     }
@@ -781,7 +785,7 @@ export function createSessionFollowOccurrenceDispatcher(input: Readonly<{
             inputAdmission: { provenance: admission.provenance, request: SessionInputRequestV1Schema.parse({ ...admission.request, followDeliveryV1: delivery }) },
             ...(witnesses.length ? { followSources: witnesses } : {}),
             ...(candidate.relations.length ? { followRelations: candidate.relations } : {}),
-            informationDelivery: 'session_follow', executionAuthority: 'account_automation',
+            informationDelivery: 'session_follow', executionAuthority: 'account_automation', unattendedStart: true,
             resumeInactiveSession: deliveryMode === 'wake',
             ...(input.spawnSession ? { spawnSession: input.spawnSession } : {}),
             ...(features ? { serverFeaturesSnapshot: features } : {}), signal: input.signal,

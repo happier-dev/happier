@@ -227,7 +227,7 @@ export async function deliverSessionMessageReply(input: Readonly<{
     credentials: input.credentials, idOrPrefix: input.sessionId, message: input.message, localId,
     ...(input.recipient ? { recipient: input.recipient } : {}),
     wait: false, timeoutMs: resolveSessionMessageAdmissionTimeoutMs(),
-    informationDelivery: 'returned_answer', requestedAction: { v: 1, kind: 'enqueue' },
+    informationDelivery: 'returned_answer', unattendedStart: true, requestedAction: { v: 1, kind: 'enqueue' },
     inputAdmission: { provenance: admission.provenance,
       request: SessionInputRequestV1Schema.parse({ ...admission.request,
         ...(input.actionRequestAttributionV1 ? { actionRequestAttributionV1: input.actionRequestAttributionV1 } : {}),

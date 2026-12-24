@@ -353,7 +353,7 @@ describe('requestSessionStop machine transport', () => {
     const fields = buildSessionMetadataEnvelopeFields({
       writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       credentials: pairedCredentials, accountEncryptionMode: 'e2ee', storedContentMode: 'e2ee',
-      encryptionVariant: 'legacy', encryptionKey: secret,
+      encryptionVariant: 'legacy', encryptionKey: secret, preparedFinalSessionId: sessionId,
       metadata: { machineId, path: '/repo', lifecycleState: 'running',
         claudeSessionId: 'native-session', runtimeDescriptorV1: { v: 1, agentId: 'claude', agent: {} } },
       agentState: null,

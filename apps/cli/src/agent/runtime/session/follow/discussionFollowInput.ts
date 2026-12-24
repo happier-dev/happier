@@ -382,7 +382,7 @@ export function createDiscussionFollowInputIntake(input: Readonly<{
         messageMeta: messageMeta(),
         inputAdmission: { provenance: admission.provenance, request: SessionInputRequestV1Schema.parse({ ...admission.request,
           discussionAddressing: addressing, actionRequestAttributionV1, replyIntent: { mode: reply.mode } }) },
-        executionAuthority: 'account_automation', resumeInactiveSession: delivery.session.wake,
+        executionAuthority: 'account_automation', resumeInactiveSession: delivery.session.wake, unattendedStart: true,
         ...(input.spawnSession ? { spawnSession: input.spawnSession } : {}),
         ...(machineAdmissionTransport ? { machineAdmissionTransport } : {}), signal });
       return result.ok && !result.suppressed;

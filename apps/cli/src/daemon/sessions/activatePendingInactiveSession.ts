@@ -3,11 +3,7 @@ import { ENCRYPTED_DATA_KEY_SELF_TAG } from '@happier-dev/protocol/crypto/encryp
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
 import type { StoredCredentials } from '@/persistence';
-import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents/runtime/identity/resolveAgentIdFromSessionMetadata';
 import { projectSessionWakeLaunchFromMetadata } from '@happier-dev/agents/session/controls/vendorResumePolicy';
-import { resolveCatalogAgentId } from '@/agent/catalog/resolution';
-import { readCurrentCatalogHook } from '@/agent/catalog/runtimeEntry';
-import { canonicalAbsolutePathsEqual, resolveCanonicalAbsolutePath } from '@/utils/path/expandHomeDirPath';
 import { resolveLinkedExternalSessionAuthorityV1 } from '@happier-dev/protocol/sessions/external/linked-metadata';
 import { readPendingQueueV2ActivationEligibilityFromServer, readPendingQueueV2ActivationCandidateFromServer } from '@/api/session/pendingQueueV2Transport';
 import { readSessionAccessGrants, SessionAccessGrantEnvelopeHostError } from '@/api/sessionAccessGrantEnvelopeHost';
@@ -20,7 +16,6 @@ import { SPAWN_SESSION_ERROR_CODES, type SpawnSessionOptions, type SpawnSessionR
 import { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
 import { openSessionForRead, openSessionMessageContent, SessionMessageContentError,
   tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
-import { readSessionMetadataLayoutVersion } from '@/session/metadata/sessionMetadataLayout';
 import { fetchSessionByIdCompat } from '@/session/transport/http/sessionsHttp';
 import { fetchAccountEncryptionCurrentness } from '@/api/client/connectedServiceCredentialApi';
 import { admitCliReportedAccountMode, CliAccountModeDowngradeUnverifiedError } from '@/api/client/accountModeAdmission';
@@ -37,8 +32,8 @@ import { readConnectedServiceUxDiagnosticFromError } from '@happier-dev/protocol
 import type { SpawnFailureV1 } from '@happier-dev/protocol/machines/processes/spawnFailureV1';
 import type { RequesterWorkAttributionV1 } from '../lifecycle/requesterWorkAttribution';
 import type { PendingActivationAuthorizationV1, PendingActivationFailureDetailsV1 } from '@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1';
-import { admitOwnEncryptedPendingWake } from '../sessionEncryption/ownMachineAccountKeys';
-import { buildExistingSessionAttachContext } from '../sessionEncryption/resolveExistingSessionAttachContext';
+import { admitOwnEncryptedPendingWake, type OwnSessionLocalConversation } from '../sessionEncryption/ownMachineAccountKeys';
+import { confirmOwnSessionWakeLaunch, readOwnSessionWakeEvidence } from './ownSessionWakeEvidence';
 
 type PendingInactiveSessionActivationResult =
   | Readonly<{ status: 'activated' }>
@@ -325,17 +320,13 @@ async function activateAtAdmittedHome(params: PendingInactiveSessionActivationPa
     return await rejectTerminal('takeover-required');
   }
   let admittedPendingSessionAttach: SpawnSessionOptions['admittedPendingSessionAttach'];
-  let nativeResume: { vendorResumeId: string; cwd: string } | undefined;
+  let nativeResume: OwnSessionLocalConversation | undefined;
   const owner = openedSession?.rawOwnerMetadata;
   const birthMachineId = owner?.system?.sessionCreationCorrespondenceV1?.recipe.execution.machineId;
   if (ownEncrypted) {
     // Only the Session's own computer holds its local evidence, so only that computer may refuse the message.
     if ((metadata.machineId || birthMachineId) !== params.machineId) return { status: 'not-needed', reason: 'target-mismatch' };
-    const metadataLayoutVersion = readSessionMetadataLayoutVersion(finalRawSession.metadataLayoutVersion);
-    // Account-made Session keys only exist from layout 1 on. In layout 0 anyone holding the key could have written the metadata.
-    if (!openedSession?.crypto || pendingCandidate?.status !== 'eligible' || !pendingCandidate.content
-      || metadataLayoutVersion === 0 && openedSession.keyAuthorship === 'account'
-      || owner?.sessionId !== undefined && owner.sessionId !== params.sessionId) return await rejectUnproved();
+    if (!openedSession?.crypto || pendingCandidate?.status !== 'eligible' || !pendingCandidate.content) return await rejectUnproved();
     const crypto = openedSession.crypto;
     let message: unknown;
     try {
@@ -347,10 +338,12 @@ async function activateAtAdmittedHome(params: PendingInactiveSessionActivationPa
     const installedAccountId = readAccountIdFromToken(params.credentials.token);
     const { authorAccountId } = pendingCandidate;
     const guestAccountId = authorAccountId && authorAccountId !== installedAccountId ? authorAccountId : null;
-    // From layout 1 on, the Account seals the ids apart from the key, so they have to name this Session. Plain has no key.
-    const accountMadeSessionKey = crypto.mode === 'e2ee'
-      && (crypto.ctx.encryptionVariant === 'legacy' || openedSession.keyAuthorship === 'account')
-      && (metadataLayoutVersion === 0 || owner?.sessionId === params.sessionId);
+    const evidence = await readOwnSessionWakeEvidence({
+      credentials: params.credentials, sessionId: params.sessionId, rawSession: finalRawSession, opened: openedSession,
+      accountEncryptionMode: activationMode,
+    });
+    if (!evidence) return await rejectUnproved();
+    const { accountMadeSessionKey } = evidence;
     const target = finalAuthorization.admittedTarget;
     const origin = target && !accountMadeSessionKey ? await params.resolveCurrentMachineExecutionOriginContext?.() : null;
     const binding = target && target.sessionId === params.sessionId && target.machineId === params.machineId
@@ -360,12 +353,6 @@ async function activateAtAdmittedHome(params: PendingInactiveSessionActivationPa
       ? buildPendingSessionWakeBindingV1({ target, localId: params.requestId, launch: projectSessionWakeLaunchFromMetadata(metadata),
         sessionKey: crypto.ctx?.encryptionKey ?? null })
       : null;
-    const attach = await buildExistingSessionAttachContext({
-      rawSession: finalRawSession, credentials: params.credentials,
-      ...(crypto.mode === 'e2ee' ? { sessionCrypto: crypto.ctx } : { accountEncryptionMode: activationMode }),
-      ...(owner ? { openedOwnerMetadata: owner } : {}),
-    });
-    if (!attach.ok) return await rejectUnproved();
     const decision = await admitOwnEncryptedPendingWake({
       installed: params.credentials, message, accountMadeSessionKey, binding,
       guest: guestAccountId ? {
@@ -383,20 +370,11 @@ async function activateAtAdmittedHome(params: PendingInactiveSessionActivationPa
           }
         },
       } : undefined,
-      // Only ids under one key with the message say something about it: not from layout 1 on, and not in a Plain Session.
-      verifyLocalNativeResume: crypto.mode === 'plain' || metadataLayoutVersion !== 0 ? undefined : async () => {
-        const agent = resolveCatalogAgentId(resolveAgentIdFromSessionMetadata(metadata));
-        const vendorResumeId = attach.linkedVendorResumeId ?? attach.vendorResumeId;
-        const cwd = typeof metadata.path === 'string' ? resolveCanonicalAbsolutePath(metadata.path)?.path : undefined;
-        if (!agent || !vendorResumeId || !cwd) return null;
-        const matches = await readCurrentCatalogHook(agent, entry =>
-          entry.verifyLocalResumeWorkspace?.({ vendorResumeId, cwd }) ?? false);
-        return matches ? { vendorResumeId, cwd } : null;
-      },
+      verifyLocalNativeResume: evidence.verifyLocalNativeResume,
     });
     if (!decision) return await rejectUnproved();
     nativeResume = decision.nativeResume;
-    admittedPendingSessionAttach = { sessionId: params.sessionId, context: attach };
+    admittedPendingSessionAttach = { sessionId: params.sessionId, context: evidence.attach };
   }
   let result: SpawnSessionResult;
   try {
@@ -422,9 +400,10 @@ async function activateAtAdmittedHome(params: PendingInactiveSessionActivationPa
       return { status: 'not-needed', reason: 'target-mismatch' };
     }
 
-    if (nativeResume && !canonicalAbsolutePathsEqual(
-      admittedPendingSessionAttach?.context.existingSessionWorkspacePath ?? options.directory, nativeResume.cwd,
-    )) return await rejectUnproved();
+    if (openedSession && admittedPendingSessionAttach && !await confirmOwnSessionWakeLaunch({
+      credentials: params.credentials, sessionId: params.sessionId, rawSession: finalRawSession, opened: openedSession,
+      accountEncryptionMode: activationMode, attach: admittedPendingSessionAttach.context, nativeResume, options,
+    })) return await rejectUnproved();
     if (!await isCurrent()) return { status: 'not-needed', reason: 'authorization-stale' };
     result = await params.spawnSessionForInternalResume({
       ...options,

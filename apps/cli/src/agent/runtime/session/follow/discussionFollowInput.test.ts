@@ -6,8 +6,10 @@ import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountA
 import { createCliArtifactActions } from '@/session/actions/artifactActions';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import tweetnacl from 'tweetnacl';
+import type { Credentials } from '@/persistence';
 import { deriveDiscussionFollowInputLocalIdV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowTransportV1';
-import { createMutableApiSessionClientFixture, createSessionNotificationContextFixture } from '@/testkit/backends/sessionFixtures';
+import { createAccountEncryptionCurrentnessRequestFixture, createEncryptedSessionContentFixture, createMutableApiSessionClientFixture, createSessionNotificationContextFixture } from '@/testkit/backends/sessionFixtures';
 import type { CliActionMachineAdmissionTransport } from '@/session/actions/createCliActionExecutorFromCredentials';
 import { buildPluginSessionInputAdmissionV1 } from '@/session/services/sessionInputAdmissionIdentity';
 import { settleSessionInputRequestV1, withSessionInputAuthorityV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
@@ -305,6 +307,40 @@ it.each([
         text: expect.not.stringContaining('reply_action='),
       } } });
     }
+  });
+
+it.each([{ keyedBy: 'the Account', wakes: 1 }, { keyedBy: 'someone with only its public key', wakes: 0 }] as const)(
+  'keeps a direct ask for a stopped encrypted Session and wakes it only under its owner\'s key: made by $keyedBy', async ({ wakes }) => {
+    const machineKey = new Uint8Array(32).fill(41);
+    const contentRoot = new Uint8Array(32).fill(42);
+    const publicKey = tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey;
+    const credentials: Credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`,
+      encryption: { type: 'dataKey', publicKey, machineKey, contentRoot } };
+    const sessionTransport = http.get.getMockImplementation()!;
+    const readCurrentness = createAccountEncryptionCurrentnessRequestFixture(credentials);
+    http.get.mockImplementation(async (url: string, ...options: unknown[]) => {
+      if (new URL(url).pathname === '/v1/account/encryption/currentness') return await readCurrentness();
+      const response = await sessionTransport(url, ...options);
+      return new URL(url).pathname === `/v2/sessions/${sessionId}` ? { ...response, data: { session: {
+        ...response.data.session, active: false, latestTurnStatus: 'completed',
+        ...createEncryptedSessionContentFixture({ sessionId, metadata: JSON.parse(response.data.session.metadata), machineKey, contentRoot,
+          keyMadeByAccount: wakes === 1 }),
+      } } } : response;
+    });
+    const localId = deriveDiscussionFollowInputLocalIdV1(addressing);
+    const admission = vi.fn<CliActionMachineAdmissionTransport>(async () => ({ status: 'accepted', localId }));
+    const spawnSession = vi.fn(async () => ({ type: 'success' as const, sessionId }));
+    const session = createMutableApiSessionClientFixture({ sessionId, overrides: {
+      getServerFeaturesSnapshot: () => features, getMachineAdmissionTransport: () => admission,
+      runSessionFollowSourceRequest: ({ request }) => request(),
+    } });
+    const intake = createDiscussionFollowInputIntake({ session, credentials, spawnSession });
+    expect(await intake({ observation: { source: { kind: 'discussion', discussionId: 'discussion' },
+      destinationSessionId: sessionId, addressing, ...route }, signal: new AbortController().signal })).toBe(wakes === 1);
+    // Refused or not, the accepted ask stays waiting: nothing settles it as failed.
+    expect(admission).toHaveBeenCalledOnce();
+    expect(http.post.mock.calls.filter(([url]) => String(url).endsWith('/discard'))).toEqual([]);
+    expect(spawnSession).toHaveBeenCalledTimes(wakes);
   });
 
 it.each(['busy', 'person_stopped', 'muted'] as const)('keeps default-Quiet direct asks under the existing %s receiver admission', async state => {

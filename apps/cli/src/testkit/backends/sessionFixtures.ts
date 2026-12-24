@@ -4,6 +4,12 @@ import type { StoredCredentials } from '@/persistence';
 import { randomBytes } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { ed25519 } from '@noble/curves/ed25519';
+import tweetnacl from 'tweetnacl';
+import { sealOwnResourceDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
+import { createSessionOwnerMetadataV1, projectSessionSharedMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { encodeBase64, encrypt, getRandomBytes } from '@/api/encryption';
 import { createAccountPqEnrollmentSigningInput, createAccountPqPossessionSigningInput } from '@happier-dev/protocol/crypto/accountPqEnrollment';
 import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import { readOwnAccountXWingPublicKey } from '@/api/encryption/resourceDataKey';
@@ -459,6 +465,36 @@ export function createAccountEncryptionCurrentnessRequestFixture(credentials: St
         contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(snapshot.contentPublicKeyFingerprint),
     } : {});
     return async () => ({ status: 200, data });
+}
+
+/**
+ * The stored content of an encrypted Session. The Account makes its own keys only in layout 1, where the sealed owner
+ * metadata names the Session. An older key kind can be made by anyone who knows the Account's public key.
+ */
+export function createEncryptedSessionContentFixture(input: Readonly<{
+    sessionId: string;
+    metadata: Record<string, unknown>;
+    machineKey: Uint8Array;
+    contentRoot: Uint8Array;
+    keyMadeByAccount: boolean;
+}>) {
+    const { machineKey, contentRoot, keyMadeByAccount } = input;
+    const dataKey = new Uint8Array(32).fill(44);
+    const owner = createSessionOwnerMetadataV1({ metadata: input.metadata });
+    if (!owner.ok) throw new Error('Expected owner metadata');
+    return {
+        encryptionMode: 'e2ee' as const,
+        dataEncryptionKey: encodeBase64(sealOwnResourceDataKeyEnvelopeV1({ purpose: 'session', dataKey, randomBytes: getRandomBytes,
+            ...(keyMadeByAccount ? { contentRoot } : { predecessorPublicKey: tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey }) })),
+        ...(keyMadeByAccount ? {
+            metadataLayoutVersion: 1 as const,
+            share: null,
+            metadata: encodeBase64(encrypt(dataKey, 'dataKey', projectSessionSharedMetadataV1({ metadata: input.metadata }))),
+            ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({
+                writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: { type: 'dataKey', machineKey },
+                ownerMetadata: { ...owner.ownerMetadata, sessionId: input.sessionId }, randomBytes: getRandomBytes }),
+        } : { metadata: encodeBase64(encrypt(dataKey, 'dataKey', input.metadata)) }),
+    };
 }
 
 /** The Home response for a fresh Artifact write made with an enrolled test Account. */

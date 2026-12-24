@@ -77,6 +77,25 @@ function readOwnMachineAccountKeyProofFailure(installed: StoredCredentials, prov
     ? null : createAccountKeyProofRequiredFailure();
 }
 
+/** The exact conversation an Agent keeps in its own files on this computer. */
+export type OwnSessionLocalConversation = Readonly<{ vendorResumeId: string; cwd: string }>;
+
+/**
+ * Whether this computer may start a Session of its own encrypted Account although nobody here asked for it. The Account
+ * itself must have made the key for this Session, or the sender must have proved the request, or the Agent's local
+ * files must hold the exact conversation.
+ */
+export async function admitUnattendedOwnSessionStart(input: Readonly<{
+  accountMadeSessionKey: boolean;
+  hasSenderProof?: () => boolean;
+  /** Only reads the local Agent transcript. Absent when the ids and the messages are not under one key. */
+  verifyLocalNativeResume?: () => Promise<OwnSessionLocalConversation | null>;
+}>): Promise<Readonly<{ nativeResume?: OwnSessionLocalConversation }> | null> {
+  if (input.accountMadeSessionKey || input.hasSenderProof?.()) return {};
+  const nativeResume = await input.verifyLocalNativeResume?.();
+  return nativeResume ? { nativeResume } : null;
+}
+
 /**
  * Whether the message a Home says is waiting may start this person's Agent. Someone with only the Account's public key
  * can seal a Session key and a message, so opening the message counts only under a key the Account itself made for this
@@ -93,19 +112,19 @@ export async function admitOwnEncryptedPendingWake(input: Readonly<{
     statement: ShareStatementV1 | undefined;
     readCurrentAccess: () => Promise<SessionEffectiveAccessV1 | null>;
   }>;
-  /** Only reads the local Agent transcript. Absent when the ids and the message are not under one key. */
-  verifyLocalNativeResume?: () => Promise<Readonly<{ vendorResumeId: string; cwd: string }> | null>;
-}>): Promise<Readonly<{ nativeResume?: Readonly<{ vendorResumeId: string; cwd: string }> }> | null> {
+  verifyLocalNativeResume?: () => Promise<OwnSessionLocalConversation | null>;
+}>): Promise<Readonly<{ nativeResume?: OwnSessionLocalConversation }> | null> {
   const { message, binding, guest } = input;
   if (typeof message !== 'object' || message === null || !('role' in message) || message.role !== 'user') return null;
-  let nativeResume: Readonly<{ vendorResumeId: string; cwd: string }> | null = null;
-  if (!input.accountMadeSessionKey) {
-    const proven = !guest && binding ? readPendingSessionWakeProofV1(message, binding) : null;
-    if (!proven || readOwnMachineAccountKeyProofFailure(input.installed, proven)) {
-      nativeResume = await input.verifyLocalNativeResume?.() ?? null;
-      if (!nativeResume) return null;
-    }
-  }
+  const decision = await admitUnattendedOwnSessionStart({
+    accountMadeSessionKey: input.accountMadeSessionKey,
+    hasSenderProof: () => {
+      const proven = !guest && binding ? readPendingSessionWakeProofV1(message, binding) : null;
+      return proven !== null && !readOwnMachineAccountKeyProofFailure(input.installed, proven);
+    },
+    ...(input.verifyLocalNativeResume ? { verifyLocalNativeResume: input.verifyLocalNativeResume } : {}),
+  });
+  if (!decision) return null;
   if (guest) {
     const { accountId, statement } = guest;
     if (!statement) return null;
@@ -115,7 +134,7 @@ export async function admitOwnEncryptedPendingWake(input: Readonly<{
         || access.sources.some(source => (source.kind === 'team' || source.kind === 'group')
           && shareStatementNamesRecipientV1(statement, { kind: 'team', teamId: source.teamId })))) return null;
   }
-  return nativeResume ? { nativeResume } : {};
+  return decision;
 }
 
 /**
