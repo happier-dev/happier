@@ -1,7 +1,7 @@
 import type { PluginAccountApi } from '@happier-dev/plugin-sdk';
 import type { ConnectedAccountPortableRuntime } from '@happier-dev/plugin-sdk/connected-accounts';
 const BING_UTF8_DECODER = new TextDecoder();
-import { PluginError, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import { PluginError, isPluginError, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import type { ConnectedAccountRuntime } from '@happier-dev/plugin-sdk/connected-accounts';
 import { defineProtocolLiteral, defineProtocolObject } from '@happier-dev/plugin-sdk/protocol';
 import { SEO_PLUGIN_ID } from './seoActionIds.js';
@@ -19,10 +19,38 @@ const apiKey = 'api-key';
 const mode = 'manual';
 const header = 'x-api-key';
 const missingKey = { code: 'reconnect_required', severity: 'error' as const, message: 'Enter the Bing Webmaster API key.' };
+
+async function requestBing(method: 'GetUserSites' | 'GetRankAndTrafficStats' | 'GetQueryStats' | 'GetPageStats',
+    query: Readonly<{ apikey: string; siteUrl?: string }>, { services, signal }: Pick<PluginInvocationContext, 'services' | 'signal'>) {
+    const url = new URL('/webmaster/api.svc/json/' + method, BING_ORIGIN);
+    url.search = new URLSearchParams(query).toString();
+    const response = await services.http.request({ url: url.href, method: 'GET', redirect: 'error',
+        headers: { 'content-type': 'application/json; charset=utf-8' } }, { signal });
+    let body: Record<string, unknown> = {};
+    try { body = record(JSON.parse(BING_UTF8_DECODER.decode(response.body))); }
+    catch { if (response.status === 200) throw new PluginError({ code: 'invalid_provider_response' }); }
+    if (response.status !== 200) {
+        // Bing answers HTTP 400 with its own ApiErrorCode: 3 key, 6 blocked, 13 not allowed, 14 not authorized; 4 and 5 throttled.
+        const refusal = Number(body.ErrorCode);
+        if (response.status === 429 || refusal === 4 || refusal === 5) throw new PluginError({ code: 'rate_limited' });
+        if (response.status === 401 || response.status === 403 || [3, 6, 13, 14].includes(refusal)) throw new PluginError({ code: 'bing_access_denied' });
+        throw new PluginError({ code: 'bing_unavailable' });
+    }
+    return body.d;
+}
 const runtime: ConnectedAccountRuntime = {
     authentication: { modes: { [mode]: { kind: 'manual', async complete(input, context, options) {
         const key = input.fields[apiKey]?.trim();
         if (!key) return { status: 'rejected', diagnostic: missingKey };
+        const signal = options?.signal ?? context.signal;
+        try { await requestBing('GetUserSites', { apikey: key }, { services: context.services, signal }); }
+        catch (error) {
+            signal.throwIfAborted();
+            const code = isPluginError(error) ? error.code : 'provider_unavailable';
+            return code === 'bing_access_denied'
+                ? { status: 'rejected', diagnostic: { ...missingKey, message: 'Bing Webmaster refused this API key.' } }
+                : { status: 'unavailable', diagnostic: { code, severity: 'error', message: 'Bing Webmaster could not confirm this API key.' } };
+        }
         await context.attemptCredentials.set(apiKey, key, options);
         return { status: 'connected', displayName: 'Bing Webmaster', scopes: [] };
     } } } },
@@ -94,14 +122,7 @@ export async function fetchBing(site: Site, selection: ReturnType<typeof bingAcc
     const key = material.kind === 'httpHeaders' && material.headers[header];
     if (!key) throw new PluginError({ code: 'bing_connection_required' });
     async function request(method: 'GetRankAndTrafficStats' | 'GetQueryStats' | 'GetPageStats') {
-        const url = new URL('/webmaster/api.svc/json/' + method, BING_ORIGIN);
-        url.search = new URLSearchParams({ siteUrl: property, apikey: key || '' }).toString();
-        const response = await services.http.request({ url: url.href, method: 'GET', redirect: 'error',
-            headers: { 'content-type': 'application/json; charset=utf-8' } }, { signal });
-        if (response.status === 429) throw new PluginError({ code: 'rate_limited' });
-        if (response.status === 401 || response.status === 403) throw new PluginError({ code: 'bing_access_denied' });
-        if (response.status !== 200) throw new PluginError({ code: 'bing_unavailable' });
-        const rows = record(JSON.parse(BING_UTF8_DECODER.decode(response.body))).d;
+        const rows = await requestBing(method, { siteUrl: property, apikey: key || '' }, { services, signal });
         if (!Array.isArray(rows)) throw new PluginError({ code: 'invalid_provider_response' });
         return rows;
     }

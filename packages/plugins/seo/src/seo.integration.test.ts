@@ -985,6 +985,33 @@ it('reports malformed read-only URL Inspection and retries only on the next expl
     }
 });
 
+// Recorded from ssl.bing.com with a made-up key: a refused key is HTTP 400, never 401 or 403.
+const bingRefusal = (url: string, code: number) => webResponse(url, JSON.stringify({ ErrorCode: code, Message: 'ERROR!!! Refused' }), 400);
+
+it.each([[3, 'bing_access_denied'], [4, 'rate_limited'], [1, 'bing_unavailable']] as const)(
+    'reports Bing error %i as %s', async (providerCode, code) => {
+        const connectedAccount = { service: { pluginId: 'happier.seo', localId: 'bing' }, accountId: 'bing-account' };
+        const { site, action } = await hostFixture(fixtureOrigin, {
+            vendorRequest: vi.fn<HttpService['request']>(async ({ url }) => bingRefusal(url, providerCode)),
+            siteOptions: { bingProperty: fixtureOrigin + '/', bingConnectedAccountId: connectedAccount.accountId } });
+        await expect(action(SEO_ACTION_IDS.searchSync, { siteId: site.id, source: 'bing', bingAccount: connectedAccount }))
+            .rejects.toMatchObject({ code });
+    });
+
+it.each(['accepted', 'refused'] as const)('keeps a Bing key only after Bing answers: %s', async (answer) => {
+    const mode = bingAccount.runtime.authentication.modes.manual;
+    if (mode?.kind !== 'manual') throw new Error('Bing uses a manual key');
+    const stored = new Map<string, string>();
+    const result = await mode.complete({ fields: { 'api-key': ' pasted-key ' } } as never, {
+        signal: new AbortController().signal,
+        attemptCredentials: { set: async (key: string, value: string) => { stored.set(key, value); } },
+        services: { http: { request: async ({ url }: { url: string }) =>
+            answer === 'accepted' ? webResponse(url, JSON.stringify({ d: [] })) : bingRefusal(url, 3) } },
+    } as never);
+    expect(result.status).toBe(answer === 'accepted' ? 'connected' : 'rejected');
+    expect([...stored.values()]).toEqual(answer === 'accepted' ? ['pasted-key'] : []);
+});
+
 it('keeps Bing observation dates source-specific and inspects the exact URL including its query', async () => {
     vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-11-02T18:00:00Z'));
     const inspectionUrl = fixtureOrigin + '/?page=2&sort=recent';
