@@ -13,9 +13,9 @@ type Group = Readonly<{
 }>;
 
 /** The real extension controller, popup model, daemon bridge and status Action over a stubbed `chrome`. */
-async function connectExtension() {
+async function connectExtension(sessionNames: Readonly<Record<string, string>> = {}) {
   const mock = createMockChrome();
-  const bridge = createExtensionCdpControlTransport({ custodianAccountId: ACCOUNT });
+  const bridge = createExtensionCdpControlTransport({ custodianAccountId: ACCOUNT, readSessionLabel: sessionId => sessionNames[sessionId] });
   const actions = createExtensionBridgeActionHandler({ bridge, custodianAccountId: ACCOUNT });
   const { createExtensionController } = await import('../../../../../browser-extension/background.js');
   const { derivePopupViewModel } = await import('../../../../../browser-extension/popup.js');
@@ -246,6 +246,15 @@ describe('browser extension tab groups', () => {
       ext.mock.chrome.debugger.attach.mockRejectedValueOnce(new Error('The extensions gallery cannot be scripted.'));
       await ext.dragIn(78, groupId);
       expect((await ext.popup()).groups[0]).toMatchObject({ count: 2, skippedCount: 1, activity: 'skipped Chrome Web Store' });
+    } finally { ext.dispose(); }
+  });
+
+  it("names an Agent's own group after its Session, though the Agent sends no name", async () => {
+    const ext = await connectExtension({ 'sess-auth': 'Fix the login form' });
+    try {
+      await ext.bridge.openPage({ url: 'https://example.test/login', focus: false, browserSessionId: 'surface-sess-auth',
+        viewId: 'view-1', sessionBrowserPolicy: { sessionId: 'sess-auth' }, requester: ext.requester });
+      expect((await ext.daemonGroups())!.map(group => group.title)).toEqual([expect.stringContaining('Fix the login form')]);
     } finally { ext.dispose(); }
   });
 

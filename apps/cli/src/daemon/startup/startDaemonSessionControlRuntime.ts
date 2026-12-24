@@ -10151,6 +10151,8 @@ export async function startDaemonSessionControlRuntime(
         const snapshot = params.getApiMachineForSessions()?.getMachineMetadataSnapshot();
         return (snapshot?.status === 'ready' ? readMachineName(snapshot.metadata) : null) ?? params.currentMachineHost;
       },
+      readSessionLabel: sessionId => resolveTrackedSessionNotificationTitle(
+        Array.from(params.trackedSessionsByKey.values()).find(child => child.happySessionId === sessionId)),
       ...(extensionBridgeCustodianAccountId
         ? { custodianAccountId: extensionBridgeCustodianAccountId }
         : {}),

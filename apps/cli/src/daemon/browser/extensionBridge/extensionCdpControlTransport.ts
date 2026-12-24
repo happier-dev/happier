@@ -204,6 +204,8 @@ function parseTabGroups(value: unknown): readonly BrowserBridgeTabGroupSummaryV1
 export function createExtensionCdpControlTransport(options?: Readonly<{
   custodianAccountId?: string;
   readMachineLabel?: () => string | null | undefined;
+  /** What the person calls a Session: names its tab group when the opener sends no name (an Agent never does). */
+  readSessionLabel?: (sessionId: string) => string | null | undefined;
 }>): ExtensionCdpControlTransport {
   const pending = createPendingCdpRequests<string>();
   const cdpEventListeners = new Set<BrowserSidecarCdpEventSubscriber>();
@@ -536,6 +538,7 @@ export function createExtensionCdpControlTransport(options?: Readonly<{
       assertAllowedExtensionNavigationUrl(input.url);
       const inventory = activeConnection?.attachedTabs;
       const captureSessionId = input.sessionBrowserPolicy?.sessionId ?? input.sessionBrowserAccess?.sessionId;
+      const sessionLabel = input.sessionLabel || (captureSessionId && options?.readSessionLabel?.(captureSessionId));
       const result = await sendBridgeRequest(
         {
           kind: 'open_tab',
@@ -544,7 +547,7 @@ export function createExtensionCdpControlTransport(options?: Readonly<{
           ...(input.browserSessionId ? { browserSessionId: input.browserSessionId } : {}),
           ...(input.viewId ? { viewId: input.viewId } : {}),
           ...(captureSessionId ? { captureSessionId } : {}),
-          ...(input.sessionLabel ? { sessionLabel: input.sessionLabel } : {}),
+          ...(sessionLabel ? { sessionLabel } : {}),
         },
         input,
       );
