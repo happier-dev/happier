@@ -291,7 +291,7 @@ function nextDeleteTryAt(row: Pick<StoredManagedMachine, 'admittedInput' | 'laun
     return Date.now() + Math.max(retryDelayMs, deleteFrom === undefined ? 0 : leaseNow - deleteFrom);
 }
 
-/** Reap a bound or unresolved allocation whose admission has ended without enrolling a guest. Answers when to ask again for what is left. */
+/** Reap an allocation, or the hold left of one that is gone, whose admission has ended without enrolling a guest. Answers when to ask again for what is left. */
 async function reapHostedPresetOrphans(input: Readonly<{
     homeId: string; managedId?: string; signal: AbortSignal; fetch: typeof fetch; retryDelayMs: number;
     destroyHostedMachine?: (row: StoredManagedMachine, io: Readonly<{ signal: AbortSignal; fetch: typeof fetch }>) => Promise<boolean>;
@@ -301,10 +301,15 @@ async function reapHostedPresetOrphans(input: Readonly<{
     let after: string | undefined;
     const destroyMachine = input.destroyHostedMachine ?? destroyHostedPresetMachine;
     const endedAt = () => (input.now ?? (() => new Date()))();
+    const holds = new Map((await db.hostedSandboxLease.findMany({
+        where: { status: 'reserved', ...(input.managedId ? { managedMachineId: input.managedId } : {}) },
+        select: { id: true, fenceToken: true, managedMachineId: true },
+    })).map(hold => [hold.managedMachineId, hold]));
     do {
         const rows: StoredManagedMachine[] = await db.managedMachine.findMany({
             where: { homeId: input.homeId, controllerMachineId: null, controllerInstallationId: null,
-                presetId: { not: null }, archivedAt: null, allocation: { in: ['bound', 'may-exist', 'unsubmitted'] }, enrolledMachineId: null,
+                presetId: { not: null }, archivedAt: null, enrolledMachineId: null,
+                OR: [{ allocation: { in: ['bound', 'may-exist', 'unsubmitted'] } }, { allocation: 'confirmed-absent', id: { in: [...holds.keys()] } }],
                 ...(input.managedId ? { id: input.managedId } : after ? { id: { gt: after } } : {}) },
             orderBy: { id: 'asc' }, take: hostedLifecyclePageSize,
         });
@@ -321,14 +326,20 @@ async function reapHostedPresetOrphans(input: Readonly<{
         const ended = new Map(runs.filter(run => isTerminalAutomationRunState(run.state)).map(run => [run.id, run.accountId]));
         for (const row of eligible) {
             const { homeCreation } = readManagedAdmissionState(row.admittedInput);
-            if (homeCreation && (homeCreation.errorCode || row.creationState === 'canceled' || row.desired === 'delete')) {
+            if (homeCreation && (homeCreation.errorCode || row.creationState === 'canceled' || row.desired === 'delete')
+                || row.allocation === 'confirmed-absent' && row.desired === 'delete') {
                 ended.set(row.admittedActionRequestId, row.custodianAccountId);
             }
         }
         await Promise.all(eligible.map(async row => {
             if (input.signal.aborted || ended.get(row.admittedActionRequestId) !== row.custodianAccountId) return;
             let reaped = false;
+            const hold = row.allocation === 'confirmed-absent' ? holds.get(row.id) : undefined;
             try {
+                if (hold) {
+                    await inTx(tx => settleHostedSandboxLeaseInTx(tx, { leaseId: hold.id, fenceToken: hold.fenceToken, endedAt: endedAt(), status: 'settled' }));
+                    return;
+                }
                 reaped = row.allocation === 'may-exist' && !readManagedAdmissionState(row.admittedInput).privateProvisionBroker
                     ? await reconcileMayExistHostedPresetOrphan(row, input)
                     : await destroyMachine(row, input);

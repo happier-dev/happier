@@ -9,7 +9,7 @@ import { CLOUD_COMPUTER_OFFER_PATH_V1, type HomeComputeProviderV1 } from '@happi
 import { machinesRoutes } from '@/app/api/routes/machines/machinesRoutes';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { auth } from '@/app/auth/auth';
-import { emitHostedPresetWake } from '@/app/automations/automationScheduleWake';
+import { emitHostedPresetWake, subscribeHostedPresetWake } from '@/app/automations/automationScheduleWake';
 import { createE2bWeb, homeGuestCliEnv } from '@/app/workers/hostedE2bWeb.testkit';
 import { startHostedPresetWorker } from '@/app/workers/hostedPresetWorker';
 import { createSessionMachineAccessKeyInTx } from '@/app/accessKeys/sessionMachineAccessKeyMutations';
@@ -18,7 +18,7 @@ import { getPlanQuotaSnapshot } from '@/app/plans/planQuotaSnapshot';
 import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
 import { enqueuePendingMessage } from '@/app/session/pending/pendingMessageService';
 import { migrateAccountManagedMachinePresetsForModeInTx, readAccountManagedMachinePresetEncryptionMigrationInventoryInTx } from '@/app/machines/managed/machinePresetService';
-import { recordSandboxCreditEntryInTx } from './sandboxLedger';
+import { readHomeProviderUsageInTx, recordSandboxCreditEntryInTx } from './sandboxLedger';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { createConversionRecipientFixture } from '@/testkit/accountEncryption';
@@ -139,6 +139,58 @@ it('moves on to the next provider only when the first certainly made nothing', a
     await signedIn(body.machine.id);
     expect((await lease(body.machine.id)).provider).toBe('second');
     expect(web.sandboxes.size).toBe(1);
+}, 60_000);
+
+const oneComputer = { who: 'everyone', standardHoursPerPersonPerMonth: 5, machinesAtOncePerPerson: 1 };
+const countOn = async (provider: string) => (await inTx(tx => readHomeProviderUsageInTx(tx, [provider], new Date()))).get(provider)!.on;
+
+it('gives the hours back when no provider makes the computer, and lets the person try again', async () => {
+    const { web, press, row, lease, signedIn, offer, errors } = await openHome([entry('first'), entry('second')], oneComputer);
+    const whole = await offer();
+    web.state.acceptedKey = 'key-of-nobody';
+    const { body: { machine: { id } } } = await press();
+    await vi.waitFor(async () => { expect(readManagedAdmissionState((await row(id)).admittedInput).homeCreation, errors()).toEqual({ errorCode: 'provider_unavailable' }); }, { timeout: 20_000 });
+    await worker.settled();
+    expect(await row(id)).toMatchObject({ allocation: 'confirmed-absent' });
+    expect(await offer()).toEqual(whole);
+    expect([await countOn('first'), await countOn('second')]).toEqual([0, 0]);
+
+    // One that an older Home left like that ends with the next look, however old it is.
+    await db.hostedSandboxLease.update({ where: { managedMachineId: id }, data: { status: 'reserved', endedAt: null, expiresAt: new Date(0) } });
+    expect(await offer()).not.toEqual(whole);
+    emitHostedPresetWake({ kind: 'lifecycle' });
+    await worker.settled();
+    expect(await offer()).toEqual(whole);
+    expect((await lease(id)).settledCredits).toBe(0);
+
+    delete web.state.acceptedKey;
+    const again = await press();
+    expect(again.status, JSON.stringify(again.body)).toBe(200);
+    await signedIn(again.body.machine.id);
+}, 60_000);
+
+it('gives the hours back when the person cancels a computer before any provider was asked', async () => {
+    const { web, press, post, row, offer } = await openHome([entry('first')], oneComputer);
+    const whole = await offer();
+    // The Home does nothing until the cancel itself calls it.
+    await worker.stop();
+    const { body: { machine: { id } } } = await press();
+    expect(await row(id)).toMatchObject({ allocation: 'unsubmitted' });
+    expect(await offer()).not.toEqual(whole);
+    const called = vi.fn();
+    const unsubscribe = subscribeHostedPresetWake(called);
+    const canceled = await post(managedMachineActionEndpointPathV1('machines.managed.cancel'),
+        { homeId, managedId: id, expectedIntentRevision: (await row(id)).intentRevision });
+    unsubscribe();
+    expect(canceled.status, JSON.stringify(canceled.body)).toBe(200);
+    expect(called).toHaveBeenCalledWith({ kind: 'lifecycle' });
+    worker = startHostedPresetWorker({ redisEnabled: false, fetch: web.request, onError: vi.fn() });
+    await worker.settled();
+    expect(await offer()).toEqual(whole);
+    expect(await countOn('first')).toBe(0);
+    // No provider refused it, so it is no failed start for the operator.
+    expect(await db.hostedSandboxLease.count({ where: { status: 'failed' } })).toBe(0);
+    expect(web.calls).toEqual([]);
 }, 60_000);
 
 it('stays with a provider whose answer got lost and finds the computer it made', async () => {

@@ -9,7 +9,7 @@ import { hostedMachineProvisionerTargets, readHostedMachineProvisionerSizes,
     readHostedMachineProvisionerTargetKey } from '@/app/workers/hostedMachineProvisionerTargets';
 import type { Tx } from '@/storage/inTx';
 import { readHomeComputeAccess, readHomeComputeProviderKeys, readHomeComputeProviders } from './homeComputeSettings';
-import { readHomeProviderUsageInTx, reserveHostedSandboxLeaseInTx, resolveSandboxResourceTier, SandboxCreditError } from './sandboxLedger';
+import { readHomeProviderUsageInTx, reserveHostedSandboxLeaseInTx, resolveSandboxResourceTier, SandboxCreditError, settleHostedSandboxLeaseInTx } from './sandboxLedger';
 
 type Launch = NonNullable<ManagedMachinePresetContentV1['launch']>;
 /** What a computer is made from, without the name its owner gave it. */
@@ -136,7 +136,7 @@ export async function readHomeProviderRefusalInTx(tx: Tx, provider: string): Pro
     return await tx.hostedSandboxLease.count({ where: { provider, startedAt: { gt: new Date(refusal.at) } } }) > 0 ? null : refusal;
 }
 
-/** Gives a hold whose provider certainly made nothing to the next entry that can; null when there is no such hold any more. */
+/** Gives a hold whose provider certainly made nothing to the next entry that can, or ends it when there is none; null when there is no such hold any more. */
 export async function moveHoldToNextHomeProviderInTx(tx: Tx, home: HomeCompute, input: Readonly<{
     managedMachineId: string; size: HomeComputeSizeV1; refusal: string; now: Date;
 }>): Promise<Awaited<ReturnType<typeof selectHomeComputeProviderInTx>> | 'none_left' | null> {
@@ -147,8 +147,9 @@ export async function moveHoldToNextHomeProviderInTx(tx: Tx, home: HomeCompute, 
     try {
         next = await selectHomeComputeProviderInTx(tx, home, { size: input.size, now: input.now, after: lease.provider });
     } catch (error) {
-        if (error instanceof ManagedMachineError || error instanceof SandboxCreditError) return 'none_left';
-        throw error;
+        if (!(error instanceof ManagedMachineError || error instanceof SandboxCreditError)) throw error;
+        await settleHostedSandboxLeaseInTx(tx, { leaseId: lease.id, fenceToken: lease.fenceToken, endedAt: input.now, status: 'failed' });
+        return 'none_left';
     }
     await tx.hostedSandboxLease.update({ where: { id: lease.id }, data: { provider: next.id } });
     return next;

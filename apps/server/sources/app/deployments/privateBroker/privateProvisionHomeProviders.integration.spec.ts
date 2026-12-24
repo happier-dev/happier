@@ -190,10 +190,11 @@ it('gets the computer from the next provider when the first one made nothing, an
 }, 120_000);
 
 it('ends the Run with no provider left when the bill at every one is unpaid, and tells the operator why', async () => {
-    const { vendor, run, start, why } = await openHomeAndBroker({ home: ['first', 'second'], broker: ['first', 'second'] });
+    const { vendor, run, lease, start, why } = await openHomeAndBroker({ home: ['first', 'second'], broker: ['first', 'second'] });
     vendor.answersCreate = noCredit;
     start();
     await vi.waitFor(async () => { expect(await run(), why()).toMatchObject({ state: 'failed', errorCode: 'provider_unavailable' }); }, soon);
+    expect(await lease()).toMatchObject({ provider: 'second', status: 'failed', settledCredits: 0 });
     const { id: actorAccountId } = await db.account.create({ data: { encryptionMode: 'plain', homeRole: 'owner' } });
     const unpaid = { lastStart: { result: 'failed', code: 'native_billing_required' } };
     expect(await readHomeCompute({ env: process.env, revision: 0, actorAccountId, now: new Date() }))
