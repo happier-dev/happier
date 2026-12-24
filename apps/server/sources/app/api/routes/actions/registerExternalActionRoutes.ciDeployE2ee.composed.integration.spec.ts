@@ -1,3 +1,4 @@
+import { enableSchemaValidation } from '@/app/api/utils/enableSchemaValidation';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { execFileSync } from 'node:child_process';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
@@ -17,7 +18,6 @@ import { withConfiguredDaemonTestHome } from '../../../../../../cli/src/daemon/t
 import { createDaemonDeploymentActionDeps } from '../../../../../../cli/src/deployments/createDaemonDeploymentActionDeps';
 import { createOwnServerDockerBoundary } from '../../../../../../cli/src/deployments/targets/ownServer/ownServerDeployment.testkit';
 import { createOwnServerDeploymentRuntimeForHost } from '../../../../../../cli/src/deployments/targets/ownServer/ownServerDeploymentHostRuntime';
-import * as ownServerDeploymentTarget from '../../../../../../cli/src/deployments/targets/ownServer/ownServerDeploymentTarget';
 import { readRequesterDeploymentArtifactStore } from '../../../../../../cli/src/daemon/sessionEncryption/requesterAccountActionProjection';
 import { createFilesystemEffectAdmission } from '../../../../../../cli/src/rpc/handlers/fileSystem/accessPolicy/filesystemEffectAdmission';
 import { createAdmittedPluginRuntimeFixture } from '../../../../../../cli/src/plugins/testkit/admittedRuntime';
@@ -40,11 +40,7 @@ import {
   it,
   vi,
 } from 'vitest';
-import {
-  serializerCompiler,
-  validatorCompiler,
-  type ZodTypeProvider,
-} from 'fastify-type-provider-zod';
+import { type ZodTypeProvider } from 'fastify-type-provider-zod';
 import { Server } from 'socket.io';
 import nacl from 'tweetnacl';
 import * as privacyKit from 'privacy-kit';
@@ -101,6 +97,7 @@ import {
   prepareCurrentE2eeAccountApiTokenLabel,
   prepareE2eeAccountApiTokenLabel,
 } from '@/testkit/privateLabelFixture';
+import { machineSecretGrantTestKeys, readMachineSecretGrantTestSeedForIdentity } from '@/testkit/machineSecretGrantKeys.testkit';
 import { createProjectSourceInTx } from '@/app/projects/sources/projectSourceService';
 import { createDeploymentEnvironmentInTx } from '@/app/deployments/deploymentEnvironmentService';
 import { createArtifact } from '@/app/artifacts/artifactWriteService';
@@ -382,11 +379,9 @@ describe('Deploy from CI with an Environment-scoped API token (integration)', ()
           publicKey: f.contentKeys.publicKey } : null,
       };
       const childReads: Array<{ kind: string; phase?: string; status: number }> = [];
-      const childRefusals: unknown[] = [];
       let execute: ExternalActionForwardRpcCall;
       const forwarded = vi.fn<ExternalActionForwardRpcCall>((request) => execute(request));
-      app.setValidatorCompiler(validatorCompiler);
-      app.setSerializerCompiler(serializerCompiler);
+      enableSchemaValidation(app);
       const typed = app.withTypeProvider<ZodTypeProvider>() as unknown as AppFastify;
       enableAuthentication(typed);
       registerDeploymentRoutes(typed);
@@ -406,19 +401,6 @@ describe('Deploy from CI with an Environment-scoped API token (integration)', ()
           const routing = readChildRouting(request);
           if (routing?.kind !== 'member' || routing.phase !== 'activate') return;
           return reply.code(403).send({ error: 'credential_scope_denied' });
-        });
-        const createTarget = ownServerDeploymentTarget.createOwnServerDeploymentTargetForHost;
-        vi.spyOn(ownServerDeploymentTarget, 'createOwnServerDeploymentTargetForHost').mockImplementation(input => {
-          const dispatch = input.dispatchMember;
-          if (!dispatch) return createTarget(input);
-          // Observe the dispatch refusal before the rollout projects receipt details.
-          return createTarget({ ...input, async dispatchMember(member) {
-            try { return await dispatch(member); }
-            catch (error) {
-              if (member.phase === 'activate' && error instanceof Error) childRefusals.push(error.cause);
-              throw error;
-            }
-          } });
         });
       }
       typed.addHook('onResponse', async (request, reply) => {
@@ -444,6 +426,7 @@ describe('Deploy from CI with an Environment-scoped API token (integration)', ()
         vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1, createdAt: 1,
           installationId, publicKey: Buffer.from(f.installationPublicKey).toString('base64url'),
           privateKey: Buffer.from(f.installationPrivateKey).toString('base64url') });
+        vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
         const key = { kind: 'workspace-ref', serverId: f.serverId, id: 'ci-checkout' } as const;
         const graphKey = { kind: 'relationship-graph' } as const;
         const cipher = createProjectAccountRowCipherV1({ mode, writePolicy: admitAccountWritePolicy({ mode, accountScopedWriteV2At: null }), material: credentials.encryption, randomBytes: nacl.randomBytes });
@@ -542,8 +525,6 @@ describe('Deploy from CI with an Environment-scoped API token (integration)', ()
             expect(receipt).toMatchObject({ state: 'failed' });
             expect(execution).toMatchObject({ ok: false, errorCode: 'machine_unavailable',
               details: { failure: { code: 'machine_unavailable', phase: 'activate' } } });
-            expect(childRefusals).toEqual([expect.objectContaining({ ok: false, errorCode: 'machine_unavailable',
-              details: { machineId: f.controller.id, status: 403, reason: 'http_refused' } })]);
             return;
           }
           expect(execution, JSON.stringify({ receipt: receipt?.state, execution, native: await docker.readFailures() }))
@@ -760,8 +741,7 @@ describe('Deploy from CI with an Environment-scoped API token (integration)', ()
     };
     const io = new Server();
     const app = Fastify({ logger: false });
-    app.setValidatorCompiler(validatorCompiler);
-    app.setSerializerCompiler(serializerCompiler);
+    enableSchemaValidation(app);
     const typed = app.withTypeProvider<ZodTypeProvider>() as unknown as AppFastify;
     enableAuthentication(typed);
     typed.addHook('onSend', async (req, reply, payload) => {

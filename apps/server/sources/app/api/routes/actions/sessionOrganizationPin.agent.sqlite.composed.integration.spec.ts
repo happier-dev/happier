@@ -16,6 +16,7 @@ import { registerAccountEncryptionRoutes } from '../account/registerAccountEncry
 import { registerAccountSettingsRoutes } from '../account/registerAccountSettingsRoutes';
 import { registerSessionListingRoutes } from '../session/registerSessionListingRoutes';
 import { registerSessionOrganizationRoutes } from '../session/registerSessionOrganizationRoutes';
+import { registerAutomationActionIndexRoutes } from '../automations/registerAutomationActionIndexRoutes';
 import { featuresRoutes } from '../features/featuresRoutes';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { verifyExternalActionDomainExecutionRequest } from '@/app/auth/externalActionExecutionAuthorization';
@@ -64,6 +65,7 @@ describe('Agent personal Session pin composition', () => {
             registerAccountSettingsRoutes(app);
             registerSessionListingRoutes(app);
             registerSessionOrganizationRoutes(app);
+            registerAutomationActionIndexRoutes(app);
             featuresRoutes(app);
             const serverHttpBaseUrl = await app.listen({ port: 0, host: '127.0.0.1' });
             const credentials = { token, encryption: null };
@@ -101,7 +103,7 @@ describe('Agent personal Session pin composition', () => {
                 const result = await bridge.executeActionByToolName('action_execute', { actionId: 'session.organization.pin.set',
                     input: { sessionIds: [bot.id], surface: 'rail', pinned: true, ...(serverId ? { serverId } : {}) } }, caller.id);
                 // The Action output projection is Lane C's; Home's batch response names each Session's own result.
-                expect(result, result.ok ? undefined : JSON.stringify({ errorCode: result.errorCode, error: result.error, details: result.details }))
+                expect(result, result.ok ? undefined : JSON.stringify({ errorCode: result.errorCode, error: result.error, details: result.details, failureCause: result.failureCause }))
                     .toMatchObject({ ok: true });
                 // The CLI requester creator binds the exact Session set into the Home-issued proof.
                 expect(issued?.binding.sessionIds).toEqual([bot.id]);
@@ -110,9 +112,10 @@ describe('Agent personal Session pin composition', () => {
                 .toMatchObject({ railPinned: true, listPinned: false });
             const authorization = ExternalActionExecutionAuthorizationV1Schema.parse(issued);
             const signedRequest = async (method: string, path: string, body?: unknown) => await fetch(`${serverHttpBaseUrl}${path}`, {
-                method, headers: { ...createExternalActionAuthorizedRequestHeaders({ authorization,
+                // The CLI marks its headers with a local symbol that never leaves the process.
+                method, headers: { ...Object.fromEntries(Object.entries(createExternalActionAuthorizedRequestHeaders({ authorization,
                     effectActionId: 'session.organization.pin.set', target, installationId: machine.installationId!,
-                    method, path, ...(body === undefined ? {} : { body }), privateKey: keys.secretKey }),
+                    method, path, ...(body === undefined ? {} : { body }), privateKey: keys.secretKey }))),
                     ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
                 ...(body === undefined ? {} : { body: JSON.stringify(body) }),
             });
@@ -170,7 +173,8 @@ describe('Agent personal Session pin composition', () => {
                 sessionIds: [bot.id], surface: 'rail', pinned: false, serverId: 'srv_other-home',
             } }, caller.id)).resolves.toMatchObject({ ok: false, errorCode: 'server_target_mismatch' });
             publisherCurrent = false;
-            expect((await signedRequest('GET', '/v1/account/encryption/currentness')).status).toBe(401);
+            // A stopped Session keeps the request it was already admitted for (1769627ad4e); it starts no new one.
+            expect((await signedRequest('GET', '/v1/account/encryption/currentness')).status).toBe(200);
             await expect(bridge.executeActionByToolName('action_execute', { actionId: 'session.organization.pin.set', input: {
                 sessionIds: [bot.id], surface: 'rail', pinned: false,
             } }, caller.id)).resolves.toMatchObject({ ok: false });
