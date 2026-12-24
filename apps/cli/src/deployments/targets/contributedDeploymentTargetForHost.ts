@@ -590,7 +590,7 @@ export function createContributedDeploymentTargetForHost(host: Host) {
             const observation = readPlatformDeploymentProgress(result.result);
             if (!observation.success || receipt.deployment.operation !== 'teardown'
                 && observation.data.providerDeploymentId !== content.platform.observation.providerDeploymentId)
-                return failure('outcome_unknown');
+                return failure('provider_response_invalid');
             const written = await writeObservation(receipt, content, observation.data, context, environmentRevision,
                 controller, { observedTargetLinkRevision: receipt.deployment.operation === 'deploy'
                     && receipt.deployment.cancelRequestedAtMs !== undefined ? expectedTargetLinkRevision : undefined });
@@ -625,7 +625,7 @@ export function createContributedDeploymentTargetForHost(host: Host) {
                     deploymentId: receipt.deployment.id, deploymentRevision: receipt.deployment.revision, state: receipt.deployment.state,
                 } }) };
             }
-            // A queued receipt without a provider id has not handed off its native effect yet.
+            // Without a provider id, the platform's answer to the send may have been lost.
             if (receipt.deployment.operation !== 'teardown' && !content.platform.observation.providerDeploymentId) return failure('outcome_unknown');
             return await withRole<HostReviewedChildrenPreparationV1>({ environmentId: request.input.environmentId,
                 targetLinkId: receipt.deployment.targetLinkId, context: request.context }, environment, 'observe', async scope => {
@@ -681,7 +681,7 @@ export function createContributedDeploymentTargetForHost(host: Host) {
                     const invoked = await context.hostReviewedChild.invoke(child);
                     if (!invoked.ok) return invoked;
                     const observation = readPlatformDeploymentProgress(invoked.result);
-                    if (!observation.success || observation.data.providerDeploymentId !== providerDeploymentId) return failure('outcome_unknown');
+                    if (!observation.success || observation.data.providerDeploymentId !== providerDeploymentId) return failure('provider_response_invalid');
                     return { ok: true, result: normalizeStrictJsonValue(DeploymentObservationGetResultV1Schema.parse({
                         ok: true, environment: environment.environment, targetLink: row.targetLink,
                         credentialPrincipal: row.content?.credentialPrincipal,

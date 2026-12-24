@@ -141,7 +141,7 @@ export async function buildOwnServerDeploymentReceipt(host: OwnServerDeploymentT
         if (isOwnServerBuildReceiptComplete(initial.content)) return { ok: true, environmentId: initial.receipt.deployment.environmentId,
             revision: initial.environment.environment.revision, deploymentId: initial.receipt.deployment.id,
             deploymentRevision: initial.receipt.deployment.revision, state: 'running' };
-        if (!isDeepStrictEqual(initial.content.images, initial.basis.images)) refuse('outcome_unknown');
+        if (!isDeepStrictEqual(initial.content.images, initial.basis.images)) refuse('deployment_conflict');
         if (initial.basis.buildServices?.length && initial.content.sourceIntent.kind === 'stored') refuse('needs_repository');
         // A build runs in this Machine owner's daemon with the owner's Docker credentials and agents, so another
         // Account's Deploy here uses prebuilt images only.

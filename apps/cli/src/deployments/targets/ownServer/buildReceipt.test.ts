@@ -194,16 +194,18 @@ describe('admitted builder receipt production', () => {
             expect(nativeRequests.some(call => call.args.includes('--metadata-file'))).toBe(true);
         });
     });
-    it.each(['definition', 'binding', 'configuration'] as const)('refuses a changed %s after acceptance before native work', async changed => {
-        await withBuilder(async ({ host, request, environment, nativeRequests }) => {
-            environment.environment.revision++;
+    it.each(['definition', 'binding', 'configuration', 'images'] as const)('refuses a changed %s after acceptance before native work', async changed => {
+        await withBuilder(async ({ host, request, receipt, environment, nativeRequests }) => {
+            if (changed === 'images') receipt.content.images = [{ service: 'app', platform: 'linux/amd64',
+                configDigest: `sha256:${'a'.repeat(64)}`, manifestDigest: `sha256:${'b'.repeat(64)}` }];
+            else environment.environment.revision++;
             if (changed === 'definition') {
                 if (environment.content.definition.kind !== 'repository' || !environment.content.definition.compose) throw new Error('Repository compose fixture required');
                 environment.content.definition.compose.path = 'changed-compose.yaml';
             } else if (changed === 'binding') {
                 environment.content.bindings.push({ purpose: 'variable', phase: 'build', name: 'NEW_INPUT',
                     source: { kind: 'value', value: 'changed' } });
-            } else environment.content.ownServer = { ...environment.content.ownServer, rollout: 'recreate',
+            } else if (changed === 'configuration') environment.content.ownServer = { ...environment.content.ownServer, rollout: 'recreate',
                 autoRestorePreviousRelease: environment.content.ownServer?.autoRestorePreviousRelease === false };
             expect(await buildOwnServerDeploymentReceipt(host, request)).toMatchObject({ ok: false, errorCode: 'deployment_conflict' });
             expect(nativeRequests).toEqual([]);

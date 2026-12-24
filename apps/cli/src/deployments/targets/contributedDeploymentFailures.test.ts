@@ -128,5 +128,23 @@ it('falls back to result.details when classifying non-PluginError observation fa
         },
     });
     expect(outcome).toEqual(offlineFailure);
+
+    // The read changed nothing: an answer Happier can't match says so, and the running receipt stays as it is.
+    const input = { serverId: 'home', environmentId: fixture.state.environment.environment.id,
+        targetLinkId: linkRow.targetLink.id, deploymentId: receipt.deployment.id };
+    const live = await observeTarget.prepareLiveObservation({ input, context: {} });
+    if (!('executeAdmittedAction' in live)) throw new Error(JSON.stringify(live));
+    for (const observation of [prepared, live]) for (const result of [{ odd: true },
+        { v: 1, state: 'running', providerDeploymentId: 'dpl_another', observedAtMs: 1001 }]) {
+        await expect(observation.executeAdmittedAction({ context: { hostReviewedChild: {
+            preparedChildren: observation.children, invoke: async () => ({ ok: true, result }) } } }))
+            .resolves.toMatchObject({ ok: false, errorCode: 'provider_response_invalid' });
+    }
     expect(writeTransition).not.toHaveBeenCalled();
+
+    // A running receipt that never got the platform's id may be a lost answer, and keeps saying so.
+    delete receipt.content.platform!.observation.providerDeploymentId;
+    await expect(observeTarget.prepareObservation({ input: { serverId: 'home',
+        environmentId: fixture.state.environment.environment.id, deploymentId: receipt.deployment.id }, context: {} }))
+        .resolves.toMatchObject({ ok: false, errorCode: 'outcome_unknown' });
 });
