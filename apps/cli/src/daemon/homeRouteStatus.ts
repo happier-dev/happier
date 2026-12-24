@@ -41,6 +41,8 @@ export async function formatPublishedDaemonHomeRoute(observation: DaemonHomeRout
 export async function formatUnregisteredMachine(homeRoute: DaemonHomeRouteObservation | undefined): Promise<string> {
   const [{ fetchServerFeaturesSnapshot, isOlderHome, OLDER_HOME_MESSAGE }, { resolveServerHttpBaseUrl }] = await Promise.all([
     import('@/features/serverFeaturesClient'), import('@/api/client/serverHttpBaseUrl')]);
-  const older = homeRoute?.carrier !== null && isOlderHome(await fetchServerFeaturesSnapshot({ serverUrl: resolveServerHttpBaseUrl() }));
-  return older ? OLDER_HOME_MESSAGE : 'not registered — this daemon cannot serve machine RPCs';
+  // The daemon can reach its Home another way than this command, for example over Iroh while the certificate files are gone.
+  const home = homeRoute?.carrier === null ? null
+    : await fetchServerFeaturesSnapshot({ serverUrl: resolveServerHttpBaseUrl() }).catch(() => null);
+  return home && isOlderHome(home) ? OLDER_HOME_MESSAGE : 'not registered — this daemon cannot serve machine RPCs';
 }

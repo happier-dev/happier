@@ -3,8 +3,9 @@ import type { AddressInfo } from 'node:net';
 import { afterEach, expect, it } from 'vitest';
 
 import { reloadConfiguration } from '@/configuration';
-import { adoptServerProfileHomeConnectionDescriptor, setServerProfileEndpointsById } from '@/server/serverProfiles';
+import { addServerProfile, adoptServerProfileHomeConnectionDescriptor, setServerProfileEndpointsById } from '@/server/serverProfiles';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
+import { join } from 'node:path';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { formatPublishedDaemonHomeRoute, formatUnregisteredMachine } from './homeRouteStatus';
@@ -31,6 +32,20 @@ it.each([
     reloadConfiguration();
     const text = await formatPublishedDaemonHomeRoute({ carrier: null, waitingReason: 'home_identity_mismatch' });
     expect([...text.matchAll(/"(happier [^"]+)"/gu)].map(match => match[1])).toEqual(commands);
+  });
+});
+
+it('still names an unregistered computer when this command has no certificate for the Home the daemon reached another way', async () => {
+  await withTempDir('happier-home-route-certificate-', async homeDir => {
+    env.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_ACTIVE_SERVER_ID: undefined, HAPPIER_SERVER_URL: undefined,
+      HAPPIER_LOCAL_SERVER_URL: undefined, HAPPIER_PUBLIC_SERVER_URL: undefined, HAPPIER_WEBAPP_URL: undefined });
+    reloadConfiguration();
+    const origin = 'https://127.0.0.1:1';
+    await addServerProfile({ name: 'Certificate Home', serverUrl: origin, webappUrl: origin, use: true,
+      clientCertificate: { origin, certificatePath: join(homeDir, 'gone.crt'), keyPath: join(homeDir, 'gone.key') } });
+    reloadConfiguration();
+    await expect(formatUnregisteredMachine({ carrier: 'iroh', certificateReason: 'missing' }))
+      .resolves.toBe('not registered — this daemon cannot serve machine RPCs');
   });
 });
 

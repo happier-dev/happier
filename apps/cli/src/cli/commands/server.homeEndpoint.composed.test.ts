@@ -42,6 +42,42 @@ describe('Home endpoint publication → server set → daemon launch', () => {
     resetHomeConnectionDescriptorRevisionOwnerForTests();
   });
 
+  it('names the certificate options when an HTTPS gateway refuses a computer that brings none', async () => {
+    await withTempDir('happier-home-certificate-option-', async homeDir => {
+      const scope = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_ACTIVE_SERVER_ID', 'HAPPIER_SERVER_URL',
+        'HAPPIER_LOCAL_SERVER_URL', 'HAPPIER_PUBLIC_SERVER_URL', 'HAPPIER_WEBAPP_URL', 'NO_PROXY']);
+      const previousExitCode = process.exitCode;
+      const output = captureConsoleLogAndMuteStdout();
+      const fixture = await createEphemeralTlsServerFixture();
+      const [key, cert, ca] = await Promise.all([readFile(fixture.privateKeyPath), readFile(fixture.leafCertificatePath),
+        readFile(fixture.caCertificatePath, 'utf8')]);
+      const trusted = getCACertificates('default');
+      const gateway = createHttpsServer({ key, cert }, (_request, response) => { response.writeHead(400).end(); });
+      try {
+        await new Promise<void>(resolve => gateway.listen(0, '127.0.0.1', resolve));
+        const address = gateway.address();
+        if (!address || typeof address === 'string') throw new Error('Gateway did not bind');
+        setDefaultCACertificates([...trusted, ca]);
+        scope.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_ACTIVE_SERVER_ID: undefined, HAPPIER_SERVER_URL: undefined,
+          HAPPIER_LOCAL_SERVER_URL: undefined, HAPPIER_PUBLIC_SERVER_URL: undefined, HAPPIER_WEBAPP_URL: undefined, NO_PROXY: '127.0.0.1' });
+        reloadConfiguration();
+        await handleServerCommand(['add', '--name', 'GatewayHome', '--server-url', `https://127.0.0.1:${address.port}`, '--no-use', '--json']);
+        const envelope = JSON.parse(output.logs.join('\n'));
+        expect(envelope).toMatchObject({ ok: false, error: { code: 'server_unreachable' } });
+        expect(envelope.error.message).toMatch(/--client-certificate .*--client-key/u);
+      } finally {
+        setDefaultCACertificates(trusted);
+        output.restore();
+        process.exitCode = previousExitCode;
+        scope.restore();
+        reloadConfiguration();
+        gateway.closeAllConnections();
+        await new Promise(resolve => gateway.close(resolve));
+        await fixture.cleanup();
+      }
+    });
+  });
+
   it('reports a missing client certificate before discovery can save a protected Home', async () => {
     await withTempDir('happier-home-client-certificate-', async homeDir => {
       const scope = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_ACTIVE_SERVER_ID', 'HAPPIER_SERVER_URL',

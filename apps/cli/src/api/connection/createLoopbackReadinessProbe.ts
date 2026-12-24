@@ -15,7 +15,8 @@ import { readRestrictedMachineCredentialScope } from '@/auth/restrictedMachineCr
 import { observeServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { readTerminalAuthHomeIdentity, TerminalAuthEnrollmentVerificationError } from '@/auth/terminalAuthEnrollmentClient';
 import { readProtectedHomeReadinessFailure } from './classifyTransportErrorToProbeResult';
-import { fetchWithRecheckedHomeTransport } from '@/utils/proxy/resolveHomeTransportForUrl';
+import { fetchWithRecheckedHomeTransport, hasConfiguredHomeCertificateForUrl } from '@/utils/proxy/resolveHomeTransportForUrl';
+import { HomeClientCertificateUnavailableError } from '@/server/homeClientCertificateFiles';
 
 function isHomeHttpRefusal(status: number): boolean {
   return status >= 400 && status < 500 && status !== 408 && status !== 429;
@@ -99,6 +100,10 @@ export function createLoopbackHomeIdentityProbe(params: Readonly<{
 
       if (snapshot.status === 'error' && snapshot.transportCategory === 'tls_error') {
         return homeReadinessRefusal('home_tls_failed', 'The TLS connection to the Home could not be verified.');
+      }
+      if (snapshot.status === 'error' && snapshot.httpStatus === 400 && hasConfiguredHomeCertificateForUrl(serverUrl)) {
+        // A Home never answers this read with 400. A gateway such as nginx does, after the handshake, for a certificate it refuses.
+        throw new HomeClientCertificateUnavailableError('rejected');
       }
       if (snapshot.status === 'error' && snapshot.httpStatus !== undefined && isHomeHttpRefusal(snapshot.httpStatus)) {
         return homeReadinessRefusal('home_readiness_refused', `Home identity probe returned ${snapshot.httpStatus}`, snapshot.httpStatus);

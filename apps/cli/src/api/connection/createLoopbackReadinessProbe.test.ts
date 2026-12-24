@@ -1,3 +1,7 @@
+import { readFile } from 'node:fs/promises';
+import { createServer } from 'node:https';
+import type { AddressInfo } from 'node:net';
+import { getCACertificates, setDefaultCACertificates, TLSSocket } from 'node:tls';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { AxiosHeaders } from 'axios';
 import { FEATURES_RESPONSE_MAX_UTF8_BYTES_V1 } from '@happier-dev/protocol';
@@ -10,6 +14,11 @@ vi.mock('axios', async (importOriginal) => {
   return { ...original, default: { ...original.default, get: axiosGet } };
 });
 
+import { reloadConfiguration } from '@/configuration';
+import { addServerProfile } from '@/server/serverProfiles';
+import { createEnvKeyScope } from '@/testkit/env/envScope';
+import { withTempDir } from '@/testkit/fs/tempDir';
+import { createEphemeralTlsServerFixture } from '../../../../../packages/tests/src/testkit/tls/ephemeralTlsServerFixture.mjs';
 import { createLoopbackReadinessProbe } from './createLoopbackReadinessProbe';
 
 describe('createLoopbackReadinessProbe', () => {
@@ -29,6 +38,45 @@ describe('createLoopbackReadinessProbe', () => {
       failure: { code: 'home_readiness_refused', status: 400, retryable: false },
     });
     expect(axiosGet).not.toHaveBeenCalled();
+  });
+
+  it('names the configured certificate when the gateway refuses it with an answer instead of a TLS alert', async () => {
+    const [serverIdentity, accepted, refused] = await Promise.all([
+      createEphemeralTlsServerFixture(), createEphemeralTlsServerFixture({ usage: 'client' }), createEphemeralTlsServerFixture({ usage: 'client' }),
+    ]);
+    const env = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_ACTIVE_SERVER_ID', 'HAPPIER_SERVER_URL',
+      'HAPPIER_LOCAL_SERVER_URL', 'HAPPIER_PUBLIC_SERVER_URL', 'HAPPIER_WEBAPP_URL', 'NO_PROXY']);
+    const [key, cert, ca, serverCa] = await Promise.all([readFile(serverIdentity.privateKeyPath), readFile(serverIdentity.leafCertificatePath),
+      readFile(accepted.caCertificatePath), readFile(serverIdentity.caCertificatePath, 'utf8')]);
+    // A gateway such as nginx completes the handshake and answers every request without an accepted certificate with 400.
+    const gateway = createServer({ key, cert, ca, requestCert: true, rejectUnauthorized: false }, (request, response) => {
+      response.writeHead(request.socket instanceof TLSSocket && request.socket.authorized ? 500 : 400).end();
+    });
+    const trusted = getCACertificates('default');
+    try {
+      await withTempDir('happier-gateway-refusal-', async homeDir => {
+        await new Promise<void>(resolve => gateway.listen(0, '127.0.0.1', resolve));
+        const origin = `https://127.0.0.1:${(gateway.address() as AddressInfo).port}`;
+        setDefaultCACertificates([...trusted, serverCa]);
+        env.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_ACTIVE_SERVER_ID: undefined, HAPPIER_SERVER_URL: undefined,
+          HAPPIER_LOCAL_SERVER_URL: undefined, HAPPIER_PUBLIC_SERVER_URL: undefined, HAPPIER_WEBAPP_URL: undefined, NO_PROXY: '127.0.0.1' });
+        reloadConfiguration();
+        await addServerProfile({ name: 'Certificate Home', serverUrl: origin, webappUrl: origin, use: true,
+          clientCertificate: { origin, certificatePath: refused.leafCertificatePath, keyPath: refused.privateKeyPath } });
+        reloadConfiguration();
+        // Retryable: a computer waits for replaced files instead of stopping.
+        await expect(createLoopbackReadinessProbe({ serverUrl: origin, token: 'account-token', expectedServerIdentityId: 'srv_expected' })())
+          .resolves.toMatchObject({ status: 'server_unreachable',
+            failure: { code: 'client_certificate_unavailable', reason: 'rejected', retryable: true } });
+      });
+    } finally {
+      setDefaultCACertificates(trusted);
+      env.restore();
+      reloadConfiguration();
+      gateway.closeAllConnections();
+      await new Promise(resolve => gateway.close(resolve));
+      await Promise.all([serverIdentity.cleanup(), accepted.cleanup(), refused.cleanup()]);
+    }
   });
 
   it('keeps a native TLS client-certificate alert closed when the Home has no local binding', async () => {

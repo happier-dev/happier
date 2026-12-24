@@ -181,7 +181,11 @@ async function assertRelayUrlAnswersBeforePersisting(params: Readonly<{
   if (result.ok) return;
 
   const headline = `No Happier relay answered at ${params.probeUrl}.`;
-  const detailLines = relayProbeFailureDetailLines(result);
+  const detailLines = [
+    ...relayProbeFailureDetailLines(result),
+    ...(!params.fetchImpl && result.status === 400 && params.probeUrl.startsWith('https:')
+      ? ['  If this Home requires a client certificate, add --client-certificate <pem> --client-key <pem>.'] : []),
+  ];
   if (params.fetchImpl) {
     throw relayUnreachableError([headline, ...detailLines, '  The Home certificate binding was not saved.'].join('\n'));
   }
