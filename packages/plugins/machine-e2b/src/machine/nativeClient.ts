@@ -2,7 +2,7 @@ import { isMachineProvisionerCreateRefusal, MANAGED_NATIVE_NO_MATCH_V1, quoteMac
 import { E2B_ACCESS_PROBE_PATH, E2B_API_ORIGIN } from '../api.js';
 import { E2bNativeError, projectE2bNativeFailure } from './nativeFailure.js';
 import { decodeBase64, encodeBase64, defineProtocolLiteral, defineProtocolNumber, defineProtocolObject, defineProtocolString, defineProtocolUnion } from '@happier-dev/plugin-sdk/protocol';
-import { readMachineProvisionerCredentialRefusal, assertMachineProvisionerGuestCommandSucceeded, observeMachineProvisionerNativeRead, projectMachineProvisionerDeleteReadback, type MachineProvisionerBootstrapCarrierV1, type MachineProvisionerCheckResultV1, type MachineProvisionerNativeExecResultV1, type MachineProvisionerObservationV1, type MachineProvisionerPowerResultV1 } from '@happier-dev/plugin-sdk/machine-provisioners';
+import { readMachineProvisionerCredentialRefusal, assertMachineProvisionerGuestCommandSucceeded, observeMachineProvisionerNativeRead, projectMachineProvisionerDeleteReadback, type MachineProvisionerBootstrapCarrierV1, type MachineProvisionerCheckResultV1, type MachineProvisionerNativeExecResultV1, type MachineProvisionerObservationV1, type MachineProvisionerPowerResultV1, type MachineProvisionerRenewResultV1 } from '@happier-dev/plugin-sdk/machine-provisioners';
 import { BILLING, CONTRIBUTION, reference, ROLE_SCHEMAS, RECONCILIATION, type E2bLaunch, type E2bResource, type E2bOperation } from './schemas.js';
 import { executeEnvd, type EnvdSession } from './envd.js';
 
@@ -24,6 +24,13 @@ const detailSchema = defineProtocolObject({ sandboxID: text,
 }, open);
 type Acquisition = ReturnType<typeof RECONCILIATION.result.parse>;
 type Destruction = ReturnType<typeof RECONCILIATION.destroyResult.parse>;
+// E2B refuses a longer timeout than the plan's longest run, which is one hour on
+// the smallest plan (docs.e2b.dev/billing, 2026-12-24). Setup fits inside it,
+// and `renew` moves the end on while the Home or a device wants the machine on.
+const RUN_SECONDS = 3600;
+/** Only a finite allocation, which ends for good, carries its own time. */
+const resourceOf = (sandboxId: string, managedId: string, launch: E2bLaunch): E2bResource => ({ sandboxId, managedId,
+  ...(launch.onTimeout === 'kill' && launch.timeoutSeconds !== undefined ? { timeoutSeconds: launch.timeoutSeconds } : {}) });
 const invalid = () => new E2bNativeError({ code: 'e2b_invalid_response' });
 const pathOf = (resource: E2bResource) => '/sandboxes/' + encodeURIComponent(resource.sandboxId);
 const safeCode = (error: unknown) => error instanceof Error && error.message === 'credential_unavailable' ? 'credential_unavailable' : 'provider_unavailable';
@@ -132,7 +139,7 @@ export function createE2bNativeClient(request: typeof fetch, signal: AbortSignal
       const matches = await listManagedSandboxes(operation.managedId);
       if (matches.size === 0) return unknown(operation, MANAGED_NATIVE_NO_MATCH_V1);
       if (matches.size !== 1) return unknown(operation);
-      return { kind: 'bound', resource: { ...reference({ sandboxId: [...matches][0]!, managedId: operation.managedId, timeoutSeconds: operation.launch.timeoutSeconds }), origin: 'created' as const } };
+      return { kind: 'bound', resource: { ...reference(resourceOf([...matches][0]!, operation.managedId, operation.launch)), origin: 'created' as const } };
     } catch (error) { return projectE2bNativeFailure(error, () => unknown(operation)); }
   }
   async function inspect(resource: E2bResource): Promise<MachineProvisionerObservationV1> {
@@ -196,7 +203,7 @@ export function createE2bNativeClient(request: typeof fetch, signal: AbortSignal
       requireSuccess(response);
     } else {
       if (current.state === 'running') return { kind: 'confirmed' };
-      const response = await http('/v2' + pathOf(resource) + '/connect', 'POST', { timeout: resource.timeoutSeconds });
+      const response = await http('/v2' + pathOf(resource) + '/connect', 'POST', { timeout: resource.timeoutSeconds ?? RUN_SECONDS });
       const decoded = identitySchema.safeParse(await json(response));
       if (decoded.success && decoded.data.sandboxID === resource.sandboxId) {
         seedGuest(decoded.data.sandboxID, decoded.data.envdAccessToken);
@@ -204,6 +211,19 @@ export function createE2bNativeClient(request: typeof fetch, signal: AbortSignal
       }
     }
     return { kind: 'unknown', code: 'e2b_power_unconfirmed' };
+  }
+  async function renew(resource: E2bResource, deadlineAt?: number): Promise<MachineProvisionerRenewResultV1> {
+    const current = await read(resource);
+    if (current?.state !== 'running') return { kind: 'unnecessary' };
+    const timeout = deadlineAt === undefined ? RUN_SECONDS
+      : Math.max(1, Math.min(RUN_SECONDS, Math.ceil((deadlineAt - observedAt) / 1000)));
+    requireSuccess(await http(pathOf(resource) + '/timeout', 'POST', { timeout }));
+    // E2B shortens the timeout to what the plan still allows and answers 204 all the same; only a read tells the real end.
+    const renewed = await read(resource);
+    if (renewed?.state !== 'running') return { kind: 'unnecessary' };
+    const nativeExpiry = Date.parse(renewed.endAt);
+    const renewAt = nativeExpiry - RUN_SECONDS * 1000 / 2;
+    return { kind: 'renewed', nativeExpiry, ...(renewAt > observedAt && (deadlineAt === undefined || nativeExpiry < deadlineAt) ? { renewAt } : {}) };
   }
   async function destroy(input: ReturnType<typeof RECONCILIATION.destroyInput.parse>): Promise<Destruction> {
     if ('nativeOperation' in input) {
@@ -234,7 +254,7 @@ export function createE2bNativeClient(request: typeof fetch, signal: AbortSignal
       try {
             const response = await http('/v2/sandboxes', 'POST', {
                 templateID: launch.templateId,
-                timeout: launch.timeoutSeconds,
+                timeout: pauseAtTimeout ? RUN_SECONDS : launch.timeoutSeconds ?? RUN_SECONDS,
                 autoPause: pauseAtTimeout,
                 ...(pauseAtTimeout ? { autoPauseMemory: true } : {}),
                 autoResume: { enabled: false },
@@ -246,10 +266,10 @@ export function createE2bNativeClient(request: typeof fetch, signal: AbortSignal
         const decoded = identitySchema.safeParse(await json(response));
         if (!decoded.success) return pending(operation);
         seedGuest(decoded.data.sandboxID, decoded.data.envdAccessToken);
-        return { kind: 'bound', resource: { ...reference({ sandboxId: decoded.data.sandboxID, managedId, timeoutSeconds: launch.timeoutSeconds }), origin: 'created' as const } };
+        return { kind: 'bound', resource: { ...reference(resourceOf(decoded.data.sandboxID, managedId, launch)), origin: 'created' as const } };
       } catch (error) { return projectE2bNativeFailure(error, () => safeCode(error) === 'credential_unavailable' ? { kind: 'rejected', code: 'credential_unavailable' } : pending(operation)); }
     },
-    recover, inspect, exec, power, destroy,
+    recover, inspect, exec, power, renew, destroy,
     async bootstrap(_resource: E2bResource): Promise<MachineProvisionerBootstrapCarrierV1> {
       return { kind: 'native', transport: { contributionRef: CONTRIBUTION, schemaVersion: 1 }, daemonStartup: 'native-process' };
     },

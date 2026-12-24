@@ -6,6 +6,7 @@
   "plugins.machine.e2b.actions.bootstrap": "Preparar instancia invitada de E2B",
   "plugins.machine.e2b.actions.inspect": "Inspeccionar entorno aislado de E2B",
   "plugins.machine.e2b.actions.power": "Pausar o reanudar entorno aislado de E2B",
+  "plugins.machine.e2b.actions.renew": "Mantener disponible un entorno aislado activo de E2B",
   "plugins.machine.e2b.actions.destroy": "Eliminar entorno aislado de E2B",
   "plugins.machine.e2b.actions.prepare-build": "Generar plantilla preparada de E2B",
   "plugins.machine.e2b.actions.prepare-inspect": "Inspeccionar plantilla preparada de E2B",

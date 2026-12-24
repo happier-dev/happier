@@ -5,7 +5,7 @@ import type { PluginLocalizedStringV2 } from '@happier-dev/plugin-sdk';
 import { CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 } from '@happier-dev/plugin-sdk/connected-accounts';
 import {   MachineProvisionerBootstrapCarrierV1Schema, MachineProvisionerCheckResultV1Schema,
   MachineProvisionerObservationV1Schema, MachineProvisionerOptionsResultV1Schema,
-  MachineProvisionerPowerResultV1Schema, MachineProvisionerNativeExecResultV1Schema, MachineProvisionerPutFileResultV1Schema,
+  MachineProvisionerPowerResultV1Schema, MachineProvisionerNativeExecResultV1Schema, MachineProvisionerPutFileResultV1Schema, MachineProvisionerRenewResultV1Schema,
   observeMachineProvisionerNativeRead, type MachineProvisionerAuthorDefinitionV1, type MachineProvisionerOptionsResultV1,
 } from '@happier-dev/plugin-sdk/machine-provisioners';
 import { ACCOUNT_ID, ACCOUNT_PURPOSE, connectedAccountRuntime, connectedAccountPortableRuntime } from './account.js';
@@ -29,8 +29,8 @@ export const MACHINE_PROVISIONER = {
   kindTitle: 'Sandbox', description: { key: 'plugin.machineE2b.description', fallback: 'Linux sandboxes' },
   launchSchema: E2bLaunchSchema.jsonSchema, resourceSchema: E2bResourceSchema.jsonSchema,
   resourceIdPath: 'sandboxId', resourceIdentityPath: 'sandboxId', platforms: ['darwin', 'linux', 'win32'], prerequisites: [], browserReachable: true,
-  billing: BILLING, retention: RETENTION, nativeDurationInput: { path: 'timeoutSeconds', unit: 'seconds' },
-  actions: { check: 'check', options: 'options', acquire: 'acquire', bootstrap: 'bootstrap', inspect: 'inspect', power: 'power', destroy: 'destroy' },
+  billing: BILLING, retention: RETENTION,
+  actions: { check: 'check', options: 'options', acquire: 'acquire', bootstrap: 'bootstrap', inspect: 'inspect', power: 'power', renew: 'renew', destroy: 'destroy' },
   bootstrapTransport: { kind: 'native', exec: 'exec', putFile: 'put-file' },
   reconciliation: { nativeOperationSchema: E2bOperationSchema.jsonSchema, action: 'reconcile' },
   preparation: { inputSchema: E2bPreparationInputSchema.jsonSchema, artifactSchema: E2bPreparedArtifactSchema.jsonSchema,
@@ -96,17 +96,14 @@ export const PLUGIN = definePlugin({
     options: { ...defaults, title: { key: 'plugins.machine.e2b.actions.options', fallback: 'E2B sandbox options' }, dangerLevel: 'safe', inputSchema: E2bOptionsSchema, resultSchema: MachineProvisionerOptionsResultV1Schema,
       inputHints: { fields: [
         { path: 'templateId', title: 'Template ID or alias', widget: 'text', required: true, defaultValue: 'base' },
-        { path: 'timeoutSeconds', title: 'Running duration (seconds)', widget: 'integer', required: true, defaultValue: 300,
-          description: 'E2B pauses with memory and disk retained when this duration expires. Team limits still apply.' },
       ] },
       async run(input): Promise<MachineProvisionerOptionsResultV1> {
-        const launch = E2bLaunchSchema.parse({ templateId: input.templateId ?? 'base', timeoutSeconds: input.timeoutSeconds ?? 300 });
-        return { base: { launch, guestPlatform: 'linux' as const, retention: RETENTION }, dimensions: { size: [], location: [], network: [],
+        const launch = E2bLaunchSchema.parse({ templateId: input.templateId ?? 'base' });
+        return { base: { launch, guestPlatform: 'linux' as const, retention: RETENTION }, dimensions: { size: [], location: [], network: [], duration: [],
           image: [{ id: launch.templateId, title: launch.templateId, assignments: [{ path: 'templateId', value: launch.templateId }], guestPlatform: 'linux' as const, nativeFacts: {
             preparationGuest: { target: { os: 'linux', arch: 'x64' }, remoteHomeDir: E2B_PREPARATION_HOME },
             image: { id: launch.templateId, title: launch.templateId },
           } }],
-          duration: [{ id: String(launch.timeoutSeconds), title: `${launch.timeoutSeconds} s`, assignments: [], nativeFacts: { duration: { id: String(launch.timeoutSeconds), title: `${launch.timeoutSeconds} s`, afterMs: launch.timeoutSeconds * 1000 } } }],
         } };
       } },
     acquire: { ...defaults, title: { key: 'plugins.machine.e2b.actions.acquire', fallback: 'Create E2B sandbox' }, dangerLevel: 'writesRemote', confirmation, inputSchema: ROLE_SCHEMAS.acquireInput, resultSchema: RECONCILIATION.result,
@@ -123,6 +120,10 @@ export const PLUGIN = definePlugin({
     power: { ...defaults, title: { key: 'plugins.machine.e2b.actions.power', fallback: 'Pause or resume E2B sandbox' }, dangerLevel: 'writesRemote', confirmation, inputSchema: ROLE_SCHEMAS.powerInput, resultSchema: MachineProvisionerPowerResultV1Schema,
       async run(input, context) { try { return await runtime(context).power(input.resource, input.intent); }
         catch (error) { return projectE2bNativeFailure(error, () => ({ kind: 'unknown', code: errorCode(error) })); } } },
+    renew: { ...defaults, title: { key: 'plugins.machine.e2b.actions.renew', fallback: 'Keep an active E2B sandbox available' }, confirmation: {
+      title: 'Keep this E2B sandbox available?', body: 'Moves the end that E2B sets for a running sandbox. E2B runtime charges continue.',
+    }, dangerLevel: 'writesRemote', inputSchema: ROLE_SCHEMAS.renewInput, resultSchema: MachineProvisionerRenewResultV1Schema,
+      async run(input, context) { return runtime(context).renew(input.resource, input.deadlineAt); } },
     destroy: { ...defaults, title: { key: 'plugins.machine.e2b.actions.destroy', fallback: 'Delete E2B sandbox' }, dangerLevel: 'destructive', confirmation, inputSchema: RECONCILIATION.destroyInput, resultSchema: RECONCILIATION.destroyResult,
       async run(input, context) { try { return await runtime(context).destroy(input); }
         catch (error) { return projectE2bNativeFailure(error, () => ({ kind: 'unknown', code: errorCode(error) })); } } },

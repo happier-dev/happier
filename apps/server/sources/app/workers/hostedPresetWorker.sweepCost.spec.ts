@@ -298,6 +298,51 @@ describe('hostedPresetWorker provider capability pre-mint guard (P-SW2-SW3-HOSTE
         }
     });
 
+    it.each([
+        { name: 'keeps an E2B computer on that has not reported any work yet', idleForMs: undefined,
+            sent: [{ path: '/sandboxes/sbx-e2b-1/timeout', body: { timeout: 3600 } }] },
+        { name: 'pauses an E2B computer unused for longer than its preset allows', idleForMs: 7_200_000,
+            sent: [{ path: '/sandboxes/sbx-e2b-1/pause', body: undefined }] },
+    ])('$name', async ({ idleForMs, sent }) => {
+        const initialEnv = snapshotEnv();
+        const harness = await createLightSqliteHarness({
+            tempDirPrefix: 'hosted-preset-renew-e2b-', initAuth: true, initEncrypt: true,
+            env: { HAPPIER_SERVER_IDENTITY_ID: homeId },
+        });
+        const errors: unknown[] = [];
+        const posts: Array<{ path: string; body: unknown }> = [];
+        let managedId = '';
+        const fetchSpy = vi.fn<typeof fetch>(async (url, init) => {
+            if (init?.method !== 'POST') return Response.json({ sandboxID: 'sbx-e2b-1', state: 'running',
+                endAt: new Date(Date.now() + 3_600_000).toISOString(), metadata: { 'happier-managed-id': managedId } });
+            posts.push({ path: new URL(String(url)).pathname, body: init.body ? JSON.parse(new TextDecoder().decode(init.body as Uint8Array)) : undefined });
+            return new Response(null, { status: 204 });
+        });
+        let worker: ReturnType<typeof startHostedPresetWorker> | undefined;
+        try {
+            managedId = 'managed-e2b-1';
+            const seeded = await seedHostedManagedSandbox({
+                pluginId: 'happier.machine.e2b', localId: 'e2b', secretValue: 'e2b-renew-token',
+                choices: { templateId: 'base', timeoutSeconds: 300 },
+                nativeResource: { sandboxId: 'sbx-e2b-1', managedId },
+            });
+            if (idleForMs !== undefined) {
+                const since = new Date(Date.now() - idleForMs);
+                await db.managedMachine.update({ where: { id: seeded.managedId }, data: { createdAt: since } });
+                await db.machine.update({ where: { id: seeded.enrolledMachineId }, data: { active: true, lastActiveAt: new Date(),
+                    managedActivityKind: 'idle', managedActivityIdleSince: since } });
+            }
+            worker = startHostedPresetWorker({ redisEnabled: false, fetch: fetchSpy, onError: error => { errors.push(error); } });
+            await worker.settled();
+            expect(errors).toEqual([]);
+            expect(posts).toEqual(sent);
+        } finally {
+            await worker?.stop();
+            await harness.close();
+            restoreEnv(initialEnv);
+        }
+    });
+
     it('skips secret minting in reconcileMayExistHostedPresetOrphan when a provisioner declares no reconciliation action', async () => {
         const initialEnv = snapshotEnv();
         const harness = await createLightSqliteHarness({

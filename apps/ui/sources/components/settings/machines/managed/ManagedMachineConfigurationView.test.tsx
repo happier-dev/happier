@@ -699,21 +699,27 @@ describe('mounted managed configurator', () => {
       expect(screen.tree.findAllByType(HappierField).filter(node => node.props.label === t('managedOneOff.name'))).toHaveLength(1);
     } finally { await screen.unmount(); }
   });
-  it.each(['e2b', 'freestyle'] as const)('shows one editable real %s image and a human duration with exact custom values (REREVIEW-G G2)', async vendor => {
+  it.each([
+    { vendor: 'e2b', timed: false }, { vendor: 'freestyle', timed: false }, { vendor: 'e2b', timed: true },
+  ] as const)('shows one editable real $vendor image, and a human duration with exact custom values only when declared: $timed (REREVIEW-G G2)', async ({ vendor, timed }) => {
     const { PLUGIN } = vendor === 'e2b'
       ? await import('../../../../../../../packages/plugins/machine-e2b/src/manifest')
       : await import('../../../../../../../packages/plugins/machine-freestyle/src/manifest');
-    const descriptor = MachineProvisionerContributionV1Schema.parse(PLUGIN.manifest.contributes.machineProvisioners![0]);
+    const descriptor = MachineProvisionerContributionV1Schema.parse({ ...PLUGIN.manifest.contributes.machineProvisioners![0],
+      ...(timed ? { nativeDurationInput: { path: 'timeoutSeconds', unit: 'seconds' } } : {}) });
     const contribution = { pluginId: PLUGIN.manifest.id, localId: descriptor.id };
-    const serverId = await addPresetHome({ name: 'Compute', serverUrl: `https://${vendor}-one-choice.example`,
-      serverIdentityId: `srv_${vendor}_one_choice`, accountId: 'owner', currentAccount: true });
-    await publishPresetEditorDeclaration(serverId, PluginPortableReleaseManifestV1Schema.parse(PLUGIN.manifest));
+    const serverId = await addPresetHome({ name: 'Compute', serverUrl: `https://${vendor}-${timed}-one-choice.example`,
+      serverIdentityId: `srv_${vendor}_${timed}_one_choice`, accountId: 'owner', currentAccount: true });
     await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, [createMachineFixture({ id: 'host', installationId: 'installation' })]);
     const { ACCOUNT_ID } = vendor === 'e2b'
       ? await import('../../../../../../../packages/plugins/machine-e2b/src/account')
       : await import('../../../../../../../packages/plugins/machine-freestyle/src/account');
     harness.answer(serverId, 'GET /v4/connect/qualified/accounts', { body: { service: { pluginId: PLUGIN.manifest.id, localId: ACCOUNT_ID }, accounts: [] } });
-    const options = PLUGIN.manifest.contributes.actions!.find(action => action.id === descriptor.actions.options)!;
+    const declared = PLUGIN.manifest.contributes.actions!.find(action => action.id === descriptor.actions.options)!;
+    const options = !timed ? declared : { ...declared, inputHints: { ...declared.inputHints, fields: [...declared.inputHints!.fields!,
+      { path: 'timeoutSeconds', title: 'Running duration', widget: 'integer' as const, required: true, defaultValue: 300 }] } };
+    await publishPresetEditorDeclaration(serverId, PluginPortableReleaseManifestV1Schema.parse({ ...PLUGIN.manifest, contributes: { ...PLUGIN.manifest.contributes,
+      machineProvisioners: [descriptor], actions: PLUGIN.manifest.contributes.actions!.map(action => action === declared ? options : action) } }));
     const action = PluginProjectedActionV2Schema.parse({ id: options.id, title: options.title, scopes: options.scopes,
       surfaces: options.surfaces, execution: options.execution, dangerLevel: options.dangerLevel,
       pluginId: PLUGIN.manifest.id, occurrenceId: vendor, available: true, inputHints: normalizePluginActionInputHintsV2(options.inputHints) });
@@ -760,9 +766,10 @@ describe('mounted managed configurator', () => {
       await screen.pressByTestIdAsync('managed-config.flow.more');
       expect(imageInputs()).toHaveLength(1);
       expect(screen.findByTestId('managed-config.flow.image')).toBeNull();
-      if (vendor === 'e2b') {
-        expect(screen.findByTestId('managed-config.field:timeoutSeconds')).toBeNull();
-        const duration = () => screen.tree.findAllByType(PolicyValueSelect).find(node => node.props.testID === 'managed-config.flow.duration');
+      expect(screen.findByTestId('managed-config.field:timeoutSeconds')).toBeNull();
+      const duration = () => screen.tree.findAllByType(PolicyValueSelect).find(node => node.props.testID === 'managed-config.flow.duration');
+      if (!timed) expect(duration()).toBeUndefined();
+      else {
         expect(duration()?.props.value).toBe('5 min');
         // The native prompt is the platform input boundary; the duration parser and draft owner stay real.
         for (const [entered, seconds, label] of [['17 min', 1020, '17 min'], ['301 s', 301, '301 s']] as const) {

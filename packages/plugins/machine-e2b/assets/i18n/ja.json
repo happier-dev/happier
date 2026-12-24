@@ -6,6 +6,7 @@
   "plugins.machine.e2b.actions.bootstrap": "E2B のゲスト環境を準備",
   "plugins.machine.e2b.actions.inspect": "E2B のサンドボックスを確認",
   "plugins.machine.e2b.actions.power": "E2B のサンドボックスを一時停止または再開",
+  "plugins.machine.e2b.actions.renew": "稼働中の E2B サンドボックスを利用可能な状態に維持",
   "plugins.machine.e2b.actions.destroy": "E2B のサンドボックスを削除",
   "plugins.machine.e2b.actions.prepare-build": "E2B の準備済みテンプレートを作成",
   "plugins.machine.e2b.actions.prepare-inspect": "E2B の準備済みテンプレートを確認",

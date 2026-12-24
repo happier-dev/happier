@@ -6181,6 +6181,14 @@ an optional vendor-derived `renewAt`. The same policy lifetime uses its existing
 wait for activity changes and the next renewal; there is no plugin idle policy.
 Until-delete retention keeps a running resource's native deadline renewed too.
 
+E2B always runs against a native end. An ordinary sandbox gets one hour at Create
+and Resume, the longest run that every E2B plan accepts, and renewal moves that
+end on halfway through. There is no running duration to choose: the preset's
+retention alone decides when an unused sandbox pauses. E2B silently shortens a
+renewal to the plan's longest run, so the result carries the end read back from
+E2B, and E2B pauses the sandbox there with memory and disk kept. A finite Broker
+allocation keeps its own time and is deleted when it ends.
+
 Boat Create, Fork and Resume use a two-hour native auto-stop backstop on trial
 and paid accounts. Renewal restores that window while work is busy or unknown, or
 shortens it to the selected unused/deadline expiry. Its next renewal is halfway

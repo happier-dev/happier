@@ -12,11 +12,13 @@ const [smallest, next, ...larger] = (Object.keys(HOSTED_COMPUTE_SIZES) as E2bTem
 const templateSize = defineProtocolUnion([smallest!, next!, ...larger]);
 // Ordinary interactive machines preserve the existing pause default. A broker
 // may explicitly select kill for a finite private allocation so a paused
-// sandbox cannot outlive its private reservation.
-export const E2bLaunchSchema = defineProtocolObject({ templateId: text, timeoutSeconds: defineProtocolNumber({ integer: true, minimum: 1 }),
+// sandbox cannot outlive its private reservation; only then is timeoutSeconds
+// used. When an ordinary machine stops is its preset's retention, so a duration
+// that an older preset stored is still read and means nothing.
+export const E2bLaunchSchema = defineProtocolObject({ templateId: text, timeoutSeconds: defineProtocolNumber({ integer: true, minimum: 1 }).optional(),
   onTimeout: timeoutDisposition.optional(), size: templateSize.optional() }, closed);
 export const E2bOptionsSchema = defineProtocolObject({ templateId: text.optional(), timeoutSeconds: defineProtocolNumber({ integer: true, minimum: 1 }).optional() }, closed);
-export const E2bResourceSchema = defineProtocolObject({ sandboxId: text, managedId: text, timeoutSeconds: defineProtocolNumber({ integer: true, minimum: 1 }) }, closed);
+export const E2bResourceSchema = defineProtocolObject({ sandboxId: text, managedId: text, timeoutSeconds: defineProtocolNumber({ integer: true, minimum: 1 }).optional() }, closed);
 export const E2bOperationSchema = defineProtocolObject({ kind: defineProtocolLiteral('acquire'), managedId: text, launch: E2bLaunchSchema }, closed);
 export type E2bLaunch = ProtocolSchemaOutput<typeof E2bLaunchSchema>;
 export type E2bResource = ProtocolSchemaOutput<typeof E2bResourceSchema>;

@@ -6,6 +6,7 @@
   "plugins.machine.e2b.actions.bootstrap": "Préparer l’instance invitée E2B",
   "plugins.machine.e2b.actions.inspect": "Inspecter un bac à sable E2B",
   "plugins.machine.e2b.actions.power": "Suspendre ou reprendre un bac à sable E2B",
+  "plugins.machine.e2b.actions.renew": "Maintenir un bac à sable E2B actif et disponible",
   "plugins.machine.e2b.actions.destroy": "Supprimer un bac à sable E2B",
   "plugins.machine.e2b.actions.prepare-build": "Créer un modèle préconfiguré E2B",
   "plugins.machine.e2b.actions.prepare-inspect": "Inspecter un modèle préconfiguré E2B",

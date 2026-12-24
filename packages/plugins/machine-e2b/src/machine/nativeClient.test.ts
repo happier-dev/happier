@@ -3,8 +3,8 @@ import { describe, expect, it } from 'vitest';
 import { createE2bNativeClient } from './nativeClient.js';
 import { decodeBase64 } from '@happier-dev/plugin-sdk/protocol';
 
-const launch = { templateId: 'base', timeoutSeconds: 300 };
-const resource = { sandboxId: 'sandbox-one', managedId: 'managed-one', timeoutSeconds: 300 };
+const launch = { templateId: 'base' };
+const resource = { sandboxId: 'sandbox-one', managedId: 'managed-one' };
 const token = 'private-envd-token';
 const largeInputBase64 = Buffer.alloc(48 * 1024 + 1, 0x61).toString('base64');
 const native = { sandboxID: resource.sandboxId, templateID: 'base', clientID: 'team', envdVersion: '0.5.3', envdAccessToken: token,
@@ -128,7 +128,7 @@ describe('E2B native REST leaf', () => {
     const h = vendor(); const result = await h.client.acquire(launch, resource.managedId);
     expect(result).toMatchObject({ kind: 'bound', resource: { value: resource } });
     expect(JSON.stringify(result)).not.toContain(token);
-    expect(await h.requests[0]!.json()).toMatchObject({ templateID: 'base', timeout: 300, autoPause: true, autoPauseMemory: true, autoResume: { enabled: false } });
+    expect(await h.requests[0]!.json()).toMatchObject({ templateID: 'base', timeout: 3600, autoPause: true, autoPauseMemory: true, autoResume: { enabled: false } });
     expect(h.requests[0]!.headers.get('idempotency-key')).toBe(resource.managedId);
     expect(await h.client.bootstrap(resource)).toMatchObject({ kind: 'native', daemonStartup: 'native-process' });
   });
@@ -146,6 +146,22 @@ describe('E2B native REST leaf', () => {
     const body = await h.requests[0]!.json() as Record<string, unknown>;
     expect(body).toMatchObject({ templateID: 'base', timeout: 300, autoPause: false, autoResume: { enabled: false } });
     expect(body).not.toHaveProperty('autoPauseMemory');
+  });
+  it('gives a computer that pauses the longest time every plan allows, whatever an older preset stored', async () => {
+    const h = vendor();
+    await h.client.acquire({ templateId: 'base', timeoutSeconds: 300, onTimeout: 'pause' }, resource.managedId);
+    expect(await h.requests[0]!.json()).toMatchObject({ timeout: 3600, autoPause: true });
+    await h.client.power(resource, 'suspend');
+    await h.client.power(resource, 'resume');
+    expect(await h.requests.find(r => r.url.endsWith('/connect'))!.json()).toEqual({ timeout: 3600 });
+  });
+  it('resumes a finite allocation with its own time, never the longer one', async () => {
+    const h = vendor();
+    const acquired = await h.client.acquire({ templateId: 'base', timeoutSeconds: 300, onTimeout: 'kill' }, resource.managedId);
+    if (acquired.kind !== 'bound') throw new Error('Expected a bound sandbox');
+    await h.client.power(acquired.resource.value, 'suspend');
+    await h.client.power(acquired.resource.value, 'resume');
+    expect(await h.requests.find(r => r.url.endsWith('/connect'))!.json()).toEqual({ timeout: 300 });
   });
   it('guest runtime decodes Connect frames as bytes including BOM, nonzero exit and sliced binary uploads', async () => {
     const bytes = Buffer.from('\uFEFF秘密\n'); const h = vendor({ processBytes: output(bytes.toString('base64'), 17) });
@@ -174,6 +190,46 @@ describe('E2B native REST leaf', () => {
     expect(await h.client.recover({ kind: 'acquire', launch, managedId: resource.managedId })).toMatchObject({ kind: 'bound', resource: { value: resource } });
     expect(h.requests.filter(r => r.method === 'POST')).toHaveLength(1);
     expect(await vendor({ duplicate: true }).client.recover({ kind: 'acquire', launch, managedId: resource.managedId })).toMatchObject({ kind: 'unknown' });
+  });
+  describe('renew', () => {
+    const minute = 60_000;
+    /** E2B counts the timeout from the call and silently shortens it to the plan's longest run since the start. */
+    function running(input: { nowMinute: number; planMinutes: number; state?: 'running' | 'paused'; present?: boolean }) {
+      const timeouts: number[] = [];
+      let endAt = 60 * minute;
+      const now = input.nowMinute * minute;
+      const request: typeof fetch = async (url, init) => {
+        const path = new URL(String(url)).pathname;
+        if (input.present === false) return path === '/v2/sandboxes' ? Response.json([]) : new Response(null, { status: 404 });
+        if (path === '/sandboxes/sandbox-one/timeout' && init?.method === 'POST') {
+          const { timeout } = JSON.parse(String(init.body)) as { timeout: number };
+          timeouts.push(timeout);
+          endAt = Math.min(now + timeout * 1000, input.planMinutes * minute);
+          return new Response(null, { status: 204 });
+        }
+        return Response.json({ ...native, state: input.state ?? 'running', endAt: new Date(endAt).toISOString() });
+      };
+      return { timeouts, client: createE2bNativeClient(request, new AbortController().signal, now) };
+    }
+    it('keeps a running computer on and asks again halfway', async () => {
+      const h = running({ nowMinute: 30, planMinutes: 24 * 60 });
+      expect(await h.client.renew(resource)).toEqual({ kind: 'renewed', nativeExpiry: 90 * minute, renewAt: 60 * minute });
+      expect(h.timeouts).toEqual([3600]);
+    });
+    it('reports the end E2B really set when the plan allows no more, without asking again and again', async () => {
+      const h = running({ nowMinute: 40, planMinutes: 60 });
+      expect(await h.client.renew(resource)).toEqual({ kind: 'renewed', nativeExpiry: 60 * minute });
+    });
+    it('ends at the deadline a device chose for an unused computer', async () => {
+      const h = running({ nowMinute: 30, planMinutes: 24 * 60 });
+      expect(await h.client.renew(resource, 45 * minute)).toEqual({ kind: 'renewed', nativeExpiry: 45 * minute });
+      expect(h.timeouts).toEqual([900]);
+    });
+    it.each([{ state: 'paused' as const }, { present: false }])('leaves a computer that is not running alone: %j', async condition => {
+      const h = running({ nowMinute: 30, planMinutes: 60, ...condition });
+      expect(await h.client.renew(resource)).toEqual({ kind: 'unnecessary' });
+      expect(h.timeouts).toEqual([]);
+    });
   });
   it('does not report a truncated process stream as a successful command', async () => {
     await expect(vendor({ processBytes: frame({ event: { start: { pid: 42 } } }) }).client.exec({ resource, argv: ['true'] })).rejects.toThrow('e2b_invalid_response');

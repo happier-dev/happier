@@ -6,6 +6,7 @@
   "plugins.machine.e2b.actions.bootstrap": "准备 E2B 客户机",
   "plugins.machine.e2b.actions.inspect": "检查 E2B 沙盒",
   "plugins.machine.e2b.actions.power": "暂停或恢复 E2B 沙盒",
+  "plugins.machine.e2b.actions.renew": "保持 E2B 沙盒可用",
   "plugins.machine.e2b.actions.destroy": "删除 E2B 沙盒",
   "plugins.machine.e2b.actions.prepare-build": "构建 E2B 预置模板",
   "plugins.machine.e2b.actions.prepare-inspect": "检查 E2B 预置模板",

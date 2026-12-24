@@ -6,6 +6,7 @@
   "plugins.machine.e2b.actions.bootstrap": "E2B-Gast vorbereiten",
   "plugins.machine.e2b.actions.inspect": "E2B-Sandbox prüfen",
   "plugins.machine.e2b.actions.power": "E2B-Sandbox pausieren oder fortsetzen",
+  "plugins.machine.e2b.actions.renew": "Aktive E2B-Sandbox verfügbar halten",
   "plugins.machine.e2b.actions.destroy": "E2B-Sandbox löschen",
   "plugins.machine.e2b.actions.prepare-build": "Vorbereitete E2B-Vorlage erstellen",
   "plugins.machine.e2b.actions.prepare-inspect": "Vorbereitete E2B-Vorlage prüfen",

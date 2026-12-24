@@ -6,6 +6,7 @@
   "plugins.machine.e2b.actions.bootstrap": "Prepara la instància convidada d'E2B",
   "plugins.machine.e2b.actions.inspect": "Inspecciona l'entorn aïllat d'E2B",
   "plugins.machine.e2b.actions.power": "Posa en pausa o reprèn l'entorn aïllat d'E2B",
+  "plugins.machine.e2b.actions.renew": "Mantén disponible un entorn aïllat actiu d’E2B",
   "plugins.machine.e2b.actions.destroy": "Suprimeix l'entorn aïllat d'E2B",
   "plugins.machine.e2b.actions.prepare-build": "Genera una plantilla preparada d'E2B",
   "plugins.machine.e2b.actions.prepare-inspect": "Inspecciona la plantilla preparada d'E2B",

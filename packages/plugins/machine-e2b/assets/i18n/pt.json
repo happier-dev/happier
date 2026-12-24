@@ -6,6 +6,7 @@
   "plugins.machine.e2b.actions.bootstrap": "Preparar sistema convidado do E2B",
   "plugins.machine.e2b.actions.inspect": "Inspecionar sandbox do E2B",
   "plugins.machine.e2b.actions.power": "Pausar ou retomar sandbox do E2B",
+  "plugins.machine.e2b.actions.renew": "Manter disponível um sandbox ativo do E2B",
   "plugins.machine.e2b.actions.destroy": "Excluir sandbox do E2B",
   "plugins.machine.e2b.actions.prepare-build": "Gerar modelo pré-configurado do E2B",
   "plugins.machine.e2b.actions.prepare-inspect": "Inspecionar modelo pré-configurado do E2B",
