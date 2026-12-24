@@ -1661,7 +1661,7 @@ describe('effectful execution-run controls', () => {
         callSessionRpc.mockResolvedValue({ ok: true });
     });
 
-    it('preserves the typed start refusal from a Session run action', async () => {
+    it.each([['run action', executeExecutionRunAction], ['Run start', startExecutionRun]] as const)('preserves the typed start refusal from a Session %s', async (_route, send) => {
         const executionRunStart = {
             v: 1,
             runCreation: 'noRunCreated',
@@ -1673,7 +1673,7 @@ describe('effectful execution-run controls', () => {
             details: { executionRunStart, ignored: 'unrecognized detail' },
         });
 
-        await expect(executeExecutionRunAction({
+        await expect(send({
             token: 'token',
             sessionId: 'sess-1',
             mode: 'plain',

@@ -560,6 +560,11 @@ async function fallbackForUnavailableExecutionRunControl(
     return fallback.run ? executionRunControlUnavailable() : executionRunNotFound();
 }
 
+/** The Session host decided this start and named its reason; no fallback replaces it. */
+function carriesTypedStartRefusal(result: ExecutionRunServiceFailure): boolean {
+    return !!result.details && 'executionRunStart' in result.details && result.details.executionRunStart.refusal !== undefined;
+}
+
 async function callExecutionRunControlRpc(
     params: ExecutionRunRpcContext & Readonly<{
         methodSuffix: string;
@@ -573,9 +578,7 @@ async function callExecutionRunControlRpc(
         if (result.ok || !isFallbackSafeExecutionRunServiceError(result)) {
             return result;
         }
-        if (result.details && 'executionRunStart' in result.details && result.details.executionRunStart.refusal) {
-            return result;
-        }
+        if (carriesTypedStartRefusal(result)) return result;
         const code = classifyExecutionRunServiceFallback(result);
         return code ? toExecutionRunFallbackExhaustedError(result.message, code)
             : await fallbackForUnavailableExecutionRunControl(params);
@@ -601,7 +604,8 @@ export async function startExecutionRun(
             transportTimeoutMs: null,
         });
         // A typed refusal from the exact receiver already settled this Start.
-        if (result.ok || result.failureCause || !isFallbackSafeExecutionRunServiceError(result)) return result;
+        if (result.ok || result.failureCause || carriesTypedStartRefusal(result)
+            || !isFallbackSafeExecutionRunServiceError(result)) return result;
         return executionRunStartUnavailable(
             readExecutionRunStartRunCreation(result.details),
             classifyExecutionRunServiceFallback(result) ?? 'execution_run_not_allowed',
