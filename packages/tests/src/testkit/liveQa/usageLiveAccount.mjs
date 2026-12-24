@@ -16,6 +16,7 @@ import { FeaturesResponseSchema } from '@happier-dev/protocol/features';
 import { readAccountIdFromToken } from '../../../../../apps/cli/src/cloud/decodeJwtPayload.ts';
 import { getHappyStacksHomeDir } from '../../../../../apps/stack/scripts/utils/paths/paths.mjs';
 import * as testAuth from '../auth.ts';
+import { seedCliAuthForTestAccount } from '../cliAuth.ts';
 import { startTestDaemon } from '../daemon/daemon.ts';
 import { repoRootDir } from '../paths.ts';
 import { readLoggedCommandProcessOutcome } from '../process/spawnProcess.ts';
@@ -167,23 +168,33 @@ export async function withLiveUsageAccountLifetime({ home, label, emit }, run) {
     try {
         const features = await request('/v1/features');
         assert.equal(features.status, 200);
-        const serverId = FeaturesResponseSchema.parse(await features.json()).capabilities.serverIdentity.serverIdentityId;
+        const { capabilities } = FeaturesResponseSchema.parse(await features.json());
+        const serverId = capabilities.serverIdentity.serverIdentityId;
         assert(serverId, 'A qualified QA Home must report an identity');
+        // A plaintext-only Home creates its Accounts Plain and admits no key enrollment.
+        const bornPlain = capabilities.encryption.storagePolicy === 'plaintext_only';
         const recoveryRoot = join(getHappyStacksHomeDir(), 'usage-qa-recovery');
-        auth = await provision(home.origin, async seed => {
+        const keepRecovery = async seed => {
             // Keep the key outside the worker's reclaimed scratch and source replica,
             // as well as outside the logs collected for QA.
             await mkdir(recoveryRoot, { recursive: true, mode: 0o700 });
             recoveryDirectory = await mkdtemp(join(recoveryRoot, 'account-'));
             recovery = await writeLiveAccountRecoveryCustody({ home, directory: recoveryDirectory, seed });
             emit('fixture_recovery_locator', { path: recovery.locator });
-        });
+        };
+        auth = bornPlain ? await testAuth.createTestAuth(home.origin, { allowPlain: true, beforeProvision: keepRecovery })
+            : await provision(home.origin, keepRecovery);
         accountId = readAccountIdFromToken(auth.token);
         await recovery.bindAccount(accountId);
-        const { auth: enrolled, terminal } = await testAuth.createPqEnrolledTestAccount(home.origin, serverId, auth);
-        auth = enrolled;
-        auth = await testAuth.createTestAccountRecoveryAuth(home.origin, auth, 'ml-dsa-65');
-        assert.equal((await (await request('/v1/account/encryption')).json()).mode, 'e2ee');
+        let terminal;
+        if (bornPlain) {
+            auth = await testAuth.createTestAccountRecoveryAuth(home.origin, auth);
+            terminal = await testAuth.createTestTerminalAuth(home.origin, auth);
+        } else {
+            ({ auth, terminal } = await testAuth.createPqEnrolledTestAccount(home.origin, serverId, auth));
+            auth = await testAuth.createTestAccountRecoveryAuth(home.origin, auth, 'ml-dsa-65');
+        }
+        assert.equal((await (await request('/v1/account/encryption')).json()).mode, bornPlain ? 'plain' : 'e2ee');
         return await run({ auth, terminal, accountId, serverId, scratch, request }, retire);
     } finally {
         // A dropped provisioning reply may still have created the Account.
@@ -272,9 +283,15 @@ export async function withLiveUsageAccount({ app, home, label, emit, prepareDaem
                 webappUrl: app.origin, env, cliLaunchSpec, label: randomUUID(), args: [...args, '--json'], stdin,
                 timeoutMs: null, acceptedExitCodes: [1] });
             const cli = (...args) => launch(args);
-            const login = await launch(['auth', 'recovery-key', 'login', '--secrets-json-stdin'],
-                JSON.stringify({ v: 1, secrets: { recoveryKey: formatRecoveryKey(auth.accountSigningSeed) } }) + '\n');
-            assertLiveUsageCliSignIn(login, accountId, emit);
+            if (!auth.accountMachineKey) {
+                // Born Plain: a person signs in through the browser there, since a recovery key asks what to do with its keys.
+                await seedCliAuthForTestAccount({ cliHome: cliHomeDir, serverUrl: home.origin,
+                    expectedHomeServerIdentityId: serverId, mode: 'tokenOnly', auth: account.terminal });
+            } else {
+                const login = await launch(['auth', 'recovery-key', 'login', '--secrets-json-stdin'],
+                    JSON.stringify({ v: 1, secrets: { recoveryKey: formatRecoveryKey(auth.accountSigningSeed) } }) + '\n');
+                assertLiveUsageCliSignIn(login, accountId, emit);
+            }
             emit('disposable_account_enrolled');
             const startDaemon = () => startTestDaemon({ testDir: scratch, happyHomeDir: cliHomeDir, env, cliLaunchSpec, requireMachineControlReady: true });
             /** Restart the same Machine. `change` may edit the retained daemon environment or its vendor input. */

@@ -201,14 +201,17 @@ export async function openLiveUsageApp({ app, home, label, accountMode, emit, cd
     async function prepareAccount({ auth, serverId, request }) {
         const signIn = mode => buildAuthBootstrapStorageSnapshot({ auth, serverUrl: home.origin,
             serverIdentityId: serverId, mode, storageScope: label });
-        snapshot = signIn('dataKey');
+        const { mode } = await (await request('/v1/account/encryption')).json();
+        if (mode !== 'plain') snapshot = signIn('dataKey');
         if (accountMode === 'e2ee') return;
-        const page = await openMounted('/settings/account/security', {}, ['settings-account-encryption-mode']);
-        await convertLiveUsageAccountToPlain({ page, home, request });
-        await page.close();
+        if (mode !== 'plain') {
+            const page = await openMounted('/settings/account/security', {}, ['settings-account-encryption-mode']);
+            await convertLiveUsageAccountToPlain({ page, home, request });
+            await page.close();
+            emit('mounted_plain_conversion_settled');
+        }
         // A Plain Account has no data key; later pages sign in with the token alone.
         snapshot = signIn('tokenOnly');
-        emit('mounted_plain_conversion_settled');
     }
     /** Light and dark at desktop and phone width, with reduced motion. */
     async function capture(page, name) {
