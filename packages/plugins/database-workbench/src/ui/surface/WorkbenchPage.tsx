@@ -101,7 +101,10 @@ function OverviewPane(props: Readonly<{ targetKey: string; onForgot?: () => void
       {/* A teammate it was shared with can do neither. */}
       {props.onForgot && descriptor.target.kind === 'connection' && !isOneTimeConnectionTarget(descriptor.target)
         && (viewer === undefined || viewer === descriptor.target.ownerAccountId) ? (
-        <Row align="flex-start"><SaveDatabaseForTeam target={descriptor.target} /><DatabaseForget target={descriptor.target} onForgot={props.onForgot} /></Row>
+        <ItemGroup surface="none" title={translate('plugins.database.connect.section', 'Connection')}
+          description={translate('plugins.database.connect.sectionDescription', 'Share it with a Team, or remove it from Happier.')}>
+          <Row align="flex-start"><SaveDatabaseForTeam target={descriptor.target} /><DatabaseForget target={descriptor.target} onForgot={props.onForgot} /></Row>
+        </ItemGroup>
       ) : null}
     </Stack>
   );
@@ -242,7 +245,9 @@ function DatabaseCatalogue({ hostApi, accountScope }: Pick<RenderContext, 'hostA
       {!error && !page ? <LoadingState layout="line" rows={1} /> : null}
       {page?.targets.length === 0 ? <EmptyState layout="line"
         title={t('plugins.database.catalogue.empty', 'No saved connections')}
-        description={teamId ? undefined : t('plugins.database.catalogue.emptyDetail', 'Connect one to browse its tables, run SQL and see how it performs.')} /> : null}
+        description={teamId ? undefined : filter
+          ? t('plugins.database.catalogue.emptyDetailTeams', 'Connect one, or choose a Team above to see what it shares with you.')
+          : t('plugins.database.catalogue.emptyDetail', 'Connect one to browse its tables, run SQL and see how it performs.')} /> : null}
       {page?.targets.map(descriptor => <Item key={workbenchTargetKey(descriptor.target)} title={descriptor.label}
         icon={<Icon name="database" tone="secondary" />} subtitle={databaseFacts(descriptor)} showChevron
         onPress={() => { void openWorkbenchDescriptorPage(hostApi, descriptor).catch(setOpenError); }} />)}

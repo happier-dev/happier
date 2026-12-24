@@ -8,7 +8,7 @@ import { databaseActionLocalIdV1, isPluginActionApprovalRequestCreated, Personal
 import { DatabaseDescriptorV1Schema, type DatabaseDescriptorV1 } from '@happier-dev/plugin-sdk/database';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { defineProtocolLiteral, defineProtocolObject, defineProtocolString, projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
-import { Action, Button, ErrorState, FlowSheet, Form, HAPPIER_PAGE_METRICS, ModalCardFooterActions, Row, SelectionTiles, Stack, Text, TextField, usePluginTranslation } from '@happier-dev/plugin-ui';
+import { Action, Button, ErrorState, FlowSheet, Form, ModalCardFooterActions, Row, SelectionTiles, Stack, Text, TextField, usePluginTranslation } from '@happier-dev/plugin-ui';
 import { Checkbox, SavedSecretChoiceList } from '@happier-dev/plugin-ui/components';
 import {
   projectPluginActionControlExecutionV1, projectPluginActionRejectionV1, usePluginHostApi, type PluginActionExecution,
@@ -91,7 +91,7 @@ function CheckoutConnection({ scope, onConnected, onFileOpened, onCancel }: Read
   </Stack>;
 }
 
-/** The sheet's one operation beside Cancel, with what it will do. */
+/** A sheet's operations beside Cancel, with what they will do. */
 function ConnectActions(props: Readonly<{ children: React.ReactNode; onCancel(): void; footnote?: string }>) {
   return <ModalCardFooterActions cancel={{ onPress: props.onCancel }} note={props.footnote}>{props.children}</ModalCardFooterActions>;
 }
@@ -285,8 +285,6 @@ function SQLiteFileConnection({ scope, onOpened, onCancel }: Readonly<{ scope: W
   </Stack>;
 }
 
-const SHARE_FORM_STYLE = { width: '100%', maxWidth: HAPPIER_PAGE_METRICS.dialogWidthPx.wide } as const;
-
 export function SaveDatabaseForTeam({ target }: Readonly<{
   target: Extract<DatabaseDescriptorV1['target'], { kind: 'connection' }>;
 }>) {
@@ -330,15 +328,18 @@ export function SaveDatabaseForTeam({ target }: Readonly<{
     return settled.status === 'success' && !isPluginActionApprovalRequestCreated(settled.result) ? settled.result : undefined;
   };
   const retiredLogin = retired ? <TeamLoginRetirement {...retired} onFailure={setExecution} /> : null;
-  if (!presenting) return <Stack gap="small">
-    <Button title={t('plugins.database.connect.shareWithTeam', 'Share with Team')} variant="secondary" onPress={() => setPresenting(true)} />
-    {retiredLogin}
-  </Stack>;
   const sharedNames = shared?.teamIds.map(id => (Array.isArray(teams) ? teams.find(entry => entry.id === id)?.name : undefined)
     ?? t('plugins.database.savedQuery.team', 'Team')).join(', ');
   // A read-only share ends before another one starts, so the Team and login choices would only lead to a refusal.
   const canShare = !shared?.readOnly;
-  return <Stack gap="medium" style={SHARE_FORM_STYLE}>
+  const close = () => { setPresenting(false); setExecution({ status: 'idle' }); };
+  return <Stack gap="small">
+    <Button title={t('plugins.database.connect.shareWithTeam', 'Share with Team')} variant="secondary" onPress={() => setPresenting(true)} />
+    {retiredLogin}
+    {retired && !presenting ? <Action.Failure execution={execution} /> : null}
+    <FlowSheet open={presenting} onOpenChange={next => { if (!next) close(); }} testID="database-share"
+      title={t('plugins.database.connect.shareWithTeam', 'Share with Team')}>
+    {!presenting ? null : <Stack gap="medium">
     {sharedNames ? <Text value={t('plugins.database.connect.sharedWith', 'Shared with {teams}', { teams: sharedNames })} /> : null}
     {canShare ? <><TeamField teams={teams} value={teamId} onChange={setTeamId} />
     {/* The database itself limits the Team to reading; sharing the owner's own login stays the explicit alternative. */}
@@ -351,7 +352,7 @@ export function SaveDatabaseForTeam({ target }: Readonly<{
           subtitle: t('plugins.database.connect.teamFullLoginDetail', 'The Team can only look here, but holds your login and keeps it after you stop sharing.') },
       ]} /></> : null}
     <Action.Failure execution={execution} />
-    <Form.Actions>
+    <ConnectActions onCancel={close}>
     {canShare ? <Action.Control key={login} variant="primary"
       action={login === 'own' ? DATABASE_CONNECTION_SAVE_FOR_TEAM_ACTION_LOCAL_ID_V1 : DATABASE_CONNECTION_SHARE_READ_ONLY_ACTION_LOCAL_ID_V1}
       title={t('plugins.database.connect.shareWithTeam', 'Share with Team')} disabled={!input}
@@ -370,8 +371,9 @@ export function SaveDatabaseForTeam({ target }: Readonly<{
           ? { sharedSecretRef: parsed.data.sharedSecretRef, stillAccepted: parsed.data.teamLogin?.status === 'not_disabled' } : null);
         setPresenting(false);
       } }} /> : null}
-    <Button title={t('plugins.database.cancel', 'Cancel')} variant="secondary" onPress={() => setPresenting(false)} />
-    </Form.Actions>
+    </ConnectActions>
+    </Stack>}
+    </FlowSheet>
   </Stack>;
 }
 
