@@ -8,9 +8,11 @@ import { defineServerConfigRegistry } from '../serverConfigEntry.js';
  */
 export const INTEGRATIONS_SERVER_CONFIG = defineServerConfigRegistry({
     HAPPIER_HOSTED_DATABASE_PRIVATE_ALLOWLIST: {
-        type: 'json', sensitivity: 'plain', apply: 'live', editable: 'home',
+        type: 'json', sensitivity: 'plain', apply: 'restart', editable: 'bootstrap',
         section: 'server', group: 'connectedServices',
-        description: 'Private database hostnames and CIDRs allowed for hosted PostgreSQL and MySQL Data Views on a self-hosted Home.',
+        description: 'Private database hostnames and CIDRs that PostgreSQL and MySQL Data Views may reach through a Private Broker. Set it where the Private Broker runs.',
+        readOnlyReason: 'invariant',
+        reason: 'The Private Broker decides which private addresses it may reach, never the Home that asks it.',
         docs: 'self-hosting/env#hosted-database-private-allowlist',
     },
     HAPPIER_CONNECTED_SERVICES_PUBLIC_OAUTH_CLIENTS: {

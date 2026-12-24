@@ -9,7 +9,7 @@ import { hostedDatabaseOutboundNetworkPolicy, normalizeOutboundHostname,
 type DatabaseEngine = 'postgresql' | 'mysql';
 type TcpPolicy = OutboundNetworkPolicy & Readonly<{ allowedPorts: readonly number[] }>;
 
-/** Read the Home operator's setting; malformed input keeps the public default. */
+/** Read the Private Broker operator's setting; malformed input keeps the public default. */
 export function readHostedDatabaseNetworkPolicy(env: NodeJS.ProcessEnv, engine: DatabaseEngine): TcpPolicy {
     const publicPolicy = hostedDatabaseOutboundNetworkPolicy(engine);
     const value: unknown = readServerConfig(env, SERVER_CONFIG.HAPPIER_HOSTED_DATABASE_PRIVATE_ALLOWLIST);

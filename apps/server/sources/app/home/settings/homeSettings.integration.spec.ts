@@ -10,7 +10,6 @@ import { resolveFeaturesFromEnv } from "@/app/features/registry";
 import { OAUTH_CALLBACK_ROUTE } from "@/app/oauth/oauthCallbackUrl";
 
 import { applyStartupHomeEnvToProcess, loadStartupHomeEnv } from "./startupHomeEnv";
-import { readHostedDatabaseNetworkPolicy } from './hostedDatabaseNetworkPolicy';
 import {
     readHomeConfigEnv,
     readHomeSettingsInTx,
@@ -131,16 +130,12 @@ describe("Home settings owner", () => {
         expect(features.accountServicePresentation).toBeUndefined();
     });
 
-    it("carries an operator database allowlist through the Home configuration overlay", async () => {
+    it("does not offer the Private Broker's database addresses as a Home setting", async () => {
         const owner = await createAccount("owner");
         const allowlist = { hostnames: ['database.internal'], cidrs: ['10.0.0.0/8'] };
         expect(await setHomeSettings({ actorAccountId: owner,
             write: { expectedRevision: 0, values: { HAPPIER_HOSTED_DATABASE_PRIVATE_ALLOWLIST: allowlist } },
-        })).toMatchObject({ status: 'applied' });
-        const configured = await readHomeConfigEnv({});
-        expect(readHostedDatabaseNetworkPolicy(configured, 'postgresql')).toMatchObject({
-            address: { kind: 'privateAllowlist', ...allowlist }, allowedPorts: [5432],
-        });
+        })).toMatchObject({ status: 'invalid' });
     });
 
     it("rejects a Home name that its public presentation cannot carry", async () => {
