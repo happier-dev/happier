@@ -118,6 +118,18 @@ describe('normalizeAcpSessionMessageBody', () => {
       }
     },
   );
+  it('keeps a tool call the agent sent with a wrong argument name in the transcript, without its arguments', () => {
+    // A throw here ends the whole turn as failed, although the call was answered.
+    const call = normalizeAcpSessionMessageBody({
+      source: SOURCE, provider: 'opencode',
+      toolCallCanonicalNameByProviderAndId: new Map(), permissionToolCallRawInputByProviderAndId: new Map(),
+      toolCallInputByProviderAndId: new Map(),
+      body: { type: 'tool-call', callId: 'call', id: 'call', name: 'mcp__happier__tools_call',
+        input: { source: 'warehouse', tool: 'count_stock', arguments: { query: 'private-query-fixture' } } },
+    });
+    expect(call).toMatchObject({ type: 'tool-call', name: 'mcp__happier__tools_call', input: { redacted: true } });
+    expect(JSON.stringify(call)).not.toContain('private-query-fixture');
+  });
   it.each(['pending', 'saved'] as const)('retains a skill create %s receipt through the native MCP transcript projection', phase => {
     const caches = {
       toolCallCanonicalNameByProviderAndId: new Map<string, { rawToolName: string; canonicalToolName: string }>(),

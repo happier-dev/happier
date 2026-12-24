@@ -71,7 +71,14 @@ export function projectHappierToolInputForObservation(toolName: string, input: u
     const project = call?.spec.projectObservationInput;
     if (!call || !project) return input;
     const args = readHappierActionToolPayload(call.args);
-    const observed = project(readHappierActionToolPayload(call.wrapped ? asRecord(args)?.input : args));
+    let observed: unknown;
+    try {
+        observed = project(readHappierActionToolPayload(call.wrapped ? asRecord(args)?.input : args));
+    } catch {
+        // The agent chose these arguments; ones the projection cannot read stay
+        // private, and must not fail the turn that carries the call.
+        observed = { redacted: true };
+    }
     return call.wrapped ? { actionId: call.spec.id, input: observed } : observed;
 }
 
