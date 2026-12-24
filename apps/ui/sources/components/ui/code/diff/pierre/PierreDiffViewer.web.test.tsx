@@ -727,17 +727,20 @@ describe('PierreDiffViewer (web)', () => {
             error.mockRestore();
         }
     });
-    it('renders a hunk-only snippet without logging a parser diagnostic', async () => {
+    it.each([undefined, 'src/a file.ts'])('draws a patch without a file header as a diff (path: %s)', async (filePath) => {
         fileDiffSpy.mockClear();
         // Renderer creation reports its SDK deprecation; observe the actual diff update separately.
         const screen = await renderScreen(<React.Fragment />);
         const error = vi.spyOn(console, 'error').mockImplementation(() => {});
         try {
             const { PierreDiffViewer } = await import('./PierreDiffViewer.web');
-            await screen.update(<PierreDiffViewer mode="unified" unifiedDiff={'@@ -1 +1 @@\n-before\n+after\n'} />);
-            // A hunk without a file prelude keeps its source visible through the owner's fallback.
-            const snippet = screen.findByProps({ 'data-testid': 'pierre-diff-fallback' });
-            expect(snippet.children.join('')).toContain('-before\n+after');
+            // The removed line reads like a file header; only the text above the first hunk is one.
+            await screen.update(<PierreDiffViewer mode="unified" filePath={filePath}
+                unifiedDiff={'@@ -4,2 +4,2 @@\n--- before\n+after\n same\n'} />);
+            expect(screen.findAllByProps({ 'data-testid': 'pierre-diff-fallback' })).toHaveLength(0);
+            const drawn = fileDiffSpy.mock.calls.at(-1)?.[0].fileDiff;
+            expect(drawn?.deletionLines).toEqual(['-- before\n', 'same\n']);
+            expect(drawn?.additionLines).toEqual(['after\n', 'same\n']);
             expect(error).not.toHaveBeenCalled();
         } finally {
             error.mockRestore();

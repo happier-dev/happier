@@ -429,6 +429,23 @@ function buildPatchFromOldNew(params: Readonly<{ fileName: string; oldText: stri
     );
 }
 
+/** A suggested fix or a pasted ```diff fence often starts at its first hunk, with no file header above it. */
+function startsAtHunk(patch: string): boolean {
+    const firstHunk = patch.search(/^@@/m);
+    return firstHunk >= 0 && !/^(?:diff|---)[ \t]/m.test(patch.slice(0, firstHunk));
+}
+
+/**
+ * Pierre's parser finds no file in a patch without a header, so such a patch gets one here only: every other reader
+ * keeps the patch, and its line ids, as written. A Git header, because without it a removed `-- comment` line reads as
+ * the next file.
+ */
+function withFileHeader(patch: string, filePath: string | null | undefined): string {
+    if (!startsAtHunk(patch)) return patch;
+    const name = filePath ?? 'diff';
+    return `diff --git a/${name} b/${name}\n--- a/${name}\n+++ b/${name}\n${patch}`;
+}
+
 function extractFirstDiffSegment(patch: string): string {
     if (typeof patch !== 'string') return '';
     const text = patch;
@@ -468,6 +485,7 @@ function extractFirstDiffSegment(patch: string): string {
 
 function sanitizeUnifiedPatchForPierre(patch: string): string {
     if (typeof patch !== 'string') return '';
+    if (startsAtHunk(patch)) return patch.replace(/\n+$/, '') + '\n';
     const firstSegment = extractFirstDiffSegment(patch);
     if (!firstSegment) return '';
 
@@ -718,9 +736,9 @@ export const PierreDiffViewer = React.memo<DiffViewerProps>((props) => {
                 return parseDiffFromFile({ name, contents: oldContents }, { name, contents: newContents }, { context: props.contextLines ?? 3 });
             }
             // `getSingularPatch` console.errors the parsed array before throwing for a patch that is not exactly one
-            // file diff (a hunk-only ```diff fence parses to none), which Expo shows as a red "[]" toast.
-            // Counting here keeps that expected case silent and falls through to the plain-text fallback.
-            const parsed = parsePatchFiles(sanitizedPatch);
+            // file diff, which Expo shows as a red "[]" toast. Counting here keeps that case silent and falls
+            // through to the plain-text fallback.
+            const parsed = parsePatchFiles(withFileHeader(sanitizedPatch, props.filePath));
             return parsed.length === 1 && parsed[0]!.files.length === 1 ? parsed[0]!.files[0]! : null;
         } catch {
             return null;
