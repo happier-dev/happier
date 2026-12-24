@@ -12,7 +12,7 @@ import {
   type PublicProfilePolicyV1,
 } from '@happier-dev/protocol/account/publicProfile';
 import { normalizeUsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
-import { createPublicProfileProjector, projectPublicProfilePreview } from '@happier-dev/protocol/account/projectPublicProfile';
+import { createPublicProfileProjector, projectPublicProfileIdentity, projectPublicProfilePreview } from '@happier-dev/protocol/account/projectPublicProfile';
 import { PublicProfilePreviewResultV1Schema, type PublicProfilePreparationUnavailableReasonV1,
   type PublicProfileUpdateIntentV1 } from '@happier-dev/protocol/account/publicProfileIntents';
 import type {
@@ -325,8 +325,11 @@ function CapturedPublicProfileEditorScreen({ scope }: Readonly<{ scope: ReturnTy
   const awaitingReason = previewReason ? t(`publicIdentity.profile.reasons.${previewReason}`) : t('publicIdentity.editor.preparing');
   // While preparing, the period line says so; a known reason is said by the unavailable line with its Retry instead.
   const pendingLine = previewReason ? undefined : t('publicIdentity.editor.preparing');
-  const labels = React.useMemo(() => context ? publicProfilePageLabels(context, previewSnapshot, credit, previewPeriod, pendingLine) : null,
-    [context, previewSnapshot, credit, previewPeriod, pendingLine]);
+  // Preview says about the owner only what visitors read; Edit keeps the owner's own values.
+  const visitorPolicy = mode === 'preview' ? draft?.policy : undefined;
+  const labels = React.useMemo(() => context ? publicProfilePageLabels(
+    visitorPolicy ? { ...context, identity: projectPublicProfileIdentity(context.identity, visitorPolicy) } : context,
+    previewSnapshot, credit, previewPeriod, pendingLine) : null, [context, visitorPolicy, previewSnapshot, credit, previewPeriod, pendingLine]);
   // Until the page has its own preview, it is still this person's page: their name, handle and band.
   const shellView = React.useMemo(() => context?.handle ? {
     v: 1 as const, handle: context.handle, indexable: false, state: 'published' as const, identity: context.identity,

@@ -76,20 +76,20 @@ afterEach(async () => {
 
 async function openEditor(published: boolean, usage?: Readonly<{ eventCount: number;
   work?: Readonly<{ branch: Promise<unknown>; pullRequests: Promise<unknown> }> }>, lifecycle = false,
-  publicationBeforeResponse = true) {
+  publicationBeforeResponse = true, policy = DEFAULT_PUBLIC_PROFILE_POLICY_V1) {
   const startMs = Date.parse('2026-10-20T00:00:00Z');
   const endMs = startMs + 86_400_000;
   const query = normalizeUsageQuery({ population: 'public_eligible_personal', period: { relative: '90days' },
     includeSessionEvidence: false, includeTranscriptEvidence: false, includeWorkEvidence: false,
     includeQuotaHistory: false, includeActivity: true, includeComparison: false });
   let record: PublicProfileOwnerRecordV1 | null = published ? {
-    state: 'published', policy: DEFAULT_PUBLIC_PROFILE_POLICY_V1, metadata: {}, projectSelections: [], query,
+    state: 'published', policy, metadata: {}, projectSelections: [], query,
     snapshot: { v: 1, computedAtMs: startMs, period: { startMs, endMs, timeZoneOffsetMinutes: 0 },
       coverage: { status: 'partial', method: 'runtime' }, fieldCoverage: {}, facts: { activeDays: 1 } },
     layout: { v: 1, items: [] }, appearance: DEFAULT_PUBLIC_PROFILE_APPEARANCE_V1,
     updatedAtMs: startMs, publishedAtMs: startMs, restriction: null,
   } : null;
-  const context = { handle: 'ada', identity: {},
+  const context = { handle: 'ada', identity: { sinceMs: startMs },
     service: { displayName: 'Profile Home', publicBaseUrl: 'https://profile-editor.test' },
     urls: { page: 'https://profile-editor.test/@ada', json: 'https://profile-editor.test/@ada/json',
       badgeBase: 'https://profile-editor.test/@ada/badge', card: 'https://profile-editor.test/@ada/card.svg',
@@ -451,6 +451,17 @@ it('first Publish retains its exact prepared copy after the selected page source
     await screen.pressByTestIdAsync('public-profile-review-confirm');
     await vi.waitFor(() => expect(writes).toHaveLength(1));
     expect(writes[0]).toMatchObject({ layout: { items: expect.arrayContaining([expect.objectContaining({ id: 'totals' })]) } });
+  } finally { await screen.unmount(); }
+});
+
+it('leaves the join date out of Preview when it is not shared, and keeps it for the owner in Edit', async () => {
+  const { screen } = await openEditor(true, undefined, false, true, { ...DEFAULT_PUBLIC_PROFILE_POLICY_V1,
+    fields: { ...DEFAULT_PUBLIC_PROFILE_POLICY_V1.fields, since: false } });
+  try {
+    const line = () => screen.findAll(node => node.type === PublicProfileEditor)[0]?.props.pageLabels.identityLine;
+    expect(line()).toContain('2026');
+    await screen.pressByTestIdAsync('public-profile-editor-mode:preview');
+    expect(line()).toBe('Profile Home');
   } finally { await screen.unmount(); }
 });
 
