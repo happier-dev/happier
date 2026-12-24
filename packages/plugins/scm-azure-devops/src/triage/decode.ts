@@ -1,3 +1,4 @@
+import { withoutAzureUserName } from '../detection/remoteUrl.js';
 import { isAzureGuid } from './identity.js';
 import type {
   AzureCompletionOptionsRow,
@@ -235,7 +236,8 @@ function readAzurePullRequestSourceRepositoryCloneUrl(
     ? record.sourceRepository
     : readRecord(forkSourceValue)?.repository;
   const sourceRepository = readRecord(explicitSource ?? (forkSourceValue === undefined ? record.repository : undefined));
-  return readString(sourceRepository?.remoteUrl);
+  const remoteUrl = readString(sourceRepository?.remoteUrl);
+  return remoteUrl === null ? null : withoutAzureUserName(remoteUrl);
 }
 
 /**

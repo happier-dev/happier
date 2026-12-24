@@ -55,7 +55,7 @@ describe('bundled Azure DevOps SCM hosting provider plugin', () => {
           capability: 'connectedAccounts',
           scope: expect.objectContaining({
             serviceRefs: ['azure-devops-account'],
-            operations: ['use'],
+            operations: ['select', 'use'],
             materializationKinds: ['httpHeaders'],
           }),
         }),
@@ -274,6 +274,11 @@ describe('bundled Azure DevOps SCM hosting provider plugin', () => {
       remoteName: 'origin',
       remoteUrl: 'https://not-dev.azure.com/platform/_git/happier.git',
     })).toBeNull();
+    // The address Azure offers for copying names the organization in front of the host.
+    expect(adapter.detectRemote({
+      remoteName: 'origin',
+      remoteUrl: 'https://happier-dev@dev.azure.com/happier-dev/platform/_git/happier',
+    })).toMatchObject({ baseUrl: 'https://dev.azure.com/happier-dev', nameWithOwner: 'happier-dev/platform/happier' });
     for (const remoteUrl of [
       'https://dev.azure.com:8443/happier-dev/platform/_git/happier.git',
       'https://dev.azure.com/happier-dev/platform/_git/happier.git?preview=1',

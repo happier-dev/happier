@@ -1738,7 +1738,8 @@ describe('Azure DevOps review-workspace preparation', () => {
           forkSource: {
             repository: {
               id: FORK_REPOSITORY_ID,
-              remoteUrl: 'https://dev.azure.com/acme/Forks/_git/contributor',
+              // Azure puts the organization's name into this address; Git gets it without.
+              remoteUrl: 'https://acme@dev.azure.com/acme/Forks/_git/contributor',
             },
           },
         }),

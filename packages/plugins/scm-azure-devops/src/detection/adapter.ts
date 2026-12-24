@@ -5,7 +5,7 @@ import {
   AZURE_DEVOPS_SCM_HOSTING_PROVIDER_LOCAL_ID,
 } from '../azureDevopsContracts.js';
 import { readVisualStudioOrganization } from '../parsing/visualStudioOrganization.js';
-import { encodeCompareRef, parseScmRemoteUrl, stripTrailingSlash } from './remoteUrl.js';
+import { encodeCompareRef, parseScmRemoteUrl, stripTrailingSlash, withoutAzureUserName } from './remoteUrl.js';
 
 export { AZURE_DEVOPS_SCM_HOSTING_PROVIDER_LOCAL_ID };
 export const AZURE_DEVOPS_SCM_HOSTING_PROVIDER_ID = `${AZURE_DEVOPS_PLUGIN_ID}/${AZURE_DEVOPS_SCM_HOSTING_PROVIDER_LOCAL_ID}`;
@@ -236,7 +236,7 @@ export const azureDevopsHostingProviderAdapter: AzureDevopsScmHostingProviderAda
     return [...deployments.values()];
   },
   detectRemote(input) {
-    const parsed = parseScmRemoteUrl(input.remoteUrl);
+    const parsed = parseScmRemoteUrl(withoutAzureUserName(input.remoteUrl));
     if (!parsed) return null;
     const scheme = parsed.syntax === 'scp' ? ('scp:' as const) : parsed.protocol;
     const port = parsed.syntax === 'scp' ? null : parsed.port;
