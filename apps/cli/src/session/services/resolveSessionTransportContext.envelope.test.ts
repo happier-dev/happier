@@ -1,15 +1,16 @@
+import axios from 'axios';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 import { deriveBoxPublicKeyFromSeed, sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol';
 import { encodeBase64, encrypt } from '@/api/encryption';
 import { resolveSessionTransportContext } from './resolveSessionTransportContext';
 
-const { get } = vi.hoisted(() => ({ get: vi.fn() }));
 // Only the HTTP and environment boundaries are replaced; ID resolution,
 // response parsing, envelope-state decisions, and Session cryptography stay real.
-vi.mock('axios', () => ({ default: { get } }));
+const get = vi.spyOn(axios, 'get');
 vi.mock('@/configuration', () => ({ configuration: {
   serverUrl: 'https://home.example', apiServerUrl: 'https://home.example', sessionControlHttpTimeoutMs: 1000,
+  organizationPolicy: { status: 'absent' },
 } }));
 
 beforeEach(() => {
