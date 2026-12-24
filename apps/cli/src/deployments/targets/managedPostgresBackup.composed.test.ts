@@ -201,9 +201,13 @@ describe('managed PostgreSQL portable backup & restore', () => {
             const dumpChecksum = createHash('sha256').update(dumpPayload).digest('hex');
             const safetySnapshotId = 'e'.repeat(64);
             const safetyTreeId = 'f'.repeat(64);
+            // Every dump is one more snapshot, in the order the repository received them.
+            const trees = new Map([[SNAPSHOT_ID, TREE_ID], [safetySnapshotId, safetyTreeId],
+                ...['1', '2'].map(digit => [digit.repeat(64), `${digit}f`.repeat(32)] as const)]);
             const latePayload = Buffer.concat([dumpPayload, Buffer.from('-row-written-after-prepare')]);
             let databasePayload = dumpPayload;
             let refuseSafetyDump = false;
+            let failPgRestore = false;
             const storedDumps = new Map<string, Buffer>();
             const pgCalls: Array<{ tool: 'pg_dump' | 'pg_restore'; argv: readonly string[]; env: Readonly<Record<string, string>>; passLine: string }> = [];
 
@@ -248,7 +252,7 @@ describe('managed PostgreSQL portable backup & restore', () => {
                                     return { kind: 'completed', exitCode: 0, stdout: JSON.stringify({ id: REPO_ID, version: 2 }), stdoutTruncated: false };
                                 }
                                 if (argv.includes('cat') && (argv.includes('tree') || argv.includes('blob'))) {
-                                    const snapshotId = argv.includes(safetyTreeId) ? safetySnapshotId : SNAPSHOT_ID;
+                                    const snapshotId = [...trees].find(([, tree]) => argv.includes(tree))?.[0] ?? SNAPSHOT_ID;
                                     return {
                                         kind: 'completed', exitCode: 0, stdoutTruncated: false,
                                         stdout: JSON.stringify({ nodes: [{ name: `${targetLinkId}.dump`, type: 'file', size: storedDumps.get(snapshotId)!.byteLength }] }),
@@ -257,8 +261,8 @@ describe('managed PostgreSQL portable backup & restore', () => {
                                 if (argv.includes('snapshots')) {
                                     return {
                                         kind: 'completed', exitCode: 0, stdoutTruncated: false,
-                                        stdout: JSON.stringify([...storedDumps.keys()].filter(id => !argv.includes(SNAPSHOT_ID) && !argv.includes(safetySnapshotId) || argv.includes(id)).map(id => ({
-                                            id, tree: id === SNAPSHOT_ID ? TREE_ID : safetyTreeId, hostname: `happier-env-${environment.environment.id}`,
+                                        stdout: JSON.stringify([...storedDumps.keys()].filter((id, _index, ids) => !ids.some(each => argv.includes(each)) || argv.includes(id)).map(id => ({
+                                            id, tree: trees.get(id), hostname: `happier-env-${environment.environment.id}`,
                                             time: '2026-12-12T20:00:00Z',
                                             paths: [`/${targetLinkId}.dump`],
                                             tags: ['happier', `env:${environment.environment.id}`, `src:dump:${targetLinkId}`, 'kind:dump'],
@@ -281,7 +285,7 @@ describe('managed PostgreSQL portable backup & restore', () => {
                                     kind: 'completed', exitCode: 0, stdout: '', stdoutTruncated: false,
                                     producer: { exitCode: 1, checksumSha256: dumpChecksum },
                                 };
-                                const snapshotId = storedDumps.has(SNAPSHOT_ID) ? safetySnapshotId : SNAPSHOT_ID;
+                                const snapshotId = [...trees.keys()].find(id => !storedDumps.has(id))!;
                                 storedDumps.set(snapshotId, databasePayload);
                                 return {
                                     kind: 'completed', exitCode: 0, stdoutTruncated: false,
@@ -298,6 +302,8 @@ describe('managed PostgreSQL portable backup & restore', () => {
                                 pgCalls.push({ tool: 'pg_restore', argv, env, passLine: Buffer.from(pgPassLine).toString() });
                                 expect(resticRequest.argv).toContain('dump');
                                 const data = storedDumps.get(resticRequest.argv[resticRequest.argv.indexOf('dump') + 1]!)!;
+                                if (failPgRestore) return { kind: 'completed', exitCode: 1, stdout: '', stdoutTruncated: false,
+                                    producer: { exitCode: 0, checksumSha256: createHash('sha256').update(data).digest('hex'), bytes: data.byteLength } };
                                 databasePayload = data;
                                 return {
                                     kind: 'completed', exitCode: 0, stdout: '', stdoutTruncated: false,
@@ -511,6 +517,44 @@ describe('managed PostgreSQL portable backup & restore', () => {
                 PGDATABASE: 'neondb',
                 PGSSLMODE: 'verify-full',
             });
+
+            // 4. The copy each confirm took is the way back, also when the restore itself then failed.
+            const settle = (operationId: string, input: Record<string, unknown>, result: unknown) => operations.push({ input,
+                snapshot: { operationId, actionId: 'deployments.backups.restore', state: 'succeeded', createdAt: 7, updatedAt: 8,
+                    settledAt: 8 + operations.length, result: JSON.parse(JSON.stringify(result)) } as ActionOperationSnapshotV1 });
+            const offered = async () => {
+                const inventory = await backupAction('deployments.backups.inventory', backupInput, {
+                    operationAcceptance: { actionId: 'deployments.backups.inventory', operationId: 'op-inventory', accept() {} } });
+                if (!('snapshots' in inventory)) throw new Error(`Inventory refused: ${JSON.stringify(inventory)}`);
+                return Object.fromEntries(inventory.snapshots.map(entry => [entry.snapshot.snapshotId,
+                    'backupOperationId' in entry.verification ? entry.verification.backupOperationId : entry.verification.kind]));
+            };
+            const restoreCopy = async (backupOperationId: string, run: string) => {
+                const input = { ...prepareInput, source: { kind: 'repository' as const, snapshotId: safetySnapshotId, backupOperationId } };
+                const again = await restoreAction(input, {
+                    operationAcceptance: { actionId: 'deployments.backups.restore', operationId: `prepare-${run}`, accept() {} } });
+                expect(again).toMatchObject({ kind: 'prepared', evidence: { native: { prepared: {
+                    source: { snapshot: { snapshotId: safetySnapshotId } },
+                    destination: { adapter: 'managed-postgres-v1', targetLinkId, database: 'neondb' } } } } });
+                preparedById.set(`prepare-${run}`, { operationId: `prepare-${run}`, actionId: 'deployments.backups.restore',
+                    state: 'succeeded', createdAt: 7, updatedAt: 8, settledAt: 8, result: again } as ActionOperationSnapshotV1);
+                const confirm = { ...input, mode: 'confirm' as const, prepareOperationId: `prepare-${run}` };
+                const result = await restoreAction(confirm, {
+                    operationAcceptance: { actionId: 'deployments.backups.restore', operationId: `confirm-${run}`, accept() {} } });
+                settle(`confirm-${run}`, confirm, result);
+                return result;
+            };
+            settle('op-confirm-1', { ...confirmInput, prepareOperationId: 'op-prepare-2' }, confirmed);
+            expect(await offered()).toEqual({ [SNAPSHOT_ID]: 'op-backup-1', [safetySnapshotId]: 'op-confirm-1' });
+
+            failPgRestore = true;
+            expect(await restoreCopy('op-confirm-1', 'failed')).toMatchObject({ kind: 'recoveryRequired', nextAction: 'checkServiceHealth' });
+            expect(databasePayload).toEqual(dumpPayload);
+            expect(await offered()).toMatchObject({ ['1'.repeat(64)]: 'confirm-failed' });
+
+            failPgRestore = false;
+            await restoreCopy('op-confirm-1', 'back');
+            expect(databasePayload).toEqual(latePayload);
         });
     });
 

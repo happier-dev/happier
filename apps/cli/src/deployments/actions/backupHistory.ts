@@ -6,6 +6,7 @@ import {
 import type { DeploymentBackupHistoryV2 } from '@happier-dev/protocol/deployments/deploymentBackupHistoryV1';
 import type { DeploymentBackupRecordedHealthV1 } from '@happier-dev/protocol';
 import { readDeploymentBackupMaintenanceFailureEvidenceV1 } from '@happier-dev/deployments';
+import { DeploymentRestoreRecoveryPointV1Schema } from '@happier-dev/deployments/contracts/v1';
 import { isRecord } from '@happier-dev/protocol/common/records';
 import type { DeploymentBackupOperation } from '@/daemon/actionOperations/actionOperationStore';
 import { OwnServerRestorePreparationForHostSchema } from '../targets/ownServer/restorePreparation';
@@ -30,8 +31,11 @@ export function projectDeploymentBackupHistory(operations: readonly DeploymentBa
     const restorable = [...captures, ...completed.flatMap(({ snapshot }) => {
         if (snapshot.actionId !== DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1 || snapshot.state !== 'succeeded') return [];
         const result = DeploymentBackupRestoreResultV1Schema.safeParse(snapshot.result);
-        if (!result.success || result.data.kind !== 'prepared' || !isRecord(result.data.evidence)) return [];
-        const safety = OwnServerRestorePreparationForHostSchema.safeParse(result.data.evidence.native).data?.prepared.safetyBackup;
+        if (!result.success || !('evidence' in result.data) || !isRecord(result.data.evidence)) return [];
+        // A linked database's copy is taken while confirming, so its confirm holds it, whatever became of the restore.
+        const safety = result.data.kind === 'prepared'
+            ? OwnServerRestorePreparationForHostSchema.safeParse(result.data.evidence.native).data?.prepared.safetyBackup
+            : DeploymentRestoreRecoveryPointV1Schema.safeParse(result.data.evidence).data?.safetyBackup;
         return safety ? [{ snapshot, manifests: safety.manifests, restoreCaptures: safety.restoreCaptures }] : [];
     })];
     const verifications = completed.flatMap(({ snapshot, input: authoredInput }) => {
