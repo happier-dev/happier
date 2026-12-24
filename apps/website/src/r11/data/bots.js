@@ -986,8 +986,10 @@ export default {
         { icon: 'cloud', href: '/features/machines', title: 'Run Bots in local or cloud sandboxes', text: 'Isolate unattended Bots in local Docker/Lima sandboxes or spin them up on cloud machines.' },
         { icon: 'voice', href: '/features/voice', title: 'Talk to a Bot by voice, in its own persona', text: 'Voice uses the Bot’s own instructions as its persona.' },
         { icon: 'palette', href: '#identity', title: 'Faces, pets and Bot motion', text: 'Pick a face, ask the Bot to draw its own, or turn its motion down to Reactions only or Still.' },
-        { icon: 'bot', href: '#how-it-works', title: 'Ask Happier, the built-in guide Bot', text: 'A Bot that already knows the app, one press from What’s new.' },
-        { icon: 'pulse', href: '/features/workflows', title: 'Weekly memory upkeep for new Bots', text: 'New Bots tidy their memory every week; you can see and pause it.' },
+        { icon: 'bot', href: '#how-it-works', title: 'Keep a Session as a Bot', text: 'Keep an existing Session and its history as a standing assistant, finish only any setup step that did not complete, and choose memory upkeep and scheduling separately.' },
+        { icon: 'pulse', href: '/features/workflows', title: 'Memory upkeep you control', text: 'Review the inherited schedule, model and possible writes when keeping a Bot, skip upkeep for just that Bot, or review, edit and approve private note drafts separately.' },
+        { icon: 'gauge', title: 'Spend & scoped pause controls', text: 'Choose what an eligible Bot may start, see who pays and review usage or a paused start, and hold a job, pause its Bot or disable one trigger independently.' },
+        { icon: 'bell', title: 'Check first & private briefs', text: 'Try a scoped observation, see the evidence behind a suggestion before starting, snoozing or dismissing it, and get private briefs from selected leads with quiet rules.' },
         { icon: 'search', href: '/features/search', title: 'Memory search across past work', text: 'Find a decision across memory documents and past sessions.' },
         { icon: 'bell', href: '/features/agents#orchestrate', title: 'Worker results arrive as tidy cards', text: 'Results arrive as cards, and nothing says finished while workers still run.' },
         { icon: 'issue', href: '/features/software-factory', title: 'Tasks a Bot can take and hand back', text: 'Claimable work with the result linked back.' },
@@ -1051,7 +1053,7 @@ export default {
         {
           title: 'Wakes, pause and skipped runs',
           claim: 'A paused Bot or an offline Machine never queues work for later.',
-          body: 'A paused Bot holds new triggers, channel messages and new child sessions while running work finishes. Skipped runs are logged and never replayed. Pausing is in preview.',
+          body: 'A paused Bot holds new triggers, channel messages and new child sessions while running work finishes. Skipped runs are logged and never replayed.',
           specs: [
             ['Pause', 'A paused Bot skips new triggers and logs each as skipped'],
             ['Missed', 'A one-time run whose Machine was offline is marked Missed, never run late'],
@@ -1118,7 +1120,7 @@ export default {
       items: [
         ['How is a Bot different from a normal agent session or a custom GPT?', 'A Bot is a persistent coding agent on a machine you control. It keeps your instructions, memory and skills, wakes on schedules, pull requests and chat messages, and works with your real repos and tools.'],
         ['Which coding agents can power a Bot?', 'Claude Code, Codex, Antigravity, OpenCode, Cursor, GitHub Copilot and the other agents Happier supports, plus any ACP agent. Each Bot can use a different agent, model and account, and its memory stays when you switch.'],
-        ['Can a Bot work while I’m away without doing anything risky?', 'Yes. Routine checks and tests run on their own; deploys, tags and outside messages wait for your tap on your phone. You can pause one Bot or all of them: running work finishes and skipped runs are never replayed. Pausing is in preview.'],
+        ['Can a Bot work while I’m away without doing anything risky?', 'Yes. Routine checks and tests run on their own; deploys, tags and outside messages wait for your tap on your phone. You can pause one Bot, disable one trigger, or hold a job independently: running work finishes and skipped runs are never replayed.'],
         ['Can a Bot fix a failing pull request by itself?', 'Yes, if you let it. A watched pull request wakes the Bot on a CI failure or a comment. Choose Notify, Analyse, Address (it fixes, you approve the push) or Auto-fix (it fixes, pushes and replies), with a limit on fix attempts.'],
         ['Can I run a Bot from Slack without opening Happier?', 'Yes. Link a Slack, Discord or Telegram conversation to a Bot. Allowed people ask in the thread, and can approve with /allow, answer with /answer or stop with /stop once you turn on approvals from the chat. Slack also shows a live status message.'],
         ['Do Bots run in your cloud or on my computers?', 'On machines you control: your laptop, a Linux server, Docker or a VM. Happier only relays end-to-end encrypted traffic, and you can self-host the Home.'],

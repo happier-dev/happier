@@ -863,7 +863,8 @@ export default {
       items: [
         { icon: 'chat', href: '/features/agents', title: 'Start from any Session answer', text: 'Click Discuss on any committed answer; the Discussion outlives the source Session.' },
         { icon: 'file', title: 'Files-only messages up to 512 MiB', text: 'Drop a log bundle or screenshot without writing a word; encrypted under the room key.' },
-        { icon: 'chat', title: 'Emoji, stickers and reactions', text: 'In 0.3 development, use shortcodes or the expression picker to post emoji and stickers. React to a message with an emoji.' },
+        { icon: 'chat', title: 'Emoji, stickers and reactions', text: 'Use shortcodes or the expression picker to post emoji and stickers. React to a message with an emoji.' },
+        { icon: 'workflow', href: '/features/workflows', title: 'From Discussion to Workflow', text: 'Invite a Crew or ask a specialist, agree on a brief, launch the chosen Workflow, and return the decision and permitted evidence to the Discussion.' },
         { icon: 'image', title: 'Agents attach files they created', text: 'Agents can attach generated reports, diffs, or diagrams directly to their replies.' },
         { icon: 'issue', href: '/features/issues', title: 'Attach Tasks from Triage', text: 'Reference exact GitHub, Linear, or Happier Task entries right inside the composer.' },
         { icon: 'machines', title: 'Sleeping machines stay asleep', text: 'Opening a room never wakes a sleeping machine or resumes a stopped Session by surprise.' },
@@ -916,7 +917,7 @@ export default {
           specs: [
             ['Attribution', 'Via Agent markers, agents never post as the person who asked'],
             ['Human-only ops', 'Create, rename, archive, leave, owner transfer, file removal'],
-            ['Agent writes', 'Approval follows your settings. In 0.3 development, completed answers to directly addressed questions from people post automatically by default.'],
+            ['Agent writes', 'Approval follows your settings. Completed answers to directly addressed questions from people post automatically by default.'],
             ['Authority', 'Re-checked on every Action; source links grant nothing'],
           ],
           code: TRUST_CODE,
@@ -954,7 +955,7 @@ export default {
         ['Can a Discussion connect to Slack, Discord, Telegram, Email, or GitHub?', 'Yes. Point any Channels binding at a Discussion. Outside threads become root messages, replies can go back out with optional publication approval, and inbound files arrive from Slack, Discord, Telegram, and Email (GitHub is text only, and files are never sent back out).'],
         ['What can the server still see when a Discussion is end-to-end encrypted?', 'Titles, message bodies, attachments, and Task comments are end-to-end encrypted. The server still sees structural metadata needed to deliver messages: room and message IDs, ordering, author and mentioned Account IDs, timestamps, archive state, read cursors, encrypted message size, and pause-after-N-turns settings.'],
         ['Can messages or Discussions be edited or deleted?', 'Discussions use archive and restore rather than silent message edits or room deletion, so team decisions remain auditable. Individual attachments can be removed by the author or room owner, and a Task’s own comment thread is deleted only if the Task itself is deleted.'],
-        ['When are Discussions available?', 'Discussions are part of Happier 0.3, currently in alpha preview. Join the 0.3 alpha waitlist to get early access and join #0-3-alpha on Discord.'],
+        ['When are Discussions available?', 'Join the 0.3 Alpha for Discussions and an invite to #0-3-alpha on Discord.'],
       ],
     },
   ],

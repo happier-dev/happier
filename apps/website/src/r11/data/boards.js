@@ -1233,8 +1233,8 @@ export default {
         },
         {
           icon: 'capture',
-          title: 'Post a snapshot',
-          text: 'Preview the exact output, then post it to a shared board. It stays fixed, carries its as-of time and where it came from, and reads nothing after you confirm.',
+          title: 'Live status & frozen views',
+          text: 'Pin a Task or verified status widget, expand its source, or hand off a frozen view with its timestamp and evidence—showing planned checks separately from observed results.',
         },
         {
           icon: 'key',

@@ -546,7 +546,7 @@ export default {
           flip: true,
           eyebrow: 'WHEN NO MACHINE IS READY',
           title: 'Start a cloud machine when nothing is&nbsp;ready',
-          text: 'Let a Workflow run on a machine preset, with every computer of yours off. Happier uses a machine from that preset that has nothing to do, wakes it if it sleeps, and makes a new one only when none is free.',
+          text: 'Run an eligible deployment, check or Workflow with every computer of yours off. Happier wakes an existing target, starts a fresh sandbox when none is free, or lets you enroll a Machine for continued use.',
           points: [
             '<b>You see who pays.</b> Your own cloud account or the hours in your plan, named on the machine’s page.',
             '<b>You choose when it sleeps.</b> After an hour unused by default, after another time, or never.',
@@ -610,7 +610,7 @@ export default {
         ],
         [
           'Who pays for the cloud machine or sandbox compute?',
-          'You see the payer at admission: the cloud computer hours in your Happier Cloud plan or your Team’s seats, an eligible Team provider, or your own cloud provider account directly. Hours count while a computer from your plan runs, and Happier adds no markup on your own cloud account or AI model usage. A stopped machine can still cost money: most providers charge for its storage, and Hetzner and DigitalOcean charge for the whole server until you delete it.',
+          'You see who pays before anything starts: the cloud computer hours in your Happier Cloud plan or your Team’s seats, an eligible Team provider, or your own cloud provider account directly. Hours count while a computer from your plan runs, and Happier adds no markup on your own cloud account or AI model usage. A stopped machine can still cost money: most providers charge for its storage, and Hetzner and DigitalOcean charge for the whole server until you delete it.',
         ],
         [
           'Can Always-On wake my personal laptop while the lid is closed?',
