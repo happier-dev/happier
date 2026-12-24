@@ -357,7 +357,6 @@
   "plugins.seo.ui.noFinishedCrawlYet2": "Encara no hi ha cap rastreig acabat.",
   "plugins.seo.ui.searchHistoryCouldNotBe": "No s’ha pogut llegir l’historial de cerca",
   "plugins.seo.ui.connectSearchConsole": "Connecta Search Console",
-  "plugins.seo.ui.connectBingWebmaster": "Connecta Bing Webmaster",
   "plugins.seo.ui.nothingWasSentToIndexnow": "No s’ha enviat res a IndexNow.",
   "plugins.seo.ui.backToTheSite": "Torna al lloc",
   "plugins.seo.ui.indexnowReceiptsCouldNotBe": "No s’han pogut llegir els rebuts d’IndexNow",

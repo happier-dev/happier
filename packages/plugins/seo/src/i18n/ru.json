@@ -357,7 +357,6 @@
   "plugins.seo.ui.noFinishedCrawlYet2": "Завершённых обходов ещё нет.",
   "plugins.seo.ui.searchHistoryCouldNotBe": "Не удалось прочитать историю поиска",
   "plugins.seo.ui.connectSearchConsole": "Подключить Search Console",
-  "plugins.seo.ui.connectBingWebmaster": "Подключить Bing Webmaster",
   "plugins.seo.ui.nothingWasSentToIndexnow": "В IndexNow ничего не отправлено.",
   "plugins.seo.ui.backToTheSite": "Вернуться к сайту",
   "plugins.seo.ui.indexnowReceiptsCouldNotBe": "Не удалось прочитать квитанции IndexNow",

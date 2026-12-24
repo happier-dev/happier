@@ -357,7 +357,6 @@
   "plugins.seo.ui.noFinishedCrawlYet2": "Ancora nessuna scansione completata.",
   "plugins.seo.ui.searchHistoryCouldNotBe": "Impossibile leggere la cronologia di ricerca",
   "plugins.seo.ui.connectSearchConsole": "Collega Search Console",
-  "plugins.seo.ui.connectBingWebmaster": "Collega Bing Webmaster",
   "plugins.seo.ui.nothingWasSentToIndexnow": "Non è stato inviato nulla a IndexNow.",
   "plugins.seo.ui.backToTheSite": "Torna al sito",
   "plugins.seo.ui.indexnowReceiptsCouldNotBe": "Impossibile leggere le ricevute di IndexNow",

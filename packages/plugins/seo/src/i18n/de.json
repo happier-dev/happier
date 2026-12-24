@@ -357,7 +357,6 @@
   "plugins.seo.ui.noFinishedCrawlYet2": "Noch kein abgeschlossener Crawl.",
   "plugins.seo.ui.searchHistoryCouldNotBe": "Der Suchverlauf konnte nicht gelesen werden",
   "plugins.seo.ui.connectSearchConsole": "Search Console verbinden",
-  "plugins.seo.ui.connectBingWebmaster": "Bing Webmaster verbinden",
   "plugins.seo.ui.nothingWasSentToIndexnow": "Es wurde nichts an IndexNow gesendet.",
   "plugins.seo.ui.backToTheSite": "Zurück zur Website",
   "plugins.seo.ui.indexnowReceiptsCouldNotBe": "Die IndexNow-Bestätigungen konnten nicht gelesen werden",

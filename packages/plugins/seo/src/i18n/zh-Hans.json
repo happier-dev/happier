@@ -357,7 +357,6 @@
   "plugins.seo.ui.noFinishedCrawlYet2": "还没有完成的抓取。",
   "plugins.seo.ui.searchHistoryCouldNotBe": "无法读取搜索历史",
   "plugins.seo.ui.connectSearchConsole": "连接 Search Console",
-  "plugins.seo.ui.connectBingWebmaster": "连接 Bing Webmaster",
   "plugins.seo.ui.nothingWasSentToIndexnow": "未向 IndexNow 发送任何内容。",
   "plugins.seo.ui.backToTheSite": "返回站点",
   "plugins.seo.ui.indexnowReceiptsCouldNotBe": "无法读取 IndexNow 回执",

@@ -2,9 +2,11 @@ import { SEO_PLUGIN_ID, seoRedirectSuggestionsRef, seoSitesListRef } from '@happ
 
 export { SEO_PLUGIN_ID };
 export const GSC_SERVICE = 'gsc';
+export const BING_SERVICE = 'bing';
 export const GSC_OAUTH_AUTHORIZE_URL = 'https://accounts.google.com/o/oauth2/v2/auth';
 export const GSC_OAUTH_SCOPE = 'https://www.googleapis.com/auth/webmasters.readonly';
 export const gscServiceRef = { pluginId: SEO_PLUGIN_ID, localId: GSC_SERVICE } as const;
+export const bingServiceRef = { pluginId: SEO_PLUGIN_ID, localId: BING_SERVICE } as const;
 export const PRODUCT_CONTEXT_PATH = '.agents/product-marketing.md';
 export const SEO_SITES_RESOURCE_ID = 'site-list';
 export const socialPostsView = { pluginId: 'happier.social', localId: 'posts' } as const;

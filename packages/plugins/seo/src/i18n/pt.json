@@ -357,7 +357,6 @@
   "plugins.seo.ui.noFinishedCrawlYet2": "Nenhum rastreamento concluído ainda.",
   "plugins.seo.ui.searchHistoryCouldNotBe": "Não foi possível ler o histórico de pesquisa",
   "plugins.seo.ui.connectSearchConsole": "Conectar o Search Console",
-  "plugins.seo.ui.connectBingWebmaster": "Conectar o Bing Webmaster",
   "plugins.seo.ui.nothingWasSentToIndexnow": "Nada foi enviado ao IndexNow.",
   "plugins.seo.ui.backToTheSite": "Voltar ao site",
   "plugins.seo.ui.indexnowReceiptsCouldNotBe": "Não foi possível ler os recibos do IndexNow",

@@ -4,11 +4,10 @@ const BING_UTF8_DECODER = new TextDecoder();
 import { PluginError, isPluginError, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import type { ConnectedAccountRuntime } from '@happier-dev/plugin-sdk/connected-accounts';
 import { defineProtocolLiteral, defineProtocolObject } from '@happier-dev/plugin-sdk/protocol';
-import { SEO_PLUGIN_ID } from './seoActionIds.js';
+import { BING_SERVICE, SEO_PLUGIN_ID } from './seoActionIds.js';
 import { httpUrl, text, type Site } from './sites.js';
 
 export const BING_ORIGIN = 'https://ssl.bing.com';
-export const BING_SERVICE = 'bing';
 export const BING_PURPOSE = 'bing.read';
 const closed = { policy: 'closed' } as const;
 export const bingAccountRef = defineProtocolObject({

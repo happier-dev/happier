@@ -23,7 +23,7 @@ import {
 import type { RenderSurface } from '@happier-dev/plugin-sdk/ui';
 import type { SeoDeployComparisonReport } from '../gsc.js';
 import type { Site } from '../sites.js';
-import { gscServiceRef, PRODUCT_CONTEXT_PATH, SEO_ACTION_IDS, SEO_PLUGIN_ID } from '../seoActionIds.js';
+import { bingServiceRef, gscServiceRef, PRODUCT_CONTEXT_PATH, SEO_ACTION_IDS, SEO_PLUGIN_ID } from '../seoActionIds.js';
 import {
   auditIssues,
   comparisonWindow,
@@ -69,7 +69,7 @@ import { SeoAudit, type SeoAuditMode } from './Audit.js';
 import { SeoGrowthTab, type SeoGrowthSubtab, type SeoPlaybooksProps } from './Growth.js';
 import { mergeCrawlDiff, useSeoHistory } from './historyReads.js';
 import { useSeoSites } from './siteReads.js';
-import { SeoSiteForm } from './SiteForm.js';
+import { SeoSiteForm, siteSettings } from './SiteForm.js';
 import { useSeoPlaybooks } from './useSeoPlaybooks.js';
 import { errorCode, errorMessage, useSeoPagedRead, useSeoRead } from './useSeoRead.js';
 import { SeoLinkGraph, SeoAiBots, SeoUrlInspection, SeoSearchSources } from './Crawl.js';
@@ -341,6 +341,9 @@ export function SeoSiteSurface(
   const crawl = useExecutePluginAction(action(SEO_ACTION_IDS.crawlRun));
   const indexNow = useExecutePluginAction(action(SEO_ACTION_IDS.indexNowSubmit));
   const sync = useExecutePluginAction(action(SEO_ACTION_IDS.gscSync));
+  const saveBing = useExecutePluginAction(action(SEO_ACTION_IDS.siteSave));
+  const syncBing = useExecutePluginAction(action(SEO_ACTION_IDS.searchSync));
+  const [bingFailure, setBingFailure] = React.useState<{ code: string; message: string } | null>(null);
   const remove = useExecutePluginAction(action(SEO_ACTION_IDS.siteRemove));
   const enrichAudit = useExecutePluginAction(action(SEO_ACTION_IDS.audit));
   const keyword = useExecutePluginAction(action(SEO_ACTION_IDS.keywordMetric));
@@ -463,13 +466,28 @@ export function SeoSiteSurface(
     else setKeywordMissing(true);
   }
 
-  const connectSearch = (source: 'gsc' | 'bing') => openAgent({
+  const connectSearchConsole = () => openAgent({
     skill: 'seo-growth',
-    title: source === 'gsc' ? text('plugins.seo.ui.connectSearchConsole', 'Connect Search Console') : text('plugins.seo.ui.connectBingWebmaster', 'Connect Bing Webmaster'),
-    prompt: source === 'gsc'
-      ? `Use the seo-growth skill to connect Google Search Console to ${header.name} and set its property.`
-      : `Use the seo-growth skill to connect Bing Webmaster Tools to ${header.name} and set its property.`,
+    title: text('plugins.seo.ui.connectSearchConsole', 'Connect Search Console'),
+    prompt: `Use the seo-growth skill to connect Google Search Console to ${header.name} and set its property.`,
   });
+  // Bing takes a key, so the person pastes it in Happier's own account picker; the property is the site itself.
+  const connectBing = async () => {
+    setBingFailure(null);
+    try {
+      const selection = await hostApi.openConnectedAccounts({ service: bingServiceRef });
+      if (selection?.kind !== 'connected' && selection?.kind !== 'selected') return;
+      const { accountId } = selection.account;
+      const saved = await saveBing.execute({ ...siteSettings(site),
+        bingProperty: new URL('/', site.baseUrl).href, bingConnectedAccountId: accountId });
+      if (saved.status !== 'success') return;
+      setSavedSite((saved.result as { site: Site }).site);
+      const synced = await syncBing.execute({ siteId, source: 'bing', bingAccount: { service: bingServiceRef, accountId } });
+      if (synced.status === 'success' && historyResource.subscription !== 'live') await refreshHistory();
+    } catch (error) {
+      setBingFailure({ code: errorCode(error), message: errorMessage(error, text) });
+    }
+  };
   if (showSources) {
     const deploys = report?.deploys ?? [];
     const receipts = receiptsRead.kind === 'ready' ? indexNowReceipts(receiptsRead.value.items, deploys, words) : null;
@@ -485,6 +503,8 @@ export function SeoSiteSurface(
         if (checkLatestDeploy) retryLatestReceipts();
       } else setIndexNowNote(indexNowNotes(text)[status] ?? text('plugins.seo.ui.nothingWasSentToIndexnow', 'Nothing was sent to IndexNow.'));
     };
+    const bingError = bingFailure ?? [saveBing.execution, syncBing.execution].find(
+      outcome => outcome.status === 'error' || outcome.status === 'outcomeUnknown');
     const indexNowError = indexNow.execution.status === 'error' || indexNow.execution.status === 'outcomeUnknown'
       ? indexNow.execution : null;
     return (
@@ -494,6 +514,7 @@ export function SeoSiteSurface(
           description={receiptsRead.message} details={receiptsRead.code} onRetry={retryReceipts} /> : null}
         {checkLatestDeploy && latestReceipts.kind === 'failed' ? <ErrorState title={text('plugins.seo.ui.theLatestDeploysIndexnowReceipt', 'The latest deploy’s IndexNow receipt could not be read')}
           description={latestReceipts.message} details={latestReceipts.code} onRetry={retryLatestReceipts} /> : null}
+        {bingError && 'code' in bingError ? <ErrorState title={bingError.message} details={bingError.code} /> : null}
         {indexNowError ? <ErrorState title={indexNowError.message} details={indexNowError.code} /> : null}
         {indexNowNote ? <ErrorState kind="unavailable" layout="line" title={indexNowNote} /> : null}
         <SeoSearchSources
@@ -516,7 +537,7 @@ export function SeoSiteSurface(
                 onPress: () => void sendIndexNow({ deploymentId: latestDeploy.deploymentId }, 'submit'),
               }
             : null}
-          onConnect={connectSearch}
+          onConnect={source => { if (source === 'bing') void connectBing(); else connectSearchConsole(); }}
           onEditIndexNow={() => setSiteForm('edit')}
           onRetry={(deploymentId, host, receiptRevision) =>
             void sendIndexNow({ deploymentId, host, retry: true,
@@ -538,7 +559,7 @@ export function SeoSiteSurface(
       url={inspectUrl}
       inspection={inspectionRead.kind === 'ready' ? inspectionView(inspectionRead.value.inspectionResult, words) : null}
       unavailable={!connectedAccount
-        ? { line: sourceSetup(text).gsc.line, action: { title: sourceSetup(text).gsc.action, onPress: () => connectSearch('gsc') } }
+        ? { line: sourceSetup(text).gsc.line, action: { title: sourceSetup(text).gsc.action, onPress: connectSearchConsole } }
         : inspectionRead.kind === 'failed'
           ? { line: inspectionRead.message, action: { title: text('plugins.seo.ui.retry', 'Retry'), onPress: retryInspection } }
           : null}

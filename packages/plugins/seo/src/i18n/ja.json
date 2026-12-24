@@ -357,7 +357,6 @@
   "plugins.seo.ui.noFinishedCrawlYet2": "完了したクロールはまだありません。",
   "plugins.seo.ui.searchHistoryCouldNotBe": "検索履歴を読み取れませんでした",
   "plugins.seo.ui.connectSearchConsole": "Search Console を接続",
-  "plugins.seo.ui.connectBingWebmaster": "Bing Webmaster を接続",
   "plugins.seo.ui.nothingWasSentToIndexnow": "IndexNow には何も送信していません。",
   "plugins.seo.ui.backToTheSite": "サイトに戻る",
   "plugins.seo.ui.indexnowReceiptsCouldNotBe": "IndexNow の送信記録を読み取れませんでした",

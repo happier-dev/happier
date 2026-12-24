@@ -26,6 +26,11 @@ function indexNowKeyLocation(siteUrl: string, key: string): string | null {
   }
 }
 
+/** A saved site as `sites/save` takes it back: everything the owner keeps itself is left out. */
+export function siteSettings({ createdAt, updatedAt, workflowTriggers, keywordAttachments, latestLearningArtifactId, ...settings }: Site) {
+  return settings;
+}
+
 export function SeoSiteForm({ site, onSave, onCancel }: Readonly<{
   site?: Site;
   onSave: (site: Site) => void;
@@ -81,7 +86,7 @@ export function SeoSiteForm({ site, onSave, onCancel }: Readonly<{
 
   async function submit() {
     if (!machine || !canSave) return;
-    const old = site && (({ createdAt, updatedAt, workflowTriggers, keywordAttachments, latestLearningArtifactId, ...settings }) => settings)(site);
+    const old = site && siteSettings(site);
     const result = await save.execute({
       ...old, displayName: name.trim(), baseUrl: url.trim(), serverId: machine.serverId, homeMachineId: machineId,
       gscProperty: gscProperty.trim() || null, gscConnectedAccountId: gscAccount,

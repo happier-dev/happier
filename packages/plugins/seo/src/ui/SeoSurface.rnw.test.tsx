@@ -1752,6 +1752,47 @@ describe('the Growth v2 tabs on the mounted site page', () => {
     }
   });
 
+  it.each(['connected', 'dismissed', 'refused'] as const)('takes the Bing key in the account picker (%s)', async (outcome) => {
+    const boundary = handlers(false, []);
+    const site = { ...SITES[0]!, baseUrl: 'https://fathom.dev/docs', bingProperty: null, bingConnectedAccountId: null };
+    const account = { service: { pluginId: 'happier.seo', localId: 'bing' }, accountId: 'bing-account' };
+    const openNewSession = vi.fn();
+    const executeAction = vi.fn(async (call: { action: unknown; input?: unknown }) => {
+      const { localId } = call.action as { localId?: string };
+      if (localId === SEO_ACTION_IDS.siteSave) return json({ site: { ...site, ...(call.input as object) } });
+      if (localId === SEO_ACTION_IDS.searchSync) {
+        if (outcome === 'refused') throw new PluginError({ code: 'bing_access_denied' });
+        return json({ source: 'bing', dailyRows: 1, dimensionRows: 1 });
+      }
+      return boundary.executeAction(call);
+    });
+    const inputsOf = (id: string) => executeAction.mock.calls
+      .flatMap(([call]) => (call.action as { localId?: string }).localId === id ? [call.input] : []);
+    const openConnectedAccounts = vi.fn(async ({ request }: { request: unknown }) => {
+      expect(request).toEqual({ service: account.service });
+      return outcome === 'dismissed' ? { kind: 'dismissed' as const } : { kind: 'connected' as const, account };
+    });
+    mounted = await mountSeo(() => <SeoSiteSurface siteId={site.id} initialSite={site} now={NOW} />,
+      { ...boundary, executeAction, openConnectedAccounts, openNewSession });
+    await settle(mounted, '11.7k');
+    await selectSiteAction(mounted, 'Search sources');
+    await mounted.pressByName('Connect Bing');
+    await vi.waitFor(() => expect(openConnectedAccounts).toHaveBeenCalledOnce());
+    expect(openNewSession).not.toHaveBeenCalled();
+    if (outcome === 'dismissed') {
+      expect(inputsOf(SEO_ACTION_IDS.siteSave)).toEqual([]);
+      expect(mounted.text()).toContain('Connect Bing');
+      return;
+    }
+    await vi.waitFor(() => expect(inputsOf(SEO_ACTION_IDS.searchSync)).toEqual([{ siteId: site.id, source: 'bing', bingAccount: account }]));
+    expect(inputsOf(SEO_ACTION_IDS.siteSave)).toEqual([expect.objectContaining({
+      id: site.id, displayName: site.displayName, gscConnectedAccountId: site.gscConnectedAccountId,
+      bingProperty: 'https://fathom.dev/', bingConnectedAccountId: account.accountId,
+    })]);
+    await settle(mounted, 'https://fathom.dev/');
+    if (outcome === 'refused') await settle(mounted, 'bing_access_denied');
+  });
+
   it('updates open Referrals when a Bing sync settles', async () => {
     const boundary = handlers(false, []);
     const site = { ...SITES[0]!, bingProperty: SITES[0]!.baseUrl, bingConnectedAccountId: 'bing-account' };

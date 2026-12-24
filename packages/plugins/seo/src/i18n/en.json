@@ -357,7 +357,6 @@
   "plugins.seo.ui.noFinishedCrawlYet2": "No finished crawl yet.",
   "plugins.seo.ui.searchHistoryCouldNotBe": "Search history could not be read",
   "plugins.seo.ui.connectSearchConsole": "Connect Search Console",
-  "plugins.seo.ui.connectBingWebmaster": "Connect Bing Webmaster",
   "plugins.seo.ui.nothingWasSentToIndexnow": "Nothing was sent to IndexNow.",
   "plugins.seo.ui.backToTheSite": "Back to the site",
   "plugins.seo.ui.indexnowReceiptsCouldNotBe": "IndexNow receipts could not be read",

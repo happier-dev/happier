@@ -357,7 +357,6 @@
   "plugins.seo.ui.noFinishedCrawlYet2": "Aucune exploration terminée pour l’instant.",
   "plugins.seo.ui.searchHistoryCouldNotBe": "L’historique de recherche n’a pas pu être lu",
   "plugins.seo.ui.connectSearchConsole": "Connecter Search Console",
-  "plugins.seo.ui.connectBingWebmaster": "Connecter Bing Webmaster",
   "plugins.seo.ui.nothingWasSentToIndexnow": "Rien n’a été envoyé à IndexNow.",
   "plugins.seo.ui.backToTheSite": "Retour au site",
   "plugins.seo.ui.indexnowReceiptsCouldNotBe": "Les accusés de réception IndexNow n’ont pas pu être lus",
