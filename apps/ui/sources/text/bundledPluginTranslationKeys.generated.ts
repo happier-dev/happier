@@ -2084,9 +2084,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.database.connect.remove'
     | 'plugins.database.connect.retainSharedSecret'
     | 'plugins.database.connect.retireTeamLogin'
-    | 'plugins.database.connect.saveForTeam'
-    | 'plugins.database.connect.saveForTeamFullLogin'
-    | 'plugins.database.connect.saveForTeamReadOnly'
+    | 'plugins.database.connect.shareWithTeam'
     | 'plugins.database.connect.source'
     | 'plugins.database.connect.sourceFile'
     | 'plugins.database.connect.sourceFileDetail'
@@ -2094,7 +2092,11 @@ export type BundledPluginTranslationKey =
     | 'plugins.database.connect.sourceOnceDetail'
     | 'plugins.database.connect.sourceServer'
     | 'plugins.database.connect.sourceServerDetail'
-    | 'plugins.database.connect.teamId'
+    | 'plugins.database.connect.teamFullLogin'
+    | 'plugins.database.connect.teamFullLoginDetail'
+    | 'plugins.database.connect.teamGets'
+    | 'plugins.database.connect.teamReadOnly'
+    | 'plugins.database.connect.teamReadOnlyDetail'
     | 'plugins.database.connect.test'
     | 'plugins.database.connect.unshare'
     | 'plugins.database.connection.unverifiedServer'
@@ -8754,9 +8756,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.database.connect.remove",
   "plugins.database.connect.retainSharedSecret",
   "plugins.database.connect.retireTeamLogin",
-  "plugins.database.connect.saveForTeam",
-  "plugins.database.connect.saveForTeamFullLogin",
-  "plugins.database.connect.saveForTeamReadOnly",
+  "plugins.database.connect.shareWithTeam",
   "plugins.database.connect.source",
   "plugins.database.connect.sourceFile",
   "plugins.database.connect.sourceFileDetail",
@@ -8764,7 +8764,11 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.database.connect.sourceOnceDetail",
   "plugins.database.connect.sourceServer",
   "plugins.database.connect.sourceServerDetail",
-  "plugins.database.connect.teamId",
+  "plugins.database.connect.teamFullLogin",
+  "plugins.database.connect.teamFullLoginDetail",
+  "plugins.database.connect.teamGets",
+  "plugins.database.connect.teamReadOnly",
+  "plugins.database.connect.teamReadOnlyDetail",
   "plugins.database.connect.test",
   "plugins.database.connect.unshare",
   "plugins.database.connection.unverifiedServer",

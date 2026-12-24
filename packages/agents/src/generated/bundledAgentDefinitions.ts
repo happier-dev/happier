@@ -542,6 +542,7 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
       "vendorResumeIdField": "claudeSessionId"
     },
     "runtimeInput": {
+      "inFlightSteerReplyBoundary": "final_message",
       "inFlightSteerSupported": true,
       "terminalPromptInjectionSupported": true
     },
