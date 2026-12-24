@@ -241,7 +241,10 @@ type ConversationConnectionWebhookEndpoint = Readonly<{
   webhookEndpointId: string;
   webhookSourceInstanceId: string;
 }>;
-type ConversationConnectionTransferResult = ConversationConnectionTransferResultV1;
+type ConversationConnectionTransferResult = Exclude<
+  ConversationConnectionTransferResultV1,
+  Readonly<{ kind: 'webhookEndpointSetupRequired' }>
+>;
 type ConversationConnectionSetupAndTestInput = Pick<
   ConversationConnectionCreateInputV1,
   'providerSelection' | 'providerSetupInput' | 'credentialRef' | 'selectedTransport' | 'endpointContinuation'
