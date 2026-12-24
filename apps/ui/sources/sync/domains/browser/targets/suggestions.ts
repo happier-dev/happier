@@ -221,6 +221,8 @@ function rowFromRecent(entry: BrowserRecentTarget): BrowserLaunchpadRow {
         subtitle: entry.target.display?.addressLabel,
         detail: entry.target.kind,
         target: entry.target,
+        // Like a typed address: the start page becomes the chosen page. A second tab would show the same page twice.
+        launchMode: 'currentView',
         disabledReason: null,
         lastSeenAt: entry.openedAt,
     };

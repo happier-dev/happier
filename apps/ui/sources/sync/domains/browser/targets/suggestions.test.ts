@@ -182,6 +182,7 @@ describe('browser launchpad suggestions', () => {
         expect(rows[2]).toMatchObject({
             section: 'recent',
             title: 'Recent app',
+            launchMode: 'currentView',
         });
     });
 
