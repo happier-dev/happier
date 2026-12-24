@@ -222,6 +222,26 @@ function reply(label: string) {
 }
 
 describe('qualified input field options scope', () => {
+    it('opens a host form\'s contributed picker without asking for a list nobody can admit', async () => {
+        const recipientField = { path: 'channel', inputType: { pluginId: 'happier.channels', localId: 'notification-destination' } };
+        const serverId = await harness.addHome({ name: 'Recipient', serverUrl: 'https://recipient-options.test', accountId: 'viewer' });
+        const readStates: InputFieldOptionsState[] = [];
+        let target: unknown;
+        function RecipientProbe() {
+            const { binding } = useServerCredentialAccountScopeBinding(serverId);
+            // The host's own form: neither an Action nor a consumer names this field.
+            const options = useInputFieldOptions({ serverId, machineId: 'controller-a', enabled: !!binding, accountLifetime: binding,
+                requests: [{ field: recipientField, draftInput: {} }] });
+            if (binding) readStates.push(options.state(recipientField));
+            target = options.resolveOptions.pickerContext?.fieldTargets?.channel;
+            return null;
+        }
+        const screen = await renderScreen(<RecipientProbe />);
+        try {
+            await waitForHomeGovernance(() => expect(readStates.at(-1)).toMatchObject({ status: 'ready', options: [] }));
+            expect(target).toMatchObject({ machineId: 'controller-a' });
+        } finally { await screen.unmount(); }
+    });
     it('names the selected Home in a Machine-targeted event setup form', async () => {
         const serverId = 'srv_event_setup_options';
         const profileId = await harness.addHome({ name: 'Event setup Home', serverUrl: 'https://event-setup-options.example',

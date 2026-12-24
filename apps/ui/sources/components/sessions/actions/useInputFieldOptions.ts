@@ -66,6 +66,16 @@ function needsOptionsRead(field: InputFieldOptionsRequest['field'], declared?: D
     return !hasLocalStaticOptions(field) && (readInputFieldOptionsSourceId(field) !== undefined || !!field.connectedAccountOptions);
 }
 
+/**
+ * A contributed type is listed only for the Action or consumer that declares its field. A host's own form on a Machine
+ * names neither, so there is no list to ask for: the field keeps its picker.
+ */
+function namesNoOptionsOwner(request: InputFieldOptionsRequest, machineId: string | undefined): boolean {
+    const { field } = request;
+    return machineId !== undefined && !!field.inputType && 'pluginId' in field.inputType && !field.optionsSourceId
+        && !field.connectedAccountOptions && !request.actionId && !request.consumer;
+}
+
 function fieldKey(field: InputFieldOptionsRequest['field'], context?: InputFieldOptionsContext): string {
     return JSON.stringify([field.path, field.optionsSourceId, field.inputType, context?.actionId, context?.consumer,
         projectInputOptionsDependencies(context?.draftInput ?? {}, context?.consumer, context?.actionId, field.optionsDraftDependencies),
@@ -203,11 +213,13 @@ export function useInputFieldOptions(params: Readonly<{
         keys,
         defaultContexts,
         fieldTargets,
+        unlistedFields,
     } = React.useMemo(() => {
         const keys = new Map<string, string>();
         const defaultContexts = new Map<string, InputFieldOptionsContext>();
         const reads = new Map<string, InputOptionsRead>();
         const fieldTargets: Record<string, NonNullable<InputTypePickerHostContext['fieldTargets']>[string]> = {};
+        const unlistedFields = new Set<string>();
         for (const [index, request] of requests.entries()) {
             const requestSessionId = params.sessionId === undefined
                 ? (request.consumer?.kind === 'widget' ? request.consumer.selectedSession?.sessionId : undefined) : params.sessionId;
@@ -246,6 +258,10 @@ export function useInputFieldOptions(params: Readonly<{
                 ...(requestSessionId ? { sessionId: requestSessionId } : {}),
                 ...(producer?.unavailableReasonCode ? { unavailable: true } : {}),
             };
+            if (namesNoOptionsOwner(request, requestMachineId)) {
+                unlistedFields.add(fieldKey(request.field));
+                continue;
+            }
             const requestSessionMachineId = requestSessionId ? sessionMachines[index] ?? params.machineId : undefined;
             const context = { ...(serverId ? { serverId } : {}),
                 ...(requestMachineId ? { externalActionTarget: { kind: 'machine' as const, machineId: requestMachineId } } : {}),
@@ -285,6 +301,7 @@ export function useInputFieldOptions(params: Readonly<{
             keys,
             defaultContexts,
             fieldTargets,
+            unlistedFields,
         };
     }, [signature, params.accountLifetime, params.retentionOwner, params.refreshKey, params.initialCallerContext, params.declaredInputTypes, params.readHostedDeploymentOptions]);
     const accountReads = useInputOptionsReadGroup(accountReadsList, params.refreshKey, params.accountLifetime, params.retentionOwner);
@@ -303,10 +320,10 @@ export function useInputFieldOptions(params: Readonly<{
         return key === undefined ? undefined : readIndexByKey.get(key);
     }, [activeReads.length, readIndexByKey, keys, defaultContexts]);
     const state = React.useCallback((field: InputFieldOptionsRequest['field'], context?: InputFieldOptionsContext): InputFieldOptionsState => {
-        if (!needsOptionsRead(field, params.declaredInputTypes)) return { options: field.options ?? EMPTY_INPUT_OPTIONS, status: 'ready' };
+        if (!needsOptionsRead(field, params.declaredInputTypes) || unlistedFields.has(fieldKey(field))) return { options: field.options ?? EMPTY_INPUT_OPTIONS, status: 'ready' };
         const index = findReadIndex(field, context);
         return index === undefined ? INPUT_OPTIONS_LOADING : snapshot[index] ?? INPUT_OPTIONS_LOADING;
-    }, [findReadIndex, snapshot, params.declaredInputTypes]);
+    }, [findReadIndex, snapshot, params.declaredInputTypes, unlistedFields]);
     const loadMore = React.useCallback((field: InputFieldOptionsRequest['field'], context?: InputFieldOptionsContext, callerContext?: ActionExecutorContext) => {
         const index = findReadIndex(field, context);
         if (index !== undefined) loadMoreInputFieldOptions(activeReads[index]!, callerContext);

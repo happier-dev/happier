@@ -5,7 +5,7 @@ import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import type { JsonValue} from '@happier-dev/protocol/json/strictJsonValue';
 import { isRecord } from '@happier-dev/protocol/common/records';
-import { HappierFieldRow, joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
+import { HappierFieldRow } from '@happier-dev/plugin-ui/presentation';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import type { TriggerTargetV1} from '@happier-dev/protocol/workflows/triggers/triggerTargetV1';
 import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
@@ -34,7 +34,7 @@ import { resolveWorkflowProblemPresentation, type WorkflowProblemPresentation } 
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { useSessionListRuntimeDeadlineNowMs } from '@/hooks/session/sessionListRuntimeClock';
-import { useActiveServerAccountScope, useActiveServerAccountScopeLifetime, useSessionReferenceTarget } from '@/sync/domains/state/storage';
+import { useActiveServerAccountScope, useSessionReferenceTarget } from '@/sync/domains/state/storage';
 import { t } from '@/text';
 import { useViewportClass } from '@/utils/platform/useViewportClass';
 import { ActionInputFields } from '@/components/sessions/actions/ActionInputFields';
@@ -91,11 +91,9 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { useTriggerScheduleCommands } from './useTriggerScheduleCommands';
 import { ScheduleTimeZoneField } from './ScheduleTimeZoneField';
 import { useProposedScheduleOccurrence } from './useProposedScheduleOccurrence';
+import { formatNotificationSendTo, useNotificationSendToChoice } from './useNotificationSendToChoice';
 import { useNotifyMeChannelOptions, useTriggerWorkflowDefinition, type SendToOption } from './useTriggerThenOptions';
-import { useWorkflowAccountLifetime } from '../workflowAccountScope';
 import { parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
-import { presentNotificationDestinationSelection } from '@/components/plugins/actions/presentNotificationDestinationSelection';
-import { resolveUiAccountActionFallbackMachineId } from '@/sync/ops/actions/accountActionDeps';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { SessionTriggerPullRequestPicker } from './SessionTriggerPullRequestPicker';
 import { WorkflowExamplesSection } from '../library/WorkflowExamplesSection';
@@ -1338,44 +1336,17 @@ export function SendToSelect(props: Readonly<{
     stackField?: boolean;
 }>) {
     const [open, setOpen] = React.useState(false);
-    const [recipientsUnavailable, setRecipientsUnavailable] = React.useState(false);
-    const addressedLifetime = useWorkflowAccountLifetime();
-    const activeLifetime = useActiveServerAccountScopeLifetime();
-    const lifetime = addressedLifetime === undefined ? activeLifetime : addressedLifetime;
+    const { toggle, recipientsUnavailable } = useNotificationSendToChoice(props);
     const accessoryLayout = useTriggerFieldLayout();
     const { options } = props;
     const labels = new Map(options.map((option) => [option.value, option.label]));
     const summary = props.selected.length === 0
         ? t('workflows.triggers.then.sendToDefault')
-        : props.selected.map(({ channelId, destination }) => joinHappierFacts(labels.get(channelId) ?? channelId,
-            destination?.endpoint.label ?? destination?.endpoint.id)).join(', ');
-    const current = React.useRef(props);
-    current.current = props;
-    const choose = async (channelId: string) => {
-        setRecipientsUnavailable(false);
-        if (props.selected.some(entry => entry.channelId === channelId)) {
-            props.onChange(props.selected.filter(entry => entry.channelId !== channelId));
-            return;
-        }
-        // A channel a plugin adds sends to a chosen conversation or address; Channels owns that choice.
-        if (parseQualifiedPluginContributionKey(channelId) === null) {
-            props.onChange([...props.selected, { channelId }]);
-            return;
-        }
-        setOpen(false);
-        if (!lifetime) {
-            setRecipientsUnavailable(true);
-            return;
-        }
-        try {
-            const picked = await presentNotificationDestinationSelection({ channelId, isCurrent: () => lifetime.isCurrent(),
-                host: { serverId: lifetime.scope.serverId, accountLifetime: lifetime,
-                    machineId: props.machineId ?? resolveUiAccountActionFallbackMachineId(lifetime.scope) } });
-            if (picked.kind === 'notificationDestination') current.current.onChange([...current.current.selected, picked.channel]);
-            else if (picked.kind === 'unavailable') setRecipientsUnavailable(true);
-        } catch {
-            setRecipientsUnavailable(true);
-        }
+        : props.selected.map(({ channelId, destination }) => formatNotificationSendTo(labels.get(channelId) ?? channelId, destination)).join(', ');
+    const choose = (channelId: string) => {
+        // The recipient's own sheet follows: this list makes way for it.
+        if (parseQualifiedPluginContributionKey(channelId) !== null && !props.selected.some(entry => entry.channelId === channelId)) setOpen(false);
+        return toggle(channelId);
     };
     return (<>
         <DropdownMenu

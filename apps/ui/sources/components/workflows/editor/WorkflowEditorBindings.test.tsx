@@ -275,6 +275,60 @@ describe('workflow editor declared bindings', () => {
         expect(changed.mock.lastCall?.[0]).toEqual({ ...block, input: {} });
     });
 
+    it('asks who receives a Notify me step sent by Email, and names them in Send to', async () => {
+        const { ActionInputFields } = await import('@/components/sessions/actions/ActionInputFields');
+        const { chooseDropdownMenuItem } = await import('@/dev/testkit/harness/dropdownMenuHarness');
+        const { Modal } = await import('@/modal');
+        const email = 'happier.channel.email/alerts';
+        const channel = { channelId: email, destination: { connectionId: 'mail-1',
+            endpoint: { kind: 'direct', audience: 'direct', id: 'shop@example.test', label: 'owner@example.test' },
+            newThread: { recipients: ['owner@example.test'], subject: 'Alert' } } };
+        const initial: WorkflowActionLeafV1 = { kind: 'action', id: 'notify', actionId: 'notifications.notify_me',
+            input: { channels: { kind: 'literal', value: ['push'] } } };
+        let saved = initial;
+        const draft = buildWorkflowEditorDraftFromDefinition({ draftId: 'notify', name: 'Notify',
+            definition: createWorkflowDefinitionFixture({ blocks: [initial] }) });
+        const resolveFieldOptions = Object.assign(() => [{ value: 'push', label: 'Push' }, { value: email, label: 'Email' }], {});
+        function Editor() {
+            const [block, setBlock] = React.useState(saved);
+            return <harness.WorkflowActionBlockEditor block={block} draft={draft} composerScope={{ kind: 'machine', machineId: 'machine-a' }}
+                selected ordinal={1} total={1} actions={[]} onSelect={() => {}} resolveFieldOptions={resolveFieldOptions} testIDPrefix="editor"
+                onChangeBlock={next => { saved = next; setBlock(next); }} />;
+        }
+        // The modal host is the boundary; its form is the real Channels selection.
+        const showModal = vi.spyOn(Modal, 'show').mockReturnValue('recipient');
+        type RecipientForm = Readonly<{ replaceInput: (input: Readonly<Record<string, unknown>>) => void; getInput: () => Readonly<Record<string, unknown>> }>;
+        type RecipientSheet = Readonly<{ form: RecipientForm; validateInput?: (input: Readonly<Record<string, unknown>>) => unknown }>;
+        try {
+            const screen = await renderScreen(<Editor />);
+            const row = 'editor-action-notify-field-channels';
+            const choose = (channels: readonly string[]) => act(async () => {
+                screen.findByTestId(row)!.findAllByType(ActionInputFields)[0]!.props.onPatch({ channels });
+            });
+            await choose(['push', email]);
+            // Nothing is sent to a channel whose recipient is not known yet.
+            expect(saved.input).toEqual(initial.input);
+            await vi.waitFor(() => expect(showModal).toHaveBeenCalled());
+            const { form, validateInput } = (showModal.mock.lastCall![0] as unknown as Readonly<{ props: RecipientSheet }>).props;
+            // Without a recipient the sheet can't be finished; choosing one finishes it.
+            expect(validateInput?.(form.getInput())).toBeDefined();
+            await act(async () => form.replaceInput({ channel }));
+            await vi.waitFor(() => expect(saved.input).toEqual({
+                channelDestinations: { kind: 'literal', value: [{ channelId: 'push' }, channel] } }));
+            // The stored selection is not a second field beside Send to.
+            await screen.pressByTestIdAsync('editor-action-notify-more-settings');
+            expect(screen.findByTestId('editor-action-notify-field-channelDestinations')).toBeNull();
+            await choose([email]);
+            expect(saved.input).toEqual({ channelDestinations: { kind: 'literal', value: [channel] } });
+            expect(screen.getTextContent()).toContain('owner@example.test');
+            await chooseDropdownMenuItem(screen, `${row}-input-0-actions`, 'remove');
+            expect(saved.input).toEqual({});
+            await screen.unmount();
+        } finally {
+            showModal.mockRestore();
+        }
+    });
+
     it('edits command text literally while preserving its environment binding', async () => {
         const block = { kind: 'action' as const, id: 'command', actionId: 'machines.command.run', input: {
             command: { kind: 'literal' as const, value: 'printf "%s\\n" "$MESSAGE"' },

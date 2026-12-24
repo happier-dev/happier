@@ -11,6 +11,7 @@ import { parseQualifiedPluginActionId } from '@happier-dev/protocol/actions';
 import type { EffectiveActionInputField } from '@happier-dev/protocol/actions/actionInputHintsRuntime';
 import type { WorkflowActionFieldBindingV1, WorkflowActionLeafV1 } from '@happier-dev/protocol/workflows/workflowLeafV1';
 import type { WorkflowValueReference } from '@happier-dev/protocol/workflows/workflowReferenceV1';
+import { NOTIFICATION_NOTIFY_ME_ACTION_ID } from '@happier-dev/protocol/actions/notificationConfigurationActionIds';
 import { isWorkflowActionLiteralFieldV1 } from '@happier-dev/protocol/workflows/stepActionsV1';
 
 import { ActionInputFields, formatActionInputFieldChoice } from '@/components/sessions/actions/ActionInputFields';
@@ -33,6 +34,8 @@ import { WorkflowKindCard } from './WorkflowKindCard';
 import { formatWorkflowExecutionLiteral, formatWorkflowFieldLabel } from '../presentation/workflowValuePresentation';
 import { WorkflowActionFieldTextValue, WorkflowBindingRow, WorkflowValueReferenceEditor } from './WorkflowStepDataEditor';
 import { WorkflowActionTextFieldEditor } from './WorkflowActionTextFieldEditor';
+import { readNotificationSendTo, writeNotificationSendTo, type NotificationSendTo } from '../triggers/sessionTriggerForm';
+import { formatNotificationSendTo, useNotificationSendToChoice } from '../triggers/useNotificationSendToChoice';
 import { choosesWorkflowSeriesView, WORKFLOW_SERIES_VIEW_FIELDS, WorkflowSeriesViewField } from './WorkflowSeriesViewField';
 
 const NO_ROWS: readonly ActionFieldRow[] = Object.freeze([]);
@@ -64,6 +67,18 @@ function withoutEmptiedFields(value: unknown, path: string, fields: readonly Eff
     const kept = Object.entries(value).map(([key, member]) => [key, withoutEmptiedFields(member, `${path}.${key}`, fields)] as const)
         .filter(([, member]) => member !== undefined);
     return kept.length === 0 ? undefined : Object.fromEntries(kept);
+}
+
+const NO_SEND_TO: readonly NotificationSendTo[] = Object.freeze([]);
+
+/**
+ * Who a Notify me step sends to, read from both inputs that can hold it, or `null` where that is not one choice here:
+ * another Action, or channels taken from another step.
+ */
+function readStepSendTo({ actionId, input: { channels, channelDestinations } }: WorkflowActionLeafV1): readonly NotificationSendTo[] | null {
+    if (actionId !== NOTIFICATION_NOTIFY_ME_ACTION_ID || (channels !== undefined && channels.kind !== 'literal')
+        || (channelDestinations !== undefined && channelDestinations.kind !== 'literal')) return null;
+    return readNotificationSendTo({ channels: channels?.value, channelDestinations: channelDestinations?.value });
 }
 
 type ActionFieldRow = Readonly<{
@@ -175,11 +190,15 @@ export function WorkflowActionBlockEditor(props: Readonly<{
     const [openGroups, setOpenGroups] = React.useState<ReadonlySet<string>>(NO_OPEN_GROUPS);
     const shownInput = React.useMemo<WorkflowActionLeafV1['input']>(() => !props.selected || openGroups.size === 0 ? block.input
         : { ...Object.fromEntries([...openGroups].map(key => [key, EMPTY_GROUP])), ...block.input }, [block.input, openGroups, props.selected]);
+    const sendTo = React.useMemo(() => readStepSendTo(block), [block]);
+    const sendToBinding = React.useMemo<WorkflowActionFieldBindingV1 | undefined>(() => sendTo === null || sendTo.length === 0 ? undefined
+        : { kind: 'literal', value: sendTo.map(({ channelId }) => channelId) }, [sendTo]);
     const choosesSeriesView = choosesWorkflowSeriesView(block);
     const { requests, rows } = React.useMemo(() => {
         const fields = spec === null ? [] : readWorkflowActionFieldRequests({ blocks: [block] }, [spec]).requests;
         const allRows = resolveActionFieldRows(fields.map(({ field }) => field), block.input);
-        const rows = choosesSeriesView ? allRows.filter(row => !WORKFLOW_SERIES_VIEW_FIELDS.includes(row.key)) : allRows;
+        const rows = choosesSeriesView ? allRows.filter(row => !WORKFLOW_SERIES_VIEW_FIELDS.includes(row.key))
+            : sendTo !== null ? allRows.filter(row => row.key !== 'channelDestinations') : allRows;
         const offeredOptions = new Set(rows.flatMap(row => {
             if (!row.nestedFields) return [row.key];
             if (!props.selected || shownInput[row.key]?.kind !== 'literal') return [];
@@ -187,12 +206,27 @@ export function WorkflowActionBlockEditor(props: Readonly<{
                 .map(field => field.path);
         }));
         return { requests: fields.filter(({ field }) => offeredOptions.has(field.path)), rows };
-    }, [block, choosesSeriesView, spec, props.selected, shownInput]);
+    }, [block, choosesSeriesView, sendTo, spec, props.selected, shownInput]);
     const fieldOptions = useInputFieldOptions({ machineId: catalogScope.machineId, sessionId: catalogScope.sessionId, serverId: catalogScope.serverId,
         enabled: editable && spec !== null && spec.projectionError === undefined,
         requests });
     const resolveFieldOptions = parseQualifiedPluginActionId(block.actionId) ? fieldOptions.resolveOptions
         : props.resolveFieldOptions ?? fieldOptions.resolveOptions;
+    const sendToChoice = useNotificationSendToChoice({ selected: sendTo ?? NO_SEND_TO, machineId: catalogScope.machineId ?? null, onChange: next => {
+        const { channels: _channels, channelDestinations: _destinations, ...rest } = block.input;
+        const written = Object.entries(writeNotificationSendTo(next)).map(([key, value]) => [key, { kind: 'literal', value }]);
+        props.onChangeBlock({ ...block, input: { ...rest, ...Object.fromEntries(written) } });
+    } });
+    const chooseSendTo = (next: unknown) => {
+        const chosen = Array.isArray(next) ? next.filter(id => typeof id === 'string') : [];
+        const before = (sendTo ?? NO_SEND_TO).map(({ channelId }) => channelId);
+        const changed = before.find(id => !chosen.includes(id)) ?? chosen.find(id => !before.includes(id));
+        if (changed !== undefined) void sendToChoice.toggle(changed);
+    };
+    // Each chosen channel reads with its recipient, wherever the Send to field names it.
+    const resolveSendToOptions: ResolveSessionActionFieldOptions = Object.assign((...request: Parameters<ResolveSessionActionFieldOptions>) =>
+        resolveFieldOptions(...request).map(option => ({ ...option, label: formatNotificationSendTo(option.label,
+            sendTo?.find(entry => entry.channelId === option.value)?.destination) })), resolveFieldOptions);
     const actionTitle = spec?.title ?? t('workflows.page.blocks.menuAction');
     const displayName = workflowBlockReferenceLabel(block, actionTitle);
     const rowPrefix = `${testIDPrefix}-action-${block.id}`;
@@ -214,7 +248,9 @@ export function WorkflowActionBlockEditor(props: Readonly<{
     const moreSettingsShown = quietRows.length > 0 && props.selected === true;
 
     const setBinding = (key: string, binding: WorkflowActionFieldBindingV1 | undefined) => {
-        const { [key]: _previous, ...rest } = block.input;
+        // Send to is one field over two inputs: clearing or binding it leaves no recipients of an earlier choice behind.
+        const replaced = key === 'channels' && sendTo !== null ? [key, 'channelDestinations'] : [key];
+        const rest = Object.fromEntries(Object.entries(block.input).filter(([name]) => !replaced.includes(name)));
         props.onChangeBlock({ ...block, input: binding === undefined ? rest : { ...rest, [key]: binding } });
     };
     const setGroupOpen = (key: string, open: boolean) => setOpenGroups(current => {
@@ -272,7 +308,9 @@ export function WorkflowActionBlockEditor(props: Readonly<{
                 style={workflowEditorStyles.groupSummary}>{t('workflows.page.blocks.actionUnavailable', { action: displayName })}</Text> : rows.length === 0 ? spec === null || choosesSeriesView ? null : (
                 <Text style={workflowEditorStyles.groupSummary}>{t('workflows.page.blocks.noFields')}</Text>
             ) : <>{shownRows.map((row) => {
-                const binding = shownInput[row.key];
+                const choosesSendTo = sendTo !== null && row.key === 'channels';
+                const resolveRowOptions = choosesSendTo ? resolveSendToOptions : resolveFieldOptions;
+                const binding = choosesSendTo && sendToBinding !== undefined ? sendToBinding : shownInput[row.key];
                 const initialLiteral = spec?.initialInput?.[row.key] ?? (row.nestedFields === undefined ? undefined : EMPTY_GROUP.value);
                 const optionalGroup = row.required ? undefined : row.nestedFields;
                 const fieldId = `${rowPrefix}-field-${row.key}`;
@@ -280,7 +318,7 @@ export function WorkflowActionBlockEditor(props: Readonly<{
                 const typed = binding !== undefined && textCapable(row.hint, literalOnly) && binding.kind !== 'list' && binding.kind !== 'object';
                 const unsetLabel = row.hint?.unsetLabel;
                 // A field with a declared default has nothing to clear to: an emptied choice is the default again.
-                const bindLiteral = (next: unknown) => optionalGroup !== undefined ? bindGroup(row.key, next, optionalGroup) : setBinding(row.key, unsetLabel !== undefined && (next === undefined || (Array.isArray(next) && next.length === 0) || (typeof next === 'string' && next.trim() === ''))
+                const bindLiteral = (next: unknown) => choosesSendTo ? chooseSendTo(next) : optionalGroup !== undefined ? bindGroup(row.key, next, optionalGroup) : setBinding(row.key, unsetLabel !== undefined && (next === undefined || (Array.isArray(next) && next.length === 0) || (typeof next === 'string' && next.trim() === ''))
                     ? undefined : { kind: 'literal', value: next as Extract<WorkflowValueReference, { kind: 'literal' }>['value'] });
                 // The field's own control for a literal. Unset, a field with a declared default reads that default as its
                 // value; a chosen value never does, so one whose choices are still loading never reads as the default.
@@ -300,7 +338,7 @@ export function WorkflowActionBlockEditor(props: Readonly<{
                             input={{ [row.key]: value }}
                             editable={editable}
                             frame={row.nestedFields === undefined ? 'none' : 'field'}
-                            resolveFieldOptions={resolveFieldOptions}
+                            resolveFieldOptions={resolveRowOptions}
                             onPatch={(patch) => onChange(patch[row.key])}
                             resolveFieldTestID={field => row.nestedFields === undefined ? `${fieldId}-literal` : `${fieldId}-literal:${field.path}`}
                         />
@@ -324,14 +362,15 @@ export function WorkflowActionBlockEditor(props: Readonly<{
                         editable={editable}
                         editing={props.selected === true}
                         onEdit={props.onSelect}
-                        {...(props.fieldIssues?.[row.key] === undefined ? {} : { issue: props.fieldIssues[row.key] })}
+                        {...(choosesSendTo && sendToChoice.recipientsUnavailable ? { issue: t('workflows.bi.scheduledDestinationUnavailable') }
+                            : props.fieldIssues?.[row.key] === undefined ? {} : { issue: props.fieldIssues[row.key] })}
                         formatLiteral={(value) => {
                             // A declared execution value reads in words even where the spec's
                             // static option label is the wire value (`read_only`).
                             const execution = formatWorkflowExecutionLiteral(value, row.key);
                             if (execution !== null) return execution;
                             if (row.hint === null) return null;
-                            return formatActionInputFieldChoice(row.hint, value, resolveFieldOptions);
+                            return formatActionInputFieldChoice(row.hint, value, resolveRowOptions);
                         }}
                         // A declared default is already a value: pressing it opens its field rather than binding an empty one.
                         onSet={() => {

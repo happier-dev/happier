@@ -34,16 +34,17 @@ export async function presentNotificationDestinationSelection(params: Readonly<{
     const select = async (channelId?: string) => {
         let settle: (value: NotificationDestinationSelectionV1 | string | null) => void = () => {};
         const selected = new Promise<NotificationDestinationSelectionV1 | string | null>(resolve => { settle = resolve; });
+        const unaddressed = { channelId };
         const form = createActionInputForm({
             presentation: { title: params.title ?? t('workflows.triggers.then.sendTo'), description: null, inputHints: {
                 fields: channelId === undefined
                     ? [{ path: 'channelId', title: t('workflows.triggers.then.channel'), widget: 'select', required: true,
                         optionsSourceId: 'notifications.channels.available' }]
-                    : [{ path: 'channel', title: t('workflows.triggers.then.channel'), widget: 'json', required: true,
+                    : [{ path: 'channel', title: t('workflows.triggers.then.channel'), widget: 'select', required: true,
                         inputType: NOTIFICATION_DESTINATION_INPUT_TYPE_V1 }],
                 submitLabel: t('common.done'),
             } },
-            initialInput: channelId === undefined ? {} : { channel: { channelId } },
+            initialInput: channelId === undefined ? {} : { channel: unaddressed },
             accountLifetime: lifetime, signal: params.signal, isCurrent: params.isCurrent,
             submit: async candidate => {
                 if (channelId === undefined) {
@@ -59,7 +60,16 @@ export async function presentNotificationDestinationSelection(params: Readonly<{
             },
             onRetire: () => settle(null),
         });
+        // The Channels picker is the whole choice: what it returns finishes the sheet, and nothing else does.
+        const answered = () => form.getInput().channel !== undefined && form.getInput().channel !== unaddressed;
+        let finishing = false;
+        form.subscribe(() => {
+            if (finishing || !answered()) return;
+            finishing = true;
+            void form.submit().finally(() => { finishing = false; });
+        });
         present({ form, anchor: params.anchor,
+            ...(channelId === undefined ? {} : { validateInput: () => answered() ? undefined : { path: 'channel' } }),
             ...(params.signal ? { signal: params.signal } : {}),
             pickerContext: { serverId, machineId, accountLifetime: lifetime } });
         try { return await selected; }
