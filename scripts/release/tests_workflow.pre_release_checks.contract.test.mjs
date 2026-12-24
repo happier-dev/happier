@@ -260,7 +260,7 @@ test('hotfix planning skips redundant CLI-only work and keeps other selected evi
       const matches = paths.filter((path) => globs.some((glob) => matchesGlob(path, glob)));
       return [[name, String(matches.length > 0)], [`${name}_files`, JSON.stringify(matches)]];
     }));
-    const steps = { affected: { outputs: {} }, changes: { outputs: changes }, unmatched: { outputs: {} }, notes: { outputs: {} }, build_smoke: { outputs: { run: 'false' } } };
+    const steps = { affected: { outputs: {} }, changes: { outputs: changes }, unmatched: { outputs: {} }, notes: { outputs: {} }, build_smoke: { outputs: { run: 'false' } }, affected_ui_e2e: { outputs: {} } };
     const classification = spawnSync(process.execPath, classifier.run.split(' ').slice(1, 2), {
       cwd, encoding: 'utf8',
       env: {
