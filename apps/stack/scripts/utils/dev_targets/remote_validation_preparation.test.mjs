@@ -721,26 +721,6 @@ esac
     assert.equal(countCargoBuilds(), before + 1);
   });
 
-  await t.test('a second source change reaches the original setup error without another recovery', async t => {
-    const before = countCargoBuilds();
-    writeFileSync(holderSource, 'fn main() {} // before admission\n');
-    const write = process.stderr.write;
-    let readmissions = 0;
-    t.mock.method(process.stderr, 'write', function (chunk, ...args) {
-      const line = String(chunk);
-      if (line.includes('session-holder linux-') && line.includes('rebuilt')) {
-        // Publication has completed by the time its diagnostic reaches this stream.
-        writeFileSync(holderSource, 'fn main() {} // after publication\n');
-      }
-      if (line.includes('readmitting validation')) readmissions += 1;
-      return write.call(this, chunk, ...args);
-    });
-    assert.equal(await runFocused(t.signal), 1);
-    assert.match(readFileSync(setupFailure, 'utf8'), /CLI source tests require public native preparation/);
-    assert.equal(readmissions, 1);
-    assert.equal(countCargoBuilds(), before + 1);
-  });
-
   await t.test('borrowed required-Go validation stages native work under its own validation grant', async t => {
     const scratch = await createTempFixture(t, { parentDir: '/var/tmp', prefix: 'hstack-' });
     const workerRepoDir = root;

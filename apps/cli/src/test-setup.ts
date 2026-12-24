@@ -311,7 +311,7 @@ export async function prepareNativeCustody(projectRoot: string, runCommand: RunC
   }
 }
 
-/** Source collection never compiles: this Machine's native custody must already be current. */
+/** Source collection never compiles: this Machine's native programs must already exist. */
 export async function readStaleNativeCustody(projectRoot: string, { sessionTargets = false } = {}): Promise<string[]> {
   const { target, executablePath } = resolveNativeCustodyTarget(projectRoot)
   const stale: string[] = []
@@ -322,11 +322,16 @@ export async function readStaleNativeCustody(projectRoot: string, { sessionTarge
   return stale
 }
 
-async function assertNativeCustodyCurrent(projectRoot: string): Promise<void> {
+async function assertNativeCustodyBuilt(projectRoot: string): Promise<void> {
   const stale = await readStaleNativeCustody(projectRoot)
-  if (stale.length) {
-    throw new Error(`CLI source tests require public native preparation (missing or built from older sources): ${stale.join(', ')}`)
+  if (!stale.length) return
+  const build = `node --import ./packages/cli-common/registerSourceRuntime.mjs --input-type=module -e 'await (await import(process.cwd() + "/apps/cli/src/test-setup.ts")).prepareNativeCustody(process.cwd() + "/apps/cli", undefined, { sessionTargets: false })'`
+  const missing = stale.filter(path => !existsSync(path))
+  if (missing.length) {
+    throw new Error(`CLI source tests need native programs that are not built: ${missing.join(', ')}\nBuild them in the repository root: ${build}`)
   }
+  // Few tests start these programs, and in a shared checkout the open edit is mostly somebody else's.
+  console.warn(`[native-custody] older than their sources: ${stale.join(', ')}\nA test that starts them runs the older program. Whoever changed the sources builds them in the repository root: ${build}`)
 }
 
 /**
@@ -367,7 +372,7 @@ export async function setup(options: CliTestSetupOptions = {}) {
   // retains its producer phase unless a caller explicitly says preparation was
   // skipped. Source collection itself must not compile after that handoff.
   if (buildSkipped || (buildMode === 'none' && dependencies.platform !== 'win32')) {
-    await assertNativeCustodyCurrent(projectRoot)
+    await assertNativeCustodyBuilt(projectRoot)
   } else {
     await prepareNativeCustody(projectRoot, dependencies.runCommand)
   }

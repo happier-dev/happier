@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi, onTestFinished } from 'vitest';
 import childProcess from 'node:child_process';
 import { syncBuiltinESMExports } from 'node:module';
 import { mkdirSync, statSync, writeFileSync } from 'node:fs';
@@ -258,7 +258,7 @@ describe('CLI test global setup', () => {
         await expect(readFile(executablePath, 'utf8')).resolves.toBe('native source two');
     });
 
-    it.skipIf(process.platform === 'win32')('refuses native custody built from older sources in POSIX source collection', async () => {
+    it.skipIf(process.platform === 'win32')('runs source tests with native programs built from older sources, and names them', async () => {
         const { projectRoot, runCommand } = await createSetupFixture();
         const holderSource = join(projectRoot, '..', '..', 'packages', 'iroh-native', 'rust', 'happier-session-holder', 'src', 'main.rs');
         const holderPath = join(projectRoot, '..', '..', 'packages', 'iroh-native', 'native',
@@ -268,15 +268,21 @@ describe('CLI test global setup', () => {
         const { setup, prepareNativeCustody } = await importSetupModule();
         const options = { buildMode: 'none' as const, dependencies: { resolveProjectRoot: () => projectRoot, runCommand } };
         await prepareNativeCustody(projectRoot, runCommand);
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+        onTestFinished(() => warn.mockRestore());
         await setup(options);
+        expect(warn).not.toHaveBeenCalled();
 
+        // Somebody's open edit to these sources must not stop everybody else's tests.
         await writeFile(holderSource, 'fn main() { serve_ops_socket(); }\n');
-        await expect(setup(options)).rejects.toThrow(holderPath);
+        await setup(options);
+        expect(warn.mock.lastCall?.[0]).toContain(holderPath);
 
         await prepareNativeCustody(projectRoot, runCommand);
         await setup(options);
         await writeFile(join(projectRoot, 'native', 'processcustody', 'main.go'), 'package main\n\nfunc init() {}\n');
-        await expect(setup(options)).rejects.toThrow('happier-process-custody');
+        await setup(options);
+        expect(warn.mock.lastCall?.[0]).toContain('happier-process-custody');
     });
 
     it.skipIf(process.platform === 'win32')('prepares current target custody helpers required by placed Sessions', async () => {

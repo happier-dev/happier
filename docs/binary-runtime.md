@@ -1210,8 +1210,8 @@ only when its recorded input identity (the holder: crate sources and manifest, w
 manifest and lock, Rust pin, target and flags, `readSessionHolderInputIdentity`) and its
 output digest match (`isPublishedNativeArtifactCurrent`, records in
 `apps/cli/.project/tmp/`), never because the file exists. Source-only test collection
-leaves compilation to the executor's public preparation (a CLI Vitest command run from
-`apps/cli`). On Linux workers, admission checks that preparation before starting Vitest.
+does not compile: it refuses when a program is missing, and warns when one is older than its
+sources, with the command that builds it. A CLI Vitest command on a worker builds them first. On Linux workers, admission checks that preparation before starting Vitest.
 If the inputs changed while the run waited, the executor releases its validation reservation,
 uses the same fingerprinted preparation, and requests admission once more. Concurrent runs
 share the publication. If inputs become stale again, test setup reports the stale path.
