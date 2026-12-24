@@ -327,6 +327,7 @@ export function connectUiPersonActionClient(params: UiPersonSignIn & Readonly<{
     presentedMachineAction?: Readonly<{ action: PluginContributionIdentityV1; target: MachineAdministrationTargetV1 }>;
 }>): Promise<Awaited<ReturnType<typeof connectUiActionClient>> & Readonly<{
     isPresentedMachineActionReady(): boolean;
+    pressInOwnPage(pageLocalId: string, input: unknown): Promise<unknown>;
     createReviewedDeploymentEnvironment(input: DeploymentEnvironmentCreateIntentInputV1, machineId: string): Promise<unknown>;
     hasRegisteredClientActionMethod(machineId: string, method: string): boolean;
     hasActivatedClientAction(identity: PluginContributionIdentityV1): Promise<boolean>;

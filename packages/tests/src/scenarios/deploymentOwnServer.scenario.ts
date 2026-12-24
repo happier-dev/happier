@@ -7,10 +7,9 @@ import { connectUiPersonActionClient } from '@happier-tests/ui-action-client';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { DeploymentActionOutputSchemasV1, DeploymentReceiptGetResultV1Schema, DeploymentReceiptResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { createOwnServerDockerBoundary } from '../../../../apps/cli/src/deployments/targets/ownServer/ownServerDeployment.testkit';
-import { prepareAutomationsEverywhereDeployment } from '../testkit/automationsEverywhereDeployment';
+import { createEnvironmentFromApp, prepareAutomationsEverywhereDeployment } from '../testkit/automationsEverywhereDeployment';
 import type { TeamSetupFFixture } from '../testkit/teamSetupF';
 import { runDeploymentOwnServerBackup } from '../testkit/deploymentOwnServerBackup';
-import { waitFor } from '../testkit/timing';
 import { runFreshDeploymentSourceSmoke } from './deployments.scenario';
 
 /** Real Account, Source and enrolled daemon setup belongs to the journey's fixture lifetime. */
@@ -39,16 +38,7 @@ export async function runOwnServerDeploymentJourney(fixture: TeamSetupFFixture, 
   }
   const input = await prepareAutomationsEverywhereDeployment({ serverId: fixture.serverId,
     projectSourceId: sourceId, machine, docker, invoke, volumeBackup: true,
-    async createEnvironment(draft) {
-      const ui = await connectUiPersonActionClient({ serverUrl: fixture.actionServerApiUrl,
-        addressAnchorUrl: fixture.server.baseUrl, accountSecret: account.auth.accountSigningSeed });
-      try {
-        await waitFor(() => ui.isMachineControlReady(machine.target.machineId), {
-          context: 'Environment controller advertises control after pairing',
-        });
-        return await ui.createReviewedDeploymentEnvironment(draft, machine.target.machineId);
-      } finally { await ui.close(); }
-    },
+    createEnvironment: draft => createEnvironmentFromApp(fixture, account, machine.target.machineId, draft),
   });
   const deployStartedAt = Date.now();
   const deployed = DeploymentReceiptResultV1Schema.parse(await invoke('deployments.deploy', input));

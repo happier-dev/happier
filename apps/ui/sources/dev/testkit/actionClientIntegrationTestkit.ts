@@ -30,6 +30,10 @@ import { selectHomeQualifiedSession } from '@/sync/domains/session/selectHomeQua
 import { getSyncSingleton } from '@/sync/runtime/getSyncSingleton';
 import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
 import { createFrontDoorActionExecute, prepareFrontDoorDeploymentCreate, requireActionSuccess } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
+import { readPluginUiContributionSupplies } from '@/sync/domains/plugins/ui/projectionOrigins';
+import { machinePluginStructuredMessageActionExecute } from '@/sync/ops/machineContributionRegistryProjection';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
+import { PluginJsonValueV2Schema } from '@happier-dev/protocol/plugins/contributions/jsonSchema';
 import { disconnectActiveServerConnection, restoreConnectionToActiveServer } from '@/sync/runtime/orchestration/connectionManager';
 import { loadSyncSingletonForTests } from './harness/syncSingletonLoader';
 import { waitForTestEvent } from './hooks/waitForTestEvent';
@@ -725,6 +729,29 @@ export async function connectUiPersonActionClient(params: UiPersonSignIn & Reado
             return action?.kind === 'machine' && action.origin.machineId === presentation.target.machineId;
         };
         return { ...client, execute, executeConfirmed, executePresented, isPresentedMachineActionReady,
+            /** Presses the presented Action in its plugin's own open page and confirms what the App asks, as a form does. */
+            async pressInOwnPage(pageLocalId: string, input: unknown): Promise<unknown> {
+                const presentation = params.presentedMachineAction;
+                const accountLifetime = captureActiveServerAccountScopeLifetime();
+                const current = presentation && scope ? resolveCurrentContributedAction(
+                    () => readCurrentAppShellPluginUiProjection({ scope, declarationsOnly: true }), presentation.action) : null;
+                if (!presentation || !accountLifetime || !current) throw new Error('The page has no Action to press');
+                const { pluginId, localId } = presentation.action;
+                // The page and its Action come from the same installed copy, so the page's caller facts are the Action's.
+                const supply = readPluginUiContributionSupplies(current.action)
+                    .find(item => item.machineId === presentation.target.machineId);
+                if (!supply?.occurrenceId || !supply.sourceCustody || !supply.executionOrigin) throw new Error('The page has no installed copy');
+                const { occurrenceId, sourceCustody, executionOrigin } = supply;
+                const response = await machinePluginStructuredMessageActionExecute(presentation.target.machineId, {
+                    accountLifetime, serverId: accountLifetime.scope.serverId, mountedHostedUiAction: true,
+                    qualifiedActionId: buildQualifiedPluginContributionKey({ pluginId, localId }), expectedContributorOccurrenceId: occurrenceId,
+                    input: PluginJsonValueV2Schema.parse(input), executionSurface: 'ui', presentUserIntent: 'confirmed',
+                    invocation: { kind: 'mountedPluginSurface', mountedBinding: { pluginId, contributionLocalId: pageLocalId, occurrenceId, sourceCustody,
+                        ...('materializationRef' in executionOrigin ? { materializationRef: executionOrigin.materializationRef } : {}) } },
+                });
+                if (!response.supported || !response.result.ok) throw new Error(`The press was refused: ${JSON.stringify(response)}`);
+                return response.result.result;
+            },
             async createReviewedDeploymentEnvironment(input: DeploymentEnvironmentCreateIntentInputV1, machineId: string): Promise<unknown> {
                 const lifetime = captureActiveServerAccountScopeLifetime();
                 if (!lifetime) throw new Error('Environment Create requires the mounted Account');

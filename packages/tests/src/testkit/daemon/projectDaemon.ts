@@ -403,6 +403,18 @@ export async function startProjectDaemonFixture(params: Readonly<{
             presentation?: Readonly<{ action: PluginContributionIdentityV1; machineId: string }>) {
             return account.withPersonActionClient(executeAction => executeAction(actionId, input, context), { presentation });
           },
+          /** Presses a plugin's Action in that plugin's own open page, as its form does. */
+          async pressInPluginPage(pageLocalId: string, input: unknown,
+            presentation: Readonly<{ action: PluginContributionIdentityV1; machineId: string }>): Promise<unknown> {
+            const { connectUiPersonActionClient } = await (personActions ?? loadPersonActions());
+            const ui = await connectUiPersonActionClient({ ...personSignIn, presentedMachineAction: { action: presentation.action,
+              target: { serverIdentityId: serverId, machineId: presentation.machineId } } });
+            try {
+              await waitFor(ui.isPresentedMachineActionReady,
+                { context: `presented Machine Action ${presentation.action.pluginId}/${presentation.action.localId}` });
+              return await ui.pressInOwnPage(pageLocalId, input);
+            } finally { await ui.close(); }
+          },
         };
         return account;
       } catch (error) {
