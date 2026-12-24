@@ -1686,7 +1686,7 @@ export default {
       id: 'controls',
       eyebrow: 'QUEUE, STEER & FORK',
       title: 'Talk to a busy agent, fork any turn, and keep long lists&nbsp;tidy.',
-      lede: 'Send a correction mid-turn, queue the next step or interrupt, branch a new idea from any message, dial tool detail up or down, and file sessions with Spaces, tags and pins. Every control below works, so click around. Choose Open in Side Chat to keep any session beside the page you are working on—see <a href="#side-chat">Side Chat</a>.',
+      lede: 'Add to an active turn when supported, wait for the turn to finish, or explicitly Stop and send; branch a new idea from any message, dial tool detail up or down, and file sessions with Spaces, tags and pins. Every control below works, so click around. Choose Open in Side Chat to keep any session beside the page you are working on—see <a href="#side-chat">Side Chat</a>.',
       html: showcaseHTML(),
       mount(sec) {
         mountShowcase(sec);
@@ -1808,10 +1808,10 @@ export default {
           title: 'One list for your work, one page for every session',
           text: 'My work keeps your sessions, Workflow runs, discussions and reviews in one list, and you choose which kinds it shows. The Sessions page holds every session you can open, on every machine, under Active, All and Archived.',
           points: [
-            '<b>Reuse a launch setup.</b> In the 0.3 development app, choose your saved setup from Start as and review the session choices before sending.',
+            '<b>Reuse a Session preset.</b> Choose a saved Session preset from Start as and review the session choices before sending.',
             '<b>Lay out the Sessions page.</b> Add columns such as Branch, Pull request or Usage, and group by Sections and folders.',
-            '<b>File work in folders.</b> Create a Section for work across Projects. Nest folders under a Section or a Project and file sessions there from the list or composer.',
-            '<b>Bring in sessions from elsewhere.</b> External sessions shows what an agent ran outside Happier on each machine.',
+            '<b>File work in folders.</b> Create a Section for work across Projects, nest folders under a Section or Project, move sessions by drag or keyboard, archive a branch, or delete a folder and promote its children.',
+            '<b>Bring in sessions from elsewhere.</b> External sessions shows what an agent ran outside Happier on each machine, and Direct sessions start in external mode from the beginning.',
             '<b>Select several.</b> Archive, move or mark read in one go; Shift-click for a range.',
           ],
           pic: {
@@ -1843,7 +1843,8 @@ export default {
         { icon: 'plan', href: '/features/agents#orchestrate', title: 'Orchestrator sessions', text: 'One session plans the work, runs workers in their own worktrees and asks you only what matters.' },
         { icon: 'lock', href: '/features/agents#session-tools', title: 'Permission modes', text: 'Read-only, Default, Auto or YOLO per session, plus Plan mode and an AI approval reviewer.' },
         { icon: 'bell', href: '/features/agents#attention-routing', title: 'Needs you and the Inbox', text: 'Questions and approvals collect in one place; answer from your desk, notch or phone.' },
-        { icon: 'clock', href: '/features/agents#undo', title: 'Checkpoints and rollback', text: 'Roll code back to any turn, rewind a Claude turn, or discard one hunk.' },
+        { icon: 'clock', href: '/features/agents#undo', title: 'Rewind and rollback', text: 'Rewind to any earlier turn from the app or MCP, roll code back, or discard one hunk.' },
+        { icon: 'machines', href: '/features/machines#vitals', title: 'Session Resources', text: 'Inspect per-session CPU, memory, processes and ports, end a process, and sort sessions by CPU or memory.' },
         { icon: 'chat', href: '/features/agents#session-tools', title: 'Compose to many sessions', text: 'Send one message or settings change to many sessions and retry the ones that failed.' },
         { icon: 'apps', href: '/features/boards', title: 'Session Board and Companion', text: 'Charts, notes and live widgets the agent posts, pinned beside the chat.' },
         { icon: 'team', href: '/features/teams', title: 'Share a live session', text: 'Can view, Can steer or Admin for teammates, and read-only links for anyone.' },
@@ -1861,15 +1862,19 @@ export default {
       items: [
         [
           'Can I start a session in Codex Cloud?',
-          'In 0.3 development, use a GitHub.com checkout or enter a saved Codex environment ID. Choose a connected machine with a current Codex CLI and eligible ChatGPT sign-in. Codex hosts the workspace while Happier streams the conversation and sends your follow-ups to the same thread.',
+          'Use a GitHub.com checkout or enter a saved Codex environment ID. Choose a connected machine with a current Codex CLI and eligible ChatGPT sign-in. Codex hosts the workspace while Happier streams the conversation and sends your follow-ups to the same thread.',
         ],
         [
           'What happens if I send a message while the agent is busy?',
-          'By default it steers: the agent reads it right away and keeps working. You can switch to Queue, which holds the message in Pending until the turn ends, or Interrupt, which stops the turn and sends. Change the default under Settings → Session → Composer and sending, or long-press Send for one message.',
+          'By default, your message adds to the active turn when the agent supports it, or waits in Pending until the turn ends. Switch to Wait for turn to hold messages until the turn finishes, or choose Stop and send to interrupt the turn and send right away. The same preference applies when steering eligible background Runs. Change the default under Settings → Session → Composer and sending, or long-press Send for one message.',
+        ],
+        [
+          'What is the difference between Reject and Stop?',
+          'Reject refuses only that specific tool request and lets the agent decide what it can still do. Use Stop when you want to end the turn.',
         ],
         [
           'Can I answer an earlier message with a reaction?',
-          'In 0.3 development, when your Home enables Session reactions, add a reaction to an earlier message. If you can send to the session, the agent receives your emoji and a quote from the message after its current turn. With view-only access, the reaction stays on the transcript.',
+          'When your Home enables Session reactions, add a reaction to an earlier message. If you can send to the session, the agent receives your emoji and a quote from the message after its current turn. With view-only access, the reaction stays on the transcript.',
         ],
         [
           'Can I change queued messages before they run?',
@@ -1885,7 +1890,7 @@ export default {
         ],
         [
           'What is /btw?',
-          'A side question. Type /btw and your question while the agent works: the answer appears in a small panel above the composer, the main turn keeps running, and nothing is added to the main chat or the queue. Tuck it into a chip, add the answer to your next message, or press Continue as side chat to keep talking to it. Choose who answers under Settings → Sessions → Resume and handoff (Side questions).',
+          'A side question. Type /btw and your question while the agent works: the answer appears in a small panel above the composer, the main turn keeps running, and nothing is added to the main chat or the queue. Tuck it into a chip, add the answer to your next message, or press Continue as side chat to keep talking to it. Read-only recipients of a shared session can also ask side questions with their own AI account without writing back into the main thread. Choose who answers under Settings → Sessions → Resume and handoff (Side questions).',
         ],
         [
           'Can I move a running session to another machine?',
@@ -1893,7 +1898,7 @@ export default {
         ],
         [
           'Can I start a session in Cursor Cloud?',
-          'In 0.3 development builds, select Cursor and a paired Machine, then choose In Cursor Cloud. With a Cursor API key and a saved environment, you can pick an available Cloud model, send your first message, and continue the same Cursor Agent from the session.',
+          'Select Cursor and choose In Cursor Cloud—no paired computer is required. With a Cursor API key and a saved environment, pick an available Cloud model, send your first message, and continue the same Cursor Agent from the session. Encrypted Accounts can choose an online computer of their own first, or consent once per connected account to run through the Home.',
         ],
         [
           'Can another agent take over the same session?',
@@ -1909,7 +1914,7 @@ export default {
         ],
         [
           'Can I open sessions I started outside Happier?',
-          'Yes. Open External sessions, choose the machine that ran them and read any session there. When you want to keep working, import it, take it over or continue it in a new session. Browsing never starts an agent or changes its setup.',
+          'Yes. Open External sessions, choose the machine that ran them and read any session there—browsing never starts an agent or changes its setup. Continue a session in external mode without importing, take it over, or start a new Direct session in external mode from the beginning. Your Home keeps a transcript copy for sync across devices, with an option to delete that copy on upgrade.',
         ],
         [
           'Do my pins and colors sync between devices?',
@@ -1917,7 +1922,7 @@ export default {
         ],
         [
           'Can I hide noisy tool calls?',
-          'Yes. In 0.3 development, open the session menu and set Tool calls to Hidden. Use Show steps on a message to inspect the turn. Approvals and questions stay visible.',
+          'Yes. Open the session menu and set Tool calls to Hidden. Use Show steps on a message to inspect the turn. Approvals and questions stay visible.',
         ],
         [
           'Can a session show diagrams and charts?',
