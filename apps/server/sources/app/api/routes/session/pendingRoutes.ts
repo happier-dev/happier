@@ -100,6 +100,7 @@ function toPendingJson(row: PendingMessageRow) {
     return {
         localId: row.localId,
         ...(row.hostFollowInput ? { hostFollowInput: row.hostFollowInput } : {}),
+        ...(row.startAskedByOwner ? { startAskedByOwner: true } : {}),
         ...(row.sentWithLimitedAccess ? { sentWithLimitedAccess: true } : {}),
         ...(row.recipient ? { recipient: row.recipient } : {}),
         ...(typeof row.messageRole === "string" ? { messageRole: row.messageRole } : {}),

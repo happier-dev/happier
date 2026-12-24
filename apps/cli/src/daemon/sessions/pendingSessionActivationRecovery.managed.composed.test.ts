@@ -100,6 +100,8 @@ describe('managed Pending rearm through Home and daemon reconnect', () => {
     { name: 'keeps a released App message waiting when its own start has already moved the Session to the new metadata layout', source: 'starting' },
     { name: 'holds a released App message when the local Codex transcript folder differs', source: 'other-folder' },
     { name: 'wakes an encrypted managed Session from a named guest editor message with the owner launch policy', source: 'guest' },
+    { name: 'wakes an idle-stopped encrypted Session on its owner\'s own computer from a named guest editor message', source: 'own-computer-guest' },
+    { name: 'leaves a Session its owner stopped alone for a named guest editor message', source: 'own-computer-guest-stopped' },
     { name: 'holds an encrypted managed guest message when the sealed share has no matching recipient', source: 'unnamed-guest' },
     { name: 'holds a message under an own key when the owner metadata does not name the Session', source: 'unnamed' },
     { name: 'wakes from the sender Account proof when the owner metadata does not name the Session', source: 'unnamed-proof' },
@@ -138,7 +140,8 @@ describe('managed Pending rearm through Home and daemon reconnect', () => {
       const authoringEncryption = source === 'historical' ? oldEncryption : encryption;
       const guestEncryption = { type: 'legacy' as const, secret: getRandomBytes(32) };
       const guestContentPublicKey = tweetnacl.box.keyPair.fromSecretKey(resolveAccountContentSecretKey(guestEncryption)).publicKey;
-      const guest = source === 'guest' || source === 'unnamed-guest' ? await db.account.create({ data: {
+      const ownComputerGuest = source === 'own-computer-guest' || source === 'own-computer-guest-stopped';
+      const guest = source === 'guest' || source === 'unnamed-guest' || ownComputerGuest ? await db.account.create({ data: {
         ...createSignedAccountContentBinding(guestContentPublicKey, tweetnacl.sign.keyPair.fromSeed(guestEncryption.secret)),
         encryptionMode: 'e2ee',
       } }) : null;
@@ -167,7 +170,7 @@ describe('managed Pending rearm through Home and daemon reconnect', () => {
           installationId: identity.installationId, installation: { publicKey: decodeBase64(identity.publicKey, 'base64url'),
             secretKey: decodeBase64(identity.privateKey, 'base64url') }, currentRecipient: rotated.currentRecipient }),
       } });
-      const managed = guest ? await db.managedMachine.create({ data: {
+      const managed = guest && !ownComputerGuest ? await db.managedMachine.create({ data: {
         homeId, custodianAccountId: owner.id, controllerMachineId: machineId, controllerInstallationId: identity.installationId,
         enrolledMachineId: machineId, admittedActionRequestId: randomUUID(), admittedInput: {}, allocation: 'bound', creationState: 'active',
         launch: { provider: { pluginId: 'fixture.compute', localId: 'vm' }, schemaVersion: 1, name: 'Own machine', choices: {} },
@@ -209,11 +212,13 @@ describe('managed Pending rearm through Home and daemon reconnect', () => {
         : source === 'other-session' ? { ...migrated.ownerMetadata, sessionId: randomUUID() }
         : { v: 1, sessionId, workspace: { machineId, path: directory, ...(creation ? {} : { flavor: 'codex' }) },
           ...(creation ? { system: { sessionCreationCorrespondenceV1: creation } } : { nativeSession }),
-          ...(guest ? { runtime: { permissionMode: 'read-only' as const, permissionModeUpdatedAt: 5 } } : {}) };
+          ...(source === 'own-computer-guest-stopped' ? { runtime: { permissionMode: 'read-only' as const, permissionModeUpdatedAt: 5,
+            sessionExplicitStopV1: { v: 1 as const, cause: 'explicit_stop' as const, requestId: 'own-stop', requestedAtMs: 6 } } } : {}),
+          ...(guest && source !== 'own-computer-guest-stopped' ? { runtime: { permissionMode: 'read-only' as const, permissionModeUpdatedAt: 5 } } : {}) };
       const sharedView = projectSessionSharedMetadataV1({ metadata: { flavor: agentId,
-        ...(source === 'away' || source === 'queue-only' ? {
+        ...(source === 'away' || source === 'queue-only' || ownComputerGuest ? {
           sessionGuardStateV1: { v: 1, kind: 'stopped', at: 5, rule: 'idle_sessions', idleMs: 900_000 } } : {}),
-        ...(source === 'guest' && guest ? { teamShareStatementV1: { v: 1, teamIds: [], accountIds: [guest.id] } } : {}) } });
+        ...((source === 'guest' || ownComputerGuest) && guest ? { teamShareStatementV1: { v: 1, teamIds: [], accountIds: [guest.id] } } : {}) } });
       const openedView = layout0 ? released02Metadata
         : projectSessionOwnerCompatibilityViewV1({ sharedMetadata: sharedView, ownerMetadata: ownerView });
       const sealOwnerView = (view: SessionOwnerMetadataV1) => sealSessionOwnerMetadataEnvelopeV1({
@@ -380,6 +385,20 @@ describe('managed Pending rearm through Home and daemon reconnect', () => {
       } else if (source === 'queue-only') {
         expect(outcomes).toEqual([]);
         expect(spawn).not.toHaveBeenCalled();
+      } else if (source === 'own-computer-guest-stopped') {
+        expect(spawn).not.toHaveBeenCalled();
+        expect(outcomes.splice(0)).toEqual([{ status: 'not-needed', reason: 'held' }]);
+        expect(await db.sessionPendingMessage.findUniqueOrThrow({ where: { sessionId_localId: { sessionId, localId } } }))
+          .toMatchObject({ status: 'queued', deliveryState: null, content: pending.content });
+        const readStart = async () => (await db.session.findUniqueOrThrow({ where: { id: sessionId } })).pendingActivationStatus;
+        expect(await readStart()).toBeNull();
+        // Its owner asks for the start of this message, as "Send when online" does: that ends their Stop.
+        const response = await app.inject({ method: 'PATCH', url: `/v2/sessions/${sessionId}/pending/${localId}/action`,
+          headers: { authorization: `Bearer ${daemonToken}` }, payload: { requestedAction, resumeWhenAvailable: true } });
+        expect(response.statusCode, response.body).toBe(200);
+        expect(await readStart()).toBe('waiting');
+        await runWithServerHttpBaseUrl(serverUrl, () => recovery.recoverAfterConnect());
+        expect(outcomes).toEqual([{ status: 'activated' }]);
       } else if (source !== 'unreadable' && source !== 'other-folder' && source !== 'unnamed-guest'
         && source !== 'swapped-key' && source !== 'other-session' && source !== 'unnamed' && source !== 'plain-text'
         && source !== 'plain-folder' && source !== 'plain-mode' && source !== 'plain-unproved' && source !== 'own-key-layout-0' && !pressed) {

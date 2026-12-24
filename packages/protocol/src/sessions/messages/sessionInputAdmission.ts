@@ -1119,6 +1119,8 @@ export const SessionInputAdmissionReceiptV1Schema = lazyZodSchema(() => z.discri
     sessionRelationship: z.enum(['owner', 'sharedEditor', 'sharedAdmin']),
     /** Home authenticated a present person for this Pending input. */
     verifiedPresentUser: z.optional(z.literal(true)),
+    /** Home's own fact: the Session's owner asked for the start this guest's input waits for, as for an input of their own. */
+    startAskedByOwner: z.optional(z.literal(true)),
     admittedTarget: z.optional(SessionInputMachineTargetV1Schema),
   }),
   z.strictObject({

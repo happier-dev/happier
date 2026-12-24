@@ -205,19 +205,26 @@ describe('resolvePendingActivationBanner', () => {
         const guest = { authorization: null, activeAt: 100, active: false, machineReachable: true, canWrite: true,
             canStart: false, pendingMessages: rows };
 
-        it('says the message waits for the owner and offers no start, whether the computer is on or off', () => {
-            for (const machineReachable of [true, false, null]) for (const authorization of [null, failed]) {
+        it('says that the message waits for the owner and offers no start', () => {
+            for (const machineReachable of [true, null]) for (const authorization of [null, failed]) {
                 expect(resolvePendingActivationBanner({ ...guest, machineReachable, authorization })).toEqual({
                     kind: 'waiting_for_owner', row: rows[0], primaryAction: null, secondaryAction: null, settingsAction: 'settings' });
             }
         });
 
         it('says what really happens once a start is on its way', () => {
-            expect(resolvePendingActivationBanner({ ...guest, authorization: waiting })).toMatchObject({ kind: 'waiting', primaryAction: null });
+            expect(resolvePendingActivationBanner({ ...guest, authorization: waiting })).toMatchObject({ kind: 'waking', primaryAction: null });
+            // Without a share of the computer they neither know its name nor whether it is on.
+            expect(resolvePendingActivationBanner({ ...guest, machineReachable: null, authorization: waiting })).toMatchObject({ kind: 'waiting', primaryAction: null });
             expect(resolvePendingActivationBanner({ ...guest, resumingAt: 300 })).toBeNull();
             expect(resolvePendingActivationBanner({ ...guest, active: true })).toBeNull();
             expect(resolvePendingActivationBanner({ ...guest, active: true, machineReachable: false }))
                 .toMatchObject({ kind: 'queued_offline', primaryAction: null });
+        });
+
+        it('says that the computer is offline, and offers no start', () => {
+            for (const authorization of [null, failed]) expect(resolvePendingActivationBanner({ ...guest, machineReachable: false, authorization }))
+                .toEqual({ kind: 'queued_offline', row: rows[0], primaryAction: null, secondaryAction: null, settingsAction: 'settings' });
         });
 
         it('leaves a cloud computer the message wakes to its own stages, without Retry or Resume', () => {

@@ -2611,12 +2611,16 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
             await waitForSubmittedDraft(screen);
             expect(modalMockState.current?.spies.alert.mock.calls).toEqual([]);
             expect(pendingWrites()).toHaveLength(1);
+            expect(pendingWrites()[0]?.body.resumeWhenAvailable).toBeUndefined();
             expect(readComposerText(findAgentInput(screen))).toBe('');
             expect(resumeCalls()).toHaveLength(0);
         } finally { await screen.unmount(); }
     });
 
-    it('lets an Edit recipient write to a stopped Session, whose message waits in its queue', async () => {
+    it.each([
+        { policy: 'online_only', asks: true }, { policy: 'when_available', asks: true }, { policy: 'manual', asks: false },
+    ] as const)('lets an Edit recipient write to a stopped Session, and asks its computer for a start ($policy: $asks)', async ({ policy, asks }) => {
+        storage.setState({ settings: { ...storage.getState().settings, sessionInactiveResumePolicy: policy } });
         updateSession({ access: createSessionAccessFixture('edit'), accessLevel: 'edit', owner: 'alice', ownerMetadataView: null });
         const screen = await renderSessionView();
         try {
@@ -2628,6 +2632,9 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
             await waitForSubmittedDraft(screen);
             expect(modalMockState.current?.spies.alert.mock.calls).toEqual([]);
             expect(pendingWrites()).toHaveLength(1);
+            // The Home and the computer decide whether it may start; only the owner's own App starts one directly.
+            expect(pendingWrites()[0]?.body.resumeWhenAvailable).toBe(asks);
+            expect(resumeCalls()).toHaveLength(0);
             expect(readComposerText(findAgentInput(screen))).toBe('');
         } finally { await screen.unmount(); }
     });

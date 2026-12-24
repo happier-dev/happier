@@ -290,7 +290,7 @@ In unreleased 0.3 development builds, when the agent works for a collaborator it
 
 What a collaborator writes stays in the conversation, and the agent may act on it later when it works for you. When the agent works for you, it can read your other sessions, and everyone who can open this session can read its answer. When it works for a collaborator, it can't. Share **Can steer** only with people you trust.
 
-A message sent to a closed session waits until the session owner resumes it, and Happier tells the sender so. A session in the cloud can wake for the message instead.
+In unreleased 0.3 development builds, when Happier closed an idle session to save memory, a message from someone with **Can steer** or **Admin** starts it again, as long as the computer is online. If the owner stopped the session, the computer is offline, or the message came through a public link, the message waits until the owner resumes the session, and Happier tells the sender so. A session in the cloud can also wake its computer for the message, if its owner allows that.
 
 A message from someone else, or work it starts (a workflow, a background run or a scheduled wake), doesn't let the agent act directly in the session owner's open Happier app, including the browser the session uses there. The agent is told that only the owner can request it, and the owner can send that request themselves.
 

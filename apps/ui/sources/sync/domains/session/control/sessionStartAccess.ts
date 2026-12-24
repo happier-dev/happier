@@ -15,7 +15,8 @@ type SessionStartAccessFacts = Partial<
 /**
  * Whether this person may start or resume a closed Session: the Home's own rule, read by every place that
  * offers it. Its owner may, wherever it runs; a cloud Session on the Home starts for anyone who may send to
- * it. For everybody else a message waits until the owner resumes.
+ * it. For everybody else a message wakes a Session that Happier put to sleep, and otherwise waits until the
+ * owner resumes.
  */
 export function canStartSession(session: SessionStartAccessFacts): boolean {
     return hasSessionAgentInputAccess(session)

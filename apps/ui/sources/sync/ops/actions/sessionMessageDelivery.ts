@@ -183,9 +183,10 @@ export function createSessionMessageDelivery(params: Readonly<{
         && machineId !== null && (await readActionMachineAtHome(account, machineId, signal)).notFound;
       const pendingForHiddenMachine = hiddenByHome && args.requestedAction?.kind === 'enqueue';
       // A message to a Session that isn't running asks for its start; one that is only queued follows its sender's setting.
+      // A guest rarely sees the owner's computer, so the Home decides for them whether it answers.
       const asksForStart = pendingForManagedStart ? homeResume !== 'queue_only'
         : args.requestedAction?.kind === 'enqueue'
-        ? homeResume === 'when_available' || homeResume === 'while_reachable' && reachability === 'reachable'
+        ? homeResume === 'when_available' || homeResume === 'while_reachable' && (isRecipient || reachability === 'reachable')
         : target.stopped && args.requestedAction?.kind !== 'reset_start';
       // The Machine starts a stopped Session for any message it is handed, so one that is only queued isn't handed to it.
       const onlyQueued = homeResume === 'queue_only' && target.stopped;
@@ -285,7 +286,7 @@ export function createSessionMessageDelivery(params: Readonly<{
         // sleeps and for ordinary offline enqueue. Other immediate input keeps its Action route.
         if (takesFiles && machineId) return await waitWithFiles(machineId, asksForStart ? true : undefined);
         if (pendingWithoutSignIn) return await waitForLentStart(asksForStart ? true : undefined);
-        const waiting = await waitAtHome((pendingForManagedStart || pendingWhileOffline) && asksForStart ? true : undefined);
+        const waiting = await waitAtHome((isRecipient || pendingForManagedStart || pendingWhileOffline) && asksForStart ? true : undefined);
         const start = args.context.hostReviewedChild?.preparedChildren?.find(child => child.role === 'managed-wake');
         if (start && pendingForManagedStart && asksForStart && 'status' in waiting && waiting.status === 'accepted') {
           // The Home has the message. A start that fails here leaves it waiting, and the computer's page says why.

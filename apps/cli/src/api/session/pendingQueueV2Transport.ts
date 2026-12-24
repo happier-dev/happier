@@ -1016,7 +1016,8 @@ export async function listPendingQueueV2ResetStartDemands(params: Readonly<{
 export type PendingQueueV2ActivationEligibility = 'eligible' | 'claimed' | 'missing' | 'ineligible';
 
 type PendingActivationCandidate =
-    | Readonly<{ status: 'eligible'; authorAccountId: string | null; content: SessionMessageContent | null }>
+    | Readonly<{ status: 'eligible'; authorAccountId: string | null; content: SessionMessageContent | null;
+        requestedAction: PendingRequestedActionV1; /** The Session's owner asked for this start, whoever wrote the message. */ startAskedByOwner: boolean }>
     | Readonly<{ status: Exclude<PendingQueueV2ActivationEligibility, 'eligible'> }>;
 
 export async function readPendingQueueV2ActivationCandidateFromServer(params: {
@@ -1036,11 +1037,12 @@ export async function readPendingQueueV2ActivationCandidateFromServer(params: {
         const record = row as Record<string, unknown>;
         if (readPendingLocalId(record.localId) !== params.requestId) continue;
         const messageRole = SessionMessageRoleSchema.safeParse(record.messageRole);
-        normalizePendingRequestedActionV1(record.requestedAction);
+        const requestedAction = normalizePendingRequestedActionV1(record.requestedAction);
         const deliveryStatus = readPendingDeliveryStatusFromRecord(record);
         if (!messageRole.success || messageRole.data !== 'user') return { status: 'ineligible' };
         if (deliveryStatus.status === 'queued') {
-            return { status: 'eligible', authorAccountId: readNonBlankOpaqueIdentifier(record.authorAccountId),
+            return { status: 'eligible', authorAccountId: readNonBlankOpaqueIdentifier(record.authorAccountId), requestedAction,
+                startAskedByOwner: record.startAskedByOwner === true,
                 content: SessionMessageContentSchema.safeParse(record.content).data ?? null };
         }
         return { status: deliveryStatus.status === 'delivering' || deliveryStatus.status === 'external_handoff'

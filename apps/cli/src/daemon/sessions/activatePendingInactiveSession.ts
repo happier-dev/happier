@@ -5,7 +5,7 @@ import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
 import { startedWithoutAccountKey, type StoredCredentials } from '@/persistence';
 import { projectSessionWakeLaunchFromMetadata } from '@happier-dev/agents/session/controls/vendorResumePolicy';
 import { isExternalSessionTakeoverRequiredV1 } from '@happier-dev/protocol/sessions/external/linked-metadata';
-import { readPendingQueueV2ActivationEligibilityFromServer, readPendingQueueV2ActivationCandidateFromServer } from '@/api/session/pendingQueueV2Transport';
+import { readPendingQueueV2ActivationEligibilityFromServer, readPendingQueueV2ActivationCandidateFromServer, updatePendingQueueV2RequestedAction } from '@/api/session/pendingQueueV2Transport';
 import { readSessionAccessGrants, SessionAccessGrantEnvelopeHostError } from '@/api/sessionAccessGrantEnvelopeHost';
 import { SessionTeamShareStatementV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { reportPendingSessionActivationFailure } from '@/api/session/pendingActivationTransport';
@@ -27,7 +27,8 @@ import type { AdmittedRequesterSessionBootstrap } from '../sessionEncryption/req
 import { buildPendingSessionWakeBindingV1, type SessionInputMachineTargetV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import type { CurrentMachineExecutionOriginContext } from '@/api/machine/resolveCurrentMachineExecutionOriginContext';
 import { isSessionSpawnBrokerUnavailable, normalizeSpawnSessionErrorDetail, readSpawnSessionRefusalCode } from '@happier-dev/protocol/spawnSession';
-import { readSessionAutoResumeRefusalV1 } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
+import { SessionGuardStateV1StoredSchema } from '@happier-dev/protocol/machines/guard/sessionGuardStateV1';
+import { readSessionAutoResumeRefusalV1, resolveSessionAutoResumeAdmissionV1 } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
 import { readConnectedServiceUxDiagnosticFromError } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
 import type { SpawnFailureV1 } from '@happier-dev/protocol/machines/processes/spawnFailureV1';
 import type { RequesterWorkAttributionV1 } from '../lifecycle/requesterWorkAttribution';
@@ -241,9 +242,8 @@ async function activateAtAdmittedHome(params: PendingInactiveSessionActivationPa
     // and state. The exact message still has to open before authorizing a start.
     const requestedPending = { token: params.credentials.token, sessionId: params.sessionId, requestId: params.requestId };
     const ownEncrypted = !params.requester && mode === 'e2ee';
-    const pendingCandidate = ownEncrypted ? await readPendingQueueV2ActivationCandidateFromServer(requestedPending) : null;
-    const finalPendingStatus = pendingCandidate?.status ?? await readPendingQueueV2ActivationEligibilityFromServer(requestedPending);
-    if (finalPendingStatus !== 'eligible') {
+    const pendingCandidate = await readPendingQueueV2ActivationCandidateFromServer(requestedPending);
+    if (pendingCandidate.status !== 'eligible') {
       return { ok: false as const, reason: 'pending-resolved' as const };
     }
     const finalRawSession = await fetchSessionByIdCompat({
@@ -326,6 +326,17 @@ async function activateAtAdmittedHome(params: PendingInactiveSessionActivationPa
   if (isExternalSessionTakeoverRequiredV1(metadata)) {
     return await rejectTerminal('takeover-required');
   }
+  const ownerAccountId = finalAuthorization.admittedTarget?.accountId ?? readAccountIdFromToken(params.credentials.token);
+  const guestAccountId = pendingCandidate.authorAccountId !== ownerAccountId ? pendingCandidate.authorAccountId : null;
+  // The owner's message or press ends a Stop, a guest's message doesn't: it stays queued and asks for no start any more.
+  if (guestAccountId && !pendingCandidate.startAskedByOwner && !mayGuestMessageStartSession(metadata, finalAuthorization)) {
+    if (await params.isSessionStartedHere?.(params.sessionId)) return { status: 'not-needed', reason: 'already-running' };
+    if (!await isCurrent()) return { status: 'not-needed', reason: 'authorization-stale' };
+    await updatePendingQueueV2RequestedAction({ token: params.credentials.token, sessionId: params.sessionId, localId: params.requestId,
+      requestedAction: pendingCandidate.requestedAction, resumeWhenAvailable: false,
+      resolveAuthorizationHeaders: () => ({ Authorization: `Bearer ${params.credentials.token}` }) });
+    return { status: 'not-needed', reason: 'held' };
+  }
   let admittedPendingSessionAttach: SpawnSessionOptions['admittedPendingSessionAttach'];
   let nativeResume: OwnSessionLocalConversation | undefined;
   const owner = openedSession?.rawOwnerMetadata;
@@ -333,7 +344,7 @@ async function activateAtAdmittedHome(params: PendingInactiveSessionActivationPa
   if (ownEncrypted) {
     // Only the Session's own computer holds its local evidence, so only that computer may refuse the message.
     if ((metadata.machineId || birthMachineId) !== params.machineId) return { status: 'not-needed', reason: 'target-mismatch' };
-    if (!openedSession?.crypto || pendingCandidate?.status !== 'eligible' || !pendingCandidate.content) return await rejectUnproved();
+    if (!openedSession?.crypto || !pendingCandidate.content) return await rejectUnproved();
     const crypto = openedSession.crypto;
     let message: unknown;
     try {
@@ -343,8 +354,6 @@ async function activateAtAdmittedHome(params: PendingInactiveSessionActivationPa
       throw error;
     }
     const installedAccountId = readAccountIdFromToken(params.credentials.token);
-    const { authorAccountId } = pendingCandidate;
-    const guestAccountId = authorAccountId && authorAccountId !== installedAccountId ? authorAccountId : null;
     const evidence = await readOwnSessionWakeEvidence({
       credentials: params.credentials, sessionId: params.sessionId, rawSession: finalRawSession, opened: openedSession,
       accountEncryptionMode: activationMode,
@@ -432,6 +441,18 @@ async function activateAtAdmittedHome(params: PendingInactiveSessionActivationPa
   if (outcome.status !== 'rejected') return outcome;
   const { reason, spawnErrorCode, runtimeReason } = outcome.failureDetails;
   return await rejectTerminal(reason, outcome.failure, spawnErrorCode, runtimeReason);
+}
+
+/**
+ * Somebody the owner lets steer starts a Session only when nobody stopped it: Happier put it to sleep here, or its cloud
+ * computer woke for this message.
+ */
+function mayGuestMessageStartSession(metadata: Record<string, unknown>, authorization: PendingActivationAuthorizationV1): boolean {
+  if (resolveSessionAutoResumeAdmissionV1({ metadata, machineAvailable: true, authorityAvailable: true }) !== 'eligible') return false;
+  if (authorization.managedWakeTargetV1) return true;
+  const guard = SessionGuardStateV1StoredSchema.safeParse(metadata.sessionGuardStateV1).data;
+  // The stop's record settles after the runner is gone, so a requested one counts too.
+  return guard?.kind === 'stopped' || guard?.kind === 'requested';
 }
 
 type PendingActivationSpawnOutcome =

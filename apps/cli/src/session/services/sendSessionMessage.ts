@@ -1996,12 +1996,13 @@ export async function sendSessionMessage(
     intent: nextTurnNote || params.resumeInactiveSession === false ? 'next_turn' : 'wake',
     returnedAnswer: params.informationDelivery === 'returned_answer',
   }) : undefined;
-  // Home owns activation for shared Account Pending input.
-  const shouldResumeInactiveSession = !usesSharedAccountPending && executionRunRecipient === undefined
+  const messageStartsInactiveSession = executionRunRecipient === undefined
     && sessionTarget.rawSession.active !== true
     && params.resumeInactiveSession !== false
     && !heldExplicitSend
     && (receiverDelivery === undefined || receiverDelivery.disposition === 'wake');
+  // Home owns activation for shared Account Pending input: a guest's message only asks it for the start.
+  const shouldResumeInactiveSession = !usesSharedAccountPending && messageStartsInactiveSession;
   const authoredRequestedAction = resolveSessionUserMessageRequestedAction({
     ...(params.recovery || receiverControlled || heldExplicitSend ? { requestedAction: { v: 1, kind: 'enqueue' } as const }
       : params.requestedAction ? { requestedAction: params.requestedAction } : {}),
@@ -2010,7 +2011,7 @@ export async function sendSessionMessage(
     ? resolveSessionUserMessageRequestedAction({ deliveryIntent: 'runtime_bootstrap', requestedAction: authoredRequestedAction })
     : authoredRequestedAction;
   // A message that keeps its turn in the queue doesn't start the Session by its action, so it asks for the start itself.
-  const queuedMessageStartsSession = shouldResumeInactiveSession && !params.recovery && requestedAction.kind === 'enqueue';
+  const queuedMessageStartsSession = messageStartsInactiveSession && !params.recovery && requestedAction.kind === 'enqueue';
   const requestEqualityEvidenceV1 = requiresMachineAdmission && sessionTarget.mode === 'e2ee'
     ? {
         kind: 'e2eeTag' as const,

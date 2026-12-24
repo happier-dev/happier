@@ -47,6 +47,8 @@ export type PendingMessageRow = {
     hostFollowInput?: SessionFollowInputV1;
     autonomousExchangeRoot?: import('@happier-dev/protocol/sessions/messages/autonomousExchangeV1').AutonomousExchangeRootV1;
     activationHoldReason?: import('@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1').PendingActivationHoldReasonV1;
+    /** The Session's owner asked for the start this guest's message waits for: their computer then ends an older Stop for it. */
+    startAskedByOwner?: true;
     /** An Embed's visitor or a limited token sent this through the owner's Account, so `accountActor` isn't who wrote it. */
     sentWithLimitedAccess?: true;
     recipient?: { kind: "execution_run"; runId: string };
@@ -131,6 +133,7 @@ export function mapPendingMessageRow(row: PendingMessageRowRaw, accountActor: Se
         localId: row.localId,
         ...(failure ? { failure } : {}),
         ...(receipt?.admittedTarget && receipt.followDeliveryV1 ? { hostFollowInput: receipt.followDeliveryV1 } : {}),
+        ...(receipt?.issuer === 'authenticatedAccount' && receipt.startAskedByOwner ? { startAskedByOwner: true as const } : {}),
         ...(receipt?.sentByEmbedVisitor || receipt?.issuer === 'authenticatedAccount' && receipt.sessionRelationship === 'owner'
             && receipt.callerInputConstraints ? { sentWithLimitedAccess: true as const } : {}),
         ...(row.targetExecutionRunId == null ? {} : {

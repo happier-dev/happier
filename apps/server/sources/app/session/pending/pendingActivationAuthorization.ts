@@ -13,7 +13,7 @@ import { TransactionReplayRequiredError, type Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { acquireSessionAccountCursorLocksInTx } from '@/app/session/changeTracking/acquireSessionAccountCursorLocksInTx';
 import { getActivePrismaRuntime } from '@/storage/db';
-import { isEmbedVisitorStartRefusedInTx, publishManagedWakeChangeInTx, readManagedPendingActivationHoldReasonInTx, resolveManagedWakeTargetInTx } from '@/app/machines/managed/managedWake';
+import { isEmbedVisitorStartRefusedInTx, mayGuestMessageAskForStartInTx, publishManagedWakeChangeInTx, readManagedPendingActivationHoldReasonInTx, resolveManagedWakeTargetInTx } from '@/app/machines/managed/managedWake';
 import { projectManagedMachine } from '@/app/machines/managed/managedRows';
 import type { AccountChangePublication } from '@/app/changes/markAccountChanged';
 import { type InputStartSender, isCurrentSessionInputMachineTargetInTx, areCurrentSessionInputMachineTargetsInTx, readRetainedSessionMachineBinding, readStoredSessionInputAdmissionReceipt } from '@/app/session/messages/sessionInputAdmission';
@@ -391,16 +391,29 @@ export async function armPendingActivationAuthorizationInTx(params: Readonly<{
         && session.runtimeActivityState === 'unknown' && params.currentAccess.level === 'owner'
         && await readManagedPendingActivationHoldReasonInTx(params.tx, { actorAccountId,
             machineId: admittedTarget.machineId, homeId: admittedTarget.homeId, resumeRequested: false }) === undefined;
-    // Shared input can trigger the custodian's existing managed wake policy;
+    // Somebody the owner lets steer asks with their own message only. The owner's computer decides: it starts a Session
+    // that Happier put to sleep, not one that a person stopped.
+    const guestWake = resumeRequested && !managedTarget && admittedTarget !== undefined && !session.active
+        && params.currentAccess.level !== 'owner' && params.currentAccess.level !== 'view' && params.currentAccess.accountId !== session.accountId
+        && inputAdmissionReceipt.issuer === 'authenticatedAccount'
+        && inputAdmissionReceipt.actorAccountId === params.currentAccess.accountId
+        && await mayGuestMessageAskForStartInTx(params.tx, { ownerAccountId: session.accountId, machineId: admittedTarget.machineId });
+    // A start that is already on its way brings this message along; taking its place would cancel it.
+    if (guestWake && session.pendingActivationStatus === 'waiting' && session.pendingActivationRequestId !== params.requestId) return undefined;
+    // Any other shared input can trigger the custodian's existing managed wake policy;
     // it cannot acquire ordinary Session start authority or vendor control.
-    if ((params.currentAccess.level !== 'owner' || !resumeRequested) && !managedTarget && !runnerGone) return undefined;
+    if ((params.currentAccess.level !== 'owner' || !resumeRequested) && !managedTarget && !runnerGone && !guestWake) return undefined;
     if (inputAdmissionReceipt.issuer === 'authenticatedMachine' && !managedTarget && !admittedTarget) return undefined;
     if (priorTarget && managedTarget && priorTarget.managedId !== managedTarget.managedId) return undefined;
     const sender: InputStartSender = ownerAdmission.sentByEmbedVisitor && params.askedByOwner
         ? { sentByEmbedVisitor: true, embedVisitorMayStartComputer: 'any' } : ownerAdmission;
-    if (sender !== ownerAdmission) await params.tx.sessionPendingMessage.update({
+    // The owner's computer checks what stopped the Session before it starts it for a guest's message, unless the owner asks.
+    const guestReceipt = inputAdmissionReceipt.issuer === 'authenticatedAccount' && inputAdmissionReceipt.actorAccountId !== session.accountId
+        ? inputAdmissionReceipt : undefined;
+    const ownerAsks = params.askedByOwner === true ? true as const : undefined;
+    if (sender !== ownerAdmission || guestReceipt && guestReceipt.startAskedByOwner !== ownerAsks) await params.tx.sessionPendingMessage.update({
         where: { sessionId_localId: { sessionId: params.sessionId, localId: params.requestId } },
-        data: { inputAdmissionReceipt: { ...inputAdmissionReceipt, ...sender } }, select: { id: true } });
+        data: { inputAdmissionReceipt: { ...inputAdmissionReceipt, ...sender, ...(guestReceipt ? { startAskedByOwner: ownerAsks } : {}) } }, select: { id: true } });
     const startRefused = managedTarget !== undefined
         && await isEmbedVisitorStartRefusedInTx(params.tx, { actorAccountId, machineId: managedTarget.enrolledMachineId, sender });
     // A start that is already on its way brings this message along; taking its place would cancel it.

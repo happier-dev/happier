@@ -13,7 +13,7 @@ import {
 
 import {
   readPendingQueueV2ActivationCandidateFromServer, readPendingQueueV2ActivationEligibilityFromServer,
-  readPendingQueueV2MessageContentByLocalIdFromServer,
+  readPendingQueueV2MessageContentByLocalIdFromServer, updatePendingQueueV2RequestedAction,
 } from '@/api/session/pendingQueueV2Transport';
 import { reportPendingSessionActivationFailure } from '@/api/session/pendingActivationTransport';
 import { fetchSessionByIdCompat } from '@/session/transport/http/sessionsHttp';
@@ -48,6 +48,7 @@ vi.mock('@/api/session/pendingQueueV2Transport', () => ({
   readPendingQueueV2ActivationCandidateFromServer: vi.fn(),
   readPendingQueueV2ActivationEligibilityFromServer: vi.fn(),
   readPendingQueueV2MessageContentByLocalIdFromServer: vi.fn(),
+  updatePendingQueueV2RequestedAction: vi.fn(async () => ({ didUpdate: true })),
 }));
 vi.mock('@/api/session/pendingActivationTransport', () => ({
   reportPendingSessionActivationFailure: vi.fn(async () => ({ didFail: true })),
@@ -530,7 +531,7 @@ describe('activatePendingInactiveSession', () => {
     vi.mocked(readPendingQueueV2MessageContentByLocalIdFromServer).mockReset();
     vi.mocked(readPendingQueueV2ActivationCandidateFromServer).mockImplementation(async params => {
       const status = await readPendingQueueV2ActivationEligibilityFromServer(params);
-      return status === 'eligible' ? { status, authorAccountId: null,
+      return status === 'eligible' ? { status, authorAccountId: null, requestedAction: { v: 1, kind: 'send_now' }, startAskedByOwner: false,
         content: await readPendingQueueV2MessageContentByLocalIdFromServer({ ...params, localId: params.requestId }) ?? null } : { status };
     });
     vi.mocked(reportPendingSessionActivationFailure).mockClear();
@@ -984,6 +985,52 @@ describe('activatePendingInactiveSession', () => {
 
     expect(readPendingQueueV2ActivationEligibilityFromServer).not.toHaveBeenCalled();
     expect(spawnSessionForInternalResume).not.toHaveBeenCalled();
+  });
+
+  const asleep = { sessionGuardStateV1: { v: 1, kind: 'stopped', at: 5, rule: 'idle_sessions' } };
+  const memoryStop = { sessionGuardStateV1: { v: 1, kind: 'requested', at: 5, rule: 'memory_guard' } };
+  const personStop = { sessionExplicitStopV1: { v: 1, cause: 'explicit_stop', requestId: 'stop', requestedAtMs: 6 } };
+  const managerStop = { sessionExplicitStopV1: { v: 1, cause: 'explicit_stop', requestId: 'stop', requestedAtMs: 6, managerSessionId: 'manager' } };
+  const cloudWake = { managedWakeTargetV1: { homeId: 'home', managedId: 'guest', enrolledMachineId: 'machine-1', expectedIntentRevision: 1,
+    origin: { kind: 'session-input' as const, session: { homeId: 'home', sessionId: 'session-1' }, pendingRequestId: 'pending-after-ui-death', requestedAt: 10 },
+    reason: 'admitted-work' as const } };
+  it.each([
+    { given: 'a Session put to sleep after idling', author: 'guest', metadata: asleep, starts: true },
+    { given: 'a Session stopped to free memory', author: 'guest', metadata: memoryStop, starts: true },
+    { given: 'a Session its person stopped', author: 'guest', metadata: personStop, starts: false },
+    { given: 'a Session its person stopped after it fell asleep', author: 'guest', metadata: { ...asleep, ...personStop }, starts: false },
+    { given: 'a Session its managing Session stopped', author: 'guest', metadata: managerStop, starts: false },
+    { given: 'a Session that ended by itself', author: 'guest', metadata: {}, starts: false },
+    { given: 'a cloud computer that woke for the message', author: 'guest', metadata: {}, wake: cloudWake, starts: true },
+    { given: 'a cloud computer whose Session its person stopped', author: 'guest', metadata: personStop, wake: cloudWake, starts: false },
+    { given: 'a Session its person stopped, as its owner asked', author: 'guest', askedByOwner: true, metadata: personStop, starts: true },
+    { given: 'a Session its person stopped', author: 'owner', metadata: personStop, starts: true },
+    { given: 'a Session that ended by itself', author: 'owner', metadata: {}, starts: true },
+  ])('starts $given for a message of the $author: $starts', async ({ author, metadata, wake, starts, askedByOwner }) => {
+    const session = createSession(false);
+    vi.mocked(fetchSessionByIdCompat).mockResolvedValue({ ...session,
+      metadata: JSON.stringify({ ...JSON.parse(session.metadata), ...metadata }),
+      pendingActivationAuthorization: { ...session.pendingActivationAuthorization, ...wake, admittedTarget: { homeId: 'home', accountId: 'owner',
+        sessionId: 'session-1', machineId: 'machine-1', installationId: 'installation' } } });
+    vi.mocked(readPendingQueueV2ActivationEligibilityFromServer).mockResolvedValue('eligible');
+    vi.mocked(readPendingQueueV2ActivationCandidateFromServer).mockResolvedValue({ status: 'eligible', authorAccountId: author, content: null,
+      requestedAction: { v: 1, kind: 'enqueue' }, startAskedByOwner: askedByOwner === true });
+    const spawnSessionForInternalResume = vi.fn(async (): Promise<SpawnSessionResult> => ({ type: 'success', sessionId: 'session-1' }));
+    const activation = { credentials: tokenOnlyCredentials, machineId: 'machine-1', sessionId: 'session-1',
+      requestId: 'pending-after-ui-death', pendingVersion: 9, spawnSessionForInternalResume };
+    const result = await activatePendingInactiveSession(activation);
+    expect(spawnSessionForInternalResume).toHaveBeenCalledTimes(starts ? 1 : 0);
+    if (starts) return expect(result).toEqual({ status: 'activated' });
+    // The message stays queued for the owner, and nothing failed.
+    expect(result).toEqual({ status: 'not-needed', reason: 'held' });
+    expect(updatePendingQueueV2RequestedAction).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'session-1',
+      localId: 'pending-after-ui-death', requestedAction: { v: 1, kind: 'enqueue' }, resumeWhenAvailable: false }));
+    // Its owner resumed it meanwhile: the running Session takes the message.
+    vi.mocked(updatePendingQueueV2RequestedAction).mockClear();
+    expect(await activatePendingInactiveSession({ ...activation, isSessionStartedHere: async () => true }))
+      .toEqual({ status: 'not-needed', reason: 'already-running' });
+    expect(updatePendingQueueV2RequestedAction).not.toHaveBeenCalled();
+    expect(reportPendingSessionActivationFailure).not.toHaveBeenCalled();
   });
 
   it('reports deterministic ineligibility through the exact failure CAS', async () => {

@@ -6,7 +6,7 @@ import type { ManagedWakeProjection } from '@/sync/domains/pending/managedWakePr
 
 export type PendingActivationBannerPresentation = Readonly<{
     kind: 'waiting_offline' | 'waiting' | 'waking' | 'failed' | 'queued' | 'queued_offline' | 'held' | 'held_offline'
-        /** The viewer may write but not start this Session: the message waits until its owner resumes it. */
+        /** The viewer may write but not start this Session, and no start is on its way: the message waits until its owner resumes it. */
         | 'waiting_for_owner';
     row: PendingMessage | null;
     primaryAction: 'retry' | 'resume' | 'process_when_online' | null;
@@ -114,7 +114,7 @@ export function resolvePendingActivationBanner(input: Readonly<{
         ? input.authorization
         : null;
     if (!canStart && !input.active && rows.length > 0 && authorization?.status !== 'waiting') return {
-        kind: 'waiting_for_owner', row: rows[0], primaryAction: null, secondaryAction: null, settingsAction: 'settings',
+        kind: input.machineReachable === false ? 'queued_offline' : 'waiting_for_owner', row: rows[0], primaryAction: null, secondaryAction: null, settingsAction: 'settings',
     };
     if (authorization) {
         const row = rows.find((candidate) => candidate.localId === authorization.requestId) ?? null;
@@ -130,7 +130,8 @@ export function resolvePendingActivationBanner(input: Readonly<{
             };
         }
         return {
-            kind: input.machineReachable === false ? 'waiting_offline' : 'waiting',
+            // A guest's message wakes the owner's computer; they read its name only where they see it.
+            kind: input.machineReachable === false ? 'waiting_offline' : !canStart && input.machineReachable ? 'waking' : 'waiting',
             row,
             primaryAction: null,
             secondaryAction: row ? 'keep_queued' : null,

@@ -119,6 +119,17 @@ async function isManagedWakeGuestReachableInTx(tx: Tx, machineId: string): Promi
     return guest !== null && isMachineReachableV1({ machine: serializeMachinePresence(guest) });
 }
 
+/**
+ * Whether a message from somebody the owner lets steer may ask this computer for a start: it is the owner's own and answers
+ * now. A cloud computer does so only while its owner lets messages start it.
+ */
+export async function mayGuestMessageAskForStartInTx(tx: Tx, input: Readonly<{ ownerAccountId: string; machineId: string }>): Promise<boolean> {
+    const machine = await tx.machine.findUnique({ where: { id: input.machineId },
+        select: { accountId: true, active: true, lastActiveAt: true, managedResource: { select: { wakeOnAcceptedMessage: true } } } });
+    return machine?.accountId === input.ownerAccountId && isMachineReachableV1({ machine: serializeMachinePresence(machine) })
+        && machine.managedResource?.wakeOnAcceptedMessage !== false;
+}
+
 /** One original finite root may disclose custody only to its current installed controller. */
 export async function readCurrentManagedFiniteWakeCustodyInTx(tx: Tx, input: Readonly<{
     actionOrigin: ExternalActionExecutionAuthorizationV1;

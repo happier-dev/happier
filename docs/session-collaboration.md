@@ -1975,8 +1975,10 @@ Resume action for an inactive, natively resumable Session when its Machine is
 reachable and the viewer may start it, even with no Pending rows. Whether they
 may is decided once by `canStartSession` (`apps/ui/sources/sync/domains/session/control/sessionStartAccess.ts`),
 the App's copy of the Home rule: the Session's owner, wherever it runs, or anyone
-who may send to a cloud Session on the Home. Anybody else is told that the
-message waits until its owner resumes the Session. It
+who may send to a cloud Session on the Home. Anybody else has no Resume action.
+Their message itself can start a Session that Happier stopped after idling
+([Pending delivery](pending-delivery.md), **A guest's message**); otherwise they
+are told that it waits until its owner resumes the Session. The control
 does not substitute Ask Happier merely because the queue is empty. Rendering
 that action does not clear a person Stop or start work; the explicit click uses
 the ordinary present-user Session resume owner. Higher-priority queue, guard,

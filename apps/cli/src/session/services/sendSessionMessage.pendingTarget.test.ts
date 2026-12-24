@@ -170,6 +170,42 @@ describe('ordinary Session Send selected pending target', () => {
     }
   });
 
+  it.each([
+    { given: 'a stopped Session', active: false, resumeInactiveSession: undefined, asks: true },
+    { given: 'a stopped Session it should not start', active: false, resumeInactiveSession: false, asks: undefined },
+    { given: 'a running Session', active: true, resumeInactiveSession: undefined, asks: undefined },
+  ])('asks the Home for the start of somebody else\u2019s Session with a message to $given: $asks', async ({ active, resumeInactiveSession, asks }) => {
+    const app = fastify();
+    const sessionId = 'c123456789012345678901237';
+    const origin = 'http://guest-start.test';
+    const sent: Array<{ requestedAction: unknown; resumeWhenAvailable?: boolean }> = [];
+    app.get('/v1/account/encryption/currentness', async () => ({ mode: 'plain', version: 1,
+      signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 }));
+    app.get('/v2/account/settings', async () => ({ version: 1, content: { t: 'plain', v: {} } }));
+    app.get(`/v2/sessions/${sessionId}`, async () => ({ session: createSessionRecordFixture({
+      id: sessionId, active, encryptionMode: 'plain', dataEncryptionKey: null, share: { accessLevel: 'edit', canApprovePermissions: false },
+      metadata: JSON.stringify({ flavor: 'codex' }) }) }));
+    app.post(`/v2/sessions/${sessionId}/pending`, async request => {
+      const body = request.body as { localId?: string; requestedAction: unknown; resumeWhenAvailable?: boolean };
+      sent.push(body);
+      return { didWrite: true, pending: { localId: body.localId }, requestedAction: body.requestedAction };
+    });
+    await app.ready();
+    const restore = installAxiosFastifyAdapter({ app, origin });
+    try {
+      const result = await runWithServerHttpBaseUrl(origin, () => sendSessionMessage({
+        credentials: { token: `x.${Buffer.from(JSON.stringify({ sub: 'bob' })).toString('base64url')}.y`, encryption: null },
+        idOrPrefix: sessionId, message: 'Go on', explicitMessageSend: true, inputAdmission: buildTrustedHostSessionInputAdmissionV1('cli'), executionAuthority: 'present_user', wait: false, timeoutMs: 1000,
+        requestedAction: { v: 1, kind: 'enqueue' }, ...(resumeInactiveSession === undefined ? {} : { resumeInactiveSession }) }));
+      expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
+      expect(sent).toEqual([expect.objectContaining({ requestedAction: { v: 1, kind: 'enqueue' } })]);
+      expect(sent[0]!.resumeWhenAvailable).toBe(asks);
+    } finally {
+      restore();
+      await app.close();
+    }
+  });
+
   it('brings no commit name that its person has removed, though this computer still has saved Settings with it', async () => {
     const app = fastify();
     const sessionId = 'c123456789012345678901236';
