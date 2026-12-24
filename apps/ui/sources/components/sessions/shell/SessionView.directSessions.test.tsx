@@ -6919,6 +6919,27 @@ describe('SessionView (direct sessions)', () => {
     expect(findProviderBindingLine(screen)).toBeNull();
   });
 
+  it('names the armed model, not its unchanged source, once the vendor changed the running model itself', async () => {
+    const native = (modelId: string) => ({
+      agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: null, modelId,
+    });
+    // The vendor's own change withdraws the applied proof; only the published model says what runs.
+    storageState.sessions.s1 = {
+      ...storageState.sessions.s1,
+      activeAt: 1_000_000,
+      metadata: {
+        ...storageState.sessions.s1.metadata,
+        modelSelectionIntentV1: { v: 1, updatedAt: 11, selection: native('native-next') },
+        sessionModelsV1: {
+          v: 1, agentId: 'codex', updatedAt: 12, currentModelId: 'native-old',
+          availableModels: [{ id: 'native-old', name: 'Native old' }, { id: 'native-next', name: 'Native next' }],
+        },
+      },
+    };
+    const screen = await renderSessionViewAndSettle();
+    expect(findAgentInput(screen).props.armedRouteContinuation).toEqual({ modelLabel: 'Native next' });
+  });
+
   it('projects a matching exact runner witness as running active model truth after remount', async () => {
     const runtimeState = buildSessionRunnerRuntimeStatus({
       sessionId: 's1',
@@ -7109,7 +7130,7 @@ describe('SessionView (direct sessions)', () => {
     });
   });
 
-  it('keeps the arm when only fallback current-model metadata matches the proposal', async () => {
+  it('holds no arm when the published model already is the chosen one, before any applied proof', async () => {
     storageState.sessions.s1 = {
       ...storageState.sessions.s1,
       metadata: {

@@ -364,9 +364,7 @@ vi.mock('@/text', async () => {
             if (key === 'connectedServices.authChip.connectedCountLabel') {
                 return `Auth: ${String(params?.count ?? '')}`;
             }
-            if (key === 'connectedServices.authChip.nativeLabel') {
-                return 'Native';
-            }
+            if (key === 'connectedServices.purposeTargets.ownSignIn') return `${String(params?.agent)}’s own sign-in`;
             if (key === 'connectedServices.authSwitch.status.restarting') {
                 return 'Restarting session';
             }
@@ -862,6 +860,24 @@ describe('useSessionConnectedServicesAuthSwitch', () => {
         } finally { await hook.unmount(); }
     });
 
+    it.each([
+        ['a real return to the own sign-in', 'pc_router', 'Claude’s own sign-in'],
+        ['a model change within the own sign-in', null, null],
+    ] as const)('names the armed source for %s', async (_case, runningConnectionId, expected) => {
+        const agentTargetKey = 'agent:happier.agent.claude/claude';
+        const hook = await renderHook(() => useSessionConnectedServicesAuthSwitch({
+            readRoutingOptions: async () => [],
+            applyBinding: setSessionConnectedServiceAuthBindingMock,
+            sessionId: 'session-armed-source', agentId: 'claude', agentTitle: 'Claude', machineId: 'machine-1', serverId: 'server-1',
+            connectedAccounts: [], sessionMetadata: {},
+            settings: { connectedServicesDefaultProfileByServiceId: {} }, switchingDisabledReason: null,
+            route: { phase: 'running', transitionPending: true, appliedSelection: null,
+                selection: { agentTargetKey, providerConnectionId: null, modelId: 'sonnet' },
+                reportedSelection: { agentTargetKey, providerConnectionId: runningConnectionId, modelId: 'opus' } },
+        }));
+        expect(hook.getCurrent().armedRouteSourceLabel).toBe(expected);
+    });
+
     it('retains the auth chip when the Account profile republishes with equal connected accounts', async () => {
         const base = createSessionFixture({ id: 'chip-producer' });
         const session = { ...base, metadata: { ...base.metadata!, flavor: 'codex', path: '/first' } };
@@ -1016,8 +1032,8 @@ describe('useSessionConnectedServicesAuthSwitch', () => {
         }, true); });
         const chip = hook.getCurrent().connectedServicesAuthChip;
         expect(chip?.collapsedContentPopover?.label).toBe(profileId === null
-            ? 'Native' : `Anthropic API key: ${profileId === 'work' ? 'Work' : t('common.unavailable')}`);
-        if (profileId !== null) expect(chip?.collapsedContentPopover?.label).not.toBe('Native');
+            ? 'connectedServices.authModal.nativeAuthTitle' : `Anthropic API key: ${profileId === 'work' ? 'Work' : t('common.unavailable')}`);
+        if (profileId !== null) expect(chip?.collapsedContentPopover?.label).not.toBe('connectedServices.authModal.nativeAuthTitle');
         const renderContent = chip?.collapsedContentPopover?.renderContent;
         if (typeof renderContent !== 'function') throw new Error('Expected target auth preview content');
         const content = renderContent({ requestClose: vi.fn(), maxHeight: 320 });
@@ -1202,11 +1218,11 @@ describe('useSessionConnectedServicesAuthSwitch', () => {
             switchingDisabledReason: null,
         }));
 
-        // A native session binding keeps the compact neutral native label; the
+        // A native session binding keeps the Agent's own sign-in name; the
         // public descriptor presentation is asserted on the connected binding
         // after the switch below.
         expect(hook.getCurrent().connectedServicesAuthChip?.collapsedContentPopover?.label)
-            .toBe('Native');
+            .toBe('connectedServices.authModal.nativeAuthTitle');
 
         const props = renderChipPopover(hook);
         expect(props.resolveOptionAvailability({
@@ -1409,7 +1425,7 @@ describe('useSessionConnectedServicesAuthSwitch', () => {
         );
 
         // The undeclared connected binding never surfaces as connected auth.
-        expect(hook.getCurrent().connectedServicesAuthChip?.collapsedContentPopover?.label).toBe('Native');
+        expect(hook.getCurrent().connectedServicesAuthChip?.collapsedContentPopover?.label).toBe('connectedServices.authModal.nativeAuthTitle');
 
         const props = renderChipPopover(hook);
         // The picker offers exactly the declared services — never the stored one.
@@ -1468,7 +1484,7 @@ describe('useSessionConnectedServicesAuthSwitch', () => {
             }),
         );
 
-        expect(hook.getCurrent().connectedServicesAuthChip?.collapsedContentPopover?.label).toBe('Native');
+        expect(hook.getCurrent().connectedServicesAuthChip?.collapsedContentPopover?.label).toBe('connectedServices.authModal.nativeAuthTitle');
 
         const props = renderChipPopover(hook);
         await act(async () => {
@@ -1538,7 +1554,7 @@ describe('useSessionConnectedServicesAuthSwitch', () => {
         );
         expect(routerPushMock).not.toHaveBeenCalled();
         expect(hook.getCurrent().statusBadges).toEqual([]);
-        expect(hook.getCurrent().connectedServicesAuthChip?.collapsedContentPopover?.label).toBe('Native');
+        expect(hook.getCurrent().connectedServicesAuthChip?.collapsedContentPopover?.label).toBe('connectedServices.authModal.nativeAuthTitle');
     });
 
     it('enables Codex native-to-connected session switches when provider state sharing is shared', async () => {
@@ -2746,7 +2762,7 @@ describe('useSessionConnectedServicesAuthSwitch', () => {
             }),
         );
 
-        expect(hook.getCurrent().connectedServicesAuthChip?.collapsedContentPopover?.label).toBe('Native');
+        expect(hook.getCurrent().connectedServicesAuthChip?.collapsedContentPopover?.label).toBe('connectedServices.authModal.nativeAuthTitle');
     });
 
     it('renders a stable existing-session auth chip test id', async () => {

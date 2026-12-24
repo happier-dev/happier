@@ -5943,7 +5943,11 @@ export function useSessionComposerController({
                     ? 'running' : 'draft',
                 selection: requestedRouteSelection ?? modelSelectionDisposition?.proposedSelectionV2?.ref ?? modelSelectionDisposition?.contextRouteSelection ?? null,
                 appliedSelection: modelSelectionDisposition?.activeRouteSelection ?? null,
-                reportedSelection: modelSelectionDisposition?.lastAppliedRouteSelection ?? confirmedProviderRoute ?? null,
+                // Without applied evidence (before the first answer, or after the vendor changed the model)
+                // the published model still says the source; not for a Team or connected choice, which it cannot name.
+                reportedSelection: modelSelectionDisposition?.lastAppliedRouteSelection ?? confirmedProviderRoute
+                    ?? (modelSelectionDisposition?.proposedSelectionV2 && !modelSelectionDisposition.proposedSelection
+                        ? null : modelSelectionDisposition?.reportedSelection ?? null),
                 appliedProviderSource: providerLaunchBinding ? {
                     connectionId: providerLaunchBinding.connectionId, ...providerLaunchBinding.displaySnapshot,
                 } : null,
@@ -5967,6 +5971,7 @@ export function useSessionComposerController({
             route: sessionAuthRoute,
             sessionId,
             agentId,
+            agentTitle: currentAgentLabel,
             machineId: controlMachineTarget?.machineId ?? null,
             serverId: sessionRouteServerId,
             connectedAccounts: currentSessionAgentCatalogEntry?.connectedAccounts ?? [],

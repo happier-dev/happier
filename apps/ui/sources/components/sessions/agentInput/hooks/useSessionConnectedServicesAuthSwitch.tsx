@@ -545,6 +545,8 @@ export function useSessionConnectedServicesAuthSwitch(params: Readonly<{
     /** The readable source configuration for a fresh, independently authored Session. */
     sessionConfiguration?: ExistingSessionAuthoringSnapshotSession;
     agentId: string | null | undefined;
+    /** The running Agent's name, for naming its own sign-in. */
+    agentTitle?: string;
     machineId: string | null | undefined;
     serverId?: string | null;
     connectedAccounts: readonly PluginProjectedAgentConnectedAccountPurposeV2[];
@@ -1152,13 +1154,17 @@ export function useSessionConnectedServicesAuthSwitch(params: Readonly<{
             : t('connectedServices.fallbackName');
     }, [connectedServicesRegistry]);
 
+    /** The own sign-in inside a sentence ("Continue via …", "Next via …"), where it needs its Agent's name. */
+    const ownSignInLabel = params.agentTitle
+        ? t('connectedServices.purposeTargets.ownSignIn', { agent: params.agentTitle })
+        : t('connectedServices.authModal.nativeAuthTitle');
     const appliedNativeRoute = React.useMemo(() => {
         const label = resolveConnectedServicesAuthLabel({
             supportedServiceIds: supportedConnectedServiceIds, bindingsByServiceId: metadataBindingsByServiceId,
             profileOptionsByServiceId, accountGroupOptionsByServiceId: groupOptionsByServiceId,
             accountGroupsEnabled: accountGroupsFeatureEnabled,
             defaultProfileIdByServiceId: params.settings.connectedServicesDefaultProfileByServiceId,
-            resolveServiceTitle, nativeLabel: t('connectedServices.authChip.nativeLabel'),
+            resolveServiceTitle, nativeLabel: ownSignInLabel,
             formatConnectedCountLabel: count => t('connectedServices.authChip.connectedCountLabel', { count }),
             teamCredentialResources: params.teamCredentialResources, teamCredentialDisplayNames: params.teamCredentialDisplayNames, teamNameById: params.teamNameById,
         });
@@ -1166,7 +1172,7 @@ export function useSessionConnectedServicesAuthSwitch(params: Readonly<{
             label: label.label, connectedCount: label.connectedCount,
             authSource: label.connectedCount === 0 ? 'native' as const : label.connectedCount === supportedConnectedServiceIds.length ? 'connected' as const : 'mixed' as const,
         };
-    }, [params.settings.connectedServicesDefaultProfileByServiceId, supportedConnectedServiceIds,
+    }, [ownSignInLabel, params.settings.connectedServicesDefaultProfileByServiceId, supportedConnectedServiceIds,
         metadataBindingsByServiceId, profileOptionsByServiceId, groupOptionsByServiceId, accountGroupsFeatureEnabled, resolveServiceTitle,
         params.teamCredentialResources, params.teamCredentialDisplayNames, params.teamNameById]);
     const routePresentation = React.useMemo(() => {
@@ -1252,11 +1258,11 @@ export function useSessionConnectedServicesAuthSwitch(params: Readonly<{
                 bindingPresentation: 'requested',
                 teamResourceChoicesByServiceId,
                 resolveServiceTitle,
-                nativeLabel: t('connectedServices.authChip.nativeLabel'),
+                nativeLabel: t('connectedServices.authModal.nativeAuthTitle'),
                 formatConnectedCountLabel: (count) => t('connectedServices.authChip.connectedCountLabel', { count }),
             });
             const warningKey = resolveConnectedServicesAuthWarningTranslationKey(label.warningCodes[0]);
-            const qualifiedLabel = label.connectedCount === 0 ? t('connectedServices.authChip.nativeLabel')
+            const qualifiedLabel = label.connectedCount === 0 ? t('connectedServices.authModal.nativeAuthTitle')
                 : serviceIds.map((serviceId) => {
                     const binding = bindingsByServiceId[serviceId];
                     const serviceTitle = resolveServiceTitle(serviceId);
@@ -1278,7 +1284,7 @@ export function useSessionConnectedServicesAuthSwitch(params: Readonly<{
                         return teamResourceChoicesByServiceId[serviceId]?.presentation.accessibilityLabel
                             ?? `${serviceTitle}: ${t('common.unavailable')}`;
                     }
-                    return `${serviceTitle}: ${t('connectedServices.authChip.nativeLabel')}`;
+                    return `${serviceTitle}: ${t('connectedServices.authModal.nativeAuthTitle')}`;
                 }).join(', ');
             const displayLabel = defaultsReady || (armedPurposeCatalog.value && label.connectedCount > 0)
                 ? qualifiedLabel : unavailableLabel;
@@ -1324,7 +1330,7 @@ export function useSessionConnectedServicesAuthSwitch(params: Readonly<{
             accountGroupsEnabled: accountGroupsFeatureEnabled,
             defaultProfileIdByServiceId: params.settings.connectedServicesDefaultProfileByServiceId,
             resolveServiceTitle,
-            nativeLabel: t('connectedServices.authChip.nativeLabel'),
+            nativeLabel: t('connectedServices.authModal.nativeAuthTitle'),
             formatConnectedCountLabel: (count) => t('connectedServices.authChip.connectedCountLabel', { count }),
             teamCredentialResources: params.teamCredentialResources, teamCredentialDisplayNames: params.teamCredentialDisplayNames, teamNameById: params.teamNameById,
         });
@@ -1335,14 +1341,15 @@ export function useSessionConnectedServicesAuthSwitch(params: Readonly<{
                 ? 'connected' as const
                 : 'mixed' as const;
         // "Runs through …", or "Next via …" while a route or model change is armed for the next message (D15).
+        const routeNative = { label: authSource === 'native' ? ownSignInLabel : label.label, authSource };
         const routeChip = routePresentation
-            ? presentSessionRouteChip(routePresentation, { label: label.label, authSource })
+            ? presentSessionRouteChip(routePresentation, routeNative)
             : null;
         const routeSource = routePresentation
-            ? presentSessionRouteSource(routePresentation, { label: label.label, authSource })
+            ? presentSessionRouteSource(routePresentation, routeNative)
             : null;
         const armedSource = routePresentation
-            ? presentArmedSessionRouteSource(routePresentation, { label: label.label })
+            ? presentArmedSessionRouteSource(routePresentation, routeNative)
             : null;
         const armedNote = armedSource ? t('connectedServices.authChip.armedNote', { source: armedSource }) : null;
         return createConnectedServicesAuthActionChip({
@@ -1360,6 +1367,7 @@ export function useSessionConnectedServicesAuthSwitch(params: Readonly<{
         });
     }, [
         armedTarget,
+        ownSignInLabel,
         params.armedAuthoringTarget,
         params.armedBindings,
         params.setArmedBinding,
