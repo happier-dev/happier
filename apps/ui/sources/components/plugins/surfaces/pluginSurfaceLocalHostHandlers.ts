@@ -16,6 +16,7 @@ import {
 
 import { logPluginSurfaceDiagnostic } from '@/components/plugins/shared/pluginSurfaceDiagnosticLog';
 import { requestOpenResource, type OpenResourceContext } from '@/utils/url/openResource';
+import { homeShareLinkPath } from '@/components/artifacts/homeShareLinkPath';
 import { artifactResourceRoute } from '@/utils/url/resourceRoute';
 import type { ShareSheetAnchor } from '@/components/sharing/presentShareSheet';
 import { entityHostedRectToWindow } from '@/components/ui/treeDragDrop/geometry/entityDragCoordinateSpace';
@@ -147,7 +148,7 @@ export function createPluginSurfaceLocalHostHandlers(
                 showDocumentShareSheet({
                     artifactId, scope, kind: typeof kind === 'string' ? kind : null,
                     name: typeof title === 'string' && title ? title : t('artifacts.untitled'),
-                    linkPath: artifactResourceRoute(resource, scope.serverId),
+                    linkPath: homeShareLinkPath(artifactResourceRoute(resource), scope.serverId),
                     revision: artifact.data.revision,
                     ...(projectSourceId ? { projectSourceId } : {}),
                     ...(artifact.data.access === 'owner' && typeof projectKey === 'string' ? { projectKey } : {}),

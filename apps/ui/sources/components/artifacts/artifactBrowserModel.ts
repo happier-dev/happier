@@ -118,7 +118,7 @@ export function resolveArtifactOpenRoute(artifact: Pick<ArtifactBrowserArtifact,
     const target = getArtifactUseTargetV1({ artifactId: artifact.id, header, body: null });
     // These destination owners accept and open their own explicit Home. Other
     // kinds remain in the exact Artifact reader until their owner can use it.
-    if (addressedServerId !== undefined && target.kind !== 'prompt_doc' && target.kind !== 'prompt_bundle' && target.kind !== 'bot_template'
+    if (addressedServerId !== undefined && target.kind !== 'prompt_doc' && target.kind !== 'bot_template'
         && target.kind !== 'workflow' && target.kind !== 'approval' && target.kind !== 'review') {
         return artifactViewRoute(artifact.id, { serverId: addressedServerId });
     }
@@ -319,6 +319,12 @@ function readRecord(value: unknown): Readonly<Record<string, unknown>> | null {
 
 /** The kinds whose stored body is an envelope around what the card should show. */
 const ENVELOPE_KINDS: ReadonlySet<unknown> = new Set(['prompt_doc.v2', 'role.v1', 'memory_doc.v1', 'prompt_bundle.v2', 'launch-profile.v1', 'widget-definition.v1']);
+
+/** What a stored body says to a reader: an envelope's own text, or the body as it is. */
+export function readArtifactBodyText(artifact: Pick<DecryptedArtifact, 'header' | 'rawHeader'>, body: string): string {
+    const kind = (artifact.rawHeader ?? artifact.header)?.kind;
+    return (ENVELOPE_KINDS.has(kind) ? readEnvelopeText(String(kind), body) : undefined) ?? body;
+}
 
 /** JSON, not prose: a bracket opening an object or array, not one opening a sentence or a link. */
 const STORED_JSON_TEXT = /^\s*(?:\{\s*"|\[\s*["{[])/;

@@ -8,7 +8,7 @@ import type { ArtifactViewRead } from '@/sync/engine/artifacts/syncArtifacts';
 import { sync } from '@/sync/sync';
 import { t } from '@/text';
 
-import { isArtifactTextDocument, readArtifactCodeLanguage } from './artifactBrowserModel';
+import { isArtifactTextDocument, readArtifactBodyText, readArtifactCodeLanguage } from './artifactBrowserModel';
 import { artifactDocumentMarkdown } from './artifactCodeLanguage';
 import { ArtifactBinaryBody } from './ArtifactBinaryBody';
 import { ArtifactHtmlBody } from './ArtifactHtmlBody';
@@ -46,10 +46,11 @@ function ArtifactBodyFallback(props: ArtifactBodyProps) {
         artifactId={artifact.id} reference={artifact.body} name={artifact.title || t('artifacts.untitled')} readBytes={sync.fetchArtifactBinary}
         initialBytes={props.prepared?.binaryBytes} onRetry={props.onRetry} scope={props.lifetime?.scope} />;
     const body = typeof artifact.body === 'string' ? artifact.body : '';
+    const text = readArtifactBodyText(artifact, body);
     const language = readArtifactCodeLanguage(artifact);
-    // A code document's fence is presentation, never a selectable Doc passage; nor is a structured kind's body.
-    if (language || artifact.bodyVersion === undefined || typeof artifact.body !== 'string' || !isArtifactTextDocument(artifact)) {
-        return <ArtifactProseBody testID="artifact:body" markdown={artifactDocumentMarkdown(body, language)} />;
+    // A code document's fence is presentation, never a selectable Doc passage; nor is a structured kind's body, or the text inside an envelope.
+    if (language || text !== body || artifact.bodyVersion === undefined || typeof artifact.body !== 'string' || !isArtifactTextDocument(artifact)) {
+        return <ArtifactProseBody testID="artifact:body" markdown={artifactDocumentMarkdown(text, language)} />;
     }
     return <ArtifactPassageSelection artifactId={artifact.id} markdown={body}
         revision={{ headerVersion: artifact.headerVersion, bodyVersion: artifact.bodyVersion }}

@@ -23,6 +23,7 @@ import { useCurrentUiContextCommandBridge } from '@/components/appShell/currentU
 import { createArtifactActionsClient, createMountedArtifactActionExecute } from './artifactActionsClient';
 import { artifactViewRoute, classifyArtifactViewKind } from './artifactBrowserModel';
 import { artifactKindLabel } from './artifactKindPresentation';
+import { homeShareLinkPath } from './homeShareLinkPath';
 import { showArtifactHistorySheet } from './ArtifactHistorySheet';
 import { presentArtifactActionFailure } from './artifactActionFailure';
 import { usePendingRows } from './useArtifactRowActivity';
@@ -76,7 +77,7 @@ export function useArtifactOperations(artifact: DecryptedArtifact | null, onDele
         const projectKey = readArtifactAccessCapabilities(target).isOwner ? targetHeader.projectKey : undefined;
         showDocumentShareSheet({ artifactId: target.id, kind: typeof targetHeader.kind === 'string' ? targetHeader.kind : null,
             kindLabel: artifactKindLabel(classifyArtifactViewKind(target)), scope,
-            name: target.title || t('artifacts.untitled'), linkPath: artifactViewRoute(target.id), ...(anchor ? { anchor } : {}),
+            name: target.title || t('artifacts.untitled'), linkPath: homeShareLinkPath(artifactViewRoute(target.id), scope.serverId), ...(anchor ? { anchor } : {}),
             ...(target.bodyVersion !== undefined ? { revision: { headerVersion: target.headerVersion, bodyVersion: target.bodyVersion } } : {}),
             ...(typeof projectKey === 'string' ? { projectKey } : {}),
             ...(target.storageMode === 'e2ee' ? { sealed: true } : {}) });

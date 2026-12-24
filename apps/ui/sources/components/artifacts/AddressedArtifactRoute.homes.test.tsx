@@ -42,6 +42,7 @@ await Promise.all([
   import('@/components/workflows/screens/WorkflowEditorHostScreen'),
   import('@/app/(app)/inbox/approvals/[id]'),
   import('@/app/(app)/bot-template'),
+  import('@/app/(app)/settings/skills/[skillId]'),
 ]);
 
 const ID = '10000000-0000-4000-8000-000000000001';
@@ -69,6 +70,9 @@ afterEach(async () => {
 const document: ContentOf = home => ({ header: { kind: 'markdown', title: `Notes on ${home}` }, body: `Written on ${home}` });
 const prompt: ContentOf = home => ({ header: { v: 1, kind: 'prompt_doc.v2', title: `Prompt on ${home}` },
   body: JSON.stringify({ v: 1, markdown: `Written on ${home}`, createdAtMs: 1, updatedAtMs: 1 }) });
+const skill: ContentOf = home => ({ header: { v: 1, kind: 'prompt_bundle.v2', title: `Skill on ${home}`, bundleSchemaId: 'skills' },
+  body: JSON.stringify({ v: 1, createdAtMs: 1, updatedAtMs: 1, entries: [
+    { path: 'SKILL.md', contentBase64: encodeBase64(new TextEncoder().encode(`Written on ${home}`)), contentKind: 'utf8' }] }) });
 const workflow: ContentOf = home => ({ header: { kind: 'workflow-definition.v1', title: `Workflow on ${home}` },
   body: JSON.stringify(createWorkflowDefinitionFixture()) });
 const APPROVAL_BODY_TITLE = 'Private session title in the approval body';
@@ -353,6 +357,22 @@ describe('A link to a kind with its own page', () => {
     expect(new Set(other.reads.map(read => read.accountId))).toEqual(new Set(['alice-on-other']));
     expect(current.reads).toEqual([]);
     await target.unmount();
+  });
+
+  it('reads a skill on the Home it names, also from the link of its own page', async () => {
+    const { current, serverId } = await createHomes(skill);
+    const { artifactViewRoute } = await import('./artifactViewRoute');
+    const { SkillDetailPage } = await import('@/app/(app)/settings/skills/[skillId]');
+    navigation.params = { skillId: ID, serverId };
+    const own = await current.fixture.render(<SkillDetailPage />);
+    const href = await settledRedirect(own);
+    expect(`${href.pathname}${href.search}`).toBe(artifactViewRoute(ID, { serverId }));
+    await own.unmount();
+
+    const page = await openLink(current, serverId);
+    await vi.waitFor(() => expect(page.getTextContent()).toContain('Written on other-home'), WAIT);
+    expect(page.getTextContent()).not.toContain('contentBase64');
+    await page.unmount();
   });
 
   it('hands the page only the header of an approval its Home opened for this person', async () => {

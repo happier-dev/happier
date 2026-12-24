@@ -45,7 +45,7 @@ async function setup() {
     focused.replaceStoredRow(createPlainArtifactHttpFixture({ ...artifact, title: 'Focused Home document',
         header: { title: 'Focused Home document' }, ownerAccountId: 'focused-owner' }, 'focused-owner'));
     served = await serveActionHomes({ homes: [
-        { key: 'source', serverUrl: 'https://artifact-operation-source.test', accountId: 'source-owner', currentAccount: true },
+        { key: 'source', serverUrl: 'https://artifact-operation-source.test', serverIdentityId: 'srv_artifact_source', accountId: 'source-owner', currentAccount: true },
         { key: 'focused', serverUrl: 'https://artifact-operation-focused.test', accountId: 'focused-owner', currentAccount: true },
     ], route: async request => {
         if (request.home === 'focused' && request.path.endsWith('/grants')) await focusedGrantRead;
@@ -75,6 +75,9 @@ describe('Artifact operations on a Home other than the focused Home', () => {
         await vi.waitFor(() => expect(home.requests.some(request => request.path.endsWith('/grants'))).toBe(true));
         expect(home.requests.filter(request => request.path.endsWith('/grants')).map(request => [request.home, request.accountId]))
             .toEqual([['source', 'source-owner']]);
+        // The link opens this document for a recipient who is on another Home.
+        expect(vi.mocked(Modal.show).mock.calls.at(-1)?.[0].props)
+            .toMatchObject({ linkPath: `/artifacts/${artifact.id}?serverId=srv_artifact_source` });
         await screen.unmount();
     });
 

@@ -126,6 +126,8 @@ it('honors native clipboard policy for the skill source link', async () => {
 
 it('shares a saved skill from its own page', async () => {
   const home = await seededHome('https://skill-share.test');
+  const { setServerProfileIdentityForUrl } = await import('@/sync/domains/server/serverProfiles');
+  await setServerProfileIdentityForUrl('https://skill-share.test', 'srv_skill_share');
   const { SkillDetailScreen } = await import('./SkillDetailScreen');
   const { CapabilityDetailHeader } = await import('@/components/capabilities/detail/CapabilityDetailHeader');
   const { Modal } = await import('@/modal');
@@ -136,7 +138,8 @@ it('shares a saved skill from its own page', async () => {
     await vi.waitFor(() => expect(share()).toBeDefined());
     await act(async () => { await share().onSelect(); });
     expect(show).toHaveBeenCalledWith(expect.objectContaining({ props: expect.objectContaining({
-      artifactId: 'release-notes', kind: 'prompt_bundle.v2' }) }));
+      artifactId: 'release-notes', kind: 'prompt_bundle.v2',
+      linkPath: '/settings/skills/release-notes?serverId=srv_skill_share' }) }));
   } finally { show.mockRestore(); await screen.unmount(); await home.dispose(); }
 });
 
