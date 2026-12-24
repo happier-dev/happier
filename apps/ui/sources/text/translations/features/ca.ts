@@ -24832,6 +24832,7 @@ const ca = translated(workflowValueReferenceTranslations.ca, {
         hostedResultRenewed: "Accés a Cloud renovat per a les pròximes execucions",
         hostedResultNeedsConsent: "Aquesta vista ha canviat. Revisa-la i torna a donar accés a Cloud.",
         hostedResultCreateAgain: "Torna-la a crear per fer servir la vista canviada i desactiva aquesta.",
+        hostedResultNeedsNewView: "Això no es pot renovar. Torna-ho a crear amb una vista nova i desactiva aquest.",
         hostedResultNeedsRearm: "Revisa i renova l’accés a Cloud d’aquesta vista programada.",
         hostedSqlUnavailable: "Aquest Home encara no pot executar programacions de bases de dades. Demana a qui el gestiona que indiqui quantes consultes de base de dades es poden executar alhora i torna a desar.",
         hostedScheduleStartPast: "El Home ha retornat un inici de programació en el passat. Comprova la data i l’hora d’aquest dispositiu i del Home, i torna-ho a provar.",

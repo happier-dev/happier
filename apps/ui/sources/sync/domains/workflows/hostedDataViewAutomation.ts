@@ -437,7 +437,7 @@ export async function saveHostedDataViewAutomation(
 
 const HOSTED_DATA_VIEW_CREATE_AGAIN = 'data_view_create_again';
 
-/** An alert or digest whose View changed can't be renewed: its delivery is bound to the version it was created with. */
+/** After its View changed, an alert or digest, or a schedule sharing its View, can't be renewed: that Cloud access is bound to one version. */
 export async function mustCreateHostedDataViewAutomationAgain(automationId: string, operation: ViewOperation) {
     return (await reviewHostedDataViewTriggerSet(automationId, operation)).hostedDataViewDeliveryReview?.kind === 'view_changed';
 }
@@ -466,7 +466,7 @@ export async function renewHostedDataViewAutomation(
     const delivery = definition.hostedDataViewDeliveryReview;
     if (!delivery) brokerRefusal('data_view_rearm_required');
     if (delivery.kind === 'view_changed') brokerRefusal(HOSTED_DATA_VIEW_CREATE_AGAIN);
-    if (delivery.kind === 'unavailable') brokerRefusal('offline_delivery_requires_home_custody');
+    if (delivery.kind === 'unavailable') brokerRefusal('data_view_needs_new_view');
     if (delivery.kind === 'delivery') {
         const view = openAnalyticsViewArtifact(await readViewArtifact(draft.artifactId, operation));
         if (view.revision.bodyVersion !== delivery.target.revision

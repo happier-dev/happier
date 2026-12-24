@@ -24843,6 +24843,7 @@ const pl = translated(workflowValueReferenceTranslations.pl, {
         hostedResultRenewed: "Odnowiono dostęp do chmury dla przyszłych uruchomień",
         hostedResultNeedsConsent: "Ten widok się zmienił. Sprawdź go i ponownie przyznaj dostęp do chmury.",
         hostedResultCreateAgain: "Utwórz go ponownie, aby użyć zmienionego widoku, i wyłącz ten.",
+        hostedResultNeedsNewView: "Nie można tego odnowić. Utwórz to ponownie z nowym widokiem, a to wyłącz.",
         hostedResultNeedsRearm: "Sprawdź i odnów dostęp do chmury dla tego zaplanowanego widoku.",
         hostedSqlUnavailable: "Ten Home nie może jeszcze uruchamiać harmonogramów bazy danych. Poproś osobę, która nim zarządza, o ustawienie, ile zapytań do bazy danych może działać jednocześnie, a potem zapisz ponownie.",
         hostedScheduleStartPast: "Home zwrócił początek harmonogramu w przeszłości. Sprawdź datę i godzinę na tym urządzeniu i w Home, a potem spróbuj ponownie.",

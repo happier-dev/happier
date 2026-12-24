@@ -448,6 +448,27 @@ describe('canonical Run page occurrence target', () => {
         expect(screen.findByTestId('hosted-data-view-result-renew')).toBeNull();
     });
 
+    it('says how to go on when the Cloud access of a View can\'t be renewed', async () => {
+        const { Platform } = await import('react-native');
+        const originalPlatform = Object.getOwnPropertyDescriptor(Platform, 'OS')!;
+        Object.defineProperty(Platform, 'OS', { configurable: true, value: 'ios' });
+        try {
+            const { row, artifactId } = await seedHostedViewOccurrence('data_view_rearm_required');
+            const { createWorkflowAutomationDetailFixture } = await import('@/dev/testkit/harness/workflowAutomationHttpBoundary');
+            const { executionRecipe: _recipe, ...definition } = createWorkflowAutomationDetailFixture({ id: 'a1', revision: 3, triggerId: 'c0aecc53-6cca-4a2d-b103-f3d0947abedf' });
+            harness.answer(serverId, 'GET /v3/automations/a1', { body: { ...definition, hostedDataViewArtifactId: artifactId,
+                observationOnly: { kind: 'observationOnly', templateVersion: 3 }, hostedDataViewDeliveryReview: { kind: 'unavailable' } } });
+            await harness.setActionPolicy(serverId, ['workflow.trigger.list'], 'ui', 'allowed');
+            const screen = await open(row);
+            await waitForHomeGovernance(() => expect(screen.findByTestId('hosted-data-view-result-renew')).toBeTruthy());
+            await screen.pressByTestIdAsync('hosted-data-view-result-renew');
+            await waitForHomeGovernance(() => expect(screen.findByTestId('hosted-data-view-result-renew')?.props.subtitle)
+                .toBe('workflows.bi.hostedResultNeedsNewView'));
+        } finally {
+            Object.defineProperty(Platform, 'OS', originalPlatform);
+        }
+    });
+
     it.each([
         { name: 'active alert', series: { kind: 'alert', seasonality: 'weekday' }, resume: null },
         { name: 'due one-shot digest', series: { kind: 'digest' }, resume: 'once' },

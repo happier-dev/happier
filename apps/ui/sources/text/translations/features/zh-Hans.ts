@@ -24691,6 +24691,7 @@ const zhHans = translated(workflowValueReferenceTranslations.zh, {
         hostedResultRenewed: "已为后续运行续期 Cloud 访问",
         hostedResultNeedsConsent: "此视图已更改。请检查并重新授予 Cloud 访问权限。",
         hostedResultCreateAgain: "要使用更改后的视图，请重新创建，并关闭此项。",
+        hostedResultNeedsNewView: "无法续期。请使用新视图重新创建，并关闭此项。",
         hostedResultNeedsRearm: "请检查并续期此定时视图的 Cloud 访问。",
         hostedSqlUnavailable: "此 Home 还不能运行数据库计划。请让管理它的人设置可同时运行的数据库查询数量，然后重新保存。",
         hostedScheduleStartPast: "Home 返回的计划开始时间已过。请检查此设备和 Home 的日期与时间，然后重试。",

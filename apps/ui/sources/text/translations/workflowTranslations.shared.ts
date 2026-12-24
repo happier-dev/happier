@@ -125,6 +125,7 @@ const biCopy = {
     hostedResultRenewed: 'Cloud access renewed for future runs',
     hostedResultNeedsConsent: 'This View changed. Review it and give Cloud access again.',
     hostedResultCreateAgain: 'Create it again to use the changed View, and turn this one off.',
+    hostedResultNeedsNewView: 'This can’t be renewed. Create it again with a new View, and turn this one off.',
     hostedResultNeedsRearm: 'Review and renew Cloud access for this scheduled View.',
     hostedSqlUnavailable: 'This Home can’t run database schedules yet. Ask the person who runs it to set how many database queries may run at once, then save again.',
     hostedScheduleStartPast: 'Home returned a schedule start in the past. Check the date and time on this device and Home, then try again.',

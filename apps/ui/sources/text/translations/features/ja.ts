@@ -24751,6 +24751,7 @@ const ja = translated(workflowValueReferenceTranslations.ja, {
         hostedResultRenewed: "今後の実行に向けて Cloud アクセスを更新しました",
         hostedResultNeedsConsent: "このビューは変更されました。内容を確認して、もう一度 Cloud アクセスを許可してください。",
         hostedResultCreateAgain: "変更後のビューを使うには、もう一度作成してからこちらをオフにしてください。",
+        hostedResultNeedsNewView: "これは更新できません。新しいビューで作り直し、こちらはオフにしてください。",
         hostedResultNeedsRearm: "このスケジュール済みビューの Cloud アクセスを確認し、更新してください。",
         hostedSqlUnavailable: "この Home ではまだデータベースのスケジュールを実行できません。Home の管理者に、同時に実行できるデータベースクエリの数を設定してもらい、もう一度保存してください。",
         hostedScheduleStartPast: "Home から過去の開始日時が返されました。このデバイスと Home の日時を確認して、もう一度お試しください。",

@@ -24892,6 +24892,7 @@ const fr = translated(workflowValueReferenceTranslations.fr, {
         hostedResultRenewed: "Accès Cloud renouvelé pour les prochaines exécutions",
         hostedResultNeedsConsent: "Cette vue a changé. Vérifie-la et accorde de nouveau l’accès Cloud.",
         hostedResultCreateAgain: "Recrée-la pour utiliser la vue modifiée, puis désactive celle-ci.",
+        hostedResultNeedsNewView: "Impossible de renouveler. Recrée-le avec une nouvelle vue, puis désactive celui-ci.",
         hostedResultNeedsRearm: "Vérifie et renouvelle l’accès Cloud de cette vue planifiée.",
         hostedSqlUnavailable: "Ce Home ne peut pas encore exécuter de planifications de base de données. Demande à la personne qui le gère d’indiquer combien de requêtes de base de données peuvent s’exécuter en même temps, puis enregistre à nouveau.",
         hostedScheduleStartPast: "Le Home a renvoyé un début de planification dans le passé. Vérifie la date et l’heure de cet appareil et du Home, puis réessaie.",

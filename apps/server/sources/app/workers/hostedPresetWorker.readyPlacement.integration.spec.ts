@@ -1047,9 +1047,10 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
 
             expect(await invalidateHostedDataView({ requesterAccountId: accountId, hostedDataViewId: view.id, viewRevision: 2 }))
                 .toEqual({ ok: true, status: 'invalidated' });
-            for (const [reviewedId, kind] of [[automationId, 'view_changed'], [sourceOnlyId, 'unavailable']] as const) {
+            // The plain schedule shares the row of the alert, so it can't be renewed in place either.
+            for (const reviewedId of [automationId, sourceOnlyId]) {
                 const review = await app.inject({ method: 'GET', url: `/v3/automations/${reviewedId}?dataViewReview=1`, headers });
-                expect(AutomationDefinitionDetailSchema.parse(review.json()).hostedDataViewDeliveryReview).toEqual({ kind });
+                expect(AutomationDefinitionDetailSchema.parse(review.json()).hostedDataViewDeliveryReview).toEqual({ kind: 'view_changed' });
             }
             expect(await acquireHostedChannelsDelivery({ claim: current.claim, workerId }, request)).toEqual(custodyRequired);
             expect(await current.delivery.authority.checkCurrentness({ record: current.record, signal: request.signal }))

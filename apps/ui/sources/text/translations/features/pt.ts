@@ -24800,6 +24800,7 @@ const pt = translated(workflowValueReferenceTranslations.pt, {
         hostedResultRenewed: "Acesso ao Cloud renovado para as próximas execuções",
         hostedResultNeedsConsent: "Esta vista mudou. Revise-a e dê acesso ao Cloud de novo.",
         hostedResultCreateAgain: "Crie de novo para usar a vista alterada e desative esta.",
+        hostedResultNeedsNewView: "Não é possível renovar. Crie de novo com uma nova vista e desative este.",
         hostedResultNeedsRearm: "Revise e renove o acesso ao Cloud desta vista agendada.",
         hostedSqlUnavailable: "Este Home ainda não pode executar agendamentos de banco de dados. Peça a quem o administra que defina quantas consultas de banco de dados podem ser executadas ao mesmo tempo e salve novamente.",
         hostedScheduleStartPast: "O Home retornou um início de agendamento no passado. Verifique a data e a hora neste dispositivo e no Home e tente novamente.",

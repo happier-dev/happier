@@ -335,10 +335,9 @@ export async function readHostedDataViewDeliveryReviewInTx(tx: Tx, input: Readon
         select: { revision: true, sourceRef: true, invalidatedAt: true, consentedAt: true } });
     if (!view) return { kind: 'unavailable' };
     const current = view.revision === target.revision && !view.invalidatedAt && view.consentedAt !== null;
-    if (!current && await isHostedDataViewDeliveryInTx(tx, input)) return { kind: 'view_changed' };
     const binding = parseHostedDataViewDeliveryBinding(view.sourceRef);
+    if (!current && (binding || await isHostedDataViewDeliveryInTx(tx, input))) return { kind: 'view_changed' };
     if (!binding) return { kind: 'source_only' };
-    if (!current) return { kind: 'unavailable' };
     const delivery = await (async () => {
         if (input.accountMode === 'plain') {
             const subject = readPlainHostedDataViewDeliverySubject(input.observation);

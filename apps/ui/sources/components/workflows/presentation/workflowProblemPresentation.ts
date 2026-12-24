@@ -381,6 +381,9 @@ function resolveWorkflowProblemCopy(
         if (error.rawCode === 'data_view_create_again') return present(null, {
             ...GENERIC_SHAPE, messageKey: 'workflows.bi.hostedResultCreateAgain', repair: 'none',
         });
+        if (error.rawCode === 'data_view_needs_new_view') return present(null, {
+            ...GENERIC_SHAPE, messageKey: 'workflows.bi.hostedResultNeedsNewView', repair: 'none',
+        });
         if (error.rawCode === 'data_view_rearm_required') return present(null, {
             ...GENERIC_SHAPE, messageKey: 'workflows.bi.hostedResultNeedsRearm', repair: 'none',
         });
