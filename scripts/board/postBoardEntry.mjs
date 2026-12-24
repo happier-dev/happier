@@ -2,7 +2,6 @@ import fs from 'node:fs/promises';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { StringDecoder } from 'node:string_decoder';
-import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -128,19 +127,6 @@ export function readBoardHeadings(content, continuation) {
 
 function readBoardAffects(leadingLines) {
   return /^\s*affects:\s*(.+)$/im.exec(leadingLines.join('\n').split(/^### /m)[0])?.[1].toLowerCase();
-}
-
-/** The owning lane marks a full cut explicitly. Board prose is advisory. */
-export function readBoardGreenPointer(content) {
-  for (const { sender, kind, body, subject } of readBoardEntries(content)) {
-    if (sender !== 'Systemic' || kind !== 'RULING') continue;
-    const revisions = body.flatMap(line => {
-      const revision = /^green-pointer: ([0-9a-f]{40})$/u.exec(line)?.[1];
-      return revision ? [revision] : [];
-    });
-    if (revisions.length === 1) return { revision: revisions[0], subject };
-  }
-  return null;
 }
 
 /** Comma-separated addressees, keeping parenthesized lists whole. Each entry designates its
@@ -725,7 +711,7 @@ function routeCommitReport(entry, repo) {
 }
 
 /** Post raw entry bytes; optional rotation archives older posts under the same lock. */
-export async function postBoardEntry(board, entryFile, { rotateBefore, repo = repoRoot, env = process.env,
+export async function postBoardEntry(board, entryFile, { rotateBefore, repo = repoRoot,
   oncePerUtcDay = false, slots = false, dailyRotation } = {}) {
   refuseArchivedBoard(board);
   const original = await fs.readFile(entryFile);
@@ -837,23 +823,6 @@ export async function postBoardEntry(board, entryFile, { rotateBefore, repo = re
     await replaceBoard(boardPath, read, candidate, mode, minimumBytes, prepended);
   } finally {
     await release();
-  }
-
-  const proof = isCanonicalBoard && readBoardGreenPointer(entry.toString('utf8'));
-  if (proof) {
-    try {
-      const { kickQaGreenCheck } = await import('../../apps/stack/scripts/stack/qa_green.mjs');
-      await kickQaGreenCheck({ repoDir: repo, env });
-    } catch (error) {
-      console.error(`Board entry published, but the QA green check could not be kicked: ${error.message}`);
-      const scratch = await fs.mkdtemp(path.join(tmpdir(), 'qa-cut-wake-'));
-      try {
-        const failure = path.join(scratch, 'entry.md');
-        const at = new Date().toISOString().slice(0, 16).replace('T', ' ');
-        await fs.writeFile(failure, `### ${at} UTC — P03-COMMIT-CHECKS → Systemic, P03 ORCH — URGENT — QA cut ${proof.revision} qa_cut_wake_failed\n\naffects: qa-green\n\nThe Board ruling was published but pointer reconciliation could not start.\n`);
-        await postBoardEntry(boardPath, failure, { repo, env });
-      } finally { await fs.rm(scratch, { recursive: true, force: true }); }
-    }
   }
 }
 

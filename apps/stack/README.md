@@ -665,10 +665,7 @@ Or (recommended) persist it via init:
 hstack init --cli-root-dir=/path/to/your/happier-dev-checkout
 ```
 
-## Named-cut web exports (0.3 development)
+## Web exports (0.3 development)
 
 Functional and visual QA uses `--ui=borrowed` with `?happier_hmr=0`.
-Systemic names an export cut with
-`node apps/stack/scripts/stack/qa_green.mjs --name <revision> [repoDir]`.
-See [source-runtime web exports](../../docs/binary-runtime.md) for admission,
-`--ui-export-candidate=<reason>`, primary-producer builds and relay reuse.
+See [source-runtime web exports](../../docs/binary-runtime.md) for `--ui=export`.

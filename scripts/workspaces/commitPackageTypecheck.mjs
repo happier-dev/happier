@@ -4174,9 +4174,8 @@ async function rollingEntryLoads(repo) {
           await publishRuntimeEntryLoadEpisode({ repo, state, head: attempted, env, log, post });
           return;
         }
-        let status;
         try {
-          status = await rollingRuntimeEntryLoads({
+          await rollingRuntimeEntryLoads({
             repo, head: attempted, env, post, log, isCurrent: () => head() === attempted,
             onAttribution: graph => log(`[rolling-entry-loads] ${attempted} attribution pending for ${graph}`),
           });
@@ -4184,10 +4183,6 @@ async function rollingEntryLoads(repo) {
           await publishRuntimeEntryLoadEpisode({ repo, state, head: attempted, env, log, post, error,
             baseline: verdict?.status === 'RED' && !verdict.culprit ? verdict.base : verdict?.revision });
           throw error;
-        }
-        if (status === 0) {
-          const { kickQaGreenCheck } = await import('../../apps/stack/scripts/stack/qa_green.mjs');
-          console.error(await kickQaGreenCheck({ repoDir: repo }));
         }
       }, { lockPath: join(state, 'runtime-entry-loads.lock'), timeoutMs: null, wait: false });
     } catch (error) {

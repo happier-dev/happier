@@ -158,7 +158,7 @@ export async function postCommitGateDiskAdvisory({ repo, home = homedir(), env =
   try {
     const file = join(directory, 'entry.md');
     await writeFile(file, entry);
-    await postBoardEntry(board, file, { repo, env, oncePerUtcDay: !warningPublished });
+    await postBoardEntry(board, file, { repo, oncePerUtcDay: !warningPublished });
   } finally {
     await rm(directory, { recursive: true, force: true });
   }

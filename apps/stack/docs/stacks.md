@@ -280,38 +280,22 @@ alongside the verification status. Verification checks the retained runtime's si
 starts one real Agent Session through the daemon's Session host, runner and
 attach (`session create` with no prompt, so no model turn), then stops and
 archives it, and boots the current UI in the managed QA browser pool. A failed
-start reports `check: "agent"` with only the owner's error codes. READY also
-proves the QA environment is valid (owner 2026-11-18, QA train): this start's own
-reload record carries a daemon capture of the server's revision (`daemon_tree`),
-the key challenge that starts a QA sign-in answers 200 on the stack's canonical
-server (`sign_in`), and the page the QA URL loads sends its API requests to the
-server that URL names, its `server` parameter or else its own origin
-(`api_origin`). A plain start that prepared nothing is therefore not READY; use
-`--restart`. During the QA train canary these three checks refuse READY only on
-Stacks with `HAPPIER_STACK_QA_TRAIN=1` in their env; elsewhere READY lists them
-under `validity`. The browser loads after
+start reports `check: "agent"` with only the owner's error codes. READY lists two
+more checks under `validity` when they fail: this start's own reload record carries
+a daemon capture of the server's revision (`daemon_tree`), and the key challenge
+that starts a QA sign-in answers 200 on the stack's canonical server (`sign_in`).
+The browser loads after
 the serving process has started; an old `Web Bundled` log line cannot satisfy
 this check. Stacks with UI disabled skip the browser step. Borrowed Expo is
 verified without restarting its producer. The checks after start run inside the
 start's own readiness budget (`HAPPIER_STACK_STACK_BACKGROUND_READY_TIMEOUT_MS`,
 600 s by default): a check that does not answer in it, such as a page that never
-sends its first API request, reports NOT_READY at that check (`render` reports
+finishes loading, reports NOT_READY at that check (`render` reports
 `status: "timed_out"`).
 
-**Green pointer.** QA reloads and fresh source starts resolve the producer-owned
-`refs/happier/verified/v0.3` at selection time. The rolling cut flow and
-`node apps/stack/scripts/stack/qa_green.mjs --show` read that same ref; they do not
-mirror it into a second writable pointer. An explicit `--rev`, `--overlay`, or
-controller revision descriptor wins. `--rev=HEAD` selects HEAD, and `stack dev`
-continues capturing its source-dev tree.
-
-Until the ref exists, one log line reports the fallback to the previous selection.
-The legacy Board B `green-pointer: <full SHA>` ruling and
-`<repository dev stack>/qa-green/green.json` remain that fallback for managed QA
-and QA train stacks; other fresh starts use the latest built revision, else HEAD.
-The train's READY checks remain scoped to cleared stacks.
-The old fake-Claude bed is an explicit diagnostic (`qa_green.mjs
---legacy-bed`) whose state is under `qa-green/legacy-bed`.
+**Reload selection.** A reload runs the revision named by `--rev`. With an overlay
+it runs HEAD. Otherwise it runs the newest built revision, or HEAD when none is
+built. `stack dev` keeps capturing its source-dev tree.
 
 A committed-revision reload selects dependencies from the revision it builds.
 Revision trees reuse a matching published installation or prepare a frozen
@@ -431,7 +415,7 @@ carries only the committed ones), so Plugin UI preparation finds every
 manifest; a change to the generator itself builds a new base. Each reload prepares a new tree beside the running one; `stack stop`
 (including a restart's stop) releases every tree except the selected one, and a
 base no Stack tree references is deleted (the newest base per host is kept). QA Stacks
-use the shared Expo producer or adopt the shared web export for the named cut.
+use the shared Expo producer or adopt the shared web export for their revision.
 
 Native runtime support (packaged Provider runtime binaries, process-custody
 helpers, the Iroh addon and Session holders) comes from the daemon support owner,
@@ -477,7 +461,7 @@ On 2026-12-22, signed Team Sessions and Machine Setup overlapped on Metro `5fb07
 Team Sessions cold-opened that bundle. Machine Setup hard-reopened on `c7dd8ac0ea6fad50` and still showed the archived preset.
 The [QA board readbacks](../../../.project/plans/2026-10-26-implementation/BOARD.md) are at 13:57, 13:59, 14:01, and 14:02 UTC.
 
-A source Stack using `--ui=export` adopts the shared export for its named cut
+A source Stack using `--ui=export` adopts the shared export for its revision
 and matching overlay. The export reads the Stack's server tree, which keeps
 its selected inputs while it waits for admission, including generated UI inputs
 such as vendored `public/` assets.

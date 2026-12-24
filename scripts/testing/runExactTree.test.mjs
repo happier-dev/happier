@@ -2303,7 +2303,7 @@ workerTest('two granted GREEN phases share a worker without sharing scratch or n
   const connection = { alias: 'fixture', config: '/dev/null', cliHomeDir: join(repo, 'cli'), executorRepoDir,
     remotePath: process.env.PATH.split(':'), hostMemoryFloorKiB: 0, hostDiskFloorBytes: 0 };
   const fixtureEnv = { ...buildNativeAdmissionFixtureEnv(), HOME: repo, PATH: process.env.PATH, CARGO_HOME: cargoHome,
-    HAPPIER_STACK_HOME_DIR: repo, HAPPIER_STACK_RETAINED_QA_CUTS: '[]',
+    HAPPIER_STACK_HOME_DIR: repo,
     HAPPIER_STACK_STORAGE_DIR: join(repo, 'empty-login-storage'), HAPPIER_COMMIT_TYPECHECK_DIR: join(repo, 'controller-state') };
   if (fixtureEnv.TMPDIR === fixtureEnv.HAPPIER_REMOTE_EXEC_COMMAND_TEMP) delete fixtureEnv.TMPDIR;
   delete fixtureEnv.HAPPIER_REMOTE_EXEC_COMMAND_TEMP;

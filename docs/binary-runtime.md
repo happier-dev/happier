@@ -2232,15 +2232,9 @@ applies when the daemon starts a detached process or restarts itself.
 
 `apps/stack/scripts/build/source_revision.mjs` owns the revision contract. On
 the controller it resolves `--rev` and the overlay (`--overlay`, else the
-Stack env `HAPPIER_STACK_SOURCE_OVERLAY`). A plain QA reload or fresh source
-start resolves `refs/happier/verified/v0.3`. The rolling verifier advances
-this ref after a complete verdict finds no added compiler diagnostics against
-the previous verified cut. On first publication it compares against the
-rolling checkpoint and retains that comparison across failed candidates.
-Explicit `--rev`, `--overlay`, or a
-controller revision descriptor wins. If the ref is absent, one log line reports
-the fallback to the previous selection: the QA train's green record when eligible,
-then the latest local producer revision, then HEAD. `stack dev` keeps its live
+Stack env `HAPPIER_STACK_SOURCE_OVERLAY`). An explicit
+`--rev` or controller revision descriptor wins, and an overlay selects HEAD.
+Otherwise a reload takes the newest built revision, else HEAD. `stack dev` keeps its live
 source-dev capture. Execution-host mirrors carry no Git metadata
 from the controller. The controller marks mirror Stacks and producers with
 `HAPPIER_STACK_SOURCE_MIRROR=1`. A direct command can select revisions from local
@@ -2338,7 +2332,6 @@ capture; this does not provide automatic rollback or overlapping handover.
 `--allow-older-source` remains accepted; an explicit `--source-after` still
 applies when both flags are present. A producer capture older than the required
 boundary is refused; a timestamp in the future requires retrying after that time.
-Fresh QA source starts on the controller default to the verified ref described above.
 A source start on an execution host that received no revision description
 (remote starts outside a reload) still captures its mirror and logs
 `capture source=checkout`; that path is not yet revision-bound.
@@ -2431,7 +2424,7 @@ envelope.
 Source bundles use the measured 10 GiB worker envelope;
 web preparation/export keeps its separate validation envelope. A newer pending source start
 supersedes only that stack's previous pending start. The bundle owner retains live/selected
-bundles, the two latest named QA cuts and the verified cut, and a current and previous
+bundles, and a current and previous
 completed product for each service configuration. If the newest server or daemon
 product is a checkout capture, the previous slot favors the newest committed
 product so QA can reuse it. Immutable completion records establish product order.
@@ -2462,42 +2455,21 @@ the worker releases build custody. Linux reclamation reuses the filesystem
 owner's open-descriptor, mapping and inode census, with no age boundary. Read-only previews
 do not acquire publication locks or create directories. Placed servers' reported
 UI paths belong to their worker's retention census. Emitted code remains unchanged between restarts. The existing
-server can also serve a finite source web export with `--ui=export`. Explicit
-`--ui=export` starts and reloads in 0.3 development require a named cut before
-preparation. Systemic runs
-`node apps/stack/scripts/stack/qa_green.mjs --name <revision> [--replaces <old-revision>] [repoDir]` to append
-`NAMED rev=<full revision>` to the existing repository qa-green `checks.log`.
-An explicit replacement appends `REPLACED rev=<old> by=<new>` under the same lock;
-ancestry alone does not replace a cut.
-Shared source-bundle retention preserves compiled runtimes (`runtime-*`), authored
-source runtimes (`bundle-*`) and web exports (`web-*`) for the latest two live
-named cuts, excluding explicitly replaced cuts, plus the current verified-ref
-cut even when no Stack selects it. While the ref is absent, the legacy green
-record remains the fallback. Advancing the ref does not change naming order.
-Other products follow ordinary retention.
+server can also serve a finite source web export with `--ui=export`.
 Source revision-tree retention keeps the base selected by checkout HEAD and
 the most recently completed predecessor, together with their guest payloads.
-Mirrors without a local Git checkout use completion order. Named cuts, build
+Mirrors without a local Git checkout use completion order. Build
 locks and live tree or payload references can also keep bases. Maintenance also
 keeps the recorded authored selection and rollback of a stopped Stack. A guest
 cache whose base is missing can be reclaimed after the owner checks the base
 lock, guest build locks, clone references and live readers.
-Remote commands carry the controller's retained-cut result through the existing
-command environment, so execution-host mirrors do not need a separate naming registry.
-Naming does not move the proven pointer; historical `READY ... phase=systemic_ruling`
-records also establish named cuts. A source overlay needs the explicit candidate
-exception even on a named revision. An unnamed export returns
-`source_ui_export_not_named_cut` and the `--ui=borrowed` alternative with
-`?happier_hmr=0` for functional and visual QA. The single exception flag,
-`--ui-export-candidate=<reason>`, logs the requester, revision and reason through
-the existing Stack log owner; it does not create an approval workflow.
-For a functional-only export, add `--ui-export-functional-qa` to the admitted
+For a functional-only export, add `--ui-export-functional-qa` to the
 start or reload. The producer reuses a completed standard export when available.
 Otherwise it skips precompression and the server sends the original asset bytes.
 Use the standard export for performance evidence. A subsequent standard request
-for the same retained cut adds sidecars to the captured output in the shared
+for the same revision adds sidecars to the captured output in the shared
 producer without running Metro again.
-Admitted exports first adopt an existing destination publication, then try the
+Exports first adopt an existing destination publication, then try the
 configured nl3 producer's completed publication for the selected revision and overlay. The controller relays its static
 export through the existing SSH artifact transfer; the source-web reader verifies
 revision identity, payload health and every published asset digest before publishing
