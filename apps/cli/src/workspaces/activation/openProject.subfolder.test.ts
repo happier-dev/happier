@@ -1,4 +1,5 @@
 import axios from 'axios';
+import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1, AccountEncryptionCurrentnessResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
 import { writeConnectedAccountPurposeDefault } from '@happier-dev/protocol/account/settings/connected-services';
 import type { QualifiedConnectedAccountPurposeBindingsV1 } from '@happier-dev/protocol/connect/connected-account-purpose-bindings';
 import { resolveScmHostingConnectedAccountPurposeV1 } from '@happier-dev/protocol/plugins/contributions/scmHostingProviders';
@@ -75,6 +76,9 @@ const { openProject } = await import('./openProject');
 const temporaryRoots: string[] = [];
 
 async function plainAccountRead(url: string) {
+  if (url.endsWith(ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1))
+    return { status: 200, data: AccountEncryptionCurrentnessResponseSchema.parse({ mode: 'plain', version: 0,
+      signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 0 }) };
   if (!url.includes('/v1/machines/'))
     return { status: 200, data: { mode: 'plain', updatedAt: 0 } };
   const id = url.slice(url.lastIndexOf('/') + 1);
