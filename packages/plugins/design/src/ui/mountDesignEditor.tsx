@@ -1998,15 +1998,12 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         }, options);
         if (awaitingApproval(result, 'design')) return;
         if (request.output === 'per-row' && isRecord(result) && 'outcomes' in result) {
-          const outcomes = DesignBulkRowOutcomesSchema.parse(result.outcomes);
-          if (retry || outcomes.some(outcome => outcome.status !== 'created')) return outcomes;
+          return DesignBulkRowOutcomesSchema.parse(result.outcomes);
         }
         const works = isRecord(result) && Array.isArray(result.works) ? result.works : [];
         const created = isRecord(works[0]) && isRecord(works[0].ref) ? works[0].ref.artifactId : undefined;
         if (typeof created !== 'string') throw new Error('The new design could not be opened.');
-        if (request.output === 'per-row' && works.length > 1) {
-          if (root && !input.signal.aborted) input.onStatus(`Created ${works.length} designs.`);
-        } else if (input.onCreatedWork) await input.onCreatedWork(created);
+        if (input.onCreatedWork) await input.onCreatedWork(created);
         else if (root && !input.signal.aborted) input.onStatus(`Created ${request.title}.`);
       } catch (error) {
         if (root && !input.signal.aborted) input.onStatus(errorMessage(error, 'The design could not be created.'));

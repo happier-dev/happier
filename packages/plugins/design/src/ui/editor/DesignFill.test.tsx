@@ -253,9 +253,9 @@ describe('Design Fill', () => {
       'Row 250 · Headline: A value is required.',
     );
     const create = [...kit.host.querySelectorAll('button')].find(
-      (button) => button.textContent === 'Create 500 slides',
+      (button) => button.textContent === 'Create 499 slides',
     )!;
-    expect(create.disabled).toBe(true);
+    expect(create.disabled).toBe(false);
 
     // One edit applies one row: each application draws its frames with fresh ids from the platform's randomness.
     const ids = vi.spyOn(globalThis.crypto, 'randomUUID');
@@ -359,7 +359,7 @@ describe('Design Fill', () => {
     ] })]);
   });
 
-  it.each(['studio', 'touch'] as const)('Bulk (%s): keeps saved Works and retries only a refused row through the Action', async chrome => {
+  it.each(['studio', 'touch'] as const)('Bulk (%s): keeps saved Works, leaves a wrong row out with its reason, and sends only what is still missing', async chrome => {
     const work = createFillTemplate();
     work.assets = [];
     work.parameters = work.parameters?.filter(parameter => parameter.kind !== 'image');
@@ -397,7 +397,7 @@ describe('Design Fill', () => {
     await kit.press('Bulk');
     await kit.press('Paste rows');
     await kit.type(kit.host.querySelector<HTMLTextAreaElement>('textarea[aria-label="Rows to paste"]')!,
-      'headline\nSaved\nRefused\nUnconfirmed');
+      'headline\nSaved\nRefused\n""\nUnconfirmed');
     await kit.press('Use rows');
     await kit.press('One Work per row');
     await kit.press('Create 3 designs');
@@ -406,8 +406,9 @@ describe('Design Fill', () => {
     expect(kit.host.textContent).toContain('1 design created');
     expect(kit.host.textContent).toContain('Row 2');
     expect(kit.host.textContent).toContain('Upload expired.');
-    expect(kit.host.textContent).toContain('Row 3');
+    expect(kit.host.textContent).toContain('Row 4');
     expect(kit.host.textContent).toContain('Check Design Home');
+    expect(kit.host.querySelector('[role=alert]')?.textContent).toBe('Row 3 · Headline: A value is required.');
     await kit.press('Retry 1 failed row');
     expect(attempts).toEqual(['Saved', 'Refused', 'Unconfirmed']);
     expect(kit.host.textContent).toContain('Approval was withdrawn.');
@@ -416,6 +417,15 @@ describe('Design Fill', () => {
     expect(saved).toEqual(['Saved', 'Unconfirmed', 'Refused']);
     expect(kit.host.textContent).toContain('2 designs created');
     expect(kit.host.textContent).not.toContain('Retry 1 failed row');
+
+    await kit.press(chrome === 'touch' ? 'Select row 3' : 'Row 3 headline');
+    const editor = kit.host.querySelector<HTMLInputElement>('input[aria-label="Row 3 headline"]')!;
+    await kit.type(editor, 'Fixed');
+    await act(async () => editor.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
+    await kit.press('Retry 1 failed row');
+    expect(saved).toEqual(['Saved', 'Unconfirmed', 'Refused', 'Fixed']);
+    expect(kit.host.textContent).toContain('3 designs created');
+    expect(kit.host.querySelector('[role=alert]')).toBeNull();
     expect(kit.onCreatedWork).not.toHaveBeenCalled();
   });
 
@@ -608,12 +618,12 @@ describe('Design Fill', () => {
     await kit.press('Fill');
     await kit.press('Bulk');
     await kit.press('Paste rows');
-    await kit.type(kit.host.querySelector<HTMLTextAreaElement>('[aria-label="Rows to paste"]')!, bulkCsv(2));
+    await kit.type(kit.host.querySelector<HTMLTextAreaElement>('[aria-label="Rows to paste"]')!, bulkCsv(3, 1));
     await kit.press('Use rows');
     await kit.press('Download PNGs');
     await vi.waitFor(() => expect(download).toHaveBeenCalledOnce());
     expect(scenes[0]).toContain('Launch 1');
-    expect(scenes[1]).toContain('Launch 2');
+    expect(scenes[1]).toContain('Launch 3');
     const zip = blob.mock.calls.at(-1)![0];
     const bytes = await new Promise<ArrayBuffer>((resolve, reject) => {
       const reader = new FileReader();
@@ -623,7 +633,7 @@ describe('Design Fill', () => {
     });
     const archive = await openZipEntriesV1(new Uint8Array(bytes));
     try {
-      expect(archive.entries.map(entry => entry.path)).toEqual(['1.png', '2.png']);
+      expect(archive.entries.map(entry => entry.path)).toEqual(['1.png', '3.png']);
       expect(new TextDecoder().decode(await archive.read('1.png'))).toMatch(/^\d+×\d+$/u);
     } finally { await archive.close(); }
     expect(kit.applied).toEqual([]);
@@ -663,6 +673,7 @@ describe('Design Fill', () => {
     expect(screenshots.map(({ viewport }) => viewport)).toEqual(source.viewports.map(({ width, height }) => ({ width, height })));
     expect(screenshots.every(({ expression }) => expression.includes('Filled launch week'))).toBe(true);
     expect(kit.openSurface).toHaveBeenCalledWith({ pluginId: 'happier.social', localId: 'posts' }, { compose: {
+      draftId: expect.any(String),
       media: source.viewports.map((_, index) => expect.objectContaining({ artifactId: `capture-${index + 1}`,
         altText: expect.stringContaining('Filled launch week') })),
     } }, expect.anything());
@@ -689,7 +700,7 @@ describe('Design Fill', () => {
     ).toBe(true);
   });
 
-  it.each(['studio', 'touch'] as const)('Bulk (%s): keeps an explicit empty CSV row and refuses Create until it is corrected', async chrome => {
+  it.each(['studio', 'touch'] as const)('Bulk (%s): keeps an explicit empty CSV row and includes it once it is corrected', async chrome => {
     const kit = await mountKit(chrome);
     await kit.press('Fill');
     await kit.press('Bulk');
@@ -699,8 +710,8 @@ describe('Design Fill', () => {
     await kit.press('Use rows');
 
     expect(kit.host.querySelector('[role=alert]')?.textContent).toEqual(expect.stringContaining('Row 2 · Headline'));
-    const create = [...kit.host.querySelectorAll('button')].find(button => button.textContent === 'Create 3 slides')!;
-    expect(create.disabled).toBe(true);
+    const create = [...kit.host.querySelectorAll('button')].find(button => button.textContent === 'Create 2 slides')!;
+    expect(create.disabled).toBe(false);
     expect(kit.applied).toEqual([]);
 
     if (chrome === 'touch') {

@@ -484,9 +484,12 @@ type BulkState = Readonly<{
   editedRecords: ReadonlyMap<number, DesignBulkRecord>;
   mapping: DesignBulkMapping;
 }>;
-type SubmittedBulk = DesignFillBatch & Readonly<{
+/** One outcome per table row; a row left out for a missing or wrong value has none until it is fixed and sent. */
+type SubmittedBulk = Pick<DesignFillBatch, 'retry'> & Readonly<{
   request: DesignFillCreateRequest;
+  outcomes: BulkOutcomes;
 }>;
+type BulkOutcomes = readonly (DesignBulkRowOutcome | undefined)[];
 type FillDraft = Readonly<{
   kind: 'single' | 'bulk';
   perRow: boolean;
@@ -964,8 +967,10 @@ function BulkStrip(props: {
   );
 }
 
-function bulkRowResult(outcome: DesignBulkRowOutcome | undefined) {
-  if (!outcome) return undefined;
+function bulkRowResult(outcomes: BulkOutcomes | undefined, index: number, leftOut?: BulkFailureEntry | null) {
+  if (!outcomes) return undefined;
+  const outcome = outcomes[index];
+  if (!outcome) return leftOut?.reason;
   if (outcome.status === 'created') return 'Created';
   const reason = outcome.status === 'unknown'
     ? 'Check Design Home to see if this Work was created.'
@@ -984,7 +989,7 @@ function BulkTable(props: {
   onSelect: (index: number) => void;
   onEdit: (index: number, column: string, value: string) => void;
   onAddRow: () => void;
-  outcomes: readonly DesignBulkRowOutcome[] | undefined;
+  outcomes: BulkOutcomes | undefined;
 }) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const { range, onScroll } = useDesignRowWindow(scrollRef, ROW_HEIGHT);
@@ -1024,7 +1029,7 @@ function BulkTable(props: {
     if (!record) continue;
     const entry = props.entryAt(index);
     const failed = entry && !entry.applied.ok ? entry.applied : null;
-    const result = bulkRowResult(props.outcomes?.[index]);
+    const result = bulkRowResult(props.outcomes, index, failed);
     visibleRows.push(
       <div
         key={index}
@@ -1080,7 +1085,7 @@ function BulkTable(props: {
             <span key={column} role="cell">
               <button
                 type="button"
-                disabled={!!props.outcomes}
+                disabled={props.outcomes?.[index] !== undefined}
                 className={`dcf-cellv${missing ? ' miss' : ''}`}
                 aria-label={name}
                 onClick={() =>
@@ -1167,7 +1172,7 @@ function BulkPhoneCells({ index, mapping, record, onEdit }: {
 
 /** The phone's rows: number, first text and second text, windowed; a press picks the slide. */
 function BulkPhoneRows(props: {
-  outcomes: readonly DesignBulkRowOutcome[] | undefined;
+  outcomes: BulkOutcomes | undefined;
   length: number;
   entryAt: (index: number) => BulkEntry | undefined;
   parameters: readonly DesignParameterV1[];
@@ -1185,7 +1190,7 @@ function BulkPhoneRows(props: {
     const entry = props.entryAt(index);
     if (!entry) continue;
     const failed = entry.applied.ok ? null : entry.applied;
-    const result = bulkRowResult(props.outcomes?.[index]);
+    const result = bulkRowResult(props.outcomes, index, failed);
     const [first, second] = texts
       .map((parameter) => entry.row.values[parameter.key])
       .map((value) => (typeof value === 'string' ? value : ''));
@@ -1274,8 +1279,10 @@ export function DesignFill(props: {
   const phoneFormats = useRef<HTMLDivElement>(null);
   const phonePager = useRef<HTMLElement>(null);
   const bulk = useBulk(work, media, draft, fill);
-  const retryRows = useMemo(() => batch?.outcomes.filter(row => row.status === 'failed') ?? [], [batch]);
-  const createdCount = useMemo(() => batch?.outcomes.filter(row => row.status === 'created').length ?? 0, [batch]);
+  // What another press sends: the refused rows, and the rows left out before that are fixed now.
+  const retryRows = useMemo(() => batch?.outcomes.flatMap((row, index) =>
+    (row ? row.status === 'failed' : !bulk.failedByIndex.has(index)) ? [index] : []) ?? [], [batch, bulk.failedByIndex]);
+  const createdCount = useMemo(() => batch?.outcomes.filter(row => row?.status === 'created').length ?? 0, [batch]);
   const parameters = bulk.parameters;
   const byKey = useMemo(() => new Map(parameters.map(parameter => [parameter.key, parameter])), [parameters]);
   const fillParameters = useMemo(() => designFillParameters(work), [work]);
@@ -1332,31 +1339,41 @@ export function DesignFill(props: {
   const createBulk = () => {
     const source = bulk.bulk?.source;
     if (!source) return;
+    const rows = bulk.collectRows();
+    const sent = rows.flatMap((_row, index) => bulk.failedByIndex.has(index) ? [] : [index]);
     const request: DesignFillCreateRequest = {
       title: props.title,
-      rows: bulk.collectRows(),
+      rows: sent.map(index => rows[index]!),
       frameIds: [bulk.format],
       ...(perRow ? { output: 'per-row' } : {}),
     };
     draft.set({ creating: true });
     void controls.onCreate(request).then(settled => {
-      if (settled && draft.getSnapshot().bulk?.source === source) draft.set({ submitted: { request, ...settled } });
+      if (!settled || draft.getSnapshot().bulk?.source !== source) return;
+      const outcomes: (DesignBulkRowOutcome | undefined)[] = rows.map(() => undefined);
+      for (const outcome of settled.outcomes) {
+        const rowIndex = sent[outcome.rowIndex];
+        if (rowIndex !== undefined) outcomes[rowIndex] = { ...outcome, rowIndex };
+      }
+      draft.set({ submitted: { request: { ...request, rows }, retry: settled.retry, outcomes } });
     }).finally(() => draft.set({ creating: false }));
   };
   const retryBulk = () => {
     if (!batch) return;
     draft.set({ creating: true });
-    void batch.retry({
-      ...batch.request,
-      rows: retryRows.map(({ rowIndex, title }) => ({ ...batch.request.rows[rowIndex]!, title })),
-    }).then(outcomes => {
+    const rows = [...batch.request.rows];
+    for (const index of retryRows) {
+      const refused = batch.outcomes[index];
+      rows[index] = refused ? { ...rows[index]!, title: refused.title } : bulk.entryAt(index)!.row;
+    }
+    void batch.retry({ ...batch.request, rows: retryRows.map(index => rows[index]!) }).then(outcomes => {
       if (!outcomes || draft.getSnapshot().submitted !== batch) return;
       const updated = [...batch.outcomes];
       for (const outcome of outcomes) {
-        const original = retryRows[outcome.rowIndex];
-        if (original) updated[original.rowIndex] = { ...outcome, rowIndex: original.rowIndex };
+        const rowIndex = retryRows[outcome.rowIndex];
+        if (rowIndex !== undefined) updated[rowIndex] = { ...outcome, rowIndex };
       }
-      draft.set({ submitted: { ...batch, outcomes: updated } });
+      draft.set({ submitted: { ...batch, request: { ...batch.request, rows }, outcomes: updated } });
     }).finally(() => draft.set({ creating: false }));
   };
   const downloadBulkPngs = () => {
@@ -1366,7 +1383,7 @@ export function DesignFill(props: {
     function* images() {
       for (let index = 0; index < bulk.length; index++) {
         const applied = bulk.entryAt(index)?.applied;
-        if (!applied?.ok) throw new Error('Review the flagged rows before downloading.');
+        if (!applied?.ok) continue;
         const frame = applied.work.frames[applied.frames[0]!.frameId]!;
         const activeMode = frame.modeId ?? modeId;
         const scene = resolveDesignRenderScene(applied.work, {
@@ -1449,6 +1466,8 @@ export function DesignFill(props: {
       onClick={sendFilledFormats}>{sendingSocial ? 'Preparing formats…' : 'Send to Social'}</button>
   </> : null;
   const slides = bulk.length;
+  // A row with a missing or wrong value stays behind, named above the button; the others go on.
+  const ready = slides - failure.failedCount;
   const askAgent = controls.onAskAgent ? (
     <button type="button" className="dce-btn secondary" onClick={() => controls.onAskAgent?.(bulk.format)}>
       Ask agent to fill rows
@@ -1457,7 +1476,7 @@ export function DesignFill(props: {
   const addRow = !batch && (
     <button type="button" className="dce-btn ghost" onClick={bulk.addRow}>Add row</button>
   );
-  const phoneRecord = !batch && editingPhoneRow ? bulk.recordAt(selected) : undefined;
+  const phoneRecord = editingPhoneRow && !batch?.outcomes[selected] ? bulk.recordAt(selected) : undefined;
   const outputChoice = !batch && controls.canCreatePerRow && slides > 0 ? (
     <Segmented name="Bulk output" value={perRow ? 'per-row' : 'single-work'}
       options={[['single-work', 'One Work'], ['per-row', 'One Work per row']]}
@@ -1465,11 +1484,11 @@ export function DesignFill(props: {
   ) : null;
   const downloadSlides = slides ? <>
     {downloadError ? <p className="dcf-err" role="alert">{downloadError}</p> : null}
-    <button type="button" className="dce-btn secondary" disabled={failure.failedCount > 0 || downloading} onClick={downloadBulkPngs}>
+    <button type="button" className="dce-btn secondary" disabled={!ready || downloading} onClick={downloadBulkPngs}>
       {downloading ? 'Preparing PNGs…' : 'Download PNGs'}
     </button>
   </> : null;
-  const selectedResult = bulkRowResult(batch?.outcomes[selected]);
+  const selectedResult = batch?.outcomes[selected] && bulkRowResult(batch.outcomes, selected);
   const createSlides = batch ? <>
     <p className="dcf-bulk-status" role="status">{count(createdCount, 'design', 'designs')} created</p>
     {selectedResult && batch.outcomes[selected]?.status !== 'created' ? (
@@ -1489,11 +1508,11 @@ export function DesignFill(props: {
     <button
       type="button"
       className="dce-btn primary"
-      disabled={!slides || failure.failedCount > 0 || creating}
+      disabled={!ready || creating}
       onClick={createBulk}
     >
       {creating ? 'Creating…' : slides
-          ? `Create ${perRow ? count(slides, 'design', 'designs') : count(slides, 'slide', 'slides')}`
+          ? `Create ${perRow ? count(ready || slides, 'design', 'designs') : count(ready || slides, 'slide', 'slides')}`
           : 'Create slides'}
     </button>
   );
