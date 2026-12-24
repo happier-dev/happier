@@ -368,6 +368,8 @@ export function presentSessionAwarenessV1(
         staleSinceObservationAtMs?: UiSessionAwareness['staleSinceObservationAtMs'];
         othersMessageWaiting?: boolean;
         waitsForOwner?: boolean;
+        /** The person's own reminder is what brings the Session up; nothing new was written. */
+        reminderDue?: boolean;
     }>,
 ): SessionAwarenessPresentationV1 {
     const status = readUiSessionAwarenessWorkStatus({ awareness });
@@ -378,6 +380,7 @@ export function presentSessionAwarenessV1(
         staleSinceObservationAtMs: awareness.staleSinceObservationAtMs,
         othersMessageWaiting: status.actionRequiredReason === 'blocked_input' && awareness.othersMessageWaiting,
         waitsForOwner: readWaitsForOwner(status, awareness),
+        reminderDue: awareness.viewer?.attention.primary === 'reminder_due',
     });
     return status.actionRequiredReason ? { ...presented, actionRequiredReason: status.actionRequiredReason } : presented;
 }
@@ -442,6 +445,7 @@ export function presentSessionAwarenessStateV1(
         case 'ready':
             if (options?.waitsForOwner) return { state, statusText: t('status.waitingForOwner'), quiet: false };
             if (options?.othersMessageWaiting) return { state, statusText: t('inbox.messageWaitingResume'), quiet: false };
+            if (state === 'unread' && options?.reminderDue) return { state, statusText: t('sessionsList.reminders.due'), quiet: false };
             return presentSessionStatusLabel(state, labels[state]);
         case 'thinking':
             if (options?.turnRetry) return { state, statusText: t('status.tryingAgain'),
@@ -497,6 +501,7 @@ export function getSessionStatus(session: SessionStatusSource, nowMs: number = D
         quietManualStanding: status.quietManualStanding,
         staleSinceObservationAtMs: awareness.staleSinceObservationAtMs,
         othersMessageWaiting: status.actionRequiredReason === 'blocked_input' && awareness.othersMessageWaiting,
+        reminderDue: attention?.primary === 'reminder_due',
         lastSeenAtMs: source ? readSessionRuntimeObservation(readSessionListPresentationRuntime(source)).activeAt : session.activeAt,
         disconnectedTextMode: resolvedOptions.disconnectedTextMode,
     });

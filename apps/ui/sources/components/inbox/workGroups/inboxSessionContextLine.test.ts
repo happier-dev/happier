@@ -108,6 +108,15 @@ describe('Inbox session row line', () => {
     expect(line).toContain('0.3');
   });
 
+  it('says that a reminder is due instead of calling the read Session unread', () => {
+    const { session } = readyCandidate();
+    const candidate = buildSessionActivityAttention({ nowMs: 1000, session: { ...session, latestTurnStatus: undefined,
+      viewer: createSessionViewerFixture({ attention: {
+        needsAttention: true, reasons: ['reminder_due'], primary: 'reminder_due', presentation: 'full' } }) } });
+    expect(candidate.workStatus.word).toBe(t('sessionsList.reminders.due'));
+    expect(buildInboxSessionReasonLine(candidate)).toBe(t('sessionsList.reminders.due'));
+  });
+
   it("says that somebody else's message waits for a resume, and keeps the failure's words when delivery failed", () => {
     const { session } = readyCandidate();
     const closed = { ...session, active: false, latestTurnStatus: undefined, pendingCount: 1, pendingFromOthersCount: 1,

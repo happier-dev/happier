@@ -51,7 +51,13 @@ export const SessionReviewSuggestion = React.memo(
       serverId,
       (session) => session?.thinking === true,
     );
-    return !presented || thinking || !serverId ? null : (
+    // Both offers start work in the Session, so a person who may only read it gets neither.
+    const maySend = useSessionSelector(
+      props.sessionId,
+      serverId,
+      (session) => session?.access?.capabilities.submitAgentInput === true,
+    );
+    return !presented || thinking || !maySend || !serverId ? null : (
       <IdleSessionChanges sessionId={props.sessionId} serverId={serverId} />
     );
   },
