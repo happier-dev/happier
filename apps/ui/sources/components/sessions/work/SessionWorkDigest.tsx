@@ -8,7 +8,7 @@ import { createAppSessionTranscriptActions } from '@/components/sessions/transcr
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
-import { Text } from '@/components/ui/text/Text';
+import { ClippedMarkdown } from '@/components/markdown/MarkdownExcerpt';
 import { Typography } from '@/constants/Typography';
 import { Modal } from '@/modal';
 import { t } from '@/text';
@@ -109,7 +109,10 @@ export const SessionWorkDigestContent = React.memo(function SessionWorkDigestCon
             {recap ? (<>
                 {lead !== null ? (
                     <WorkSectionBlock style={styles.leadBlock}>
-                        <Text testID="session-work-digest-lead" numberOfLines={6} style={styles.lead}>{lead}</Text>
+                        <View testID="session-work-digest-lead">
+                            <ClippedMarkdown markdown={lead} lines={6} textStyle={LEAD_TEXT}
+                                showMore={t('session.returnedAnswer.showMore')} showLess={t('session.returnedAnswer.showLess')} />
+                        </View>
                     </WorkSectionBlock>
                 ) : null}
                 {showsSource && sourceItem ? (
@@ -152,13 +155,11 @@ function useDigestRefresh(sessionId: string, serverId: string | null) {
     return { sending, send };
 }
 
+const LEAD_TEXT = Typography.variant('body');
+
 const styles = StyleSheet.create((theme) => ({
     // The lead is the section's first line of reading; the row follows a breath below it.
     leadBlock: {
         paddingBottom: theme.space.s6,
-    },
-    lead: {
-        ...Typography.variant('body'),
-        color: theme.colors.text.primary,
     },
 }));

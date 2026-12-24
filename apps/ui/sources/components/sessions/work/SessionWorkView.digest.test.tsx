@@ -301,7 +301,7 @@ describe('Work digest (C1 R12: the coordinator digest reads the existing Recap)'
           wake: 'finished',
           headline: 'Runbook published',
           result:
-            'The support runbook converged in one round; two links still need owners.',
+            'The support runbook **converged** in `one round`; two links still need owners.',
           canInspect: false,
         },
       },
@@ -312,9 +312,9 @@ describe('Work digest (C1 R12: the coordinator digest reads the existing Recap)'
     });
     try {
       const lead = work.screen.findHostByTestId('session-work-digest-lead');
-      expect(lead && hostText(lead)).toBe(
-        'The support runbook converged in one round; two links still need owners.',
-      );
+      // The worker's own Markdown, handed to the renderer rather than printed with its marks.
+      expect(lead?.findAll((node) => node.props.markdown
+        === 'The support runbook **converged** in `one round`; two links still need owners.').length).toBeGreaterThan(0);
       // Recent already shows the finished sender; the digest does not draw it twice.
       expect(work.screen.findHostByTestId('session-work-digest-source')).toBeNull();
       expect(work.screen.findHostByTestId('session-work-state-recent')).not.toBeNull();

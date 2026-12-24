@@ -38,7 +38,7 @@ describe('legacy execution completion transcript reader', () => {
             {element}
         </AppSessionTranscriptSourceProvider>);
         expect(screen.findByTestId('worker-update:run_legacy')).not.toBeNull();
-        expect(screen.findByTestId('worker-update-result')?.props.children).toBe('The check found a regression.');
+        expect(screen.findAllByTestId('worker-update-result')[0]?.props.markdown).toBe('The check found a regression.');
         expect(screen.findByTestId('worker-update-engine')).toBeNull();
         if (isPublic) {
             expect(screen.findByTestId('worker-update-inspect')).toBeNull();

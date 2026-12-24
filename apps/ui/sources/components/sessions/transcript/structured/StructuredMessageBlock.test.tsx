@@ -816,8 +816,7 @@ describe('StructuredMessageBlock', () => {
         />);
 
         expect(screen.findByTestId('worker-update:run_1')).toBeTruthy();
-        expect(screen.findByTestId('worker-update-result')?.props.children).toBe('Done');
-        expect(screen.getTextContent()).toContain('Done');
+        expect(screen.findAllByTestId('worker-update-result')[0]?.props.markdown).toBe('Done');
         expect(screen.getTextContent()).not.toContain('<happier_execution_run_notification>');
     });
 });

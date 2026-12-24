@@ -240,7 +240,7 @@ describe('TranscriptEventRow', () => {
             },
         }} /></AppSessionTranscriptSourceProvider>);
         expect(screen.findByTestId('worker-update:run_new')).not.toBeNull();
-        expect(screen.findByTestId('worker-update-result')?.props.children).toBe('A regression needs attention.');
+        expect(screen.findAllByTestId('worker-update-result')[0]?.props.markdown).toBe('A regression needs attention.');
         expect(screen.findByTestId('worker-update-engine')?.children.join('')).toContain('effective-model');
         expect(screen.findByTestId('worker-update-pointer')).toBeNull();
         expect(screen.getTextContent()).not.toContain('run_new');

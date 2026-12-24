@@ -13,6 +13,7 @@ import { upsertAndActivateServer } from '@/sync/domains/server/serverRuntime';
 
 import { pressTestInstanceAsync, renderScreen, standardCleanup } from '@/dev/testkit';
 import { DestinationInstanceHost } from '@/components/appShell/workspace/DestinationInstanceHost';
+import { MarkdownView } from '@/components/markdown/MarkdownView';
 import { Text } from '@/components/ui/text/Text';
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
 import { WorkerUpdateCard, describeWorkerFollowLine } from './WorkerUpdateCard';
@@ -205,7 +206,7 @@ describe('WorkerUpdateCard hosted navigation', () => {
             </DestinationInstanceHost>
         );
         const screen = await renderScreen(card());
-        expect(screen.findHostByTestId('worker-update-result')?.props.children).toBe('Default summary');
+        expect(screen.getTextContent()).toContain('Default summary');
 
         await act(async () => { screen.update(card(<Text testID="review-findings">Finding details</Text>)); });
 
@@ -219,7 +220,7 @@ describe('WorkerUpdateCard hosted navigation', () => {
         const update: WorkerUpdateV1 = {
             v: 1, workerKind: 'session', workerId: 'sess_raw_worker_7f3', ownerState: 'settled',
             wake: 'finished', engine: { agentId: 'claude', modelId: 'opus-5.5' },
-            headline: 'Support runbook for retries', result: 'Runbook drafted and published.', canInspect: true,
+            headline: 'Support runbook for retries', result: 'Runbook **drafted and published** in `runbook.md`.', canInspect: true,
             transcriptPointer: { kind: 'session', sessionId: 'sess_raw_worker_7f3', seq: 4127 },
         };
         const screen = await renderScreen(
@@ -236,7 +237,8 @@ describe('WorkerUpdateCard hosted navigation', () => {
         expect(screen.findHostByTestId('worker-update-title')?.props.children).toBe('Support runbook for retries');
         expect(screen.findHostByTestId('worker-update-state')?.props.children).toBe('sessionWork.workerUpdate.state.finished');
         expect(screen.findHostByTestId('worker-update-kind')?.props.children).toBe('sessionWork.kinds.session ·\u00A0time.compactAge.minutes(count=12)');
-        expect(screen.findHostByTestId('worker-update-result')?.props.children).toBe('Runbook drafted and published.');
+        // The result is the worker's own Markdown, so its marks are the renderer's, never read as text.
+        expect(screen.findAllByType(MarkdownView).map(view => view.props.markdown)).toEqual(['Runbook **drafted and published** in `runbook.md`.']);
         expect(screen.findHostByTestId('worker-update-footer')).toBeTruthy();
         expect(screen.findAllHostsByTestId('worker-fact')).toHaveLength(1);
         expect(screen.findAllHostsByTestId('worker-update-inspect')).toHaveLength(1);

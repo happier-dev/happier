@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { View } from 'react-native';
+import { View, type TextStyle } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import {
   HappierCollapsibleBody,
@@ -16,18 +16,12 @@ import { Typography } from '@/constants/Typography';
 /** The excerpt reads at the interface reading size (the Markdown `document` profile). */
 const EXCERPT_LINE_HEIGHT = Typography.variant('reading').lineHeight;
 const EXCERPT_LINES = 4;
-// The clip ends in the shared scroll-edge fade, so the preview never ends on half a line of text.
-const EXCERPT_FADE =
-  resolveVerticalScrollEdgeMaskStyle(
-    { top: false, bottom: true, left: false, right: false },
-    { fadeSize: EXCERPT_LINE_HEIGHT * 1.5 },
-  ) ?? undefined;
 
 /**
  * A message quoted where something is made from it (Save as decision, Discuss this answer): its source line,
  * then the message itself drawn by the Markdown renderer (code blocks stay code blocks), clipped to a few lines
  * behind Show more. The quote card matches the returned-answer quote: an inset fill with a rule on its leading
- * edge. Clipping and its disclosure belong to `HappierCollapsibleBody`, the one clipped-preview owner.
+ * edge.
  */
 export function MarkdownExcerpt(
   props: Readonly<{
@@ -52,28 +46,61 @@ export function MarkdownExcerpt(
           {props.source}
         </Text>
       </View>
-      <HappierCollapsibleBody
-        maxHeight={EXCERPT_LINES * EXCERPT_LINE_HEIGHT}
-        slack={EXCERPT_LINE_HEIGHT}
+      <ClippedMarkdown
+        markdown={props.markdown}
+        lines={EXCERPT_LINES}
         showMore={props.showMore}
         showLess={props.showLess}
-        Action={ExcerptAction}
-        {...(EXCERPT_FADE ? { fade: EXCERPT_FADE } : {})}
-        gap={theme.space.s6}
-        {...(props.testID
-          ? {
-              testID: `${props.testID}.body`,
-              actionTestID: `${props.testID}.fold`,
-            }
-          : {})}
-      >
-        <MarkdownView
-          markdown={props.markdown}
-          profile="document"
-          selectable={false}
-        />
-      </HappierCollapsibleBody>
+        testID={props.testID}
+      />
     </View>
+  );
+}
+
+/**
+ * A few lines of Markdown inside interface chrome, ending in the shared scroll-edge fade so a preview never stops on
+ * half a line, with the rest behind Show more. Clipping and its disclosure belong to `HappierCollapsibleBody`.
+ */
+export function ClippedMarkdown(
+  props: Readonly<{
+    markdown: string;
+    lines: number;
+    showMore: string;
+    showLess: string;
+    /** The surrounding text's step and ink; the interface reading size when absent. */
+    textStyle?: TextStyle;
+    testID?: string;
+  }>,
+) {
+  const { theme } = useUnistyles();
+  const lineHeight = props.textStyle?.lineHeight ?? EXCERPT_LINE_HEIGHT;
+  const fade = resolveVerticalScrollEdgeMaskStyle(
+    { top: false, bottom: true, left: false, right: false },
+    { fadeSize: lineHeight * 1.5 },
+  );
+  return (
+    <HappierCollapsibleBody
+      maxHeight={props.lines * lineHeight}
+      slack={lineHeight}
+      showMore={props.showMore}
+      showLess={props.showLess}
+      Action={ExcerptAction}
+      {...(fade ? { fade } : {})}
+      gap={theme.space.s6}
+      {...(props.testID
+        ? {
+            testID: `${props.testID}.body`,
+            actionTestID: `${props.testID}.fold`,
+          }
+        : {})}
+    >
+      <MarkdownView
+        markdown={props.markdown}
+        profile="document"
+        selectable={false}
+        textStyle={props.textStyle}
+      />
+    </HappierCollapsibleBody>
   );
 }
 

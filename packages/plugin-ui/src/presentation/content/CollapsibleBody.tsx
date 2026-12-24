@@ -108,15 +108,18 @@ export function HappierCollapsibleBody(
               : { alignItems: 'center', ...(props.gap === undefined ? {} : { marginTop: props.gap }) }
           }
         >
-          <Action
-            label={expanded ? props.showLess : props.showMore}
-            expanded={expanded}
-            controls={bodyId}
-            onPress={() => setExpanded((value) => !value)}
-            {...(props.actionTestID === undefined
-              ? {}
-              : { testID: props.actionTestID })}
-          />
+          {/* The control aligns itself to its own line, so the box around it is what the centre holds. */}
+          <View>
+            <Action
+              label={expanded ? props.showLess : props.showMore}
+              expanded={expanded}
+              controls={bodyId}
+              onPress={() => setExpanded((value) => !value)}
+              {...(props.actionTestID === undefined
+                ? {}
+                : { testID: props.actionTestID })}
+            />
+          </View>
         </View>
       ) : null}
     </View>

@@ -91,11 +91,14 @@ function buildWorkerUpdateDisplayText(update: WorkerUpdateV1, options: Readonly<
     };
 }
 
+/** What the worker wrote, in its own Markdown; every other field is a plain sentence of ours. */
+const MARKDOWN_FIELDS: ReadonlySet<string> = new Set(['result', 'deviations', 'nextStep']);
+
 /** Historical completion rows consume the same human fields as the actual shared worker card. */
 export function projectWorkerUpdateFindText(update: WorkerUpdateV1, options: Readonly<{ title?: string; at?: number; canInspect?: boolean }> = {}): readonly StructuredFindTextBlock[] {
     const content = buildWorkerUpdateDisplayText(update, options);
     return Object.entries(content).flatMap(([field, text]) => field !== 'inspect' && field !== 'details' && text
-        ? [{ id: `structured-worker-${field}`, text }] : []);
+        ? [{ id: `structured-worker-${field}`, text, ...(MARKDOWN_FIELDS.has(field) ? { format: 'markdown' as const } : {}) }] : []);
 }
 
 /** A session worker is named by its own title when this device knows it; a run by its producer's headline. */
@@ -357,10 +360,12 @@ export function WorkerUpdateCard(props: Readonly<{
     const deviceType = useDeviceType();
     const { update } = props;
     const find = useStructuredFindState();
-    const decorate = (field: string, text: string, selectable = false) => {
+    const decorate = (field: string, text: string) => {
         const ranges = find.ranges(`structured-worker-${field}`);
-        return ranges?.length ? <FindHighlightedText text={text} ranges={ranges} selectable={selectable} /> : text;
+        return ranges?.length ? <FindHighlightedText text={text} ranges={ranges} /> : text;
     };
+    const written = (field: string, text: string) => <MarkdownView testID={`worker-update-${field}`} markdown={text} profile="document" textStyle={styles.result}
+        findSourceRanges={find.ranges(`structured-worker-${field}`)} findActive={find.findActive} />;
     const engine = update.engine;
     const pointer = update.transcriptPointer;
     const canInspect = update.canInspect && props.navigationEnabled !== false && transcriptSource.navigate !== null && pointer !== undefined;
@@ -416,12 +421,12 @@ export function WorkerUpdateCard(props: Readonly<{
     const answersAddress = needsYou && current && update.workerKind === 'session' && props.navigationEnabled !== false
         ? normalizeSessionAddress(serverId, update.workerId) : null;
     const resultBody = props.children === undefined
-        ? (content.result ? <Text testID="worker-update-result" selectable style={styles.result}>{decorate('result', content.result, true)}</Text> : null)
+        ? (content.result ? written('result', content.result) : null)
         : props.children;
     const body = resultBody || content.issue || content.deviations || content.nextStep || update.deliverables?.length || answersAddress ? <>
         {resultBody}
-        {content.deviations ? <Text selectable style={styles.result}>{decorate('deviations', content.deviations, true)}</Text> : null}
-        {content.nextStep ? <Text selectable style={styles.result}>{decorate('nextStep', content.nextStep, true)}</Text> : null}
+        {content.deviations ? written('deviations', content.deviations) : null}
+        {content.nextStep ? written('nextStep', content.nextStep) : null}
         {content.issue ? <StructuredFindText blockId="structured-worker-issue" testID="worker-update-issue"
             selectable style={styles.result} text={content.issue} /> : null}
         {content.issue && content.details ? <>
