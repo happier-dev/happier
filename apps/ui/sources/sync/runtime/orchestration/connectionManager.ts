@@ -947,8 +947,9 @@ async function applyPendingServerSwitches(): Promise<AuthCredentials | null> {
             // awaiting its own target-bound setup. Keep the singleton fenced
             // and continue the serialized owner with that newer target.
             if (!isActiveSwitchTargetCurrent(snapshot, targetGeneration)) continue;
+            await handoff.release();
             // A same-Home sign-out or credential replacement also supersedes
-            // the captured bootstrap without changing the Home generation.
+            // the captured bootstrap without changing the Home generation. Read last: nothing waits after it.
             const currentCredentials = await resolveCredentialsForActiveServer(snapshot);
             if (readCredentialScopeKey(currentCredentials) !== readCredentialScopeKey(credentials)) continue;
             admission?.fail(error);
@@ -975,9 +976,8 @@ async function applyPendingServerSwitches(): Promise<AuthCredentials | null> {
 export async function switchConnectionToActiveServer(): Promise<AuthCredentials | null> {
     const snapshot = getActiveServerSnapshot();
     requestedGeneration = Math.max(requestedGeneration, snapshot.generation);
-    if (!activeSwitchPromise) {
-        activeSwitchPromise = applyPendingServerSwitches();
-    }
+    // Only a running attempt is joined. One that ended can't see a sign-in or an answer saved since.
+    activeSwitchPromise ??= applyPendingServerSwitches().finally(() => { activeSwitchPromise = null; });
 
     try {
         return await activeSwitchPromise;
@@ -986,8 +986,6 @@ export async function switchConnectionToActiveServer(): Promise<AuthCredentials 
         const credentials = await resolveCredentialsForActiveServer(failed).catch(() => null);
         recoverFailedApplyWhenHomeAnswers(failed, credentials, readHomeAdmission(failed)?.verdict);
         throw error;
-    } finally {
-        activeSwitchPromise = null;
     }
 }
 

@@ -1835,6 +1835,45 @@ describe('switchConnectionToActiveServer', () => {
         });
     });
 
+    it.each([1, 2])('opens the Home with an answer saved while the refused attempt is ending (its read %i after the refusal)', async readAfterRefusal => {
+        const home = await addHomeWithFailedAdmission(`answered-while-ending-${readAfterRefusal}`);
+        // The Account isn't encrypted, but this device still holds its keys as active: the person is asked.
+        homes.answer(home.serverId, '/v1/account/encryption/currentness', { body: createPlainAccountEncryptionCurrentnessFixture() });
+        homes.answer(home.serverId, '/v1/auth/ping', { body: { ok: true } });
+        await selectHome(home);
+        const { readHomeAdmission } = await import('@/sync/runtime/connectivity/homeAdmissionReadiness');
+        const { TokenStorage, withAccountE2eeCustody } = await import('@/auth/storage/tokenStorage');
+        const asked = () => readHomeAdmission(runtime.getActiveServerSnapshot())?.verdict;
+        await expect(restoreHome(home)).rejects.toThrow();
+        expect(asked()).toMatchObject({ code: 'account_mode_downgrade_unverified' });
+
+        // Launch asks once more with the same sign-in. The device's credential store is the boundary that names the moment.
+        const read = TokenStorage.getCredentialsForServerUrl.bind(TokenStorage);
+        let refusalsRead = 0;
+        let dispatched = false;
+        let answered: Promise<unknown> | undefined;
+        homes.answer(home.serverId, '/v1/account/encryption/currentness', { select: () => {
+            dispatched = true;
+            return { body: createPlainAccountEncryptionCurrentnessFixture() };
+        } });
+        const vault = vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockImplementation(async (...args) => {
+            if (dispatched && !answered && ++refusalsRead === readAfterRefusal) {
+                answered = TokenStorage.setCredentialsForServerUrl(home.serverUrl, { serverId: home.serverId },
+                    withAccountE2eeCustody(home.credentials, 'historical')).then(() => connection.switchConnectionToActiveServer());
+                answered.catch(() => undefined);
+                await new Promise(resolve => setTimeout(resolve, 50));
+            }
+            return await read(...args);
+        });
+        try {
+            const again = Promise.allSettled([connection.switchConnectionToActiveServer()]);
+            await vi.waitFor(() => expect(answered).toBeDefined());
+            await Promise.allSettled([again, answered]);
+            expect(connection.isAppliedActiveServerRuntimeAvailable(), JSON.stringify(asked() ?? null)).toBe(true);
+            expect(asked()).toBeUndefined();
+        } finally { vault.mockRestore(); }
+    });
+
     it('never shows one Account’s saved view while another Account’s Home is running', async () => {
         const homeA = await addHomeWithFailedAdmission('saved-view-a');
         const homeB = await addHomeWithFailedAdmission('running-b');
