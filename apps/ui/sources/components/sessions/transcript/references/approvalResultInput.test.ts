@@ -41,4 +41,19 @@ describe('readApprovalResultReceipt', () => {
     );
     expect(text).toBe([t('approvals.status.failed'), action].join(' · '));
   });
+
+  it('says why a check declined an Action in words, never as a code', () => {
+    const declined = (message: string) => readApprovalResultReceiptText(receipt({
+      status: 'rejected',
+      execution: {
+        executedAtMs: 2,
+        ok: false,
+        errorCode: 'action_interception_rejected',
+        details: { message },
+      },
+    }));
+    expect(declined('command_failed')).toBe([t('approvals.status.rejected'), action, t('workflows.problem.commandFailed')].join(' · '));
+    expect(declined('workflow_unheard_of')).toBe([t('approvals.status.rejected'), action].join(' · '));
+    expect(declined('The kitchen is closed.')).toBe([t('approvals.status.rejected'), action, 'The kitchen is closed.'].join(' · '));
+  });
 });

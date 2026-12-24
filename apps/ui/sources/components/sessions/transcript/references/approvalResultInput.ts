@@ -3,6 +3,7 @@ import { APPROVAL_RESULT_LOCAL_ID_PREFIX, ApprovalExecutionV2Schema, ApprovalReq
 import { readActionFailurePresentationV1 } from '@happier-dev/protocol/actions/actionFailurePresentation';
 import { WORKFLOW_TRIGGER_ADD_ACTION_ID } from '@happier-dev/protocol/actions/workflowTriggerActionIds';
 import { formatApprovalStatusLabel } from '@/components/approvals/approvalStatusLabel';
+import { presentAutomaticCheckReason } from '@/components/tools/shell/approvals/approvalFailureOutcome';
 import { resolveActionTitle } from '@/text/actionTitles';
 import { t } from '@/text';
 
@@ -51,7 +52,7 @@ export function readApprovalResultReceipt(
   }
   const refusal = execution.success && !execution.data.ok
     ? readActionFailurePresentationV1(execution.data.errorCode, execution.data.details) : null;
-  return { artifactId, status, text: [status && formatApprovalStatusLabel(status), action, refusal?.message]
+  return { artifactId, status, text: [status && formatApprovalStatusLabel(status), action, presentAutomaticCheckReason(refusal?.message)]
     .filter(Boolean).join(' · ') };
 }
 

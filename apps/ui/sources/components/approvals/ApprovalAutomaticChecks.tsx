@@ -14,7 +14,7 @@ import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
-import { presentActionFailureOutcome } from '@/components/tools/shell/approvals/approvalFailureOutcome';
+import { presentAutomaticCheckReason } from '@/components/tools/shell/approvals/approvalFailureOutcome';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useWorkflowReferenceTitles } from '@/components/workflows/presentation/workflowReferenceOptions';
 import { useApprovalAccountLabel } from '@/components/approvals/ApprovalRequesterConfirmationSection';
@@ -61,19 +61,6 @@ export function readApprovalAutomaticChecksForRequest(
     if (startRefusal) return { ...checks, startRefusal };
   }
   return checks;
-}
-
-/**
- * A check's recorded reason is either the Workflow's own deliverable text or the typed code its wait settled with
- * (`workflow_failed` when it ended with neither). Codes read through the one failure-copy owner; a code it has no sentence
- * for says nothing here, so the block's human lead speaks instead of the code.
- */
-function presentAutomaticCheckReason(reason: string | null | undefined): string | null {
-  const text = reason?.trim();
-  if (!text) return null;
-  if (!/^[a-z][a-z0-9_]*(?::[a-z0-9_]+)*$/.test(text)) return text;
-  const presented = presentActionFailureOutcome({ error: text, errorCode: text }, 'workflowCheck').reason;
-  return presented && presented !== text ? presented : null;
 }
 
 /** Run admission's ineligible reasons for a check whose Automation or trigger no longer exists. */

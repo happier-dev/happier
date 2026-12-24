@@ -277,6 +277,19 @@ function readFailureHeadline(approval: ApprovalRequest, failure: ActionExecuteFa
     }
 }
 
+/**
+ * A check's recorded reason is either the Workflow's own deliverable text or the typed code its wait settled with
+ * (`workflow_failed` when it ended with neither). Codes read through the one failure-copy owner; a code it has no sentence
+ * for says nothing here, so the lead beside it speaks instead of the code.
+ */
+export function presentAutomaticCheckReason(reason: string | null | undefined): string | null {
+    const text = reason?.trim();
+    if (!text) return null;
+    if (!/^[a-z][a-z0-9_]*(?::[a-z0-9_]+)*$/.test(text)) return text;
+    const presented = presentActionFailureOutcome({ error: text, errorCode: text }, 'workflowCheck').reason;
+    return presented && presented !== text ? presented : null;
+}
+
 /** The same failure reason and diagnostic projection for direct Actions and settled approvals. */
 export function presentActionFailureOutcome(failure: ApprovalFailureDiagnostics, scope?: 'deployment' | 'workflowCheck', fallbackReason?: string) {
     const deploymentScope = scope === 'deployment' ? scope : undefined;
