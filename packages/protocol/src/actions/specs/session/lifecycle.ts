@@ -536,7 +536,7 @@ function createSessionLifecycleActionSpecs() {
   } satisfies PreNormalizedActionSpec,
   {
     id: 'session.handoff.prepare_target', executionPlacement: 'session', originalExecution: { accountRoot: 'allowed', machineAdmission: 'requester_own_work' }, approval: {result: 'optional',flow: 'deferred'},
-    sideEffectClass: 'write',
+    sideEffectClass: 'write', changesAccount: false,
     title: 'Prepare Session handoff target',
     description: 'Prepare a target machine to receive an in-progress session handoff.',
     safety: 'safe',
@@ -623,7 +623,7 @@ function createSessionLifecycleActionSpecs() {
   } satisfies PreNormalizedActionSpec,
   {
     id: 'session.handoff.commit', executionPlacement: 'session', originalExecution: { accountRoot: 'allowed', machineAdmission: 'requester_own_work' }, approval: {result: 'optional',flow: 'deferred'},
-    sideEffectClass: 'write',
+    sideEffectClass: 'write', changesAccount: false,
     title: 'Commit Session handoff',
     description: 'Finalize a prepared session handoff.',
     safety: 'safe',
@@ -650,7 +650,7 @@ function createSessionLifecycleActionSpecs() {
   } satisfies PreNormalizedActionSpec,
   {
     id: 'session.handoff.abort', executionPlacement: 'session', agentMachineReach: 'outside', originalExecution: { accountRoot: 'allowed', machineAdmission: 'requester_own_work' }, approval: {result: 'optional',flow: 'deferred'},
-    sideEffectClass: 'write',
+    sideEffectClass: 'write', changesAccount: false,
     title: 'Abort Session handoff',
     description: 'Cancel an in-progress session handoff.',
     safety: 'safe',

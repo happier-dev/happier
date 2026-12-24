@@ -10075,7 +10075,8 @@ what lies in the Account beside the Session: documents and their revisions, libr
 pins, Tasks, Boards, dashboards and saved widgets, Discussions, templates, saved Workflows and the history of their
 Runs, prompts and skills, Projects and their Sources, Environments with their values, targets, backups and Domains,
 browser profiles, and a published preview. Every effect
-an Agent, MCP client or plugin can call answers it beside `sideEffectClass`; the inventory test in
+answers it beside `sideEffectClass`, also one that no Agent can call today, except an App's own `client` effect,
+which acts for the person at that App; the inventory test in
 `actionExecutor.accountChanges.test.ts` fails without an answer. When it is `true`, the core executor
 refuses work that names another person with `permission_denied` before it prepares anything or asks
 anyone, also when the owner waived the Ask, for a host child, and for an Ask the Agent files itself. The

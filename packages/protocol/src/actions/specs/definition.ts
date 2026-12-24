@@ -470,7 +470,7 @@ export const ActionSpecSchema = lazyZodSchema(() => z.looseObject({
   /**
    * Whether this effect changes or gives access to what belongs to the executing Account (settings, secrets, sign-ins,
    * connections, sharing, Teams, Machines, plugins, Automations). Work caused by another person never runs it unless the
-   * Account's owner approved it. Required on every effect an Agent, MCP client or plugin can call. A function
+   * Account's owner approved it. Required on every effect that isn't an App's own (`client`). A function
    * answers per input when one input kind already has its own owner check. Never serialized.
    */
   changesAccount: z.optional(z.union([z.boolean(), z.custom<(input: unknown) => boolean>((value) => typeof value === 'function')])),

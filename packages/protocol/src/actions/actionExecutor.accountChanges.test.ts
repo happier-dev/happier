@@ -50,10 +50,10 @@ const answeredBy = (actionId: ActionId, decidingAccountId: string): Partial<Acti
   presentUserApproval: { artifactId: 'ask', actionId, requestId: 'request', inputDigest: 'digest', requestSurface: 'agent', decidingAccountId } });
 
 describe('Actions that change what belongs to the executing Account', () => {
-  it('makes every effect an Agent, MCP client or plugin can call say whether it does', () => {
+  it('makes every effect say whether it does, whoever can call it today', () => {
+    // An App's own Action acts for the person at that App, which its host checks (`readContributorClientActionRefusal`).
     const undeclared = ACTION_IDS.map(id => getActionSpec(id)).filter(spec => spec.sideEffectClass !== 'read' && spec.sideEffectClass !== 'none'
-      && spec.executionPlacement !== 'client' && (spec.surfaces.agent || spec.surfaces.mcp || spec.surfaces.plugin)
-      && spec.changesAccount === undefined).map(spec => spec.id);
+      && spec.executionPlacement !== 'client' && spec.changesAccount === undefined).map(spec => spec.id);
     expect(undeclared, 'answer `changesAccount` beside `sideEffectClass`').toEqual([]);
     expect(accountChanges.filter(id => ['read', 'none'].includes(getActionSpec(id).sideEffectClass ?? '')), 'a read changes nothing').toEqual([]);
     expect(accountChanges).toEqual(expect.arrayContaining(['settings.set', 'secrets.create', 'session.access.grant.set', 'teams.create',

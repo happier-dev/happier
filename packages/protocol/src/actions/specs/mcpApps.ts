@@ -17,7 +17,7 @@ export const MCP_APP_ACTION_SPECS_V1 = lazyActionSpecArray(() => [
   },
   { ...common, id: MCP_APP_TOOL_CALL_ACTION_ID_V1, title: 'Call MCP App tool',
     description: 'Call a tool on the MCP server that supplied the mounted interface.',
-    safety: 'danger', sideEffectClass: 'external',
+    safety: 'danger', sideEffectClass: 'external', changesAccount: false,
     inputSchema: McpAppToolCallInputV1Schema, outputSchema: McpAppJsonObjectV1Schema,
   },
 ] as const satisfies readonly PreNormalizedActionSpec[]);

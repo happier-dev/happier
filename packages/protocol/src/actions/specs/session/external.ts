@@ -501,7 +501,7 @@ function createExternalSessionActionSpecs() {
       cli: false,
       rpc: true,
     },
-    sideEffectClass: 'write',
+    sideEffectClass: 'write', changesAccount: false,
     outputSchema: ExternalSessionViewerFollowActionResultV1Schema,
     inputSchema: ExternalSessionViewerFollowActionInputV1Schema,
     inputHints: {
@@ -539,7 +539,7 @@ function createExternalSessionActionSpecs() {
       cli: false,
       rpc: true,
     },
-    sideEffectClass: 'write',
+    sideEffectClass: 'write', changesAccount: false,
     outputSchema: ExternalSessionViewerUnfollowActionResultV1Schema,
     inputSchema: ExternalSessionViewerUnfollowActionInputV1Schema,
     inputHints: {
@@ -750,7 +750,7 @@ function createExternalSessionActionSpecs() {
       cli: false,
       rpc: true,
     },
-    sideEffectClass: 'danger',
+    sideEffectClass: 'danger', changesAccount: true,
     outputSchema: ExternalSessionTakeoverResultV1Schema,
     inputSchema: ExternalSessionTakeoverActionInputSchema,
     inputHints: {

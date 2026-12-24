@@ -673,7 +673,7 @@ export const PLANS_ACTION_SPECS = lazyActionSpecArray(() => [
     title: 'Star Happier on GitHub',
     description: 'Star the Happier repository with the selected machine’s GitHub account.',
     safety: 'safe',
-    sideEffectClass: 'external',
+    sideEffectClass: 'external', changesAccount: true,
     approval: { result: 'none' },
     placements: [],
     executionPlacement: 'machine',

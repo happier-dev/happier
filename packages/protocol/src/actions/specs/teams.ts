@@ -1507,7 +1507,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     executionPlacement: 'account',
     placements: [],
     surfaces: { ui: false, voice: false, agent: false, mcp: false, cli: false, rpc: false },
-    sideEffectClass: 'write',
+    sideEffectClass: 'write', changesAccount: true,
     inputHints: { fields: [{ ...INVITATION_TOKEN_FIELD, required: true }] },
     inputSchema: TeamInvitationAcceptApprovalPrepareInputV1Schema,
     outputSchema: TeamInvitationAcceptApprovalPrepareResultV1Schema,

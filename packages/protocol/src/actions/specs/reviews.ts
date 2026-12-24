@@ -87,7 +87,7 @@ function createReviewActionSpecs(): readonly [
 } satisfies PreNormalizedActionSpec,
 {
   id: REVIEW_HUMAN_ACTION_IDS_V1.submitVerdict, executionPlacement: 'account', requiredAuthority: 'present_user',
-  approval: { result: 'required' }, title: 'Submit your verdict', safety: 'safe', sideEffectClass: 'external',
+  approval: { result: 'required' }, title: 'Submit your verdict', safety: 'safe', sideEffectClass: 'external', changesAccount: false,
   description: 'Answer a review request as yourself. View access and a request for you are required.',
   placements: [], surfaces: { ui: true, cli: true, agent: false, mcp: false, voice: false, rpc: false },
   serverTransport: { method: 'POST', path: '/v1/reviews/:reviewId/verdicts', inputSchema: ReviewVerdictSubmitInputV1Schema },
@@ -112,7 +112,7 @@ function createReviewActionSpecs(): readonly [
   } satisfies PreNormalizedActionSpec,
   {
     id: REVIEW_SETTLE_ROUND_ACTION_ID_V1, executionPlacement: 'session', approval: { result: 'optional', flow: 'deferred' },
-    title: 'Finish Review round', safety: 'safe', sideEffectClass: 'external', placements: [],
+    title: 'Finish Review round', safety: 'safe', sideEffectClass: 'external', changesAccount: false, placements: [],
     description: 'Settle one admitted Review round from its host-published reviewer outcomes.',
     inputHints: { description: 'Finish the round using the results submitted by its reviewers.', fields: [], },
     surfaces: { ui: false, cli: false, agent: false, mcp: false, voice: false, rpc: false },

@@ -358,7 +358,7 @@ function createSessionMessageActionSpecs(): readonly [
     id: SESSION_MESSAGE_REACTION_MUTATE_ACTION_ID_V1,
     title: 'React to a Session message',
     description: 'Add, remove or replace your own reaction on an exact Session message.',
-    safety: 'danger', sideEffectClass: 'write', executionPlacement: 'account',
+    safety: 'danger', sideEffectClass: 'write', changesAccount: false, executionPlacement: 'account',
     approval: { result: 'none' },
     approvalPolicy: { uiConfirmation: 'direct' },
     placements: [],

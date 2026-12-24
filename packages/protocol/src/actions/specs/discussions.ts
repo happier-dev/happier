@@ -110,7 +110,7 @@ function createDiscussionActionSpecsV1(): DiscussionActionSpecsV1 {
     id: 'discussion.reaction.mutate',
     title: 'React to a Discussion message',
     description: 'Add, remove or replace your own reaction on an exact Discussion message.',
-    safety: 'danger', sideEffectClass: 'write', executionPlacement: 'account',
+    safety: 'danger', sideEffectClass: 'write', changesAccount: false, executionPlacement: 'account',
     approval: { result: 'none' },
     approvalPolicy: { uiConfirmation: 'direct' },
     placements: [],

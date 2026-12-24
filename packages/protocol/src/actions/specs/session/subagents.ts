@@ -488,7 +488,7 @@ function createSubagentActionSpecs() {
     safety: 'danger',
     placements: [],
     bindings: { rpcMethod: RPC_METHODS.SESSIONS_SUBAGENTS_UPSERT },
-    sideEffectClass: 'write',
+    sideEffectClass: 'write', changesAccount: false,
     surfaces: {
       ui: false,
       voice: false,
@@ -517,7 +517,7 @@ function createSubagentActionSpecs() {
     safety: 'danger',
     placements: [],
     bindings: { rpcMethod: RPC_METHODS.SESSIONS_SUBAGENTS_UPDATE_STATUS },
-    sideEffectClass: 'write',
+    sideEffectClass: 'write', changesAccount: false,
     surfaces: {
       ui: false,
       voice: false,
@@ -545,7 +545,7 @@ function createSubagentActionSpecs() {
     safety: 'danger',
     placements: [],
     bindings: { rpcMethod: RPC_METHODS.SESSIONS_SUBAGENTS_COMPLETE },
-    sideEffectClass: 'write',
+    sideEffectClass: 'write', changesAccount: false,
     surfaces: {
       ui: false,
       voice: false,
