@@ -72,9 +72,6 @@ export const CanvasEditOperationV1Schema = lazyZodSchema(() => {
 });
 export type CanvasEditOperationV1 = z.infer<typeof CanvasEditOperationV1Schema>;
 
-/** Not a limit any more. Design pages built before its removal still read it from the App; delete it once every Home serves newer ones. */
-export const DESIGN_LAYER_EDIT_BATCH_LIMIT_V1 = 100;
-
 export const CanvasEditProposalV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1), target: CanvasNodeRefV1Schema,
   operations: z.array(CanvasEditOperationV1Schema).check(z.minLength(1)),
