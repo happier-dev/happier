@@ -2,7 +2,6 @@ import { getActiveAccountSettingsSnapshot } from '@/settings/accountSettings/act
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { ScmGitIdentitySchema, type ScmGitIdentity, type ScmGitIdentityResolution } from '@happier-dev/protocol/scm/gitIdentity';
 import type { ScmRequestBase } from '@happier-dev/protocol/scm/requestBase';
-import { readGitTurnIdentity } from './gitTurnIdentity';
 import type { ScmCommandInput, ScmCommandRunner } from './runtime';
 
 export type GitIdentityResolution = ScmGitIdentityResolution & Readonly<{
@@ -95,10 +94,11 @@ export function runWithGitIdentity<T>(input: Readonly<{ person: ScmGitIdentity |
 }
 
 /** Whose name a request's commits carry. In another person's turn it is theirs, or none; only this computer's own Account may ask by turn. */
-export function readScmRequestGitIdentity(request: Pick<ScmRequestBase, 'gitIdentity' | 'gitIdentityOfTurn'>, isCustodian: boolean) {
+export async function readScmRequestGitIdentity(request: Pick<ScmRequestBase, 'gitIdentity' | 'gitIdentityOfTurn'>, isCustodian: boolean,
+  openTurn?: (turn: NonNullable<ScmRequestBase['gitIdentityOfTurn']>) => Promise<ScmGitIdentity | null>) {
   const turn = request.gitIdentityOfTurn;
   return { isCustodian, anotherPerson: turn !== undefined,
-    person: turn ? (isCustodian ? readGitTurnIdentity(turn) : null) : readScmPersonGitIdentity(request.gitIdentity, isCustodian) };
+    person: turn ? (isCustodian && await openTurn?.(turn) || null) : readScmPersonGitIdentity(request.gitIdentity, isCustodian) };
 }
 
 /** Explicit describe and author-writing commands share the admitted operation's resolution. */

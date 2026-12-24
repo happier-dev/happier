@@ -1,5 +1,6 @@
 import { readScmRequestGitIdentity, runWithGitIdentity } from '@/scm/gitIdentity';
-import { ScmRequestBaseSchema } from '@happier-dev/protocol/scm/requestBase';
+import { ScmRequestBaseSchema, type ScmRequestBase } from '@happier-dev/protocol/scm/requestBase';
+import type { ScmGitIdentity } from '@happier-dev/protocol/scm/gitIdentity';
 import { prepareProjectCheckoutRemoval, requireProjectCheckoutRemovalOperation } from '@/workspaces/projectSetup/projectCheckoutRemoval';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
@@ -170,6 +171,8 @@ export function registerScmHandlers(
         /** The existing finite requester material owner (`prepareRequesterOperationMaterial`): another
          * person's own connected accounts, never this Machine's. Absent, such a person has no credential here. */
         prepareRequesterCredentials?: (account: RequesterAccountActionContext, signal: AbortSignal) => Promise<ScmRequesterCredentialMaterial>;
+        /** The name another person's message brought for this one commit. Absent: Git names nobody and refuses. */
+        openRequesterGitIdentity?: (turn: NonNullable<ScmRequestBase['gitIdentityOfTurn']>, signal?: AbortSignal) => Promise<ScmGitIdentity | null>;
     }>,
 ): void {
     type IsolatedRequester = Extract<HostRequesterExecutionIdentity, { kind: 'isolated' }>;
@@ -377,7 +380,8 @@ export function registerScmHandlers(
                 // The one custody decision for this request; Git identity and credentials both read it.
                 const custody = selectScmRequesterCustody(context, deps?.admittedLocalRepositoryOperation !== true);
                 const isCustodian = custody.kind === 'custodian';
-                const gitIdentity = readScmRequestGitIdentity(base.data, isCustodian);
+                const gitIdentity = await readScmRequestGitIdentity(base.data, isCustodian,
+                    turn => deps?.openRequesterGitIdentity?.(turn, context?.signal) ?? Promise.resolve(null));
                 if (gitIdentity.person && semanticInput && typeof semanticInput === 'object') semanticInput = { ...semanticInput, gitIdentity: gitIdentity.person };
                 return runWithGitIdentity(gitIdentity, () => runWithWorkspaceSourceDemand(selected, () => {
                     const operationContext = context ?? Object.freeze({ signal: new AbortController().signal });

@@ -1661,6 +1661,48 @@ describe('createActionExecutor (approvals)', () => {
     }
   });
 
+  it('approves a guest\u2019s commit after their turn with the name of the message that asked, and keeps no name in the Ask', async () => {
+    const actionId = 'scm.commit.create';
+    const input = { cwd: '/work', message: 'Guest change', scope: { kind: 'all-pending' as const } };
+    const turn = { sessionId: 's1', accountId: 'bob', messageId: 'bob-input' };
+    let row: ApprovalRequestV2 | null = null;
+    const commits: unknown[] = [];
+    const asked: unknown[] = [];
+    let named = true;
+    const executor = createExecutor({
+      approvalsCreate: async ({ request }) => { row = ApprovalRequestV2Schema.parse(request); return { artifactId: 'bob-commit' }; },
+      approvalsGet: async () => row,
+      approvalsUpdate: async ({ request: next, expectedStatus }) => {
+        const transition = decideApprovalRequestTransition(row!, next, { expectedStatus });
+        if (!transition.ok) return transition;
+        row = ApprovalRequestV2Schema.parse(next);
+        return { ok: true };
+      },
+      hasRequesterGitIdentity: async of => { asked.push(of); return named; },
+      scmActionExecute: async ({ input: request }) => { commits.push(request); return { success: true, commitSha: 'a'.repeat(40) }; },
+    });
+    const ask = async () => expect(await executor.execute(actionId, input, sharedRequesterContext(actionId, input)))
+      .toMatchObject({ ok: true, result: { kind: 'approval_request_created', artifactId: 'bob-commit' } });
+    const approve = async (by: 'bob' | 'alice' = 'bob', surface: 'rpc' | 'ui' = 'rpc') => await executor.execute('approval.request.decide', { artifactId: 'bob-commit', decision: 'approve' }, {
+      surface, authority: 'present_user', runtimeAccountId: 'alice', serverId: 'server-1', serverIdentityId: 'stable-home',
+      ...(by === 'bob' ? { requesterApprovalDecision: { sessionId: 's1', actor: { kind: 'accountUser' as const, accountId: 'bob', relationship: 'sharedApprover' as const }, isCurrent: async () => true } } : {}),
+    });
+    await ask();
+    expect(row).toMatchObject({ actionArgs: { gitIdentityOfTurn: turn } });
+    // The owner of the Session can't answer for Bob; the Ask stays open for him.
+    for (const surface of ['rpc', 'ui'] as const) expect(await approve('alice', surface)).toMatchObject({ ok: false, errorCode: 'present_user_required' });
+    expect([row, commits]).toMatchObject([{ status: 'open' }, []]);
+    expect(await approve()).toMatchObject({ ok: true, result: { status: 'executed' } });
+    expect(commits).toEqual([expect.objectContaining({ gitIdentityOfTurn: turn })]);
+    expect(JSON.stringify(row)).not.toMatch(/"(?:gitIdentity|sealedGitIdentityV1)"/);
+    // The message is gone by the time Bob approves.
+    await ask();
+    named = false;
+    expect(await approve()).toMatchObject({ ok: true, result: { status: 'failed', execution: { ok: false, errorCode: 'permission_denied' } } });
+    expect(commits).toHaveLength(1);
+    expect(new Set(asked.map(of => JSON.stringify(of)))).toEqual(new Set([JSON.stringify(turn)]));
+  });
+
   it('defaults the admitted shared request outward effect to requester confirmation and respects its Action waiver', async () => {
     let stored: ApprovalRequest | null = null;
     const effects: ActionExecutorContext[] = [];

@@ -3832,6 +3832,9 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         const named = await nameRequesterCommitV1(requestedEffect, asks ? readRecord(input).actionArgs : input, ctx, deps.hasRequesterGitIdentity);
         if (!named || !('input' in named)) return named ?? accountChangeRefusal;
         input = asks ? { ...readRecord(input), actionArgs: named.input } : named.input;
+      } else if (requestedEffect && readRecord(asks ? readRecord(input).actionArgs : input).gitIdentityOfTurn !== undefined) {
+        // Whose message a commit belongs to comes from the admitted turn alone.
+        return { ok: false, errorCode: 'invalid_input', error: 'invalid_input' };
       }
       // A read an admitted Action makes itself was decided with that Action.
       const accountReadRefusal = options?.hostInternal ? null : readActionAccountReadRefusalV1(actionId, input, ctx);

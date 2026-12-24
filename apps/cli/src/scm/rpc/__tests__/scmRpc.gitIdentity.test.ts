@@ -1,15 +1,22 @@
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import fastify from 'fastify';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { executeScmActionOperation } from '@/scm/actions/executeScmActionOperation';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { setActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
-import { writeGitTurnIdentity } from '@/scm/gitTurnIdentity';
 import { registerScmHandlers } from '@/rpc/handlers/scm';
 import type { RpcHandler } from '@/api/rpc/types';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { ScmCommitCreateResponseSchema, ScmBackendDescribeResponseSchema } from '@happier-dev/protocol/scm';
+import { deriveSessionGitIdentityKeyV1, sealSessionGitIdentityV1 } from '@happier-dev/protocol/scm/sessionGitIdentityV1';
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { decodeBase64, encodeBase64, encrypt, getRandomBytes } from '@/api/encryption';
+import { readOrCreateInstallationIdentitySync } from '@/daemon/identity/store';
+import { openRequesterGitIdentity } from '@/scm/requesterGitIdentity';
+import { createAccountEncryptionCurrentnessRequestFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { createGitWorkspace, createTestGitScmBackendRegistry, runGit } from './testRpcHarness';
 
 const person = { name: 'Guest Person', email: 'guest@example.test' };
@@ -18,8 +25,6 @@ describe.each(['rpc', 'action'] as const)('SCM requester identity through %s', e
   it.each([
     { worktree: false, label: 'person on own Machine', guest: false, person: true, local: false, expected: 'Guest Person <guest@example.test>' },
     { worktree: false, label: 'explicit repository choice', guest: true, person: true, local: true, expected: 'Test User <test@example.com>' },
-    { worktree: true, turn: true, label: "another person's turn in the owner's Session, over the owner's name in the repository", guest: false, person: true, local: true, expected: 'Guest Person <guest@example.test>' },
-    { worktree: true, turn: true, label: "another person asking for a turn's name", guest: true, person: false, local: true, expected: null },
     { worktree: true, label: 'worktree-local repository choice', guest: true, person: true, local: true, expected: 'Worktree Person <worktree@example.test>' },
     { worktree: false, label: 'guest on shared host', guest: true, person: true, local: false, expected: 'Guest Person <guest@example.test>' },
     { worktree: false, label: 'guest without repository or person identity describes none despite owner global identity', guest: true, person: false, local: false, expected: null },
@@ -54,15 +59,12 @@ describe.each(['rpc', 'action'] as const)('SCM requester identity through %s', e
     }
     writeFileSync(join(cwd, 'change.txt'), 'change\n');
     setActiveAccountSettingsSnapshot({ source: 'network', settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [],
-      settings: accountSettingsParse({ scmGitIdentity: test.guest || 'turn' in test ? { name: 'Host Settings', email: 'host-settings@example.test' } : test.person ? person : null }) });
+      settings: accountSettingsParse({ scmGitIdentity: test.guest ? { name: 'Host Settings', email: 'host-settings@example.test' } : test.person ? person : null }) });
     const registry = createTestGitScmBackendRegistry();
     const handlers = new Map<string, RpcHandler>();
     registerScmHandlers({ registerHandler: (method, handler) => { handlers.set(method, handler); } }, cwd, { registry });
-    const turn = { sessionId: `turn-${test.label}`, accountId: 'turn-person' };
-    if ('turn' in test) await writeGitTurnIdentity(turn.sessionId, { accountId: turn.accountId, person }, { isolated: false });
     const request = { cwd: '.', message: 'identity', scope: { kind: 'all-pending' }, outcomeVersion: 1,
       ...('amend' in test && test.amend ? { mode: 'amend' } : {}),
-      ...('turn' in test ? { gitIdentityOfTurn: turn } : {}),
       ...(test.person && test.guest ? { gitIdentity: person } : {}) };
     const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'fixture-root', binding: {
       accountId: test.guest ? 'guest' : 'host', custodianAccountId: 'host', serverIdentityId: 'server',
@@ -89,15 +91,76 @@ describe.each(['rpc', 'action'] as const)('SCM requester identity through %s', e
       const author = 'amend' in test && test.amend ? 'Test User <test@example.com>' : test.expected;
       expect(runGit(cwd, ['show', '-s', '--format=%an <%ae>|%cn <%ce>', 'HEAD'])).toBe(`${author}|${test.expected}`);
     }
-    const described = await handlers.get(RPC_METHODS.SCM_BACKEND_DESCRIBE)!({ cwd: '.', ...('turn' in test ? { gitIdentityOfTurn: turn } : {}), ...(test.guest && test.person ? { gitIdentity: person } : {}) },
+    const described = await handlers.get(RPC_METHODS.SCM_BACKEND_DESCRIBE)!({ cwd: '.', ...(test.guest && test.person ? { gitIdentity: person } : {}) },
       { signal: new AbortController().signal, machineAdmission: { actorAccountId: test.guest ? 'guest' : 'host', custodianAccountId: 'host',
         machineId: 'machine-test', installationId: 'installation', role: 'use' in test ? 'use' : 'manage', encryptionMode: 'plain' } });
     const expectedIdentity = test.expected === null ? null : /^(.+) <(.+)>$/.exec(test.expected);
     expect(described).toMatchObject({ success: true, gitIdentity: expectedIdentity ? { name: expectedIdentity[1], email: expectedIdentity[2] } : null });
     expect(ScmBackendDescribeResponseSchema.parse(described)).toMatchObject({ gitIdentityResolution: {
-      source: test.local && !('turn' in test) ? 'repository' : test.person ? 'person' : test.guest ? 'none' : 'native',
+      source: test.local ? 'repository' : test.person ? 'person' : test.guest ? 'none' : 'native',
       identity: expectedIdentity ? { name: expectedIdentity[1], email: expectedIdentity[2] } : null,
     } });
+  });
+});
+
+// The daemon after a restart: it knows the Session and the message only from the Home.
+describe.each(['plain', 'e2ee'] as const)('a commit another person\u2019s turn asked for, in their %s Session', mode => {
+  it('carries the name their own message brought, also after the turn, and nobody\u2019s when that message doesn\u2019t fit', async () => {
+    const cwd = createGitWorkspace();
+    const [sessionId, otherSessionId] = ['c123456789012345678901235', 'c123456789012345678901236'];
+    const secret = new Uint8Array(32).fill(3);
+    const credentials = { token: `x.${Buffer.from(JSON.stringify({ sub: 'host' })).toString('base64url')}.y`,
+      encryption: mode === 'plain' ? null : { type: 'legacy' as const, secret } };
+    const seal = (value: unknown) => encodeBase64(encrypt(secret, 'legacy', value), 'base64');
+    const installationPrivateKey = decodeBase64(readOrCreateInstallationIdentitySync().privateKey, 'base64url');
+    const sealName = (messageId: string, sender: string, session = sessionId) => sealSessionGitIdentityV1({ messageId, sessionId: session, accountId: sender,
+      key: deriveSessionGitIdentityKeyV1({ installationPrivateKey, homeId: 'home', sessionId: session }), randomBytes: getRandomBytes,
+      identity: { name: `Name of ${sender}`, email: `${sender}@example.test` } })!;
+    const messages = new Map<string, { sender: string; sealed?: string }>([
+      ['asked', { sender: 'guest', sealed: sealName('asked', 'guest') }],
+      ['of-another-person', { sender: 'other', sealed: sealName('of-another-person', 'other') }],
+      ['copied', { sender: 'guest', sealed: sealName('asked', 'guest') }],
+      ['without-name', { sender: 'guest' }],
+    ]);
+    const app = fastify();
+    if (mode === 'plain') app.get('/v1/account/encryption/currentness', async () => ({ mode, version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 }));
+    else {
+      const currentness = createAccountEncryptionCurrentnessRequestFixture(credentials);
+      app.get('/v1/account/encryption/currentness', async () => (await currentness()).data);
+    }
+    app.get<{ Params: { id: string } }>('/v2/sessions/:id', async request => ({ session: createSessionRecordFixture({ id: request.params.id, active: true,
+      encryptionMode: mode, dataEncryptionKey: null, metadata: mode === 'plain' ? JSON.stringify({ path: cwd }) : seal({ path: cwd }) }) }));
+    app.get<{ Params: { id: string; localId: string } }>('/v2/sessions/:id/messages/by-local-id/:localId', async (request, reply) => {
+      const message = request.params.id === sessionId ? messages.get(request.params.localId) : undefined;
+      if (!message) return reply.code(404).send({ error: 'Message not found' });
+      const record = { role: 'user', content: { type: 'text', text: 'commit this' }, meta: { ...(message.sealed ? { sealedGitIdentityV1: message.sealed } : {}) } };
+      return { message: { id: 'row', seq: 1, localId: request.params.localId, sidechainId: null, messageRole: 'user', createdAt: 1, updatedAt: 1,
+        inputAdmissionReceipt: { v: 1, issuer: 'authenticatedAccount', actorAccountId: message.sender, sessionRelationship: 'sharedEditor' },
+        content: mode === 'plain' ? { t: 'plain', v: record } : { t: 'encrypted', c: seal(record) } } };
+    });
+    await app.ready();
+    const origin = 'http://asked-commit.test';
+    const restore = installAxiosFastifyAdapter({ app, origin });
+    const handlers = new Map<string, RpcHandler>();
+    registerScmHandlers({ registerHandler: (method, handler) => { handlers.set(method, handler); } }, cwd, { registry: createTestGitScmBackendRegistry(),
+      openRequesterGitIdentity: turn => runWithServerHttpBaseUrl(origin, () => openRequesterGitIdentity({ credentials, homeId: 'home', turn })) });
+    const commit = async (turn: Readonly<{ sessionId?: string; accountId?: string; messageId: string }>, actorAccountId = 'host') => {
+      writeFileSync(join(cwd, 'change.txt'), `${Math.random()}\n`);
+      const result = ScmCommitCreateResponseSchema.parse(await handlers.get(RPC_METHODS.SCM_COMMIT_CREATE)!({ cwd: '.', message: 'identity',
+        scope: { kind: 'all-pending' }, outcomeVersion: 1, gitIdentityOfTurn: { sessionId, accountId: 'guest', ...turn } },
+      { signal: new AbortController().signal, machineAdmission: { actorAccountId, custodianAccountId: 'host', machineId: 'machine-test',
+        installationId: 'installation', role: 'manage', encryptionMode: 'plain' } }));
+      if (!result.success) { expect(result).toMatchObject({ errorCode: 'COMMIT_IDENTITY_REQUIRED', publication: { state: 'not_published' } }); return null; }
+      expect(JSON.stringify(result)).not.toContain('guest@example.test');
+      return runGit(cwd, ['show', '-s', '--format=%an <%ae>|%cn <%ce>', 'HEAD']);
+    };
+    try {
+      expect(await commit({ messageId: 'asked' })).toBe('Name of guest <guest@example.test>|Name of guest <guest@example.test>');
+      for (const messageId of ['of-another-person', 'copied', 'without-name', 'deleted']) expect(await commit({ messageId }), messageId).toBeNull();
+      expect(await commit({ messageId: 'asked', accountId: 'other' }), 'another person').toBeNull();
+      expect(await commit({ messageId: 'asked', sessionId: otherSessionId }), 'another Session').toBeNull();
+      expect(await commit({ messageId: 'asked' }, 'guest'), 'only this computer\u2019s own Account may ask').toBeNull();
+    } finally { restore(); await app.close(); }
   });
 });
 

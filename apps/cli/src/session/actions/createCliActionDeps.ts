@@ -1515,7 +1515,12 @@ export function createCliActionDeps(params: CliActionDepsParams,
         ] } : {}),
       } : {};
     },
-    hasRequesterGitIdentity: async turn => (await import('@/scm/gitTurnIdentity')).readGitTurnIdentity(turn) !== null,
+    hasRequesterGitIdentity: async (turn, signal) => {
+      const credentials = params.credentials;
+      if (!credentials) return false;
+      const read = async () => (await import('@/scm/requesterGitIdentity')).readRequesterSealedGitIdentity({ credentials, turn, ...(signal ? { signal } : {}) });
+      return await (params.serverHttpBaseUrl ? runWithServerHttpBaseUrl(params.serverHttpBaseUrl, read) : read()) !== null;
+    },
     readActionApprovalProfileId: async actionContext => {
       // Home bound this plugin child to the Session that started it: that Session's profile governs it.
       const context = actionContext.externalActionExecutionAuthorization?.binding.sessionPluginChild

@@ -38,11 +38,17 @@ into the turn file, which loses it when the turn ends: a turn the Agent starts b
 itself names nobody. With the Agent in another computer or container the end of a
 turn is written there without waiting: while that connection hangs, or after the
 write failed, a commit the Agent makes by itself can still carry the name. The next
-message corrects it or is refused. A Session Action that commits says only whose turn it is
-(`gitIdentityOfTurn`); this Machine's SCM owner and a Run's launch read the name
-from the turn file (`readGitTurnIdentity`) for the Machine's own Account. On
-another Machine there is no such file, and Git refuses. The name is what the
-sender says it is; nothing checks it.
+message corrects it or is refused. The name is what the sender says it is; nothing
+checks it.
+
+A Session Action that commits names only the Session, person and message its turn was
+admitted with (`gitIdentityOfTurn`), never an input of the Agent or of whoever
+approves. An Ask keeps the same three, so it can be approved after the turn has
+ended. When the commit runs, the SCM owner reads that message again from the Home and
+opens its sealed name for this one commit (`apps/cli/src/scm/requesterGitIdentity.ts`).
+It does so only for the Machine's own Account. If the message is gone, is another
+person's or doesn't open, Git refuses. A Run's launch reads the name from the turn file
+(`readGitTurnIdentity`). On another Machine there is no such file, and Git refuses.
 
 The file is in the Happier folder, or on a computer with separate system
 users in the shared tools folder, which the Agent's user can enter and only the

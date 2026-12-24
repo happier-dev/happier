@@ -16,7 +16,7 @@ function turnOf(requester: 'owner' | 'guest' | null, overrides: Partial<ActionEx
     surface: 'agent', authority: 'account_automation', serverId: 'home', runtimeAccountId: 'owner', actionRequestId: 'request',
     defaultSessionId: 'session', defaultSessionMachineId: 'machine', callerPermissionMode: 'safe-yolo',
     actionCaller: { kind: 'session', sessionId: 'session', starterDepth: 0, turnDepth: 0 },
-    ...(requester ? { actionRequestAttributionV1: ActionRequestAttributionV1Schema.parse({ requestRef: 'turn',
+    ...(requester ? { actionRequestAttributionV1: ActionRequestAttributionV1Schema.parse({ requestRef: 'message',
       requester: { serverId: 'home', accountId: requester }, persona: { serverId: 'home', sessionId: 'session' }, origin: null }) } : {}),
     ...overrides,
   };
@@ -34,7 +34,7 @@ const startContext = { caller: { kind: 'session' as const, sessionId: 'session',
 function recordingExecutor(hasGitIdentity = false) {
   const reached: string[] = [];
   const deps = new Proxy({}, { get: (_target, port) => typeof port !== 'string' || absentPorts.has(port) ? undefined
-    : port === 'hasRequesterGitIdentity' ? async (turn: { sessionId: string; accountId: string }) => hasGitIdentity && turn.sessionId === 'session' && turn.accountId === 'guest'
+    : port === 'hasRequesterGitIdentity' ? async (turn: { sessionId: string; accountId: string; messageId: string }) => hasGitIdentity && turn.sessionId === 'session' && turn.accountId === 'guest' && turn.messageId === 'message'
     : port === 'actionAutomations' ? createEmptyActionAutomationPortV1()
     : port === 'resolveAgentStartContext' ? async () => startContext
     : port === 'readActionsSettings' ? () => ActionsSettingsV1Schema.parse({ v: 1 }) : async () => {
@@ -270,10 +270,12 @@ describe('Actions that change what belongs to the executing Account', () => {
       : port === 'scmActionExecute' ? async (args: { input: unknown }) => { inputs.push(args.input); return { ok: false, errorCode: 'reached', error: 'reached' }; }
       : Reflect.get(base.deps, port) }) as ActionExecutorDeps);
     const authored = { cwd: '/work', message: 'Change', gitIdentity: { name: 'Owner Person', email: 'owner@example.test' } };
-    await executor.execute('scm.commit.create', authored, turnOf('guest', { bypassApprovals: true }));
+    const anotherMessage = { ...authored, gitIdentityOfTurn: { sessionId: 'session', accountId: 'guest', messageId: 'another-message' } };
+    await executor.execute('scm.commit.create', anotherMessage, turnOf('guest', { bypassApprovals: true }));
+    expect(await executor.execute('scm.commit.create', anotherMessage, turnOf('owner', { bypassApprovals: true }))).toMatchObject({ ok: false, errorCode: 'invalid_input' });
     await executor.execute('scm.commit.create', authored, turnOf('owner', { bypassApprovals: true }));
     expect(inputs).toEqual([
-      expect.objectContaining({ gitIdentityOfTurn: { sessionId: 'session', accountId: 'guest' } }),
+      expect.objectContaining({ gitIdentityOfTurn: { sessionId: 'session', accountId: 'guest', messageId: 'message' } }),
       expect.not.objectContaining({ gitIdentityOfTurn: expect.anything() })]);
     expect(inputs[0]).not.toHaveProperty('gitIdentity');
     const plan = await base.executor.execute('scm.diffSummary.commitPlan.accept', { cwd: '/work' }, turnOf('guest'));

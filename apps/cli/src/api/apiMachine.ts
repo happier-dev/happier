@@ -2679,6 +2679,14 @@ export class ApiMachineClient {
             nativeOperationRuntime: { prepareNativeOperation: input => this.prepareNativeOperation(input),
                 readMemberFolderOwner: (path, ownHomeAccountId) => this.readMemberFolderOwner(path, ownHomeAccountId) },
             prepareRequesterCredentials: this.prepareRequesterCredentials,
+            openRequesterGitIdentity: async (turn, signal = new AbortController().signal) => {
+                const homeId = this.lifecycleDependencies.resolveCurrentServerIdentityId?.();
+                const runtime = homeId ? await this.resolveInstalledAccountRuntime(signal) : null;
+                if (!homeId || !runtime) return null;
+                const { openRequesterGitIdentity } = await import('@/scm/requesterGitIdentity');
+                return runWithServerHttpBaseUrl(runtime.serverHttpBaseUrl,
+                    () => openRequesterGitIdentity({ credentials: runtime.credentials, homeId, turn, signal }));
+            },
             deliverFileAtRevision: async (request, response, signal) => await deliverScmFileAtRevision({ request, response, signal,
                 ...(this.lifecycleDependencies.directPeerServerLifecycle ? { lifecycle: this.lifecycleDependencies.directPeerServerLifecycle } : {}) }),
             prepareFileBytesExport: async input => {

@@ -1041,7 +1041,9 @@ the name. The daemon opens it while it admits the turn and compares it with that
 turn's own Session, requester and message id. A value that doesn't open or match, a
 missing key and an older App all end the same way: Git refuses to commit. The name is
 never logged and never written to the transcript or the Session's record; it is in
-that Session's Git file until the turn ends. Each value is sealed with fresh random
+that Session's Git file until the turn ends. A commit Action of that turn, also one
+approved later, opens the message's value again with the same comparison and keeps the
+name for that commit alone. Each value is sealed with fresh random
 bytes; a message sent again brings the value it already waits or was sent with.
 
 Somebody who may edit the Session has its key and could put another public key

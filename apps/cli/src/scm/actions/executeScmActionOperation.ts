@@ -1314,7 +1314,7 @@ async function executeScmActionOperationInAccountScope(params: ExecuteScmActionO
         ? await params.executeDiffSummary?.({ request })
         : await runWithGitIdentity(
             // Private root custody is established by ingress; Manage is not custodian identity.
-            readScmRequestGitIdentity(request as scm.ScmRequestBase, isCustodian), () => runWithScmHostingActionExecutor(params.executeHostingProviderAction, () => runLocalScmAction({
+            await readScmRequestGitIdentity(request as scm.ScmRequestBase, isCustodian), () => runWithScmHostingActionExecutor(params.executeHostingProviderAction, () => runLocalScmAction({
             ...params,
             actionId: localActionId,
             input: request,

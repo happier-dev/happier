@@ -17,14 +17,15 @@ export function readActionAccountChangeRefusalV1(actionId: ActionId, input: unkn
   return (typeof changesAccount === 'function' ? changesAccount(input) : changesAccount) ? readAccountChangeRefusalV1(context) : null;
 }
 
-/** Another person's commit from their turn: the request says whose, the Machine knows the name. Null: this Action doesn't take one. */
+/** Another person's commit from their turn: the request says which message of whom asked, the Machine opens its name. Null: this Action doesn't take one. */
 export async function nameRequesterCommitV1(actionId: ActionId, input: unknown, context: ActionExecutorContext,
   hasGitIdentity: ActionExecutorDeps['hasRequesterGitIdentity']): Promise<Readonly<{ input: unknown }> | NonNullable<ReturnType<typeof readCommitNameRefusalV1>> | null> {
   const refusal = takesScmPersonNameV1(actionId, input) ? readCommitNameRefusalV1(context) : null;
-  const accountId = context.actionRequestAttributionV1?.requester?.accountId;
+  const cause = context.actionRequestAttributionV1;
+  const accountId = cause?.requester?.accountId;
   if (!refusal || !accountId) return refusal;
-  const turn = context.defaultSessionId ? { sessionId: context.defaultSessionId, accountId } : null;
-  if (!turn || !await hasGitIdentity?.(turn)) return { ...refusal,
+  const turn = context.defaultSessionId ? { sessionId: context.defaultSessionId, accountId, messageId: cause.requestRef } : null;
+  if (!turn || !await hasGitIdentity?.(turn, context.signal)) return { ...refusal,
     error: 'This writes a commit or stash, which carries a person\u2019s name, and Happier has none for you. The changes stay in the files. Set your name and email under Settings, Source control, Git identity, then send your message again.' };
   const { gitIdentity: _authored, ...rest } = input !== null && typeof input === 'object' ? input as Record<string, unknown> : {};
   return { input: { ...rest, gitIdentityOfTurn: turn } };
