@@ -15,7 +15,7 @@ installTokenStorageWebPlatformMocks();
 installTokenStorageTestIsolation('public-share-signed-out');
 installPublicShareViewerCommonModuleMocks();
 
-const transcript = vi.hoisted(() => ({ props: null as null | { messages: readonly unknown[] } }));
+const transcript = vi.hoisted(() => ({ props: null as null | { messages: readonly { id: string }[] } }));
 vi.mock('@expo/vector-icons', () => ({ Ionicons: 'Ionicons' }));
 // The transcript list needs a real layout engine; everything that feeds it stays real.
 vi.mock('@/components/sessions/transcript/TranscriptList', async () => {
@@ -74,8 +74,11 @@ it('asks for consent, opens the transcript and its older page without an account
         await vi.waitFor(() => expect(screen.findByTestId('public-share-accept'), screen.getTextContent()).not.toBeNull());
         await screen.pressByTestIdAsync('public-share-accept');
         await vi.waitFor(() => expect(transcript.props?.messages, screen.getTextContent()).toHaveLength(1));
+        const onScreen = transcript.props!.messages[0]!.id;
         await screen.findByTestId('transcript')!.props.loadOlder();
         await vi.waitFor(() => expect(transcript.props?.messages).toHaveLength(2));
+        // The list holds the reader's place by row id, so a row on screen keeps its id.
+        expect(transcript.props!.messages[1]!.id).toBe(onScreen);
     } finally { await screen.unmount(); }
 });
 
@@ -96,5 +99,15 @@ it('says the Home did not answer, and opens the link on Try again', async () => 
         expect(share).toHaveBeenCalledTimes(1);
         await screen.pressByTestIdAsync('public-share-retry');
         await vi.waitFor(() => expect(screen.getTextContent()).toContain('session.sharing.shareNotFoundBody'));
+    } finally { await screen.unmount(); }
+});
+
+it('calls an owner without a name an unnamed account', async () => {
+    share.mockImplementation(() => Response.json({ error: 'Consent required', requiresConsent: true, sessionId: 's1',
+        owner: { username: null, firstName: null, lastName: null, avatar: null } }, { status: 403 }));
+    const screen = await open();
+    try {
+        await vi.waitFor(() => expect(screen.findByTestId('public-share-accept'), screen.getTextContent()).not.toBeNull());
+        expect(screen.getTextContent()).toContain('session.sharing.sharedBy(accountDisplay.unnamed)');
     } finally { await screen.unmount(); }
 });

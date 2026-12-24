@@ -102,12 +102,6 @@ type PublicShareDataset = Readonly<{
     messages: Message[];
     /** The actual fold state owns tool-route and sidechain relationships for this dataset. */
     reducerState: ReducerState;
-    /**
-     * Every normalized row this viewer has accepted. An older page is reduced TOGETHER
-     * with the pages already on screen, so the transcript grows backwards instead of
-     * being replaced (and the reducer keeps seeing one whole conversation).
-     */
-    normalized: NormalizedMessage[];
     agentState: AgentState;
     /** Decrypts an older e2ee page; `null` for a plaintext share. */
     sessionEncryption: SessionEncryption | null;
@@ -260,16 +254,6 @@ function buildPublicShareMessagesPath(params: Readonly<{
     }
     const search = query.toString();
     return `/v1/public-share/${params.token}/messages${search ? `?${search}` : ''}`;
-}
-
-function mergePublicShareNormalizedPages(
-    existing: readonly NormalizedMessage[],
-    incoming: readonly NormalizedMessage[],
-): NormalizedMessage[] {
-    const byId = new Map<string, NormalizedMessage>();
-    for (const message of existing) byId.set(message.id, message);
-    for (const message of incoming) byId.set(message.id, message);
-    return [...byId.values()];
 }
 
 function PublicShareTranscript(props: Readonly<{
@@ -474,8 +458,7 @@ export default memo(function PublicShareViewerScreen() {
                 setDataset({
                     share: data,
                     decryptedMetadata: plainMetadata,
-                    ...reducePublicShareTranscript(normalized, plainAgentState, messagesData.hasMore === false),
-                    normalized,
+                    ...reducePublicShareTranscript(null, normalized, plainAgentState, messagesData.hasMore === false),
                     agentState: plainAgentState,
                     sessionEncryption: null,
                     hasMore,
@@ -537,8 +520,7 @@ export default memo(function PublicShareViewerScreen() {
                 setDataset({
                     share: data,
                     decryptedMetadata: e2eeMetadata,
-                    ...reducePublicShareTranscript(normalized, e2eePresentationAgentState, messagesData.hasMore === false),
-                    normalized,
+                    ...reducePublicShareTranscript(null, normalized, e2eePresentationAgentState, messagesData.hasMore === false),
                     agentState: e2eePresentationAgentState,
                     sessionEncryption,
                     hasMore,
@@ -623,20 +605,14 @@ export default memo(function PublicShareViewerScreen() {
             const nextBeforeSeq = typeof page.nextBeforeSeq === 'number'
                 ? page.nextBeforeSeq
                 : null;
-            const mergedNormalized = mergePublicShareNormalizedPages(
-                current.normalized,
-                normalizedPage,
-            );
-            const loaded = mergedNormalized.length - current.normalized.length;
             setDataset({
                 ...current,
-                ...reducePublicShareTranscript(mergedNormalized, current.agentState, page.hasMore === false),
-                normalized: mergedNormalized,
+                ...reducePublicShareTranscript(current, normalizedPage, current.agentState, page.hasMore === false),
                 hasMore,
                 nextBeforeSeq,
             });
             return {
-                loaded,
+                loaded: normalizedPage.length,
                 hasMore,
                 status: hasMore && nextBeforeSeq !== null ? 'loaded' : 'no_more',
             };
@@ -711,7 +687,7 @@ export default memo(function PublicShareViewerScreen() {
     }
 
     if (consentInfo?.requiresConsent) {
-        const ownerName = (consentInfo.owner ? formatAccountDisplayName(consentInfo.owner) : null) ?? t('status.unknown');
+        const ownerName = (consentInfo.owner ? formatAccountDisplayName(consentInfo.owner) : null) ?? t('accountDisplay.unnamed');
         return (
             <ConnectFamilyFrame
                 testID="public-share-consent"
@@ -731,7 +707,7 @@ export default memo(function PublicShareViewerScreen() {
     }
 
     const { share, decryptedMetadata } = dataset;
-    const ownerName = formatAccountDisplayName(share.owner) ?? t('status.unknown');
+    const ownerName = formatAccountDisplayName(share.owner) ?? t('accountDisplay.unnamed');
     const sessionName = readSessionTitleInMetadata(decryptedMetadata) || decryptedMetadata?.path || t('session.sharing.session');
 
     return (

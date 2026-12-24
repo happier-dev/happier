@@ -50,7 +50,9 @@ vi.mock('@/text', async () => {
     }
 
     const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
-    return createTextModuleMock({ translate: (key: string) => key });
+    return createTextModuleMock({
+        translate: (key: string, params?: Record<string, unknown>) => params?.name === undefined ? key : `${key}(${String(params.name)})`,
+    });
 });
 
 export function installPublicShareViewerCommonModuleMocks(
