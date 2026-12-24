@@ -1486,7 +1486,12 @@ describe('managed Machine detail', () => {
             expect(reads).toBe(settledReads + 1);
         } finally { await hook.unmount(); await connection.dispose(); }
     });
-    it('keeps Delete available for a canceled Account creation with pending paid-resource cleanup', async () => {
+    it.each([
+        { left: 'a canceled Account creation with pending paid-resource cleanup', facts: { creationState: 'canceled',
+            cleanup: { disposition: 'pending', reason: 'creation_canceled' }, desired: 'delete' } },
+        { left: 'an Account creation whose Happier never came online', facts: { creationState: 'active', desired: 'start',
+            observation: { observedAt: 1, availability: 'unavailable', reason: 'bootstrap.installation_failed' } } },
+    ] as const)('keeps Delete available for $left', async ({ facts }) => {
         const target = await upsertAndActivateServer({ serverUrl: 'https://managed-canceled-cleanup.test', scope: 'tab' });
         await setServerProfileIdentityForUrl(target.serverUrl, 'srv_managed_canceled_cleanup');
         await TokenStorage.setCredentialsForServerUrl(target.serverUrl, { serverId: target.id },
@@ -1495,10 +1500,9 @@ describe('managed Machine detail', () => {
         const machine = ManagedMachineFullV1Schema.parse({ id: 'managed', homeId: 'srv_managed_canceled_cleanup',
             custodianAccountId: 'owner',
             launch: { provider, schemaVersion: 1, name: 'Studio', choices: {} },
-            allocation: 'bound', creationState: 'canceled',
+            allocation: 'bound', ...facts,
             resource: { contributionRef: provider, schemaVersion: 1, value: { resourceId: 'native-id' } },
-            cleanup: { disposition: 'pending', reason: 'creation_canceled' },
-            desired: 'delete', desiredWhen: 'now', intentRevision: 2, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
+            desiredWhen: 'now', intentRevision: 2, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
             reviewedFacts: { launch: { provider, schemaVersion: 1, name: 'Studio', choices: {} },
                 optionStatus: 'current', billing: { location: 'cloud', stoppedBilling: 'billed' }, prerequisites: [],
                 retentionCapabilities: { supportedIntents: ['start', 'stop', 'delete'] },

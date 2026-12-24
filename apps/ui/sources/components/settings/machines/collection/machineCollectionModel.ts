@@ -10,8 +10,9 @@ import { linkMachineActivity, readMachineActivity } from '@/sync/domains/machine
 import { compareMachineListOrder } from '@/sync/domains/machines/machineListOrder';
 import { readMachineEnrollmentRecovery, type MachineEnrollmentRecovery } from '@/sync/domains/machines/machineDaemonRpcErrors';
 import type { ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { isManagedMachineBootstrapIncomplete } from '@/sync/domains/actionOperations/managedMachineOperation';
 import type { ManagedMachinePresetListEntryV1 } from '@/sync/ops/machines/machinePresetCollectionClient';
-import { canPresentManagedMachineControl, describeManagedCreation, isManagedMachineListArchived, managedMachineEnrolledDetailId,
+import { canPresentManagedMachineControl, canRetryManagedInstallation, describeManagedCreation, isManagedMachineListArchived, managedMachineEnrolledDetailId,
     managedReceiptPowerIntents } from '../managed/managedCreationPresentation';
 import { describeManagedProvisionerKind, readManagedProvisionerDescriptor } from '../managed/managedProvisionerKind';
 import { describeRetention, retentionParking } from '../managed/managedRetentionPresentation';
@@ -367,16 +368,21 @@ export function buildMachineCollection(input: Omit<MachinePresetCollectionInput,
                 const managedRows = ownershipGroup.standalone
                     .map((machine): MachineCollectionRow => {
                         const awaitingConsent = input.awaitingConsent?.has(managedMachineConsentKey(group.serverId, machine.id)) === true;
-                        const creation = describeManagedCreation(machine, {
-                            operation: input.creationOperations?.get(managedMachineConsentKey(group.serverId, machine.id)) ?? null });
+                        const operation = input.creationOperations?.get(managedMachineConsentKey(group.serverId, machine.id)) ?? null;
+                        const creation = describeManagedCreation(machine, { operation });
                         const enrolledMachineId = managedMachineEnrolledDetailId(machine, enrolledIds.has(machine.enrolledMachineId ?? ''));
                         const titleParts = names.get(machine.id)!;
                         const cloud = ownershipGroup.key === 'managedCloud'
                             ? readCloudFacts(machine, { accountId: group.accountScope?.accountId, machines: group.machines }) : undefined;
+                        // Made, but its Happier never came online: that it may cost money is what the person has to know here.
+                        const unjoined = !machine.enrolledMachineId && isManagedMachineBootstrapIncomplete(machine)
+                            && canRetryManagedInstallation(machine, operation)
+                            ? [t('managedMachines.creation.interruptedLead', { name: titleParts.name, home: group.serverName }),
+                                ...(cloud ? [t('managedMachines.creation.mayBill')] : [])].join(' ') : undefined;
                         return { kind: 'managed', managedId: machine.id,
                         serverId: group.serverId, title: formatMachineDisplayNameParts(titleParts), titleParts, host: null, platformLabel: '', platform: null, online: false, status: 'offline',
                         // A row's status cell holds the state's one word; its sentence stays on the machine's page (TH D3).
-                        presence: awaitingConsent ? t('approvals.waitingForYou') : creation.word ?? creation.line,
+                        presence: awaitingConsent ? t('approvals.waitingForYou') : unjoined ?? creation.word ?? creation.line,
                         ...(!awaitingConsent && creation.word ? { presenceWord: creation.word } : {}), reason: null, ownership: null, ownerName: null,
                         ...(enrolledMachineId ? { enrolledMachineId } : {}), ...(cloud ? { cloud } : {}) };
                     });

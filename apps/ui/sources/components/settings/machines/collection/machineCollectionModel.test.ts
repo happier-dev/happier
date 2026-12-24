@@ -109,6 +109,26 @@ it('resolves a cold 400-Machine group in one name pass and reuses the parts for 
     expect.soft(native?.presence).toBe(t('managedWake.starting', { machine: native!.title }));
 });
 
+it.each([
+    { read: 'its failed setup', observation: { observedAt: 1, availability: 'unavailable', reason: 'bootstrap.installation_failed' } },
+    { read: 'a later look at its provider', observation: { observedAt: 2, availability: 'present', power: 'running', reason: 'bootstrap.installation_failed' } },
+] as const)('says of a one-off cloud computer that never came online that it may cost money, after $read', ({ observation }) => {
+    // The app that made it was closed: no operation is left, only what the Home stored.
+    const launch = { provider: { pluginId: 'machine.e2b', localId: 'e2b' }, schemaVersion: 1, name: 'E2B 1', choices: {} };
+    const left = managed('never-joined', { controller: undefined, custodianAccountId: 'collection-account', launch, observation,
+        resource: { contributionRef: launch.provider, schemaVersion: 1, value: { sandboxId: 'left' } },
+        reviewedFacts: { launch, optionStatus: 'current', billing: { location: 'cloud', stoppedBilling: 'not-billed' }, prerequisites: [],
+            retentionCapabilities: { supportedIntents: ['start', 'suspend', 'delete'] },
+            retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false } });
+    const { sections, count } = buildMachineCollection({ groups: [group('a', [])], groupedByHome: false, managedByServerId: { a: [left] } });
+    expect(count).toBe(1);
+    const row = sections[0]!.rows[0]!;
+    expect(row.presence).toBe([t('managedMachines.creation.interruptedLead', { name: 'E2B 1', home: 'Home a' }),
+        t('managedMachines.creation.mayBill')].join(' '));
+    // Its own page has Delete.
+    expect(machineCollectionHref(row, 'settings')).toContain('never-joined');
+});
+
 it('keeps an explicit Home when the cloud entry opens outside the Machines collection', () => {
     expect(buildMachineAddHref({ path: 'create', serverId: 'notice/home' }))
         .toBe('/settings/machines/add?path=create&serverId=notice%2Fhome');
