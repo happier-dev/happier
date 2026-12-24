@@ -1,7 +1,7 @@
 import type { TeamCapabilitiesV1 } from "@happier-dev/protocol/teams";
 
 import type { Tx } from "@/storage/inTx";
-import { AccountStatus, type TeamRole } from "@/storage/enums.generated";
+import { AccountStatus, TeamMembershipStatus, type TeamRole } from "@/storage/enums.generated";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { resolveHomeGovernanceAuthority, type HomeGovernanceAccountFacts } from "@/app/home/governance/homeCapabilities";
 
@@ -13,11 +13,11 @@ import { TEAM_PROJECTION_SELECT, type TeamRecord } from "./projections";
  *
  * This is the read-oriented view of the canonical Team actor context: the same
  * single lookup and the same capability decision, narrowed to what a route that
- * may serve Team summaries (including a self-leave-only summary) needs. It carries
+ * may serve Team summaries (including one that only says "suspended") needs. It carries
  * no denied context, because its whole contract is that an unreadable Team is indistinct
  * from an absent one.
  *
- * A leave-only summary does not confer `viewTeam`: every protected read and
+ * The summary of a suspended member does not confer `viewTeam`: every protected read and
  * mutation must still check its own capability.
  */
 export type TeamViewer = Readonly<{
@@ -28,6 +28,13 @@ export type TeamViewer = Readonly<{
     /** The Team condition the governance notice renders; see {@link TeamActorContext}. */
     ownerRequired: boolean;
 }>;
+
+/** They still find the Team, so that its page can say their access is paused. A directory withdraws it instead. */
+function isSuspendedMember({ accountStatus, membership }: TeamActorContext): boolean {
+    return accountStatus === AccountStatus.active
+        && membership?.status === TeamMembershipStatus.suspended
+        && !membership.managedExternally;
+}
 
 /**
  * Collapse a resolved actor context to a viewer.
@@ -41,7 +48,7 @@ export type TeamViewer = Readonly<{
  * context directly instead of re-deriving the collapse.
  */
 export function toTeamViewer(context: TeamActorContext | null): TeamViewer | null {
-    if (!context || (!context.capabilities.viewTeam && !context.capabilities.leave)) return null;
+    if (!context || (!context.capabilities.viewTeam && !isSuspendedMember(context))) return null;
     return {
         team: context.team,
         viewerRole: context.membership?.role ?? null,
@@ -87,20 +94,19 @@ export async function resolveTeamViewableAccountIdsInTx(
         }
     }
     const membershipByAccountId = new Map<string, NonNullable<TeamActorContext["membership"]>>();
-    for (const ids of portableQueryChunks({ values: accountIds, bindingsPerValue: 1, fixedBindings: 3 })) {
+    for (const ids of portableQueryChunks({ values: accountIds, bindingsPerValue: 1, fixedBindings: 2 })) {
         const memberships = await tx.teamMembership.findMany({
             where: { teamId: team.id, accountId: { in: [...ids] } },
             select: {
                 id: true, accountId: true, role: true, status: true, createdAt: true,
                 provisionedIdentity: { select: { id: true } },
-                identityConnectionManagement: { select: { teamMembershipId: true } },
             },
         });
-        for (const { accountId, createdAt, provisionedIdentity, identityConnectionManagement, ...membership } of memberships) {
+        for (const { accountId, createdAt, provisionedIdentity, ...membership } of memberships) {
             membershipByAccountId.set(accountId, {
                 ...membership,
                 joinedAt: createdAt.getTime(),
-                managedExternally: provisionedIdentity !== null || identityConnectionManagement !== null,
+                managedExternally: provisionedIdentity !== null,
             });
         }
     }

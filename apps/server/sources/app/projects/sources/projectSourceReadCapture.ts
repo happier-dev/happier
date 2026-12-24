@@ -45,8 +45,7 @@ export function projectSourceAccessCaptureSql(input: Readonly<{
         ), capture_teams AS MATERIALIZED (
             SELECT t.* FROM "Team" t WHERE t."id" IN (SELECT id FROM capture_team_ids)
         ), capture_memberships AS MATERIALIZED (
-            SELECT m.*, (EXISTS (SELECT 1 FROM "TeamProvisionedIdentity" p WHERE p."teamMembershipId" = m."id")
-                OR EXISTS (SELECT 1 FROM "TeamMembershipIdentityConnectionManagement" j WHERE j."teamMembershipId" = m."id")) AS "managedExternally"
+            SELECT m.*, EXISTS (SELECT 1 FROM "TeamProvisionedIdentity" p WHERE p."teamMembershipId" = m."id") AS "managedExternally"
             FROM "TeamMembership" m WHERE m."accountId" = ${input.actorAccountId}
                 AND m."teamId" IN (SELECT id FROM capture_team_ids)
         )

@@ -107,10 +107,10 @@ describe("Team capability resolver", () => {
         expect(capabilities.archiveTeam).toBe(true);
     });
 
-    it("withdraws Team authority from a suspended membership while permitting self-removal", () => {
+    it("withdraws Team authority from a suspended membership, leaving included", () => {
         expect(resolveTeamCapabilitiesV1(viewer({
             membership: membership(TeamRole.owner, TeamMembershipStatus.suspended),
-        }))).toEqual({ ...NO_TEAM_CAPABILITIES_V1, leave: true });
+        }))).toEqual(NO_TEAM_CAPABILITIES_V1);
     });
 
     it("withdraws every capability from an inactive Account regardless of role", () => {

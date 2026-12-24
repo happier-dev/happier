@@ -168,7 +168,7 @@ describe("Team member and Group routes (SQLite integration)", () => {
         expect(after).toMatchObject({ ok: true, page: { items: [] } });
     });
 
-    it("discovers a suspended native membership for leave without restoring roster or content access", async () => {
+    it("shows a suspended person their Team without access, and only an admin ends the membership", async () => {
         const { teamId, ownerAccountId } = await teamWithOwner("Suspended leave");
         const person = await account();
         const added = await post("/v1/teams/members/add", ownerAccountId, {
@@ -205,7 +205,7 @@ describe("Team member and Group routes (SQLite integration)", () => {
         expect(page.statusCode).toBe(200);
         const listed = TeamsPageV1Schema.parse(page.json()).items.find((item) => item.id === teamId);
         expect(listed).toMatchObject({
-            viewerRole: "member", capabilities: { ...NO_TEAM_CAPABILITIES_V1, leave: true }, counts: null,
+            viewerRole: "member", capabilities: NO_TEAM_CAPABILITIES_V1, counts: null,
         });
         const detail = await post("/v1/teams/get", person.id, { v: 1, teamId });
         expect(detail.statusCode).toBe(200);
@@ -237,8 +237,10 @@ describe("Team member and Group routes (SQLite integration)", () => {
         expect(await access()).toBeNull();
 
         const left = await post("/v1/teams/members/leave", person.id, { v: 1, teamId });
-        expect(left.statusCode).toBe(200);
-        expect(left.json()).toEqual({ status: "removed", membershipId });
+        expect(left.statusCode).toBe(403);
+        expect(left.json()).toEqual({ error: "team_forbidden" });
+        const removed = await post("/v1/teams/members/remove", ownerAccountId, { v: 1, teamId, membershipId });
+        expect(removed.json()).toEqual({ status: "removed", membershipId });
         expect(await db.teamGroupMembership.count({ where: { teamMembershipId: membershipId } })).toBe(0);
         const after = await post("/v1/teams/list", person.id, { v: 1, scope: "member", archived: "active" });
         expect(TeamsPageV1Schema.parse(after.json()).items).toEqual([]);
@@ -253,28 +255,28 @@ describe("Team member and Group routes (SQLite integration)", () => {
         expect(await access()).toBeNull();
     });
 
-    it("keeps Team authentication qualification on suspended self-leave", async () => {
+    it("keeps Team authentication qualification on leaving, and on a suspended person's Team page", async () => {
         const { teamId, ownerAccountId } = await teamWithOwner("Qualified suspended leave");
         const person = await account();
         const admitted = await inTx((tx) => admitTeamMemberInTx(tx, {
             teamId, accountId: person.id, role: "member", historyAccess: "from_membership",
         }));
         if (!admitted.ok || admitted.outcome === "seat_pending") throw new Error("member admission failed");
-        expect((await post("/v1/teams/members/suspend", ownerAccountId, {
-            v: 1, teamId, membershipId: admitted.membership.teamMembershipId,
-        })).statusCode).toBe(200);
         await db.team.update({ where: { id: teamId }, data: {
             authenticationPolicy: { v: 1, mode: "restricted", accepted: [{ kind: "team_connection", connectionId: "required-sso" }] },
         } });
+        const refused = async (url: string) => {
+            const response = await post(url, person.id, { v: 1, teamId });
+            expect(response.statusCode).toBe(503);
+            expect(response.json()).toMatchObject({ error: "team_authentication_unavailable" });
+        };
+        await refused("/v1/teams/members/leave");
+        await db.teamMembership.update({ where: { id: admitted.membership.teamMembershipId }, data: { status: "suspended" } });
         const page = await post("/v1/teams/list", person.id, { v: 1, scope: "member", archived: "active" });
         expect(page.statusCode).toBe(200);
         expect(TeamsPageV1Schema.parse(page.json()).items.find((item) => item.id === teamId)?.capabilities)
             .toEqual(NO_TEAM_CAPABILITIES_V1);
-        for (const url of ["/v1/teams/get", "/v1/teams/members/leave"]) {
-            const response = await post(url, person.id, { v: 1, teamId });
-            expect(response.statusCode).toBe(503);
-            expect(response.json()).toMatchObject({ error: "team_authentication_unavailable" });
-        }
+        await refused("/v1/teams/get");
         expect(await db.teamMembership.findUnique({ where: { id: admitted.membership.teamMembershipId } })).not.toBeNull();
     });
 

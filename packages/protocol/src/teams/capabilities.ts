@@ -32,7 +32,7 @@ export const TeamCapabilitiesV1Schema = lazyZodSchema(() => z.strictObject({
   manageAuthentication: z.boolean(),
   archiveTeam: z.boolean(),
   restoreTeam: z.boolean(),
-  /** Self-removal is separate from Team administration, including suspended membership. */
+  /** Self-removal is separate from Team administration. A suspended member cannot leave. */
   leave: z._default(z.boolean(), false),
 }));
 

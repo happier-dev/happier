@@ -27,16 +27,17 @@ export function teamRoleLabel(role: TeamRoleV1): string {
  * Whether the viewer's own membership is suspended, as the Team projection makes it knowable.
  *
  * The summary carries no membership status, but the Home withdraws `viewTeam` from exactly one kind
- * of current member: one whose membership is suspended (an inactive Account projects no capabilities
- * at all, and a Home administrator who is not a member has no role). Such a viewer keeps only Leave.
+ * of current member whose sign-in the Team accepts: one whose membership is suspended (an inactive
+ * Account finds no Team, and a Home administrator who is not a member has no role). Such a viewer keeps no
+ * capability at all.
  * This is presentation of that state, never an authority: every control still follows `capabilities`.
  */
-export function isTeamViewerSuspended(team: Pick<TeamSummaryV1, 'viewerRole' | 'capabilities'>): boolean {
-    return team.viewerRole !== null && !team.capabilities.viewTeam && team.capabilities.leave;
+export function isTeamViewerSuspended(team: Pick<TeamSummaryV1, 'viewerRole' | 'capabilities' | 'authenticationQualification'>): boolean {
+    return team.viewerRole !== null && !team.capabilities.viewTeam && team.authenticationQualification?.ok !== false;
 }
 
 /** The viewer's standing in the Team for a row or header: Suspended, else their role, else nothing. */
-export function teamViewerStandingLabel(team: Pick<TeamSummaryV1, 'viewerRole' | 'capabilities'>): string | null {
+export function teamViewerStandingLabel(team: Pick<TeamSummaryV1, 'viewerRole' | 'capabilities' | 'authenticationQualification'>): string | null {
     if (isTeamViewerSuspended(team)) return t('teams.status.suspended');
     return team.viewerRole ? teamRoleLabel(team.viewerRole) : null;
 }
@@ -45,7 +46,7 @@ export function teamViewerStandingLabel(team: Pick<TeamSummaryV1, 'viewerRole' |
  * A Team row's line 2 wherever Teams are listed (the Teams directory, a share sheet's Teams): the
  * viewer's standing, then its active members when the Home shares the count.
  */
-export function teamStandingSummary(team: Pick<TeamSummaryV1, 'viewerRole' | 'capabilities' | 'counts'>,
+export function teamStandingSummary(team: Pick<TeamSummaryV1, 'viewerRole' | 'capabilities' | 'authenticationQualification' | 'counts'>,
     options?: Readonly<{ count?: boolean }>): string {
     const counts = team.counts;
     return [

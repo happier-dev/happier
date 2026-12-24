@@ -304,7 +304,7 @@ describe('TeamMembersScreen', () => {
     it.each([
         { leave: true, status: 'active' },
         { leave: false, status: 'active' },
-        { leave: true, status: 'suspended' },
+        { leave: false, status: 'suspended' },
     ] as const)('offers leave only on the acting Account entry and preserves status: %j', async ({ leave, status }) => {
         const serverId = await addHome(teamSummaryFixture({ viewerRole: 'member', capabilities: teamCapabilitiesFixture({ leave }) }));
         harness.answer(serverId, MEMBERS_LIST_PATH, { body: {

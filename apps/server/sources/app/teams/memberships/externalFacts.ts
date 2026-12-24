@@ -193,7 +193,9 @@ export async function applyExternalTeamMembershipInTx(
         const ownsLifetime = input.source.kind === "directory_source"
             ? existing.id === identity?.teamMembershipId
                 && existing.identityConnectionManagement === null
-            : existing.provisionedIdentity === null
+            // A sign-in never undoes a suspension: that is the Team administrator's decision.
+            : existing.status === TeamMembershipStatus.active
+                && existing.provisionedIdentity === null
                 && existing.identityConnectionManagement?.teamIdentityConnectionId
                     === input.source.teamIdentityConnectionId;
         // Somebody else owns this lifetime. The source neither seizes it nor

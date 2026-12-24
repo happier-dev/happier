@@ -905,10 +905,10 @@ is separate and unchanged.
 One Home-local page ordered by `(normalized name, teamId)`.
 
 - `scope: 'member'` lists the viewer's readable Team summaries. A suspended native
-  membership remains discoverable for self-leave. When Team authentication qualifies,
-  `leave` is its only membership capability; without independent Home authority it has
-  no summary counts or roster/content access. A suspended source-managed
-  membership with neither Team visibility nor self-leave is withheld.
+  membership stays listed so that its page can say access is paused; it has no membership
+  capability (leaving included), and without independent Home authority no summary counts or
+  roster/content access. An administrator ends it, because a person who left could sign in
+  with the company and be admitted again. A suspended directory-managed membership is withheld.
 - `scope: 'administered'` is an explicit request reserved to Home `manageAllTeams`. It does
   not widen the member directory and does not confer membership.
 - `archived` selects the active or archived page. They are separate queries, which keeps one

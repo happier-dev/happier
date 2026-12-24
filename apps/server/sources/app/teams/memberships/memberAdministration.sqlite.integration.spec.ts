@@ -561,13 +561,12 @@ describe("Team member administration (SQLite integration)", () => {
         expect(again.value.id).toBe(membership.teamMembershipId);
     });
 
-    it.each(["active", "suspended"] as const)("lets a %s member leave through removal, cascading Groups and grants", async (status) => {
+    it("lets a member leave through removal, cascading Groups and grants", async () => {
         const owner = await account();
         const person = await account();
-        const acme = await team(`Leave ${status}`);
+        const acme = await team("Leave");
         await member(acme.id, owner.id, "owner");
         const membership = await member(acme.id, person.id, "member");
-        await db.teamMembership.update({ where: { id: membership.teamMembershipId }, data: { status } });
         const group = await db.teamGroup.create({ data: { teamId: acme.id, name: storedPlainPrivateLabel("Leave Group") } });
         await db.teamGroupMembership.create({ data: {
             teamId: acme.id, teamGroupId: group.id, teamMembershipId: membership.teamMembershipId, nativeContribution: true,
@@ -659,7 +658,7 @@ describe("Team member administration (SQLite integration)", () => {
                 v: 1, actorAccountId: person.id, scope: "member", archived: "active", limit: 1, cursor: page.page.nextCursor,
             }));
             expect(next).toMatchObject({ ok: true, page: {
-                items: [{ id: native.id, capabilities: { viewTeam: false, viewRoster: false, leave: true } }],
+                items: [{ id: native.id, capabilities: { viewTeam: false, viewRoster: false, leave: false } }],
                 nextCursor: null,
             } });
         }
@@ -968,6 +967,51 @@ describe("Team member administration (SQLite integration)", () => {
         await expect(db.teamMembershipIdentityConnectionManagement.findUnique({
             where: { teamMembershipId: membership.teamMembershipId },
         })).resolves.toBeNull();
+    });
+
+    it("lets an admin suspend, reactivate and remove a member who joined with the company sign-in, and lets them leave", async () => {
+        const owner = await account();
+        const joined = await account();
+        const acme = await team("Company sign-in members");
+        await member(acme.id, owner.id, "owner");
+        const provider = await db.identityProviderInstance.create({
+            data: { ownerTeamId: acme.id, kind: "oidc", displayName: "Acme SSO", config: { v: 1 } },
+        });
+        const connection = await db.teamIdentityConnection.create({
+            data: { teamId: acme.id, providerInstanceId: provider.id, externalReference: { v: 1 }, settings: { v: 1 } },
+        });
+        const signIn = () => inTx((tx) => applyExternalTeamMembershipInTx(tx, {
+            teamId: acme.id,
+            accountId: joined.id,
+            source: { kind: "identity_connection", teamIdentityConnectionId: connection.id },
+            desired: "active",
+            historyAccess: "from_membership",
+        }));
+        expect(await signIn()).toMatchObject({ status: "applied" });
+        const { id: membershipId } = await db.teamMembership.findUniqueOrThrow({
+            where: { teamId_accountId: { teamId: acme.id, accountId: joined.id } },
+        });
+        const act = { teamId: acme.id, actorAccountId: owner.id, membershipId };
+
+        expect(await inTx((tx) => resolveTeamActorContextInTx(tx, { teamId: acme.id, actorAccountId: joined.id })))
+            .toMatchObject({ capabilities: { leave: true } });
+        expect(await inTx((tx) => getTeamMemberForActorInTx(tx, act))).toMatchObject({ ok: true, value: {
+            management: { kind: "identity_connection" }, capabilities: { suspend: true, remove: true, setManagement: true },
+        } });
+
+        expect(await inTx((tx) => suspendTeamMemberForActorInTx(tx, act))).toMatchObject({ ok: true, value: { status: "suspended" } });
+        // Signing in with the company again doesn't undo the admin's suspension.
+        expect(await signIn()).toMatchObject({ status: "managed_elsewhere" });
+        expect(await db.teamMembership.findUniqueOrThrow({ where: { id: membershipId } })).toMatchObject({ status: "suspended" });
+        // Nor does leaving first and then signing in again.
+        const left = await inTx((tx) => removeTeamMemberForActorInTx(tx, { teamId: acme.id, actorAccountId: joined.id }));
+        await signIn();
+        expect(await db.teamMembership.findUniqueOrThrow({ where: { teamId_accountId: { teamId: acme.id, accountId: joined.id } } }))
+            .toMatchObject({ id: membershipId, status: "suspended" });
+        expect(left).toEqual({ ok: false, error: "team_forbidden" });
+
+        expect(await inTx((tx) => reactivateTeamMemberForActorInTx(tx, act))).toMatchObject({ ok: true, value: { status: "active" } });
+        expect(await inTx((tx) => removeTeamMemberForActorInTx(tx, act))).toMatchObject({ ok: true, value: { status: "removed" } });
     });
 
     it("does not advertise management transfer through an inoperable directory source", async () => {

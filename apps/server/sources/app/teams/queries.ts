@@ -195,8 +195,7 @@ export async function listTeamsForActorInTx(
             memberships: {
                 where: { accountId: input.actorAccountId },
                 select: { id: true, role: true, status: true, createdAt: true,
-                    provisionedIdentity: { select: { id: true } },
-                    identityConnectionManagement: { select: { teamMembershipId: true } } },
+                    provisionedIdentity: { select: { id: true } } },
             },
         },
     });
@@ -227,7 +226,7 @@ export async function listTeamsForActorInTx(
             membership: membership
                 ? { id: membership.id, role: membership.role, status: membership.status,
                     joinedAt: membership.createdAt.getTime(),
-                    managedExternally: membership.provisionedIdentity !== null || membership.identityConnectionManagement !== null }
+                    managedExternally: membership.provisionedIdentity !== null }
                 : null,
             homeAuthority: authority,
             ownerRequired: (activeOwnerCounts.get(row.id) ?? 0) === 0,
@@ -236,7 +235,7 @@ export async function listTeamsForActorInTx(
     });
     // Either directory scope can include membership-derived authority. Qualify
     // that arm in one batch while preserving independent Home administration.
-    // Suspension withdraws Team reads but preserves native self-leave.
+    // A suspended member still finds the Team, with no capability in it.
     const visibleContexts = contexts.filter(context => toTeamViewer(context) !== null);
     const items: TeamsPageV1["items"] = [];
     if (visibleContexts.length > 0) {

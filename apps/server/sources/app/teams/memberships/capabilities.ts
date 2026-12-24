@@ -126,10 +126,11 @@ export type TeamMemberTargetFacts = Readonly<{
     role: TeamRole;
     status: TeamMembershipStatus;
     accountStatus: AccountStatus;
-    /** True when a directory source or identity connection owns this lifetime. */
+    /** True when a directory source owns this lifetime. */
     managedExternally: boolean;
     /**
-     * True when this Team has a directory source holding an unbound provisioned
+     * True when a sign-in connection still holds this lifetime and can release
+     * it, or when this Team has a directory source holding an unbound provisioned
      * identity for this Account — the only thing a native-to-directory
      * conversion can bind to. Without it that conversion refuses by
      * construction, which is why it is a projected fact and not an assumption.
@@ -199,6 +200,11 @@ export function resolveTeamLeaveDecision(input: Readonly<{
     // Missing source/count evidence cannot advertise or admit self-removal.
     if (input.membership.managedExternally !== false) {
         return { permitted: false, error: "managed_by_directory" };
+    }
+    // A suspended person who left could sign in with the company and be admitted
+    // again as an active member, so ending a suspended membership is an admin's step.
+    if (input.membership.status === TeamMembershipStatus.suspended) {
+        return { permitted: false, error: "team_forbidden" };
     }
     if (input.teamArchivedAt === null
         && isStructurallyActiveOwner({ ...input.membership, accountStatus: input.accountStatus })

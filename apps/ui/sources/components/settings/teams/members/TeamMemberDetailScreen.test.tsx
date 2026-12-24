@@ -189,6 +189,28 @@ describe('TeamMemberDetailScreen management source', () => {
         }
     });
 
+    it.each([
+        { why: 'the Team admits people as they sign in', policy: { admissionMode: 'jit' as const }, member: {}, rejoins: true },
+        { why: 'a directory includes the person', policy: {}, member: { management: { kind: 'native' as const }, setManagement: true }, rejoins: true },
+        { why: 'neither', policy: {}, member: {}, rejoins: false },
+    ])('says before removing that the person can join again: $why', async ({ policy, member, rejoins }) => {
+        const team = teamSummaryFixture({ capabilities: teamCapabilitiesFixture({ manageMembers: true }) });
+        const serverId = await addHome({ ...team, policy: { ...team.policy, ...policy } });
+        await harness.requireUiApproval(serverId, 'teams.members.remove');
+        const membership = teamMembershipFixture({ accountId: 'account-grace',
+            capabilities: { ...NO_MEMBER_CAPABILITIES, remove: true, setManagement: 'setManagement' in member } });
+        harness.answer(serverId, MEMBER_GET_PATH, { body: membership });
+        applyTeamMembersPage({ scope: { serverId, accountId: 'account-ada' }, address: { serverId, teamId: 'team-1' },
+            queryKey: teamMembersQueryKey('all'), nextCursor: null, items: [membership] });
+        const screen = await renderDetail(serverId);
+        await waitForTestId(screen, 'team-member-remove');
+        const { Modal } = await import('@/modal');
+        vi.mocked(Modal.confirm).mockClear().mockResolvedValueOnce(false);
+        await screen.pressByTestIdAsync('team-member-remove');
+        await vi.waitFor(() => expect(Modal.confirm).toHaveBeenCalledTimes(1));
+        expect(String(vi.mocked(Modal.confirm).mock.calls[0]?.[1]).includes('teams.members.removal.joinAgain')).toBe(rejoins);
+    });
+
     it('says a member who is no longer in the Team is gone, not that access was refused', async () => {
         const serverId = await addHome(teamSummaryFixture({}));
         harness.answer(serverId, MEMBER_GET_PATH, { status: 404, body: { error: 'membership_not_found' } });
@@ -214,6 +236,8 @@ describe('TeamMemberDetailScreen management source', () => {
 
         const screen = await renderDetail(serverId);
         await waitForTestId(screen, 'team-member-open-source');
+        // The Team administers a member who joined by signing in; only a directory is changed at its source.
+        expect(screen.getTextContent()).not.toContain('teams.members.managedReadOnly');
         await screen.pressByTestIdAsync('team-member-open-source');
 
         expect(routerPush).toHaveBeenCalledWith(

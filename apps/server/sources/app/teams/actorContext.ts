@@ -243,17 +243,16 @@ export async function resolveTeamActorContextsInTx(
         readHomeGovernanceAccountInTx(tx, input.actorAccountId),
         (async () => {
             const byTeam = new Map<string, NonNullable<TeamActorContext['membership']>>();
-            // Actor id plus the two one-to-one relation LIMIT operands on PostgreSQL.
-            for (const ids of portableQueryChunks({ values: teamIds, bindingsPerValue: 1, fixedBindings: 3 })) {
+            // Actor id plus the one-to-one relation LIMIT operand on PostgreSQL.
+            for (const ids of portableQueryChunks({ values: teamIds, bindingsPerValue: 1, fixedBindings: 2 })) {
                 const memberships = await tx.teamMembership.findMany({
                     where: { teamId: { in: [...ids] }, accountId: input.actorAccountId },
                     select: { id: true, teamId: true, role: true, status: true, createdAt: true,
-                        provisionedIdentity: { select: { id: true } },
-                        identityConnectionManagement: { select: { teamMembershipId: true } } },
+                        provisionedIdentity: { select: { id: true } } },
                 });
-                for (const { teamId, createdAt, provisionedIdentity, identityConnectionManagement, ...membership } of memberships) {
+                for (const { teamId, createdAt, provisionedIdentity, ...membership } of memberships) {
                     byTeam.set(teamId, { ...membership, joinedAt: createdAt.getTime(),
-                        managedExternally: provisionedIdentity !== null || identityConnectionManagement !== null });
+                        managedExternally: provisionedIdentity !== null });
                 }
             }
             return byTeam;
@@ -484,8 +483,7 @@ export async function resolveTeamActorContextForTeamInTx(
         tx.teamMembership.findUnique({
             where: { teamId_accountId: { teamId: team.id, accountId: input.actorAccountId } },
             select: { id: true, role: true, status: true, createdAt: true,
-                provisionedIdentity: { select: { id: true } },
-                identityConnectionManagement: { select: { teamMembershipId: true } } },
+                provisionedIdentity: { select: { id: true } } },
         }),
         countActiveTeamOwnersInTx(tx, { teamId: team.id }),
     ]);
@@ -499,7 +497,7 @@ export async function resolveTeamActorContextForTeamInTx(
         membership: membership ? {
             id: membership.id, role: membership.role, status: membership.status,
             joinedAt: membership.createdAt.getTime(),
-            managedExternally: membership.provisionedIdentity !== null || membership.identityConnectionManagement !== null,
+            managedExternally: membership.provisionedIdentity !== null,
         } : null,
         homeAuthority,
         ownerRequired: activeOwnerCount === 0,

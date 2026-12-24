@@ -18,6 +18,7 @@ import { holdsAccountE2eeMaterial, isLegacyAuthCredentials, TokenStorage, type A
 import { listServerProfiles, resolveServerProfileScopeId } from '@/sync/domains/server/serverProfiles';
 import { resolvePluginConfirmationText } from '@/components/approvals/approvalFieldValues';
 import { ACCOUNT_IDENTITY_CONNECT_ACTION_ID_V1, ACCOUNT_IDENTITY_DISCONNECT_ACTION_ID_V1, isSessionSpawnNewActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
+import { TEAM_MEMBER_REMOVE_ACTION_ID_V1 } from '@happier-dev/protocol/teams/actionIdsV1';
 import { readAccountCertificateIdentityReview } from './accountCertificateIdentityPort';
 import type { LazyActionAccountContext } from './actionAccountContext';
 import type { UiActionExecutorContext } from './defaultActionExecutor';
@@ -123,12 +124,16 @@ export function createActionConfirmationPresenter(accountContext: LazyActionAcco
     const present = (reviewPreview: unknown) => presentActionApproval({ ...presentationInput,
       preview: reviewPreview, kind: 'confirmation', removedAccountKey, subject: detectedProvider?.name ?? (reading.named ? reading.text : null), role, formatPath });
     const presentation = present(preview);
+    const removedMember = actionId === TEAM_MEMBER_REMOVE_ACTION_ID_V1 ? getActionSpec(actionId).inputSchema.safeParse(input) : null;
+    const rejoinNotice = removedMember?.success
+      ? (await import('@/components/settings/teams/members/teamMemberRejoin')).readTeamMemberRejoinNotice(accountContext.accountLifetime.scope,
+        { teamId: removedMember.data.teamId, membershipIds: [removedMember.data.membershipId] }) : null;
     const creationReview = isSessionSpawnNewActionIdV1(actionId)
       ? (context as UiActionExecutorContext).sessionCreationReview : undefined;
     const title = creationReview ? resolvePluginConfirmationText(creationReview.title) : presentation.title;
     const confirmLabel = creationReview ? title : presentation.confirmLabel;
     const authoredBody = creationReview ? resolvePluginConfirmationText(creationReview.body) : null;
-    const confirmationSummary = [authoredBody, reading.explained ? reading.text : null, presentation.summary,
+    const confirmationSummary = [authoredBody, reading.explained ? reading.text : null, presentation.summary, rejoinNotice,
       ...(detectedProvider ? [detectedProvider.where, detectedProvider.availability,
         detectedProvider.models?.title, detectedProvider.models?.subtitle] : []),
     ].filter(Boolean).join('\n\n');

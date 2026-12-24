@@ -82,8 +82,9 @@ export function projectTeamMembershipManagementV1(row: TeamMembershipRow): TeamM
     return { kind: "native" };
 }
 
+/** Only a directory decides who stays. A sign-in connection lets people in; the Team administers them. */
 export function isExternallyManagedMembership(row: TeamMembershipRow): boolean {
-    return row.provisionedIdentity !== null || row.identityConnectionManagement !== null;
+    return row.provisionedIdentity !== null;
 }
 
 /**
@@ -123,8 +124,8 @@ export function projectTeamMembershipV1(input: Readonly<{
                 status: input.row.status,
                 accountStatus: input.row.account.status,
                 managedExternally: isExternallyManagedMembership(input.row),
-                managementTransferTargetAvailable:
-                    input.managementTransferTargets.has(input.row.accountId),
+                managementTransferTargetAvailable: input.row.identityConnectionManagement !== null
+                    || input.managementTransferTargets.has(input.row.accountId),
             },
             teamArchivedAt: input.teamArchivedAt,
             activeOwnerCount: input.activeOwnerCount,

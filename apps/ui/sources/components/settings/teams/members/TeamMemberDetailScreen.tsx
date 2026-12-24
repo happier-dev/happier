@@ -654,11 +654,8 @@ const MemberDetail = React.memo(function MemberDetail(props: Readonly<{
             <ItemGroup
                 title={t('teams.members.roleLabel')}
                 // Where seats are sold, the section says which roles hold one (lab `ts2Member-A`).
-                description={managedBy
-                    // A sign-in connection has no place to end a membership, so say how to do it here.
-                    ? management.kind === 'identity_connection' && membership.capabilities.setManagement
-                        ? t('teams.members.addedBySignIn', { source: management.label })
-                        : t('teams.members.managedReadOnly')
+                description={management.kind === 'directory_source'
+                    ? t('teams.members.managedReadOnly')
                     : ownerWithheld
                         ? t('teams.members.ownerOnlyAction')
                         : seatShown ? t('teams.billing.roleSeatDescription') : undefined}

@@ -17,6 +17,7 @@ import { isTeamActionApprovalPendingError, type HomeDomainFailure } from '@/sync
 import { t } from '@/text';
 
 import { teamMemberRefusalLabel } from './teamMemberPresentation';
+import { readTeamMemberRejoinNotice } from './teamMemberRejoin';
 
 type RemovalResult = Readonly<{ name: string; failure: HomeDomainFailure | null }>;
 
@@ -51,7 +52,8 @@ export function useMemberRemovalSelection(input: Readonly<{
         try {
             const confirmed = await Modal.confirm(
                 t('teams.members.removal.bulkTitle', { count: members.length, team: input.teamName }),
-                t('teams.members.removal.bulkBody', { count: members.length }),
+                [t('teams.members.removal.bulkBody', { count: members.length }), readTeamMemberRejoinNotice(scope, {
+                    teamId: input.address.teamId, membershipIds: members.map(member => member.id) })].filter(Boolean).join('\n\n'),
                 { confirmText: t('common.remove'), destructive: true },
             );
             if (!confirmed) return;

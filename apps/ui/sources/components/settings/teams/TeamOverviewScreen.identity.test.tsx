@@ -158,7 +158,7 @@ describe('TeamOverviewScreen Team identity', () => {
     it.each([false, true])('mounts Team content and its readers only with viewTeam=%s', async (viewTeam) => {
         const serverId = await addHome({
             viewerRole: 'member',
-            capabilities: teamCapabilitiesFixture({ viewTeam, viewRoster: viewTeam, leave: true }),
+            capabilities: teamCapabilitiesFixture({ viewTeam, viewRoster: viewTeam, leave: viewTeam }),
         }, { credentialResourcesEnabled: true });
         const summary = bindHomeDomainActionHttpRequestV1(TEAM_SHARED_RESOURCES_SUMMARY_ACTION_ID_V1, {
             v: 1,
@@ -168,7 +168,7 @@ describe('TeamOverviewScreen Team identity', () => {
             body: { teamId: 'team-1', kinds: [{ kind: 'sessions', status: 'available', count: 2 }] },
         });
         const screen = await renderOverview(serverId);
-        await waitForTestId(screen, 'team-overview-leave');
+        await waitForTestId(screen, viewTeam ? 'team-overview-leave' : 'team-overview-suspended');
         await flushHookEffects();
 
         if (viewTeam) {
@@ -201,23 +201,24 @@ describe('TeamOverviewScreen Team identity', () => {
         const { t } = await import('@/text');
         expect(screen.getTextContent().includes(t('teams.overview.teamSection'))).toBe(viewTeam);
     });
-    it.each([false, true])('names the viewer\'s real standing: suspended when only Leave is left, otherwise their role (viewTeam=%s)', async (viewTeam) => {
+    it.each([false, true])('names the viewer\'s real standing: suspended when no capability is left, otherwise their role (viewTeam=%s)', async (viewTeam) => {
         const serverId = await addHome({
             viewerRole: 'member',
-            capabilities: teamCapabilitiesFixture({ viewTeam, viewRoster: viewTeam, leave: true }),
+            capabilities: teamCapabilitiesFixture({ viewTeam, viewRoster: viewTeam, leave: viewTeam }),
         });
         const screen = await renderOverview(serverId);
-        await waitForTestId(screen, 'team-overview-leave');
+        await waitForTestId(screen, viewTeam ? 'team-overview-leave' : 'team-overview-suspended');
         const { t } = await import('@/text');
         const ids = collectRenderedTestIds(screen.tree.toJSON());
         const header = screen.getTextContent();
         expect(ids.includes('team-overview-suspended')).toBe(!viewTeam);
+        expect(ids.includes('team-overview-leave')).toBe(viewTeam);
         expect(header.includes(t('teams.status.suspended'))).toBe(!viewTeam);
         expect(header.includes(t('teams.role.member'))).toBe(viewTeam);
         expect(header.includes(t('teams.overview.suspendedBody'))).toBe(!viewTeam);
     });
-    it.each([false, true])('confirms an explicit Ask leave locally and returns to the directory with viewTeam=%s', async (viewTeam) => {
-        const serverId = await addHome({ viewerRole: 'member', capabilities: teamCapabilitiesFixture({ viewTeam, viewRoster: viewTeam, leave: true }) });
+    it('confirms an explicit Ask leave locally and returns to the directory', async () => {
+        const serverId = await addHome({ viewerRole: 'member', capabilities: teamCapabilitiesFixture({ viewTeam: true, viewRoster: true, leave: true }) });
         await harness.requireUiApproval(serverId, 'teams.members.leave');
         const { Modal } = await import('@/modal');
         const confirm = vi.spyOn(Modal, 'confirm');
@@ -242,8 +243,8 @@ describe('TeamOverviewScreen Team identity', () => {
         expect(getTeamsDirectorySnapshot({ serverId, accountId: 'account-ada' }, teamDirectoryQueryKeyV1({ v: 1, scope: 'member', archived: 'active' }))?.data).toEqual([]);
     });
 
-    // Own-UI Ask approval is local; both visible and suspended leave journeys above
-    // keep the decline, once-only dispatch and final navigation coverage.
+    // Own-UI Ask approval is local; the leave journey above
+    // keeps the decline, once-only dispatch and final navigation coverage.
 
     it.each([{ leave: false }, { leave: true, manageMembers: true }])('withholds Overview leave when not projected or for a manager: %j', async (capabilities) => {
         const serverId = await addHome({ capabilities: teamCapabilitiesFixture(capabilities) });
