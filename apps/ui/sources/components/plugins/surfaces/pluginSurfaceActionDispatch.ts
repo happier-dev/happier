@@ -1369,6 +1369,8 @@ function resolveCurrentIntentPresenter(
         ...(input.signal ? { signal: input.signal } : {}),
         isCurrent: input.isCurrent ?? (() => true),
         pluginUiProjection: input.pluginUiProjection,
+        // The person pressed the button of the form they wrote it in.
+        composedByPerson: isPresentedPluginSurfaceActionControl(input),
     });
 }
 

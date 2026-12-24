@@ -874,7 +874,7 @@ describe('mounted plugin surface feedback and confirmation (§3.4, UI-T21)', () 
             await openedDialog(undefined);
             const asked = modalHarness.readConfig();
             expect(asked.props.description?.split('\n')).toEqual(expect.arrayContaining([
-                'Repository: example/project', `Reviewed head: ${'a'.repeat(40)}`, 'Comments: 2', 'Verdict: comment',
+                'Repository: example/project', `Reviewed head: ${'a'.repeat(40)}`, 'Comments: 2', 'Verdict: Comment',
                 'Review summary: Review', 'Two problems remain.',
             ]));
             expect(asked.props.description).not.toContain('Problem one');

@@ -481,6 +481,7 @@ function createClientTargetAction(input: Readonly<{
     approvalScope?: PluginProjectedActionV2['approvalScope'];
     dangerLevel?: PluginProjectedActionV2['dangerLevel'];
     confirmationWhen?: PluginProjectedActionV2['confirmationWhen'];
+    confirmation?: PluginProjectedActionV2['confirmation'];
     surfaces?: PluginProjectedActionV2['surfaces'];
     accountPlacement?: boolean;
     accountClient?: boolean;
@@ -516,7 +517,7 @@ function createClientTargetAction(input: Readonly<{
         ...(dangerLevel === 'safe'
             ? {}
             : {
-                confirmation: {
+                confirmation: input.confirmation ?? {
                     title: 'Confirm client action',
                     body: 'This action changes remote state.',
                 },
@@ -567,6 +568,7 @@ function createClientActionActivation(input: Readonly<{
     localId?: string;
     dangerLevel?: PluginProjectedActionV2['dangerLevel'];
     confirmationWhen?: PluginProjectedActionV2['confirmationWhen'];
+    confirmation?: PluginProjectedActionV2['confirmation'];
     surfaces?: PluginProjectedActionV2['surfaces'];
     inputSchema?: object;
     inputHints?: PluginProjectedActionV2['inputHints'];
@@ -614,6 +616,7 @@ function createClientActionActivation(input: Readonly<{
         invokingUi: input.invokingUi,
         sessionTarget: input.sessionTarget,
         confirmationWhen: input.confirmationWhen,
+        confirmation: input.confirmation,
     });
     const authoredDeclaration = input.accountActionDeclaration ?? (input.accountManifest ?? (input.authoredAccount ? authoredAccountManifest : undefined))
         ?.contributes?.actions?.find(row => row.id === localId);
@@ -7088,9 +7091,22 @@ describe('Account Action placement through the executable dispatcher', () => {
         const { createPluginSurfaceActionControls } = await import('./pluginSurfaceActionControls');
         const { Modal } = await import('@/modal');
         const accountLifetime = clientAccountLifetime();
+        const publicationPlan = {
+            target: { providerId: 'github', configuredAccountId: 'account-1', subtarget: null,
+                entryRef: { sourceId: 'happier.scm.github/github-forge', kindId: 'pull-request', collisionScope: 'github:4210', entryId: '1284' } },
+            baseRevision: 'b'.repeat(40), headRevision: 'a'.repeat(40), verdict: null,
+            entries: [{ happierCommentId: 'one', expectedServerRevision: 1,
+                anchor: { kind: 'line', filePath: 'src/a.ts', line: 3, side: 'after' },
+                snapshot: { kind: 'text', selectedLines: ['a'], beforeContext: [], afterContext: [], selectedLinesHash: 'selected',
+                    contextWindowHash: 'context', capturedAt: 1, fileLength: 20, source: 'committed', isUncommitted: false, isUntracked: false,
+                    truncated: false, hasBidiControls: false, likelyMinified: false,
+                    diffContext: { side: 'after', baseSha: 'b'.repeat(40), headSha: 'a'.repeat(40) } },
+                body: '**Blocker · The total is wrong**' }],
+        };
         let writes = 0;
         const activation = createClientActionActivation({ accountPlacement: true, accountLifetime,
             dangerLevel: 'writesLocal', confirmationWhen: { presentUserUi: settlement === 'presenterUnavailable' },
+            confirmation: { title: 'Submit this review?', inputFields: [{ path: 'publicationPlan.entries.[].body', title: 'Comments' }] },
             accountHandler: async (_input, context) => { writes++; return { status: 'updated', requestId: context.requestId ?? null }; } });
         await activation.composition.unload();
         const createPort = (invocationSurface: Parameters<typeof createCurrentUiContextVoiceToolPort>[0]['invocationSurface'],
@@ -7112,7 +7128,9 @@ describe('Account Action placement through the executable dispatcher', () => {
             isPageFromOwnComputer: () => true, isCurrent: () => true, captureCurrentBinding: () => () => true });
         let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
         let outcome: unknown;
+        const asked: unknown[] = [];
         const show = settlement === 'presenterUnavailable' ? vi.spyOn(Modal, 'show').mockImplementation(config => {
+            asked.push(config.props);
             queueMicrotask(() => config.onHostUnmount?.());
             return 'unmounted-inline-confirmation';
         }) : undefined;
@@ -7120,7 +7138,7 @@ describe('Account Action placement through the executable dispatcher', () => {
             await activation.composition.reconcile([activation.activation]);
             screen = await renderScreen(React.createElement('button', { testID: 'inline-write', onPress: async () => {
                 outcome = await bound.commit({ action: { pluginId: CALLER_PLUGIN_ID, localId: activation.action.id },
-                    prepare: () => ({ input: {} }), onSettled: value => value }, undefined);
+                    prepare: () => ({ input: { publicationPlan } }), onSettled: value => value }, undefined);
             } }));
             await screen.pressByTestIdAsync('inline-write');
             const uuid = expect.stringMatching(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i);
@@ -7128,6 +7146,8 @@ describe('Account Action placement through the executable dispatcher', () => {
             else expect(outcome).toMatchObject({ ok: false, errorCode: 'plugin_action_current_intent_unavailable', requestId: uuid,
                 details: { details: { currentIntentPresentation: { status: 'unavailable', requestId: uuid } } } });
             expect(writes).toBe(settlement === 'executed' ? 1 : 0);
+            // The person wrote this review in the form whose button they pressed: the question counts its comments.
+            if (settlement === 'presenterUnavailable') expect(asked).toEqual([expect.objectContaining({ description: 'Comments: 1' })]);
         } finally { show?.mockRestore(); screen?.unmount(); bound.dispose(); unregister(); await activation.composition.unload(); accountLifetime.retire(); }
     });
 
