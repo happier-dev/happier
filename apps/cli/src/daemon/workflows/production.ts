@@ -1,5 +1,5 @@
 import { WORKFLOW_PR_HEAD_UNAVAILABLE_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
-import { GITHUB_AUTOMATION_EVENT_LOCAL_IDS, isGithubPullRequestChecksEvent, readGithubMergedPullRequestCommit, readGithubPullRequestChecksHead } from '@happier-dev/plugins-scm-github';
+import { GITHUB_AUTOMATION_EVENT_LOCAL_IDS, isGithubPullRequestChecksEvent, readGithubPullRequestChecksHead } from '@happier-dev/plugins-scm-github';
 import { ReportsBoardDigestInputV1Schema } from '@happier-dev/protocol/reports/reportDigestActionV1';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions';
 import { WorkflowPaidWorkMonthV1Schema } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
@@ -2462,8 +2462,11 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         if (knownPrEvent || checksEvent || prPayload !== undefined) {
           const pr = ScmHostingPullRequestLifecycleV1Schema.safeParse(prPayload);
           const checks = checksEvent && isWorkflowJsonObject(payload) ? readGithubPullRequestChecksHead(id, payload.checks) : null;
-          // A merge is accepted code in the repository's own branch, so it runs on that commit without a review.
-          const mergeCommitSha = readGithubMergedPullRequestCommit(cause.evidence.eventRef, prPayload);
+          // Somebody with write access made a merge, so its author no longer controls what the commit holds:
+          // it runs on that commit without a review. Every forge says it the same way: merged, and this commit.
+          const mergeCommit = pr.success ? (pr.data.action === 'merged' ? pr.data.mergeCommitSha : undefined)
+            : id === GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestMerged && isWorkflowJsonObject(prPayload) ? prPayload.mergeCommitSha : undefined;
+          const mergeCommitSha = typeof mergeCommit === 'string' ? mergeCommit : null;
           const repository = isWorkflowJsonObject(payload) ? payload.repository : undefined;
           const admissionFacts = WorkflowPrAdmissionReviewFactsV1Schema.safeParse(checksEvent ? {
             occurrenceKey: cause.occurrenceKey, headSha: checks?.headSha, number: checks?.pullRequestNumber,

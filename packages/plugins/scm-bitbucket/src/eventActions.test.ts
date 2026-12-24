@@ -72,6 +72,7 @@ it('admits host-authenticated deliveries through the SDK, preserving source scop
   const { connectedAccounts } = createConnectedAccountsStub({ accounts: [{ accountId: 'account-1' }] });
   const { http, requests } = createHttpStub(url => {
     if (url.endsWith(`/repositories/team/repo/commit/${'b'.repeat(12)}`)) return { body: { hash: 'b'.repeat(40) } };
+    if (url.endsWith(`/repositories/team/repo/commit/${'c'.repeat(12)}`)) return { body: { hash: 'c'.repeat(40) } };
     if (url.endsWith(`/repositories/contributor/fork/commit/${'a'.repeat(12)}`)) return { body: { hash: 'a'.repeat(40) } };
     throw new Error(`Unexpected commit lookup: ${url}`);
   });
@@ -110,6 +111,13 @@ it('admits host-authenticated deliveries through the SDK, preserving source scop
     comparisonSource: { locator: { baseOid: 'b'.repeat(40), headOid: 'a'.repeat(40) } },
   } } });
   expect(requests).toHaveLength(2);
+  // Bitbucket shortens the merge commit too; the event names it in full.
+  const merge = payload(); merge.pullrequest.state = 'MERGED';
+  expect(await receiveBitbucketWebhook(delivery('pullrequest:fulfilled',
+    { ...merge, pullrequest: { ...merge.pullrequest, merge_commit: { hash: 'c'.repeat(12) } } } as typeof merge), context))
+    .toEqual({ kind: 'settled', disposition: 'accepted' });
+  expect(admissions[2]).toMatchObject({ payload: { pullRequest: { action: 'merged', headSha: 'a'.repeat(40), mergeCommitSha: 'c'.repeat(40) } } });
+  expect(requests).toHaveLength(3);
   const wrong = delivery(); wrong.endpoint.sourceInstanceId = 'bitbucket:repository:other';
   expect(await receiveBitbucketWebhook(wrong, context)).toEqual({ kind: 'settled', disposition: 'ignored' });
   expect(await receiveBitbucketWebhook(delivery(), { ...context, surface: 'ui' })).toMatchObject({ kind: 'deadLetter' });

@@ -76,21 +76,22 @@ export function decodeBitbucketWebhookDelivery(input: Readonly<{ eventType?: str
   const headRevision = readBitbucketCommitPrefix(record(source.commit).hash);
   if (headRevision === null) throw new TypeError('bitbucket_payload_invalid');
   const baseRevision = destination.commit === undefined ? null : readBitbucketCommitPrefix(record(destination.commit).hash);
-  return { target, base, head, headRevision, baseRevision, entryId, authorId, action,
+  const mergeRevision = action === 'merged' && pr.merge_commit != null ? readBitbucketCommitPrefix(record(pr.merge_commit).hash) : null;
+  return { target, base, head, headRevision, baseRevision, mergeRevision, entryId, authorId, action,
     headRef: record(source.branch).name, baseRef: record(destination.branch).name };
 }
 
 export function projectBitbucketWebhookEvent(input: Readonly<{ delivery: NonNullable<ReturnType<typeof decodeBitbucketWebhookDelivery>>;
-  providerDeliveryId: string; receivedAtMs: number; baseOid: string | null; headOid: string }>) {
+  providerDeliveryId: string; receivedAtMs: number; baseOid: string | null; headOid: string; mergeOid: string | null }>) {
   const { target, base, head, entryId, action, authorId, headRef, baseRef } = input.delivery;
-  const { headOid, baseOid } = input;
+  const { headOid, baseOid, mergeOid } = input;
   const number = Number(entryId);
   return { eventRef: { pluginId: BITBUCKET_PLUGIN_ID, localId: BITBUCKET_EVENT_LOCAL_ID },
     sourceInstanceId: bitbucketRepositoryEventSourceId(target.repositoryId), occurrenceId: input.providerDeliveryId,
     occurredAtMs: input.receivedAtMs,
     payload: BitbucketLifecyclePayloadSchema.parse({ repository: target, pullRequest: {
       id: entryId, number, action, headSha: headOid,
-      headRef, baseRef,
+      headRef, baseRef, ...(mergeOid === null ? {} : { mergeCommitSha: mergeOid }),
       baseRepository: identity(base.nameWithOwner), headRepository: head ? identity(head.nameWithOwner) : null,
       // Bitbucket's public nickname is display text, not an account login.
       author: { id: authorId, login: null, kind: 'unsupported' }, authorAssociation: 'unknown',
@@ -111,5 +112,6 @@ export function normalizeBitbucketWebhookDelivery(input: Readonly<{ eventType?: 
   if (delivery === null) return null;
   const headOid = readBitbucketCommitOid(delivery.headRevision);
   if (headOid === null) throw new TypeError('bitbucket_payload_invalid');
-  return projectBitbucketWebhookEvent({ ...input, delivery, headOid, baseOid: readBitbucketCommitOid(delivery.baseRevision) });
+  return projectBitbucketWebhookEvent({ ...input, delivery, headOid, baseOid: readBitbucketCommitOid(delivery.baseRevision),
+    mergeOid: readBitbucketCommitOid(delivery.mergeRevision) });
 }

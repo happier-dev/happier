@@ -85,7 +85,10 @@ export async function receiveBitbucketWebhook(rawInput: unknown, context: Plugin
       buildObservation: async definitions => {
         let headOid = readBitbucketCommitOid(observed.headRevision);
         let baseOid = readBitbucketCommitOid(observed.baseRevision);
-        if (headOid === null || (baseOid === null && observed.baseRevision !== null)) {
+        let mergeOid = readBitbucketCommitOid(observed.mergeRevision);
+        const incomplete = () => headOid === null || (baseOid === null && observed.baseRevision !== null)
+          || (mergeOid === null && observed.mergeRevision !== null);
+        if (incomplete()) {
           const configs = definitions.map(definition => BitbucketEventSourceConfigSchema.safeParse(definition.sourceConfig));
           const first = configs[0];
           if (!first?.success || configs.some(config => !config.success
@@ -100,17 +103,19 @@ export async function receiveBitbucketWebhook(rawInput: unknown, context: Plugin
             purpose: BITBUCKET_CONNECTED_ACCOUNT_PURPOSE, account: first.data.credentialRef,
           });
           if (!authorization.ok) throw new PluginError({ code: 'bitbucket_event_revision_unavailable' });
-          [headOid, baseOid] = await Promise.all([
+          [headOid, baseOid, mergeOid] = await Promise.all([
             headOid ?? (observed.head === null ? null : readExactBitbucketCommit(
               authorization.client, observed.head.nameWithOwner, observed.headRevision, context.signal)),
             baseOid ?? (observed.baseRevision === null ? null : readExactBitbucketCommit(
               authorization.client, observed.base.nameWithOwner, observed.baseRevision, context.signal)),
+            mergeOid ?? (observed.mergeRevision === null ? null : readExactBitbucketCommit(
+              authorization.client, observed.base.nameWithOwner, observed.mergeRevision, context.signal)),
           ]);
         }
-        if (headOid === null || (baseOid === null && observed.baseRevision !== null)) {
+        if (headOid === null || incomplete()) {
           throw new PluginError({ code: 'bitbucket_event_revision_unavailable' });
         }
-        const event = projectBitbucketWebhookEvent({ delivery: observed, headOid, baseOid,
+        const event = projectBitbucketWebhookEvent({ delivery: observed, headOid, baseOid, mergeOid,
           providerDeliveryId: input.delivery.providerDeliveryId, receivedAtMs: input.delivery.receivedAtMs });
         return { occurrenceId: event.occurrenceId, occurredAt: event.occurredAtMs,
           observationReceivedAt: input.delivery.receivedAtMs,

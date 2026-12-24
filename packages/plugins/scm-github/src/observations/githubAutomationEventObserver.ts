@@ -1115,7 +1115,12 @@ async function readGroupProviderCandidate(input: Readonly<{
   const templates = eligible.flatMap(member => member.row && member.source.previewTemplate ? [member.source.previewTemplate] : []);
   const pullRequests = new Map<number, Promise<unknown>>();
   const readPullRequest = (number: number) => {
-    const read = pullRequests.get(number) ?? readGithubPullRequest(client, source.repository, number);
+    // An account that may not read the pull request loses its merge commit, never the source's later events.
+    const read = pullRequests.get(number) ?? readGithubPullRequest(client, source.repository, number).catch(error => {
+      if (error instanceof GithubCiReadError && (error.failure.class === 'permission'
+        || (error.failure.class !== 'rateLimit' && isGithubInaccessibleResourceFailure(error.failure)))) return null;
+      throw error;
+    });
     pullRequests.set(number, read);
     return read;
   };

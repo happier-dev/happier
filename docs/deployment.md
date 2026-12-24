@@ -4547,14 +4547,26 @@ preparation; ordinary current deployment authority and Action policy still apply
 at dispatch.
 
 The Run admission in `apps/cli/src/daemon/workflows/production.ts` holds pull
-request code from outside contributors for a person. GitHub's
-`automation/pull-request-merged-v1` event is recorded there as admitted on its
-merge commit instead, which pins the Run's checkout. The event carries no head
-commit; the lifecycle, opened and checks events and GitLab's merge event keep
-their existing rules. GitHub's repository Events report a merge as its own
-`merged` action without the commit, so polling reads that pull request once; a
-failed read is retried before the source moves on. The Git checkout owner fetches a full commit hash the
-local repository lacks from its configured remotes before refusing it.
+request code from outside contributors for a person. A merge is recorded there
+as admitted on its merge commit instead, which pins the Run's checkout. One rule
+covers every forge: the event is `automation/pull-request-merged-v1`, or
+`automation/pull-request-lifecycle-v1` with action `merged`, and its
+`pullRequest.mergeCommitSha` names the commit. Each forge's normalizer sets that
+field only from the forge's own delivery or answer:
+
+- GitHub: `merge_commit_sha` of a merged pull request. Its repository Events
+  report a merge without the commit, so polling reads that pull request once; a
+  failed read is retried before the source moves on. An account that may not read
+  the pull request gets the merge without its commit, and later events still arrive.
+- GitLab: `merge_commit_sha`, or `squash_commit_sha` where a fast-forward project
+  makes no merge commit. A fast-forward without squash names neither, and the
+  merge event is refused.
+- Bitbucket: `merge_commit`, completed to its full hash through the API. Without
+  one, the Run waits for a person.
+- Azure DevOps sends no merge event to Happier.
+
+The Git checkout owner fetches a full commit hash the local repository lacks from
+its configured remotes before refusing it.
 
 The current normalized event supplies no forge deployment URL, so this join
 supports GitHub.com repository Sources only. An enterprise-hosted Source is

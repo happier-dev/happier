@@ -63,6 +63,9 @@ describe('GitLab deployment Event normalization', () => {
       eventRef: { localId: 'automation/pull-request-merged-v1' },
       payload: { pullRequest: { id: '123', number: 4, mergeCommitSha: 'c'.repeat(40), authorAssociation: 'unknown' } },
     });
+    // A fast-forward project makes no merge commit; with squash, GitLab's squash commit is the one on the target branch.
+    expect(normalize('Merge Request Hook', { project, object_attributes: { ...object_attributes, merge_commit_sha: null,
+      squash_commit_sha: 'd'.repeat(40) } })).toMatchObject({ payload: { pullRequest: { mergeCommitSha: 'd'.repeat(40) } } });
     expect(normalize('Merge Request Hook', { project, object_attributes: { ...object_attributes, action: 'update' } })).toBeNull();
     expect(() => normalize('Merge Request Hook', { project, object_attributes: { ...object_attributes, target_project_id: 88 } })).toThrow();
     expect(() => normalize('Push Hook', { project, ref: 'refs/heads/main', before: 'a', after: 'main' })).toThrow();

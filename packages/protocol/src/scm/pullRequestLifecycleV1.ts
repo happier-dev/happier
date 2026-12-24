@@ -20,6 +20,8 @@ export const ScmHostingPullRequestLifecycleV1Schema = lazyZodSchema(() => z.stri
     /** Omitted or null when a Forge terminal fact or deleted head lacks commit/ref metadata. */
     headSha: z.optional(z.nullable(z.string().check(z.minLength(1)))),
     headRef: z.optional(z.nullable(z.string().check(z.minLength(1)))),
+    /** The commit a merge put on the base branch. Only on `merged`, and only when the Forge names it. */
+    mergeCommitSha: z.optional(z.string().check(z.minLength(1))),
     baseRef: z.string().check(z.minLength(1)),
     /** Omitted when the Forge did not supply draft status. */
     draft: z.optional(z.boolean()),

@@ -2040,8 +2040,8 @@ describe('GitHub Automation Event checkpointed-pull observer', () => {
     expect(http.request).toHaveBeenCalledTimes(1);
   });
 
-  it('reads the merge commit GitHub leaves out of its repository Events, and keeps the merge until that read succeeds', async () => {
-    const eventLocalId = GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestMerged;
+  it.each([GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestMerged, GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestLifecycle])(
+    'reads the merge commit GitHub leaves out of its repository Events for %s, and keeps the merge until that read succeeds', async eventLocalId => {
     const sources = ['automation-a', 'automation-b'].map((automationId, index) => definition({ automationId,
       sourceSelectorId: index === 0 ? sourceSelectorA : sourceSelectorB, eventLocalId }));
     const checkpoints = createCheckpointCollection(sources.map(source => checkpointRow({ automationId: source.automationId,
@@ -2077,15 +2077,50 @@ describe('GitHub Automation Event checkpointed-pull observer', () => {
     pullReads.length = 0;
     now += 60_000;
     await observer.runCycle(sourceAttemptContext(observer, context));
-    expect(admissions.map(({ payload }) => payload)).toEqual(sources.map(() => ({
-      repository: { repositoryId: '77', nameWithOwner: 'acme/widgets' },
-      pullRequest: { id: '455', number: 33, mergeCommitSha: 'c'.repeat(40) },
-    })));
+    const merges = admissions.filter(({ payload }) => JSON.stringify(payload).includes('mergeCommitSha'));
+    const fact = { id: '455', number: 33, mergeCommitSha: 'c'.repeat(40) };
+    expect(merges.map(({ payload }) => payload)).toEqual(sources.map(() => eventLocalId === GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestMerged
+      ? { repository: { repositoryId: '77', nameWithOwner: 'acme/widgets' }, pullRequest: fact }
+      : expect.objectContaining({ pullRequest: expect.objectContaining({ ...fact, action: 'merged' }) })));
+    const admitted = admissions.length;
     expect(pullReads).toEqual(['/repos/acme/widgets/pulls/33']);
     now += 60_000;
     await observer.runCycle(sourceAttemptContext(observer, context));
-    expect(admissions).toHaveLength(2);
+    expect(admissions).toHaveLength(admitted);
     expect(pullReads).toHaveLength(1);
+  });
+
+  it.each([[GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestMerged, 403], [GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestMerged, 404],
+    [GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestLifecycle, 403], [GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestLifecycle, 404]])(
+    'keeps delivering %s when the account may not read pull requests (%i)', async (eventLocalId, status) => {
+    const source = definition({ automationId: 'automation-a', sourceSelectorId: sourceSelectorA, eventLocalId });
+    const checkpoints = createCheckpointCollection([checkpointRow({ automationId: source.automationId, sourceSelectorId: source.sourceSelectorId, eventLocalId })]);
+    const event = capturedRepositoryPullRequestMergedEvent;
+    const next = { ...structuredClone(event), id: '999', payload: { ...event.payload,
+      action: eventLocalId === GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestMerged ? 'merged' : 'opened',
+      number: 35, pull_request: { ...event.payload.pull_request, id: 457, number: 35 } } };
+    const events: unknown[] = [event, { id: 'old', type: 'OtherEvent', created_at: '1970-01-01T00:00:00.900Z', repo: event.repo, payload: {} }];
+    const admissions: AutomationEventAdmitInput[] = [];
+    const actions = { execute: vi.fn(async (action: string, input: unknown) => {
+      if (action === 'automation.event.sources.list') return sourceListResult(input, '7', [source]);
+      if (action === 'automation.event.source.status.report') return {};
+      if (action === 'automation.event.admit') { admissions.push(AutomationEventAdmitInputV1Schema.parse(input));
+        return { results: [{ kind: 'admitted', runId: 'merge-run', checkpointSafe: true }] }; }
+      throw new Error(`Unexpected Action ${action}`);
+    }) };
+    let now = 2_000;
+    const http = { request: vi.fn(async ({ url }: { url: string }) => new URL(url).pathname.endsWith('/events')
+      ? { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify(events)) }
+      : { status, headers: {}, body: new TextEncoder().encode('{}') }) };
+    const observer = createGithubAutomationEventCheckpointedPullObserver({ now: () => now });
+    const context = observerBackgroundContext({ actions, collection: checkpoints.collection, http });
+    await observer.runCycle(sourceAttemptContext(observer, context));
+    expect(admissions).toMatchObject([{ payload: { pullRequest: { id: '455', number: 33 } } }]);
+    expect(JSON.stringify(admissions)).not.toContain('mergeCommitSha');
+    events.unshift(next);
+    now += 60_000;
+    await observer.runCycle(sourceAttemptContext(observer, context));
+    expect(admissions).toMatchObject([{ payload: { pullRequest: { number: 33 } } }, { payload: { pullRequest: { id: '457', number: 35 } } }]);
   });
 
   it.each(['opened', 'reopened', 'closed', 'merged'] as const)('projects the available %s lifecycle fact from the checkpointed timeline', action => {

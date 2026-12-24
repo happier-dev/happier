@@ -226,10 +226,12 @@ export function normalizeGithubPullRequestLifecycle(
       kind: 'github', deployment: 'https://github.com', repository: nameWithOwner,
     });
   };
+  const merged = pullRequest.merged === true && (parsedAction.data === 'closed' || parsedAction.data === 'merged');
   return GithubPullRequestLifecycleV1Schema.parse({
     id: String(readPositiveInteger(pullRequest, 'id')),
     number: readPositiveInteger(pullRequest, 'number'),
-    action: parsedAction.data === 'closed' && pullRequest.merged === true ? 'merged' : parsedAction.data,
+    action: merged ? 'merged' : parsedAction.data,
+    ...(merged && typeof pullRequest.merge_commit_sha === 'string' ? { mergeCommitSha: pullRequest.merge_commit_sha } : {}),
     headSha: readString(head, 'sha'),
     headRef: readString(head, 'ref'),
     baseRef: readString(base, 'ref'),

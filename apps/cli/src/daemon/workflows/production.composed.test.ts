@@ -136,6 +136,8 @@ import {
 import { GITHUB_AUTOMATION_EVENT_LOCAL_IDS, normalizeGithubAutomationEvent } from '../../../../../packages/plugins/scm-github/src/githubAutomationEvents';
 import { normalizeGithubRepositoryEventForAutomation } from '../../../../../packages/plugins/scm-github/src/observations/githubRepositoryEventNormalization';
 import { normalizeGithubWebhookDelivery } from '../../../../../packages/plugins/scm-github/src/observations/githubWebhookNormalization';
+import { normalizeBitbucketWebhookDelivery } from '../../../../../packages/plugins/scm-bitbucket/src/events';
+import { normalizeGitlabWebhookDelivery } from '../../../../../packages/plugins/scm-gitlab/src/events';
 import { capturedRepositoryPullRequestEvent } from '../../../../../packages/plugins/scm-github/src/observations/testkit/githubRepositoryPullRequestEvent.fixture';
 import { createDeferred } from '@/testkit/async/deferred';
 import { executeClaimedRun } from '@/daemon/automation/automationRunExecutor';
@@ -5929,7 +5931,12 @@ describe('production workflow coordinator', () => {
     { author: undefined, association: 'unknown', mode: 'plain', state: 'waiting_for_review', workspacePrepares: 0, stepStarts: 0 },
     { author: undefined, association: 'checks', mode: 'plain', state: 'waiting_for_review', workspacePrepares: 0, stepStarts: 0 },
     { author: 'CONTRIBUTOR', association: 'merged-fork', mode: 'plain', state: 'succeeded', workspacePrepares: 1, stepStarts: 1 },
-    { author: 'CONTRIBUTOR', association: 'merged-other-forge', mode: 'plain', state: 'failed', workspacePrepares: 0, stepStarts: 0 },
+    { author: 'CONTRIBUTOR', association: 'merged-lifecycle', mode: 'plain', state: 'succeeded', workspacePrepares: 1, stepStarts: 1 },
+    { author: undefined, association: 'gitlab-merged', mode: 'plain', state: 'succeeded', workspacePrepares: 1, stepStarts: 1 },
+    { author: undefined, association: 'gitlab-opened', mode: 'plain', state: 'waiting_for_review', workspacePrepares: 0, stepStarts: 0 },
+    { author: undefined, association: 'bitbucket-merged', mode: 'plain', state: 'succeeded', workspacePrepares: 1, stepStarts: 1 },
+    { author: undefined, association: 'bitbucket-merged-unnamed', mode: 'plain', state: 'waiting_for_review', workspacePrepares: 0, stepStarts: 0 },
+    { author: undefined, association: 'bitbucket-opened', mode: 'plain', state: 'waiting_for_review', workspacePrepares: 0, stepStarts: 0 },
     { author: 'CONTRIBUTOR', association: 'opened-fork', mode: 'plain', state: 'waiting_for_review', workspacePrepares: 0, stepStarts: 0 },
     { author: 'CONTRIBUTOR', association: 'closed-fork', mode: 'plain', state: 'waiting_for_review', workspacePrepares: 0, stepStarts: 0 },
     { author: 'MEMBER', association: 'opened-event', mode: 'plain', state: 'succeeded', workspacePrepares: 1, stepStarts: 1 },
@@ -5948,14 +5955,31 @@ describe('production workflow coordinator', () => {
     const advanced = association === 'advanced-head' || association === 'advanced-default-checkout'
       || association === 'unavailable-approved-head';
     const mergeCommitSha = 'c'.repeat(40);
-    const merged = association === 'merged-fork' || association === 'merged-other-forge';
+    const merged = association === 'merged-fork' || association === 'merged-lifecycle' || association === 'gitlab-merged' || association === 'bitbucket-merged';
+    const raw = (body: unknown) => new TextEncoder().encode(JSON.stringify(body));
+    // The same fork, as each other forge delivers it.
+    const otherForge = association.startsWith('gitlab-') ? normalizeGitlabWebhookDelivery({ eventType: 'Merge Request Hook', providerDeliveryId: 'delivery-1',
+      receivedAtMs: 1, baseUrl: 'https://gitlab.com', rawBody: raw({ project: { id: 77, path_with_namespace: 'acme/widgets' }, object_attributes: {
+        id: 456, iid: 34, author_id: 101, source_project_id: 88, target_project_id: 77, source_branch: 'feature', target_branch: 'main',
+        source: { path_with_namespace: 'fork-owner/widgets' }, last_commit: { id: headSha }, squash_commit_sha: null,
+        ...(merged ? { action: 'merge', state: 'merged', merge_commit_sha: mergeCommitSha } : { action: 'open', state: 'opened', merge_commit_sha: null }),
+      } }) }) : association.startsWith('bitbucket-') ? normalizeBitbucketWebhookDelivery({ providerDeliveryId: 'delivery-1', receivedAtMs: 1,
+      eventType: association === 'bitbucket-opened' ? 'pullrequest:created' : 'pullrequest:fulfilled',
+      rawBody: raw({ repository: { uuid: '{11111111-1111-4111-8111-111111111111}', full_name: 'acme/widgets' }, pullrequest: {
+        id: 34, state: association === 'bitbucket-opened' ? 'OPEN' : 'MERGED', author: { account_id: 'contributor' },
+        source: { branch: { name: 'feature' }, commit: { hash: headSha },
+          repository: { uuid: '{22222222-2222-4222-8222-222222222222}', full_name: 'fork-owner/widgets' } },
+        destination: { branch: { name: 'main' }, commit: { hash: 'b'.repeat(40) },
+          repository: { uuid: '{11111111-1111-4111-8111-111111111111}', full_name: 'acme/widgets' } },
+        merge_commit: merged ? { hash: mergeCommitSha } : null,
+      } }) }) : null;
     // The older "pull request opened" event has its own id; the same rule decides over the same facts.
     const openedEvent = association === 'opened-event' || association === 'opened-event-fork' || association === 'opened-event-external';
-    const delivered = merged || openedEvent || association === 'opened-fork' || association === 'closed-fork';
+    const delivered = otherForge !== null || merged || openedEvent || association === 'opened-fork' || association === 'closed-fork';
     const pinned = advanced || merged;
     let remoteHead = headSha;
     // Until it is merged, a pull request's merge commit is only GitHub's test merge of the contributor's head.
-    const delivery = delivered ? normalizeGithubWebhookDelivery({ eventType: 'pull_request', providerDeliveryId: 'delivery-1', receivedAtMs: 1,
+    const delivery = delivered && !otherForge ? normalizeGithubWebhookDelivery({ eventType: 'pull_request', providerDeliveryId: 'delivery-1', receivedAtMs: 1,
       rawBody: new TextEncoder().encode(JSON.stringify({
         action: openedEvent || association === 'opened-fork' ? 'opened' : 'closed', repository: { id: 77, full_name: 'acme/widgets' }, pull_request: {
           id: 456, number: 34, title: 'Update the project', merged, merge_commit_sha: mergeCommitSha, author_association: author,
@@ -5966,11 +5990,9 @@ describe('production workflow coordinator', () => {
           base: { ref: 'main', repo: { id: 77, full_name: 'acme/widgets' } },
         } })) }) : null;
     if (association === 'closed-fork') expect(delivery?.automationEvent).toBeNull();
-    const deliveredEvent = merged || openedEvent ? delivery?.automationEvent
-      : delivery?.automationEvents.find(row => row.eventRef.localId === GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestLifecycle);
-    const event = deliveredEvent ? { payload: deliveredEvent.payload, eventRef: association === 'merged-other-forge'
-      ? { ...deliveredEvent.eventRef, pluginId: 'happier.scm.forge.gitlab' } : deliveredEvent.eventRef,
-    } : association === 'checks' ? normalizeGithubAutomationEvent({ kind: 'checksPassed', repository,
+    const deliveredEvent = otherForge ?? (association === 'merged-fork' || openedEvent ? delivery?.automationEvent
+      : delivery?.automationEvents.find(row => row.eventRef.localId === GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestLifecycle));
+    const event = deliveredEvent ? { payload: deliveredEvent.payload, eventRef: deliveredEvent.eventRef } : association === 'checks' ? normalizeGithubAutomationEvent({ kind: 'checksPassed', repository,
       checks: { pullRequestNumber: 17, headSha, currentHeadSha: headSha, selection: 'all',
         state: 'passed', complete: true, passed: true },
     }) : normalizeGithubRepositoryEventForAutomation({
@@ -6104,7 +6126,7 @@ describe('production workflow coordinator', () => {
     else expect.soft(storage.run().state).toBe(state);
     expect.soft(prepareAcceptedWorkspaceTarget).toHaveBeenCalledTimes(workspacePrepares);
     expect.soft(enqueue).toHaveBeenCalledTimes(stepStarts);
-    if (association === 'merged-fork') {
+    if (merged) {
       expect(checkouts).toEqual([mergeCommitSha]);
       expect(enqueue.mock.calls[0]?.[0].text).toContain(mergeCommitSha);
       expect(storage.rows().filter(row => row.index.lifecycle === 'waiting_for_review')).toEqual([]);

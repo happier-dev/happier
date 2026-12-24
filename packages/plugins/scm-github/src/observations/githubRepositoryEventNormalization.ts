@@ -134,14 +134,14 @@ function parseRepositoryEventPayload(input: Readonly<{
   if (input.raw.type === 'PullRequestEvent' && (rawPayload.action === 'closed' || rawPayload.action === 'merged')
     && accepts(GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestMerged)) {
     const pullRequest = isRecord(rawPayload.pull_request) ? rawPayload.pull_request : null;
-    if (pullRequest === null || pullRequest.merged !== true) return null;
+    if (pullRequest === null || (rawPayload.action === 'closed' && pullRequest.merged !== true)) return null;
     return normalizeGithubAutomationEvent(Object.freeze({
       kind: 'pullRequestMerged' as const,
       repository,
       pullRequest: Object.freeze({
         id: readGithubPositiveDecimal(pullRequest.id, 'pull request ID'),
         number: readPositiveSafeInteger(pullRequest.number, 'pull request number'),
-        mergeCommitSha: readBoundedString(pullRequest.merge_commit_sha, 'pull request merge SHA'),
+        ...(pullRequest.merged === true ? { mergeCommitSha: readBoundedString(pullRequest.merge_commit_sha, 'pull request merge SHA') } : {}),
         ...readGithubWorkItemEventMetadata(pullRequest),
       }),
     }));
@@ -186,24 +186,28 @@ export function readGithubRepositoryEventTimeline(
 /**
  * GitHub's repository Events name a merge without its commit. The pull request itself has it, so the poll reads that once.
  * Only the merge facts are taken over: they no longer change, and a repeated read must describe the same occurrence.
+ * Without access to the pull request (`null`) the merge goes on without its commit.
  */
 export function readGithubCompactMerge(
   facts: GithubRepositoryEventFactsV1,
   eventLocalId: string,
 ): Readonly<{ number: number; complete(pullRequest: unknown): GithubRepositoryEventFactsV1 }> | null {
   const payload = facts.raw.payload;
-  if (eventLocalId !== GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestMerged || facts.raw.type !== 'PullRequestEvent'
+  if ((eventLocalId !== GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestMerged
+    && eventLocalId !== GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestLifecycle) || facts.raw.type !== 'PullRequestEvent'
     || !isRecord(payload) || payload.action !== 'merged' || !isRecord(payload.pull_request)
     || payload.pull_request.merge_commit_sha !== undefined) return null;
-  const { id, number } = payload.pull_request;
+  const event = payload.pull_request;
+  const { id, number } = event;
   return Object.freeze({
     number: readPositiveSafeInteger(number, 'pull request number'),
     complete: (pullRequest: unknown) => {
+      if (pullRequest === null) return Object.freeze({ ...facts, raw: { ...facts.raw, payload: { ...payload, pull_request: { ...event, merge_commit_sha: null } } } });
       if (!isRecord(pullRequest) || pullRequest.id !== id || pullRequest.number !== number) {
         throw new GithubRepositoryEventsHistoryGapError('GitHub returned another pull request for a merge');
       }
       const { merged, merge_commit_sha } = pullRequest;
-      return Object.freeze({ ...facts, raw: { ...facts.raw, payload: { ...payload, pull_request: { id, number, merged, merge_commit_sha } } } });
+      return Object.freeze({ ...facts, raw: { ...facts.raw, payload: { ...payload, pull_request: { ...event, merged, merge_commit_sha } } } });
     },
   });
 }

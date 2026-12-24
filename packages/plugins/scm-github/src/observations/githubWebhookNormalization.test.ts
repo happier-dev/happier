@@ -86,6 +86,8 @@ describe('GitHub webhook normalization', () => {
           headRepository: { kind: 'github', deployment: 'https://github.com', repository: 'octocat/widgets' },
           author: { id: '99', login: 'octocat', kind: 'human' },
           authorAssociation: 'unknown',
+          // Until the merge, GitHub's field is only its test merge.
+          ...(action === 'merged' ? { mergeCommitSha: 'c'.repeat(40) } : {}),
         }, reviewTarget: { entryRef: { source: { pluginId: 'happier.scm.forge.github', localId: 'github-forge' },
           kindId: 'pull-request', collisionScope: 'github:77', entryId: String(number) },
           lastKnownLocator: { v: 1, routingToken: 'acme/widgets', displayPath: `acme/widgets#${number}` },

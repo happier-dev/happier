@@ -844,14 +844,23 @@ can declare the `expectedHeadSha` input to use the approved commit in its
 steps. Steps that fetch the pull request themselves choose what to fetch.
 If the event has no recorded head commit, trigger the Workflow again from a
 pull request lifecycle event. Repository polling doesn't report who the author
-is to the repository, so these Runs always wait; a signed webhook does.
+is to the repository, so these Runs always wait; a signed webhook does. If
+the connected account can't read pull requests, polling can't learn a merge
+commit. That merge then waits for approval, or **GitHub pull request merged**
+refuses its Run. Later events still arrive.
 
-**GitHub pull request merged** starts without that approval, also for a pull
-request from a fork: somebody with write access already accepted the code. Its
-checkout is prepared at the merge commit. A merge into any branch of the
+A merge starts without that approval, also for a pull request from a fork:
+somebody with write access already accepted the code. This applies to **GitHub
+pull request merged**, **GitLab merge request merged**, and the GitHub and
+Bitbucket pull request lifecycle events when the pull request was merged. The
+checkout is prepared at the merge commit, and an `expectedHeadSha` input holds
+that commit too. A merge into any branch of the
 repository starts it; only deployment triggers can name one branch. A pull
-request that closes without being merged doesn't trigger this event. If this computer doesn't have the
-commit yet, Happier fetches it from the checkout's own Git remotes.
+request that closes without being merged doesn't count as a merge. If this
+computer doesn't have the commit yet, Happier fetches it from the checkout's own
+Git remotes. If Bitbucket doesn't name the merge commit, the Run waits for
+approval. A GitLab fast-forward merge without squash has no merge commit and
+doesn't start a Workflow.
 
 Approve or stop the waiting Run before changing Account encryption mode. After
 approving, wait for the Run to start before retrying the encryption change.

@@ -92,18 +92,7 @@ export const GithubPullRequestLifecycleV1Schema = Object.freeze({
 });
 
 type GithubTitledEventItem = Readonly<{ id: string; number: number; title: string }> & GithubWorkItemEventMetadata;
-/**
- * The commit a merged pull request put on its own repository's branch. Only GitHub's merged event carries it:
- * somebody with write access made it, so the pull request's author no longer controls what it holds.
- */
-export function readGithubMergedPullRequestCommit(ref: Readonly<{ pluginId: string; localId: string }>, pullRequest: unknown): string | null {
-  if (ref.pluginId !== GITHUB_PLUGIN_ID || ref.localId !== GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestMerged
-    || typeof pullRequest !== 'object' || pullRequest === null || !('mergeCommitSha' in pullRequest)) return null;
-  const { mergeCommitSha } = pullRequest;
-  return typeof mergeCommitSha === 'string' && GITHUB_COMMIT_SHA_PATTERN.test(mergeCommitSha) ? mergeCommitSha : null;
-}
-
-type GithubMergedPullRequestEventItem = Readonly<{ id: string; number: number; mergeCommitSha: string }> & GithubWorkItemEventMetadata;
+type GithubMergedPullRequestEventItem = Readonly<{ id: string; number: number; mergeCommitSha?: string }> & GithubWorkItemEventMetadata;
 
 export type GithubAutomationEventPayloadV1 =
   | Readonly<{ repository: GithubAutomationEventRepositoryV1; pullRequest: GithubPullRequestLifecycleV1; reviewTarget: TriagePullRequestReviewTargetV1 }>
@@ -195,7 +184,8 @@ const PULL_REQUEST_MERGED_SCHEMA = {
     mergeCommitSha: { type: 'string', minLength: 1, maxLength: 512 },
     ...WORK_ITEM_METADATA_PROPERTIES,
   },
-  required: ['id', 'number', 'mergeCommitSha'],
+  // Absent when the connected account may not read the pull request; a Run then refuses visibly.
+  required: ['id', 'number'],
 } satisfies PluginJsonSchema;
 
 function payloadSchema(
