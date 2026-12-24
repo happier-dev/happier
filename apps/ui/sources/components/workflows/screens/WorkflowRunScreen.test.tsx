@@ -2461,6 +2461,32 @@ describe('WorkflowRunScreen', () => {
         expect(screen.findHostByTestId('workflow-run-flow-unavailable')).toBeNull();
     });
 
+    // Home keeps no content for a time that never started, so its exact read has nothing to open.
+    it.each([
+        ['skipped', null, false], ['missed', 'machine-a', false],
+        // A Run its computer started and then skipped does have content this device may be unable to open.
+        ['skipped', 'machine-a', true],
+    ] as const)('reports private content only for a %s Run that started (computer %s: %s)', async (state, machineId, reported) => {
+        const run = createWorkflowRunSummaryFixture({ state, machineId, workflowCustodyState: 'settled',
+            errorCode: state === 'skipped' ? 'overlap_coalesced' : 'machine_offline',
+            ...(state === 'skipped' ? { skippedReason: 'overlap_coalesced' as const } : {}),
+            origin: { kind: 'automation', automationId: '66666666-6666-4666-8666-666666666666' } });
+        const screen = await renderRunScreen({
+            run,
+            getRunFailure: new WorkflowActionError({ message: 'Content unavailable', rawCode: 'content_unavailable' }),
+            wrap: (element) => {
+                getStorage().getState().upsertWorkflowRuns([workflowRunRowFromSummary(run)]);
+                return element;
+            },
+        });
+        await vi.waitFor(() => expect(detailActions.getRun).toHaveBeenCalled());
+        await act(async () => {});
+
+        if (state === 'skipped') expect(screen.findHostByTestId('workflow-run-quiet-skipped-summary')).not.toBeNull();
+        expect(readContentProps()?.errorLabel != null).toBe(reported);
+        expect(screen.findHostByTestId('workflow-run-flow-unavailable') !== null).toBe(reported);
+    });
+
     it.each(['named', 'missing'] as const)('keeps the page and workspace on the same Run title with a %s source', async (source) => {
         const namedSource = source === 'named';
         Object.assign(platformViewport, { width: 1440, height: 900 });

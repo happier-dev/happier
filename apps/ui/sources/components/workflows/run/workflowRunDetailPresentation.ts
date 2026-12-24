@@ -1050,6 +1050,11 @@ export function isObservedCompletionTransition(params: Readonly<{
     return params.nextState === 'succeeded';
 }
 
+/** A missed time, or one skipped before it got a computer: it ran nothing, so Home keeps no content for it. */
+export function isWorkflowRunNeverStarted(run: Pick<WorkflowRunSummaryV1, 'state' | 'machineId'>): boolean {
+    return run.state === 'missed' || (run.state === 'skipped' && run.machineId === null);
+}
+
 /** Use the Run summary to present a quiet outcome before its detail is opened. */
 export function readQuietWorkflowRunRowSubtitle(summary: Pick<WorkflowRunSummaryV1, 'state' | 'skippedReason' | 'skippedSummary' | 'observedAgentTurns' | 'where'> | null | undefined, machineLabel?: string | null): string | null {
     return summary?.state === 'skipped' && summary.skippedReason != null

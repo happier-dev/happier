@@ -146,7 +146,7 @@ import {
     type WorkflowRunFailurePresentation,
     type WorkflowRecoveryContinuation,
 } from './workflowRunDetailPresentation';
-import { describeWorkflowRunFailedStep, formatQuietSkippedRunRowSubtitle, formatWorkflowRunFailureCauseLine, resolveWorkflowRecoveryChoices, workflowRunOutcomeIsAttention } from './workflowRunDetailPresentation';
+import { describeWorkflowRunFailedStep, formatQuietSkippedRunRowSubtitle, formatWorkflowRunFailureCauseLine, isWorkflowRunNeverStarted, resolveWorkflowRecoveryChoices, workflowRunOutcomeIsAttention } from './workflowRunDetailPresentation';
 
 /**
  * One managed Run's detail body, shared by the exact Run route, the Automation
@@ -2229,6 +2229,8 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
     // load or fail to open while the Machine has yet to accept its content.
     const waitingForRunContent = runQueued
         && props.run.workflowCustodyState === 'pending' && props.definition === null;
+    // Nor does a time that never started have a map: its header says why.
+    const headerOnly = waitingForRunContent || (props.definition === null && isWorkflowRunNeverStarted(props.run));
     const awaitingMap = props.view === 'flow' && !props.invocationsLoaded && activityInvocations.length === 0;
     const mapReady = flowProjection !== null && props.invocationsLoaded;
     const invocationRowInset = phone ? styles.documentInsetPhone : styles.documentInset;
@@ -2258,10 +2260,10 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
                 loading={props.loadingMoreInvocations === true} failed={props.loadMoreInvocationsFailed === true} />}
             {footer}
         </ScrollView>
-    ) : waitingForRunContent || (props.view === 'flow' && props.mapUnavailable) ? (
+    ) : headerOnly || (props.view === 'flow' && props.mapUnavailable) ? (
         <ScrollView testID={testIDPrefix} style={styles.scroll} contentContainerStyle={[styles.root, props.contentContainerStyle]}>
             {header}
-            {waitingForRunContent ? null : <View style={pageSectionStyle}>
+            {headerOnly ? null : <View style={pageSectionStyle}>
                 <SurfaceStateCard testID={`${testIDPrefix}-flow-unavailable`} kind="unavailable" size="line"
                     title={t('workflows.contentUnavailable')} />
             </View>}

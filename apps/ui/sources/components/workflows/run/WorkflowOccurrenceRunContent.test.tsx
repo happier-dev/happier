@@ -1991,6 +1991,22 @@ describe('canonical Run page occurrence target', () => {
         expect(visible).not.toContain('Updated:');
     });
 
+    it('lists a skipped time as skipped instead of as a failed operation', async () => {
+        const row = { ...run({ state: 'cancelled', errorCode: 'overlap_coalesced' }), workflowRunState: 'skipped' as const };
+        await seedWorkflowSummary(row);
+        harness.answer(serverId, DETAIL_PATH, { body: detail(row, { events: [
+            { at: 11, type: 'run_skipped', machineId: null, errorCode: 'overlap_coalesced',
+                executionAttempt: null, outcome: null, reason: null },
+        ] }) });
+        const { WorkflowRunScreen } = await import('../screens/WorkflowRunScreen');
+        const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
+        const { ModalProvider } = await import('@/modal');
+        const screen = await renderScreen(<AppPaneProvider><ModalProvider><WorkflowRunScreen embedded /></ModalProvider></AppPaneProvider>);
+        await waitForHomeGovernance(() => expect(screen.findAllByProps({ title: 'workflows.runState.skipped' }).length).toBeGreaterThan(0));
+        expect(screen.getTextContent()).not.toContain('Lifecycle change');
+        expect(screen.getTextContent()).not.toContain('errors.operationFailed');
+    });
+
     it.each(['occurrence', 'managed'] as const)('offers conditional attention-source recovery from the canonical interrupted Run (%s)', async target => {
         const state = 'interrupted' as const;
         const { AutomationRunCauseSchema } = await import('@happier-dev/protocol/automations/run-cause');

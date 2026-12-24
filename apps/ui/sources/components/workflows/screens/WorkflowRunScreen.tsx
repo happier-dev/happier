@@ -77,6 +77,7 @@ import { areServerAccountScopesEqual, serverAccountScopeKeySuffix, type ServerAc
 import { Modal } from '@/modal';
 import { useHostActivelyViewed } from '@/utils/runtime/useHostActivelyViewed';
 import { useMountedRef } from '@/hooks/ui/useMountedRef';
+import { isWorkflowRunNeverStarted } from '../run/workflowRunDetailPresentation';
 import { useSessionDisplayTitles } from '@/utils/sessions/sessionDisplayTitle';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 
@@ -832,6 +833,8 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
                 const needsExactDetail = !isBackgroundRefresh
                     || (summaryTerminal && loadedDetail?.terminal === false);
                 let admissionHeld = isAdmissionHold(refreshedSummary);
+                // The summary already says everything about a time that never started.
+                let nothingToOpen = false;
                 const exactRead = needsExactDetail && !admissionHeld
                     ? workflowRunDetailActions.getRun(runId, controller.signal, undefined, { workflowRunUsageMode: 'summary_only' })
                     : null;
@@ -839,11 +842,15 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
                 // Observe an early history rejection while the exact read still owns error presentation.
                 void coldHistory?.catch(() => undefined);
                 const detail = exactRead === null ? null : await exactRead.catch(async (error: unknown) => {
-                    if (!(error instanceof WorkflowActionError) || error.code !== 'custody_pending') throw error;
-                    await refreshWorkflowRunById(runId, { signal: controller.signal, fence: lifetime, accountLifetime: lifetime });
-                    refreshedSummary = readStoredSummary();
-                    admissionHeld = isAdmissionHold(refreshedSummary);
-                    if (!admissionHeld) throw error;
+                    const code = error instanceof WorkflowActionError ? error.code : null;
+                    if (code !== 'custody_pending' && code !== 'content_unavailable') throw error;
+                    if (code === 'custody_pending' || !refreshedSummary) {
+                        await refreshWorkflowRunById(runId, { signal: controller.signal, fence: lifetime, accountLifetime: lifetime });
+                        refreshedSummary = readStoredSummary();
+                    }
+                    admissionHeld = code === 'custody_pending' && isAdmissionHold(refreshedSummary);
+                    nothingToOpen = code === 'content_unavailable' && !!refreshedSummary && isWorkflowRunNeverStarted(refreshedSummary);
+                    if (!admissionHeld && !nothingToOpen) throw error;
                     return null;
                 });
                 if (cancelled || !lifetime.isCurrent() || !isContentIdentityCurrent(requestScopeKey)) return;
@@ -864,7 +871,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
                 // answer whenever it opened the Run. Recording the revision the
                 // render happened to hold would leave the ref behind the row it
                 // just published and make the next render repeat the whole load.
-                if (admissionHeld) setContentScopeKey(requestScopeKey);
+                if (admissionHeld || nothingToOpen) setContentScopeKey(requestScopeKey);
                 const observedState = detail === null
                     ? { revision: refreshedSummary?.revision ?? observedRevision, terminal: summaryTerminal }
                     : { revision: detail.run.revision, terminal: isTerminalWorkflowRunState(detail.run.state) };

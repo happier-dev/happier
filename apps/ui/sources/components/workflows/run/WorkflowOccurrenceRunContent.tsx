@@ -2,7 +2,7 @@ import { findLast } from '@/utils/findLast';
 import { AUTOMATION_REPLY_HANDOFF_BLOCKED_EVENT_TYPE } from '@happier-dev/protocol/automations/event';
 import { describeWorkflowReplyHandoffProblem, resolveWorkflowRunProblemPresentation } from '../presentation/workflowProblemPresentation';
 import * as React from 'react';
-import { formatWorkflowPreExecutionFailure } from './workflowRunDetailPresentation';
+import { formatWorkflowPreExecutionFailure, formatWorkflowRunStateLabel } from './workflowRunDetailPresentation';
 import { View } from 'react-native';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -445,6 +445,7 @@ const automationRunHistoryEventLabels: Readonly<Record<string, () => string>> = 
     run_succeeded: () => t('automations.detail.runMeta.historyEvent.run_succeeded'),
     run_failed: () => t('automations.detail.runMeta.historyEvent.run_failed'),
     run_cancelled: () => t('automations.detail.runMeta.historyEvent.run_cancelled'),
+    run_skipped: () => formatWorkflowRunStateLabel('skipped'),
     run_outcome_uncertain: () => t('automations.detail.runMeta.historyEvent.run_outcome_uncertain'),
     execution_dispatch_retry_scheduled: () =>
         t('automations.detail.runMeta.historyEvent.execution_dispatch_retry_scheduled'),
@@ -973,7 +974,8 @@ function WorkflowOccurrenceCauseAndHistory({ run, events: runHistory, includeAdm
                                             event.errorCode === null
                                                 ? null
                                                 : resolveWorkflowRunProblemPresentation({
-                                                    state: run.workflowRunState === 'missed' ? 'missed' : 'failed',
+                                                    state: event.type === 'run_skipped' ? 'skipped'
+                                                        : run.workflowRunState === 'missed' ? 'missed' : 'failed',
                                                     errorCode: event.errorCode,
                                                 })?.message ?? null,
                                             event.executionAttempt === null
