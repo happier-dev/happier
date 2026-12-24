@@ -190,7 +190,7 @@ describe('useWorkflowActionCatalog', () => {
                     pluginId: shipped.id, occurrenceId: 'occurrence-b', title: 'Ship everywhere' } } } }));
         const hook = await renderHook((preset: boolean) => useWorkflowActionCatalog(useWorkflowAuthoringHost({ serverId, projectTarget: {
             machineId: 'machine-1', directory: '/repo',
-            ...(preset ? { sessionPlacement: { kind: 'preset' as const, presetId: 'cloud' } } : {}) } }).composerScope), { initialProps: false });
+            ...(preset ? { sessionPlacement: { kind: 'preset' as const, homeId: 'home-1', presetId: 'cloud' } } : {}) } }).composerScope), { initialProps: false });
         const pluginActions = () => hook.getCurrent().specs.filter(spec => spec.plugin).map(spec => spec.title).sort();
         try {
             const { waitForHomeGovernance } = await import('@/dev/testkit/harness/homeGovernanceHarness');
