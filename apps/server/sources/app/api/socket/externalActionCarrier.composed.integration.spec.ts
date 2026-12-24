@@ -530,10 +530,9 @@ describe("external Action server-to-daemon request carrier", () => {
             await db.machine.update({ where: { id: machineId }, data: { active: true } });
             await connect();
             const raced = await relay(session.id, 'qa7-rotation-during-response');
-            expect(raced.response.statusCode, raced.response.body).toBe(502);
-            expect(raced.response.json()).toMatchObject({
-                code: 'action_outcome_unknown', diagnostic: { reason: 'daemon_response_invalid' },
-            });
+            // The reply belongs to the request that was admitted; the changed write rule meets the next request.
+            expect(raced.response.statusCode, raced.response.body).toBe(200);
+            expect(raced.execution).toMatchObject({ ok: true, result: { accepted: true } });
             expect(received).toBe(4);
 
             const predecessor = await relay(session.id, 'qa7-predecessor-after-rotation');

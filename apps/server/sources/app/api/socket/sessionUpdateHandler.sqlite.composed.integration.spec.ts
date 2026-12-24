@@ -13,6 +13,7 @@ import {
 import { createSessionPublisherPresence } from "@/app/presence/sessionPublisherPresence";
 import { resolvePresenceTimeoutConfig, runPresenceTimeoutTick } from "@/app/presence/timeout";
 import { sessionUpdateHandler } from "@/app/api/socket/sessionUpdateHandler";
+import { dispatchSocketPacket } from "@/app/api/socket/dispatchSocketPacket";
 import { eventRouter, type ClientConnection } from "@/app/events/eventRouter";
 import { UpdateContainerSchema } from "@happier-dev/protocol/updates";
 import {
@@ -58,7 +59,8 @@ describe("session update handler on SQLite", () => {
         const owner = await db.account.create({ data: { encryptionMode: "plain" } });
         const participant = await db.account.create({ data: { encryptionMode: "plain" } });
         const session = await db.session.create({ data: { accountId: owner.id, tag: randomUUID(),
-            encryptionMode: "plain", metadata: "{}", agentState: "{}" } });
+            // Native requests ask for attention only while their Session runs (57d271978ff).
+            encryptionMode: "plain", metadata: "{}", agentState: "{}", active: true } });
         await db.sessionGrant.create({ data: { principalKind: 'account', sessionId: session.id, createdByAccountId: owner.id,
             accountId: participant.id, accessLevel: "view" } });
         await db.accountPushToken.create({ data: { accountId: owner.id,
@@ -128,7 +130,7 @@ describe("session update handler on SQLite", () => {
             vi.importActual<{ reloadConfiguration(): void }>("../../../../../cli/src/configuration"),
             vi.importActual<{
                 prepareSessionEventMessageViaPort(
-                    port: { buildOutboundSessionMessagePayload(content: unknown): TranscriptObservation["content"] },
+                    port: { sessionId: string; buildOutboundSessionMessagePayload(content: unknown): TranscriptObservation["content"] },
                     event: typeof noticeEvent,
                 ): { payload: TranscriptObservation["content"]; localId: string; messageRole: NonNullable<TranscriptObservation["messageRole"]> };
             }>("../../../../../cli/src/api/session/client/transcript/sendMessages"),
@@ -215,6 +217,7 @@ describe("session update handler on SQLite", () => {
                 getSocket: () => firstSocket, requestReconnect: () => undefined,
             };
             const prepareNotice = () => prepareSessionEventMessageViaPort({
+                sessionId: session.id,
                 buildOutboundSessionMessagePayload: content => ({ t: "plain", v: content }),
             }, noticeEvent);
             const prepared = prepareNotice();
@@ -358,6 +361,75 @@ describe("session update handler on SQLite", () => {
         expect(await send(owner.id, "agent-answer", "longer answer")).toEqual([expect.objectContaining({ ok: true, didUpdate: true })]);
     });
 
+    it("tells every participant about a new and a changed message with their own cursor", async () => {
+        harness.resetEnv({ HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional" });
+        const owner = await db.account.create({ data: { encryptionMode: "plain", seq: 10 } });
+        const participant = await db.account.create({ data: { encryptionMode: "plain", seq: 20 } });
+        const session = await db.session.create({ data: { accountId: owner.id, tag: randomUUID(),
+            encryptionMode: "plain", metadata: "{}" } });
+        await db.sessionGrant.create({ data: { principalKind: 'account', sessionId: session.id, createdByAccountId: owner.id,
+            accountId: participant.id, accessLevel: "view" } });
+        const socket = createAuthenticatedFakeSocket();
+        const connection = { connectionType: "user-scoped", userId: owner.id, socket } as unknown as ClientConnection;
+        sessionUpdateHandler(owner.id, connection.socket, connection);
+        const emit = vi.spyOn(eventRouter, "emitUpdate").mockImplementation(() => undefined);
+        const words = (text: string) => ({ t: "plain" as const, v: { role: "agent", content: { type: "text", text } } });
+        const send = async (message: Record<string, unknown>, change: "new" | "changed" = "new") => {
+            emit.mockClear();
+            const acks: unknown[] = [];
+            await getSocketHandler(socket, "message")({ sid: session.id, messageRole: "agent", ...message }, (ack: unknown) => acks.push(ack));
+            const row = await db.sessionMessage.findFirstOrThrow({ where: { sessionId: session.id, localId: String(message.localId) } });
+            const cursors = new Map((await db.accountChange.findMany({ where: { kind: "session", entityId: session.id } }))
+                .map(change => [change.accountId, change]));
+            for (const accountId of [owner.id, participant.id]) {
+                expect(cursors.get(accountId)?.hint).toMatchObject(change === "new"
+                    ? { lastMessageSeq: row.seq, lastMessageId: row.id } : { updatedMessageSeq: row.seq, updatedMessageId: row.id });
+            }
+            const sent = emit.mock.calls.map(([publication]) => publication)
+                .filter(({ payload }) => payload.body.t === "new-message" || payload.body.t === "message-updated");
+            expect(sent.map(({ userId, payload }) => [userId, payload.seq]).sort()).toEqual(
+                [owner.id, participant.id].map(id => [id, cursors.get(id)!.cursor]).sort());
+            return { acks, row, kinds: [...new Set(sent.map(({ payload }) => payload.body.t))],
+                senderSkippedFor: sent.filter(({ skipSenderConnection }) => skipSenderConnection === connection).map(({ userId }) => userId) };
+        };
+        try {
+            const created = await send({ localId: "answer", message: words("first") });
+            expect(created).toMatchObject({ kinds: ["new-message"], senderSkippedFor: [owner.id],
+                acks: [{ ok: true, id: created.row.id, seq: created.row.seq, localId: "answer", didWrite: true }] });
+            expect(await send({ localId: "answer", message: words("second") }, "changed")).toMatchObject({ kinds: ["message-updated"],
+                acks: [{ ok: true, id: created.row.id, seq: created.row.seq, didWrite: false, didUpdate: true }] });
+            expect(await send({ localId: "echo", sidechainId: "side-1", echoToSender: true, message: words("side") }))
+                .toMatchObject({ row: { sidechainId: "side-1" }, senderSkippedFor: [] });
+        } finally { emit.mockRestore(); }
+    });
+
+    it("refuses a read-cursor request that names no known operation and moves nothing", async () => {
+        const owner = await db.account.create({ data: { encryptionMode: "plain" } });
+        const session = await db.session.create({ data: { accountId: owner.id, tag: randomUUID(), seq: 9,
+            encryptionMode: "plain", metadata: "{}" } });
+        const socket = createAuthenticatedFakeSocket();
+        sessionUpdateHandler(owner.id, socket as never, { connectionType: "user-scoped", userId: owner.id, socket } as never);
+        for (const request of [{}, { operation: "mark-archived", lastViewedSessionSeq: 9 }]) {
+            const acks: unknown[] = [];
+            await getSocketHandler(socket, "update-read-cursor")({ sid: session.id, ...request }, (ack: unknown) => acks.push(ack));
+            expect(acks).toEqual([{ result: "error" }]);
+        }
+        expect(await db.accountSessionReadState.count({ where: { sessionId: session.id } })).toBe(0);
+    });
+
+    it("refuses session-end from a socket without a machine-bound publisher", async () => {
+        const owner = await db.account.create({ data: { encryptionMode: "plain" } });
+        const session = await db.session.create({ data: { accountId: owner.id, tag: randomUUID(), active: true,
+            encryptionMode: "plain", metadata: "{}" } });
+        const socket = createAuthenticatedFakeSocket();
+        sessionUpdateHandler(owner.id, socket as never,
+            { connectionType: "session-scoped", userId: owner.id, sessionId: session.id, socket } as never);
+        const acks: unknown[] = [];
+        await getSocketHandler(socket, "session-end")({ sid: session.id, time: Date.now() }, (ack: unknown) => acks.push(ack));
+        expect(acks).toEqual([{ ok: false, error: "forbidden" }]);
+        expect(await db.session.findUniqueOrThrow({ where: { id: session.id } })).toMatchObject({ active: true });
+    });
+
     it("ACKs the canonical Runtime Activity publisher claim only after active reachability commits", async () => {
         const owner = await db.account.create({
             // A Session-owning Account is current: terminal turn settlement
@@ -414,12 +486,18 @@ describe("session update handler on SQLite", () => {
         const acknowledgements: unknown[] = [];
         // Logging is the output boundary; publisher custody and SQLite stay real.
         const trace = vi.spyOn(logger, 'debug').mockImplementation(() => undefined);
+        const traceLevel = vi.spyOn(logger, 'isLevelEnabled').mockReturnValue(true);
         try {
-            await getSocketHandler(socket, "session-runtime-activity-snapshot")({
+            const event = "session-runtime-activity-snapshot";
+            const packet = [event, {
                 sessionId: session.id,
                 mutationId: `runtime-activity-snapshot:${session.id}`,
                 snapshot: { state: "unknown", activeCount: 0 },
-            }, (value: unknown) => acknowledgements.push(value));
+            }, (value: unknown) => acknowledgements.push(value)];
+            let handled: unknown;
+            dispatchSocketPacket({ listenerCount: name => socket.handlers.has(String(name)) ? 1 : 0 }, packet,
+                () => { handled = getSocketHandler(socket, event)(...packet.slice(1)); });
+            await handled;
 
             expect(acknowledgements).toEqual([expect.objectContaining({
                 status: "unchanged",
@@ -437,16 +515,15 @@ describe("session update handler on SQLite", () => {
             const records = trace.mock.calls.map(([record]) => record).filter(
                 (record): record is Record<string, unknown> => typeof record === 'object' && record !== null,
             );
-            const ingress = records.find(record => record?.phase === 'socket.session-runtime-activity-snapshot');
-            expect(ingress).toEqual(expect.objectContaining({
-                sessionId: session.id, requestId: expect.stringMatching(/^[0-9a-f-]{36}$/u),
-            }));
+            const ingress = records.find(record => record?.phase === 'producer.socket.session-runtime-activity-snapshot');
+            expect(ingress).toEqual(expect.objectContaining({ requestId: expect.stringMatching(/^[0-9a-f-]{36}$/u) }));
             expect(records).toEqual(expect.arrayContaining([
                 expect.objectContaining({ phase: 'session.runtime_activity.commit', requestId: ingress?.requestId }),
                 expect.objectContaining({ phase: 'session.runtime_activity.publish', requestId: ingress?.requestId }),
             ]));
         } finally {
             trace.mockRestore();
+            traceLevel.mockRestore();
             vi.unstubAllEnvs();
         }
     });
@@ -719,6 +796,7 @@ describe("session update handler on SQLite", () => {
 
         const claimedObservationAcks: unknown[] = [];
         const trace = vi.spyOn(logger, 'debug').mockImplementation(() => undefined);
+        const traceLevel = vi.spyOn(logger, 'isLevelEnabled').mockReturnValue(true);
         try {
             await getSocketHandler(socket, "transcript-observation-v1")(
                 observation,
@@ -730,7 +808,8 @@ describe("session update handler on SQLite", () => {
                     claimedObservationAcks.push(value);
                 },
             );
-        } finally { trace.mockRestore(); vi.unstubAllEnvs(); }
+        } finally { trace.mockRestore();
+            traceLevel.mockRestore(); vi.unstubAllEnvs(); }
 
         expect(capabilityAcks).toEqual([{
             ok: true,
@@ -1820,7 +1899,7 @@ describe("session update handler on SQLite", () => {
         process.env.HAPPIER_DB_TX_MAX_RETRIES = "0";
         const transactionError = Object.assign(
             new Error(code === 'P2010' ? 'private-sql-fixture' : "Transaction API error: Unable to start a transaction in the given time."),
-            { code, meta: code === 'P2010' ? { code: '57014', message: 'private-sql-fixture' }
+            { code, meta: code === 'P2010' ? { driverAdapterError: { cause: { kind: 'postgres', originalCode: '57014', originalMessage: 'private-sql-fixture' } } }
                 : { error: "Unable to start a transaction in the given time." } },
         );
         const originalTransaction = db.$transaction;

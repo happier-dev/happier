@@ -32,7 +32,8 @@ describe('requester handoff placement and exact signed ingress', () => {
         const machineData = { metadata: encodePlainMachineStoredContent({ host: 'shared', platform: 'linux', happyCliVersion: 'test',
             homeDir: '/home/shared', happyHomeDir: '/home/shared/.happier' }), active: true,
             dataEncryptionKey: new Uint8Array(decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64')),
-            operationProtocolCapabilitiesRevision: 1, operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] } } };
+            operationProtocolCapabilitiesRevision: 1, operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] },
+                requesterExecutionIsolation: { protocolVersions: [1] } } };
         const source = await db.machine.create({ data: { ...machineData, id: randomUUID(), accountId: alice.id,
             installationId: randomUUID(), installationPublicKey: new Uint8Array(keys.publicKey) } });
         const target = await db.machine.create({ data: { ...machineData, id: randomUUID(), accountId: bob.id,
@@ -104,7 +105,7 @@ describe('requester handoff placement and exact signed ingress', () => {
                 authorizationToken: authorization.token, effectActionId: 'session.handoff', target: envelope.target,
                 installationId: source.installationId!, event: SOCKET_RPC_EVENTS.CALL, method,
                 requestId: envelope.requestId, params, privateKey: keys.secretKey }) };
-        const caller = createAuthenticatedFakeSocket({ id: 'fx14-caller', data: { clientType: 'user-scoped', accountStoredContentCompatibility: compatibility } });
+        const caller = createAuthenticatedFakeSocket({ id: 'fx14-caller', data: { userId: bob.id, clientType: 'user-scoped', accountStoredContentCompatibility: compatibility } });
         registerSocketRpcHandlers({ userId: bob.id, socket: caller as unknown as Socket, io });
         const call = async (signed = true) => {
             const callback = vi.fn();

@@ -1,6 +1,7 @@
 import Fastify from 'fastify';
 import { randomUUID } from 'node:crypto';
-import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from 'fastify-type-provider-zod';
+import { type ZodTypeProvider } from 'fastify-type-provider-zod';
+import { enableSchemaValidation } from '@/app/api/utils/enableSchemaValidation';
 import { decodeBase64 } from 'privacy-kit';
 import tweetnacl from 'tweetnacl';
 import { expect } from 'vitest';
@@ -18,6 +19,7 @@ import { deriveSessionCreationTagV1 } from '@happier-dev/protocol/sessions/creat
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { SESSION_CREATION_AUTHORIZATION_HEADER_V1 } from '@happier-dev/protocol/auth/accountApiTokens';
 import { buildDiscussionMutationRequestBodyV1 } from '@happier-dev/protocol/discussions/api';
+import { readDiscussionSecondOpinionReviewerLaunchV1 } from '@happier-dev/protocol/discussions/secondOpinionActions';
 import { auth } from '@/app/auth/auth';
 import { plainPrivateLabel } from '@/testkit/privateLabelFixture';
 import { verifyExternalActionDomainExecutionRequest } from '@/app/auth/externalActionExecutionAuthorization';
@@ -88,8 +90,7 @@ export async function createSignedDiscussionHttpFixture(allowedActionId?: Action
     const presentUserToken = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
     expect(await auth.verifyToken(presentUserToken)).toMatchObject({ userId: account.id, authority: 'present_user' });
     const app = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>();
-    app.setValidatorCompiler(validatorCompiler);
-    app.setSerializerCompiler(serializerCompiler);
+    enableSchemaValidation(app);
     enableAuthentication(app);
     app.decorate('resolveCurrentSessionMachine', async () => machine.id);
     registerSessionCreateOrLoadRoute(app);
@@ -170,6 +171,8 @@ export async function createSignedDiscussionModelBirthFixture(f: Awaited<ReturnT
     const launch = { executionTarget: { serverId: 'home-1', machineId: target.id },
         directory: { kind: 'path' as const, path: '/review' },
         agentTarget: { kind: 'agent' as const, identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } };
+    // The asker named no permission, so the reviewer is invited and started read-only.
+    const reviewerLaunch = readDiscussionSecondOpinionReviewerLaunchV1(launch);
     const retry = { creationLocalId: randomUUID(), quoteLocalId: randomUUID(), questionLocalId: randomUUID() };
     const source = { kind: 'session', message: { kind: 'session',
         session: { serverId: 'home-1', sessionId: 'cmv3sourceopinion' }, messageId: 'answer-1' } };
@@ -191,9 +194,9 @@ export async function createSignedDiscussionModelBirthFixture(f: Awaited<ReturnT
     if (!created.ok) throw new Error(created.error);
     const ref = { discussionId: created.value.discussion.id, participantSlotId: 'model-reviewer' };
     expect(await inviteDiscussionParticipant({ actorAccountId: f.account.id, authentication, discussionId: ref.discussionId,
-        request: { participant: { kind: 'model', participantSlotId: ref.participantSlotId, launch }, answerPolicy: 'when_addressed' } }))
+        request: { participant: { kind: 'model', participantSlotId: ref.participantSlotId, launch: reviewerLaunch }, answerPolicy: 'when_addressed' } }))
         .toMatchObject({ ok: true });
-    const publicInput = { ...launch, creationKey: ref.participantSlotId, discussionParticipant: ref, initialTriggers: [] };
+    const publicInput = { ...reviewerLaunch, creationKey: ref.participantSlotId, discussionParticipant: ref, initialTriggers: [] };
     const method = `${target.id}:${RPC_METHODS.SESSION_SPAWN_NEW}`;
     const requestId = randomUUID();
     const signed = { authorizationToken: authorization.token, effectActionId: 'session.spawn_new',
@@ -207,7 +210,7 @@ export async function createSignedDiscussionModelBirthFixture(f: Awaited<ReturnT
     const body = { tag: deriveSessionCreationTagV1({ callerCreationNamespace: JSON.stringify(['discussion-participant', ref.discussionId]),
         creationKey: ref.participantSlotId }), metadataLayoutVersion: 1, encryptionMode: 'plain',
         sharedMetadata: { ciphertext: JSON.stringify({ v: 1 }) }, ownerMetadata: { t: 'plain', v: { v: 1 } }, dataEncryptionKey: null,
-        originKind: 'discussion', discussionParticipant: ref, discussionParticipantLaunch: launch };
+        originKind: 'discussion', discussionParticipant: ref, discussionParticipantLaunch: reviewerLaunch };
     const proof = { v: 1 as const, machineAdmission, sourceExecution, proof: signMachineInstallationProof({
         privateKey: targetKeys.secretKey, payload: buildDiscussionModelSessionCreationProofPayloadV1({ machineAdmission, sourceExecution, body }) }) };
     const send = (payload: unknown) => f.app.inject({ method: 'POST', url: '/v1/sessions',

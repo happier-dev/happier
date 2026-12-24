@@ -14,7 +14,6 @@ import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from '
 import { evaluateAccountStoredContentCompatibility } from '@/app/clientCompatibility/accountStoredContentCompatibility';
 import { CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
-import { createEnvReset } from "../testkit/env";
 import { createAuthenticatedFakeSocket, createSocketRoomDiscoveryHarness, getSocketHandler } from "../testkit/socketHarness";
 import { rpcHandler } from "./rpcHandler";
 import { registerSocketRoomDiscovery } from './socketRoomDiscovery';
@@ -88,7 +87,6 @@ function createIo(responsesByRoom: Record<string, unknown[][]>) {
 }
 
 describe("rpcHandler", () => {
-    const resetRpcAvailabilityEnv = createEnvReset();
     let harness: LightSqliteHarness;
     let accountId: string;
     let ownerId: string;
@@ -338,7 +336,7 @@ describe("rpcHandler", () => {
             runtimeMachineTarget: { homeId, accountId, sessionId, machineId, installationId },
         } });
         await db.accessKey.create({ data: { accountId, sessionId, machineId, data: '{}' } });
-        resetRpcAvailabilityEnv({
+        harness.resetEnv({
             HAPPIER_RPC_METHOD_AVAILABILITY_GRACE_MS: "30",
             HAPPIER_RPC_METHOD_AVAILABILITY_POLL_MS: "10",
         });
@@ -382,7 +380,7 @@ describe("rpcHandler", () => {
                 result: { ok: true, value: 123 },
             });
         } finally {
-            resetRpcAvailabilityEnv();
+            harness.resetEnv();
         }
     });
 

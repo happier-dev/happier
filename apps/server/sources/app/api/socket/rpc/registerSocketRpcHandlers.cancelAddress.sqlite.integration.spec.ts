@@ -72,7 +72,7 @@ describe('signed cancellation original Address through the Home relay', () => {
             userId: owner.id, machineId: machine.id, verifiedMachineInstallationId: installationId,
             accountStoredContentCompatibility: compatibility }, timeout: () => ({ emitWithAck: effect }) });
         const io = createSocketRoomDiscoveryHarness(async room => room === daemon.id || room === `rpc:${owner.id}:${method}` ? [daemon] : []);
-        const caller = Object.assign(createAuthenticatedFakeSocket({ id: 'cancel-requester', data: {
+        const caller = Object.assign(createAuthenticatedFakeSocket({ id: 'cancel-requester', data: { userId: actor.id,
             clientType: 'user-scoped', authTokenKind: 'account', authAuthority: 'present_user',
             accountStoredContentCompatibility: compatibility } }), { handshake: { auth: { token: accountToken } } });
         registerSocketRpcHandlers({ userId: actor.id, socket: caller as unknown as Socket, io });

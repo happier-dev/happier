@@ -65,7 +65,7 @@ vi.mock("@/storage/prisma", async importOriginal => ({
 function buildPublicationRow(overrides: Record<string, unknown> = {}) {
     return {
         accountId: "u1",
-        shares: [{ id: "share-u2", sharedWithUserId: "u2", accessLevel: "view", canApprovePermissions: false }],
+        grants: [{ id: "grant-u2", principalKind: "account", accountId: "u2", teamId: null, teamGroupId: null, effectiveAt: null, requiredByTeamPolicy: false, accessLevel: "view", canApprovePermissions: false, account: { status: "active" }, team: null, teamGroup: null }],
         seq: 5,
         currentStorageState: "hosted",
         acceptedThroughServerSeq: null,

@@ -128,7 +128,7 @@ describe('Machine withdrawal at the admitted reply boundary', () => {
                 Array.from({ length: 300 }, (_, index) => String(index + 1)).join('\n') } } });
             expect.soft(await db.session.findUniqueOrThrow({ where: { id: session.id },
                 select: { runtimeActivityState: true } })).toEqual({ runtimeActivityState: 'idle' });
-            expect(await send('next-input')).toMatchObject({ ok: false, admissionRejectionCode: 'session_input_target_unavailable' });
+            expect(await send('next-input')).toMatchObject({ ok: false, admissionRejectionCode: 'session_input_machine_binding_unavailable' });
             expect(await resolveSessionScopedSocketBinding({ userId: requester.id, ...binding })).toMatchObject({ ok: false });
             expect(await db.sessionPendingMessage.count({ where: { sessionId: session.id, localId: 'next-input' } })).toBe(0);
             expect.soft(await presence.closePublisher({ socket })).toMatchObject({ status: 'closed' });

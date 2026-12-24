@@ -383,7 +383,8 @@ describe("Session server-start Automation ingress on SQLite", () => {
             // The dispatch is derived and the exact target is selected. The Run
             // stops being current here, before the target operation is submitted.
             await moveRun(seeded);
-            await expect(targetGuard.filterTargets([target])).resolves.toEqual([]);
+            // Discovery only selects the machine; the one currentness check comes right before submission.
+            await expect(targetGuard.filterTargets([target])).resolves.toEqual([target]);
             await expect(targetGuard.runOperation({
                 target,
                 operation,
@@ -441,13 +442,18 @@ describe("Session server-start Automation ingress on SQLite", () => {
         expect(operation).toHaveBeenCalledTimes(1);
     });
 
-    it("does not forward when the exact target withdraws sessionSpawn after ingress derivation", async () => {
+    it("does not submit when the exact target withdraws sessionSpawn after ingress derivation", async () => {
         const seeded = await seedCrossMachineRun();
         const request = await dispatchRequestFor(seeded);
-        const forwardRpc = vi.fn(async () => ({
-            ok: true as const,
-            result: sessionStartSuccess("must-not-forward", seeded.targetMachineId),
-        }));
+        const target = exactTargetSocket(seeded);
+        const operation = vi.fn(async () => sessionStartSuccess("must-not-submit", seeded.targetMachineId));
+        const forwardRpc = vi.fn(async (params: Readonly<{ targetGuard?: RpcForwardTargetGuard }>) => {
+            const targetGuard = params.targetGuard;
+            if (!targetGuard) throw new Error("Expected the exact-machine target guard");
+            await expect(targetGuard.runOperation({ target, operation, readLatestTarget: async () => target }))
+                .resolves.toEqual({ status: "unavailable" });
+            return { ok: false as const, error: "target unavailable" };
+        });
         const dispatcher = createSessionServerStartDaemonDispatcher({
             io: {} as Server,
             forwardRpc: forwardRpc as never,
@@ -466,6 +472,7 @@ describe("Session server-start Automation ingress on SQLite", () => {
             code: "target_unavailable",
             retryable: true,
         });
-        expect(forwardRpc).not.toHaveBeenCalled();
+        expect(forwardRpc).toHaveBeenCalledTimes(1);
+        expect(operation).not.toHaveBeenCalled();
     });
 });

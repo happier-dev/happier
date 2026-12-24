@@ -221,7 +221,7 @@ describe("publisher-authoritative model-transition RPC routing on SQLite", () =>
         expect(callback).toHaveBeenCalledWith({ ok: true, result: exactResult });
     });
 
-    it("does not emit after specialized target currentness succeeds when the editor loses Session access", async () => {
+    it("finishes the admitted transition when the editor loses Session access meanwhile and refuses the next one", async () => {
         const seeded = await seed();
         const editor = await db.account.create({
             data: {
@@ -288,7 +288,7 @@ describe("publisher-authoritative model-transition RPC routing on SQLite", () =>
             sessionPublisherPresence: instrumentedPresence,
         });
 
-        const call = triggerSocketHandler(caller, SOCKET_RPC_EVENTS.CALL, {
+        const request = {
             method,
             params: {
                 v: 1,
@@ -298,7 +298,8 @@ describe("publisher-authoritative model-transition RPC routing on SQLite", () =>
                     modelId: "next-model",
                 },
             },
-        }, callback);
+        };
+        const call = triggerSocketHandler(caller, SOCKET_RPC_EVENTS.CALL, request, callback);
 
         await specializedCurrentnessSucceeded.promise;
         await db.sessionGrant.delete({
@@ -312,15 +313,16 @@ describe("publisher-authoritative model-transition RPC routing on SQLite", () =>
         resumeSpecializedGuard.resolve();
         await call;
 
-        expect(targetEffect).not.toHaveBeenCalled();
-        expect(callback).toHaveBeenCalledWith({
-            ok: false,
-            error: "RPC method not available",
-            errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE,
-        });
+        // Access is decided once, when the request is admitted; losing it takes effect at the next request.
+        expect(targetEffect).toHaveBeenCalledOnce();
+        expect(callback).toHaveBeenCalledWith(expect.objectContaining({ ok: true }));
+        const refused = vi.fn();
+        await triggerSocketHandler(caller, SOCKET_RPC_EVENTS.CALL, request, refused);
+        expect(targetEffect).toHaveBeenCalledOnce();
+        expect(refused).toHaveBeenCalledWith(expect.objectContaining({ ok: false }));
     });
 
-    it("suppresses the selected socket result when a successor wins during the emit", async () => {
+    it("returns the applied result when a successor wins during the emit", async () => {
         const seeded = await seed();
         let now = new Date(seeded.initialFence.getTime() + 10);
         const presence = createSessionPublisherPresence({ now: () => now });
@@ -377,10 +379,7 @@ describe("publisher-authoritative model-transition RPC routing on SQLite", () =>
         }, callback);
 
         expect(currentEffect).toHaveBeenCalledOnce();
-        // The selected publisher received this mutation before losing custody.
-        expect(callback).toHaveBeenCalledWith(expect.objectContaining({
-            ok: false,
-            errorCode: RPC_ERROR_CODES.OUTCOME_UNKNOWN,
-        }));
+        // The selected publisher applied this mutation before losing custody.
+        expect(callback).toHaveBeenCalledWith(expect.objectContaining({ ok: true }));
     });
 });

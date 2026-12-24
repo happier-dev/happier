@@ -207,18 +207,19 @@ describe('Session Action placement and reconnect with a silent unrelated Redis p
     it('hydrates positive REGISTERED hints on reconnect without claiming UNREGISTERED from a failed census', async () => {
         const test = await setup();
         const method = `${test.machine.id}:${RPC_METHODS.UI_BROWSER_RECORDING_CAPTURE_FRAME}`;
-        const registerUi = async () => {
-            const ui = await test.open(1);
+        const registerUi = async (node: number) => {
+            const ui = await test.open(node);
             Object.assign(ui.socket.data, { userId: test.account.id, clientType: 'user-scoped' });
             await ui.socket.join(`user:${test.account.id}`);
-            registerSocketRpcHandlers({ userId: test.account.id, socket: ui.socket, io: cluster!.nodes[1].io });
+            registerSocketRpcHandlers({ userId: test.account.id, socket: ui.socket, io: cluster!.nodes[node]!.io });
             const registered = new Promise<void>(resolve => ui.client.once(SOCKET_RPC_EVENTS.REGISTERED, () => resolve()));
             ui.client.emit(SOCKET_RPC_EVENTS.REGISTER, { method });
             await registered;
             return ui;
         };
-        const first = await registerUi();
-        await registerUi();
+        const first = await registerUi(1);
+        // The other registration lives on the peer that answers no census.
+        await registerUi(2);
         const reconnect = await test.open(0);
         Object.assign(reconnect.socket.data, { userId: test.account.id, clientType: 'machine-scoped', machineId: test.machine.id });
         await reconnect.socket.join(`machine:${test.machine.id}:${test.account.id}`);

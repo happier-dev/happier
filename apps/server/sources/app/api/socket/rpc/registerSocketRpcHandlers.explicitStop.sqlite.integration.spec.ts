@@ -152,6 +152,7 @@ describe("explicit machine stop RPC on SQLite", () => {
                 callerAuthority: "present_user",
                 authorization: {
                     kind: "session.write",
+                    authority: "sessionOwner",
                     sessionId: session.id,
                 },
                 timeoutMs: 30_000,

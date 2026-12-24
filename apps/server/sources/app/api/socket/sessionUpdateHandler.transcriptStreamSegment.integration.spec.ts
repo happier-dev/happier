@@ -107,7 +107,7 @@ describe("sessionUpdateHandler (transcript-stream-segment relay)", () => {
         sessionFindUnique.mockReset();
         sessionFindUnique.mockResolvedValue({
             accountId: "u1",
-            shares: [{ id: "share-u2", sharedWithUserId: "u2", accessLevel: "view", canApprovePermissions: false }],
+            grants: [{ id: "grant-u2", principalKind: "account", accountId: "u2", teamId: null, teamGroupId: null, effectiveAt: null, requiredByTeamPolicy: false, accessLevel: "view", canApprovePermissions: false, account: { status: "active" }, team: null, teamGroup: null }],
             currentStorageState: "hosted",
             acceptedThroughServerSeq: null,
             materializationPublicationId: null,
@@ -207,7 +207,7 @@ describe("sessionUpdateHandler (transcript-stream-segment relay)", () => {
     it("does not relay finite snapshot or delta stream observations to a collaborator", async () => {
         sessionFindUnique.mockResolvedValue({
             accountId: "u1",
-            shares: [],
+            grants: [],
             currentStorageState: "snapshot_complete",
             acceptedThroughServerSeq: 4,
             materializationPublicationId: "stream-publication-v1",

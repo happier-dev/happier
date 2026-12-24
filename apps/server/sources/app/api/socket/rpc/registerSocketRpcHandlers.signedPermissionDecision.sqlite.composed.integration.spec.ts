@@ -288,7 +288,7 @@ describe('signed Session permission decision RPC admission', () => {
       expect(ack).toHaveBeenCalledWith({ ok: true, result: { ok: true } });
       expect(f.forwarded).toHaveLength(1);
       expect(f.forwarded[0]?.method).toBe(`${f.session.id}:${sideQuestionMethods[actionId]}`);
-      expect(requests.filter(request => request === 'Session.findUnique'), requests.join(' → ')).toHaveLength(4);
+      expect(requests.filter(request => request === 'Session.findUnique'), requests.join(' → ')).toHaveLength(3);
     },
   );
 

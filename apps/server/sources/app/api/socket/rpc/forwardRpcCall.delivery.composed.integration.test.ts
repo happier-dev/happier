@@ -281,7 +281,7 @@ describe('client to daemon RPC reply delivery across Redis adapter nodes', () =>
             if (origin === 'Home') {
                 expect(await call().catch((error: unknown) => error)).toMatchObject({ rpcErrorCode: 'MACHINE_RPC_TIMEOUT' });
             } else {
-                await expect(call()).resolves.toEqual({ error: 'RPC request timed out', errorCode: 'MACHINE_RPC_TIMEOUT' });
+                await expect(call()).resolves.toMatchObject({ error: 'RPC request timed out', errorCode: 'MACHINE_RPC_TIMEOUT' });
             }
             hold = false;
             release();

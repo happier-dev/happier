@@ -106,8 +106,9 @@ describe('Session socket Home feature read failure containment', () => {
         const io = new Server(http, { transports: ['websocket'] });
         io.on('connection', socket => {
             // Authentication is the network boundary; feature/config/domain logic stays real.
-            Object.assign(socket.data, { userId: 'feature-reader', clientType: 'user-scoped', authAuthority: 'present_user' });
-            sessionUpdateHandler('feature-reader', socket, { connectionType: 'user-scoped', socket, userId: 'feature-reader' });
+            // Publisher events exist only on a Session's own socket (e3f93a7da84).
+            Object.assign(socket.data, { userId: 'feature-reader', clientType: 'session-scoped', sessionId, authAuthority: 'present_user' });
+            sessionUpdateHandler('feature-reader', socket, { connectionType: 'session-scoped', socket, userId: 'feature-reader', sessionId });
         });
         await new Promise<void>(resolve => http.listen(0, '127.0.0.1', resolve));
         const address = http.address();
