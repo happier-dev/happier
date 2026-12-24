@@ -377,12 +377,14 @@ fn emit_desktop_window_state<R: Runtime>(window: &WebviewWindow<R>) {
 pub(crate) fn show_main_window(app: &tauri::AppHandle) -> tauri::Result<()> {
     let window = match app.get_webview_window(MAIN_WINDOW_LABEL) {
         Some(window) => window,
-        None => {
-            let window = create_main_window(app)?;
-            crate::menu_bar::leave(app);
-            window
-        }
+        None => create_main_window(app)?,
     };
+    reveal_main_window(app, &window)
+}
+
+#[cfg(desktop)]
+fn reveal_main_window(app: &tauri::AppHandle, window: &WebviewWindow) -> tauri::Result<()> {
+    crate::menu_bar::leave(app);
     window.unminimize()?;
     window.show()?;
     window.set_focus()?;
@@ -404,9 +406,7 @@ pub(crate) fn request_show_main_window(app: &tauri::AppHandle) {
 #[cfg(desktop)]
 fn show_existing_main_window(app: &tauri::AppHandle) -> tauri::Result<()> {
     if let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) {
-        window.unminimize()?;
-        window.show()?;
-        window.set_focus()?;
+        reveal_main_window(app, &window)?;
     }
     Ok(())
 }
@@ -450,9 +450,20 @@ pub(crate) fn create_main_window(app: &tauri::AppHandle) -> tauri::Result<Webvie
         .cloned()
         .ok_or_else(|| tauri::Error::WindowNotFound)?;
     let policy = resolve_window_chrome_policy(app, MAIN_WINDOW_LABEL);
-    let window = tauri::WebviewWindowBuilder::from_config(app, &config)?
-        .decorations(policy.use_window_decorations)
-        .build()?;
+    let mut builder = tauri::WebviewWindowBuilder::from_config(app, &config)?
+        .decorations(policy.use_window_decorations);
+    if crate::menu_bar::is_active(app) {
+        let handle = app.clone();
+        let first_navigation = std::sync::atomic::AtomicBool::new(true);
+        builder = builder.on_navigation(move |_| {
+            // Resume overlay admission before the reopened document can send its initial sync.
+            if first_navigation.swap(false, std::sync::atomic::Ordering::Relaxed) {
+                crate::menu_bar::leave(&handle);
+            }
+            true
+        });
+    }
+    let window = builder.build()?;
     // macOS autosaves its own frame in `configure_main_window`; elsewhere restore it while the
     // window is still hidden so it never flashes at the default size first.
     #[cfg(not(target_os = "macos"))]

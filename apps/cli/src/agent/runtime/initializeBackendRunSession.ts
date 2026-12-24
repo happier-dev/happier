@@ -242,7 +242,7 @@ export async function initializeBackendRunSession(
     )
   const startupSideEffectsOrder = opts.startupSideEffectsOrder ?? 'report-first'
   const existingSessionId = normalizeExistingSessionId(opts.existingSessionId)
-  const pendingFirstInputCommitter = createPendingFirstInputCommitter(process.env, { existingSession: Boolean(existingSessionId) })
+  const pendingFirstInputCommitter = await createPendingFirstInputCommitter(process.env, { existingSession: Boolean(existingSessionId) })
   let currentSession: ApiSessionClient | undefined
   let runtimeReady: { signal?: AbortSignal; stopSignal?: AbortSignal } | null = null
   let completeStartupAfterAdmission: (() => Promise<void>) | null = null

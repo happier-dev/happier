@@ -33,7 +33,9 @@ export function readSpawnSessionNonceResolution(value: unknown): SpawnSessionNon
   const record = value as Record<string, unknown>;
   if (record.status === 'success') {
     const sessionId = typeof record.sessionId === 'string' ? record.sessionId.trim() : '';
-    return sessionId ? { status: 'success', sessionId } : { status: 'pending' };
+    return sessionId
+      ? { status: 'success', sessionId, ...(record.initialTitleAccepted === true ? { initialTitleAccepted: true } : {}) }
+      : { status: 'pending' };
   }
   if (record.status === 'pending' || record.status === 'not_found' || record.status === 'unsupported') {
     return { status: record.status };
@@ -54,7 +56,7 @@ export function readSpawnSessionNonceResolution(value: unknown): SpawnSessionNon
 }
 
 export type AwaitSpawnedSessionIdResult =
-  | { type: 'success'; sessionId: string }
+  | { type: 'success'; sessionId: string; initialTitleAccepted?: true }
   | { type: 'error'; errorCode: string; errorMessage: string; errorDetail?: SpawnSessionErrorDetail };
 
 export type AbandonSpawnedSessionResult =
@@ -98,6 +100,7 @@ export function normalizeDaemonSpawnSessionEnvelope(result: unknown): SpawnSessi
       ...(sessionId ? { sessionId } : {}),
       ...(spawnNonce ? { spawnNonce } : {}),
       ...(sessionIdStatus ? { sessionIdStatus } : {}),
+      ...(envelope.initialTitleAccepted === true ? { initialTitleAccepted: true } : {}),
     };
   }
 
@@ -170,7 +173,11 @@ export async function awaitSpawnedSessionId(params: Readonly<{
 
   const directSessionId = typeof result.sessionId === 'string' ? result.sessionId.trim() : '';
   if (directSessionId) {
-    return { type: 'success', sessionId: directSessionId };
+    return {
+      type: 'success',
+      sessionId: directSessionId,
+      ...(result.initialTitleAccepted === true ? { initialTitleAccepted: true } : {}),
+    };
   }
 
   const spawnNonce = typeof result.spawnNonce === 'string' ? result.spawnNonce.trim() : '';
@@ -208,7 +215,13 @@ export async function awaitSpawnedSessionId(params: Readonly<{
 
   switch (settled.status) {
     case 'success':
-      return { type: 'success', sessionId: settled.sessionId };
+      return {
+        type: 'success',
+        sessionId: settled.sessionId,
+        ...(result.initialTitleAccepted === true || settled.initialTitleAccepted === true
+          ? { initialTitleAccepted: true }
+          : {}),
+      };
     case 'error':
       return {
         type: 'error',

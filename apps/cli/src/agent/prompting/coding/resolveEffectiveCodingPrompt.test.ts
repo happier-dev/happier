@@ -5,7 +5,7 @@ import { projectCurrentAgentSessionView } from '@happier-dev/agents';
 
 import { encodeBase64, encryptWithDataKey } from '@/api/encryption';
 import type { Credentials } from '@/persistence';
-import { createSessionTitleMetadataUpdater } from '@/session/services/setSessionTitle';
+import { createSessionTitleMetadataUpdater } from '@happier-dev/protocol';
 
 import { resolveEffectiveCodingPromptText, type PromptArtifactRecord } from './resolveEffectiveCodingPrompt';
 

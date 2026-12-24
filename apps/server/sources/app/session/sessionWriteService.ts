@@ -52,7 +52,6 @@ import { buildPrimaryTurnProjectionWriteData, type PrimaryTurnMaterializedProjec
 import {
     parseStoredSessionTurnMutationReceipt,
     parseStoredSessionTurns,
-    type SessionTurnStoredRow,
 } from "./turns/parseSessionTurnState";
 import { readTrustedPublisherSession, type TrustedPublisherFence } from "@/app/presence/publisherWriteAuthority";
 import { loadSessionRollbackEligibleTurnStartsInTx } from "./turns/sessionRollbackEligibilityProjection";
@@ -736,7 +735,8 @@ export async function applySessionTurnMutationInTx(params: Readonly<{
         }
     }
 
-    const targetTurnId = params.mutation.turnId ?? params.session.latestTurnId;
+    const currentLatestTurnId = params.session.latestTurnId ?? null;
+    const targetTurnId = params.mutation.turnId ?? currentLatestTurnId;
     if (targetTurnId && getActiveDbProvider() === "postgres") {
         // Older replicas write SessionTurn before Session, or without it for a past turn. Yield the
         // Session lock if they already hold the turn, and read it only once it can no longer change.
@@ -746,13 +746,17 @@ export async function applySessionTurnMutationInTx(params: Readonly<{
             FOR NO KEY UPDATE NOWAIT
         `);
     }
-    const turnRows = await params.tx.sessionTurn.findMany({
-        where: { sessionId: params.sessionId },
-        orderBy: [{ updatedAt: "asc" }, { createdAt: "asc" }],
-    }) as SessionTurnStoredRow[];
+    // The reducer settles the requested turn and compares it with the current
+    // latest turn when deciding whether to update the session projection.
+    const turnIds = [...new Set([targetTurnId, currentLatestTurnId].filter(turnId => turnId != null))];
+    const turnRows = turnIds.length > 0
+        ? await params.tx.sessionTurn.findMany({
+            where: { sessionId: params.sessionId, turnId: { in: turnIds } },
+        })
+        : [];
     const turns = parseStoredSessionTurns(turnRows);
     const decision = applySessionTurnMutationToTurns({
-        currentLatestTurnId: params.session.latestTurnId ?? null,
+        currentLatestTurnId,
         mutation: params.mutation,
         turns,
         appliedAt: Date.now(),

@@ -344,7 +344,7 @@ describe('ApiSessionClient session.userMessage.send delivery', () => {
 
         // Prepare the same intent from scratch. Reposting the original in-memory body alone
         // would not prove deterministic sealing on a later commit of the same handoff.
-        const again = createPendingFirstInputCommitter({ [HAPPIER_DAEMON_PENDING_FIRST_INPUT_ENV_KEY]: input });
+        const again = await createPendingFirstInputCommitter({ [HAPPIER_DAEMON_PENDING_FIRST_INPUT_ENV_KEY]: input });
         await again.commit(client);
         expect(bodies).toEqual([bodies[0], bodies[0], bodies[0]]);
         expect(providerInputs).toEqual(terminal ? [] : ['bootstrap-input']);
