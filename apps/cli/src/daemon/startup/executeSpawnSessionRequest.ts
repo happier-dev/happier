@@ -2078,6 +2078,7 @@ export async function executeSpawnSessionRequest(
                         materializedRoot: connectedServiceAuth?.targetMaterializedRoot ?? null,
                         requestAuthMaterializedRoot: connectedServiceAuth?.requestAuthMaterializedRoot ?? null,
                         agentCommand: spawnEnvironment.agentCliLaunchSpec?.command ?? null,
+                        agentProgram: spawnEnvironment.agentCliLaunchSpec?.resolvedPath ?? null,
                         workspace: { hostRoot: directory,
                             targetRoot: effectiveOptionsForSpawn.managedTargetPlacement.workspaceRoot },
                         ...(projectFiles === null ? {} : { projectFiles: { selection: projectFiles,

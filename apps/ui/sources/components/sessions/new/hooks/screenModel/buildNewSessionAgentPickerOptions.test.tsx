@@ -94,6 +94,32 @@ describe('buildNewSessionAgentPickerOptions', () => {
         expect(installMachineAgent).toHaveBeenCalledTimes(allowed ? 1 : 0);
     });
 
+    it('keeps an Agent that cannot run in the chosen place listed with that reason instead of its setup', () => {
+        const [opencode, codex] = ['opencode', 'codex'].map(id => createEntry({ backendId: id, kind: 'builtInAgent', title: id, providerId: id,
+            catalogAgentId: id as ResolvedBackendCatalogEntry['catalogAgentId'], capabilities: { session: { supported: true } } })) as [ResolvedBackendCatalogEntry, ResolvedBackendCatalogEntry];
+        const facts = MachineAgentInventoryItemSchema.parse({ agentId: 'opencode', title: 'OpenCode', installed: false, version: null, latestVersion: null,
+            update: { supported: true, command: null }, signIn: { status: 'unknown', loginSupport: 'login_terminal' }, platform: { supported: true },
+            install: { available: true, mode: 'managed', sizeBytes: null, guideUrl: null }, dependencies: [], runsInSessionTarget: false });
+        const agent = projectMachineAgent({ agentId: 'opencode', title: 'OpenCode', facts, checking: false, stale: false, connectedServices: [], job: null });
+        const selectBackendTarget = vi.fn(), renderMachineAgentSetup = vi.fn(() => null);
+        const result = buildNewSessionAgentPickerOptions({
+            projectionCurrent: true, selectedProfileId: null, profileMap: new Map(), resolvedBackendEntries: [opencode, codex],
+            getCompatibleProfileBackendEntries: () => [], isBackendEntrySelectable: entry => entry === codex,
+            getBackendEntryPlaceRefusal: entry => entry === opencode ? 'OpenCode can’t run in shop-dev' : null,
+            getEngineSelectionForTargetKey: () => ({ modelId: 'default', sessionModeId: null, configOverrides: {} }),
+            selectBackendTarget, selectEngineSelection: vi.fn(), selectedMachineId: 'machine-1', capabilityServerId: 'server-1',
+            selectedPath: '/repo', selectedBackendTargetKey: opencode.backendTargetKey, selectedModelId: 'default',
+            getBackendEntryMachineAgent: entry => entry === opencode ? agent : null, renderMachineAgentSetup, canManageMachine: true,
+        });
+        const row = result.agentPickerOptions?.find(option => option.id === opencode.backendTargetKey);
+        expect(row).toMatchObject({ disabled: true, subtitle: 'machineAgents.cannotRunHere' });
+        expect(row?.statusAction).toBeUndefined();
+        row?.onSelectImmediate?.();
+        expect(selectBackendTarget).not.toHaveBeenCalled();
+        expect(result.agentPickerOptions?.find(option => option.id === codex.backendTargetKey)?.disabled).not.toBe(true);
+        expect(result.selectableBackendEntries).toEqual([codex]);
+    });
+
     it('retains bundled rows disabled beside configured Agents when the Machine cannot answer its catalog', () => {
         const definition = AcpBackendDefinitionV1Schema.parse({ id: 'review', name: 'review', title: 'Review',
             launch: { kind: 'command', command: 'review', args: [] }, createdAt: 1, updatedAt: 1 });

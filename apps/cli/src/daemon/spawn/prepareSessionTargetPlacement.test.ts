@@ -65,9 +65,10 @@ type SessionTargetAgent = NonNullable<Parameters<typeof deliverSessionTargetLaun
  * The Session's Agent as the spawn's leased runtime registry holds it (catalog facts under `contributes`), with only the
  * members the launch step reads; the full registry needs a materialized plugin runtime this owner does not use.
  */
-function leasedAgent(id: string, secretEntries: readonly string[], runtimeSpec?: object): SessionTargetAgent {
+function leasedAgent(id: string, secretEntries: readonly string[], runtimeSpec?: object, sessions?: object): SessionTargetAgent {
     const sharing = { authIsolation: { mode: 'materialized_home', secretEntries } };
-    const catalog = { contributes: { agentDefinitionsById: new Map(runtimeSpec ? [[id, { runtimeSpec }]] : []), catalogEntriesById: {} },
+    const catalog = { contributes: { agentDefinitionsById: new Map(runtimeSpec ? [[id, { runtimeSpec,
+        ...(sessions ? { richDefinition: { definition: { primary: 'sessions', capabilities: { sessions } } } } : {}) }]] : []), catalogEntriesById: {} },
         acquireAgentCatalogEntry: async (agentId: string) => agentId === id ? { getConnectedServiceStateSharingDescriptor: async () => sharing } : null };
     return { id, catalog: catalog as unknown as SessionTargetAgent['catalog'] };
 }
@@ -1268,6 +1269,28 @@ describe('Session target launch step (credentials + Agent CLI into the target)',
                 projectFilesSourceWorkspace: { serverId: 'home', workspaceId: 'source', machineId: 'source-host', rootPath: '/host/source' },
                 prepareSource: async ({ signal }) => await new Promise((_resolve, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true })) } }))
             .rejects.toMatchObject({ code: 'agent_cli_target_unavailable' });
+    });
+
+    it.each([
+        ['declares that it needs this computer, though its program could be copied', { sessionTarget: 'unsupported' }, process.execPath],
+        ['is a script started by a native runtime', {}, null],
+    ])('refuses before it touches the target when the Agent %s', async (_name, sessions, program) => {
+        const { guest, target, channels } = await localGuest();
+        const script = join(await mkdtemp(join(tmpdir(), 'stl-n-')), 'cli.js'); directories.push(dirname(script));
+        await writeFile(script, '#!/usr/bin/env node\n');
+        const prepareSource = vi.fn();
+        await expect(deliverSessionTargetLaunch({ target, sessionKey: 'spawn-30', runnerEnvironment: {}, materializedRoot: null,
+            requestAuthMaterializedRoot: null, onSessionEnd: () => undefined, workspace: { hostRoot: '/h', targetRoot: '/t' },
+            agentCommand: process.execPath, agentProgram: program ?? script,
+            agent: leasedAgent('fixture', [], { id: 'fixture', title: 'Fixture', binaryName: 'fixture', knownUserBinDirSuffixes: null,
+                sourcePreferenceDefault: 'system-first', managedInstall: null, manualInstallKind: null, manualInstallRecipes: null,
+                acceptsJavaScriptFileOverride: true }, sessions),
+            projectFiles: { selection: { kind: 'copy_once' }, activeServerDir: '/unused',
+                projectFilesSourceWorkspace: { serverId: 'home', workspaceId: 'source', machineId: 'source-host', rootPath: '/host/source' },
+                prepareSource } })).rejects.toMatchObject({ code: 'agent_cli_target_unavailable' });
+        expect(prepareSource).not.toHaveBeenCalled();
+        expect(channels).toHaveLength(0);
+        expect(existsSync(join(guest, '.happier', 'sessions', 'spawn-30'))).toBe(false);
     });
 
     it('F8/A2: rejects same-length altered guest CLI binary on warm reuse and invalidates host stat-keyed digest when host file changes', async () => {

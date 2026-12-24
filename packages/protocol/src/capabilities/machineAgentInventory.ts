@@ -64,6 +64,8 @@ const MachineAgentFactsSchema = lazyZodSchema(() => z.object({
   installed: z.boolean(),
   cloudSupport: z.optional(AgentCloudSupportV1Schema),
   cloudPayerScope: z.optional(AgentCloudPayerScopeV1Schema),
+  /** Whether this Machine can start the Agent in a sandbox or a server folder. Absence means it hasn't said. */
+  runsInSessionTarget: z.optional(z.boolean()),
   managed: z.optional(z.boolean()),
   fit: z.optional(AcpPlatformFitV1Schema),
   version: z.nullable(z.string()),

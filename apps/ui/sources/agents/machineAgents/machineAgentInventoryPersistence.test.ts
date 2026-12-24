@@ -29,6 +29,7 @@ const fullInventory = {
         platform: index === 3 ? { supported: false, reason: 'arch' } : { supported: true },
         ...(index === 4 ? { fit: { kind: 'cant_run', reason: 'no_build_for_platform' } }
             : index === 5 ? { fit: { kind: 'unknown', reason: 'platform_unknown' } } : {}),
+        ...(index === 8 ? { runsInSessionTarget: false } : index === 9 ? { runsInSessionTarget: true } : {}),
         install: { available: true, mode: 'vendor_recipe', sizeBytes: 200_000_000,
             guideUrl: `https://vendor.example.test/agent-${index}/installation?steps=${'read-the-vendor-guide-'.repeat(12)}` },
         dependencies: Array.from({ length: 5 }, (_, dependency) => ({ key: `runtime-${dependency}`,
@@ -40,14 +41,14 @@ function coldPresentation(snapshot: typeof fullInventory) {
     const store = createMachineAgentInventoryStore();
     const restored = store.read('cold', () => ({ ...snapshot, status: 'offline' }));
     return { lastCheckedAt: restored.lastCheckedAt, rows: restored.agents.map(agent => ({
-        agentId: agent.agentId, definitionId: agent.definitionId, title: agent.title,
+        agentId: agent.agentId, definitionId: agent.definitionId, title: agent.title, runsInSessionTarget: agent.runsInSessionTarget,
         installed: agent.installed, managed: agent.managed, version: agent.version, latestVersion: agent.latestVersion,
         state: agent.state, signIn: agent.signIn, update: agent.update, platform: agent.platform,
         status: resolveMachineAgentStatus(agent), action: resolveMachineAgentRowAction(agent),
     })) };
 }
 
-const compactKeys = new Set(['agentId', 'definitionId', 'title', 'installed', 'managed', 'version', 'latestVersion',
+const compactKeys = new Set(['agentId', 'runsInSessionTarget', 'definitionId', 'title', 'installed', 'managed', 'version', 'latestVersion',
     'updateSupported', 'updateCommand', 'signInStatus', 'signInRequired', 'loginSupport', 'accountLabel',
     'platform', 'fit', 'missingDependencies']);
 

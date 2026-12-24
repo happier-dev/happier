@@ -79,6 +79,15 @@ describe('newSessionAgentSelection', () => {
         })).toBeNull();
     });
 
+    it('holds Send with the start line’s own reason when a ready Agent cannot run in the chosen place', () => {
+        const agent = createMachineAgent('codex', { state: 'ready' });
+        const input = { backendTarget: codexEntry.backendTarget, selectedBackendEntry: codexEntry, projectionPhase: 'ready' as const,
+            acpCatalog: null, agentLabel: 'Codex', selectedCredentialMachineAgent: agent, machineAgentsStatus: 'ready' as const };
+        expect(resolveAgentLaunchBlockedReasonForNewSession({ ...input, agentStartBlock: { text: 'Codex can’t run in shop-dev' } }))
+            .toBe('Codex can’t run in shop-dev');
+        expect(resolveAgentLaunchBlockedReasonForNewSession({ ...input, agentStartBlock: null })).toBeNull();
+    });
+
     it('keeps a known installed Agent selectable while required sign-in is unknown', () => {
         const agent = createMachineAgent('codex', { state: 'unknown',
             signIn: { status: 'unknown', via: null, nativeLogin: 'terminal', connectedServices: [] } });

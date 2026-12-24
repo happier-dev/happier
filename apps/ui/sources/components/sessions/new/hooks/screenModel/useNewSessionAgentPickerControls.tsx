@@ -57,6 +57,7 @@ export function useNewSessionAgentPickerControls(params: Readonly<{
     /** The composer placement owner admits a row when either Machine or Cloud is selectable. */
     isBackendEntrySelectable: (entry: ResolvedBackendCatalogEntry) => boolean;
     getBackendEntryUnavailabilityReason?: (entry: ResolvedBackendCatalogEntry) => NewSessionProfileAvailabilityReason | null;
+    getBackendEntryPlaceRefusal?: (entry: ResolvedBackendCatalogEntry) => string | null;
     getBackendEntryPlacementAvailability?: ReturnType<typeof useNewSessionAvailabilityState>['getBackendEntryPlacementAvailability'];
     selectedBackendEntry: ResolvedBackendCatalogEntry | null;
     selectedBackendTargetKey: string;
@@ -254,6 +255,7 @@ export function useNewSessionAgentPickerControls(params: Readonly<{
         getCompatibleProfileBackendEntries: params.getCompatibleProfileBackendEntries,
         isBackendEntrySelectable: params.isBackendEntrySelectable,
         getBackendEntryUnavailabilityReason: params.getBackendEntryUnavailabilityReason,
+        getBackendEntryPlaceRefusal: params.getBackendEntryPlaceRefusal,
         getBackendEntryPlacementAvailability: params.getBackendEntryPlacementAvailability,
         getEngineSelectionForTargetKey,
         selectEngineSelection,
@@ -313,6 +315,7 @@ export function useNewSessionAgentPickerControls(params: Readonly<{
         params.favoriteBackendTargetKeys,
         params.favoriteModelSelections,
         params.getBackendEntryUnavailabilityReason,
+        params.getBackendEntryPlaceRefusal,
         params.getBackendEntryPlacementAvailability,
         params.getCompatibleProfileBackendEntries,
         params.isBackendEntrySelectable,

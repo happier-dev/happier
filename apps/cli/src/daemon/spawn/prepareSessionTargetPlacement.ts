@@ -12,9 +12,10 @@ import { create as createTar } from 'tar';
 import type { ManagedSessionTarget, ManagedSessionTargetRequest } from '@/machines/managed/acquire';
 import { writeManagedChannelFile } from '@/machines/managed/channelFileDelivery';
 import { execWithManagedChannelEnvironment } from '@/machines/managed/channelEnvironmentDelivery';
-import { installAgentCliForTarget, planAgentCliInstallForRuntime, type AgentCliRuntimeDescriptor } from '@happier-dev/cli-common/agents';
+import { canAgentCliRunInSessionTarget, installAgentCliForTarget, planAgentCliInstallForRuntime, type AgentCliRuntimeDescriptor } from '@happier-dev/cli-common/agents';
 import { REMOTE_SHA256_FILE_FUNCTION, safeBashSingleQuote } from '@happier-dev/cli-common/ssh';
 import { readExecutablePlatform } from '@happier-dev/cli-common/process';
+import { readAgentSessionCapabilities } from '@/plugins/projection/registry/agentContributionDefinition';
 import type { ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/composition/executableTypes';
 import type { ProviderLaunchResourceScope } from '@/providers/lifecycle/resourceScope';
 import { SPAWN_SESSION_ERROR_CODES, type SpawnSessionResult } from '@/session/shared/spawnSessionContract';
@@ -395,6 +396,8 @@ export async function deliverSessionTargetLaunch(input: Readonly<{
     materializedRoot: string | null;
     requestAuthMaterializedRoot: string | null;
     agentCommand: string | null;
+    /** The Agent's own program when a script runtime starts it; otherwise `agentCommand` is that program. */
+    agentProgram?: string | null;
     /**
      * The Session's Agent in the spawn's leased runtime catalog: its declared auth entries (required when a home is
      * materialized) and its CLI descriptor (the install recipe when this Machine's CLI cannot run in the target).
@@ -434,11 +437,18 @@ export async function deliverSessionTargetLaunch(input: Readonly<{
     if (input.requestAuthMaterializedRoot) {
         throw refusal('connected_service_target_unsupported', 'This Agent credential is served on this Machine only and cannot reach a Session target');
     }
-    const { credentialEntries, runtime } = await readSessionTargetAgent(input.agent);
+    const { credentialEntries, runtime, sessionTarget } = await readSessionTargetAgent(input.agent);
     if (input.materializedRoot && !credentialEntries?.length) {
         throw refusal('connected_service_target_unsupported', 'This Agent does not declare which credential files a Session target needs');
     }
     if (!/^[A-Za-z0-9._-]+$/u.test(input.sessionKey)) throw refusal('invalid_request', 'Session target key is not a plain name');
+    const command = input.agentCommand;
+    const program = input.agentProgram ?? command;
+    const executable = program ? await readExecutablePlatform(program).catch(() => null) : null;
+    if (command && !await canAgentCliRunInSessionTarget({ sessionTarget, runtimeSpec: runtime, platform: input.target.platform.os,
+        isNativeProgram: async () => executable !== null && executable !== 'script' })) {
+        throw agentCliUnavailableInTarget(input.target.platform);
+    }
     const q = safeBashSingleQuote;
     const sessions = posix.join(input.target.home, '.happier', 'sessions');
     const base = posix.join(sessions, input.sessionKey);
@@ -450,20 +460,17 @@ export async function deliverSessionTargetLaunch(input: Readonly<{
     };
     const correlation = { sessionId: input.sessionId };
     const targetLifetime = input.target.lifetime ?? signal;
-    const command = input.agentCommand;
     const executables: Record<string, string> = {};
     const prepareRelease = async (operationSignal: AbortSignal) => {
         if (!command) return;
         operationSignal.throwIfAborted();
         const { platform } = input.target;
-        const executable = await readExecutablePlatform(command).catch(() => null);
-        operationSignal.throwIfAborted();
         const release = executable && executable !== 'script' && executable.os === platform.os && executable.arch === platform.arch
             ? await readOwnAgentCliRelease(command, runtime, platform.os)
             : await measureSessionLaunchPhase('guest_agent_cli_stage', correlation, () =>
                 stageAgentCliReleaseForTarget({ platform, runtime, install: input.agentCliInstall, signal: operationSignal }));
         if (!release) {
-            // Refuses an Agent that can never run there now, not after the Project files were copied.
+            // This Machine's program doesn't fit the target: refuse now, not after the Project files were copied.
             planAgentCliInstallInTarget({ platform, runtime });
             return;
         }
@@ -795,15 +802,21 @@ async function placeAgentCliRelease(input: Readonly<{
 export type SessionTargetAgentCatalog = Pick<ResolvedExecutablePluginRuntimeRegistry, 'contributes' | 'acquireAgentCatalogEntry'>;
 
 async function readSessionTargetAgent(agent: Readonly<{ id: string; catalog: SessionTargetAgentCatalog }> | null) {
-    if (!agent) return { credentialEntries: null, runtime: null };
+    if (!agent) return { credentialEntries: null, runtime: null, sessionTarget: undefined };
     const entry = agent.catalog.acquireAgentCatalogEntry
         ? await agent.catalog.acquireAgentCatalogEntry(agent.id)
         : agent.catalog.contributes.catalogEntriesById[agent.id];
     const sharing = await entry?.getConnectedServiceStateSharingDescriptor?.();
-    return { credentialEntries: sharing?.authIsolation?.secretEntries ?? null,
-        runtime: agent.catalog.contributes.agentDefinitionsById.get(agent.id)?.runtimeSpec ?? null };
+    const definition = agent.catalog.contributes.agentDefinitionsById.get(agent.id);
+    return { credentialEntries: sharing?.authIsolation?.secretEntries ?? null, runtime: definition?.runtimeSpec ?? null,
+        sessionTarget: readAgentSessionCapabilities(definition?.richDefinition?.definition)?.sessionTarget };
 }
 
+
+function agentCliUnavailableInTarget({ os, arch }: ManagedSessionTarget['platform']): Error {
+    return refusal('agent_cli_target_unavailable', `This Agent CLI cannot run in a ${os}-${arch} target: `
+        + 'this Machine\'s CLI cannot run in it and the Agent has no install recipe a target user can run');
+}
 
 /** The commands a target user can run to install this Agent there, or the refusal when it has none. */
 function planAgentCliInstallInTarget({ platform, runtime }: Readonly<{
@@ -812,8 +825,7 @@ function planAgentCliInstallInTarget({ platform, runtime }: Readonly<{
 }>) {
     const planned = runtime ? planAgentCliInstallForRuntime({ runtimeSpec: runtime, platform: platform.os }) : null;
     if (!runtime || !planned?.ok || planned.plan.installMode !== 'vendor_recipe' || planned.plan.requiresAdmin) {
-        throw refusal('agent_cli_target_unavailable', `This Agent CLI cannot run in a ${platform.os}-${platform.arch} target: `
-            + 'this Machine\'s CLI cannot run in it and the Agent has no install recipe a target user can run');
+        throw agentCliUnavailableInTarget(platform);
     }
     return { runtime, commands: planned.plan.commands };
 }

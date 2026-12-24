@@ -2287,6 +2287,16 @@ outside it; the App doesn't offer the choice there. After a
 daemon restart the runner marker identifies the local holder and relay socket,
 and the accepted recipe supplies the address again.
 
+An Agent that starts only on the computer it is installed on declares
+`capabilities.sessions.sessionTarget: 'unsupported'`. Without that line,
+`canAgentCliRunInSessionTarget` decides: a release or vendor recipe the target's
+user can install, or a native program on this Machine that can be copied. The
+start refuses with `agent_cli_target_unavailable` before it touches the sandbox
+or server folder, and the Machine's Agent inventory publishes the same answer as
+`runsInSessionTarget` so New Session can say it before Send. The inventory
+assumes a Linux target; whether a copied program fits the real target is checked
+at the start.
+
 This optional declaration is part of the unreleased 0.3 Session capability
 schema. A reader that understands the field treats omission as unsupported.
 An earlier strict reader requires matching Protocol and manifest builds to

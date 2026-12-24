@@ -9,6 +9,8 @@ export type AgentSessionStartBlockLine = Readonly<{
     text: string;
     /** The longer reason behind the short sentence (shown as the line's tooltip). */
     detail?: string;
+    /** The sentence names the place, so a phone wraps it rather than cutting that off. */
+    wrapText?: boolean;
     action?: SessionInstrumentStripLineAction;
     secondaryAction?: SessionInstrumentStripLineAction;
 }>;
@@ -16,7 +18,8 @@ export type AgentSessionStartBlockLine = Readonly<{
 /**
  * Why the chosen agent can't start on the chosen machine, said once on the composer's status line (lab
  * `agent-setup` ST "session start"). Not on the machine → Set up; signed out → a healthy connected
- * account's one-tap switch leads and Sign in is the second way forward. Null when the agent can start.
+ * account's one-tap switch leads and Sign in is the second way forward. An agent that can't run in the chosen
+ * place leads to another agent, since setting it up wouldn't help. Null when the agent can start.
  */
 export function resolveAgentSessionStartBlockLine(params: Readonly<{
     agent: MachineAgent | null;
@@ -26,7 +29,12 @@ export function resolveAgentSessionStartBlockLine(params: Readonly<{
     /** Omitted while the consumer's setup destination is unresolved; the action stays visible but disabled. */
     onSetUp?: (agent: MachineAgent) => void;
     connectedServicesRecoveryAction?: SessionInstrumentStripLineAction | null;
+    placeRefusal?: Readonly<{ text: string; onChooseAgent: () => void }> | null;
 }>): AgentSessionStartBlockLine | null {
+    if (params.placeRefusal) return { text: params.placeRefusal.text, wrapText: true, action: {
+        label: t('session.composerBanners.promptLink.chooseAgent'),
+        onPress: params.placeRefusal.onChooseAgent, testID: 'new-session-agent-blocker.action',
+    } };
     const block = resolveAgentSessionStartBlock(params.agent, params.startInstallsAgent);
     const agent = params.agent;
     if (!block || !agent) return null;

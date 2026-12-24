@@ -125,6 +125,7 @@ export type MachineAgent = Readonly<{
     definitionId?: string;
     managed?: boolean;
     fit?: MachineAgentInventoryItem['fit'];
+    runsInSessionTarget?: MachineAgentInventoryItem['runsInSessionTarget'];
     title: string;
     state: MachineAgentState;
     /** Inventory-owned last verified sign-in attention, retained through an unverified refresh.

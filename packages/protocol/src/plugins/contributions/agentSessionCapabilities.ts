@@ -93,6 +93,11 @@ export const PluginAgentSessionCapabilitiesV2Schema = lazyZodSchema(() => z.stri
    * `sessionStartup.resolveControllerWorkspaceToolPolicy`. Absence is unsupported.
    */
   controllerWorkspace: z.optional(z.literal(true)),
+  /**
+   * The Agent needs the computer that starts it and can't run in a sandbox or a server folder. Absence lets the
+   * Agent's CLI declaration, or the program found on that computer, decide.
+   */
+  sessionTarget: z.optional(z.literal('unsupported')),
   /** Native fork keeps the source workspace and cannot open in a separate allocation. */
   forkWorkspace: z.optional(z.literal('source')),
   compaction: z.optional(PluginAgentSessionCompactionCapabilityV2Schema),

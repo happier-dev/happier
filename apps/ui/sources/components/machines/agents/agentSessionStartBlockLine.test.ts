@@ -40,6 +40,18 @@ describe('resolveAgentSessionStartBlockLine', () => {
         expect(resolveAgentSessionStartBlockLine({ agent: { ...signedOutAgent, state: 'ready', signIn: { ...signedOutAgent.signIn, status: 'signedIn' } }, machineName: 'Devbox' })).toBeNull();
     });
 
+    it.each([['is not set up', notInstalledAgent], ['is ready', { ...signedOutAgent, state: 'ready' as const }]])(
+      'leads to another agent when the chosen one cannot run in the chosen place and %s', (_name, agent) => {
+        const choose = vi.fn();
+        const line = resolveAgentSessionStartBlockLine({ agent, machineName: 'Devbox', onSetUp: vi.fn(),
+            placeRefusal: { text: 'OpenCode can’t run in shop-dev', onChooseAgent: choose } });
+        expect(line?.text).toBe('OpenCode can’t run in shop-dev');
+        expect(line?.action?.label).toBe('session.composerBanners.promptLink.chooseAgent');
+        expect(line?.secondaryAction).toBeUndefined();
+        line?.action?.onPress();
+        expect(choose).toHaveBeenCalledOnce();
+    });
+
     it('keeps the sign-in action visible but disabled while its consumer has no resolved destination', () => {
         const line = resolveAgentSessionStartBlockLine({ agent: signedOutAgent, machineName: 'Devbox', onSetUp: undefined });
         expect(line?.action).toMatchObject({ testID: 'new-session-agent-blocker.action', disabled: true });

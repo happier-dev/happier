@@ -82,6 +82,38 @@ it('publishes zero membership changes for repeated native inventory observations
     }
 });
 
+it('says which Agents can run in a sandbox or a server folder, from their declaration or the program found here', async () => {
+    const fixture = await createProbeTempDir('happier-agent-inventory-session-target');
+    try {
+        vi.stubEnv('HAPPIER_HOME_DIR', fixture.dir);
+        vi.stubEnv('HOME', fixture.dir);
+        vi.stubEnv('USERPROFILE', fixture.dir);
+        vi.stubEnv('PATH', '');
+        const missing = join(fixture.dir, 'missing');
+        for (const name of ['CODEX', 'CLAUDE', 'KILO']) vi.stubEnv(`HAPPIER_${name}_PATH`, missing);
+        const read = async () => {
+            const { clis } = await detectCliSnapshotOnDaemonPath({ requestedCliNames: ['claude', 'codex', 'kilo'], includeVersion: false });
+            const agents = ['claude', 'codex', 'kilo'].map(agentId => ({ agentId, title: agentId }));
+            const items = projectMachineAgentsDetectResponse({ agents, response: { protocolVersion: 1, results: Object.fromEntries(agents.map(({ agentId }) =>
+                [`cli.${agentId}`, { ok: true, data: buildCliCapabilityData({ request: { id: `cli.${agentId}` }, entry: clis[agentId] }) }])) } }).items;
+            return Object.fromEntries(items.map(item => [item.agentId, item.runsInSessionTarget]));
+        };
+        expect(await read()).toEqual({ claude: true, codex: true, kilo: false });
+        const cliPath = join(fixture.dir, process.platform === 'win32' ? 'kilo.cmd' : 'kilo');
+        await writeExecutableScript(cliPath, process.platform === 'win32' ? '@echo off\r\necho 1.2.3\r\n' : '#!/bin/sh\necho 1.2.3\n');
+        vi.stubEnv('HAPPIER_KILO_PATH', cliPath);
+        expect((await read()).kilo).toBe(false);
+        // The same path now holds a native program, which could be copied there.
+        const elf = Buffer.alloc(64);
+        elf.set([0x7f, 0x45, 0x4c, 0x46, 2, 1]);
+        elf.writeUInt16LE(62, 18);
+        await writeFile(cliPath, elf);
+        expect((await read()).kilo).toBe(true);
+    } finally {
+        await fixture.cleanup();
+    }
+});
+
 describe('machine agent inventory on the daemon', () => {
     const runtimeFixtures: Array<Awaited<ReturnType<typeof createAdmittedPluginRuntimeFixture>>> = [];
     beforeAll(async () => {

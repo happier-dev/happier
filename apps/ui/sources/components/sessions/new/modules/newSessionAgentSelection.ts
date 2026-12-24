@@ -54,8 +54,10 @@ export function resolveAgentLaunchBlockedReasonForNewSession(params: Readonly<{
     }
     return params.selectedBackendEntry.capabilities?.session?.supported === false ? `${params.agentLabel} · ${t('common.unavailable')}`
         : params.requiresLocalAgent === false || params.selectedBackendEntry.kind === 'configuredBackend'
-            || resolveAgentSessionStartBlock(params.selectedCredentialMachineAgent ?? null, params.startInstallsAgent) === null ? null
-        : params.agentStartBlock?.text ?? `${params.agentLabel} · ${formatMachineAgentStatus(resolveMachineAgentStatus(
+            ? null
+        : params.agentStartBlock ? params.agentStartBlock.text
+        : resolveAgentSessionStartBlock(params.selectedCredentialMachineAgent ?? null, params.startInstallsAgent) === null ? null
+        : `${params.agentLabel} · ${formatMachineAgentStatus(resolveMachineAgentStatus(
             params.selectedCredentialMachineAgent ?? null, undefined, params.machineAgentsStatus, params.machineAgentsFailure,
         ))}`;
 }

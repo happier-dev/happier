@@ -178,6 +178,8 @@ export const OPENCODE_PLUGIN = definePlugin({
             cancel: true,
             configuration: true,
             workspaceWrites: 'deny',
+            // Its local web server is held by the process owner of the computer that starts it.
+            sessionTarget: 'unsupported',
             catalog: { active: ['skills'] },
             workStateSources: [{ id: 'opencode-todos', itemKinds: ['todo'] }],
           },

@@ -153,6 +153,12 @@ delivers every `AgentSessionOpenRequest.functionTools` entry and returns
 `functionToolsDelivered: true`. This optional native transport, currently used by
 Codex, queues Actions for the Voice UI. It does not determine Voice eligibility.
 
+Declare `capabilities.sessions.sessionTarget: 'unsupported'` when the Agent
+can't be started in a sandbox or in a folder on a server, for example because its
+program needs a runtime that only the person's own computer has. New Session then
+says so before Send and offers another Agent. Leave it out otherwise: Happier
+works it out from the Agent's install recipe and program (unreleased 0.3).
+
 ## Cloud destination declaration (unreleased 0.3)
 
 For an Agent with a vendor Cloud runtime, set `runtime.cloud: true` and put

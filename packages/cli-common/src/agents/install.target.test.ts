@@ -4,7 +4,7 @@ import { dirname, join } from 'node:path';
 
 import { afterEach, describe, expect, it } from 'vitest';
 
-import { installAgentCliForTarget } from './install.js';
+import { canAgentCliRunInSessionTarget, installAgentCliForTarget } from './install.js';
 import type { AgentCliRuntimeDescriptor } from './resolution.js';
 
 const roots: string[] = [];
@@ -17,6 +17,25 @@ function runtime(managedInstall: AgentCliRuntimeDescriptor['managedInstall'], ma
   return { id: 'fixture-rel', title: 'Fixture', binaryName: 'omp', knownUserBinDirSuffixes: null, sourcePreferenceDefault: 'system-first',
     manualInstallKind: manualInstallRecipes ? 'vendor_recipe' : null, manualInstallRecipes, acceptsJavaScriptFileOverride: false, managedInstall } as AgentCliRuntimeDescriptor;
 }
+
+describe('canAgentCliRunInSessionTarget (an Agent in a sandbox or a server folder)', () => {
+  const run = (cmd: string, requiresAdmin = false) => ({ linux: [{ cmd, args: [], requiresAdmin }] });
+  it.each([
+    ['its release', runtime({ kind: 'github_release_binary', githubRepo: 'example/omp', binaryName: 'omp' }), false, true],
+    ['its install recipe', runtime(null, run('sh')), false, true],
+    ['a recipe that needs an administrator', runtime(null, run('sudo', true)), false, false],
+    ['a package this Machine unpacks', runtime({ kind: 'managed_package', packageName: 'fixture', binSubpath: 'bin' } as never), false, false],
+    ['the native program found here', runtime({ kind: 'managed_package', packageName: 'fixture', binSubpath: 'bin' } as never), true, true],
+    ['no declared CLI', null, false, false],
+  ])('answers for %s', async (_name, runtimeSpec, native, expected) => {
+    expect(await canAgentCliRunInSessionTarget({ runtimeSpec, platform: 'linux', isNativeProgram: async () => native })).toBe(expected);
+  });
+
+  it('takes the declaration of an Agent that needs this Machine before its release or its program', async () => {
+    expect(await canAgentCliRunInSessionTarget({ sessionTarget: 'unsupported', platform: 'linux', isNativeProgram: async () => true,
+      runtimeSpec: runtime({ kind: 'github_release_binary', githubRepo: 'example/omp', binaryName: 'omp' }) })).toBe(false);
+  });
+});
 
 describe('installAgentCliForTarget (an Agent CLI release for another platform, staged on this Machine)', () => {
   it('updates a staged target when its stable release moves and reuses the same asset', async () => {

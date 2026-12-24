@@ -204,6 +204,7 @@ export function projectMachineAgent(input: Readonly<{
         ...(input.definitionId ? { definitionId: input.definitionId } : {}),
         ...(facts?.managed !== undefined ? { managed: facts.managed } : {}),
         ...(facts?.fit ? { fit: facts.fit } : {}),
+        ...(facts?.runsInSessionTarget !== undefined ? { runsInSessionTarget: facts.runsInSessionTarget } : {}),
         installed: settled ? settled.installed : input.installed ?? facts?.installed ?? false,
         version: settled ? settled.version ?? (settled.installed ? facts?.version ?? null : null) : facts?.version ?? null, latestVersion: facts?.latestVersion ?? null,
         update: facts?.update ?? null,

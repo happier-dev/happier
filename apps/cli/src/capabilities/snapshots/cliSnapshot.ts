@@ -1,3 +1,4 @@
+import { readAgentSessionCapabilities } from '@/plugins/projection/registry/agentContributionDefinition';
 import { readAgentCatalogSnapshot, readCurrentContributionRegistry } from '@/agent/catalog/snapshot';
 import { observeCurrentAgentSessionFactory, readCurrentCatalogHook, type AgentSessionFactorySource } from '@/agent/catalog/runtimeEntry';
 import type { AgentCliLaunchSpec } from '@/packagedRuntime/managedTools/agentCliLaunchSpec';
@@ -26,6 +27,7 @@ import {
     type AgentCliCommandResolutionOptions,
     type AgentCliSourcePolicy,
     agentCliPathRequiresJavaScriptRuntime,
+    canAgentCliRunInSessionTarget,
     resolveAgentCliJavaScriptRuntimeCommand,
     classifyAgentCliInstall,
     resolvePlatformFromNodePlatform,
@@ -36,6 +38,7 @@ import { hashStableJsonIdentity } from '@/utils/stableJsonIdentity';
 import {
     execFileWithDeadline,
     ExecFileTerminationError,
+    readExecutablePlatform,
     resolveWindowsCommandInvocation,
     resolveExecutableCommand,
     type ExecFileWithDeadlineOptions,
@@ -81,6 +84,7 @@ export interface DetectCliEntry {
     signIn?: MachineAgentInventoryItem['signIn'];
     cloudSupport?: MachineAgentInventoryItem['cloudSupport'];
     cloudPayerScope?: MachineAgentInventoryItem['cloudPayerScope'];
+    runsInSessionTarget?: MachineAgentInventoryItem['runsInSessionTarget'];
     platform?: MachineAgentInventoryItem['platform'];
     install?: MachineAgentInventoryItem['install'];
     dependencies?: MachineAgentInventoryItem['dependencies'];
@@ -539,6 +543,23 @@ async function resolveCliPathForName(
     } : null;
 }
 
+async function isNativeAgentProgram(path: string | undefined): Promise<boolean> {
+    const executable = path ? await readExecutablePlatform(path).catch(() => null) : null;
+    return executable !== null && executable !== 'script';
+}
+
+/** The start's own rule (`deliverSessionTargetLaunch`), so the App can say it before Send. */
+async function detectRunsInSessionTarget(name: DetectCliName, resolvedPath: string | undefined): Promise<Pick<DetectCliEntry, 'runsInSessionTarget'>> {
+    const agent = readCurrentContributionRegistry().agentDefinitionsById.get(name);
+    return agent?.runtimeSpec ? { runsInSessionTarget: await canAgentCliRunInSessionTarget({
+        sessionTarget: readAgentSessionCapabilities(agent.richDefinition?.definition)?.sessionTarget,
+        runtimeSpec: agent.runtimeSpec,
+        // Almost every target runs Linux; the start reads the real one.
+        platform: 'linux',
+        isNativeProgram: () => isNativeAgentProgram(resolvedPath),
+    }) } : {};
+}
+
 export async function detectAgentSetupFacts(name: DetectCliName, includeVersion: boolean, memberNotPrepared = false, environment: NodeJS.ProcessEnv = sessionProcessEnvironment()): Promise<Pick<MachineAgentInventoryItem, 'platform' | 'install' | 'dependencies' | 'signIn'>> {
     const registry = readCurrentContributionRegistry();
     const agent = registry.agentDefinitionsById.get(name);
@@ -648,6 +669,7 @@ export async function detectCliSnapshotOnDaemonPath(data: DetectCliRequest, fact
                 }),
                 detectAgentSetupFacts(name, includeVersion, false, resolutionEnvironment),
             ]);
+            const sessionTarget = await detectRunsInSessionTarget(name, resolved?.resolvedPath);
             if (!resolved) {
                 // A successful physical CLI probe is independent of native runtime admission;
                 // without either observation, absence is unknown rather than an uninstall.
@@ -657,7 +679,7 @@ export async function detectCliSnapshotOnDaemonPath(data: DetectCliRequest, fact
                     signIn: { ...setupFacts.signIn, required: factory.nativeAuthenticationRequired },
                     update: { supported: false, command: null },
                 } satisfies DetectCliEntry] as const;
-                const entry: DetectCliEntry = { available: false, installed: false, ...setupFacts, update: { supported: false, command: null } };
+                const entry: DetectCliEntry = { available: false, installed: false, ...setupFacts, ...sessionTarget, update: { supported: false, command: null } };
                 return [name, entry] as const;
             }
             const { resolvedPath, resolutionSource, readOnly } = resolved;
@@ -726,6 +748,7 @@ export async function detectCliSnapshotOnDaemonPath(data: DetectCliRequest, fact
                 // Optional version metadata cannot revoke that executable fact.
                 installed: true,
                 ...setupFacts,
+                ...sessionTarget,
                 signIn: {
                     status: signInStatus,
                     loginSupport: setupFacts.signIn.loginSupport,

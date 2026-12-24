@@ -42,6 +42,8 @@ type BuildNewSessionAgentPickerOptionsParams = Readonly<{
     getCompatibleProfileBackendEntries: (profile: AIBackendProfile) => readonly ResolvedBackendCatalogEntry[];
     isBackendEntrySelectable: (entry: ResolvedBackendCatalogEntry) => boolean;
     getBackendEntryUnavailabilityReason?: (entry: ResolvedBackendCatalogEntry) => NewSessionProfileAvailabilityReason | null;
+    /** Why this Agent can't run in the sandbox or server folder the draft points at. */
+    getBackendEntryPlaceRefusal?: (entry: ResolvedBackendCatalogEntry) => string | null;
     getBackendEntryPlacementAvailability?: ReturnType<typeof useNewSessionAvailabilityState>['getBackendEntryPlacementAvailability'];
     getEngineSelectionForTargetKey: (targetKey: string) => SessionAgentPickerSelection;
     selectBackendTarget: (entry: ResolvedBackendCatalogEntry) => void;
@@ -173,7 +175,7 @@ export function buildNewSessionAgentPickerOptions(
         profileMap: params.profileMap,
         resolvedBackendEntries: sessionCapableBackendEntries,
         getCompatibleProfileBackendEntries: params.getCompatibleProfileBackendEntries,
-        isBackendEntrySelectable: params.isBackendEntrySelectable,
+        isBackendEntrySelectable: entry => !params.getBackendEntryPlaceRefusal?.(entry) && params.isBackendEntrySelectable(entry),
     });
 
     const hasNonBuiltInBackend = sessionCapableBackendEntries.some((entry) => entry.kind !== 'builtInAgent');
@@ -237,6 +239,8 @@ export function buildNewSessionAgentPickerOptions(
                     cloudPreferred: placement?.preferred === 'cloud' && placement.provisional !== true,
                 }) : null;
                 if (group?.placementPending) return { disabled: true, ...group };
+                // The rail is one narrow line per Agent; the start line names the place.
+                if (params.getBackendEntryPlaceRefusal?.(entry)) return { disabled: true, muted: true, subtitle: t('machineAgents.cannotRunHere'), ...(group?.section ? { section: group.section } : {}) };
                 const setup = resolveMachineAgentSetupOption(params, entry);
                 if (setup) {
                     return presentMachineAgentSetupRow(setup, {
@@ -321,9 +325,9 @@ export function buildNewSessionAgentPickerOptions(
 }
 
 function resolveMachineAgentSetupOption(
-    params: Pick<BuildNewSessionAgentPickerOptionsParams, 'getBackendEntryMachineAgent' | 'renderMachineAgentSetup' | 'isBackendEntrySelectable'>,
+    params: Pick<BuildNewSessionAgentPickerOptionsParams, 'getBackendEntryMachineAgent' | 'getBackendEntryPlaceRefusal' | 'renderMachineAgentSetup' | 'isBackendEntrySelectable'>,
     entry: ResolvedBackendCatalogEntry,
 ): MachineAgentSetupRow | null {
-    if (!params.renderMachineAgentSetup || params.isBackendEntrySelectable(entry)) return null;
+    if (!params.renderMachineAgentSetup || params.isBackendEntrySelectable(entry) || params.getBackendEntryPlaceRefusal?.(entry)) return null;
     return resolveMachineAgentSetupRow(params.getBackendEntryMachineAgent?.(entry));
 }

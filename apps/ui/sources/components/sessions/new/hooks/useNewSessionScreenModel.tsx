@@ -79,6 +79,7 @@ import { useCurrentProjectedAgentCapabilities } from '@/agents/hooks/useCurrentP
 import { supportsAgentControllerWorkspace } from '@happier-dev/protocol/plugins/contributions/agentSessionCapabilities';
 import { useNewSessionPlacementMachines } from '@/components/sessions/new/hooks/screenModel/useNewSessionPlacementMachines';
 import { useRemoteWorkspacePlacementPresentation } from '@/components/sessions/new/placement/useRemoteWorkspacePlacementPresentation';
+import { describeAgentPlaceRefusal, resolveSessionTargetPlace } from '@/components/sessions/new/placement/sessionTargetPlace';
 import {
     useNewSessionEmbeddedHost,
     useNewSessionHostDemanded,
@@ -3518,71 +3519,6 @@ export function useNewSessionScreenModel(input?: Readonly<{
     }), [clearTeamCredentialModel, inheritedSourceNames, modelIsManagedDefault, modelSource, selectDraftTeamModel, selectedBackendTargetKey, selectedTeamCredentialModel,
         teamCredentialCatalog.resourceStatusByKey, teamCredentialCatalog.homeNameByTeamId, teamCredentialCatalog.condition,
         teamCredentialCatalog.displayNames, teamCredentialCatalog.resources, teamCredentialCatalog.teamNameById]);
-    const {
-        agentPickerOptions,
-        agentPickerSelectedOptionId,
-        handleAgentPickerSelect,
-        handleAgentClick,
-    } = useNewSessionAgentSelectionModelModeReconciliation({
-        agentType: agentPolicyType,
-        preflightModels,
-        preflightModelsTargetKey,
-        engineSelectionState: {
-            selectBackendTarget: entry => { void draftActions.setAgent({ kind: 'target', backendTarget: entry.backendTarget }); },
-            getEngineSelectionForTargetKey: engineSelectionState.getEngineSelectionForTargetKey,
-            selectEngineSelection: (entry, selection) => { void draftActions.setAgent({ kind: 'picker', backendTarget: entry.backendTarget, selection }); },
-        },
-        selectedProfileId,
-        profileMap,
-        resolvedBackendEntries,
-        machineAllowedAgentIds: machinePolicyLimits?.allowedAgents,
-        getCompatibleProfileBackendEntries,
-        isBackendEntrySelectable,
-        getBackendEntryUnavailabilityReason,
-        getBackendEntryPlacementAvailability,
-        selectedBackendEntry,
-        getBackendEntryMachineAgent,
-        selectedMachineName: selectedMachineSentenceName,
-        machineAgentsStatus: machineAgents.status,
-        machineStartsOnSend: selectedMachineStartsOnSend,
-        selectedBackendTargetKey,
-        setBackendTarget,
-        modelMode,
-        modelSelection,
-        modelSelectionV2,
-        modelIsManagedDefault,
-        canRetainModelSelection,
-        setModelMode,
-        acpSessionModeId,
-        setAcpSessionModeId,
-        sessionConfigOptionOverrides,
-        setSessionConfigOptionOverrides,
-        setEngineSelectionForBackendTarget,
-        selectedMachineId,
-        capabilityServerId,
-        projectionCurrent,
-        selectedPath,
-        favoriteModelSelections,
-        setFavoriteModelSelections,
-        favoriteBackendTargetKeys,
-        setFavoriteBackendTargetKeys,
-        initialAgentPickerView: readLastNewSessionAgentPickerView(accountSettingsScope),
-        onRememberAgentPickerView: setLastNewSessionAgentPickerView,
-        rememberEngineSelectionsEnabled: rememberEngineSelections,
-        rememberedEngineSelectionsByScope: lastEngineSelectionsByScope,
-        rememberedEngineSelectionServerId: capabilityServerId,
-        onRememberEngineSelection: rememberEngineSelection,
-        onExplicitBackendTargetSelection: clearBackendTargetRouteParamsAfterExplicitSelection,
-        refreshProbe: modelCatalogRefreshProbe ?? null,
-        modelMachineId: managedPresetId === null ? undefined : modelMachineId,
-        providerProjection: providerModelProjection,
-        selectedNativeSourceLabel: connectedServicesNativeSourceLabel,
-        teamModels,
-        selectedConnectedServices: cloudModelDescriptor ? connectedServicesBindingsPayload : modelCatalogConnectedServices,
-        selectedRuntimeDescriptor: cloudModelDescriptor,
-        experimentalConfirmation: confirmExperimentalProviderModel,
-    });
-
     const cloudAuthoringPlacement = React.useMemo(() => ({
         placement: sessionPlacement,
         ...(cloudSelection?.kind === 'resume'
@@ -3785,6 +3721,81 @@ export function useNewSessionScreenModel(input?: Readonly<{
         managedProjectPlacement,
         selectedMachineSentenceName,
     );
+    const proposedIsolationOutcome = useMachineIsolationProposedOutcome(isolationSnapshot,
+        isolationWorkKind, isolationOverride);
+    const startsOnTemporaryComputer = executionTarget?.kind === 'temporary_computer';
+    const sessionTargetPlace = React.useMemo(() => resolveSessionTargetPlace({
+        startsElsewhere: cloudSelected || Boolean(managedMachineSelection || managedPlacementPreset) || startsOnTemporaryComputer,
+        remoteWorkspace: remoteWorkspacePlacement.outcome, isolation: proposedIsolationOutcome,
+    }), [cloudSelected, managedMachineSelection, managedPlacementPreset, startsOnTemporaryComputer, remoteWorkspacePlacement.outcome, proposedIsolationOutcome]);
+    const getBackendEntryPlaceRefusal = React.useCallback((entry: ResolvedBackendCatalogEntry) =>
+        describeAgentPlaceRefusal(getBackendEntryMachineAgent(entry), sessionTargetPlace), [getBackendEntryMachineAgent, sessionTargetPlace]);
+    const {
+        agentPickerOptions,
+        agentPickerSelectedOptionId,
+        handleAgentPickerSelect,
+        handleAgentClick,
+    } = useNewSessionAgentSelectionModelModeReconciliation({
+        agentType: agentPolicyType,
+        preflightModels,
+        preflightModelsTargetKey,
+        engineSelectionState: {
+            selectBackendTarget: entry => { void draftActions.setAgent({ kind: 'target', backendTarget: entry.backendTarget }); },
+            getEngineSelectionForTargetKey: engineSelectionState.getEngineSelectionForTargetKey,
+            selectEngineSelection: (entry, selection) => { void draftActions.setAgent({ kind: 'picker', backendTarget: entry.backendTarget, selection }); },
+        },
+        selectedProfileId,
+        profileMap,
+        resolvedBackendEntries,
+        machineAllowedAgentIds: machinePolicyLimits?.allowedAgents,
+        getCompatibleProfileBackendEntries,
+        isBackendEntrySelectable,
+        getBackendEntryUnavailabilityReason,
+        getBackendEntryPlaceRefusal,
+        getBackendEntryPlacementAvailability,
+        selectedBackendEntry,
+        getBackendEntryMachineAgent,
+        selectedMachineName: selectedMachineSentenceName,
+        machineAgentsStatus: machineAgents.status,
+        machineStartsOnSend: selectedMachineStartsOnSend,
+        selectedBackendTargetKey,
+        setBackendTarget,
+        modelMode,
+        modelSelection,
+        modelSelectionV2,
+        modelIsManagedDefault,
+        canRetainModelSelection,
+        setModelMode,
+        acpSessionModeId,
+        setAcpSessionModeId,
+        sessionConfigOptionOverrides,
+        setSessionConfigOptionOverrides,
+        setEngineSelectionForBackendTarget,
+        selectedMachineId,
+        capabilityServerId,
+        projectionCurrent,
+        selectedPath,
+        favoriteModelSelections,
+        setFavoriteModelSelections,
+        favoriteBackendTargetKeys,
+        setFavoriteBackendTargetKeys,
+        initialAgentPickerView: readLastNewSessionAgentPickerView(accountSettingsScope),
+        onRememberAgentPickerView: setLastNewSessionAgentPickerView,
+        rememberEngineSelectionsEnabled: rememberEngineSelections,
+        rememberedEngineSelectionsByScope: lastEngineSelectionsByScope,
+        rememberedEngineSelectionServerId: capabilityServerId,
+        onRememberEngineSelection: rememberEngineSelection,
+        onExplicitBackendTargetSelection: clearBackendTargetRouteParamsAfterExplicitSelection,
+        refreshProbe: modelCatalogRefreshProbe ?? null,
+        modelMachineId: managedPresetId === null ? undefined : modelMachineId,
+        providerProjection: providerModelProjection,
+        selectedNativeSourceLabel: connectedServicesNativeSourceLabel,
+        teamModels,
+        selectedConnectedServices: cloudModelDescriptor ? connectedServicesBindingsPayload : modelCatalogConnectedServices,
+        selectedRuntimeDescriptor: cloudModelDescriptor,
+        experimentalConfirmation: confirmExperimentalProviderModel,
+    });
+
     const cloudCode: CloudCodePickerProps | undefined = managedMachineSelection || managedPlacementPreset
         || selectedMachine?.managedMachineRef || executionTarget?.kind === 'temporary_computer'
         ? {
@@ -5103,12 +5114,18 @@ export function useNewSessionScreenModel(input?: Readonly<{
     const composerMachineName = selectedMachineSentenceName ?? getMachineSentenceName(selectedMachine);
     const startInstallsAgent = useStartInstallsAgent({ agent: requiresLocalAgent ? selectedCredentialMachineAgent ?? null : null,
         machine: selectedMachine ?? null, serverId: targetServerId, accountId: temporaryComputerTargetScope?.accountId ?? null });
+    const requestComposerPicker = React.useCallback((kind: 'model' | 'folder') => {
+        setComposerPickerRequest({ kind, key: randomUUID() });
+    }, []);
+    const agentPlaceRefusal = describeAgentPlaceRefusal(selectedCredentialMachineAgent, sessionTargetPlace);
     const agentStartBlock = React.useMemo(() => requiresLocalAgent && selectedMachineId ? resolveAgentSessionStartBlockLine({
         agent: selectedCredentialMachineAgent ?? null, startInstallsAgent,
         machineName: composerMachineName,
         onSetUp: targetServerId === null ? undefined : (agent) => showAgentSetupSheet({ agent, serverId: targetServerId, machineId: selectedMachineId, machineName: composerMachineName }),
         connectedServicesRecoveryAction,
-    }) : null, [requiresLocalAgent, selectedMachineId, selectedCredentialMachineAgent, startInstallsAgent, composerMachineName, targetServerId, connectedServicesRecoveryAction]);
+        placeRefusal: agentPlaceRefusal ? { text: agentPlaceRefusal, onChooseAgent: () => requestComposerPicker('model') } : null,
+    }) : null, [requiresLocalAgent, selectedMachineId, selectedCredentialMachineAgent, startInstallsAgent, composerMachineName, targetServerId, connectedServicesRecoveryAction,
+        agentPlaceRefusal, requestComposerPicker]);
     const agentLaunchBlockedReason = resolveAgentLaunchBlockedReasonForNewSession({
         backendTarget, selectedBackendEntry, projectionPhase: daemonMergedProjection.phase,
         acpCatalog: acpCatalog?.catalog ?? null, agentLabel, selectedCredentialMachineAgent,
@@ -5351,9 +5368,6 @@ export function useNewSessionScreenModel(input?: Readonly<{
     React.useEffect(() => {
         if (routeParams.openMachinePicker === '1') setComposerPickerRequest({ kind: 'machine', key: draftId });
     }, [draftId, routeParams.openMachinePicker]);
-    const requestComposerPicker = React.useCallback((kind: 'model' | 'folder') => {
-        setComposerPickerRequest({ kind, key: randomUUID() });
-    }, []);
     const teamModelBlockLine = buildNewSessionTeamModelBlockLine(teamCredentialModelRequirement, agentLabel, () => requestComposerPicker('model'));
     const credentialDefaultsBlockLine = !poolMaySupplyLaunchRoute && connectedAccountDefaultsStatus === 'unavailable'
         ? discoveredConnectedAccountDefaultsBlockLine : null;
@@ -5383,8 +5397,6 @@ export function useNewSessionScreenModel(input?: Readonly<{
     // launch's blocker or progress, on the status line above the card where a session states its status.
     // With nothing to report the line is empty: a docked draft's kind is said by its title (a Bot's name line)
     // or by nothing, never by a status label (owner 2026-12-15).
-    const proposedIsolationOutcome = useMachineIsolationProposedOutcome(isolationSnapshot,
-        isolationWorkKind, isolationOverride);
     const crewFolderNotice = crewHomeFolderNotice({ crew: previewCrew, path: directoryKind === 'path' ? selectedPath : '',
         homeDir: displayedMachineHomeDir, picked: authoredDirectoryIntent !== null });
     const homeCloudConsentNotice = (() => {

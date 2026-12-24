@@ -221,6 +221,25 @@ export function planAgentCliInstallForRuntime(params: Readonly<{
 }
 
 /**
+ * Whether an Agent can be started in a Session target (a sandbox or a server folder) from this Machine. The Agent's
+ * own declaration answers first, then a way to install it there: a release for the target, or a vendor recipe its
+ * user can run. Otherwise only the native program this Machine starts can be copied. Whether that program fits the
+ * target's platform is known when the start reads the target.
+ */
+export async function canAgentCliRunInSessionTarget(params: Readonly<{
+  sessionTarget?: 'unsupported';
+  runtimeSpec: AgentCliRuntimeDescriptor | null;
+  platform: AgentCliInstallPlatform;
+  isNativeProgram: () => Promise<boolean>;
+}>): Promise<boolean> {
+  if (params.sessionTarget === 'unsupported') return false;
+  const planned = params.runtimeSpec ? planAgentCliInstallForRuntime({ runtimeSpec: params.runtimeSpec, platform: params.platform }) : null;
+  if (planned?.ok && (planned.plan.installMode === 'github_release_binary'
+    || planned.plan.installMode === 'vendor_recipe' && !planned.plan.requiresAdmin)) return true;
+  return await params.isNativeProgram();
+}
+
+/**
  * Bundled-recipe convenience wrapper.
  *
  * The generated CLI runtime table covers bundled Agents only. An externally

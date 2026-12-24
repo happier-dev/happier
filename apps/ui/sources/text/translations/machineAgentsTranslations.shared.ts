@@ -122,6 +122,9 @@ export type MachineAgentsTranslation = Readonly<{
 
     blockNotInstalled: (params: Readonly<{ agent: string; machine: string }>) => string;
     blockNotInstalledShort: (params: Readonly<{ agent: string }>) => string;
+    cannotRunInPlace: (params: Readonly<{ agent: string; place: string }>) => string;
+    cannotRunInSandbox: (params: Readonly<{ agent: string }>) => string;
+    cannotRunHere: string;
     blockSetUpToStart: string;
     blockSignedOut: (params: Readonly<{ agent: string; machine: string }>) => string;
     blockSignedOutShort: (params: Readonly<{ agent: string }>) => string;
@@ -266,6 +269,9 @@ export const en: MachineAgentsTranslation = {
 
     blockNotInstalled: ({ agent, machine }) => `${agent} isn’t on ${machine} yet.`,
     blockNotInstalledShort: ({ agent }) => `${agent} isn’t set up.`,
+    cannotRunInPlace: ({ agent, place }) => `${agent} can’t run in ${place}`,
+    cannotRunInSandbox: ({ agent }) => `${agent} can’t run in a sandbox`,
+    cannotRunHere: 'Can’t run here',
     blockSetUpToStart: 'Set it up to start.',
     blockSignedOut: ({ agent, machine }) => `${agent} needs sign-in on ${machine}.`,
     blockSignedOutShort: ({ agent }) => `${agent} needs sign-in.`,

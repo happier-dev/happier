@@ -22,6 +22,7 @@ export function buildCliCapabilityData(opts: {
             ...(opts.agentInstallExecutionScope ? { executionScope: opts.agentInstallExecutionScope } : {}),
         } } : {}),
         ...(entry.dependencies ? { dependencies: entry.dependencies } : {}),
+        ...(entry.runsInSessionTarget !== undefined ? { runsInSessionTarget: entry.runsInSessionTarget } : {}),
         ...(entry.signIn ? { signIn: entry.signIn } : {}),
         ...(opts.request.params?.sessionSource === 'cloud' && entry.cloudSupport ? { cloudSupport: entry.cloudSupport } : {}),
         ...(opts.request.params?.sessionSource === 'cloud' && entry.cloudPayerScope ? { cloudPayerScope: entry.cloudPayerScope } : {}),

@@ -23,6 +23,7 @@ export {
   resolveAgentCliNpmPackageName,
 } from './update.js';
 export {
+  canAgentCliRunInSessionTarget,
   planAgentCliInstall,
   planAgentCliInstallForRuntime,
   resolvePlatformFromNodePlatform,
