@@ -156,6 +156,7 @@ describe("registerKeyChallengeAuthRoute (lazy auth init) (integration)", () => {
         await app.ready();
 
         const kp = tweetnacl.sign.keyPair();
+        const contentKey = tweetnacl.box.keyPair();
         const challenge = crypto.randomBytes(32);
         const signature = tweetnacl.sign.detached(challenge, kp.secretKey);
 
@@ -166,6 +167,8 @@ describe("registerKeyChallengeAuthRoute (lazy auth init) (integration)", () => {
                 publicKey: privacyKit.encodeBase64(new Uint8Array(kp.publicKey)),
                 challenge: privacyKit.encodeBase64(new Uint8Array(challenge)),
                 signature: privacyKit.encodeBase64(new Uint8Array(signature)),
+                contentPublicKey: privacyKit.encodeBase64(ownedBytes(contentKey.publicKey)),
+                contentPublicKeySig: privacyKit.encodeBase64(ownedBytes(createContentKeyBinding(kp.secretKey, contentKey.publicKey))),
             },
         });
 
@@ -329,7 +332,7 @@ describe("registerKeyChallengeAuthRoute (lazy auth init) (integration)", () => {
         }
     });
 
-    it("preserves absent-Account provisioning but rejects a later inconsistent E2EE login without touching updatedAt", async () => {
+    it("creates no encrypted Account without its content key and refuses an existing one that lacks it without touching updatedAt", async () => {
         const app = createTestApp();
         registerKeyChallengeAuthRoute(app);
         await app.ready();
@@ -350,14 +353,14 @@ describe("registerKeyChallengeAuthRoute (lazy auth init) (integration)", () => {
                 signature: privacyKit.encodeBase64(new Uint8Array(signature1)),
             },
         });
-        expect(res1.statusCode).toBe(200);
+        expect(res1.statusCode).toBe(400);
+        expect(res1.json()).toEqual({ error: "content_public_key_required" });
+        expect(await db.account.findUnique({ where: { publicKey: publicKeyHex } })).toBeNull();
 
-        const afterFirst = await db.account.findUnique({
-            where: { publicKey: publicKeyHex },
-            select: { id: true, updatedAt: true },
+        const existing = await db.account.create({
+            data: { publicKey: publicKeyHex, encryptionMode: "e2ee" },
+            select: { updatedAt: true },
         });
-        expect(afterFirst?.id).toBeTruthy();
-        expect(afterFirst?.updatedAt).toBeInstanceOf(Date);
 
         await new Promise((resolve) => setTimeout(resolve, 25));
 
@@ -383,7 +386,7 @@ describe("registerKeyChallengeAuthRoute (lazy auth init) (integration)", () => {
             select: { updatedAt: true },
         });
         expect(afterSecond?.updatedAt).toBeInstanceOf(Date);
-        expect(afterSecond!.updatedAt.getTime()).toBe(afterFirst!.updatedAt.getTime());
+        expect(afterSecond!.updatedAt.getTime()).toBe(existing.updatedAt.getTime());
 
         await app.close();
         harness.resetEnv();
@@ -450,7 +453,7 @@ describe("registerKeyChallengeAuthRoute (lazy auth init) (integration)", () => {
         harness.resetEnv();
     });
 
-    it("fills a missing signature for the exact same content key after validating proof", async () => {
+    it("signs a Plain Account in without adopting the content key an older client also sends", async () => {
         const app = createTestApp();
         registerKeyChallengeAuthRoute(app);
         await app.ready();
@@ -492,7 +495,7 @@ describe("registerKeyChallengeAuthRoute (lazy auth init) (integration)", () => {
             select: { contentPublicKey: true, contentPublicKeySig: true },
         })).resolves.toEqual({
             contentPublicKey: new Uint8Array(contentKey.publicKey),
-            contentPublicKeySig: new Uint8Array(contentSignature),
+            contentPublicKeySig: null,
         });
 
         await app.close();
@@ -721,7 +724,7 @@ describe("registerKeyChallengeAuthRoute (lazy auth init) (integration)", () => {
                 contentPublicKeySig:
                     new Uint8Array(contentSignature),
             },
-            select: { id: true, updatedAt: true },
+            select: { id: true },
         });
         const challenge = crypto.randomBytes(32);
         const signature = tweetnacl.sign.detached(
@@ -757,14 +760,12 @@ describe("registerKeyChallengeAuthRoute (lazy auth init) (integration)", () => {
             select: {
                 contentPublicKey: true,
                 contentPublicKeySig: true,
-                updatedAt: true,
             },
         })).resolves.toEqual({
             contentPublicKey:
                 new Uint8Array(contentKey.publicKey),
             contentPublicKeySig:
                 new Uint8Array(contentSignature),
-            updatedAt: account.updatedAt,
         });
 
         await app.close();
@@ -798,7 +799,7 @@ describe("registerKeyChallengeAuthRoute (lazy auth init) (integration)", () => {
         });
 
         expect(response.statusCode).toBe(401);
-        expect(response.json()).toEqual({ error: "Invalid token" });
+        expect(response.json()).toEqual({ error: "Invalid signature" });
         await expect(db.account.findUnique({
             where: { publicKey: publicKeyHex },
         })).resolves.toBeNull();
@@ -807,7 +808,7 @@ describe("registerKeyChallengeAuthRoute (lazy auth init) (integration)", () => {
         harness.resetEnv();
     });
 
-    it("logs into only the exact committed E2EE Account without mutating it", async () => {
+    it("logs into only the exact committed E2EE Account without changing its keys or mode", async () => {
         const app = createTestApp();
         registerKeyChallengeAuthRoute(app);
         await app.ready();
@@ -831,7 +832,6 @@ describe("registerKeyChallengeAuthRoute (lazy auth init) (integration)", () => {
             },
             select: {
                 id: true,
-                updatedAt: true,
                 publicKey: true,
                 encryptionMode: true,
                 contentPublicKey: true,
@@ -859,14 +859,12 @@ describe("registerKeyChallengeAuthRoute (lazy auth init) (integration)", () => {
         await expect(db.account.findUniqueOrThrow({
             where: { id: account.id },
             select: {
-                updatedAt: true,
                 publicKey: true,
                 encryptionMode: true,
                 contentPublicKey: true,
                 contentPublicKeySig: true,
             },
         })).resolves.toEqual({
-            updatedAt: account.updatedAt,
             publicKey: account.publicKey,
             encryptionMode: account.encryptionMode,
             contentPublicKey: account.contentPublicKey,
@@ -1039,6 +1037,7 @@ describe("registerKeyChallengeAuthRoute (lazy auth init) (integration)", () => {
                 wrongSigning.secretKey,
                 wrongSigningContentKey.publicKey,
             );
+        // A wrong Account or signing key gets the answer of a failed proof. Only the proven key learns that the content key is wrong.
         const requests = [
             createExpectedAccountLoginPayload({
                 signing,
@@ -1073,7 +1072,7 @@ describe("registerKeyChallengeAuthRoute (lazy auth init) (integration)", () => {
             },
         ];
 
-        for (const payload of requests) {
+        for (const [index, payload] of requests.entries()) {
             const response = await app.inject({
                 method: "POST",
                 url: "/v1/auth",
@@ -1081,7 +1080,7 @@ describe("registerKeyChallengeAuthRoute (lazy auth init) (integration)", () => {
             });
             expect(response.statusCode).toBe(401);
             expect(response.json()).toEqual({
-                error: "Invalid token",
+                error: index === 0 || index === 2 ? "Invalid signature" : "Invalid token",
             });
         }
 

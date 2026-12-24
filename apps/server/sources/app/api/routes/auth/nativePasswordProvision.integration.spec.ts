@@ -1,6 +1,6 @@
 import Fastify from "fastify";
 import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from "fastify-type-provider-zod";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { issueNativeAuthOneTimeOperationInTx, readNativeAuthOneTimeOperation } from "@/app/auth/email/nativeAuthOneTimeOperations";
 import { db } from "@/storage/db";
@@ -51,7 +51,11 @@ describe("native fresh Account admission through the registered method", () => {
         harness.resetEnv();
         await db.homeGovernancePolicy.deleteMany();
         await db.team.deleteMany();
-        await db.account.deleteMany();
+        // A committed sign-in writes its Inbox notice after the response; the notice keeps its Account.
+        await vi.waitFor(async () => {
+            await db.artifact.deleteMany();
+            await db.account.deleteMany();
+        });
         await db.repeatKey.deleteMany();
     });
     afterAll(async () => { if (harness) await harness.close(); });
