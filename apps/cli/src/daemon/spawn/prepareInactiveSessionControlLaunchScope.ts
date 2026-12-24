@@ -1,5 +1,6 @@
 import { isPluginError, PluginError } from '@happier-dev/cli-common/plugins/errors';
 import { createMemberAgentCliLaunchContext } from '@/plugins/runtime/exec/system/tools/agentCliBinding';
+import { readLaunchValuesPresetIdV1 } from '@happier-dev/protocol/profiles/secretReferenceOverlayV1';
 import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/sessions/creation/spawnSessionErrorCode';
 import { readSessionStartupFailurePreview } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { resolveAgentDisplayTitle } from '@/agent/catalog/agentDisplayTitle';
@@ -100,7 +101,9 @@ export async function prepareInactiveSessionControlLaunchScope(
     const allowNativeAccountCredentials = allowsNativeAccountCredentials(options, {
       token: admission.credentials.token, storedSession: adapterParams.rawSession });
     const admittedRecipe = options.sessionCreationCorrespondence?.recipe;
-    const profiles = options.profileId && !readBuiltInSessionPreset(options.profileId)
+    const valuesPresetId = readLaunchValuesPresetIdV1({
+      admittedPreset: admittedRecipe?.admittedPresetSecretBindingsV1, profileId: options.profileId });
+    const profiles = valuesPresetId && !readBuiltInSessionPreset(valuesPresetId)
       ? await (admission.readAccountLaunchProfiles?.() ?? readAccountLaunchProfiles(admission.readAccountSettingsSnapshot()?.settings, admission.credentials))
       : undefined;
     await assertCurrent();

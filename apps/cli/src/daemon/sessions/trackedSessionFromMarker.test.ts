@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
 
+import { buildSessionCreationCorrespondence } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
+import { deriveSessionCreationTagV1 } from '@happier-dev/protocol';
+
 import { buildTrackedSessionFromMarker, readTrackedSessionMaterializedStateObservationBinding } from './trackedSessionFromMarker';
 import type { DaemonSessionMarker } from '../sessionRegistry';
 import type { TrackedSession } from '../types';
@@ -31,6 +34,20 @@ describe('buildTrackedSessionFromMarker', () => {
       environment: {},
       providerBindingActive: false,
     });
+  });
+
+  it.each([undefined, 'lead-preset'])('keeps a running Session on the Preset of its Crew row (lead\'s Preset: %s)', profileId => {
+    const sessionCreationCorrespondenceV1 = buildSessionCreationCorrespondence({
+      identity: { sessionCreationTag: deriveSessionCreationTagV1({ callerCreationNamespace: 'user', creationKey: 'member' }) },
+      recipe: { execution: { machineId: 'machine', directory: { kind: 'path', path: '/tmp/project' } }, organization: { folderId: null, tagIds: [] },
+        agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } }, ...(profileId ? { profileId } : {}),
+        admittedPresetSecretBindingsV1: { presetId: 'row-preset', requirements: [], bindings: {} } } });
+    expect(buildTrackedSessionFromMarker({
+      marker: { trackingKey: legacyPidSessionTrackingKey(123), pid: 123, happySessionId: 'member', happyHomeDir: '/tmp/happier', createdAt: 1, updatedAt: 1,
+        startedBy: 'daemon', cwd: '/tmp/project', agentRuntimeDaemonServiceAuthorityFilePath: '/tmp/happier/authority.json',
+        metadata: { sessionCreationCorrespondenceV1 } },
+      startedByFallback: 'reattached', reattachedFromDiskMarker: true, spawnOptions: { directory: '/tmp/project', ...(profileId ? { profileId } : {}) },
+    }).runnerAgentInvocationContext?.profileId).toBe('row-preset');
   });
 
   it('reads captured observation custody only from one exact, unretired tracked Session', () => {

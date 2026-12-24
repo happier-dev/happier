@@ -105,13 +105,18 @@ async function reopen(host: ScopedReopenHost, stopped: StoppedScopedSession, rea
 
   const { existingSessionId: _existing, spawnNonce: _nonce, resume: _resume, ...restored } = buildSpawnSessionOptionsFromRespawnDescriptorV1(
     respawn, host.deviceLocalSecretStorage ? { deviceLocalSecretStorage: host.deviceLocalSecretStorage } : {});
+  // The kept start values hold the Preset this Session started on. One the start didn't name itself was its Crew row's.
+  const keptPresetId = requester.startValues?.launchProfile?.id;
   const options: SpawnSessionOptions = {
     ...restored, ...requester.picks,
     ...(conversationId ? { resume: conversationId } : {}),
     spawnNonce: `scoped-reopen:${sessionId}:${request.requestId}:${request.requestedAt}`,
     approvedNewDirectoryCreation: false,
     scopedSessionReopen: { sessionId, waitingMessageId: request.requestId, requester },
-    spawnActionContext: { externalActionExecutionAuthorization: authorization },
+    spawnActionContext: { externalActionExecutionAuthorization: authorization,
+      // Its secrets come back through the picks and grants of this Session.
+      ...(keptPresetId && keptPresetId !== restored.profileId
+        ? { admittedPresetSecretBindingsV1: { presetId: keptPresetId, requirements: [], bindings: {} } } : {}) },
   };
   let outcome = classifyPendingActivationSpawnResult(await host.spawnSession(options), sessionId);
   if (outcome.status === 'not-needed' && outcome.reason === 'spawn-retryable' && await host.retryAfterEndpointPublication) {

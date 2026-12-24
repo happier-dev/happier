@@ -324,13 +324,17 @@ describe('Machine reach through existing Session Action targets', () => {
       const starts: unknown[] = [];
       const presetId = 'b7f7a7c2-6a0c-4f3e-9d86-2f1f3a3a1c55';
       const preset = { v: SESSION_PRESET_BODY_VERSION, id: presetId, name: 'Release checks', createdAt: 1, updatedAt: 1,
-        defaultPermissionModeByTargetKey: { [targetKey]: 'read-only' } };
+        defaultPermissionModeByTargetKey: { [targetKey]: 'read-only' },
+        envVarRequirements: [{ name: 'RELEASE_TOKEN', kind: 'secret', required: true }, { name: 'MACHINE_TOKEN', kind: 'secret', required: true }],
+        secretBindings: { RELEASE_TOKEN: 'release-token-secret' } };
       let saved: unknown = preset;
-      // The person's saved Presets and the Run host are the boundaries.
+      const asked: unknown[] = [];
+      // The person's saved Presets, their approvals and the Run host are the boundaries.
       const executor = createActionExecutor({
         profileActionExecute: async request => ({ ok: true, result: request.actionId === 'launch_profiles.read' && saved
           ? { status: 'present', location: { kind: 'builtin' }, profile: AiLaunchProfileV1Schema.parse(saved) }
           : { status: 'invalid', reason: 'profile-not-found', id: presetId } }),
+        approvalsCreate: async ({ request }) => { asked.push(request.actionArgs); return { artifactId: 'ask' }; },
         executionRunCheckProtocolV2: async () => ({ ok: true }),
         executionRunStart: async (_sessionId, request) => {
           starts.push(request);
@@ -339,10 +343,11 @@ describe('Machine reach through existing Session Action targets', () => {
       });
       const { agentStartContext } = agent;
       if (!agentStartContext) throw new Error('Expected the Agent caller fixture');
-      const start = async (rowId: string, explicitPermission = false) => await executor.execute(actionId, { sessionId: source, crewRowId: rowId, instructions: 'Check the release',
+      const start = async (rowId: string, explicitPermission = false, input: Readonly<Record<string, unknown>> = {}, context: Partial<ActionExecutorContext> = {}) => await executor.execute(actionId, { sessionId: source, crewRowId: rowId, instructions: 'Check the release',
         ...(explicitPermission ? { permissionMode: 'read_only' } : {}),
         ...(actionId === 'execution.run.start' ? { intent: 'delegate', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response' } : {}),
-      }, { ...agent, agentStartContext: { ...agentStartContext, availableAgentTargetKeys: [targetKey],
+        ...input,
+      }, { ...agent, ...context, agentStartContext: { ...agentStartContext, availableAgentTargetKeys: [targetKey],
         baseline: { ...agentStartContext.baseline, configuration: {
           agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } } },
         crew: { source: { kind: 'session_edit', sessionId: source }, rows: [
@@ -355,7 +360,35 @@ describe('Machine reach through existing Session Action targets', () => {
       starts.length = 0;
       const started = await start('check');
       expect(started, JSON.stringify(started)).toMatchObject({ ok: true });
-      expect(starts).toEqual([expect.objectContaining({ permissionMode: 'read_only' })]);
+      // The person's secret travels by reference; only the launch can tell whether the Machine has the other one.
+      expect(starts).toEqual([expect.objectContaining({ permissionMode: 'read_only', requiredMachineSecretNames: ['MACHINE_TOKEN'],
+        secretReferenceOverlay: { v: 1, bindings: { RELEASE_TOKEN: { ref: 'release-token-secret' } } } })]);
+
+      // Whoever's turn it is, the row lets them do what naming its Preset does, and no more.
+      for (const [turn, cause] of [['the owner', { requester: { serverId: 'home', accountId: 'owner' } }],
+        ['a guest who can edit', { requester: { serverId: 'home', accountId: 'guest' } }],
+        ['an outside chat', { requester: null }], ['a follow set by somebody else', { requester: null, fromAnotherPerson: true }]] as const) {
+        for (const secretReferenceOverlay of [undefined, { v: 1, bindings: { RELEASE_TOKEN: { ref: 'release-token-secret' } } }]) {
+          const outcome = async (choice: Readonly<Record<string, unknown>>) => {
+            starts.length = 0;
+            asked.length = 0;
+            const result = await start('check', false, { ...choice, ...(secretReferenceOverlay ? { secretReferenceOverlay } : {}) }, { runtimeAccountId: 'owner',
+              actionRequestAttributionV1: { requestRef: 'message', persona: { serverId: 'home', sessionId: source }, origin: null, ...cause } });
+            const secretsOf = (requests: readonly unknown[]) => requests.map(request => (request as { secretReferenceOverlay?: unknown }).secretReferenceOverlay);
+            return { ok: result.ok, errorCode: result.ok ? undefined : result.errorCode, started: secretsOf(starts), asked: secretsOf(asked) };
+          };
+          const named = await outcome({ crewRowId: undefined, ...(actionId === 'execution.run.start'
+            ? { presetId, backendTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } }
+            : { launchProfileId: presetId, backendTargetKeys: [targetKey] }) });
+          expect(await outcome({}), turn).toEqual(named);
+          if (turn === 'the owner' || !secretReferenceOverlay) expect(named.started.length + named.asked.length, turn).toBe(1);
+          // Another person never adds one of the owner's secrets themselves.
+          if (secretReferenceOverlay && turn !== 'the owner' && turn !== 'an outside chat') {
+            expect(named, turn).toEqual({ ok: false, errorCode: 'permission_denied', started: [], asked: [] });
+          }
+        }
+      }
+      starts.splice(0, starts.length, undefined);
 
       for (const changed of [{ ...preset, startsAs: { kind: 'role', roleId: 'builder' } }, { ...preset, enabled: false }, null]) {
         saved = changed;

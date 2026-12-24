@@ -412,7 +412,7 @@ export async function openCrewRunStartV1(
         && model === undefined && credentials === undefined && !hasAuthoredModel && !authoredCredentials;
     const config = fields.configuration && input.sessionConfigOptionOverrides === undefined && input.configOptions === undefined
         ? buildSessionConfigOptionOverridesFromServerStart(fields.configuration) : undefined;
-    return { ok: true as const, startedCrewRow: opened.startedCrewRow, machineId,
+    return { ok: true as const, startedCrewRow: opened.startedCrewRow, machineId, rowPreset: opened.rowPreset,
         role: opened.role, input: {
         ...request, sessionId,
         roleId: opened.role?.roleId,
@@ -431,13 +431,16 @@ export async function openCrewRunStartV1(
     } };
 }
 
-export function captureRowPresetSecretBindingsV1(preset: AiLaunchProfile | undefined,
+/** A Preset the start names decides its launch values; otherwise the values come from the Preset of its Crew row. */
+export function captureRowPresetSecretBindingsV1(preset: AiLaunchProfile | undefined, rowPreset: AiLaunchProfile | undefined,
     overlay: SessionSpawnNewActionAuthoringInputV2['secretReferenceOverlay'], context: ActionExecutorContext) {
-    if (!preset) return { ok: true as const, context };
-    const captured = capturePresetSecretBindingsV1({ requirements: preset.envVarRequirements, bindings: preset.secretBindings, overlay });
+    const source = preset ?? rowPreset;
+    if (!source) return { ok: true as const, context };
+    const captured = capturePresetSecretBindingsV1({ requirements: source.envVarRequirements, bindings: source.secretBindings, overlay });
     if (!captured.ok) return { ok: false as const, errorCode: 'provider_settings_invalid', error: 'provider_settings_invalid',
         details: { reason: 'undeclared_requirement', requirementName: captured.requirementName } };
-    return { ok: true as const, context: { ...context, admittedPresetSecretBindingsV1: captured.admitted } };
+    return { ok: true as const, context: { ...context,
+        admittedPresetSecretBindingsV1: preset ? captured.admitted : { ...captured.admitted, presetId: source.id } } };
 }
 
 /** Direct roots prepare under the originating Account before sealing a Machine request. */
@@ -477,7 +480,7 @@ export async function openPersonAgentStartV1(input: Parameters<typeof openSessio
             });
             if (!crew.ok) return crew;
             const { role, row, rowPreset, crew: roster, startedCrewRow } = crew;
-            const secret = captureRowPresetSecretBindingsV1(preset ?? rowPreset, input.secretReferenceOverlay, context);
+            const secret = captureRowPresetSecretBindingsV1(preset, rowPreset, input.secretReferenceOverlay, context);
             if (!secret.ok) return secret;
             const admittedSessionRolesV1 = snapshotSessionRolesAtSpawnV1({ leadSessionId: parentSessionId, roleId: role?.roleId,
                 roles: role ? { ...roles, [role.roleId]: role } : roles, crew: roster, startedCrewRow });

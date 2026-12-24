@@ -1819,7 +1819,8 @@ async function prepareOriginalAccountAction(
     try {
       const { prepareRestrictedSessionStart } = await import('@/session/creation/restrictedSessionStart');
       const prepared = await phase('restricted_session_start', () => prepareRestrictedSessionStart({ credentials: input.credentials,
-        serverHttpBaseUrl: homeUrl, machineId: receiverMachineId, spawnInput: sessionInput.data, isCurrent, ...(input.signal ? { signal: input.signal } : {}) }));
+        serverHttpBaseUrl: homeUrl, machineId: receiverMachineId, spawnInput: sessionInput.data,
+        admittedPreset: input.invocation?.admittedPresetSecretBindingsV1, isCurrent, ...(input.signal ? { signal: input.signal } : {}) }));
       if (!prepared.ok) return prepared;
       restrictedStart = prepared;
     } catch (error) {

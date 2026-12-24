@@ -53,7 +53,7 @@ describe('reopening a stopped Session of another person', () => {
   });
 
   /** Two runners of the Session ended: one is settled, the other left its marker behind. A third may still be there. */
-  async function stopGuestSession({ exiting = false, place = {} }: { exiting?: boolean; place?: Pick<SpawnSessionOptions, 'managedTargetPlacement'> } = {}) {
+  async function stopGuestSession({ exiting = false, place = {} }: { exiting?: boolean; place?: Pick<SpawnSessionOptions, 'managedTargetPlacement' | 'profileId'> } = {}) {
     const { readOrCreateInstallationIdentitySync } = await import('@/daemon/identity/store');
     const { removeSessionMarker, writeSessionMarker } = await import('@/daemon/sessionRegistry');
     const { installationId } = readOrCreateInstallationIdentitySync();
@@ -113,6 +113,21 @@ describe('reopening a stopped Session of another person', () => {
     expect(JSON.stringify(started[0])).not.toMatch(/home\/says|home-conversation|yolo/u);
     // One request to the Home for each stopped Session.
     expect(asked).toEqual([`/v2/sessions/${sessionId}`]);
+  });
+
+  it.each([
+    { label: "the Preset of its Crew row", profileId: undefined, row: true },
+    { label: "the Preset of its Crew row beside its lead's", profileId: 'lead-preset', row: true },
+    { label: 'the Preset the person chose', profileId: 'preset', row: false },
+  ])('starts it on $label', async ({ profileId, row }) => {
+    const { installationId } = await stopGuestSession({ place: { ...(profileId ? { profileId } : {}) } });
+    answer = () => detail({ pendingActivationAuthorization: { status: 'waiting', requestId: 'waiting-message', requestedAt: 5,
+      admittedTarget: { homeId: 'home', accountId: 'guest', sessionId, machineId: 'machine', installationId } } });
+    await (await machine()).reconnect();
+    expect(started).toHaveLength(1);
+    expect(started[0]?.profileId).toBe(profileId);
+    expect(started[0]?.spawnActionContext?.admittedPresetSecretBindingsV1)
+      .toEqual(row ? { presetId: 'preset', requirements: [], bindings: {} } : undefined);
   });
 
   it.each([

@@ -883,6 +883,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
     if (foreignSessionSpawn && spawnInput && binding.target.kind === 'machine') {
         const spawnMachineId = binding.target.machineId;
         const prepared = await prepareRestrictedSessionStartV1({ spawnInput,
+            admittedPreset: params.invocation?.admittedPresetSecretBindingsV1,
             readAgentDefinition: async definitionId => {
                 const { catalog } = await readAcpCatalogInContext(account, params.signal);
                 return catalog.status === 'ready' ? catalog.record.definitions.find(definition => definition.id === definitionId) ?? null : null;

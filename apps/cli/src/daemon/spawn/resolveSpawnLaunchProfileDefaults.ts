@@ -1,5 +1,5 @@
 import { readBuiltInSessionPreset } from '@happier-dev/protocol/profiles/visibilityV1';
-import type { AdmittedPresetSecretBindingsV1 } from '@happier-dev/protocol/profiles/secretReferenceOverlayV1';
+import { readLaunchValuesPresetIdV1, type AdmittedPresetSecretBindingsV1 } from '@happier-dev/protocol/profiles/secretReferenceOverlayV1';
 import { isLaunchProfileV2 } from '@happier-dev/protocol/profiles/read';
 import { parseBackendTargetKeyV2, readBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import type { AgentExecutionTargetV1, BackendTargetRefV2, ArtifactSharingResourceV1 } from '@happier-dev/protocol';
@@ -95,7 +95,7 @@ export function projectAdmittedSpawnProfileValues(
   profilesSnapshot?: AccountSettingsProfilesSnapshot,
   admittedScopedProfile?: LaunchProfile,
 ): ResolveSpawnLaunchProfileDefaultsResult {
-  const profileId = options.profileId;
+  const profileId = readLaunchValuesPresetIdV1({ admittedPreset, profileId: options.profileId });
   if (!profileId) return { ok: true, options };
   // The scoped capsule has only the Profile body. Its Session owns the granted Secret references.
   if (admittedScopedProfile?.id === profileId) return projectValues(admittedScopedProfile, options, undefined);
@@ -103,7 +103,8 @@ export function projectAdmittedSpawnProfileValues(
     ?? profilesSnapshot?.visibleProfiles.find(candidate => candidate.id === profileId);
   if (!profile) return { ok: false, result: refuseSpawnLaunchProfile({ profileId, reason: 'profile_resume_unavailable' },
     `Preset '${profileId}' is unavailable for launch values`) };
-  if (!isSpawnProfileRevisionCurrent(profile, options.profileRevision)) {
+  // The start's revision belongs to the Preset it names itself.
+  if (!admittedPreset?.presetId && !isSpawnProfileRevisionCurrent(profile, options.profileRevision)) {
     return { ok: false, result: refuseSpawnLaunchProfile({ profileId, reason: 'profile_changed' },
       `Preset '${profileId}' changed after approval`) };
   }

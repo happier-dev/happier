@@ -51,6 +51,15 @@ describe('start values for another person\'s Machine', () => {
     expect(JSON.stringify(prepared.ok && prepared.startValues)).not.toContain(shared);
   });
 
+  it("sends the Preset of the start's Crew row, over one the start only inherited", async () => {
+    const readLaunchProfile = vi.fn(async () => profile({ extraEnvironmentVariables: [{ name: 'REGION', value: 'eu' }] }));
+    const prepared = await prepareRestrictedSessionStartV1({ spawnInput: { profileId: 'lead-profile' },
+      admittedPreset: { presetId: 'profile-1', requirements: [], bindings: {} },
+      readAgentDefinition: async () => null, readLaunchProfile, readSavedSecretRevisions: async () => new Map() });
+    expect(readLaunchProfile).toHaveBeenCalledExactlyOnceWith('profile-1');
+    expect(prepared).toMatchObject({ ok: true, startValues: { launchProfile: { id: 'profile-1' } } });
+  });
+
   it('reads the union of Profile and Agent defaults once and reports a withdrawn Agent default', async () => {
     const agentOnly = formatSharedSavedSecretRefV1('agent-only');
     const readSavedSecretRevisions = vi.fn(async (_resourceIds: readonly string[]) => new Map([['resource-1', 4]]));

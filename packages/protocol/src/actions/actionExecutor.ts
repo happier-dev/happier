@@ -133,7 +133,7 @@ import { getBuiltInApprovalProfileV1, resolveProfiledActionsSettingsV1 } from '.
 import { CONNECTED_SERVICES_QUOTA_RESET_ACTION_ID_V1 } from '../connect/configurationActionIdsV1.js';
 import { parseActionSurfaceKey, isAgentCaller, normalizeActionCallerContext, sessionBirthCallerFailure, createPermissionPolicyResult, causalPermissionAuthorityFailure, resolveAgentEffectivePermission, assertAgentPermission, resolveSessionMessageSendAdmission, resolveAgentExecutionRunPermission, bindAgentExistingExecutionRunAuthority } from './executor/callerContext.js';
 import type { SessionMessageSendAdmission } from './executor/callerContext.js';
-import { projectReviewNewRoundRunInvocationV1, resolveExecutionRunLaunchOrigin, buildExecutionRunCallOptions, checkDetachedExecutionRunProtocolV2, normalizeExecutionBackendOptionValue, normalizeExecutionBackendTargetValue, resolveFanoutTeamCredentialModel, resolveFanoutConnectedServicesSelections, buildAvailableExecutionBackendOptionKeys, readReviewRunActionPayload, readFanoutStartError, fanoutStarts, readCompleteExecutionRunStartIdentity, hasExecutionRunStartIdentityEvidence, classifyExecutionRunStartFailure, classifyExecutionRunStartPreDispatchFailure, parseExecutionRunWaitResult, isExecutionRunWaitCancellation, hasUnresolvedRunPresetV1, prepareRunStartPresetV1, startExecutionRunWithSelectionV1 } from './executor/executionRuns.js';
+import { projectReviewNewRoundRunInvocationV1, resolveExecutionRunLaunchOrigin, buildExecutionRunCallOptions, checkDetachedExecutionRunProtocolV2, normalizeExecutionBackendOptionValue, normalizeExecutionBackendTargetValue, resolveFanoutTeamCredentialModel, resolveFanoutConnectedServicesSelections, buildAvailableExecutionBackendOptionKeys, readReviewRunActionPayload, readFanoutStartError, fanoutStarts, readCompleteExecutionRunStartIdentity, hasExecutionRunStartIdentityEvidence, classifyExecutionRunStartFailure, classifyExecutionRunStartPreDispatchFailure, parseExecutionRunWaitResult, isExecutionRunWaitCancellation, hasUnresolvedRunPresetV1, prepareRunStartPresetV1, prepareCrewRunStartV1, startExecutionRunWithSelectionV1 } from './executor/executionRuns.js';
 import type { ExecutionRunCallOptions } from './executor/executionRuns.js';
 import { normalizeId, readNullableString, readOptionalString } from './executor/inputReading.js';
 import { AccountRecipientKeyUnavailableError } from '../teams/resourceRecipientKeyPreparationV1.js';
@@ -687,7 +687,7 @@ import {
   type SessionSpawnNewInputV2,
 } from '../sessions/creation/sessionSpawnNewInputV2.js';
 import {
-  admitActionAgentStartV1, isActionCallerOwnSessionV1, isAgentStartActionV1, isAgentStartActionInvocationV1, requiresActionAgentStartDepthV1, resolveActionAgentStartRequestsV1, openPersonSessionStartV1, openSessionStartPresetV1, createCrewStartDocumentPortsV1, openCrewRunStartV1, isCallerEngineV1, captureRowPresetSecretBindingsV1, prepareSessionStartActionInvocationV1, readSessionStartPresetV1,
+  admitActionAgentStartV1, isActionCallerOwnSessionV1, isAgentStartActionV1, isAgentStartActionInvocationV1, requiresActionAgentStartDepthV1, resolveActionAgentStartRequestsV1, openPersonSessionStartV1, openSessionStartPresetV1, createCrewStartDocumentPortsV1, isCallerEngineV1, captureRowPresetSecretBindingsV1, prepareSessionStartActionInvocationV1, readSessionStartPresetV1,
   resolveActionAgentStartContextV1, resolveRunStartModelAndConfig, stampAgentStartSelectionV1, limitAgentStartToCallerV1, projectAgentStartSelectionV1, readAdmittedAgentStartV1,
   admitActionAgentMachineReachV1, resolveActionAgentMachineReachTargetV1, isSourceAdmittedForwardedRootV1,
 } from './executor/agentStartAdmission.js';
@@ -3532,7 +3532,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           return { ok: false, errorCode: 'role_target_unavailable', error: 'role_target_unavailable', details: { roleId } };
         }
         if (crewStart) {
-          const captured = captureRowPresetSecretBindingsV1(preset ?? crewStart.rowPreset, input.secretReferenceOverlay, ctx);
+          const captured = captureRowPresetSecretBindingsV1(preset, crewStart.rowPreset, input.secretReferenceOverlay, ctx);
           if (!captured.ok) return captured;
           ctx = { ...captured.context, admittedSessionRolesV1: snapshotSessionRolesAtSpawnV1({
             leadSessionId: start.caller.kind === 'session' ? start.caller.sessionId : undefined,
@@ -4621,7 +4621,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       }
     }
     if (personCrewRun && !ctx.startedCrewRunRow) {
-      const crew = await openCrewRunStartV1(actionId, authoredStart, deps, ctx, null);
+      const crew = await prepareCrewRunStartV1(actionId, authoredStart, deps, ctx, null, () => executeHostChild('secrets.list', {}, ctx));
       if (crew && !crew.ok) return classifyExecutionRunStartPreDispatchFailure(actionId, crew);
       if (crew?.ok) {
         admittedInput = crew.input;
@@ -4677,7 +4677,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         ctx = { ...ctx, agentStartContext: startContext ?? undefined };
       } else {
         const crewRun = crewRunAction && (explicitCrewRun || roleSelected) && !ctx.startedCrewRunRow
-          ? await openCrewRunStartV1(actionId, request, deps, ctx, startContext) : undefined;
+          ? await prepareCrewRunStartV1(actionId, request, deps, ctx, startContext, () => executeHostChild('secrets.list', {}, ctx)) : undefined;
         if (crewRun) {
           if (!crewRun.ok) return classifyExecutionRunStartPreDispatchFailure(actionId, crewRun);
           ctx = { ...ctx, startedCrewRunRow: crewRun.startedCrewRow, startedCrewRunRole: crewRun.role };

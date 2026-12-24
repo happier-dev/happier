@@ -185,6 +185,7 @@ import { retainCommittedTrackedSessionRpcContext } from '../sessionEncryption/wi
 import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { createAccountScopedProviderModelProjectionReader } from '@/providers/modelManagement/remoteProjection';
 import type { AcpCatalogSnapshotV1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
+import { readLaunchValuesPresetIdV1 } from '@happier-dev/protocol/profiles/secretReferenceOverlayV1';
 import { readBuiltInSessionPreset } from '@happier-dev/protocol/profiles/visibilityV1';
 import { readAccountStartRoleSelection } from '@/session/roles/roleSources';
 import { projectAdmittedSpawnProfileValues, refuseSpawnLaunchProfile, type ResolveSpawnLaunchProfileDefaultsResult } from '../spawn/resolveSpawnLaunchProfileDefaults';
@@ -555,8 +556,10 @@ export async function executeSpawnSessionRequest(
             rawSettings: activeAccountSettingsSnapshot?.rawSettings, operationContext: acpOperationContext,
             serverUrl: acpOperationContext?.serverHttpBaseUrl ?? resolveServerHttpBaseUrl(), signal: preparationSignal,
         });
-        if (scopedSession && options.profileId && suppliedProfile?.id !== options.profileId) {
-            return refuseScopedPreset(options.profileId);
+        const requestedPresetId = readLaunchValuesPresetIdV1({
+            admittedPreset: options.spawnActionContext?.admittedPresetSecretBindingsV1, profileId: options.profileId });
+        if (scopedSession && requestedPresetId && suppliedProfile?.id !== requestedPresetId) {
+            return refuseScopedPreset(requestedPresetId);
         }
         const prepared = await prepareExecuteSpawnSessionRequest({
             request: {
@@ -591,9 +594,12 @@ export async function executeSpawnSessionRequest(
             || (prepared.normalizedExistingSessionId !== '' && prepared.sessionCreationCorrespondence !== undefined)
             || options.nativeForkSource !== undefined
             || (options.resume !== undefined && options.spawnActionContext !== undefined);
-        if (!suppliedProfile && !prepared.retainedPresetLaunch && options.profileId && consumesAdmittedPreset
-            && !readBuiltInSessionPreset(options.profileId)) {
-            const refusal = await readProfileValues(options.profileId);
+        const valuesPresetId = readLaunchValuesPresetIdV1({ admittedPreset: prepared.admittedPreset, profileId: options.profileId });
+        if (!suppliedProfile && !prepared.retainedPresetLaunch && valuesPresetId && consumesAdmittedPreset
+            && !readBuiltInSessionPreset(valuesPresetId)) {
+            // A reopened Session knows its Crew row's Preset only from its birth recipe.
+            if (scopedSession) return refuseScopedPreset(valuesPresetId);
+            const refusal = await readProfileValues(valuesPresetId);
             if (refusal) return refusal;
         }
 
@@ -896,7 +902,7 @@ export async function executeSpawnSessionRequest(
                     if (!(error instanceof LaunchSecretReferenceOverlayError)) throw error;
                     return await refuseSpawn(buildProviderSpawnErrorResult(createLaunchSecretReferenceOverlayProviderErrorV1(
                         error,
-                        { sourceProfileId: options.profileId },
+                        { sourceProfileId: valuesPresetId },
                     )));
                 }
             } else if (options.secretReferenceOverlay) {
@@ -2206,7 +2212,8 @@ export async function executeSpawnSessionRequest(
                 runnerAgentSessionBootstrap
                     ? Object.freeze({
                         cwd: directory,
-                        ...(options.profileId ? { profileId: options.profileId } : {}),
+                        // A Project's secret inputs default to the bindings of the Preset this launch runs on.
+                        ...(valuesPresetId ? { profileId: valuesPresetId } : {}),
                         ...(launchOptions.secretReferenceOverlay ? { secretReferenceOverlay: launchOptions.secretReferenceOverlay } : {}),
                         environment: Object.freeze({}),
                         ...(spawnEnvironment.agentCliLaunchSpec

@@ -8,8 +8,8 @@ import type { SessionModelSelection } from '../../providers/selection/v2.js';
 import { readSessionModelSelectionProviderConnectionId } from '../../providers/selection/v2.js';
 import type { AgentExecutionTargetV1 } from '../../agents/executionTargetV1.js';
 import { AiLaunchProfileV1Schema, isLaunchProfileV2, type AiLaunchProfile } from '../../profiles/read.js';
-import { listSecretReferenceOverlayV1BindingNames, readSecretReferenceOverlayV1Reference,
-  type SavedSecretReferenceV1, type SecretReferenceOverlayV1 } from '../../profiles/secretReferenceOverlayV1.js';
+import { listSecretReferenceOverlayV1BindingNames, readLaunchValuesPresetIdV1, readSecretReferenceOverlayV1Reference,
+  type AdmittedPresetSecretBindingsV1, type SavedSecretReferenceV1, type SecretReferenceOverlayV1 } from '../../profiles/secretReferenceOverlayV1.js';
 import { SECRET_ENVIRONMENT_VARIABLE_NAME_PATTERN } from '../../profiles/environmentVariables.js';
 import { listValueRefSecretIdsV1 } from '../../valueRefs/valueRefV1.js';
 
@@ -85,6 +85,8 @@ export async function prepareRestrictedSessionStartV1(input: Readonly<{
     environmentVariables?: Readonly<Record<string, string>> | undefined;
     modelSelection?: SessionModelSelection | undefined;
   }>;
+  /** The references this start was admitted with. They name the Preset when it is a Crew row's. */
+  admittedPreset?: AdmittedPresetSecretBindingsV1 | undefined;
   readAgentDefinition(definitionId: string): Promise<AcpCatalogDefinitionV1 | null>;
   readLaunchProfile(profileId: string): Promise<AiLaunchProfile | null>;
   /** The requester's own connection as the addressed Machine may see it. */
@@ -112,8 +114,8 @@ export async function prepareRestrictedSessionStartV1(input: Readonly<{
 
   let refusal: ActionExecuteFailure | null = null;
   let launchProfile: AiLaunchProfile | undefined;
-  if (spawnInput.profileId) {
-    const profileId = spawnInput.profileId;
+  const profileId = readLaunchValuesPresetIdV1({ admittedPreset: input.admittedPreset, profileId: spawnInput.profileId });
+  if (profileId) {
     const refuseProfile = (error: string) => refuse('profile_launch_unavailable', error, { profileId });
     const selected = await input.readLaunchProfile(profileId);
     if (!selected || selected.id !== profileId) return refuseProfile(`Preset '${profileId}' is unavailable.`);

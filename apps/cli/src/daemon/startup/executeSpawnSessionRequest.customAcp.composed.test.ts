@@ -5194,7 +5194,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
           OPENAI_API_KEY: 'owner-openai-sign-in', OPENCODE_API_KEY: 'owner-opencode-sign-in',
           ...(openCode ? { HAPPIER_OPENCODE_PATH: openCode } : {}), ...(antigravity ? { HAPPIER_ANTIGRAVITY_PATH: antigravity } : {}) },
         options: { ...input.options, agentTarget: claude, terminal: { mode: 'plain' }, ...selection,
-          ...(selection.existingSessionId ? {} : { spawnActionContext: { externalActionExecutionAuthorization: authorization } }) },
+          ...(selection.existingSessionId ? {} : { spawnActionContext: { ...selection.spawnActionContext, externalActionExecutionAuthorization: authorization } }) },
       });
       const ownerReads = vi.mocked(axios.get).mock.calls.slice(readsBefore).map(([url]) => new URL(String(url)).pathname)
         .filter(path => /\/(?:settings|entity-rows|connect)(?:\/|$)/u.test(path));
@@ -5217,6 +5217,10 @@ describe('Custom ACP fresh daemon launch composition', () => {
         agentTargetKey: buildBackendTargetKeyV2({ kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } }) } } },
       refusal: unusableCredential },
     { label: 'a launch profile selected', selection: { profileId: 'owner-profile' },
+      refusal: { errorMessage: expect.stringContaining('its instructions and skills stay in your library'),
+        errorDetail: { code: 'profile_launch_unavailable', profileRefusal: { profileId: 'owner-profile' } } } },
+    { label: "a Crew row's launch profile selected", selection: { spawnActionContext: { admittedPresetSecretBindingsV1: {
+      presetId: 'owner-profile', requirements: [], bindings: {} } } },
       refusal: { errorMessage: expect.stringContaining('its instructions and skills stay in your library'),
         errorDetail: { code: 'profile_launch_unavailable', profileRefusal: { profileId: 'owner-profile' } } } },
     // The Machine owner has 'alpha' in their own catalog; it is not the other person's definition.
@@ -5265,8 +5269,13 @@ describe('Custom ACP fresh daemon launch composition', () => {
     expect(reached).toEqual({ births: 1, ownerReads: [], sharedHostUses: 0 });
   });
 
-  it("starts another person's Session with the launch profile its start brought", async () => {
-    const { result, ...reached } = await launchForAnotherPerson({ profileId: 'their-profile', environmentVariables: { ANTHROPIC_API_KEY: 'selected-key' } },
+  it.each([
+    { chosenBy: 'the person', selected: { profileId: 'their-profile' } },
+    { chosenBy: 'a Crew row', selected: { spawnActionContext: { admittedPresetSecretBindingsV1: { presetId: 'their-profile', requirements: [], bindings: {} } } } },
+    { chosenBy: "a Crew row over its lead's", selected: { profileId: 'lead-profile',
+      spawnActionContext: { admittedPresetSecretBindingsV1: { presetId: 'their-profile', requirements: [], bindings: {} } } } },
+  ])("starts another person's Session with the launch profile its start brought, chosen by $chosenBy", async ({ selected }) => {
+    const { result, ...reached } = await launchForAnotherPerson({ ...selected, environmentVariables: { ANTHROPIC_API_KEY: 'selected-key' } },
       undefined, RestrictedSessionStartValuesV1Schema.parse({
         launchProfile: LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'their-profile', name: 'Work', createdAt: 1, updatedAt: 1 }) }));
     // Neither this Machine nor its owner holds that profile; the launch still reaches its one birth.

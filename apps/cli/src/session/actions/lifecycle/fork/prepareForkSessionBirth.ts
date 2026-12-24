@@ -31,15 +31,17 @@ export function prepareForkSessionBirth(input: Readonly<{
   // The child's Agent belongs in the parent's managed target too, never on the Machine itself.
   const placement = parentRecipe ? readForkedSessionPlacement(parentRecipe, input.directory) : undefined;
   const agentTarget = input.forkBackendResolution.agentTarget ?? (placement ? parentRecipe?.agentTarget : undefined);
-  if (!managed && !placement && (!parentRecipe || !nativeLaunch?.profile || !agentTarget)) return null;
+  const admittedPreset = nativeLaunch && (nativeLaunch.profile?.profileId ?? null) === (parentRecipe?.profileId ?? null)
+    ? parentRecipe?.admittedPresetSecretBindingsV1 : undefined;
+  // A Crew row's Preset is not the parent's own, so only the parent's recipe names it.
+  const launchesWithPreset = nativeLaunch?.profile !== undefined || admittedPreset?.presetId !== undefined;
+  if (!managed && !placement && (!parentRecipe || !launchesWithPreset || !agentTarget)) return null;
 
   const sessionCreationTag = deriveSessionCreationTagV1({ callerCreationNamespace: `session.fork:${input.parentSessionId}`, creationKey: input.spawnNonce });
   const directory = nativeLaunch?.directory ?? input.directory;
   const parentMachineId = typeof input.parentMetadata.machineId === 'string' && input.parentMetadata.machineId.trim()
     ? input.parentMetadata.machineId.trim() : parentRecipe?.execution.machineId;
   const machineId = inPlaceWorkspace?.controller.machineId ?? parentMachineId;
-  const admittedPreset = nativeLaunch?.profile?.profileId === parentRecipe?.profileId
-    ? parentRecipe?.admittedPresetSecretBindingsV1 : undefined;
   const sessionCreationCorrespondence = parentRecipe && machineId && agentTarget ? buildSessionCreationCorrespondence({
     identity: { sessionCreationTag },
     recipe: {
@@ -58,7 +60,7 @@ export function prepareForkSessionBirth(input: Readonly<{
     sessionCreationTag,
     ...(sessionCreationCorrespondence ? { sessionCreationCorrespondence } : {}),
     ...(placement ? { managedTargetPlacement: placement } : {}),
-    ...(nativeLaunch?.profile ? {
+    ...(launchesWithPreset ? {
       spawnActionContext: { surface: 'rpc' as const, ...(admittedPreset ? { admittedPresetSecretBindingsV1: admittedPreset } : {}) },
     } : {}),
   };

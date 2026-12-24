@@ -3793,6 +3793,14 @@ selection for that purpose. Other purposes and managed policy still apply.
 The saved Preset or Crew choice stays intact, and the final launch recipe carries
 the resolved binding. CLI JSON input, MCP, and the SDK expose the same operand.
 
+`admittedPresetSecretBindingsV1` carries a start's value-free Saved Secret references
+through approval, launch and reopen. Its optional `presetId` names the Preset of the
+Crew row the start runs on, also when that Preset has no references. The launching
+Machine reads environment values from that Preset under the requester. A Preset the
+start names itself wins, and then `presetId` is absent. The Session's `profileId`
+stays the Preset the person chose. A Run started from a row carries the same
+references as its `secretReferenceOverlay`.
+
 While native startup is still pending, the receiving host's existing tracked
 operation is returned as optional `operation: {serverId, machineId, operationId}`.
 Use that address with `action.operations.get` or an `action_operation` wait target

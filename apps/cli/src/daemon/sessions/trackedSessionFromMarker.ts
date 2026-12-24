@@ -1,3 +1,5 @@
+import { readLaunchValuesPresetIdV1 } from '@happier-dev/protocol/profiles/secretReferenceOverlayV1';
+import { readSessionCreationCorrespondence } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import type { SpawnSessionOptions } from '@/session/shared/spawnSessionContract';
 
 import type { DaemonSessionMarker } from '../sessionRegistry';
@@ -29,6 +31,7 @@ export function resolveReattachedRunnerAgentInvocationContext(
     DaemonSessionMarker,
     | 'startedBy'
     | 'cwd'
+    | 'metadata'
     | 'agentRuntimeDaemonServiceAuthorityFilePath'
     | 'runnerManagedDependencyRetentionV1'
   >,
@@ -41,9 +44,12 @@ export function resolveReattachedRunnerAgentInvocationContext(
     || !marker.cwd.trim()
   ) return undefined;
 
+  // The Session's own admitted start, which its runner reported, names the Preset of its Crew row.
+  const profileId = readLaunchValuesPresetIdV1({ profileId: spawnOptions?.profileId,
+    admittedPreset: readSessionCreationCorrespondence(marker.metadata)?.recipe.admittedPresetSecretBindingsV1 });
   return Object.freeze({
     cwd: marker.cwd,
-    ...(spawnOptions?.profileId ? { profileId: spawnOptions.profileId } : {}),
+    ...(profileId ? { profileId } : {}),
     ...(spawnOptions?.secretReferenceOverlay ? { secretReferenceOverlay: spawnOptions.secretReferenceOverlay } : {}),
     environment: Object.freeze({}),
     providerBindingActive: Boolean(

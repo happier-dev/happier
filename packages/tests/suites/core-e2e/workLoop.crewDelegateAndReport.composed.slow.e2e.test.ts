@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
@@ -7,6 +7,7 @@ import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { prepareActionCompletionV1 } from '@happier-dev/protocol/actions/actionCompletion';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { SessionTranscriptGetSemanticSuccessSchema } from '@happier-dev/protocol/actions/specs/session/transcript';
+import { PERSONAL_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/account/settings/personalSavedSecretActionsV1';
 import { ArtifactRevisionV1Schema } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { isRecord } from '@happier-dev/protocol/common/records';
 import { readSessionBotV1 } from '@happier-dev/protocol/sessions/identity/sessionBotV1';
@@ -77,7 +78,7 @@ describe('Crew delegation through a signed Home and native Session Actions', { t
     fixture = await startTeamSetupFFixture({ testDir, dbProvider, personActionSurface: 'coreAction',
       observeActionRequests: true, advertiseRequestObservationEndpoint: true });
     const native = await createIsolatedFakeClaudeControlShim({ testDir: join(testDir, 'native'),
-      captureEnvironmentKeys: [], logFullStdin: true, captureStartupInstructions: true, scenario: 'delegate-evidence-json' });
+      captureEnvironmentKeys: ['RELEASE_REGION', 'RELEASE_TOKEN'], logFullStdin: true, captureStartupInstructions: true, scenario: 'delegate-evidence-json' });
     nativeLog = native.logPath;
     codexLog = join(testDir, 'codex-native-requests.jsonl');
     const codexExecutable = await writeFakeCodexAppServerScript({ dir: testDir, requestLogPath: codexLog,
@@ -434,6 +435,49 @@ describe('Crew delegation through a signed Home and native Session Actions', { t
     expect(presetRecordReads(refusedAdmissions)).toHaveLength(1);
     expect((await readFakeCodexAppServerRequestLog(codexLog)).slice(requests.length)
       .filter(({ method }) => method === 'thread/start' || method === 'turn/start')).toEqual([]);
+  }, 480_000);
+
+  it('starts and reopens a member with the values of its row\'s Preset (Presets and Crews F4)', async () => {
+    const token = `release-token-${randomUUID()}`;
+    const { secretRef } = PERSONAL_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1['secrets.create'].parse(succeeded(
+      await owner.executeReviewed('secrets.create', { name: 'Release token', kind: 'token', value: token }), 'secrets.create'));
+    const presetId = randomUUID();
+    const now = Date.now();
+    const profile = { v: 3, id: presetId, name: 'Release region', createdAt: now, updatedAt: now,
+      preferredAgentTargetKey: buildBackendTargetKeyV2(claude),
+      extraEnvironmentVariables: [{ name: 'RELEASE_REGION', value: 'eu-west' }],
+      envVarRequirements: [{ name: 'RELEASE_TOKEN', kind: 'secret', required: true }] };
+    const created = succeeded(await owner.executeReviewed('launch_profiles.create', {
+      expectedRevision: 'absent', profile }), 'launch_profiles.create');
+    if (!isRecord(created) || typeof created.revision !== 'number') throw new Error('Preset creation omitted its revision');
+    succeeded(await owner.executeReviewed('launch_profiles.save', { id: presetId, expectedRevision: created.revision,
+      profile, secretBindings: { RELEASE_TOKEN: secretRef } }), 'launch_profiles.save');
+    const member = { ...builder, setup: { kind: 'preset', presetId, presetName: profile.name } };
+    const leadId = await spawn(await createCrew({ name: 'Regional release', lead, members: [member] }, owner), false, owner);
+    const memberId = readSessionId(succeeded(await nativeAction(leadId, 'session.spawn_new', { crewRowId: member.rowId }, owner),
+      'session.spawn_new'));
+
+    const readLaunchValues = async (prompt: string) => {
+      expect(await owner.executeAsPerson('session.message.send', { sessionId: memberId, message: prompt, reply: 'none' }))
+        .toMatchObject({ ok: true, result: { status: 'accepted' } });
+      await waitForFakeClaudeUserText(nativeLog, text => text.includes(prompt), { timeoutMs: turnWaitMs });
+      const events = await readFakeClaudeLogEvents(nativeLog);
+      const received = events.find(event => event.type === 'sdk_stdin' && JSON.stringify(event).includes(prompt));
+      const launch = events.find(event => event.type === 'invocation' && event.invocationId === received?.invocationId);
+      return { launchId: received?.invocationId, values: launch?.environmentAttestation };
+    };
+    const present = (value: string) => ({ present: true, byteLength: value.length,
+      sha256: createHash('sha256').update(value).digest('hex') });
+    const expected = { RELEASE_REGION: present('eu-west'), RELEASE_TOKEN: present(token) };
+    const first = await readLaunchValues('Report the release region.');
+    expect(first.values).toEqual(expected);
+
+    expect(await owner.executeAsPerson('session.stop', { sessionId: memberId })).toMatchObject({ ok: true });
+    const reopened = await readLaunchValues('Report the release region again.');
+    expect(reopened.launchId).not.toBe(first.launchId);
+    expect(reopened.values).toEqual(expected);
+    // The person chose a Crew, so the member doesn't say it was started from that Preset.
+    expect((await owner.readSessionMetadata(memberId)).profileId ?? null).toBeNull();
   }, 480_000);
 
   it('attaches the member Role automation with its own Session birth (Presets and Crews U7 and U3, F10)', async () => {

@@ -100,12 +100,22 @@ const AdmittedSavedSecretBindingV1Schema = lazyZodSchema(() => z.strictObject({
 }));
 
 export const AdmittedPresetSecretBindingsV1Schema = lazyZodSchema(() => z.strictObject({
+  /** The Preset of the Crew row this start runs on. Absent, the launch values come from the Preset the start itself names. */
+  presetId: z.optional(z.string().check(z.trim(), z.minLength(1))),
   requirements: z.array(z.strictObject({ name: SecretRequirementNameSchema, required: z.boolean() })),
   bindings: z.record(SecretRequirementNameSchema, AdmittedSavedSecretBindingV1Schema),
   exactNames: z.optional(z.array(SecretRequirementNameSchema)),
 }));
 export type AdmittedPresetSecretBindingsV1 = Readonly<z.infer<typeof AdmittedPresetSecretBindingsV1Schema>>;
 type PresetSecretRequirementV1 = Readonly<{ name: string; kind?: 'secret' | 'config'; required?: boolean }>;
+
+/** The Preset whose environment values a launch reads: its Crew row's, or the one the start names. */
+export function readLaunchValuesPresetIdV1(start: Readonly<{
+  admittedPreset?: AdmittedPresetSecretBindingsV1;
+  profileId?: string | null;
+}>): string | undefined {
+  return start.admittedPreset?.presetId ?? (start.profileId || undefined);
+}
 
 /** Capture requirements and value-free reference intent before a launch can be replayed. */
 export function capturePresetSecretBindingsV1(input: Readonly<{

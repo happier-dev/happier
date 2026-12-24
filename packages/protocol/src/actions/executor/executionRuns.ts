@@ -35,7 +35,7 @@ import { PersonalSessionModelRefSchema, projectSessionModelRefToExecutionModelSe
 import type { SessionModelRefV2 } from '../../providers/selection/v2.js';
 import { resolveInheritedApprovalProfileIdV1 } from '../approvalProfiles.js';
 import { resolveWorkflowAgentBirthApprovalProfileIdV1 } from '../../workflows/workflowDefinitionV1.js';
-import { actionStartTargetUnavailableV1, limitAgentStartToCallerV1, openPersonAgentStartV1, stampAgentStartSelectionV1 } from './agentStartAdmission.js';
+import { actionStartTargetUnavailableV1, captureRowPresetSecretBindingsV1, limitAgentStartToCallerV1, openCrewRunStartV1, openPersonAgentStartV1, stampAgentStartSelectionV1 } from './agentStartAdmission.js';
 import { refuseAgentStartWhenNotReadyV1 } from './agents/agentBackendReadiness.js';
 import { prepareSessionStartV1, projectSessionStartPresetV1 } from '../../sessions/creation/resolveSessionStartV1.js';
 import { defaultExecutionRunPermissionMode, executionRunPermissionModeFromSessionModeV1, executionRunPermissionIntentV1 } from '../executionRunActionPermissionMode.js';
@@ -94,13 +94,8 @@ async function selectRunPresetV1(
   if (selected?.ok === false) return { ok: false as const, errorCode: selected.refusal.code, error: selected.refusal.code, details: selected.refusal };
   const fields = selected?.fields;
   const connectedServices = selected?.connected.bindings;
-  const admittedSecrets = opened.context.admittedPresetSecretBindingsV1;
-  const requiredMachineSecretNames = admittedSecrets?.requirements.flatMap(({ name, required }) =>
-    required && !Object.hasOwn(admittedSecrets.bindings, name) ? [name] : []) ?? [];
   return { ok: true as const, role, fields, connectedServices,
-    // Only the launch knows the Machine's environment, so it settles what no Saved Secret supplies.
-    secrets: { ...(secrets.overlay ? { secretReferenceOverlay: secrets.overlay } : {}),
-      ...(requiredMachineSecretNames.length > 0 ? { requiredMachineSecretNames } : {}) },
+    secrets: secrets.input,
     // Like a Crew row, a choice without a model or account of its own runs that Agent's default.
     agentDefault: Boolean(fields) && !authored.backendTarget && !explicitModel && !explicitRoute
       && !fields?.modelSelection && connectedServices === undefined,
@@ -125,7 +120,11 @@ async function readRunPresetAccountFactsV1(choices: SessionSetupConnectedAccount
 /** A Run carries Saved Secrets as its value-free overlay, which names a stored secret at its exact current revision. */
 async function projectRunPresetSecretsV1(admitted: AdmittedPresetSecretBindingsV1 | undefined, listSecrets: () => Promise<ActionExecuteResult>) {
   const bindings = Object.entries(admitted?.bindings ?? {});
-  if (bindings.length === 0) return { ok: true as const, overlay: undefined };
+  // Only the launch knows the Machine's environment, so it settles what no Saved Secret supplies.
+  const requiredMachineSecretNames = admitted?.requirements.flatMap(({ name, required }) =>
+    required && !Object.hasOwn(admitted.bindings, name) ? [name] : []) ?? [];
+  const required = requiredMachineSecretNames.length > 0 ? { requiredMachineSecretNames } : {};
+  if (bindings.length === 0) return { ok: true as const, input: required };
   const unrevised = bindings.some(([, binding]) => !SavedSecretReferenceV1Schema.safeParse(binding).success);
   const listed = unrevised ? await listSecrets() : undefined;
   if (listed?.ok === false) return listed;
@@ -141,7 +140,20 @@ async function projectRunPresetSecretsV1(admitted: AdmittedPresetSecretBindingsV
     }
     exact[name] = reference;
   }
-  return { ok: true as const, overlay: SecretReferenceOverlayV1Schema.parse({ v: 1, bindings: exact }) };
+  return { ok: true as const, input: { ...required, secretReferenceOverlay: SecretReferenceOverlayV1Schema.parse({ v: 1, bindings: exact }) } };
+}
+
+/** A Crew row's Preset gives its Run the same Saved Secrets as a Run started with that Preset, unless the start names its own. */
+export async function prepareCrewRunStartV1(actionId: Parameters<typeof openCrewRunStartV1>[0], input: Parameters<typeof openCrewRunStartV1>[1],
+  deps: ActionExecutorDeps, context: ActionExecutorContext, start: Parameters<typeof openCrewRunStartV1>[4],
+  listSecrets: () => Promise<ActionExecuteResult>) {
+  const opened = await openCrewRunStartV1(actionId, input, deps, context, start);
+  if (!opened?.ok || !opened.rowPreset || input.launchProfileId !== undefined) return opened;
+  const captured = captureRowPresetSecretBindingsV1(undefined, opened.rowPreset,
+    SecretReferenceOverlayV1Schema.safeParse(input.secretReferenceOverlay).data, context);
+  if (!captured.ok) return { ...captured, effectAttempted: false };
+  const secrets = await projectRunPresetSecretsV1(captured.context.admittedPresetSecretBindingsV1, listSecrets);
+  return secrets.ok ? { ...opened, input: { ...opened.input, ...secrets.input } } : { ...secrets, effectAttempted: false };
 }
 
 /** Resolve an authored Preset under the requester before authorization records the start's input. */

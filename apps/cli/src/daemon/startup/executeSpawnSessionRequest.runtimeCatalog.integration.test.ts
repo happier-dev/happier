@@ -1532,7 +1532,7 @@ describe('executeSpawnSessionRequest', () => {
     expect(routeSpawnModeAndWaitForWebhook).not.toHaveBeenCalled();
   });
 
-  it.each([false, true])('uses static support for a native V2 profile with Saved Secret binding=%s and releases after spawn commit', async (withSecret) => {
+  it.each([[false, 'person'], [true, 'person'], [false, 'Crew row'], [true, 'Crew row']] as const)('uses static support for a native V2 profile with Saved Secret binding=%s chosen by a %s and releases after spawn commit', async (withSecret, chosenBy) => {
     const events: string[] = [];
     hoisted.requireCatalogEntry.mockReturnValue({});
     hoisted.resolveSpawnBackendIdentity.mockResolvedValueOnce({
@@ -1599,9 +1599,10 @@ describe('executeSpawnSessionRequest', () => {
 
     const result = await executeSpawnSessionRequest({
       ...createParams(),
-      options: { ...createParams().options, resume: '', profileId: 'focused', spawnActionContext: withSecret ? { admittedPresetSecretBindingsV1: {
-        requirements: [{ name: 'PROFILE_SECRET', required: true }],
-        bindings: { PROFILE_SECRET: { ref: 'happier:shared-secret:v1:spawn-fixture' } } } } : ADMITTED_PRESET, environmentVariables: { TEAM_FLAG: '1' } },
+      options: { ...createParams().options, resume: '', ...(chosenBy === 'person' ? { profileId: 'focused' } : {}), spawnActionContext: withSecret || chosenBy === 'Crew row' ? { admittedPresetSecretBindingsV1: {
+        ...(chosenBy === 'Crew row' ? { presetId: 'focused' } : {}),
+        requirements: withSecret ? [{ name: 'PROFILE_SECRET', required: true }] : [],
+        bindings: withSecret ? { PROFILE_SECRET: { ref: 'happier:shared-secret:v1:spawn-fixture' } } : {} } } : ADMITTED_PRESET, environmentVariables: chosenBy === 'person' ? { TEAM_FLAG: '1' } : {} },
     });
     expect({ type: result.type, errorCode: result.type === 'error' ? result.errorCode : undefined })
       .toEqual({ type: 'success', errorCode: undefined });
@@ -1610,6 +1611,7 @@ describe('executeSpawnSessionRequest', () => {
       const childInput = vi.mocked(resolveSpawnChildEnvironment).mock.calls.at(-1)?.[0];
       expect(childInput?.profileEnvironmentVariables.PROFILE_SECRET === 'synthetic-spawn-material').toBe(true);
     }
+    expect(vi.mocked(resolveSpawnChildEnvironment).mock.calls.at(-1)?.[0].profileEnvironmentVariables).toMatchObject({ TEAM_FLAG: '1' });
     // The runner writes this Session's transcript: the daemon hands it the saved-secret value it injected.
     expect(runnerTranscriptSecretValues?.includes('synthetic-spawn-material') ?? false).toBe(withSecret);
     expect(release).toHaveBeenCalledTimes(1);

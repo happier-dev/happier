@@ -12,6 +12,7 @@ export async function prepareRestrictedSessionStart(input: Readonly<{
   /** The Machine this start is addressed to. */
   machineId?: string;
   spawnInput: Parameters<typeof prepareRestrictedSessionStartV1>[0]['spawnInput'];
+  admittedPreset?: Parameters<typeof prepareRestrictedSessionStartV1>[0]['admittedPreset'];
   signal?: AbortSignal;
   isCurrent(): Promise<boolean>;
 }>): ReturnType<typeof prepareRestrictedSessionStartV1> {
@@ -28,6 +29,7 @@ export async function prepareRestrictedSessionStart(input: Readonly<{
   })();
   return await prepareRestrictedSessionStartV1({
     spawnInput: input.spawnInput,
+    admittedPreset: input.admittedPreset,
     readAgentDefinition: async definitionId => {
       const operationContext = await readOperation();
       const { refreshActiveAcpCatalog } = await import('@/agent/acp/catalog/hydrateAcpCatalog');

@@ -437,6 +437,7 @@ async function recoverMarkerlessDaemonSpawnedSessions(params: Readonly<{
       resolveReattachedRunnerAgentInvocationContext({
         startedBy: 'daemon',
         cwd: spawnOptions?.directory ?? incompleteMarker?.cwd,
+        metadata: incompleteMarker?.metadata,
         agentRuntimeDaemonServiceAuthorityFilePath:
           incompleteMarker?.agentRuntimeDaemonServiceAuthorityFilePath,
         runnerManagedDependencyRetentionV1:
