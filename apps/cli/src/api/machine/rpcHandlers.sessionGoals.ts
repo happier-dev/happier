@@ -307,7 +307,9 @@ function resolveLocalUsageLimitContext(params: Readonly<{
     rawSession: transport.rawSession,
   });
   const daemonOwnedCheck = params.operation === 'checkNow' && readRuntimeAuthUsageLimitRecoveryAttemptId(metadata, readLatestUsageLimitFailureIssue(transport.rawSession)) !== null;
-  if (transport.rawSession.active === true && !daemonOwnedCheck && !params.custody.ownsActiveRecovery) {
+  // A live runner keeps its own wait. The pool is this daemon's to move, so a switch never belongs to the runner.
+  if (transport.rawSession.active === true && params.operation !== 'switchAccountNow' && !daemonOwnedCheck
+    && !params.custody.ownsActiveRecovery) {
     return {
       ok: false,
       result: buildUsageLimitRecoveryOperationError({
@@ -460,6 +462,8 @@ async function executeUsageLimitControl(params: Readonly<{
     }) };
   }
   const { sessionId } = parsed.data;
+  const operation: UsageLimitOperation = params.operation === 'checkNow' && 'operation' in parsed.data
+    && parsed.data.operation === 'switch_account_now' ? 'switchAccountNow' : params.operation;
   const authorization = params.operation === 'consumeResetCredit'
     ? params.context?.callerInputAuthorization ?? params.context?.localActionContext?.externalActionExecutionAuthorization
     : undefined;
@@ -479,11 +483,9 @@ async function executeUsageLimitControl(params: Readonly<{
     access: 'control', deps: params.deps, context: params.context,
     ...(expectedSessionAddress ? { expectedSessionAddress } : {}),
     asSessionAccount: params.asSessionAccount,
-    usageLimitWaitControl: params.operation !== 'consumeResetCredit' && params.operation !== 'switchAccountNow'
-      && !('operation' in parsed.data && parsed.data.operation === 'switch_account_now') }, async (opened, custody) => {
+    usageLimitWaitControl: operation !== 'consumeResetCredit' && operation !== 'switchAccountNow' }, async (opened, custody) => {
     const resolved = resolveLocalUsageLimitContext({
-      operation: params.operation === 'checkNow' && 'operation' in parsed.data && parsed.data.operation === 'switch_account_now'
-        ? 'switchAccountNow' : params.operation,
+      operation,
       opened,
       custody,
     });
@@ -592,9 +594,7 @@ async function executeUsageLimitControl(params: Readonly<{
       const request = params.operation === 'consumeResetCredit'
         ? SessionUsageLimitConsumeResetCreditRequestV1Schema.parse(params.raw)
         : SessionUsageLimitCheckNowRequestV1Schema.parse(params.raw);
-      const effectiveSwitch = params.operation === 'switchAccountNow'
-        || ('operation' in request && request.operation === 'switch_account_now');
-      result = effectiveSwitch
+      result = operation === 'switchAccountNow'
         ? await routeSessionUsageLimitRecoverySwitchAccountNow({
             sessionId: resolved.sessionId,
             rawSession: resolved.rawSession,

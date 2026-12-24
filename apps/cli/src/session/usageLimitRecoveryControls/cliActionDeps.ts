@@ -82,7 +82,8 @@ export function createCliUsageLimitRecoveryActionDeps(
     const metadata = readTransportSessionOwnerMetadata(transport, caller?.context);
     const [{ readRuntimeAuthUsageLimitRecoveryAttemptId }, { readLatestUsageLimitFailureIssue }] = await Promise.all([import("@/session/usageLimitRecoveryControls/runtimeAuthUsageLimitRecoveryControl"), import("@/session/usageLimitRecoveryControls/readLatestUsageLimitFailureIssue")]);
     const daemonOwnedCheck = operation === 'checkNow' && readRuntimeAuthUsageLimitRecoveryAttemptId(metadata, readLatestUsageLimitFailureIssue(transport.rawSession)) !== null;
-    if (transport.rawSession.active === true && !daemonOwnedCheck) {
+    // The daemon moves a Session's pool, whether or not its runner is live.
+    if (transport.rawSession.active === true && !daemonOwnedCheck && operation !== 'switchAccountNow') {
       const method = readSignedSessionActionRpcV1(effectActionId)?.method;
       if (!method) throw new Error(`Session RPC method missing for ${effectActionId}`);
       const result = await callSessionRpcForTransport(

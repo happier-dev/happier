@@ -782,13 +782,20 @@ export function registerSessionControlHandlers(
         sessionId: parsed.data.sessionId,
       });
     }
-    const daemonResult = parsed.data.operation !== 'switch_account_now' ? await routeRuntimeAuthUsageLimitRecoveryCheckNow({
+    // The daemon moves the pool: a runner can only check, and a check must not answer for a switch.
+    if (parsed.data.operation === 'switch_account_now') {
+      return normalizeUsageLimitRecoveryOperationResult(
+        unsupported(SESSION_RPC_METHODS.SESSION_USAGE_LIMIT_CHECK_NOW),
+        { sessionId: parsed.data.sessionId },
+      );
+    }
+    const daemonResult = await routeRuntimeAuthUsageLimitRecoveryCheckNow({
       sessionId: parsed.data.sessionId,
       metadata: opts.getSessionMetadata?.() ?? null,
       resumePromptMode: parsed.data.resumePromptMode,
       checkRuntimeAuthUsageLimitRecovery: opts.checkRuntimeAuthUsageLimitRecovery,
       readCurrentUsageLimitRecoveryIssue: opts.readCurrentUsageLimitRecoveryIssue,
-    }) : null;
+    });
     if (daemonResult) return daemonResult;
     if (typeof opts.sessionRuntimeControls?.checkUsageLimitRecoveryNow !== 'function') {
       return normalizeUsageLimitRecoveryOperationResult(

@@ -1,12 +1,12 @@
 import { normalizeConnectedServiceLimitCategoryV1 } from '@happier-dev/protocol/connect/connected-service-limit-category';
 import { normalizeConnectedServiceUxDiagnosticV1 } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
-import { SessionRuntimeIssueV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import type { ConnectedServiceUxDiagnosticV1, SessionUsageLimitRecoveryOperationResultV1, SessionRuntimeIssueV1 } from '@happier-dev/protocol';
 
 import { reportConnectedServiceRuntimeAuthFailureToDaemon } from '@/daemon/connectedServices/runtimeAuth/reportConnectedServiceRuntimeAuthFailureToDaemon';
 import type { ConnectedServiceRuntimeFailureClassification } from '@/daemon/connectedServices/runtimeAuth/types';
 import type { RawSessionRecord } from '@/session/transport/http/sessionsHttp';
 
+import { readLatestUsageLimitFailureIssue } from './readLatestUsageLimitFailureIssue';
 import {
   buildUsageLimitRecoveryOperationError,
   normalizeUsageLimitRecoveryOperationResult,
@@ -85,16 +85,6 @@ function normalizeUsageLimitCategoryForRuntimeRecovery(
   value: NonNullable<SessionRuntimeIssueV1['usageLimit']>['limitCategory'],
 ): ConnectedServiceRuntimeFailureClassification['limitCategory'] {
   return normalizeConnectedServiceLimitCategoryV1(value ?? 'usage_limit');
-}
-
-function readLatestUsageLimitIssue(rawSession: RawSessionRecord): SessionRuntimeIssueV1 | null {
-  const parsed = SessionRuntimeIssueV1Schema.safeParse(
-    (rawSession as Readonly<{ lastRuntimeIssue?: unknown }>).lastRuntimeIssue,
-  );
-  if (!parsed.success || parsed.data.source !== 'usage_limit' || !parsed.data.usageLimit) {
-    return null;
-  }
-  return parsed.data;
 }
 
 function buildRuntimeAuthClassificationFromUsageLimitIssue(
@@ -201,7 +191,7 @@ function mapRuntimeAuthSwitchResult(
 export async function routeSessionUsageLimitRecoverySwitchAccountNow(
   params: RouteSessionUsageLimitRecoverySwitchAccountNowParams,
 ): Promise<unknown> {
-  const issue = readLatestUsageLimitIssue(params.rawSession);
+  const issue = readLatestUsageLimitFailureIssue(params.rawSession);
   if (!issue) {
     return stableError('session_usage_limit_recovery_control_inactive', params.sessionId);
   }

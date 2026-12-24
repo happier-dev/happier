@@ -129,50 +129,34 @@ describe('usage-limit recovery controls requested by a Session Agent', () => {
     const context = sessionRequesterContext(actionId);
     const result = await createExecutor(invoke).execute(actionId as ActionId, { sessionId, ...input }, { ...context,
       machineAdmission: { ...context.machineAdmission!, actorAccountId: 'grantee', role: 'use' } });
-    expect(result).toMatchObject({ ok: false, errorCode: 'target_unavailable' });
+    expect(result).toMatchObject({ ok: false, errorCode: 'requester_session_custody_unavailable' });
     // The executor's own target check stays signed as the requester. No read may go out as the installed Account.
     const sessionReads = vi.mocked(axios.get).mock.calls.filter(([url]) => String(url).includes('/v2/sessions/'));
     expect(sessionReads.filter(([, config]) => !config?.headers?.[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER])).toEqual([]);
     expect(invoke).not.toHaveBeenCalled();
   });
 
-  it('switches an active Session as its distinct admitted requester and preserves a crossed refusal', async () => {
+  it('asks the Machine to switch a live Session as its distinct admitted requester and keeps a refusal', async () => {
     active = true;
     const actionId = SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1.checkNow;
     const { authorization, requesterContext, signal } = await createDistinctActiveRequester(actionId);
-    const failureCause = { phase: 'rpc.admission.execution', errorClass: 'RpcError',
-      errorCode: RPC_ERROR_CODES.FORBIDDEN, httpStatus: null, nativeErrorReason: 'execution_sender' } as const;
-    const refusal = Object.assign(new RpcError('Session write refused', RPC_ERROR_CODES.FORBIDDEN, failureCause),
-      { effectAttempted: false });
-    const liveRpc = vi.spyOn(sessionRpc, 'callSessionRpc')
-      .mockResolvedValueOnce({ ok: true, status: 'waiting', sessionId })
-      .mockRejectedValueOnce(refusal);
-    const invoke = vi.fn<MachineActionDirectTargetTransport['invoke']>();
+    const liveRpc = vi.spyOn(sessionRpc, 'callSessionRpc');
+    const invoke = vi.fn<MachineActionDirectTargetTransport['invoke']>()
+      .mockResolvedValueOnce({ ok: true, status: 'switch_applied', sessionId })
+      .mockResolvedValueOnce({ ok: false, status: 'unsupported', errorCode: 'permission_denied', sessionId });
     // The dependency receives the address and caller custody already admitted at ingress.
     const deps = createDeps(invoke);
     const switchNow = () => deps.sessionUsageLimitSwitchAccountNow!({ sessionId, context: requesterContext });
-    const switched = await switchNow();
-    expect(liveRpc).toHaveBeenLastCalledWith(expect.objectContaining({
-      method: `${sessionId}:${SESSION_RPC_METHODS.SESSION_USAGE_LIMIT_CHECK_NOW}`,
-      request: { sessionId, operation: 'switch_account_now' },
-      token: 'requester-token',
-      signal,
-      authorityCeiling: 'account_automation',
-      externalAction: expect.objectContaining({ effectActionId: actionId, context: expect.objectContaining({
-        expectedSessionAddress: requesterContext.expectedSessionAddress,
-        externalActionExecutionAuthorization: authorization,
-      }) }),
-    }));
+    await expect(switchNow()).resolves.toMatchObject({ ok: true, status: 'switch_applied', sessionId });
+    expect(invoke).toHaveBeenLastCalledWith(RPC_METHODS.DAEMON_SESSION_USAGE_LIMIT_CHECK_NOW,
+      { sessionId, operation: 'switch_account_now' }, expect.objectContaining({
+        localActionContext: expect.objectContaining({ externalActionExecutionAuthorization: authorization }) }));
     const effectReads = vi.mocked(axios.get).mock.calls.filter(([url]) => String(url).includes('/v2/sessions/'));
     expect(effectReads.length).toBeGreaterThan(0);
     expect(effectReads.every(([, config]) => config?.headers?.[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]
       && config.signal === signal)).toBe(true);
-    expect(switched).toMatchObject({ ok: true, status: 'waiting', sessionId });
-    await expect(switchNow()).resolves.toMatchObject({
-      ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN, effectAttempted: false, failureCause,
-    });
-    expect(liveRpc).toHaveBeenCalledTimes(2);
-    expect(invoke).not.toHaveBeenCalled();
+    await expect(switchNow()).resolves.toMatchObject({ ok: false, errorCode: 'permission_denied' });
+    expect(liveRpc).not.toHaveBeenCalled();
   });
 
   it.each([

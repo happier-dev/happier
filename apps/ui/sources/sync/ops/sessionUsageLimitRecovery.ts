@@ -342,27 +342,9 @@ export async function sessionUsageLimitSwitchAccountNow(
         ...(provider.length > 0 ? { provider } : {}),
         operation: 'switch_account_now' as const,
     };
-    if (isInactiveSession(sessionId)) {
-        const target = await resolveUsageLimitRecoveryMachineControlTarget(sessionId, opts);
-        if (!target) {
-            return await runUsageLimitRecoveryRpc(
-                sessionId,
-                SESSION_RPC_METHODS.SESSION_USAGE_LIMIT_CHECK_NOW,
-                payload,
-                opts,
-            );
-        }
-        return await runUsageLimitRecoveryMachineRpc(
-            sessionId,
-            RPC_METHODS.DAEMON_SESSION_USAGE_LIMIT_CHECK_NOW,
-            payload,
-            opts,
-            target,
-        );
-    }
-    return await runUsageLimitRecoveryRpcWithMachineFallback(
+    // The Session's machine moves the pool, whether or not its runner is live.
+    return await runUsageLimitRecoveryMachineRpc(
         sessionId,
-        SESSION_RPC_METHODS.SESSION_USAGE_LIMIT_CHECK_NOW,
         RPC_METHODS.DAEMON_SESSION_USAGE_LIMIT_CHECK_NOW,
         payload,
         opts,

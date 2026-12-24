@@ -345,7 +345,7 @@ describe('sessionUsageLimitRecovery ops', () => {
         expect(machineRpcWithServerScopeMock).toHaveBeenCalledTimes(3);
     });
 
-    it('routes active switch-account recovery through session RPC before daemon fallback', async () => {
+    it('asks the live Session\'s machine to switch the account, never its runner', async () => {
         storageState.current = {
             sessions: {
                 'session-1': {
@@ -360,25 +360,25 @@ describe('sessionUsageLimitRecovery ops', () => {
                 'machine-1': { id: 'machine-1', active: true },
             },
         };
-        sessionRpcWithServerScopeMock.mockResolvedValueOnce({ ok: true, status: 'switch_observed', sessionId: 'session-1' });
+        machineRpcWithServerScopeMock.mockResolvedValueOnce({ ok: true, status: 'switch_applied', sessionId: 'session-1' });
         const { sessionUsageLimitSwitchAccountNow } = await import('./sessionUsageLimitRecovery');
 
         await expect(sessionUsageLimitSwitchAccountNow('session-1', {
             provider: ' codex ',
             serverId: 'server-route',
-        })).resolves.toEqual({ ok: true, status: 'switch_observed', sessionId: 'session-1' });
+        })).resolves.toEqual({ ok: true, status: 'switch_applied', sessionId: 'session-1' });
 
-        expect(sessionRpcWithServerScopeMock).toHaveBeenCalledWith({
-            sessionId: 'session-1',
+        expect(machineRpcWithServerScopeMock).toHaveBeenCalledExactlyOnceWith({
+            machineId: 'machine-1',
             serverId: 'server-route',
-            method: SESSION_RPC_METHODS.SESSION_USAGE_LIMIT_CHECK_NOW,
+            method: RPC_METHODS.DAEMON_SESSION_USAGE_LIMIT_CHECK_NOW,
             payload: {
                 sessionId: 'session-1',
                 provider: 'codex',
                 operation: 'switch_account_now',
             },
         });
-        expect(machineRpcWithServerScopeMock).not.toHaveBeenCalled();
+        expect(sessionRpcWithServerScopeMock).not.toHaveBeenCalled();
     });
 
     it('consumes reset credits through the live Session control', async () => {
@@ -471,94 +471,6 @@ describe('sessionUsageLimitRecovery ops', () => {
         await expect(sessionUsageLimitConsumeResetCredit('session-1', { issueFingerprint: 'usage-limit:codex:turn-1' }))
             .resolves.toMatchObject({ ok: false, errorCode: 'outcome_unknown', status: 'outcome_unknown' });
         expect(machineRpcWithServerScopeMock).not.toHaveBeenCalled();
-    });
-
-    it('retries switch-account through daemon machine RPC when stale active session RPC is method-not-found', async () => {
-        storageState.current = {
-            sessions: {
-                'session-1': {
-                    active: true,
-                    metadata: {
-                        machineId: 'machine-1',
-                        path: '/repo',
-                    },
-                },
-            },
-            machines: {
-                'machine-1': { id: 'machine-1', active: true },
-            },
-        };
-        sessionRpcWithServerScopeMock.mockRejectedValueOnce(
-            Object.assign(new Error('Method not found'), { rpcErrorCode: RPC_ERROR_CODES.METHOD_NOT_FOUND }),
-        );
-        machineRpcWithServerScopeMock.mockResolvedValueOnce({ ok: true, status: 'waiting', sessionId: 'session-1' });
-        const { sessionUsageLimitSwitchAccountNow } = await import('./sessionUsageLimitRecovery');
-
-        await expect(sessionUsageLimitSwitchAccountNow('session-1', {
-            provider: ' codex ',
-            serverId: 'server-route',
-        })).resolves.toEqual({ ok: true, status: 'waiting', sessionId: 'session-1' });
-
-        const payload = {
-            sessionId: 'session-1',
-            provider: 'codex',
-            operation: 'switch_account_now',
-        };
-        expect(sessionRpcWithServerScopeMock).toHaveBeenCalledWith({
-            sessionId: 'session-1',
-            serverId: 'server-route',
-            method: SESSION_RPC_METHODS.SESSION_USAGE_LIMIT_CHECK_NOW,
-            payload,
-        });
-        expect(machineRpcWithServerScopeMock).toHaveBeenCalledWith({
-            machineId: 'machine-1',
-            serverId: 'server-route',
-            method: RPC_METHODS.DAEMON_SESSION_USAGE_LIMIT_CHECK_NOW,
-            payload,
-        });
-    });
-
-    it('retries switch-account through daemon machine RPC when stale active session RPC times out', async () => {
-        storageState.current = {
-            sessions: {
-                'session-1': {
-                    active: true,
-                    metadata: {
-                        machineId: 'machine-1',
-                        path: '/repo',
-                    },
-                },
-            },
-            machines: {
-                'machine-1': { id: 'machine-1', active: true },
-            },
-        };
-        sessionRpcWithServerScopeMock.mockRejectedValueOnce(createSocketIoAckTimeoutError());
-        machineRpcWithServerScopeMock.mockResolvedValueOnce({ ok: true, status: 'waiting', sessionId: 'session-1' });
-        const { sessionUsageLimitSwitchAccountNow } = await import('./sessionUsageLimitRecovery');
-
-        await expect(sessionUsageLimitSwitchAccountNow('session-1', {
-            provider: ' codex ',
-            serverId: 'server-route',
-        })).resolves.toEqual({ ok: true, status: 'waiting', sessionId: 'session-1' });
-
-        const payload = {
-            sessionId: 'session-1',
-            provider: 'codex',
-            operation: 'switch_account_now',
-        };
-        expect(sessionRpcWithServerScopeMock).toHaveBeenCalledWith({
-            sessionId: 'session-1',
-            serverId: 'server-route',
-            method: SESSION_RPC_METHODS.SESSION_USAGE_LIMIT_CHECK_NOW,
-            payload,
-        });
-        expect(machineRpcWithServerScopeMock).toHaveBeenCalledWith({
-            machineId: 'machine-1',
-            serverId: 'server-route',
-            method: RPC_METHODS.DAEMON_SESSION_USAGE_LIMIT_CHECK_NOW,
-            payload,
-        });
     });
 
    it('checks stale-inactive live sessions through the session-scoped RPC lane when no daemon machine target exists', async () => {

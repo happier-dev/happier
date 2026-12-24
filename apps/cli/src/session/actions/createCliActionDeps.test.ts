@@ -87,7 +87,6 @@ const {
   routeSessionGoalControl,
   routeSessionCatalogControl,
   routeSessionUsageLimitRecoveryCheckNow,
-  routeSessionUsageLimitRecoverySwitchAccountNow,
   routeSessionUsageLimitRecoveryWaitResumeCancel,
   routeSessionUsageLimitRecoveryWaitResumeEnable,
   readSettings,
@@ -120,7 +119,6 @@ const {
   routeSessionGoalControl: vi.fn(),
   routeSessionCatalogControl: vi.fn(),
   routeSessionUsageLimitRecoveryCheckNow: vi.fn(),
-  routeSessionUsageLimitRecoverySwitchAccountNow: vi.fn(),
   routeSessionUsageLimitRecoveryWaitResumeCancel: vi.fn(),
   routeSessionUsageLimitRecoveryWaitResumeEnable: vi.fn(),
   readSettings: vi.fn(),
@@ -777,10 +775,6 @@ vi.mock('@/session/usageLimitRecoveryControls/sessionUsageLimitRecoveryControlRo
   routeSessionUsageLimitRecoveryWaitResumeEnable,
 }));
 
-vi.mock('@/session/usageLimitRecoveryControls/sessionUsageLimitRecoverySwitchAccountNow', () => ({
-  routeSessionUsageLimitRecoverySwitchAccountNow,
-}));
-
 vi.mock('@/persistence', async () => {
   const actual = await vi.importActual<any>('@/persistence');
   return {
@@ -1120,7 +1114,6 @@ describe('createCliActionDeps hook dispatch', () => {
     routeSessionGoalControl.mockReset();
     routeSessionCatalogControl.mockReset();
     routeSessionUsageLimitRecoveryCheckNow.mockReset();
-    routeSessionUsageLimitRecoverySwitchAccountNow.mockReset();
     routeSessionUsageLimitRecoveryWaitResumeCancel.mockReset();
     routeSessionUsageLimitRecoveryWaitResumeEnable.mockReset();
     getPreferredHostName.mockReset();
@@ -5585,82 +5578,6 @@ describe('createCliActionDeps hook dispatch', () => {
     expect(routeSessionUsageLimitRecoveryCheckNow).not.toHaveBeenCalled();
   });
 
-  it('keeps active usage-limit switch-account controls in runner SESSION RPC custody', async () => {
-    callSessionRpc.mockResolvedValueOnce({ ok: true, status: 'waiting', sessionId: 'sess-group' });
-    resolveSessionTransportContext.mockResolvedValue({
-      ok: true,
-      sessionId: 'sess-group',
-      rawSession: createSessionRecordFixture({
-        id: 'sess-group',
-        active: true,
-        latestTurnStatus: 'failed',
-        lastRuntimeIssue: {
-          v: 1,
-          scope: 'primary_session',
-          status: 'failed',
-          code: 'usage_limit',
-          source: 'usage_limit',
-          agentId: 'codex',
-          agentTurnId: 'turn-1',
-          occurredAt: 1_700_000_000_000,
-          usageLimit: {
-            v: 1,
-            resetAtMs: null,
-            retryAfterMs: null,
-            quotaScope: 'account',
-            recoverability: 'switch_account',
-            connectedService: {
-              serviceId: 'openai-codex',
-              profileId: 'primary',
-              groupId: 'codex-main',
-            },
-          },
-        },
-        encryptionMode: 'plain', metadataLayoutVersion: 0, ownerMetadata: null,
-        metadata: JSON.stringify({ ...{
-          machineId: 'target-machine',
-        } }),
-      }),
-      ctx: null,
-      mode: 'plain',
-      accountEncryptionCurrentness: createAccountEncryptionCurrentnessFixture(),
-    });
-
-    const deps = createCliActionDeps({
-      token: 'token',
-      credentials: {
-        token: 'token',
-        encryption: null,
-      },
-      sessionId: 'sess-current',
-      mode: 'plain',
-      ctx: null,
-      rawSession: {
-        metadata: {},
-      },
-      isUsageLimitRecoveryEnabled: async () => true,
-    });
-
-    await expect(deps.sessionUsageLimitSwitchAccountNow?.({
-      sessionId: 'sess-group',
-      agentId: ' codex ',
-      resumePromptMode: 'custom',
-    })).resolves.toEqual({ ok: true, status: 'waiting', sessionId: 'sess-group' });
-
-    expect(callSessionRpc).toHaveBeenCalledWith(expect.objectContaining({
-      sessionId: 'sess-group',
-      method: `sess-group:${SESSION_RPC_METHODS.SESSION_USAGE_LIMIT_CHECK_NOW}`,
-      request: {
-        sessionId: 'sess-group',
-        agentId: 'codex',
-        operation: 'switch_account_now',
-        resumePromptMode: 'custom',
-      },
-    }));
-    expect(callMachineRpc).not.toHaveBeenCalled();
-    expect(routeSessionUsageLimitRecoverySwitchAccountNow).not.toHaveBeenCalled();
-  });
-
   it('normalizes usage-limit recovery action-deps authentication failures', async () => {
     const deps = createCliActionDeps({
       token: 'token',
@@ -6485,7 +6402,7 @@ describe('createCliActionDeps session lifecycle bindings', () => {
     if (accountId === machineAdmission.custodianAccountId) {
       expect(response).toEqual({ ok: true, target });
     } else {
-      expect(response).toMatchObject({ ok: false, errorCode: 'requester_machine_admission_unavailable' });
+      expect(response).toMatchObject({ ok: false, errorCode: 'requester_session_custody_unavailable' });
       expect(nonce).toBeUndefined();
       expect(ready).toBe(false);
     }
