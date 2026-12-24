@@ -56,6 +56,7 @@ import { CurrentUiContextProvider, useOptionalCurrentUiContextReader, usePublish
 import { AppPaneProvider } from '@/components/appShell/panes/AppPaneProvider';
 import { CurrentRouteLocationProvider } from '@/components/appShell/workspace/currentRouteLocation';
 import { MainAppTabStateProvider } from '@/components/navigation/mobile/chrome/MainAppTabStateProvider';
+import { readNewSessionDraftProjectionFromRepository, writeNewSessionDraftToRepository } from '@/components/sessions/composer/newSessionDraftRepositoryAdapter';
 import { createPluginOpenSideChatHostApiHandler } from '@/components/plugins/surfaces/pluginOpenNewSessionHostApi';
 import { createNewSessionComposerDocumentOwner } from '@/components/sessions/composer/newSessionComposerDocumentOwner';
 import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
@@ -441,6 +442,15 @@ it('reuses the mounted draft when the same plugin asks to edit the same Work aga
     await open('Review these selected layers.', 'elsewhere');
     expect(draftId()).not.toBe(pageId);
     await open('Help me edit this Design work.', 'again', 14);
+    expect(draftId()).toBe(pageId);
+    // Once the composer has admitted the page it was opened from, the draft carries it as an attachment.
+    const saved = readNewSessionDraftProjectionFromRepository({ scope, draftId: pageId })!.draft;
+    writeNewSessionDraftToRepository({ scope, draftId: pageId, draft: { ...saved, composerAttachmentSeeds: [],
+      composerAttachments: saved.composerAttachmentSeeds!.map(({ instanceId, pluginId: owner, attachmentLocalId, value }) => ({
+        v: 1 as const, instanceId, attachment: { pluginId: owner, localId: attachmentLocalId }, key: value.key, value: value.value,
+        presentation: { label: 'Release', typeLabel: 'Current screen' } })) } });
+    await open('Review these selected layers.', 'elsewhere-again');
+    await open('Help me edit this Design work.', 'admitted', 14);
     expect(draftId()).toBe(pageId);
     // The design has changed since: that draft still describes the old one.
     await open('Help me edit this Design work.', 'newer', 15);

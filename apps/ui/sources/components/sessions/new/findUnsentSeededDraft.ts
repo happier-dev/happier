@@ -25,8 +25,13 @@ export function findUnsentSeededDraft(input: Readonly<{ scope: ServerAccountScop
     for (const { draftId } of listed) {
         const draft = readNewSessionDraftProjectionFromRepository({ scope: input.scope, draftId })?.draft;
         if (!draft?.input.startsWith(prompt)) continue;
-        const held = [...draft.composerAttachments ?? [],
-            ...(draft.composerAttachmentSeeds ?? []).map(item => ({ ...item, value: item.value.value }))];
+        // The composer admits the seeds once it opens; a draft that never opened still holds them as asked.
+        const held = [
+            ...(draft.composerAttachments ?? []).map(({ attachment, value }) => ({
+                pluginId: attachment.pluginId, attachmentLocalId: attachment.localId, value })),
+            ...(draft.composerAttachmentSeeds ?? []).map(({ pluginId, attachmentLocalId, value }) => ({
+                pluginId, attachmentLocalId, value: value.value })),
+        ];
         if (!wanted.every(item => held.some(other => other.pluginId === item.pluginId
             && other.attachmentLocalId === item.attachmentLocalId && pluginJsonValuesEqual(other.value, item.value)))) continue;
         return { draftId, draftServerId: input.scope.serverId, draftAccountId: input.scope.accountId,
