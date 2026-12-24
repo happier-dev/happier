@@ -57,6 +57,18 @@ describe('spoken Action owner outcomes', () => {
       { shareFilePaths: false, shareSessionSummary: false, sharePermissionRequests: false });
     expect(resolveVoiceToolResultHumanSummary({ toolName: 'action_execute', shareFilePaths: false, shareSessionSummary: false,
       toolInput: { actionId: 'session.message.send', input }, toolResult })).toBe(t(says));
+    // Nobody answers a message that waits, so asking for the answer changes nothing. A directly named tool flattens its result.
+    for (const reply of ['wait', 'return', undefined]) {
+      expect(resolveVoiceToolResultHumanSummary({ toolName: 'sendSessionMessage', shareFilePaths: false, shareSessionSummary: false,
+        toolInput: { ...input, ...(reply ? { reply } : {}) }, toolResult: { ok: true, ...result } })).toBe(t(says));
+    }
+  });
+  it('says why a marked picture was not sent, whether or not Voice waited for the answer', () => {
+    const explanation = 'I haven\'t sent anything, because no picture is marked.';
+    for (const reply of ['wait', 'none']) {
+      expect(resolveSpokenActionOutcome({ t: 'sendSessionMessage', args: { sessionId: 'session-1', message: 'Look', heldItem: { kind: 'picture' }, reply },
+        result: { ok: false, errorCode: 'target_unavailable', details: { reason: 'held_item_unavailable', explanation } } })).toBe(explanation);
+    }
   });
   it('speaks the disabled Memory write separately from a pending approval', () => {
     const entry = { t: 'action_execute', args: { actionId: 'memory.remember', input: {} } };

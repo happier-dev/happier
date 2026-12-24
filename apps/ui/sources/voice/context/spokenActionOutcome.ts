@@ -83,11 +83,19 @@ export function resolveSpokenActionOutcome(entry: LocalVoiceAgentToolResultEntry
     return t('voiceSurface.approvalAnsweredEarly');
   }
   if (envelope?.ok === false && (envelope.errorCode ?? envelope.code) === 'approval_rejected') return t('voiceSurface.requestDeclined');
-  // It may have arrived, whether or not Voice waited for the answer.
   const unsure = `${t('session.askRecord.unsure')}. ${t('session.askRecord.unsureHint')}`;
-  if (resolveVoiceExecutionSpec(entry.t, entry.args)?.id === SESSION_MESSAGE_SEND_ACTION_ID_V1
-    && (envelope?.ok === true ? readOwnerOutput(envelope).body.status === 'outcomeUnknown'
-      : isActionOutcomeUnknownErrorCodeV1(envelope?.errorCode ?? envelope?.code))) return unsure;
+  if (resolveVoiceExecutionSpec(entry.t, entry.args)?.id === SESSION_MESSAGE_SEND_ACTION_ID_V1) {
+    // No answer follows these, so they are said whether or not Voice waited for one.
+    const sent = envelope?.ok === true ? readOwnerOutput(envelope).body : null;
+    if (sent ? sent.status === 'outcomeUnknown' : isActionOutcomeUnknownErrorCodeV1(envelope?.errorCode ?? envelope?.code)) return unsure;
+    if (sent?.status === 'held') {
+      const errorCode = record(sent.failureCause)?.errorCode;
+      const queued = t('session.pendingActivation.queued.title');
+      return errorCode ? resolveActionExecutionFailureMessage({ ok: false, errorCode }, queued) : queued;
+    }
+    const explanation = record(envelope?.details)?.explanation;
+    if (envelope?.ok === false && typeof explanation === 'string') return explanation;
+  }
   const owner = readSpokenActionOutcomeOwner(entry.t, entry.args);
   if (!owner) return null;
   const unknown = t('errors.scmOutcomeUnknown');
@@ -148,15 +156,10 @@ export function resolveSpokenActionOutcome(entry: LocalVoiceAgentToolResultEntry
         const label = options?.resolveSentToLabel?.(args);
         return label ? `${t('session.askRecord.sentTo')} ${label}` : t('session.askRecord.sent');
       }
-      // The message waits in the Session. "No answer yet" was told as sent.
-      case 'held': {
-        const errorCode = record(parsed.data.failureCause)?.errorCode;
-        const queued = t('session.pendingActivation.queued.title');
-        return errorCode ? resolveActionExecutionFailureMessage({ ok: false, errorCode }, queued) : queued;
-      }
       case 'rejected':
       case 'failed':
       case 'cancelled': return t('session.askRecord.notSent');
+      case 'held':
       case 'outcomeUnknown':
       case 'replied': return unknown;
     }
