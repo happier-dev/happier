@@ -5,6 +5,7 @@ import { Platform, View, type StyleProp, type ViewStyle } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { resolveCodeBlockFramePaint } from './codeBlockPaint';
 
+import { FIND_MATCH_CURRENT_TEST_ID } from '@/components/ui/text/findMarkTestIds';
 import { Text } from '@/components/ui/text/Text';
 import { HorizontalOverflowScrollView } from '@/components/ui/scroll/HorizontalOverflowScrollView';
 import { resolveCodeMonoFontFamily } from '../codeTypography';
@@ -31,6 +32,8 @@ export type CodeBlockViewFrameProps = Readonly<{
     markedLines?: readonly number[];
     /** The code is drawn in part: how much of it, and the way to the next part. `code` stays whole for Copy. */
     rest?: DrawnCode['rest'];
+    /** Where Find's current match starts: on the web a new one scrolls sideways into view. */
+    currentFindStart?: number;
     children: React.ReactNode;
 }>;
 
@@ -49,6 +52,17 @@ const HEADER_ROW_PADDING_HORIZONTAL = 12;
 export const CODE_BLOCK_OVERLAY_COPY_INSET = COPY_BUTTON_OVERLAY_OFFSET
     + COPY_ICON_BUTTON_SIZE;
 
+/** Find's jump places the row up and down; a match on a long line also needs this block's own sideways scroll. */
+function revealSideways(mark: Element | null, block: HTMLElement | null) {
+    let well = mark?.parentElement;
+    while (well && well !== block && !/auto|scroll/.test(getComputedStyle(well).overflowX)) well = well.parentElement;
+    if (!mark || !well || well === block) return;
+    const markRect = mark.getBoundingClientRect();
+    const wellRect = well.getBoundingClientRect();
+    if (markRect.left >= wellRect.left && markRect.right <= wellRect.right) return;
+    well.scrollLeft += (markRect.left + markRect.right - wellRect.left - wellRect.right) / 2;
+}
+
 export const CodeBlockViewFrame = React.memo<CodeBlockViewFrameProps>(({
     code,
     language = null,
@@ -62,10 +76,16 @@ export const CodeBlockViewFrame = React.memo<CodeBlockViewFrameProps>(({
     containerStyle,
     markedLines,
     rest,
+    currentFindStart,
     children,
 }) => {
     const { theme } = useUnistyles();
     const blockRef = React.useRef<React.ElementRef<typeof View>>(null);
+    React.useLayoutEffect(() => {
+        if (Platform.OS !== 'web' || wrap || currentFindStart === undefined) return;
+        const block = blockRef.current as unknown as HTMLElement | null;
+        revealSideways(block?.querySelector(`[data-testid="${FIND_MATCH_CURRENT_TEST_ID}"]`) ?? null, block);
+    }, [currentFindStart, wrap]);
     // The last press removes its own button. The block takes the focus first and stays able to hold it, so Tab goes on
     // from here and not from the top of the page.
     const [holdsFocus, setHoldsFocus] = React.useState(false);

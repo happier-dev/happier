@@ -70,7 +70,8 @@ export function TranscriptFindSurface(props: Props) {
     const containsTarget = (target: unknown) => {
         if (!eligible.get() || Platform.OS !== 'web') return false;
         // On phones the bar moves into the composer slot, outside this viewport.
-        if (isFindSurfaceTarget(input.current as unknown as HTMLElement | null, target)) return true;
+        const field = input.current as unknown as HTMLElement | null;
+        if (isFindSurfaceTarget(field?.closest('[data-testid="find-composer-slot"]') ?? field, target)) return true;
         const viewport = props.viewportRef.current as unknown as HTMLElement | null;
         if (isFindSurfaceTarget(viewport, target)) return true;
         // Composer is a sibling of the transcript, not an independently findable pane.

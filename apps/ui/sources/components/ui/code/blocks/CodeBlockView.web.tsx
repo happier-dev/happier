@@ -257,6 +257,7 @@ export const CodeBlockView = React.memo<CodeBlockViewProps>(({
             scrollTestID={scrollTestID}
             containerStyle={containerStyle}
             markedLines={markedLines}
+            currentFindStart={findRanges?.find(range => range.current)?.start}
         >
             {content}
         </CodeBlockViewFrame>
