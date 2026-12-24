@@ -20,6 +20,7 @@ it.each(['effect-started', 'admission-pending', 'receipt-unreadable'] as const)(
       contentArtifactId: 'candidate', contentHeaderVersion: 1, contentBodyVersion: 1 };
     let stored = ApprovalRequestV2Schema.parse({ v: 2, status: 'approved', createdAtMs: 1, updatedAtMs: 2,
       createdBy: { surface: 'system' }, requestedSurface: 'ui', actionId, actionArgs: input, summary: 'Deployment',
+      environmentApprovalScope: { kind: 'environment', environmentId: input.environmentId },
       decision: { kind: 'approve', authority: 'present_user', decidedAtMs: 2 },
       executionOriginV1: { v: 1, authority: 'present_user', surface: 'ui', caller: { kind: 'host' },
         serverId: 'home', serverIdentityId: 'home', accountId: 'owner', machineId: 'controller',
