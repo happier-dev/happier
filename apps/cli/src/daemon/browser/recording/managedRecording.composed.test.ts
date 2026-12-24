@@ -20,7 +20,7 @@ import { createCliBrowserRuntimeActionExecutor } from '../actions/controlTranspo
 import { createBrowserCdpScreencastProducer } from '../capture/cdpScreencast';
 import type { BrowserSidecarCdpEventSubscriber } from '../sidecar/controlAdapter';
 import { createBrowserRecordingCdpScreencastTransport } from './adapters/cdpScreencastTransport';
-import { createFfmpegBrowserRecordingStreamFrameEncoderFactory, resolveRecordingOutputFormat } from '../../recording/ffmpegStreamEncoder';
+import { createFfmpegBrowserRecordingStreamFrameEncoderFactory } from '../../recording/ffmpegStreamEncoder';
 import { createBrowserRecordingDaemonRuntime } from './runtime';
 import { resolveBrowserRecordingStartContext } from './startContext';
 import { resolveFfmpegStaticBinaryPath } from '../../runtime/ffmpegStatic';
@@ -47,7 +47,7 @@ afterEach(() => { vi.restoreAllMocks(); });
 // Only process creation and the CDP/network transports are replaced. The real Writable
 // applies backpressure; the real recording owners persist and read the resulting file.
 async function setup(options: { startupFrame?: boolean; missingEncoder?: boolean; encoderFails?: boolean; encoderAbrupt?: boolean;
-    encoderAvailable?: () => Promise<boolean>; realEncoder?: boolean; capableEncoder?: string; encodedBytes?: number;
+    encoderAvailable?: () => boolean; realEncoder?: boolean; capableEncoder?: string; encodedBytes?: number;
     nativeViewCapture?: boolean; beforeCaptureStop?: () => Promise<void>; beforeCommitAttachment?: () => Promise<void> } = {}) {
     const directory = await mkdtemp(join(tmpdir(), 'happier-managed-recording-'));
     const binary = options.realEncoder || options.missingEncoder ? null
@@ -93,7 +93,7 @@ async function setup(options: { startupFrame?: boolean; missingEncoder?: boolean
         } } : {}),
         streamFrameEncoderFactory: createFfmpegBrowserRecordingStreamFrameEncoderFactory({ workingDirectory: directory,
             ...(options.realEncoder ? {} : {
-            resolveFfmpegBinaryPath: async () => binary,
+            resolveFfmpegBinaryPath: async () => options.encoderAvailable?.() === false ? null : binary,
             spawnFfmpeg: (_binary: string, args: readonly string[]) => {
                 const child = new EventEmitter();
                 const chunks: Buffer[] = [];
@@ -116,13 +116,8 @@ async function setup(options: { startupFrame?: boolean; missingEncoder?: boolean
             },
             }),
         }),
-        resolveStartContext: async input => {
-            const context = resolveBrowserRecordingStartContext({ hasLiveStreamCaptureRegistry: false,
-                hasNativeViewCapture: options.nativeViewCapture === true, hasCdpScreencast: true,
-                frameMimeType: 'video/mp4',
-                hasFrameEncoder: await (options.encoderAvailable?.() ?? Promise.resolve(true)) })(input);
-            return context;
-        },
+        resolveStartContext: resolveBrowserRecordingStartContext({ hasLiveStreamCaptureRegistry: false,
+            hasNativeViewCapture: options.nativeViewCapture === true, hasCdpScreencast: true }),
     });
     const runtimeActionExecute = createDaemonRuntimeActionExecutor({ env: { NODE_ENV: 'test' },
         resolveRouteOwners: () => ({ browserRecording: recording.routes, attachBrowserRecordingToComposer: recording.attachToComposer }),
@@ -172,9 +167,8 @@ describe('managed recording Action → private daemon IPC → capture → Sessio
     it.each([false, true])('carries MP4 through Agent Start and settles abrupt=%s before Session-media success', async encoderAbrupt => {
         const binaryDirectory = await mkdtemp(join(tmpdir(), 'happier-h264-capability-'));
         const binary = await writeH264EncoderProbeFixture(binaryDirectory);
-        const format = await resolveRecordingOutputFormat(binary);
         expect(resolveBrowserRecordingStartContext({ hasLiveStreamCaptureRegistry: false, hasNativeViewCapture: false,
-            hasCdpScreencast: true, hasFrameEncoder: true, frameMimeType: format.mimeType })(start).recordingCapabilities.supportedMimeTypes)
+            hasCdpScreencast: true })(start).recordingCapabilities.supportedMimeTypes)
             .toEqual(['video/mp4']);
         const runtime = await setup({ capableEncoder: binary, encoderAbrupt });
         try {
@@ -323,11 +317,8 @@ describe('managed recording Action → private daemon IPC → capture → Sessio
         expect(profile).not.toBeNull();
         expect(capabilities).not.toHaveProperty('maxDurationMs');
         expect(capabilities).not.toHaveProperty('maxBytes');
-        // Exercise production encoder readiness and its native-capture sibling.
-        // A hard-coded `true` here hid the loaded daemon's missing ffmpeg binary:
-        // the remaining PNG profile made WebM fail as adapter_unavailable.
-        const runtime = await setup({ nativeViewCapture: true,
-            encoderAvailable: async () => Boolean(await resolveFfmpegStaticBinaryPath()) });
+        // The native-capture sibling offers PNG only and must not change what this recording stores.
+        const runtime = await setup({ nativeViewCapture: true });
         try {
             const started = await runtime.execute('browser.recording.start', {
                 ...start,
@@ -374,22 +365,24 @@ describe('managed recording Action → private daemon IPC → capture → Sessio
         } finally { await runtime.dispose(); }
     });
 
-    it('withdraws encoder readiness before capture and observes repair on the next admitted Start', async () => {
+    it('names the missing encoder before capture and observes repair on the next admitted Start', async () => {
         let available = false;
-        const runtime = await setup({ encoderAvailable: async () => available });
+        const runtime = await setup({ encoderAvailable: () => available });
         try {
             expect(await runtime.execute('browser.recording.start', start)).toMatchObject({ ok: true, result: {
-                status: 'unavailable', reason: { code: 'browser_recording_capability_unavailable' },
+                status: 'unavailable', reason: { code: 'encoder_unavailable' },
             } });
             expect(runtime.commands).toEqual([]);
+            // Listed like every other capture that could not begin, and never as a running one.
             expect(await runtime.execute('browser.recording.listForView', { browserSessionId: 'session', viewId: 'view' })).toMatchObject({
-                ok: true, result: [],
+                ok: true, result: [{ status: 'failed', outcomeReason: 'capture_unavailable', byteSize: 0 }],
             });
             available = true;
-            await startRecording(runtime);
+            const next = { ...start, recordingId: 'browser_recording_view_0_2000' };
+            expect(await runtime.execute('browser.recording.start', next)).toMatchObject({ ok: true, result: { status: 'started' } });
             runtime.frame();
             expect(await runtime.execute('browser.recording.stop', {
-                recordingId: 'browser_recording_view_0_1000', navigationGenerationEnd: 0,
+                recordingId: next.recordingId, navigationGenerationEnd: 0,
             })).toMatchObject({ ok: true, result: { status: 'finalized' } });
         } finally { await runtime.dispose(); }
     });

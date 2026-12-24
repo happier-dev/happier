@@ -8,7 +8,8 @@ export type BrowserRecordingStartContext = Readonly<{
   browserRecordingEnabled: boolean;
   recordingCapabilities: BrowserRecordingCapabilities;
   captureSourceAvailable?: boolean;
-  outputMimeType?: 'video/mp4' | 'video/webm';
+  /** Replaces the requested type; every video capture is stored in the encoder's one format. */
+  outputMimeType?: string;
 }>;
 
 export type BrowserRecordingCleanupOptions = Readonly<{

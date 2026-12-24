@@ -3,7 +3,6 @@ import type {
     BrowserDaemonViewV1,
     BrowserPlatformV1,
     BrowserTargetPolicyDecisionV1,
-    BrowserTargetSuggestionV1,
     BrowserViewTargetV1,
 } from "@happier-dev/protocol";
 
@@ -49,13 +48,7 @@ function resolveInitialCurrentUrl(target: BrowserViewTargetV1): string | undefin
 }
 
 export function createBrowserViewState(): BrowserViewState {
-    return {
-        ...createBrowserControlState(),
-        suggestions: [],
-        suggestionGeneration: 0,
-        refreshStatus: "idle",
-        refreshError: null,
-    };
+    return createBrowserControlState();
 }
 
 export function openBrowserTarget(
@@ -85,51 +78,9 @@ export function openBrowserTarget(
         currentUrlExpiresAt: options.currentUrlExpiresAt,
         focus: true,
     } satisfies BrowserCommandV1;
-    const result = dispatchBrowserControlCommand(state, command, {
+    return dispatchBrowserControlCommand(state, command, {
         targetPolicyDecision: options.targetPolicyDecision,
         desktopWebViewAvailability: options.desktopWebViewAvailability,
         nativeViewCaptureHandlerRegistered: options.nativeViewCaptureHandlerRegistered,
-    });
-    return {
-        ...result.state,
-        suggestions: state.suggestions,
-        suggestionGeneration: state.suggestionGeneration,
-        refreshStatus: state.refreshStatus,
-        refreshError: state.refreshError,
-    };
-}
-
-export function beginBrowserTargetSuggestionRefresh(state: BrowserViewState): BrowserViewState {
-    return {
-        ...state,
-        refreshStatus: "refreshing",
-        refreshError: null,
-    };
-}
-
-export function applyBrowserTargetSuggestions(
-    state: BrowserViewState,
-    input: Readonly<{
-        suggestions: readonly BrowserTargetSuggestionV1[];
-        generation: number;
-    }>,
-): BrowserViewState {
-    if (input.generation < state.suggestionGeneration) {
-        return state;
-    }
-    return {
-        ...state,
-        suggestions: input.suggestions,
-        suggestionGeneration: input.generation,
-        refreshStatus: "idle",
-        refreshError: null,
-    };
-}
-
-export function failBrowserTargetSuggestionRefresh(state: BrowserViewState, refreshError: string): BrowserViewState {
-    return {
-        ...state,
-        refreshStatus: "error",
-        refreshError,
-    };
+    }).state;
 }

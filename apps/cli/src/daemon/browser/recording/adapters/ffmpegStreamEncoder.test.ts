@@ -130,7 +130,7 @@ describe('browser recording ffmpeg stream encoder', () => {
       const frame = async (color: string, frameWidth: number, frameHeight: number) => (await run(binary, ['-f', 'lavfi', '-i', `color=c=${color}:s=${frameWidth}x${frameHeight},format=rgb24`,
         '-frames:v', '1', '-pix_fmt', 'yuvj444p', '-f', 'image2pipe', '-vcodec', 'mjpeg', 'pipe:1'], { encoding: 'buffer' })).stdout;
       const factory = createFfmpegBrowserRecordingStreamFrameEncoderFactory({ workingDirectory });
-      const encoder = await factory({ recording: createRecording(), captureSource, registeredSource, outputMimeType: 'video/webm' });
+      const encoder = await factory({ recording: createRecording(), captureSource, registeredSource });
       encoder.appendFrame({ sequence: 1, timestampMs: 1_000, payloadKind: 'image_keyframe', payload: await frame('red', width, height) });
       encoder.appendFrame({ sequence: 2, timestampMs: 1_500, payloadKind: 'image_keyframe', payload: await frame('blue', nextWidth, nextHeight) });
       const output = await encoder.finish({ recording: createRecording(), frameCount: 2, durationMs: 1_000 });
@@ -143,7 +143,7 @@ describe('browser recording ffmpeg stream encoder', () => {
         const picture = (await run(binary, ['-hide_banner', '-loglevel', 'error', '-i', output.source.path, '-frames:v', '1', '-f', 'image2pipe', '-vcodec', 'ppm', 'pipe:1'],
           { encoding: 'buffer', maxBuffer: (width + 1) * (height + 1) * 3 + 1024 })).stdout;
         expect(picture.subarray(0, 40).toString('ascii').split('\n').slice(0, 3)).toEqual([
-          'P6', `${width + width % 2} ${height + height % 2}`, '255',
+          'P6', `${width - width % 2} ${height - height % 2}`, '255',
         ]);
         const decoded = (await run(binary, ['-hide_banner', '-loglevel', 'error', '-i', output.source.path, '-vf', 'scale=16:16', '-f', 'rawvideo', '-pix_fmt', 'rgb24', 'pipe:1'],
           { encoding: 'buffer' })).stdout;
@@ -178,7 +178,6 @@ describe('browser recording ffmpeg stream encoder', () => {
         recording: createRecording(),
         captureSource,
         registeredSource,
-        outputMimeType: 'video/webm',
       });
       encoder.appendFrame({
         sequence: 1,
@@ -245,7 +244,6 @@ describe('browser recording ffmpeg stream encoder', () => {
         recording: createRecording(),
         captureSource,
         registeredSource,
-        outputMimeType: 'video/webm',
       })).rejects.toMatchObject({ code: 'encoder_unavailable' });
     } finally {
       await rm(workingDirectory, { recursive: true, force: true });
@@ -267,7 +265,7 @@ describe('browser recording ffmpeg stream encoder', () => {
           return Object.assign(child, { stdin: new Writable({ write: (_chunk, _encoding, done) => done() }), kill: () => false });
         },
       });
-      await expect(factory({ recording: createRecording(), outputMimeType: 'video/webm' }))
+      await expect(factory({ recording: createRecording() }))
         .rejects.toThrow('Browser recording ffmpeg encoder failed.');
     } finally { await rm(workingDirectory, { recursive: true, force: true }); }
   });
@@ -288,7 +286,6 @@ describe('browser recording ffmpeg stream encoder', () => {
         recording: createRecording(),
         captureSource,
         registeredSource,
-        outputMimeType: 'video/webm',
       });
       encoder.appendFrame({
         sequence: 1,
@@ -330,7 +327,6 @@ describe('browser recording ffmpeg stream encoder', () => {
         recording: createRecording(),
         captureSource,
         registeredSource,
-        outputMimeType: 'video/webm',
       });
 
       expect(() => encoder.appendFrame({

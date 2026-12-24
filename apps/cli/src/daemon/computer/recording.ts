@@ -13,7 +13,7 @@ import { createFileTransferPayloadSource, resolveTransferPayloadManifestHash, re
 import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
 import { createRecordingDaemonService, type RecordingStartInput } from '../recording/service';
 import { createBrowserRecordingStreamFrameCaptureAdapter, type BrowserRecordingStreamFrameEncoderFactory } from '../recording/stream';
-import { createFfmpegBrowserRecordingStreamFrameEncoderFactory } from '../recording/ffmpegStreamEncoder';
+import { createFfmpegBrowserRecordingStreamFrameEncoderFactory, RECORDING_VIDEO_MIME_TYPE } from '../recording/ffmpegStreamEncoder';
 import { createBrowserRecordingSessionMediaWriter, type BrowserRecordingSessionMediaWriterOptions } from '../recording/sessionMediaWriter';
 import { createBrowserRecordingAttachToComposer } from '../recording/attachToComposer';
 import type { MachineLiveStreamCaptureRegistry } from '../peer/mediation/stream/captureRegistry';
@@ -107,13 +107,12 @@ export function createComputerRecording(input: Readonly<{
       // Use the producer's advertised cadence, or the shared output target when unspecified.
       const maxFps = (resolved.ok ? resolved.source.capabilities?.maxFramesPerSecond : undefined)
         ?? DEFAULT_BROWSER_RECORDING_CAPABILITIES.maxFps;
-      const outputMimeType = await encoderFactory.resolveOutputMimeType?.();
       return service.startRecording({ machineId: input.machineId, sourceId: source.sourceId,
         sourceIdentity: source.sourceIdentity, desktopKey: source.desktopKey, target: source.target,
         ...('mediaTarget' in request ? { mediaTarget: request.mediaTarget }
           : { destination: request.destination, captureRequesterAccountId: requesterAccountId }),
         captureKind: 'streamFrameCapture', captureSource: { kind: 'machineLiveStream', streamFamily: 'screen', sourceId: source.sourceId },
-        recordingCapabilities: { maxFps }, mimeType: outputMimeType ?? 'video/webm', retentionClass: request.retentionClass,
+        recordingCapabilities: { maxFps }, mimeType: RECORDING_VIDEO_MIME_TYPE, retentionClass: request.retentionClass,
         durationMs: request.durationMs }, context);
     },
     async dispatch(actionId: ComputerRecordingActionIdV1, request: ComputerRecordingActionInput, sourceIdentity: ComputerSourceIdentityV1, desktopKey?: string, context?: RecordingDispatchContext, requesterAccountId?: string) {

@@ -42,18 +42,6 @@ const previewTarget = {
     },
 } as const;
 
-const suggestion = {
-    suggestionId: "suggestion_1",
-    source: { kind: "localServiceInventory", serviceId: "service_1" },
-    target: previewTarget,
-    display: {
-        title: "Kitchen Sink",
-        addressLabel: "localhost:5173",
-        folderLabel: "happier",
-    },
-    lastSeenAt: 1_000,
-} as const;
-
 const hostedPluginTarget = {
     kind: "hostedPluginWeb",
     targetId: "plugin_preview",
@@ -147,37 +135,14 @@ describe("browser view store", () => {
         ]);
     });
 
-    it("opens targets from suggestions", async () => {
+    it("opens a target as the current one", async () => {
         const mod = await loadBrowserStoreModule();
-        const state = mod?.applyBrowserTargetSuggestions(mod.createBrowserViewState(), {
-            suggestions: [suggestion],
-            generation: 1,
-        });
-
-        const opened = mod?.openBrowserTarget(state!, previewTarget, { platform: "web" });
+        const opened = mod?.openBrowserTarget(mod.createBrowserViewState(), previewTarget, { platform: "web" });
 
         expect(opened?.currentTarget).toEqual(previewTarget);
         expect(opened?.viewsById[`browser_view:${previewTarget.targetId}`]?.target).toEqual(previewTarget);
         expect(opened?.viewsById[`browser_view:${previewTarget.targetId}`]?.browserSessionId)
             .toBe('browser_session_default');
-    });
-
-    it("keeps current target and stale suggestions while refresh is in flight", async () => {
-        const mod = await loadBrowserStoreModule();
-        const state = mod?.openBrowserTarget(
-            mod.applyBrowserTargetSuggestions(mod.createBrowserViewState(), {
-                suggestions: [suggestion],
-                generation: 1,
-            }),
-            previewTarget,
-            { platform: "web" },
-        );
-
-        const refreshing = mod?.beginBrowserTargetSuggestionRefresh(state!);
-
-        expect(refreshing?.refreshStatus).toBe("refreshing");
-        expect(refreshing?.currentTarget).toEqual(previewTarget);
-        expect(refreshing?.suggestions).toEqual([suggestion]);
     });
 
     it("opens targets with the caller platform and resolved current URL", async () => {
@@ -280,19 +245,5 @@ describe("browser view store", () => {
             currentUrl: "https://example.com/",
         });
         expect(opened?.viewsById[`browser_view:${externalTarget.targetId}`]).toBeUndefined();
-    });
-
-    it("keeps stale suggestions on refresh failure", async () => {
-        const mod = await loadBrowserStoreModule();
-        const state = mod?.applyBrowserTargetSuggestions(mod.createBrowserViewState(), {
-            suggestions: [suggestion],
-            generation: 1,
-        });
-
-        const failed = mod?.failBrowserTargetSuggestionRefresh(state!, "network");
-
-        expect(failed?.refreshStatus).toBe("error");
-        expect(failed?.refreshError).toBe("network");
-        expect(failed?.suggestions).toEqual([suggestion]);
     });
 });

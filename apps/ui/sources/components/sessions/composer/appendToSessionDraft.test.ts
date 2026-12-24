@@ -687,7 +687,7 @@ describe('reviewed Machine recording', () => {
         });
         const recorder = createComputerRecording({ machineId, registry, options: {
             workingDirectory: directory, readTransferLifecycle: () => transfers,
-            encoderFactory: Object.assign(async () => ({
+            encoderFactory: async () => ({
                 appendFrame() {},
                 async finish({ frameCount }: { frameCount: number }) {
                     expect(frameCount).toBe(1);
@@ -697,7 +697,7 @@ describe('reviewed Machine recording', () => {
                         byteSize: mp4HeaderFixture.length, cleanup: () => rm(path, { force: true }) };
                 },
                 async discard() {},
-            }), { resolveOutputMimeType: async () => 'video/mp4' as const }),
+            }),
         } });
         const machine = createMachineFixture({ id: machineId, kind: 'persistent', daemonState: {
             transfer: { supported: { import: true, export: true },

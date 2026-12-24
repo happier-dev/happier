@@ -2,6 +2,7 @@ import { DEFAULT_BROWSER_RECORDING_CAPABILITIES } from '@happier-dev/protocol/fe
 import type { BrowserRecordingCapabilities, DaemonBrowserRecordingStartInputV1 } from '@happier-dev/protocol';
 import { BROWSER_RECORDING_CAPTURE_PROFILES } from '@happier-dev/protocol/browser/recording/captureProfiles';
 
+import { RECORDING_VIDEO_MIME_TYPE } from '../../recording/ffmpegStreamEncoder';
 import type { BrowserRecordingStartContext } from './routes';
 
 const STREAM_FRAME_DISABLED_RECORDING_CAPABILITIES: BrowserRecordingCapabilities = {
@@ -11,11 +12,6 @@ const STREAM_FRAME_DISABLED_RECORDING_CAPABILITIES: BrowserRecordingCapabilities
   ],
 };
 
-export type BrowserRecordingStreamFrameStartContextOptions = Readonly<{
-  hasLiveStreamCaptureRegistry: boolean;
-  hasFrameEncoder: boolean;
-}>;
-
 export type BrowserRecordingStartContextOptions = Readonly<{
   /** A live-stream capture registry is wired → the `streamFrameCapture` producer exists. */
   hasLiveStreamCaptureRegistry: boolean;
@@ -23,25 +19,10 @@ export type BrowserRecordingStartContextOptions = Readonly<{
   hasNativeViewCapture: boolean;
   /** A managed-Chromium CDP screencast transport is bound → `cdpScreencast` exists. */
   hasCdpScreencast?: boolean;
-  frameMimeType?: 'video/mp4' | 'video/webm';
-  /** The shared runtime resolver found the executable WebM encoder; native PNG does not need it. */
-  hasFrameEncoder: boolean;
 }>;
 
 function mergeUnique<T>(...lists: readonly (readonly T[])[]): T[] {
   return [...new Set<T>(lists.flat())];
-}
-
-/**
- * Production recording start-context resolver for the `streamFrameCapture` producer.
- * Capabilities flip ON only where the producer actually exists (a live-stream capture
- * registry is wired). Without it, the resolver stays fail-closed so the runtime keeps
- * returning a disabled capability (producer-absent guard).
- */
-export function resolveBrowserRecordingStreamFrameStartContext(
-  options: BrowserRecordingStreamFrameStartContextOptions,
-): (startInput: DaemonBrowserRecordingStartInputV1) => BrowserRecordingStartContext {
-  return resolveBrowserRecordingStartContext({ ...options, hasNativeViewCapture: false });
 }
 
 /**
@@ -51,7 +32,8 @@ export function resolveBrowserRecordingStreamFrameStartContext(
  * `nativeViewCapture` producer (native capture command), and/or managed-Chromium `cdpScreencast`
  * producer (sidecar CDP transport). With no producer wired, recording stays fail-closed. The union
  * keeps each producer's promise scoped to its own capture kind + adapter + mime (BRW-15: a stream
- * producer never stands in as proof for a desktop view, and vice-versa).
+ * producer never stands in as proof for a desktop view, and vice-versa). A missing encoder is not
+ * decided here: the capture adapter asks the encoder and returns its `encoder_unavailable` refusal.
  */
 export function resolveBrowserRecordingStartContext(
   options: BrowserRecordingStartContextOptions,
@@ -66,9 +48,9 @@ export function resolveBrowserRecordingStartContext(
 
     const sources = BROWSER_RECORDING_CAPTURE_PROFILES.filter(profile => {
       switch (profile.captureKind) {
-        case 'streamFrameCapture': return options.hasLiveStreamCaptureRegistry && options.hasFrameEncoder;
+        case 'streamFrameCapture': return options.hasLiveStreamCaptureRegistry;
         case 'nativeViewCapture': return options.hasNativeViewCapture;
-        case 'cdpScreencast': return options.hasCdpScreencast === true && options.hasFrameEncoder;
+        case 'cdpScreencast': return options.hasCdpScreencast === true;
       }
     });
 
@@ -78,17 +60,15 @@ export function resolveBrowserRecordingStartContext(
         ...DEFAULT_BROWSER_RECORDING_CAPABILITIES,
         enabled: true,
         attachmentsEnabled: true,
-        available: sources.length > 0,
+        available: true,
         cursorOverlaySupported: startInput.captureKind === 'cdpScreencast' && sources.some(source => source.captureKind === 'cdpScreencast'),
         supportedCaptureKinds: sources.map((entry) => entry.captureKind),
         supportedMimeTypes: mergeUnique(...sources.map((entry) => entry.captureKind === 'nativeViewCapture'
-          ? entry.mimeTypes : [options.frameMimeType ?? 'video/webm'])),
+          ? entry.mimeTypes : [RECORDING_VIDEO_MIME_TYPE])),
         supportedAdapterKinds: mergeUnique(...sources.map((entry) => entry.adapterKinds)),
-        supportedRetentionClasses: sources.length > 0 ? ['preSend', 'attached', 'clearOnClose', 'clearOnSend'] : [],
-        disabledReasons: sources.length > 0 ? [] : ['Browser recording WebM encoder is unavailable.'],
+        supportedRetentionClasses: ['preSend', 'attached', 'clearOnClose', 'clearOnSend'],
       },
-      ...(startInput.captureKind !== 'nativeViewCapture' && options.frameMimeType
-        ? { outputMimeType: options.frameMimeType } : {}),
+      ...(startInput.captureKind !== 'nativeViewCapture' ? { outputMimeType: RECORDING_VIDEO_MIME_TYPE } : {}),
       ...(startInput.captureKind === 'nativeViewCapture' && options.hasNativeViewCapture
         ? { captureSourceAvailable: true }
         : {}),

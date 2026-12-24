@@ -961,7 +961,7 @@ describe('useBrowserStreamedSurfaceRuntime', () => {
             const profile = profiles.listProfiles()[0];
             if (!profile) throw new Error('Managed profile missing');
             const { recordingCapabilities } = resolveBrowserRecordingStartContext({ hasCdpScreencast: true,
-                hasFrameEncoder: true, hasNativeViewCapture: false, hasLiveStreamCaptureRegistry: false })({
+                hasNativeViewCapture: false, hasLiveStreamCaptureRegistry: false })({
                 browserSessionId: view.browserSessionId, viewId: view.viewId, profileId: profile.profileId,
                 targetKind: 'externalUrl', adapterKind: 'chromiumSidecar', renderEngineKind: 'streamedSurface',
                 captureKind: 'cdpScreencast', fidelity: 'cdp', navigationGeneration: 0,
@@ -1018,7 +1018,7 @@ describe('useBrowserStreamedSurfaceRuntime', () => {
             expect(hook.getCurrent().state.sessionsById[view.browserSessionId]?.profileId).toBe(profile.profileId);
             expect(hook.getCurrent().control.unavailable).toBeNull();
             expect(hook.getCurrent().control.startRequest).toMatchObject({ profileId: profile.profileId,
-                adapterKind: 'chromiumSidecar', captureKind: 'cdpScreencast', mimeType: 'video/webm' });
+                adapterKind: 'chromiumSidecar', captureKind: 'cdpScreencast', mimeType: 'video/mp4' });
             expect(opened.status === 'dispatched' && opened.events).toContainEqual(expect.objectContaining({
                 kind: 'sessionCreated', profileId: profile.profileId, browserSessionId: view.browserSessionId }));
             // Replacing a profile is a new media admission, even while the logical tab survives.
@@ -2146,7 +2146,7 @@ describe('useBrowserStreamedSurfaceRuntime', () => {
         if (!target) throw new Error('Expected streamed source');
         const opened = resolveBrowserViewTargetOpen({ scope: 'sessionDetails', platform: 'web' }, target);
         const { recordingCapabilities } = resolveBrowserRecordingStartContext({ hasCdpScreencast: true,
-            hasFrameEncoder: true, hasNativeViewCapture: false, hasLiveStreamCaptureRegistry: false })({
+            hasNativeViewCapture: false, hasLiveStreamCaptureRegistry: false })({
             browserSessionId: view.browserSessionId, viewId: view.viewId, profileId: 'profile',
             targetKind: 'streamedBrowser', adapterKind: 'chromiumSidecar', renderEngineKind: 'streamedSurface',
             captureKind: 'cdpScreencast', fidelity: 'cdp', navigationGeneration: 0,

@@ -1,10 +1,7 @@
 import type { DaemonBrowserRecordingStartInputV1 } from '@happier-dev/protocol';
 import { describe, expect, it } from 'vitest';
 
-import {
-  resolveBrowserRecordingStartContext,
-  resolveBrowserRecordingStreamFrameStartContext,
-} from './startContext';
+import { resolveBrowserRecordingStartContext } from './startContext';
 
 function createStartInput(
   overrides: Partial<DaemonBrowserRecordingStartInputV1> = {},
@@ -25,26 +22,26 @@ function createStartInput(
   };
 }
 
-describe('resolveBrowserRecordingStreamFrameStartContext', () => {
+describe('resolveBrowserRecordingStartContext (live stream only)', () => {
   it('enables stream-frame recording with a live-stream registry present', () => {
-    const context = resolveBrowserRecordingStreamFrameStartContext({
+    const context = resolveBrowserRecordingStartContext({
       hasLiveStreamCaptureRegistry: true,
-      hasFrameEncoder: true,
+      hasNativeViewCapture: false,
     })(createStartInput());
 
     expect(context.browserRecordingEnabled).toBe(true);
     expect(context.recordingCapabilities.enabled).toBe(true);
     expect(context.recordingCapabilities.available).toBe(true);
     expect(context.recordingCapabilities.supportedCaptureKinds).toEqual(['streamFrameCapture']);
-    expect(context.recordingCapabilities.supportedMimeTypes).toEqual(['video/webm']);
+    expect(context.recordingCapabilities.supportedMimeTypes).toEqual(['video/mp4']);
     expect(context.recordingCapabilities.supportedCaptureKinds).not.toContain('nativeViewCapture');
     expect(context.recordingCapabilities.supportedCaptureKinds).not.toContain('webContentsCapture');
   });
 
   it('stays fail-closed when no live-stream registry exists (no producer)', () => {
-    const context = resolveBrowserRecordingStreamFrameStartContext({
+    const context = resolveBrowserRecordingStartContext({
       hasLiveStreamCaptureRegistry: false,
-      hasFrameEncoder: false,
+      hasNativeViewCapture: false,
     })(createStartInput());
 
     expect(context.browserRecordingEnabled).toBe(false);
@@ -54,9 +51,9 @@ describe('resolveBrowserRecordingStreamFrameStartContext', () => {
   });
 
   it('scopes supported adapters to producer-backed stream surfaces only (never localPreview/chromiumSidecar/hostedPlugin)', () => {
-    const context = resolveBrowserRecordingStreamFrameStartContext({
+    const context = resolveBrowserRecordingStartContext({
       hasLiveStreamCaptureRegistry: true,
-      hasFrameEncoder: true,
+      hasNativeViewCapture: false,
     })(createStartInput());
 
     // Only streamed/simulator live surfaces — never local iframe previews, desktop webview engines,
@@ -71,24 +68,10 @@ describe('resolveBrowserRecordingStreamFrameStartContext', () => {
 });
 
 describe('resolveBrowserRecordingStartContext (composed producer matrix)', () => {
-  it.each([false, true])('withdraws WebM capabilities without an encoder while retaining native capture=%s', hasNativeViewCapture => {
-    const context = resolveBrowserRecordingStartContext({
-      hasLiveStreamCaptureRegistry: true,
-      hasCdpScreencast: true,
-      hasNativeViewCapture,
-      hasFrameEncoder: false,
-    })(createStartInput());
-
-    expect(context.recordingCapabilities.available).toBe(hasNativeViewCapture);
-    expect(context.recordingCapabilities.supportedCaptureKinds).toEqual(hasNativeViewCapture ? ['nativeViewCapture'] : []);
-    expect(context.recordingCapabilities.supportedMimeTypes).toEqual(hasNativeViewCapture ? ['image/png'] : []);
-  });
-
   it('stays fail-closed when neither producer is wired', () => {
     const context = resolveBrowserRecordingStartContext({
       hasLiveStreamCaptureRegistry: false,
       hasNativeViewCapture: false,
-      hasFrameEncoder: false,
     })(createStartInput());
 
     expect(context.browserRecordingEnabled).toBe(false);
@@ -100,7 +83,6 @@ describe('resolveBrowserRecordingStartContext (composed producer matrix)', () =>
     const context = resolveBrowserRecordingStartContext({
       hasLiveStreamCaptureRegistry: false,
       hasNativeViewCapture: true,
-      hasFrameEncoder: false,
     })(createStartInput({
       captureKind: 'nativeViewCapture',
       adapterKind: 'externalUrl',
@@ -123,7 +105,6 @@ describe('resolveBrowserRecordingStartContext (composed producer matrix)', () =>
       hasLiveStreamCaptureRegistry: false,
       hasNativeViewCapture: false,
       hasCdpScreencast: true,
-      hasFrameEncoder: true,
     })(createStartInput({
       targetKind: 'externalUrl',
       adapterKind: 'chromiumSidecar',
@@ -135,7 +116,7 @@ describe('resolveBrowserRecordingStartContext (composed producer matrix)', () =>
     expect(context.browserRecordingEnabled).toBe(true);
     expect(context.recordingCapabilities.available).toBe(true);
     expect(context.recordingCapabilities.supportedCaptureKinds).toEqual(['cdpScreencast']);
-    expect(context.recordingCapabilities.supportedMimeTypes).toEqual(['video/webm']);
+    expect(context.recordingCapabilities.supportedMimeTypes).toEqual(['video/mp4']);
     expect(context.recordingCapabilities.supportedAdapterKinds).toEqual(['chromiumSidecar', 'streamedBrowserSurface']);
     expect(context.recordingCapabilities.supportedCaptureKinds).not.toContain('streamFrameCapture');
     expect(context.recordingCapabilities.supportedCaptureKinds).not.toContain('nativeViewCapture');
@@ -146,7 +127,6 @@ describe('resolveBrowserRecordingStartContext (composed producer matrix)', () =>
       hasLiveStreamCaptureRegistry: true,
       hasNativeViewCapture: true,
       hasCdpScreencast: true,
-      hasFrameEncoder: true,
     })(createStartInput());
 
     expect(context.browserRecordingEnabled).toBe(true);
@@ -154,7 +134,7 @@ describe('resolveBrowserRecordingStartContext (composed producer matrix)', () =>
       expect.arrayContaining(['streamFrameCapture', 'nativeViewCapture', 'cdpScreencast']),
     );
     expect(context.recordingCapabilities.supportedMimeTypes).toEqual(
-      expect.arrayContaining(['video/webm', 'image/png']),
+      expect.arrayContaining(['video/mp4', 'image/png']),
     );
     expect(context.recordingCapabilities.supportedAdapterKinds).toEqual(
       expect.arrayContaining(['streamedBrowserSurface', 'simulatorPreview', 'externalUrl', 'chromiumSidecar']),
@@ -168,12 +148,11 @@ describe('resolveBrowserRecordingStartContext (composed producer matrix)', () =>
 // Overlay support follows the selected producer, not merely recording being enabled.
 describe('recording overlay capability', () => {
   it.each([
-    { hasCdpScreencast: true, hasFrameEncoder: true, captureKind: 'cdpScreencast' as const, expected: true },
-    { hasCdpScreencast: false, hasFrameEncoder: true, captureKind: 'cdpScreencast' as const, expected: false },
-    { hasCdpScreencast: true, hasFrameEncoder: false, captureKind: 'cdpScreencast' as const, expected: false },
-    { hasCdpScreencast: true, hasFrameEncoder: true, captureKind: 'nativeViewCapture' as const, expected: false },
-    { hasCdpScreencast: true, hasFrameEncoder: true, captureKind: 'streamFrameCapture' as const, expected: false },
-  ])('reports $expected for $captureKind with CDP=$hasCdpScreencast, encoder=$hasFrameEncoder', options => {
+    { hasCdpScreencast: true, captureKind: 'cdpScreencast' as const, expected: true },
+    { hasCdpScreencast: false, captureKind: 'cdpScreencast' as const, expected: false },
+    { hasCdpScreencast: true, captureKind: 'nativeViewCapture' as const, expected: false },
+    { hasCdpScreencast: true, captureKind: 'streamFrameCapture' as const, expected: false },
+  ])('reports $expected for $captureKind with CDP=$hasCdpScreencast', options => {
     const context = resolveBrowserRecordingStartContext({ hasLiveStreamCaptureRegistry: true,
       hasNativeViewCapture: true, ...options })(createStartInput({ captureKind: options.captureKind }));
     expect(context.recordingCapabilities.cursorOverlaySupported).toBe(options.expected);

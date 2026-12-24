@@ -330,7 +330,7 @@ describe.skipIf(!process.env.HAPPIER_TEST_BROWSER_RUNTIME_HOME)('managed browser
             expect(images).toBeGreaterThan(1);
             const imagesBeforeRecording = images;
             const context = resolveBrowserRecordingStartContext({ hasLiveStreamCaptureRegistry: true, hasNativeViewCapture: false,
-                hasCdpScreencast: true, hasFrameEncoder: true })({ ...view, profileId: 'human-profile', targetKind: 'externalUrl',
+                hasCdpScreencast: true })({ ...view, profileId: 'human-profile', targetKind: 'externalUrl',
                     adapterKind: 'streamedBrowserSurface', renderEngineKind: 'streamedSurface', captureKind: 'cdpScreencast', fidelity: 'cdp',
                     navigationGeneration: 0, mimeType: 'video/webm', retentionClass: 'preSend' });
             const profile = resolveBrowserRecordingCaptureProfile({ recordingCapabilities: context.recordingCapabilities,

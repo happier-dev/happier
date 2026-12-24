@@ -62,7 +62,7 @@ function readRecordingCapabilitiesFromSnapshot(
 }
 
 function resolveCaptureSource(
-    request: BrowserRecordingStartControlRequest,
+    request: Pick<BrowserRecordingStartControlRequest, 'browserSessionId' | 'viewId' | 'target' | 'captureKind'>,
     machineId: string,
 ): BrowserRecordingCaptureSourceV1 | undefined {
     if (request.captureKind !== 'streamFrameCapture') return undefined;
@@ -216,21 +216,7 @@ export function useSessionBrowserRecordingRuntime(
             });
         }
         if (input.captureKind !== 'streamFrameCapture') return true;
-        return resolveCaptureSource({
-            browserSessionId: input.view.browserSessionId,
-            viewId: input.view.viewId,
-            profileId: '',
-            target: input.view.target,
-            targetKind: input.view.target.kind,
-            adapterKind: input.view.adapterKind,
-            renderEngineKind: input.view.engineKind,
-            captureKind: input.captureKind,
-            fidelity: 'unavailable',
-            navigationGeneration: input.view.navigationGeneration,
-            mimeType: 'video/webm',
-            retentionClass: 'preSend',
-            policyState: 'allowed',
-        }, machineId) !== undefined;
+        return resolveCaptureSource({ ...input.view, captureKind: input.captureKind }, machineId) !== undefined;
     }, [machineId, nativeViewCaptureHandlerRegistered]);
 
     const onStartRecording = React.useCallback(async (request: BrowserRecordingStartControlRequest) => {

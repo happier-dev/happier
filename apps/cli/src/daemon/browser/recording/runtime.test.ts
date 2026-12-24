@@ -305,7 +305,7 @@ describe('browser recording daemon runtime', () => {
   it('flips recording on via the production stream-frame start-context resolver', async () => {
     const [
       { createBrowserRecordingDaemonRuntime },
-      { resolveBrowserRecordingStreamFrameStartContext },
+      { resolveBrowserRecordingStartContext },
     ] = await Promise.all([
       import('./runtime'),
       import('./startContext'),
@@ -322,9 +322,9 @@ describe('browser recording daemon runtime', () => {
       workingDirectory: '/tmp/happier-browser-recording-runtime-prod-resolver',
       captureAdapters: [captureAdapter],
       resolveSessionMediaTarget: () => ({ sessionId: 'session_1', messageLocalId: 'message_1' }),
-      resolveStartContext: resolveBrowserRecordingStreamFrameStartContext({
+      resolveStartContext: resolveBrowserRecordingStartContext({
         hasLiveStreamCaptureRegistry: true,
-        hasFrameEncoder: true,
+        hasNativeViewCapture: false,
       }),
     });
 

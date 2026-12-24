@@ -1140,17 +1140,11 @@ setBrowserRecordingComposerAttachHandler?: (handler: BrowserRecordingDaemonRunti
     ?? createFfmpegBrowserRecordingStreamFrameEncoderFactory({ workingDirectory: configuration.happyHomeDir });
   const resolveBrowserRecordingStartContext =
     params.resolveBrowserRecordingStartContext ??
-    (async (startInput) => {
-      const mimeType = recordingEncoderFactory.resolveOutputMimeType
-        ? await recordingEncoderFactory.resolveOutputMimeType() : 'video/webm';
-      return resolveBrowserRecordingStartContextForProducers({
-        frameMimeType: mimeType ?? undefined,
-        hasLiveStreamCaptureRegistry: Boolean(params.liveStreamCaptureRegistry),
-        hasNativeViewCapture: browserRecordingNativeViewCapture.isPlatformCaptureSupported?.() !== false,
-        hasCdpScreencast: browserRecordingCdpScreencastAvailable,
-        hasFrameEncoder: mimeType !== null,
-      })(startInput);
-    });
+    ((startInput) => resolveBrowserRecordingStartContextForProducers({
+      hasLiveStreamCaptureRegistry: Boolean(params.liveStreamCaptureRegistry),
+      hasNativeViewCapture: browserRecordingNativeViewCapture.isPlatformCaptureSupported?.() !== false,
+      hasCdpScreencast: browserRecordingCdpScreencastAvailable,
+    })(startInput));
   // BRW-6 privacy: daemon-side owner of on-disk browser profile/partition purge. Subscribed
   // to the session-deleted signal (purges session profiles and cleanup-on-close ephemeral profiles) and the
   // logout transition (purges `ephemeral` profiles + partitions). Fail-closed: a failed disk

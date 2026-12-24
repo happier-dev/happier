@@ -99,21 +99,10 @@ export function createBrowserRecordingCdpScreencastCaptureAdapter(
           ),
         };
       }
-      if (input.recording.mimeType !== 'video/webm' && input.recording.mimeType !== 'video/mp4') {
-        return {
-          status: 'unavailable',
-          reason: unavailable(
-            'browser_recording_mime_unavailable',
-            'CDP screencast recording requires a video output type.',
-          ),
-        };
-      }
-
       let encoder: BrowserRecordingStreamFrameEncoder;
       try {
         encoder = await options.encoderFactory({
           recording: input.recording,
-          outputMimeType: input.recording.mimeType,
         });
       } catch (error) {
         return {

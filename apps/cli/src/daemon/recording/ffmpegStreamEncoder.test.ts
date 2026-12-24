@@ -76,7 +76,7 @@ describe('recording encoder output ownership', () => {
           return child;
         },
       });
-      const encoder = await factory({ recording, outputMimeType: 'video/webm' });
+      const encoder = await factory({ recording });
       encoder.appendFrame({ sequence: 1, timestampMs: 1_000, payloadKind: 'image_keyframe', payload: Buffer.from('frame') });
       const result = encoder.finish({ recording, frameCount: 1, durationMs: 160 });
       if (outcome === 'drained') {
@@ -142,8 +142,7 @@ describe('recording encoder output ownership', () => {
       const factory = createFfmpegBrowserRecordingStreamFrameEncoderFactory({
         workingDirectory: directory, resolveFfmpegBinaryPath: async () => binary, spawnFfmpeg,
       });
-      expect(await factory.resolveOutputMimeType?.()).toBeNull();
-      await expect(factory({ recording, outputMimeType: 'video/webm' })).rejects.toMatchObject({ code: 'encoder_unavailable' });
+      await expect(factory({ recording })).rejects.toMatchObject({ code: 'encoder_unavailable' });
       expect(spawnFfmpeg).not.toHaveBeenCalled();
     } finally {
       probe.webmUnavailable = false;
@@ -187,7 +186,7 @@ describe('recording encoder output ownership', () => {
           return child;
         },
       });
-      const encoder = await factory({ recording, outputMimeType: 'video/webm' });
+      const encoder = await factory({ recording });
       expect(execFile).toHaveBeenCalledWith(binary, ['-hide_banner', '-encoders'], expect.anything(), expect.anything());
       expect(args).toContain('libx264');
       expect(args).toContain('mp4');
@@ -227,7 +226,7 @@ describe('recording encoder output ownership', () => {
         },
       });
       let settled = false;
-      const result = factory({ recording, outputMimeType: 'video/webm' }).then(
+      const result = factory({ recording }).then(
         () => { settled = true; return null; },
         error => { settled = true; return error as Error; },
       );
@@ -265,7 +264,7 @@ describe('recording encoder output ownership', () => {
             return child;
           },
         });
-        const encoder = await factory({ recording, outputMimeType: 'video/webm' });
+        const encoder = await factory({ recording });
         const failure = Object.assign(new Error('encoder boundary failed'), { code: 'EPIPE' });
         if (outcome === 'error' || outcome === 'stdin-error') {
           encoder.appendFrame({ sequence: 1, timestampMs: 1_000,
@@ -323,7 +322,7 @@ describe('recording encoder output ownership', () => {
         },
       });
       for (const id of ['../'.repeat(35) + ':*?"<>|\\' + '日本語'.repeat(30), 'a'.repeat(200)]) {
-        const encoder = await factory({ recording: { ...recording, recordingId: id }, outputMimeType: 'video/webm' });
+        const encoder = await factory({ recording: { ...recording, recordingId: id } });
         await encoder.discard({ recording, reason: 'user_canceled' });
       }
       for (const path of paths) {

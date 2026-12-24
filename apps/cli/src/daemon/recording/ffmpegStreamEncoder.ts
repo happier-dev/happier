@@ -55,9 +55,12 @@ function defaultSpawnFfmpeg(
   return child as BrowserRecordingFfmpegProcess;
 }
 
+/** What every recorded video is stored as. The encoder produces nothing else. */
+export const RECORDING_VIDEO_MIME_TYPE = 'video/mp4';
+
 export type RecordingOutputFormat = Readonly<{
   encoder: (typeof H264_ENCODERS)[number];
-  mimeType: 'video/mp4';
+  mimeType: typeof RECORDING_VIDEO_MIME_TYPE;
   container: 'mp4';
 }>;
 
@@ -87,7 +90,7 @@ export async function resolveRecordingOutputFormat(binaryPath: string): Promise<
     const encoders = new Set([...listing.matchAll(/^\s*V[.A-Z]{5}\s+(\S+)\s/gmu)].map(match => match[1]));
     for (const encoder of H264_ENCODERS) {
       if (!encoders.has(encoder)) continue;
-      const candidate: RecordingOutputFormat = { encoder, mimeType: 'video/mp4', container: 'mp4' };
+      const candidate: RecordingOutputFormat = { encoder, mimeType: RECORDING_VIDEO_MIME_TYPE, container: 'mp4' };
       // Listing proves compilation, not runtime usability (including software
       // libraries). Exercise odd-sized RGB frames through the same frame filter
       // and actual muxer once per identity.
@@ -375,13 +378,10 @@ export function createFfmpegBrowserRecordingStreamFrameEncoderFactory(
   const randomId = options.randomId ?? randomUUID;
   const paths = resolveCliHomeStoragePaths(options.workingDirectory);
 
-  const factory: BrowserRecordingStreamFrameEncoderFactory = async ({ recording, outputMimeType, registeredSource }) => {
+  return async ({ recording, registeredSource }) => {
     const outputDirectory = recording.destination?.kind === 'capture'
       ? paths.privateCaptureRecordingsDir
       : options.outputDirectory ?? paths.recordingsDir;
-    if (outputMimeType !== 'video/webm' && outputMimeType !== 'video/mp4') {
-      throw new Error('Browser recording ffmpeg encoder requires a video output type.');
-    }
     const ffmpegBinaryPath = await resolveFfmpegBinaryPath();
     if (!ffmpegBinaryPath) {
       throw new RecordingEncoderUnavailableError();
@@ -419,16 +419,4 @@ export function createFfmpegBrowserRecordingStreamFrameEncoderFactory(
     }
     return encoder;
   };
-  return Object.assign(factory, {
-    async resolveOutputMimeType() {
-      const binary = await resolveFfmpegBinaryPath();
-      if (!binary) return null;
-      try {
-        return (await resolveRecordingOutputFormat(binary)).mimeType;
-      } catch (error) {
-        if (error instanceof RecordingEncoderUnavailableError) return null;
-        throw error;
-      }
-    },
-  });
 }

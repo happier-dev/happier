@@ -101,7 +101,7 @@ export function resolveBrowserRecordingControl(input: BrowserRecordingControlInp
         })
         : null;
     const captureKind = captureProfile?.captureKind ?? input.captureKind ?? 'unavailable';
-    const mimeType = captureProfile?.mimeType ?? input.mimeType ?? 'video/webm';
+    const mimeType = captureProfile?.mimeType ?? input.mimeType ?? 'video/mp4';
     const retentionClass = captureProfile?.retentionClass ?? input.retentionClass ?? 'preSend';
     const fidelity = input.fidelity
         ?? captureProfile?.fidelity

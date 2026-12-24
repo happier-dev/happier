@@ -31,8 +31,8 @@ only for an `UNSURFACE` cell that makes no product promise.
 | `mediaRecorder`       | UNSURFACE (daemon) | — | client-rendered surfaces | A client-side (in-page) capture path; the daemon surfaces no producer for it. |
 | `unavailable`         | UNSURFACE   | — | — | No-capture sentinel. |
 
-In 0.3 development, the shared ffmpeg encoder pads odd frame widths and heights
-to the next even dimension for yuv420p, preserving captured pixels. Browser and
+In 0.3 development, the shared ffmpeg encoder leaves out an odd last row or column
+of a frame for yuv420p. Browser and
 Computer recordings use this same filter; the H.264 capability probe exercises
 odd-sized RGB input through it before selecting MP4.
 Capture returns `encoder_unavailable` when the shared encoder cannot produce H.264 MP4.
@@ -356,7 +356,8 @@ recordings. It queries the existing managed executable, preferring software H.26
 must successfully encode one generated frame through the fragmented MP4 muxer;
 a compiled-in encoder without its runtime library, device or driver does not
 establish support. A missing executable or lack of a usable H.264 candidate yields
-`encoder_unavailable`. The result is shared per executable filesystem identity
+`encoder_unavailable`. A start always goes to the encoder, so a Browser and a Computer
+start give that same answer. The result is shared per executable filesystem identity
 (path, device, inode, size, modification and change timestamps); replacement
 invalidates it without a timer or polling.
 

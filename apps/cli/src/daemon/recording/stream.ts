@@ -54,7 +54,7 @@ function hasRecordingFrameCodec(
   return source.capabilities?.supportedCodecs.some(codec => codec === MACHINE_LIVE_STREAM_BASELINE_CODEC_V1 || codec === 'image.frame.v1') === true;
 }
 
-export type BrowserRecordingStreamFrameEncoderFactory = ((
+export type BrowserRecordingStreamFrameEncoderFactory = (
   input: Readonly<{
     recording: RecordingSession;
     // The PMS capture-source descriptors are only meaningful to the live-stream producer; the
@@ -63,11 +63,8 @@ export type BrowserRecordingStreamFrameEncoderFactory = ((
     // producer feeds JPEG frames straight from Chromium).
     captureSource?: BrowserRecordingMachineLiveStreamCaptureSourceV1;
     registeredSource?: BrowserRecordingStreamRegisteredCaptureSource;
-    outputMimeType: 'video/webm' | 'video/mp4';
   }>,
-) => Promise<BrowserRecordingStreamFrameEncoder>) & Readonly<{
-  resolveOutputMimeType?: () => Promise<'video/mp4' | 'video/webm' | null>;
-}>;
+) => Promise<BrowserRecordingStreamFrameEncoder>;
 
 export type BrowserRecordingStreamFrameCaptureAdapterOptions<R extends RecordingSession = RecordingSession> = Readonly<{
   captureRegistry: MachineLiveStreamCaptureRegistry;
@@ -149,16 +146,6 @@ export function createBrowserRecordingStreamFrameCaptureAdapter<R extends Record
           ),
         };
       }
-      if (input.recording.mimeType !== 'video/webm' && input.recording.mimeType !== 'video/mp4') {
-        return {
-          status: 'unavailable',
-          reason: unavailable(
-            'browser_recording_mime_unavailable',
-            'Machine live-stream recording requires a video output type.',
-          ),
-        };
-      }
-
       const captureSource = resolveCaptureSource(input.captureSource);
       if (!captureSource) {
         return {
@@ -208,7 +195,6 @@ export function createBrowserRecordingStreamFrameCaptureAdapter<R extends Record
           recording: input.recording,
           captureSource,
           registeredSource: resolved.source,
-          outputMimeType: input.recording.mimeType,
         });
       } catch (error) {
         return {
