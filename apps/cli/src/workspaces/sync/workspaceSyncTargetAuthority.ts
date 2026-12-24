@@ -578,7 +578,9 @@ function authorityError(code: string, message: string, workspaceSyncIngressRefus
   | 'target_machine_mismatch' | 'rehydration_actor_mismatch' | 'ready_target_missing'
   | 'ready_target_ambiguous' | 'retained_actor_mismatch' | 'target_ownership_ended'): Error {
   return Object.assign(new Error(message), { code,
-    ...(workspaceSyncIngressRefusal ? { workspaceSyncIngressRefusal } : {}) });
+    // `peer_unavailable` also covers refusals of a computer that did answer; the typed reason goes along to the person.
+    ...(workspaceSyncIngressRefusal ? { workspaceSyncIngressRefusal, failureCause: { phase: 'workspace_sync.endpoint.resolve',
+      errorClass: 'Error', errorCode: code, httpStatus: null, nativeErrorReason: workspaceSyncIngressRefusal } } : {}) });
 }
 
 function resolveOwnedWorkspace(

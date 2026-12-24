@@ -187,6 +187,16 @@ describe('workspaceSyncPresentation', () => {
         expect(presented?.technicalDetails).toContainEqual(expect.objectContaining({ key: 'nativeErrorReason', value: 'root_fingerprint.absence_vs_presence' }));
     });
 
+    // The computer answered: it has no folder for this sync. Reconnecting it would change nothing.
+    it.each(['endpoint_unavailable', 'workspace_placement_mismatch'])(
+        'names the folder, not a disconnected machine, when the computer refused with %s', nativeErrorReason => {
+            const refusal = { code: 'peer_unavailable', failureCause: { phase: 'workspace_sync.endpoint.resolve', errorClass: 'Error',
+                errorCode: 'peer_unavailable', httpStatus: null, nativeErrorReason } };
+            expect(presentWorkspaceSyncFailure(refusal)).toMatchObject({ message: t('workspaceSync.error.workspaceUnavailable'), code: 'peer_unavailable' });
+            expect(presentWorkspaceSyncFailure({ ...refusal, failureCause: { ...refusal.failureCause, nativeErrorReason: 'authority_closing' } }))
+                .toMatchObject({ message: t('workspaceSync.error.machineOffline') });
+        });
+
     it('says how to bring a copy when the handoff link owner refused it, from its carried cause', () => {
         const refusal = { code: 'RPC_FORBIDDEN', failureCause: { phase: 'workspace_sync.relationship_owner.select', errorClass: 'Error',
             errorCode: 'workspace_sync_requester_link_unavailable', httpStatus: null } };

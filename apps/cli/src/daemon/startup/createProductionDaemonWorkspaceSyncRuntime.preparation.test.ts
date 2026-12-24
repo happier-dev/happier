@@ -688,7 +688,7 @@ describe('signed Project clean preparation', () => {
         // The person's rows decide their copy's source: the SOURCE owner's Workspace is not theirs.
         // Refused at that step, before any TARGET call, and foreign requester custody is released.
         expect(refusal, evidence).toMatchObject({ code: 'peer_unavailable',
-          failureCause: { phase: 'workspace_sync.copy_source.resolve', errorCode: 'peer_unavailable' } });
+          failureCause: { phase: 'workspace_sync.copy_source.resolve', errorCode: 'peer_unavailable', nativeErrorReason: 'endpoint_unavailable' } });
         expect(signed, evidence).toEqual([]);
         expect(targetResults, evidence).toEqual([]);
         expect(fixture.parent.handoffAdapter.resolvePrivateExecution?.({ operationId }) ?? null, evidence).toBeNull();

@@ -2666,7 +2666,8 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
         if (!sourceRef || resolveWorkspaceSyncExecutionMachineIdV1(sourceRef) !== input.localMachineId) {
           // The rows that decide this copy (a person's own, for their handoff) hold no source here.
           throw Object.assign(compositionError('peer_unavailable', 'Workspace sync source endpoint is unavailable on this daemon'), {
-            failureCause: { phase: 'workspace_sync.copy_source.resolve', errorClass: 'Error', errorCode: 'peer_unavailable', httpStatus: null } });
+            failureCause: { phase: 'workspace_sync.copy_source.resolve', errorClass: 'Error', errorCode: 'peer_unavailable', httpStatus: null,
+              nativeErrorReason: 'endpoint_unavailable' } });
         }
         if (isManagedWorkspaceRefV2(sourceRef)) {
           const accepted = bootstrapInput.managedCopySource;

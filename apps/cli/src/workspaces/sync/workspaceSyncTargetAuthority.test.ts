@@ -3467,6 +3467,9 @@ describe('workspace sync target bootstrap authority', () => {
       };
       await rejectsAndLeavesRoot(existingRelationshipPrepareRequest(), 'workspace_machine_not_enrolled', 'machine-c');
       await rejectsAndLeavesRoot(existingRelationshipPrepareRequest({ targetWorkspaceRefId: 'workspace-missing' }), 'peer_unavailable');
+      // The refusal is about the folder, not about reaching this computer; the person's App reads that reason.
+      await expect(harness.authority.prepareBootstrapHere(existingRelationshipPrepareRequest({ targetWorkspaceRefId: 'workspace-missing' })))
+        .rejects.toMatchObject({ failureCause: { errorCode: 'peer_unavailable', nativeErrorReason: 'endpoint_unavailable' } });
       await rejectsAndLeavesRoot(existingRelationshipPrepareRequest({ targetWorkspaceRefId: 'workspace-alpha' }), 'relationship_not_ready');
       await rejectsAndLeavesRoot(existingRelationshipPrepareRequest({ policyDigest: 'b'.repeat(64) }), 'bootstrap_definition_conflict');
       const stale = createAuthorityHarness({

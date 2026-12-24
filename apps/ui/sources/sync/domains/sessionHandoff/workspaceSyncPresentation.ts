@@ -110,6 +110,11 @@ export function presentWorkspaceSyncFailure(error: unknown, placement?: Workspac
         && !('kind' in failureCause) && failureCause.nativeErrorReason === 'route_unavailable') {
         key = 'workspaceSync.error.seedFromSharedMachineRefused';
     }
+    // These computers answered: they hold no such folder for this sync, so reconnecting them would change nothing.
+    if (code === 'peer_unavailable' && failureCause && !('kind' in failureCause)
+        && (failureCause.nativeErrorReason === 'endpoint_unavailable' || failureCause.nativeErrorReason === 'workspace_placement_mismatch')) {
+        key = 'workspaceSync.error.workspaceUnavailable';
+    }
     // A reviewed target that no longer matches what the person reviewed names why in its native reason; the
     // reason stays on the carried error, and reviewing again is what fixes it.
     if (!key && code === 'approval_stale' && failureCause && !('kind' in failureCause) && failureCause.nativeErrorReason) {
