@@ -138,6 +138,8 @@ function extractAssistantThinking(message: unknown): string | null {
 function reconcileAuthoritativeText(authoritativeText: string, projectedText: string): string {
   if (authoritativeText.length === 0) return '';
   if (projectedText.length === 0) return authoritativeText;
+  // The final copy can lose the blank lines the stream ended with; all of it is already shown.
+  if (projectedText.trimEnd() === authoritativeText.trimEnd()) return '';
   return authoritativeText.startsWith(projectedText)
     ? authoritativeText.slice(projectedText.length)
     : `\n\n${authoritativeText}`;

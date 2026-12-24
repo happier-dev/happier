@@ -208,6 +208,23 @@ describe('createPiRuntimeEventProjector reasoning', () => {
     }, context))).toEqual(['finish.']);
   });
 
+  it('does not repeat streamed thinking whose final copy only lost its trailing blank lines', () => {
+    const projector = createPiRuntimeEventProjector();
+
+    expect(reasoningTexts(projector.project({
+      type: 'message_update',
+      assistantMessageEvent: { type: 'thinking_delta', delta: 'I should finish.\n\n' },
+    }, context))).toEqual(['I should finish.\n\n']);
+
+    expect(reasoningTexts(projector.project({
+      type: 'message_end',
+      message: {
+        role: 'assistant',
+        content: [{ type: 'thinking', thinking: 'I should finish.' }],
+      },
+    }, context))).toEqual([]);
+  });
+
   it('publishes a complete snapshot when no thinking deltas were observed', () => {
     const projector = createPiRuntimeEventProjector();
 
