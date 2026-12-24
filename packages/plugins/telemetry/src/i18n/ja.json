@@ -113,6 +113,7 @@
   "plugins.telemetry.request.failureDetails": "詳細",
   "plugins.telemetry.request.kind.app": "アプリ内の処理",
   "plugins.telemetry.request.kind.external": "外部呼び出し",
+  "plugins.telemetry.request.kind.likelyNPlusOne": "N+1 の可能性",
   "plugins.telemetry.request.kind.failed": "失敗",
   "plugins.telemetry.request.kind.query": "データベースクエリ",
   "plugins.telemetry.request.shareOfRequest": "リクエスト全体の所要時間の {share}",

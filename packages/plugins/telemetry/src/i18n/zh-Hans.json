@@ -113,6 +113,7 @@
   "plugins.telemetry.request.failureDetails": "详情",
   "plugins.telemetry.request.kind.app": "应用内部",
   "plugins.telemetry.request.kind.external": "外部调用",
+  "plugins.telemetry.request.kind.likelyNPlusOne": "可能存在 N+1",
   "plugins.telemetry.request.kind.failed": "失败",
   "plugins.telemetry.request.kind.query": "数据库查询",
   "plugins.telemetry.request.shareOfRequest": "占请求耗时的 {share}",

@@ -1,3 +1,4 @@
+import { basename } from 'node:path';
 import { createCanonicalJsonSigningInput, type PluginServiceLaunchEnvironmentInputV1, type PluginServiceLaunchEnvironmentRuntimeV1 } from '@happier-dev/plugin-sdk';
 import { projectAutomationDatabaseFindingSubjectV1 } from '@happier-dev/plugin-sdk/events';
 import type { DatabaseCaptureSourceV1 } from '@happier-dev/database-protocol';
@@ -150,8 +151,8 @@ export function createLocalCaptureContribution(options: LocalCaptureContribution
    defaults.OTEL_EXPORTER_OTLP_ENDPOINT = lease.endpoint;
    if (environment.OTEL_EXPORTER_OTLP_PROTOCOL === undefined) defaults.OTEL_EXPORTER_OTLP_PROTOCOL = 'http/protobuf';
    if (environment.OTEL_SERVICE_NAME === undefined) {
-    const worktreeName = `${input.project.projectId}/${input.workspace.id}`;
-    defaults.OTEL_SERVICE_NAME = input.serviceName ? `${worktreeName}:${input.serviceName}` : worktreeName;
+    // Captures are read inside one checkout, and `happier.worktree.id` below identifies it for any other reader.
+    defaults.OTEL_SERVICE_NAME = input.serviceName ?? basename(input.workspace.rootPath);
    }
    const worktreeAttributeKey = 'happier.worktree.id';
    const worktreeAttribute = `${worktreeAttributeKey}=${encodeURIComponent(input.workspace.id)}`;

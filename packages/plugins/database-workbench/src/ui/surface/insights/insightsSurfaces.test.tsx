@@ -599,7 +599,7 @@ describe('Database Insights surfaces', () => {
       expect(await page.queryByText('This finding has expired. Select a current finding in Insights.')).toBeTruthy();
       handoff.mockClear();
       // Said for a person, not the capture's evidence wording (DESIGN-ACCEPT-DBW-1214 round 3).
-      expect(await page.queryByText('9 ms in the database · Repeated with different parameter values')).toBeTruthy();
+      expect(await page.queryByText('9 ms in the database')).toBeTruthy();
       expect(reads(DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1)).toBe(1);
       await page.press(await page.getByRole('button', { name: 'Show older' }));
       await settle();
@@ -626,8 +626,7 @@ describe('Database Insights surfaces', () => {
       if (!selectedFinding) throw new Error('Expected the selected request finding');
       await page.press(selectedFinding);
       await settle();
-      // Two findings of this request say it, told apart by "× 3" and "× 2"; neither shows the evidence wording.
-      expect(document.body.textContent).toContain('Repeated with different parameter values');
+      // Two findings of this request, told apart by "× 3" and "× 2"; neither shows the evidence wording.
       expect(document.body.textContent).not.toContain('Different parameter values within one request');
       expect(handoff).not.toHaveBeenCalled();
       await act(async () => { await actionControl.press('Send brief'); });

@@ -259,7 +259,6 @@
   "plugins.database.savedSecretUnavailable.body": "请在已保存的密钥中检查该连接，然后重试。",
   "plugins.database.targetUnavailable.body": "请检查它是否在运行并可访问，然后重试。",
   "plugins.database.capture.backToExecutions": "返回执行列表",
-  "plugins.database.capture.repeatDistinct": "以不同的参数值重复执行",
   "plugins.database.capture.databaseTime": "数据库用时 {duration}",
   "plugins.database.capture.calledFrom": "调用来源",
   "plugins.database.capture.calls": "调用次数",

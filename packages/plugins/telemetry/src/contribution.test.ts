@@ -273,10 +273,10 @@ describe('local capture SDK launch contribution', () => {
   replacements: Record<string, string>;
  }>([
   {
-   scenario: 'qualified service name and authored attributes',
+   scenario: 'the declared service name and authored attributes',
    environment: { OTEL_RESOURCE_ATTRIBUTES: 'team=local, label=a%2Cb%3Dc,happier.worktree.id.previous=old' },
    serviceName: 'web',
-   defaults: { OTEL_SERVICE_NAME: 'project/worktree:web' },
+   defaults: { OTEL_SERVICE_NAME: 'web' },
    replacements: { OTEL_RESOURCE_ATTRIBUTES: 'team=local, label=a%2Cb%3Dc,happier.worktree.id.previous=old,happier.worktree.id=worktree' },
   },
   {
@@ -287,13 +287,13 @@ describe('local capture SDK launch contribution', () => {
   {
    scenario: 'no declared service label or resource attributes',
    environment: {}, serviceName: undefined,
-   defaults: { OTEL_SERVICE_NAME: 'project/worktree', OTEL_RESOURCE_ATTRIBUTES: 'happier.worktree.id=worktree' },
+   defaults: { OTEL_SERVICE_NAME: 'project', OTEL_RESOURCE_ATTRIBUTES: 'happier.worktree.id=worktree' },
    replacements: {},
   },
   {
    scenario: 'empty authored resource attributes',
    environment: { OTEL_RESOURCE_ATTRIBUTES: '' }, serviceName: 'web',
-   defaults: { OTEL_SERVICE_NAME: 'project/worktree:web' },
+   defaults: { OTEL_SERVICE_NAME: 'web' },
    replacements: { OTEL_RESOURCE_ATTRIBUTES: 'happier.worktree.id=worktree' },
   },
  ])('opens the Worktree OTLP listener with $scenario', async ({ environment, serviceName, defaults, replacements }) => {

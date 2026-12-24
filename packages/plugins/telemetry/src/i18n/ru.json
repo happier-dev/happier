@@ -113,6 +113,7 @@
   "plugins.telemetry.request.failureDetails": "Подробности",
   "plugins.telemetry.request.kind.app": "в приложении",
   "plugins.telemetry.request.kind.external": "внешний вызов",
+  "plugins.telemetry.request.kind.likelyNPlusOne": "Вероятное N+1",
   "plugins.telemetry.request.kind.failed": "ошибка",
   "plugins.telemetry.request.kind.query": "запрос к базе данных",
   "plugins.telemetry.request.shareOfRequest": "{share} времени запроса",

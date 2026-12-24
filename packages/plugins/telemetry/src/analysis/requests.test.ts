@@ -20,7 +20,7 @@ describe('request-scoped repeated database evidence', () => {
             repetitionCount: 2, totalDatabaseTimeMs: 6, observationIds: ['one', 'two'],
         })]);
         expect(analyzeRequestQueries([root], [query('one', 'param-a'), query('two', 'param-a')])[0]?.kind).toBe('duplicate_work');
-        expect(analyzeRequestQueries([root], [query('one'), query('two')])[0]?.kind).toBe('repeated_query');
+        expect(analyzeRequestQueries([root], [query('one'), query('two')])[0]?.kind).toBe('suspected_n_plus_one');
     });
 
     it('combines only explicit execution identities, retains concurrent equal SQL, and excludes control/retry evidence', () => {

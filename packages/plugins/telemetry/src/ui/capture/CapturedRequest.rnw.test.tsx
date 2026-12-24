@@ -121,6 +121,17 @@ describe('a captured request', () => {
     expect(fill!.style.width).toBe('75%');
   });
 
+  it('says a statement repeated within the request is a likely N+1', async () => {
+    const shape = 'SELECT name FROM customers WHERE id = $1';
+    const repeats = ['a', 'b', 'c'].map((id, index) => ({ ...trace.summaries[2]!, id, shape, at: NOW + 330 + index * 10 }));
+    await mount(() => <CapturedRequestSlowest locale="en-GB" trace={{ ...trace, summaries: [...trace.summaries, ...repeats],
+      repeatedQueries: [{ traceId: 'trace', requestSpanId: 'root', shape, kind: 'suspected_n_plus_one', repetitionCount: 3,
+        totalDatabaseTimeMs: 18, observationIds: ['a', 'b', 'c'], callsites: [], explanation: '' }] }} />);
+    const text = document.body.textContent ?? '';
+    expect(text).toContain(`${shape} × 3`);
+    expect(text.split('Likely N+1')).toHaveLength(2);
+  });
+
   it('sets a waterfall’s SQL rows in the code face, led by the database mark, and its request as the route cell', async () => {
     await mount(() => (
       <CapturedRequestWaterfall

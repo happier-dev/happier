@@ -29,7 +29,7 @@ export interface RepeatedQueryEvidence {
     traceId: string;
     requestSpanId: string;
     shape: string;
-    kind: 'suspected_n_plus_one' | 'duplicate_work' | 'repeated_query';
+    kind: 'suspected_n_plus_one' | 'duplicate_work';
     repetitionCount: number;
     totalDatabaseTimeMs: number;
     observationIds: readonly string[];
@@ -225,7 +225,7 @@ export const REQUEST_REPETITION_SQL = {
 requestRepetitions AS (
  SELECT shape, traceId, spanId,
  COUNT(*) AS selectCalls, SUM(queryDuration) AS selectDuration,
- COUNT(DISTINCT queryParameter) >= ${distinctParametersForSuspectedNPlusOne} AS suspectedNPlusOne
+ (COUNT(DISTINCT queryParameter) >= ${distinctParametersForSuspectedNPlusOne} OR COUNT(*) > 1 AND COUNT(queryParameter) < COUNT(*)) AS suspectedNPlusOne
  FROM attributedQueries WHERE traceId IS NOT NULL AND shape <> '' AND repeatableSelect
  GROUP BY shape,traceId,spanId
 ),`,
@@ -250,18 +250,20 @@ export function analyzeAttributedRequestQueries(executions: readonly AttributedD
         if (group.length < 2) continue;
         const parameterIdentities = new Set(group.map(item => item.evidence.parameterIdentity).filter(value => value !== undefined));
         const allParametersKnown = group.every(item => item.evidence.parameterIdentity !== undefined);
-        const kind = parameterIdentities.size >= distinctParametersForSuspectedNPlusOne ? 'suspected_n_plus_one'
-            : allParametersKnown ? 'duplicate_work' : 'repeated_query';
+        // Most instrumentations send a statement without its bound values. Only known equal values rule the suspicion out.
+        const kind = allParametersKnown && parameterIdentities.size < distinctParametersForSuspectedNPlusOne
+            ? 'duplicate_work' : 'suspected_n_plus_one';
         result.push({
             traceId: request.traceId, requestSpanId: request.spanId, shape, kind,
             repetitionCount: group.length,
             totalDatabaseTimeMs: group.reduce((sum, item) => sum + item.evidence.durationMs, 0),
             observationIds: group.flatMap(item => item.observationIds),
             callsites: [...new Set(group.flatMap(item => item.evidence.callsite ? [item.evidence.callsite] : []))],
-            explanation: kind === 'suspected_n_plus_one'
-                ? 'Repeated SELECT shape within one request with distinct parameter evidence; ORM association behavior is unproven.'
-                : kind === 'duplicate_work' ? 'Repeated SELECT shape within one request with identical parameter evidence.'
-                    : 'Repeated SELECT shape within one request; parameter distinction is unavailable.',
+            explanation: kind === 'duplicate_work'
+                ? 'Repeated SELECT shape within one request with identical parameter evidence.'
+                : parameterIdentities.size >= distinctParametersForSuspectedNPlusOne
+                    ? 'Repeated SELECT shape within one request with distinct parameter evidence; ORM association behavior is unproven.'
+                    : 'Repeated SELECT shape within one request; the application did not send its parameter values, so they may be equal.',
         });
     }
     // Severity and automation admission remain with the finding owner; this is supporting evidence only.

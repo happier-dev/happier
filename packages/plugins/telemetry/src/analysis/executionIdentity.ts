@@ -7,7 +7,10 @@ export function readDatabaseExecutionId(value: unknown): string | undefined {
 
 export type SqlCommenterExecutionIdentity = Readonly<{ traceId: string; spanId: string; executionIdentity: string }>;
 
-/** Called only for block comments recognized by the PostgreSQL lexer. */
+/**
+ * Called only for block comments recognized by the PostgreSQL lexer. The standard commenter sends only the database
+ * span's `traceparent`; that span is one execution, so its own ID then names the execution.
+ */
 export function readSqlCommenterExecutionIdentity(comment: string): SqlCommenterExecutionIdentity | undefined {
     const text = comment.trim();
     let traceContext: string | undefined;
@@ -28,6 +31,6 @@ export function readSqlCommenterExecutionIdentity(comment: string): SqlCommenter
     const traceparent = /^00-([\da-f]{32})-([\da-f]{16})-[\da-f]{2}$/.exec(traceContext ?? '');
     const traceId = traceparent?.[1];
     const spanId = traceparent?.[2];
-    const executionIdentity = readDatabaseExecutionId(execution);
+    const executionIdentity = execution === undefined ? spanId : readDatabaseExecutionId(execution);
     if (traceId && spanId && !/^0+$/.test(traceId) && !/^0+$/.test(spanId) && executionIdentity) return { traceId, spanId, executionIdentity };
 }

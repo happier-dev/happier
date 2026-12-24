@@ -55,7 +55,6 @@ const FINDING_LABEL: Readonly<Record<DatabaseFindingBaselineV1['kind'], string>>
     indexAdvice: 'Index advice',
     suspected_n_plus_one: 'Repeated queries (N+1)',
     duplicate_work: 'Duplicate work',
-    repeated_query: 'Repeated query',
 };
 
 function describeObservation({ summary, observedWindow, coverage }: Pick<DatabaseFindingBaselineV1, 'summary' | 'observedWindow' | 'coverage'>): string {

@@ -9,7 +9,7 @@ import type { StorageTransaction } from '@happier-dev/plugin-sdk/storage';
 import { projectNormalizedLogJson, type NormalizeDatabaseStatement, type NormalizedException, type NormalizedResourceIdentity, type NormalizedTelemetryBatch, type OtlpAdmission, type OtlpSignal } from './otlp/types.js';
 import type { IncomingMessage } from 'node:http';
 import type { WireObservation } from './wire/tracker.js';
-import { DATABASE_EXECUTION_ID_ATTRIBUTE, readSqlCommenterExecutionIdentity, type SqlCommenterExecutionIdentity } from './analysis/executionIdentity.js';
+import { readSqlCommenterExecutionIdentity, type SqlCommenterExecutionIdentity } from './analysis/executionIdentity.js';
 import { databaseEndpointKey } from '@happier-dev/database-protocol';
 
 /** `capabilities` are the Environment's opt-ins, admitted once with the exporter token. */
@@ -60,15 +60,15 @@ export async function createCaptureRuntime(input: {
     id: `span:${span.traceId}:${span.spanId}`, worktree: context.partition, kind: span.database ? 'query' as const : 'span' as const, source: 'otlp' as const,
     physicalRootIdentity: context.physicalRootIdentity,
     at: Number(BigInt(span.startTimeUnixNano) / 1_000_000n), traceId: span.traceId, spanId: span.spanId,
-    shape: span.database?.shape, durationMs: span.durationMs, outcome: span.status,
+    shape: span.database ? span.database.shape : (!deployed && span.requestLine) || span.name, durationMs: span.durationMs, outcome: span.status,
     parentSpanId: span.parentSpanId, spanKind: span.kind, serviceName: span.serviceName, serviceVersion: span.serviceVersion,
     ...(context.capabilities?.appLlmCost === true && span.genAi ? { genAi: span.genAi } : {}),
     endpointMethod: span.endpoint?.method, endpointRoute: span.endpoint?.route, httpStatusCode: span.httpStatusCode,
     statementKind: span.database?.statementKind, parameterIdentity: span.database?.parameterIdentity,
-    callsite: span.database?.callsite, executionIdentity: span.database?.executionIdentity,
+    callsite: span.database?.callsite, executionIdentity: span.database?.executionIdentity ?? (span.database && !deployed ? span.spanId : undefined),
     ...(deployed && span.database?.endpoint && { databaseMemberKey: databaseEndpointKey(span.database.endpoint) }),
     // Stacks are stored once, as exception occurrences, and only when selected.
-    detail: { span: (({ exceptions: _exceptions, genAi: _genAi, database, ...rest }) => ({
+    detail: { span: (({ exceptions: _exceptions, genAi: _genAi, requestLine: _requestLine, database, ...rest }) => ({
      ...rest, ...(database && { database: (({ endpoint: _endpoint, ...query }) => query)(database) }),
     }))(span) },
    })),
@@ -117,7 +117,7 @@ export async function createCaptureRuntime(input: {
     }
     const parameters = Object.fromEntries(observation.parameters.map(value => [String(value.ordinal), { ...value }]));
     const tagged: { identity?: SqlCommenterExecutionIdentity | null } | undefined =
-     observation.rawSql.includes(DATABASE_EXECUTION_ID_ATTRIBUTE) ? {} : undefined;
+     observation.rawSql.includes('traceparent') ? {} : undefined;
     const normalized = observation.sqlUnavailable ? { shape: null, fingerprint: null, maskedSql: null, maskedParameters: null, statementKind: 'unknown' as const, parameterIdentity: undefined }
      : input.normalizeStatement(observation.rawSql, parameters, tagged && (comment => {
       const candidate = readSqlCommenterExecutionIdentity(comment);

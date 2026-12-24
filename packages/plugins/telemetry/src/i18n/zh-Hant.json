@@ -113,6 +113,7 @@
   "plugins.telemetry.request.failureDetails": "詳細資料",
   "plugins.telemetry.request.kind.app": "在應用程式內",
   "plugins.telemetry.request.kind.external": "外部呼叫",
+  "plugins.telemetry.request.kind.likelyNPlusOne": "可能存在 N+1",
   "plugins.telemetry.request.kind.failed": "失敗",
   "plugins.telemetry.request.kind.query": "資料庫查詢",
   "plugins.telemetry.request.shareOfRequest": "占請求耗時的 {share}",

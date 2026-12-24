@@ -211,16 +211,18 @@ describe('selected capture reads through SQLite', () => {
             const reader = createCaptureReader(store);
             const grouped = await reader.groupedQueries({ worktree, databaseMember, limit: 10 }, { kind: 'groups' });
             const suspects = grouped.groups?.filter(group => group.likelyNPlusOne);
-            expect(suspects).toMatchObject([{ shape: repeatedShape,
-                exampleRequest: { traceId: 'trace-a', spanId: 'request-a', route: '/users/:id' } }]);
+            // A repeat whose values the application did not send stays a suspicion, like one with different values.
+            expect(suspects?.map(group => group.shape).sort()).toEqual([unknownShape, repeatedShape].sort());
+            expect(suspects?.find(group => group.shape === repeatedShape)).toMatchObject({
+                exampleRequest: { traceId: 'trace-a', spanId: 'request-a', route: '/users/:id' } });
             const selected = await reader.trace({ worktree, traceId: suspects![0]!.exampleRequest!.traceId, pageSize: 10 });
-            expect(selected.repeatedQueries.filter(evidence => evidence.kind === 'suspected_n_plus_one')).toMatchObject([
-                { shape: repeatedShape, requestSpanId: 'request-a', repetitionCount: 2 },
-            ]);
+            expect(selected.repeatedQueries.filter(evidence => evidence.kind === 'suspected_n_plus_one')
+                .map(({ shape, requestSpanId, repetitionCount }) => [shape, requestSpanId, repetitionCount]).sort()).toEqual([
+                [repeatedShape, 'request-a', 2], [unknownShape, 'request-a', 2],
+            ].sort());
             const newer = await reader.trace({ worktree, traceId: 'trace-b', pageSize: 10 });
             expect(newer.repeatedQueries).toMatchObject([{ shape: repeatedShape, kind: 'duplicate_work',
                 repetitionCount: 2, observationIds: expect.arrayContaining(['duplicate-one', 'duplicate-two']) }]);
-            expect(grouped.groups?.find(group => group.shape === unknownShape)?.likelyNPlusOne).toBe(false);
         } finally { f.close(); }
     });
 

@@ -259,7 +259,6 @@
   "plugins.database.savedSecretUnavailable.body": "Comprova la connexió als secrets desats i torna-ho a provar.",
   "plugins.database.targetUnavailable.body": "Comprova que s’està executant i que és accessible, i torna-ho a provar.",
   "plugins.database.capture.backToExecutions": "Torna a les execucions",
-  "plugins.database.capture.repeatDistinct": "S’ha repetit amb valors de paràmetre diferents",
   "plugins.database.capture.databaseTime": "{duration} a la base de dades",
   "plugins.database.capture.calledFrom": "Cridat des de",
   "plugins.database.capture.calls": "Crides",

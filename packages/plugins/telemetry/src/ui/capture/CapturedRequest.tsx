@@ -30,7 +30,7 @@ import type {
   DatabaseCaptureTraceGetResultV1,
 } from '@happier-dev/database-protocol';
 
-import { failedStep, projectWaterfall, slowestSteps, type WaterfallV1 } from '../traceWaterfall.js';
+import { failedStep, projectWaterfall, slowestSteps, type WaterfallRowV1, type WaterfallV1 } from '../traceWaterfall.js';
 import { captureStepKind } from './model.js';
 import { formatTelemetryMetric } from '../widgets/telemetryWidgetModel.js';
 
@@ -62,7 +62,7 @@ function rowLabel(
 }
 
 function stepKindWord(
-  row: Parameters<typeof captureStepKind>[0] & Readonly<{ failed: boolean }>,
+  row: Parameters<typeof captureStepKind>[0] & Pick<WaterfallRowV1, 'failed' | 'repeated'>,
   text: ReturnType<typeof usePluginTranslation>,
 ): string {
   const kind = captureStepKind(row);
@@ -71,7 +71,9 @@ function stepKindWord(
     : kind === 'external'
       ? text('plugins.telemetry.request.kind.external', 'external call')
       : text('plugins.telemetry.request.kind.app', 'in the app');
-  return row.failed ? `${word} · ${text('plugins.telemetry.request.kind.failed', 'failed')}` : word;
+  return [word,
+    row.repeated?.kind === 'suspected_n_plus_one' ? text('plugins.telemetry.request.kind.likelyNPlusOne', 'Likely N+1') : null,
+    row.failed ? text('plugins.telemetry.request.kind.failed', 'failed') : null].filter(Boolean).join(' · ');
 }
 
 /** "Where the time went": the request's slowest direct steps, each with its time and share of the request. */

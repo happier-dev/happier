@@ -2,6 +2,7 @@ import { once } from 'node:events';
 import { createConnection, createServer, type Socket } from 'node:net';
 import { describe, expect, it } from 'vitest';
 import { createPostgresqlObservationNormalizer } from '@happier-dev/databases/postgresql';
+import { countCapturedQueryExecutions } from '../analysis/requests.js';
 import { bindLocalCapture } from '../launch.js';
 import { startPostgresProxy } from '../proxy';
 import { createCaptureReader } from '../read.js';
@@ -156,6 +157,7 @@ describe('loopback Postgres proxy', () => {
         const requestId = '0123456789abcdef';
         const firstSpan = '1111111111111111';
         const reusedSpan = '2222222222222222';
+        const standardSpan = '3333333333333333';
         const firstExecution = '3b154552-3d01-460f-8c95-6f0a93c1bbae';
         const reusedExecution = 'f31fbe91-84e9-44be-97a8-afacbcb73776';
         const key = 'happier.db.execution_id';
@@ -183,8 +185,10 @@ describe('loopback Postgres proxy', () => {
             await execute(`SELECT 2 ${tag(reusedSpan, reusedExecution)}`);
             await execute(`SELECT 3 ${tag(reusedSpan, reusedExecution)}`);
             await execute(`SELECT $$ ${tag(firstSpan, firstExecution)} $$`);
+            // The standard OpenTelemetry option adds only the database span's `traceparent`; that span is one execution.
+            await execute(`INSERT INTO widgets VALUES (1) /*traceparent='00-${traceId}-${standardSpan}-01'*/`);
             const before = await runtime.store.list({ worktree: context.partition, kind: 'query', limit: 10 });
-            expect(before).toHaveLength(4);
+            expect(before).toHaveLength(5);
             const reader = createCaptureReader(runtime.store);
             const readTrace = () => reader.trace({ worktree: context.partition, traceId, pageSize: 10 });
             expect((await readTrace()).repeatedQueries).toEqual([]);
@@ -195,12 +199,14 @@ describe('loopback Postgres proxy', () => {
                     span(requestId, 2, { 'http.request.method': 'GET', 'http.route': '/widgets' }),
                     span(firstSpan, 3, { 'db.query.text': 'SELECT 1', [key]: firstExecution }, requestId),
                     span(reusedSpan, 3, { 'db.query.text': 'SELECT 2', [key]: reusedExecution }, requestId),
+                    span(standardSpan, 3, { 'db.query.text': 'INSERT INTO widgets VALUES (1)' }, requestId),
                 ] }] }] }) });
             expect(response.status).toBe(200);
             await runtime.ingest.settled();
             expect(published).toEqual([[context.partition]]);
             const trace = await readTrace();
-            expect(trace.summaries.filter(row => row.kind === 'query' && row.source === 'wire')).toHaveLength(3);
+            expect(trace.summaries.filter(row => row.kind === 'query' && row.source === 'wire')).toHaveLength(4);
+            expect(countCapturedQueryExecutions(trace.summaries)).toBe(5);
             expect(trace.repeatedQueries).toEqual([expect.objectContaining({ repetitionCount: 4, observationIds: expect.arrayContaining([
                 before.find(row => row.executionIdentity === firstExecution)!.id, `span:${traceId}:${firstSpan}`, `span:${traceId}:${reusedSpan}`,
             ]) })]);

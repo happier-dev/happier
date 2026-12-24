@@ -439,8 +439,6 @@ function CaptureRequestDetail({ selection, traceId, example }: Readonly<{
   const [selectedFindingId, setSelectedFindingId] = React.useState<string>();
   if (state.kind !== 'ready') return <CaptureReadStatus state={state} retry={retry} />;
   const title = t('plugins.database.capture.likelyNPlusOne', 'Likely N+1');
-  // What repeated, for a person: the capture's own explanation is evidence wording for agents and briefs.
-  const repeated = t('plugins.database.capture.repeatDistinct', 'Repeated with different parameter values');
   // What the figure counts: every execution's time in the request, not one row's.
   const inDatabase = (ms: number) => t('plugins.database.capture.databaseTime', '{duration} in the database',
     { duration: formatHappierDuration(ms, locale) });
@@ -462,8 +460,7 @@ function CaptureRequestDetail({ selection, traceId, example }: Readonly<{
           title={finding.summary.calls === undefined ? finding.title
             : example ? countInRequest(finding.summary.calls)
               : finding.normalizedShape ? `${displayDatabaseStatementShape(finding.normalizedShape)} × ${finding.summary.calls}` : finding.title}
-          identifier={!example} subtitle={example && finding.summary.totalTimeMs !== undefined
-            ? `${inDatabase(finding.summary.totalTimeMs)} · ${repeated}` : repeated}
+          identifier={!example} subtitle={finding.summary.totalTimeMs === undefined ? undefined : inDatabase(finding.summary.totalTimeMs)}
           selected={detailed.length > 1 ? finding.evidenceIdentity === selectedFindingId : undefined}
           onPress={detailed.length > 1 ? () => setSelectedFindingId(finding.evidenceIdentity) : undefined} />)}
       </ItemGroup>
@@ -476,7 +473,6 @@ function CaptureRequestDetail({ selection, traceId, example }: Readonly<{
   return <ItemGroup {...findingGroup}>
     {findings.map(query => <Item key={JSON.stringify([query.requestSpanId, query.shape])}
       title={example ? countInRequest(query.repetitionCount) : `${displayDatabaseStatementShape(query.shape)} × ${query.repetitionCount}`}
-      identifier={!example} subtitle={example
-        ? `${inDatabase(query.totalDatabaseTimeMs)} · ${repeated}` : repeated} />)}
+      identifier={!example} subtitle={inDatabase(query.totalDatabaseTimeMs)} />)}
   </ItemGroup>;
 }

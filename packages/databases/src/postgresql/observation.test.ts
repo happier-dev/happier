@@ -48,6 +48,14 @@ describe('canonical PostgreSQL observation boundary', () => {
   expect(normalize('SAVEPOINT s').statementKind).toBe('control');
   expect(normalize('SELECT $1', { '1': 'a' }).parameterIdentity).not.toBe(normalize('SELECT $1', { '1': 'b' }).parameterIdentity);
  });
+ it('compares executions only when every bound value is known', () => {
+  const normalize = createPostgresqlObservationNormalizer();
+  // Most instrumentations send `$1` without its value: the literal beside it must not make the calls look identical.
+  expect(normalize('SELECT name FROM users WHERE id = $1 LIMIT 10').parameterIdentity).toBeUndefined();
+  expect(normalize('SELECT name FROM users WHERE id = ? LIMIT 10').parameterIdentity).toBeUndefined();
+  expect(normalize('SELECT name FROM users').parameterIdentity).toBeTruthy();
+  expect(normalize('SELECT name FROM users').parameterIdentity).toBe(normalize('SELECT name FROM users').parameterIdentity);
+ });
  it('admits only eligible loopback non-required-TLS URLs and returns the original authority byte span', () => {
   const original = 'postgresql://user:p%40ss@[::1]:5439/db?sslmode=prefer&application_name=test';
   const result = postgresqlCaptureUrl(original);

@@ -113,6 +113,7 @@
   "plugins.telemetry.request.failureDetails": "Detalls",
   "plugins.telemetry.request.kind.app": "a l’aplicació",
   "plugins.telemetry.request.kind.external": "crida externa",
+  "plugins.telemetry.request.kind.likelyNPlusOne": "Possible N+1",
   "plugins.telemetry.request.kind.failed": "ha fallat",
   "plugins.telemetry.request.kind.query": "consulta a la base de dades",
   "plugins.telemetry.request.shareOfRequest": "{share} del temps de la petició",

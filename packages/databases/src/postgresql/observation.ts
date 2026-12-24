@@ -69,7 +69,10 @@ export function createPostgresqlObservationNormalizer() {
   const statementKind = command === 'select' ? 'select' : command && POSTGRESQL_TRANSACTION_CONTROL_COMMANDS.includes(command) ? 'control' : command ? 'other' : 'unknown';
   const literalValues = tokens.filter(token => token.kind === 'literal').map(token => sql.slice(token.start,token.end));
   const equality = { parameters: { ...parameters }, literals: literalValues } satisfies PostgresqlObservationValue;
-  const parameterIdentity = Object.keys(parameters).length || literalValues.length
+  // Absent when a bound value was not supplied: such executions can't be told apart, or called identical.
+  const valuesKnown = Object.keys(parameters).length > 0
+   || !tokens.some(token => token.kind === 'parameter' || token.kind === 'symbol' && sql.slice(token.start, token.end) === '?');
+  const parameterIdentity = valuesKnown
    ? Array.from(computeHttpHmacSha256(equalityKey, canonical(equality)), byte => byte.toString(16).padStart(2, '0')).join('') : undefined;
   // Comments are not copied into detail; they may contain tokens or credentials.
   const maskedSql = tokens.map(token => token.kind === 'literal' ? "'[redacted]'" : sql.slice(token.start, token.end)).join(' ');

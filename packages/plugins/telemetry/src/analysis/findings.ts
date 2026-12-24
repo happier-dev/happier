@@ -66,7 +66,6 @@ export function projectCaptureEndpointFinding(selection: CaptureFindingSelection
 
 const repeatTitles: Record<RepeatedQueryEvidence['kind'], string> = {
     suspected_n_plus_one: 'Suspected N+1 queries',
-    repeated_query: 'Repeated database queries',
     duplicate_work: 'Duplicate database work',
 };
 

@@ -260,7 +260,6 @@
   "plugins.database.savedSecretUnavailable.body": "Check the connection in Saved Secrets, then try again.",
   "plugins.database.targetUnavailable.body": "Check that it’s running and reachable, then try again.",
   "plugins.database.capture.backToExecutions": "Back to executions",
-  "plugins.database.capture.repeatDistinct": "Repeated with different parameter values",
   "plugins.database.capture.databaseTime": "{duration} in the database",
   "plugins.database.capture.calledFrom": "Called from",
   "plugins.database.capture.calls": "Calls",

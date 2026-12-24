@@ -74,6 +74,8 @@ export interface NormalizedSpan extends NormalizedResourceIdentity, Partial<impo
     durationMs: number;
     status: 'unset' | 'ok' | 'error';
     endpoint?: { method: string; route: string };
+    /** Method and raw path of a server span with no route. Names the request on the developer's own Machine; never groups. */
+    requestLine?: string;
     httpStatusCode?: number;
     database?: NormalizedDatabaseStatement & {
         callsite?: string;

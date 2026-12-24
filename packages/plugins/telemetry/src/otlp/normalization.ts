@@ -229,9 +229,14 @@ function span(value: unknown, resource: NormalizedResourceIdentity, normalizeSta
     const statement = attributeText(values, 'db.query.text', 'db.statement');
     const engine = attributeText(values, 'db.system.name', 'db.system');
     const isDatabase = statement !== undefined || engine !== undefined;
-    const dbEndpoint = isDatabase ? databaseEndpoint(values, engine) : undefined;
+    const spanName = text(input.name) ?? '';
+    // A client's connect span (`pg.connect`, `pg-pool.connect`) names the engine too, but it is a step, not a query.
+    const isConnect = isDatabase && statement === undefined && /^[\w.-]*connect$/i.test(spanName);
+    const isQuery = isDatabase && !isConnect;
+    const dbEndpoint = isQuery ? databaseEndpoint(values, engine) : undefined;
     const route = attributeText(values, 'http.route')?.trim();
     const method = attributeText(values, 'http.request.method', 'http.method')?.trim();
+    const path = attributeText(values, 'url.path', 'http.target')?.split('?', 1)[0];
     const rawHttpStatus = values['http.response.status_code'] ?? values['http.status_code'];
     const httpStatusCode = typeof rawHttpStatus === 'string' && /^\d+$/.test(rawHttpStatus) ? Number(rawHttpStatus) : rawHttpStatus;
     const legacyUserAgent = attributeText(values, 'http.user_agent');
@@ -245,7 +250,7 @@ function span(value: unknown, resource: NormalizedResourceIdentity, normalizeSta
         }
         normalized = normalizeStatement(statement, parameters);
     }
-    const executionIdentity = isDatabase ? readDatabaseExecutionId(values[DATABASE_EXECUTION_ID_ATTRIBUTE]) : undefined;
+    const executionIdentity = isQuery ? readDatabaseExecutionId(values[DATABASE_EXECUTION_ID_ATTRIBUTE]) : undefined;
     const callsite = attributeText(values, 'code.function.name', 'code.function');
     const exceptions = spanExceptions(input.events, scopeName);
     const genAi = genAiUsage(values, input.attributes);
@@ -253,13 +258,14 @@ function span(value: unknown, resource: NormalizedResourceIdentity, normalizeSta
         type: 'span', traceId, spanId, ...(parentSpanId ? { parentSpanId } : {}),
         ...resource,
         // A DB span's free-form name may contain the original SQL. Only the dialect result leaves ingress.
-        name: isDatabase ? normalized?.shape ?? 'database' : redactBugReportSensitiveText(text(input.name) ?? ''),
+        name: isQuery ? normalized?.shape ?? 'database' : redactBugReportSensitiveText(spanName),
         kind, startTimeUnixNano, endTimeUnixNano, durationMs: Number(duration) / 1_000_000,
         status: statusCode === 2 ? 'error' : statusCode === 1 ? 'ok' : 'unset',
         ...(kind === 2 && route && method ? { endpoint: { method: redactBugReportSensitiveText(method), route: redactBugReportSensitiveText(route) } } : {}),
+        ...(kind === 2 && !route && method && path ? { requestLine: redactBugReportSensitiveText(`${method} ${path}`) } : {}),
         ...(typeof httpStatusCode === 'number' && Number.isSafeInteger(httpStatusCode) ? { httpStatusCode } : {}),
         ...(userAgent ? classifyHttpUserAgent(userAgent) : {}),
-        ...(isDatabase ? { database: {
+        ...(isQuery ? { database: {
             ...(normalized ?? { shape: null, fingerprint: null, statementKind: 'unknown' as const, maskedSql: null }),
             ...(dbEndpoint ? { endpoint: dbEndpoint } : {}),
             ...(callsite ? { callsite: redactBugReportSensitiveText(callsite) } : {}),

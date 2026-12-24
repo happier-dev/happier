@@ -197,6 +197,35 @@ describe('capture runtime through real HTTP and SQLite', () => {
         }
     });
 
+    it.each([['local', false], ['deployed', true]] as const)('names a %s request without a route and counts only statements as queries', async (_place, deployed) => {
+        const f = await fixture();
+        const receiver = await f.runtime.acquireReceiver({ port: 0, context: { partition },
+            ...(deployed ? { admit: () => ({ accepted: true as const, context: { partition } }) } : {}) });
+        const text = (key: string, stringValue: string) => ({ key, value: { stringValue } });
+        // What the Node.js HTTP and pg instrumentations export for one request to a plain server.
+        const span = (id: string, parentSpanId: string | undefined, kind: number, name: string, attributes: unknown[]) => ({
+            traceId, spanId: id, parentSpanId, kind, name, attributes,
+            startTimeUnixNano: '1700000000000000000', endTimeUnixNano: '1700000000001000000' });
+        const pool = 'aaaaaaaaaaaaaaaa'; const query = 'bbbbbbbbbbbbbbbb';
+        try {
+            expect((await post(receiver.endpoint, 'traces', { resourceSpans: [{ scopeSpans: [{ spans: [
+                span(spanId, undefined, 2, 'GET', [text('http.method', 'GET'), text('http.target', '/orders/7?token=private-password')]),
+                span(pool, spanId, 3, 'pg-pool.connect', [text('db.system', 'postgresql'), text('db.name', 'shop')]),
+                span(query, spanId, 3, sql, [text('db.system', 'postgresql'), text('db.statement', sql)]),
+            ] }] }] })).status).toBe(200);
+            await f.runtime.ingest.settled();
+            const rows = await f.runtime.store.list({ worktree: partition, limit: 10 });
+            const named = Object.fromEntries(rows.map(row => [row.spanId, [row.kind, row.shape]]));
+            // A deployed application's raw paths can name people; only a developer's own Machine keeps them.
+            expect(named[spanId]).toEqual(['span', deployed ? 'GET' : 'GET /orders/7']);
+            expect(named[pool]).toEqual(['span', 'pg-pool.connect']);
+            expect(named[query]).toEqual(['query', expect.stringContaining('?')]);
+            const details = await Promise.all(rows.map(row => f.runtime.store.detail(partition, row.id)));
+            expect(JSON.stringify([rows, details])).not.toContain('private-password');
+            if (deployed) expect(JSON.stringify([rows, details])).not.toContain('/orders/7');
+        } finally { await receiver.release(); await f.runtime.ingest.settled(); f.close(); }
+    });
+
     it('lists masked query summaries and first-line log previews and returns full detail on demand', async () => {
         const f = await fixture();
         const receiver = await f.runtime.acquireReceiver({ port: 0, context: { partition } });

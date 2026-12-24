@@ -259,8 +259,8 @@ The **Logs** tab in **Dev servers** also shows native output. Choose a service
 to read that run's output alongside any OpenTelemetry logs captured for the
 worktree.
 
-When Local capture supplies the collector endpoint, its default service name uses
-the Project and Worktree IDs and adds the service name when available. Any
+When Local capture supplies the collector endpoint, its default service name is
+the name of the dev server, or of the checkout's folder. Any
 `OTEL_SERVICE_NAME` you set for the workload takes precedence.
 
 ## Databases and telemetry
@@ -420,11 +420,12 @@ queries through eligible PostgreSQL connections and receive traces and logs
 from an instrumented service. A collector you configure in the service's
 environment takes precedence over Happier's local OpenTelemetry endpoint.
 
-To correlate a PostgreSQL execution with its OpenTelemetry database span,
-generate a fresh UUIDv4 for each execution. Add it as the span's
-`happier.db.execution_id` attribute and put both the same ID and the database
-span's W3C `traceparent` in a SQL commenter block before the statement's
-terminating semicolon. For example, the block accepts
+To see in **Queries** which request ran a PostgreSQL statement, let your
+instrumentation add the database span's W3C `traceparent` to the SQL as a
+comment. With the Node.js `pg` instrumentation, set
+`addSqlCommenterCommentToQueries: true`. If your code runs several statements
+under one database span, also generate a fresh UUIDv4 for each execution, add it
+as the span's `happier.db.execution_id` attribute and in the comment:
 `/*traceparent='00-<trace-id>-<database-span-id>-01',happier.db.execution_id='<uuid>'*/`.
 Capture retains both observations and counts a proven pair once in the request.
 Matching SQL or a reused ID leaves the observations separate.

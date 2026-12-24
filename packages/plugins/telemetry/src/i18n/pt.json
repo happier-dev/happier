@@ -113,6 +113,7 @@
   "plugins.telemetry.request.failureDetails": "Detalhes",
   "plugins.telemetry.request.kind.app": "no aplicativo",
   "plugins.telemetry.request.kind.external": "chamada externa",
+  "plugins.telemetry.request.kind.likelyNPlusOne": "Provável N+1",
   "plugins.telemetry.request.kind.failed": "falhou",
   "plugins.telemetry.request.kind.query": "consulta ao banco de dados",
   "plugins.telemetry.request.shareOfRequest": "{share} da duração da requisição",

@@ -179,7 +179,8 @@ list after a gap. Restart a service through the existing reviewed action when it
 needs to rebind an unavailable listener.
 
 When local Capture supplies the OTLP endpoint, it defaults `OTEL_SERVICE_NAME`
-to `<project>/<worktree>[:service]` and fills `happier.worktree.id` in
+to the declared service's name, or the checkout folder's name, and fills
+`happier.worktree.id` in
 `OTEL_RESOURCE_ATTRIBUTES`. An authored service name or Worktree attribute takes
 precedence. Other authored attributes are preserved.
 
@@ -220,7 +221,12 @@ token-hash admission through the same receiver callback.
 The shared PostgreSQL observation normalizer owns SQL classification and masking.
 It masks SQL literals, sensitive parameter fields, exported OTLP database
 parameter values, and credential URLs, including URLs in binary wire parameters,
-before persistence. Database span names use the normalized shape.
+before persistence. Database span names use the normalized shape. A
+client's connect span is an ordinary step, not a query. A request without
+`http.route` is named by its method and path in local Capture only, without the
+query string, and by its span name in a deployed Environment. A repeated SELECT
+whose bound values the application did not send counts as a suspected N+1; only
+known equal values make it duplicate work.
 Unsupported SQL retains timing with an unknown classification. Summary reads
 exclude detail bodies; detail is loaded only on demand and visibly truncated
 against daemon-database input/result bounds. `read.ts` pages selected-worktree

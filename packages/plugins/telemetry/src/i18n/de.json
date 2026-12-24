@@ -113,6 +113,7 @@
   "plugins.telemetry.request.failureDetails": "Details",
   "plugins.telemetry.request.kind.app": "in der App",
   "plugins.telemetry.request.kind.external": "externer Aufruf",
+  "plugins.telemetry.request.kind.likelyNPlusOne": "Wahrscheinlich N+1",
   "plugins.telemetry.request.kind.failed": "fehlgeschlagen",
   "plugins.telemetry.request.kind.query": "Datenbankabfrage",
   "plugins.telemetry.request.shareOfRequest": "{share} der Anfragezeit",

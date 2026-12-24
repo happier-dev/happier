@@ -259,7 +259,6 @@
   "plugins.database.savedSecretUnavailable.body": "Sprawdź połączenie w Zapisanych sekretach, a potem spróbuj ponownie.",
   "plugins.database.targetUnavailable.body": "Sprawdź, czy działa i jest osiągalna, a potem spróbuj ponownie.",
   "plugins.database.capture.backToExecutions": "Wróć do wykonań",
-  "plugins.database.capture.repeatDistinct": "Powtórzone z różnymi wartościami parametrów",
   "plugins.database.capture.databaseTime": "{duration} w bazie danych",
   "plugins.database.capture.calledFrom": "Wywołano z",
   "plugins.database.capture.calls": "Wywołania",

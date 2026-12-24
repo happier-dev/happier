@@ -259,7 +259,6 @@
   "plugins.database.savedSecretUnavailable.body": "Vérifie la connexion dans Secrets enregistrés, puis réessaie.",
   "plugins.database.targetUnavailable.body": "Vérifie qu’elle est lancée et joignable, puis réessaie.",
   "plugins.database.capture.backToExecutions": "Retour aux exécutions",
-  "plugins.database.capture.repeatDistinct": "Répétée avec des valeurs de paramètre différentes",
   "plugins.database.capture.databaseTime": "{duration} dans la base de données",
   "plugins.database.capture.calledFrom": "Appelé depuis",
   "plugins.database.capture.calls": "Appels",
