@@ -44,9 +44,17 @@ export async function writeApiTokenGrantsInTx(tx: Tx, rows: readonly Readonly<{ 
     }
 }
 
+/** Keys cut from these roots' old rules end with them. Call it after the roots' own write, which a child mint waits for. */
+export async function withdrawChildApiTokensInTx(tx: Tx, rootIds: readonly string[]): Promise<void> {
+    for (const batch of portableQueryChunks({ values: rootIds, bindingsPerValue: 1, fixedBindings: 0 })) {
+        await tx.accountApiToken.deleteMany({ where: { parentTokenId: { in: [...batch] } } });
+    }
+}
+
 /**
- * Stop the live keys bound to one or more profiles inside the write that changes rules (`updating`) or ends use for
- * keys (`deleted`, `shared`). A key stays stopped until its owner applies a profile again, and its embeds are withdrawn.
+ * Mark the live keys bound to one or more profiles inside the write that changes their rules (`updating`), or stop them
+ * in the write that ends the profile's use for keys (`deleted`, `shared`). A waiting key keeps its old rules, and a
+ * stopped one refuses everything, until its owner's app applies a profile again. Their embeds are withdrawn.
  */
 export async function withdrawBoundApiTokenGrantsForProfilesInTx(tx: Tx, input: Readonly<{
     accountId: string; profileIds: readonly string[]; cause: 'updating' | 'deleted' | 'shared'; now: Date;
@@ -77,10 +85,10 @@ export async function withdrawBoundApiTokenGrantsForProfilesInTx(tx: Tx, input: 
         const parsed = StoredApiTokenGrantV1Schema.safeParse(root.accessGrant);
         const boundProfileId = parsed.success ? readNamedApprovalProfileBinding(parsed.data)?.profileId : undefined;
         if (!parsed.success || !boundProfileId || !profileIdSet.has(boundProfileId)) continue;
-        // Already-paused keys still need the latest rules, without another write or disconnection.
-        const availability = readApiTokenGrantAvailabilityV1(parsed.data);
-        if (input.cause === 'updating' && availability) {
-            needsUpdate ||= availability === 'credential_grant_updating';
+        // Keys that already wait still need the latest rules, without another write or disconnection.
+        const waiting = parsed.data.approvalProfileUpdating === true;
+        if (input.cause === 'updating' && (waiting || readApiTokenGrantAvailabilityV1(parsed.data))) {
+            needsUpdate ||= waiting;
             continue;
         }
         if (parsed.data.approvalProfileUnavailable === input.cause) continue;
@@ -95,9 +103,7 @@ export async function withdrawBoundApiTokenGrantsForProfilesInTx(tx: Tx, input: 
     await writeApiTokenGrantsInTx(tx, withdrawn);
     await markApiTokensChangedInTx(tx, input.accountId);
     const withdrawnIds = withdrawn.map(row => row.id);
-    for (const batch of portableQueryChunks({ values: withdrawnIds, bindingsPerValue: 1, fixedBindings: 0 })) {
-        await tx.accountApiToken.deleteMany({ where: { parentTokenId: { in: [...batch] } } });
-    }
+    await withdrawChildApiTokensInTx(tx, withdrawnIds);
     // Embed sockets share their root's room.
     afterTx(tx, () => eventRouter.disconnectApiTokenSockets(withdrawnIds));
     return input.cause === 'updating';

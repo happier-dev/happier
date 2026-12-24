@@ -126,7 +126,7 @@ async function runProfileUpdate(account: Account, prepared: ReturnType<typeof pr
     finish(updated.errorCode === 'unsupported' ? {} : { failure: failureReason(updated) });
 }
 
-/** After a rules change was saved, give every key the Home stopped the saved rules. Until then they keep refusing calls. */
+/** After a rules change was saved, give every key that waits for them the saved rules. Until then they keep the old ones. */
 export async function applySavedApprovalProfileToConnections(account: Account, profile: ReadableApprovalProfileV1, signal?: AbortSignal): Promise<void> {
     const finish = startRun(captureServerCredentialAccountScopeLifetime({ kind: 'bound', scope: account.accountLifetime.scope,
         credentialKey: resolveAuthCredentialsScopeKey(account.credentials) }), profile.id);
@@ -137,7 +137,7 @@ export async function applySavedApprovalProfileToConnections(account: Account, p
 const readFailure = (error: unknown, signal?: AbortSignal): ApprovalProfileApplyFailure =>
     classifyAccountStorageReadFailure(error, signal) === 'unreachable' ? 'offline' : 'failed';
 
-/** Retry for every key still stopped on this profile, with its latest rules. */
+/** Retry for every key still waiting on this profile, with its latest rules. */
 export async function retryApprovalProfileConnections(scope: ServerAccountScope, profileId: string): Promise<void> {
     const lifetime = captureActiveServerAccountScopeLifetime();
     if (!lifetime || !areServerAccountScopesEqual(lifetime.scope, scope)) return;

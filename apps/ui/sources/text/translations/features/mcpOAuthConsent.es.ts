@@ -17,7 +17,7 @@ export const mcpOAuthConsent = createMcpOAuthConsentTranslations({
     lead: "Aprueba solo si acabas de iniciar esto.",
     openUntil: "Esta solicitud está abierta hasta las {time}.",
     factLasts: "Dura",
-    lastsDays: "{count} días",
+    lastsDays: "{count} días desde el último uso",
     accessLabel: "Qué puede hacer {app}",
     readOnly: { title: "Solo lectura" },
     full: { title: "Acceso completo", description: "Todo lo que tú puedes hacer. Sigue limitado por los ajustes de tu cuenta." },

@@ -323,32 +323,32 @@ describe("API keys bound to a saved approval profile", () => {
         expect(await readGrant(owner, tokenId)).toMatchObject({ approvalProfileUnavailable: change === "shared" ? "shared" : "deleted" });
     });
 
-    it("pauses every bound key on a rules change, widening included, and a retry restores only its own key", async () => {
+    it("keeps every bound key on its old rules until the changed ones reach it, one key at a time", async () => {
         const owner = await createPerson();
         const opened = await save(owner, refusing);
         const bound = materializeApiTokenApprovalProfileGrantV1(API_TOKEN_FULL_GRANT_V1, opened);
         const first = await createConnection(owner, bound);
         const second = await createConnection(owner, bound);
         const widened = await save(owner, allowing, opened);
-        expect([await call(first.token), await call(second.token)]).toEqual(["credential_grant_updating", "credential_grant_updating"]);
+        expect([await call(first.token), await call(second.token)]).toEqual(["credential_scope_denied", "credential_scope_denied"]);
 
         expect(await apply(owner, first.tokenId, opened)).toBe("403:approval_profile_changed");
         expect(await apply(owner, first.tokenId, widened)).toBe("ok");
-        expect([await call(first.token), await call(second.token)]).toEqual(["ok", "credential_grant_updating"]);
+        expect([await call(first.token), await call(second.token)]).toEqual(["ok", "credential_scope_denied"]);
 
-        // Editing other access on the key left behind neither fails nor quietly lets it continue.
+        // Editing other access on the key left behind neither fails nor gives it the new rules.
         const limited = { ...await readGrant(owner, second.tokenId), targets: { sessions: [], machines: ["machine-1"] } };
         expect(await updateGrant(owner, second.tokenId, limited)).toBe("ok");
-        expect(await call(second.token)).toBe("credential_grant_updating");
+        expect(await readGrant(owner, second.tokenId)).toMatchObject({ approvalProfileUpdating: true });
         expect((await readGrant(owner, second.tokenId)).targets).toEqual(limited.targets);
 
         const narrowed = await save(owner, refusing, widened);
-        expect(await call(first.token)).toBe("credential_grant_updating");
+        expect(await call(first.token)).toBe("ok");
         expect(await apply(owner, first.tokenId, narrowed)).toBe("ok");
         expect(await call(first.token)).toBe("credential_scope_denied");
     });
 
-    it("keeps the stopped profile reason on the PAT Action route and resumes the same key after Retry", async () => {
+    it("answers the PAT Action route while its saved profile's changed rules are on the way", async () => {
         const owner = await createPerson();
         const opened = await save(owner, allowing);
         const key = await createKey(owner, materializeApiTokenApprovalProfileGrantV1(API_TOKEN_FULL_GRANT_V1, opened));
@@ -357,15 +357,12 @@ describe("API keys bound to a saved approval profile", () => {
         expect((await execute()).json()).toMatchObject({ execution: { ok: true } });
 
         const revised = await save(owner, { ...allowing, unlistedDefault: "inherit" }, opened);
-        const stopped = await execute();
-        expect(stopped.statusCode).toBe(403);
-        expect(stopped.json()).toMatchObject({ error: "credential_scope_denied",
-            diagnostic: { admissionStage: "execution_authorization", grantReason: "credential_grant_updating" } });
+        expect((await execute()).json()).toMatchObject({ execution: { ok: true } });
         expect(await apply(owner, key.apiToken.tokenId, revised)).toBe("ok");
         expect((await execute()).json()).toMatchObject({ execution: { ok: true } });
     });
 
-    it("pauses two distinct root grants in one rules-save UPDATE", async () => {
+    it("marks two distinct root grants as waiting in one rules-save UPDATE", async () => {
         const owner = await createPerson();
         const opened = await save(owner, refusing);
         const bound = materializeApiTokenApprovalProfileGrantV1(API_TOKEN_FULL_GRANT_V1, opened);
@@ -381,14 +378,14 @@ describe("API keys bound to a saved approval profile", () => {
         } finally {
             observeStatement = undefined;
         }
-        console.log("[profile rules] statements pausing two root keys", rootUpdates);
-        expect(rootUpdates, "statements pausing two root keys in the rules write").toBe(1);
+        console.log("[profile rules] statements marking two root keys", rootUpdates);
+        expect(rootUpdates, "statements marking two root keys in the rules write").toBe(1);
         expect(firstAcknowledgement).toMatchObject({ success: true, approvalProfileConnectionsNeedUpdate: true });
         expect(await readGrant(owner, first.tokenId)).toMatchObject({ approve: false, approvalProfileUpdating: true });
         expect(await readGrant(owner, second.tokenId)).toMatchObject({ approve: true, approvalProfileUpdating: true });
     });
 
-    it("gives every key a save stopped the saved rules in one write, or none when the profile moved on", async () => {
+    it("gives every key waiting after a save the saved rules in one write, or none when the profile moved on", async () => {
         const owner = await createPerson();
         const opened = await save(owner, refusing);
         const bound = materializeApiTokenApprovalProfileGrantV1(API_TOKEN_FULL_GRANT_V1, opened);
@@ -412,7 +409,9 @@ describe("API keys bound to a saved approval profile", () => {
         // A key can't bring itself or its siblings back.
         expect(await reapply({ ...owner, headers: { authorization: `Bearer ${keys[0]!.token}` } }, widened))
             .toEqual([403, { error: "present_user_required" }]);
-        expect(await call(keys[0]!.token)).toBe("credential_grant_updating");
+        expect(await call(keys[0]!.token)).toBe("credential_scope_denied");
+        // A key still on its old rules can hand out an embed. The new rules end that embed.
+        const between = await createEmbed(owner, { ...keys[1]!, grant: await readGrant(owner, keys[1]!.tokenId) });
 
         let rootUpdates = 0;
         observeStatement = sql => { if (isRootGrantUpdate(sql)) rootUpdates++; };
@@ -423,10 +422,11 @@ describe("API keys bound to a saved approval profile", () => {
         }
         expect(rootUpdates).toBe(1);
         for (const key of keys) expect(await call(key.token)).toBe("ok");
+        expect(await call(between.token)).toBe("http_401");
         expect(await readGrant(owner, keys[0]!.tokenId)).toMatchObject({ approve: true, oauth: { scope: "mcp:tools" },
             approvalProfile: { profileId: opened.id, profileRevision: widened.revision } });
         expect(await readGrant(owner, keys[1]!.tokenId)).toMatchObject({ approve: false });
-        expect(await call(elsewhere.token)).toBe("credential_grant_updating");
+        expect(await readGrant(owner, elsewhere.tokenId)).toMatchObject({ approvalProfileUpdating: true });
         expect(await reapply(owner, widened)).toEqual([200, { updatedCount: 0 }]);
     });
 
@@ -477,7 +477,7 @@ describe("API keys bound to a saved approval profile", () => {
         expect(await marks(() => auth.revokeAllApiTokens(owner.id))).toBe(false);
     });
 
-    it("reports an already-paused key when a second rules save updates no root rows", async () => {
+    it("reports a key that already waits when a second rules save updates no root rows", async () => {
         const owner = await createPerson();
         const opened = await save(owner, refusing);
         await createConnection(owner, materializeApiTokenApprovalProfileGrantV1(API_TOKEN_FULL_GRANT_V1, opened));

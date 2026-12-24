@@ -17,7 +17,7 @@ import { describeApplyFailure, useApiTokenProfileState } from './approvalProfile
 const TEST_ID = 'settings-api-token-profile';
 
 /**
- * A key the Home refuses because of its profile: why, and the one thing that brings it back (lab r4 `m-outofdate`,
+ * A key on its profile's old rules, or refused because of its profile: why, and the one thing that brings it back (lab r4 `m-outofdate`,
  * `m-missing`). A working key draws nothing.
  */
 export const ApiTokenProfileNotice = React.memo(function ApiTokenProfileNotice(props: Readonly<{

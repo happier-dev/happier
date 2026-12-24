@@ -72,7 +72,7 @@ export function registerMcpOAuthClient(body: unknown, issuer: string) {
             client_id: `${REGISTERED_CLIENT_ID_PREFIX}${payload}.${computeRegistrationMac(key, issuer, payload).toString("base64url")}`,
             ...(name ? { client_name: name } : {}),
             redirect_uris: metadata.redirect_uris,
-            grant_types: ["authorization_code"],
+            grant_types: ["authorization_code", "refresh_token"],
             response_types: ["code"],
             token_endpoint_auth_method: "none",
         },

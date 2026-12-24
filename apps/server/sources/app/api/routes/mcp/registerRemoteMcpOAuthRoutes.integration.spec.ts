@@ -334,7 +334,7 @@ describe("Remote Home MCP OAuth 2.1 + PKCE + CIMD (integration)", () => {
                 authorization_endpoint: "https://home.happier.example/oauth/mcp/authorize",
                 token_endpoint: "https://home.happier.example/oauth/mcp/token",
                 response_types_supported: ["code"],
-                grant_types_supported: ["authorization_code"],
+                grant_types_supported: ["authorization_code", "refresh_token"],
                 code_challenge_methods_supported: ["S256"],
                 token_endpoint_auth_methods_supported: ["none"],
                 client_id_metadata_document_supported: true,
@@ -393,7 +393,7 @@ describe("Remote Home MCP OAuth 2.1 + PKCE + CIMD (integration)", () => {
                 client_id: expect.any(String),
                 client_name: "Local assistant",
                 redirect_uris: [REGISTERED_LOOPBACK],
-                grant_types: ["authorization_code"],
+                grant_types: ["authorization_code", "refresh_token"],
                 response_types: ["code"],
                 token_endpoint_auth_method: "none",
             });
@@ -406,7 +406,7 @@ describe("Remote Home MCP OAuth 2.1 + PKCE + CIMD (integration)", () => {
         }
     });
 
-    it("selects authorization code when registration lists additional grant and response types", async () => {
+    it("selects the grants it supports when registration lists additional grant and response types", async () => {
         const app = createTestApp();
         try {
             const response = await app.inject({
@@ -419,7 +419,7 @@ describe("Remote Home MCP OAuth 2.1 + PKCE + CIMD (integration)", () => {
                 },
             });
             expect(response.statusCode).toBe(201);
-            expect(response.json()).toMatchObject({ grant_types: ["authorization_code"], response_types: ["code"] });
+            expect(response.json()).toMatchObject({ grant_types: ["authorization_code", "refresh_token"], response_types: ["code"] });
         } finally {
             await app.close();
         }
@@ -2557,9 +2557,45 @@ describe("Remote Home MCP OAuth 2.1 + PKCE + CIMD (integration)", () => {
                 }).toString(),
             });
             expect(exchanged.statusCode).toBe(200);
-            const { token_id: tokenId, expires_in: expiresIn } = exchanged.json<{ token_id: string; expires_in: number }>();
+            const { token_id: tokenId, expires_in: expiresIn, access_token: access, refresh_token: refresh } =
+                exchanged.json<{ token_id: string; expires_in: number; access_token: string; refresh_token: string }>();
             expect(tokenLifetimeDays).toBeGreaterThan(0);
             expect(tokenLifetimeDays * 86400).toBe(expiresIn);
+
+            // Using the connection renews it; one nobody used for its whole lifetime has ended.
+            const lifetimeMs = expiresIn * 1000;
+            const almostOver = new Date(Date.now() + 60_000);
+            const setExpiry = (at: Date) => db.accountApiToken.update({ where: { id: tokenId }, data: { expiresAt: at, lastUsedAt: null } });
+            const readExpiry = async () => (await db.accountApiToken.findUniqueOrThrow({ where: { id: tokenId } })).expiresAt!.getTime();
+            const renew = (body: Record<string, string>) => app.inject({
+                method: "POST", url: "/oauth/mcp/token",
+                headers: { "content-type": "application/x-www-form-urlencoded" },
+                payload: new URLSearchParams({ grant_type: "refresh_token", client_id: VALID_CLIENT_ID, ...body }).toString(),
+            });
+            await setExpiry(almostOver);
+            expect(await auth.verifyPat(access)).toMatchObject({ ok: true });
+            expect(await readExpiry()).toBeGreaterThan(Date.now() + lifetimeMs - 60_000);
+            await setExpiry(almostOver);
+            const renewed = await renew({ refresh_token: refresh });
+            expect(renewed.statusCode, renewed.body).toBe(200);
+            expect(renewed.headers["cache-control"]).toBe("no-store");
+            const again = renewed.json<{ access_token: string; expires_in: number; token_id: string }>();
+            expect(again).toMatchObject({ expires_in: expiresIn, token_id: tokenId, token_type: "Bearer", scope: "mcp:tools" });
+            expect(await auth.verifyPat(again.access_token)).toMatchObject({ ok: true, credentialId: tokenId });
+            expect(await readExpiry()).toBeGreaterThan(Date.now() + lifetimeMs - 60_000);
+            expect((await renew({ refresh_token: refresh, resource: "https://other.example/mcp" })).json()).toMatchObject({ error: "invalid_target" });
+            expect((await renew({})).json()).toMatchObject({ error: "invalid_request" });
+            await setExpiry(new Date(Date.now() - 1000));
+            const ended = await renew({ refresh_token: refresh });
+            expect([ended.statusCode, ended.json()]).toMatchObject([400, { error: "invalid_grant" }]);
+            await setExpiry(new Date(Date.now() + lifetimeMs));
+            // A key made by hand has the end its owner chose and is no assistant's connection.
+            const handMadeId = randomUUID();
+            const chosenEnd = new Date(Date.now() + 60_000);
+            const handMade = await auth.createApiToken({ accountId: account.id, tokenId: handMadeId, expiresAt: chosenEnd,
+                label: await preparePlainAccountApiTokenLabel(account.id, "By hand") });
+            expect((await renew({ refresh_token: handMade.token })).json()).toMatchObject({ error: "invalid_grant" });
+            expect((await db.accountApiToken.findUniqueOrThrow({ where: { id: handMadeId } })).expiresAt).toEqual(chosenEnd);
             const list = async () => {
                 const response = await app.inject({
                     method: "POST", url: ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1, headers, payload: { tokenId },

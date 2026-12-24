@@ -11,7 +11,7 @@ import { decodeProtectedHeader } from 'jose';
 import { createServerAuthPurposeKeyReader, readLegacyServerMasterSecret, readServerKeyrings } from '@/modules/serverKeyring';
 import { createHash, randomBytes } from "node:crypto";
 import { readApprovalProfileBindingRefusalInTx, type ApprovalProfileBindingRefusal } from './apiTokenApprovalProfile';
-import { markApiTokensChangedInTx, updatingApprovalProfileGrant, writeApiTokenGrantsInTx } from './apiTokenProfileBindings';
+import { markApiTokensChangedInTx, updatingApprovalProfileGrant, withdrawChildApiTokensInTx, writeApiTokenGrantsInTx } from './apiTokenProfileBindings';
 import type { AccountApiTokensListActionInputV1 } from '@happier-dev/protocol/auth/accountApiTokens';
 import { PredecessorMachineCredentialScopeV1Schema, type PredecessorMachineCredentialScopeV1 } from '@happier-dev/protocol/auth/refreshCredential';
 import { isDeepStrictEqual } from 'node:util';
@@ -246,6 +246,9 @@ type SignedCredentialIdentity = Readonly<{
     legacySignIn?: boolean;
     expectedAccountMode?: 'plain' | 'e2ee';
 }>;
+
+/** An assistant's connection ends after this long without use. Each recorded use starts it again. */
+export const API_TOKEN_OAUTH_CONNECTION_UNUSED_DAYS = 30;
 
 export class AccountSignInMissingError extends Error {}
 
@@ -2502,7 +2505,7 @@ class AuthModule {
         });
     }
 
-    /** A saved profile's new rules reach every key that save stopped in one write, or none of them. */
+    /** A saved profile's new rules reach every key that waits for them in one write, or none of them. */
     async reapplyApprovalProfileToApiTokens(params: Readonly<{
         accountId: string; profileUpdate: AccountApiTokenApprovalProfileUpdateV1;
     }>): Promise<Readonly<{ tokenIds: readonly string[] }>> {
@@ -2521,8 +2524,11 @@ class AuthModule {
                 if (!grant.success) throw new ApiTokenOperationError('credential_scope_denied');
                 return { id: row.id, grant: grant.data };
             }));
+            const tokenIds = stopped.map(row => row.id);
+            // A key on its old rules could still hand out embeds after the save withdrew the earlier ones.
+            await withdrawChildApiTokensInTx(tx, tokenIds);
             await markApiTokensChangedInTx(tx, accountId);
-            return { tokenIds: stopped.map(row => row.id) };
+            return { tokenIds };
         });
     }
 
@@ -3034,6 +3040,7 @@ class AuthModule {
             lastUsedAt: row.lastUsedAt,
             now,
             reader,
+            renews: row.parentTokenId === null && grant.oauth !== undefined,
         });
         signal?.throwIfAborted();
         const authenticationEvidence = parseAuthenticationEvidenceSnapshot(row.authenticationEvidence)?.evidence;
@@ -3053,6 +3060,7 @@ class AuthModule {
         lastUsedAt: Date | null;
         now: Date;
         reader: Pick<Tx, "accountApiToken">;
+        renews: boolean;
     }>): Promise<void> {
         const threshold = new Date(params.now.getTime() - CREDENTIAL_LAST_USED_UPDATE_INTERVAL_MS);
         if (params.lastUsedAt && params.lastUsedAt > threshold) {
@@ -3068,7 +3076,8 @@ class AuthModule {
                         { lastUsedAt: { lte: threshold } },
                     ],
                 },
-                data: { lastUsedAt: params.now },
+                data: { lastUsedAt: params.now, ...(params.renews
+                    ? { expiresAt: new Date(params.now.getTime() + API_TOKEN_OAUTH_CONNECTION_UNUSED_DAYS * 24 * 60 * 60 * 1000) } : {}) },
             });
         } catch {
             // Activity metadata must not become an availability dependency for

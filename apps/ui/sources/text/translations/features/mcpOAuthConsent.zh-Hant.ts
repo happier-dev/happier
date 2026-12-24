@@ -17,7 +17,7 @@ export const mcpOAuthConsent = createMcpOAuthConsentTranslations({
     lead: "僅當你剛剛發起此操作時才核准。",
     openUntil: "此請求在 {time} 前有效。",
     factLasts: "有效期",
-    lastsDays: "{count} 天",
+    lastsDays: "自上次使用起 {count} 天",
     accessLabel: "{app} 可以做什麼",
     readOnly: { title: "唯讀" },
     full: { title: "完整存取", description: "你能做的一切。仍受你的帳戶設定限制。" },

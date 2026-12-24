@@ -81,6 +81,27 @@ describe('Connect an assistant consent sheet', () => {
         expect(grant.approve).toBe(true);
     });
 
+    it('lets Full access answer permission requests unless the person turned that off', async () => {
+        const connect = async (press: (screen: Awaited<ReturnType<typeof renderScreen>>) => Promise<void>) => {
+            const { state, submit } = review();
+            const screen = await renderScreen(<McpOAuthConsentSheet state={state} />);
+            await press(screen);
+            await screen.pressByTestIdAsync('mcp-oauth-consent-connect');
+            return ApiTokenGrantV1Schema.parse((submit.mock.calls[0]![0] as { grant: unknown }).grant).approve;
+        };
+        expect(await connect(async screen => { await screen.pressByTestIdAsync('mcp-oauth-consent-full'); })).toBe(true);
+        // Looking at Full access gives the other choices nothing.
+        expect(await connect(async screen => {
+            await screen.pressByTestIdAsync('mcp-oauth-consent-full');
+            await screen.pressByTestIdAsync('mcp-oauth-consent-read-only');
+        })).toBe(false);
+        expect(await connect(async screen => {
+            await act(async () => { screen.findByTestId('api-token-grant-approve-switch')?.props.onValueChange(true); });
+            await act(async () => { screen.findByTestId('api-token-grant-approve-switch')?.props.onValueChange(false); });
+            await screen.pressByTestIdAsync('mcp-oauth-consent-full');
+        })).toBe(false);
+    });
+
     it('keeps Connect unavailable while Limited has nothing chosen', async () => {
         const { state, submit } = review();
         const screen = await renderScreen(<McpOAuthConsentSheet state={state} />);

@@ -692,7 +692,7 @@ test.describe('Connect an assistant through the real web continuation', () => {
         const error: unknown = body && typeof body === 'object' && 'error' in body ? body.error : undefined;
         const rpcCode = error && typeof error === 'object' && 'code' in error ? error.code : undefined;
         const knownHttpCodes = ['invalid_request', 'invalid_token', 'credential_scope_denied',
-            'credential_grant_updating', 'approval_profile_changed', 'approval_profile_unavailable'];
+            'approval_profile_changed', 'approval_profile_unavailable'];
         const code = typeof rpcCode === 'number' ? rpcCode
             : typeof error === 'string' && knownHttpCodes.includes(error) ? error : 'unavailable';
         expect(status, `Home POST ${path} returned ${status}, typed error ${code}`).toBe(expected);
@@ -844,12 +844,12 @@ test.describe('Connect an assistant through the real web continuation', () => {
                     const [reached, waiting] = updates as [string, string];
                     await expect.poll(() => outcome(reached, stillAllowedAction)).toBe('ok');
                     expect(await outcome(reached, allowAction)).toBe('credential_scope_denied');
-                    // The authenticated connection returns a typed refusal while its update is held.
-                    expect(await outcome(waiting, stillAllowedAction)).toBe('credential_grant_updating');
+                    // The connection keeps its old rules while its update is held.
+                    expect(await outcome(waiting, allowAction)).toBe('ok');
                     await expectChildStatus(401);
                     release();
-                    await expect.poll(() => outcome(waiting, stillAllowedAction), { timeout: 60_000 }).toBe('ok');
-                    expect(await outcome(waiting, allowAction)).toBe('credential_scope_denied');
+                    await expect.poll(() => outcome(waiting, allowAction), { timeout: 60_000 }).toBe('credential_scope_denied');
+                    expect(await outcome(waiting, stillAllowedAction)).toBe('ok');
                 } finally {
                     release();
                     await page.unroute(isUpdate);
@@ -880,7 +880,7 @@ test.describe('Connect an assistant through the real web continuation', () => {
                 const [reached, lagging] = updates as [string, string];
                 await expect.poll(() => outcome(reached, stillAllowedAction)).toBe('ok');
                 expect(await outcome(reached, allowAction)).toBe('credential_scope_denied');
-                expect(await outcome(lagging, stillAllowedAction)).toBe('credential_grant_updating');
+                expect(await outcome(lagging, allowAction)).toBe('ok');
                 await page.unroute(isUpdate);
                 return { reached, lagging };
             });
@@ -897,7 +897,7 @@ test.describe('Connect an assistant through the real web continuation', () => {
                 const retry = page.getByTestId('settings-api-token-profile.retry');
                 await expect(retry).toBeVisible({ timeout: 60_000 });
                 // Reopening repairs nothing by itself, and costs no update.
-                expect(await outcome(left.lagging, stillAllowedAction)).toBe('credential_grant_updating');
+                expect(await outcome(left.lagging, allowAction)).toBe('ok');
                 expect(updates).toEqual([]);
 
                 const [retried] = await Promise.all([

@@ -159,7 +159,7 @@ test('observes Connect bearer, profile save, retry, rename and no-op on disposab
             expect(rules.counts.tokenWrites).toBe(1);
             const prepared = prepareApiTokenApprovalProfileUpdateV1('retry', original.id, revised);
             if (!prepared.ok) throw new Error(prepared.errorCode);
-            expect(await call(right.access_token, SESSION_LIST_ACTION_ID_V1)).toBe('credential_grant_updating');
+            expect(await call(right.access_token, SESSION_LIST_ACTION_ID_V1)).toBe('ok');
             const reapplied = await capture('F3 reapply every stopped root', () =>
                 request('POST', ACCOUNT_API_TOKENS_REAPPLY_PROFILE_HTTP_PATH_V1, { profileUpdate: prepared.update }));
             expect(reapplied.value.json()).toEqual({ updatedCount: 2 });

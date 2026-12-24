@@ -79,9 +79,9 @@ the page says so before you start. Whoever runs the Home can give it a public
 address; see [Relay access](/apps/relay-access). Codex CLI, Claude Code and
 other assistants on your own computer only need to reach the Home from there.
 
-Each sign-in creates one connection in your API tokens list. A connection lasts
-30 days, and Home issues no refresh tokens, so the assistant asks you to sign in
-again after that.
+Each sign-in creates one connection in your API tokens list. A connection
+renews itself while the assistant uses it. After 30 days without use it ends,
+and the assistant asks you to sign in again.
 
 #### Claude.ai
 
@@ -135,9 +135,10 @@ create one.
 
 Home signs in public OAuth clients: the app identifies itself with a Client ID
 Metadata Document, or registers itself with Home's dynamic client registration
-endpoint, and proves the sign-in with PKCE S256. Home issues no client secrets
-and no refresh tokens. An app that requires either can still connect with an
-API token.
+endpoint, and proves the sign-in with PKCE S256. Home issues no client secrets.
+An app that requires one can still connect with an API token. The token answer
+includes a `refresh_token`. It is the connection's own token again, so it ends
+with the connection.
 
 ### The Happier Skill (0.3 development)
 
@@ -271,11 +272,12 @@ to see what it can do, change its access, or turn **Allow encrypted content**
 on or off. Changing a connection's access keeps the assistant signed
 in. Embeds made from it stop working and need new credentials from Embeds.
 
-When you change the rules of a profile an assistant uses, Happier stops that
-connection until it has the new rules. Calls in between return
-`credential_grant_updating`, and the assistant stays signed in. If one connection
-could not be updated, retry it from your API tokens. A profile changed by an agent
-or from the command line always needs that retry. If you delete the profile or
+When you change the rules of a profile an assistant uses, the app gives that
+connection the new rules right after the save. Until they arrive, the connection
+keeps the old ones. If one connection could not be updated, it is shown as **Out
+of date**; retry it from your API tokens. A profile changed by an agent or from
+the command line always needs that retry, also when the change takes something
+away. If you delete the profile or
 let someone else edit it, calls return `credential_grant_unavailable` until you
 choose a profile for the connection. Embeds made from the connection stop working
 in both cases. Renaming a profile stops nothing.

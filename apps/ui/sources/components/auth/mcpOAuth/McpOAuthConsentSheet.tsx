@@ -139,7 +139,8 @@ export type McpOAuthConsentDraft = Readonly<{
     picker: ApiTokenGrantPicker | null;
     /** The open steps, each with Limited as it stood when it opened: Back puts that back. */
     steps: readonly Readonly<{ picker: ApiTokenGrantPicker; start: ApiTokenGrantV1 }>[];
-    approve: boolean;
+    /** The person's own answer about permission requests. Until they give one, Full access may answer them. */
+    approve: boolean | null;
     /** Encrypted Accounts only: the person's "Allow encrypted content", off until they turn it on. */
     encryptedContent: boolean;
 }>;
@@ -160,7 +161,7 @@ const APP_FAULT_ERRORS: ReadonlySet<string> = new Set([
 ]);
 
 export const MCP_OAUTH_CONSENT_INITIAL_DRAFT: McpOAuthConsentDraft = Object.freeze({
-    access: 'read_only', limited: API_TOKEN_LIMITED_GRANT_START_V1, picker: null, steps: [], approve: false, encryptedContent: false,
+    access: 'read_only', limited: API_TOKEN_LIMITED_GRANT_START_V1, picker: null, steps: [], approve: null, encryptedContent: false,
 });
 
 function useHomeLabels() {
@@ -291,7 +292,8 @@ export function McpOAuthConsentReviewSheet(props: Readonly<{
 }>) {
     const { info, submitting, refusal, submit } = props.state;
     const { draft, onDraft, context } = props;
-    const { access, approve, limited, picker } = draft;
+    const { access, limited, picker } = draft;
+    const approve = draft.approve ?? access === 'full';
     // A step opens over the last, Done keeps every step's changes, and Back takes back the open step's own.
     const openStep = (next: ApiTokenGrantPicker) => onDraft({ picker: next, steps: [...draft.steps, { picker: next, start: limited }] });
     const finishSteps = () => onDraft({ picker: null, steps: [] });

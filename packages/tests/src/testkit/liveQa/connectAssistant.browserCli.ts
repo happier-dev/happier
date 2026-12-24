@@ -448,7 +448,7 @@ async function replay({ home, appOrigin, revision, cdp }: ReturnType<typeof conf
             expect(JSON.stringify((await artifacts()).body)).toContain(artifactId);
             expect(JSON.stringify((await childSession()).body)).toContain(sessionId);
         });
-        await step('explicit Save suspends the affected root and withdraws its child', async () => {
+        await step('explicit Save withdraws the child and keeps the root on its old rules until the new ones arrive', async () => {
             let updateHeld = false;
             const releaseUpdate = Promise.withResolvers<void>();
             await page.route(updateEndpoint, async route => {
@@ -461,7 +461,7 @@ async function replay({ home, appOrigin, revision, cdp }: ReturnType<typeof conf
             try {
                 await save.click();
                 await expect.poll(() => updateHeld, { timeout: 60_000 }).toBe(true);
-                expect((await sessions(rootClient)).body.errorCode).toBe('credential_grant_updating');
+                expect(JSON.stringify((await artifacts()).body)).toContain(artifactId);
                 await expect(childSession()).rejects.toThrow(/401|mcp_sign_in_required/u);
             } finally {
                 releaseUpdate.resolve();
@@ -481,15 +481,15 @@ async function replay({ home, appOrigin, revision, cdp }: ReturnType<typeof conf
             try {
                 await off('projects.list');
                 await save.click();
-                await expect.poll(async () => (await sessions(secondClient)).body.errorCode, { timeout: 60_000 }).toBe('credential_grant_updating');
                 await expect.poll(async () => (await projects(rootClient)).body.errorCode, { timeout: 60_000 }).toBe('credential_scope_denied');
+                expect((await projects(secondClient)).body.errorCode).not.toBe('credential_scope_denied');
             } finally {
                 await page.unrouteAll({ behavior: 'wait' });
             }
             await open(manage(second.token_id));
             await page.getByTestId('settings-api-token-profile.retry').click({ timeout: 120_000 });
-            await expect.poll(async () => JSON.stringify((await sessions(secondClient)).body).includes(sessionId), { timeout: 60_000 }).toBe(true);
-            expect(await projects(secondClient)).toMatchObject({ isError: true, body: { errorCode: 'credential_scope_denied' } });
+            await expect.poll(async () => (await projects(secondClient)).body.errorCode, { timeout: 60_000 }).toBe('credential_scope_denied');
+            expect(JSON.stringify((await sessions(secondClient)).body)).toContain(sessionId);
         });
         await step('Manage names the applied profile and revokes only that connection', async () => {
             await open(manage(root.token_id));

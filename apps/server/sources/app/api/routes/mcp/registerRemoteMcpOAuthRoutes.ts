@@ -16,7 +16,7 @@ import { ApiTokenGrantV1Schema, readApiTokenGrantAvailabilityV1, type ApiTokenGr
 import type { Fastify } from "@/app/api/types";
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
 import { requireNonMachinePresentUserSignIn } from "@/app/api/utils/requirePresentUser";
-import { auth, ApiTokenOperationError } from "@/app/auth/auth";
+import { API_TOKEN_OAUTH_CONNECTION_UNUSED_DAYS, auth, ApiTokenOperationError } from "@/app/auth/auth";
 import { readApiTokenApprovalProfileEligibility, readApiTokenApprovalProfileRefusal } from "@/app/auth/apiTokenApprovalProfile";
 import { readRequestHomeEnv } from "@/app/home/settings/requestHomeEnv";
 import { normalizeHttpUrl, resolveConfiguredPublicServerUrl, resolveEffectiveWebappBaseUrl } from "@/app/serverUrls/effectiveServerUrls";
@@ -40,8 +40,7 @@ export const MCP_OAUTH_TOKEN_PATH = "/oauth/mcp/token" as const;
 export const MCP_OAUTH_REGISTRATION_PATH = "/oauth/mcp/register" as const;
 
 export const MCP_OAUTH_DEFAULT_SCOPE = "mcp:tools" as const;
-const MCP_OAUTH_TOKEN_TTL_DAYS = 30;
-const MCP_OAUTH_TOKEN_TTL_SECONDS = MCP_OAUTH_TOKEN_TTL_DAYS * 24 * 60 * 60;
+const MCP_OAUTH_TOKEN_TTL_SECONDS = API_TOKEN_OAUTH_CONNECTION_UNUSED_DAYS * 24 * 60 * 60;
 /**
  * The shipped web image's nginx answers a bare 414 above one 8 KiB header buffer, request line
  * included. Node's own 16 KiB header limit comes later. The consent landing address is the longest
@@ -80,6 +79,7 @@ const TokenRequestBodySchema = z.object({
     redirect_uri: z.optional(z.string()),
     client_id: z.optional(z.string()),
     code_verifier: z.optional(z.string()),
+    refresh_token: z.optional(z.string()),
     resource: z.optional(z.string()),
 });
 
@@ -177,6 +177,26 @@ function prefersJsonResponse(request: FastifyRequest): boolean {
 }
 
 /**
+ * One connection has one bearer, and every use renews it. The refresh token is that bearer again, for apps that stop
+ * at the end they were told instead of using the connection once more.
+ */
+function sendConnectionToken(reply: FastifyReply, connection: Readonly<{ token: string; scope: string; tokenId: string }>): FastifyReply {
+    return reply
+        .code(200)
+        .header("cache-control", "no-store")
+        .header("pragma", "no-cache")
+        .header("content-type", "application/json; charset=utf-8")
+        .send({
+            access_token: connection.token,
+            token_type: "Bearer",
+            expires_in: MCP_OAUTH_TOKEN_TTL_SECONDS,
+            refresh_token: connection.token,
+            scope: connection.scope,
+            token_id: connection.tokenId,
+        });
+}
+
+/**
  * Remote Home MCP OAuth 2.1 + PKCE (S256) + CIMD discovery, authorization,
  * consent binding, and token exchange routes.
  *
@@ -223,7 +243,7 @@ export function registerRemoteMcpOAuthRoutes(
                 token_endpoint: `${publicBaseUrl}${MCP_OAUTH_TOKEN_PATH}`,
                 registration_endpoint: `${publicBaseUrl}${MCP_OAUTH_REGISTRATION_PATH}`,
                 response_types_supported: ["code"],
-                grant_types_supported: ["authorization_code"],
+                grant_types_supported: ["authorization_code", "refresh_token"],
                 code_challenge_methods_supported: ["S256"],
                 token_endpoint_auth_methods_supported: ["none"],
                 client_id_metadata_document_supported: true,
@@ -358,7 +378,7 @@ export function registerRemoteMcpOAuthRoutes(
             returnsTo: { host: callback.host, loopback: callback.loopback },
             resource: consent.resource,
             expiresAt: new Date(expiresAtMs).toISOString(),
-            tokenLifetimeDays: MCP_OAUTH_TOKEN_TTL_DAYS,
+            tokenLifetimeDays: API_TOKEN_OAUTH_CONNECTION_UNUSED_DAYS,
         };
         return reply.code(200).header("cache-control", "no-store").send({ ...info, consentToken: bearer });
     });
@@ -472,8 +492,18 @@ export function registerRemoteMcpOAuthRoutes(
                     return sendOAuthError(reply, 400, "invalid_request", "Malformed token request");
                 }
                 const body = parsedBody.data;
+                if (body.grant_type === "refresh_token") {
+                    if (!body.refresh_token) return sendOAuthError(reply, 400, "invalid_request", "refresh_token is required");
+                    const current = await auth.verifyPat(body.refresh_token);
+                    const oauth = current.ok && current.parentTokenId === null ? current.grant.oauth : undefined;
+                    if (!current.ok || !oauth) return sendOAuthError(reply, 400, "invalid_grant", "The connection has ended");
+                    if (body.resource !== undefined && normalizeOptionalResource(body.resource) !== oauth.resource) {
+                        return sendOAuthError(reply, 400, "invalid_target", "resource mismatch");
+                    }
+                    return sendConnectionToken(reply, { token: body.refresh_token, scope: oauth.scope, tokenId: current.credentialId });
+                }
                 if (body.grant_type !== "authorization_code") {
-                    return sendOAuthError(reply, 400, "unsupported_grant_type", "Only grant_type=authorization_code is supported");
+                    return sendOAuthError(reply, 400, "unsupported_grant_type", "Only authorization_code and refresh_token are supported");
                 }
                 if (!body.code || !body.redirect_uri || !body.client_id || !body.code_verifier) {
                     return sendOAuthError(reply, 400, "invalid_request", "Missing required token exchange parameters");
@@ -531,18 +561,7 @@ export function registerRemoteMcpOAuthRoutes(
                         },
                         now,
                     );
-                    return reply
-                        .code(200)
-                        .header("cache-control", "no-store")
-                        .header("pragma", "no-cache")
-                        .header("content-type", "application/json; charset=utf-8")
-                        .send({
-                            access_token: created.token,
-                            token_type: "Bearer",
-                            expires_in: MCP_OAUTH_TOKEN_TTL_SECONDS,
-                            scope: pending.scope,
-                            token_id: created.tokenId,
-                        });
+                    return sendConnectionToken(reply, { token: created.token, scope: pending.scope, tokenId: created.tokenId });
                 } catch (error) {
                     if (error instanceof ApiTokenOperationError) {
                         return sendOAuthError(reply, 400, "invalid_grant", error.code);

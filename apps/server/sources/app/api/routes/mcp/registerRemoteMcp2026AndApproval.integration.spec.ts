@@ -475,9 +475,8 @@ describe("Remote /mcp 2026 wire alignment (MCP-R1) & durable Ask approval (MCP-R
             const edit = await updateArtifact({ actorUserId: account.id, artifactId: profileId,
                 body: { expectedVersion: profileRevision.bodyVersion, bytes: plainly({ body: JSON.stringify(narrowedProfile) }) } });
             if (!edit.ok || !edit.body) throw new Error("The approval profile rules were not saved");
-            expect(await call(bearer, action.allowed, true)).toMatchObject({
-                isError: true, challenge: undefined, body: { errorCode: "credential_grant_updating" },
-            });
+            // The old rules stand until the new ones reach the connection.
+            expect((await call(bearer, action.allowed, true)).isError).toBe(false);
             expect((await cursor(ordinaryToken.token)).statusCode).toBe(200);
 
             const forgedOAuth = { scope: "mcp:tools", resource: "https://different-home.example/mcp" };

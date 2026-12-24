@@ -10465,17 +10465,17 @@ HTTP 400. The ordinary API-token update keeps the stored OAuth resource and scop
 A remote assistant's credential can bind to the built-in Read only approval
 profile or a revision of an owner-exclusive saved profile. Home checks the saved
 profile when it admits and issues a credential. The stored per-Action rules apply
-at Action admission. The Artifact write that changes a bound profile also stops
-its credentials in the same transaction, and withdraws their child tokens and
-open sockets:
+at Action admission. The Artifact write that changes a bound profile also marks
+or stops its credentials in the same transaction, and withdraws their child tokens
+and open sockets:
 
-- A change to the rules stores `approvalProfileUpdating`. Calls return
-  `credential_grant_updating` until the app applies the new revision to that
-  credential. The app does this after a save, one credential at a time. One it
-  could not update stays stopped until the person retries it. A rename or another
-  edit that keeps the rules stops nothing. `actions.policy.set` from the CLI or an
-  agent stops the credentials too, but can't update them: a Machine's sign-in may
-  not change an API token, so they wait for Retry in the app.
+- A change to the rules stores `approvalProfileUpdating`. The credential keeps its
+  old rules until the app applies the new revision. The app does this after a save,
+  for all waiting credentials in one write, which also withdraws the child tokens
+  minted in between. If that fails, they wait until the person retries. A rename or
+  another edit that keeps the rules marks nothing. `actions.policy.set` from the CLI
+  or an agent marks the credentials too, but can't update them: a Machine's sign-in
+  may not change an API token, so they wait for Retry in the app.
 - Deleting the profile, or changing its Artifact kind, stores
   `approvalProfileUnavailable: 'deleted'`. Opening it for others to edit, directly
   or through a folder, stores `'shared'`. Calls return
