@@ -11,7 +11,10 @@ export function describeRoleRunsAs(kind: RoleRunsAsV1['kind']) {
   }).label;
 }
 
-export function describeRoleSource(entry: Pick<RoleCatalogEntry, 'source' | 'pluginDisplayName'>): string {
+export function describeRoleSource(entry: Pick<RoleCatalogEntry, 'source' | 'pluginDisplayName' | 'owner' | 'ownerDisplayName'>): string {
+  if (entry.owner?.kind === 'team') {
+    return entry.ownerDisplayName ? t('crews.fromTeam', { name: entry.ownerDisplayName }) : t('crews.fromYourTeam');
+  }
   switch (entry.source) {
     case 'built_in': return t('roles.settings.sourceBuiltIn');
     case 'user': return t('roles.settings.sourceYours');

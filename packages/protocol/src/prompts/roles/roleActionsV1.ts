@@ -40,6 +40,8 @@ export const RoleActionEntryV1Schema = lazyZodSchema(() => z.strictObject({
   migratedFromV0_2: z.boolean(),
   owner: z.optional(ArtifactOwnerV1Schema),
   ownerDisplayName: z.optional(z.nullable(z.string())),
+  /** What the Home says of a Team's Role, which nobody owns personally. */
+  canDelete: z.optional(z.boolean()),
   pluginDisplayName: z.optional(z.string().check(z.minLength(1))),
 }));
 export type RoleActionEntryV1 = z.infer<typeof RoleActionEntryV1Schema>;

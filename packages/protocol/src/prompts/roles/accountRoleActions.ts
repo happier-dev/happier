@@ -170,7 +170,7 @@ export function createRoleSourceReaderV1(params: RoleSourceReaderParamsV1): Role
     let legacyUnavailable = false;
     const appendArtifact = (artifact: Readonly<{
       artifactId: string; header: Readonly<Record<string, unknown>>; body?: unknown; access?: unknown;
-    }> & Pick<RoleActionEntryV1, 'owner' | 'ownerDisplayName'>, revision: Readonly<{ headerVersion: number; bodyVersion?: number }>) => {
+    }> & Pick<RoleActionEntryV1, 'owner' | 'ownerDisplayName' | 'canDelete'>, revision: Readonly<{ headerVersion: number; bodyVersion?: number }>) => {
       if (artifact.header.kind !== ROLE_ARTIFACT_KIND_V1) return;
       const role = readStoredRoleBodyV1(artifact.body);
       if (!role || revision.bodyVersion === undefined) {
@@ -180,7 +180,8 @@ export function createRoleSourceReaderV1(params: RoleSourceReaderParamsV1): Role
       const access = ArtifactCallerAccessV1Schema.parse(artifact.access);
       artifactEntries.push({ roleId: artifact.artifactId, role,
         revision: { headerVersion: revision.headerVersion, bodyVersion: revision.bodyVersion },
-        ...(artifact.owner?.kind === 'team' ? { owner: artifact.owner, ownerDisplayName: artifact.ownerDisplayName ?? null } : {}),
+        ...(artifact.owner?.kind === 'team' ? { owner: artifact.owner, ownerDisplayName: artifact.ownerDisplayName ?? null,
+          ...(artifact.canDelete === undefined ? {} : { canDelete: artifact.canDelete }) } : {}),
         shared: access !== 'owner', viewOnly: access === 'view', migratedFromV0_2: artifact.header.migratedFromV0_2 === true });
     };
     // Full catalogs start independent persistence reads before plugin projection.

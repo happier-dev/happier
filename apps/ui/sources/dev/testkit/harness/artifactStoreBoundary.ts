@@ -554,7 +554,9 @@ export function createArtifactStoreBoundary(params: Readonly<{
                 const artifactId = decodeURIComponent(encodedArtifactId);
                 if (!artifactId || artifactId.includes('/')) return null;
                 const row = rows.get(artifactId);
-                if (!row || row.ownerAccountId !== callerAccountId) return Promise.resolve(json({ error: 'Artifact not found' }, 404));
+                // A Team's item belongs to no Account: the Home lets its managers delete it.
+                const mayDelete = row?.owner?.kind === 'team' ? row.canDelete === true : row?.ownerAccountId === callerAccountId;
+                if (!row || !mayDelete) return Promise.resolve(json({ error: 'Artifact not found' }, 404));
                 if (target[2] !== undefined && (row.headerVersion !== Number(target[2]) || row.bodyVersion !== Number(target[3]))) {
                     return Promise.resolve(json({ error: 'version-mismatch' }, 409));
                 }

@@ -23,7 +23,7 @@ import { createPlainMachineReadHttpResponseFixture, createPlainMachineRowFixture
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { installDisconnectedServerSocketBoundary, configureConnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { createPromptLibraryCatalogBoundary } from '@/dev/testkit/harness/promptLibraryCatalogBoundary';
-import { projectArtifactBoundaryReadRow } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { createArtifactListHttpResponse, projectArtifactBoundaryReadRow } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { createSecretSettingsTestHarness } from '@/components/settings/secrets/secretSettingsTestHarness';
 import { loadVitestModuleForNodeRequire } from '@/dev/vitestRnShim';
 
@@ -155,7 +155,12 @@ async function restoreRoleHome(accountId = 'account-a') {
         }),
         handleRequest: async (path, init) => {
             const url = new URL(path, 'https://role-fixture.test');
-            if (url.pathname === '/v1/artifacts' && (init?.method ?? 'GET') === 'GET') roleListReads += 1;
+            if (url.pathname === '/v1/artifacts' && (init?.method ?? 'GET') === 'GET') {
+                roleListReads += 1;
+                if (url.searchParams.get('sharedWithTeamId') === teamOwner.teamId) {
+                    return createArtifactListHttpResponse(url, []);
+                }
+            }
             if (url.pathname === '/v1/teams/list') return Response.json({ items: [
                 teamSummaryFixture({ id: teamOwner.teamId, name: 'Release Team', capabilities: teamCapabilitiesFixture({ manageSettings: true }) }),
                 teamSummaryFixture({ id: 'outside-team', name: 'Outside Team', capabilities: teamCapabilitiesFixture({ manageSettings: false }) }),
@@ -228,6 +233,20 @@ describe('Settings › Roles detail', () => {
         await screen.pressByTestIdAsync(`settings.roles.row.${teamRole}`);
         expect(router.push).toHaveBeenLastCalledWith(`/settings/roles/${teamRole}`);
         expect((await renderRole(teamRole)).findByTestId('settings.roles.detail.title')).toBeNull();
+    });
+
+    it.each([true, false])('says which Team a role comes from and lets only its managers delete it (manager: %s)', async (manager) => {
+        const teamRole = await sharedRole(manager ? 'admin' : 'view');
+        const { ownerAccountId: _ownerAccountId, ...stored } = home.artifacts.read(teamRole)!;
+        home.artifacts.replaceStoredRow({ ...stored, owner: teamOwner, ownerDisplayName: 'Release Team', canDelete: manager,
+            sharedTeamIds: [teamOwner.teamId], sharedWithTeamScope: 'team' });
+        invalidateRoleCatalog();
+        const screen = await renderRole(teamRole);
+        expect(screen.getTextContent()).toContain('crews.fromTeam');
+        const remove = menuActions(screen).find(action => action.id === 'delete');
+        if (!manager) { expect(remove).toBeUndefined(); return; }
+        await act(async () => { await remove?.onSelect(); });
+        await vi.waitFor(() => expect(home.artifacts.read(teamRole)).toBeNull());
     });
 
     it.each(['split', 'stacked'] as const)('confirms a bulk removal count and deletes through the role Action (%s)', async (mode) => {

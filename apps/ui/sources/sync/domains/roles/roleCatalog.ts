@@ -43,6 +43,7 @@ export type RoleCatalogEntry = Readonly<{
     revision?: Readonly<{ headerVersion: number; bodyVersion: number }>;
     owner?: RolesListItem['owner'];
     ownerDisplayName?: RolesListItem['ownerDisplayName'];
+    canDelete?: RolesListItem['canDelete'];
     pluginId?: string;
     pluginDisplayName?: string;
     /** Shared with the reader to use only: the document is read-only; the reader's own overrides still apply. */
@@ -133,7 +134,7 @@ export function createRoleCatalogProjection(): (input: RoleCatalogInput) => Read
                 viewOnly: item.viewOnly,
                 migratedFromV0_2: item.migratedFromV0_2,
                 ...(item.revision ? { revision: item.revision } : {}),
-                ...(item.owner ? { owner: item.owner, ownerDisplayName: item.ownerDisplayName } : {}),
+                ...(item.owner ? { owner: item.owner, ownerDisplayName: item.ownerDisplayName, canDelete: item.canDelete } : {}),
                 ...(pluginId ? { pluginId } : {}),
                 ...(item.pluginDisplayName ? { pluginDisplayName: item.pluginDisplayName } : {}),
             };
