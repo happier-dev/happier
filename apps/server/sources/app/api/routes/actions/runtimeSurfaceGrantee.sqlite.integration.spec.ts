@@ -2,9 +2,9 @@ import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountSco
 import Fastify from 'fastify';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import nacl from 'tweetnacl';
-import { decodeBase64, encodeBase64 } from 'privacy-kit';
+import { decodeBase64 } from 'privacy-kit';
 import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent,
-    computeContentPublicKeyFingerprint, sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol';
+    sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions';
 import { sealExternalActionRequestV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
@@ -14,8 +14,8 @@ import { auth } from '@/app/auth/auth';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
-import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
-import { setEligibleMachineAccessGrantInTx } from '@/testkit/machineAccessGrant.testkit';
+import { createEnrolledE2eeFixtureAccount } from '@/testkit/accountEncryption';
+import { sealMachineRecipientEnvelopeFixture, setEligibleMachineAccessGrantInTx } from '@/testkit/machineAccessGrant.testkit';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { commitMachineRecipientKeyEnvelopesInTx, readMachineRecipientCensusInTx,
     removeMachineAccessGrantInTx, resolveMachineAdmission } from '@/app/machines/machineAccess';
@@ -31,10 +31,11 @@ afterAll(async () => { await harness?.close(); });
 
 it.each(['plain', 'e2ee'] as const)('issues requester-bound Browser and Computer authorization on a shared %s Machine', async mode => {
     const createAccount = async () => {
-        const keys = nacl.box.keyPair();
-        const row = await db.account.create({ data: { encryptionMode: mode,
-            ...(mode === 'e2ee' ? createSignedAccountContentBinding(keys.publicKey) : {}) } });
-        return { ...row, keys };
+        if (mode === 'e2ee') {
+            const { id, content } = await createEnrolledE2eeFixtureAccount();
+            return { ...await db.account.findUniqueOrThrow({ where: { id } }), keys: content };
+        }
+        return { ...await db.account.create({ data: { encryptionMode: mode } }), keys: nacl.box.keyPair() };
     };
     const owner = await createAccount();
     const guest = await createAccount();
@@ -54,12 +55,12 @@ it.each(['plain', 'e2ee'] as const)('issues requester-bound Browser and Computer
     if (mode === 'e2ee') {
         const census = await inTx(tx => readMachineRecipientCensusInTx(tx, { actorAccountId: owner.id, machineId: machine.id }));
         if ('kind' in census) throw new Error(census.code);
+        const guestEnvelope = await sealMachineRecipientEnvelopeFixture(guest.id, dataKey);
         expect(await inTx(tx => commitMachineRecipientKeyEnvelopesInTx(tx, { actorAccountId: owner.id, machineId: machine.id,
             expectedMachineOwnerEnvelopeFingerprint: census.machineOwnerEnvelopeFingerprint!,
             expectedCallerDataEncryptionKey: census.callerDataEncryptionKey!, expectedMetadataVersion: census.content.metadataVersion,
-            expectedDaemonStateVersion: census.content.daemonStateVersion, recipientKeyEnvelopes: [{ recipientAccountId: guest.id,
-                encryptedDataKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey, recipientPublicKey: guest.keys.publicKey,
-                    randomBytes: nacl.randomBytes })), recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(guest.keys.publicKey) }] })))
+            expectedDaemonStateVersion: census.content.daemonStateVersion,
+            recipientKeyEnvelopes: [guestEnvelope] })))
             .toMatchObject({ appliedRecipientAccountIds: [guest.id] });
     }
     expect(await resolveMachineAdmission({ actorAccountId: guest.id, machineId: machine.id }))
@@ -95,7 +96,9 @@ it.each(['plain', 'e2ee'] as const)('issues requester-bound Browser and Computer
                 .toMatchObject({ accountId: guest.id, machineId: machine.id, installationId: machine.installationId,
                     admittedMachineRole: 'use', actionId });
         }
-        expect((await issue(owner.id)).statusCode).toBe(200);
+        // Each person opens a view only for a Session they can reach; owning the computer adds none.
+        expect((await issue(owner.id, 'browser.view.open', ownerSession.id)).statusCode).toBe(200);
+        expect((await issue(owner.id)).statusCode).toBe(409);
         expect((await issue(outsider.id)).statusCode).toBe(409);
         for (const actionId of ['browser.view.open', 'browser.automation.snapshot', 'browser.recording.start']) {
             expect((await issue(guest.id, actionId, ownerSession.id)).statusCode,
@@ -111,7 +114,7 @@ it.each(['plain', 'e2ee'] as const)('issues requester-bound Browser and Computer
             const denied = await issue(guest.id, actionId);
             expect(denied.statusCode, actionId).toBe(403);
             expect(denied.json()).toMatchObject({ error: 'credential_scope_denied' });
-            expect((await issue(owner.id, actionId)).statusCode, actionId).toBe(200);
+            expect((await issue(owner.id, actionId, ownerSession.id)).statusCode, actionId).toBe(200);
         }
         await db.machine.update({ where: { id: machine.id }, data: { operationProtocolCapabilities: {} } });
         expect((await issue(guest.id, 'computer.targets.list')).statusCode).toBe(409);
