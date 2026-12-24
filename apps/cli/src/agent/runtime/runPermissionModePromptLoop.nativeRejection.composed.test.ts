@@ -591,6 +591,54 @@ describe('native prompt loop non-admission recovery', () => {
         expect(back).toEqual(handoff);
     });
 
+    it.each([
+        { launched: 'own', picked: 'provider' },
+        { launched: 'agent default', picked: 'provider' },
+        { launched: 'provider', picked: 'own' },
+    ] as const)('starts on the launched $launched model when $picked was picked while it was starting', async ({ launched }) => {
+        const agentId = 'acme-pick-while-starting';
+        const agentTargetKey = `backend:${agentId}`;
+        const own: ProviderBoundModelRef = { agentTargetKey, providerConnectionId: null, modelId: 'own' };
+        const provider: ProviderBoundModelRef = { agentTargetKey, providerConnectionId: ProviderConnectionIdSchema.parse('pc_provider'), modelId: 'provider-model' };
+        const handoff = createReplacementProviderHandoff({ agentTargetKey, providerConnectionId: 'pc_provider', modelId: 'provider-model' }, ['FIXTURE_PROVIDER_KEY']);
+        const contributions = createExternalContributionFixtures(agentId);
+        const session = createMutableApiSessionClientFixture({ sessionId: 'pick-while-starting',
+            metadata: createTestMetadata({ permissionMode: 'default', permissionModeUpdatedAt: 0,
+                modelSelectionIntentV1: { v: 1, updatedAt: 2, selection: launched === 'provider' ? own : provider } }) });
+        const opened: Array<Readonly<{ connection: string | null; model: string | null | undefined }>> = [];
+        const plan = await createNativeAgentRuntimeSessionPlanFixture({
+            backend: contributions.backend, agent: contributions.agent, lease: createLease(agentId),
+            createSessionHostServiceOwners: () => createSessionHostServiceOwners(),
+            sessionCapabilities: { open: ['create', 'resume'], delivery: ['newTurn'], cancel: false },
+            // The daemon prepared nothing for a Provider this process was not launched with.
+            prepareManagedProviderBinding: async () => null,
+            runtime: { sessions: { open: async request => {
+                opened.push({ connection: request.providerBinding?.connectionId ?? null, model: request.configuration.model.value });
+                return { send: async () => ({ status: 'admitted' as const }), watch: () => ({ dispose() {} }), dispose() {} };
+            } } },
+            sessionInput: buildPluginSessionBindingInput({
+                credentials: { token: 'synthetic', encryption: { type: 'legacy', secret: new Uint8Array([1, 2, 3]) } },
+                directory: '/tmp/pick-while-starting', backendTarget: { kind: 'backend', backendId: agentId }, startedBy: 'daemon',
+                ...(launched === 'agent default' ? {} : { modelSelection: { v: 1, updatedAt: 1, ref: launched === 'provider' ? provider : own } }),
+                ...(launched === 'provider' ? { environmentVariables: { FIXTURE_PROVIDER_KEY: 'fixture-launch-secret' } } : {}),
+            }),
+        });
+        const createSessionRuntime = plan.config.createSessionRuntime;
+        if (!createSessionRuntime) throw new Error('Missing factory');
+
+        const created = await createSessionRuntime({ directory: '/tmp/pick-while-starting',
+            metadata: session.getMetadataSnapshot() ?? {}, machineId: 'machine',
+            ...(launched === 'provider' ? { providerBindingLaunchHandoff: handoff } : {}),
+            session, transcriptSession: session, messageBuffer: {}, mcpServers: {},
+            permissionHandler: new ProviderEnforcedPermissionHandler(session, { logPrefix: '[PickWhileStarting]' }),
+            getPermissionMode: () => 'default', setThinking: () => undefined, memoryRecallGuidanceEnabled: false } as never);
+        await created.operations.resetOrDisposeRuntime();
+
+        // The running switch then applies the pick, as for any later one.
+        expect(opened).toEqual([launched === 'provider' ? { connection: 'pc_provider', model: 'provider-model' }
+            : { connection: null, model: launched === 'own' ? 'own' : 'default' }]);
+    });
+
     it.each(['rejected', 'unavailable', 'cancelled', 'slow_cleanup'] as const)(
         'processes the next prompt after the first is %s before a turn starts',
         async (failure) => {

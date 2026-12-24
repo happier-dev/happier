@@ -41,7 +41,7 @@ import { buildBackendTargetKeyV2, resolveBackendTargetKeyV2 } from '@happier-dev
 import { buildUnsupportedSessionPendingInputInterruptAndRunResult } from '@happier-dev/protocol/sessions/control/pendingInputInterruptAndRunV1';
 import { buildUnsupportedSessionTerminalComposerClearResult } from '@happier-dev/protocol/sessions/control/terminalComposerClearV1';
 import { readPendingLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
-import { isSessionModelRefSourceBound, type SessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
+import { isSessionModelRefSourceBound, readSessionModelSelectionProviderConnectionId, type SessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
 import { SessionModelSelectionResolutionError, SessionModelSelectionV1Schema, resolveSessionModelSelectionInputRefV1 } from '@happier-dev/protocol/providers/model-selection';
 import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaqueIdentifier';
 import { projectAgentSessionModelsSnapshot } from '@happier-dev/plugin-sdk/agents/runtime';
@@ -840,6 +840,28 @@ export function resolvePublicSessionModelSelection(params: Readonly<{
     return selection ?? undefined;
 }
 
+/**
+ * A starting process holds only its launched model's access. When another model
+ * was picked meanwhile, the first open stays on the launched one and the running
+ * switch applies the pick, which obtains that model's access.
+ */
+function resolveLaunchedModelBehindNewerPick(
+    params: Parameters<typeof resolvePublicSessionModelSelection>[0],
+): SessionModelSelection | undefined {
+    const launched = params.sessionInput.runtimePreferences.modelSelection;
+    const picked = resolvePublicSessionModelSelection(params);
+    if (!picked || [launched, picked].some(selection => selection?.v === 2 && selection.ref.source === 'team_resource')) return undefined;
+    const pickedConnectionId = readSessionModelSelectionProviderConnectionId(picked);
+    if (!launched) {
+        return pickedConnectionId === null ? undefined : {
+            v: 1, updatedAt: 0,
+            ref: { agentTargetKey: picked.ref.agentTargetKey, providerConnectionId: null, modelId: 'default' },
+        };
+    }
+    return launched.updatedAt < picked.updatedAt && (launched.ref.modelId !== picked.ref.modelId
+        || readSessionModelSelectionProviderConnectionId(launched) !== pickedConnectionId) ? launched : undefined;
+}
+
 function resolveInitialNativeAgentSessionOpenIntent(
     sessionInput: PluginSessionBindingInput,
     strictNativeResumeIdentity: boolean,
@@ -1181,13 +1203,16 @@ export async function createNativeAgentHostSessionRuntimePlan(params: Readonly<{
                 formatPromptErrorMessage: (error) => `Error: ${error instanceof Error ? error.message : String(error)}`,
                 ...(providerSessionMetadataKey ? { providerSessionMetadataKey } : {}),
                 createNativeRuntime: async (runtimeParams) => {
+                    const launchedModel = resolveLaunchedModelBehindNewerPick({
+                        sessionInput: params.sessionInput, metadata: runtimeParams.metadata,
+                    });
                     const initialRuntime = await normalizeNativeAgentSessionRuntimeCreation(
                         await params.createSessionRuntime(
                             resolveInitialNativeAgentSessionOpenIntent(
                                 params.sessionInput,
                                 runtimeParams.strictNativeResumeIdentity === true,
                             ),
-                            runtimeParams,
+                            launchedModel ? { ...runtimeParams, replacementPersonalModelSelection: launchedModel } : runtimeParams,
                         ),
                     );
                     const operations = bindReplaceableNativeAgentSessionOperations({

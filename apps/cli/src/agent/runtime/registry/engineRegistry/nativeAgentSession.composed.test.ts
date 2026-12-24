@@ -9354,7 +9354,7 @@ describe('native Agent session host adapter', () => {
             metadata: {
                 modelSelectionIntentV1: {
                     v: 1,
-                    updatedAt: 57,
+                    updatedAt: 10,
                     selection: {
                         agentTargetKey: `backend:${agentId}`,
                         providerConnectionId: 'pc_attached_a',
