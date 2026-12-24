@@ -1,5 +1,4 @@
-import { formatMcpToolWireNameV1 } from '@happier-dev/plugin-sdk/agents/runtime';
-import { parseMcpToolWireNameV1 } from '@happier-dev/plugin-sdk/agents/runtime';
+import { formatMcpToolWireNameV1, parseMcpToolWireNameV1, tailLiveToolOutput } from '@happier-dev/plugin-sdk/agents/runtime';
 
 import { mapCodexRolloutEventToActions } from '../../../rollout/projection/actions.js';
 import {
@@ -30,6 +29,14 @@ export type CodexAppServerProjectedToolEvent =
       sidechainId: string | null;
       isError?: boolean;
     }>;
+
+/** What a command that still runs has printed: shown in its row, never stored. */
+export type CodexAppServerLiveCommandOutput = Readonly<{
+  type: 'tool-progress';
+  callId: string;
+  progress: Readonly<{ toolName: string; rawInput: unknown; content: readonly Readonly<{ type: 'text'; text: string }>[] }>;
+  sidechainId: string | null;
+}>;
 
 function asRecord(value: unknown): Record<string, unknown> | null {
   return value && typeof value === 'object' && !Array.isArray(value)
@@ -504,6 +511,8 @@ export function createCodexAppServerToolEventProjector(options?: Readonly<{
     { type: 'tool-call', callId, ...tool, sidechainId },
     { type: 'tool-result', callId, output: { errorMessage }, isError: true, sidechainId },
   ], keys);
+  /** Published commands without a result yet, and the end of what each has printed. */
+  const runningCommands = new Map<string, { call: Extract<CodexAppServerProjectedToolEvent, { type: 'tool-call' }>; output: string }>();
   const localKey = (type: string, callId: string) => `${type}:${callId}`;
   const childParentKey = (scopeId: string, callId: string) => `${scopeId.length}:${scopeId}:${callId}`;
   const getOrCreateScopePublished = (scopeId: string): Set<string> => {
@@ -532,7 +541,12 @@ export function createCodexAppServerToolEventProjector(options?: Readonly<{
       const key = localKey(event.type, event.callId);
       if (scopePublished.has(key)) return false;
       if (raw && event.type === 'tool-result' && !scopePublished.has(localKey('tool-call', event.callId))) return false;
-      if (event.type === 'tool-result') publishedChildParents.delete(childParentKey(scopeId, event.callId));
+      if (event.type === 'tool-result') {
+        publishedChildParents.delete(childParentKey(scopeId, event.callId));
+        runningCommands.delete(childParentKey(scopeId, event.callId));
+      } else if (event.name === 'Bash') {
+        runningCommands.set(childParentKey(scopeId, event.callId), { call: event, output: '' });
+      }
       scopePublished.add(key);
       return true;
     });
@@ -573,6 +587,17 @@ export function createCodexAppServerToolEventProjector(options?: Readonly<{
       scopes.clear();
       publishedChildParents.clear();
       refusedReviews.clear();
+      runningCommands.clear();
+    },
+    /** Codex reports output in pieces; each result carries the end of everything printed so far. */
+    observeCommandOutput(notificationParams: unknown, scopeId: string): CodexAppServerLiveCommandOutput | null {
+      const report = asRecord(notificationParams);
+      const running = typeof report?.itemId === 'string' ? runningCommands.get(childParentKey(scopeId, report.itemId)) : undefined;
+      if (!running || typeof report?.delta !== 'string' || !report.delta) return null;
+      running.output = tailLiveToolOutput(running.output + report.delta);
+      const { callId, name, input, sidechainId } = running.call;
+      return { type: 'tool-progress', callId, sidechainId,
+        progress: { toolName: name, rawInput: input, content: [{ type: 'text', text: running.output }] } };
     },
     project(params: Parameters<typeof projectCodexAppServerToolEventsFromNotification>[0] & Readonly<{
       scopeId: string;
@@ -609,6 +634,7 @@ export function createCodexAppServerToolEventProjector(options?: Readonly<{
             if (!scopePublished.has(localKey('tool-result', callId))) {
               unresolved ??= new Set();
               unresolved.add(callId);
+              runningCommands.delete(childParentKey(scopeId, callId));
             }
           }
           publishedByScope.delete(scopeId);

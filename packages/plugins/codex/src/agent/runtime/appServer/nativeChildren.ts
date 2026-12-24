@@ -145,6 +145,12 @@ export function createCodexNativeChildObserver(params: Readonly<{
       }
       return;
     }
+    if (method === 'item/commandExecution/outputDelta') {
+      const output = child.tools.observeCommandOutput(notificationParams, key);
+      if (output) params.publish({ kind: 'tool-progress', sidechainId: output.sidechainId ?? childThreadId,
+        toolCallId: output.callId, progress: output.progress });
+      return;
+    }
     for (const event of child.tools.project({ method, notificationParams, scopeId: key })) {
       const sidechainId = event.sidechainId ?? childThreadId;
       if (event.type === 'tool-call') params.publish({ kind: 'tool-call', sidechainId, toolCallId: event.callId, toolName: event.name, toolInput: event.input });

@@ -188,6 +188,36 @@ describe('managed Codex native children', () => {
       ]);
     } finally { await f.runtime.dispose(); }
   });
+  it.each([{ child: false }, { child: true }])('shows what a running command prints until its result (child=$child)', async ({ child }) => {
+    const f = fixture();
+    try {
+      await startCodexAppServerRuntime(f.runtime);
+      await f.runtime.send({ text: 'Build' }, { turnId: 'host-turn' });
+      if (child) {
+        await f.notify('thread/started', { thread: { id: 'child', parentThreadId: 'parent' } });
+        await f.notify('turn/started', { threadId: 'child', turn: { id: 'child-turn' } });
+      }
+      const scope = { threadId: child ? 'child' : 'parent', turnId: child ? 'child-turn' : 'parent-turn' };
+      const command = { type: 'commandExecution', id: 'build', command: 'build' };
+      const print = (delta: string, itemId = 'build') => f.notify('item/commandExecution/outputDelta', { ...scope, itemId, delta });
+      await print('before the call is known');
+      await f.notify('item/started', { ...scope, item: command });
+      await print('step 1\n');
+      await print(`${'x'.repeat(9_000)}\n`);
+      await print('step 2\n');
+      await print('another command', 'unknown');
+      await f.notify('item/completed', { ...scope, item: { ...command, status: 'completed', aggregatedOutput: 'all of it', exitCode: 0 } });
+      await print('late');
+      const events = f.nativeEvents.filter(event => 'toolCallId' in event && event.toolCallId === 'build');
+      expect(events.map(event => event.kind)).toEqual(['tool-call', 'tool-progress', 'tool-progress', 'tool-progress', 'tool-result']);
+      const progress = events.flatMap(event => event.kind === 'tool-progress' ? [event] : []);
+      expect(progress[0]).toMatchObject({ progress: { toolName: 'Bash', content: [{ type: 'text', text: 'step 1\n' }] },
+        ...(child ? { sidechainId: 'child' } : { turnId: 'host-turn' }) });
+      const last = progress[2]!.progress as { content: Array<{ text: string }> };
+      expect(last.content[0]!.text).toMatch(/^…x+\nstep 2\n$/);
+      expect(last.content[0]!.text.length).toBeLessThan(9_000);
+    } finally { await f.runtime.dispose(); }
+  });
   it('retains raw-only child tools without orphan results or typed/raw duplicates', async () => {
     const f = fixture();
     try {

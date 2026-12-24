@@ -2646,6 +2646,15 @@ export function createCodexAppServerRuntime(
           : 'Codex provider error',
       });
     });
+    nextClient.registerNotificationHandler('item/commandExecution/outputDelta', (notificationParams): void | Promise<void> => {
+      const childNotification = nativeChildren.observe('item/commandExecution/outputDelta', notificationParams);
+      if (childNotification) return childNotification;
+      if (!pendingTurn || !notificationMatchesPendingTurn(notificationParams)) return;
+      const turnId = pendingTurn.sessionTurnId;
+      const output = toolEventProjector.observeCommandOutput(notificationParams, turnId);
+      if (output) publishRuntimeEvent({ kind: 'tool-progress', turnId, toolCallId: output.callId, progress: output.progress,
+        ...(output.sidechainId ? { sidechainId: output.sidechainId } : {}) });
+    });
     for (const method of [
       'item/agentMessage/delta',
       'turn/diff/updated',
