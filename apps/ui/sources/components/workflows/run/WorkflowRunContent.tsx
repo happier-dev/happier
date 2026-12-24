@@ -1664,7 +1664,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
                         {props.onRunAgainAnyway ? (
                             <ToolbarButton
                                 testID={`${testIDPrefix}-run-again-anyway`}
-                                label="Run again anyway"
+                                label={t('workflows.run.runAgain')}
                                 onPress={props.onRunAgainAnyway}
                             />
                         ) : null}
@@ -1676,7 +1676,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
                         <ToolbarButton
                             testID={`${testIDPrefix}-open-failure-side-chat`}
                             icon={<Icon name="sparkle" size={ICON_SIZE.xs} color={theme.colors.text.secondary} />}
-                            label="Open failure in Side Chat"
+                            label={t('sideChat.openInSideChat')}
                             onPress={() => props.onOpenFailureInSideChat?.({
                                 runId: props.run.id,
                                 errorCode: props.run.errorCode ?? null,
