@@ -56,6 +56,7 @@ import {
 import { COMPOSER_SUGGESTION_KIND_DEADLINE_MS } from './composerSuggestionDeadlines';
 import { buildSkillComposerGroups, pickSkillComposerRow, type SkillComposerSource } from '@/sync/domains/skills/skillComposerGroups';
 import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { ExpressionAttachmentHandler } from '@/components/expressions/ExpressionComposerControl';
 import { buildExpressionAttachment } from '@/components/expressions/expressionChoice';
 import { EXPRESSION_SHORTCODE_RESULT_LIMIT, readExpressionShortcodeSuggestions } from '@/components/expressions/readExpressionShortcodeSuggestions';
@@ -199,6 +200,8 @@ export type ComposerSuggestionResolveContext = Readonly<{
      * referenceable" (D-8), that one is part of a machine address.
      */
     serverId: string | null;
+    /** The Account this composer sends to, for its installed expression packs. Omitted: the focused Account. */
+    accountLifetime?: ServerAccountScopeLifetime | null;
     /** Token query with the trigger stripped and any quoted span unquoted. */
     trigger: ComposerSuggestionTrigger;
     query: string;
@@ -1035,7 +1038,7 @@ const COMPOSER_SUGGESTION_KIND_DEFINITIONS = {
         limit: EXPRESSION_SHORTCODE_RESULT_LIMIT,
         coldStartWait: 'producer',
         sectionTitleKey: 'agentInput.expressions.typeEmoji',
-        resolve: context => readExpressionShortcodeSuggestions(context.query, context.limit, context.signal, context.publish),
+        resolve: context => readExpressionShortcodeSuggestions(context.query, context.limit, context.signal, context.publish, context.accountLifetime),
         applySelection: async (args) => {
             const ref = args.suggestion.expressionRef;
             if (!ref || !args.onExpressionAttachment) return { handled: false };

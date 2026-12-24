@@ -10,6 +10,7 @@ import type {
 import { getSuggestions } from '@/components/autocomplete/suggestions';
 import type { PluginContributedActionDescriptor } from '@/components/plugins/actions/pluginContributedActionController';
 import { resolveWorkspaceTargetForSession } from '@/sync/domains/session/resolveWorkspaceTargetForSession';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { SkillComposerSource } from '@/sync/domains/skills/skillComposerGroups';
 
 /**
@@ -31,6 +32,8 @@ export function resolveSessionComposerSuggestions(
     options: Readonly<{
         kinds: readonly ComposerSuggestionKindId[];
         signal: AbortSignal;
+        /** The Session's Account, for its installed expression packs. */
+        accountLifetime?: ServerAccountScopeLifetime | null;
         composerReferenceHost?: ComposerReferenceSearchHost | null;
         contributedActions?: readonly PluginContributedActionDescriptor[];
         compaction?: AgentSessionCompactionCapability | null;
@@ -48,6 +51,7 @@ export function resolveSessionComposerSuggestions(
         // without needing the host to rerender.
         workspace: resolveWorkspaceTargetForSession(sessionId),
         signal: options.signal,
+        accountLifetime: options.accountLifetime,
         composerReferenceHost: options.composerReferenceHost,
         contributedActions: options.contributedActions,
         compaction: options.compaction,

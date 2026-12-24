@@ -813,6 +813,7 @@ export const NewSessionWizard = React.memo(function NewSessionWizard(props: NewS
                                         structuredInputMentions={props.footer.composerDocument?.structuredInputMentions}
                                         onStructuredInputMentionsChange={props.footer.composerDocument?.onStructuredInputMentionsChange}
                                         onExpressionAttachment={props.footer.composerDocument?.onExpressionAttachment}
+                                        expressionAccountLifetime={props.footer.composerDocument?.expressionAccountLifetime}
                                         expressionMediaDelivery="draft"
                                         onComposerFocusChange={onComposerFocusChange}
                                         onComposerFocusRequestChange={props.footer.composerDocument?.onComposerFocusRequestChange}

@@ -922,6 +922,8 @@ export function useNewSessionScreenModel(input?: Readonly<{
     const temporaryComputerTargetScope = targetAccountScopeResolution.kind === 'bound'
         ? targetAccountScopeResolution.scope
         : null;
+    // Expression packs come from the Home the Session starts on, whichever Home is focused.
+    const targetAccountLifetime = targetServerId ? temporaryComputerTargetBinding ?? null : undefined;
     const { executeCaptured, getSignal } = authoringExecution;
     const temporaryComputerRegistryActionExecution = React.useMemo(() => {
         if (!temporaryComputerTargetScope || !temporaryComputerTargetBinding || embeddedHost?.documentActive === false) return undefined;
@@ -2803,6 +2805,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
     const newSessionComposerDocument = useNewSessionComposerDocument({
         draftId,
         draftScope,
+        targetAccountLifetime,
         promptStore,
         referenceWorkspace: newSessionComposerFileScope,
         persistedAttachments: scopedPersistedDraft?.composerAttachments ?? [],
@@ -3208,6 +3211,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
     const emptyAutocompleteSuggestions = React.useCallback(
         (query: string, signal: AbortSignal, onUpdate: AutocompleteSuggestionUpdate) => getSuggestions(null, query, {
             kinds: NEW_SESSION_COMPOSER_SUGGESTION_KINDS, serverId: targetServerId,
+            accountLifetime: targetAccountLifetime,
             workspace: newSessionComposerFileScope, signal,
             composerReferenceHost: newSessionComposerReferenceHost,
             catalogs: preflightComposerCatalogs, loadCatalogs: preflightComposerCatalogSource?.read,
@@ -3215,7 +3219,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
             onUpdate,
         }),
         [newSessionComposerReferenceHost, newSessionComposerFileScope, preflightComposerCatalogs,
-            preflightComposerCatalogSource, targetServerId, newSessionSkillSource],
+            preflightComposerCatalogSource, targetServerId, targetAccountLifetime, newSessionSkillSource],
     );
 
     // NOTE: we intentionally do NOT clear per-profile secret overrides when profile changes.

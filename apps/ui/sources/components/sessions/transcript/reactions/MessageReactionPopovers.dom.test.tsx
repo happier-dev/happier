@@ -340,7 +340,7 @@ async function openHostedComposePicker(lifetime: import('@/sync/domains/scope/se
   };
 }
 
-it.each(['reaction', 'hosted compose'] as const)('uses the held Account’s installed expressions and recents in the mounted %s picker after focus changes', async (kind) => {
+it.each(['reaction', 'hosted compose', 'message composer'] as const)('uses the held Account’s installed expressions and recents in the mounted %s picker after focus changes', async (kind) => {
   const history = await prepareCustomQuickHistory();
   const { createPlainArtifactHomeFixture } = await import('@/dev/testkit/harness/artifactStoreBoundary');
   const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
@@ -394,15 +394,30 @@ it.each(['reaction', 'hosted compose'] as const)('uses the held Account’s inst
     expect(after.some(pack => pack.title === 'Focused Account emoji')).toBe(false);
     const pick = vi.fn();
     const modal = kind === 'hosted compose' ? await openHostedComposePicker(lifetime) : null;
+    const { ExpressionComposerControl } = await import('@/components/expressions/ExpressionComposerControl');
+    const composer = kind === 'message composer';
+    if (composer) {
+      // A composer writing to another Home than the focused one: `:shortcode:` offers that Home's packs too.
+      const { getSuggestions } = await import('@/components/autocomplete/suggestions');
+      const suggest = async (query: string) => (await getSuggestions(null, query, {
+        kinds: ['expression'], accountLifetime: lifetime })).map(row => row.text);
+      expect(await suggest(':shipit')).toContain(':shipit:');
+      expect(await suggest(':focused-only')).not.toContain(':focused-only:');
+    }
     const screen = await renderAt({ width: 1440, height: 900 }, { x: 364, y: 196 }, (anchorRef) => (
-      modal ? modal.render() : (
+      modal ? modal.render() : composer ? (
+        <ExpressionComposerControl size={28} accountLifetime={lifetime}
+          onInsertText={text => pick({ kind: 'unicode', emoji: text })} onExpressionAttachment={pick} />
+      ) : (
         <MessageReactionPickerPopover accountLifetime={lifetime} testID="held-react-picker" open anchorRef={anchorRef}
           onClose={() => {}} onPick={pick} />
       )
     ));
     try {
       const picker = () => document.querySelector<HTMLElement>(modal
-        ? '[data-testid="held-hosted-picker"]' : '[data-testid="held-react-picker"]');
+        ? '[data-testid="held-hosted-picker"]' : composer ? '[data-testid="agent-input-expression-popover"]'
+          : '[data-testid="held-react-picker"]');
+      if (composer) await act(async () => { document.querySelector<HTMLElement>('[data-testid="agent-input-expression"]')!.click(); });
       await vi.waitFor(() => expect(picker()).not.toBeNull());
       const search = picker()!.querySelector<HTMLInputElement>('[data-testid="expression-picker-search"]');
       expect(search).not.toBeNull();

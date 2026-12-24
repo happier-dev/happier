@@ -1,3 +1,4 @@
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { log } from '@/log';
 import type { AgentSessionCompactionCapability, AgentSessionCompactionAvailabilityV1 } from '@happier-dev/protocol/plugins/agents';
 import { ensureSessionSuggestionCatalogs } from '@/sync/ops/sessionCatalogs';
@@ -106,6 +107,8 @@ export type GetSuggestionsOptions = Readonly<{
      * from. Only the new-session composer sets it (D-8).
      */
     serverId?: string | null;
+    /** The Account this composer sends to, for the `expression` kind only. Omitted: the focused Account. */
+    accountLifetime?: ServerAccountScopeLifetime | null;
     /**
      * Aborts when this query is superseded or the host goes away (D-15).
      *
@@ -306,6 +309,7 @@ type KindResolveArgs = Readonly<{
     sessionId: string | null;
     workspace: FileSuggestionScope | null;
     serverId: string | null;
+    accountLifetime: ServerAccountScopeLifetime | null | undefined;
     trigger: ComposerSuggestionTrigger;
     query: string;
     scopedQuery: string;
@@ -362,6 +366,7 @@ async function resolveKindCandidates(
         sessionId: args.sessionId,
         workspace: args.workspace,
         serverId: args.serverId,
+        accountLifetime: args.accountLifetime,
         trigger: args.trigger,
         query: args.query,
         scopedQuery: args.scopedQuery,
@@ -407,6 +412,7 @@ export async function getSuggestions(
         sessionId,
         workspace: options?.workspace ?? null,
         serverId: options?.serverId ?? null,
+        accountLifetime: options?.accountLifetime,
         trigger: parsed.trigger,
         query: parsed.query,
         scopedQuery: scope.scopedQuery,

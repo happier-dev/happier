@@ -57,6 +57,7 @@ import {
 } from '@/components/sessions/presentation/useComposerScopePluginPresentation';
 import type { DaemonMergedProjectionPhase } from '@/agents/backendCatalog/useDaemonMergedProjectionInputs';
 import { randomUUID } from '@/platform/randomUUID';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScope';
@@ -154,6 +155,8 @@ export type NewSessionComposerDocument = Readonly<{
     structuredInputMentions: readonly ComposerStructuredInputMention[];
     onStructuredInputMentionsChange: (mentions: readonly ComposerStructuredInputMention[]) => void;
     onExpressionAttachment: ExpressionAttachmentHandler;
+    /** The Account the Session starts in: it receives the picked pack references. */
+    expressionAccountLifetime?: ServerAccountScopeLifetime | null;
     /** Bound by the mounted New Session input; never a global focus registry. */
     onComposerFocusChange: (focused: boolean) => void;
     onComposerFocusRequestChange: (request: (() => void) | null) => void;
@@ -235,6 +238,8 @@ export function useNewSessionComposerDocument(params: Readonly<{
     /** Required by the routed New Session owner; optional only for isolated legacy harnesses. */
     draftId?: string;
     draftScope?: ServerAccountScope | null;
+    /** The execution target's Account. Omitted: the focused Account. */
+    targetAccountLifetime?: ServerAccountScopeLifetime | null;
     promptStore: NewSessionPromptStore;
     referenceWorkspace?: WorkspaceScopeBase | null;
     persistedAttachments: readonly ComposerAttachmentDraftV1[];
@@ -1048,6 +1053,7 @@ export function useNewSessionComposerDocument(params: Readonly<{
         structuredInputMentions: documentState.mentions,
         onStructuredInputMentionsChange,
         onExpressionAttachment,
+        expressionAccountLifetime: params.targetAccountLifetime,
         onComposerFocusChange,
         onComposerFocusRequestChange,
         onComposerBlurRequestChange,
@@ -1098,6 +1104,7 @@ export function useNewSessionComposerDocument(params: Readonly<{
         flushComposerInput,
         onStructuredInputMentionsChange,
         onExpressionAttachment,
+        params.targetAccountLifetime,
         inputPersistence,
         isNewSessionComposerCurrent,
         isNewSessionReferenceSearchCurrent,

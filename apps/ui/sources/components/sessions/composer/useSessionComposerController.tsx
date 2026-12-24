@@ -6911,6 +6911,7 @@ export function useSessionComposerController({
     }), [lifecycleAgentId, publishedRuntimeCapabilities, currentLifecycleAgentCapabilities]);
     const getAutocompleteSuggestions = useSessionComposerSuggestions({
         sessionId,
+        accountLifetime: sessionAccountLifetime,
         kinds: SESSION_COMPOSER_SUGGESTION_KINDS,
         composerReferenceHost,
         actionController: composerPluginActionController,
@@ -7403,6 +7404,7 @@ export function useSessionComposerController({
                 onAgentPickerVisibilityChange={onAgentPickerVisibilityChange}
                 agentPickerSelectedOptionId={inSessionAgentPicker.agentPickerSelectedOptionId}
                 onAttachmentsAdded={attachmentsUploadsAvailable && !pendingComposerDocument ? addAttachments : undefined}
+                expressionAccountLifetime={sessionAccountLifetime}
                 onExpressionAttachment={canAttachExpression ? handleExpressionAttachment : null}
                 hasSendableAttachments={
                     (!pendingComposerDocument && hasIncludedReviewCommentDrafts)

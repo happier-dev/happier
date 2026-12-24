@@ -5,6 +5,7 @@ import type { PortableComposerAttachmentV1 } from '@happier-dev/protocol/runtime
 import { AgentInputContentPopover } from '@/components/sessions/agentInput/components/AgentInputContentPopover';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { ChromeGlyph } from '@/components/ui/icons/chromeGlyphInk';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { t } from '@/text';
 
 import {
@@ -28,6 +29,8 @@ export type ExpressionAttachmentHandler = (
 export function ExpressionComposerControl(
   props: Readonly<{
     size: number;
+    /** The Account this composer sends to: its packs, GIF consent and recents. Omitted: the focused Account. */
+    accountLifetime?: ServerAccountScopeLifetime | null;
     interactiveTargetEdgesPx?: React.ComponentProps<
       typeof IconButton
     >['interactiveTargetEdgesPx'];
@@ -96,6 +99,7 @@ export function ExpressionComposerControl(
             >
               <ExpressionPicker
                 mode="compose"
+                accountLifetime={props.accountLifetime}
                 onPick={onPick}
                 onClose={close}
                 attachments={onExpressionAttachment != null}

@@ -393,6 +393,7 @@ export function DiscussionComposer(props: Readonly<{
             accountMentions,
             // The candidate owner supplies Sessions; do not fall back to Recent.
             catalogs: { sessions },
+            accountLifetime,
             signal,
         });
         if (roster && parsedQuery?.trigger === '@') {
@@ -612,6 +613,7 @@ export function DiscussionComposer(props: Readonly<{
                 attachmentRowItems={attachmentRowItems} attachmentsLoading={attachments.draftsLoading}
                 onAttachmentsAdded={externalComment === undefined && availability === 'available' && !controlsDisabled ? attachments.addWebFiles : undefined}
                 hasSendableAttachments={externalComment === undefined && (attachments.hasSendableAttachments || (entries?.length ?? 0) > 0)}
+                expressionAccountLifetime={accountLifetime}
                 onExpressionAttachment={externalComment === undefined && availability === 'available' && !controlsDisabled ? addExpression : null}
                 value={props.value.text}
                 placeholder={placeholder}

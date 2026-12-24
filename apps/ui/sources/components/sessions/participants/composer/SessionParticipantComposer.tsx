@@ -1074,6 +1074,7 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
                 autocompleteKinds={props.sessionId === null ? [] : PARTICIPANT_COMPOSER_SUGGESTION_KINDS}
                 autocompleteSuggestions={(query, signal) => props.sessionId === null ? Promise.resolve([]) : resolveSessionComposerSuggestions(props.sessionId, query, {
                     kinds: PARTICIPANT_COMPOSER_SUGGESTION_KINDS,
+                    accountLifetime: composerAccountLifetime,
                     signal,
                     composerReferenceHost: participantComposerReferenceHost,
                 })}
@@ -1086,6 +1087,7 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
                 attachmentsLoading={transferDraftManager.draftsLoading}
                 onAttachmentsAdded={attachmentsUploadsEnabled ? transferDraftManager.addWebFiles : undefined}
                 expressionMediaDelivery={props.expressionAttachmentDelivery === 'draft' ? 'draft' : 'send'}
+                expressionAccountLifetime={composerAccountLifetime}
                 onExpressionAttachment={props.expressionAttachmentDelivery === 'unavailable' ? undefined : (attachment, delivery) => {
                     if (delivery === 'send') {
                         fireAndForget(handleParticipantSend({

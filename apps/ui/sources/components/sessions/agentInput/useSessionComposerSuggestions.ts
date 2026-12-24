@@ -4,6 +4,7 @@ import type { ActiveSuggestionsHandler } from '@/components/autocomplete/useActi
 import { listCurrentComposerReferences, type ComposerReferenceSearchHost, type ComposerSuggestionKindId } from '@/components/autocomplete/composerSuggestionKinds';
 import type { ComposerSuggestionTrigger } from '@/components/autocomplete/composerSuggestionGrammar';
 import type { PluginContributedActionDescriptor } from '@/components/plugins/actions/pluginContributedActionController';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { SkillComposerSource } from '@/sync/domains/skills/skillComposerGroups';
 import { resolveSessionComposerSuggestions } from './sessionComposerSuggestions';
 import { useSessionSelector } from '@/sync/store/hooks';
@@ -11,6 +12,8 @@ import { useSessionSelector } from '@/sync/store/hooks';
 /** Keep each active query tied to the native source and declared references it actually consumes. */
 export function useSessionComposerSuggestions(options: Readonly<{
     sessionId: string;
+    /** The Session's Account: its installed packs answer `:shortcode:`. */
+    accountLifetime: ServerAccountScopeLifetime | null;
     kinds: readonly ComposerSuggestionKindId[];
     composerReferenceHost: ComposerReferenceSearchHost | null;
     actionController: Readonly<{ listSlashCommands(): readonly PluginContributedActionDescriptor[] }>;
@@ -18,7 +21,7 @@ export function useSessionComposerSuggestions(options: Readonly<{
     compaction?: AgentSessionCompactionCapability | null;
     compactionAvailability?: AgentSessionCompactionAvailabilityV1;
 }>): Readonly<Record<ComposerSuggestionTrigger, ActiveSuggestionsHandler>> {
-    const { sessionId, kinds, composerReferenceHost, actionController, skillSource, compaction, compactionAvailability } = options;
+    const { sessionId, accountLifetime, kinds, composerReferenceHost, actionController, skillSource, compaction, compactionAvailability } = options;
     const nativeSkillChange = useSessionSelector(sessionId, undefined,
         session => kinds.includes('skill') ? session?.agentState?.nativeCatalogChangesV1?.skills : undefined);
     const references = React.useMemo(() => composerReferenceHost && kinds.includes('composerReference')
@@ -37,9 +40,9 @@ export function useSessionComposerSuggestions(options: Readonly<{
         compaction,
         compactionAvailability,
     }), [sessionId, kinds, slashHost, actionController, compaction, compactionAvailability]);
-    // `:shortcode:` reads only the bundled Unicode catalog: no session source to invalidate on.
+    // `:shortcode:` reads the bundled Unicode catalog and the Session Account's installed packs.
     const expression = React.useCallback<ActiveSuggestionsHandler>((query, signal, onUpdate) => resolveSessionComposerSuggestions(sessionId, query, {
-        kinds, signal, onUpdate, composerReferenceHost: null,
-    }), [sessionId, kinds]);
+        kinds, signal, onUpdate, composerReferenceHost: null, accountLifetime,
+    }), [sessionId, kinds, accountLifetime]);
     return React.useMemo(() => ({ '@': at, '$': skill, '/': slash, ':': expression }), [at, skill, slash, expression]);
 }

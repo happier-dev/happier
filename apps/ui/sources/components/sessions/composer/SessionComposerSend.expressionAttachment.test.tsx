@@ -135,6 +135,8 @@ describe('Main Session composer onExpressionAttachment wiring', () => {
 
         try {
             expect(typeof readInput().props.onExpressionAttachment).toBe('function');
+            // The tool offers the packs of the Account this Session belongs to, whichever Home is focused.
+            expect(readInput().props.expressionAccountLifetime).toMatchObject({ scope });
 
             // 1. Draft custom emoji joins the composer document and makes attachments sendable.
             const customEmoji = buildExpressionAttachment({

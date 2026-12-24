@@ -12,7 +12,7 @@ export async function readExpressionShortcodeSuggestions(
     limit: number,
     signal?: AbortSignal,
     publish?: (rows: readonly AutocompleteSuggestion[]) => void,
-    lifetime?: ServerAccountScopeLifetime,
+    lifetime?: ServerAccountScopeLifetime | null,
 ): Promise<readonly AutocompleteSuggestion[]> {
     if (!isExpressionShortcodeQuery(query)) return [];
     const packs = await readInstalledAssetPacks(signal, publish && (held => {

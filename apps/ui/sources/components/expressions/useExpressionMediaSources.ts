@@ -101,11 +101,11 @@ export function useExpressionMediaSourceContext(
 }
 
 /** The first GIF source the owner admits, or null: then the picker has no GIFs tab at all. */
-export function useExpressionGifSource(enabled = true): Readonly<{
+export function useExpressionGifSource(enabled = true, readerLifetime?: ServerAccountScopeLifetime | null): Readonly<{
   source: PluginMediaSource | null;
   context: PluginMediaSourceHostContext;
 }> {
-  const { context, mediaSourcesRevision } = useExpressionMediaSourceContext(enabled);
+  const { context, mediaSourcesRevision } = useExpressionMediaSourceContext(enabled, readerLifetime);
   const source = React.useMemo(
     () => enabled ? resolvePluginMediaSources({ ...context, kind: 'gif' })[0] ?? null : null,
     // The revision is the projection fact the resolution reads; the context carries the dispatch scope.

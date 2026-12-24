@@ -348,6 +348,7 @@ import { buildAgentInputPlacementDescriptors, resolveAgentInputPlacementContext 
 import type { AgentInputPlacementContext } from './controls/agentInputControlTypes';
 import { getAgentInputFieldAccessoryPlacement } from './controls/agentInputControlRegistry';
 import { ExpressionComposerControl, type ExpressionAttachmentHandler } from '@/components/expressions/ExpressionComposerControl';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { ExpressionAttachmentDelivery } from '@/components/expressions/expressionChoice';
 import { getAgentInputResetStartPlacement } from './definitions/agentInputActionChipPlacements';
 import { resolveAgentInputControlLines, selectComposerPlacementPreferences } from './controls/resolveAgentInputControlLines';
@@ -602,6 +603,8 @@ interface AgentInputProps {
      * The ☺ Expression tool. Unicode goes in at the caret. This handler admits rich expressions.
      */
     onExpressionAttachment?: ExpressionAttachmentHandler | null;
+    /** The Account this composer sends to. Its packs, GIF consent and recents fill the tool. Omitted: the focused Account. */
+    expressionAccountLifetime?: ServerAccountScopeLifetime | null;
     /** Whether stickers and GIFs join the current draft or send as a separate message. */
     expressionMediaDelivery?: ExpressionAttachmentDelivery;
     /**
@@ -4686,7 +4689,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
             expression={showExpressionButton ? (
                 <ExpressionComposerControl size={AGENT_INPUT_QUIET_ICON_SIZE_PX} interactiveTargetEdgesPx={AGENT_INPUT_FIELD_ACCESSORY_EDGES_PX}
                     onInsertText={insertExpressionText} onExpressionAttachment={props.onExpressionAttachment}
-                    mediaDelivery={props.expressionMediaDelivery}
+                    mediaDelivery={props.expressionMediaDelivery} accountLifetime={props.expressionAccountLifetime}
                     onSheetHeightChange={reportExpressionSheetHeight} />
             ) : null}
             orderedIds={resolvedControls.accessories} belowToggle={shouldShowInputExpansionToggle}

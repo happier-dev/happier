@@ -195,11 +195,17 @@ async function readInstalledAssetArtifactHeaders(account: LazyActionAccountConte
     } satisfies InstalledAssetPackArtifactLike));
 }
 
+/** The live foreground Account when `lifetime` names it: its inventory is already held, whoever captured the reader. */
+function readForegroundLifetime(lifetime: ServerAccountScopeLifetime): ServerAccountScopeLifetime | null {
+    const active = captureActiveServerAccountScopeLifetime();
+    return active && areAccountSettingsScopesEqual(lifetime.scope, active.scope)
+        && areAccountSettingsScopesEqual(active.scope, getStorage().getState().settingsScope) ? active : null;
+}
+
 /** Discover this exact Account's installed packs without asking for their members. */
 export async function readInstalledAssetPackHeaders(lifetime: ServerAccountScopeLifetime, signal?: AbortSignal) {
     if (signal?.aborted || !lifetime.isCurrent()) return [];
-    if (lifetime === captureActiveServerAccountScopeLifetime()
-        && areAccountSettingsScopesEqual(lifetime.scope, getStorage().getState().settingsScope)) {
+    if (readForegroundLifetime(lifetime)) {
         if (sync?.getCredentials() && !isArtifactInventoryReady(getStorage().getState(), ASSET_PACK_ARTIFACT_KINDS)) {
             await waitForAssetPackInventory(lifetime, signal);
         }
@@ -273,15 +279,15 @@ export async function readInstalledAssetPacks(
     signal?: AbortSignal,
     onLoading?: (held: readonly InstalledAssetPackEntry[]) => void,
     packId?: string | readonly string[],
-    lifetime = captureActiveServerAccountScopeLifetime(),
+    lifetime: ServerAccountScopeLifetime | null = captureActiveServerAccountScopeLifetime(),
     itemType?: AssetPackItemType,
 ): Promise<readonly InstalledAssetPackEntry[]> {
     if (!lifetime?.isCurrent() || signal?.aborted) return EMPTY_PACKS;
     const ids = packId === undefined ? undefined : new Set(typeof packId === 'string' ? [packId] : packId);
     if (ids?.size === 0) return EMPTY_PACKS;
-    if (lifetime === captureActiveServerAccountScopeLifetime()
-        && areAccountSettingsScopesEqual(lifetime.scope, getStorage().getState().settingsScope)) {
-        return readForegroundInstalledAssetPacks(signal, onLoading, ids, lifetime, itemType);
+    const foreground = readForegroundLifetime(lifetime);
+    if (foreground) {
+        return readForegroundInstalledAssetPacks(signal, onLoading, ids, foreground, itemType);
     }
     const held = readLoadedInstalledAssetPacks(lifetime).filter(entry =>
         matchesPackType(entry.pack.itemType, itemType) && selectsInstalledPack(entry.packId, entry.publishedPackId, ids));

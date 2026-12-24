@@ -375,11 +375,11 @@ export function ExpressionPicker(
   const { accountLifetime } = props;
   const usesAmbientAccount = accountLifetime === undefined;
   const boundScope = accountLifetime?.isCurrent() ? accountLifetime.scope : null;
-  const { usesFocusedSettings, settings: preferences } = useScopedAccountSettingsValues(
+  const { settings: preferences } = useScopedAccountSettingsValues(
     usesAmbientAccount ? undefined : boundScope, EXPRESSION_PREFERENCE_KEYS, { requireAccepted: true },
   );
-  const { source, context } = useExpressionGifSource(usesAmbientAccount
-    || (props.mode === 'compose' && boundScope !== null && usesFocusedSettings));
+  const { source, context } = useExpressionGifSource(
+    usesAmbientAccount || (props.mode === 'compose' && boundScope !== null), accountLifetime);
   const ambientLifetime = context.accountLifetime;
   const scope = usesAmbientAccount && ambientLifetime?.isCurrent() ? ambientLifetime.scope : boundScope;
   const askBeforeLoadingExternalGifs = preferences?.askBeforeLoadingExternalGifs
