@@ -1379,7 +1379,7 @@ describe('callMachineRpc', () => {
     { actionId: 'session.stop', method: RPC_METHODS.STOP_SESSION, wrapped: false },
     // Every Session Action without a transport of its own goes out wrapped with its target.
     { actionId: 'execution.run.list', method: SESSION_RPC_METHODS.EXECUTION_RUN_LIST, wrapped: true },
-  ] as const)('keeps the requester sign-in back when their Agent sends $actionId to a Machine that runs their Session without it', async ({ actionId, method, wrapped }) => {
+  ] as const)('sends the requester sign-in with their Agent\'s $actionId to a Machine with Full access and keeps it back from a Restricted one', async ({ actionId, method, wrapped }) => {
     const source = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(41));
     const receiver = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(42));
     const serverUrl = 'https://agent-session.example.test';
@@ -1400,13 +1400,14 @@ describe('callMachineRpc', () => {
       sessionActionOrigin: origin, sessionActionSource: { machineId: 'bob-machine', installationId: 'bob-installation' },
     } });
     let sessionStart: 'scoped' | undefined;
+    let accessClass: 'full' | 'restricted' = 'full';
     axiosGet.mockImplementation(async (url: string, options) => {
       if (url === `${serverUrl}/v1/account/encryption/currentness`) return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
       expect(url).toBe(`${serverUrl}/v1/machines/${machineId}`);
       // Home answers how this Machine starts Sessions only when the sender asks for the access class.
       const asked = options?.headers?.[MACHINE_ACCESS_CLASS_HTTP_HEADER_V1] === '1';
       return { data: { machine: { id: machineId, installationId, installationPublicKey: encodeBase64(receiver.publicKey),
-        storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER, ...(asked ? { accessClass: 'full' } : {}),
+        storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER, ...(asked ? { accessClass } : {}),
         access: { custodian: { accountId: 'alice', displayName: 'Alice' }, role: 'use', resourceMode: 'plain', accessState: 'ready',
           ...(asked && sessionStart ? { sessionStart } : {}) } } } };
     });
@@ -1431,12 +1432,17 @@ describe('callMachineRpc', () => {
     await expect(send()).resolves.toMatchObject({ done: true });
     expect(opened).toEqual([expect.objectContaining({ token: createOtherComputerSignInToken('bob', machineId) })]);
 
+    // An upgraded encrypted requester's Sessions start scoped there too, also with Full access.
     sessionStart = 'scoped';
+    await expect(send()).resolves.toMatchObject({ done: true });
+    expect(opened).toHaveLength(2);
+
+    accessClass = 'restricted';
     const refused: unknown = await send().catch((failure: unknown) => failure);
     expect(readMachineRpcRequestDisposition(refused)).toBe('notSent');
     expect(parseActionExecuteFailure(refused)).toMatchObject({ effectAttempted: false,
       failureCause: { nativeErrorReason: SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1 } });
-    expect(opened).toHaveLength(1);
+    expect(opened).toHaveLength(2);
   });
 
   it('signs a managed selected-controller RPC with the originating installation key and the destination installation tuple', async () => {

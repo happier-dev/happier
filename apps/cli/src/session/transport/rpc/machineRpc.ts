@@ -951,7 +951,8 @@ export async function callExactMachineRpc(call: Readonly<{
           let foreignCustodian = false;
           if (seal && transportAuthorization && !hasPrivateBootstrap && !deploymentArchive && needsPrivateCustody) {
             // An Agent on the requester's own Machine acts on a Session there too, as its Stop does.
-            if (actsOnSession && machineTarget.access?.sessionStart === 'scoped') {
+            // A Restricted Machine never gets the requester's sign-in.
+            if (actsOnSession && machineTarget.access?.sessionStart === 'scoped' && machineTarget.accessClass !== 'full') {
               throw createActionExecuteFailureError(refuseActionOnSessionWithoutRequesterSignInV1());
             }
             const encodedKey = machineTarget.installationPublicKey;
