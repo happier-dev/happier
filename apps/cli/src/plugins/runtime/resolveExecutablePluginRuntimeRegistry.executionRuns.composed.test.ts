@@ -35,14 +35,14 @@ afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 const originalCustodyCases = [
     { name: 'original own Account', allowed: true },
     { name: 'original own terminal', terminal: true, allowed: true },
-    { name: 'original foreign Account', accountId: 'guest', allowed: false },
-    { name: 'another Machine custodian Account', accountId: 'other', custodianAccountId: 'other', allowed: false },
+    { name: 'original foreign Account', accountId: 'guest', allowed: false, otherPerson: true },
+    { name: 'another Machine custodian Account', accountId: 'other', custodianAccountId: 'other', allowed: false, otherPerson: true },
     { name: 'restricted API token', api: true, allowed: false },
     { name: 'Session-origin Account', sessionOrigin: true, allowed: false },
     { name: 'Workflow-origin custodian Account', workflowOrigin: true, allowed: true },
-    { name: 'Workflow-origin guest Account', workflowOrigin: true, accountId: 'guest', allowed: false },
+    { name: 'Workflow-origin guest Account', workflowOrigin: true, accountId: 'guest', allowed: false, otherPerson: true },
     { name: 'own Account with independent Session transport', sessionTransport: true, allowed: false },
-    { name: 'own Account with guest Machine admission', actorAccountId: 'guest', allowed: false },
+    { name: 'own Account with guest Machine admission', actorAccountId: 'guest', allowed: false, otherPerson: true },
     { name: 'own Account with retired Machine admission', retired: true, allowed: false },
 ] as const;
 
@@ -77,7 +77,7 @@ const originalCustodyContexts = originalCustodyCases.map(scenario => {
         verifyMachineAdmissionCurrent: async () => !('retired' in scenario),
         ...('sessionTransport' in scenario ? { rpcSessionAuthorization: { kind: 'session.write', sessionId: 'owner-session' } } : {}),
     };
-    return { name: scenario.name, allowed: scenario.allowed, approvalContext };
+    return { name: scenario.name, allowed: scenario.allowed, otherPerson: 'otherPerson' in scenario, approvalContext };
 });
 
 const custodyCases = [
@@ -96,24 +96,24 @@ const custodyCases = [
         machineAdmission: { actorAccountId: 'machine-guest', custodianAccountId: 'owner',
             machineId: 'contributed-run-machine', installationId: 'installation', role: 'manage', encryptionMode: 'plain' },
         verifyMachineAdmissionCurrent: async () => true,
-    }, allowed: false },
+    }, allowed: false, otherPerson: true },
     { name: 'Machine guest admission takes precedence over runtime Account attribution', approvalContext: {
         runtimeAccountId: 'owner',
         machineAdmission: { actorAccountId: 'machine-guest', custodianAccountId: 'owner',
             machineId: 'contributed-run-machine', installationId: 'installation', role: 'manage', encryptionMode: 'plain' },
         verifyMachineAdmissionCurrent: async () => true,
-    }, allowed: false },
+    }, allowed: false, otherPerson: true },
     { name: 'another Account attribution cannot borrow the installed Account', approvalContext: {
         requesterWorkAttributionV1: { serverId: 'home', machineId: 'contributed-run-machine',
             installationId: 'installation', accountId: 'other-account' },
-    }, allowed: false },
+    }, allowed: false, otherPerson: true },
     { name: 'broker runtime Account requester alone cannot borrow the installed Account', broker: true,
-        approvalContext: { runtimeAccountId: 'other-account', actionRequestId: 'home-operation' }, allowed: false },
-] satisfies readonly { name: string; approvalContext: Partial<ActionExecutorContext>; allowed: boolean; broker?: boolean }[];
+        approvalContext: { runtimeAccountId: 'other-account', actionRequestId: 'home-operation' }, allowed: false, otherPerson: true },
+] satisfies readonly { name: string; approvalContext: Partial<ActionExecutorContext>; allowed: boolean; otherPerson?: boolean; broker?: boolean }[];
 
 it.each(custodyCases.flatMap(testCase => (['attached', 'detached'] as const).map(scope => ({ ...testCase, scope,
-    broker: 'broker' in testCase && testCase.broker }))))(
-'$name through the $scope daemon transport', async ({ approvalContext, allowed, scope, broker }) => {
+    otherPerson: 'otherPerson' in testCase && testCase.otherPerson, broker: 'broker' in testCase && testCase.broker }))))(
+'$name through the $scope daemon transport', async ({ approvalContext, allowed, otherPerson, scope, broker }) => {
     const home = fastify();
     const homeUrl = 'http://contributed-run-home.test';
     const sessionId = 'c123456789012345678901234';
@@ -193,7 +193,7 @@ it.each(custodyCases.flatMap(testCase => (['attached', 'detached'] as const).map
             expect(result, JSON.stringify(result)).toMatchObject({ status: 'executed', value: { runId: 'review-run' } });
             expect(admitted).toMatchObject([{ callerPermissionMode: 'read_only', authority: 'account_automation' }]);
         } else {
-            expect(result).toMatchObject({ status: 'failed', code: 'execution_run_target_unavailable',
+            expect(result).toMatchObject({ status: 'failed', code: otherPerson ? 'requester_account_material_unavailable' : 'execution_run_target_unavailable',
                 data: { details: { executionRunStart: { v: 1, runCreation: 'noRunCreated' } } } });
             expect(admitted).toEqual([]);
         }
