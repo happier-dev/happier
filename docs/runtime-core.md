@@ -4358,7 +4358,9 @@ continuation through the existing [continuation dispatcher](../apps/cli/src/daem
 and [Pending delivery owner](pending-delivery.md). Pending activation owns any
 required runtime attachment; restarting an idle runner alone is not continuation.
 Queue admission and Agent acceptance are intermediate outcomes, not recovery
-proof. The existing credential-qualified outcome owner must observe successful
+proof. The account is checked before the continuation is queued, not again after it
+is accepted: from then on the saved wait stays until that outcome arrives.
+The existing credential-qualified outcome owner must observe successful
 execution. An Agent with its own outcome check decides that itself. For every other
 Agent a finished turn settles the wait when the launch selected exactly one account
 and the provider reported output tokens for that turn (`usage-observed` with scope

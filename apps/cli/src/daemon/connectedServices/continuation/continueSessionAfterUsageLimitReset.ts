@@ -31,14 +31,17 @@ export async function continueAccountQualifiedSessionAfterUsageLimitReset(input:
   status: 'continuation_enqueued' | 'continuation_cancelled' | 'recovery_superseded';
   credentialRevision?: string | null;
 }>> {
+  let admittedCredentialRevision: string | null = null;
   const result = await continueSessionAfterUsageLimitReset({
     ...input.continuation,
     isCurrent: async () => {
       if (!(await input.continuation.isCurrent())) return false;
       const freshAccount = await input.readAccount();
-      return Boolean(freshAccount
-        && isCurrentUsageLimitRecoveryAccount({ classification: input.classification, ...freshAccount })
-        && await input.continuation.isCurrent());
+      if (!freshAccount
+        || !isCurrentUsageLimitRecoveryAccount({ classification: input.classification, ...freshAccount })
+        || !(await input.continuation.isCurrent())) return false;
+      admittedCredentialRevision = freshAccount.credentialRevision;
+      return true;
     },
   });
   if (result.status !== 'continued') {
@@ -46,14 +49,12 @@ export async function continueAccountQualifiedSessionAfterUsageLimitReset(input:
       ? { status: 'continuation_cancelled' }
       : { status: 'recovery_superseded' };
   }
-  const account = await input.readAccount();
-  if (!account || !isCurrentUsageLimitRecoveryAccount({ classification: input.classification, ...account })
-    || !(await input.continuation.isCurrent())) return { status: 'recovery_superseded' };
+  // The message is accepted: only the provider's answer settles the wait from here.
   // An incumbent may accept a refresh while Pending is being admitted. Capture its
   // settled binding now; an inactive session instead activates with the qualified row.
   return {
     status: 'continuation_enqueued',
-    credentialRevision: input.readActiveBinding()?.credentialRevision ?? account.credentialRevision,
+    credentialRevision: input.readActiveBinding()?.credentialRevision ?? admittedCredentialRevision,
   };
 }
 
@@ -169,9 +170,10 @@ export async function continueSessionAfterUsageLimitReset(input: Readonly<{
         && (!current.data.runtimeAuthRecoveryAttemptId || current.data.runtimeAuthRecoveryAttemptId === recovery.runtimeAuthRecoveryAttemptId));
     },
   });
-  if (!(await input.isCurrent())) return { status: 'superseded' };
-  if (enqueued.status === 'suppressed_newer_user_input') return { status: 'suppressed' };
-  if (enqueued.status !== 'enqueued') return { status: 'disabled' };
+  if (enqueued.status !== 'enqueued') {
+    if (!(await input.isCurrent())) return { status: 'superseded' };
+    return { status: enqueued.status === 'suppressed_newer_user_input' ? 'suppressed' : 'disabled' };
+  }
   // Ordinary Pending admission owns activation, including adoption after a stale active projection.
   return { status: 'continued' };
 }

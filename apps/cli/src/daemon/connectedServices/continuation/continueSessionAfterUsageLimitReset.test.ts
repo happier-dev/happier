@@ -413,7 +413,7 @@ describe('continueSessionAfterUsageLimitReset', () => {
     } finally { scheduler.dispose(); }
   });
 
-  it.each([true, false])('settles an accepted auth refresh during Pending admission only for the same known quota subject (known=%s)', async (knownSubject) => {
+  it.each([true, false])('reports the enqueued continuation with the refreshed credential when auth refreshes during Pending admission (known subject=%s)', async (knownSubject) => {
     const continuation = fixture();
     const revisionA = 'csr_0123456789ABCDEFGHJKMNPQRS';
     const revisionB = 'csr_ZYXWVUTSRQPONMLKJHGFEDCBA1';
@@ -469,9 +469,34 @@ describe('continueSessionAfterUsageLimitReset', () => {
       readActiveBinding: () => registry.getBySessionId(sessionId)?.activeBindings.find((binding) => binding.serviceId === serviceId),
     });
     expect(http.post).toHaveBeenCalledOnce();
-    expect(result).toEqual(knownSubject
-      ? { status: 'continuation_enqueued', credentialRevision: revisionB }
-      : { status: 'recovery_superseded' });
+    expect(result).toEqual({ status: 'continuation_enqueued', credentialRevision: revisionB });
+  });
+
+  it('keeps the saved wait until the provider answers when the account check changes after the message was accepted', async () => {
+    const input = fixture();
+    let accepted = false;
+    http.post.mockImplementation(async () => {
+      accepted = true;
+      return { status: 200, data: { didWrite: true, terminal: false } };
+    });
+    const classification: ConnectedServiceRuntimeFailureClassification = {
+      kind: 'usage_limit', limitCategory: 'usage_limit', serviceId, profileId: 'account-1', groupId: null,
+      resetsAtMs: 200, retryAfterMs: null, quotaScope: 'account', providerLimitId: null,
+      action: null, planType: null, rateLimits: null, source: 'structured_provider_error',
+      sourceProviderAccountId: 'quota-subject',
+    };
+    const scheduler = new RuntimeAuthRecoveryScheduler({ nowMs: () => 250, recover: async () => ({}),
+      continueAfterUsageLimitReset: async () => await continueAccountQualifiedSessionAfterUsageLimitReset({
+        continuation: input, classification, readActiveBinding: () => undefined,
+        readAccount: async () => ({ providerAccountId: accepted ? null : 'quota-subject', credentialRevision: null }),
+      }),
+    });
+    try {
+      await scheduler.beginClassifiedFailure({ sessionId, classification, reportId: 'limited' });
+      await scheduler.wake({ sessionId, reason: 'manual' });
+      expect(accepted).toBe(true);
+      expect(scheduler.readForSession(sessionId)).toEqual([expect.objectContaining({ status: 'resumed_awaiting_proof' })]);
+    } finally { scheduler.dispose(); }
   });
 
   it('does not admit an attempt cancelled during Session lookup', async () => {
@@ -595,7 +620,7 @@ describe('continueSessionAfterUsageLimitReset', () => {
       return { status: 200, data: { didWrite: true, terminal: false } };
     });
     const run = () => continueSessionAfterUsageLimitReset({ ...input, isCurrent: () => current });
-    expect(await run()).toEqual({ status: 'superseded' });
+    expect(await run()).toEqual({ status: 'continued' });
     expect(await run()).toEqual({ status: 'superseded' });
     expect(http.post).toHaveBeenCalledOnce();
   });
