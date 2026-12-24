@@ -34,7 +34,7 @@ import {
 } from "@/app/session/sessionWriteService";
 import { lockShareableSessionInTx } from "@/app/share/lockShareableSessionInTx";
 import { db, initDbPostgres } from "@/storage/db";
-import { afterTx, inTx } from "@/storage/inTx";
+import { afterTx, inTx, PostgresWriteReplayRequiredError } from "@/storage/inTx";
 import { getDbProviderFromEnv } from "@/storage/prisma";
 
 function latch() {
@@ -856,43 +856,30 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("P
         const { scope, binding, publisher, localId } = await createClaimedDelivery();
         const rowWritten = latch();
         const mayUpdateSession = latch();
-        let olderPid = 0;
         const olderWrite = db.$transaction(async tx => {
             // v0.2.28 changes the queue row before the Session.
-            const [{ pid }] = await tx.$queryRaw<{ pid: number }[]>`SELECT pg_backend_pid() AS pid`;
-            olderPid = pid;
             await tx.sessionPendingMessage.update({
                 where: { sessionId_localId: { sessionId: scope.sessionId, localId } }, data: { updatedAt: new Date() },
             });
             rowWritten.resolve();
             await mayUpdateSession.promise;
-            // Fail before PostgreSQL's one-second deadlock check can pick a victim and hide the cycle.
-            await tx.$executeRaw`SET LOCAL lock_timeout = 650`;
             await tx.session.update({ where: { id: scope.sessionId }, data: { pendingVersion: { increment: 1 } } });
         }, { timeout: 6_000 });
-        void olderWrite.catch(() => undefined);
-        // The older write outlasts the default backoff on a slow machine.
-        vi.stubEnv("HAPPIER_DB_TX_MAX_RETRIES", "20");
-        let registration: ReturnType<typeof publisher.registerPublisher> | undefined;
+        const successorSocket = {};
+        const register = () => publisher.registerPublisher({
+            socket: successorSocket, binding, completeActivitySnapshot: { state: "idle", activeCount: 0 },
+        });
+        // Observe the failed attempt while the older transaction still holds the row.
+        // Automatic replay would hide the outcome until the test releases that transaction.
+        vi.stubEnv("HAPPIER_DB_TX_MAX_RETRIES", "0");
         try {
             await Promise.race([rowWritten.promise, olderWrite]);
-            registration = publisher.registerPublisher({
-                socket: {}, binding, completeActivitySnapshot: { state: "idle", activeCount: 0 },
-            });
-            void registration.catch(() => undefined);
-            // Give the successor time to reach the row. It must not queue behind it while holding the Session.
-            await new Promise(resolve => setTimeout(resolve, 250));
-            const [{ count }] = await db.$queryRaw<{ count: bigint }[]>`
-                SELECT COUNT(*) AS count FROM pg_stat_activity WHERE datname = current_database()
-                    AND ${olderPid}::integer = ANY(pg_blocking_pids(pid))
-            `;
-            expect(Number(count)).toBe(0);
+            await expect(register()).rejects.toBeInstanceOf(PostgresWriteReplayRequiredError);
         } finally {
             mayUpdateSession.resolve();
-            await Promise.allSettled([olderWrite, registration]);
+            await olderWrite;
         }
-        await expect(olderWrite).resolves.toBeUndefined();
-        await expect(registration).resolves.toMatchObject({ status: "registered" });
+        await expect(register()).resolves.toMatchObject({ status: "registered" });
         await expect(db.sessionPendingMessage.findFirstOrThrow({ where: { sessionId: scope.sessionId, localId } }))
             .resolves.toMatchObject({ deliveryState: "blocked" });
     });
