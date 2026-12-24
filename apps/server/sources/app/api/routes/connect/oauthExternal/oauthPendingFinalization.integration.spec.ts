@@ -12,7 +12,6 @@ import { createHash } from "node:crypto";
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
 import { getActivePrismaRuntime } from "@/storage/prisma";
-import { recordTeamIdentityConnectionTestInTx } from "@/app/teams/identity/teamIdentityConnectionLifecycle";
 import { encryptString } from "@/modules/encrypt";
 import { resolveOAuthRuntimeById } from "@/app/auth/providers/identityProviderCatalog";
 import { deleteAccountFixtures } from "@/testkit/deleteAccountFixtures";
@@ -645,8 +644,6 @@ describe("OAuth pending finalization mutation boundary", () => {
         const contentPublicKeySig = signAccountContentKeyBindingV1({ accountSigningSecretKey: signing.secretKey, contentPublicKey });
         await db.account.update({ where: { id: account.id }, data: { contentPublicKey: Buffer.from(contentPublicKey), contentPublicKeySig: Buffer.from(contentPublicKeySig) } });
         await db.teamMembership.updateMany({ where: { teamId: team.id }, data: { role: "owner" } });
-        await inTx(tx => recordTeamIdentityConnectionTestInTx(tx, { id: connection.id, teamId: team.id, expectedRevision: connection.revision,
-            runtimeFingerprint: runtime!.reference.runtimeFingerprint, testedAt: new Date() }));
         await db.team.update({ where: { id: team.id }, data: { authenticationPolicy: getActivePrismaRuntime().DbNull } });
         const author = await db.account.create({ data: { publicKey: null, encryptionMode: "plain" } });
         const session = await db.session.create({ data: { accountId: author.id, tag: crypto.randomUUID(), encryptionMode: "plain", metadataLayoutVersion: 1,

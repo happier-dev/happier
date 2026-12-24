@@ -4,7 +4,6 @@ import type {
     TeamAuthenticationPolicyV1,
 } from '@happier-dev/protocol/auth/entry';
 import {
-    TeamErrorV1Schema,
     type TeamAdmissionModeApplicabilityV1,
     type TeamAdmissionModeV1,
     type TeamAuthenticationPolicyComparisonBasisV1,
@@ -97,20 +96,14 @@ function acceptedKey(reference: TeamAcceptedAuthenticationV1): string {
  * The Home's refusal, said in the words that describe what actually happened.
  *
  * `team_authentication_policy_unavailable` is the Home reporting that it cannot
- * currently enforce the requested policy — for example because accepted
- * sign-in has not been proven against the live provider, or because admission
- * evidence changed after the list projection was read. It is never
+ * currently enforce the requested policy — for example because a chosen
+ * sign-in was turned off after the list projection was read. It is never
  * reinterpreted here as a client-side ceiling: the Home's own answer is what
  * the administrator reads.
  */
-function policyFailureLabel(failure: Readonly<{ code: string | null; details?: unknown }>): string | null {
+function policyFailureLabel(failure: Readonly<{ code: string | null }>): string | null {
     if (failure.code === 'team_authentication_policy_unavailable') {
-        const domainError = TeamErrorV1Schema.safeParse(failure.details);
-        return domainError.success
-            && domainError.data.error === failure.code
-            && domainError.data.details?.reason === 'provider_test_required'
-            ? t('teams.authentication.policy.providerTestRequired')
-            : t('teams.authentication.policy.unavailable');
+        return t('teams.authentication.policy.unavailable');
     }
     return null;
 }

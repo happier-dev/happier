@@ -20281,7 +20281,6 @@ const italian: TeamsTranslationRoot = {
                 repairRequired: 'La restrizione di accesso memorizzata non è leggibile',
                 repairRequiredHelp: 'Non viene applicata come scritta. Scegli qui sotto un criterio per sostituirla.',
                 conflictBody: 'I criteri di accesso sono cambiati in questo Home. Controllali, poi applica di nuovo la tua modifica.',
-                providerTestRequired: 'Testa questa connessione prima che il team possa richiederla.',
                 authenticationRequired: "Accedi con il metodo che intendi richiedere prima di restringere la regola di accesso di questo team.",
                 unavailable: 'Questo Home non può accettare quei criteri di accesso.',
                 approvalPending: 'In attesa di approvazione',

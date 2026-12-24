@@ -20216,7 +20216,6 @@ const spanish: TeamsTranslationRoot = {
                 repairRequired: 'No se puede leer la restricción de inicio de sesión almacenada',
                 repairRequiredHelp: 'No se aplica tal como está escrita. Elige una política abajo para reemplazarla.',
                 conflictBody: 'La política de inicio de sesión cambió en este Home. Revísala y vuelve a aplicar tu cambio.',
-                providerTestRequired: 'Prueba esta conexión antes de que el equipo pueda exigirla.',
                 authenticationRequired: "Inicia sesión con el método que vas a exigir antes de restringir la regla de acceso de este equipo.",
                 unavailable: 'Este Home no puede aceptar esa política de inicio de sesión.',
                 approvalPending: 'Esperando aprobación',

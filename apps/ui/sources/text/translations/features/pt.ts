@@ -20266,7 +20266,6 @@ const portuguese: TeamsTranslationRoot = {
                 repairRequired: 'A restrição de início de sessão guardada não pode ser lida',
                 repairRequiredHelp: 'Não está a ser aplicada tal como escrita. Escolhe abaixo uma política para a substituir.',
                 conflictBody: 'A política de início de sessão mudou nesta Home. Revê-a e volta a aplicar a tua alteração.',
-                providerTestRequired: 'Testa esta ligação antes de a equipa a poder exigir.',
                 authenticationRequired: "Inicie sessão com o método que pretende exigir antes de restringir a regra de acesso desta equipa.",
                 unavailable: 'Esta Home não pode aceitar essa política de início de sessão.',
                 approvalPending: 'À espera de aprovação',

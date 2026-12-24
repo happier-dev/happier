@@ -231,7 +231,6 @@ describe("Wave-22 high-frequency plan, usage, deployment, machine, and auth inte
         if (teamPolicy.result.resolution.status === "restricted") {
             expect(teamPolicy.result.resolution.choices).toHaveLength(2);
         }
-        expect(teamPolicy.result.activationReadiness).toBe("unavailable");
         expect(teamPolicy.maxConcurrentTxOps).toBe(1);
 
         // 7. effectiveHomeAuthMethods.ts (4-way Promise.all in isEffectiveHomeAuthMethodActionEnabledInTx -> 1)

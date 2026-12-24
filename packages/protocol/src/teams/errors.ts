@@ -90,13 +90,6 @@ export const TeamSeatsRequiredDetailsV1Schema = lazyZodSchema(() => z.strictObje
 }));
 export type TeamSeatsRequiredDetailsV1 = z.infer<typeof TeamSeatsRequiredDetailsV1Schema>;
 
-export const TeamAuthenticationPolicyUnavailableDetailsV1Schema = lazyZodSchema(() => z.strictObject({
-  reason: z.literal('provider_test_required'),
-}));
-export type TeamAuthenticationPolicyUnavailableDetailsV1 = z.infer<
-  typeof TeamAuthenticationPolicyUnavailableDetailsV1Schema
->;
-
 const TeamInputErrorDetailsV1Schema = lazyZodSchema(() => z.strictObject({
   field: z.enum(['name', 'description', 'initialOwnerAccountId']),
   reason: z.string().check(z.trim(), z.minLength(1)),
@@ -142,7 +135,6 @@ export function isTeamLegacyCredentialRefusalV1(code: unknown, body: unknown): b
 export const TeamErrorV1Schema = lazyZodSchema(() => z.strictObject({
   error: TeamErrorCodeV1Schema,
   details: z.optional(z.union([
-    TeamAuthenticationPolicyUnavailableDetailsV1Schema,
     TeamInputErrorDetailsV1Schema,
     TeamCreationPolicyRefusalDetailsV1Schema,
     TeamLegacyCredentialRefusalDetailsV1Schema,
@@ -151,9 +143,7 @@ export const TeamErrorV1Schema = lazyZodSchema(() => z.strictObject({
   ])),
 }).check(z.superRefine((value, context) => {
   if (value.details !== undefined && !(
-    (value.error === 'team_authentication_policy_unavailable'
-      && TeamAuthenticationPolicyUnavailableDetailsV1Schema.safeParse(value.details).success)
-    || (value.error === 'invalid_team_input' && TeamInputErrorDetailsV1Schema.safeParse(value.details).success)
+    (value.error === 'invalid_team_input' && TeamInputErrorDetailsV1Schema.safeParse(value.details).success)
     || (value.error === 'team_forbidden' && (TeamCreationPolicyRefusalDetailsV1Schema.safeParse(value.details).success
       || TeamLegacyCredentialRefusalDetailsV1Schema.safeParse(value.details).success))
     || (value.error === 'team_seats_required' && TeamSeatsRequiredDetailsV1Schema.safeParse(value.details).success)

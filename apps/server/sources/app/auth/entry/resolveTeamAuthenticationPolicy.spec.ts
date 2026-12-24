@@ -3,7 +3,6 @@ import { describe, expect, it } from "vitest";
 import {
     hasUsableTeamAuthenticationChoiceOtherThan,
     resolveTeamAuthenticationPolicy,
-    resolveTeamAuthenticationPolicyActivationReadiness,
 } from "./resolveTeamAuthenticationPolicy";
 
 describe("resolveTeamAuthenticationPolicy", () => {
@@ -112,44 +111,5 @@ describe("resolveTeamAuthenticationPolicy", () => {
             homeMethods: [{ id: "email_password", available: true }],
             teamConnections: [],
         })).toEqual({ status: "unavailable" });
-    });
-
-    it("requires one usable native or current-tested external choice before activation", () => {
-        const resolution = resolveTeamAuthenticationPolicy({
-            policy: {
-                v: 1,
-                mode: "restricted",
-                accepted: [
-                    { kind: "home_method", methodId: "email_password" },
-                    { kind: "team_connection", connectionId: "connection-ready" },
-                ],
-            },
-            homeMethods: [{ id: "email_password", available: true }],
-            teamConnections: [{ id: "connection-ready", available: true }],
-        });
-
-        expect(resolveTeamAuthenticationPolicyActivationReadiness(resolution, []))
-            .toBe("provider_test_required");
-        expect(resolveTeamAuthenticationPolicyActivationReadiness(
-            resolution,
-            [{ kind: "home_method", methodId: "email_password" }],
-        )).toBe("ready");
-    });
-
-    it("does not count a current test for an unavailable or differently tagged choice", () => {
-        const resolution = resolveTeamAuthenticationPolicy({
-            policy: {
-                v: 1,
-                mode: "restricted",
-                accepted: [{ kind: "team_connection", connectionId: "same-id" }],
-            },
-            homeMethods: [{ id: "same-id", available: true }],
-            teamConnections: [{ id: "same-id", available: false }],
-        });
-
-        expect(resolveTeamAuthenticationPolicyActivationReadiness(
-            resolution,
-            [{ kind: "home_method", methodId: "same-id" }],
-        )).toBe("unavailable");
     });
 });

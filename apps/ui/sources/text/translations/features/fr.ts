@@ -20354,7 +20354,6 @@ const french: TeamsTranslationRoot = {
                 repairRequired: 'La restriction de connexion enregistrée est illisible',
                 repairRequiredHelp: "Elle n'est pas appliquée telle quelle. Choisis une politique ci-dessous pour la remplacer.",
                 conflictBody: 'La politique de connexion a changé sur ce Home. Vérifie-la, puis applique de nouveau ta modification.',
-                providerTestRequired: "Teste cette connexion avant que l'équipe puisse l'exiger.",
                 authenticationRequired: "Connecte-toi avec la méthode que tu comptes exiger avant de restreindre la règle de connexion de cette équipe.",
                 unavailable: 'Ce Home ne peut pas accepter cette politique de connexion.',
                 approvalPending: "En attente d'approbation",

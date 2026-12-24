@@ -20087,7 +20087,6 @@ const german: TeamsTranslationRoot = {
                 repairRequired: 'Die gespeicherte Anmeldebeschränkung ist nicht lesbar',
                 repairRequiredHelp: 'Sie wird nicht wie geschrieben angewendet. Wähle unten eine Richtlinie, um sie zu ersetzen.',
                 conflictBody: 'Die Anmelderichtlinie hat sich in diesem Home geändert. Prüfe sie und wende deine Änderung erneut an.',
-                providerTestRequired: 'Teste diese Anmeldeverbindung, bevor das Team sie verlangen kann.',
                 authenticationRequired: "Melde dich mit der Methode an, die du verlangen möchtest, bevor du die Anmelderegel dieses Teams einschränkst.",
                 unavailable: 'Dieses Home kann diese Anmelderichtlinie nicht akzeptieren.',
                 approvalPending: 'Warten auf Genehmigung',

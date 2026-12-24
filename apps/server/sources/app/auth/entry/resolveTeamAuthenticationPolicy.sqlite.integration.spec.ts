@@ -72,7 +72,6 @@ describe("Team authentication policy catalog resolution (SQLite integration)", (
                 status: "restricted",
                 choices: [{ availability: "usable" }],
             },
-            activationReadiness: "ready",
         });
         await expect(inTx(async (tx) => await resolveTeamAuthenticationPolicyInTx(tx, {
             env,
@@ -84,11 +83,10 @@ describe("Team authentication policy catalog resolution (SQLite integration)", (
                 status: "restricted",
                 choices: [{ availability: "unavailable" }],
             },
-            activationReadiness: "unavailable",
         });
     });
 
-    it("qualifies an external Home method only at its persisted current fingerprint and security revision", async () => {
+    it("qualifies an external Home method by the identity the person signed in with", async () => {
         const provider = await db.identityProviderInstance.create({
             data: {
                 kind: "oidc",
@@ -110,14 +108,6 @@ describe("Team authentication policy catalog resolution (SQLite integration)", (
         const descriptor = await inTx(async (tx) => (await listProviderDescriptorsInTx(tx, managedEnv))
             .find((candidate) => candidate.reference.id === provider.id));
         expect(descriptor).toBeDefined();
-        await db.identityProviderInstance.update({
-            where: { id: provider.id },
-            data: {
-                lastSuccessfulTestAt: new Date("2026-09-06T00:01:00.000Z"),
-                lastSuccessfulTestRuntimeFingerprint: descriptor!.reference.runtimeFingerprint,
-                lastSuccessfulTestSecurityRevision: provider.securityRevision,
-            },
-        });
         const policy = {
             v: 1 as const,
             mode: "restricted" as const,
@@ -128,7 +118,7 @@ describe("Team authentication policy catalog resolution (SQLite integration)", (
             env: managedEnv,
             teamId: "team-not-needed-for-home-choice",
             policy,
-        }))).resolves.toMatchObject({ activationReadiness: "ready" });
+        }))).resolves.toMatchObject({ resolution: { choices: [{ availability: "usable" }] } });
 
         const account = await db.account.create({ data: { publicKey: crypto.randomUUID(), encryptionMode: "plain" } });
         const identity = await db.accountIdentity.create({
@@ -184,39 +174,20 @@ describe("Team authentication policy catalog resolution (SQLite integration)", (
                 ),
             },
         });
-
-        await db.identityProviderInstance.update({
-            where: { id: provider.id },
-            data: { securityRevision: { increment: 1 } },
-        });
-        await expect(inTx(async (tx) => resolveTeamAuthenticationPolicyInTx(tx, {
-            env: managedEnv,
-            teamId: "team-not-needed-for-home-choice",
-            policy,
-        }))).resolves.toMatchObject({
-            resolution: { choices: [{ availability: "usable" }] },
-            activationReadiness: "provider_test_required",
-        });
     });
 
-    it("qualifies a Team connection only at its current runtime fingerprint", async () => {
-        await db.homeGovernancePolicy.create({
-            data: {
-                id: "home",
-                teamProviderPolicy: {
-                    v: 1,
-                    allowedTeamProviderKinds: ["oidc"],
-                    teamJitAllowed: false,
-                    approvedGitHubEnterpriseOrigins: [],
-                },
-            },
+    it("lets an owner require a sign-in once they have signed in with it, without a separate test", async () => {
+        const account = await db.account.create({
+            data: { publicKey: crypto.randomUUID(), encryptionMode: "e2ee" },
         });
-        const team = await db.team.create({ data: { name: "Exact Team" } });
+        const team = await db.team.create({ data: { name: "Policy Team" } });
+        await db.teamMembership.create({
+            data: { teamId: team.id, accountId: account.id, role: "owner" },
+        });
         const provider = await db.identityProviderInstance.create({
             data: {
-                ownerTeamId: team.id,
                 kind: "oidc",
-                displayName: "Team login",
+                displayName: "Company login",
                 enabled: true,
                 firstEnabledAt: new Date("2026-09-06T00:00:00.000Z"),
                 config: managedOidcConfig,
@@ -231,101 +202,35 @@ describe("Team authentication policy catalog resolution (SQLite integration)", (
                 ),
             },
         });
-        const connection = await db.teamIdentityConnection.create({
-            data: {
-                teamId: team.id,
-                providerInstanceId: provider.id,
-                externalReference: { v: 1, kind: "oidc" },
-                settings: {
-                    v: 1,
-                    kind: "oidc",
-                    allowedUsers: [],
-                    allowedEmailDomains: [],
-                    groupsAny: [],
-                    groupsAll: [],
-                },
-                enabled: true,
-                firstEnabledAt: new Date("2026-09-06T00:00:00.000Z"),
-            },
+        const descriptor = await inTx(async (tx) => (await listProviderDescriptorsInTx(tx, managedEnv))
+            .find((candidate) => candidate.reference.id === provider.id));
+        const identity = await db.accountIdentity.create({
+            data: { accountId: account.id, provider: provider.id, providerUserId: "owner-subject" },
         });
-        const descriptor = await inTx(async (tx) => (await listProviderDescriptorsInTx(
-            tx,
-            managedEnv,
-            { kind: "team", teamId: team.id },
-        )).find((candidate) => candidate.reference.id === provider.id));
-        expect(descriptor).toBeDefined();
-        await db.teamIdentityConnection.update({
-            where: { id: connection.id },
-            data: {
-                lastSuccessfulTestAt: new Date("2026-09-06T00:01:00.000Z"),
-                lastObservation: {
-                    v: 1,
-                    kind: "oidc",
-                    successfulTest: {
-                        runtimeFingerprint: descriptor!.reference.runtimeFingerprint,
-                    },
-                },
-            },
-        });
-        const policy = {
+        const authenticationPolicy = {
             v: 1 as const,
             mode: "restricted" as const,
-            accepted: [{ kind: "team_connection" as const, connectionId: connection.id }],
+            accepted: [{ kind: "home_method" as const, methodId: provider.id }],
         };
-
-        await expect(inTx(async (tx) => resolveTeamAuthenticationPolicyInTx(tx, {
-            env: managedEnv,
-            teamId: team.id,
-            policy,
-        }))).resolves.toMatchObject({ activationReadiness: "ready" });
-
-        await db.teamIdentityConnection.update({
-            where: { id: connection.id },
-            data: { revision: { increment: 1 } },
-        });
-        await expect(inTx(async (tx) => resolveTeamAuthenticationPolicyInTx(tx, {
-            env: managedEnv,
-            teamId: team.id,
-            policy,
-        }))).resolves.toMatchObject({
-            resolution: { choices: [{ availability: "usable" }] },
-            activationReadiness: "provider_test_required",
-        });
-    });
-
-    it("returns the typed test-required result before the policy writer considers activation", async () => {
-        const account = await db.account.create({
-            data: { publicKey: crypto.randomUUID(), encryptionMode: "e2ee" },
-        });
-        const team = await db.team.create({ data: { name: "Policy Team" } });
-        await db.teamMembership.create({
-            data: { teamId: team.id, accountId: account.id, role: "owner" },
-        });
-        const provider = await db.identityProviderInstance.create({
-            data: {
-                kind: "oidc",
-                displayName: "Untested login",
-                enabled: true,
-                firstEnabledAt: new Date("2026-09-06T00:00:00.000Z"),
-                config: managedOidcConfig,
-            },
-        });
-
-        await expect(inTx(async (tx) => setTeamPolicyInTx(tx, {
+        const save = async (signedIn: boolean) => await inTx(async (tx) => setTeamPolicyInTx(tx, {
             actorAccountId: account.id,
             teamId: team.id,
             env: managedEnv,
             previousAuthenticationPolicy: null,
-            authenticationPolicy: {
-                v: 1,
-                mode: "restricted",
-                accepted: [{ kind: "home_method", methodId: provider.id }],
+            authenticationPolicy,
+            authentication: {
+                authenticationAuthority: "present_user",
+                ...(signedIn ? { authenticationEvidence: [{
+                    kind: "provider",
+                    providerId: provider.id,
+                    identityId: identity.id,
+                    runtimeFingerprint: descriptor!.reference.runtimeFingerprint,
+                }] } : {}),
             },
-        }))).resolves.toEqual({
-            ok: false,
-            error: "team_authentication_policy_unavailable",
-            details: { reason: "provider_test_required" },
-        });
+        }));
+
+        await expect(save(false)).resolves.toMatchObject({ ok: false, error: "team_authentication_required" });
+        await expect(save(true)).resolves.toMatchObject({ ok: true, team: { policy: { authenticationPolicy } } });
     });
 
     it("distinguishes unreadable referenced catalog state from a proven unavailable choice", async () => {
@@ -366,7 +271,6 @@ describe("Team authentication policy catalog resolution (SQLite integration)", (
             },
         }))).resolves.toEqual({
             resolution: { status: "unavailable" },
-            activationReadiness: "unavailable",
         });
     });
 
@@ -433,7 +337,6 @@ describe("Team authentication policy catalog resolution (SQLite integration)", (
             [usableProvider.id, "usable"],
             [unreadableProvider.id, "unavailable"],
         ]));
-        expect(mixed.activationReadiness).toBe("ready");
 
         const account = await db.account.create({
             data: { publicKey: crypto.randomUUID(), encryptionMode: "plain" },
@@ -471,7 +374,6 @@ describe("Team authentication policy catalog resolution (SQLite integration)", (
             policy: unreadableOnly,
         }))).resolves.toEqual({
             resolution: { status: "unavailable" },
-            activationReadiness: "unavailable",
         });
         await expect(inTx((tx) => qualifyTeamAuthenticationInTx(tx, {
             env: managedEnv,
@@ -528,7 +430,6 @@ describe("Team authentication policy catalog resolution (SQLite integration)", (
                     availability: "unavailable",
                 }],
             },
-            activationReadiness: "unavailable",
         });
     });
 

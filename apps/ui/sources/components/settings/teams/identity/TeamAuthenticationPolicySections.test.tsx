@@ -483,31 +483,6 @@ describe('TeamAuthenticationPolicySections', () => {
         });
     });
 
-    it('explains when the Home requires the selected provider connection to be tested', async () => {
-        const team = teamSummaryFixture({
-            capabilities: teamCapabilitiesFixture({ manageAuthentication: true }),
-            policy: teamPolicyFixture({ authenticationPolicy: null, authenticationPolicyStatus: 'available' }),
-        });
-        const serverId = await addHomeWithTeam(team);
-        harness.answer(serverId, TEAM_POLICY_PATH, {
-            status: 409,
-            body: {
-                error: 'team_authentication_policy_unavailable',
-                details: { reason: 'provider_test_required' },
-            },
-        });
-
-        const screen = await renderAuthentication(serverId);
-        await waitForPressable(screen, 'team-authentication-policy-mode:restricted');
-        await screen.pressByTestIdAsync('team-authentication-policy-mode:restricted');
-        await screen.pressByTestIdAsync('team-authentication-policy-save');
-
-        await vi.waitFor(() => {
-            expect(screen.getTextContent()).toContain('teams.authentication.policy.providerTestRequired');
-        });
-        expect(screen.getTextContent()).not.toContain('teams.authentication.policy.unavailable');
-    });
-
     it('uses the repair basis for an unreadable stored policy rather than claiming inheritance', async () => {
         const team = teamSummaryFixture({
             capabilities: teamCapabilitiesFixture({ manageAuthentication: true }),

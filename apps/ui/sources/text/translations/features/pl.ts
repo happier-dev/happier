@@ -20309,7 +20309,6 @@ const polish: TeamsTranslationRoot = {
                 repairRequired: 'Nie można odczytać zapisanego ograniczenia logowania',
                 repairRequiredHelp: 'Nie jest stosowane tak, jak zapisano. Wybierz poniżej zasadę, aby je zastąpić.',
                 conflictBody: 'Zasady logowania zmieniły się w tym Home. Sprawdź je i zastosuj swoją zmianę ponownie.',
-                providerTestRequired: 'Przetestuj to połączenie, zanim zespół będzie mógł go wymagać.',
                 authenticationRequired: "Zaloguj się metodą, którą chcesz wymagać, zanim zaostrzysz zasady logowania do tego zespołu.",
                 unavailable: 'Ten Home nie może zaakceptować tych zasad logowania.',
                 approvalPending: 'Oczekiwanie na zatwierdzenie',

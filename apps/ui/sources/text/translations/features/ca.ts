@@ -20294,7 +20294,6 @@ const catalan: TeamsTranslationRoot = {
                 repairRequired: 'La restricció d\'inici de sessió desada no es pot llegir',
                 repairRequiredHelp: 'No s\'aplica tal com està escrita. Tria una política a sota per substituir-la.',
                 conflictBody: 'La política d\'inici de sessió ha canviat en aquest Home. Revisa-la i torna a aplicar el teu canvi.',
-                providerTestRequired: 'Prova aquesta connexió abans que l\'equip la pugui exigir.',
                 authenticationRequired: "Inicia sessió amb el mètode que vols exigir abans de restringir la regla d’inici de sessió d’aquest equip.",
                 unavailable: 'Aquest Home no pot acceptar aquesta política d\'inici de sessió.',
                 approvalPending: 'Esperant aprovació',

@@ -144,12 +144,6 @@ export function hasUsableTeamAuthenticationChoiceOtherThan(
         && !sameReference(choice.reference, excluded));
 }
 
-/** A proposed restricted policy must leave its editor one currently usable way back in. */
-export type TeamAuthenticationPolicyActivationReadiness =
-    | "ready"
-    | "provider_test_required"
-    | "unavailable";
-
 export type TeamAuthenticationPolicyAccountFacts = Readonly<{
     usableHomeMethodIds: readonly string[];
     usableTeamConnectionIds: readonly string[];
@@ -157,7 +151,6 @@ export type TeamAuthenticationPolicyAccountFacts = Readonly<{
 
 export type ResolvedTeamAuthenticationPolicyInTx = Readonly<{
     resolution: ResolvedTeamAuthenticationPolicy;
-    activationReadiness: TeamAuthenticationPolicyActivationReadiness;
 }>;
 
 export type CapturedTeamAuthenticationPolicyFacts =
@@ -167,7 +160,6 @@ export type CapturedTeamAuthenticationPolicyFacts =
         policy: unknown;
         homeMethodAvailability: readonly (readonly [string, TeamAcceptedChoiceAvailability])[];
         teamConnectionAvailability: readonly (readonly [string, TeamAcceptedChoiceAvailability])[];
-        qualifiedReferences: readonly TeamAcceptedAuthenticationV1[];
     }>;
 
 /**
@@ -217,10 +209,7 @@ export async function captureTeamAuthenticationPolicyFactsBatchInTx(
     }
     const results: CapturedTeamAuthenticationPolicyFacts[] = structuralByIndex.map((structural) => ({
         kind: "fixed",
-        result: {
-            resolution: structural,
-            activationReadiness: resolveTeamAuthenticationPolicyActivationReadiness(structural, []),
-        },
+        result: { resolution: structural },
     }));
     if (restrictedIndices.length === 0) return results;
 
@@ -255,10 +244,7 @@ export async function captureTeamAuthenticationPolicyFactsBatchInTx(
         const resolution: ResolvedTeamAuthenticationPolicy = { status: "unavailable" };
         const unavailable: CapturedTeamAuthenticationPolicyFacts = {
             kind: "fixed",
-            result: {
-                resolution,
-                activationReadiness: resolveTeamAuthenticationPolicyActivationReadiness(resolution, []),
-            },
+            result: { resolution },
         };
         for (const index of restrictedIndices) results[index] = unavailable;
         return results;
@@ -317,61 +303,16 @@ export async function captureTeamAuthenticationPolicyFactsBatchInTx(
             const resolution: ResolvedTeamAuthenticationPolicy = { status: "unavailable" };
             results[index] = {
                 kind: "fixed",
-                result: {
-                    resolution,
-                    activationReadiness: resolveTeamAuthenticationPolicyActivationReadiness(resolution, []),
-                },
+                result: { resolution },
             };
             continue;
         }
 
-        const qualifiedReferences: TeamAcceptedAuthenticationV1[] = [];
-        for (const id of teamAcceptedHomeMethodIds) {
-            if (nativeMethodIds.has(id)) {
-                qualifiedReferences.push({ kind: "home_method", methodId: id });
-                continue;
-            }
-            const descriptor = homeDescriptorById.get(id);
-            const instance = instances.get(id);
-            if (
-                descriptor?.reference.source === "managed"
-                && instance?.status === "ready"
-                && instance.instance.owner.kind === "home"
-                && instance.instance.enabled
-                && instance.instance.lastSuccessfulTest?.securityRevision === instance.instance.securityRevision
-                && instance.instance.lastSuccessfulTest.runtimeFingerprint === descriptor.reference.runtimeFingerprint
-            ) {
-                qualifiedReferences.push({ kind: "home_method", methodId: id });
-            }
-        }
-        for (const id of teamAcceptedConnectionIds) {
-            const read = connectionDescriptors.get(
-                teamIdentityConnectionReferenceKey({ id, teamId: team.teamId }),
-            );
-            const connection = read?.status === "ready" ? read.connection : undefined;
-            const descriptor = read?.status === "ready"
-                ? (hasPublicServerUrl
-                    ? read.descriptor
-                    : (() => {
-                        const fallback = homeDescriptorById.get(normalizeAuthMethodId(read.connection.providerInstanceId));
-                        return fallback && fallback.reference.source !== "managed" ? fallback : null;
-                    })())
-                : null;
-            const successfulTest = connection?.lastSuccessfulTest;
-            if (
-                connection !== undefined
-                && descriptor !== null
-                && successfulTest?.runtimeFingerprint === descriptor.reference.runtimeFingerprint
-            ) {
-                qualifiedReferences.push({ kind: "team_connection", connectionId: id });
-            }
-        }
         results[index] = {
             kind: "restricted",
             policy: team.policy,
             homeMethodAvailability,
             teamConnectionAvailability,
-            qualifiedReferences,
         };
     }
 
@@ -435,10 +376,7 @@ export function evaluateCapturedTeamAuthenticationPolicy(
         homeMethods,
         teamConnections,
     });
-    return {
-        resolution,
-        activationReadiness: resolveTeamAuthenticationPolicyActivationReadiness(resolution, captured.qualifiedReferences),
-    };
+    return { resolution };
 }
 
 export async function resolveTeamAuthenticationPolicyInTx(
@@ -461,17 +399,4 @@ export async function resolveTeamAuthenticationPolicyInTx(
 ): Promise<ResolvedTeamAuthenticationPolicyInTx> {
     const captured = await captureTeamAuthenticationPolicyFactsInTx(tx, input);
     return evaluateCapturedTeamAuthenticationPolicy(captured, input.accountFacts);
-}
-
-export function resolveTeamAuthenticationPolicyActivationReadiness(
-    resolution: ResolvedTeamAuthenticationPolicy,
-    qualifiedReferences: readonly TeamAcceptedAuthenticationV1[],
-): TeamAuthenticationPolicyActivationReadiness {
-    if (resolution.status === "inherit") return "ready";
-    if (resolution.status === "unavailable") return "unavailable";
-    const usable = resolution.choices.filter((choice) => choice.availability === "usable");
-    if (usable.length === 0) return "unavailable";
-    return usable.some((choice) => qualifiedReferences.some((reference) => sameReference(choice.reference, reference)))
-        ? "ready"
-        : "provider_test_required";
 }

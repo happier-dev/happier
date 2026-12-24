@@ -327,7 +327,7 @@ export function registerTeamRoutes(
             authentication: readTeamOperationAuthenticationFromRequest(request, env),
             ...request.body,
         }), { isolationLevel: "ReadCommitted" /* Team lock and admitted Account cohort cover current policy, provider viability and actor authority. */ });
-        if (!result.ok) return sendTeamError(reply, result.error, result.details);
+        if (!result.ok) return sendTeamError(reply, result.error);
         return reply.send(result.team);
     });
 

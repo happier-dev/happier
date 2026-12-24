@@ -20157,7 +20157,6 @@ const simplifiedChinese: TeamsTranslationRoot = {
                 repairRequired: '无法读取已保存的登录限制',
                 repairRequiredHelp: '它未按写入内容生效。请在下面选择一个策略来替换它。',
                 conflictBody: '此 Home 的登录策略已更改。请先查看，然后重新应用你的更改。',
-                providerTestRequired: '在团队要求使用此连接之前，请先测试它。',
                 authenticationRequired: "在收紧此团队的登录规则前，请先使用你计划要求的方式登录。",
                 unavailable: '此 Home 无法接受该登录策略。',
                 approvalPending: '等待批准',

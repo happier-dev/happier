@@ -20177,7 +20177,6 @@ const traditionalChinese: TeamsTranslationRoot = {
                 repairRequired: '無法讀取已儲存的登入限制',
                 repairRequiredHelp: '它未依寫入內容生效。請在下方選擇一個政策來取代它。',
                 conflictBody: '此 Home 的登入政策已變更。請先檢視，然後重新套用你的變更。',
-                providerTestRequired: '在團隊要求使用此連線之前，請先測試它。',
                 authenticationRequired: "在收緊此團隊的登入規則前，請先使用你計劃要求的方式登入。",
                 unavailable: '此 Home 無法接受該登入政策。',
                 approvalPending: '等待核准',

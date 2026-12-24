@@ -20217,7 +20217,6 @@ const japanese: TeamsTranslationRoot = {
                 repairRequired: '保存されたサインイン制限を読み取れません',
                 repairRequiredHelp: '記載どおりには適用されていません。下でポリシーを選んで置き換えてください。',
                 conflictBody: 'この Home のサインインポリシーが変更されました。内容を確認してから、もう一度適用してください。',
-                providerTestRequired: 'チームがこの接続を必須にする前に、接続をテストしてください。',
                 authenticationRequired: "このチームのサインイン条件を厳しくする前に、必須にする予定の方法でサインインしてください。",
                 unavailable: 'この Home はそのサインインポリシーを受け入れられません。',
                 approvalPending: '承認待ち',

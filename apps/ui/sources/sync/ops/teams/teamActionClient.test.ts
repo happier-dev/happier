@@ -280,18 +280,18 @@ describe('Home domain Action failure decoding', () => {
             details: { code: 'provider_endpoint_rate_limited', bearer: 'must-not-pass' },
         })).toEqual({ kind: 'unknown', retryable: false, code: 'provider_endpoint_rate_limited' });
 
-        const authenticationDetails = {
-            error: 'team_authentication_policy_unavailable',
-            details: { reason: 'provider_test_required' },
+        const seatDetails = {
+            error: 'team_seats_required',
+            details: { current: 3, free: 3 },
         } as const;
         expect(homeDomainFailureFromActionFailure({
-            errorCode: 'team_authentication_policy_unavailable',
-            details: authenticationDetails,
+            errorCode: 'team_seats_required',
+            details: seatDetails,
         })).toEqual({
             kind: 'conflict',
             retryable: false,
-            code: 'team_authentication_policy_unavailable',
-            details: authenticationDetails,
+            code: 'team_seats_required',
+            details: seatDetails,
         });
     });
 });

@@ -527,7 +527,6 @@ export const english = {
                 repairRequired: 'The stored sign-in restriction cannot be read',
                 repairRequiredHelp: 'It is not applied as written. Choose a policy below to replace it.',
                 conflictBody: 'The sign-in policy changed on this Home. Review it, then apply your change again.',
-                providerTestRequired: 'Test this sign-in connection before the Team can require it.',
                 authenticationRequired: "Sign in with the method you plan to require before tightening this Team’s sign-in rule.",
                 unavailable: 'This Home cannot accept that sign-in policy.',
                 approvalPending: 'Waiting for approval',

@@ -1,5 +1,5 @@
 import { normalizeTeamAuthenticationPolicyV1, type TeamAuthenticationPolicyV1, type TeamRestrictedAuthenticationPolicyV1, TeamAuthenticationPolicyV1Schema } from '@happier-dev/protocol/auth/entry';
-import { type TeamAuthenticationPolicyComparisonBasisV1, type TeamAuthenticationPolicyUnavailableDetailsV1 } from '@happier-dev/protocol/teams';
+import { type TeamAuthenticationPolicyComparisonBasisV1 } from '@happier-dev/protocol/teams';
 import type { TeamCapabilitiesV1 } from "@happier-dev/protocol/teams";
 import { type ManagedDefaultsV1, type ManagedSessionDefaultsV1, type TeamPolicySetInputV1 } from "@happier-dev/protocol/teams";
 import type { TeamSummaryV1 } from '@happier-dev/protocol/teams/projections';
@@ -64,11 +64,7 @@ export type TeamPolicyError =
 
 export type TeamPolicyResult =
     | Readonly<{ ok: true; team: TeamSummaryV1 }>
-    | Readonly<{
-        ok: false;
-        error: TeamPolicyError;
-        details?: TeamAuthenticationPolicyUnavailableDetailsV1;
-    }>;
+    | Readonly<{ ok: false; error: TeamPolicyError }>;
 
 export type SetTeamPolicyInput = Readonly<Pick<TeamPolicySetInputV1, 'userBrowserExtension'> & {
     actorAccountId: string;
@@ -280,16 +276,9 @@ export async function setTeamPolicyInTx(tx: Tx, input: SetTeamPolicyInput): Prom
         ) {
             return { ok: false, error: "team_authentication_policy_unavailable" };
         }
-        if (resolved.activationReadiness === "provider_test_required") {
-            return {
-                ok: false,
-                error: "team_authentication_policy_unavailable",
-                details: { reason: "provider_test_required" },
-            };
-        }
-        // Catalog applicability and test currentness are proven above. The
-        // editor's current credential must also prove one accepted reference,
-        // otherwise this mutation could strand every administrator.
+        // The editor's current credential must prove one accepted reference,
+        // otherwise this mutation could strand every administrator. Having signed
+        // in with it also shows that it works, so no separate test is asked for.
         const prospectiveQualification = await qualifyTeamOperationAuthenticationInTx(tx, {
             context: {
                 ...context!,

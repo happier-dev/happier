@@ -470,7 +470,6 @@ describe('Team error contract', () => {
     expect(teamErrorHttpStatusV1('team_seat_request_conflict')).toBe(409);
     expect(teamErrorHttpStatusV1('team_seat_admission_unavailable')).toBe(409);
     expect(teamErrorHttpStatusV1('team_authentication_policy_conflict')).toBe(409);
-    expect(TeamErrorCodeV1Schema.safeParse('provider_test_required').success).toBe(false);
     expect(teamErrorHttpStatusV1('team_authentication_policy_unavailable')).toBe(409);
   });
 
@@ -495,17 +494,10 @@ describe('Team error contract', () => {
     expect(TeamErrorV1Schema.safeParse({ error: 'team_seats_required', details: { current: 3, free: 3 } }).success).toBe(true);
     expect(TeamErrorV1Schema.safeParse({ error: 'team_seat_required', details: { current: 3, free: 3 } }).success).toBe(false);
     expect(TeamErrorV1Schema.safeParse({ error: 'team_forbidden' }).success).toBe(true);
-    expect(TeamErrorV1Schema.safeParse({
-      error: 'team_authentication_policy_unavailable',
-      details: { reason: 'provider_test_required' },
-    }).success).toBe(true);
+    expect(TeamErrorV1Schema.safeParse({ error: 'team_authentication_policy_unavailable' }).success).toBe(true);
     expect(TeamErrorV1Schema.safeParse({
       error: 'team_authentication_policy_unavailable',
       details: { reason: 'unknown_reason' },
-    }).success).toBe(false);
-    expect(TeamErrorV1Schema.safeParse({
-      error: 'team_forbidden',
-      details: { reason: 'provider_test_required' },
     }).success).toBe(false);
     expect(TeamErrorV1Schema.safeParse({ error: 'nope' }).success).toBe(false);
     expect(TeamErrorV1Schema.safeParse({ error: 'team_forbidden', detail: 'x' }).success).toBe(false);
