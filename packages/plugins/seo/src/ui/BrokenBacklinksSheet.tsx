@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Button, ErrorState, FlowSheet, Item, ItemGroup, Stack, Text,
-  useExecutePluginAction,
+  useExecutePluginAction, usePluginTranslation,
 } from '@happier-dev/plugin-ui';
 import {
   dataForSeoAccountRef, dataForSeoBrokenBacklinksConfirmation, dataForSeoBrokenBacklinksRef, dataForSeoBrokenBacklinksResult,
@@ -18,6 +18,7 @@ export function BrokenBacklinksSheet({ site, onClose }: Readonly<{
   site: Site;
   onClose: () => void;
 }>) {
+  const translate = usePluginTranslation();
   const research = useExecutePluginAction(dataForSeoBrokenBacklinksRef);
   const [accountId, setAccountId] = useState<string | null>(null);
   const [accountFailure, setAccountFailure] = useState<{ code?: string; message: string } | null>(null);
@@ -26,6 +27,7 @@ export function BrokenBacklinksSheet({ site, onClose }: Readonly<{
     decodeBacklinks,
     'The backlink research result could not be read.',
   );
+  const { body } = dataForSeoBrokenBacklinksConfirmation;
   const review = result?.status === 'success' ? result.data : null;
   const failure = accountFailure ?? (result?.status === 'failed' ? result.failure : null);
   const pending = research.execution.status === 'pending';
@@ -46,7 +48,7 @@ export function BrokenBacklinksSheet({ site, onClose }: Readonly<{
         <DataForSeoAccountPicker accountId={accountId} disabled={pending}
           onSelect={selected => { setAccountFailure(null); setAccountId(selected); }}
           onFailure={setAccountFailure} />
-        <Text value={dataForSeoBrokenBacklinksConfirmation.body} tone="secondary" />
+        <Text value={translate(body.key, body.fallback)} tone="secondary" />
         <Button title="Find broken backlinks" disabled={!accountId || pending} busy={pending} onPress={run} />
         {failure ? <ErrorState title={failure.message} details={failure.code} /> : null}
         {review?.redirectEvidenceError ? <ErrorState title="Crawl evidence for redirect suggestions could not be read"

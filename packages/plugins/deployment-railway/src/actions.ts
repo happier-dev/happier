@@ -8,7 +8,7 @@ import {
   type JsonValue,
 } from '@happier-dev/plugin-sdk';
 import type { PluginLocalizedStringV2 } from '@happier-dev/plugin-sdk';
-import type { ActionInputHints, PluginAccountActionContext, PluginActionDeclaration, PluginActionDefinition } from '@happier-dev/plugin-sdk/actions';
+import type { PluginAccountActionContext, PluginActionDeclaration, PluginActionDefinition } from '@happier-dev/plugin-sdk/actions';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { RAILWAY_PROJECT_KEY } from '@happier-dev/railway-api';
 import type { PluginJsonSchema } from '@happier-dev/plugin-sdk/protocol';
@@ -46,7 +46,7 @@ type Runner<T> = (input: T, context: PluginAccountActionContext) => Promise<Json
 type AccountAction = PluginActionDefinition<Extract<PluginActionDeclaration, { execution: { target: 'account' } }>>;
 
 function action<T>(title: PluginLocalizedStringV2, description: string, fields: Record<string, PluginJsonSchema>, resultSchema: PluginJsonSchema,
-  run: Runner<T>, options: { fields?: ActionInputHints['fields']; write?: true; optional?: string[] } = {}): AccountAction {
+  run: Runner<T>, options: { fields?: NonNullable<AccountAction['inputHints']>['fields']; write?: true; optional?: string[] } = {}): AccountAction {
   return {
     ...common, title, description, resultSchema, readOnly: !options.write,
     ...(options.write ? {} : { returnsContent: 'none' as const }),

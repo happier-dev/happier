@@ -8,7 +8,7 @@ import { LOCAL_DESTINATION_CREDENTIAL_ROLES, LocalDestinationConfigSchema, Local
 
 type S3Addressing = NonNullable<ReturnType<typeof prepareS3Destination>['config']['addressing']>;
 
-function s3Destination(title: PluginLocalizedStringV2, endpoint?: string, region?: string, addressing?: S3Addressing, description?: PluginLocalizedStringV2) {
+function s3Destination(title: PluginLocalizedStringV2, endpoint?: string, region?: string, addressing?: S3Addressing, description?: string) {
   return {
     title, configSchema: S3DestinationConfigSchema.jsonSchema,
     fieldHints: { fields: [

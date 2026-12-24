@@ -1,7 +1,7 @@
 import { useRef, useState } from 'react';
 import {
   Button, ErrorState, FlowSheet, Item, ItemGroup, Select, Stack, Text, TextField,
-  useExecutePluginAction,
+  useExecutePluginAction, usePluginTranslation,
 } from '@happier-dev/plugin-ui';
 import {
   dataForSeoAccountRef, dataForSeoKeywordGapConfirmation, dataForSeoKeywordGapRef, dataForSeoKeywordResults,
@@ -26,6 +26,8 @@ export function KeywordGapSheet({ domain, lists, onClose, onSaved }: Readonly<{
   onClose: () => void;
   onSaved: () => void;
 }>) {
+  const translate = usePluginTranslation();
+  const { body } = dataForSeoKeywordGapConfirmation;
   const research = useExecutePluginAction(dataForSeoKeywordGapRef);
   const save = useExecutePluginAction({ pluginId: SEO_PLUGIN_ID, localId: SEO_ACTION_IDS.keywordsSave });
   const [accountId, setAccountId] = useState<string | null>(null);
@@ -91,7 +93,7 @@ export function KeywordGapSheet({ domain, lists, onClose, onSaved }: Readonly<{
         <TextField label="Location code" value={location} onChange={setLocation} keyboardType="numeric" required />
         <TextField label="Language code" value={language} onChange={setLanguage}
           autoCapitalize="none" autoCorrect={false} required />
-        <Text value={dataForSeoKeywordGapConfirmation.body} tone="secondary" />
+        <Text value={translate(body.key, body.fallback)} tone="secondary" />
         <Button title="Run keyword gap" onPress={run} busy={researchPending}
           disabled={busy || !accountId || !comparisonDomain || !Number.isSafeInteger(locationCode) || locationCode < 1 || !languageCode} />
         {failure ? <ErrorState title={failure.message} details={failure.code} /> : null}
