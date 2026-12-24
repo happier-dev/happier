@@ -411,6 +411,30 @@ console.log(JSON.stringify([m.staticName, await m.lazyName()]));
     }
   });
 
+  it('keeps a star re-exported package external when the build keeps all packages external', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'happier-source-star-external-'));
+    try {
+      const dependency = join(root, 'node_modules/fixture-sdk');
+      await mkdir(dependency, { recursive: true });
+      await writeFile(join(root, 'package.json'), JSON.stringify({ type: 'module' }));
+      await writeFile(join(dependency, 'package.json'), JSON.stringify({ name: 'fixture-sdk', type: 'module', exports: { import: './index.js' } }));
+      await writeFile(join(dependency, 'index.js'), "export const name = 'installed-sdk';");
+      await writeFile(join(root, 'client.js'), "export * from 'fixture-sdk';");
+      await writeFile(join(root, 'index.js'), "import { name } from './client.js'; console.log(name);");
+      const outfile = join(root, 'out/index.js');
+      await build({ entryPoints: [join(root, 'index.js')], outfile, bundle: true, packages: 'external',
+        format: 'esm', platform: 'node', logLevel: 'silent',
+        plugins: [createWorkspaceSourceResolver({ workspacePackages: new Map(), requireFromProject: createRequire(join(root, 'package.json')) })],
+      });
+      // The output must read the installed package, not a copy bundled into it.
+      await writeFile(join(dependency, 'index.js'), "export const name = 'updated-sdk';");
+      const { stdout } = await promisify(execFile)(process.execPath, [outfile]);
+      expect(stdout.trim()).toBe('updated-sdk');
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it('loads Stack storage helpers without unrelated Home lifecycle and account schemas', async () => {
     const fixture = await mkdtemp(join(tmpdir(), 'happier-storage-imports-'));
     try {

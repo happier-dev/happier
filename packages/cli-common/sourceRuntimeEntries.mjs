@@ -512,6 +512,8 @@ export function createWorkspaceSourceResolver({ workspacePackages, requireFromPr
           });
           // Optional, uninstalled imports keep their existing runtime failure.
           if (resolved.errors.length) return { path: args.path, external: true };
+          // The build itself keeps this package external (`packages: 'external'`), so there is no file to bundle.
+          if (resolved.external) return { path: resolved.path, external: true };
           const host = await builder.resolve(args.path, {
             kind: args.kind, resolveDir: dirname(requireFromProject.resolve.paths(args.path)[0]),
             namespace: args.namespace, pluginData: resolvingExternal,
