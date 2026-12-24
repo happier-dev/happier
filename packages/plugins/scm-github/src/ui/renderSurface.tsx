@@ -4538,7 +4538,8 @@ function GithubDetailBody({
   }, [publishesPrimaryWrite, primaryWrite, publishPrimaryWrite]);
   // The header's facts read the status in every state; a write is offered only while the pull request is open.
   // While the first overview read is out the header says "Reading…"; only a settled read without status is "not available" (N28).
-  const statusReading = overview.failure === null && overview.value === null;
+  // The list's own copy can open the page before that read: it carries no status, so the read is still out.
+  const statusReading = overview.failure === null && (overview.value === null || overview.value === openingDetail?.overview);
   const primaryStatus = kindId !== 'pull-request' ? null
     : primaryController.nativeStatus ?? (statusReading ? GITHUB_STATUS_READING_V1 : GITHUB_STATUS_NONE_V1);
   const publishPrimaryStatus = primaryHost?.offerStatus;

@@ -851,6 +851,9 @@ describe('registered GitHub detail read dispatch', () => {
         review: expect.objectContaining({ decision: 'reviewRequired', reviewers: [expect.objectContaining({ name: 'qa-reviewer', verb: 'pending' })] }),
       }),
     })));
+    // What the page opened with knows no status yet: the header reads on, it is never told there is none.
+    expect(primaryWrite.offerStatus.mock.calls.map(([status]) => status?.kind)).toContain('reading');
+    expect(primaryWrite.offerStatus.mock.calls.map(([status]) => status?.kind)).not.toContain('detail');
     expect(dispatchedActions.filter(id => id === GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1.readOverview)).toHaveLength(1);
     expect(dispatchedActions.filter(id => id === GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1.readCapabilities)).toHaveLength(0);
   });
