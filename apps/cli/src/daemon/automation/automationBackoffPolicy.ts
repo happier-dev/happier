@@ -36,14 +36,14 @@ export function nextAutomationRetryDelayMs(params: {
 }
 
 /**
- * A claim that failed without a server deadline. The Home pushes a queued Run
- * once and not again when it recovers, so the claim itself comes back at the
- * shared Home-unavailable pace. A refusal does not.
+ * A claim or assignment read that failed without a server deadline. The Home
+ * pushes a queued Run once and not again when it recovers, so the request
+ * itself comes back at the shared Home-unavailable pace. A refusal does not.
  */
-export function nextAutomationClaimRetryDelayMs(params: {
+export function nextAutomationUnavailableRetryDelayMs(params: {
   error: unknown;
-  failedClaims: number;
+  failures: number;
 }): number | null {
   return classifyDaemonServerWorkError(params.error).retryable || readRequesterHomeActionFailure(params.error)
-    ? resolveOfflineReconnectionBackoffDelayMs(params.failedClaims) : null;
+    ? resolveOfflineReconnectionBackoffDelayMs(params.failures) : null;
 }

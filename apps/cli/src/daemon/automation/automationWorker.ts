@@ -8,8 +8,8 @@ import { createAutomationAssignmentCache } from './automationAssignmentCache';
 import { createAutomationRunLifecycleObservers } from './automationRunLifecycleObservers';
 import {
   classifyAutomationWorkerError,
-  nextAutomationClaimRetryDelayMs,
   nextAutomationRetryDelayMs,
+  nextAutomationUnavailableRetryDelayMs,
 } from './automationBackoffPolicy';
 import {
   createAutomationClaimClient,
@@ -177,6 +177,8 @@ export function startAutomationWorker(params: {
   let hasUnknownQueueDepth = false;
   let assignmentReadFailed = false;
   let assignmentRetryAfter = 0;
+  // The next read after an unavailable Home. Unlike a server deadline, a push or reconnect reads at once.
+  let assignmentRetry: { at: number; failures: number } | undefined;
   const directRunClaimDeadlines = new Map<string, number>();
   let assignmentReadInFlight: Promise<void> | null = null;
   let assignmentReadCancellation: AbortController | null = null;
@@ -493,7 +495,7 @@ export function startAutomationWorker(params: {
     const claimBlocked = blockedUntil > now;
     const nextRunAt = getNextClaimAtMs(futureOnly || claimReadFailed || assignmentReadFailed);
     const candidates = [
-      assignmentRetryAfter > now ? assignmentRetryAfter : null,
+      assignmentRetryAfter > now ? assignmentRetryAfter : assignmentRetry?.at ?? null,
       claimRetryAfter > now || claimBlocked ? blockedUntil : null,
       // A due assignment cannot bypass an authoritative server Retry-After.
       claimBlocked ? null : nextRunAt,
@@ -509,6 +511,9 @@ export function startAutomationWorker(params: {
     assignmentReadFailed = true;
     const retryAfterMs = nextAutomationRetryDelayMs({ error });
     if (retryAfterMs !== null) assignmentRetryAfter = Math.max(assignmentRetryAfter, Date.now() + retryAfterMs);
+    const failures = (assignmentRetry?.failures ?? 0) + 1;
+    const retryDelayMs = retryAfterMs === null ? nextAutomationUnavailableRetryDelayMs({ error, failures }) : null;
+    assignmentRetry = retryDelayMs === null ? undefined : { at: Date.now() + retryDelayMs, failures };
     publishActivity('observation');
     if (!claimInFlight) rescheduleClaim('assignment-recovery', true);
   }
@@ -745,6 +750,7 @@ export function startAutomationWorker(params: {
             const recoveredAssignmentRead = assignmentReadFailed;
             assignmentReadFailed = false;
             assignmentRetryAfter = 0;
+            assignmentRetry = undefined;
             if (recoveredAssignmentRead) publishActivity('observation');
             logAutomationInfo('Assignments refreshed', {
               machineId: params.machineId, count: response.assignments.length, wakeReason,
@@ -1100,7 +1106,7 @@ export function startAutomationWorker(params: {
       const errorClass = classifyAutomationWorkerError(error);
       const retryAfterMs = nextAutomationRetryDelayMs({ error });
       const failedClaims = ((requesterWake ?? installedClaimRetry)?.failedClaims ?? 0) + 1;
-      const retryDelayMs = retryAfterMs === null ? nextAutomationClaimRetryDelayMs({ error, failedClaims }) : null;
+      const retryDelayMs = retryAfterMs === null ? nextAutomationUnavailableRetryDelayMs({ error, failures: failedClaims }) : null;
       const retry = retryDelayMs === null ? undefined : { nextClaimAt: Date.now() + retryDelayMs, failedClaims };
       // One person's failed claim holds back neither this Account's claims nor another person's.
       if (requesterWake && retry) Object.assign(requesterWake, retry);
@@ -1108,6 +1114,8 @@ export function startAutomationWorker(params: {
         claimReadFailed = true;
         claimRetryAfter = retryAfterMs === null ? 0 : Date.now() + retryAfterMs;
         if (!requesterWake) installedClaimRetry = retry;
+        // A refused claim is not tried again; left due, it would take every later turn of the claim loop.
+        else if (retryAfterMs === null) consumeRequesterWake(requesterWake);
       }
       logAutomationWarn('Automation worker tick failed', error, {
         machineId: params.machineId,
