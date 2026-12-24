@@ -1147,7 +1147,8 @@ export function DeploymentPlatformTargetEditor(
         : !create && outcome?.kind === 'needsGitAccess' ? t('projects.deployments.platformLink.needsGit', { platform: target.title })
         : !create && outcome ? t('projects.deployments.platformLink.refused') : null));
   // Not a read settling: an answer only the person can give, which a host drawing the place apart waits on there.
-  const asksPerson = waitingFor !== null && !waitingOnRead;
+  // A missing draft branch isn't asked here either: the host asks for it beside the code.
+  const asksPerson = waitingFor !== null && !waitingOnRead && !(usesDraftBranch && missingField?.path === 'productionBranch');
   React.useEffect(() => { onWaitingForChange?.(waitingFor, asksPerson); }, [onWaitingForChange, waitingFor, asksPerson]);
   const parentName = newParent ? getValueAtPath(values, newParent.namePath) : null;
   const parentScope = newParent ? fields.find(field => field.path === newParent.existingPath) : undefined;

@@ -37,6 +37,7 @@ const { AccountProfileSchema } = await import('@happier-dev/protocol/account/pro
 const { ConnectedAccountPurposeTargetChooser } = await import('@/components/settings/connectedServices/account/ConnectedAccountPurposeTargetChooser');
 const { ActionInputFields } = await import('@/components/sessions/actions/ActionInputFields');
 const { SegmentedChoiceItem } = await import('@/components/ui/lists/SegmentedChoiceItem');
+const { ProjectRefSelect } = await import('@/components/projects/ProjectRefSelect');
 const { ProjectSourceRepositorySelectorV1Schema } = await import('@happier-dev/protocol/projects/sources/projectSourceV1');
 await import('@/sync/ops/actions/defaultActionExecutor');
 
@@ -55,13 +56,14 @@ function connectedAccount(accountId: string, displayName: string) {
 }
 
 describe('Deploy an app: a platform is chosen with its account and resource on Where (deploy-flow-final-1203 f-c7–c9)', () => {
-  it('asks a pasted repository\'s platform questions on Where before its Project exists, and Deploy is ready once they are answered', async () => {
-    const serverId = await homes.addHome({ name: 'Deploy', serverUrl: 'https://draft-where-pasted.test', accountId: 'alice',
+  it.each(['main', undefined])('asks a pasted repository\'s platform questions on Where before its Project exists, and Deploy is ready once they are answered (default branch: %s)', async defaultBranch => {
+    await homes.reset();
+    const serverId = await homes.addHome({ name: 'Deploy', serverUrl: `https://draft-where-pasted-${defaultBranch ?? 'unread'}.test`, accountId: 'alice',
       serverIdentityId: `srv_${'8'.repeat(32)}`, currentAccount: true });
     const account = await captureLazyActionAccountContext(serverId);
     const previous = storage.getState();
     const pluginId = 'com.example.draft-where-pasted';
-    const plugin = createDeploymentTargetsTestPlugin(pluginId, undefined, { create: true });
+    const plugin = createDeploymentTargetsTestPlugin(pluginId, undefined, { create: true, createProductionBranch: true });
     const installed = await installPortableAccountPluginReleaseForTest({ manifest: plugin.manifest,
       activate: api => plugin.activateAccount(api, DEPLOYMENT_TARGETS_TEST_EXECUTION.account),
       accountLifetime: account.accountLifetime, publishProjection: true });
@@ -76,7 +78,7 @@ describe('Deploy an app: a platform is chosen with its account and resource on W
         profileScope: account.accountLifetime.scope }));
       const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
       const { ModalProvider } = await import('@/modal');
-      const pasted = { selector: { ...repository, repository: { ...repository.repository, defaultBranch: 'main' } } };
+      const pasted = { selector: { ...repository, repository: { ...repository.repository, ...(defaultBranch ? { defaultBranch } : {}) } } };
       const actions = createDeploymentActions(account.accountLifetime);
       const steps = { onFrame: (frame: DeploymentDraftFrame) => { frames.push(frame); }, onExit: () => {} };
       const screen = await renderScreen(<InjectedAuthProvider credentials={null}><ModalProvider>
@@ -114,6 +116,11 @@ describe('Deploy an app: a platform is chosen with its account and resource on W
         await settle(() => expect(frame().primary.disabled, screen.getTextContent()).toBe(false));
         await act(async () => frame().press());
         await settle(() => expect(frame().step).toBe('configure'));
+        if (!defaultBranch) {
+          // The host couldn't name the default branch: Where goes on, and Setup asks for it beside the code.
+          expect(frame().primary.disabled).toBe(true);
+          await act(async () => screen.findAllByType(ProjectRefSelect)[0]!.props.onChange('main'));
+        }
         await settle(() => expect(frame().primary.disabled, screen.getTextContent()).toBe(false));
       } finally { await screen.unmount(); }
     } finally {
