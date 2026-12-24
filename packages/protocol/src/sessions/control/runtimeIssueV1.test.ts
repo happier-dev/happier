@@ -170,8 +170,8 @@ describe('runtime authentication recovery', () => {
     expect(message).toMatch(/brokered Team/);
     expect(message).toMatch(/own login/);
   });
-  it('names the Team credential broker when its availability prevented startup', () => {
-    expect(readSessionStartupFailurePreview('broker_unavailable')).toMatch(/Team credential broker.*unavailable/iu);
+  it('names the model connection, personal or Team, when it could not be reached', () => {
+    expect(readSessionStartupFailurePreview('broker_unavailable')).toMatch(/^The model connection.*unavailable/iu);
   });
   it('reads an existing public runtime issue cause without evaluating foreign Error accessors', () => {
     const failureCause = { code: 'provider_endpoint_unauthorized', phase: 'client_start', failureReason: 'permission_denied', httpStatus: 403 };
