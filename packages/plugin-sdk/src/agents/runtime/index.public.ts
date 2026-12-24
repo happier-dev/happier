@@ -316,7 +316,7 @@ export type { AgentSessionRealtimeHandle } from '../../agentRuntime/projections.
 export type { AgentSessionRealtimeLifecycleEvent } from '../../agentRuntime/projections.js';
 export type { AgentSessionRealtimeRuntime } from '../../agentRuntime/projections.js';
 export type { AgentSessionRealtimeStartInput } from '../../agentRuntime/projections.js';
-export type { AgentSessionRealtimeStartRequestV1 } from '../../agentRuntime/projections.js';
+export type { AgentSessionCloudLaunchV1, AgentSessionRealtimeStartRequestV1 } from '../../agentRuntime/projections.js';
 export { AgentSessionRealtimeStartRequestV1Schema } from '../../agentRuntime/projections.js';
 export type { AgentSessionRealtimeStartResult } from '../../agentRuntime/projections.js';
 export { AgentSessionRealtimeStartResultV1Schema } from '../../agentRuntime/projections.js';

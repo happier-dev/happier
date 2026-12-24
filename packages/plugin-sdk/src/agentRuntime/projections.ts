@@ -463,7 +463,7 @@ export {
 } from '@happier-dev/agents/runtime/session/preAdmissionBuffer';
 
 /** @realm any */
-export type { AgentSessionRealtimeStartRequestV1 } from '@happier-dev/protocol/runtime';
+export type { AgentSessionCloudLaunchV1, AgentSessionRealtimeStartRequestV1 } from '@happier-dev/protocol/runtime';
 /** @realm any */
 export { AgentProviderBindingMaterializationV1Schema } from '@happier-dev/protocol/providers/materialization/v1';
 export { AgentSessionRealtimeStartRequestV1Schema, AgentSessionRealtimeStartResultV1Schema } from '@happier-dev/protocol/voice/realtime/agentSession';

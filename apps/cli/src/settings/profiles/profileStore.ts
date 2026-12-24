@@ -39,7 +39,7 @@ export class ProfileAccountTransportError extends Error {
 }
 
 type ProfileStorageContext = Awaited<ReturnType<typeof resolveCliAccountContentStorageContext>>;
-type ProfileSourceSnapshot = Omit<Awaited<ReturnType<typeof readAccountSettingsV2Raw>>, 'mode' | 'writePolicy'>
+type ProfileSourceSnapshot = Pick<Awaited<ReturnType<typeof readAccountSettingsV2Raw>>, 'raw' | 'version' | 'envelopeKind'>
   & ProfileStorageContext & Readonly<{ writePolicy: ProfileStorageContext['admittedWritePolicy'] }>;
 type OpenedProfileRecord = Awaited<ReturnType<typeof openActiveProfileCatalogRecordV1>>;
 
