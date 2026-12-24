@@ -2983,11 +2983,14 @@ async function executeContributedAction(
     // Explicit daemon placement uses the same whole-Action target admission
     // and requester transport as Account Actions. The mounting Machine does
     // not own readiness for an Action addressed to another Machine. A Voice
-    // provider addressing its own Machine stays with that Machine's binding.
+    // provider addressing its own Machine stays with that Machine's binding,
+    // and so does a relayed selection: only that binding carries it.
     const selectedTarget = input.hostAction?.context?.externalActionTarget;
+    const relaysSelection = input.targetedOperation !== undefined && input.selectedActionInput !== undefined
+        && !matchesTargetedOperationAction(input.action, input.targetedOperation);
     if (!input.admissionOnly && declaredAction?.execution.target === 'daemon'
         && selectedTarget?.kind === 'machine'
-        && !(input.invocationSurface === 'voice' && selectedTarget.machineId === input.contributedAction?.machineId)
+        && !((input.invocationSurface === 'voice' || relaysSelection) && selectedTarget.machineId === input.contributedAction?.machineId)
         && input.admittedDaemonChild?.source !== 'pinnedCommand'
         && !input.resourceCaller && !input.requiredReadOnly && !input.readObservation && !input.actionFile) {
         const selected = settleSelectedTargetedOperation(input, identity, caller);

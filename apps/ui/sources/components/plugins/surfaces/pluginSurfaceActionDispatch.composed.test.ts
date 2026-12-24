@@ -102,6 +102,7 @@ import type { PluginReactNativeBundleCacheIdentity } from '@/sync/domains/plugin
 import type {
     DispatchPluginSurfaceActionInput,
     PluginSurfaceContributedActionTransport,
+    PluginSurfaceHostActionBinding,
     PluginSurfaceHostActionExecute,
 } from './pluginSurfaceActionDispatch';
 import type { PluginPage } from '@/components/plugins/pages/pluginPages';
@@ -14129,7 +14130,8 @@ describe('mounted executeAction handler', () => {
             supported: true as const,
             result: { ok: true as const, result: { applied: true } },
         }));
-        const api = createPluginSurfaceActionHostApi({
+        const createApi = (hostAction?: PluginSurfaceHostActionBinding) => createPluginSurfaceActionHostApi({
+            ...(hostAction ? { hostAction } : {}),
             surfaceContext: surfaceContext(),
             callerSourceCustody,
             targetSourceCustody: TARGET_SOURCE_CUSTODY,
@@ -14140,6 +14142,7 @@ describe('mounted executeAction handler', () => {
                 execute: contributed,
             },
         });
+        const api = createApi();
         const targetedOperation = {
             point: { pointId: 'connection', protocol: { id: 'connection', version: 1 } },
             contributor: {
@@ -14222,6 +14225,24 @@ describe('mounted executeAction handler', () => {
             },
         }));
 
+        // A page set to a Machine names it as the target of every Action. Its
+        // own Machine still receives the carrier; another one has no channel for it.
+        for (const [machineId, outcome] of [
+            ['machine-1', { applied: true }],
+            ['machine-2', { code: 'unsupported_method', diagnostics: ['plugin_surface_targeted_selection_relay_unsupported'] }],
+        ] as const) {
+            await expect(createApi({
+                execute: vi.fn(async () => ({ ok: false as const, errorCode: 'unexpected', error: 'unexpected' })),
+                context: { externalActionTarget: { kind: 'machine', machineId } },
+            }).handleRequest(
+                executeActionRequest({ action: { pluginId: CALLER_PLUGIN_ID, localId: 'connection/create' }, input: {} }),
+                { targetedOperation, selectedActionInput },
+            )).resolves.toEqual(outcome);
+        }
+        expect(contributed).toHaveBeenLastCalledWith('machine-1', expect.objectContaining({
+            selectedActionInputCarrier: { operation: targetedOperation, result: selectedActionInput },
+        }));
+
         await expect(api.handleRequest(
             executeActionRequest({ action: targetedOperation.action, input: { repository: 'tampered' } }),
             { targetedOperation, selectedActionInput },
@@ -14244,7 +14265,7 @@ describe('mounted executeAction handler', () => {
         expect(contributed).toHaveBeenLastCalledWith('machine-1', expect.objectContaining({
             invocation: { kind: 'mountedPluginSurface', mountedBinding: expect.objectContaining({ sourceCustody: callerSourceCustody }) },
         }));
-        expect(contributed).toHaveBeenCalledTimes(2);
+        expect(contributed).toHaveBeenCalledTimes(3);
     });
 
     it('rejects a payload that carries no canonical action reference', async () => {
