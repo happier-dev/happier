@@ -504,7 +504,21 @@ export function createOpenCodeServerRuntime(params: {
   let turnStartSeqInclusive = 0;
 
   let turnStreamKey: string | null = null;
-  const accumulatedTextByPartKey = new Map<string, string>();
+  const accumulatedTextByPartKey = new Map<string, {
+    remoteSessionId: string;
+    messageId: string;
+    type: 'text' | 'reasoning';
+    text: string;
+  }>();
+  const getAccumulatedPart = (remoteSessionId: string, messageId: string, type: 'text' | 'reasoning') => {
+    const key = buildTranscriptPartKey(remoteSessionId, messageId, type);
+    let part = accumulatedTextByPartKey.get(key);
+    if (!part) {
+      part = { remoteSessionId, messageId, type, text: '' };
+      accumulatedTextByPartKey.set(key, part);
+    }
+    return part;
+  };
   const pendingInlinePartSnapshotsByMessagePartKey = new Map<string, {
     text: string;
     partType: string;
@@ -519,7 +533,7 @@ export function createOpenCodeServerRuntime(params: {
   const partTypeByPartKey = new Map<string, string>();
   const suppressedLivePartKeys = new Set<string>();
   const liveMessageProjectionByKey = new Map<string, 'assistant' | 'user' | 'suppressed'>();
-  const toolCallForwardingByCallKey = new Map<string, Promise<void>>();
+  const toolCallForwardingByCallKey = new Map<string, { publication: Promise<void>; historyResultQueued?: true }>();
   const toolResultSentByCallId = new Map<string, 'turn' | 'runtime'>();
   const observedToolPartByCallKey = new Map<string, NonNullable<ReturnType<typeof parseOpenCodeToolPart>>>();
 
@@ -1493,7 +1507,15 @@ export function createOpenCodeServerRuntime(params: {
         if (!activeChildPrefixes.some((prefix) => key.startsWith(prefix))) entries.delete(key);
       }
     };
-    clearForegroundEntries(accumulatedTextByPartKey);
+    for (const [key, part] of accumulatedTextByPartKey) {
+      const child = nativeChildByRemoteSessionId.get(part.remoteSessionId);
+      if (child && activeNativeChildren.has(child)) continue;
+      // A retained child can be reused after its provider turn ends. Keep the streamed
+      // prefix until settled history is committed, so recovery appends only unseen text.
+      if (child?.background && part.type === 'text' && !observedRemoteTextMessageIds.has(part.messageId)
+        && liveMessageProjectionByKey.get(buildLiveMessageKey(part.remoteSessionId, part.messageId)) !== 'suppressed') continue;
+      accumulatedTextByPartKey.delete(key);
+    }
     clearForegroundEntries(pendingInlinePartSnapshotsByMessagePartKey);
     clearForegroundEntries(partTypeByPartKey);
     clearForegroundEntries(suppressedLivePartKeys);
@@ -2299,7 +2321,6 @@ export function createOpenCodeServerRuntime(params: {
     readonly messageId: string;
     readonly toolName: string;
     readonly parentSidechainId: string | null;
-    historyResultQueued?: true;
   };
   type NativeChildSession = {
     readonly remoteSessionId: string;
@@ -2588,7 +2609,7 @@ export function createOpenCodeServerRuntime(params: {
           const streamedItems: typeof items = [];
           const imports = child ? items.filter((item) => {
             if (item.role !== 'assistant') return true;
-            const observedText = accumulatedTextByPartKey.get(buildTranscriptPartKey(owned.remoteSessionId, item.messageId, 'text'));
+            const observedText = accumulatedTextByPartKey.get(buildTranscriptPartKey(owned.remoteSessionId, item.messageId, 'text'))?.text;
             if (!observedText || !item.text.startsWith(observedText)) return true;
             // Keep the live writer's segmentation. With an equal snapshot, the same writer
             // may still own an unacknowledged segment from the previous history read.
@@ -3317,10 +3338,10 @@ export function createOpenCodeServerRuntime(params: {
     if (!text) return;
 
     const normalizedPartType = partType === 'reasoning' ? 'reasoning' : 'text';
-    const accumulationKey = buildTranscriptPartKey(remoteSessionId, messageID, normalizedPartType);
-    const accumulated = accumulatedTextByPartKey.get(accumulationKey) ?? '';
+    const part = getAccumulatedPart(remoteSessionId, messageID, normalizedPartType);
+    const accumulated = part.text;
     if (accumulated === text) return;
-    accumulatedTextByPartKey.set(accumulationKey, text);
+    part.text = text;
 
     if (normalizedPartType === 'reasoning') {
       if (!accumulated) {
@@ -3435,15 +3456,20 @@ export function createOpenCodeServerRuntime(params: {
     let childCall = child?.calls.get(callKey);
     if (child && childRemoteSessionId && child.remoteSessionId !== childRemoteSessionId) return;
     if (provenance.source === 'control-plane-history') {
+      const knownPart = observedToolPartByCallKey.get(callKey);
+      if (knownPart && (knownPart.messageID !== messageID || normalizeString(knownPart.tool).toLowerCase() !== toolLower)) return;
       if (provenance.observeForeground) {
         observedToolPartByCallKey.set(callKey, part);
         foregroundToolTracker.observeToolPart({ part, source: 'history', partId: provenance.partId });
       }
-      // A persisted row may only complete the launch of an exact, already live-linked call.
-      // History cannot discover a child or count as new foreground or sidechain activity.
-      if (!child || !childCall || childCall.messageId !== messageID || childCall.toolName !== toolLower
-        || !isTerminalStatus || (status === 'completed' && !isBackgroundLaunch)) return;
-      sidechainId = childCall.parentSidechainId;
+      if (!isTerminalStatus) return;
+      if (isNativeTask) {
+        // History can acknowledge an existing launch. Live evidence owns child registration and outcomes.
+        if (!child || !childCall || childCall.messageId !== messageID || childCall.toolName !== toolLower
+          || (status === 'completed' && !isBackgroundLaunch)) return;
+        sidechainId = childCall.parentSidechainId;
+      } else if (!provenance.observeForeground || !turnLiveKnownToolCallKeys.has(callKey)
+        || !toolCallForwardingByCallKey.has(callKey)) return;
     } else {
       if (isNativeTask && toolResultSentByCallId.has(callKey)) return;
       if (!sidechainId) markTurnActivity();
@@ -3516,7 +3542,7 @@ export function createOpenCodeServerRuntime(params: {
       || hasMeaningfulInput || commandHint || isTerminalStatus)) {
       // SSE handlers can overlap. Register the call before awaiting the stream flush so
       // further observations share its publication and a terminal result follows it.
-      callForwarding = flushStreamWritersForSidechainBoundary(sidechainId)
+      const publication = flushStreamWritersForSidechainBoundary(sidechainId)
         .catch((error) => {
           logger.debug('[OpenCodeServer] tool-call boundary transcript flush failed (non-fatal)', {
             error,
@@ -3533,6 +3559,7 @@ export function createOpenCodeServerRuntime(params: {
             { meta },
           );
         });
+      callForwarding = { publication };
       toolCallForwardingByCallKey.set(callKey, callForwarding);
     }
     const publishToolResult = (output: unknown, isError = false): void => {
@@ -3623,19 +3650,19 @@ export function createOpenCodeServerRuntime(params: {
         }, true);
       }
     };
-    if (provenance.source === 'control-plane-history' && childCall && callForwarding) {
-      // The persisted result clears foreground work immediately. Publication still
-      // follows the tool call, even if its transcript flush outlasts the turn.
-      if (childCall.historyResultQueued) return;
-      childCall.historyResultQueued = true;
-      const recoveredCall = childCall;
-      void callForwarding.then(publishTerminalPart).catch((error) => {
-        delete recoveredCall.historyResultQueued;
-        logger.warnFile('[OpenCodeServer] Failed to publish recovered task result', { callId, sessionId: part.sessionID, error });
+    if (provenance.source === 'control-plane-history' && callForwarding) {
+      // Reconciliation can clear foreground work before a pending tool card is published.
+      // Queue its result behind the same card publication, without holding the history read.
+      const forwarding = callForwarding;
+      if (forwarding.historyResultQueued) return;
+      forwarding.historyResultQueued = true;
+      void forwarding.publication.then(publishTerminalPart).catch((error) => {
+        delete forwarding.historyResultQueued;
+        logger.warnFile('[OpenCodeServer] Failed to publish recovered tool result', { callId, sessionId: part.sessionID, error });
       });
       return;
     }
-    await callForwarding;
+    await callForwarding?.publication;
     if (isTerminalStatus) publishTerminalPart();
     if (provenance.source === 'provider-live-subscription' && !sidechainId && isTerminalStatus) settleThinkingAfterProviderWorkUpdate();
   };
@@ -4497,10 +4524,10 @@ export function createOpenCodeServerRuntime(params: {
         }
         return;
       }
-      const accumulationKey = buildTranscriptPartKey(sessionID, messageID, partType === 'reasoning' ? 'reasoning' : 'text');
-      const accumulated = accumulatedTextByPartKey.get(accumulationKey) ?? '';
-      const nextAccumulated = delta.startsWith(accumulated) ? delta : accumulated + delta;
-      accumulatedTextByPartKey.set(accumulationKey, nextAccumulated);
+      const normalizedPartType = partType === 'reasoning' ? 'reasoning' : 'text';
+      const part = getAccumulatedPart(sessionID, messageID, normalizedPartType);
+      const accumulated = part.text;
+      part.text = delta.startsWith(accumulated) ? delta : accumulated + delta;
       if (
         suppressedLivePartKeys.has(buildLivePartKey(sessionID, partID))
         || liveMessageProjectionByKey.get(buildLiveMessageKey(sessionID, messageID)) === 'suppressed'
@@ -5557,6 +5584,7 @@ export function createOpenCodeServerRuntime(params: {
         const childSessionIds = Array.from(activeNativeChildren, (child) => child.remoteSessionId);
         activeNativeChildren.clear();
         nativeChildByRemoteSessionId.clear();
+        accumulatedTextByPartKey.clear();
         for (const childSessionId of childSessionIds) retireNativeChildAttention(childSessionId);
         nativeTaskChildByCallKey.clear();
         toolCallForwardingByCallKey.clear();

@@ -48,9 +48,12 @@ it.each(['stopped', 'cancelled', 'interrupted'])('keeps serialized native %s too
     expect(deriveSingle([message]).status).toBe('cancelled');
 });
 
-it('uses the child outcome when the parent submission was recorded later', () => {
+it('uses the later child run when the earlier parent call is acknowledged after it finishes', () => {
     const run = createSubAgentMessage({ state: 'error', toolId: 'native-run', input: { sidechainId: 'child-1' } });
-    const receipt = createSubAgentMessage({ state: 'completed', toolId: 'parent-launch', createdAt: REQUESTED_AT + 2_000 });
+    const receipt = createSubAgentMessage({
+        state: 'completed', toolId: 'parent-launch', createdAt: REQUESTED_AT - 1_000,
+        toolCompletedAt: REQUESTED_AT + 2_000,
+    });
     receipt.tool.result = { status: 'async_launched', sidechainId: 'child-1' };
 
     expect(deriveSingle([receipt])).toMatchObject({
@@ -61,6 +64,17 @@ it('uses the child outcome when the parent submission was recorded later', () =>
     expect(deriveSingle([run, receipt])).toMatchObject({
         status: 'failed',
         transcript: { sidechainId: 'child-1', toolId: 'native-run' },
+    });
+});
+
+it('does not attribute an earlier child result to a later submission for the same sidechain', () => {
+    const run = createSubAgentMessage({ state: 'completed', toolId: 'prior-child-run', input: { sidechainId: 'child-1' } });
+    const receipt = createSubAgentMessage({ state: 'completed', toolId: 'follow-up', createdAt: REQUESTED_AT + 2_000 });
+    receipt.tool.result = { status: 'async_launched', sidechainId: 'child-1' };
+
+    expect(deriveSingle([run, receipt])).toMatchObject({
+        status: 'unknown',
+        transcript: { sidechainId: 'child-1', toolId: 'follow-up' },
     });
 });
 

@@ -12542,6 +12542,48 @@ describe('createOpenCodeServerRuntime', () => {
     }
   });
 
+  it.each(['', ' and a missed suffix'])('recovers only unseen text when a finished child is reused (suffix %j)', async (suffix) => {
+    const session = createFakeSession();
+    session.sendAgentMessageEphemeral = vi.fn(() => ({ accepted: true, epoch: 1 }));
+    const { client, runtime, promptPromise } = await beginOpenCodePromptForTest({ session });
+    const childId = 'retained-transcript-child';
+    const messageId = 'retained-transcript-message';
+    const text = 'Saved from the first child execution';
+    const emit = (type: string, data: Record<string, unknown>) => client.__emitAndWait({
+      directory: '/tmp', payload: normalizeOpenCodeV2Event(type, data),
+    });
+    const launch = async (id: string) => {
+      const identity = { sessionID: 'ses_1', assistantMessageID: `parent-${id}`, id };
+      await emit('session.tool.input.started', { ...identity, name: 'subagent' });
+      await emit('session.tool.success', { ...identity, executed: true, metadata: { sessionID: childId, status: 'running' } });
+    };
+    const texts = () => [...new Map(getCommittedTranscriptRows(session, { type: 'message', sidechainId: childId })
+      .map(row => [row.localId, row.body.message])).values()];
+    try {
+      await launch('first-transcript-launch');
+      await emit('session.execution.started', { sessionID: childId });
+      await emit('session.text.delta', { sessionID: childId, assistantMessageID: messageId, ordinal: 0, delta: text });
+      await emit('session.execution.succeeded', { sessionID: childId });
+      expect(texts()).toEqual([text]);
+      await emitTerminalAssistantAndIdle(client, { messageId: 'foreground-before-reuse' });
+      await promptPromise;
+
+      await launch('second-transcript-launch');
+      client.sessionMessagesListRaw.mockImplementation(async ({ sessionId }) => sessionId === childId ? [
+        { info: { id: messageId, sessionID: childId, role: 'assistant', finish: 'stop', time: { completed: 1 } },
+          parts: [{ type: 'text', text: text + suffix }] },
+        { info: { id: 'missed-text-from-followup', sessionID: childId, role: 'assistant', finish: 'stop', time: { completed: 2 } },
+          parts: [{ type: 'text', text: 'Recovered follow-up' }] },
+      ] : []);
+      await client.__emitAndWait({ directory: '/tmp', payload: { type: 'session.idle', properties: { sessionID: 'ses_1' } } });
+      await expect.poll(texts).toContain('Recovered follow-up');
+      expect(texts()).toEqual([text, ...(suffix ? [suffix] : []), 'Recovered follow-up']);
+    } finally {
+      await runtime.reset();
+      await promptPromise.catch(() => undefined);
+    }
+  });
+
   it('imports V1 child history without settling a follow-up from the previous assistant message', async () => {
     const { client, session, runtime, promptPromise } = await beginOpenCodePromptForTest();
     const childId = 'legacy-child';
@@ -14346,7 +14388,7 @@ describe('createOpenCodeServerRuntime', () => {
   });
 
   it.each(['failed', 'cancelled', 'aborted'] as const)(
-    'reconciles a missed terminal %s tool from control-plane history without forwarding provider input',
+    'reconciles a missed terminal %s tool from control-plane history without replaying its call',
     async (status) => {
       const restoreEnv = withEnvForTest({
         HAPPIER_OPENCODE_SERVER_STATUS_POLL_ENABLED: '0',
@@ -14417,7 +14459,10 @@ describe('createOpenCodeServerRuntime', () => {
         });
 
         await expect(promptPromise).resolves.toBeUndefined();
-        expect(sentAgentMessagesOfType(session, 'tool-result')).toHaveLength(0);
+        expect(sentAgentMessagesOfType(session, 'tool-call')).toHaveLength(1);
+        expect(sentAgentMessagesOfType(session, 'tool-result')).toEqual([
+          expect.objectContaining({ callId: `call_reconnect_tool_${status}`, isError: true }),
+        ]);
       } finally {
         await runtime?.cancel().catch(() => {});
         await promptPromise?.catch(() => undefined);
@@ -14958,7 +15003,7 @@ describe('createOpenCodeServerRuntime managed-server generation recovery (Lane E
 
   const emitRunningTool = async (
     client: ReturnType<typeof createFakeClient>,
-    opts?: { messageId?: string; callId?: string; sessionId?: string; tool?: string },
+    opts?: { messageId?: string; callId?: string; sessionId?: string; tool?: string; input?: Record<string, unknown> },
   ) => {
     const messageId = opts?.messageId ?? 'msg_tool';
     const callId = opts?.callId ?? 'call_x';
@@ -14976,7 +15021,7 @@ describe('createOpenCodeServerRuntime managed-server generation recovery (Lane E
             messageID: messageId,
             callID: callId,
             tool,
-            state: { status: 'running', input: {} },
+            state: { status: 'running', input: opts?.input ?? {} },
           },
         },
       },
@@ -15061,7 +15106,10 @@ describe('createOpenCodeServerRuntime managed-server generation recovery (Lane E
   it('does not fail with the restart issue when the live-known tool reconciles terminal on the replacement server', async () => {
     const { client, session, runtime, getOnChange } = await startGenerationRecoveryTurn();
     try {
-      await emitRunningTool(client);
+      await emitRunningTool(client, { input: { filePath: '/tmp/example' } });
+      await expect.poll(() => sentAgentMessagesOfType(session, 'tool-call')).toContainEqual(
+        expect.objectContaining({ callId: 'call_x' }),
+      );
       // Replacement server's durable history shows the tool completed: forward + continue.
       (client.sessionMessagesList as any).mockResolvedValue([toolHistoryMessage('completed')]);
       client.__setManagedServerIdentity(buildIdentity('gen-B'));
@@ -15071,6 +15119,9 @@ describe('createOpenCodeServerRuntime managed-server generation recovery (Lane E
       await flushTranscriptCommitMicrotasks();
 
       const turnFailed = sentAgentMessagesOfType(session, 'turn_failed') as Array<{ code?: string }>;
+      expect(sentAgentMessagesOfType(session, 'tool-result')).toEqual([
+        expect.objectContaining({ callId: 'call_x', output: expect.objectContaining({ output: 'done' }) }),
+      ]);
       expect(turnFailed.some((m) => m.code === OPENCODE_SERVER_RESTARTED_DURING_TURN_ISSUE_CODE)).toBe(false);
       expect(client.sessionAbort).not.toHaveBeenCalled();
     } finally {

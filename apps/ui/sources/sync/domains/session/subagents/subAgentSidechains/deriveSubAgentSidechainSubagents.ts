@@ -200,7 +200,7 @@ export function deriveSubAgentSidechainSubagents(params: Readonly<{
     flavor?: string | null;
     excludedSidechainIds?: ReadonlySet<string>;
 }>): readonly SessionSubagent[] {
-    const subagents = new Map<string, { message: ToolCallMessage; subagent: SessionSubagent; submissionOnly: boolean }>();
+    const subagents = new Map<string, { message: ToolCallMessage; subagent: SessionSubagent }>();
     const providerLabel = resolveSubAgentSidechainProviderLabel(params.flavor);
 
     for (const message of params.messages) {
@@ -227,9 +227,7 @@ export function deriveSubAgentSidechainSubagents(params: Readonly<{
         const correlationId = sidechainId ?? (toolId || toolMessage.id);
         const id = `subagent_sidechain:${correlationId}`;
         const previous = subagents.get(id);
-        if (previous && (previous.submissionOnly === submissionOnly
-            ? compareTranscriptMessagesOldestFirst(previous.message, toolMessage) >= 0
-            : submissionOnly)) continue;
+        if (previous && compareTranscriptMessagesOldestFirst(previous.message, toolMessage) >= 0) continue;
 
         const defaultToolMessageRouteId = completionOnlyNativeSubagent
             ? buildCompletionOnlyToolRouteId(toolMessage)
@@ -247,7 +245,7 @@ export function deriveSubAgentSidechainSubagents(params: Readonly<{
             : readNativeSubagentIdentity(toolMessage.tool);
         const nativeSubtitle = [identity.type, identity.modelId].filter(Boolean).join(' · ');
         const status = deriveSubAgentStatus(toolMessage, submissionOnly);
-        subagents.set(id, { message: toolMessage, submissionOnly, subagent: {
+        subagents.set(id, { message: toolMessage, subagent: {
             id,
             kind: 'subagent_sidechain',
             status,
