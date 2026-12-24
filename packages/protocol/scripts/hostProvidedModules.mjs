@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { readFile, rename, writeFile } from 'node:fs/promises';
 import { builtinModules } from 'node:module';
 import { basename, dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -24,7 +24,8 @@ export const HOST_PROVIDED_MODULE_LOADERS_FILE = 'src/plugins/ui/hostProvidedPro
 const generatedSources = new Set([HOST_PROVIDED_SUBPATHS_FILE, HOST_PROVIDED_MODULES_FILE, HOST_PROVIDED_MODULE_LOADERS_FILE]
   .map(file => file.slice('src/'.length, -'.ts'.length)));
 const isHostCandidate = source => !generatedSources.has(source) && source !== 'demo/story';
-const cacheFile = 'node_modules/.cache/happier-protocol-host-provided-modules.json';
+// Host-local, not in the package: a build works in copies of the tree, some of them read-only.
+const cacheFile = candidateKey => join(tmpdir(), `happier-protocol-host-modules-${candidateKey.slice(0, 16)}.json`);
 const analyzerIdentity = createHash('sha256')
   .update(await readFile(fileURLToPath(import.meta.url)))
   .update(await readFile(new URL('./pluginHostProtocolReferences.mjs', import.meta.url))).update(esbuildVersion).digest('hex');
@@ -162,8 +163,8 @@ async function digestFiles(packageRoot, files) {
   return hash.digest('hex');
 }
 
-async function readCache(packageRoot) {
-  try { return JSON.parse(await readFile(join(packageRoot, cacheFile), 'utf8')); } catch { return null; }
+async function readCache(candidateKey) {
+  try { return JSON.parse(await readFile(cacheFile(candidateKey), 'utf8')); } catch { return null; }
 }
 
 /**
@@ -176,7 +177,7 @@ async function analyze(packageRoot, candidates, inputs, signal) {
   const candidateKey = createHash('sha256').update(analyzerIdentity)
     .update(JSON.stringify([...candidates])).digest('hex');
   const readCurrent = async () => {
-    const cached = await readCache(packageRoot);
+    const cached = await readCache(candidateKey);
     return cached?.candidateKey === candidateKey && Array.isArray(cached.files)
       && cached.filesDigest === await digestFiles(packageRoot, cached.files)
       ? { provided: cached.provided, refused: new Map(cached.refused), requiredRefusals: new Map(cached.requiredRefusals) } : null;
@@ -186,7 +187,6 @@ async function analyze(packageRoot, candidates, inputs, signal) {
   // Concurrent preparations over the same tree run one analysis; the others
   // wait for it and adopt its record when their inputs still match it.
   return await withWorkspaceBundleLock(async () => await readCurrent() ?? await analyzeAndRecord(packageRoot, candidates, inputs, candidateKey), {
-    // Host-local and always writable: revision trees mount the package read-only.
     lockPath: join(tmpdir(), `happier-protocol-host-modules-${createHash('sha256').update(packageRoot).digest('hex').slice(0, 16)}.lock`),
     timeoutMs: null, errorLabel: 'Protocol host-module analysis', signal,
   });
@@ -223,12 +223,11 @@ async function analyzeAndRecord(packageRoot, candidates, inputs, candidateKey) {
   const record = { candidateKey, files, filesDigest: await digestFiles(packageRoot, files),
     provided, refused: [...refused], requiredRefusals: [...requiredRefusals] };
   try {
-    await mkdir(dirname(join(packageRoot, cacheFile)), { recursive: true });
-    const temporary = `${join(packageRoot, cacheFile)}.${randomUUID()}.tmp`;
+    const temporary = `${cacheFile(candidateKey)}.${randomUUID()}.tmp`;
     await writeFile(temporary, JSON.stringify(record));
-    await rename(temporary, join(packageRoot, cacheFile));
+    await rename(temporary, cacheFile(candidateKey));
   } catch (error) {
-    // The record only skips repeated analysis; a read-only tree still generates.
+    // The record only skips repeated analysis.
     console.warn('[protocol-host-modules] analysis record not written', error instanceof Error ? error.message : error);
   }
   return derived;
