@@ -1,4 +1,5 @@
 import { listAppRegistrySources } from '@/registries/appRegistrySources';
+import { readHomeCommunitySource } from '@/registries/homeCommunitySource';
 import * as React from 'react';
 import { Platform } from 'react-native';
 import { digest } from '@/platform/digest';
@@ -237,7 +238,9 @@ async function composeUiRegistryHostV1(account: LazyActionAccountContext, port: 
         assertAccountStillCurrent(); readSignal?.throwIfAborted();
         const read = readPromptLibraryCatalogRecordV1({ ...projection, key: 'registry-sources' });
         if (read.status !== 'ready' || read.record.key !== 'registry-sources') throw new RegistryFetchErrorV1({ state: 'invalid_source' });
-        return listAppRegistrySources({ record: read.record.value, pluginSources: projectPluginRegistrySources(
+        const homeCommunitySource = await readHomeCommunitySource(account.serverId, readSignal);
+        assertAccountStillCurrent(); readSignal?.throwIfAborted();
+        return listAppRegistrySources({ record: read.record.value, homeCommunitySource, pluginSources: projectPluginRegistrySources(
             readCurrentAppShellPluginUiProjection({ scope: account, declarationsOnly: true })) });
     };
     const carriersForSource = (source?: RegistrySourceDescriptorV1 | null) => registryCarriersForSource(account, source,

@@ -3,6 +3,7 @@ import { Text } from 'react-native';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { HAPPIER_CLOUD_ORIGIN } from '@happier-dev/cli-common/happierCloud';
 import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
+import { deriveMarketplaceSourceId } from '@happier-dev/protocol/marketplace/marketplaceSourceRegistryV1';
 import { HAPPIER_COMMUNITY_SOURCE_ID, type RegistryItemSummaryV1 } from '@happier-dev/protocol/registries';
 
 import { findTestInstanceByTypeContainingText, renderScreen, standardCleanup } from '@/dev/testkit';
@@ -105,8 +106,16 @@ describe('Store → Following section (community.following.list)', () => {
     expect(opened[0]?.sourceId).toBe(HAPPIER_COMMUNITY_SOURCE_ID);
   });
 
-  it('offers Retry when the custom Home has no configured Index descriptor', async () => {
-    const { screen, reads } = await mountFollowing({ homeUrl: 'https://home.example.test' });
+  it("opens a followed creator's listing from the Index of the person's own Home", async () => {
+    const opened: RegistryItemSummaryV1[] = [];
+    const { screen } = await mountFollowing({ homeUrl: 'https://home.example.test', onOpenListing: item => { opened.push(item); } });
+    await vi.waitFor(() => expect(screen.findByTestId('store.following.row.nightly-triage')).not.toBeNull(), { timeout: 4000 });
+    await screen.pressByTestIdAsync('store.following.row.nightly-triage');
+    expect(opened[0]?.sourceId).toBe(deriveMarketplaceSourceId('https://home.example.test/v1/community-index/catalog.json'));
+  });
+
+  it('offers Retry when the Index does not answer', async () => {
+    const { screen, reads } = await mountFollowing({ status: 503 });
     await vi.waitFor(() => expect(screen.findByTestId('store.following.error')).not.toBeNull());
     await screen.pressByTestIdAsync('store.following.error-action');
     await vi.waitFor(() => expect(reads()).toBe(2));

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { deriveRegistrySourceIdV1, HAPPIER_PICKS_SOURCE_ID, listRegistrySourcesV1, normalizeRegistrySourceUrlV1, readRegistrySourcesRecordV1, readRegistrySourcesInventoryV1,
+import { createHappierCommunitySourceV1, createHomeCommunitySourceV1, deriveRegistrySourceIdV1, findCommunityIndexRegistrySourceV1, HAPPIER_PICKS_SOURCE_ID, listRegistrySourcesV1, normalizeRegistrySourceUrlV1, readRegistrySourcesRecordV1, readRegistrySourcesInventoryV1,
   RegistrySourceDescriptorV1Schema, RegistrySourcesRecordV1Schema, RegistrySourceV1Schema } from './registrySourcesV1.js';
 import { deriveMarketplaceSourceId } from '../marketplace/marketplaceSourceRegistryV1.js';
 import { openPromptLibraryContentV1, PromptLibraryRecordV1Schema } from '../prompts/library/promptLibraryRowsV1.js';
@@ -139,6 +139,29 @@ describe('Account registry sources', () => {
     expect(RegistrySourceDescriptorV1Schema.parse(sources[0])).toEqual(sources[0]);
     expect(listRegistrySourcesV1({ record, pluginSources: [] }).find(source => source.id === personal.id))
       .toMatchObject({ enabled: false, origin: { kind: 'user' }, removable: true });
+  });
+  it("adds a Home's own Community index beside the official one, once, and keeps it off for a person who switched it off", () => {
+    const communitySource = createHappierCommunitySourceV1('https://api.happier.dev');
+    const homeCommunitySource = createHomeCommunitySourceV1({ indexUrl: 'https://home.example:3005', title: 'Studio Home' });
+    const empty = { v: 2 as const, sources: [], disabledSourceIds: [] };
+    const list = (record: Parameters<typeof listRegistrySourcesV1>[0]['record'], home = homeCommunitySource) =>
+      listRegistrySourcesV1({ record, pluginSources: [], communitySource, homeCommunitySource: home });
+
+    const official = listRegistrySourcesV1({ record: empty, pluginSources: [], communitySource });
+    expect(list(empty).filter(source => source.id !== homeCommunitySource.id)).toEqual(official);
+    const added = list(empty).at(-1)!;
+    expect(RegistrySourceDescriptorV1Schema.parse(added)).toMatchObject({ title: 'Studio Home', enabled: true, removable: false,
+      url: 'https://home.example:3005/v1/community-index/catalog.json' });
+    expect(findCommunityIndexRegistrySourceV1(list(empty), 'https://home.example:3005')?.id).toBe(homeCommunitySource.id);
+
+    expect(list({ ...empty, disabledSourceIds: [homeCommunitySource.id] }).find(source => source.id === homeCommunitySource.id))
+      .toMatchObject({ enabled: false });
+    // The Home is itself the official server, or the person already added the address by hand.
+    expect(list(empty, createHomeCommunitySourceV1({ indexUrl: 'https://api.happier.dev', title: 'Cloud' }))).toEqual(official);
+    const byHand = { id: 'by-hand', title: 'Mine', format: 'happier-catalog' as const, kinds: ['prompt' as const],
+      url: 'https://home.example:3005/v1/community-index/catalog.json', enabled: false, addedAt: 1 };
+    expect(list({ ...empty, sources: [byHand] }).filter(source => 'url' in source && source.url === byHand.url))
+      .toEqual([{ ...byHand, origin: { kind: 'user' }, removable: true }]);
   });
   it('fails closed when tolerant projection would discard a token reference', () => {
     const source = { id: 'private', title: 'Private', format: 'git', kinds: ['skill'],

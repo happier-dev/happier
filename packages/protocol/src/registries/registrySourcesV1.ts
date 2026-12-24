@@ -151,7 +151,7 @@ export function findCommunityIndexRegistrySourceV1(
   const catalogUrl = communityIndexCatalogUrlV1(indexUrl);
   return sources.find((source): source is RegistryRemoteSourceDescriptorV1 =>
     'url' in source && source.enabled && source.format === 'happier-catalog'
-      && (source.id === HAPPIER_COMMUNITY_SOURCE_ID || source.origin.kind === 'user')
+      && (source.origin.kind === 'built_in' || source.origin.kind === 'user')
       && new URL(source.url).href === catalogUrl);
 }
 
@@ -300,6 +300,13 @@ export function createHappierCommunitySourceV1(indexUrl: string): RegistryRemote
   };
 }
 
+/** A Home's own Community index, offered beside the official one where its operator switched the index on. */
+export function createHomeCommunitySourceV1({ indexUrl, title }: Readonly<{ indexUrl: string; title: string }>): RegistryRemoteSourceDescriptorV1 {
+  const url = communityIndexCatalogUrlV1(indexUrl);
+  // The same id as an address added by hand, so copies taken from either keep finding their updates.
+  return { ...createHappierCommunitySourceV1(indexUrl), id: deriveMarketplaceSourceId(url), title };
+}
+
 /** Host-authored descriptor metadata and probes for existing catalog Domain keys. */
 export type RegistryAppTemplateHintsV1 = Pick<DeploymentTemplateV1, 'data' | 'loginFields' | 'firstRunSetup'> & Readonly<{
   domainHealthChecks?: Readonly<Record<string, DeploymentTemplateV1['domains'][number]['healthCheck']>>;
@@ -370,13 +377,18 @@ export function listRegistrySourcesV1(input: Readonly<{
   pluginSources: readonly RegistrySourceDescriptorV1[];
   /** The distribution's built-in Community source, supplied by its host. */
   communitySource?: RegistryRemoteSourceDescriptorV1;
+  /** The current Home's own index. Left out when the official source or the person's own entry already reads that address. */
+  homeCommunitySource?: RegistryRemoteSourceDescriptorV1 | null;
   /** From this computer's organization policy; no person switches it off. */
   organizationCatalog?: Readonly<{ url: string; title?: string; organization: string }> | null;
 }>): readonly RegistrySourceDescriptorV1[] {
   const disabled = new Set(input.record.disabledSourceIds);
   const seen = new Set<string>();
+  const home = input.homeCommunitySource;
+  const homeListed = home && [input.communitySource, ...input.record.sources].some(source => source?.url === home.url);
   return [...(input.organizationCatalog ? [organizationCatalogSourceV1(input.organizationCatalog, input.record)] : []),
     ...BUILT_IN_REGISTRY_SOURCES_V1, ...(input.communitySource ? [input.communitySource] : []), ...input.pluginSources,
+    ...(home && !homeListed ? [home] : []),
     ...input.record.sources.map(source => ({ ...source, origin: { kind: 'user' as const }, removable: true }))]
     .filter(source => { if (seen.has(source.id)) return false; seen.add(source.id); return true; })
     // Existing plugin-only declarations also provide Agent plugin discovery.

@@ -133,6 +133,7 @@ export type RegistriesTranslation = Readonly<{
   }>;
   detail: Readonly<{
     builtInPurpose: string;
+    communityPurpose: string;
     pluginPurpose: (params: Readonly<{ plugin: string }>) => string;
     userPurpose: (params: Kind) => string;
     nameTitle: string;
@@ -243,6 +244,8 @@ const en: RegistriesTranslation = {
   detail: {
     builtInPurpose:
       'Built into Happier. You can turn it off, but not remove it.',
+    communityPurpose:
+      'What people publish themselves. Happier doesn’t check it. You can turn it off, but not remove it.',
     pluginPurpose: ({ plugin }) =>
       `Added by ${plugin}. It goes away when the plugin does.`,
     userPurpose: ({ kind }) =>
@@ -649,6 +652,8 @@ const ca: RegistriesTranslation = {
   detail: {
     builtInPurpose:
       'Integrat a Happier. Pots desactivar-lo, però no eliminar-lo.',
+    communityPurpose:
+      'El que publica la gent. Happier no ho revisa. Pots desactivar-lo, però no eliminar-lo.',
     pluginPurpose: ({ plugin }) =>
       `Afegit per ${plugin}. Desapareix quan ho fa el connector.`,
     userPurpose: ({ kind }) =>
@@ -908,6 +913,8 @@ const de: RegistriesTranslation = {
   detail: {
     builtInPurpose:
       'In Happier eingebaut. Du kannst sie ausschalten, aber nicht entfernen.',
+    communityPurpose:
+      'Was andere selbst veröffentlichen. Happier prüft es nicht. Du kannst die Quelle ausschalten, aber nicht entfernen.',
     pluginPurpose: ({ plugin }) =>
       `Hinzugefügt von ${plugin}. Sie verschwindet, wenn das Plugin verschwindet.`,
     userPurpose: ({ kind }) =>
@@ -1168,6 +1175,8 @@ const es: RegistriesTranslation = {
   detail: {
     builtInPurpose:
       'Integrado en Happier. Puedes desactivarlo, pero no quitarlo.',
+    communityPurpose:
+      'Lo que publica la gente. Happier no lo revisa. Puedes desactivarlo, pero no quitarlo.',
     pluginPurpose: ({ plugin }) =>
       `Añadido por ${plugin}. Desaparece cuando lo hace el plugin.`,
     userPurpose: ({ kind }) =>
@@ -1428,6 +1437,8 @@ const fr: RegistriesTranslation = {
   detail: {
     builtInPurpose:
       'Intégré à Happier. Vous pouvez le désactiver, mais pas le supprimer.',
+    communityPurpose:
+      'Ce que les gens publient eux-mêmes. Happier ne le vérifie pas. Vous pouvez désactiver la source, mais pas la supprimer.',
     pluginPurpose: ({ plugin }) =>
       `Ajouté par ${plugin}. Il disparaît avec le plugin.`,
     userPurpose: ({ kind }) =>
@@ -1684,6 +1695,8 @@ const it: RegistriesTranslation = {
   detail: {
     builtInPurpose:
       'Integrato in Happier. Puoi disattivarlo, ma non rimuoverlo.',
+    communityPurpose:
+      'Ciò che pubblicano le persone. Happier non lo controlla. Puoi disattivarlo, ma non rimuoverlo.',
     pluginPurpose: ({ plugin }) =>
       `Aggiunto da ${plugin}. Sparisce insieme al plugin.`,
     userPurpose: ({ kind }) =>
@@ -1940,6 +1953,8 @@ const ja: RegistriesTranslation = {
   },
   detail: {
     builtInPurpose: 'Happier に内蔵されています。オフにできますが、削除はできません。',
+    communityPurpose:
+      '公開しているのは利用者自身です。Happier は確認していません。オフにできますが、削除はできません。',
     pluginPurpose: ({ plugin }) =>
       `${plugin} が追加しました。プラグインとともになくなります。`,
     userPurpose: ({ kind }) =>
@@ -2237,6 +2252,8 @@ const pl: RegistriesTranslation = {
   },
   detail: {
     builtInPurpose: 'Wbudowany w Happier. Możesz go wyłączyć, ale nie usunąć.',
+    communityPurpose:
+      'To, co publikują inni. Happier tego nie sprawdza. Możesz wyłączyć to źródło, ale nie usunąć.',
     pluginPurpose: ({ plugin }) =>
       `Dodany przez ${plugin}. Znika razem z wtyczką.`,
     userPurpose: ({ kind }) =>
@@ -2497,6 +2514,8 @@ const pt: RegistriesTranslation = {
   detail: {
     builtInPurpose:
       'Integrado ao Happier. Você pode desativá-lo, mas não removê-lo.',
+    communityPurpose:
+      'O que as pessoas publicam. O Happier não verifica. Você pode desativar, mas não remover.',
     pluginPurpose: ({ plugin }) =>
       `Adicionado por ${plugin}. Some junto com o plugin.`,
     userPurpose: ({ kind }) =>
@@ -2799,6 +2818,8 @@ const ru: RegistriesTranslation = {
   },
   detail: {
     builtInPurpose: 'Встроен в Happier. Его можно выключить, но нельзя удалить.',
+    communityPurpose:
+      'То, что публикуют сами люди. Happier это не проверяет. Источник можно выключить, но нельзя удалить.',
     pluginPurpose: ({ plugin }) =>
       `Добавлено: ${plugin}. Исчезнет вместе с плагином.`,
     userPurpose: ({ kind }) =>
@@ -3073,6 +3094,8 @@ const zhHans: RegistriesTranslation = {
   },
   detail: {
     builtInPurpose: 'Happier 内置。可以关闭，但不能移除。',
+    communityPurpose:
+      '由用户自行发布，Happier 不做检查。可以关闭，但不能移除。',
     pluginPurpose: ({ plugin }) =>
       `由 ${plugin} 添加。插件移除后它也会消失。`,
     userPurpose: ({ kind }) =>
@@ -3317,6 +3340,8 @@ const zhHant: RegistriesTranslation = {
   },
   detail: {
     builtInPurpose: 'Happier 內建。可以關閉，但無法移除。',
+    communityPurpose:
+      '由使用者自行發布，Happier 不做檢查。可以關閉，但無法移除。',
     pluginPurpose: ({ plugin }) =>
       `由 ${plugin} 新增。外掛程式移除後它也會消失。`,
     userPurpose: ({ kind }) =>

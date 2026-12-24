@@ -6,6 +6,7 @@ import {
   type RegistryItemSummaryV1,
 } from '@happier-dev/protocol/registries';
 
+import { readHomeCommunityIndexUrl } from '@/registries/homeCommunitySource';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { captureActionAccountTransport } from '@/sync/ops/actions/actionAccountContext';
@@ -36,14 +37,13 @@ export async function readCommunityFollowingListings(
     if (!parsed.success) return { ok: false, code: 'failed' };
     if (!parsed.data.listings.length) return { ok: true, listings: [] };
 
-    const canonicalHomeUrl = home.canonicalServerUrl ?? home.serverUrl;
     const registry = await scopedHomeActionExecutor(scope)('registries.sources.list', {}, {
       surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, signal,
     });
     if (!registry.ok || !transport.accountLifetime.isCurrent()) return { ok: false, code: 'failed' };
     // The registry action validates its output before returning it.
     const { sources } = registry.result as ReturnType<typeof REGISTRY_ACTION_OUTPUT_SCHEMAS_V1['registries.sources.list']['parse']>;
-    const source = findCommunityIndexRegistrySourceV1(sources, home.publicServerUrl ?? canonicalHomeUrl);
+    const source = findCommunityIndexRegistrySourceV1(sources, readHomeCommunityIndexUrl(home));
     if (!source) return { ok: false, code: 'failed' };
 
     return { ok: true, listings: parsed.data.listings.map(listing => ({ ...listing, sourceId: source.id })) };

@@ -3,6 +3,7 @@ import * as undici from 'undici';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { StoredPromptLibraryRecordV1Schema } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { deriveMarketplaceSourceId } from '@happier-dev/protocol/marketplace/marketplaceSourceRegistryV1';
+import { FeaturesResponseSchema } from '@happier-dev/protocol';
 import { MarketplaceIndexSourceSnapshotV1Schema } from '@happier-dev/protocol/marketplace/marketplaceIndexV1';
 import { createPluginCompatibilityProjectionV1 } from '@happier-dev/protocol/plugins/availability/v1';
 import { createMarketplaceNpmDiscoveryProjectionV1 } from '@happier-dev/protocol/marketplace/marketplaceIndexV1';
@@ -82,6 +83,24 @@ describe('Account marketplace sources and exact install seam', () => {
         sourceId: HAPPIER_COMMUNITY_SOURCE_ID, status: { state: 'unreachable' },
       }] });
     });
+  });
+  it("lists this Home's own Community index beside the official one while the Home has it switched on", async () => {
+    accountSources([]);
+    let home: () => undici.Response = () => new undici.Response(null, { status: 503 });
+    vi.mocked(undici.fetch).mockImplementation(async () => home());
+    const read = async (serverUrl: string) => (await runWithServerHttpBaseUrl(serverUrl, () => readCliRegistrySourcesV1()))
+      .flatMap(source => !('packageContent' in source) && source.url.endsWith('/v1/community-index/catalog.json') ? [source.url] : []);
+    const official = await read('https://silent-home.example.test');
+    expect(official).toHaveLength(1);
+    const answer = (enabled: boolean) => () => new undici.Response(JSON.stringify(FeaturesResponseSchema.parse({
+      features: { communityIndex: { enabled } },
+      capabilities: { server: { canonicalServerUrl: 'https://public-home.example.test' } },
+    })));
+    home = answer(false);
+    await expect(read('https://closed-home.example.test')).resolves.toEqual(official);
+    home = answer(true);
+    await expect(read('https://open-home.example.test')).resolves.toEqual([...official,
+      'https://public-home.example.test/v1/community-index/catalog.json']);
   });
   it('uses the available source catalog for listing and exact lookup with an obsolete credential', async () => {
     const home = await createTempDir('happier-marketplace-relogin-');

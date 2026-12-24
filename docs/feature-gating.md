@@ -147,8 +147,12 @@ existing activation operations retain authentication and activation ownership.
 
 The built-in Happier Community catalogue reads the server configured as the
 build's default Account Service. Unconfigured builds use `https://api.happier.dev`.
-A Home's Community Index is a separate catalogue that users can add in Store
-Sources. When the built-in Index is disabled on its server, its source is
+A Home that enables `communityIndex` adds its own Index as a second Store
+source under the Home's name for the Accounts on that Home. It appears beside
+the built-in catalogue and never replaces it. The same catalogue is listed once
+when the Home is itself the default Account Service, or when a person already
+added its address. People can turn the source off, and other Homes can add its
+address in Store Sources. When either Index doesn't answer, its source is
 unavailable and the other Store sources continue to load.
 
 **My listings** uses the same publishing availability decision as **Publish

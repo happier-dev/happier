@@ -29,6 +29,7 @@ import { resolveTeamInvitationPresentation } from '@/components/settings/teams/i
 import { formatPathRelativeToHome } from '@/utils/sessions/formatPathRelativeToHome';
 import { BUILT_IN_REGISTRY_SOURCES_V1 } from '@happier-dev/protocol/registries';
 import { APP_HAPPIER_COMMUNITY_SOURCE } from '@/registries/appRegistrySources';
+import { describeHomeCommunitySource } from '@/registries/homeCommunitySource';
 import { readBuiltinWidgetDescriptorV1 } from '@happier-dev/protocol/widgets';
 import type { ApprovalActionReference } from '@happier-dev/protocol/actions/actionApprovalPresentation';
 import { projectPrivateLabelForRecipientV1, type PrivateLabelReadV1 } from '@happier-dev/protocol/crypto/privateLabelV1';
@@ -1210,7 +1211,9 @@ function resolveApprovalReferenceReading(reference: ApprovalReference | undefine
         const source = registries?.value?.sources.find(row => row.id === reference.id)
             ?? (reference.id === APP_HAPPIER_COMMUNITY_SOURCE.id
                 ? APP_HAPPIER_COMMUNITY_SOURCE : BUILT_IN_REGISTRY_SOURCES_V1.find(row => row.id === reference.id));
-        return { text: source?.title ?? reference.id, named: Boolean(source) };
+        const home = source || !approvalServerId ? null : describeHomeCommunitySource(approvalServerId);
+        const title = source?.title ?? (home?.id === reference.id ? home.title : undefined);
+        return { text: title ?? reference.id, named: title !== undefined };
     }
     if (reference?.kind === 'project') {
         const title = sources.project?.value.label ?? (sources.projectBaseline ? projectBaselineTitle(sources.projectBaseline) : null);

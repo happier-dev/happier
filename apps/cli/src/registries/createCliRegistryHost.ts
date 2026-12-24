@@ -25,7 +25,10 @@ import type { TargetSecretSourcesV1 } from '@/plugins/runtime/lifecycle/contribu
 import { readSavedSecretMaterializerForOperation, SavedSecretOperationAdmissionError } from "@/settings/secrets/savedSecretCatalogRead";
 import { createInvocationSavedSecretOperationContextV1, type SavedSecretOperationContextV1 } from "@/settings/secrets/savedSecretOperationContext";
 import { resolveValueRefPlaintext } from '@/settings/valueRefs/resolveValueRefPlaintext';
-import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { resolveActiveHomeHttpBaseUrl, resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { readServerEnabledBit } from '@happier-dev/protocol/features/serverEnabledBit';
+import { fetchServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
+import { getActiveServerProfile } from '@/server/serverProfiles';
 import type { PluginReloadController } from '@/plugins/runtime/reload/controller';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import type { createCliRegistryPackageContentV1 } from './packageContent';
@@ -33,6 +36,16 @@ import { createAppCatalogReadsV1 } from './appCatalogReads';
 import { selectScmRequesterCustody } from '@/scm/accountScope';
 import type { RpcHandlerContext } from '@/api/rpc/types';
 import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+
+/** The Community index the Home itself offers. A Home that doesn't answer has none, and the other sources stay. */
+async function readHomeCommunitySource(serverHttpBaseUrl: string, signal?: AbortSignal): Promise<RegistrySourceDescriptorV1 | null> {
+  const home = await fetchServerFeaturesSnapshot({ serverUrl: serverHttpBaseUrl, signal }).catch(() => null);
+  if (home?.status !== 'ready' || readServerEnabledBit(home.features, 'communityIndex') !== true) return null;
+  const profile = serverHttpBaseUrl === resolveActiveHomeHttpBaseUrl() ? await getActiveServerProfile({ required: false }) : null;
+  const indexUrl = profile?.homeConnectionDescriptor?.endpoints.find(endpoint => endpoint.kind === 'https')?.url
+    ?? home.features.capabilities.server.canonicalServerUrl ?? serverHttpBaseUrl;
+  return (await loadRegistriesModule()).createHomeCommunitySourceV1({ indexUrl, title: profile?.name ?? new URL(indexUrl).host });
+}
 
 /** One Account snapshot source projection, shared by daemon fetch and later marketplace exact review. */
 export async function readCliRegistrySourcesV1(input:Readonly<{credentials?:StoredCredentials;serverHttpBaseUrl?:string;port?:PromptLibraryStackActionPortV1;signal?:AbortSignal;pluginRuntime?:PluginReloadController}>={}):Promise<readonly RegistrySourceDescriptorV1[]> {
@@ -48,6 +61,8 @@ export async function readCliRegistrySourcesV1(input:Readonly<{credentials?:Stor
     readCredentials:async()=>input.credentials??null,
     resolveBaseUrl:()=>input.serverHttpBaseUrl??resolveServerHttpBaseUrl(),
   }}:undefined);
+  input.signal?.throwIfAborted();input.port?.assertCurrent();
+  const homeCommunitySource=await readHomeCommunitySource(input.serverHttpBaseUrl??resolveServerHttpBaseUrl(),input.signal);
   input.signal?.throwIfAborted();input.port?.assertCurrent();
   const pluginSources=new Map<string,RegistrySourceDescriptorV1>();
   for(const entry of registry.registrySources??[]) {
@@ -75,6 +90,7 @@ export async function readCliRegistrySourcesV1(input:Readonly<{credentials?:Stor
     }
     return listRegistrySourcesV1({ record: read.record.value, pluginSources: [...pluginSources.values()],
       communitySource: createHappierCommunitySourceV1(resolveBuildAccountServiceUrl(configuration.buildDefaultProfile)),
+      homeCommunitySource,
       organizationCatalog: getOrganizationPolicyPluginCatalog(configuration.organizationPolicy),
     });
   } finally { await lease?.release(); }

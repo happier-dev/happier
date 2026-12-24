@@ -438,7 +438,7 @@ function RegistrySourceDetail(
   const managed = source.origin.kind === 'organization';
   const purpose =
     source.origin.kind === 'built_in'
-      ? t('capabilities.registries.detail.builtInPurpose')
+      ? t(index ? 'capabilities.registries.detail.communityPurpose' : 'capabilities.registries.detail.builtInPurpose')
       : managed
       ? t('organizationPolicy.lockedExplanation')
       : source.origin.kind === 'plugin'

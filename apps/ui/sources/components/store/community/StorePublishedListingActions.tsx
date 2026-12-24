@@ -15,6 +15,7 @@ import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { useClipboardWrite } from '@/hooks/ui/useClipboardWrite';
 import { Modal } from '@/modal';
+import { readHomeCommunityIndexUrl, useHomeCommunitySource } from '@/registries/homeCommunitySource';
 import { APP_HAPPIER_COMMUNITY_SOURCE, listAppRegistrySources } from '@/registries/appRegistrySources';
 import type { StorePublishDestination } from '@/sync/api/communityIndex/apiCommunityIndexPublisher';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
@@ -28,7 +29,7 @@ import { openExternalUrl } from '@/utils/url/openExternalUrl';
 function publicationIndexEndpoint(destination: StorePublishDestination): string | undefined {
     if (destination.kind === 'account_service') return destination.endpoint;
     const home = getServerProfileById(destination.scope.serverId);
-    return home?.publicServerUrl ?? home?.canonicalServerUrl ?? home?.serverUrl;
+    return home ? readHomeCommunityIndexUrl(home) : undefined;
 }
 
 type Publication = Readonly<{
@@ -42,11 +43,12 @@ export function usePublishedListingTarget(publication: Publication | null) {
     const { destination, listingKind, slug, version } = publication ?? {};
     const endpoint = destination && publicationIndexEndpoint(destination);
     const website = endpoint !== undefined && communityIndexCatalogUrlV1(endpoint) === APP_HAPPIER_COMMUNITY_SOURCE.url;
+    const homeCommunitySource = useHomeCommunitySource(destination?.scope ?? null, endpoint !== undefined && !website);
     const selectSource = React.useCallback((snapshot: PromptLibraryCatalogValueSnapshot<'registry-sources'>) => {
         if (!endpoint || !snapshot.value || !listingKind) return undefined;
-        const source = findCommunityIndexRegistrySourceV1(listAppRegistrySources({ record: snapshot.value, pluginSources: [] }), endpoint);
+        const source = findCommunityIndexRegistrySourceV1(listAppRegistrySources({ record: snapshot.value, pluginSources: [], homeCommunitySource }), endpoint);
         return source && registrySourceSupportsKindV1(source, listingKind) ? source.id : undefined;
-    }, [endpoint, listingKind]);
+    }, [endpoint, homeCommunitySource, listingKind]);
     const scope = destination?.scope ?? null;
     const sourceId = usePromptLibraryCatalogSelection('registry-sources', selectSource, scope,
         { enabled: endpoint !== undefined && !website, rowOnly: true });
