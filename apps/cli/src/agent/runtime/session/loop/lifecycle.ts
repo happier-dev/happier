@@ -1,3 +1,5 @@
+import type { ActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
+import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import type { SessionLifecycleStateReason } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { applySessionLifecycleExit, writeSessionOwnerRuntimeFacts, type PublishSessionOwnerRuntimeFacts } from '@/agent/runtime/identity/metadata/ownerRuntimeFacts';
 import type { SessionBrokerApplicationFailureEvidence } from '@/providers/broker/sessionBrokerApplicationEvidence';
@@ -381,6 +383,12 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
   // The foreground Runner owns current-generation Composer callbacks through its authenticated
   // daemon bridge. The prompt loop only receives these narrow dispatch operations; it never
   // gains registry or PluginInvocationContext authority of its own.
+  const requestAttributionByInputLocalId = new Map<string, ActionRequestAttributionV1>();
+  const ownAccountId = params.opts.credentials ? readAccountIdFromToken(params.opts.credentials.token) : null;
+  let latestOtherPerson: ActionRequestAttributionV1 | null = null;
+  // Names nobody and no message, so whoever reads it can't settle on a person.
+  const withoutKnownPerson = (attribution: ActionRequestAttributionV1, turnId: string): ActionRequestAttributionV1 =>
+    ({ ...attribution, requestRef: turnId, requester: null, origin: null });
   const runtimeForPromptLoop: PermissionModePromptLoopTurnOperations =
     Object.freeze({
       ...hookRuntimeForCallbacks,
@@ -396,6 +404,11 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
         params.permissionModeState.manualCompaction.setRunning(false);
       },
       sendTurnPrompt: (prompt, meta) => {
+        if (meta?.localId && meta.actionRequestAttributionV1) {
+          const { requester } = meta.actionRequestAttributionV1;
+          if (requester && requester.accountId !== ownAccountId) latestOtherPerson = meta.actionRequestAttributionV1;
+          requestAttributionByInputLocalId.set(meta.localId, meta.actionRequestAttributionV1);
+        }
         const starterDepth = params.session.getWorkDepth?.();
         const turnDepth = preparedTurnFacts?.workDepth;
         return hookRuntimeForCallbacks.sendTurnPrompt(prompt, {
@@ -459,11 +472,15 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
     terminalSourceMessage?: NonNullable<Extract<RuntimeTranscriptProjectionResult, { projected: true }>['terminalSourceMessage']>;
     startSeqExclusive?: number;
     adoptedReadyCapture?: HostReadyCapture;
+    /** The person this turn works for; absent when nobody but the Session's own Account does. */
+    actionRequestAttributionV1?: ActionRequestAttributionV1;
+    hasAcceptedInput?: boolean;
   }>();
   const pendingInputSettlementsByLocalId = new Map<string, Promise<void>>();
   const retireTurnTranscriptState = (turnId: string): void => {
     for (const localId of runtimeTranscriptStateByTurnId.get(turnId)?.userLocalIds ?? []) {
       pendingInputSettlementsByLocalId.delete(localId);
+      requestAttributionByInputLocalId.delete(localId);
     }
     runtimeTranscriptStateByTurnId.delete(turnId);
     if (activeRuntimeTranscriptTurnId === turnId) activeRuntimeTranscriptTurnId = null;
@@ -571,6 +588,7 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
             issue: transcriptPreview === undefined || terminalStatusOverride
               ? mutation.issue : { ...mutation.issue, sanitizedPreview: transcriptPreview },
             terminalSourceMessage: turnState?.terminalSourceMessage,
+            ...(turnState?.actionRequestAttributionV1 ? { actionRequestAttributionV1: turnState.actionRequestAttributionV1 } : {}),
           });
           if (turnState && marker) {
             turnState.terminalSourceMessage = marker;
@@ -916,13 +934,30 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
         state.adoptedReadyCapture = { turnId: message.turnId, snapshotScope: null };
       }
       delete state.failure;
+      // A turn the Agent starts itself has no input; its admission says whom it goes on for.
+      const admission = hookRuntimeForCallbacks.readActiveTurnAdmissionWitness?.();
+      if (admission?.turnId === message.turnId) {
+        if (admission.actionRequestAttributionV1) state.actionRequestAttributionV1 = admission.actionRequestAttributionV1;
+      } else if (!state.hasAcceptedInput && latestOtherPerson) {
+        // Without an admission it may still finish what another person asked for earlier.
+        state.actionRequestAttributionV1 = withoutKnownPerson(latestOtherPerson, message.turnId);
+      }
       const startSeq = params.session.getLastObservedMessageSeq?.();
       if (typeof startSeq === 'number' && Number.isSafeInteger(startSeq) && startSeq >= 0) state.startSeqExclusive = startSeq;
     }
     if (message.kind === 'input-accepted') {
       const event = message;
       const state = readTurnTranscriptState(event.delivery.turnId);
-      for (const localId of event.inputIds) state.userLocalIds.add(localId);
+      for (const localId of event.inputIds) {
+        state.userLocalIds.add(localId);
+        const requester = requestAttributionByInputLocalId.get(localId);
+        const previous = state.actionRequestAttributionV1;
+        const either = requester ?? previous;
+        // A turn several people worked on has no single requester.
+        state.actionRequestAttributionV1 = state.hasAcceptedInput && either && requester?.requester?.accountId !== previous?.requester?.accountId
+          ? withoutKnownPerson(either, event.delivery.turnId) : requester;
+        state.hasAcceptedInput = true;
+      }
     }
     if (message.kind === 'transcript-message-committed'
       && message.role === 'user' && message.turnId) {
@@ -967,6 +1002,7 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
       skillDelivery: params.config.readSkillDelivery?.(),
       usageAccount: params.config.skillUsageAccount,
       event: message,
+      ...(message.kind === 'turn-failed' ? { actionRequestAttributionV1: readTurnTranscriptState(message.turnId).actionRequestAttributionV1 } : {}),
       questionWaitTurnId,
       priorProjection: runtimeTranscriptProjectionSerial,
     });

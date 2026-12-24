@@ -11,6 +11,13 @@ export function createLatestTurnProjectionFixture(sessionId: string, turnId: str
     transcriptAnchors: { userMessageSeqs: inputs.map(input => input.seq) } }] };
 }
 
+/** The row that closes a failed turn, as the Session's process writes it. */
+export function createTurnFailureMarkerFixture(turnId: string, meta: Record<string, unknown> = {}) {
+  return createTurnInputFixture({ id: `${turnId}-failed`, seq: 9, localId: `${turnId}:turn_failed`, messageRole: 'event', content: { t: 'plain', v: {
+    role: 'agent', content: { type: 'acp', provider: 'codex', data: { type: 'turn_failed', id: turnId } },
+    meta: { ...meta, source: 'runtime', runtimeEventKind: 'turn-failed', runtimeTurnId: turnId } } } });
+}
+
 /** The Home's answer when the inputs of a Session's latest turn are read; null for any other request. */
 export function answerLatestTurnInputsRead(url: string, sessionId: string, turnId: string,
   inputs: readonly ReturnType<typeof createTurnInputFixture>[] = [createTurnInputFixture()]) {

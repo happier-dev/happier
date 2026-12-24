@@ -18,7 +18,7 @@ import { installDaemonMachineAdmissionTransport } from '@/daemon/machineAdmissio
 import type { CliActionMachineAdmissionTransport } from '@/session/actions/createCliActionExecutorFromCredentials';
 import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 import type { SessionRuntimeIssueV1, SessionUsageLimitRecoveryV1 } from '@happier-dev/protocol';
-import { answerLatestTurnInputsRead, createTurnInputFixture } from '@/testkit/backends/latestTurnInputs';
+import { answerLatestTurnInputsRead, createTurnFailureMarkerFixture, createTurnInputFixture } from '@/testkit/backends/latestTurnInputs';
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import type { RawSessionRecord } from '@/session/transport/http/sessionsHttp';
 import { continueAccountQualifiedSessionAfterUsageLimitReset, continueSessionAfterUsageLimitReset } from './continueSessionAfterUsageLimitReset';
@@ -83,6 +83,7 @@ function fixture(overrides: Partial<RawSessionRecord> = {}, turnInputs: readonly
     const turnRead = answerLatestTurnInputsRead(url, sessionId, rawSession.latestTurnId!, turnInputs);
     if (turnRead) return turnRead;
     if (url.endsWith('/pending')) return { status: 200, data: { pending: [] } };
+    if (url.includes('/messages/by-local-id/')) throw Object.assign(new Error('Not found'), { isAxiosError: true, response: { status: 404, data: { error: 'Message not found' } } });
     if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: {
       mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
       recipientEnvelopeReadiness: { status: 'unavailable', reason: 'plain_account' },
@@ -414,11 +415,69 @@ describe('continueSessionAfterUsageLimitReset', () => {
 
     it.each([
       ['several people worked on the turn', [storedInput(ownerAccountId), storedInput(guestAccountId, 5)]],
-      ['the turn recorded no input', []],
+      ['nothing says whom the turn worked for', []],
     ] as const)('sends nothing when %s', async (_case, inputs) => {
       expect(await continueSessionAfterUsageLimitReset(fixture({}, inputs))).toEqual({ status: 'suppressed' });
       expect(http.post).not.toHaveBeenCalled();
       expect(admitted).not.toHaveBeenCalled();
+    });
+
+    // A finished background Run, a Workflow step or a turn the Agent starts itself has no person's message.
+    describe('without a person\u2019s message', () => {
+      const requestOf = (requester: Readonly<{ serverId: string; accountId: string }> | null) => ({ requestRef: 'background-run',
+        requester, persona: { serverId: homeId, sessionId }, origin: null });
+      const stoppedWithoutMessage = (meta: Record<string, unknown>, inputs: readonly ReturnType<typeof storedInput>[] = [], stored: Partial<SessionMessageV1> = {},
+        asked?: ReturnType<typeof storedInput>) => {
+        const input = fixture({}, inputs);
+        const read = http.get.getMockImplementation()!;
+        const row = { ...createTurnFailureMarkerFixture('canonical-failed-turn', meta), ...stored };
+        http.get.mockImplementation(async (url: string) => {
+          const message = [row, asked].find(candidate => candidate?.localId && url.endsWith(`/messages/by-local-id/${encodeURIComponent(candidate.localId)}`));
+          return message ? { status: 200, data: { message } } : read(url);
+        });
+        return input;
+      };
+
+      it.each([
+        ['is recorded nowhere else', []],
+        ['is recorded as an event', [storedInput(null, 1, { messageRole: 'event' })]],
+      ] as const)('continues the owner\u2019s work when its start %s', async (_case, inputs) => {
+        expect(await continueSessionAfterUsageLimitReset(stoppedWithoutMessage({}, inputs))).toEqual({ status: 'continued' });
+        expect(http.post).toHaveBeenCalledOnce();
+        expect(admitted).not.toHaveBeenCalled();
+      });
+
+      it('continues a Run of the owner whose first message this computer delivered', async () => {
+        // Home stamps a new Session's first message with the computer that delivered it; the Run names nobody.
+        const asked = storedInput(null, 1, { localId: 'background-run', inputAdmissionReceipt: { v: 1, issuer: 'authenticatedMachine' } });
+        const input = stoppedWithoutMessage({ actionRequestAttributionV1: requestOf(null) }, [], {}, asked);
+        expect(await continueSessionAfterUsageLimitReset(input)).toEqual({ status: 'continued' });
+        expect(http.post).toHaveBeenCalledOnce();
+      });
+
+      it('continues another person\u2019s work in their name', async () => {
+        const actionRequestAttributionV1 = requestOf({ serverId: homeId, accountId: guestAccountId });
+        expect(await continueSessionAfterUsageLimitReset(stoppedWithoutMessage({ actionRequestAttributionV1 }))).toEqual({ status: 'continued' });
+        expect(http.post).not.toHaveBeenCalled();
+        const meta = (admitted.mock.calls[0]![0].content as { v: { meta: Record<string, unknown> } }).v.meta;
+        expect(readSessionInputRequest(meta, 'stored')).toMatchObject({ actionRequestAttributionV1 });
+      });
+
+      it.each([
+        ['closing row', [], storedInput(guestAccountId)],
+        ['starting event', [storedInput(guestAccountId, 1, { messageRole: 'event' })], {}],
+      ] as const)('doesn\u2019t take a %s another person sent for the Session\u2019s own', async (_case, inputs, { inputAdmissionReceipt }: Partial<SessionMessageV1>) => {
+        expect(await continueSessionAfterUsageLimitReset(stoppedWithoutMessage({}, inputs, inputAdmissionReceipt ? { inputAdmissionReceipt } : {})))
+          .toEqual({ status: 'suppressed' });
+        expect(http.post).not.toHaveBeenCalled();
+      });
+
+      it('sends nothing when the person it worked for isn\u2019t known', async () => {
+        const input = stoppedWithoutMessage({ actionRequestAttributionV1: requestOf(null) });
+        expect(await continueSessionAfterUsageLimitReset(input)).toEqual({ status: 'suppressed' });
+        expect(http.post).not.toHaveBeenCalled();
+        expect(admitted).not.toHaveBeenCalled();
+      });
     });
   });
 

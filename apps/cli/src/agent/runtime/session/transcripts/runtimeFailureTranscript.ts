@@ -1,4 +1,5 @@
 import type { AgentSessionRuntimeEvent, SessionRuntimeIssueV1 } from '@happier-dev/protocol';
+import type { ActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { readSessionRuntimeIssueNativeAuthAgentId } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { projectRuntimeIssueForServer } from '@/api/session/client/transport/mutations/projectRuntimeIssueForServer';
 import type { ACPProvider } from '@/api/session/sessionMessageTypes';
@@ -45,6 +46,7 @@ export function createRuntimeFailureTranscriptProjector(params: Readonly<{
 }>): (event: RuntimeFailureProjectionEvent, projection?: Readonly<{
   terminalSourceMessage?: FailureMarkerReceipt;
   issue: SessionRuntimeIssueV1;
+  actionRequestAttributionV1?: ActionRequestAttributionV1;
 }>) => Promise<FailureMarkerReceipt | null> | null {
   const projectedDiagnostics = new Set<string>();
   const projectedLifecycleMarkers = new Map<string, FailureMarkerReceipt>();
@@ -101,6 +103,7 @@ export function createRuntimeFailureTranscriptProjector(params: Readonly<{
         if (previous) return previous;
         const receipt = projection?.terminalSourceMessage ?? await commitRuntimeTurnFailureMarker({
           session: params.session, provider: params.provider, event, meta,
+          ...(projection?.actionRequestAttributionV1 ? { actionRequestAttributionV1: projection.actionRequestAttributionV1 } : {}),
           provenance: { kind: 'non_dependent', source: 'background' },
         });
         projectedLifecycleMarkers.set(event.turnId, receipt);

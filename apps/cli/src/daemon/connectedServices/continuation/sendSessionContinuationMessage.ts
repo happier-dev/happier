@@ -1,7 +1,9 @@
-import { deriveSessionInputActionRequestAttributionV1, type ActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
+import { buildRuntimeTurnFailureMarkerLocalId } from '@happier-dev/agent-session-host/projectRuntimeTranscriptEvent';
+import { ActionRequestAttributionV1Schema, deriveSessionInputActionRequestAttributionV1, type ActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { buildTrustedHostSessionInputAdmissionV1, readSessionInputAuthority } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { deriveSessionMessageAuthorAccountIdV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageAccountActorV1';
 import { SessionMessageV1Schema, type SessionMessageV1 } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
+import type { SessionTurnsProjectionV1, SessionTurnV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
 
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { listPendingQueueV2DeliveryStatusesFromServer } from '@/api/session/pendingQueueV2Transport';
@@ -18,6 +20,10 @@ import { openSessionMessageContent } from '@/session/transport/encryption/sessio
 import { fetchSessionTurnsProjection } from '@/session/transport/http/sessionsHttp';
 import { logger } from '@/ui/logger';
 
+function readRecordProperty(value: unknown, key: string): unknown {
+  return value && typeof value === 'object' ? (value as Readonly<Record<string, unknown>>)[key] : undefined;
+}
+
 type SendParams = Parameters<typeof sendSessionMessage>[0];
 
 type ContinuedTurnRequester =
@@ -26,11 +32,10 @@ type ContinuedTurnRequester =
   | Readonly<{ kind: 'other'; accountId: string; attribution: ActionRequestAttributionV1 }>
   | Readonly<{ kind: 'unknown' }>;
 
+type LatestTurn = Readonly<{ projection: SessionTurnsProjectionV1; turn: SessionTurnV1 }>;
+
 /** The inputs the Session's latest turn worked on, as its Home recorded them. */
-async function readLatestTurnInputs(token: string, sessionId: string): Promise<SessionMessageV1[]> {
-  const projection = await fetchSessionTurnsProjection({ token, sessionId });
-  const turn = projection?.turns.find(candidate => candidate.turnId === projection.latestTurnId);
-  if (!projection || !turn) return [];
+async function readLatestTurnInputs(token: string, sessionId: string, { projection, turn }: LatestTurn): Promise<SessionMessageV1[]> {
   const { startUserMessageSeq, userMessageSeqs } = turn.transcriptAnchors ?? {};
   const seqs = [...new Set([...(startUserMessageSeq === undefined ? [] : [startUserMessageSeq]), ...(userMessageSeqs ?? [])])];
   // A turn records its inputs when it ends; until then its Home names the one it runs for.
@@ -46,9 +51,51 @@ async function readLatestTurnInputs(token: string, sessionId: string): Promise<S
   }));
 }
 
+/**
+ * Whom a failed turn without a person's message worked for: a background Run, a Workflow step or a turn the
+ * Agent started. The Session's process says it on the row that closes the turn; no name there is its own Account.
+ */
+async function readFailedTurnRequester(credentials: StoredCredentials, sessionId: string, turn: SessionTurnV1,
+  ownAccountId: string | null, readRequester: (input: SessionMessageV1) => Promise<ContinuedTurnRequester>): Promise<ContinuedTurnRequester> {
+  const { token } = credentials;
+  const { turnId, agentTurnId } = turn;
+  const readRow = async (localId: string): Promise<SessionMessageV1 | null> => {
+    const lookup = await findTranscriptEncryptedMessageByLocalIdV2({ token, serverUrl: resolveServerHttpBaseUrl(), sessionId, localId });
+    if (lookup.type === 'not_found') return null;
+    if (lookup.type !== 'found') throw new Error('continued_turn_failure_unavailable');
+    return SessionMessageV1Schema.parse(lookup.message);
+  };
+  for (const localId of new Set([buildRuntimeTurnFailureMarkerLocalId({ turnId, ...(agentTurnId ? { agentTurnId } : {}) }),
+    buildRuntimeTurnFailureMarkerLocalId({ turnId })])) {
+    const row = await readRow(localId);
+    if (!row) continue;
+    // Home keeps a receipt on every row a collaborator sent; the process's own row has none.
+    if (row.inputAdmissionReceipt) return { kind: 'unknown' };
+    const session = await resolveSessionTransportContext({ reason: 'session-control', credentials, idOrPrefix: sessionId, exact: true });
+    if (!session.ok) return { kind: 'unknown' };
+    const meta = readRecordProperty(openSessionMessageContent({ ...session, content: row.content }), 'meta');
+    if (readRecordProperty(meta, 'runtimeTurnId') !== turnId) continue;
+    const named = readRecordProperty(meta, 'actionRequestAttributionV1');
+    if (named === undefined) return { kind: 'owner' };
+    const attribution = ActionRequestAttributionV1Schema.safeParse(named).data;
+    const accountId = attribution?.requester?.accountId;
+    if (!attribution) return { kind: 'unknown' };
+    if (!accountId) {
+      // The message that asked for it answers, as it does for a turn it started itself.
+      const asked = attribution.persona.sessionId === sessionId ? await readRow(attribution.requestRef) : null;
+      return asked ? await readRequester(asked) : { kind: 'unknown' };
+    }
+    return accountId === ownAccountId ? { kind: 'owner' } : { kind: 'other', accountId, attribution };
+  }
+  return { kind: 'unknown' };
+}
+
 async function readContinuedTurnRequester(credentials: StoredCredentials, sessionId: string): Promise<ContinuedTurnRequester> {
   const { token } = credentials;
   const ownAccountId = readAccountIdFromToken(token);
+  const projection = await fetchSessionTurnsProjection({ token, sessionId });
+  const turn = projection?.turns.find(candidate => candidate.turnId === projection.latestTurnId);
+  if (!projection || !turn) return { kind: 'unknown' };
   const readRequester = async (input: SessionMessageV1): Promise<ContinuedTurnRequester> => {
     const { messageRole, inputAdmissionReceipt } = input;
     if (messageRole !== 'user') return { kind: 'unknown' };
@@ -56,21 +103,23 @@ async function readContinuedTurnRequester(credentials: StoredCredentials, sessio
     if (!inputAdmissionReceipt || (authorAccountId && authorAccountId === ownAccountId)) return { kind: 'owner' };
     const session = await resolveSessionTransportContext({ reason: 'session-control', credentials, idOrPrefix: sessionId, exact: true });
     if (!session.ok) return { kind: 'unknown' };
-    const body = openSessionMessageContent({ ...session, content: input.content });
     const serverId = authorAccountId ? readServerIdentityIdFromFeaturesSnapshot(await fetchServerFeaturesSnapshot({
       serverUrl: resolveServerHttpBaseUrl(), token })) : null;
     if (serverId === undefined) throw new Error('continued_turn_home_identity_unavailable');
     const persona = serverId ? { serverId, sessionId } : null;
     const attribution = deriveSessionInputActionRequestAttributionV1({ requestRef: input.localId ?? null, persona, messageRole,
       inputAdmissionReceipt, inputAuthority: readSessionInputAuthority(
-        body && typeof body === 'object' && 'meta' in body ? body.meta : undefined, 'stored'),
+        readRecordProperty(openSessionMessageContent({ ...session, content: input.content }), 'meta'), 'stored'),
       origin: persona ? { kind: 'session', session: persona, messageId: input.id } : null });
     const accountId = attribution?.requester?.accountId;
     if (attribution && accountId && accountId !== ownAccountId) return { kind: 'other', accountId, attribution };
     // Home named another author that this computer could not qualify.
     return authorAccountId ? { kind: 'unknown' } : { kind: 'owner' };
   };
-  const [first, ...others] = await Promise.all((await readLatestTurnInputs(token, sessionId)).map(readRequester));
+  // A finished Run or a Workflow step starts its turn as an event, not as anybody's message.
+  const messages = (await readLatestTurnInputs(token, sessionId, { projection, turn })).filter(input => input.messageRole !== 'event' || input.inputAdmissionReceipt);
+  if (messages.length === 0) return await readFailedTurnRequester(credentials, sessionId, turn, ownAccountId, readRequester);
+  const [first, ...others] = await Promise.all(messages.map(readRequester));
   const samePerson = (other: ContinuedTurnRequester) => other.kind === first?.kind
     && (other.kind !== 'other' || first.kind !== 'other' || other.accountId === first.accountId);
   // A turn several people worked on has no single requester.

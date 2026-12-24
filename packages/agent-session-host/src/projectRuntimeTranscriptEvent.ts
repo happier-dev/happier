@@ -1,3 +1,4 @@
+import type { ActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { createHash } from 'node:crypto';
 
 import type { RuntimeTranscriptProjectionResult } from './runtimeTranscriptProjectionResult.js';
@@ -220,21 +221,28 @@ function commitRuntimeTurnCancellation(
   }));
 }
 
+export function buildRuntimeTurnFailureMarkerLocalId(turn: Readonly<{ turnId: string; agentTurnId?: string }>): string {
+  return `${turn.agentTurnId ?? turn.turnId}:turn_failed`;
+}
+
 /** The one typed failed-turn marker writer for native output and host failures. */
 export async function commitRuntimeTurnFailureMarker(params: Readonly<{
   session: RuntimeTranscriptProjectionSession;
   provider: ACPProvider;
   event: Pick<Extract<AgentSessionRuntimeEvent, { kind: 'turn-failed' }>, 'turnId' | 'agentTurnId' | 'emittedAtMs'>;
   meta?: Record<string, unknown>;
+  /** The person the turn worked for; absent when nobody but the Session's own Account did. */
+  actionRequestAttributionV1?: ActionRequestAttributionV1;
   provenance?: SessionTranscriptObservationProvenanceV1;
   admission?: CommittedTranscriptAdmission;
 }>) {
   const markerId = params.event.agentTurnId ?? params.event.turnId;
-  const localId = `${markerId}:turn_failed`;
+  const localId = buildRuntimeTurnFailureMarkerLocalId(params.event);
   const result = await commitRequiredRuntimeTranscriptMessage({
     session: params.session, provider: params.provider,
     body: { type: 'turn_failed', id: markerId }, localId,
-    meta: { ...params.meta, source: 'runtime', runtimeEventKind: 'turn-failed', runtimeTurnId: params.event.turnId },
+    meta: { ...params.meta, source: 'runtime', runtimeEventKind: 'turn-failed', runtimeTurnId: params.event.turnId,
+      ...(params.actionRequestAttributionV1 ? { actionRequestAttributionV1: params.actionRequestAttributionV1 } : {}) },
     createdAt: params.event.emittedAtMs, updatedAt: params.event.emittedAtMs,
     provenance: params.provenance ?? { kind: 'non_dependent', source: 'external' },
     eventKind: 'turn-failed',
@@ -505,6 +513,8 @@ export function projectRuntimeTranscriptEvent(params: Readonly<{
   publishTurnChangeSet?: (publication: RuntimeTurnChangeSetPublication) => Promise<void>;
   readTurnDiffBudget?: Parameters<typeof emitCanonicalTurnDiffTool>[0]['readTurnDiffBudget'];
   onTurnChangeFacts?: RuntimeTurnChangeSetPublication['onTurnChangeFacts'];
+  /** The person the event's turn works for, for the row that closes a failed turn. */
+  actionRequestAttributionV1?: ActionRequestAttributionV1;
   toolNormalizationSource?: ToolNormalizationSourceV3;
   /** Host-owned yield witness captured before asynchronous transcript projection. */
   questionWaitTurnId?: string | null;
@@ -1016,6 +1026,7 @@ async function projectRuntimeTranscriptEventContent(
     if (params.provider && params.session.requiresDurableTurnCompletionMarker === true) {
       const marker = await commitRuntimeTurnFailureMarker({
         session: params.session, provider: params.provider, event,
+        ...(params.actionRequestAttributionV1 ? { actionRequestAttributionV1: params.actionRequestAttributionV1 } : {}),
         ...(params.admission === undefined ? {} : { admission: params.admission }),
       });
       return { projected: true, kind: event.kind, terminalSourceMessage: marker };
