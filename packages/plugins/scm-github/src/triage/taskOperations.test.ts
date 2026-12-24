@@ -147,37 +147,32 @@ describe('registered GitHub task writes at the provider HTTP boundary', () => {
       expect(await plugin.invokeAction('triage/list-github-creation-places', { v: 1, instance, scopeId: route })).toEqual(expected);
       expect(await plugin.invokeAction('triage/list-github-creation-places', { v: 1, instance, query: route })).toEqual(expected);
       const name = route.split('/')[1]!;
-      expect(await plugin.invokeAction('triage/list-github-creation-places', { v: 1, instance, query: name })).toEqual(expected);
-      const ambiguous = { ...instance, configuration: { v: 1, token: JSON.stringify({ v: 1,
-        selection: { kind: 'selected', unitIds: [route, `another-owner/${name}`] } }) } };
-      expect(await plugin.invokeAction('triage/list-github-creation-places', { v: 1, instance: ambiguous, query: name }))
-        .toMatchObject({ kind: 'failed', failure: { code: 'github_not_found' } });
+      expect(await plugin.invokeAction('triage/list-github-creation-places', { v: 1, instance, query: name }))
+        .toEqual({ ...expected, places: [{ ...place, childScopeId: route }] });
     } finally { await plugin.dispose(); }
   });
 
-  it.each([200, 404])('preserves the directory for an inferred repository (exact HTTP %s)', async exactStatus => {
-    const alternative = 'another-owner/example-app';
+  it('offers a selected connection its own repositories, and GitHub’s directory only to say why another one is no place', async () => {
     const transport = createStubGithubTransport({ respond: (request) => {
       const url = new URL(request.url);
-      const repository = { ...GITHUB_REPOSITORY_RESPONSE, full_name: route, has_issues: true };
-      if (url.pathname === `/repos/${route}`) return { status: exactStatus, body: repository };
-      if (url.pathname !== '/search/repositories') return undefined;
-      if (url.searchParams.get('page') === '2') {
-        return { status: 200, body: { total_count: 2, items: [{ ...repository, full_name: alternative, id: repository.id + 1 }] } };
-      }
-      url.searchParams.set('page', '2');
-      return { status: 200, body: { total_count: 2, items: [repository] }, headers: { link: `<${url}>; rel="next"` } };
+      if (url.pathname !== '/user/repos' && url.pathname !== '/search/repositories') return undefined;
+      const elsewhere = { ...GITHUB_REPOSITORY_RESPONSE, full_name: 'another-owner/elsewhere', has_issues: true };
+      return { status: 200, body: url.pathname === '/user/repos' ? [elsewhere] : { total_count: 1, items: [elsewhere] } };
     } });
     const plugin = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate, activateAccount }, services: {
       http: transport.context.services.http, connectedAccounts: transport.context.services.connectedAccounts,
     } });
     try {
-      const read = { v: 1, instance, query: 'example-app' };
-      const first = await plugin.invokeAction('triage/list-github-creation-places', read);
-      expect(first).toMatchObject({ kind: 'page', status: 'partial', places: [{ id: route }], nextCursor: { v: 1 } });
-      const { nextCursor } = first as { nextCursor: { v: number; token: string } };
-      expect(await plugin.invokeAction('triage/list-github-creation-places', { ...read, cursor: nextCursor }))
-        .toMatchObject({ kind: 'page', places: [{ id: alternative, refusal: { reason: 'github_repository_not_included' } }] });
+      const two = { ...instance, configuration: { v: 1, token: JSON.stringify({ v: 1,
+        selection: { kind: 'selected', unitIds: [route, 'octo-org/other-app'] } }) } };
+      const ids = async (query?: string) => {
+        const page = await plugin.invokeAction('triage/list-github-creation-places', { v: 1, instance: two, ...(query === undefined ? {} : { query }) });
+        return (page as { places: { id: string; refusal?: { reason: string } }[] }).places.map(({ id, refusal }) => [id, refusal?.reason]);
+      };
+      expect(await ids()).toEqual([[route, undefined], ['octo-org/other-app', undefined]]);
+      expect(await ids('Other')).toEqual([['octo-org/other-app', undefined]]);
+      expect(transport.requests).toHaveLength(0);
+      expect(await ids('elsewhere')).toEqual([['another-owner/elsewhere', 'github_repository_not_included']]);
     } finally { await plugin.dispose(); }
   });
 

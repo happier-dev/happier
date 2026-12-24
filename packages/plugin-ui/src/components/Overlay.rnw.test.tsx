@@ -266,6 +266,26 @@ describe('controlled overlay presentation', () => {
       methods.forEach((key, index) => { const descriptor = previous[index]; if (descriptor) Object.defineProperty(HTMLDialogElement.prototype, key, descriptor); else Reflect.deleteProperty(HTMLDialogElement.prototype, key); });
     }
   });
+  it('keeps the search field a person is typing in while its rows shrink below the length that showed it', async () => {
+    const all = Array.from({ length: 12 }, (_, index) => ({ id: `row-${index}`, label: `Row ${index}` }));
+    function Finder() {
+      const [query, setQuery] = useState('');
+      // The rows are read again for each query, so a first letter can leave none.
+      return <Menu open onOpenChange={() => undefined} trigger="Where" triggerAccessibilityLabel="Where"
+        items={query === '' ? all : []} search={{ value: query, onValueChange: setQuery, when: 'long' }} onSelect={() => undefined} />;
+    }
+    const mount = mountWithPresentationHost(<Finder />, ({ open, content }) => open ? <div>{content}</div> : null);
+    const field = mount.container.querySelector<HTMLInputElement>('input')!;
+    await act(async () => {
+      field.focus();
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, 'f');
+      field.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(mount.container.querySelector('input')).toBe(field);
+    expect(document.activeElement).toBe(field);
+    mount.unmount();
+  });
+
   it('keeps an icon menu trigger visibly focused for keyboard users', async () => {
     const context = createSurfaceContext({ contrast: 'high' });
     const mount = mountThroughReactNativeWeb(

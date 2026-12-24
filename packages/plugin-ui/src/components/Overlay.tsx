@@ -1053,7 +1053,8 @@ function MenuPresentation({
     : popover.placement;
   const triggerMode: OverlayTriggerMode = kind === 'context' ? 'context' : 'toggle';
   const rowCount = ungroupedItems.length + groups.reduce((count, group) => count + group.items.length, 0);
-  const search = requestedSearch?.when === 'long' && rowCount <= COLLECTION_ADD_MENU_SEARCH_THRESHOLD ? undefined : requestedSearch;
+  // A query in progress keeps its field, however few rows it leaves: unmounting it would swallow the next keystrokes.
+  const search = requestedSearch?.when === 'long' && requestedSearch.value === '' && rowCount <= COLLECTION_ADD_MENU_SEARCH_THRESHOLD ? undefined : requestedSearch;
 
   return (
     <><PopoverPresentation
