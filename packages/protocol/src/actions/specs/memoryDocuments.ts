@@ -6,8 +6,9 @@ import { actionInputServerId } from './definition.js';
 
 function memoryInputServerId(input: z.output<(typeof inputs)[keyof typeof inputs]>) {
   return 'ref' in input ? input.ref.serverId
-    : 'sessionRef' in input ? input.sessionRef.serverId
-      : 'scope' in input ? input.scope === 'project' ? input.projectRef.serverId : undefined : input.serverId;
+    : 'sessionRef' in input && input.sessionRef ? input.sessionRef.serverId
+      : 'scope' in input ? input.scope === 'project' ? input.projectRef.serverId : undefined
+        : 'serverId' in input ? input.serverId : undefined;
 }
 
 const common = {
@@ -35,7 +36,7 @@ export const MEMORY_DOCUMENT_ACTION_SPECS_V1: readonly MemoryDocumentActionSpec[
     inputSchema: inputs['memory.decision.save'], outputSchema: outputs['memory.decision.save'],
     invocationServerIdForInput: actionInputServerId(inputs['memory.decision.save'], memoryInputServerId) },
   { ...common, id: 'memory.remember', approval: {result: 'optional',flow: 'deferred'}, title: 'Remember a fact', safety: 'danger', sideEffectClass: 'write', changesAccount: false,
-    description: 'Remember sanitized text in the index or an optional topic. Related active facts return memory_duplicate_choice_required before writing or requesting approval. Resubmit the exact reviewed target and revision with an explicit duplicateChoice: update or replace the selected fact with archived history, or keep_both. Target a reviewed document, a Session, or an explicit Account or qualified Project scope without a Session. A missing scope document is created and attached lazily. A Bot defaults to its own memory; an ordinary Session uses Project memory when present, else Account memory. Private writes are allowed; shared writes ask first and retain the reviewed document and revision without rebasing.',
+    description: 'Remember sanitized text in the index or an optional topic. Related active facts return memory_duplicate_choice_required before writing or requesting approval. Resubmit the exact reviewed target and revision with an explicit duplicateChoice: update or replace the selected fact with archived history, or keep_both. With only text, it is saved in the memory of the calling Session. Otherwise target a reviewed document, a Session, or an explicit Account or qualified Project scope. A missing scope document is created and attached lazily. A Bot defaults to its own memory; an ordinary Session uses Project memory when present, else Account memory. Private writes are allowed; shared writes ask first and retain the reviewed document and revision without rebasing.',
     inputHints: { ...common.inputHints, description: 'Save a fact to memory. If similar facts already exist, choose how to keep or combine them.', },
     bindings: { mcpToolName: 'memory_remember', voiceClientToolName: 'memoryRemember' },
     cli: { acceptsServerId: true, commands: [{ path: ['memory', 'remember'], visibility: 'canonical' }] },

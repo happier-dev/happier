@@ -55,6 +55,8 @@ export type MemoryWriteAdmissionV1 = Readonly<{
   safety: 'safe' | 'danger'; target: MemoryDocMutationTargetV1 | null;
   audienceDigest: string;
   read?: MemoryDocMutationReadV1;
+  /** The Session whose memory this write uses, named by the request or the calling one. */
+  sessionRef?: Readonly<{ serverId: string; sessionId: string }>;
   createScope?: 'bot' | 'account' | 'project'; attachAccountMemory?: MemoryAccountContextV1['attachAccountMemory'];
   attachMemory?: MemoryScopeContextV1['attachMemory'];
   duplicateReview?: MemoryDuplicateChoiceRequiredV1;
@@ -63,7 +65,7 @@ export type MemoryWriteAdmissionV1 = Readonly<{
 export function bindMemoryWriteApprovalInputV1(actionId: string, input: unknown, admission: MemoryWriteAdmissionV1): unknown {
   if (actionId !== 'memory.remember' && actionId !== 'memory.decision.save') return input;
   const request = (actionId === 'memory.decision.save' ? MemoryDecisionSaveInputV1Schema : MemoryRememberInputV1Schema).parse(input);
-  return { ...request, reviewedAudienceDigest: admission.audienceDigest,
+  return { ...request, ...(admission.sessionRef ? { sessionRef: admission.sessionRef } : {}), reviewedAudienceDigest: admission.audienceDigest,
     ...('ref' in request ? {} : { reviewedTarget: admission.target }) };
 }
 function refuse(code: string): never { throw new MemoryDocFailureV1(code); }
@@ -131,6 +133,7 @@ export async function readMemoryWriteAdmissionV1(port: MemoryLibraryActionPortV1
   let target: MemoryDocMutationTargetV1;
   let currentRead: MemoryDocMutationReadV1 | undefined;
   let scopeSafety: 'safe' | 'danger' = 'safe';
+  let sessionRef: MemoryWriteAdmissionV1['sessionRef'];
   if ('scope' in request) {
     if (request.scope === 'project') assertMemoryHomeV1(port, request.projectRef.serverId);
     if (!port.readScopeContext) refuse('memory_target_unavailable');
@@ -152,10 +155,12 @@ export async function readMemoryWriteAdmissionV1(port: MemoryLibraryActionPortV1
       currentRead = await readMemoryDocVersionInLibrary({ store, artifactId: attached.ref.artifactId, signal: context.signal });
       target = { ref: { ...attached.ref, kind: 'doc' }, expectedRevision: currentRead.artifact.revision };
     }
-  } else if ('sessionRef' in request) {
-    assertMemoryHomeV1(port, request.sessionRef.serverId);
+  } else if (!('ref' in request)) {
+    sessionRef = request.sessionRef
+      ?? (context.defaultSessionId ? { serverId: port.serverId, sessionId: context.defaultSessionId } : refuse('session_not_selected'));
+    assertMemoryHomeV1(port, sessionRef.serverId);
     if (!port.readSession) refuse('session_target_unavailable');
-    const snapshot = await port.readSession(request.sessionRef, context);
+    const snapshot = await port.readSession(sessionRef, context);
     // Runtime metadata advances independently of the memory choice and target.
     // Re-read those below; the reviewed document revision remains the write CAS.
     if (!readSessionMemoryEnabledV1(snapshot.metadata)) refuse('action_disabled');
@@ -171,7 +176,7 @@ export async function readMemoryWriteAdmissionV1(port: MemoryLibraryActionPortV1
       selectedRef = selectMemoryTargetV1({ isBot: true, botRef: attached ? { ...attached.ref, kind: 'doc' } : null }).ref;
       if (!selectedRef) {
         if (request.reviewedTarget != null) refuse('approval_stale');
-        return { safety: 'safe', target: null, audienceDigest: bindAudience({ scopeSafety: 'safe' }), createScope: 'bot' };
+        return { safety: 'safe', target: null, audienceDigest: bindAudience({ scopeSafety: 'safe' }), createScope: 'bot', sessionRef };
       }
     } else {
       if (!port.readInheritedContext || !port.readArtifactHeaders) refuse('memory_target_unavailable');
@@ -187,7 +192,7 @@ export async function readMemoryWriteAdmissionV1(port: MemoryLibraryActionPortV1
         if (!selection.ref) {
           if (request.reviewedTarget != null) refuse('approval_stale');
           return { safety: 'safe', target: null, audienceDigest: bindAudience({ scopeSafety: 'safe' }),
-            createScope: 'account', attachAccountMemory: account.attachAccountMemory };
+            createScope: 'account', attachAccountMemory: account.attachAccountMemory, sessionRef };
         }
       }
       selectedRef = selection.ref;
@@ -218,7 +223,8 @@ export async function readMemoryWriteAdmissionV1(port: MemoryLibraryActionPortV1
   const duplicateReview = text !== undefined ? reviewMemoryFactWriteV1({ body: read.body, target, text,
     nowMs: (port.nowMs ?? Date.now)(), duplicateChoice: 'duplicateChoice' in request ? request.duplicateChoice : undefined,
     excludeFactId: 'text' in request && 'factId' in request && typeof request.factId === 'string' ? request.factId : undefined }) : null;
-  return { target, read, audienceDigest, safety: scopeSafety === 'danger' || shared ? 'danger' : 'safe', ...(duplicateReview ? { duplicateReview } : {}) };
+  return { target, read, audienceDigest, safety: scopeSafety === 'danger' || shared ? 'danger' : 'safe',
+    ...(sessionRef ? { sessionRef } : {}), ...(duplicateReview ? { duplicateReview } : {}) };
 }
 
 /**
@@ -264,7 +270,7 @@ export async function executeMemoryWriteV1(args: Readonly<{
       const creationSource = !decisionRequest && context.actionRequestId
         ? JSON.stringify(['happier:memory-remember-create:v1', context.actionRequestId, admission.createScope,
           'projectRef' in request ? request.projectRef.projectKey
-            : admission.createScope === 'bot' && 'sessionRef' in request ? request.sessionRef.sessionId : null])
+            : admission.createScope === 'bot' ? admission.sessionRef?.sessionId : null])
         : undefined;
       const created = await createMemoryDocInLibrary({ store, creationSource, request: {
         title: admission.createScope === 'bot' ? 'Bot memory' : admission.createScope === 'project' ? 'Project memory' : 'Account memory', text: request.text,
@@ -281,10 +287,10 @@ export async function executeMemoryWriteV1(args: Readonly<{
         } else if (admission.createScope === 'account') {
           if (await admission.attachAccountMemory!(ref)) attachment = 'attached';
         } else {
-          if (!('sessionRef' in request)) refuse('memory_target_unavailable');
+          if (!admission.sessionRef) refuse('memory_target_unavailable');
           const result = await args.sessionStateFieldSet!({ actionId: 'session.context.update', context,
-            sessionId: request.sessionRef.sessionId, serverId: request.sessionRef.serverId, fieldId: 'intent.context',
-            expectedMetadataRevision: request.expectedMetadataRevision,
+            sessionId: admission.sessionRef.sessionId, serverId: admission.sessionRef.serverId, fieldId: 'intent.context',
+            expectedMetadataRevision: 'expectedMetadataRevision' in request ? request.expectedMetadataRevision : undefined,
             value: { kind: 'attach', entry: { id: 'session.memory', ref, enabled: true, placement: 'system_append' } } });
           if (result && typeof result === 'object' && 'ok' in result && result.ok === true) attachment = 'attached';
           else if (result && typeof result === 'object' && 'errorCode' in result) {

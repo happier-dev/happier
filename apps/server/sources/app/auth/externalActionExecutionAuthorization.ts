@@ -2079,6 +2079,15 @@ function isMemoryExposureReadEffect(rootActionId: string, effectActionId: string
         && effectActionId === 'artifact.access.grants.list';
 }
 
+/** The first fact a Bot's Agent keeps attaches the new memory document to the Session that keeps it, and to no other. */
+function isMemoryAttachmentEffect(binding: ExternalActionExecutionAuthorizationBindingV1, effectActionId: string,
+    target: ExternalActionTargetV1): boolean {
+    const caller = binding.sessionActionOrigin?.caller;
+    return (binding.actionId === 'memory.remember' || binding.actionId === 'memory.decision.save')
+        && effectActionId === 'session.context.update' && target.kind === 'session'
+        && caller?.kind === 'session' && caller.sessionId === target.sessionId;
+}
+
 /** Native storage phases use their existing closed admission contract. */
 function deploymentNativeAdmissionInputSchema(actionId: string) {
     if (actionId === 'deployments.deploy') return DeploymentDeployStorageInputV1Schema;
@@ -2429,6 +2438,7 @@ async function readSignedChildPurpose(binding: ExternalActionExecutionAuthorizat
         workflowDiscussion: isWorkflowDiscussionPreparationEffect(binding.actionId, effectActionId),
         workflowDeploymentRead: isWorkflowDeploymentApprovalScopeReadEffect(binding, effectActionId),
         memory: isMemoryExposureReadEffect(binding.actionId, effectActionId),
+        memoryAttachment: isMemoryAttachmentEffect(binding, effectActionId, target),
         environmentInventory: isRequesterEnvironmentInventoryEffect(binding, effectActionId),
         personalUsage: isPersonalUsageReadEffect(binding, effectActionId),
         coachMcp: effectActionId === MCP_RULES_SET_ACTION_ID_V1
@@ -2487,7 +2497,7 @@ async function readSignedChildPurpose(binding: ExternalActionExecutionAuthorizat
                 || !('authentication' in binding) && binding.actionId === 'approval.request.create'
                 || Object.values(sibling).some(Boolean) || crossesEffectFamily || templateDeployEffect));
     const usesRootCredential = klipyMediaPurpose === true || managedProvisionerCatalog || managedExecWake !== undefined || deploymentReferenceServices || databaseReadAccessBindings || telemetryFunnelEnvironmentUpdate || Boolean(rolloutRecoveryScope) || sibling.docDecision || templateDeployEffect || sibling.deploymentRead || sibling.projectSessionDefaults || movePreparationEffect
-        || reviewedSetupRead || sibling.registryRead || sibling.secondOpinion || sibling.memory || reviewedManagedAcquirePurpose || sibling.machineSetupPlanRead
+        || reviewedSetupRead || sibling.registryRead || sibling.secondOpinion || sibling.memory || sibling.memoryAttachment || reviewedManagedAcquirePurpose || sibling.machineSetupPlanRead
         || sibling.declaredEffect || sibling.environmentInventory || sibling.personalUsage || sibling.personalSavedSecret || sibling.connectedCredentialPromotion
         || sibling.publicProfile || sibling.artifactUpdatePreparation || prepareSession !== null || deploymentWorkspaceRead
         || sibling.sourceSetupRead || sibling.projectSetupSet || sibling.projectPrepareReview || sibling.reviewWorkflowAction || sibling.reviewScmPreparation || machineGrantSetRead;
@@ -6160,10 +6170,11 @@ function isSessionAgentTransitionRpcPurpose(binding: ExternalActionExecutionAuth
 }
 
 /** Metadata writers, including permission intent, spend only their exact Session codec/tuple phases. */
-function isSessionStateFieldActionHttpPurpose(verified: VerifiedExternalActionExecutionRequest,
+function isSessionStateFieldActionHttpPurpose(verified: VerifiedSignedChildRequest,
     proof: ExternalActionExecutionRequestProof): boolean {
-    if (!(isSessionStateFieldActionId(verified.binding.actionId) || verified.binding.actionId === 'session.permission_mode.set')
-        || verified.effectActionId !== verified.binding.actionId || verified.target.kind !== 'session') return false;
+    const ownWriter = (isSessionStateFieldActionId(verified.binding.actionId) || verified.binding.actionId === 'session.permission_mode.set')
+        && verified.effectActionId === verified.binding.actionId;
+    if (!ownWriter && !verified.signedChildPurpose.sibling.memoryAttachment || verified.target.kind !== 'session') return false;
     const sessionPath = `/v2/sessions/${encodeURIComponent(verified.target.sessionId)}`;
     if (proof.method.toUpperCase() === 'GET' && proof.body === undefined) {
         return isAccountEncryptionCurrentnessHttpRead(proof)

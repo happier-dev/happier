@@ -1281,6 +1281,36 @@ describe('createActionExecutor (prompt library actions)', () => {
     expect(creates).toBe(2);
     expect(artifacts.size).toBe(2);
   });
+  it("keeps every fact a Bot's Agent remembers with only its text in that Bot's one memory", async () => {
+    const artifacts = new Map<string, PromptLibraryStoredArtifact>();
+    let metadata: Record<string, unknown> = { bot: { kind: 'bot' }, work: { memoryEnabled: true, promptStack: [] } };
+    let ids = 0;
+    const executor = createExecutor({
+      memoryLibrary: { serverId: 'home', randomId: () => `fact-${++ids}`,
+        store: { read: async id => artifacts.get(id) ?? null, create: async input => { const id = `memory-${artifacts.size + 1}`;
+          artifacts.set(id, { id, header: input.header, body: input.body, revision: { headerVersion: 1, bodyVersion: 1 } }); return id; },
+        update: async input => { const prior = artifacts.get(input.artifactId)!;
+          artifacts.set(prior.id, { ...prior, body: input.body, revision: { headerVersion: prior.revision.headerVersion, bodyVersion: prior.revision.bodyVersion + 1 } }); } },
+        readSession: async ref => { expect(ref).toEqual({ serverId: 'home', sessionId: 'session' }); return { metadata, revision: 9 }; },
+        readExposure: async artifactId => ({ grants: { artifactId, ownerAccountId: 'owner', access: 'owner', grants: [] }, publicShares: { publicShares: [] } }),
+      },
+      sessionStateFieldSet: async write => {
+        if (write.fieldId !== 'intent.context' || write.sessionId !== 'session') throw new Error('Wrong writer');
+        if (write.expectedMetadataRevision !== undefined) return { ok: false, errorCode: 'conflict' };
+        metadata = writeSessionContextIntentV1ToMetadata(metadata, write.value);
+        return { ok: true };
+      },
+    });
+    const context = { surface: 'agent', authority: 'account_automation', actionCaller: { kind: 'host' }, defaultSessionId: 'session', serverId: 'home' } as const;
+    expect(await executor.execute('memory.remember', { text: 'The shop ships from Bern' }, context))
+      .toMatchObject({ ok: true, result: { artifactId: 'memory-1', attachment: 'attached' } });
+    expect(await executor.execute('memory.remember', { text: 'Invoices are due in 30 days' }, context))
+      .toMatchObject({ ok: true, result: { artifactId: 'memory-1' } });
+    expect(JSON.parse(artifacts.get('memory-1')!.body!).index).toHaveLength(2);
+    expect(artifacts.size).toBe(1);
+    expect(await executor.execute('memory.remember', { text: 'No Session here' }, { surface: 'cli', authority: 'account_automation', serverId: 'home' }))
+      .toMatchObject({ ok: false, errorCode: 'session_not_selected' });
+  });
   it('remembers ordinary Session facts in existing Project memory, otherwise Account memory, without a Session-only default', async () => {
     const artifacts = new Map<string, PromptLibraryStoredArtifact>(['project-memory', 'account-memory'].map(id => [id, {
       id, header: { v: 1, kind: 'memory_doc.v1', title: id }, revision: { headerVersion: 1, bodyVersion: 1 },

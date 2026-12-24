@@ -11049,6 +11049,108 @@ describe("external Action execution authorization", () => {
         } finally { await app.close(); }
     });
 
+    it("keeps what a Bot's Agent remembers in that Bot's own memory", async () => {
+        const fixture = await createFixture({ qualifiedPat: false });
+        const token = await auth.createToken(fixture.account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
+        const credentials = { token, encryption: null };
+        const createBotSession = async () => {
+            const fields = buildSessionMetadataEnvelopeCreateFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }),
+                credentials, accountEncryptionMode: 'plain', storedContentMode: 'plain', agentState: null,
+                metadata: createTestMetadata({ machineId: fixture.machine.id, bot: { kind: 'bot' }, work: { memoryEnabled: true } }) });
+            return db.session.create({ data: { accountId: fixture.account.id, tag: crypto.randomUUID(), encryptionMode: 'plain',
+                metadataLayoutVersion: fields.metadataLayoutVersion, metadata: fields.sharedMetadata.ciphertext,
+                ownerMetadata: JSON.stringify(fields.ownerMetadata), agentState: fields.agentState } });
+        };
+        const session = await createBotSession();
+        const otherSession = await createBotSession();
+        await db.accessKey.create({ data: { accountId: fixture.account.id, machineId: fixture.machine.id,
+            sessionId: session.id, data: 'opaque-source-key' } });
+        const { registerAutomationActionIndexRoutes } = await import('@/app/api/routes/automations/registerAutomationActionIndexRoutes');
+        const { app } = await createApp(fixture.team.id, false, async () => fixture.machine.id, undefined, false, routes => {
+            registerSessionPatchRoute(routes);
+            artifactsRoutes(routes);
+            registerAutomationActionIndexRoutes(routes);
+            registerStoredContentPublicShareRoutes(routes);
+        });
+        const envBefore = snapshotEnv();
+        const cliHome = await mkdtemp(join(tmpdir(), 'happier-bot-memory-'));
+        try {
+            const serverHttpBaseUrl = await app.listen({ port: 0, host: '127.0.0.1' });
+            applyEnvValues({ HAPPIER_HOME_DIR: cliHome, HAPPIER_ACTIVE_SERVER_ID: 'bot-memory', HAPPIER_SERVER_URL: serverHttpBaseUrl });
+            reloadConfiguration();
+            const homeId = await getOrCreateServerIdentityId();
+            const readMemoryRefs = async (sessionId: string) => {
+                const raw = await fetchSessionById({ token, serverUrl: serverHttpBaseUrl, sessionId });
+                const metadata = tryDecryptSessionOwnerMetadataView({ credentials, accountEncryptionMode: 'plain', rawSession: raw! });
+                return (metadata?.work?.promptStack ?? []).map(entry => entry.ref);
+            };
+            let preparedToken: string | undefined;
+            await runWithServerHttpBaseUrl(serverHttpBaseUrl, async () => {
+                await bootstrapAccountSettingsContext({ credentials, mode: 'blocking' });
+                const execute = createDaemonSessionAccountActionExecutor({ credentials, token, serverId: 'bot-memory',
+                    serverHttpBaseUrl, machineId: fixture.machine.id,
+                    prepareExternalActionAuthorization: async ({ operation, sessionActionOrigin, isCallerCurrent }) => {
+                        const target = { kind: 'machine' as const, machineId: fixture.machine.id };
+                        const authorization = await prepareExternalActionRequesterAccountAuthorization({ actionId: operation.actionId,
+                            input: operation.input, requestId: operation.requestId, target, machineId: fixture.machine.id,
+                            sourceMachineId: fixture.machine.id, accountId: fixture.account.id, accountEncryptionMode: 'plain',
+                            tokenEpochHint: fixture.account.tokenEpoch, token, serverId: 'bot-memory', serverIdentityId: homeId,
+                            serverHttpBaseUrl, installationId: fixture.machine.installationId!, privateKey: fixture.keyPair.secretKey,
+                            sessionActionOrigin, isCurrent: isCallerCurrent });
+                        if (!authorization) return null;
+                        preparedToken = authorization.token;
+                        authorizationRequests.set(authorization.token, { target,
+                            installationId: fixture.machine.installationId!, requestId: operation.requestId });
+                        const admitted = await projectRequesterAccountActionAuthorization({ authorization, serverIdentityId: homeId,
+                            bootstrap: { credentials, serverHttpBaseUrl, isCurrent: isCallerCurrent, getBoundSessionId: () => session.id,
+                                attribution: { serverId: 'bot-memory', accountId: fixture.account.id, machineId: fixture.machine.id,
+                                    installationId: fixture.machine.installationId! } } });
+                        return admitted ? { authorization: admitted, target } : null;
+                    },
+                    createExecutor: () => createCliActionExecutorFromCredentials({ credentials, serverId: 'bot-memory',
+                        serverApiUrl: serverHttpBaseUrl, serverIdentityId: homeId, machineId: fixture.machine.id,
+                        externalActionMachineRequestPrivateKey: fixture.keyPair.secretKey,
+                        externalActionMachineInstallationId: fixture.machine.installationId!, pluginActionExecutionOwner: 'current_process' }),
+                });
+                const write = (actionId: string, input: unknown) => execute({ kind: 'action.execute', actionId, input, requestId: crypto.randomUUID(),
+                    witness: { turnId: 'memory-turn', inputId: crypto.randomUUID(), userMessageSeq: 1, userMessageSeqs: [1], workDepth: 0,
+                        agentStartCaller: { kind: 'session', sessionId: session.id, starterDepth: 0, turnDepth: 0 } } },
+                    { sessionId: session.id, isCurrent: async () => true });
+                const first = await write('memory.remember', { text: 'The shop ships from Bern' });
+                expect(first, JSON.stringify(first)).toMatchObject({ ok: true, result: { ok: true, attachment: 'attached' } });
+                const second = await write('memory.remember', { text: 'Invoices are due in 30 days' });
+                expect(second, JSON.stringify(second)).toMatchObject({ ok: true, result: { ok: true } });
+                const source = await db.sessionMessage.create({ data: { sessionId: session.id, seq: 1, localId: 'prices', messageRole: 'user',
+                    content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Prices end in 5 centimes' } } } } });
+                const decision = await write('memory.decision.save', { text: 'Prices end in 5 centimes', reason: 'Cash rounding',
+                    sourceMessageRef: { kind: 'session', session: { serverId: 'bot-memory', sessionId: session.id }, messageId: source.id } });
+                expect(decision, JSON.stringify(decision)).toMatchObject({ ok: true, result: { ok: true } });
+                expect(await db.artifact.count({ where: { accountId: fixture.account.id } })).toBe(1);
+                const artifact = await db.artifact.findFirstOrThrow({ where: { accountId: fixture.account.id } });
+                expect(await readMemoryRefs(session.id)).toEqual([expect.objectContaining({ kind: 'doc', artifactId: artifact.id })]);
+
+                // The same signed work reaches its own Session's context, no other Session and no other field writer.
+                for (const [sessionId, effectActionId, admitted] of [
+                    [session.id, 'session.context.update', true],
+                    [otherSession.id, 'session.context.update', false],
+                    [session.id, 'session.title.set', false],
+                ] as const) {
+                    const path = `/v2/sessions/${sessionId}`;
+                    const read = await app.inject({ method: 'GET', url: path, headers: machineHeaders({ authorizationToken: preparedToken!,
+                        effectActionId, target: { kind: 'session', sessionId }, method: 'GET', path, body: undefined,
+                        privateKey: fixture.keyPair.secretKey }) });
+                    expect(read.statusCode, `${effectActionId} ${admitted}`).toBe(admitted ? 200 : 401);
+                }
+                expect(await readMemoryRefs(otherSession.id)).toEqual([]);
+            });
+        } finally {
+            restoreEnv(envBefore);
+            reloadConfiguration();
+            await app.close();
+            await rm(cliHome, { recursive: true, force: true });
+        }
+    });
+
     it.each(['settings.list', 'settings.get', 'settings.set'] as const)(
         'admits %s through the exact signed Account ingress and retains its credential authority', async actionId => {
         const fixture = await createFixture({ qualifiedPat: false });

@@ -11514,8 +11514,9 @@ reviewed revision and current exposure. This proposal path is distinct from a
 private direct remember admitted by the policy above; neither path adds a Role
 memory pointer or another memory store.
 
-The first `memory.remember` may instead name a qualified Session and reviewed
-metadata revision. This Session-targeted form requires the Session's current memory
+With only `text`, `memory.remember` saves into the memory of the Session that calls
+it; a call without a Session refuses with `session_not_selected`. It may also name
+a qualified Session and its metadata revision. This Session-targeted form requires the Session's current memory
 choice to be on; an off choice refuses before document reads or creation.
 The Session target is an exact owner view in the captured Account/Home, not any
 readable recipient metadata view. Clients refuse an unavailable owner proof with

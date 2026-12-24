@@ -67,7 +67,7 @@ export const ACTION_VOICE_ARGS_EXAMPLES: Readonly<Partial<Record<ActionId, strin
   "widgets.fragment.update": "{\"account\":{\"serverId\":\"home\",\"accountId\":\"example\"},\"artifactId\":\"fragment-1\",\"patch\":{\"name\":\"Project widgets\"}}",
   "widgets.fragment.duplicate": "{\"account\":{\"serverId\":\"home\",\"accountId\":\"example\"},\"artifactId\":\"fragment-1\",\"newArtifactId\":\"fragment-2\"}",
   "widgets.fragment.delete": "{\"account\":{\"serverId\":\"home\",\"accountId\":\"example\"},\"artifactId\":\"fragment-1\"}",
-  "memory.remember": "{\"ref\":{\"kind\":\"doc\",\"artifactId\":\"example\"},\"expectedRevision\":{\"headerVersion\":0,\"bodyVersion\":0},\"text\":\"Remember the verified project decision.\"}",
+  "memory.remember": "{\"text\":\"Remember the verified project decision.\"}",
   "memory.decision.save": "{\"ref\":{\"kind\":\"doc\",\"artifactId\":\"example\"},\"expectedRevision\":{\"headerVersion\":0,\"bodyVersion\":0},\"text\":\"Use PostgreSQL.\",\"reason\":\"Reviewed the alternatives.\",\"sourceMessageRef\":{\"kind\":\"session\",\"session\":{\"serverId\":\"home\",\"sessionId\":\"example\"},\"messageId\":\"committed\"}}",
   "memory.update": "{\"ref\":{\"kind\":\"doc\",\"artifactId\":\"example\"},\"expectedRevision\":{\"headerVersion\":0,\"bodyVersion\":0},\"factId\":\"example\",\"text\":\"Remember the verified project decision.\"}",
   "memory.forget": "{\"ref\":{\"kind\":\"doc\",\"artifactId\":\"example\"},\"expectedRevision\":{\"headerVersion\":0,\"bodyVersion\":0},\"factId\":\"example\"}",

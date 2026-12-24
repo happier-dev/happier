@@ -2056,7 +2056,8 @@ export function createCliActionDeps(params: CliActionDepsParams,
           const { resolveSessionTransportContext } = await import("@/session/services/resolveSessionTransportContext");
           const target = await resolveSessionTransportContext({ reason: 'session-action', credentials: params.credentials!, idOrPrefix: ref.sessionId,
             serverFeaturesSnapshot: await readServerFeaturesSnapshot(),
-            signal: context.signal, resolveAuthorizationHeaders: request => resolveServerRequestHeaders(context, 'memory.remember', request) });
+            signal: context.signal, resolveAuthorizationHeaders: request => resolveServerRequestHeaders(context,
+              context.externalActionExecutionAuthorization?.binding.actionId === 'memory.decision.save' ? 'memory.decision.save' : 'memory.remember', request) });
           if (!target.ok || target.sessionId !== ref.sessionId) throw createActionExecuteFailureError({ ok: false, errorCode: 'session_target_unavailable', error: 'session_target_unavailable' });
           // Legacy metadata is readable by recipients too. Only an explicit
           // canonical owner role can authorize this captured Account's private context.
