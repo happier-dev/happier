@@ -165,6 +165,7 @@ describe('Session native attachment registration', () => {
             });
             const contentFor = (key: Uint8Array): SocketRpcContent => {
                 const codec = createMachineContentCodec({ encryptionKey: key, encryptionVariant: 'dataKey' });
+                if (codec.mode !== 'e2ee') throw new Error('a key gives an encrypted codec');
                 return { mode: 'e2ee', cipher: { encryptRaw: async value => codec.encodeRpc(value), decryptRaw: async value => codec.decodeRpc(value) } };
             };
             let calls = 0;
