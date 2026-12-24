@@ -4,6 +4,7 @@ import type { HomeMtlsTestResultV1 } from "@happier-dev/protocol/home/governance
 import { API_RATE_LIMIT_GLOBAL_SERVER_CONFIG } from "@/app/api/utils/apiRateLimitDefaults";
 import { hasDedicatedCertificateGateways } from "@/app/api/utils/apiProxyTrust";
 import { resolveEffectiveAuthMethodDecisions } from "@/app/auth/methods/effectiveAuthMethods";
+import { resolveMtlsHomeAdmissionForDecisions } from "@/app/auth/methods/mtlsHomeAdmission";
 import { deriveAccountEncryptionCurrentnessFromRow } from "@/app/encryption/accountContentKeyAdmission";
 import { readAuthMtlsFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
 import { authorizeHomeGovernanceMutationInTx } from "@/app/home/governance/homeCapabilities";
@@ -56,17 +57,6 @@ export async function testSavedMtlsConfiguration(input: Readonly<{
         const commonName = extractSubjectCommonName(identity.profile.subject);
         const displayName = commonName ?? identity.profile.email ?? identity.profile.upn;
         const displayIdentity = { displayName: displayName?.replace(/[\p{Cc}\p{Cf}]/gu, "").trim() || null };
-        if (linked) {
-            const currentness = deriveAccountEncryptionCurrentnessFromRow(linked.account);
-            if (!acceptsMtlsIdentityBinding(env, linked, identity, settings) || linked.account.status !== "active") return unavailable("not_eligible");
-            // As at sign-in, a certificate finds an encrypted Account but only its own key opens it.
-            const encrypted = currentness.status !== "ready" || currentness.currentness.encryptionMode === "e2ee";
-            return { status: "recognized", identity: displayIdentity, eligibility: encrypted ? "restore_required" : "existing" };
-        }
-
-        if (await resolveNewMtlsMappingAdmissionInTx(tx, readMtlsMappingAdmission(env, settings)) === "inherited") {
-            return unavailable("not_eligible");
-        }
 
         // Diagnostic simulation changes only the method switch. It still applies
         // persisted account-mode and admission constraints and the public signup rule.
@@ -75,11 +65,27 @@ export async function testSavedMtlsConfiguration(input: Readonly<{
         const enabledPolicy = policy.status === "narrowed" && policy.policy.enabledMethodIds
             ? { status: "narrowed" as const, policy: { ...policy.policy, enabledMethodIds: [...policy.policy.enabledMethodIds, "mtls"] } }
             : policy;
-        const canProvision = (invitation: boolean) => resolveEffectiveAuthMethodDecisions({
+        const decide = (invitation: boolean) => resolveEffectiveAuthMethodDecisions({
             env: { ...env, HAPPIER_FEATURE_AUTH_MTLS__ENABLED: "1" },
             homeAuthenticationPolicy: enabledPolicy,
             ...(invitation ? { admission: { kind: "team_invitation" as const } } : {}),
-        }).some(method => method.id === "mtls" && method.actions.some(action =>
+        });
+
+        if (linked) {
+            const currentness = deriveAccountEncryptionCurrentnessFromRow(linked.account);
+            if (!acceptsMtlsIdentityBinding(env, linked, identity, settings) || linked.account.status !== "active") return unavailable("not_eligible");
+            // As at sign-in, a certificate finds an encrypted Account but only its own key opens it.
+            const encrypted = currentness.status !== "ready" || currentness.currentness.encryptionMode === "e2ee";
+            const admission = resolveMtlsHomeAdmissionForDecisions(decide(false));
+            if (!(encrypted ? admission.restoreExisting : admission.keylessLogin)) return unavailable("not_eligible");
+            return { status: "recognized", identity: displayIdentity, eligibility: encrypted ? "restore_required" : "existing" };
+        }
+
+        if (await resolveNewMtlsMappingAdmissionInTx(tx, readMtlsMappingAdmission(env, settings)) === "inherited") {
+            return unavailable("not_eligible");
+        }
+
+        const canProvision = (invitation: boolean) => decide(invitation).some(method => method.id === "mtls" && method.actions.some(action =>
             action.id === "provision" && action.enabled && (invitation || resolvePublicSignupProvisioningActionMode({
                 env, requestIp: input.requestIp, methodId: method.id, mode: action.mode,
             }) !== null),

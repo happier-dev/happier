@@ -9374,7 +9374,7 @@ const it: typeof en = {
         testNoCertificateTitle: 'Nessun certificato verificato ricevuto',
         testNoCertificateBody: "Seleziona il certificato e riprova. Se è già selezionato, verifica che il gateway lo inoltri nel formato scelto in Il tuo gateway.",
         testNotEligibleTitle: 'Il tuo certificato non è accettato',
-        testNotEligibleBody: 'È arrivato, ma emittente, dominio email o identità non corrispondono a queste impostazioni.',
+        testNotEligibleBody: 'È arrivato, ma emittente, dominio email o identità non corrispondono a queste impostazioni, oppure i metodi di accesso di questo Home non consentono questo account.',
     },
     signInProviders: {
         title: 'Provider di accesso',

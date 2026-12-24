@@ -9283,7 +9283,7 @@ const zhHant: typeof en = {
         testNoCertificateTitle: '未收到經過驗證的憑證',
         testNoCertificateBody: "請選擇憑證，然後重試。如果已選擇，請檢查閘道是否以你在閘道設定中選擇的格式轉送憑證。",
         testNotEligibleTitle: '你的憑證未被接受',
-        testNotEligibleBody: '憑證已送達，但其簽發者、電子郵件網域或身分與這些設定不符。',
+        testNotEligibleBody: '憑證已送達，但其簽發者、電子郵件網域或身分與這些設定不符，或者此 Home 的登入方式不允許此帳戶。',
     },
     signInProviders: {
         title: '登入提供者',

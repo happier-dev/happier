@@ -9261,7 +9261,7 @@ const es: typeof en = {
         testNoCertificateTitle: 'No se ha recibido ningún certificado verificado',
         testNoCertificateBody: "Selecciona tu certificado y vuelve a intentarlo. Si ya lo seleccionaste, comprueba que la pasarela lo reenvíe en el formato elegido en Tu pasarela.",
         testNotEligibleTitle: 'Tu certificado no se acepta',
-        testNotEligibleBody: 'Ha llegado, pero su emisor, dominio de correo o identidad no coinciden con esta configuración.',
+        testNotEligibleBody: 'Ha llegado, pero su emisor, dominio de correo o identidad no coinciden con esta configuración, o los métodos de inicio de sesión de este Home no permiten esta cuenta.',
     },
     signInProviders: {
         title: 'Proveedores de inicio de sesión',

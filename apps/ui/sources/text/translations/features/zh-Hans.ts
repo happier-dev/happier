@@ -9263,7 +9263,7 @@ const zhHans: typeof en = {
         testNoCertificateTitle: '未收到经过验证的证书',
         testNoCertificateBody: "请选择证书，然后重试。如果已选择，请检查网关是否使用你在网关设置中选择的格式转发证书。",
         testNotEligibleTitle: '你的证书未被接受',
-        testNotEligibleBody: '证书已到达，但其签发者、邮箱域名或身份与这些设置不符。',
+        testNotEligibleBody: '证书已到达，但其签发者、邮箱域名或身份与这些设置不符，或者此 Home 的登录方式不允许此账户。',
     },
     signInProviders: {
         title: '登录提供方',

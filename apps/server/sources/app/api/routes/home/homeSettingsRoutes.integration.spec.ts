@@ -438,6 +438,8 @@ describe("Home settings routes", () => {
             await db.accountIdentity.create({ data: {
                 accountId: owner.accountId, provider: "mtls", providerUserId: subject, providerLogin: subject,
             } });
+            // This Home keeps only encrypted accounts, so sign-in refuses a certificate alone; the Test says the same.
+            expect(await diagnose()).toEqual({ status: "unavailable", reason: "not_eligible" });
             await db.account.update({ where: { id: owner.accountId }, data: { encryptionMode: "e2ee" } });
             expect(await diagnose()).toEqual({
                 status: "recognized", identity: { displayName: subject }, eligibility: "restore_required",

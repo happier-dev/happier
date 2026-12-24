@@ -9399,7 +9399,7 @@ const fr: typeof en = {
         testNoCertificateTitle: 'Aucun certificat vérifié reçu',
         testNoCertificateBody: "Sélectionne ton certificat et réessaie. S’il est déjà sélectionné, vérifie que la passerelle l’envoie dans le format choisi dans Ta passerelle.",
         testNotEligibleTitle: 'Ton certificat n’est pas accepté',
-        testNotEligibleBody: 'Il est arrivé, mais son émetteur, son domaine e-mail ou son identité ne correspondent pas à ces réglages.',
+        testNotEligibleBody: 'Il est arrivé, mais son émetteur, son domaine e-mail ou son identité ne correspondent pas à ces réglages, ou les méthodes de connexion de ce Home n’autorisent pas ce compte.',
     },
     signInProviders: {
         title: 'Fournisseurs de connexion',

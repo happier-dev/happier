@@ -9366,7 +9366,7 @@ const ca: typeof en = {
         testNoCertificateTitle: 'No s’ha rebut cap certificat verificat',
         testNoCertificateBody: "Selecciona el certificat i torna-ho a provar. Si ja està seleccionat, comprova que la passarel·la l’enviï en el format triat a La teva passarel·la.",
         testNotEligibleTitle: 'El teu certificat no s’accepta',
-        testNotEligibleBody: 'Ha arribat, però l’emissor, el domini de correu o la identitat no coincideixen amb aquesta configuració.',
+        testNotEligibleBody: 'Ha arribat, però l’emissor, el domini de correu o la identitat no coincideixen amb aquesta configuració, o els mètodes d’inici de sessió d’aquest Home no permeten aquest compte.',
     },
     signInProviders: {
         title: 'Proveïdors d’inici de sessió',

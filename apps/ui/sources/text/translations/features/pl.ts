@@ -9394,7 +9394,7 @@ const pl: typeof en = {
         testNoCertificateTitle: 'Nie otrzymano zweryfikowanego certyfikatu',
         testNoCertificateBody: "Wybierz certyfikat i spróbuj ponownie. Jeśli jest już wybrany, sprawdź, czy brama przekazuje go w formacie wybranym w ustawieniach bramy.",
         testNotEligibleTitle: 'Twój certyfikat nie jest akceptowany',
-        testNotEligibleBody: 'Dotarł, ale jego wystawca, domena e-mail lub tożsamość nie pasują do tych ustawień.',
+        testNotEligibleBody: 'Dotarł, ale jego wystawca, domena e-mail lub tożsamość nie pasują do tych ustawień albo metody logowania tego Home nie pozwalają na to konto.',
     },
     signInProviders: {
         title: 'Dostawcy logowania',

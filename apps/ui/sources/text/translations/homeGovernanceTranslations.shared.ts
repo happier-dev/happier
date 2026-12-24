@@ -590,7 +590,7 @@ export const en = {
         testNoCertificateTitle: 'No verified certificate received',
         testNoCertificateBody: "Select your certificate and try again. If it’s already selected, check that the gateway forwards it in the format selected in Your gateway.",
         testNotEligibleTitle: 'Your certificate isn’t accepted',
-        testNotEligibleBody: 'It arrived, but its issuer, email domain or identity doesn’t match these settings.',
+        testNotEligibleBody: 'It arrived, but its issuer, email domain or identity doesn’t match these settings, or this Home’s sign-in methods don’t allow this account.',
     },
     signInProviders: {
         title: 'Sign-in providers',

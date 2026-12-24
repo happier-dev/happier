@@ -9323,7 +9323,7 @@ const ja: typeof en = {
         testNoCertificateTitle: '確認済みの証明書を受信していません',
         testNoCertificateBody: "証明書を選択して再試行してください。選択済みの場合は、ゲートウェイが設定画面で選んだ形式で証明書を転送しているか確認してください。",
         testNotEligibleTitle: '証明書が受け入れられません',
-        testNotEligibleBody: '届きましたが、発行元、メールドメイン、または ID がこの設定と一致しません。',
+        testNotEligibleBody: '届きましたが、発行元、メールドメイン、または ID がこの設定と一致しないか、この Home のサインイン方法ではこのアカウントを使えません。',
     },
     signInProviders: {
         title: 'サインインプロバイダー',
