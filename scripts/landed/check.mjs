@@ -8,6 +8,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statfsSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, posix, resolve } from 'node:path';
+import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
@@ -28,11 +29,12 @@ const TYPE_MINUTES = 20; // per round; the packages left over are first in the n
 const TESTS_PER_ROUND = 300; // so that a round stays near ten minutes; the others wait for the next rounds
 
 /** Runs a shell command and returns its output, also when it fails. */
-function sh(command, { cwd = root, env, minutes = 15 } = {}) {
+function sh(command, { cwd = root, env, minutes = 15, onLine } = {}) {
   return new Promise(done => {
     const child = spawn('timeout', ['-k', '10', `${minutes}m`, 'sh', '-c', command], { cwd, env: { ...process.env, ...env }, stdio: ['ignore', 'pipe', 'pipe'] });
     let output = '';
-    for (const stream of [child.stdout, child.stderr]) stream.setEncoding('utf8').on('data', text => { output += text; });
+    if (onLine) createInterface({ input: child.stdout }).on('line', onLine);
+    for (const stream of [child.stdout, child.stderr]) if (!onLine || stream === child.stderr) stream.setEncoding('utf8').on('data', text => { output += text; });
     child.on('exit', code => setTimeout(() => done({ code, output, reason: code === 124 ? `stopped after ${minutes} minutes` : tail(output) || `exit ${code}` }), 200));
     child.on('error', error => done({ code: null, output: '', reason: String(error) }));
   });
@@ -83,8 +85,8 @@ export function likelyCommit(file, commits, read = path => readFileSync(join(roo
 }
 
 // ---------------------------------------------------------------- the three steps
-// Each returns { failures: Map(key -> { file, text, folder?, from? }), notRun: [text], notes: [text], keep?: failure => boolean, again? }.
-// `again` names what still has to run, with the last revision at which it had run; such failures are searched `from` there.
+// Each changes its own `entry` of the state and calls `tell` whenever something is finished, so that a stop loses only
+// what is running. An entry holds the revision it was read at and { key: { file, text, folder?, since, known, by } }.
 
 /** Installs again only when what decides about dependencies has changed. */
 async function install(state, sha) {
@@ -97,7 +99,8 @@ async function install(state, sha) {
   state.installed = sha;
 }
 
-async function generated() {
+async function generated({ entry, sha, tell }) {
+  if (entry.sha === sha) return;
   const { writeGenerated } = await import('./generated.mjs');
   const { failed, changed } = await writeGenerated({ log: line => console.error(line) });
   const safe = changed.filter(path => !failed.some(({ writes }) => writes.some(start => path.startsWith(start))));
@@ -107,8 +110,10 @@ async function generated() {
     patch = git('diff', '--binary', '--no-ext-diff', 'HEAD', '--', ...safe);
     git('reset', '--quiet');
   }
-  return { patch, changed: safe, notRun: [], notes: [`${safe.length} generated files were out of date`],
-    failures: new Map(failed.map(({ name, reason }) => [`${name}: ${reason}`, { file: /(?:apps|packages|scripts)\/[\w./@-]+\.\w+/u.exec(reason)?.[0], text: `generator ${name}: ${reason}` }])) };
+  const failures = new Map(failed.map(({ name, reason }) => [`${name}: ${reason}`, { file: /(?:apps|packages|scripts)\/[\w./@-]+\.\w+/u.exec(reason)?.[0], text: `generator ${name}: ${reason}` }]));
+  const events = compare(entry, { failures }, sha, 'generated');
+  Object.assign(entry, { sha, notes: [`${safe.length} generated files were out of date`] });
+  tell({ events, patch });
 }
 
 const tail = output => lines(output).filter(line => !/^\s*at |ELIFECYCLE|^\[typescript\]/u.test(line)).slice(-3).join(' | ').slice(0, 400);
@@ -121,7 +126,8 @@ export function diagnostics(output, folder) {
     const match = DIAGNOSTIC.exec(line.replace(/\u001b\[[\d;]*m/gu, ''));
     if (!match) continue;
     const file = !match[1] ? `${folder}/tsconfig.json` : match[1].startsWith('/') ? posix.relative(root, match[1]) : posix.join(folder, match[1]);
-    found.set(`${file} ${match[3]} ${match[4]}`, { file, text: `${file}(${match[2] ?? 1}): ${match[3]}: ${match[4].slice(0, 300)}` });
+    const key = `${file} ${match[3]} ${match[4]}`;
+    found.set(key, { file, times: (found.get(key)?.times ?? 0) + 1, text: `${file}(${match[2] ?? 1}): ${match[3]}: ${match[4].slice(0, 300)}` });
   }
   return found;
 }
@@ -140,46 +146,45 @@ export function packagesToCheck(packages, changed) {
   return [...found].sort((a, b) => place(a) - place(b));
 }
 
-async function types({ sha, previous }) {
+async function types({ entry, sha, tell }) {
   const packages = lines(git('ls-files', ...['apps/*', 'packages/*', 'packages/plugins/*'].map(path => `:(glob)${path}/package.json`))).map(path => {
     const manifest = JSON.parse(readFileSync(join(root, path), 'utf8'));
-    return { folder: posix.dirname(path), name: manifest.name, checked: Boolean(manifest.scripts?.typecheck),
+    return { folder: posix.dirname(path), name: manifest.name, checked: Boolean(manifest.scripts?.typecheck) && !NOT_MEASURED.includes(posix.dirname(path)),
       uses: Object.keys({ ...manifest.dependencies, ...manifest.devDependencies, ...manifest.peerDependencies, ...manifest.optionalDependencies }) };
   });
-  const changed = previous?.sha && lines(git('diff', '--name-only', previous.sha, sha));
+  entry.notRun = NOT_MEASURED.map(folder => `types of ${folder}: not measured yet`);
+  const known = entry.packages ?? {};
+  const touched = packagesToCheck(packages, entry.sha && lines(git('diff', '--name-only', entry.sha, sha))).filter(({ checked }) => checked);
+  // What no change can reach is as good as read at this revision; what an earlier round left over keeps its old one.
+  entry.packages = Object.fromEntries(packages.filter(({ checked }) => checked).map(one => [one.folder,
+    { ...known[one.folder], ...(known[one.folder]?.sha && known[one.folder].sha === entry.sha && !touched.includes(one) ? { sha } : {}) }]));
+  entry.failures = Object.fromEntries(Object.entries(entry.failures).filter(([, { folder }]) => entry.packages[folder]));
+  entry.sha = sha;
+  const folders = touched.map(({ folder }) => folder);
+  const due = [...new Set([...folders.filter(folder => FIRST.includes(folder)), ...Object.keys(entry.packages), ...folders])]
+    .filter(folder => entry.packages[folder].sha !== sha && entry.packages[folder].tried !== sha);
+  if (!due.length) return;
   // The packages' own scripts want these few to be current. They take seconds; the generated step does the rest.
   const { writeGenerated } = await import('./generated.mjs');
   if (existsSync(join(root, 'packages/protocol/scripts'))) await writeGenerated({ groups: 2 });
-  const waiting = packages.filter(({ folder }) => folder in (previous?.again ?? {}));
-  const touched = packagesToCheck(packages, changed);
-  const due = new Set([...touched.filter(({ folder }) => FIRST.includes(folder)), ...waiting, ...touched].filter(({ checked, folder }) => checked && !NOT_MEASURED.includes(folder)));
-  const failures = new Map();
-  const notRun = NOT_MEASURED.map(folder => `types of ${folder}: not measured yet`);
-  const again = {};
-  const peaks = [];
   const begun = Date.now();
-  for (const { folder } of due) {
-    const from = previous?.again && folder in previous.again ? previous.again[folder] : previous?.sha ?? null;
-    if (Date.now() - begun > TYPE_MINUTES * MINUTE) { again[folder] = from; continue; }
+  for (const folder of due) {
+    if (Date.now() - begun > TYPE_MINUTES * MINUTE) return;
+    tell({ now: folder });
     const started = Date.now();
     const run = await sh('pnpm --silent run typecheck', { cwd: join(root, folder), minutes: 90 });
     const found = diagnostics(run.output, folder);
-    for (const [key, failure] of found) if (!failures.has(key)) failures.set(key, { ...failure, folder, from });
-    for (const [, project, size] of run.output.matchAll(/^\[typescript\] \{"project":"([^"]+)".*"maxRssKiB":(\d+)/gmu)) peaks.push([size / 2 ** 20, `${folder} ${basename(project)}`]);
-    console.error(`exit ${run.code}  ${((Date.now() - started) / 1000).toFixed(1)} s  ${found.size} errors  ${folder}  ${peaks.filter(([, name]) => name.startsWith(`${folder} `)).map(([size, name]) => `${name.split(' ')[1]} ${size.toFixed(1)} GB`).join(', ')}`);
     // The compiler runner says itself when a project did not get to its end. A failure without any message never got to the compiler.
     const broken = /^\[typecheck-failure\] (?!.*reason=compiler-exit).*$/mu.exec(run.output)?.[0];
-    if (run.code === 0 || (found.size && !broken && ![75, 124, 137].includes(run.code))) continue;
-    again[folder] = from;
-    notRun.push(`types of ${folder}: ${broken ?? run.reason}`);
+    const complete = run.code === 0 || (found.size > 0 && !broken && ![75, 124, 137].includes(run.code));
+    const from = entry.packages[folder].sha ?? null;
+    for (const failure of found.values()) Object.assign(failure, { folder, from });
+    const events = compare(entry, { failures: found, keep: failure => !complete || failure.folder !== folder }, sha, 'types');
+    entry.packages[folder] = { tried: sha, sha: complete ? sha : from, reason: complete ? undefined : broken ?? run.reason, errors: [...found.values()].reduce((sum, { times }) => sum + times, 0), seconds: Math.round((Date.now() - started) / 1000),
+      projects: [...run.output.matchAll(/^\[typescript\] \{"project":"([^"]+)".*"maxRssKiB":(\d+).*"elapsedMs":(\d+)/gmu)]
+        .map(([, project, size, time]) => `${basename(project).replace(/^source-tsconfig\.|\.?json$/gu, '') || 'one project'} ${(size / 2 ** 20).toFixed(1)} GB ${Math.round(time / 1000)} s`) };
+    tell({ events });
   }
-  const left = Object.keys(again).length - (notRun.length - NOT_MEASURED.length);
-  if (left) notRun.push(`types of ${left} packages: they wait for the next round`);
-  const ran = new Set([...due].map(({ folder }) => folder).filter(folder => !(folder in again)));
-  const folders = new Set(packages.map(({ folder }) => folder));
-  const largest = peaks.sort((a, b) => b[0] - a[0])[0];
-  return { failures, notRun, again, notes: [`${ran.size} packages read`, ...(largest ? [`largest ${largest[1]} ${largest[0].toFixed(1)} GB`] : [])],
-    keep: failure => folders.has(failure.folder) && !ran.has(failure.folder) };
 }
 
 const SOURCE = /\.[cm]?[jt]sx?$/u;
@@ -201,25 +206,30 @@ export function nearestTests(changed, files, read) {
   return [...seen].filter(file => TEST.test(file) && known.has(file));
 }
 
-async function tests({ sha, previous }) {
+async function tests({ entry, sha, tell }) {
+  if (entry.sha === sha && !entry.again?.length) return;
   const files = lines(git('ls-files', 'apps', 'packages')).filter(path => SOURCE.test(path) && existsSync(join(root, path)));
   const known = new Set(files);
   // No run of everything: a test is due when something near it changes.
-  if (!previous?.sha) return { failures: new Map(), notRun: ['tests: not run yet, they start with the next change'], notes: [], ran: {} };
-  const near = nearestTests(lines(git('diff', '--name-only', previous.sha, sha)), files, path => readFileSync(join(root, path), 'utf8'));
-  const open = Object.values(previous.failures).map(failure => failure.file);
-  const due = [...new Set([...open, ...near, ...previous.again ?? []])].filter(file => known.has(file));
+  if (!entry.sha) {
+    Object.assign(entry, { sha, notRun: ['tests: not run yet, they start with the next change'] });
+    return tell();
+  }
+  const near = nearestTests(lines(git('diff', '--name-only', entry.sha, sha)), files, path => readFileSync(join(root, path), 'utf8'));
+  const open = Object.values(entry.failures).map(failure => failure.file);
+  const due = [...new Set([...open, ...near, ...entry.again ?? []])].filter(file => known.has(file));
   const chosen = due.slice(0, TESTS_PER_ROUND);
   const again = due.slice(TESTS_PER_ROUND);
   // A failure is somebody's only when the same file ran before, or did not exist.
-  const before = new Set(lines(git('ls-tree', '-r', '--name-only', previous.sha, 'apps', 'packages')));
-  const from = file => previous.ran?.[file] ?? (before.has(file) ? null : previous.sha);
+  const before = new Set(lines(git('ls-tree', '-r', '--name-only', entry.sha, 'apps', 'packages')));
+  const from = file => entry.ran?.[file] ?? (before.has(file) ? null : entry.sha);
   const failures = new Map();
   const notRun = [];
   const ran = new Set();
   const groups = Map.groupBy(chosen, file => /^(?:apps|packages)\/(?:plugins\/)?[^/]+/u.exec(file)[0]);
   const out = mkdtempSync(join(tmpdir(), 'landed-tests-'));
   for (const [folder, group] of groups) {
+    tell({ now: folder });
     const report = join(out, `${folder.replaceAll('/', '-')}.json`);
     const config = existsSync(join(root, folder, 'vitest.config.ts')) ? 'vitest.config.ts' : join(root, 'vitest.config.ts');
     if (folder === 'apps/cli') {
@@ -250,84 +260,107 @@ async function tests({ sha, previous }) {
   if (due.length > chosen.length) notRun.push(`${due.length - chosen.length} test files wait for the next rounds`);
   rmSync(out, { recursive: true, force: true });
   // Integration files are not in the unit configuration, so they never ran and are not named as such.
-  return { failures, notRun, again, ran: { ...previous.ran, ...Object.fromEntries([...ran].map(file => [file, sha])) }, notes: [`${ran.size} test files near the last changes`], keep: failure => known.has(failure.file) && !ran.has(failure.file) };
+  const events = compare(entry, { failures, keep: failure => known.has(failure.file) && !ran.has(failure.file) }, sha, 'tests');
+  Object.assign(entry, { sha, notRun, again, ran: { ...entry.ran, ...Object.fromEntries([...ran].map(file => [file, sha])) }, notes: [`${ran.size} test files near the last changes`] });
+  tell({ events });
 }
 
 // ---------------------------------------------------------------- one step on the worker
 
-/** Compares with the step's previous completed run. A step that could not run keeps what was known. */
-export function compare(previous, result, sha, name) {
-  const open = {};
-  for (const [key, failure] of Object.entries(previous?.failures ?? {})) if (result.keep?.(failure)) open[key] = { ...failure, fresh: false };
+/** Replaces the failures of an entry by those of a new run and returns what changed. `keep` names those the run could not see. */
+export function compare(entry, { failures, keep }, sha, name) {
+  const before = entry.failures;
   const events = [];
   const ranges = new Map();
-  for (const [key, { file, text, folder, from = previous?.sha ?? null }] of result.failures) {
-    const known = previous?.failures?.[key];
-    if (known) { open[key] = { ...known, text, folder, fresh: false }; continue; }
+  entry.failures = Object.fromEntries(Object.entries(before).filter(([, failure]) => keep?.(failure)));
+  for (const [key, { file, text, folder, from = entry.sha ?? null }] of failures) {
+    if (before[key]) { entry.failures[key] = { ...before[key], text }; continue; }
     if (!ranges.has(from)) ranges.set(from, commitsSince(from ?? lines(git('rev-list', '--max-count=300', sha)).at(-1), sha));
-    open[key] = { file, text, folder, since: sha.slice(0, 11), fresh: Boolean(from), known: Boolean(from), by: likelyCommit(file ?? '', ranges.get(from)) };
-    if (from) events.push(`NEW ${name} ${text} <- ${by(open[key].by)}`);
+    const commit = likelyCommit(file ?? '', ranges.get(from));
+    // An error that was perhaps always there needs a closer link before it names a commit.
+    entry.failures[key] = { file, text, folder, since: sha, known: Boolean(from), by: from || / file/u.test(commit?.why) ? commit : undefined };
+    if (from) events.push(`NEW ${name} ${text} <- ${by(entry.failures[key].by)}`);
   }
-  for (const [key, failure] of Object.entries(previous?.failures ?? {})) if (!open[key]) events.push(`GONE ${name} ${failure.text}`);
-  return { failures: open, events };
+  for (const [key, { text }] of Object.entries(before)) if (!entry.failures[key]) events.push(`GONE ${name} ${text}`);
+  return events;
 }
-const by = commit => !commit ? 'unknown' : commit.sha ? `${commit.sha} ${commit.subject}${commit.lane ? ` (Lane: ${commit.lane})` : ''}, ${commit.why}` : commit.why;
+const by = commit => !commit ? 'none lately' : commit.sha ? `${commit.sha} ${commit.subject}${commit.lane ? ` (Lane: ${commit.lane})` : ''}, ${commit.why}` : commit.why;
 
 async function step(name) {
   const stateFile = join(root, '../state.json');
   const state = existsSync(stateFile) ? JSON.parse(readFileSync(stateFile, 'utf8')) : {};
+  const entry = state[name] ??= { failures: {} };
   const sha = git('rev-parse', 'HEAD').trim();
-  const previous = state[name];
-  const started = Date.now();
-  let entry = previous;
-  let events = [];
-  let patch = '';
-  if (previous?.sha !== sha || previous.stopped || Object.keys(previous.again ?? {}).length) {
-    try {
-      needRoom();
-      await install(state, sha);
-      const result = await { generated, types, tests }[name]({ sha, previous });
-      patch = result.patch ?? '';
-      const compared = compare(previous, result, sha, name);
-      events = compared.events;
-      entry = { sha, again: result.again, ran: result.ran, failures: compared.failures, notRun: result.notRun, notes: result.notes };
-    } catch (error) {
-      entry = { ...previous, stopped: true, notRun: [`${name}: ${error.message}`] };
-    }
-    Object.assign(entry, { seen: sha, at: new Date().toISOString(), seconds: Math.round((Date.now() - started) / 1000) });
-    state[name] = entry;
+  const tell = message => {
     writeFileSync(`${stateFile}.new`, JSON.stringify(state));
     renameSync(`${stateFile}.new`, stateFile);
+    process.stdout.write(`${JSON.stringify(message?.now ? message : { state, ...message })}\n`);
+  };
+  tell();
+  try {
+    needRoom();
+    await install(state, sha);
+    await { generated, types, tests }[name]({ entry, sha, tell });
+    delete entry.stopped;
+  } catch (error) {
+    entry.stopped = error.message;
   }
-  process.stdout.write(JSON.stringify({ state, events, patch, changed: patch ? entry.notes : [] }));
+  tell();
 }
 
-/** Starts a step inside LIMIT. The unit is named after the folder, so a second one cannot start beside it. */
-function limited(name) {
-  const env = { LANDED_CHECK_LIMITED: '1', HSTACK_RUNNING: 'worker', CI: 'true', HAPPIER_TYPESCRIPT_CLI_MEASURE_RSS: '1', PATH: process.env.PATH, TMPDIR: tmpdir() };
-  const run = spawnSync('systemd-run', ['--user', '--quiet', '--collect', '--wait', '--pipe', '--slice=happier-jobs.slice', `--unit=landed-check-${basename(dirname(root))}`, ...LIMIT,
+/** Starts a step inside LIMIT, at the newest revision if asked. The unit is named after the folder. One that is still there
+ *  belongs to a loop that ended: it is stopped, and what it had finished is in the state file. */
+function limited(name, newest) {
+  const unit = `landed-check-${basename(dirname(root))}`;
+  spawnSync('systemctl', ['--user', 'stop', unit], { stdio: 'ignore' });
+  needRoom();
+  if (newest) {
+    git('fetch', '-q', '--no-tags', 'origin', '+refs/heads/v0.3:refs/remotes/origin/v0.3');
+    if (git('rev-parse', 'HEAD') !== git('rev-parse', 'origin/v0.3')) { git('checkout', '-qf', '--detach', 'origin/v0.3'); git('clean', '-fdq'); }
+  }
+  const temporary = mkdtempSync(join(tmpdir(), 'landed-'));
+  const env = { LANDED_CHECK_LIMITED: '1', HSTACK_RUNNING: 'worker', CI: 'true', HAPPIER_TYPESCRIPT_CLI_MEASURE_RSS: '1', PATH: process.env.PATH, TMPDIR: temporary };
+  const run = spawnSync('systemd-run', ['--user', '--quiet', '--collect', '--wait', '--pipe', '--slice=happier-jobs.slice', `--unit=${unit}`, ...LIMIT,
     '-p', `WorkingDirectory=${root}`, ...Object.entries(env).flatMap(([key, value]) => ['-E', `${key}=${value}`]), process.execPath, fileURLToPath(import.meta.url), '--step', name], { stdio: 'inherit' });
+  rmSync(temporary, { recursive: true, force: true });
   process.exitCode = run.status ?? 1;
 }
 
 // ---------------------------------------------------------------- the loop on this host
 
-export function render(state, { landing, restart }) {
+const STEPS = ['types', 'generated', 'tests'];
+const row = ({ text, by: commit, known }) => `- ${text}\n  ${known ? 'likely' : 'not known whether it was there before; nearest change:'} ${by(commit)}`;
+const clock = time => `${new Date(time).toISOString().slice(0, 16).replace('T', ' ')} UTC`;
+
+/** What people read: the state of each step, what is new, and older failures as numbers per folder. */
+export function render(state, { running, landing, restart }) {
   const out = ['# What has landed on v0.3: generated files, types, tests', ''];
-  for (const name of ['types', 'generated', 'tests']) {
+  if (running) out.push(`Running now: ${running.name}${running.now ? ` of ${running.now}` : ''}, since ${clock(running.since)}. Everything below is what was finished before.`, '');
+  const gaps = [];
+  for (const name of STEPS) {
     const entry = state[name];
+    if (entry?.stopped) gaps.push(`${name}: ${entry.stopped}`);
     if (!entry?.sha) { out.push(`- **${name}**: not run yet`); continue; }
-    const count = Object.keys(entry.failures ?? {}).length;
-    const verdict = entry.notRun?.length ? `NOT COMPLETE, ${count} failures known` : count ? `${count} failures` : 'green';
-    out.push(`- **${name}**: ${verdict} at ${entry.sha.slice(0, 11)}, ${entry.at.slice(0, 16).replace('T', ' ')} UTC, ${entry.seconds} s${entry.notes ? ` (${entry.notes.join(', ')})` : ''}`);
+    gaps.push(...entry.notRun ?? []);
+    const packages = Object.entries(entry.packages ?? {});
+    const waiting = packages.filter(([, one]) => one.sha !== entry.sha && !(one.tried === entry.sha && one.reason));
+    for (const [folder, { reason, tried }] of packages) if (reason && tried === entry.sha) gaps.push(`types of ${folder}: ${reason}`);
+    if (waiting.length) gaps.push(`types of ${waiting.length} packages at this revision, they wait for their turn: ${waiting.map(([folder]) => folder).slice(0, 5).join(', ')}${waiting.length > 5 ? ', ...' : ''}`);
+    const count = Object.keys(entry.failures).length;
+    const partial = entry.stopped || gaps.some(gap => gap.startsWith(name));
+    out.push(`- **${name}**: ${partial ? `NOT COMPLETE, ${count} failures known` : count ? `${count} failures` : 'green'} at ${entry.sha.slice(0, 11)}${entry.notes?.length ? ` (${entry.notes.join(', ')})` : ''}`);
+    const read = packages.filter(([, one]) => one.tried);
+    for (const [folder, one] of read.filter(([folder, one]) => one.errors || FIRST.includes(folder))) out.push(`  - ${folder}: ${one.errors} errors, ${one.seconds} s (${one.projects.join(', ')})`);
+    const clean = read.filter(([folder, one]) => !one.errors && !FIRST.includes(folder));
+    if (clean.length) out.push(`  - ${clean.length} more packages without an error`);
   }
   if (landing) out.push(`- ${landing}`);
-  const rows = ['generated', 'types', 'tests'].flatMap(name => Object.values(state[name]?.failures ?? {}));
-  const show = (title, list) => { if (list.length) out.push('', `## ${title} (${list.length})`, ...list.map(({ text, by: commit, known }) => `- ${text}\n  ${known ? 'likely' : 'not known whether it was there before; nearest change:'} ${by(commit)}`)); };
-  show('New in the last round', rows.filter(({ fresh }) => fresh));
-  const gaps = ['generated', 'types', 'tests'].flatMap(name => state[name]?.notRun ?? []);
+  const all = STEPS.flatMap(name => Object.values(state[name]?.failures ?? {}).map(failure => ({ ...failure, fresh: failure.known && failure.since === state[name].sha })));
+  const fresh = all.filter(failure => failure.fresh);
+  if (fresh.length) out.push('', `## New at this revision (${fresh.length})`, ...fresh.map(row));
   if (gaps.length) out.push('', '## Not run', ...gaps.map(gap => `- not run: ${gap}`));
-  show('Older, or seen for the first time', rows.filter(({ fresh }) => !fresh));
+  const older = Map.groupBy(all.filter(failure => !failure.fresh), ({ file }) => file ? posix.dirname(file).split('/').slice(0, 5).join('/') : 'no file');
+  if (older.size) out.push('', '## Older, or seen for the first time: number per folder, each one is in LANDED-all.md', ...[...older].sort((a, b) => b[1].length - a[1].length).map(([folder, list]) => `- ${list.length} ${folder}`));
   return `${[...out, '', restart].join('\n')}\n`;
 }
 
@@ -336,42 +369,43 @@ async function follow(folder) {
   const [worker, home] = [option('happier.landedWorker'), option('happier.landedWorkerDir')];
   const restart = 'Restart: `systemctl --user restart landed-check` on the development host; its output: `journalctl --user -u landed-check`.';
   mkdirSync(folder, { recursive: true });
+  const write = (name, text) => { writeFileSync(join(folder, `${name}.new`), text); renameSync(join(folder, `${name}.new`), join(folder, name)); };
+  // The last known state, so that a restart or an unreachable worker does not look like an empty result.
+  let state = existsSync(join(folder, 'landed-state.json')) ? JSON.parse(readFileSync(join(folder, 'landed-state.json'), 'utf8')) : {};
   let landing = '';
-  let state = {};
+  let running;
   const publish = () => {
-    writeFileSync(join(folder, 'LANDED.md.new'), render(state, { landing, restart }));
-    renameSync(join(folder, 'LANDED.md.new'), join(folder, 'LANDED.md'));
-  };
-  const remote = async (name, before) => {
-    const errors = join(folder, `landed-${name}.err`);
-    const inner = `cd ${home}/repo && export PATH=${home}/bin:$PATH TMPDIR=${home}/tmp && ${before} exec node scripts/landed/check.mjs --step ${name}`;
-    const run = await sh(`ssh -o BatchMode=yes -o ServerAliveInterval=30 ${worker} ${quote(inner)} 2>${quote(errors)}`, { minutes: 250 });
-    try { return JSON.parse(run.output); } catch { throw new Error(`${name}: ${tail(readFileSync(errors, 'utf8')) || run.reason}`); }
+    write('landed-state.json', JSON.stringify(state));
+    write('LANDED-all.md', `${STEPS.flatMap(name => Object.values(state[name]?.failures ?? {}).map(row)).join('\n')}\n`);
+    write('LANDED.md', render(state, { running, landing, restart }));
   };
   for (;;) {
     const started = Date.now();
-    for (const name of ['types', 'generated', 'tests']) {
-      const now = new Date().toISOString().slice(0, 16);
-      try {
-        const room = `test $(df -B1 --output=avail . | tail -1) -ge ${FREE_DISK} || { echo "less than ${FREE_DISK / 2 ** 30} GB disk free on the worker" >&2; exit 1; };`;
-        const newest = 'git fetch -q --no-tags origin +refs/heads/v0.3:refs/remotes/origin/v0.3 && { test $(git rev-parse HEAD) = $(git rev-parse origin/v0.3) || { git checkout -qf --detach origin/v0.3 && git clean -fdq; }; } &&';
-        const result = await remote(name, `${room} rm -rf ${home}/tmp/*; ${name === 'types' ? newest : ''}`);
-        state = result.state;
-        if (result.events.length) appendFileSync(join(folder, 'LANDED.log'), result.events.map(event => `${now} ${event}\n`).join(''));
-        if (result.patch) landing = land(result, now, folder);
-      } catch (error) {
-        state[name] = { ...state[name], at: new Date().toISOString(), seconds: 0, notRun: [error.message] };
-        publish();
-        break;
-      }
+    for (const name of STEPS) {
+      running = { name, since: Date.now() };
       publish();
+      const errors = join(folder, `landed-${name}.err`);
+      const inner = `cd ${home}/repo && export PATH=${home}/bin:$PATH TMPDIR=${home}/tmp && exec node scripts/landed/check.mjs --step ${name} ${name === STEPS[0] ? 'newest' : ''}`;
+      const run = await sh(`ssh -o BatchMode=yes -o ServerAliveInterval=30 ${worker} ${quote(inner)} 2>${quote(errors)}`, { minutes: 250, onLine: line => {
+        const message = JSON.parse(line);
+        if (message.now) running = { name, since: Date.now(), now: message.now };
+        if (message.state) state = message.state;
+        const now = clock(Date.now());
+        if (message.events?.length) appendFileSync(join(folder, 'LANDED.log'), message.events.map(event => `${now} ${event}\n`).join(''));
+        if (message.patch) landing = land(message.patch, state.generated.notes, now, folder);
+        publish();
+      } });
+      running = undefined;
+      if (run.code !== 0) state[name] = { failures: {}, ...state[name], stopped: tail(readFileSync(errors, 'utf8')) || run.reason };
+      publish();
+      if (run.code !== 0) break;
     }
     await new Promise(next => setTimeout(next, Math.max(5_000, MINUTE - (Date.now() - started))));
   }
 }
 const quote = text => `'${text.replaceAll("'", "'\\''")}'`;
 
-function land({ patch, changed }, now, folder) {
+function land(patch, changed, now, folder) {
   if (!LAND_GENERATED) {
     writeFileSync(join(folder, 'generated.patch'), patch);
     return `${changed.join()}; not landed, the patch is generated.patch beside this file`;
@@ -381,14 +415,19 @@ function land({ patch, changed }, now, folder) {
   writeFileSync(join(dir, 'message'), 'chore(generated): refresh generated files\n\nLane: LANDED-CHECK\n');
   const run = spawnSync(process.execPath, [join(root, 'scripts/git/commitFromPrivateIndex.mjs'), '--message-file', join(dir, 'message'), '--patch-file', join(dir, 'patch')], { cwd: root, encoding: 'utf8' });
   rmSync(dir, { recursive: true, force: true });
-  const text = run.status === 0 ? `generated files landed ${now} UTC (${changed.join()})` : `generated files NOT landed ${now} UTC, next round tries again: ${tail(run.stderr)}`;
+  const text = run.status === 0 ? `generated files landed ${now} (${changed.join()})` : `generated files NOT landed ${now}, next round tries again: ${tail(run.stderr)}`;
   appendFileSync(join(folder, 'LANDED.log'), `${now} ${text}\n`);
   return text;
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const [mode, value] = process.argv.slice(2);
-  if (mode === '--step' && ['generated', 'types', 'tests'].includes(value)) await (process.env.LANDED_CHECK_LIMITED ? step : limited)(value);
-  else if (mode === '--follow' && value) await follow(resolve(value));
-  else { console.error(`Usage: ${basename(process.argv[1])} --follow DIR | --step generated|types|tests`); process.exitCode = 1; }
+  const [mode, value, newest] = process.argv.slice(2);
+  try {
+    if (mode === '--step' && STEPS.includes(value)) await (process.env.LANDED_CHECK_LIMITED ? step : limited)(value, newest === 'newest');
+    else if (mode === '--follow' && value) await follow(resolve(value));
+    else throw new Error(`Usage: ${basename(process.argv[1])} --follow DIR | --step types|generated|tests [newest]`);
+  } catch (error) {
+    console.error(error.message);
+    process.exitCode = 1;
+  }
 }
