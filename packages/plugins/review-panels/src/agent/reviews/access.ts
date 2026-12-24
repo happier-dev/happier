@@ -6,9 +6,9 @@ import type { InputFieldHint } from '@happier-dev/plugin-sdk/actions/input-hints
 // one run per selected runner and owns account/member composition.
 export const ROBOREV_PANEL_OPTION_HINT = {
   path: 'panel',
-  title: 'Panel',
+  title: { key: 'bundledPlugins.reviewPanels.text.panel', fallback: 'Panel' },
   widget: 'text',
-  description: 'Choose one runner per Review roster entry to use selected accounts. A repository-defined native panel shares one login environment.',
+  description: { key: 'bundledPlugins.reviewPanels.text.chooseOneRunnerPerReviewRosterEntry', fallback: 'Choose one runner per Review roster entry to use selected accounts. A repository-defined native panel shares one login environment.' },
   disabledWhen: { op: 'truthy', path: 'reviewRunnerSelected' },
 } satisfies InputFieldHint;
 

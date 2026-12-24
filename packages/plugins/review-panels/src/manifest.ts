@@ -33,7 +33,7 @@ export const ROBOREV_PLUGIN = definePlugin({
   promptAssets: { 'review-prompt': { kind: 'systemPrompt', resource: 'review-prompt-resource', target: { kind: 'agent', agent: 'roborev' } } },
   managedDependencies: {
     'review-executable': {
-      title: 'roborev executable',
+      title: { key: 'bundledPlugins.reviewPanels.text.roborevExecutable', fallback: 'roborev executable' },
       executable: 'roborev',
       platforms: ['linux', 'macos', 'windows'],
       architectures: ['x64', 'arm64'],

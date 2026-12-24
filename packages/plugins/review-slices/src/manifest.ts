@@ -28,7 +28,7 @@ export const CLAWPATCH_PLUGIN = definePlugin({
     }),
   }, factory: createRuntime } },
   executionRunProfiles: { review: {
-    id: 'review', intent: 'review', title: 'clawpatch', description: 'Hunt for defects across repository slices.',
+    id: 'review', intent: 'review', title: 'clawpatch', description: { key: 'bundledPlugins.reviewSlices.text.huntForDefectsAcrossRepositorySlices', fallback: 'Hunt for defects across repository slices.' },
     promptAsset: 'review-prompt', compatibleAgents: ['clawpatch'],
     defaults: { retention: 'ephemeral', runClass: 'bounded', io: 'streaming' },
     optionsSchema: { type: 'object', additionalProperties: false, properties: {
@@ -37,19 +37,19 @@ export const CLAWPATCH_PLUGIN = definePlugin({
       featureIds: { type: 'array', title: 'Selected slice IDs', items: { type: 'string' } },
     } },
     optionsInputHints: { fields: [
-      { path: 'featureIds', title: 'Selected slice IDs', widget: 'text_list', listSeparator: 'newline' },
+      { path: 'featureIds', title: { key: 'bundledPlugins.reviewSlices.text.selectedSliceIds', fallback: 'Selected slice IDs' }, widget: 'text_list', listSeparator: 'newline' },
     ] },
     metadata: { reviewScopes: ['repository'] },
   } },
   ui: {
     views: [
       { id: 'finding-evidence', container: 'reviewFinding', target: { kind: 'app' }, renderer: 'review-content-renderer',
-        title: { key: 'plugins.reviewClawpatch.finding', fallback: 'clawpatch evidence' } },
+        title: { key: 'bundledPlugins.reviewSlices.finding', fallback: 'clawpatch evidence' } },
       { id: 'engine-options', container: 'reviewEngineOptions', target: { kind: 'app' }, renderer: 'review-content-renderer',
-        title: { key: 'plugins.reviewClawpatch.options', fallback: 'clawpatch options' } },
+        title: { key: 'bundledPlugins.reviewSlices.options', fallback: 'clawpatch options' } },
     ],
     renderers: [{ id: 'review-content-renderer', kind: 'declarative',
-      root: { kind: 'text', text: { key: 'plugins.reviewClawpatch.unavailable', fallback: 'clawpatch evidence is unavailable.' } },
+      root: { kind: 'text', text: { key: 'bundledPlugins.reviewSlices.unavailable', fallback: 'clawpatch evidence is unavailable.' } },
       documentSource: { kind: 'resource', resourceId: 'review-presentation' } }],
   },
   resources: {
@@ -59,7 +59,7 @@ export const CLAWPATCH_PLUGIN = definePlugin({
   promptAssets: { 'review-prompt': { kind: 'systemPrompt', resource: 'review-prompt-resource', target: { kind: 'agent', agent: 'clawpatch' } } },
   managedDependencies: {
     'review-executable': {
-      title: 'clawpatch executable', executable: 'clawpatch',
+      title: { key: 'bundledPlugins.reviewSlices.text.clawpatchExecutable', fallback: 'clawpatch executable' }, executable: 'clawpatch',
       platforms: ['linux', 'macos', 'windows'], architectures: ['x64', 'arm64'],
       sources: [{ kind: 'managedJavaScriptPackage', installId: 'dep.review-clawpatch',
         packageName: 'clawpatch', version: 'latest' }],

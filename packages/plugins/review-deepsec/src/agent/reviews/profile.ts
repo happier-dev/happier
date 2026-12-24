@@ -10,10 +10,10 @@ export function createDeepSecReviewExecutionProfile(kind: DeepSecReviewProfileKi
   return {
     id: repositoryAudit ? 'repository-security-audit' : 'review',
     intent: 'review' as const,
-    title: repositoryAudit ? 'DeepSec repository security audit' : 'DeepSec review',
+    title: repositoryAudit ? { key: 'bundledPlugins.reviewDeepsec.text.deepsecRepositorySecurityAudit', fallback: 'DeepSec repository security audit' } : { key: 'bundledPlugins.reviewDeepsec.text.deepsecReview', fallback: 'DeepSec review' },
     description: repositoryAudit
-      ? 'Run a repository-wide DeepSec security audit.'
-      : 'Review the current change with DeepSec.',
+      ? { key: 'bundledPlugins.reviewDeepsec.text.runARepositoryWideDeepsecSecurityAudit', fallback: 'Run a repository-wide DeepSec security audit.' }
+      : { key: 'bundledPlugins.reviewDeepsec.text.reviewTheCurrentChangeWithDeepsec', fallback: 'Review the current change with DeepSec.' },
     promptAsset: repositoryAudit ? 'repository-security-audit-prompt' : 'review-prompt',
     defaults: {
       retention: 'ephemeral' as const,
@@ -24,7 +24,7 @@ export function createDeepSecReviewExecutionProfile(kind: DeepSecReviewProfileKi
     metadata: { reviewScopes, reviewDefaultScopes: reviewScopes, reviewCostConsentOption: 'confirmedCostWarning', reviewInstructionsInput: 'unsupported', savedReviewImport: true },
     optionsInputHints: { fields: [
       {
-        path: 'thinkingLevel', title: 'Reasoning effort', widget: 'select' as const,
+        path: 'thinkingLevel', title: { key: 'bundledPlugins.shared.reasoningEffort', fallback: 'Reasoning effort' }, widget: 'select' as const,
         options: DEEPSEC_THINKING_LEVELS.map(value => ({ value, label: value })),
       },
     ] },

@@ -55,15 +55,15 @@ const plugin = definePlugin({
             scope: 'account',
             fields: [{
                 id: APP_KEY_SETTING,
-                title: 'Application key',
-                description: 'Set a KLIPY application key configured for family-safe GIFs. Clear it to use the Home’s key when one is configured.',
+                title: { key: 'bundledPlugins.klipy.text.applicationKey', fallback: 'Application key' },
+                description: { key: 'bundledPlugins.klipy.text.setAKlipyApplicationKeyConfiguredFor', fallback: 'Set a KLIPY application key configured for family-safe GIFs. Clear it to use the Home’s key when one is configured.' },
                 schema: { type: 'string' },
             }],
         },
     },
     actions: {
         [KLIPY_ACTION_IDS.search]: {
-            title: 'Search KLIPY',
+            title: { key: 'bundledPlugins.klipy.text.searchKlipy', fallback: 'Search KLIPY' },
             scopes: ['global'],
             surfaces: ['ui', 'cli', 'agent', 'mcp', 'plugin'],
             placementBindings: [],
@@ -80,7 +80,7 @@ const plugin = definePlugin({
             },
         },
         [KLIPY_ACTION_IDS.acquire]: {
-            title: 'Load KLIPY GIF',
+            title: { key: 'bundledPlugins.klipy.text.loadKlipyGif', fallback: 'Load KLIPY GIF' },
             scopes: ['global'],
             surfaces: ['ui', 'cli', 'agent', 'mcp', 'plugin'],
             placementBindings: [],

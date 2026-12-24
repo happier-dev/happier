@@ -108,7 +108,7 @@ describe('activated roborev reviewer', () => {
   it('disables the published native panel field when a reviewer has a selected runner', () => {
     const panelHint = PLUGIN_MANIFEST.contributes.executionRunProfiles?.find(profile => profile.id === 'review')
       ?.optionsInputHints?.fields.find(field => field.path === 'panel');
-    if (!panelHint || typeof panelHint.title !== 'string') throw new Error('Expected the published native panel hint');
+    if (!panelHint) throw new Error('Expected the published native panel hint');
     const { path, title, widget, disabledWhen } = panelHint;
     const fieldsFor = (reviewRunnerSelected: boolean) => resolveEffectiveInputFields(
       { inputHints: { fields: [{ path, title, widget, disabledWhen }] } },

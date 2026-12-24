@@ -10,7 +10,7 @@ describe('DeepSec strict plugin manifest', () => {
     expect(ingestion.ok, JSON.stringify(ingestion)).toBe(true);
     for (const profile of PLUGIN_MANIFEST.contributes.executionRunProfiles) {
       expect(profile.optionsInputHints?.fields).toEqual([{
-        path: 'thinkingLevel', title: 'Reasoning effort', widget: 'select',
+        path: 'thinkingLevel', title: expect.objectContaining({ fallback: 'Reasoning effort' }), widget: 'select',
         options: DEEPSEC_THINKING_LEVELS.map(value => ({ value, label: value })),
       }]);
       expect(profile.optionsSchema?.properties?.thinkingLevel?.enum).toEqual([...DEEPSEC_THINKING_LEVELS]);

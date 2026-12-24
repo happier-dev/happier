@@ -15,7 +15,7 @@ const createCodeRabbitRuntime: AgentRuntimeFactory = () => Object.freeze({
   executionRuns: createCodeRabbitExecutionRunFactory(),
 });
 
-const codeRabbitRegionField = { id: 'region', title: 'Region', schema: { type: 'string', enum: ['us', 'eu'] },
+const codeRabbitRegionField = { id: 'region', title: { key: 'bundledPlugins.shared.region', fallback: 'Region' }, schema: { type: 'string', enum: ['us', 'eu'] },
   default: 'us', secret: false, presentation: { control: 'select', options: [
     { value: 'us', title: 'US' }, { value: 'eu', title: 'EU' },
   ] } } as const;
@@ -51,16 +51,16 @@ export const CODERABBIT_PLUGIN = definePlugin({
       declaration: {
         title: 'CodeRabbit', capabilities: [],
         authentication: { defaultModeId: 'native-login', modes: [{
-          id: 'native-login', kind: 'manual', title: 'Browser sign-in on this Machine',
+          id: 'native-login', kind: 'manual', title: { key: 'bundledPlugins.reviewCoderabbit.text.browserSignInOnThisMachine', fallback: 'Browser sign-in on this Machine' },
           outcomeReconciliation: 'none', secretCredentialKeys: [CODERABBIT_NATIVE_AUTH_CONTENT_KEY],
           setup: { url: 'https://docs.coderabbit.ai/cli',
             checklist: ['CodeRabbit opens a browser on the selected Machine. Complete sign-in there; Happier keeps the login in a private managed home.'] },
           fields: [codeRabbitRegionField],
         }, {
-          id: 'native-import', kind: 'manual', title: 'Import CodeRabbit login',
+          id: 'native-import', kind: 'manual', title: { key: 'bundledPlugins.reviewCoderabbit.text.importCoderabbitLogin', fallback: 'Import CodeRabbit login' },
           credentialOrigin: 'native_import', browserReachability: 'unreachable', outcomeReconciliation: 'none',
           secretCredentialKeys: [CODERABBIT_NATIVE_AUTH_CONTENT_KEY],
-          fields: [{ id: 'source', title: 'Source', secret: false, default: 'native', schema: { type: 'string', enum: ['native'] } }],
+          fields: [{ id: 'source', title: { key: 'bundledPlugins.shared.source', fallback: 'Source' }, secret: false, default: 'native', schema: { type: 'string', enum: ['native'] } }],
         }, {
           id: 'api-key', kind: 'manual', title: 'Agentic API key', apiKey: true,
           outcomeReconciliation: 'none', secretCredentialKeys: [CODERABBIT_NATIVE_AUTH_CONTENT_KEY, 'apiKey'],
@@ -69,7 +69,7 @@ export const CODERABBIT_PLUGIN = definePlugin({
           directExport: { contractVersion: CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 },
           setup: { url: 'https://docs.coderabbit.ai/cli/headless-cli-integration',
             checklist: ['Choose the region where you created the Agentic API key. Processes on the selected Machine may see the key while CodeRabbit signs in.'] },
-          fields: [codeRabbitRegionField, { id: 'apiKey', title: 'Agentic API key',
+          fields: [codeRabbitRegionField, { id: 'apiKey', title: { key: 'bundledPlugins.reviewCoderabbit.text.agenticApiKey', fallback: 'Agentic API key' },
             schema: { type: 'string', minLength: 1 }, secret: true }],
         }] },
       },

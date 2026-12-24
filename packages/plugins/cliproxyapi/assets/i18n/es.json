@@ -8,5 +8,6 @@
   "managedPurpose.xai.title": "Cuenta o grupo de xAI",
   "managedPurpose.devin.title": "Cuenta o grupo de Devin",
   "managedPurpose.unavailable.sdkRegistration": "La pasarela aún no puede usar estas cuentas. Úsalas con su propio agente.",
-  "plugin.cliproxyapi.description": "Usa modelos de una pasarela CLIProxyAPI externa o detectada localmente."
+  "plugin.cliproxyapi.description": "Usa modelos de una pasarela CLIProxyAPI externa o detectada localmente.",
+  "managedPurpose.openrouter.title": "Cuenta de la clave de API de OpenRouter"
 }

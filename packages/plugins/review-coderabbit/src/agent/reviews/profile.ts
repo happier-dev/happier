@@ -6,8 +6,8 @@ export function createCodeRabbitReviewExecutionProfile() {
   return {
     id: 'review',
     intent: 'review' as const,
-    title: 'CodeRabbit review',
-    description: 'Review the current change with CodeRabbit.',
+    title: { key: 'bundledPlugins.reviewCoderabbit.text.coderabbitReview', fallback: 'CodeRabbit review' },
+    description: { key: 'bundledPlugins.reviewCoderabbit.text.reviewTheCurrentChangeWithCoderabbit', fallback: 'Review the current change with CodeRabbit.' },
     promptAsset: 'review-prompt',
     defaults: { retention: 'ephemeral' as const, runClass: 'bounded' as const, io: 'streaming' as const },
     compatibleAgents: ['coderabbit'],
@@ -20,8 +20,8 @@ export function createCodeRabbitReviewExecutionProfile() {
       },
     },
     optionsInputHints: { fields: [
-      { path: 'configFiles', title: 'Instruction files', widget: 'text_list' as const, listSeparator: 'newline' as const },
-      { path: 'gate', title: 'Severity gate', widget: 'select' as const,
+      { path: 'configFiles', title: { key: 'bundledPlugins.reviewCoderabbit.text.instructionFiles', fallback: 'Instruction files' }, widget: 'text_list' as const, listSeparator: 'newline' as const },
+      { path: 'gate', title: { key: 'bundledPlugins.reviewCoderabbit.text.severityGate', fallback: 'Severity gate' }, widget: 'select' as const,
         options: CODE_RABBIT_SEVERITY_GATE.map(value => ({ value, label: value })) },
     ] },
     metadata: { reviewScopes: CODERABBIT_REVIEW_SCOPES, reviewInstructionsInput: 'unsupported' },

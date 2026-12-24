@@ -5,7 +5,7 @@ const ROBOREV_REVIEW_TYPES = ['exhaustive', 'security', 'design', 'lookahead', '
 export function createRoborevReviewExecutionProfile() {
   return {
     id: 'review', intent: 'review' as const, title: 'roborev',
-    description: 'Run a single reviewer or a repository-configured native panel.',
+    description: { key: 'bundledPlugins.reviewPanels.text.runASingleReviewerOrARepository', fallback: 'Run a single reviewer or a repository-configured native panel.' },
     promptAsset: 'review-prompt', compatibleAgents: ['roborev'],
     defaults: { retention: 'ephemeral' as const, runClass: 'bounded' as const, io: 'streaming' as const },
     optionsSchema: {
@@ -19,7 +19,7 @@ export function createRoborevReviewExecutionProfile() {
     },
     optionsInputHints: { fields: [
       ROBOREV_PANEL_OPTION_HINT,
-      { path: 'reviewType', title: 'Review type', widget: 'select' as const,
+      { path: 'reviewType', title: { key: 'bundledPlugins.reviewPanels.text.reviewType', fallback: 'Review type' }, widget: 'select' as const,
         options: ROBOREV_REVIEW_TYPES.map(value => ({ value, label: value })) },
     ] },
     metadata: { reviewScopes: ['worktree'], savedReviewImport: true, explicitReviewRunnerRefusal: ROBOREV_EXPLICIT_RUNNER_REFUSAL },

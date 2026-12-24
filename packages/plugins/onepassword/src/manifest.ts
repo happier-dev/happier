@@ -54,8 +54,8 @@ export const ONEPASSWORD_PLUGIN = definePlugin({
     } } },
     settings: { credentials: {
         version: 1, title: '1Password', target: { kind: 'plugin' }, scope: 'account',
-        fields: [{ id: SERVICE_ACCOUNT_TOKEN, title: 'Service account token',
-            description: 'Link an inline Saved Secret for unattended 1Password access on this Machine.',
+        fields: [{ id: SERVICE_ACCOUNT_TOKEN, title: { key: 'bundledPlugins.onepassword.text.serviceAccountToken', fallback: 'Service account token' },
+            description: { key: 'bundledPlugins.onepassword.text.linkAnInlineSavedSecretForUnattended', fallback: 'Link an inline Saved Secret for unattended 1Password access on this Machine.' },
             schema: { type: 'string' }, secret: true }],
     } },
     secretSources: { onepassword: { declaration: { title: '1Password' }, runtime: onePasswordSecretSource } },

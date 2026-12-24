@@ -8,5 +8,6 @@
   "managedPurpose.xai.title": "Konto lub pula xAI",
   "managedPurpose.devin.title": "Konto lub pula Devin",
   "managedPurpose.unavailable.sdkRegistration": "Brama nie może jeszcze używać tych kont. Użyj ich w ich własnym agencie.",
-  "plugin.cliproxyapi.description": "Używa modeli z zewnętrznej lub lokalnie wykrytej bramy CLIProxyAPI."
+  "plugin.cliproxyapi.description": "Używa modeli z zewnętrznej lub lokalnie wykrytej bramy CLIProxyAPI.",
+  "managedPurpose.openrouter.title": "Konto klucza API OpenRouter"
 }

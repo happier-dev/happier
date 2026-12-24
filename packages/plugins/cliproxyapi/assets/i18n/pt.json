@@ -8,5 +8,6 @@
   "managedPurpose.xai.title": "Conta ou grupo do xAI",
   "managedPurpose.devin.title": "Conta ou grupo do Devin",
   "managedPurpose.unavailable.sdkRegistration": "O gateway ainda não pode usar estas contas. Usa-as com o próprio agente.",
-  "plugin.cliproxyapi.description": "Usa modelos de um gateway CLIProxyAPI externo ou detetado localmente."
+  "plugin.cliproxyapi.description": "Usa modelos de um gateway CLIProxyAPI externo ou detetado localmente.",
+  "managedPurpose.openrouter.title": "Conta da chave de API do OpenRouter"
 }
