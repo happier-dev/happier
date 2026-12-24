@@ -4,7 +4,9 @@ import { renderScreen } from '@/dev/testkit';
 import type { CustomModalChromeConfig } from '@/modal/types';
 import { projectReviewNewRoundStart, ReviewNewRoundDialog } from './ReviewNewRoundDialog';
 import { describeKnownWorkflowRunFailure } from '@/components/workflows/presentation/workflowProblemPresentation';
+import { priceWorkflowReviewers } from './ReviewNewRoundDialogs';
 import { projectReviewNewRoundWorkflowResult } from './useReviewNewRound';
+import { ReviewEngineInventorySchema } from '@happier-dev/protocol/reviews/reviewEngines';
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { WorkflowInvocationDetailV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { createWorkflowInvocationIndexFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
@@ -14,6 +16,17 @@ vi.mock('react-native', async () =>
   (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 
 const onClose = () => {};
+
+it('starts a round without the reviewer that is not available, and refuses only when none is', () => {
+  const engine = (id: string) => ({ id, continuity: 'fresh' as const, reviewer: { kind: 'engine' as const, engineId: id } });
+  const person = { id: 'alice', continuity: 'asked_again' as const,
+    reviewer: { kind: 'person' as const, principal: { kind: 'account' as const, accountId: 'alice' }, required: true } };
+  const inventory = ReviewEngineInventorySchema.parse({ items: [{ engineId: 'claude', value: 'claude', label: 'Claude',
+    enabled: true, capabilities: { structuredNarration: false } }] });
+  expect(priceWorkflowReviewers(inventory, [engine('claude'), engine('codex'), person]).map(row => [row.id, row.continuity]))
+    .toEqual([['claude', 'fresh'], ['codex', 'unavailable'], ['alice', 'asked_again']]);
+  expect(() => priceWorkflowReviewers(inventory, [engine('codex'), person])).toThrow(t('common.unavailable'));
+});
 
 it('returns the typed prepare refusal after Workflow admission', () => {
   const index = createWorkflowInvocationIndexFixture({ lifecycle: 'failed' });

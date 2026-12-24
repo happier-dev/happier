@@ -30,7 +30,8 @@ import { projectReviewNewRoundStart, ReviewNewRoundDialog, type ReviewNewRoundPu
 
 type Round = ReviewArtifactV1['rounds'][number];
 type CostConsent = ReviewNewRoundReviewer['costConsent'];
-type PricedWorkflowReviewer = WorkflowReviewNewRoundReviewerV1 & Readonly<{ costConsent: CostConsent }>;
+type PricedWorkflowReviewer = Omit<WorkflowReviewNewRoundReviewerV1, 'continuity'>
+    & Readonly<{ continuity: WorkflowReviewNewRoundReviewerV1['continuity'] | 'unavailable'; costConsent: CostConsent }>;
 const NO_PREVIEW_ROWS: readonly PricedWorkflowReviewer[] = Object.freeze([]);
 type NativeRef = Extract<Round['runs'][number], { kind: 'execution' }>;
 type Execution = ReturnType<typeof useMountedActionExecution>;
@@ -80,6 +81,22 @@ function costForReviewer(inventory: ReviewEngineInventory, reviewer: ReviewRevie
     return item.costConsent;
 }
 
+/** Each reviewer starts on its own, so one that is not available never keeps the others from running. */
+export function priceWorkflowReviewers(inventory: ReviewEngineInventory,
+    roster: readonly WorkflowReviewNewRoundReviewerV1[]): readonly PricedWorkflowReviewer[] {
+    let refusal: unknown;
+    const priced = roster.map((row): PricedWorkflowReviewer => {
+        try {
+            return { ...row, costConsent: costForReviewer(inventory, row.reviewer) };
+        } catch (error) {
+            refusal ??= error;
+            return { ...row, continuity: 'unavailable', costConsent: undefined };
+        }
+    });
+    if (refusal !== undefined && !priced.some(row => row.reviewer.kind !== 'person' && row.continuity !== 'unavailable')) throw refusal;
+    return priced;
+}
+
 /** The accepted Workflow owns the repeat roster and a single replay, including every executable leaf. */
 export function WorkflowReviewNewRoundDialog(props: CustomModalInjectedProps & RoundScopeChoice & Readonly<{
     previousRound: number; runId: string; lifetime: ServerAccountScopeLifetime; execute: Execution['execute'];
@@ -110,7 +127,7 @@ export function WorkflowReviewNewRoundDialog(props: CustomModalInjectedProps & R
                 const roster = prepared.reviewReviewers && retried
                     ? prepared.reviewReviewers.filter(row => retried.includes(row.id)) : prepared.reviewReviewers;
                 const inventory = await readNewRoundInventory(props.execute, opened.run.machineId, roster?.map(row => row.reviewer) ?? []);
-                const reviewers = roster?.map(row => ({ ...row, costConsent: costForReviewer(inventory, row.reviewer) }));
+                const reviewers = roster && priceWorkflowReviewers(inventory, roster);
                 if (!controller.signal.aborted) setPreview(reviewers?.length ? { kind: 'ready', machineId: opened.run.machineId, reviewers }
                     : { kind: 'failed', failure: { message: t('common.unavailable') } });
             }).catch(error => {
