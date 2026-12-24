@@ -393,18 +393,26 @@ describe("TeamIdentityConnection lifecycle", () => {
             id: created.connection.id,
             teamId: team.id,
             expectedRevision: 1,
-        }))).toEqual({
+        }))).toMatchObject({
             status: "blocked",
-            blockers: { directorySources: 1, externalGroupBindings: 0, managedMemberships: 0 },
+            blockers: { directorySources: 1, externalGroupBindings: 0 },
         });
 
         await db.teamDirectorySource.deleteMany({ where: { teamIdentityConnectionId: created.connection.id } });
+        const account = await db.account.create({ data: { publicKey: "joined-with-the-connection", encryptionMode: "plain" } });
+        const member = await db.teamMembership.create({ data: { teamId: team.id, accountId: account.id, role: "member" } });
+        await db.teamMembershipIdentityConnectionManagement.create({ data: {
+            teamMembershipId: member.id, teamId: team.id, teamIdentityConnectionId: created.connection.id,
+        } });
         expect(await inTx(async (tx) => deleteTeamIdentityConnectionInTx(tx, {
             id: created.connection.id,
             teamId: team.id,
             expectedRevision: 1,
         }))).toEqual({ status: "deleted" });
         expect(await db.teamIdentityConnection.findUnique({ where: { id: created.connection.id } })).toBeNull();
+        // Whoever joined with it stays a member, managed in Happier from now on.
+        expect(await db.teamMembership.findUnique({ where: { id: member.id }, include: { identityConnectionManagement: true } }))
+            .toMatchObject({ status: "active", identityConnectionManagement: null });
     });
 
     it("fails closed when disable or remove would invalidate the canonical Team authentication policy", async () => {

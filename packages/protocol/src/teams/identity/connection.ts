@@ -299,7 +299,6 @@ export const TeamIdentityConnectionRemovalBlockerV1Schema = lazyZodSchema(() => 
   "home_authentication_policy_unavailable",
   "directory_source_in_use",
   "external_group_binding_in_use",
-  "managed_membership_in_use",
 ]));
 export type TeamIdentityConnectionRemovalBlockerV1 = z.infer<typeof TeamIdentityConnectionRemovalBlockerV1Schema>;
 

@@ -166,7 +166,6 @@ async function resolveTeamIdentityConnectionRemovalPreflightInTx(
         if (directorySources > 0) blockers.push("directory_source_in_use");
         if (externalGroupBindings > 0) blockers.push("external_group_binding_in_use");
     }
-    if (managedMemberships > 0) blockers.push("managed_membership_in_use");
 
     return {
         ok: true,

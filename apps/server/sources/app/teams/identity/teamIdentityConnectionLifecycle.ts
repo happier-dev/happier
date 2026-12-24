@@ -770,11 +770,16 @@ async function projectMutationResultInTx<TeamId extends string | null>(
         : { status: "invalid_document" };
 }
 
+/** Whoever joined with a sign-in that is being removed stays a member, managed in Happier from now on. */
+async function keepMembersOfRemovedConnectionInTx(tx: Tx, connectionId: string): Promise<void> {
+    await tx.teamMembershipIdentityConnectionManagement.deleteMany({ where: { teamIdentityConnectionId: connectionId } });
+}
+
 export type DeleteTeamIdentityConnectionResult<TeamId extends string | null = string> =
     | Readonly<{ status: "deleted" | "not_found" }>
     | Readonly<{ status: "revision_conflict"; connection: TeamIdentityConnectionView<TeamId> | null }>
     | Readonly<{ status: "policy_in_use" | "authentication_policy_unavailable" }>
-    | Readonly<{ status: "blocked"; blockers: Readonly<{ directorySources: number; externalGroupBindings: number; managedMemberships: number }> }>;
+    | Readonly<{ status: "blocked"; blockers: Readonly<{ directorySources: number; externalGroupBindings: number }> }>;
 
 export async function deleteTeamIdentityConnectionInTx<TeamId extends string | null>(tx: Tx, input: Readonly<{
     id: string;
@@ -791,11 +796,11 @@ export async function deleteTeamIdentityConnectionInTx<TeamId extends string | n
     if (policyUse !== "not_in_use") return { status: policyUse };
     const directorySources = await tx.teamDirectorySource.count({ where: { teamIdentityConnectionId: input.id } });
     const externalGroupBindings = await tx.teamExternalGroupBinding.count({ where: { teamIdentityConnectionId: input.id } });
-    const managedMemberships = await tx.teamMembershipIdentityConnectionManagement.count({ where: { teamIdentityConnectionId: input.id } });
-    if (directorySources > 0 || externalGroupBindings > 0 || managedMemberships > 0) {
-        return { status: "blocked", blockers: { directorySources, externalGroupBindings, managedMemberships } };
+    if (directorySources > 0 || externalGroupBindings > 0) {
+        return { status: "blocked", blockers: { directorySources, externalGroupBindings } };
     }
 
+    await keepMembersOfRemovedConnectionInTx(tx, input.id);
     const deleted = await tx.teamIdentityConnection.deleteMany({
         where: { id: input.id, teamId: input.teamId, revision: input.expectedRevision },
     });
@@ -845,10 +850,7 @@ export async function removeTeamWorkosSsoConfigurationInTx<TeamId extends string
     const externalGroupBindings = directorySources > 0
         ? 0
         : await tx.teamExternalGroupBinding.count({ where: { teamIdentityConnectionId: input.id } });
-    const managedMemberships = directorySources > 0 || externalGroupBindings > 0
-        ? 0
-        : await tx.teamMembershipIdentityConnectionManagement.count({ where: { teamIdentityConnectionId: input.id } });
-    const retainedCarrier = directorySources > 0 || externalGroupBindings > 0 || managedMemberships > 0;
+    const retainedCarrier = directorySources > 0 || externalGroupBindings > 0;
     if (retainedCarrier) {
         const updated = await tx.teamIdentityConnection.updateMany({
             where: {
@@ -879,6 +881,7 @@ export async function removeTeamWorkosSsoConfigurationInTx<TeamId extends string
         return { status: "removed", retainedCarrier: true };
     }
 
+    await keepMembersOfRemovedConnectionInTx(tx, input.id);
     const deleted = await tx.teamIdentityConnection.deleteMany({
         where: {
             id: input.id,

@@ -155,7 +155,6 @@ export type Words = LocaleCopyShape<typeof providerWords> & Readonly<{
     removeBlockedAlternateLogins: (params: { count: number }) => string;
     removeBlockedDirectories: (params: { count: number }) => string;
     removeBlockedGroups: (params: { count: number }) => string;
-    removeBlockedMemberships: (params: { count: number }) => string;
 }>;
 
 
@@ -374,7 +373,6 @@ export const en: Words = {
     removeBlockedAlternateLogins: ({ count }: { count: number }) => count === 1 ? '1 person has no other way to sign in.' : `${count} people have no other way to sign in.`,
     removeBlockedDirectories: ({ count }: { count: number }) => count === 1 ? 'A directory source still uses it.' : `${count} directory sources still use it.`,
     removeBlockedGroups: ({ count }: { count: number }) => count === 1 ? 'A Group mapping still uses it.' : `${count} Group mappings still use it.`,
-    removeBlockedMemberships: ({ count }: { count: number }) => count === 1 ? '1 membership is still managed by it.' : `${count} memberships are still managed by it.`,
 };
 
 

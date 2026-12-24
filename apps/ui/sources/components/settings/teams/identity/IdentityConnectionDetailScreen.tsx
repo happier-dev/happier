@@ -134,9 +134,7 @@ function teamConnectionRemovalBlockedBody(
                 ? t('identityAdministration.removeBlockedDirectories', { count: impact.directorySources })
                 : blocker === 'external_group_binding_in_use' && impact.externalGroupBindings > 0
                     ? t('identityAdministration.removeBlockedGroups', { count: impact.externalGroupBindings })
-                    : blocker === 'managed_membership_in_use' && impact.managedMemberships > 0
-                        ? t('identityAdministration.removeBlockedMemberships', { count: impact.managedMemberships })
-                        : identityAdministrationFailureMessage(blocker);
+                    : identityAdministrationFailureMessage(blocker);
         const label = identityAdministrationFailureRecoveryLabel(identityAdministrationFailure(blocker).recovery);
         return label ? `${counted} ${label}.` : counted;
     }).join('\n');
