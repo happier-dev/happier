@@ -233,6 +233,8 @@ function createActionOptionsActionSpecs() {
   return Object.freeze([
   {
     id: 'action.options.resolve', returnsContent: 'none', executionPlacement: 'machine', approval: {result: 'required'},
+    // A widget's choices open the Session that hosts it, which needs the requester's own Account mode first.
+    originalExecution: { accountEncryptionCurrentness: true },
     title: 'Resolve action options',
     sideEffectClass: 'read',
     description: 'Resolve valid options for one Action field or one declared workflow/widget input. Provide actionId and fieldPath, consumer and fieldPath, or a direct optionsSourceId. Use workflows.builtins.available to list built-in Workflows without reading the saved library. A consumer always requires fieldPath.',

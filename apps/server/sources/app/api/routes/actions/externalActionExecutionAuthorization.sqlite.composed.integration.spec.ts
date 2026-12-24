@@ -13974,6 +13974,12 @@ describe("external Action execution authorization", () => {
             const person = await personRead(`/v1/machines/${m2.id}`);
             expect(person.statusCode).toBe(401);
             expect(person.json()).toEqual({ error: 'invalid_token', authorizationRefusal: 'verification_purpose' });
+            // Choices of a widget on a Session Board need the person's Account mode and that Session's own detail.
+            const personOptions = await mintSend(m1, undefined, options);
+            for (const path of ['/v1/account/encryption/currentness', `/v2/sessions/${targetOnM2}`]) {
+                const read = await personOptions(path);
+                expect(read.statusCode, `${path}: ${read.body}`).toBe(200);
+            }
         } finally { await app.close(); }
     });
 
