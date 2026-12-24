@@ -115,6 +115,9 @@ describe('approval Artifact request identity', () => {
     const created = await home.create(request);
     expect(created.request).toEqual(request);
     expect(await home.create(request)).toEqual(created);
+    // The same request sent again later carries a new admission token and a signature over it.
+    expect(await home.create({ ...request, executionOriginV1: { ...request.executionOriginV1,
+      externalActionExecutionAuthorization: { ...authorization, token: 'later-admission' }, externalActionInputSignature: 'b'.repeat(86) } })).toEqual(created);
     expect(home.counts().writes).toBe(1);
     const stored = home.rows.get(created.artifactId)!;
     for (const nativeAdmission of [

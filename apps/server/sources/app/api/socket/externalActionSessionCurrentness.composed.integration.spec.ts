@@ -544,6 +544,8 @@ describe('original external Session Action currentness composition', () => {
                     assignments: { create: { machineId, enabled: true, priority: 0 } } } });
                 const grant = ApiTokenGrantV1Schema.parse({ ...API_TOKEN_FULL_GRANT_V1,
                     actions: { families: [], ids: ['workflow.trigger.run_now'] },
+                    // Naming the Action is a yes; asking first is the person's own choice on the token.
+                    ...(runConsent === 'ask' ? { actionPolicy: { 'workflow.trigger.run_now': { approvalRequiredSurfaces: ['api'] } } } : {}),
                     targets: { machines: [machineId], sessions: [] }, automationIds: [automationIds[0]] });
                 const pat = await auth.createApiToken({ accountId: account.id, ...await apiTokenIdentity('QA exact wait'), grant });
                 const prepareRun = (automationId: string | undefined, idempotencyKey?: string,
@@ -591,7 +593,8 @@ describe('original external Session Action currentness composition', () => {
                     // state before the person approves a later request. Seed that
                     // persisted worker output; admission and receipt reads stay real.
                     await db.automationRun.update({ where: { id: receipt.run.id }, data: { state: 'waiting_for_review' } });
-                    return { ok: true, result: { run: { id: receipt.run.id, automationId: receipt.run.automationId, state: 'running' } } };
+                    // A finished approval asked again answers with its recorded result: the same Run, never a second one.
+                    return { ok: true, result: { run: { id: receipt.run.id, automationId: receipt.run.automationId } } };
                 };
                 const original = prepareRun(automationIds[0]);
                 if (accountMode === 'e2ee') {

@@ -173,7 +173,8 @@ export function deriveApprovalRequestArtifactId(request: CapturedRequest, accoun
 }
 
 function originSubject(executionOrigin: ApprovalRequestV2['executionOriginV1']) {
-  const { serverId, serverIdentityId, externalActionExecutionAuthorization, ...origin } = executionOrigin;
+  // Home admits a repeated request with a new token, and this computer signs that token: neither says what was asked.
+  const { serverId, serverIdentityId, externalActionExecutionAuthorization, externalActionInputSignature: _signature, ...origin } = executionOrigin;
   return { ...origin, home: serverIdentityId ?? serverId,
     ...(externalActionExecutionAuthorization ? { authorization: externalActionExecutionAuthorization.binding } : {}) };
 }
