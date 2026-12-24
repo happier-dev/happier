@@ -596,6 +596,59 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 const announced = (await readReady()).map(({ content }) => JSON.stringify(content).match(/"completedTurnId":"([^"]+)"/)?.[1]);
                 expect(announced).toHaveLength(readyBefore + 1);
                 expect(new Set(announced).size).toBe(announced.length);
+
+                // A turn that still runs when Home restarts is read on, for whoever sent it and only while they may write here.
+                const guest = await db.account.create({ data: { encryptionMode: 'plain' } });
+                const guestToken = await createAccountTokenForTests(guest.id, { kind: 'account', authority: 'present_user', signIn: 'new' });
+                // Devin only runs without asking, so its guest needs the right to approve.
+                const share = { sessionId, principalKind: 'account', createdByAccountId: owner.id, accountId: guest.id,
+                    accessLevel: 'edit' as const, canApprovePermissions: true };
+                await db.sessionGrant.create({ data: share });
+                const restart = async () => {
+                    const ended = await invoke(SESSION_STOP_ACTION_ID_V1, { sessionId, stopIntent: 'lifecycle_control' }, headers);
+                    expect(ended.json()).toMatchObject({ execution: { ok: true, result: { stopped: true } } });
+                    const readsAtEnd = reads();
+                    await homeCloud.takeUpRunningTurns();
+                    return readsAtEnd;
+                };
+                const readSession = () => db.session.findUniqueOrThrow({ where: { id: sessionId }, select: { active: true, latestTurnStatus: true } });
+                const turnsBefore = (await readTurns()).length;
+                devinState = { status: 'running', status_detail: 'working' };
+                expect((await invoke(SESSION_MESSAGE_SEND_ACTION_ID_V1, { sessionId, message: 'sixth prompt' },
+                    { authorization: `Bearer ${guestToken}` })).json()).toMatchObject({ execution: { ok: true } });
+                await vi.waitFor(async () => expect(await readTurns()).toHaveLength(turnsBefore + 1), { timeout: 30_000 });
+
+                const readStart = () => db.sessionTurn.findFirstOrThrow({ where: { sessionId }, orderBy: { startedAt: 'desc' },
+                    select: { turnId: true, agentTurnId: true, initiator: true, startedAt: true, usageActorAccountId: true } });
+                const start = await readStart();
+                await db.sessionGrant.deleteMany({ where: { sessionId } });
+                await restart();
+                expect(await readSession()).toEqual({ active: false, latestTurnStatus: 'in_progress' });
+                await db.sessionGrant.create({ data: share });
+                await homeCloud.takeUpRunningTurns([randomUUID()]);
+                expect(await readSession()).toEqual({ active: false, latestTurnStatus: 'in_progress' });
+
+                // What the person sends meanwhile waits for that turn.
+                await homeCloud.takeUpRunningTurns([sessionId]);
+                expect(await readSession()).toEqual({ active: true, latestTurnStatus: 'in_progress' });
+                expect(await readStart()).toEqual(start);
+                await send('seventh prompt');
+                const readsAfterRestart = await restart();
+                await homeCloud.takeUpRunningTurns();
+                await vi.waitFor(() => expect(reads()).toBeGreaterThan(readsAfterRestart), { timeout: 30_000 });
+                expect(texts().at(-1)).toBe('sixth prompt');
+                expect(await readTurns()).toHaveLength(turnsBefore + 1);
+                devinReplies.push('answer to the sixth prompt');
+                devinState = { status: 'running', status_detail: 'waiting_for_user' };
+                await vi.waitFor(() => expect(texts().at(-1)).toBe('seventh prompt'), { timeout: 60_000 });
+                expect((await readTurns()).at(-2)).toBe('completed');
+                expect(JSON.stringify(await db.sessionMessage.findMany({ where: { sessionId }, select: { content: true } })))
+                    .toContain('answer to the sixth prompt');
+
+                // A stopped Session stays stopped.
+                expect((await stop()).json()).toMatchObject({ execution: { ok: true, result: { stopped: true } } });
+                await homeCloud.takeUpRunningTurns();
+                expect((await readSession()).active).toBe(false);
                 return;
             }
             const observe = async (count: number) => {

@@ -242,6 +242,14 @@ export async function stopLocalMachinePresenceTimeout(): Promise<void> {
     if (localMachineDeadlineOwner === owner) localMachineDeadlineOwner = null;
 }
 
+const expiredSessionListeners = new Set<(sessionIds: readonly string[]) => void>();
+
+/** Tells this process which Sessions lost a publisher that never closed them. */
+export function subscribeToExpiredSessions(listener: (sessionIds: readonly string[]) => void): () => void {
+    expiredSessionListeners.add(listener);
+    return () => { expiredSessionListeners.delete(listener); };
+}
+
 /** Session batching retains the publisher's lifecycle effects; Machines never scan. */
 export async function runPresenceTimeoutTick(timeoutConfig: PresenceTimeoutConfig): Promise<Date> {
     const cutoff = new Date(Date.now() - timeoutConfig.sessionTimeoutMs);
@@ -276,6 +284,8 @@ export async function runPresenceTimeoutTick(timeoutConfig: PresenceTimeoutConfi
                     observedFence: session.lastActiveAt,
                 })),
             });
+            const expiredIds = expiryResults.flatMap(result => result.status === 'expired' ? [result.sessionId] : []);
+            if (expiredIds.length > 0) for (const listener of expiredSessionListeners) listener(expiredIds);
             for (const result of expiryResults) {
                 if (result.status !== "expired") continue;
                 const session = result.recipientProjection

@@ -288,8 +288,8 @@ export type AgentSessionRuntimeEvent =
       kind: 'turn-progress';
       /** Correlated nonterminal retry evidence; omission denotes real progress. */
       retry?: Readonly<{
-        /** Positive count of retry notifications observed for this active turn. */
-        attempt: number;
+        /** Positive count of retry notifications observed for this active turn; leave it out when nobody counts. */
+        attempt?: number;
         reason: 'connection_failed' | 'rate_limited' | 'server_error' | 'unknown';
       }>;
       /** Set once the Agent has proof that text a person typed in its own terminal started this turn. Never for text the host put there. */
@@ -975,6 +975,11 @@ export interface AgentSessionRuntime extends Disposable {
         retryAfterMs?: number | null;
       }>
   >;
+  /**
+   * Go on with a Turn that still ran at the vendor when the process that sent it ended: make it this runtime's
+   * running Turn and emit its `turn-start` with the same IDs. Sends and reads nothing.
+   */
+  takeUpCloudTurn?(turn: Readonly<{ turnId: string; agentTurnId: string }>): void;
   /**
    * Set only when the vendor offers no live path: the interval its own documentation reads at.
    * While a Turn runs, the host then calls `readCloudTranscript` by itself, less often while nothing new comes.

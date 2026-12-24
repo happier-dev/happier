@@ -2,6 +2,7 @@ import { readSessionRuntimeFailureCause } from '@happier-dev/protocol/sessions/c
 import { isPluginError } from '@happier-dev/plugin-sdk';
 
 import type { Fastify } from '@/app/api/types';
+import { subscribeToExpiredSessions } from '@/app/presence/timeout';
 import { debug, log, warn } from '@/utils/logging/log';
 
 import { createHomeCloudPublisherHost } from './createHomeCloudPublisherHost';
@@ -52,5 +53,17 @@ export function startHomeCloudPublisherHost(app: Fastify, presence: HostOptions[
     });
     app.openHomeCloudPublisher = host.openPublisher;
     app.stopHomeCloudPublisher = host.stopPublisher;
-    return host;
+    const takeUp = (sessionIds?: readonly string[]) => {
+        void host.takeUpRunningTurns(sessionIds).catch(error =>
+            warn({ module: logModule, error }, 'Taking up running Cloud turns failed'));
+    };
+    const unsubscribeExpired = subscribeToExpiredSessions(takeUp);
+    takeUp();
+    return {
+        ...host,
+        async close() {
+            unsubscribeExpired();
+            await host.close();
+        },
+    };
 }

@@ -228,9 +228,9 @@ it('says once that Devin can\'t be reached, passes on how long Devin asks to wai
     expect(await read()).toMatchObject({ status: 'replay', events: [] });
     await read();
     expect(progress).toEqual([
-        { turnId: 'follow-up', retry: { attempt: 1, reason: 'connection_failed' } },
-        { turnId: 'follow-up', retry: { attempt: 1, reason: 'server_error' } },
-        { turnId: 'follow-up', retry: { attempt: 1, reason: 'rate_limited' } },
+        { turnId: 'follow-up', retry: { reason: 'connection_failed' } },
+        { turnId: 'follow-up', retry: { reason: 'server_error' } },
+        { turnId: 'follow-up', retry: { reason: 'rate_limited' } },
         { turnId: 'follow-up', retry: undefined },
     ]);
     // A look when no turn runs has nothing to say about a turn.

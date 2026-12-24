@@ -20,6 +20,8 @@ export type OpenHomeCloudPublisher = (params: Pick<RegisteredOpenInput, 'prepare
         placement: HomeSessionRuntimePlacement;
         expectedPublisherGeneration: bigint;
         metadata?: Awaited<ReturnType<typeof readAdmittedHomeCloudOwnerMetadata>>;
+        /** This turn still ran at the vendor when its Home process ended; the requester sent it. */
+        runningTurn?: Readonly<{ turnId: string; agentTurnId: string }>;
     }>) => Promise<void>;
 
 /** Adopt the registered generation before the admitted Open reaches the vendor. */
@@ -27,8 +29,9 @@ export async function registerAdmittedHomeCloudPublisher(params: Omit<Parameters
     presence: Presence;
     placement: HomeSessionRuntimePlacement;
     expectedPublisherGeneration: bigint;
+    runningTurn?: Parameters<OpenHomeCloudPublisher>[0]['runningTurn'];
 }>) {
-    const { presence, placement, expectedPublisherGeneration, ...open } = params;
+    const { presence, placement, expectedPublisherGeneration, runningTurn, ...open } = params;
     const { sessionId, accountId: publisherAccountId } = placement;
     const { signal: hostSignal, openSignal, requester, reportCleanupFailure } = open;
     const lifetime = new AbortController();
@@ -68,6 +71,7 @@ export async function registerAdmittedHomeCloudPublisher(params: Omit<Parameters
             });
             return closing;
         }
+        let turnToTakeUp = runningTurn;
         let pendingWake = false;
         let drainingPending = false;
         function wakePending() {
@@ -77,6 +81,12 @@ export async function registerAdmittedHomeCloudPublisher(params: Omit<Parameters
             drainingPending = true;
             void (async () => {
                 try {
+                    // What waits is sent after the running turn, as ever.
+                    const takesUp = turnToTakeUp;
+                    turnToTakeUp = undefined;
+                    if (takesUp) await opened.takeUpTurn(takesUp).catch(error => {
+                        if (!signal.aborted) reportCleanupFailure(error);
+                    });
                     while (pendingWake && !signal.aborted) {
                         pendingWake = false;
                         await drainHomeCloudPendingInputs({

@@ -50,12 +50,16 @@ export type PluginRuntimeApplyConfigDeltaInFlight = (
 export type SelfStartedTurnLimit = (startedBy: ActionRequestAttributionV1 | undefined) =>
     Readonly<{ person: ActionRequestAttributionV1 | undefined }> | null;
 
-/** Whose a turn is that somebody typed in the Agent's own terminal, and what it may start. Without a `person` it is the Session's own Account. */
-export type TurnTypedInTerminal = (turnId: string) => Readonly<{
+/** Whose a turn is that no message started, and what it may start. Without a `person` it is the Session's own Account. */
+type TurnWithoutMessage = Readonly<{
     person?: ActionRequestAttributionV1;
     agentStartCaller?: import('@happier-dev/protocol').AgentStartSessionCallerV1;
     causalPermissionAuthority?: import('@happier-dev/protocol').SessionInputCausalPermissionAuthorityV1;
 }>;
+/** Somebody typed it in the Agent's own terminal. */
+export type TurnTypedInTerminal = (turnId: string) => TurnWithoutMessage;
+/** The Agent began it without a cause the host knows. `null` can't be told, and such a turn gets nobody's rights. */
+export type TurnWithoutCause = (turnId: string) => Promise<TurnWithoutMessage | null>;
 
 export type NativeSessionOperations = RuntimeTurnOperations & Readonly<{
     runtimeAuth?: AgentSessionRuntimeAuthControl;
@@ -87,7 +91,7 @@ export type NativeSessionOperations = RuntimeTurnOperations & Readonly<{
     setOnPromptDeliveryOutcome: (
         handler: ((outcome: PluginRuntimePromptDeliveryOutcome) => void) | null,
     ) => void;
-    setSelfStartedTurnLimit?: (limit: SelfStartedTurnLimit | null, typedInTerminal?: TurnTypedInTerminal) => void;
+    setSelfStartedTurnLimit?: (limit: SelfStartedTurnLimit | null, typedInTerminal?: TurnTypedInTerminal, withoutCause?: TurnWithoutCause) => void;
     setOnPromptTerminallyRejectedBeforeProvider?: (handler: PluginRuntimePromptAcceptedHandler | null) => void;
     clearTerminalComposer?: PluginRuntimeClearTerminalComposer;
     interruptPendingInputAndRun?: PluginRuntimeInterruptPendingInputAndRun;
@@ -95,6 +99,8 @@ export type NativeSessionOperations = RuntimeTurnOperations & Readonly<{
     controlNativeSubagent?: AgentSessionRuntime['controlNativeSubagent'];
     manageSessionHooks?: (request: ManagedSessionHookRequestV1, options?: Readonly<{ signal?: AbortSignal }>) => Promise<ManagedSessionHookResultV1>;
     observeCloudTranscript?: (signal?: AbortSignal) => Promise<SessionCloudTranscriptObservationResultV1>;
+    /** Go on with a Turn whose sending process ended. Present only when the host reads this vendor by itself. */
+    takeUpCloudTurn?: AgentSessionRuntime['takeUpCloudTurn'];
     refreshGoal?: () => unknown;
     refreshSkills?: import('@happier-dev/plugin-sdk/agents/runtime').AgentSessionRuntime['refreshSkills'];
     setGoal?: (objective: string | undefined, options?: Readonly<{ status?: string; tokenBudget?: number | null }>) => unknown;

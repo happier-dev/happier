@@ -13,6 +13,7 @@ import { inReadSnapshot } from '@/storage/inTx';
 import { readAdmittedHomeCloudOwnerMetadata } from './homeCloudOwnerMetadata';
 import type { HomeCloudRequester } from './homeCloudRequester';
 import { registerAdmittedHomeCloudPublisher, type OpenHomeCloudPublisher } from './registerAdmittedHomeCloudPublisher';
+import { takeUpRunningHomeCloudTurns } from './takeUpRunningHomeCloudTurns';
 
 type RegistrationOptions = Parameters<typeof registerAdmittedHomeCloudPublisher>[0];
 type Publisher = Awaited<ReturnType<typeof registerAdmittedHomeCloudPublisher>>;
@@ -83,6 +84,10 @@ export function createHomeCloudPublisherHost(params: Pick<RegistrationOptions,
 
     return {
         openPublisher,
+        /** After a restart, and when the Session of a process that crashed has expired. */
+        takeUpRunningTurns: (sessionIds?: readonly string[]) => takeUpRunningHomeCloudTurns({
+            sessionIds, openPublisher, signal: lifetime.signal, reportCleanupFailure: params.reportCleanupFailure,
+        }),
         async stopPublisher(input: Readonly<{
             placement: HomeSessionRuntimePlacement;
             requester: HomeCloudRequester;

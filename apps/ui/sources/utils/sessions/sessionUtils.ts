@@ -452,7 +452,8 @@ export function presentSessionAwarenessStateV1(
             if (options?.turnRetry) return { state, statusText: options.unreachedAgentId
                 ? t('status.cantReachAgent', { agent: resolveAgentCatalogProjection(options.unreachedAgentId, { enabledAgentIds: [] }).title })
                 : t('status.tryingAgain'),
-                detailText: t('status.retryingAttempt', { attempt: options.turnRetry.attempt }), quiet: false };
+                ...(options.turnRetry.attempt === undefined ? {} : { detailText: t('status.retryingAttempt', { attempt: options.turnRetry.attempt }) }),
+                quiet: false };
             return options?.workingLabel !== undefined
                 ? { state, statusText: options.workingLabel, quiet: false }
                 : presentSessionStatusLabel(state, labels.thinking);

@@ -117,6 +117,18 @@ export async function openAdmittedHomeCloudPublisher(params: Readonly<{
                 runtime: openedRuntime, publication: openedPublication, publications, runAdmittedEffect,
                 recordStopHold: metadataPublication.recordStopHold,
                 publishTurnProgress: metadataPublication.publishTurnProgressBestEffort,
+                /** Reads a turn on that an ended process started, with the rights of the person who opened this for it. */
+                async takeUpTurn(turn: Readonly<{ turnId: string; agentTurnId: string }>) {
+                    const takeUp = openedRuntime.takeUpCloudTurn;
+                    // A vendor with a live path of its own isn't read by Home: leave the Session as it was.
+                    if (!takeUp) return params.onRuntimeEnded();
+                    await runAdmittedEffect(params.requester, signal, async () => {
+                        const ended = openedRuntime.waitForTurnCompletion();
+                        takeUp(turn);
+                        await ended;
+                        await openedPublication.drain();
+                    });
+                },
                 permissionCeiling: options.configuration.permissionIntent.value ?? 'default',
                 async observeAdmittedTranscript(requester: HomeCloudRequester, effectSignal: AbortSignal) {
                     const observe = openedRuntime.observeCloudTranscript;

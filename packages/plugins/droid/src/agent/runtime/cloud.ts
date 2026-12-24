@@ -179,8 +179,12 @@ export async function openFactoryCloudSession(request: AgentSessionOpenRequest, 
         emit({ kind: 'provider-session-id', providerSessionId: sessionId });
       }
       publishAgentSessionInputCustody(input, { kind: 'accepted' }, emit);
-      emit({ kind: 'turn-start', turnId: active.turnId, startedBy: 'host' });
+      emit({ kind: 'turn-start', turnId: active.turnId, agentTurnId: active.messageId, startedBy: 'host' });
       return { status: 'admitted' };
+    },
+    takeUpCloudTurn({ turnId, agentTurnId }) {
+      active = { turnId, messageId: agentTurnId, promptTime: null, replyTime: null };
+      emit({ kind: 'turn-start', turnId, agentTurnId, startedBy: 'provider' });
     },
     async readCloudTranscript({ after, signal: demand }) {
       if (!sessionId) return { status: 'unavailable', diagnostic: issue('factory_cloud_session_unknown', 'Factory has not returned a Session ID.') };

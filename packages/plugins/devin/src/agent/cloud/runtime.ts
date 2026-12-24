@@ -144,7 +144,8 @@ export const createDevinCloudRuntime: AgentRuntimeFactory = () => ({
                             id, submittedAt, replied: false,
                             endedBefore: followsUp && state.kind === 'terminal' ? session : null,
                         };
-                        emit({ kind: 'turn-start', startedBy: 'host', turnId: id });
+                        // Devin names no turn; when it got the prompt is what a later runtime needs to go on.
+                        emit({ kind: 'turn-start', startedBy: 'host', turnId: id, agentTurnId: String(submittedAt) });
                         // A new Session has only this prompt, so its end is this turn's end.
                         if (!followsUp && state.kind === 'terminal') emit(describeTurnEnd(id, state.outcome));
                     } catch (error) {
@@ -160,6 +161,10 @@ export const createDevinCloudRuntime: AgentRuntimeFactory = () => ({
                         }, emit);
                     }
                     return { status: 'admitted' };
+                },
+                takeUpCloudTurn({ turnId, agentTurnId }) {
+                    activeTurn = { id: turnId, submittedAt: Number(agentTurnId), replied: false, endedBefore: null };
+                    emit({ kind: 'turn-start', startedBy: 'provider', turnId, agentTurnId });
                 },
                 async readCloudTranscript({ after, signal: demand }) {
                     if (!providerSessionId) return { status: 'replay', events: [], nextCursor: after };

@@ -1702,6 +1702,7 @@ export function createNativeAgentSessionOperations(params: Readonly<{
     const operations: NativeSessionOperations = Object.freeze({
         ...directHostControls,
         ...(observeCloudTranscript ? { observeCloudTranscript } : {}),
+        ...(session.takeUpCloudTurn ? { takeUpCloudTurn: session.takeUpCloudTurn.bind(session) } : {}),
         ...(manageSessionHooks ? { manageSessionHooks } : {}),
         ...(controlNativeSubagent ? { controlNativeSubagent } : {}),
         ...(session.runtimeAuth ? { runtimeAuth: session.runtimeAuth } : {}),

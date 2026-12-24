@@ -179,6 +179,22 @@ describe('Factory hosted Droid Session', () => {
     }
   });
 
+  it('goes on with a turn that another process started and ends it only with the answer to its own message', async () => {
+    const factory = fixture();
+    const descriptor = factory.runtime.sessions.resolveCloudSourceDescriptor?.({ kind: 'environment', selection: { savedEnvironmentId: 'environment:env-one' } });
+    const session = await factory.runtime.sessions.open({ kind: 'resume', providerSessionId: 'factory-session', sessionId: 'session', cwd: '/managed',
+      sessionDirectoryKind: 'managed', runtimeDescriptorV1: descriptor ?? undefined, connectedAccounts: [{ purpose: 'factory-cloud', account }] }, factory.context);
+    const events: AgentSessionRuntimeEvent[] = [];
+    session.watch(event => { events.push(event); });
+    session.takeUpCloudTurn?.({ turnId: 'turn-one', agentTurnId: 'message-one' });
+    expect(events).toMatchObject([{ kind: 'turn-start', turnId: 'turn-one', agentTurnId: 'message-one' }]);
+    factory.finishVendorQuestion();
+    expect(await session.readCloudTranscript!({ after: null, signal })).not.toHaveProperty('terminalTurn');
+    factory.recordReply();
+    expect(await session.readCloudTranscript!({ after: null, signal })).toMatchObject({ terminalTurn: { kind: 'turn-complete', turnId: 'turn-one' } });
+    expect(submittedPrompts(factory.request)).toEqual([]);
+  });
+
   it('reads pending elicitations while loading history after reading session status', async () => {
     const factory = fixture();
     const descriptor = factory.runtime.sessions.resolveCloudSourceDescriptor?.({

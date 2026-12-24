@@ -68,7 +68,9 @@ reads at. The host then calls the method by itself while a Turn runs, less often
 while nothing new comes. Leave it out when your runtime streams. If the vendor
 limits the account, return `unavailable` with `retryAfterMs`, and every Session
 on that Connected Account waits. Set `cloudTranscriptReadingSpacingMs` only when
-the vendor documents a number of requests a minute. The host writes through
+the vendor documents a number of requests a minute. Implement `takeUpCloudTurn`
+if a later runtime can go on with a running Turn from its `agentTurnId`; the Home
+calls it after a restart. The host writes through
 the Session's normal transcript writer and advances the cursor after delivery.
 
 When the provider proves completion or failure for the active Host Turn, include

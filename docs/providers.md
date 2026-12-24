@@ -508,6 +508,13 @@ reason through the ordinary `turn-progress` retry, and clears it with the next
 answer, also one without news. The turn stays open and Stop keeps working. The
 Home publishes that state as `sessionTurnProgressV1`, like a computer does.
 
+When a Home process ends while such a turn runs, the next one takes the turn up
+(`takeUpRunningHomeCloudTurns.ts`): at start, and for a crashed process when its
+Session expires. It reads with the rights of whoever sent the turn's message, as
+an unattended request of theirs, and only if they may still write in the Session.
+A Session somebody stopped stays stopped. The runtime needs `takeUpCloudTurn` and
+the `agentTurnId` it gave at `turn-start`.
+
 When a Home-run Session has answered and no message waits, the Home commits the
 `ready` event, which also sends the notice. No computer does that for it.
 

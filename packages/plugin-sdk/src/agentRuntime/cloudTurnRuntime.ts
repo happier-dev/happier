@@ -111,7 +111,7 @@ export function createCloudTurnRuntime(
       if (!signal.aborted) readingAnswered();
     } else if (turnId !== undefined && (unreached?.turnId !== turnId || unreached.reason !== failure.reason)) {
       unreached = { turnId, reason: failure.reason };
-      emit({ kind: 'turn-progress', turnId, retry: { attempt: 1, reason: failure.reason } });
+      emit({ kind: 'turn-progress', turnId, retry: { reason: failure.reason } });
     }
     return { status: 'unavailable' as const, diagnostic,
       ...(failure && 'retryAfterMs' in failure ? { retryAfterMs: failure.retryAfterMs } : {}) };

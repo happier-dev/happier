@@ -139,7 +139,7 @@ export function projectSessionAwarenessV1(
     ...(runtimeFacts.freshness === 'stale' && runtimeFacts.lastObservedAtMs !== null
       ? { staleSinceObservationAtMs: runtimeFacts.lastObservedAtMs } : {}),
     ...(progress ? { progress } : {}),
-    ...(retry?.success ? { turnRetry: { attempt: retry.data.attempt, reason: retry.data.reason } } : {}),
+    ...(retry?.success ? { turnRetry: { ...(retry.data.attempt === undefined ? {} : { attempt: retry.data.attempt }), reason: retry.data.reason } } : {}),
     lifecycle: resolveSessionAwarenessLifecycleV1(lifecycle, lifecycleUnavailable, runtimeFacts.scheduledWakeOutcome),
     ...(contentReadable && lifecycle.processTerminalState === 'stopped' ? { processTerminalState: 'stopped' as const } : {}),
     ...(contentReadable && runtimeFacts.scheduledWakeOutcome ? { scheduledWakeOutcome: runtimeFacts.scheduledWakeOutcome } : {}),

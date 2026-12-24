@@ -5,7 +5,8 @@ import { SafeIntegerSchema } from './agentSessionScalarsV1.js';
 
 /** Payload-free native retry evidence, not terminal failure or retry policy. */
 export const AgentSessionRuntimeRetryV1Schema = lazyZodSchema(() => z.strictObject({
-  attempt: SafeIntegerSchema.check(z.positive()),
+  /** Absent when nobody counts, as while the host reads an unreachable vendor for hours. */
+  attempt: z.optional(SafeIntegerSchema.check(z.positive())),
   reason: z.enum(['connection_failed', 'rate_limited', 'server_error', 'unknown']),
 }));
 export type AgentSessionRuntimeRetryV1 = z.infer<typeof AgentSessionRuntimeRetryV1Schema>;
