@@ -173,7 +173,9 @@ function selectedElementFailure(
 ): Extract<BrowserContextSourceSelectedElementResult, { ok: false }> {
     return { ...CAPTURE_FAILED, disabledReason, failure: {
         errorCode,
-        failureCause: projectActionFailureCauseV1(error ?? { code: errorCode }, phase),
+        failureCause: error === undefined
+            ? projectActionFailureCauseV1({ code: errorCode }, phase, { allowUnknownErrorCode: true })
+            : projectActionFailureCauseV1(error, phase),
         retryable: error !== undefined,
     } };
 }

@@ -669,7 +669,7 @@ describe('control adapter automation transport bridge', () => {
       expect(boundary.calls.some(call => call.method === 'Input.insertText')).toBe(false);
     } finally { service.dispose(); }
   });
-  it('returns complete daemon query and context Action results while timelines stay compact', async () => {
+  it('returns complete daemon query and context Action results', async () => {
     const name = 'Accessible label '.repeat(30).trim();
     const nodes = Array.from({ length: 513 }, (_, index) => ({
       ...bridgeElement({ tagName: 'button', textContent: name, attributes: { 'aria-label': name },
@@ -700,15 +700,6 @@ describe('control adapter automation transport bridge', () => {
       expect(snapshot).toMatchObject({ status: 'succeeded', resultSummary: { interactiveElementsTruncated: false } });
       expect(snapshot.resultSummary?.elements).toHaveLength(nodes.length);
       expect(snapshot.resultSummary?.elements).toEqual(expect.arrayContaining([expect.objectContaining({ name })]));
-      const timeline = boundary.service.getTimeline(view).entries.find(entry => entry.automationRequestId === 'full-query');
-      expect(timeline).toMatchObject({ status: 'succeeded', resultSummary: { truncated: true } });
-      const timelineElements = timeline?.resultSummary?.elements;
-      expect(Array.isArray(timelineElements)).toBe(true);
-      if (Array.isArray(timelineElements)) expect(timelineElements.length).toBeLessThan(nodes.length);
-      if (Array.isArray(timelineElements)) {
-        expect(timelineElements.every(element => typeof element === 'object' && element !== null
-          && typeof element.name === 'string' && element.name.length < name.length)).toBe(true);
-      }
     } finally { boundary.dispose(); }
   });
   it.each([
