@@ -85,17 +85,33 @@ export function readAgentDriveNamedMachinesV1(actionId: string, input: unknown, 
   if (readAgentMachineDriveActionV1(actionId, input, context)?.target.kind === 'managed-machine'
     || readNonEmptyString(request.environmentId) || readNonEmptyString(readRecord(request.target).environmentId)
     || routed?.kind === 'machine' && routed.project?.sessionPlacement?.kind === 'preset') named.push({ unlocated: true });
-  const visit = (value: unknown): void => {
-    if (Array.isArray(value)) { value.forEach(visit); return; }
-    for (const [key, nested] of Object.entries(readRecord(value))) {
-      const id = readNonEmptyString(nested);
-      if (!id) { if (key !== 'nativeDelivery') visit(nested); }
-      else if (key === 'poolId' || key === 'managedId') named.push({ unlocated: true });
-      else if (key === 'machineId' || key.endsWith('MachineId')) named.push({ machineId: id });
-    }
-  };
-  visit(input);
+  visitNamedIds(input, (key, id) => {
+    if (key === 'poolId' || key === 'managedId') named.push({ unlocated: true });
+    else if (isMachineIdKey(key)) named.push({ machineId: id });
+  });
   return named;
+}
+
+/** The ids of every computer an input names, and of the pools, managed Machines and Environments that have one. */
+export function listNamedComputerIdsV1(input: unknown): readonly string[] {
+  const ids: string[] = [];
+  visitNamedIds(input, (key, id) => {
+    if (key === 'poolId' || key === 'managedId' || key === 'environmentId' || isMachineIdKey(key)) ids.push(id);
+  });
+  return ids;
+}
+
+function isMachineIdKey(key: string): boolean {
+  return key === 'machineId' || key.endsWith('MachineId');
+}
+
+function visitNamedIds(value: unknown, visit: (key: string, id: string) => void): void {
+  if (Array.isArray(value)) { value.forEach(item => visitNamedIds(item, visit)); return; }
+  for (const [key, nested] of Object.entries(readRecord(value))) {
+    const id = readNonEmptyString(nested);
+    if (id) visit(key, id);
+    else if (key !== 'nativeDelivery') visitNamedIds(nested, visit);
+  }
 }
 
 /**

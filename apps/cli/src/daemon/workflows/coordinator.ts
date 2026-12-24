@@ -31,7 +31,7 @@ import { isSessionAttentionResponseActionId, matchesSessionAttentionTriggerTarge
 import { resolveSessionIdFromInput } from '@happier-dev/protocol/actions/executor/sessionScope';
 import { ActionDefinitionV1Schema, type ActionDefinitionV1 } from '@happier-dev/protocol/actions/actionDefinitionV1';
 import { withWorkflowStepAdmissionWitness, type WorkflowStepAdmissionWitness } from './workflowActionAdmission';
-import { readAuthoredActionLeaf, readWorkflowStepSecretsFact } from './workflowStepSecrets';
+import { readAuthoredActionLeaf, readWorkflowStepComputerFact, readWorkflowStepSecretsFact } from './workflowStepSecrets';
 import { resolveWorkflowCanvasDiscussionCreation } from './workflowCanvasDiscussionCreation';
 import type { createActionExecutor, ActionExecuteResult, ActionExecutorContext, ActionCompletionRun, ActionCompletionOperation, ActionCompletionStateV1, ExecutionRunTerminalObservation } from '@happier-dev/protocol/actions';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
@@ -429,6 +429,8 @@ type Frame = WorkflowScopeFrame & {
   scopeRunId: string;
   conversationOwnerKey: string;
   resultContext: Readonly<{ definition: WorkflowDefinitionV1; frozenChildren: Readonly<Record<string, WorkflowDefinitionV1>>;
+    /** What the whole Run was started with. A Workflow inside it gets values of its own. */
+    runInputs: Readonly<Record<string, WorkflowJsonValue>>;
     triggerEventValues?: readonly WorkflowTriggerEventValueV1[]; seed?: Awaited<ReturnType<typeof prepareWorkflowExecutionSeed>> }>;
   parent?: Frame;
   collectedFailures: boolean;
@@ -1177,7 +1179,7 @@ export function createWorkflowCoordinator(deps: WorkflowCoordinatorDependencies)
         const root: Frame = {
           scopeRunId: runId,
           conversationOwnerKey: rootOwnerKey,
-          resultContext: { definition, frozenChildren, triggerEventValues, seed },
+          resultContext: { definition, frozenChildren, runInputs: inputs, triggerEventValues, seed },
           blocks: workflowDefinitionInvocationBlocksV1(definition),
           scope: [],
           collectedFailures: false,
@@ -3359,6 +3361,7 @@ async function executeActionBlock(
       ...(actionSessionId === undefined ? {} : { defaultSessionId: actionSessionId }),
       ...(target ? readWorkflowStepSecretsFact({ source: context.source, authoredDefinition: context.authoredDefinition,
         path: { blockId: leaf.id, scope }, actionId: formatQualifiedPluginActionId(target), input }) : {}),
+      ...readWorkflowStepComputerFact({ ...frame.resultContext, input }),
       ...(target ? { workflowActionApprovalHold: {
         actionRequestId,
         onRequested: (artifactId: string) => recordApprovalHold({ kind: 'approval_request_created', actionId: 'action.invoke', artifactId }),

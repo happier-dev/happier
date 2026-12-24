@@ -13,7 +13,7 @@ import { createInMemoryWorkflowCoordinatorStore, createTestWorkflowCoordinator }
 import { readWorkflowActionApprovalSettlement } from './actionApproval';
 import { createWorkflowApprovedOperationReader } from './workflowApprovedOperation';
 import { materializeWorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
-import { AutomationRunCauseSchema, deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol';
+import { AutomationRunCauseSchema, deriveAutomationOccurrenceKeyV1, type JsonValue } from '@happier-dev/protocol';
 import { formatWorkflowDefinitionRefV1, WorkflowDefinitionV1Schema } from '@happier-dev/protocol/workflows';
 import { WorkflowActionFailureV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
@@ -527,5 +527,62 @@ describe('workflow built-in Action approval holds', () => {
     }
     expect(approvals).toBe(1);
     expect(effects).toBe(0);
+  });
+});
+
+describe('the computers a step uses in a Run another person started', () => {
+  const literal = (value: string) => ({ kind: 'literal' as const, value });
+  const chosen = { kind: 'input' as const, name: 'computer' };
+  const agentTarget = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.claude', localId: 'claude' } };
+  const refresh = (id: string, machineId: WorkflowActionLeafV1['input'][string]): WorkflowActionLeafV1 => ({ kind: 'action', id,
+    actionId: 'localServices.inventory.refresh', input: { machineId } });
+  const agent = (id: string, machineId: string | typeof chosen): WorkflowActionLeafV1 => ({ kind: 'action', id, actionId: 'session.spawn_new', input: {
+    executionTarget: typeof machineId === 'string' ? { kind: 'literal', value: { serverId: 'home', machineId } } : machineId,
+    directory: { kind: 'literal', value: { kind: 'path', path: '/repo' } }, agentTarget: { kind: 'literal', value: agentTarget } } });
+
+  /** The owner's Workflow, whose steps may go to any of the owner's computers. */
+  async function run(requester: string, blocks: WorkflowActionLeafV1[], computer: JsonValue) {
+    const reached: unknown[] = [];
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const workspace = { machineId: 'machine', directory: '/repo', checkoutRootPath: '/repo' };
+    const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(),
+      // What runs on a computer is outside the executor. Record which computer was asked.
+      runtimeActionExecute: async ({ input }) => {
+        const { machineId } = input as Readonly<{ machineId: string }>;
+        reached.push(machineId);
+        return { v: 1, machineId, generatedAt: 1, refreshState: 'idle', entries: [], diagnostics: [] };
+      },
+      sessionSpawnNew: async ({ executionTarget }) => {
+        reached.push(executionTarget?.machineId);
+        return { type: 'success', disposition: 'created', sessionId: 'started', executionTarget,
+          organizationPlacement: { folderId: null, tagIds: [] }, initialInput: { status: 'notRequested' } };
+      },
+    });
+    await createTestWorkflowCoordinator({ store, executeStep: async () => { throw new Error('No Agent step'); }, resolveWorkspace: async () => ({ ok: true, workspace }),
+      action: { executor, observeRun: async () => { throw new Error('No child Run'); },
+        buildContext: async input => ({ ...buildWorkflowActionContext(input), serverId: 'home', serverIdentityId: 'home', runtimeAccountId: 'owner',
+          sessionAgentSpawnPolicyV1: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1,
+          agentStartContext: { caller: { kind: 'originless', runId: input.runId, runDepth: input.workDepth }, roles: {}, ledSubtreeSessionIds: [],
+            baseline: { machineId: workspace.machineId, directory: workspace.directory }, workDepthLimit: 4, callerPermissionCeiling: 'default' },
+          actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { 'localServices.inventory.refresh': ['agent'], 'session.spawn_new': ['agent'] } }) }) },
+    }).run({ runId: 'shared-run', executionTarget: { kind: 'session' }, inputs: { computer },
+      source: { kind: 'saved', definitionId: 'definition', revision: { headerVersion: 1, bodyVersion: 1 }, savedBy: { kind: 'person', accountId: 'owner' } },
+      authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' },
+      origin: { kind: 'direct', actionRequestAttributionV1: { requestRef: 'turn', requester: { serverId: 'home', accountId: requester },
+        persona: { serverId: 'home', sessionId: 'shared' }, origin: null } },
+      definition: { version: 1, defaults: {}, inputs: [{ name: 'computer', valueType: 'json', required: true }], blocks } });
+    return { reached, refused: store.list().filter(row => row.lifecycle === 'failed').map(row => row.reason) };
+  }
+
+  it.each([
+    { requester: 'guest', computer: 'laptop', reached: ['studio'], refused: ['machine_reach_denied'], who: 'refuses the one a guest brings along' },
+    { requester: 'guest', computer: ' laptop ', reached: ['studio'], refused: ['machine_reach_denied'], who: 'refuses it with spaces around its id too' },
+    { requester: 'guest', computer: 'machine', reached: ['studio', 'machine'], refused: [], who: 'takes the Run\u2019s own from a guest' },
+    { requester: 'guest', computer: 'studio', reached: ['studio', 'studio'], refused: [], who: 'takes one the owner named too from a guest' },
+    { requester: 'owner', computer: 'laptop', reached: ['studio', 'laptop'], refused: [], who: 'takes any from the owner' },
+  ])('goes to the computer the owner wrote in the Workflow and $who', async ({ requester, computer, reached, refused }) => {
+    expect(await run(requester, [refresh('fixed', literal('studio')), refresh('chosen', chosen)], computer)).toEqual({ reached, refused });
+    expect(await run(requester, [agent('fixed', 'studio'), agent('chosen', chosen)], { serverId: 'home', machineId: computer }))
+      .toEqual({ reached, refused });
   });
 });

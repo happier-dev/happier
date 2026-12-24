@@ -1163,6 +1163,9 @@ export type ActionExecutorContext = Readonly<{
    */
   admittedWorkflowStepSecrets?: Readonly<{ actionId: string; savedByAccountId: string | null }>;
 
+  /** Host-owned: this step's computer came with its Run, so whoever started the Run chose it and not the Workflow. */
+  workflowStepComputerFromRun?: true;
+
   /**
    * Used when ActionSpec input permits an optional sessionId and the caller
    * wants to default to a current/active session.

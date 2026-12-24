@@ -1,4 +1,5 @@
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
+import { listNamedComputerIdsV1 } from '@happier-dev/protocol/actions/agentStartActions';
 import { SHARED_SAVED_SECRET_REF_V1_PREFIX } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import type { WorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { workflowDefinitionInvocationBlocksV1, type WorkflowActionLeafV1, type WorkflowDefinitionV1, type WorkflowProgressEnvelopeV1 } from '@happier-dev/protocol/workflows';
@@ -38,6 +39,24 @@ export function readWorkflowStepSecretsFact(step: Readonly<{
     savedByAccountId: source.kind === 'repo' ? null : source.savedBy!.accountId } };
 }
 
+/** Says that a computer this step names came with the Run's inputs, and no Workflow in the Run names it. */
+export function readWorkflowStepComputerFact(step: Readonly<{
+  definition: WorkflowDefinitionV1;
+  frozenChildren: Readonly<Record<string, WorkflowDefinitionV1>>;
+  runInputs: unknown;
+  /** The input the step is about to run with. */
+  input: unknown;
+}>): Pick<ActionExecutorContext, 'workflowStepComputerFromRun'> {
+  const named = listNamedComputerIdsV1(step.input);
+  if (!named.length) return {};
+  // The Action's own schema trims an id, so spaces around it make no other computer.
+  const chosen = listStrings(step.runInputs).map(value => value.trim());
+  if (!named.some(id => chosen.includes(id))) return {};
+  // A step's frozen `execution` also holds what the start chose, such as another model.
+  const written = listStrings([step.definition, step.frozenChildren], 'execution').map(value => value.trim());
+  return named.some(id => chosen.includes(id) && !written.includes(id)) ? { workflowStepComputerFromRun: true } : {};
+}
+
 function isSharedSavedSecretRef(value: string): boolean {
   return value.startsWith(SHARED_SAVED_SECRET_REF_V1_PREFIX);
 }
@@ -48,7 +67,8 @@ function readWebSite(value: string): string | null {
   return url?.host ? `${url.protocol}//${url.host}` : null;
 }
 
-function listStrings(value: unknown): readonly string[] {
+function listStrings(value: unknown, skippedKey?: string): readonly string[] {
   if (typeof value === 'string') return [value];
-  return value !== null && typeof value === 'object' ? Object.values(value).flatMap(listStrings) : [];
+  return value !== null && typeof value === 'object'
+    ? Object.entries(value).flatMap(([key, nested]) => key === skippedKey ? [] : listStrings(nested, skippedKey)) : [];
 }

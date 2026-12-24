@@ -61,10 +61,11 @@ import { resolveManagedSessionDefaults } from '../../teams/managedDefaults.js';
 
 /**
  * Another person's turn drives only the computer its Session runs on, whatever the owner lets their own Agents reach.
- * A Workflow step keeps the reach its Run was admitted with.
+ * A Workflow step keeps the reach its Run was admitted with, unless that person chose the step's computer.
  */
 function withRequesterMachineReach(context: ActionExecutorContext): ActionExecutorContext {
-    if (context.actionCaller?.kind === 'workflowRun' || !isUnapprovedWorkForAnotherPersonV1(context)) return context;
+    if (context.actionCaller?.kind === 'workflowRun' && !context.workflowStepComputerFromRun
+        || !isUnapprovedWorkForAnotherPersonV1(context)) return context;
     return { ...context, machineDriveReach: { kind: 'own_machine' },
         ...(context.defaultSessionMachineId ? { machineDriveReachCallerMachineId: context.defaultSessionMachineId } : {}) };
 }
@@ -141,7 +142,9 @@ export function readAdmittedAgentStartV1(actionId: string, context: ActionExecut
     input: Readonly<Record<string, unknown>>): Readonly<{ workDepth: number; workspaceWrites?: 'allow' | 'deny' }> | undefined {
     if (isAgentStartActionV1(actionId) && context.actionCaller?.kind === 'workflowRun'
         && context.executionRunWorkflowRunId === context.actionCaller.runId) {
-        return context.agentStartWorkDepth === undefined ? undefined : { workDepth: context.agentStartWorkDepth };
+        // The Run was admitted for the computers its Workflow names, not for one another person brought along.
+        return context.agentStartWorkDepth === undefined || context.workflowStepComputerFromRun && isUnapprovedWorkForAnotherPersonV1(context)
+            ? undefined : { workDepth: context.agentStartWorkDepth };
     }
     return context.externalActionExecutionAuthorization?.binding.actionId === actionId
         && isAgentStartActionInvocationV1(actionId, input) ? readSessionOriginAgentStartAdmissionV1(context) : undefined;
