@@ -5768,13 +5768,6 @@ const computerUseTranslations = { de: {
             usingIt: 'der Agent verwendet es',
             displayShared: 'alles darauf wird geteilt',
             refresh: 'Quellen aktualisieren',
-            footnote: 'Vor dem Auflisten von Fenstern wirst du gefragt; beim Teilen eines ganzen Displays noch einmal.',
-            wholeDisplayTitle: 'Ganzes Display teilen?',
-            allowSee: 'Ansehen erlauben',
-            allowUse: 'Maus und Tastatur erlauben',
-            allowUseHint: ({ agent }) => `${agent} kann dieses Display verwenden. Du kannst die Kontrolle jederzeit zurücknehmen.`,
-            allowUseHintMachine: "Agenten können dieses Display verwenden. Du kannst die Kontrolle jederzeit zurücknehmen.",
-            shareDisplay: 'Display teilen',
         },
         permission: {
             input: 'Bedienungshilfen',

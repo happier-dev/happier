@@ -9,7 +9,6 @@ import { HappierRadioMark } from '@happier-dev/plugin-ui/presentation';
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
-import { Switch } from '@/components/ui/forms/Switch';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
@@ -100,9 +99,6 @@ const stylesheet = StyleSheet.create((theme) => ({
         flex: 1,
         color: theme.colors.text.secondary,
     },
-    footnote: {
-        paddingBottom: theme.space.s12,
-    },
     // Inside the group's own header box (its insets): the title, then the action at the trailing edge.
     groupHeader: {
         flexDirection: 'row',
@@ -119,26 +115,9 @@ const stylesheet = StyleSheet.create((theme) => ({
     policyLink: {
         color: theme.colors.accent.blue,
     },
-    consentHeader: {
-        alignItems: 'center',
-        gap: theme.space.s8,
-        paddingHorizontal: theme.space.s20,
-        paddingTop: theme.space.s20,
-        paddingBottom: theme.space.s8,
-    },
-    consentTitle: {
-        ...Typography.variant('label', 'semiBold'),
-        color: theme.colors.text.primary,
-        textAlign: 'center',
-    },
-    consentBody: {
-        ...Typography.variant('meta'),
-        color: theme.colors.text.secondary,
-        textAlign: 'center',
-    },
 }));
 
-/** What the person chose to share, when the leaf decides it at the press (a row, or the display consent). */
+/** What the person chose to share, when the leaf decides it at the press (a switcher row). */
 export type ComputerTargetShareChoice = Readonly<{ key: string; access: ComputerAccessV1 }>;
 
 /** A window's app line repeats nothing: an app whose window carries its own name ("xmessage" / "Xmessage") shows it once. */
@@ -283,64 +262,6 @@ function TargetTiles(props: Readonly<{
 }
 
 /**
- * Sharing a whole display, confirmed on its own step (lab `b-mac` D): what it exposes, then viewing and
- * mouse-and-keyboard as two separate grants. Nothing is shared until Share display.
- */
-function WholeDisplayConsent(props: Readonly<{
-    displayLabel: string;
-    agentName: string;
-    agentless?: boolean;
-    initialUse: boolean;
-    /** The machine's OS denies input: mouse and keyboard cannot be granted from here. */
-    inputDenied: boolean;
-    sharing: boolean;
-    compact?: boolean;
-    onCancel: () => void;
-    onShare: (access: ComputerAccessV1) => void;
-    testID: string;
-}>): React.ReactElement {
-    const { theme } = useUnistyles();
-    const [see, setSee] = React.useState(true);
-    const [use, setUse] = React.useState(props.initialUse && !props.inputDenied);
-    return (
-        <View role="dialog" accessibilityLabel={t('computerUse.picker.wholeDisplayTitle')} testID={props.testID}>
-            <View style={stylesheet.consentHeader}>
-                <Icon name="desktop" size={ICON_SIZE.lg} color={theme.colors.text.secondary} />
-                <Text style={stylesheet.consentTitle}>{t('computerUse.picker.wholeDisplayTitle')}</Text>
-                <Text style={stylesheet.consentBody}>{t('computerUse.picker.wholeDisplayBody', { display: props.displayLabel })}</Text>
-            </View>
-            <ItemGroup>
-                <Item
-                    title={t('computerUse.picker.allowSee')}
-                    rightElement={<Switch value={see} onValueChange={setSee} testID={`${props.testID}-see`} />}
-                    showChevron={false}
-                />
-                <Item
-                    title={t('computerUse.picker.allowUse')}
-                    subtitle={props.inputDenied
-                        ? `${t('computerUse.permission.input')}: ${t('computerUse.permission.denied')}`
-                        : props.agentless ? t('computerUse.picker.allowUseHintMachine') : t('computerUse.picker.allowUseHint', { agent: props.agentName })}
-                    rightElement={<Switch value={see && use} onValueChange={setUse} disabled={!see || props.inputDenied} testID={`${props.testID}-use`} />}
-                    showChevron={false}
-                />
-            </ItemGroup>
-            <View style={[stylesheet.footer, props.compact ? stylesheet.footerCompact : null]}>
-                {props.compact ? null : <View style={stylesheet.grow} />}
-                <RoundButton size={props.compact ? 'normal' : 'small'} display="inverted" title={t('common.cancel')} onPress={props.onCancel} testID={`${props.testID}-cancel`} />
-                <RoundButton
-                    size={props.compact ? 'normal' : 'small'}
-                    title={t('computerUse.picker.shareDisplay')}
-                    disabled={!see || props.sharing}
-                    loading={props.sharing}
-                    onPress={() => props.onShare(see && use ? 'use' : 'see')}
-                    testID={`${props.testID}-share`}
-                />
-            </View>
-        </View>
-    );
-}
-
-/**
  * Choose exactly what the agent may use (lab `computer` TP/OG): one window or one whole screen on the
  * machine the request names, from that machine's own list. Nothing is preselected: the person chooses,
  * the picker never does (W7: no auto-selection). When the machine lacks the OS permission the picker
@@ -348,9 +269,8 @@ function WholeDisplayConsent(props: Readonly<{
  *
  * One leaf, two densities. `form` (the first consent and an approval, in a dialog or a sheet): choose,
  * set what the agent may do, then Share. `switcher` (anchored to the viewer's source switch, lab
- * `b-mac` A): the rows are the action, so pressing a window watches it with the access already
- * granted, the shared one carries a check, and there is no footer. A whole display always goes
- * through its own consent step in both.
+ * `b-mac` A): the rows are the action, so pressing one watches it with the access already granted,
+ * the shared one carries a check, and there is no footer. Choosing a whole display says what it shows.
  */
 export function ComputerTargetPicker(props: Readonly<{
     machineName: string;
@@ -414,8 +334,6 @@ export function ComputerTargetPicker(props: Readonly<{
     const switcher = props.density === 'switcher';
     // A switcher is anchored to the viewer's source switch and sizes to its row; the dialog form reserves its answer.
     const reserve = switcher ? null : stylesheet.stateReserve;
-    // The display waiting for its consent step.
-    const [consentKey, setConsentKey] = React.useState<string | null>(null);
 
     if (state.kind === 'loading') {
         return (
@@ -541,10 +459,7 @@ export function ComputerTargetPicker(props: Readonly<{
             : entry.label?.trim() || entry.title?.trim() || t('computerUse.picker.screenLabel', { index: String(index + 1) }) }));
     const chosen = state.targets.find((entry) => computerTargetKey(entry.target) === props.selectedKey) ?? null;
     const noticeKey = props.noticeCode ? NOTICE_KEY[props.noticeCode] ?? 'computerUse.picker.selectFailed' : null;
-    // A whole display shares every app and notification on it: say so before it is shared (64 §2).
-    const consentDisplay = consentKey
-        ? screens.find(({ entry }) => computerTargetKey(entry.target) === consentKey) ?? null
-        : null;
+    const chosenDisplay = chosen?.target.kind === 'display' ? screens.find(({ entry }) => entry === chosen) : undefined;
     const noticeFailure = props.noticeFailure;
     const noticePresentation = noticeFailure && noticeKey
         ? presentActionExecutionFailure(noticeFailure, t(noticeKey), { closedCodesOnly: true }) : null;
@@ -561,33 +476,9 @@ export function ComputerTargetPicker(props: Readonly<{
         </View>
     ) : null;
 
-    if (consentKey && consentDisplay) {
-        return (
-            <View style={stylesheet.root} testID={`${testID}-ready`}>
-                <WholeDisplayConsent
-                    displayLabel={consentDisplay.label}
-                    agentName={props.agentName}
-                    agentless={props.agentless}
-                    initialUse={!switcher && props.access === 'use'}
-                    inputDenied={state.grants.input === 'denied'}
-                    sharing={props.sharing}
-                    compact={props.compact}
-                    onCancel={() => setConsentKey(null)}
-                    onShare={(access) => props.onShare({ key: consentKey, access })}
-                    testID={`${testID}-display-consent`}
-                />
-                {notice}
-            </View>
-        );
-    }
-
-    const isDisplayKey = (key: string) => screens.some(({ entry }) => computerTargetKey(entry.target) === key);
-    // In the switcher a row is the action: a window is watched at once, a display asks first.
+    // In the switcher a row is the action: a window or display is watched at once.
     const onRowPress = switcher
-        ? (key: string) => {
-            if (isDisplayKey(key)) setConsentKey(key);
-            else if (key !== props.currentKey) props.onShare({ key, access: props.access });
-        }
+        ? (key: string) => { if (key !== props.currentKey) props.onShare({ key, access: props.access }); }
         : props.onSelect;
     const rows = {
         selectedKey: switcher ? props.currentKey ?? null : props.selectedKey,
@@ -616,10 +507,6 @@ export function ComputerTargetPicker(props: Readonly<{
                 {displayNotice}
                 <TargetRows title={t('computerUse.picker.screens')} entries={screens} iconName="desktop" action={windows.length === 0 ? refresh : undefined} {...rows} />
                 {notice}
-                <View style={[stylesheet.policy, stylesheet.footnote]}>
-                    <Icon name="shield-check" size={ICON_SIZE.sm} color={theme.colors.text.secondary} />
-                    <Text style={stylesheet.policyText} testID={`${testID}-footnote`}>{t('computerUse.picker.footnote')}</Text>
-                </View>
             </View>
         );
     }
@@ -639,6 +526,14 @@ export function ComputerTargetPicker(props: Readonly<{
             </>}
             {notice}
             {accessChoice}
+            {chosenDisplay ? (
+                <View style={stylesheet.policy}>
+                    <Icon name="desktop" size={ICON_SIZE.sm} color={theme.colors.text.secondary} />
+                    <Text style={stylesheet.policyText} testID={`${testID}-display-exposure`}>
+                        {t('computerUse.picker.wholeDisplayBody', { display: chosenDisplay.label })}
+                    </Text>
+                </View>
+            ) : null}
             <View style={stylesheet.policy}>
                 <Icon name="shield-check" size={ICON_SIZE.sm} color={theme.colors.text.secondary} />
                 <Text style={stylesheet.policyText} testID={`${testID}-policy`}>
@@ -682,11 +577,7 @@ export function ComputerTargetPicker(props: Readonly<{
                         : t('computerUse.picker.share')}
                     disabled={!chosen || props.sharing}
                     loading={props.sharing}
-                    // A whole display is confirmed on its own step; a window is shared at once.
-                    onPress={() => {
-                        if (chosen?.target.kind === 'display') setConsentKey(computerTargetKey(chosen.target));
-                        else props.onShare();
-                    }}
+                    onPress={() => props.onShare()}
                     style={props.compact ? stylesheet.fullWidth : undefined}
                     testID={`${testID}-share`}
                 />

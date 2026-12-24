@@ -5780,13 +5780,6 @@ const computerUseTranslations = { pl: {
             usingIt: 'agent z niego korzysta',
             displayShared: 'udostępniane jest wszystko, co na nim widać',
             refresh: 'Odśwież źródła',
-            footnote: 'Przed wyświetleniem listy okien pojawi się pytanie; udostępnienie całego ekranu wymaga ponownej zgody.',
-            wholeDisplayTitle: 'Udostępnić cały ekran?',
-            allowSee: 'Zezwól na podgląd',
-            allowUse: 'Zezwól na mysz i klawiaturę',
-            allowUseHint: ({ agent }) => `${agent} może używać tego ekranu. W każdej chwili możesz odzyskać kontrolę.`,
-            allowUseHintMachine: "Agenci mogą używać tego ekranu. Możesz w każdej chwili odzyskać kontrolę.",
-            shareDisplay: 'Udostępnij ekran',
         },
         permission: {
             input: 'Dostępność',

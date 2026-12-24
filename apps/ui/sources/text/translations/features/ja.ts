@@ -5715,13 +5715,6 @@ const computerUseTranslations = { ja: {
             usingIt: 'エージェントが使用中',
             displayShared: '画面上のすべてが共有されます',
             refresh: 'ソースを更新',
-            footnote: 'ウィンドウの一覧表示は事前に確認します。ディスプレイ全体の共有はもう一度確認します。',
-            wholeDisplayTitle: 'ディスプレイ全体を共有しますか？',
-            allowSee: '表示を許可',
-            allowUse: 'マウスとキーボードを許可',
-            allowUseHint: ({ agent }) => `${agent}はこのディスプレイを操作できます。いつでも操作を取り戻せます。`,
-            allowUseHintMachine: "エージェントはこのディスプレイを使えます。いつでも操作を取り戻せます。",
-            shareDisplay: 'ディスプレイを共有',
         },
         permission: {
             input: 'アクセシビリティ',

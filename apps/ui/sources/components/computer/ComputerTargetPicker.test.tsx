@@ -193,29 +193,20 @@ describe('ComputerTargetPicker', () => {
         expect(empty.findByTestId('p-target:display')).toBeNull();
     });
 
-    it('asks before a whole display is shared, with viewing and input as separate grants, and shares a window at once', async () => {
+    it('shares the chosen display at the press, and says in the form what a whole display shows', async () => {
         const display = { ...screenTarget, label: 'Built-in display', width: 2560, height: 1600 };
         const state: ComputerTargetPickerState = { kind: 'ready', targets: [lumen, display], grants: { capture: 'granted', input: 'granted' } };
-        const displayKey = computerTargetKey(display.target);
-        const forDisplay = renderPicker({ state, selectedKey: displayKey, access: 'see' });
+        const forDisplay = renderPicker({ state, selectedKey: computerTargetKey(display.target), access: 'see' });
         const screen = await forDisplay.screen;
-        expect(screen.findByTestId('p-display-consent')).toBeNull();
-        await screen.pressByTestIdAsync('p-share');
-        // Nothing is shared by choosing: the consent says what a display exposes first.
-        expect(forDisplay.props.onShare).not.toHaveBeenCalled();
-        expect(screen.findByTestId('p-display-consent')).toBeTruthy();
         expect(screen.getTextContent()).toContain('computerUse.picker.wholeDisplayBody:{"display":"Built-in display"}');
-        await screen.pressByTestIdAsync('p-display-consent-share');
-        expect(forDisplay.props.onShare).toHaveBeenCalledWith({ key: displayKey, access: 'see' });
+        await screen.pressByTestIdAsync('p-share');
+        expect(forDisplay.props.onShare).toHaveBeenCalledTimes(1);
 
-        const forWindow = renderPicker({ state, selectedKey: computerTargetKey(lumen.target) });
-        const windowScreen = await forWindow.screen;
-        await windowScreen.pressByTestIdAsync('p-share');
-        expect(windowScreen.findByTestId('p-display-consent')).toBeNull();
-        expect(forWindow.props.onShare).toHaveBeenCalledWith();
+        const windowScreen = await renderPicker({ state, selectedKey: computerTargetKey(lumen.target) }).screen;
+        expect(windowScreen.getTextContent()).not.toContain('computerUse.picker.wholeDisplayBody');
     });
 
-    it('as the viewer’s switcher, watches a window at the press, marks what is shared and offers no form', async () => {
+    it('as the viewer’s switcher, watches a window or display at the press, marks what is shared and offers no form', async () => {
         const other = { target: { kind: 'window', displayId: ':0', pid: 11, windowId: 2 }, title: 'Xcode', appName: 'Xcode' } as const;
         const display = { ...screenTarget, label: 'Display 1', width: 2560, height: 1600 };
         const state: ComputerTargetPickerState = { kind: 'ready', targets: [lumen, other, display], grants: { capture: 'granted', input: 'granted' } };
@@ -226,7 +217,6 @@ describe('ComputerTargetPicker', () => {
         const text = screen.getTextContent();
         expect(text).toContain('computerUse.picker.usingIt');
         expect(text).toContain('computerUse.picker.displayShared');
-        expect(text).toContain('computerUse.picker.footnote');
         // The rows are the action: no access form, no policy line, no Share or Cancel.
         expect(screen.findByTestId('p-share')).toBeNull();
         expect(screen.findByTestId('p-cancel')).toBeNull();
@@ -236,10 +226,8 @@ describe('ComputerTargetPicker', () => {
         expect(props.onRetry).toHaveBeenCalledTimes(1);
         await screen.pressByTestIdAsync('p-target:window');
         expect(props.onShare).toHaveBeenCalledWith({ key: computerTargetKey(other.target), access: 'see' });
-        // A whole display still asks first.
         await screen.pressByTestIdAsync('p-target:display');
-        expect(props.onShare).toHaveBeenCalledTimes(1);
-        expect(screen.findByTestId('p-display-consent')).toBeTruthy();
+        expect(props.onShare).toHaveBeenLastCalledWith({ key: computerTargetKey(display.target), access: 'see' });
     });
 
     it('says plainly when the machine has no screen, and why a share did not land', async () => {

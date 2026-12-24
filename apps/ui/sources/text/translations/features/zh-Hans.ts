@@ -5655,13 +5655,6 @@ const computerUseTranslations = { 'zh-Hans': {
             usingIt: '代理正在使用',
             displayShared: '其上的所有内容都会共享',
             refresh: '刷新来源',
-            footnote: '列出窗口前会先询问你；共享整个显示器时会再次询问。',
-            wholeDisplayTitle: '共享整个显示器？',
-            allowSee: '允许查看',
-            allowUse: '允许鼠标和键盘',
-            allowUseHint: ({ agent }) => `${agent} 可以使用此显示器。你可以随时收回控制权。`,
-            allowUseHintMachine: "智能体可以使用此显示器。你可以随时收回控制。",
-            shareDisplay: '共享显示器',
         },
         permission: {
             input: '辅助功能',

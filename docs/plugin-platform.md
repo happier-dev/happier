@@ -14112,9 +14112,8 @@ Capture and input readiness are independent current native facts. On macOS these
 correspond to Screen Recording and Accessibility. Picker enumeration and the
 retained source's `computer.control.status` read supply their observed state;
 control refresh does not request picker thumbnails. Unknown grants refuse the
-affected operation. Whole-display selection remains explicit and the existing configurable
-approval presents its consequence: other visible apps and notifications are
-included. Registration, target-schema membership and native archive availability
+affected operation. Choosing a whole display and pressing Share shares it, like a window; the
+picker says beside the choice that other visible apps and notifications are included. Registration, target-schema membership and native archive availability
 are not evidence of a usable screen. The current pinned native contract qualifies
 only the logical primary display; it does not supply arbitrary physical-monitor
 identity or verified confidential field delivery. Native secure fill therefore

@@ -134,13 +134,6 @@ export type ComputerUseTranslations = Readonly<{
         usingIt: string;
         displayShared: string;
         refresh: string;
-        footnote: string;
-        wholeDisplayTitle: string;
-        allowSee: string;
-        allowUse: string;
-        allowUseHint: (params: Readonly<{ agent: string }>) => string;
-        allowUseHintMachine: string;
-        shareDisplay: string;
     }>;
     permission: Readonly<{
         input: string;
@@ -365,13 +358,6 @@ export const computerUseTranslationsEnglish = { en: {
             usingIt: 'the agent is using it',
             displayShared: 'everything on it is shared',
             refresh: 'Refresh sources',
-            footnote: 'Listing windows asks you first; sharing a whole display asks again.',
-            wholeDisplayTitle: 'Share the whole display?',
-            allowSee: 'Allow viewing',
-            allowUse: 'Allow mouse and keyboard',
-            allowUseHint: ({ agent }) => `${agent} can use this display. You can take control back any time.`,
-            allowUseHintMachine: "Agents can use this display. You can take control back any time.",
-            shareDisplay: 'Share display',
         },
         permission: {
             input: 'Accessibility',

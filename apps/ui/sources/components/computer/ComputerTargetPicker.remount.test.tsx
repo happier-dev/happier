@@ -8,7 +8,7 @@ import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHo
 
 const boundary = vi.hoisted(() => ({ rpc: vi.fn() }));
 // Only native rendering/dialog presentation, network and daemon RPC are boundaries.
-// The picker, whole-display consent, credential lifetime and Action front door remain real.
+// The picker, credential lifetime and Action front door remain real.
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 vi.mock('@expo/vector-icons', async () => (await import('@/dev/testkit/mocks/icons')).createExpoVectorIconsMock());
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
@@ -34,7 +34,7 @@ describe('Computer target picker across Session shell replacement', () => {
     beforeEach(async () => { await harness.reset(); boundary.rpc.mockReset(); });
     afterEach(() => standardCleanup());
 
-    it('finishes whole-display consent while the Session shell remounts, without retiring or relisting the pending picker', async () => {
+    it('finishes sharing a display while the Session shell remounts, without retiring or relisting the pending picker', async () => {
         const serverId = await harness.addHome({ name: 'Computer Home', serverUrl: 'https://computer-resize.test', accountId: 'alice' });
         const accountScope = { serverId, accountId: 'alice' };
         const settings = { actionsSettingsV1: normalizeActionsSettingsV1({ v: 1, actions: {},
@@ -92,7 +92,6 @@ describe('Computer target picker across Session shell replacement', () => {
         try {
             await waitForHomeGovernance(() => expect(screen.findHostByTestId('computer-target-picker-ready')).not.toBeNull());
             await screen.pressByTestIdAsync('computer-target-picker-share');
-            await screen.pressByTestIdAsync('computer-target-picker-display-consent-share');
             await waitForHomeGovernance(() => expect(calls).toContain('computer.target.select'));
             await screen.update(tree('phone'));
             await screen.update(tree('wide-return'));

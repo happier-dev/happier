@@ -5756,13 +5756,6 @@ const computerUseTranslations = { ca: {
             usingIt: 'l’agent l’està fent servir',
             displayShared: 'es comparteix tot el que hi ha',
             refresh: 'Actualitza les fonts',
-            footnote: 'Abans de llistar finestres se’t demana permís; compartir una pantalla sencera el torna a demanar.',
-            wholeDisplayTitle: 'Vols compartir tota la pantalla?',
-            allowSee: 'Permet veure',
-            allowUse: 'Permet ratolí i teclat',
-            allowUseHint: ({ agent }) => `${agent} pot fer servir aquesta pantalla. Pots recuperar el control en qualsevol moment.`,
-            allowUseHintMachine: "Els agents poden fer servir aquesta pantalla. Pots recuperar el control en qualsevol moment.",
-            shareDisplay: 'Comparteix la pantalla',
         },
         permission: {
             input: 'Accessibilitat',

@@ -5791,13 +5791,6 @@ const computerUseTranslations = { fr: {
             usingIt: 'l’agent l’utilise',
             displayShared: 'tout ce qui s’y trouve est partagé',
             refresh: 'Actualiser les sources',
-            footnote: 'Lister les fenêtres te demande d’abord ; partager un écran entier redemande.',
-            wholeDisplayTitle: 'Partager tout l’écran ?',
-            allowSee: 'Autoriser l’affichage',
-            allowUse: 'Autoriser la souris et le clavier',
-            allowUseHint: ({ agent }) => `${agent} peut utiliser cet écran. Tu peux reprendre le contrôle à tout moment.`,
-            allowUseHintMachine: "Les agents peuvent utiliser cet écran. Vous pouvez reprendre le contrôle à tout moment.",
-            shareDisplay: 'Partager l’écran',
         },
         permission: {
             input: 'Accessibilité',
