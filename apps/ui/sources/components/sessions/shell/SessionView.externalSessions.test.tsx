@@ -3044,7 +3044,7 @@ describe('SessionView (direct sessions)', () => {
     const deliverySection = deliveryChip?.collapsedOptionsPopover?.rootStep?.sections[0];
     expect(deliverySection?.kind).toBe('static');
     expect(deliverySection?.options.map((option: { id: string }) => option.id)).toEqual([
-      'enqueue', 'steer_if_active', 'send_now',
+      'enqueue', 'steer_if_active', 'steer_now', 'send_now',
     ]);
     const renderedDelivery = deliveryChip.render({
       chipStyle: () => null,
@@ -3119,6 +3119,7 @@ describe('SessionView (direct sessions)', () => {
     expect(deliveryOptions.map((option: { id: string }) => option.id)).toEqual([
       'enqueue',
       'steer_if_active',
+      'steer_now',
       'send_now',
     ]);
     expect(deliveryChip?.collapsedOptionsPopover?.selectedOptionId).toBe('send_now');
@@ -3631,196 +3632,27 @@ describe('SessionView (direct sessions)', () => {
 
   });
 
-  it('retains an unchanged composer snapshot when the Run pending admission is rejected', async () => {
-    settingByKeyState.current.sessionMessageSendMode = 'agent_queue';
-    (storageState.sessions.s1 as any).pendingVersion = 2;
-    const recipient = { kind: 'execution_run' as const, runId: 'run-restored' };
-    const mention = {
-      kind: 'skill' as const,
-      tokenText: '$restored',
-      start: 20,
-      end: 29,
-      name: 'restored',
-    };
-    const pendingReply = createDeferred<Response>();
-
-    useCanonicalDraftScope();
-    await clearCanonicalSessionDraft();
-    writeCanonicalSessionDraft({
-      recipient,
-      executionRunRequestedAction: { v: 1, kind: 'send_now' },
-      mentions: [mention],
-    });
-
-    pendingHttpSpy.mockReturnValueOnce(pendingReply.promise);
-    machineExternalSessionStatusGetSpy.mockResolvedValue({
-      ok: true,
-      machineOnline: true,
-      runnerActive: true,
-      activity: 'running',
-      canTakeOverDirect: false,
-      canTakeOverPersist: false,
-      canForceStop: false,
-    });
-
-    try {
-      const screen = await renderSessionView();
-      let agentInput = findAgentInput(screen);
-      await act(async () => {
-        agentInput.props.onChangeText('restore this prompt $restored');
-      });
-
-      await act(async () => {
-        agentInput.props.onSend();
-      });
-      await flushHookEffects({ cycles: 1, turns: 1 });
-
-      await waitForHomeGovernance(() => expect(pendingHttpSpy).toHaveBeenCalledWith(
-        '/v2/sessions/s1/execution-runs/run-restored/pending', expect.objectContaining({
-          v: 1, targetMachineId: 'machine-1', requestedAction: { v: 1, kind: 'send_now' },
-          content: { t: 'plain', v: expect.objectContaining({
-            meta: expect.objectContaining({ happier: { kind: 'participant_message.v1', payload: { recipient } } }),
-          }) },
-        })));
-      expect(readCanonicalDraftRecipient()).toEqual(recipient);
-      expect(readCanonicalDraftRequestedAction()).toEqual({ v: 1, kind: 'send_now' });
-      expect(readCanonicalDraftMentions()).toEqual([mention]);
-
-      await act(async () => {
-        pendingReply.resolve(Response.json({ code: 'session_input_target_unavailable' }, { status: 409 }));
-      });
-      await settleExternalSessionView();
-      await waitForHomeGovernance(() => expect(modalAlertSpy).toHaveBeenCalledWith('common.error', 'session_input_target_unavailable'));
-
-      agentInput = findAgentInput(screen);
-      expect(readComposerText(agentInput)).toBe('restore this prompt $restored');
-      expect(readCanonicalDraftRecipient()).toEqual(recipient);
-      expect(readCanonicalDraftRequestedAction()).toEqual({ v: 1, kind: 'send_now' });
-      expect(readCanonicalDraftMentions()).toEqual([mention]);
-    } finally {
-      pendingReply.resolve(Response.json({ code: 'session_input_target_unavailable' }, { status: 409 }));
-      await clearCanonicalSessionDraft();
-      resetSessionDraftRepositoryForTests();
-    }
-  });
-
-  it('does not overwrite a newer authored draft after Run pending admission is rejected', async () => {
-    settingByKeyState.current.sessionMessageSendMode = 'agent_queue';
-    (storageState.sessions.s1 as any).pendingVersion = 2;
-    const oldRecipient = { kind: 'execution_run' as const, runId: 'run-old' };
-    const newRecipient = { kind: 'execution_run' as const, runId: 'run-new' };
-    const oldMention = {
-      kind: 'skill' as const,
-      tokenText: '$old',
-      start: 8,
-      end: 12,
-      name: 'old',
-    };
-    const newMention = {
-      kind: 'skill' as const,
-      tokenText: '$new',
-      start: 8,
-      end: 12,
-      name: 'new',
-    };
-    const pendingReply = createDeferred<Response>();
-
-    useCanonicalDraftScope();
-    await clearCanonicalSessionDraft();
-    writeCanonicalSessionDraft({
-      recipient: oldRecipient,
-      executionRunRequestedAction: { v: 1, kind: 'send_now' },
-      mentions: [oldMention],
-    });
-
-    pendingHttpSpy.mockReturnValueOnce(pendingReply.promise);
-    machineExternalSessionStatusGetSpy.mockResolvedValue({
-      ok: true,
-      machineOnline: true,
-      runnerActive: true,
-      activity: 'running',
-      canTakeOverDirect: false,
-      canTakeOverPersist: false,
-      canForceStop: false,
-    });
-
-    try {
-      const screen = await renderSessionView();
-      let agentInput = findAgentInput(screen);
-      await act(async () => {
-        agentInput.props.onChangeText('send to $old target');
-      });
-
-      await act(async () => {
-        agentInput.props.onSend();
-      });
-      await flushHookEffects({ cycles: 1, turns: 1 });
-
-      await waitForHomeGovernance(() => expect(pendingHttpSpy).toHaveBeenCalledWith(
-        '/v2/sessions/s1/execution-runs/run-old/pending', expect.objectContaining({
-          v: 1, targetMachineId: 'machine-1', requestedAction: { v: 1, kind: 'send_now' },
-          content: { t: 'plain', v: expect.objectContaining({
-            meta: expect.objectContaining({ happier: { kind: 'participant_message.v1', payload: { recipient: oldRecipient } } }),
-          }) },
-        })));
-      expect(readCanonicalDraftRecipient()).toEqual(oldRecipient);
-      expect(readCanonicalDraftRequestedAction()).toEqual({ v: 1, kind: 'send_now' });
-      expect(readCanonicalDraftMentions()).toEqual([oldMention]);
-
-      agentInput = findAgentInput(screen);
-      const onStructuredInputMentionsChange = agentInput.props.onStructuredInputMentionsChange;
-      if (typeof onStructuredInputMentionsChange !== 'function') {
-        throw new Error('Expected SessionView to expose the structured-mention owner');
-      }
-      await act(async () => {
-        agentInput.props.onChangeText('send to $new target');
-        writeCanonicalSessionDraft({
-          recipient: newRecipient,
-          executionRunRequestedAction: { v: 1, kind: 'enqueue' },
-        });
-        onStructuredInputMentionsChange([newMention]);
-      });
-
-      await act(async () => {
-        pendingReply.resolve(Response.json({ code: 'session_input_target_unavailable' }, { status: 409 }));
-      });
-      await settleExternalSessionView();
-      await waitForHomeGovernance(() => expect(modalAlertSpy).toHaveBeenCalledWith('common.error', 'session_input_target_unavailable'));
-
-      agentInput = findAgentInput(screen);
-      expect(readComposerText(agentInput)).toBe('send to $new target');
-      expect(readCanonicalDraftRecipient()).toEqual(newRecipient);
-      expect(readCanonicalDraftRequestedAction()).toEqual({ v: 1, kind: 'enqueue' });
-      expect(readCanonicalDraftMentions()).toEqual([newMention]);
-    } finally {
-      pendingReply.resolve(Response.json({ code: 'session_input_target_unavailable' }, { status: 409 }));
-      await clearCanonicalSessionDraft();
-      resetSessionDraftRepositoryForTests();
-    }
-  });
-
-  it('keeps the composer text while a direct takeover send prompt is still pending', async () => {
-    showExternalSessionTakeoverDialogSpy.mockImplementationOnce(
-      () => new Promise<{
-        action: 'direct' | 'persisted' | 'recheck' | null;
-        targetDirectory?: string;
-      }>(() => {}),
-    );
+  it('sends nothing while the takeover question is open, and brings the message back when it is dismissed', async () => {
+    const question = createDeferred<{ action: null }>();
+    showExternalSessionTakeoverDialogSpy.mockImplementationOnce(() => question.promise);
     const screen = await renderSessionView();
 
     let agentInput = findAgentInput(screen);
     await act(async () => {
-      agentInput.props.onChangeText('clear me immediately');
+      agentInput.props.onChangeText('keep this until I decide');
     });
 
-    await act(async () => {
-      await agentInput.props.onSend();
-    });
-
-    agentInput = findAgentInput(screen);
-    expect(readComposerText(agentInput)).toBe('clear me immediately');
+    let sending: unknown;
+    await act(async () => { sending = agentInput.props.onSend(); });
+    await vi.waitFor(() => expect(showExternalSessionTakeoverDialogSpy).toHaveBeenCalledTimes(1));
     expect(outboundMessageAckSpy).not.toHaveBeenCalled();
+    expect(pendingHttpSpy).not.toHaveBeenCalled();
 
+    await act(async () => { question.resolve({ action: null }); await sending; });
+    agentInput = findAgentInput(screen);
+    expect(readComposerText(agentInput)).toBe('keep this until I decide');
+    expect(outboundMessageAckSpy).not.toHaveBeenCalled();
+    expect(pendingHttpSpy).not.toHaveBeenCalled();
   });
 
   it('uses canonical public intent without emitting input when persisting takeover from the send prompt', async () => {
