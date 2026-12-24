@@ -48,7 +48,8 @@ describe('Social contribution', () => {
         expect(actions.get('post-scheduled-publish')).toMatchObject({
             connectedAccountPurposeBindings: [{ path: 'account', purpose: 'social' }],
         });
-        expect(actions.get('post-schedule')?.confirmation?.inputFields).toContainEqual({ path: 'project', title: expect.objectContaining({ fallback: 'Project' }) });
+        expect(actions.get('post-schedule')?.confirmation?.inputFields?.map(field => field.path))
+            .toEqual(expect.arrayContaining(['scheduledAt', 'project.machineId', 'project.directory']));
         const scheduled = actions.get('post-scheduled-publish');
         expect(scheduled && pluginActionRequiresPresentUserIntent(scheduled, 'agent', { scheduledPostId: 'approved' }, 'account_automation')).toBe(false);
         const publish = actions.get('post-publish');

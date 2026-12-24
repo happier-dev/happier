@@ -1314,6 +1314,7 @@ function describeContributedActionInvocation(actionArgs: unknown, preview: unkno
     const structured = !reference && typeof value === 'object';
     return [{ kind: 'value' as const, path: `input.${field.path}`,
       title: field.title, value: typeof value === 'string' ? value : JSON.stringify(value), ...(reference ? { reference } : {}),
+      ...(isApprovalTimestamp(field.path.split('.').at(-1), value) ? { valueFormat: 'timestamp' as const } : {}),
       ...(structured || restatesPluginActionName(localId, value) ? { technical: true as const } : {}) }];
   }) : describeUndeclaredContributedInput(declared, localId);
   rows.push(
@@ -1339,7 +1340,7 @@ function describeUndeclaredContributedInput(value: unknown, localId: string, pat
   // An operand that names something (a Session, a Machine, a Team) reads by that name, its id in Technical details.
   const reference = describeApprovalOperandReference(path.join('.'), value);
   return [{ kind: 'value', path: `input.${path.join('.')}`, title: humanizeApprovalKey(path.join('_')),
-    value: isRecord(value) ? JSON.stringify(value) : formatApprovalScalar(value), ...(reference ? { reference }
+    value: isRecord(value) ? JSON.stringify(value) : formatApprovalScalar(value), ...(isApprovalTimestamp(key, value) ? { valueFormat: 'timestamp' as const } : {}), ...(reference ? { reference }
       : /(^id|Ids?)$/.test(key) || restatesPluginActionName(localId, value) ? { technical: true as const } : {}) }];
 }
 
@@ -1999,6 +2000,7 @@ export function projectTargetActionApprovalOperandRows(
     return literal === null ? [] : [{
       kind: 'value', path: `input.${field.path}`, title: resolveText(field.title), value: literal,
       ...(reference ? { reference } : {}), ...(entries ? { entries } : {}), ...(segments.at(-1) !== 'v' && isTechnicalApprovalKey(segments.at(-1)) ? { technical: true as const } : {}),
+      ...(choice == null && isApprovalTimestamp(field.path.split('.').at(-1), value) ? { valueFormat: 'timestamp' as const } : {}),
     }];
   });
 }
@@ -2095,6 +2097,7 @@ function describeTargetActionApprovalFields(request: TargetActionApprovalFieldsR
       rows.push({ kind: 'value', path: key ? `input.${key}` : 'input',
         title: key ? humanizeApprovalKey(key) : 'Arguments', value: reference && typeof value === 'string' ? value : literal,
         ...(reference ? { reference } : {}),
+        ...(isApprovalTimestamp(key, value) ? { valueFormat: 'timestamp' as const } : {}),
         ...(isDeclaredFact(key) || structured || checkOnly ? { technical: true as const } : {}) });
     }
     if (request.answeringApp) rows.push({ kind: 'value', path: TARGET_ACTION_ANSWERING_APP_FIELD_PATH, title: 'App',

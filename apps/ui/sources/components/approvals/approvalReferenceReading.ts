@@ -81,6 +81,7 @@ import { createMachinePoolPrivateLabelClientForAccount, openMachinePoolPrivateLa
     readMachinePoolPrivateNameV1 } from '@/sync/ops/machinePoolPrivateLabelProjection';
 import { isManagedOpaquePresetMachineV1, type ManagedMachineFullV1, type ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { resolveRunNativeModelLabel } from '@/components/sessions/runs/resolveExecutionRunSelectionLabel';
+import { readConnectedAccountTargetName } from '@/components/settings/connectedServices/model/readConnectedAccountTargetName';
 import { useProjectedQualifiedConnectedAccountTargetPresentations, type ProjectedQualifiedConnectedAccountTarget } from '@/hooks/server/connectedServices/useProjectedQualifiedConnectedAccountTargetPresentations';
 import { parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { readApprovalPrincipalName, useApprovalPrincipalName } from './approvalPrincipalReading';
@@ -202,6 +203,7 @@ export async function readApprovalReferenceForConfirmation(reference: ApprovalRe
         savedSecret: reference.kind === 'savedSecret'
             ? readSavedSecretCatalogName(scope, reference.id) : undefined,
         launchProfileName: reference.kind === 'launchProfile' ? readSessionPresetName(getProfileCatalogSnapshot(scope), reference.id) : null,
+        connectedAccount: reference.kind === 'connectedAccount' ? readConnectedAccountTargetName(scope, reference) ?? undefined : undefined,
         workspace: reference.kind === 'workspace' ? readConfirmationWorkspace(reference.id, projects, scope, state) : null,
         discussionTitle: reference.kind === 'discussion' ? readDiscussionTitle({ serverId: account.serverId, discussionId: reference.id }) : null,
     };

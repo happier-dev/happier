@@ -39,6 +39,10 @@ const posting = { ...effect, ...selected, hostAccess: [...selected.hostAccess, w
 const accountField = { path: 'account', title: { key: 'bundledPlugins.shared.connectedAccount', fallback: 'Connected Account' } };
 const contributedAccountField = { path: 'contributedAccount', title: { key: 'plugins.social.text.providerAccount', fallback: 'Provider account' } };
 const postsField = { path: 'parts', title: { key: 'plugins.social.text.posts', fallback: 'Posts' }, preview: { kind: 'postThread' as const } };
+const projectFields = [
+    { path: 'project.machineId', title: { key: 'bundledPlugins.shared.machine', fallback: 'Machine' } },
+    { path: 'project.directory', title: { key: 'bundledPlugins.shared.project', fallback: 'Project' } },
+];
 const overrideFields = [
     { path: 'overridesByNetwork', title: { key: 'plugins.social.text.networkOverrides', fallback: 'Network overrides' } },
     { path: 'overridesByAccount', title: { key: 'plugins.social.text.accountOverrides', fallback: 'Account overrides' } },
@@ -138,12 +142,12 @@ export const actions = {
         connectedAccountPurposeBindings: [{ path: 'account', manyPath: 'targets.[].account', purpose: SOCIAL_PURPOSE }],
         inputSchema: scheduleInput, run: schedule,
         confirmation: { title: { key: 'plugins.social.text.scheduleThesePostsQuestion', fallback: 'Schedule these posts?' }, inputFields: [accountField, contributedAccountField, postsField, ...overrideFields,
-            { path: 'scheduledAt', title: { key: 'plugins.social.text.scheduledTime', fallback: 'Scheduled time' } }, { path: 'project', title: { key: 'bundledPlugins.shared.project', fallback: 'Project' } }],
+            { path: 'scheduledAt', title: { key: 'plugins.social.text.scheduledTime', fallback: 'Scheduled time' } }, ...projectFields],
             variant: {
                 when: { op: 'truthy' as const, path: 'targets' }, title: { key: 'plugins.social.text.schedulePostsForTheseAccountsQuestion', fallback: 'Schedule posts for these accounts?' },
                 inputFields: [{ path: 'targets.[].parts', title: { key: 'plugins.social.text.posts', fallback: 'Posts' }, preview: { kind: 'postThread' as const,
                     accountPaths: ['targets.[].account', 'targets.[].contributedAccount'],
-                } }, { path: 'scheduledAt', title: { key: 'plugins.social.text.scheduledTime', fallback: 'Scheduled time' } }, { path: 'project', title: { key: 'bundledPlugins.shared.project', fallback: 'Project' } }],
+                } }, { path: 'scheduledAt', title: { key: 'plugins.social.text.scheduledTime', fallback: 'Scheduled time' } }, ...projectFields],
             } },
     },
     [ids.scheduledPublish]: {

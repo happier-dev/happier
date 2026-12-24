@@ -22,12 +22,16 @@ import { createAppShellTransientInteractions } from '@/components/appShell/plugi
 import { presentPluginActionApprovalDescription, resolvePluginActionConfirmationDecision } from '@/sync/domains/plugins/ui/actionPresentation';
 import { createPluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
 import { readCurrentAppShellPluginUiTranslationRuntime } from '@/components/appShell/plugins/committedPluginUiProjection';
+import { readConnectedAccountTargetName } from '@/components/settings/connectedServices/model/readConnectedAccountTargetName';
 import { readArtifactTitleProjection } from '@/components/artifacts/useArtifactTitleProjections';
 import { storage } from '@/sync/domains/state/storageStore';
+import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { sync } from '@/sync/sync';
 import { readSessionRecordingVisibility } from '@/sync/store/sessionRecordingVisibility';
 import { getPreferredLanguage, t } from '@/text';
+import { getSettledMachineDisplayName } from '@/utils/sessions/machineDisplayNames';
 import { readSessionDisplayTitle } from '@/utils/sessions/sessionDisplayTitle';
+import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import type { PluginUiProjectionModel } from '@/sync/domains/plugins/ui/projection';
 import {
     publishPresentationNotice,
@@ -128,9 +132,17 @@ export type PluginSurfaceFeedbackHandlers = Readonly<{
 
 type ConfirmationOperandRow = ReturnType<typeof projectTargetActionApprovalOperandRows>[number];
 
-/** Saved content reads by its title and a Session by its name; every other member by its own value. */
-function readConfirmationMember({ value, reference }: Pick<ConfirmationOperandRow, 'value' | 'reference'>): string {
+/** Whatever names something reads by its name and a moment as a date; every other member by its own value. */
+function readConfirmationMember({ value, reference, valueFormat }: Pick<ConfirmationOperandRow, 'value' | 'reference' | 'valueFormat'>): string {
+    if (valueFormat === 'timestamp') return formatAsOfTime(Number(value));
     const state = storage.getState();
+    if (reference?.kind === 'connectedAccount') {
+        return readConnectedAccountTargetName(state.profileScope, reference)?.accessibilityLabel ?? t('approvals.referenceNameUnavailable');
+    }
+    if (reference?.kind === 'machine') {
+        const machine = resolveServerScopedMachine(state, reference.serverId ?? state.profileScope?.serverId, reference.id);
+        return getSettledMachineDisplayName(machine) ?? t('approvals.referenceNameUnavailable');
+    }
     if (reference?.kind === 'session') {
         const address = { sessionId: reference.id, serverId: reference.serverId ?? state.profileScope?.serverId ?? null };
         return (readSessionRecordingVisibility()(address) && readSessionDisplayTitle(address)?.trim()) || t('approvals.referenceNameUnavailable');
@@ -144,8 +156,8 @@ function readConfirmationMember({ value, reference }: Pick<ConfirmationOperandRo
  * dialog; one with nothing readable in it keeps its exact value.
  */
 function readConfirmationOperand(row: ConfirmationOperandRow): string {
-    const members = row.entries?.flatMap(({ label, value, technical, reference }) => technical || value === null ? []
-        : [`${/^\d+$/.test(label) ? '' : `${label} `}${readConfirmationMember({ value, ...(reference ? { reference } : {}) })}`]);
+    const members = row.entries?.flatMap(({ label, value, technical, reference, valueFormat }) => technical || value === null ? []
+        : [`${/^\d+$/.test(label) ? '' : `${label} `}${readConfirmationMember({ value, ...(reference ? { reference } : {}), ...(valueFormat ? { valueFormat } : {}) })}`]);
     return members?.length ? members.join(', ') : readConfirmationMember(row);
 }
 

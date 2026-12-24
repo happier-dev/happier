@@ -450,6 +450,23 @@ describe('approval field presentation', () => {
     expect(read({ account: { ...account, scope: 'everyone' } })).not.toHaveProperty('reference');
   });
 
+  it('reads a moment and a computer in a plugin operand as people do, not as a number and an id', () => {
+    const scheduledAt = 1798448400000;
+    const read = (inputFields: { path: string; title: string }[]) => describeApprovalRequestFields({
+      kind: 'plugin_target_action', secretInputPaths: [], inputFields,
+      input: { scheduledAt, limit: scheduledAt, project: { machineId: 'machine-1', directory: '/work/site' } },
+    }).rows.filter(row => row.kind === 'value' && !row.technical);
+    expect(read([{ path: 'scheduledAt', title: 'Scheduled time' }, { path: 'project.machineId', title: 'Machine' },
+      { path: 'project.directory', title: 'Project' }])).toEqual([
+      expect.objectContaining({ title: 'Scheduled time', value: String(scheduledAt), valueFormat: 'timestamp' }),
+      expect.objectContaining({ title: 'Machine', reference: { kind: 'machine', id: 'machine-1' } }),
+      expect.objectContaining({ title: 'Project', value: '/work/site' }),
+    ]);
+    const undeclared = read([]);
+    expect(undeclared).toContainEqual(expect.objectContaining({ path: 'input.scheduledAt', valueFormat: 'timestamp' }));
+    expect(undeclared.find(row => row.path === 'input.limit')).not.toHaveProperty('valueFormat');
+  });
+
   it('associates each admitted publication preview with its qualified account', () => {
     const account = (localId: string, accountId: string) => ({ service: { pluginId: 'happier.social', localId }, accountId });
     const first = account('x', 'one');

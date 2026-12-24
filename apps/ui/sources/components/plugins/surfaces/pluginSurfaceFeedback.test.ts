@@ -746,6 +746,40 @@ describe('mounted plugin surface feedback and confirmation (§3.4, UI-T21)', () 
         }
     });
 
+    it('names the connected account and the computer, and reads a moment as a date', async () => {
+        const { host, adapter } = createMountedSurface(undefined, 'writesRemote', 'schedule', undefined, {
+            confirmation: { title: 'Schedule?', inputFields: [
+                { path: 'account', title: 'Connected Account' }, { path: 'scheduledAt', title: 'Scheduled time' },
+                { path: 'project.machineId', title: 'Machine' },
+            ] },
+        });
+        const { profileDefaults } = await import('@/sync/domains/profiles/profile');
+        const { formatAsOfTime } = await import('@/utils/time/formatAsOfTime');
+        const { createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+        const storage = getStorage();
+        const original = storage.getState();
+        const service = { pluginId: 'happier.social', localId: 'mastodon' };
+        const scheduledAt = 1798448400000;
+        try {
+            storage.setState({ profileScope: { serverId: 'home', accountId: 'viewer' },
+                machineListByServerId: { home: [createMachineFixture({ id: 'machine-1', metadata: { displayName: 'Studio' } as never })] },
+                profile: { ...profileDefaults, id: 'viewer', connectedAccountsV4: [
+                    { ref: { service, accountId: 'mine' }, displayName: 'Release news', status: 'connected' } as never] } });
+            const pending = adapter.api.admitAction('schedule', { account: { service, accountId: 'mine' }, scheduledAt,
+                project: { machineId: 'machine-1', directory: '/work/site' } });
+            await openedDialog();
+            const dialog = modalHarness.readConfig();
+            expect(dialog.props.description).toBe(
+                `Connected Account: Mastodon · Release news\nScheduled time: ${formatAsOfTime(scheduledAt)}\nMachine: Studio`);
+            dialog.props.onConfirm();
+            await expect(pending).resolves.toBe(true);
+        } finally {
+            storage.setState({ profileScope: original.profileScope, profile: original.profile, machineListByServerId: original.machineListByServerId });
+            adapter.dispose();
+            host.dispose?.();
+        }
+    });
+
     it('names a declared Session and each of several designs, never by an id', async () => {
         const { host, adapter } = createMountedSurface(undefined, 'writesLocal', 'implement', undefined, {
             confirmation: { title: 'Implement?', inputFields: [
