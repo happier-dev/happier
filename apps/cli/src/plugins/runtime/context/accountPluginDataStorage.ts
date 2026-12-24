@@ -1311,7 +1311,9 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
             const readClaimOutcome = (receipt: AccountPluginWriterClaim) => {
                 const { result, diagnosticClaimAttemptId } = receipt;
                 if (result === null || isPluginError(result)) return result;
-                if (realDemand && receipt.manifest === manifest && receipt.occurrenceId === lifecycle.occurrenceId
+                // Only the startup set publishes in the background. Every other caller waits for
+                // this one declaration, so it leaves the batch instead of waiting for the whole set.
+                if ((realDemand || !publication) && receipt.manifest === manifest && receipt.occurrenceId === lifecycle.occurrenceId
                     && receipt.accountLifetimeToken === lifecycle.accountLifetimeToken
                     && receipt.availabilityChangeKey === availabilityChangeKey) {
                     result.prioritize?.();

@@ -2099,7 +2099,10 @@ describe('Account plugin Data storage host', () => {
             } finally { release(); sink.mockRestore(); vi.unstubAllEnvs(); }
         });
 
-        it.each(['queued', 'in flight'] as const)('settles the demanded Collection while background claims are %s', async (phase) => {
+        it.each([
+            ['Collection', 'queued'], ['Collection', 'in flight'],
+            ['declaration', 'queued'], ['declaration', 'in flight'],
+        ] as const)('settles the demanded %s while background claims are %s', async (demand, phase) => {
             const unrelated = PluginManifestV2Schema.parse({ ...declaredManifest, id: 'example.unrelated' });
             const prepared = Promise.withResolvers<void>();
             const releaseTransport = Promise.withResolvers<void>();
@@ -2146,12 +2149,13 @@ describe('Account plugin Data storage host', () => {
             await (phase === 'in flight' ? started.promise : prepared.promise);
 
             let receipt: PromiseSettledResult<unknown>[] | undefined;
-            const reads = Promise.allSettled([collection.get('first'), collection.get('second')])
+            // Daemon startup waits for one plugin's declaration, and every plugin Action waits for startup.
+            const reads = Promise.allSettled(demand === 'Collection'
+                ? [collection.get('first'), collection.get('second')]
+                : [host.claimReleaseLessDeclaration(binding(PLUGIN_ID)), host.claimReleaseLessDeclaration(binding(PLUGIN_ID))])
                 .then(results => { receipt = results; });
             try {
-                await vi.waitFor(() => expect(receipt).toEqual([
-                    { status: 'fulfilled', value: null }, { status: 'fulfilled', value: null },
-                ]));
+                await vi.waitFor(() => expect(receipt?.map(({ status }) => status)).toEqual(['fulfilled', 'fulfilled']));
                 expect(calls.filter(({ url }) => url === CLAIM_URL).map(({ body }) => body)).toEqual([
                     { pluginId: PLUGIN_ID, manifestDigestSha256: computePluginManifestDigestV2(declaredManifest) },
                 ]);
