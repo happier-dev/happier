@@ -80,6 +80,20 @@ describe('registered Kilo Provider binding', () => {
   });
 
   it.each([
+    ['https://api.anthropic.com/', 'https://api.anthropic.com/v1'],
+    ['https://provider.example/api', 'https://provider.example/api/v1'],
+    ['https://provider.example/api/v1', 'https://provider.example/api/v1'],
+  ])('names the /v1 its Anthropic client does not add for %s', async (normalizedUrl, baseURL) => {
+    const { activation, adapter } = await registeredAgent();
+    try {
+      const base = materializeInput(adapter, 'anthropic');
+      const result = await adapter.materialize({ ...base, binding: { ...base.binding, endpoint: { ...base.binding.endpoint, normalizedUrl } } });
+      const config = JSON.parse(result.env.find(row => row.name === 'KILO_CONFIG_CONTENT')!.value!);
+      expect(config.provider[base.prepared.adapterBindingKey!].options.baseURL).toBe(baseURL);
+    } finally { await activation.dispose(); }
+  });
+
+  it.each([
     ['openai-chat', '@ai-sdk/openai-compatible'],
     ['openai-responses', '@ai-sdk/openai'],
     ['anthropic', '@ai-sdk/anthropic'],

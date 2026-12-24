@@ -1,5 +1,5 @@
 import type { AgentProviderBindingAdapter, AgentProviderBindingMaterializeInput } from '@happier-dev/plugin-sdk/agents/runtime';
-import { isOpenAIResponsesBearerDestinationV1, readAnthropicNativeCredentialOptionV1 } from '@happier-dev/plugin-sdk/providers';
+import { isOpenAIResponsesBearerDestinationV1, projectAnthropicNativeBasePath, readAnthropicNativeCredentialOptionV1 } from '@happier-dev/plugin-sdk/providers';
 
 export const COPILOT_PROVIDER_OWNED_ENV_KEYS = Object.freeze([
   'COPILOT_PROVIDERS_CONFIG',
@@ -54,7 +54,9 @@ async function materialize(input: AgentProviderBindingMaterializeInput) {
       throw new Error('Copilot Provider binding does not support this credential transport');
     }
   }
-  const values = buildCopilotProviderEnvironment({ protocol: copilotProtocol, baseUrl: input.binding.endpoint.normalizedUrl,
+  const { normalizedUrl } = input.binding.endpoint;
+  const values = buildCopilotProviderEnvironment({ protocol: copilotProtocol,
+    baseUrl: protocol === 'anthropic' ? projectAnthropicNativeBasePath(normalizedUrl) : normalizedUrl,
     modelId: input.binding.selection.model.id, ...(selectedCredential ? { credential: selectedCredential } : {}) });
   return { v: 1 as const, kind: 'spawnEnv' as const,
     env: COPILOT_PROVIDER_OWNED_ENV_KEYS.map(name => ({ name, value: values[name] ?? null, source: 'provider' as const })) };

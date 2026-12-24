@@ -54,7 +54,8 @@ describe('Copilot plugin manifest', () => {
     const environment = Object.fromEntries(output.env.map(row => [row.name, row.value]));
     expect(output.kind).toBe('spawnEnv');
     expect(environment).toMatchObject({
-      COPILOT_PROVIDER_BASE_URL: 'http://127.0.0.1:11434/v1',
+      // Copilot adds /v1/messages to an Anthropic address itself.
+      COPILOT_PROVIDER_BASE_URL: protocol === 'anthropic' ? 'http://127.0.0.1:11434' : 'http://127.0.0.1:11434/v1',
       COPILOT_PROVIDER_TYPE: protocol === 'anthropic' ? 'anthropic' : 'openai',
       COPILOT_MODEL: 'exact/native-model',
       COPILOT_PROVIDER_API_KEY: null, COPILOT_PROVIDER_BEARER_TOKEN: null,

@@ -5,7 +5,7 @@ import type {
   AgentProviderBindingMaterializeInput,
   AgentProviderBindingPrepareInput,
 } from '@happier-dev/plugin-sdk/agents/runtime';
-import { isLiteralInlineConfigCredential, isOpenAIResponsesBearerDestinationV1, readAnthropicNativeCredentialOptionV1 } from '@happier-dev/plugin-sdk/providers';
+import { isLiteralInlineConfigCredential, isOpenAIResponsesBearerDestinationV1, projectAnthropicNativeBasePath, readAnthropicNativeCredentialOptionV1 } from '@happier-dev/plugin-sdk/providers';
 
 export const KILO_PROVIDER_SECRET_ENV_KEY = 'HAPPIER_KILO_PROVIDER_API_KEY';
 // Keep the existing host-declared variable name for the companion slot.
@@ -165,8 +165,11 @@ export const KILO_PROVIDER_BINDING_ADAPTER_V1 = Object.freeze({
     if (Object.keys(credential.credentialHeaders).some(name => publicHeaderNames.has(name.toLowerCase()))) {
       throw new Error('A Kilo provider public header competes with the credential destination');
     }
-    const config = buildKiloNativeUpstreamConfig({ key, npm, model: input.binding.selection.model,
-      baseURL: input.binding.endpoint.normalizedUrl, headers,
+    const { normalizedUrl } = input.binding.endpoint;
+    // Kilo's Anthropic client adds only /messages, so its address has to name the /v1.
+    const baseURL = protocol === 'anthropic'
+      ? `${projectAnthropicNativeBasePath(normalizedUrl).replace(/\/$/u, '')}/v1` : normalizedUrl;
+    const config = buildKiloNativeUpstreamConfig({ key, npm, model: input.binding.selection.model, baseURL, headers,
       apiKeyEnvironmentKey: credential.nativeCredential?.option === 'apiKey' ? credential.nativeCredential.environmentKey : null,
       authTokenEnvironmentKey: credential.nativeCredential?.option === 'authToken' ? credential.nativeCredential.environmentKey : undefined,
       credentialHeaderNames: Object.keys(credential.credentialHeaders) });
