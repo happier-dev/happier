@@ -32,7 +32,7 @@ import { isActionHeldByExternalRestrictedV1 } from './externalRestrictedActions.
 import { delegatesApprovalClassificationToResolvedAction } from './executor/actionFamilies.js';
 import { isApiTokenDeploymentGrantV1 } from '../auth/apiTokenGrantSchemaV1.js';
 import type { WorkflowApprovedOperationV1 } from '../workflows/workflowDefinitionV1.js';
-import { isHostAdmittedReviewedChildPolicyV1 } from './executor/deploymentRoleChild.js';
+import { inheritsPersonDecisionV1, isHostAdmittedReviewedChildPolicyV1 } from './executor/deploymentRoleChild.js';
 import { isHomeAdmittedPresentUserHostInvocation, isPresentUserHostInvocation } from './invocationAuthority.js';
 import { readExplicitActionApprovalPreferenceFromSettingsV1 } from './actionApprovalPreference.js';
 import { APPROVAL_PROFILE_CHOICE_FIELDS_V1 } from './approvalProfileIdV1.js';
@@ -554,13 +554,14 @@ const PROFILE_DECIDED_ELSEWHERE: ReadonlySet<ActionSettingsActionId> = new Set<A
  * A permission-changing request from an Agent or unresolved surface needs a person, and no
  * waiver answers it (owner 2026-11-20). Choosing another approval profile through any carrier
  * is the same change; work already reviewed or admitted is not asked about again.
+ * A step of an Action that a person approved inherits that yes; it is one wish.
  * External MCP shares that default, but the person's own Account waiver
  * for the changing Action's MCP row relaxes it; approval profiles and Agent waivers do not (owner
  * 2026-10-12 and 2026-10-29). Other recognized surfaces keep their ordinary approval policy.
  */
 function requiresPermissionChangePersonDecision(args: ResolveActionApprovalRoutingArgs, credentialRequiresApproval: boolean): boolean {
   const surface = resolveApprovalSurface(args.context);
-  if (!sharesAgentApprovalDefault(surface)) return false;
+  if (!sharesAgentApprovalDefault(surface) || inheritsPersonDecisionV1(args.approvedOperation, args.actionId, args.input)) return false;
   const changingActionIds: ActionSettingsActionId[] = [];
   if (resolveActionPermissionChangingV1(args.spec, args.input, args.profileActionId)) {
     changingActionIds.push(args.profileActionId ?? args.actionId);

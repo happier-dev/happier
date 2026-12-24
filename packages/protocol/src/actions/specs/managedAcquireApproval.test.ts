@@ -135,7 +135,7 @@ describe('managed acquire review', () => {
     const input = spec.inputSchema.parse({ selection: { kind: 'preset', homeId: 'home', id: 'preset', revision: 1 },
       retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: true,
       presetContentOverride: { content: { t: 'plain', v: {
-        enrollmentIdentity: { kind: 'dedicatedDaemonUser', username: 'private-user', serviceMode: 'user', role: 'server', adminAccessAtCreation: 'preauthorized' },
+        enrollmentIdentity: { kind: 'dedicatedDaemonUser', username: 'happier', serviceMode: 'user', role: 'server', adminAccessAtCreation: 'preauthorized' },
         reviewedFacts: { launch: { provider: { pluginId: 'private.provider', localId: 'private' }, name: 'Private machine' } },
       } } } });
     expect(spec.inputSchema.safeParse({ ...input,
@@ -144,7 +144,9 @@ describe('managed acquire review', () => {
     const review = projectApprovalReviewInput(spec, input);
     expect(review).toMatchObject({ homeId: 'home', provider: 'the selected provider', size: 'Size unavailable', price: 'Price unavailable' });
     expect(review).not.toHaveProperty('enrollmentIdentity');
-    expect(JSON.stringify(review)).not.toContain('private-user');
+    // The access it gives is the one fact the person approves; the rest stays sealed.
+    expect(review).toMatchObject({ presetAdminAccess: 'preauthorized' });
+    expect(JSON.stringify(review)).not.toContain('dedicatedDaemonUser');
     expect(JSON.stringify(review)).not.toContain('private.provider');
     expect(JSON.stringify(review)).not.toContain('Private machine');
     const projection = describeApprovalActionFields({ actionId: spec.id, actionArgs: input, status: 'pending' });

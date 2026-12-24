@@ -1,6 +1,6 @@
 import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { ManagedAcquireInputV1Schema, resolveManagedAcquireReviewV1 } from '../../machines/managed/actionsV1.js';
+import { ManagedAcquireInputV1Schema, readReviewedManagedEnrollmentIdentityV1, resolveManagedAcquireReviewV1 } from '../../machines/managed/actionsV1.js';
 import { ManagedMachineEnrollmentIdentityV1Schema, type ManagedMachineEnrollmentIdentityV1 } from '../../machines/managed/enrollmentIdentityV1.js';
 import { ManagedAcquireAgentStartV1Schema } from '../../machines/managed/agentStartV1.js';
 import { MachineSetupV1Schema } from '../../machines/managed/machineSetupV1.js';
@@ -15,6 +15,12 @@ import type { ActionInputOption } from '../actionInputHintsRuntime.js';
 import { selectTeamCredentialSourcesForApproval } from './teamCredentialApproval.js';
 import { readRecord } from '../../inputs/inputRecords.js';
 
+const ADMIN_ACCESS_OPTIONS = [
+  { value: 'preauthorized', label: 'Preauthorized', labelKey: 'managedMachines.identity.preauthorized' },
+  { value: 'ask', label: 'Ask each time', labelKey: 'managedMachines.identity.ask' },
+  { value: 'none', label: 'None', labelKey: 'managedMachines.identity.none' },
+] as const satisfies readonly ActionInputOption[];
+
 const reviewSchema = lazyZodSchema(() => z.strictObject({
   homeId: z.string(), provider: z.string(), name: z.optional(z.string()), size: z.string(),
   price: z.string(), lifetime: z.string(),
@@ -23,6 +29,7 @@ const reviewSchema = lazyZodSchema(() => z.strictObject({
   nativeFacts: z.optional(z.pipe(z.union([z.string(), ProviderNativeOptionFactsV1Schema]),
     z.transform(value => typeof value === 'string' ? value : describeNativeChoices(value)))),
   enrollmentIdentity: z.optional(ManagedMachineEnrollmentIdentityV1Schema),
+  presetAdminAccess: z.optional(z.enum(ADMIN_ACCESS_OPTIONS.map(option => option.value))),
   setup: z.optional(MachineSetupV1Schema), agentStart: z.optional(ManagedAcquireAgentStartV1Schema),
 }));
 
@@ -54,6 +61,8 @@ function projectReview(value: unknown) {
   const effect = resolveManagedAcquireReviewV1(input);
   const oneOffInput = 'enrollmentIdentity' in input ? input : undefined;
   const attachment = oneOffInput?.selection.attachWorkspace === true;
+  // The rest of a preset's override stays private; the access it gives is what the person approves.
+  const presetIdentity = oneOffInput ? undefined : readReviewedManagedEnrollmentIdentityV1(input);
   const facts = oneOffInput?.reviewedFacts;
   const launch = facts?.launch ?? oneOffInput?.selection.launch;
   const provider = facts?.provisioner
@@ -81,7 +90,8 @@ function projectReview(value: unknown) {
     lifetime, ...(facts?.nativeFacts ? { nativeFacts: describeNativeChoices(facts.nativeFacts) } : {}),
     ...(effect.wakeOnAcceptedMessage === undefined ? {} : { wakeOnAcceptedMessage: effect.wakeOnAcceptedMessage }),
     ...(attachment ? { workspaceAttachment: 'Uses your existing workspace. Happier copies a small helper into ~/.happier.' }
-      : oneOffInput ? { enrollmentIdentity: oneOffInput.enrollmentIdentity } : {}),
+      : oneOffInput ? { enrollmentIdentity: oneOffInput.enrollmentIdentity }
+        : presetIdentity?.kind === 'dedicatedDaemonUser' ? { presetAdminAccess: presetIdentity.adminAccessAtCreation } : {}),
     ...(facts?.setup ? { setup: facts.setup } : {}), ...(input.agentStart ? { agentStart: input.agentStart } : {}),
   };
 }
@@ -121,11 +131,8 @@ export const managedAcquireApprovalPresentation = {
     { path: 'enrollmentIdentity.serviceMode', title: 'Service', widget: 'select', options: [
       { value: 'user', label: 'User service', labelKey: 'managedMachines.identity.approvalUserService' },
     ] },
-    { path: 'enrollmentIdentity.adminAccessAtCreation', title: 'Administrator access', widget: 'select', options: [
-      { value: 'preauthorized', label: 'Preauthorized', labelKey: 'managedMachines.identity.preauthorized' },
-      { value: 'ask', label: 'Ask each time', labelKey: 'managedMachines.identity.ask' },
-      { value: 'none', label: 'None', labelKey: 'managedMachines.identity.none' },
-    ] },
+    { path: 'enrollmentIdentity.adminAccessAtCreation', title: 'Administrator access', widget: 'select', options: ADMIN_ACCESS_OPTIONS },
+    { path: 'presetAdminAccess', title: 'Administrator access', widget: 'select', options: ADMIN_ACCESS_OPTIONS },
     { path: 'enrollmentIdentity.administrator.username', title: 'Administrator account', widget: 'text' },
     { path: 'setup', title: 'Machine setup', widget: 'json' },
     { path: 'agentStart', title: 'Agent startup', widget: 'json' },

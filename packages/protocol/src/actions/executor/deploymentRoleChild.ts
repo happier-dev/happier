@@ -14,7 +14,7 @@ import { BACKUP_RECEIVER_SETUP_CHILDREN_V1, isManagedOpaquePresetReviewedChildRo
 import { projectDeploymentNativeAdmissionV1, isDeploymentDomainNativeAdmissionV1,
   isDeploymentBackupConfigureNativeAdmissionV1, isDeploymentTelemetryNativeAdmissionV1, type DeploymentNativeAdmissionV1 } from '../../deployments/deploymentCandidatePublicationV1.js';
 import type { ActionEnvironmentApprovalScopeAdmissionV1 } from '../actionApprovalPolicy.js';
-import { matchesApprovedOperationStepV1, type WorkflowApprovedOperationV1 } from '../approvedOperationV1.js';
+import { matchesApprovedOperationStepV1, type HostReviewedParentV1, type WorkflowApprovedOperationV1 } from '../approvedOperationV1.js';
 import { ActionIdSchema, type ActionId } from '../actionIds.js';
 import { computeActionInputApprovalDigestV1 } from '../decisionAuthority.js';
 import { WORKFLOW_TRIGGER_ADD_ACTION_ID } from '../workflowTriggerActionIds.js';
@@ -45,7 +45,8 @@ function reviewedChildScopeDenied(reason: 'issuer_binding' | 'issuer_target' | '
     failureCause: { phase: 'deployment.reviewed_child', errorClass: 'Error',
       errorCode: policy ? 'approval_required' : reason, httpStatus: null } };
 }
-type ReviewedOperation = Pick<WorkflowApprovedOperationV1, 'parent' | 'steps'> & Readonly<{
+type ReviewedOperation = Pick<WorkflowApprovedOperationV1, 'steps'> & Readonly<{
+  parent: HostReviewedParentV1;
   approvedBy?: WorkflowApprovedOperationV1['approvedBy'];
   approvedRequestId?: string;
   [deploymentRoleChild]?: true;
@@ -79,7 +80,7 @@ export type HostReviewedChildV1<TAction extends ActionId = ActionId> = Readonly<
   role: string;
   input: JsonValue;
 }>;
-export type HostReviewedParentV1 = ReviewedOperation['parent'];
+export type { HostReviewedParentV1 };
 type EnvironmentApprovalScope = NonNullable<ActionEnvironmentApprovalScopeAdmissionV1['scope']>;
 /** Durable consent the Run owner already admitted for this exact Once in the source trigger set. */
 export type WorkflowOnceScheduleConsent = Readonly<{ automationId: string; operation: WorkflowApprovedOperationV1 }>;
@@ -142,6 +143,12 @@ export function isHostAdmittedReviewedChildPolicyV1(operation: ReviewedOperation
   actionId: string, input: unknown): boolean {
   if (operation?.[deploymentRoleChild] !== true) return false;
   return operation.steps.some(step => step.binding === undefined && matchesApprovedOperationStepV1(step, actionId, input));
+}
+
+/** This exact step was reviewed inside a parent that a person already said yes to. */
+export function inheritsPersonDecisionV1(operation: Readonly<{ parent: HostReviewedParentV1; steps: WorkflowApprovedOperationV1['steps'] }> | null | undefined,
+  actionId: string, input: unknown): boolean {
+  return operation?.parent.personDecision === true && isHostAdmittedReviewedChildPolicyV1(operation, actionId, input);
 }
 
 /** Scope projected from the Environment already read by the database setup owner. */
@@ -599,7 +606,8 @@ export async function invokeHostReviewedChildV1<T = ActionExecuteResult, TAction
     operation: {
       ...(params.approvedBy ? { approvedBy: structuredClone(params.approvedBy), approvedRequestId: context.actionRequestId ?? undefined } : {}),
       ...(reviewAdmitted ? { [deploymentRoleChild]: true as const } : {}),
-      parent: { actionId: parent.actionId, input: parentInput as Record<string, JsonValue> },
+      parent: { actionId: parent.actionId, input: parentInput as Record<string, JsonValue>,
+        ...(reviewAdmitted && parent.personDecision ? { personDecision: true as const } : {}) },
       // Contributed operands can be any JSON value. Keep their single ordinary
       // Action envelope, not a scalar cast into the stored Workflow record shape.
       steps: envelope ? [{ actionId: 'action.invoke', input: envelope }]
@@ -621,6 +629,8 @@ export function createHostReviewedChildPortV1(params: Readonly<{
   /** Diagnostic facts from the policy owner; never admit the refused child. */
   refusedPolicy?: HostReviewedChildPolicyV1 & Readonly<{ requiredActionIds: readonly string[] }>;
   reviewAdmitted?: true;
+  /** A person said yes to the parent, or the step gives nobody access: it needs no person of its own. */
+  personDecision?: true;
   receivingAdmission?: SocketRpcMachineAdmissionContextV1;
   /** The root's port, for an admitted child that lists no children of its own. It still admits only what the root listed. */
   originalPort?: HostReviewedChildPortV1;
@@ -628,7 +638,8 @@ export function createHostReviewedChildPortV1(params: Readonly<{
   execute?: (input: unknown, context: ActionExecutorContext, actionId: ActionId) => Promise<ActionExecuteResult>;
 }>): HostReviewedChildPortV1 {
   const plan = params.plan;
-  const parent = { actionId: params.actionId, input: projectNativeJsonValueForTransport(params.input) as Record<string, JsonValue> };
+  const parent: HostReviewedParentV1 = { actionId: params.actionId, input: projectNativeJsonValueForTransport(params.input) as Record<string, JsonValue>,
+    ...(params.reviewAdmitted && params.personDecision ? { personDecision: true as const } : {}) };
   const parentInput = readRecord(parent.input);
   const environmentId = ((params.context.externalActionExecutionAuthorization
     ? params.context.externalActionExecutionAuthorization.binding.deploymentChildRoot === true

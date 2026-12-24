@@ -1369,6 +1369,8 @@ export type ActionExecutorContext = Readonly<{
       scope: Extract<import('../actionSettings.js').ActionApprovalScopeV1, { kind: 'machine' }> }>;
     /** Exact demanded children recovered from this parent's approved preview. */
     hostReviewedChildren?: HostReviewedChildrenPlanV1;
+    /** A person said yes to this Action. Its reviewed steps inherit that yes. */
+    personDecision?: true;
     /** The validated grant approval retains its original publisher custody. */
     pluginPermissionGrantCallerMaterializationV1?: PluginMachineMaterializationRefV1;
     origin?: Pick<ApprovalExecutionOriginV1, 'surface' | 'caller' | 'sessionId' | 'runId' | 'accountId'> }>;

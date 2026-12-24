@@ -73,7 +73,7 @@ export { readHostReviewedChildOperationV1, invokeHostReviewedChildV1, createHost
   retainHostReviewedChildAdmissionV1, retainManagedOpaquePresetCustodianAdmissionV1 } from './executor/deploymentRoleChild.js';
 export type { HostReviewedChildV1, HostReviewedParentV1, HostReviewedChildPolicyV1,
   ManagedOpaquePresetCustodianAdmissionV1 } from './executor/deploymentRoleChild.js';
-export { WorkflowApprovedOperationParentV1Schema as HostReviewedParentV1Schema } from './approvedOperationV1.js';
+export { HostReviewedParentV1Schema } from './approvedOperationV1.js';
 import { resolveApprovalSurface, sharesAgentApprovalDefault } from './actionApprovalSurface.js';
 export { resolveApprovalSurface } from './actionApprovalSurface.js';
 export { readTeamCredentialApprovalSources } from './specs/teamCredentialApproval.js';
@@ -3051,7 +3051,9 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
             && readRecord(request.preview).deploymentReview !== undefined ? {
               deploymentReview: projectNativeJsonValueForTransport(readRecord(request.preview).deploymentReview),
             } : {}), ...(replayReviewedChildren
-            ? { hostReviewedChildren: replayReviewedChildren } : {}) } } : {}),
+            ? { hostReviewedChildren: replayReviewedChildren } : {}),
+          ...(!request.requesterConfirmation
+            && request.decision?.kind === 'approve' && request.decision.authority === 'present_user' ? { personDecision: true as const } : {}) } } : {}),
       ...(request.actionId === 'workspace.sync.conflict.resolve'
         ? { actionRequestId: args.artifactId }
         : {}),
@@ -6128,6 +6130,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           input: admittedInput, context: ctx, ...(hostReviewedChildren ? { plan: hostReviewedChildren } : {}),
           ...(childPolicies ? { policies: childPolicies } : {}),
           ...(reviewAdmitted || admittedReviewedChild ? { reviewAdmitted: true as const } : {}),
+          ...(ctx.approvedActionReplay?.personDecision ? { personDecision: true as const } : {}),
           ...(admittedReviewedChild && ctx.hostReviewedChild ? { originalPort: ctx.hostReviewedChild } : {}),
           execute: (childInput, childContext, childActionId) => {
             if (starter) childContext = projectStarterChildContext(starter, childActionId, childInput, childContext);
@@ -9784,7 +9787,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           requiredByPolicy: true,
           explicitApprovalRequest: true,
           deciderRequirement: creatorDeciderRequirement,
-          ...(typedArtifactWrite.personReviewRequired ? { requiresPreparedPersonDecision: true } : {}),
+          ...(typedArtifactWrite.personReviewRequired || targetChildren.deciderRequirement === 'person'
+            ? { requiresPreparedPersonDecision: true } : {}),
         });
         const requestInputDigest = computeActionInputApprovalDigestV1(targetActionId, targetArgs);
         const environmentApprovalScope = projectBuiltInEnvironmentApprovalScopeV1(targetScope);

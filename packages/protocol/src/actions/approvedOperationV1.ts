@@ -81,6 +81,12 @@ export const WorkflowApprovedOperationParentV1Schema = lazyZodSchema(() => z.str
   actionId: z.string().check(z.minLength(1)), input: z.record(z.string(), StrictJsonValueSchema),
 }));
 
+/** The reviewed parent a step runs under. A person said yes to it; without that fact a step that needs a person asks for itself. */
+export const HostReviewedParentV1Schema = lazyZodSchema(() => z.strictObject({
+  ...WorkflowApprovedOperationParentV1Schema.shape, personDecision: z.optional(z.literal(true)),
+}));
+export type HostReviewedParentV1 = z.infer<typeof HostReviewedParentV1Schema>;
+
 /** Exact person-approved effects, private to the existing operation owner. */
 export const WorkflowApprovedOperationV1Schema = lazyZodSchema(() => z.strictObject({
   parent: WorkflowApprovedOperationParentV1Schema,

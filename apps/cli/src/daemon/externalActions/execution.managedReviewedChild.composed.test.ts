@@ -52,6 +52,11 @@ it.each([['requester', true, 'one-off', 'ui'], ['team', true, 'one-off', 'ui'], 
   // A controller signed in through terminal pairing carries terminal authentication (L12 r197-r202).
   ['requester', true, 'one-off', 'agent', 'terminal'],
   ['requester', true, 'one-off', 'agent', 'terminal', 'delayed administrator result'],
+  // A person's yes to the creation answers the step, and only for the reviewed choice. A step that gives nobody access needs none.
+  ['requester', true, 'one-off', 'agent', 'account', 'an Agent Create that no person decided'],
+  ['requester', true, 'one-off', 'agent', 'account', 'administrator access the person did not review'],
+  ['requester', true, 'one-off', 'agent', 'account', 'an Allowed Create that gives nobody access'],
+  ['requester', true, 'preset', 'agent', 'account', 'administrator access named by a Create from a preset'],
   ['requester', true, 'one-off', 'ui', 'account', 'first administrator handoff with one Home verification'],
   ['requester', true, 'one-off', 'ui', 'account', 'first administrator handoff while guest Account observation reconnects']] as const)(
   'restores admitted Create review on the guest when controller custody is %s (input names controller: %s, selection: %s, surface: %s, authentication: %s) %s',
@@ -86,11 +91,17 @@ it.each([['requester', true, 'one-off', 'ui'], ['team', true, 'one-off', 'ui'], 
     callerPermissionMode: 'yolo', causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'yolo' },
     requestId: 'reviewed-create' }) : undefined;
   const authority = sessionActionOrigin ? 'account_automation' : 'present_user';
+  const undecided = scenario === 'an Agent Create that no person decided';
+  const unreviewedChoice = scenario === 'administrator access the person did not review';
+  const namedByPresetCreate = scenario === 'administrator access named by a Create from a preset';
+  const personDecided = surface === 'agent' && !undecided && scenario !== 'an Allowed Create that gives nobody access';
+  const enrollmentIdentity = { kind: 'dedicatedDaemonUser', username: 'happier', serviceMode: 'user',
+    role: 'server', adminAccessAtCreation: firstHandoff || undecided || namedByPresetCreate ? 'preauthorized' : 'none' };
   const input = ManagedAcquireInputV1Schema.parse(selectionKind === 'preset'
-    ? { selection: { kind: 'preset', homeId, id: 'sealed-preset', revision: 1 }, ...(inputNamesController ? { controller } : {}) }
+    ? { selection: { kind: 'preset', homeId, id: 'sealed-preset', revision: 1 }, ...(inputNamesController ? { controller } : {}),
+      ...(namedByPresetCreate ? { presetContentOverride: { content: { t: 'plain', v: { enrollmentIdentity } } } } : {}) }
     : {
-    enrollmentIdentity: { kind: 'dedicatedDaemonUser', username: 'happier', serviceMode: 'user',
-      role: 'server', adminAccessAtCreation: firstHandoff ? 'preauthorized' : 'none' },
+    enrollmentIdentity,
     selection: { kind: 'one-off', homeId, ...(inputNamesController ? { controller } : {}),
       launch: { provider: { pluginId: 'example.compute', localId: 'vm' }, schemaVersion: 1, name: 'Guest', choices: {} },
       retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false },
@@ -104,7 +115,7 @@ it.each([['requester', true, 'one-off', 'ui'], ['team', true, 'one-off', 'ui'], 
   } });
   const adminInput = { serverId: homeId, machineId: guest.machineId, expectedMetadataVersion: 0,
     expectedAdminAccess: { version: 1 as const, mode: 'none' as const },
-    adminAccess: { version: 1 as const, mode: 'none' as const }, comparison: 'field' as const };
+    adminAccess: { version: 1 as const, mode: unreviewedChoice || undecided || namedByPresetCreate ? 'preauthorized' as const : 'none' as const }, comparison: 'field' as const };
   const nativeEffects: unknown[] = [], asks: unknown[] = [];
   const delayedChild = firstHandoff || scenario === 'delayed administrator result';
   const guestEntered = Promise.withResolvers<void>();
@@ -301,7 +312,7 @@ it.each([['requester', true, 'one-off', 'ui'], ['team', true, 'one-off', 'ui'], 
     homeTarget,
     continuation: { managedId: 'managed', creationRequestId: authorization.binding.requestId, expectedIntentRevision: 0 } });
   const reviewed = createHostReviewedChildPortV1({ actionId: 'machines.managed.acquire', input, context,
-    reviewAdmitted: true, plan: { children }, policies: children.map(child => ({ action: child.action, role: child.role, surface })),
+    reviewAdmitted: true, ...(personDecided ? { personDecision: true } : {}), plan: { children }, policies: children.map(child => ({ action: child.action, role: child.role, surface })),
     execute: async (_input, childContext) => dispatchAdmin(childContext),
   });
   if (delayedChild) {
@@ -398,6 +409,12 @@ it.each([['requester', true, 'one-off', 'ui'], ['team', true, 'one-off', 'ui'], 
   const result = selectionKind === 'preset' ? await dispatchAdmin({ ...context, hostReviewedChild: reviewed })
     : await reviewed.invoke({ action: 'machines.setup.adminAccess.set', role: 'machines.setup.adminAccess.set',
       input: normalizeStrictJsonValue(adminInput) });
+  if (undecided || unreviewedChoice) {
+    // The guest prepares its own Ask; this fixture's Home has no recipient key to store it.
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: false, failureCause: { phase: 'approval.artifact_create' } });
+    expect(nativeEffects).toEqual([]);
+    return;
+  }
   // A guest Ask on this child stores the root without private ports (L12 r197).
   // Its approved replay reopens the same own-guest-Account custody as ingress.
   const stored = ExternalActionExecutionAuthorizationV1Schema.parse(JSON.parse(JSON.stringify(storedChildRoot)));
@@ -424,7 +441,7 @@ it.each([['requester', true, 'one-off', 'ui'], ['team', true, 'one-off', 'ui'], 
   expect(result, JSON.stringify({ result, asks: asks.length })).toMatchObject({ ok: true, result: { status: 'applied', policy: { mode: 'none' } } });
   if (surface === 'agent') {
     expect(differentInstalledAccountResult).toMatchObject({
-      kind: 'invalid_request', errorCode: 'invalid_encrypted_envelope', requestId: authorization.binding.requestId,
+      kind: 'invalid_request', errorCode: 'target_not_local', requestId: authorization.binding.requestId,
     });
   }
   expect(nativeEffects).toEqual([adminInput]);

@@ -8,9 +8,14 @@ import { SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, type A
 import { WorkflowRunStartRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import type { ExternalActionExecutionAuthorizationBindingV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import type { SocketRpcMachineAdmissionContextV1 } from '@happier-dev/protocol/socketRpc';
-import { ManagedAcquireInputV1Schema, isManagedPresetAcquireInputV1, resolveManagedAcquireReviewV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { ManagedAcquireInputV1Schema, isManagedPresetAcquireInputV1, readReviewedManagedEnrollmentIdentityV1, resolveManagedAcquireReviewV1, type ManagedAcquireInputV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { MACHINE_SETUP_APPLY_ACTION_ID_V1, MACHINE_SETUP_PLAN_ACTION_ID_V1, MANAGED_ENROLLMENT_POLICY_CHILD_ACTION_IDS_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { MACHINE_AGENT_ISOLATION_PREVIEW_ACTION_ID_V1, MACHINE_AGENT_ISOLATION_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/machine/agentIsolationActionIdsV1';
+import { MACHINE_ADMIN_ACCESS_SET_ACTION_ID_V1 } from '@happier-dev/protocol/machines/adminAccessActionIdsV1';
+import { MachineAgentIsolationSetInputV1Schema } from '@happier-dev/protocol/machines/agentIsolationV1';
+import { MachineAdminAccessSetInputV1Schema } from '@happier-dev/protocol/actions/specs/machine/adminAccess';
+import { matchesManagedMachineEnrollmentAdminAccessV1, matchesManagedMachineEnrollmentAgentIsolationV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { isManagedMachineEnrollmentStepWithoutAccessV1 } from '@happier-dev/protocol/machines/managed/enrollmentIdentityV1';
 import { normalizeStrictJsonValue, sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { readProjectServiceMoveChildMachineV1 } from '@happier-dev/protocol/workspaces/projectServiceRelocationV1';
@@ -146,7 +151,28 @@ export async function invokeAdmittedReviewedChild(input: Readonly<{
     : undefined;
   const children = presetPrivateChild && !declared.some(child => child.action === presetPrivateChild)
     ? [...declared, { action: presetPrivateChild, role: presetPrivateChild }] : declared;
-  return invokeReviewedChild({ input, parent, parentInput: acquired.data, children, role: input.actionId });
+  return invokeReviewedChild({ input, parent, parentInput: acquired.data, children, role: input.actionId,
+    ...(isAnsweredByCreation(acquired.data, parent, input) ? { personDecision: true } : {}) });
+}
+
+/**
+ * The person said yes to this creation with this access choice, or the step gives nobody access. A step with another
+ * choice, or one the request couldn't show, asks for itself.
+ */
+function isAnsweredByCreation(reviewed: ManagedAcquireInputV1, parent: HostReviewedParentV1,
+  { actionId, actionInput, context }: Pick<Parameters<typeof invokeAdmittedReviewedChild>[0], 'actionId' | 'actionInput' | 'context'>): boolean {
+  const enrollmentIdentity = readReviewedManagedEnrollmentIdentityV1(reviewed);
+  if (!parent.personDecision && !isManagedMachineEnrollmentStepWithoutAccessV1(actionId, enrollmentIdentity)) return false;
+  const target = { homeId: reviewed.selection.homeId, machineId: context.defaultSessionMachineId ?? '', enrollmentIdentity };
+  if (actionId === MACHINE_ADMIN_ACCESS_SET_ACTION_ID_V1) {
+    const request = MachineAdminAccessSetInputV1Schema.safeParse(actionInput);
+    return request.success && matchesManagedMachineEnrollmentAdminAccessV1(target, request.data);
+  }
+  if (actionId === MACHINE_AGENT_ISOLATION_SET_ACTION_ID_V1) {
+    const request = MachineAgentIsolationSetInputV1Schema.safeParse(actionInput);
+    return request.success && matchesManagedMachineEnrollmentAgentIsolationV1(target, request.data);
+  }
+  return false;
 }
 
 /** Preset files are private to the controller; every other operand must equal the reviewed Start. */
@@ -236,12 +262,14 @@ async function invokeReviewedChild(params: Readonly<{
   parentInput: unknown;
   children: HostReviewedChildrenPlanV1['children'];
   role: string;
+  /** The parent's decision covers this exact step. */
+  personDecision?: true;
 }>): Promise<ActionExecuteResult | null> {
   const { input, parent, children } = params;
   const { context } = input;
   let invoked = false;
   const port = createHostReviewedChildPortV1({ actionId: parent.actionId, input: params.parentInput, context,
-    plan: { children }, reviewAdmitted: true,
+    plan: { children }, reviewAdmitted: true, ...(params.personDecision ? { personDecision: true } : {}),
     ...(input.receivingAdmission ? { receivingAdmission: input.receivingAdmission } : {}),
     policies: children.map(child => ({ action: child.action, role: child.role, surface: context.surface ?? 'ui' })),
     execute: async (value, childContext) => {

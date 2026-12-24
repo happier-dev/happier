@@ -9619,6 +9619,19 @@ person's Account settings explicitly waive the MCP row of that Action (owner
 2026-10-12 and 2026-10-29); approval profiles and an Agent waiver do not. Other recognized
 callers (UI, CLI, Voice and the rest) retain their ordinary approval policy.
 `resolveActionApprovalRouting` decides this once.
+A step that belongs to an approved Action does not ask a second time: a person's
+yes to the parent answers it. The approved operation carries that fact
+(`personDecision`), and it covers only the exact reviewed choice. An Agent's
+managed Create with administrator access therefore asks the person once, also when
+Create is Allowed, and the card names the access (`Administrator access`), also for
+a Create from a preset whose request sets it. The steps that give nobody access,
+Agent isolation and recording `None`, need no yes of their own unless the person
+set that Action to Ask, so an Allowed Create without administrator access does not
+ask. A step asks as before when no person said yes to the parent (a saved Allowed,
+or another Agent's decision), when its choice differs from the reviewed one, or
+when it starts on its own. An encrypted preset override that the request cannot
+show is not covered by the parent's yes; only the App writes one, for a person's
+own press.
 Literal leaf launch does not hydrate Launch Profiles;
 only an explicitly selected launch `profileId` requires that catalog. Connected
 Account profile ids do not select a Launch Profile.

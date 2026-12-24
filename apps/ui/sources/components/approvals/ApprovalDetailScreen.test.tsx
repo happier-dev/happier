@@ -4868,6 +4868,21 @@ describe('ApprovalDetailScreen', () => {
     expect(text).not.toContain('includedStepFromPlugin');
   });
 
+  it.each(['preauthorized', 'none'] as const)('names the administrator access an Agent\'s managed Create gives (%s)', async adminAccessAtCreation => {
+    await prepareApprovalFixture();
+    const actionArgs = { selection: { kind: 'one-off', homeId: approvalHomeFixture.serverIdentityId, launch: {
+      provider: { pluginId: 'happier.machine.lima', localId: 'lima' }, schemaVersion: 1, name: 'Build box', choices: {} },
+    retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false },
+    enrollmentIdentity: { kind: 'dedicatedDaemonUser', username: 'happier', serviceMode: 'user', role: 'server', adminAccessAtCreation } };
+    currentArtifact = await createBuiltInApprovalArtifact({ actionId: 'machines.managed.acquire',
+      summary: 'Create managed machine', actionArgs, preview: { actionId: 'machines.managed.acquire', actionArgs } });
+    const { ApprovalDetailScreen } = await import('./ApprovalDetailScreen');
+    const text = readRenderedText(await renderScreen(<ApprovalDetailScreen artifactId="artifact-1" />));
+    // Visible before any Details press: the person's approval also answers the step that sets it.
+    expect(text).toContain('Administrator access');
+    expect(text).toContain(t(`managedMachines.identity.${adminAccessAtCreation}`));
+  });
+
   it('says once where the included steps run when every step runs in the same place', async () => {
     await prepareApprovalFixture();
     const { ApprovalDetailScreen } = await import('./ApprovalDetailScreen');

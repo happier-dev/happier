@@ -63,7 +63,7 @@ import { DeploymentChildRpcV1Schema, readDeploymentChildRpcV1 } from '../../depl
 import { deploymentChildEffectActionIdForRootV1 } from '../../deployments/deploymentActionIdsV1.js';
 import { MachineSetupPlanInputV1Schema } from '../../machines/managed/actionsV1.js';
 import { isBackupReceiverSetupChildOperandV1, readReviewedMachineRpcChildFamilyV1 } from '../../machines/peer/mediation/rpc/reviewedChildFamilyV1.js';
-import { WorkflowApprovedOperationParentV1Schema } from '../../actions/approvedOperationV1.js';
+import { HostReviewedParentV1Schema, type HostReviewedParentV1 } from '../../actions/approvedOperationV1.js';
 import { MACHINE_SETUP_APPLY_ACTION_ID_V1, MANAGED_EXEC_ACTION_ID_V1, isManagedControlAdmissionActionIdV1, isManagedCreationContinuationRootV1, isManagedCreationMutationActionIdV1 } from '../../machines/managed/actionIdsV1.js';
 import { ACTION_INVOKE_ACTION_ID_V1, ActionIdSchema, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, type ActionId } from '../../actions/actionIds.js';
 import { SessionCreationTagV1Schema, type SessionCreationTagV1 } from './sessionCreationIdentityV1.js';
@@ -202,7 +202,7 @@ type ExternalActionRequesterInvocationV1Shape = {
     providerDescribe: z.ZodMiniOptional<typeof ProviderDescribeProjectionV1Schema>;
   }, z.core.$strict>>;
   selectedProviderConnection: z.ZodMiniOptional<typeof SelectedProviderConnectionV1Schema>;
-  reviewedParent: z.ZodMiniOptional<typeof WorkflowApprovedOperationParentV1Schema>;
+  reviewedParent: z.ZodMiniOptional<typeof HostReviewedParentV1Schema>;
   presentUserConfirmation: z.ZodMiniOptional<z.ZodMiniObject<{
     actionId: typeof ActionIdSchema;
     inputDigest: z.ZodMiniString;
@@ -274,7 +274,7 @@ export const ExternalActionRequesterInvocationV1Schema: ReturnType<typeof z.exte
   /** One requester-owned Provider connection, sealed to the addressed installation. */
   selectedProviderConnection: z.optional(SelectedProviderConnectionV1Schema),
   /** Admitted host operation facts; the receiving issuer still matches the declared child plan. */
-  reviewedParent: z.optional(WorkflowApprovedOperationParentV1Schema),
+  reviewedParent: z.optional(HostReviewedParentV1Schema),
   /** The designed host confirmation, bound before dispatch; the common review owner admits it once. */
   presentUserConfirmation: z.optional(z.strictObject({
     actionId: ActionIdSchema,
@@ -563,7 +563,7 @@ const ManagedCreationCodecPlaintextV1Schema = lazyZodSchema(() => z.strictObject
   ...installationContextRootShape(),
   invocation: z.optional(ExternalActionRequesterInvocationV1Schema),
   /** Existing parent facts; meaningful only after the source-signed domain continuation is admitted. */
-  reviewedParent: z.optional(WorkflowApprovedOperationParentV1Schema),
+  reviewedParent: z.optional(HostReviewedParentV1Schema),
   sessionCreationTag: z.optional(SessionCreationTagV1Schema),
   purpose: z.strictObject({ kind: z.literal('managed_creation_codec'),
     actionId: z.enum(MANAGED_MACHINE_CREATION_CHILD_ACTION_IDS_V1),
@@ -666,7 +666,7 @@ type SealManagedCreationActionCodecInput = Readonly<{
   authorization: ExternalActionExecutionAuthorizationV1;
   actionId: typeof MANAGED_MACHINE_CREATION_CHILD_ACTION_IDS_V1[number];
   invocation?: ExternalActionRequesterInvocationV1;
-  reviewedParent?: z.infer<typeof WorkflowApprovedOperationParentV1Schema>;
+  reviewedParent?: HostReviewedParentV1;
   sessionCreationTag?: SessionCreationTagV1;
   continuation: Pick<z.infer<typeof ExternalActionManagedContinuationV1Schema>, 'managedId' | 'creationRequestId' | 'expectedIntentRevision'>;
   envelope: ExternalActionRequestEnvelope;
@@ -724,7 +724,7 @@ type OpenManagedCreationActionCodecInput = Readonly<{
 }>;
 export function openManagedCreationActionCodecV1(input: OpenManagedCreationActionCodecInput & Readonly<{ includeInvocation: true }>):
   Readonly<{ material: ManagedControllerCodecMaterial | null; invocation?: ExternalActionRequesterInvocationV1;
-    reviewedParent?: z.infer<typeof WorkflowApprovedOperationParentV1Schema>; sessionCreationTag?: SessionCreationTagV1 }> | null;
+    reviewedParent?: HostReviewedParentV1; sessionCreationTag?: SessionCreationTagV1 }> | null;
 export function openManagedCreationActionCodecV1(input: OpenManagedCreationActionCodecInput): ManagedControllerCodecMaterial | null;
 export function openManagedCreationActionCodecV1(input: OpenManagedCreationActionCodecInput & Readonly<{ includeInvocation?: boolean }>) {
   try {

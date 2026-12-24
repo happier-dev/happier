@@ -49,7 +49,8 @@ import { MachineRecipeReferenceV1Schema } from '../setup/machineRecipeReferenceV
 import { MachineSetupBackupReceiverResultV1Schema } from '../setup/backupReceiverV1.js';
 import { MachineSetupApplyResultV1Schema, MachineSetupReviewedStepV1Schema, MachineSetupRetryV1Schema } from '../setup/machineSetupOperationV1.js';
 export { MachineSetupApplyResultV1Schema } from '../setup/machineSetupOperationV1.js';
-import { ManagedMachineEnrollmentIdentityV1Schema } from './enrollmentIdentityV1.js';
+import { readRecord } from '../../inputs/inputRecords.js';
+import { ManagedMachineEnrollmentIdentityV1Schema, type ManagedMachineEnrollmentIdentityV1 } from './enrollmentIdentityV1.js';
 import * as workflowDefinitions from '../../workflows/workflowV1.js';
 import * as deploymentActions from '../../deployments/deploymentActionsV1.js';
 import * as deploymentTemplates from '../../deployments/deploymentTemplateInstantiationV1.js';
@@ -603,6 +604,17 @@ export function resolveManagedAcquireReviewV1(input: ManagedAcquireInputV1) {
     retention: input.retention, wakeOnAcceptedMessage: input.wakeOnAcceptedMessage };
   return { homeId: input.selection.homeId, ...(input.selection.controller === undefined ? {} : { controller: input.selection.controller }),
     retention: input.selection.retention, wakeOnAcceptedMessage: input.selection.wakeOnAcceptedMessage };
+}
+
+/**
+ * How this creation runs Happier on the new computer, as far as its request says. A saved preset never holds it; a
+ * creation from one names it in its override, which only the Account's own keyholder can read when it is encrypted.
+ */
+export function readReviewedManagedEnrollmentIdentityV1(input: ManagedAcquireInputV1): ManagedMachineEnrollmentIdentityV1 | undefined {
+  if (!isManagedPresetAcquireInputV1(input)) return input.enrollmentIdentity;
+  const content = input.presetContentOverride?.content;
+  return content?.t === 'plain'
+    ? ManagedMachineEnrollmentIdentityV1Schema.safeParse(readRecord(content.v).enrollmentIdentity).data : undefined;
 }
 
 /** Disclosure of the reviewed Account sign-in effect for a new machine. */

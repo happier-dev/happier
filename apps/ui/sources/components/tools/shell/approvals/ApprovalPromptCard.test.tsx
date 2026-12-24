@@ -433,6 +433,22 @@ describe('ApprovalPromptCard', () => {
         });
     });
 
+    it.each([['preauthorized', 'Preauthorized', false], ['none', 'None', false], ['preauthorized', 'Preauthorized', true]] as const)(
+        'says beside Approve which administrator access a new machine gets (%s, %s, from a preset: %s)', async (adminAccessAtCreation, words, fromPreset) => {
+        const actionId = 'machines.managed.acquire' as const;
+        const enrollmentIdentity = { kind: 'dedicatedDaemonUser', username: 'happier', serviceMode: 'user', role: 'server', adminAccessAtCreation };
+        const actionArgs = fromPreset ? { selection: { kind: 'preset', homeId, id: 'preset', revision: 1 },
+            presetContentOverride: { content: { t: 'plain', v: { enrollmentIdentity } } } }
+            : { selection: { kind: 'one-off', homeId, launch: {
+                provider: { pluginId: 'happier.machine.lima', localId: 'lima' }, schemaVersion: 1, name: 'Build box', choices: {} },
+            retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false }, enrollmentIdentity };
+        const base = daemonApprovalRequest();
+        const screen = await renderCard(withApiAdmission({ ...base, actionId, actionArgs, executionOriginV1: { ...base.executionOriginV1, actionId },
+            summary: 'Create managed machine', preview: { actionId, actionArgs, summary: 'Create managed machine' } }), { chrome: 'inline' });
+        // Details is still folded: approving here also answers the step that sets this access.
+        expect(screen.getTextContent()).toContain(`Administrator access ${words}`);
+    });
+
     it('uses the Action title in the Session private-entry tray', async () => {
         const action = getActionSpec(SECRET_REQUEST_ACTION_ID_V1);
         const actionArgs = { purpose: 'Read an authorized test value', delivery: { kind: 'session_commands', variable: 'TEST_VALUE' } };

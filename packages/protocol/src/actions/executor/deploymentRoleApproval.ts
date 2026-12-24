@@ -1,7 +1,9 @@
 import { sameStrictJsonValue, projectNativeJsonValueForTransport } from '../../json/strictJsonValue.js';
 import { admitSessionSpawnNewTargetedAuthoringInputV2, SessionSpawnNewMachineActionInputV2Schema } from '../../sessions/creation/sessionSpawnNewInputV2.js';
 import { sessionProjectFilesOpenChildrenV1 } from '../../sessions/creation/sessionProjectFilesOpenV1.js';
-import { MachineSetupPlanResultV1Schema } from '../../machines/managed/actionsV1.js';
+import { MachineSetupPlanResultV1Schema, readReviewedManagedEnrollmentIdentityV1, type ManagedAcquireInputV1 } from '../../machines/managed/actionsV1.js';
+import { MANAGED_ACQUIRE_ACTION_ID_V1 } from '../../machines/managed/actionIdsV1.js';
+import { isManagedMachineEnrollmentStepWithoutAccessV1 } from '../../machines/managed/enrollmentIdentityV1.js';
 import { readActionAccountChangeRefusalV1 } from './accountChangeRefusal.js';
 import { readActionFailureEnvelope } from './actionFailureEnvelope.js';
 import { formatQualifiedPluginActionId } from '../../plugins/actions/qualifiedActionId.js';
@@ -27,7 +29,7 @@ export function readHostReviewedChildrenPlanV1(value: unknown): HostReviewedChil
 /** Resolve demanded child policy once at the parent's natural preparation boundary. */
 export function prepareHostReviewedChildPolicyV1(child: HostReviewedChildrenPlanV1['children'][number],
   context: ActionExecutorContext, approvalScope?: ActionApprovalPolicyScopeV1, reviewAdmitted = false,
-): (HostReviewedChildPolicyV1 & Readonly<{ requiredActionIds: readonly string[] }>) | null {
+): (HostReviewedChildPolicyV1 & Readonly<{ requiredActionIds: readonly string[]; personDecisionRequired?: true }>) | null {
   const settings = context.actionsSettings;
   const surface = resolveApprovalSurface(context);
   if (!settings || surface.kind === 'ambiguous') return null;
@@ -40,8 +42,8 @@ export function prepareHostReviewedChildPolicyV1(child: HostReviewedChildrenPlan
   }).settings;
   const candidateIds: readonly ActionSettingsActionId[] = typeof child.action === 'string'
     ? [child.action] : ['action.invoke', formatQualifiedPluginActionId(child.action)];
-  return { action: child.action, role: child.role, surface: surface.surface,
-    requiredActionIds: candidateIds.filter(id => {
+  let personDecisionRequired = false;
+  const requiredActionIds = candidateIds.filter(id => {
       const routing = typeof child.action === 'string'
       ? resolveActionApprovalRouting({ actionId: child.action, spec: getActionSpec(child.action),
         input: child.input === undefined ? child.scopeInput : child.input,
@@ -56,8 +58,12 @@ export function prepareHostReviewedChildPolicyV1(child: HostReviewedChildrenPlan
         context: { ...context, bypassApprovals: false }, settings, reviewAdmitted,
         requiredByPolicy: readExplicitActionApprovalPreferenceV1(id, profiled, context, approvalScope) === true,
         ...(approvalScope ? { approvalScope } : {}) });
+      // A present person decides their own invocation; anyone else's step names who must decide the whole Action.
+      personDecisionRequired ||= routing.deciderRequirement === 'person' && context.authority !== 'present_user';
       return routing.required || routing.uiConfirmationRequired === true;
-    }) };
+    });
+  return { action: child.action, role: child.role, surface: surface.surface, requiredActionIds,
+    ...(personDecisionRequired ? { personDecisionRequired: true as const } : {}) };
 }
 
 /** Prepare demanded effects once; prepared dispatch retains this exact admission. */
@@ -205,6 +211,10 @@ export async function prepareHostReviewedChildrenV1(params: Readonly<{
     return { ok: false, errorCode: 'approval_stale', error: 'approval_stale' };
   }
   const policies: HostReviewedChildPolicyV1[] = [];
+  let childRequiresPerson = false;
+  // Asking for the computer already answers the steps that give nobody access on it, unless the person set such a step to Ask.
+  const newComputerIdentity = actionId === MANAGED_ACQUIRE_ACTION_ID_V1
+    ? readReviewedManagedEnrollmentIdentityV1(params.input as ManagedAcquireInputV1) : undefined;
   for (const child of plan?.children ?? []) {
     // The child would be refused when it runs, after its parent already made something.
     const accountChangeRefusal = typeof child.action === 'string'
@@ -236,10 +246,14 @@ export async function prepareHostReviewedChildrenV1(params: Readonly<{
       context, deps, phase: 'prepare', isSameHome: params.isSameHome });
     if (scope && 'ok' in scope) return scope;
     const surface = resolveApprovalSurface(context);
-    const policy = consumesReview && surface.kind !== 'ambiguous'
+    const childSettings = readChildPolicyContext().actionsSettings;
+    const answeredByCreation = childSettings && isManagedMachineEnrollmentStepWithoutAccessV1(childId, newComputerIdentity)
+      && readExplicitActionApprovalPreferenceV1(childId, childSettings, context, scope?.approvalScope) !== true;
+    const policy = (consumesReview || answeredByCreation) && surface.kind !== 'ambiguous'
       ? { action: child.action, role: child.role, surface: surface.surface }
       : prepareHostReviewedChildPolicyV1(child, readChildPolicyContext(), scope?.approvalScope, admittedStart || params.reviewAdmitted);
     if (!policy) return { ok: false, errorCode: 'admission_unavailable', error: 'admission_unavailable' };
+    if ('personDecisionRequired' in policy && policy.personDecisionRequired) childRequiresPerson = true;
     policies.push(child.input !== undefined ? retainHostReviewedChildCredentialScopeAdmissionV1(policy, context) : policy);
   }
   const personReviewRequired = prepared?.requiredByPolicy === true && !reviewAccepted && params.reviewAdmitted !== true;
@@ -249,7 +263,7 @@ export async function prepareHostReviewedChildrenV1(params: Readonly<{
   return { ...(plan ? { plan } : {}), ...(policies.length ? { policies } : {}),
     ...(admittedChild && !personReviewRequired ? { admittedReviewedChild: true as const } : {}),
     ...(personReviewRequired ? { requiredByPolicy: true as const } : {}),
-    ...(prepared?.deciderRequirement && !reviewAccepted ? { deciderRequirement: prepared.deciderRequirement } : {}),
+    ...((prepared?.deciderRequirement || childRequiresPerson) && !reviewAccepted ? { deciderRequirement: 'person' as const } : {}),
     ...(prepared?.input === undefined ? {} : { input: prepared.input }),
     ...(prepareExecutionContext ? { prepareExecutionContext } : {}),
     ...(approvalPreview === undefined ? {} : { approvalPreview }),

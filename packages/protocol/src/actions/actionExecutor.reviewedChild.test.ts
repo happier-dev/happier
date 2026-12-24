@@ -414,7 +414,8 @@ describe('generic reviewed host children', () => {
       managedMachineAction: async ({ context }) => {
         powerPort = context.hostReviewedChild;
         if (!powerPort) return { kind: 'conflict', currentRevision: 1 };
-        expect(context.hostReviewedChild?.parent).toEqual({ actionId: 'daemon.filesystem.readFile', input });
+        expect(context.hostReviewedChild?.parent).toEqual({ actionId: 'daemon.filesystem.readFile', input,
+          ...(authority === 'present_user' ? { personDecision: true } : {}) });
         expect(await context.hostReviewedChild!.invoke({ ...inspect, role: 'foreign' }))
           .toMatchObject({ ok: false, errorCode: 'credential_scope_denied' });
         const result = await context.hostReviewedChild!.invoke(inspect);
