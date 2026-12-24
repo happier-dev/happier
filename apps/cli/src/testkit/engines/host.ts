@@ -9,6 +9,7 @@ import { createProviderEnforcedPermissionHandler } from '@/agent/permissions/pro
 import { readAgentCatalogSnapshot } from '@/agent/catalog/snapshot';
 import type { SessionPromptPlanResolver } from '@/agent/prompting/coding/sessionPromptPlan';
 import { buildExecutionRunProfileCatalog } from '@/agent/executionRuns/profiles/intentRegistry';
+import type { ExecutionRunHostRuntimeMessageHandler } from '@/agent/runtime/bridges/executionRun/executionRunHostRuntime';
 import { ExecutionRunHostBridge } from '@/agent/runtime/bridges/executionRun/ExecutionRunHostBridge';
 import { createEmptyBackendExecutionSurfaces, type EngineAdapterResolution, type ResolvedCliEngineRegistry } from '@/agent/runtime/registry/engineRegistryTypes';
 import { projectEngineRuntimeContributionFromAgent } from '@/agent/runtime/registry/engineRegistry/contributions';
@@ -352,7 +353,7 @@ export async function openSession(engine: SimulatedEngine, text: string | null, 
 }
 
 /** What the host resolves for a Run of this Agent; plugin discovery on disk is the one step a simulated engine skips. */
-export async function resolveRunEngine(engine: SimulatedEngine) {
+export async function resolveRunEngine(engine: SimulatedEngine, observeRunMessage?: ExecutionRunHostRuntimeMessageHandler) {
   const { agent, pluginId, backend } = readAgent(engine);
   const runtimeOwner = resolveBackendRuntimeOwner({ backend, agent, runnerAgentSessionRuntimeSource: true, manifestOnlyPluginRuntime: false });
   const executionSurfaces = createEmptyBackendExecutionSurfaces();
@@ -367,8 +368,19 @@ export async function resolveRunEngine(engine: SimulatedEngine) {
       localAgentId: agent.identity?.localId ?? agent.id, occurrenceId: 'engine-test', isCurrent: () => true },
   });
   if (!engineAdapter) throw new Error(`The host cannot run Agent '${engine.agentId}'`);
+  const observedAdapter = observeRunMessage ? {
+    ...engineAdapter,
+    runtimeCore: {
+      ...engineAdapter.runtimeCore,
+      createExecutionRunBackend(options: Parameters<typeof engineAdapter.runtimeCore.createExecutionRunBackend>[0]) {
+        const run = engineAdapter.runtimeCore.createExecutionRunBackend(options);
+        run?.subscribeMessages(observeRunMessage);
+        return run;
+      },
+    },
+  } : engineAdapter;
   const resolution: EngineAdapterResolution = { backendId: backend.id, agentId: agent.id, provenance: 'first_party', runtimeOwner,
-    backend, agent, engineAdapter, executionSurfaces, diagnostics: [] };
+    backend, agent, engineAdapter: observedAdapter, executionSurfaces, diagnostics: [] };
   const profileCatalog = buildExecutionRunProfileCatalog();
   const engineRegistry = { contributions: readAgentCatalogSnapshot(), resolveExecutionRunProfileCatalog: async () => profileCatalog,
     resolveForBackendId: async () => resolution, resolveForAgentTarget: async () => resolution,
@@ -377,8 +389,12 @@ export async function resolveRunEngine(engine: SimulatedEngine) {
 }
 
 /** The background Run path: the Run owner a person's or Workflow's start reaches, with the same declaration and plugin runtime. */
-export async function startRun(engine: SimulatedEngine, text: string): Promise<EngineConversation> {
-  const { agent, profileCatalog, engineRegistry } = await resolveRunEngine(engine);
+export async function startRun(
+  engine: SimulatedEngine,
+  text: string,
+  runOptions?: Readonly<{ bounded?: true; observeMessage?: ExecutionRunHostRuntimeMessageHandler }>,
+) {
+  const { agent, profileCatalog, engineRegistry } = await resolveRunEngine(engine, runOptions?.observeMessage);
   const asks = createAskStore();
   let answered = 0;
   const launchSecret = engine.launchSecret;
@@ -409,12 +425,15 @@ export async function startRun(engine: SimulatedEngine, text: string): Promise<E
   const { runId } = await host.start({ localInputId: nextInput(), sessionId: null, admittedAccountId: accountId,
     intent: 'agent', modelSelection: null, modelId: engine.model,
     backendTarget: engine.configuredAcp ? { kind: 'configuredAcpBackend', backendId: engine.configuredAcp.id } : { kind: 'builtInAgent', agentId: agent.id as never }, instructions: text, permissionMode: 'default', sessionConfigOptionOverrides: options(engine),
-    retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'request_response',
+    ...(runOptions?.bounded
+      ? { retentionPolicy: 'ephemeral', runClass: 'bounded' } as const
+      : { retentionPolicy: 'resumable', runClass: 'long_lived' } as const),
+    ioMode: 'request_response',
     ...(launchSecret ? { secretReferenceOverlay: { v: 1, bindings: {
       [launchSecret.name]: { ref: `happier:shared-secret:v1:${secretId}`, revision },
     } } } : {}),
     getPermissionRequestStore: () => asks.store });
-  return converse(host, written);
+  return Object.assign(converse(host, written), { readRun: () => host.getPublic(runId) });
 
   function converse(host: ExecutionRunHostBridge, written: readonly unknown[]): EngineConversation {
     const send = async (message: string, options: Partial<Parameters<typeof host.send>[1]> = { localInputId: nextInput() }) => {

@@ -32,6 +32,7 @@ export function createNativeAgentRunConversation(params: Readonly<{
     };
     let dispatch: InputDispatch | null = null;
     const session: AgentSessionRuntime = {
+        get runtimeCapabilities() { return runtime.runtimeCapabilities; },
         watch(listener) {
             return runtime.watch(event => {
                 if (event.kind === 'runtime-ended') {

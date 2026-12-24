@@ -180,6 +180,8 @@ export interface AgentExecutionRunConversationRuntimeV1<
 > extends Disposable {
   /** False when the provider could not load the supplied native skill delivery. */
   readonly skillsDelivered?: boolean;
+  /** Live support for correlating provider-started turns to an admitted tool call. */
+  readonly runtimeCapabilities?: Pick<NonNullable<AgentSessionRuntime['runtimeCapabilities']>, 'providerContinuations'>;
   send(
     request: AgentSessionSendRequest,
     options?: AgentExecutionRunConversationSendOptionsV1,

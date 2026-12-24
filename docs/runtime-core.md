@@ -3764,8 +3764,9 @@ remain part of that same watcher lifecycle, rather than separate polling owners.
 The lifecycle owner consumes validated `AgentSessionRuntimeEvent` evidence, projects turn/transcript facts and supplies the prompt loop's thinking setter. The strict event union is owned by [`runtime/agentSessionV1.ts`](../packages/protocol/src/runtime/agentSessionV1.ts); [`plugins/events/hostV1.ts`](../packages/protocol/src/plugins/events/hostV1.ts) validates Host Event payloads through that same schema. Native callbacks do not become a second host state machine. Historical replay/follow and external-session discovery remain distinct from live input and transcript publication; they must not start another prompt loop or durable transcript writer.
 
 In 0.3 development source, a runtime with a live continuation observer publishes
-`runtimeCapabilities.providerContinuations: { supported: true }`. The existing
-turn invariant retains the host context of admitted main-agent tool calls.
+`runtimeCapabilities.providerContinuations: { supported: true }`. The shared
+turn invariant receives this capability from live Session and Run conversations
+and retains the host context of admitted main-agent tool calls.
 `provider-continuation-registered` associates a continuation id with that
 parent turn and tool; it carries correlation facts, never permission authority.
 A provider-started turn consumes that registration using `continuationId` and
