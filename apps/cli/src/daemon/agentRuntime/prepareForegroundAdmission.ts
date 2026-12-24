@@ -390,6 +390,7 @@ export async function resolveForegroundFinalPluginPrerequisites(params: Readonly
   directory: string;
   backendTarget: ForegroundAgentRuntimeAdmissionOwnerRequestV1['backendTarget'];
   environment: Readonly<Record<string, string>>;
+  readsSignInAtStart?: boolean;
   processEnv: NodeJS.ProcessEnv;
 }>): Promise<Awaited<ReturnType<typeof resolveSpawnChildEnvironment>>> {
   return await resolveSpawnChildEnvironment({
@@ -407,6 +408,7 @@ export async function resolveForegroundFinalPluginPrerequisites(params: Readonly
       backendTarget: params.backendTarget,
     },
     profileEnvironmentVariables: { ...params.environment },
+    readsSignInAtStart: params.readsSignInAtStart,
     daemonSpawnHooks: null,
     processEnv: params.processEnv,
     logDebug: (message) => logger.debug(message),
@@ -1277,6 +1279,8 @@ export async function prepareForegroundAgentRuntimeAdmission(
         logInfo: (message) => logger.info(message),
         logWarn: (message) => logger.warn(message),
         connectedServiceAuth,
+        // The claim below sees the whole start and decides.
+        readsSignInAtStart: allowsNativeAccountCredentials(dependencies),
       });
       connectedServiceLaunchScope.register({
         onFailure: childEnvironment.cleanupOnFailure ?? (() => {}),
@@ -1856,6 +1860,10 @@ export async function prepareForegroundAgentRuntimeAdmission(
               environment: {
                 ...mergedEnvironment.environment,
               },
+              // The terminal holds the exports and the typed secrets; this daemon may lack them.
+              readsSignInAtStart: signInPicked
+                ? picksAgentSignIn([selectedAgent], { secretNames: foregroundSatisfiedProfileSecretRequirementNames })
+                : allowsNativeAccountCredentials(dependencies),
               processEnv: hostEnvironment,
             });
             if (

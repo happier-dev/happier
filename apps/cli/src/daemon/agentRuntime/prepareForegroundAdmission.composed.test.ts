@@ -1,5 +1,5 @@
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { mkdir, readdir, readFile, readlink, stat, writeFile } from 'node:fs/promises';
 import { lstatSync, readlinkSync } from 'node:fs';
 import { createServer } from 'node:http';
@@ -771,6 +771,37 @@ describe('foreground admission composed real Provider authorization seam', () =>
         expect(claimed.unsetEnvironmentVariableNames).not.toContain(key);
         expect(claimed.environment[key]).toBe(typed || written ? undefined : 'profile-plaintext');
       }
+    });
+  });
+
+  it.each([
+    { start: 'its person picked nothing', preset: null, typed: false, guest: false, starts: true },
+    { start: 'its Preset key is typed in the terminal', preset: { envVarRequirements: [{ name: 'GEMINI_API_KEY', kind: 'secret', required: true }] },
+      typed: true, guest: false, starts: true },
+    { start: 'its Preset picks a cloud sign-in and lacks its project', preset: { environmentVariables: [{ name: 'GOOGLE_GENAI_USE_VERTEXAI', value: '1' }] },
+      typed: false, guest: false, starts: false },
+    { start: 'another person brings no key', preset: null, typed: false, guest: true, starts: false },
+  ] as const)('leaves a sign-in only the terminal holds to Gemini, and refuses a start without one: $start', async ({ preset, typed, guest, starts }) => {
+    // Another person's start must not run on what the owner exported to this daemon.
+    vi.stubEnv('GEMINI_API_KEY', guest ? 'synthetic-owner-key' : undefined);
+    onTestFinished(() => { vi.unstubAllEnvs(); });
+    await withForegroundProviderFixture({ agentId: 'gemini', ...(guest ? { requesterCustody: true } : {}) }, async (fixture) => {
+      if (preset) {
+        fixture.publishProfileRecord(ProfileRecordV1Schema.parse({ v: 1, id: 'profile-1', enabled: true,
+          definition: { kind: 'legacy', profile: AIBackendProfileSchema.parse({ id: 'profile-1', name: 'Profile', ...preset }) },
+          promptStack: [], secretBindings: {},
+        }), 1);
+        const credentials = await readStoredCredentials();
+        if (!credentials) throw new Error('Physical foreground credentials unavailable');
+        expect(await refreshActiveProfileCatalog({ credentials })).toMatchObject({ status: 'ready', source: 'destination' });
+      }
+      const admitted = await fixture.prepare({ selection: undefined, ...(preset ? { profileRecordRevision: 1 } : { profileId: undefined }) });
+      if (!admitted.ok) throw new Error(JSON.stringify(admitted.error));
+      const claimed = await admitted.prepared.claim({ canonicalSessionId: guest ? 'session-1' : 'canonical-session-gemini', httpPort: 40123,
+        foregroundSatisfiedProfileSecretRequirementNames: typed ? ['GEMINI_API_KEY'] : [],
+      });
+      expect(claimed).toMatchObject(starts ? { ok: true }
+        : { ok: false, error: { kind: 'launch_error', message: expect.stringMatching(/^Gemini .*GOOGLE_CLOUD_PROJECT/) } });
     });
   });
 

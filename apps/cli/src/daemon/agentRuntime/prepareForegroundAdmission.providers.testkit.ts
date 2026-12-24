@@ -90,7 +90,7 @@ type FixtureOptions = Readonly<{
   projectManifest?: ProjectManifestV1;
   providersFeatureEnabled?: boolean;
   configFileAgent?: boolean;
-  agentId?: 'codex' | 'claude' | 'copilot' | 'pi';
+  agentId?: 'codex' | 'claude' | 'copilot' | 'gemini' | 'pi';
   runtimeOptions?: NonNullable<Parameters<typeof createAuthoredAdmittedPluginRuntimeFixture>[0]>['runtimeOptions'];
   settings?: SettingsOptions;
   /** The Account's saved settings of one plugin, by plugin id. */

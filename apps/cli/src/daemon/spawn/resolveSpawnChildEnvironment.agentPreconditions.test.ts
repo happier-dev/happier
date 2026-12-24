@@ -231,11 +231,46 @@ describe('daemon Agent preconditions', () => {
       expect((await prepare({ processEnv: { ...processEnv, GEMINI_CLI_HOME: undefined } }))[homeKey]).toBe(fixture.happyHomeDir);
       const explicitHome = join(fixture.happyHomeDir, 'profile-native-home');
       expect((await prepare({ profileEnvironmentVariables: { ...params.profileEnvironmentVariables, GEMINI_CLI_HOME: explicitHome } }))[homeKey]).toBe(explicitHome);
+      // With nothing picked Gemini reads the exported key here, but no exported key crosses to a managed target.
+      expect((await prepare({ profileEnvironmentVariables: {} })).GOOGLE_API_KEY).toBe('synthetic-exported-key');
+      await expect(admit({ profileEnvironmentVariables: {}, managedTarget: guest })).rejects.toThrow('Gemini ACP auth requires GEMINI_API_KEY');
       return;
     }
     await expect(resolveSpawnChildEnvironment({ ...params, allowNativeAccountCredentials: false })).resolves.toMatchObject({
       ok: false, errorDetail: { code: 'requester_agent_credential_isolation_unavailable' },
     });
+  });
+
+  it.each<Readonly<{ start: string; exported: Record<string, string>; preset: Record<string, string>; guest: boolean; refusal: string | null }>>([
+    { start: 'nothing is picked or exported', exported: {}, preset: {}, guest: false, refusal: 'Gemini ACP auth requires GEMINI_API_KEY' },
+    { start: 'another person brings no key', exported: { GEMINI_API_KEY: 'synthetic-owner-key' }, preset: {}, guest: true,
+      refusal: 'Gemini ACP auth requires GEMINI_API_KEY' },
+    { start: 'a Preset picks a cloud sign-in and lacks its project', exported: { GEMINI_API_KEY: 'synthetic-owner-key' },
+      preset: { GOOGLE_GENAI_USE_VERTEXAI: '1' }, guest: false, refusal: 'Gemini Vertex ACP auth requires' },
+    { start: 'a Preset writes only an address', exported: { GEMINI_API_KEY: 'synthetic-owner-key' },
+      preset: { GOOGLE_GEMINI_BASE_URL: 'https://gateway.example' }, guest: false, refusal: null },
+  ])('starts Gemini on an exported key only for its own person with nothing picked: $start', async ({ exported, preset, guest, refusal }) => {
+    const fixture = await createAdmittedPluginRuntimeFixture({ runtimeOptions: { pluginIds: ['happier.agent.gemini'] } });
+    onTestFinished(async () => await fixture.dispose());
+    const cli = writeExecutableShimSync({ dir: fixture.happyHomeDir, fileName: process.platform === 'win32' ? 'gemini.cmd' : 'gemini',
+      contents: process.platform === 'win32' ? '@echo off\r\necho 0.25.0\r\n' : "#!/bin/sh\necho '0.25.0'\n" });
+    const guestHome = join(fixture.happyHomeDir, 'guest-home');
+    const resolved = await resolveSpawnChildEnvironment({
+      happyHomeDir: fixture.happyHomeDir, pluginRuntimeRegistry: fixture.registry, resolvedAgentId: 'gemini',
+      options: { directory: fixture.happyHomeDir, backendTarget: { kind: 'backend', backendId: 'gemini', sourceKind: 'built_in' } },
+      profileEnvironmentVariables: preset, daemonSpawnHooks: null, nativeAccountSettings: {},
+      ...(guest ? { allowNativeAccountCredentials: false, connectedServiceAuth: { env: { GEMINI_CLI_HOME: guestHome },
+        targetMaterializedRoot: guestHome, cleanupOnFailure: null, cleanupOnExit: null } } : {}),
+      processEnv: { HOME: fixture.happyHomeDir, USERPROFILE: fixture.happyHomeDir, HAPPIER_GEMINI_PATH: cli,
+        HAPPIER_JS_RUNTIME_PATH: process.execPath, ...exported },
+      logDebug: () => {}, logInfo: () => {}, logWarn: () => {},
+    });
+    if (refusal) {
+      expect(resolved).toMatchObject({ ok: false, errorMessage: expect.stringContaining(refusal) });
+      return;
+    }
+    if (!resolved.ok) throw new Error(`${resolved.errorCode}: ${resolved.errorMessage}`);
+    expect(resolved.unsetEnvKeys).not.toContain('GEMINI_API_KEY');
   });
 
   it('counts a name of the Agent\'s sign-in as picked when a Saved Secret fills it, not when a plain variable does', async () => {

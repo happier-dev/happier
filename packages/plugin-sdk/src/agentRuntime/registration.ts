@@ -141,6 +141,12 @@ export type AgentDaemonSpawnRuntimeSelectionV1 = Readonly<{
   connectedServices?: AgentDaemonSpawnConnectedServicesV1;
   /** True only when this launch has an externally selected model binding. */
   hasExternalModelBinding?: true;
+  /**
+   * True when `env` can lack the Agent's sign-in because the Agent finds it at its own start: the
+   * person exported it and picked nothing else, or typed it in their terminal. Never true for
+   * another person's start that brings no sign-in.
+   */
+  readsSignInAtStart?: true;
   tools?: AgentDaemonSpawnToolResolutionContextV1;
 }>;
 

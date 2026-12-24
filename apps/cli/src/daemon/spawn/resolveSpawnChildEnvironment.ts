@@ -296,6 +296,8 @@ export async function resolveSpawnChildEnvironment(params: {
   profileEnvironmentVariables: Record<string, string>;
   /** The names above whose value a Saved Secret filled. */
   savedSecretEnvironmentNames?: readonly string[];
+  /** Whether the Agent finds a sign-in outside these values, when this process's own exports don't tell. */
+  readsSignInAtStart?: boolean;
   daemonSpawnHooks: DaemonSpawnHooks | null;
   processEnv: NodeJS.ProcessEnv;
   logDebug: (message: string) => void;
@@ -348,6 +350,8 @@ async function resolveSpawnChildEnvironmentImpl(params: {
   profileEnvironmentVariables: Record<string, string>;
   /** The names above whose value a Saved Secret filled. */
   savedSecretEnvironmentNames?: readonly string[];
+  /** Whether the Agent finds a sign-in outside these values, when this process's own exports don't tell. */
+  readsSignInAtStart?: boolean;
   daemonSpawnHooks: DaemonSpawnHooks | null;
   processEnv: NodeJS.ProcessEnv;
   logDebug: (message: string) => void;
@@ -431,6 +435,7 @@ async function resolveSpawnChildEnvironmentImpl(params: {
   let cleanupOnExit: (() => void | Promise<void>) | null = null;
 
   let runtimeSelectionEnv: Record<string, string> = {};
+  let readsSignInAtStart = false;
 
   function buildRuntimeSelectionPayload() {
     const admission = params.providerToolPrerequisitesAdmitted;
@@ -440,6 +445,7 @@ async function resolveSpawnChildEnvironmentImpl(params: {
     return {
       ...(runtimeDescriptorV1 ? { runtimeDescriptorV1 } : {}),
       ...(params.providerBindingContext ? { hasExternalModelBinding: true as const } : {}),
+      ...(readsSignInAtStart ? { readsSignInAtStart: true as const } : {}),
       ...(providerToolPrerequisitesAdmitted ? { providerToolPrerequisitesAdmitted: true as const } : {}),
       ...(params.options.directory ? { cwd: params.options.directory, directory: params.options.directory } : {}),
       ...(Object.keys(runtimeSelectionEnv).length > 0 ? { env: runtimeSelectionEnv } : {}),
@@ -615,6 +621,22 @@ async function resolveSpawnChildEnvironmentImpl(params: {
 
   let extraEnv = { ...expandedProfileEnv, ...literalAuthEnv };
   runtimeSelectionEnv = extraEnv;
+  const agentIdentity = selectedAgent?.identity;
+  const hasConnectedAccountAuth = agentIdentity && params.connectedServiceAuth?.qualifiedPurposeBindingSnapshot
+    ?.bindings.some(({ purpose }) => purpose.consumer.pluginId === agentIdentity.pluginId
+    && purpose.consumer.localId === agentIdentity.localId);
+  const acceptedTeamBinding = params.acceptedTeamCredentialBinding;
+  const hasAcceptedTeamPinnedInference = Boolean(params.options.existingSessionId
+    && acceptedTeamBinding?.slot.kind === 'provider_model'
+    && acceptedTeamBinding.resourceId !== null
+    && (acceptedTeamBinding.deliveryMode === 'brokered' || acceptedTeamBinding.deliveryMode === 'direct'
+      || (acceptedTeamBinding.deliveryMode === 'vendor-native' && acceptedTeamBinding.nativeDelivery)));
+  // The start's own sign-in for this Agent: an account, a Provider, a Team credential or a key.
+  const signInPicked = params.providerBindingContext || params.providerEnvironmentOverlay?.length || hasConnectedAccountAuth
+    || hasAcceptedTeamPinnedInference
+    || picksAgentSignIn([selectedAgent], { plain: expandedProfileEnv, secretNames: params.savedSecretEnvironmentNames ?? [] });
+  readsSignInAtStart = params.readsSignInAtStart ?? (!signInPicked && params.allowNativeAccountCredentials !== false
+    && selectedAgentCredentialEnvironmentVariables.some(name => params.processEnv[name]?.trim()));
   params.logDebug(
     `[DAEMON RUN] Final environment variable set prepared (${Object.keys(extraEnv).length} vars)`,
   );
@@ -841,21 +863,7 @@ async function resolveSpawnChildEnvironmentImpl(params: {
     }
   }
   const providerUnsetIdentities = new Set(providerUnsetEnvKeys.map((name) => name.toLowerCase()));
-  const agentIdentity = selectedAgent?.identity;
-  const hasConnectedAccountAuth = agentIdentity && params.connectedServiceAuth?.qualifiedPurposeBindingSnapshot
-    ?.bindings.some(({ purpose }) => purpose.consumer.pluginId === agentIdentity.pluginId
-    && purpose.consumer.localId === agentIdentity.localId);
-  const acceptedTeamBinding = params.acceptedTeamCredentialBinding;
-  const hasAcceptedTeamPinnedInference = Boolean(params.options.existingSessionId
-    && acceptedTeamBinding?.slot.kind === 'provider_model'
-    && acceptedTeamBinding.resourceId !== null
-    && (acceptedTeamBinding.deliveryMode === 'brokered' || acceptedTeamBinding.deliveryMode === 'direct'
-      || (acceptedTeamBinding.deliveryMode === 'vendor-native' && acceptedTeamBinding.nativeDelivery)));
-  // The start's own sign-in for this Agent: an account, a Provider, a Team credential or a key.
-  const signInPicked = params.providerBindingContext || parsedProviderOverlay.length > 0 || hasConnectedAccountAuth
-    || hasAcceptedTeamPinnedInference
-    || picksAgentSignIn([selectedAgent], { plain: expandedProfileEnv, secretNames: params.savedSecretEnvironmentNames ?? [] });
-  if (requesterNativeHome || signInPicked) {
+  if (requesterNativeHome || signInPicked || parsedProviderOverlay.length > 0) {
     for (const name of readProviderNamesOfPickedLaunch([selectedAgent],
       { ...nativeHomeEnvironment, ...expandedProfileEnv, ...sanitizedAuthEnv, ...providerEnv })) {
       delete extraEnvForChild[name];

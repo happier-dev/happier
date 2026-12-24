@@ -43,7 +43,8 @@ export async function resolveGeminiDaemonSpawnPrerequisites(
   const payload = readRecord(eventRecord?.payload) ?? eventRecord;
   const runtimeSelection = readRecord(payload?.runtimeSelection);
   // The Provider adapter supplies the selected connection's credentials after prerequisites.
-  if (runtimeSelection?.hasExternalModelBinding === true) {
+  // An exported or typed key isn't among the start's values; Gemini reads it when it opens.
+  if (runtimeSelection?.hasExternalModelBinding === true || runtimeSelection?.readsSignInAtStart === true) {
     return { decision: 'allow' };
   }
   const env = {

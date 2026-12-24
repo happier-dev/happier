@@ -17,6 +17,12 @@ describe('Gemini daemon spawn prerequisites', () => {
     });
   });
 
+  it('leaves a sign-in Gemini reads at its own start to Gemini', async () => {
+    await expect(resolveGeminiDaemonSpawnPrerequisites({
+      payload: { runtimeSelection: { readsSignInAtStart: true } },
+    })).resolves.toEqual({ decision: 'allow' });
+  });
+
   it('allows daemon spawn when an API-key credential is materialized', async () => {
     await expect(resolveGeminiDaemonSpawnPrerequisites({
       payload: {
