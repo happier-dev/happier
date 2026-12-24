@@ -728,6 +728,7 @@ function createChannelsPlugin(): ChannelsPlugin {
         description: 'Starts an external thread for a configured audience and routes replies to the named Session.',
         surfaces: ['cli', 'ui', 'agent', 'mcp', 'plugin'],
         placementBindings: ['primary'], dangerLevel: 'writesRemote',
+        confirmationWhen: { presentUserUi: false },
         confirmation: { title: { key: 'plugins.channels.text.startThisConversationQuestion', fallback: 'Start this conversation?' }, body: { key: 'plugins.channels.text.thisSendsToTheConfiguredAudienceAnd', fallback: 'This sends to the configured audience and routes replies to the selected Session.' }, confirmLabel: { key: 'plugins.channels.text.send', fallback: 'Send' } },
         hostAccess: ['account-storage', 'bound-session'], run: startConversationForInvocation,
       },

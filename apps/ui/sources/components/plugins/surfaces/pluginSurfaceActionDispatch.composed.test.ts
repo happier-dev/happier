@@ -13825,6 +13825,8 @@ describe('present-user confirmation for daemon-target Actions', () => {
         ['own_page', 'channels', 'connection/create-v1', 'runs', ''],
         ['own_page', 'channels', 'connection/create-v1', 'runs', 'durable-push continuation'],
         ['own_page', 'channels', 'connection/pairing-finalize-v1', 'runs', ''],
+        // The form names the people and the Session before its Send.
+        ['own_page', 'channels', 'conversation/start-v1', 'runs', ''],
         ['own_page', 'scm-github', 'github/pull-request/close-native', 'runs', ''],
         ['own_page', 'scm-github', 'github/pull-request/auto-merge-set-native', 'asks', ''],
         ['own_page', 'social', 'post-publish', 'runs', ''],
