@@ -40,7 +40,7 @@ type CertificateProblem =
     | { kind: 'refused'; cause: ReturnType<typeof createAuthenticationFailure>; serverUrl: string }
     | { kind: 'unavailable'; code: NonNullable<ReturnType<typeof readHomeTransportFailure>> | 'iroh_transport_unavailable' | 'http_unavailable'; serverId?: string }
     | { kind: 'unverified-home'; code: 'no_approved_application_origin' | 'iroh_transport_failed_closed'; serverId?: string }
-    | { kind: 'invalid-link' | 'e2ee-required' | 'terms_acceptance_required' | 'restore-required' | 'method-off' | 'failed' };
+    | { kind: 'invalid-link' | 'certificate-required' | 'e2ee-required' | 'terms_acceptance_required' | 'restore-required' | 'method-off' | 'failed' };
 
 type CertificateFailure = Readonly<CertificateProblem & { returnTo: string }>;
 
@@ -56,6 +56,13 @@ function readCertificateClaimFailure(response: Response, body: unknown, serverId
     const denial = createAuthenticationFailure(response.status, body);
     if (denial.code) return { kind: 'refused', cause: denial, serverUrl };
     return { kind: 'failed' };
+}
+
+/** The Home sent the browser back without a claim. The link is not proof of anything, so it only chooses the words. */
+function readBrowserRefusal(error: string, serverUrl: string): CertificateProblem {
+    if (error === 'mtls-required') return { kind: 'certificate-required' };
+    if (error === 'not-eligible') return { kind: 'refused', cause: createAuthenticationFailure(403, { error }), serverUrl };
+    return { kind: 'invalid-link' };
 }
 
 function signInNotFinished(): { title: string; subtitle: string } {
@@ -87,6 +94,8 @@ function certificateProblemCopy(problem: CertificateProblem): { title: string; s
                     title: t('welcome.homeSignInRefusedTitle'),
                     subtitle: authenticationErrorMessage(problem.cause, problem.serverUrl) ?? t('errors.permissionDenied'),
                 };
+        case 'certificate-required':
+            return { title: t('welcome.certificateRequiredTitle'), subtitle: t('welcome.certificateRequiredBody') };
         case 'invalid-link':
             return { title: t('terminal.invalidConnectionLink'), subtitle: t('connectedServices.errors.accountAuthenticationRestartRequired') };
         case 'e2ee-required':
@@ -152,6 +161,10 @@ function MtlsSignInCallback({ params }: Readonly<{ params: ReturnType<typeof use
                         carrier: pending.teamContinuation.homeServerIdentityId,
                     })
                     : typeof pending.returnTo === 'string' && tryAdmitInternalRouteHref(pending.returnTo) ? pending.returnTo : '/';
+                if (typeof params.error === 'string' && params.error) {
+                    if (mounted) setFailure({ ...readBrowserRefusal(params.error, serverUrl), returnTo: failureReturnTo });
+                    return;
+                }
                 const callbackAdmissionReference = typeof params.admissionReference === 'string'
                     ? params.admissionReference
                     : '';
@@ -427,7 +440,7 @@ function MtlsSignInCallback({ params }: Readonly<{ params: ReturnType<typeof use
             mounted = false;
             controller.abort();
         };
-    }, [continueToHome, loginWithCredentials, params.admissionReference, params.code, params.desktopAttemptId, replaceAdmitted]);
+    }, [continueToHome, loginWithCredentials, params.admissionReference, params.code, params.desktopAttemptId, params.error, replaceAdmitted]);
 
     // The connect family with a certificate key at the end of the line: one quiet line while the Home checks it, and a
     // refusal or an unreachable Home as the family's problem, its typed cause said as the Home said it.

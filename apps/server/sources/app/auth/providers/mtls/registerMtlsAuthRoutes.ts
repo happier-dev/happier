@@ -466,8 +466,6 @@ export function registerMtlsAuthRoutes(app: Fastify): void {
                 response: {
                     302: z.any(),
                     400: z.object({ error: z.literal("invalid-returnTo") }),
-                    401: z.object({ error: z.literal("mtls-required") }),
-                    403: z.object({ error: z.union([z.literal("e2ee-required"), z.literal("not-eligible")]) }),
                 },
             },
         },
@@ -479,15 +477,16 @@ export function registerMtlsAuthRoutes(app: Fastify): void {
                 return reply.code(400).send({ error: "invalid-returnTo" });
             }
 
+            // A person's browser is on this address: a refusal goes back to the app that explains it.
+            const refuse = (error: "mtls-required" | "not-eligible" | "invalid-code") => {
+                const url = new URL(returnTo);
+                url.searchParams.set("error", error);
+                return reply.redirect(url.toString());
+            };
             const evidence = readMtlsRequestEvidence({ env: requestHomeEnv, settings: mtlsEnv, headers: request.headers, request: request.raw });
-            if (evidence.status === "certificate_required" || evidence.status === "connection_required") {
-                return reply.code(401).send({ error: "mtls-required" });
-            }
-            if (evidence.status !== "recognized") {
-                return reply.code(403).send({ error: "not-eligible" });
-            }
-            if (!handoffReference) return reply.code(403).send({ error: "not-eligible" });
-            const completed = await inTx(tx => completeMtlsBrowserHandoffInTx(tx, {
+            if (evidence.status === "certificate_required" || evidence.status === "connection_required") return refuse("mtls-required");
+            if (evidence.status !== "recognized") return refuse("not-eligible");
+            const completed = handoffReference && await inTx(tx => completeMtlsBrowserHandoffInTx(tx, {
                 env: requestHomeEnv,
                 settings: mtlsEnv,
                 reference: handoffReference,
@@ -495,7 +494,7 @@ export function registerMtlsAuthRoutes(app: Fastify): void {
                 scope: { purpose: purpose ?? "sign_in" },
                 identity: evidence.identity,
             }));
-            if (!completed) return reply.code(403).send({ error: "not-eligible" });
+            if (!completed) return refuse("invalid-code");
 
             const url = new URL(returnTo);
             url.searchParams.set("code", completed.code);

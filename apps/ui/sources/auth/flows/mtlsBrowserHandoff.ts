@@ -17,7 +17,7 @@ export async function collectMtlsBrowserAuthorizationCode(input: Readonly<{
     callback: URL;
     isCurrent: () => boolean;
     signal?: AbortSignal;
-}>): Promise<Readonly<{ kind: 'returned'; code: string } | { kind: 'cancelled' | 'failed' }>> {
+}>): Promise<Readonly<{ kind: 'returned'; code: string } | { kind: 'cancelled' } | { kind: 'failed'; error?: string }>> {
     const session = createDeferredOnce<WebBrowser.WebBrowserAuthSessionResult | null>();
     let opened = false;
     function abort() {
@@ -52,6 +52,8 @@ export async function collectMtlsBrowserAuthorizationCode(input: Readonly<{
         if (!result) return { kind: 'failed' };
         if (result.type !== 'success') return { kind: 'cancelled' };
         const returned = new URL(result.url);
+        const error = returned.searchParams.get('error');
+        if (error) return { kind: 'failed', error };
         const codes = returned.searchParams.getAll('code');
         returned.searchParams.delete('code');
         return returned.href === input.callback.href && codes.length === 1 && codes[0]

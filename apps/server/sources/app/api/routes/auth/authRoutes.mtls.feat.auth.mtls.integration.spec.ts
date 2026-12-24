@@ -1028,12 +1028,15 @@ describe("authRoutes (mTLS) (integration)", () => {
             const started = await get(startUrl);
             expect(started.statusCode, started.body).toBe(302);
             const completeUrl = new URL(String(started.headers.location), gateway);
-            expect((await get(completeUrl)).statusCode).toBe(401);
+            const withoutCertificate = await get(completeUrl);
+            expect(withoutCertificate.statusCode).toBe(302);
+            expect(new URL(String(withoutCertificate.headers.location)).searchParams.get("error")).toBe("mtls-required");
             const completed = await get(completeUrl, upn);
             expect(completed.statusCode, completed.body).toBe(302);
             const returned = new URL(String(completed.headers.location));
             expect(`${returned.origin}${returned.pathname}`).toBe(returnTo);
-            expect((await get(completeUrl, upn)).statusCode).toBe(403);
+            const repeated = new URL(String((await get(completeUrl, upn)).headers.location));
+            expect(Object.fromEntries(repeated.searchParams)).toEqual({ error: "invalid-code" });
             return returned.searchParams.get("code")!;
         };
 
@@ -1654,9 +1657,29 @@ describe("authRoutes (mTLS) (integration)", () => {
         expect(await db.repeatKey.findUnique({
             where: { key: `mtls_claim_${inactiveCompleteCode}` },
         })).not.toBeNull();
-        const missingCertificate = await app.inject({ method: "GET", url: await startBrowser() });
-        expect(missingCertificate.statusCode).toBe(401);
-        expect(missingCertificate.json()).toEqual({ error: "mtls-required" });
+        // The person's browser is on this address, so every refusal returns to the app that can explain it.
+        const refusedUrl = await startBrowser();
+        const refusal = async (url: string, headers: Record<string, string> = {}) => {
+            const response = await app.inject({ method: "GET", url, headers });
+            expect(response.statusCode, response.body).toBe(302);
+            const returned = new URL(String(response.headers.location));
+            expect(`${returned.protocol}//${returned.host}${returned.pathname}`).toBe("happier://auth/return");
+            expect(returned.searchParams.has("code")).toBe(false);
+            return returned.searchParams.get("error");
+        };
+        const certificate = (email: string) => ({
+            "x-happier-client-cert-email": email,
+            "x-happier-client-cert-sha256": "sha256:abc123",
+            "x-happier-client-cert-issuer": "CN=Example Root CA",
+        });
+        expect(await refusal(refusedUrl)).toBe("mtls-required");
+        expect(await refusal(refusedUrl, certificate("alice@elsewhere.test"))).toBe("not-eligible");
+        expect(await refusal(completeUrl, certificate("alice@example.com"))).toBe("invalid-code");
+        const elsewhere = new URL(refusedUrl, "https://gateway.example.test");
+        elsewhere.searchParams.set("returnTo", "https://elsewhere.test/");
+        const notAllowed = await app.inject({ method: "GET", url: `${elsewhere.pathname}${elsewhere.search}` });
+        expect(notAllowed.statusCode).toBe(400);
+        expect(notAllowed.headers.location).toBeUndefined();
 
         await app.close();
     });

@@ -25,6 +25,7 @@ import { createApiRateLimitKeyGenerator } from '@/app/api/utils/apiRateLimitPoli
 import { installHomeIrohIngress } from '@/app/api/irohIngress';
 import { registerMtlsAuthRoutes } from '@/app/auth/providers/mtls/registerMtlsAuthRoutes';
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
+import { admitCertificateGatewayRequest } from '@/app/net/requestIngress';
 import { HomeReachabilityV1Schema } from '@happier-dev/protocol/home/governance';
 
 import { prepareHomeIrohStartup } from './startup';
@@ -156,6 +157,7 @@ describe('Home Iroh startup through real publication, HTTP and persistence', () 
         process.env.HAPPIER_SERVER_LIGHT_DATA_DIR = join(harness.baseDir, 'provenance');
         process.env.HAPPIER_FEATURE_AUTH_MTLS__ENABLED = '1';
         process.env.HAPPIER_FEATURE_AUTH_MTLS__MODE = 'forwarded';
+        process.env.HAPPIER_SERVER_TRUST_PROXY = '127.0.0.1';
         process.env.HAPPIER_FEATURE_AUTH_MTLS__TRUST_FORWARDED_HEADERS = '1';
         process.env.HAPPIER_FEATURE_AUTH_MTLS__IDENTITY_SOURCE = 'san_email';
         process.env.HAPPIER_FEATURE_AUTH_MTLS__FORWARDED_EMAIL_HEADER = 'x-happier-client-cert-email';
@@ -168,6 +170,7 @@ describe('Home Iroh startup through real publication, HTTP and persistence', () 
         enableSchemaValidation(rawApp);
         const app = rawApp.withTypeProvider<ZodTypeProvider>();
         const ingress = installHomeIrohIngress(app);
+        app.addHook('onRequest', async (request) => admitCertificateGatewayRequest(request.raw, address => address === '127.0.0.1'));
         enableAuthentication(app as AppFastify);
         registerMtlsAuthRoutes(app as AppFastify);
         const rateKey = createApiRateLimitKeyGenerator({}, { strategy: 'ip-only' });
@@ -200,9 +203,9 @@ describe('Home Iroh startup through real publication, HTTP and persistence', () 
             const login = await fetch(`${irohOrigin}/v1/auth/mtls`, { method: 'POST', headers: { ...headers, 'content-type': 'application/json' }, body: '{}' });
             expect(login.status).toBe(401);
             expect(await login.json()).toMatchObject({ error: 'mtls-required' });
-            const complete = await fetch(`${irohOrigin}/v1/auth/mtls/complete?returnTo=${encodeURIComponent('happier://mtls')}`, { headers });
-            expect(complete.status).toBe(401);
-            expect(await complete.json()).toMatchObject({ error: 'mtls-required' });
+            const complete = await fetch(`${irohOrigin}/v1/auth/mtls/complete?returnTo=${encodeURIComponent('happier://mtls')}`, { headers, redirect: 'manual' });
+            expect(complete.status).toBe(302);
+            expect(complete.headers.get('location')).toBe('happier://mtls?error=mtls-required');
             expect(await db.accountIdentity.count()).toBe(0);
             expect(await probe(origin)).toMatchObject({ classification: 'private', denied: false, identity: 'alice@example.test', rateKey: 'ip:127.0.0.1' });
             delete process.env.HAPPIER_AUTH_PUBLIC_PROVISION_DENY_METHODS;

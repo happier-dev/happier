@@ -41,13 +41,14 @@ describe('cross-origin certificate Account review', () => {
             const purpose = `account_identity_${intent}`;
             const calls: string[] = [];
             let proofHash: string | undefined;
+            vi.mocked(openAuthSessionAsync).mockResolvedValueOnce({ type: 'success', url: `${callback}&error=mtls-required` });
             vi.mocked(openAuthSessionAsync).mockImplementationOnce(async (url, returnTo) => {
                 expect(url).toBe(browserStart);
                 expect(returnTo).toBe(callback);
                 calls.push('browser return');
                 return { type: 'success', url: `${callback}&code=${pending}` };
             });
-            vi.spyOn(Modal, 'confirm').mockImplementationOnce(async (_title, _message, options) => {
+            vi.spyOn(Modal, 'confirm').mockImplementation(async (_title, _message, options) => {
                 await options?.beforeConfirm?.();
                 return true;
             });
@@ -85,6 +86,10 @@ describe('cross-origin certificate Account review', () => {
                 assertCurrent() {},
                 intent,
             };
+            // The browser came back without a certificate: the person hears that, and nothing was read or claimed.
+            await expect(beginMtlsIdentityConnection(input)).resolves.toEqual({ kind: 'failed', reason: 'certificate_required' });
+            expect(calls.splice(0)).toEqual(['prepare browser']);
+
             const outcome = await beginMtlsIdentityConnection(input);
             expect(outcome).toMatchObject({ kind: 'confirm', intent, displayName: verifiedName });
             expect(calls).toEqual(['prepare browser', 'browser return', 'verified preview']);

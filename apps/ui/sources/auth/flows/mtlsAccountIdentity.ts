@@ -112,7 +112,7 @@ export async function beginMtlsIdentityConnection(input: MtlsIdentityConnectionI
             });
             if (returned.kind === 'cancelled') return cancelled;
             if (!currentTarget()) return { kind: 'failed', reason: 'destination_unavailable' } as const;
-            if (returned.kind !== 'returned') return { kind: 'failed', reason: 'request_failed' } as const;
+            if (returned.kind !== 'returned') return failure(403, { error: returned.error });
             return await input.request('/v1/auth/mtls',
                 postBody({ purpose, code: returned.code, proof }, input.signal), { retry: 'none' }, readPreview);
         };

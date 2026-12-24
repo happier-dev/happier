@@ -397,6 +397,21 @@ describe('MtlsCallbackScreen', () => {
         expect(claimCalls()).toHaveLength(0);
     });
 
+    it.each([
+        ['mtls-required', 'welcome.certificateRequiredTitle', false],
+        ['not-eligible', 'welcome.certificateRejectedTitle', false],
+        ['invalid-code', 'terminal.invalidConnectionLink', false],
+        // A refusal carries no admission reference, and a Team sign-in must still hear why.
+        ['mtls-required', 'welcome.certificateRequiredTitle', true],
+    ])('says why the Home sent the browser back with %s', async (error, title, team) => {
+        const pending = await seedPending(team);
+        boundary.params = { code: '', admissionReference: undefined, error };
+        await mountRoute();
+        await vi.waitFor(() => expect(screen?.getTextContent()).toContain(title));
+        await assertRefused(team ? teamReturn() : '/setup/wizard', pending);
+        expect(claimCalls()).toHaveLength(0);
+    });
+
     it('rejects an unexpected Team admission reference on an ordinary Home callback', async () => {
         const pending = await seedPending();
         boundary.params.admissionReference = 'mtls-admission-1';

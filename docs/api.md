@@ -672,9 +672,11 @@ neutral authentication failures. Encryption transition preparation and
 activation recheck active status under the same Account fence as Disable;
 cancellation and erasure cleanup remain available to their admitted owners.
 
-For mTLS browser handoff, `/v1/auth/mtls/complete` redirects a valid certificate
-for an inactive Account to the allowlisted callback with `error=account-disabled`
-and no claim code. The callback retains the Home captured when authentication
+For mTLS browser handoff, `/v1/auth/mtls/complete` always sends the browser back
+to the allowlisted callback: with a claim code, or with `error=mtls-required` (no
+certificate arrived), `error=not-eligible` (this Home does not accept it) or
+`error=invalid-code` (the attempt expired or was already used). It says nothing
+about the Account; the claim does. The callback retains the Home captured when authentication
 started. In 0.3, `/v1/auth/mtls/claim` requires the initiating proof alongside
 the code. Malformed requests return `400 { error: 'invalid-code' }`. An invalid
 proof or an invalid or consumed code returns `401 { error: 'invalid-code' }`.
