@@ -2,7 +2,10 @@ import { expect, it, vi } from 'vitest';
 import { act, renderHook, standardCleanup } from '@/dev/testkit';
 import { installPromptRegistriesCommonModuleMocks, promptRegistriesRouterPushSpy } from '@/components/settings/prompts/registries/promptRegistriesScreenTestHelpers';
 
-installPromptRegistriesCommonModuleMocks({ storage: original => original() });
+installPromptRegistriesCommonModuleMocks({ storage: original => original(),
+    // The Store's own page, the only one that shows a listing beside itself.
+    router: async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ pathname: '/plugins',
+        router: { push: promptRegistriesRouterPushSpy } }).module });
 vi.mock('expo-router/build/react-navigation/native/index', async () =>
     (await import('@/dev/testkit/mocks/reactNavigation')).createReactNavigationNativeMock());
 // Screen size is the environment boundary that decides pane or push.

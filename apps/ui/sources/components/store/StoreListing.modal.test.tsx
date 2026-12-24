@@ -1,12 +1,13 @@
 import * as React from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
-import { renderScreen } from '@/dev/testkit';
+import { renderHook, renderScreen } from '@/dev/testkit';
 import { Modal, ModalProvider } from '@/modal';
 import type { StoreListingReference } from '@/components/settings/plugins/model/pluginsSurfaceRoutes';
 
 const openStoreSpy = vi.fn();
 const pushRetainingCurrentSpy = vi.fn();
+const location = vi.hoisted(() => ({ pathname: '/projects' }));
 
 vi.mock('@/components/appShell/panes/details/detailsPaneAvailability', () => ({
   useDetailsPaneAvailable: () => true,
@@ -18,7 +19,7 @@ vi.mock('@/components/appShell/workspace/destinationRoute', () => ({
   Stack: { Screen: () => null },
   useIsFocused: () => true,
   useLocalSearchParams: () => ({}),
-  usePathname: () => '/projects',
+  usePathname: () => location.pathname,
   useRouter: () => ({ pushRetainingCurrent: pushRetainingCurrentSpy }),
 }));
 vi.mock('@/components/settings/plugins/model/useStoreProjectScope', () => ({
@@ -100,6 +101,30 @@ describe('useOpenStoreListing inside a modal', () => {
       await act(async () => {
         closeDraftRef?.();
       });
+    }
+  });
+});
+
+describe('useOpenStoreListing on a page', () => {
+  beforeEach(() => {
+    openStoreSpy.mockClear();
+    pushRetainingCurrentSpy.mockClear();
+  });
+
+  it.each([
+    { pathname: '/projects/one/environments/two', opens: 'page' },
+    { pathname: '/plugins', opens: 'pane' },
+  ])('opens the listing as a $opens from $pathname', async ({ pathname, opens }) => {
+    // Only the Store's own page shows the listing beside itself; anywhere else that choice would open nothing.
+    location.pathname = pathname;
+    const hook = await renderHook(useOpenStoreListing);
+    try {
+      await act(async () => { hook.getCurrent()(softwareRef); });
+      expect(openStoreSpy).toHaveBeenCalledTimes(opens === 'pane' ? 1 : 0);
+      expect(pushRetainingCurrentSpy).toHaveBeenCalledTimes(opens === 'page' ? 1 : 0);
+    } finally {
+      await hook.unmount();
+      location.pathname = '/projects';
     }
   });
 });

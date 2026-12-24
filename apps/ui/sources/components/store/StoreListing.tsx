@@ -14,6 +14,7 @@ import { useDetailsPaneAvailable } from '@/components/appShell/panes/details/det
 import {
   Stack,
   useIsFocused,
+  usePathname,
   useRouter,
   useLocalSearchParams,
   type Href,
@@ -24,7 +25,11 @@ import { RegistrySourcesUnavailable } from '@/components/capabilities/add/Regist
 import { PluginListingRoute } from '@/components/settings/plugins/listing/PluginListingRoute';
 import { CorePluginUiPresentationScope } from '@/components/plugins/surfaces/CorePluginUiPresentationScope';
 import { PluginListingView } from '@/components/settings/plugins/listing/PluginListingScreen';
-import { buildStoreListingRoute } from '@/components/settings/plugins/model/pluginsSurfaceRoutes';
+import {
+  buildStoreListingRoute,
+  isPluginsHomePathname,
+  resolvePluginsSurfaceHost,
+} from '@/components/settings/plugins/model/pluginsSurfaceRoutes';
 import { usePluginsOpenItem } from '@/components/settings/plugins/model/usePluginsOpenItem';
 import { useLayoutMaxWidthStyle } from '@/components/ui/layout/layout';
 import { motionTokens } from '@/components/ui/motion/motionTokens';
@@ -92,7 +97,10 @@ export function useOpenStoreListing(): (
   reference: StoreListingReference,
 ) => void {
   const insideModal = useIsInsideModalBoundary();
-  const besidePage = useDetailsPaneAvailable();
+  const paneAvailable = useDetailsPaneAvailable();
+  const pathname = usePathname();
+  // Only the Store's own page hosts the pane; from any other page the listing opens as a page, and Back returns.
+  const besidePage = paneAvailable && isPluginsHomePathname(pathname) && resolvePluginsSurfaceHost(pathname) === 'app';
   const { openStore } = usePluginsOpenItem();
   const router = useRouter();
   const { project } = useStoreProjectScope();
