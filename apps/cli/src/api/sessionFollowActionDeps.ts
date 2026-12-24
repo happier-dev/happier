@@ -20,7 +20,7 @@ import type { SessionFollowSourceKeyPreparationResultV1, ActionExecutorContext, 
 import type { StoredCredentials } from '@/persistence';
 import { resolveCliAccountContentStorageContext } from '@/api/client/accountKvJsonTransport';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
-import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { readRequesterAccountActionTransportContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { createAuthenticationHttpStatusError, createHttpStatusError, isAuthenticationStatus } from '@/api/client/httpStatusError';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { configuration } from '@/configuration';
@@ -64,7 +64,8 @@ export function createSessionFollowActionDeps(input: Readonly<{
   const serverHttpBaseUrl = input.serverHttpBaseUrl ?? resolveServerHttpBaseUrl();
   const serverId = input.serverId ?? configuration.activeServerId;
   const ruleAccess = (context: ActionExecutorContext, effectActionId: string, privateRuleOperation: boolean, signal?: AbortSignal) => {
-    const requester = readRequesterAccountActionContext(context.externalActionExecutionAuthorization);
+    // An own Session's Agent carries transport custody only; its credentials are the signed Account's own.
+    const requester = readRequesterAccountActionTransportContext(context.externalActionExecutionAuthorization);
     const root = ActionIdSchema.safeParse(context.externalActionExecutionAuthorization?.binding.actionId);
     let readActionIdPromise: Promise<string> | null = null;
     const resolveReadActionId = (): Promise<string> => {

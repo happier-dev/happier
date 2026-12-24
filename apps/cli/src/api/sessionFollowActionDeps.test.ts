@@ -10,6 +10,7 @@ import {
   verifyExternalActionMachineRequestV1,
   type ExternalActionExecutionAuthorizationV1,
 } from '@happier-dev/protocol';
+import { requesterActionContext, type RequesterAccountActionTransportContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { createSessionFollowActionDeps, createSessionTrackedTargetCompatibilityDep } from './sessionFollowActionDeps';
 import { admitAccountWritePolicy, createAccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
@@ -82,7 +83,7 @@ describe('released tracked-target compatibility', () => {
 describe('Follow HTTP family adapter', () => {
   let app = fastify();
   let restore = () => {};
-  beforeEach(() => { app = fastify(); restore = installAxiosFastifyAdapter({ app, origin: 'http://follow.test' }); });
+  beforeEach(() => { app = fastify(); restore = installAxiosFastifyAdapter({ app, origin: 'http://follow.test', restoreSignedRequests: true }); });
   afterEach(async () => { restore(); await app.close(); });
   it('reads only the selected Follow kind without acquiring unrelated private rules', async () => {
     const requests: string[] = [];
@@ -459,6 +460,44 @@ describe('Follow HTTP family adapter', () => {
       actionId: 'follow.get', serverId: 'home', input: { receiver: { kind: 'account' }, source: { kind: 'rule', ruleId: 'private' } },
     })).rejects.toMatchObject({ code: 'follow_rule_account_scope_unavailable' });
     expect(reads).toBe(0);
+  });
+  it.each([
+    { carrier: 'another Account', code: 'follow_rule_account_scope_unavailable', modeReads: 0 },
+    { carrier: 'another Home', code: 'follow_rule_account_scope_unavailable', modeReads: 0 },
+    { carrier: 'withdrawn access', code: 'action_account_scope_changed', modeReads: 0 },
+    { carrier: 'withheld Account key', code: 'account_storage_currentness_unavailable', modeReads: 1 },
+  ] as const)('refuses a Session Action rule read carried with $carrier before reading any rule', async ({ carrier, code, modeReads }) => {
+    const material = { type: 'legacy' as const, secret: new Uint8Array(32).fill(7) };
+    const contentKeyFingerprint = convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(
+      createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee', material }).contentPublicKeyFingerprint);
+    let observedModeReads = 0;
+    let ruleReads = 0;
+    app.get('/v1/account/encryption/currentness', async () => { observedModeReads++; return createAccountEncryptionCurrentnessFixture({ mode: 'e2ee', contentKeyFingerprint }); });
+    app.get('/v2/account/session-follow-rules/:ruleId', async () => { ruleReads++; return { rule: null }; });
+    const tokenOf = (sub: string) => `header.${Buffer.from(JSON.stringify({ sub })).toString('base64url')}.signature`;
+    const target = { kind: 'machine' as const, machineId: 'machine-1' };
+    const authorization: ExternalActionExecutionAuthorizationV1 = { v: 1, token: 'execution-proof', binding: {
+      serverIdentityId: 'home', accountId: 'requester', custodianAccountId: 'custodian', installationId: 'installation-1',
+      principalId: 'principal-1', credentialId: 'credential-1', grant: API_TOKEN_FULL_GRANT_V1,
+      machineId: 'machine-1', actionId: 'follow.get', requestId: 'request-1', requestEnvelopeDigest: 'd'.repeat(43), target,
+    } };
+    const custody: RequesterAccountActionTransportContext = {
+      authorization,
+      credentials: { token: tokenOf(carrier === 'another Account' ? 'custodian' : 'requester'),
+        encryption: carrier === 'withheld Account key' ? null : material },
+      serverHttpBaseUrl: carrier === 'another Home' ? 'http://other-home.test' : 'http://follow.test',
+      isCurrent: async () => carrier !== 'withdrawn access',
+      resolveEncryption: async () => { throw new Error('A rule read never opens Session content'); },
+    };
+    Object.defineProperty(authorization, 'requesterAccountProjection', { value: { [requesterActionContext]: custody } });
+    // The installed custodian holds a usable key: the refusal must not fall back to it.
+    const deps = createSessionFollowActionDeps({ token: tokenOf('custodian'), credentials: { token: tokenOf('custodian'), encryption: material },
+      serverId: 'home', serverIdentityId: 'home', serverHttpBaseUrl: 'http://follow.test',
+      externalActionMachineRequestPrivateKey: tweetnacl.sign.keyPair().secretKey, externalActionMachineInstallationId: 'installation-1' });
+    await expect(deps.sessionFollowAction!({ context: { externalActionExecutionAuthorization: authorization, externalActionTarget: target },
+      actionId: 'follow.get', serverId: 'home', input: { receiver: { kind: 'account' }, source: { kind: 'rule', ruleId: 'private' } },
+    })).rejects.toMatchObject({ code });
+    expect({ modeReads: observedModeReads, ruleReads }).toEqual({ modeReads, ruleReads: 0 });
   });
   it.each(['identity', 'receiver', 'cipher-binding'] as const)('rejects a rule response swapped by %s before returning private content', async mismatch => {
     const receiver = { kind: 'session' as const, sessionId: 'receiver' };
