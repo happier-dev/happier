@@ -25,6 +25,7 @@ import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLo
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createHydratedPlainMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { publishMachineActivity } from '@/sync/domains/machines/machineActivity';
+import { observeMachinePresenceForTest } from '@/dev/testkit/harness/machinePresence';
 import { settingsParse } from '@/sync/domains/settings/settings';
 import { createDesktopSecureStorageBoundary } from '@/dev/testkit/mocks/desktopSecureStorage';
 import { isJsonObject } from '@happier-dev/protocol/json/strictJsonValue';
@@ -630,6 +631,75 @@ describe('submitSessionDraft', () => {
             imageInputs: uploads.flatMap(upload => upload.structuredInput ? [StructuredImageInputV1Schema.parse(upload.structuredInput)] : []) } }).text)
             .toBe(`Enter should queue, not interrupt.\n\n[Image #1]\n\n${steps}`);
         expect(readSessionAttachmentDrafts(resolveSessionAttachmentDraftScope(scope))).toEqual([]);
+    });
+
+    it.each(['starts', 'refuses to start', 'may not be started by messages'] as const)('takes files to a paused computer only the person\'s devices can start, when it %s', async outcome => {
+        const scope = target();
+        const localId = 'files-for-a-paused-computer';
+        const drafts = [{ id: 'first', status: 'pending' as const,
+            source: { kind: 'memory' as const, name: 'first.png', bytes: new Uint8Array([1, 2]), mimeType: 'image/png' },
+            targetUploadedCheckpoints: [{ id: 'first', target: scope, executionTarget: { serverId, machineId: 'machine_1' },
+                messageLocalId: localId, uploadedPath: 'first.png', uploadedSizeBytes: 2,
+                uploadedMimeType: 'image/png', attachmentHandle: { v: 1 as const, sessionId, id: 'first' } }] }];
+        const provider = { pluginId: 'custom.compute', localId: 'vm' };
+        const ref = { homeId: 'srv_capture_home', managedId: 'one-off' };
+        const managed = { id: ref.managedId, homeId: ref.homeId, custodianAccountId: 'alice',
+            enrolledMachineId: 'machine_1', homePower: true, launch: { provider, schemaVersion: 1, name: 'Guest', choices: {} },
+            resource: { contributionRef: provider, schemaVersion: 1, value: { id: 'same-native' } },
+            allocation: 'bound', creationState: 'active', desired: 'start', desiredWhen: 'now', intentRevision: 3,
+            retention: { kind: 'unused', effect: 'stop', afterMs: 3_600_000 }, wakeOnAcceptedMessage: outcome !== 'may not be started by messages',
+            observation: { availability: 'present', power: 'running', storage: 'retained', observedAt: 1 } };
+        homes.answer(serverId, '/v1/machines/managed/actions/get', { body: managed });
+        homes.answer(serverId, '/v1/machines/managed/actions/list', { body: { machines: [managed] } });
+        const row = (active: boolean) => ({ ...createPlainMachineRowFixture({ id: 'machine_1', accountId: 'alice' }), active, activeAt: active ? Date.now() : 1,
+            presenceProtocolVersion: 1 as const, managedMachineRef: ref, managedInputRuntime: { nativeReady: true, wakeState: null, state: null,
+                newSessionWake: { kind: 'unavailable' as const, reason: 'no_controller' as const } },
+            installationId: 'capture-installation', installationPublicKey: encodeBase64(nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7)).publicKey),
+            operationProtocolCapabilities: { sessionInputAdmission: { protocolVersions: [1, 2] } }, operationProtocolCapabilitiesRevision: 1 });
+        const publish = (active: boolean) => {
+            homes.answer(serverId, '/v1/machines', { body: [row(active)] });
+            homes.answer(serverId, '/v1/machines/machine_1', { body: { machine: row(active) } });
+            const { active: online, activeAt, presenceProtocolVersion, managedMachineRef, managedInputRuntime } = row(active);
+            storage.getState().applyMachines([createHydratedPlainMachineFixture({ id: 'machine_1', accountId: 'alice', machine: {
+                active: online, activeAt, presenceProtocolVersion, managedMachineRef, managedInputRuntime } })], true,
+            { sourceServerId: serverId, sourceAccountId: 'alice' });
+            if (active) observeMachinePresenceForTest({ serverId, accountId: 'alice' }, ['machine_1']);
+        };
+        publish(false);
+        const order: string[] = [];
+        homes.answer(serverId, '/v1/machines/managed/controller/admit-control', { select: () => {
+            order.push('start');
+            if (outcome !== 'starts') return { status: 409, body: { error: 'intent_conflict' } };
+            publish(true);
+            return { body: { machine: { ...managed, intentRevision: 4 }, replayed: false } };
+        } });
+        homes.answer(serverId, '/v1/actions/session.message.send', { select: body => {
+            const { envelope } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+            expect(envelope).toMatchObject({ input: { structuredInput: { sessionAttachments: [{ id: 'first', sessionId }] } } });
+            order.push('message');
+            return { body: { v: 1, actionId: 'session.message.send', requestId: envelope.requestId,
+                execution: { ok: true, result: { status: 'accepted', localId } } } };
+        } });
+        const { createSessionDraftMessageExecute } = await import('./submitSessionDraft');
+        const { resolveAttachmentsUploadConfig } = await import('@/components/sessions/attachments/useAttachmentsUploadConfig');
+        const result = await createSessionDraftMessageExecute({ sessionTarget: scope, sourceComposerRef: { kind: 'session', sessionId }, drafts,
+            config: resolveAttachmentsUploadConfig(storage.getState().settings), originalMessage: 'Look at this', isCurrent: () => true,
+        })('session.message.send', { sessionId, message: 'Look at this', localId, requestedAction: { v: 1, kind: 'enqueue' }, reply: 'none',
+            structuredInput: { v: 1, sessionAttachments: [] } },
+        { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, serverId, expectedAccountId: 'alice' });
+        if (outcome === 'starts') {
+            expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { status: 'accepted', localId } });
+            expect(order).toEqual(['start', 'message']);
+            return;
+        }
+        // The composer keeps the words and files of a refused message, and the refusal says what helps.
+        if (outcome === 'refuses to start') expect(result).toMatchObject({ ok: false });
+        else {
+            const { resolveActionExecutionFailureMessage } = await import('@/sync/ops/actions/resolveActionExecutionFailureMessage');
+            const { t } = await import('@/text');
+            expect(resolveActionExecutionFailureMessage(result, ''), JSON.stringify(result)).toBe(t('managedWake.startBeforeSend'));
+        }
+        expect(order).toEqual(outcome === 'refuses to start' ? ['start'] : []);
     });
 
     it('sends the whole unmounted draft once, retains issued uploads on failure, and clears only after accepted retry', async () => {

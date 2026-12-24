@@ -345,6 +345,8 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
     if (cause && !('kind' in cause) && cause.nativeErrorReason === PROVIDER_REJECTED_BEFORE_ACCEPTANCE) {
         return t('session.runtimeFailure.inputRejected');
     }
+    // The Home can't start this computer for a message; one of the person's devices can.
+    if (cause && !('kind' in cause) && cause.nativeErrorReason === 'no_controller') return t('managedWake.startBeforeSend');
     const openSurfaceReason = readPluginUiOpenSurfaceFailureReasonV1(cause ?? undefined);
     if (openSurfaceReason) return t(`pluginSurfaces.openRefusal.${openSurfaceReason}`);
     if (code === 'recipient_key_unavailable' && cause?.phase === 'approval.artifact_create'

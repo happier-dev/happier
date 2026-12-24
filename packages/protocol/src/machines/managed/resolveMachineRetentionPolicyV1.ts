@@ -25,6 +25,12 @@ export function resolveManagedFiniteWakeControllerV1(machine: Pick<ManagedMachin
     : { kind: 'unavailable', reason: 'no_controller' };
 }
 
+/** A one-off computer a device made: its Home can't start it, so once it's paused only a device of its person can. */
+export function isManagedMachineStartedOnlyByOwnDevicesV1(runtime: Readonly<{ newSessionWake?: ManagedMachineNewSessionWakeV1 }> | null | undefined): boolean {
+  const wake = runtime?.newSessionWake;
+  return wake?.kind === 'unavailable' && wake.reason === 'no_controller';
+}
+
 /** Finite work needs its assigned installation now; accepted Session input retains Home custody. */
 export function resolveManagedWakeAvailabilityV1(
   controller: ManagedControllerV1 | undefined,

@@ -4,6 +4,7 @@ import { ManagedMachineV1Schema } from '@happier-dev/protocol/machines/managed/m
 import { createHostReviewedChildPortV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { createRequesterEncryptionResolver, requesterActionContext, type RequesterAccountActionTransportContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { projectCliActionFailure } from '@/cli/commands/session/shared/projectCliActionFailure';
 import { prepareCliManagedMachineWake } from './managedMachineWake';
 
 // Socket.IO is the external push boundary; shared preparation and readiness stay real.
@@ -146,6 +147,50 @@ it('opens the server-selected opaque preset read before preparing caller-owned w
     });
     expect(plan).toMatchObject({ children: [{ action: 'machines.managed.power.set', role: 'managed-wake',
         input: { homeId: 'srv_home', managedId: 'retained', when: 'now', expectedRevision: 4, intent: 'start' } }] });
+});
+
+it.each([
+    ['only an own device can start it', 'no_controller', true, 'starts'],
+    ['only an own device can start it, and messages may not', 'no_controller', false, 'refuses'],
+    ['its Home starts it', 'available', true, 'leaves it to the Home'],
+] as const)('sends a message to a paused computer: %s', async (_name, wake, wakeOnAcceptedMessage, outcome) => {
+    const managed = ManagedMachineV1Schema.parse({ id: 'one-off', homeId: 'srv_home', custodianAccountId: 'owner',
+        enrolledMachineId: 'guest', allocation: 'bound', creationState: 'active', desired: 'start', desiredWhen: 'now', intentRevision: 4,
+        launch: { provider: { pluginId: 'custom.compute', localId: 'vm' }, schemaVersion: 1, name: 'Guest', choices: {} },
+        resource: { contributionRef: { pluginId: 'custom.compute', localId: 'vm' }, schemaVersion: 1, value: {} },
+        retention: { kind: 'until-delete' }, wakeOnAcceptedMessage, homePower: true,
+        // The provider paused it and nobody has asked since.
+        observation: { availability: 'present', power: 'running', storage: 'retained', observedAt: 1 },
+    });
+    let online = false;
+    vi.spyOn(axios, 'get').mockImplementation(async () => ({ status: 200, data: { machine: { id: 'guest', active: online, activeAt: online ? Date.now() : 1,
+        kind: 'persistent', revokedAt: null, replacedByMachineId: null, managedMachineRef: { homeId: managed.homeId, managedId: managed.id },
+        managedInputRuntime: { nativeReady: true, wakeState: null,
+            newSessionWake: wake === 'available' ? { kind: 'available' } : { kind: 'unavailable', reason: wake } } } } }));
+    const effects: string[] = [];
+    const context = { surface: 'cli' as const };
+    const input = { sessionId: 'session', message: 'Go on' };
+    const plan = await prepareCliManagedMachineWake({ actionId: 'session.message.send', input, context,
+        machineRuntimeDemand: { target: { kind: 'session', sessionId: 'session' }, activation: 'accepted-input' } }, {
+        localMachineId: 'laptop',
+        provisionerAccount: { token: 'owner-token', credentials: { token: 'owner-token', encryption: null }, serverUrl: 'https://home.test' },
+        readSessionMachineId: async () => 'guest',
+        managedMachineAction: async () => managed,
+    });
+    if (outcome === 'leaves it to the Home') { expect(plan).toBeNull(); return; }
+    if (outcome === 'refuses') {
+        expect(plan).toMatchObject({ ok: false, errorCode: 'target_unavailable', failureCause: { nativeErrorReason: 'no_controller' } });
+        if (!plan || !('ok' in plan)) throw new Error('Expected the refusal');
+        expect(projectCliActionFailure({ ...plan, errorMessage: plan.error }).message).toMatch(/start it/iu);
+        return;
+    }
+    if (!plan || 'ok' in plan || !plan.executeAdmittedAction) throw new Error('Expected the start before the message');
+    const hostReviewedChild = createHostReviewedChildPortV1({ actionId: 'session.message.send', input, context, plan, reviewAdmitted: true,
+        execute: async () => { effects.push('start'); online = true;
+            return { ok: true, result: { kind: 'accepted', managedId: managed.id, intentRevision: 5 } }; } });
+    await expect(plan.executeAdmittedAction({ actionId: 'session.message.send', input, context: { ...context, hostReviewedChild },
+        execute: async () => { effects.push('message'); return { ok: true, result: 'sent' }; } })).resolves.toEqual({ ok: true, result: 'sent' });
+    expect(effects).toEqual(['start', 'message']);
 });
 
 it("returns Home's typed signed refusal of the target presence read unchanged (#1060)", async () => {

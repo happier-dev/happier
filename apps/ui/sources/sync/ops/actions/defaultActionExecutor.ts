@@ -2136,7 +2136,8 @@ function deferActionPort<T>(create: () => T): () => T {
         if (ownedAccount) assertExpectedActionAccount(ownedAccount, request.context);
         const refusal = await prepareUiManagedProvisionerAdmission(request, account, opts?.admittedPresetAuthorCensus);
         if (refusal) return refusal;
-        const wake = await prepareUiManagedMachineWake(request, account, opts?.sessionMessageAuthoringInput !== undefined);
+        const wake = await prepareUiManagedMachineWake(request, account, opts?.sessionMessageAuthoringInput !== undefined,
+          opts?.sessionMessageComposerSubmission?.legacyAttachments !== undefined);
         if (wake && 'ok' in wake) return wake;
         const execute = wake?.executeAdmittedAction;
         const prepared = ownedAccount && execute ? { ...wake, executeAdmittedAction: (execution: Parameters<typeof execute>[0]) =>

@@ -4,7 +4,7 @@ import { ManagedMachineFullV1Schema } from '@happier-dev/protocol/machines/manag
 import { buildManagedConfigurationFactsV1 } from '@happier-dev/protocol/machines/managed/managedConfigurationV1';
 import { PluginJsonValueV2Schema } from '@happier-dev/protocol/plugins/contributions/jsonSchema';
 import { MachineProvisionerContributionV1Schema } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
-import { executeManagedMachineWakeThenRun, managedMachineWakePowerInput, prepareManagedMachineWakeChildren, type ManagedWakePreparationReads } from './wakeThenRun.js';
+import { executeManagedMachineWakeThenRun, managedMachineWakePowerInput, prepareManagedMachineWakeChildren, prepareManagedStartForMessage, type ManagedWakePreparationReads } from './wakeThenRun.js';
 
 const asleep = ManagedMachineFullV1Schema.parse({
     id: 'managed', homeId: 'home', custodianAccountId: 'owner',
@@ -100,13 +100,21 @@ describe('explicit managed execution', () => {
         ['can’t be read', null, false, false],
     ] as const)('prepares only the start beside a message for a Machine that %s', async (_name, fact, reachable, starts) => {
         const machine = { ...asleep, wakeOnAcceptedMessage: true, observation: { ...asleep.observation!, power: 'running' as const }, ...fact };
-        expect(await prepareManagedMachineWakeChildren({ actionId: 'session.message.send', input: {}, context: { surface: 'ui' },
-            machineRuntimeDemand: { target: { kind: 'machine', machineId: 'guest' }, activation: 'accepted-input' } }, {
+        expect(await prepareManagedStartForMessage({ actionId: 'session.message.send', input: {}, context: { surface: 'ui' } }, 'guest', {
             readMachineTarget: async () => ({ reachable, managedMachineRef: { homeId: 'home', managedId: 'managed' } }),
             readSessionMachineId: async () => null,
             readManagedMachine: async () => fact ? machine : { ok: false, errorCode: 'transport_unavailable', error: 'transport_unavailable' },
-        }, async () => { throw new Error('The message is delivered first, by its own owner'); })).toEqual(starts
+        })).toEqual(starts
             ? { children: [{ action: 'machines.managed.power.set', role: 'managed-wake', input: managedMachineWakePowerInput(machine) }] } : null);
+    });
+
+    it('asks for no start of its own when a person runs a Workflow on a computer that is away', async () => {
+        expect(await prepareManagedMachineWakeChildren({ actionId: 'workflow.run.start', input: {}, context: { surface: 'cli' },
+            machineRuntimeDemand: { target: { kind: 'machine', machineId: 'guest' }, activation: 'accepted-input' } }, {
+            readMachineTarget: async () => ({ reachable: false, managedMachineRef: { homeId: 'home', managedId: 'managed' } }),
+            readSessionMachineId: async () => null,
+            readManagedMachine: async () => ({ ...asleep, wakeOnAcceptedMessage: true }),
+        }, async () => ({ ok: true, result: 'started' }))).toBeNull();
     });
 
     it('reviews wake for retained running observations with an unreachable guest so a vendor stop reaches fresh Inspect', async () => {

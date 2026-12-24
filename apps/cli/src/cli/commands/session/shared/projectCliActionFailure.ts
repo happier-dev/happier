@@ -125,6 +125,9 @@ export function resolveActionFailureMessage(
     && failureCause.nativeErrorReason === APPROVAL_NOT_SUPPORTED_REASONS_V1.requesterSignInRequired) {
     return 'This needs an approval, and that Machine can’t ask you for one. Do it in the Happier app, signed in to your Account.';
   }
+  if (failureCause && 'nativeErrorReason' in failureCause && failureCause.nativeErrorReason === 'no_controller') {
+    return 'This computer is paused, and only one of your devices can start it. Start it on its page in the Happier app, then try again.';
+  }
   if (failureCause?.errorCode === MACHINE_MANAGE_REQUIRED) return MACHINE_MANAGE_REQUIRED_MESSAGE;
   if ((!message || message === errorCode) && errorCode === 'approval_execution_outcome_unknown'
     && isRecord(details) && details.reasonCode === 'credential_scope_denied') {

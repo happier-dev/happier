@@ -1,6 +1,6 @@
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionExecutorDeps, HostReviewedChildrenDomainPreparationV1 } from '@happier-dev/protocol/actions/executor/types';
-import { prepareManagedMachineWakeChildren, type ManagedWakePreparationReads } from '@happier-dev/cli-common/machines/managed';
+import { prepareManagedMachineWakeChildren, prepareManagedStartForMessage, type ManagedWakePreparationReads } from '@happier-dev/cli-common/machines/managed';
 import { createManagedMachineActionClient, ManagedMachineActionError } from '@/sync/api/machines/managedMachineActions';
 import { SessionSnapshotReadError } from '@/sync/runtime/orchestration/serverScopedRpc/readSessionSnapshotForAuthority';
 import { runWithServerRequestAuthorityForServerAccountScope } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
@@ -24,6 +24,7 @@ export async function prepareUiManagedMachineWake(
     request: Parameters<NonNullable<ActionExecutorDeps['prepareHostReviewedChildren']>>[0],
     account: LazyActionAccountContext | undefined,
     composerSend = false,
+    withFiles = false,
 ): Promise<HostReviewedChildrenDomainPreparationV1> {
     if (!request.machineRuntimeDemand) return null;
     // The installed controller prepares retained native wake in the signed
@@ -35,8 +36,9 @@ export async function prepareUiManagedMachineWake(
         const target = readMachineControlTargetForSession({ ...account.accountLifetime.scope, sessionId: request.machineRuntimeDemand.target.sessionId });
         const machine = target && resolveServerScopedMachine(storage.getState(), account.serverId, target.machineId);
         if (machine && isMachineAwayUntilOwnDeviceStartsIt(account.accountLifetime.scope, machine)) {
-            return prepareManagedMachineWakeChildren({ ...request, machineRuntimeDemand: { ...request.machineRuntimeDemand,
-                target: { kind: 'machine', machineId: machine.id } } }, createUiManagedMachineWakeReads(account));
+            // Files go to the computer itself, so it has to run before they can be sent.
+            return prepareManagedStartForMessage(request, machine.id, createUiManagedMachineWakeReads(account),
+                withFiles ? execution => executeUiManagedMachineRuntimeDemand(execution, account) : undefined);
         }
     }
     // An active mounted own-Account Session already has push-current target facts

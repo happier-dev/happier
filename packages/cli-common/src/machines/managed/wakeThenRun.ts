@@ -46,6 +46,7 @@ export async function prepareManagedMachineWakeChildren(
     request: Parameters<NonNullable<ActionExecutorDeps['prepareHostReviewedChildren']>>[0],
     reads: ManagedWakePreparationReads,
     executePrepared?: (request: ManagedMachineRuntimeDemandExecution) => Promise<ActionExecuteResult>,
+    startsForMessage = false,
 ): Promise<HostReviewedChildrenPreparationV1 | ActionExecuteFailure | null> {
     const demand = request.machineRuntimeDemand;
     if (!demand) return null;
@@ -65,8 +66,7 @@ export async function prepareManagedMachineWakeChildren(
     }
     // Home owns placement and wake after input admission; a caller that cannot read
     // the Session's owner metadata (an API token) still reaches that one owner.
-    if (demand.activation === 'accepted-input') return demand.target.kind === 'machine'
-        ? prepareStartBesideMessage(demand.target.machineId, request.context, reads) : null;
+    if (demand.activation === 'accepted-input') return null;
     const machineId = demand.target.kind === 'machine' ? demand.target.machineId
         : await reads.readSessionMachineId(demand.target, request.context);
     if (machineId === null || typeof machineId !== 'string') return machineId;
@@ -86,6 +86,11 @@ export async function prepareManagedMachineWakeChildren(
             ...execution, machineRuntime: { machineId, ...(demand.serverId ? { serverId: demand.serverId } : {}) } }) } : {}),
     };
     const runtime = resolveManagedMachineRuntimeV1(machine, machineId, target.reachable);
+    // Its person chose that messages leave this computer paused.
+    if (startsForMessage && runtime.inspectionRequired && !machine.wakeOnAcceptedMessage) {
+        return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable', effectAttempted: false,
+            failureCause: { phase: 'machines.managed.wake', errorClass: 'Error', errorCode: 'target_unavailable', httpStatus: null, nativeErrorReason: 'no_controller' } };
+    }
     // The guest's live runtime needs only Home's lifecycle facts. Private preset
     // configuration is still required to prepare native work for a parked guest.
     const powerInput = runtime.inspectionRequired ? managedMachineWakePowerInput(machine) : undefined;
@@ -98,17 +103,21 @@ export async function prepareManagedMachineWakeChildren(
     }), executePrepared);
 }
 
-/** Only the start itself: the message goes to the Home first, and a start that can't be prepared doesn't hold it back. */
-async function prepareStartBesideMessage(machineId: string, context: ActionExecutorContext,
-    reads: ManagedWakePreparationReads): Promise<HostReviewedChildrenPreparationV1 | null> {
-    const target = await reads.readMachineTarget(machineId, context);
-    if ('ok' in target || !target.managedMachineRef) return null;
-    const machine = await reads.readManagedMachine(target.managedMachineRef, context);
-    if (!machine || 'ok' in machine || !machine.wakeOnAcceptedMessage
-        || !resolveManagedMachineRuntimeV1(machine, machineId, target.reachable).inspectionRequired) return null;
-    const plan = await prepareManagedWakePlan(reads, machine, managedMachineWakePowerInput(machine),
-        managed => ({ machineId, managed }), undefined);
-    return 'ok' in plan ? null : plan;
+/**
+ * A message to a computer that only its person's own devices can start. With `startFirst` the message waits for the
+ * computer. Without it the Home takes the message first, and a start that can't be prepared doesn't hold it back.
+ */
+export async function prepareManagedStartForMessage(
+    request: Parameters<NonNullable<ActionExecutorDeps['prepareHostReviewedChildren']>>[0],
+    machineId: string,
+    reads: ManagedWakePreparationReads,
+    startFirst?: (request: ManagedMachineRuntimeDemandExecution) => Promise<ActionExecuteResult>,
+): Promise<HostReviewedChildrenPreparationV1 | ActionExecuteFailure | null> {
+    const serverId = request.machineRuntimeDemand?.serverId;
+    const plan = await prepareManagedMachineWakeChildren({ ...request, machineRuntimeDemand: {
+        target: { kind: 'machine', machineId }, ...(serverId ? { serverId } : {}) } }, reads, startFirst, true);
+    if (startFirst) return plan;
+    return plan && !('ok' in plan) && plan.children.length > 0 ? { children: plan.children } : null;
 }
 
 async function prepareManagedWakePlan(

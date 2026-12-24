@@ -1,4 +1,4 @@
-import { resolveManagedMachineRuntimeV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
+import { isManagedMachineStartedOnlyByOwnDevicesV1, resolveManagedMachineRuntimeV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
 import type { ActionExecutorContext, ActionExecuteResult } from '@happier-dev/protocol/actions/executor/types';
 import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { UpdateContainerSchema, EphemeralUpdateSchema } from '@happier-dev/protocol/updates';
@@ -18,7 +18,7 @@ export type CliManagedMachineRuntimeAccount = Readonly<{ token: string; credenti
 /** Exact Home presence is the same fact used by ordinary CLI Machine selection. */
 export async function readCliManagedMachineTarget(machineId: string, context: ActionExecutorContext,
     account: CliManagedMachineRuntimeAccount, handoffRequest?: Readonly<{ actionId: string; input: unknown }>,
-): ReturnType<ManagedWakePreparationReads['readMachineTarget']> {
+): Promise<Awaited<ReturnType<ManagedWakePreparationReads['readMachineTarget']>> & Readonly<{ startedOnlyByOwnDevices?: boolean }>> {
     try {
         const unavailable = { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' } as const;
         const authorization = context.externalActionExecutionAuthorization;
@@ -50,7 +50,8 @@ export async function readCliManagedMachineTarget(machineId: string, context: Ac
         const current = !requester || await requester.isCurrent();
         context.signal?.throwIfAborted();
         if (!machine || !current) return unavailable;
-        return { reachable: isMachineReachableV1({ machine }), managedMachineRef: machine.managedMachineRef };
+        return { reachable: isMachineReachableV1({ machine }), managedMachineRef: machine.managedMachineRef,
+            startedOnlyByOwnDevices: isManagedMachineStartedOnlyByOwnDevicesV1(machine.managedInputRuntime) };
     } catch (error) {
         // Home's typed refusal (for example a signed-purpose refusal) reaches the caller unchanged.
         const failure = context.signal?.aborted ? null : parseActionExecuteFailure(error);

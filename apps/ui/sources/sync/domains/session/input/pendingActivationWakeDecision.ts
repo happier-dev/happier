@@ -1,4 +1,5 @@
 import { PENDING_INPUT_PROTOCOL_VERSION_V2 } from '@happier-dev/protocol/clientCompatibility/primitives';
+import { isManagedMachineStartedOnlyByOwnDevicesV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
 
 import type { ServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import { resolveMachineReachability, type MachineReachabilityScope } from '@/sync/domains/machines/reachability/machineReachability';
@@ -19,8 +20,7 @@ export function resolvePendingActivationWakeOwner(input: Readonly<{
 
 /** A one-off computer an app created: the Home can't start it, so once it's paused only a device of its person can. */
 export function isMachineStartedOnlyByOwnDevices(machine: Pick<Machine, 'managedInputRuntime'>): boolean {
-    const wake = machine.managedInputRuntime?.newSessionWake;
-    return wake?.kind === 'unavailable' && wake.reason === 'no_controller';
+    return isManagedMachineStartedOnlyByOwnDevicesV1(machine.managedInputRuntime);
 }
 
 /**
