@@ -1853,6 +1853,8 @@ export function createNativeAgentSessionOperations(
 async function isLostConversationUnused(input: Readonly<{
     error: unknown;
     providerSessionId: string;
+    /** The conversation this runner opened itself, for a runner that can't read the saved one. */
+    openedHere: string | null;
     /** Why this opening may only be the named conversation, if so. */
     onlyNamedBecause: 'exact_conversation_required' | 'agent_opens_no_new_one' | null;
     session: Pick<ApiSessionClient, 'sessionId' | 'getMetadataSnapshot' | 'flush' | 'readSessionTurnsProjection' | 'fetchCommittedTranscriptIdentitySnapshot'>;
@@ -1867,11 +1869,14 @@ async function isLostConversationUnused(input: Readonly<{
         return false;
     };
     if (input.onlyNamedBecause) return keepsRefusal(input.onlyNamedBecause);
-    const metadata = input.session.getMetadataSnapshot();
-    const saved = metadata ? readProviderSessionIdSessionState(metadata).value : null;
-    if (!metadata || saved === null) return keepsRefusal('saved_conversation_unreadable');
-    if (saved !== input.providerSessionId) return keepsRefusal('another_conversation_saved');
-    if (metadata.externalSessionV1 || metadata.externalHistoryImportV1 || 'forkV1' in metadata) return keepsRefusal('history_from_elsewhere');
+    // One this runner opened new is this Session's own and brought no history along.
+    if (input.openedHere !== input.providerSessionId) {
+        const metadata = input.session.getMetadataSnapshot();
+        const saved = metadata ? readProviderSessionIdSessionState(metadata).value : null;
+        if (!metadata || saved === null) return keepsRefusal('saved_conversation_unreadable');
+        if (saved !== input.providerSessionId) return keepsRefusal('another_conversation_saved');
+        if (metadata.externalSessionV1 || metadata.externalHistoryImportV1 || 'forkV1' in metadata) return keepsRefusal('history_from_elsewhere');
+    }
     try {
         await input.session.flush();
         const [turns, transcript] = await Promise.all([
@@ -2058,6 +2063,8 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
         sessionId: string;
         environment: Awaited<ReturnType<typeof prepareSessionSource>>;
     }> | null = null;
+    // Another person's runner can't read the saved conversation, so it remembers the one it opened. It lives with the runner.
+    let conversationOpenedHere: string | null = null;
     let plan = await createNativeAgentHostSessionRuntimePlan({
         backend: params.backend,
         agent: params.agent,
@@ -3636,7 +3643,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                     session = await openWithStartupFallback();
                 } catch (error) {
                     if (!resumeId || !await isLostConversationUnused({
-                        error, providerSessionId: resumeId, session: hostRuntimeParams.session, signal,
+                        error, providerSessionId: resumeId, openedHere: conversationOpenedHere, session: hostRuntimeParams.session, signal,
                         onlyNamedBecause: strictNativeResumeIdentity ? 'exact_conversation_required'
                             : sessionCapabilities.open.includes('create') ? null : 'agent_opens_no_new_one',
                     })) throw error;
@@ -3690,6 +3697,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                     // Some Agents learn the conversation's address only after its ID.
                     if (reportedIdentity && (!nativeExternalTranscriptSource
                         || isDeepStrictEqual(reportedIdentity.nativeExternalTranscriptSource, nativeExternalTranscriptSource))) return;
+                    conversationOpenedHere = providerSessionId;
                     const previous = reportedIdentity;
                     const next: ReportedIdentity = { providerSessionId,
                         ...(nativeExternalTranscriptSource ? { nativeExternalTranscriptSource } : {}) };
@@ -3714,6 +3722,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                     observeExternalIdentity?.(providerSessionId, nativeSessionLogPath);
                     if (reportedProviderSessionId === providerSessionId) return;
                     reportedProviderSessionId = providerSessionId;
+                    conversationOpenedHere = providerSessionId;
                     void attestOpenOutcome('commit', { providerSessionId }).catch(() => {
                         if (reportedProviderSessionId === providerSessionId) reportedProviderSessionId = null;
                         logger.warn('[NativeAgentSession] Native conversation could not be recorded by the daemon', { sessionId });

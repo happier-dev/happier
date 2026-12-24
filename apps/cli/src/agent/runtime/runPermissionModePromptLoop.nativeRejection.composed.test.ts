@@ -23,6 +23,8 @@ import { buildPluginSessionBindingInput } from '@/plugins/runtime/runtimeCore/pl
 import { SessionTurnPublicationRejectedError } from '@/api/session/client/transport/mutations/deliverSessionTurnMutation';
 import { spawnSupervisedPluginProcess } from '@/plugins/runtime/exec/processSupervisor';
 import { PluginError } from '@happier-dev/plugin-sdk';
+import { bindRequesterSessionCredentialScope } from '@/persistence';
+import type { RunnerAgentSessionRuntimeSource } from './registry/engineRegistry/types';
 import { AgentProviderRequirementsV1Schema, type ProviderBoundModelRef } from '@happier-dev/protocol';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
 import { projectAgentSessionProviderBindingV1, SessionProviderBindingMetadataV1Schema } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
@@ -64,6 +66,12 @@ function createReplacementProviderHandoff(
         }),
     };
 }
+
+/** What another person's runner holds: its own Session's key, never their Account's. */
+const sessionKeyCredentials = (sessionId: string) => bindRequesterSessionCredentialScope({ token: 'synthetic', encryption: {
+    type: 'dataKey', machineKey: new Uint8Array(32).fill(1), publicKey: new Uint8Array(32).fill(2),
+} }, { serverId: 'home', serverHttpBaseUrl: 'https://home.test', requesterSession: { sessionId, homeServerIdentityId: 'srv_home', attribution: {
+    serverId: 'home', accountId: 'another-person', machineId: 'machine', installationId: 'installation' } } });
 
 describe('native prompt loop non-admission recovery', () => {
     it('dispatches the first admitted input to the live launch-only conversation when its permission already matches', async () => {
@@ -169,6 +177,14 @@ describe('native prompt loop non-admission recovery', () => {
         { name: 'opens new when the first message changes the permission', turns: [], opened: ['create', 'resume', 'create'], delivered: ['first', 'second'] },
         { name: 'continues the conversation when a later message changes the permission', later: true,
             opened: ['create', 'resume'], delivered: ['first', 'second'] },
+        { name: "opens new for another person's Session when the first message changes the permission", guest: 'session_key', turns: [],
+            opened: ['create', 'resume', 'create'], delivered: ['first', 'second'] },
+        { name: 'opens new for another person without a sign-in here when the first message changes the permission', guest: 'no_sign_in', turns: [],
+            opened: ['create', 'resume', 'create'], delivered: ['first', 'second'] },
+        { name: "refuses for another person's Session whose first conversation got an answer", guest: 'session_key', turns: [answeredTurn],
+            opened: ['create', 'resume'], because: 'a_turn_reached_the_agent' },
+        { name: "refuses for another person's reopened Session, whose origin this runner cannot read", guest: 'session_key', saved: 'lost', turns: [],
+            opened: ['resume'], because: 'saved_conversation_unreadable' },
         { name: 'opens new when a restarted Session never had a message', saved: 'never-used', turns: [undeliveredTurn, openingFailedTurn],
             opened: ['resume', 'create'], delivered: ['first', 'second'] },
         { name: 'refuses when the lost conversation had an answer', saved: 'lost', turns: [answeredTurn, openingFailedTurn], opened: ['resume'], because: 'a_turn_reached_the_agent' },
@@ -177,7 +193,7 @@ describe('native prompt loop non-admission recovery', () => {
         { name: 'refuses when the person named a conversation of their own', resume: 'own', turns: [], opened: ['resume'], because: 'saved_conversation_unreadable' },
         { name: 'refuses when the lost conversation came from outside', saved: 'lost', turns: [], opened: ['resume'],
             imported: { externalHistoryImportV1: { v: 1 } }, because: 'history_from_elsewhere' },
-    ] as ReadonlyArray<Readonly<{ name: string; opened: readonly string[]; delivered?: readonly string[]; later?: boolean; answers?: boolean;
+    ] as ReadonlyArray<Readonly<{ name: string; opened: readonly string[]; delivered?: readonly string[]; later?: boolean; answers?: boolean; guest?: 'session_key' | 'no_sign_in';
         saved?: string; resume?: string; imported?: Record<string, unknown>; because?: string;
         turns?: ReadonlyArray<typeof openingFailedTurn | typeof undeliveredTurn | typeof answeredTurn> | null }>>)('$name', async scenario => {
         const abort = new AbortController();
@@ -188,8 +204,10 @@ describe('native prompt loop non-admission recovery', () => {
         const queue = new MessageQueue2<PermissionModeQueuedPromptMode, PermissionModeQueuedPrompt>(
             mode => mode.permissionMode, { batcher: combinePermissionModeQueuedPrompts });
         const metadata = createTestMetadata({ permissionMode: 'default', permissionModeUpdatedAt: 0,
-            ...(scenario.saved ? { nativeResumeIdentityV1: { v: 1, vendorResumeId: scenario.saved } } : {}), ...scenario.imported });
+            ...(scenario.saved && !scenario.guest ? { nativeResumeIdentityV1: { v: 1, vendorResumeId: scenario.saved } } : {}), ...scenario.imported });
         const session = createMutableApiSessionClientFixture({ sessionId, metadata, overrides: {
+            // Another person's runner holds only the Session's key: the saved conversation is not in what it can open.
+            ...(scenario.guest ? { canWriteOwnerMetadata: () => false, hasOwnerMetadataAuthority: () => scenario.guest === 'session_key' } : {}),
             reconcileSessionInputForProviderDispatch: async () => 'admitted',
             enqueueSessionEventCommitted: async () => ({ persisted: true, delivered: false }),
             enqueueAgentMessageCommitted: async () => ({ persisted: true, delivered: false }),
@@ -207,6 +225,7 @@ describe('native prompt loop non-admission recovery', () => {
         permissionHandler.setPermissionMode('default');
         const opened: string[] = [];
         const delivered: string[] = [];
+        const recorded: Parameters<NonNullable<RunnerAgentSessionRuntimeSource['attestSessionOpen']>>[0][] = [];
         // The Agent keeps a conversation only once it got a message, and says so when asked for another.
         const kept = new Set<string>();
         const plan = await createNativeAgentRuntimeSessionPlanFixture({
@@ -238,14 +257,15 @@ describe('native prompt loop non-admission recovery', () => {
                         listener = next;
                         emit({ kind: 'provider-session-id', providerSessionId });
                         // The Session host saves the announced conversation; it stays outside this composition.
-                        void session.updateMetadata(current => ({ ...current, nativeResumeIdentityV1: { v: 1, vendorResumeId: providerSessionId } }));
+                        if (!scenario.guest) void session.updateMetadata(current => ({ ...current, nativeResumeIdentityV1: { v: 1, vendorResumeId: providerSessionId } }));
                         return { dispose() { listener = undefined; } };
                     },
                     dispose() {},
                 };
             } } },
+            ...(scenario.guest ? { attestSessionOpen: async attested => { recorded.push(attested); } } : {}),
             sessionInput: buildPluginSessionBindingInput({
-                credentials: { token: 'synthetic', encryption: { type: 'legacy', secret: new Uint8Array([1, 2, 3]) } },
+                credentials: scenario.guest === 'session_key' ? sessionKeyCredentials(sessionId) : { token: 'synthetic', encryption: { type: 'legacy', secret: new Uint8Array([1, 2, 3]) } },
                 directory: '/tmp/first-message', ...(resume ? { resume, existingSessionId: sessionId } : {}),
             }),
         });
@@ -257,15 +277,15 @@ describe('native prompt loop non-admission recovery', () => {
             getPermissionMode: () => permissionHandler.getPermissionMode(),
             setThinking: () => undefined, memoryRecallGuidanceEnabled: false,
         } as Parameters<typeof plan.config.createSessionRuntime>[0]);
-        if (!scenario.delivered) {
-            const failure: unknown = await opening.then(() => null, error => error);
+        const expectRefused = async (attempt: Promise<unknown>) => {
+            const failure: unknown = await attempt.then(() => null, error => error);
             expect(classifyPrimarySessionRuntimeIssue({ cause: 'session_error', error: failure, startupPhase: 'client_start' }).code)
                 .toBe('AGENT_RESUME_PROVIDER_STATE_MISSING');
             expect(opened).toEqual(scenario.opened);
             // The log names the one condition that kept the refusal.
             expect(said).toHaveBeenCalledWith(expect.any(String), { sessionId, because: scenario.because });
-            return;
-        }
+        };
+        if (scenario.opened[0] === 'resume' && !scenario.delivered) return await expectRefused(opening);
         const runtime = (await opening).operations;
         const send = (localId: string, permissionMode: 'default' | 'read-only') => queue.push(
             { text: localId, localId, causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: permissionMode } },
@@ -275,7 +295,7 @@ describe('native prompt loop non-admission recovery', () => {
         send('first', first);
         let ready = 0;
         try {
-            await runPermissionModePromptLoop({
+            const loop = runPermissionModePromptLoop({
                 providerName: 'First-message Agent', agentMessageType: 'copilot', explicitPermissionMode: undefined,
                 session, messageQueue: queue, permissionHandler, runtime, startRuntimeBeforeFirstPrompt: true,
                 ...(resume ? { initialResumeId: resume } : {}),
@@ -295,8 +315,13 @@ describe('native prompt loop non-admission recovery', () => {
                 formatPromptErrorMessage: String, registerProviderAcceptedEffect: () => undefined,
                 onPromptFailure: error => { throw error; },
             });
+            if (!scenario.delivered) return await expectRefused(loop);
+            await loop;
             expect(delivered).toEqual(scenario.delivered);
             expect(opened).toEqual(scenario.opened);
+            // The daemon keeps the new conversation, so a later reopening continues it.
+            if (scenario.guest) expect(recorded.at(-1)).toMatchObject({ phase: 'commit', providerSessionId: `native-${opened.length}`,
+                ...(scenario.guest === 'session_key' ? { replacesProviderSessionId: 'native-1' } : {}) });
         } finally {
             abort.abort();
             await runtime.resetOrDisposeRuntime();
