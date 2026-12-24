@@ -376,7 +376,8 @@ export async function submitAdmittedReviewVerdictInTx(tx: Tx, input: Readonly<{
             eligibleAccounts: { select: { accountId: true } } },
     });
     const isRequested = requestRows.some(row => row.eligibleAccounts.some(account => account.accountId === input.actorAccountId));
-    if (!isRequested) throw Object.assign(new Error('review_reviewer_not_requested'), { code: 'review_reviewer_not_requested' });
+    // Edit already lets a person ask themselves; their verdict does it for them, as an optional reviewer.
+    if (!isRequested && !hasResourceAccessLevelV1(input.access.level, 'edit')) throw Object.assign(new Error('review_reviewer_not_requested'), { code: 'review_reviewer_not_requested' });
     const verdictRows = await tx.reviewVerdict.findMany({
         where: { reviewId: input.request.reviewId },
         orderBy: [{ roundOrdinal: 'asc' }, { accountId: 'asc' }],
@@ -395,6 +396,8 @@ export async function submitAdmittedReviewVerdictInTx(tx: Tx, input: Readonly<{
             throw Object.assign(new Error('review_verdict_content_mismatch'), { code: 'review_verdict_content_mismatch' });
         }
     }
+    const added = isRequested ? [] : await admitReviewRequestedReviewersInTx(tx, { reviewId: input.request.reviewId,
+        roundOrdinal: input.request.roundOrdinal, reviewers: [{ principal: { kind: 'account', accountId: input.actorAccountId }, required: false }] });
     let nextVerdictRows = verdictRows;
     let publishedAudience: readonly string[] | undefined;
     // An identical prose-free retry preserves the existing prose and its revision binding.
@@ -419,7 +422,7 @@ export async function submitAdmittedReviewVerdictInTx(tx: Tx, input: Readonly<{
         currentRoundOrdinal: metadata.currentRoundOrdinal,
         pendingDecisionCount: counts.get(input.access.reviewId)?.needsDecision ?? 0,
         audience: new Set(audience),
-        requestRows,
+        requestRows: [...requestRows, ...added],
         verdictRows: nextVerdictRows,
     });
     return {

@@ -428,12 +428,13 @@ describe('Review requested-person HTTP flow', () => {
         }, { authentication: 'real' });
     });
 
-    it('requires Edit to request, permits only the requested person to submit, and grants no access', async () => {
+    it('requires Edit to request, takes a verdict from an asked person or one with Edit, and grants no access', async () => {
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
         const person = await db.account.create({ data: { encryptionMode: 'plain' } });
         const outsider = await db.account.create({ data: { encryptionMode: 'plain' } });
         const editor = await db.account.create({ data: { encryptionMode: 'plain' } });
-        await makeShareEligibleForTest(owner.id, [person.id, outsider.id, editor.id]);
+        const reader = await db.account.create({ data: { encryptionMode: 'plain' } });
+        await makeShareEligibleForTest(owner.id, [person.id, outsider.id, editor.id, reader.id]);
         const reviewId = randomUUID();
         const header = { kind: 'review.v1', v: 1, reviewId, title: 'Private review title' };
         const bytes = (value: unknown) => privacyKit.decodeBase64(encodePlainArtifactStoredContent(value));
@@ -502,8 +503,29 @@ describe('Review requested-person HTTP flow', () => {
             expect(denied.statusCode).toBe(403);
             expect(denied.json()).toMatchObject({ error: 'review_access_forbidden' });
             expect((await app.inject({ method: 'GET', url: `/v1/reviews/${reviewId}/human`, headers: headers(outsider.id) })).statusCode).toBe(404);
-            expect((await post(owner.id, 'verdicts', { roundOrdinal: 1, verdict: 'approve' })).json())
+            // Edit already lets the owner ask themselves, so their verdict counts and names them among the reviewers.
+            // View without a request gives none, also from someone who was let in.
+            expect(await inTx(tx => setArtifactAccessGrantInTx(tx, { actorAccountId: owner.id, artifactId: reviewId,
+                principal: { kind: 'account', accountId: reader.id }, accessLevel: 'view' }))).toMatchObject({ ok: true });
+            expect((await post(reader.id, 'verdicts', { roundOrdinal: 1, verdict: 'approve' })).json())
                 .toMatchObject({ error: 'review_reviewer_not_requested' });
+            expect((await post(outsider.id, 'verdicts', { roundOrdinal: 1, verdict: 'approve' })).statusCode).toBe(404);
+            expect(await db.reviewVerdict.count({ where: { reviewId } })).toBe(0);
+            const ownVerdict = await post(owner.id, 'verdicts', { roundOrdinal: 1, verdict: 'comment' });
+            expect(ownVerdict.statusCode, ownVerdict.body).toBe(200);
+            const named = ReviewHumanStateV1Schema.parse(ownVerdict.json());
+            expect(named.requests).toHaveLength(3);
+            expect(named.requests).toEqual(expect.arrayContaining([
+                expect.objectContaining({ principal: { kind: 'account', accountId: owner.id }, required: false, needsAccess: false }),
+                expect.objectContaining({ principal: { kind: 'account', accountId: person.id }, required: true }),
+            ]));
+            expect(named.verdicts).toMatchObject([{ accountId: owner.id, verdict: 'comment', revision: 1 }]);
+            expect(named.needsYou).toMatchObject({ requestedVerdict: false, canSubmitVerdict: true });
+            // Changing the answer names them no second time, and the asked person still owes theirs.
+            expect((await post(owner.id, 'verdicts', { roundOrdinal: 1, verdict: 'request_changes' })).json().requests).toHaveLength(3);
+            expect((await listFor(person.id)).json().items[0].needsYou).toMatchObject({ requestedVerdict: true });
+            await db.reviewVerdict.deleteMany({ where: { reviewId } });
+            await db.reviewRequestedReviewer.deleteMany({ where: { reviewId, principalKey: `account:${owner.id}` } });
             expect((await post(person.id, 'verdicts', { roundOrdinal: 1, verdict: 'approve', accountId: outsider.id })).statusCode).toBe(400);
             const { response: submitted, cost: verdictWrite } = await measureAudience(() => post(person.id, 'verdicts', {
                 roundOrdinal: 1, verdict: 'approve',
@@ -520,7 +542,7 @@ describe('Review requested-person HTTP flow', () => {
             }));
             expect(replay.json().verdicts[0].revision).toBe(1);
             expect(await changes()).toEqual(submittedChanges);
-            expect(submittedChanges.map(row => row.accountId).sort()).toEqual([owner.id, person.id, editor.id].sort());
+            expect(submittedChanges.map(row => row.accountId).sort()).toEqual([owner.id, person.id, editor.id, reader.id].sort());
             console.info('[review-human-audience-cost]', JSON.stringify({ reviewerWrite, reviewerReplay, verdictWrite, verdictReplay }));
             expect(reviewerReplay.audienceReads).toBeGreaterThan(0);
             expect(verdictReplay.audienceReads).toBeGreaterThan(0);

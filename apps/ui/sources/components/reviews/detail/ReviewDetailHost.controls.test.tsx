@@ -411,14 +411,18 @@ it.each(['cold', 'warm'] as const)('keeps "…" on the header\'s trailing edge b
   } finally { await screen.unmount(); }
 });
 
-it('moves Submit review into "…" once the person has answered this round, so the next step can lead', async () => {
-  const reviewId = 'answered-review';
+it.each([
+  { name: 'has answered this round', access: 'owner', asked: true, offered: true },
+  { name: 'has Edit and was not asked', access: 'edit', asked: false, offered: true },
+  { name: 'has View and was not asked', access: 'view', asked: false, offered: false },
+] as const)('keeps Submit review in "…" for a person who $name ($offered), so the next step can lead', async ({ access, asked, offered }) => {
+  const reviewId = `answered-review-${access}`;
   const human: ReviewHumanStateV1 = { reviewId, roundOrdinal: 1,
-    requests: [{ id: 'me', roundOrdinal: 1, principal: { kind: 'account', accountId: 'alice' }, required: true, needsAccess: false }],
-    verdicts: [{ accountId: 'alice', roundOrdinal: 1, verdict: 'approve', submittedAt: 1, revision: 1 }],
+    requests: asked ? [{ id: 'me', roundOrdinal: 1, principal: { kind: 'account', accountId: 'alice' }, required: true, needsAccess: false }] : [],
+    verdicts: asked ? [{ accountId: 'alice', roundOrdinal: 1, verdict: 'approve', submittedAt: 1, revision: 1 }] : [],
     needsYou: { reviewId, roundOrdinal: 1, reason: 'review_needs_you', needsYou: false, requestedVerdict: false,
-      pendingDecisions: false, canSubmitVerdict: true } };
-  fixture = await createSessionFilesViewFixture({ serverUrl: 'https://answered-review.test', request: async url => {
+      pendingDecisions: false, canSubmitVerdict: asked } };
+  fixture = await createSessionFilesViewFixture({ serverUrl: `https://answered-review-${access}.test`, request: async url => {
     const path = new URL(String(url)).pathname;
     if (path === '/v1/reviews/get') return Response.json({ review: { reviewId, projectSourceId: null, workflowId: null, subjectKind: 'repository',
       sourceKind: 'direct', state: 'completed', currentRoundOrdinal: 1, startedAt: 1, finishedAt: 2, createdAt: 1, updatedAt: 2,
@@ -429,7 +433,7 @@ it('moves Submit review into "…" once the person has answered this round, so t
   const artifact: DecryptedArtifact = { id: reviewId, sourceServerId: fixture.scope.serverId, title: 'Answered', isDecrypted: true,
     header: { kind: 'review.v1', v: 1, reviewId, title: 'Answered' },
     body: JSON.stringify({ v: 1, rounds: [{ ordinal: 1, state: 'completed', startedAt: 1, finishedAt: 2, reviewerIds: [], runs: [] }] }),
-    ownerAccountId: 'alice', access: 'owner', storageMode: 'plain', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
+    ownerAccountId: access === 'owner' ? 'alice' : 'bob', access, storageMode: 'plain', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
   fixture.artifacts.replaceStoredRow(createPlainArtifactHttpFixture(artifact, 'alice'));
   const { ReviewDetailHost } = await import('./ReviewDetailHost');
   const { ReviewDetailView } = await import('./ReviewDetailView');
@@ -439,6 +443,12 @@ it('moves Submit review into "…" once the person has answered this round, so t
   try {
     const view = () => screen.findByType(ReviewDetailView).props;
     const entry = () => view().menu.find((item: { id: string }) => item.id === 'submit');
+    if (!offered) {
+      await vi.waitFor(() => expect(screen.findHostByTestId('review-detail:people:none')).not.toBeNull());
+      expect(entry()).toBeUndefined();
+      expect(view().primaryAction?.title).not.toBe(submit);
+      return;
+    }
     await vi.waitFor(() => expect(entry()).toMatchObject({ title: submit }));
     expect(view().primaryAction?.title).not.toBe(submit);
     await act(async () => { entry().onSelect(); });

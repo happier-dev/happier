@@ -917,7 +917,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   }
   // Until the Review owner's first read lands, the page stands on its record (title, scores, reviewers, findings); the
   // glance and the People row hold their lines (FINALISE B2) and person actions wait for metadata.
-  const canSubmit = Boolean(human?.needsYou.canSubmitVerdict && human.roundOrdinal === selectedRound && submitVerdict);
+  const canSubmit = Boolean(human && (canEdit || human.needsYou.canSubmitVerdict) && human.roundOrdinal === selectedRound && submitVerdict);
   // Submitting leads while the round waits for this person; afterwards changing that answer waits under "…".
   const submitLeads = canSubmit && human?.needsYou.requestedVerdict === true;
   const canEditPeople = canEdit && human?.roundOrdinal === selectedRound && setReviewers !== undefined;

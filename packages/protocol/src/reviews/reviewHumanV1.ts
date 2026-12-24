@@ -89,6 +89,7 @@ export const ReviewNeedsYouV1Schema = lazyZodSchema(() => z.strictObject({
   needsYou: z.boolean(),
   requestedVerdict: z.boolean(),
   pendingDecisions: z.boolean(),
+  /** This round asks the reader. A person with Edit may give a verdict unasked; it adds them to the reviewers. */
   canSubmitVerdict: z.boolean(),
   /** Another person or group marked required still owes this round an answer. Said only when the reader isn't asked. */
   waitingForRequiredPerson: z.optional(z.literal(true)),
