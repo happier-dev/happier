@@ -26,13 +26,14 @@ import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 
 import {
+    isEncryptedAccountAvailability,
     resolveApiTokenExpiryInstant,
     type ApiTokenSettingsController,
 } from './apiTokenSettingsController';
 import { buildApiTokenCreateRestorePath } from './apiTokenCreateResume';
 import { ApiTokenExpiryChoiceItem } from './ApiTokenExpiryChoiceItem';
 import { ApiTokenRevealBody, ApiTokenRevealDone } from './ApiTokenReveal';
-import { resolveApiTokenOperationErrorMessageKey } from './apiTokenSettingsPresentation';
+import { opensOnlyOwnSessions, resolveApiTokenOperationErrorMessageKey } from './apiTokenSettingsPresentation';
 import { ApiTokenGrantDeployApprovalRow, ApiTokenGrantEditor, ApiTokenGrantPickerDone, doesApiTokenGrantPickerFill, useApiTokenGrantPicker } from './grant/ApiTokenGrantEditor';
 import { API_TOKEN_LIMITED_GRANT_START_V1, API_TOKEN_READ_ONLY_GRANT_V1, areApiTokenGrantsEqual, isApiTokenGrantDraftSendable } from './grant/apiTokenGrantDraft';
 import { useApiTokenSettingsControllerState } from './useApiTokenSettingsControllerState';
@@ -281,6 +282,7 @@ function ApiTokenCreateContent(props: Readonly<{ controller: ApiTokenSettingsCon
                             disabled={state.createPending}
                             label={draft.label}
                             expiresAt={resolveApiTokenExpiryInstant(draft.expiryPreset, Date.now())}
+                            opensOnlyOwnSessions={!draft.embedConfig && isEncryptedAccountAvailability(state.encryptionAvailability)}
                         />}
                         {state.createError ? (
                             <Text accessibilityLiveRegion="assertive" style={[styles.error, styles.note]} testID="settings-api-tokens-create-error">
@@ -523,6 +525,7 @@ function ApiTokenEditAccessContent(props: Readonly<{ controller: ApiTokenSetting
                 disabled={edit.pending || edit.signed === 'unread'}
                 label={token.label}
                 expiresAt={token.expiresAt}
+                opensOnlyOwnSessions={opensOnlyOwnSessions(token)}
             />
             {edit.error ? (
                 <Text accessibilityLiveRegion="assertive" style={[styles.error, styles.note]} testID="settings-api-tokens-edit-error">

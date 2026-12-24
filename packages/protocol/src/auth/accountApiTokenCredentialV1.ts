@@ -10,6 +10,7 @@ export const API_TOKEN_PRESENT_USER_REFUSAL = 'This API token can’t complete t
 export const API_TOKEN_NEW_TOKEN_REQUIRED_REFUSAL = 'This API token can’t work with an encrypted Account. Create a new token in Happier.';
 export const API_TOKEN_RULES_CHANGED_REFUSAL = 'What this API token may do has changed. Open the token in Happier and save it again.';
 export const API_TOKEN_COMPUTER_NOT_INCLUDED_REFUSAL = 'This API token doesn’t include that computer. Open the token in Happier and save it again.';
+export const API_TOKEN_SESSION_NOT_INCLUDED_REFUSAL = 'This API token can open only the sessions it started or that were chosen for it. To add this one, open the token in Happier and choose Edit access.';
 
 /** `true` needs the content and refuses without it. `own-account` uses it when present and still answers without it. */
 export type RequesterAccountContentDemand = boolean | 'own-account';

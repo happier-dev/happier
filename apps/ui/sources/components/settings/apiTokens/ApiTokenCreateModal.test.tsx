@@ -313,6 +313,36 @@ describe('ApiTokenCreateModal', () => {
         expect((await footer()).findByTestId('settings-api-tokens-create-submit')?.props.disabled).toBe(true);
     });
 
+    it('says beside "Sessions and machines" which Sessions a limited token opens on an encrypted Account', async () => {
+        const { ApiTokenCreateModal } = await import('./ApiTokenCreateModal');
+        const grant = { ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: [] } };
+        const targetsRow = async (encryptionAvailability: ApiTokenSettingsState['encryptionAvailability']) => {
+            const setChrome = vi.fn<(chrome: CustomModalChromeConfig | null) => void>();
+            const screen = await renderScreen(<ApiTokenCreateModal controller={createController({ ...createState(null), encryptionAvailability,
+                createDraft: { label: 'Leads dashboard', expiryPreset: '30d', access: 'limited', grant } })} onClose={vi.fn()} setChrome={setChrome} />);
+            const footer = await renderScreen(<>{requireCardChrome(setChrome.mock.calls.at(-1)?.[0]).footer}</>);
+            await act(async () => { footer.findByTestId('settings-api-tokens-create-continue')?.props.onPress(); });
+            return screen.getTextContent();
+        };
+        expect(await targetsRow('ready')).toContain('settingsApiTokens.detail.contentOwnSessions');
+        expect(await targetsRow('plain')).not.toContain('settingsApiTokens.detail.contentOwnSessions');
+
+        // Editing asks the token itself: only a limited token with its own key is held to its own Sessions.
+        const editing = async (embedSessionRecipient: Readonly<{ publicKey: string }> | null) => {
+            const token = {
+                tokenId: '11111111-1111-4111-8111-111111111111', label: 'Leads dashboard', displayPrefix: 'hap_v1_11111111',
+                createdAt: '2026-08-22T12:00:00.000Z', lastUsedAt: null, expiresAt: null, hasEncryptionAccess: embedSessionRecipient !== null,
+                hasUnattendedTeamAccess: false, grant, parentTokenId: null, activeChildCount: 0, embedConfig: null,
+                ...(embedSessionRecipient ? { embedSessionRecipient } : {}),
+            };
+            return (await renderScreen(<ApiTokenCreateModal mode="editAccess" controller={createController({ ...createState(null), tokens: [token],
+                accessEdit: { tokenId: token.tokenId, grant, pending: false, error: null, signsOutEmbeddedCredentials: false } })}
+                onClose={vi.fn()} setChrome={vi.fn()} />)).getTextContent();
+        };
+        expect(await editing({ publicKey: 'recipient-key' })).toContain('settingsApiTokens.detail.contentOwnSessions');
+        expect(await editing(null)).not.toContain('settingsApiTokens.detail.contentOwnSessions');
+    });
+
     it('makes the open grant picker\'s Done the one footer action, returning to the same draft summary', async () => {
         const { ApiTokenCreateModal } = await import('./ApiTokenCreateModal');
         const state: ApiTokenSettingsState = {

@@ -5,7 +5,7 @@ import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionE
 import type { ActionApprovalRequestCreatedResult, ActionSpec } from '@happier-dev/protocol/actions';
 import { EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES } from '@happier-dev/protocol/actions/externalActionLimits';
 import { ExternalActionRequestIdV1Schema } from '@happier-dev/protocol/actions/externalActionRequestId';
-import { allowsApiTokenContentDelegation, API_TOKEN_COMPUTER_NOT_INCLUDED_REFUSAL, API_TOKEN_ENCRYPTED_CONTENT_REFUSAL, API_TOKEN_PRESENT_USER_REFUSAL } from '@happier-dev/protocol/auth/accountApiTokenCredentialV1';
+import { allowsApiTokenContentDelegation, API_TOKEN_COMPUTER_NOT_INCLUDED_REFUSAL, API_TOKEN_ENCRYPTED_CONTENT_REFUSAL, API_TOKEN_PRESENT_USER_REFUSAL, API_TOKEN_SESSION_NOT_INCLUDED_REFUSAL } from '@happier-dev/protocol/auth/accountApiTokenCredentialV1';
 import type { AccountApiTokenChildCreateRequestV1, AccountApiTokenSelfV1, AccountApiTokensCreateActionOutputV1, AccountApiTokensRevokeActionOutputV1 } from '@happier-dev/protocol/auth/accountApiTokens';
 import { SessionIdSchema } from '@happier-dev/protocol/sessions/idsV1';
 import { buildAccountStoredContentCompatibilityHttpHeadersV1, CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
@@ -807,6 +807,7 @@ function createClient(
       const { MACHINE_MANAGE_REQUIRED, MACHINE_MANAGE_REQUIRED_MESSAGE } = await import('@happier-dev/protocol/machines/machineAccessV1');
       throw new HappierTransportError(
         code === 'present_user_required' ? API_TOKEN_PRESENT_USER_REFUSAL
+          : code === 'session_key_pending' ? API_TOKEN_SESSION_NOT_INCLUDED_REFUSAL
           : code === MACHINE_MANAGE_REQUIRED ? MACHINE_MANAGE_REQUIRED_MESSAGE
           : isSessionWithoutRequesterSignInCauseV1(transportError.failureCause) ? SESSION_WITHOUT_REQUESTER_SIGN_IN_MESSAGE_V1
           : `The Happier API returned HTTP ${response.statusCode}${code ? ` (${code})` : ''}.`, {

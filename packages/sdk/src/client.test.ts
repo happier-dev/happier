@@ -1,7 +1,7 @@
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { afterEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
 import { formatAccountApiTokenCredentialV1 } from '@happier-dev/protocol/auth/accountApiTokens';
-import { API_TOKEN_COMPUTER_NOT_INCLUDED_REFUSAL, API_TOKEN_RULES_CHANGED_REFUSAL } from '@happier-dev/protocol/auth/accountApiTokenCredentialV1';
+import { API_TOKEN_COMPUTER_NOT_INCLUDED_REFUSAL, API_TOKEN_RULES_CHANGED_REFUSAL, API_TOKEN_SESSION_NOT_INCLUDED_REFUSAL } from '@happier-dev/protocol/auth/accountApiTokenCredentialV1';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { createApiTokenEmbedSessionRecipientV1, deriveApiTokenProofKeyPairV1 } from '@happier-dev/protocol/crypto/apiTokenEncryptionAccess';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
@@ -600,11 +600,15 @@ describe('Happier SDK client', () => {
       const path = new URL(String(url)).pathname;
       if (path.endsWith('/encryption-access')) return response({ v: 1, accountId: owner.accountId, tokenId, encryptionAccess: served });
       if (path === '/v1/machines') return response([]);
+      if (path === '/v2/sessions/older-session') return response({ error: 'session_key_pending' }, 409);
       calls.push(String(init?.body));
       return response({ error: 'stopped_here' }, 409);
     }));
     const client = connect({ endpoint: 'http://daemon', token });
     try {
+      // A Session the token neither started nor was given: its person chooses it in Happier.
+      await expect(client.machine('laptop').sessions.get('older-session').send('hello'))
+        .rejects.toMatchObject({ code: 'session_key_pending', status: 409, message: API_TOKEN_SESSION_NOT_INCLUDED_REFUSAL });
       await expect(client.machine('server').sessions.list()).rejects.toThrow(API_TOKEN_COMPUTER_NOT_INCLUDED_REFUSAL);
       // The Home no longer holds a statement for the token's rules.
       served = access;

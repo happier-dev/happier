@@ -109,6 +109,8 @@ export type ApiTokenGrantEditorProps = Readonly<{
     label: string;
     /** When the token will expire, as the review line states it; null omits it. */
     expiresAt: string | null;
+    /** On an encrypted Account a limited token opens only its own Sessions, whatever its reach says. */
+    opensOnlyOwnSessions?: boolean;
     testID?: string;
 }>;
 
@@ -199,6 +201,7 @@ export const ApiTokenGrantEditor = React.memo(function ApiTokenGrantEditor(props
                         onChange={onChange}
                         disabled={props.disabled}
                         onOpenPicker={onPickerChange}
+                        opensOnlyOwnSessions={props.opensOnlyOwnSessions}
                         automaticCleared={automaticCleared}
                     />
                     <ApiTokenGrantWebsitesSection value={props.value} onChange={onChange} disabled={props.disabled} />
@@ -251,6 +254,7 @@ export function ApiTokenGrantPickerBody(props: GrantPartProps & Readonly<{
 /** Actions, reach and models as value summaries, then the Approve switch and, for a deployment token, its Deploys choice. */
 const ApiTokenGrantAccessSection = React.memo(function ApiTokenGrantAccessSection(props: GrantPartProps & Readonly<{
     onOpenPicker: (picker: ApiTokenGrantPicker) => void;
+    opensOnlyOwnSessions?: boolean;
     /** Automatic deploys were just turned off by an edit that widened this token. */
     automaticCleared: boolean;
 }>) {
@@ -259,7 +263,8 @@ const ApiTokenGrantAccessSection = React.memo(function ApiTokenGrantAccessSectio
             title={t('settingsApiTokens.grant.accessTitle')}
             description={apiTokenGrantSendsMessages(props.value) ? t('settingsApiTokens.grant.messagesUseYourAccess') : undefined}
         >
-            <ApiTokenGrantAccessRows value={props.value} disabled={props.disabled} onOpenPicker={props.onOpenPicker} />
+            <ApiTokenGrantAccessRows value={props.value} disabled={props.disabled} onOpenPicker={props.onOpenPicker}
+                opensOnlyOwnSessions={props.opensOnlyOwnSessions} />
             <ApiTokenGrantApproveRow value={props.value} onChange={props.onChange} disabled={props.disabled} />
             {props.automaticCleared || isApiTokenDeploymentGrantV1(props.value) ? (
                 <ApiTokenGrantDeployApprovalRow value={props.value} onChange={props.onChange} disabled={props.disabled} />
@@ -273,6 +278,8 @@ export const ApiTokenGrantAccessRows = React.memo(function ApiTokenGrantAccessRo
     value: ApiTokenGrantV1;
     disabled?: boolean;
     onOpenPicker: (picker: ApiTokenGrantPicker) => void;
+    /** Says under the reach that the token opens only the Sessions it starts or was given. */
+    opensOnlyOwnSessions?: boolean;
 }>) {
     const offersAutomations = apiTokenGrantOffersAutomations(props.value);
     const names = useApiTokenGrantNames(offersAutomations && Boolean(props.value.automationIds?.length));
@@ -326,7 +333,8 @@ export const ApiTokenGrantAccessRows = React.memo(function ApiTokenGrantAccessRo
                 testID="api-token-grant-targets"
                 // "Sessions and machines" would misname an Environment; the token detail page's word covers both.
                 title={environmentIds.length > 0 ? t('settingsApiTokens.detail.where') : t('settingsApiTokens.grant.targets.title')}
-                subtitle={targetsSummary}
+                subtitle={props.opensOnlyOwnSessions ? `${targetsSummary}\n${t('settingsApiTokens.detail.contentOwnSessions')}` : targetsSummary}
+                subtitleLines={props.opensOnlyOwnSessions ? 0 : undefined}
                 onPress={() => props.onOpenPicker('targets')}
                 disabled={props.disabled}
             />
