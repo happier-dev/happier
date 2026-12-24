@@ -65,6 +65,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "channels.email.setup.trust": "Autenticació del remitent",
   "channels.email.setup.trustDescription": "Com confirma Happier que un remitent és qui diu ser abans que un agent en llegeixi el correu.",
   "channels.email.trust.missing": "El correu intern no conté els indicadors d’autenticació que requereix aquest mètode.",
+  "channels.github.provider.description": "Comentaris en issues i pull requests. Necessites un compte de GitHub amb accés al repositori.",
   "channels.slack.guide.appToken": "Genera un testimoni d’app amb l’àmbit connections:write",
   "channels.slack.guide.appTokenScope": "l’àmbit del testimoni d’app",
   "channels.slack.guide.botEvents": "els esdeveniments del bot",

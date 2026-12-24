@@ -65,6 +65,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "channels.email.setup.trust": "发件人身份验证",
   "channels.email.setup.trustDescription": "在智能体阅读邮件之前，Happier 如何确认发件人确实是其所声称的人。",
   "channels.email.trust.missing": "内部邮件缺少此验证方式所需的身份验证标记。",
+  "channels.github.provider.description": "议题和拉取请求中的评论。需要一个可访问该仓库的 GitHub 账户。",
   "channels.slack.guide.appToken": "生成带有 connections:write 范围的应用令牌",
   "channels.slack.guide.appTokenScope": "应用令牌范围",
   "channels.slack.guide.botEvents": "机器人事件",

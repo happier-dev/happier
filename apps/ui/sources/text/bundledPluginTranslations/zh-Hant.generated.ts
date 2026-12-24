@@ -65,6 +65,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "channels.email.setup.trust": "寄件者身分驗證",
   "channels.email.setup.trustDescription": "在代理閱讀郵件之前，Happier 如何確認寄件者確實是其聲稱的人。",
   "channels.email.trust.missing": "內部郵件缺少此驗證方式所需的身分驗證標記。",
+  "channels.github.provider.description": "議題和提取要求中的留言。需要一個可存取該儲存庫的 GitHub 帳戶。",
   "channels.slack.guide.appToken": "產生具有 connections:write 範圍的應用程式權杖",
   "channels.slack.guide.appTokenScope": "應用程式權杖範圍",
   "channels.slack.guide.botEvents": "機器人事件",

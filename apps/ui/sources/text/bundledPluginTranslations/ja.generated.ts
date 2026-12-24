@@ -65,6 +65,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "channels.email.setup.trust": "送信者の認証",
   "channels.email.setup.trustDescription": "エージェントがメールを読む前に、送信者が名乗っている本人であることを Happier が確認する方法です。",
   "channels.email.trust.missing": "内部メールに、この認証方式に必要な認証情報がありません。",
+  "channels.github.provider.description": "Issue と Pull Request のコメントです。リポジトリにアクセスできる GitHub アカウントが必要です。",
   "channels.slack.guide.appToken": "connections:write スコープのアプリトークンを生成する",
   "channels.slack.guide.appTokenScope": "アプリトークンのスコープ",
   "channels.slack.guide.botEvents": "Bot のイベント",

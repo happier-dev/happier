@@ -65,6 +65,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "channels.email.setup.trust": "Проверка подлинности отправителя",
   "channels.email.setup.trustDescription": "Как Happier убеждается, что отправитель тот, за кого себя выдаёт, прежде чем агент прочитает письмо.",
   "channels.email.trust.missing": "Во внутренней почте отсутствуют признаки подлинности, необходимые для этого метода проверки.",
+  "channels.github.provider.description": "Комментарии к задачам и pull request. Нужна учётная запись GitHub с доступом к репозиторию.",
   "channels.slack.guide.appToken": "Создайте токен приложения с областью connections:write",
   "channels.slack.guide.appTokenScope": "область токена приложения",
   "channels.slack.guide.botEvents": "события бота",

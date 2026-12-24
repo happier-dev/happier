@@ -63,6 +63,7 @@ export type BundledPluginTranslationKey =
     | 'channels.email.setup.trust'
     | 'channels.email.setup.trustDescription'
     | 'channels.email.trust.missing'
+    | 'channels.github.provider.description'
     | 'channels.slack.guide.appToken'
     | 'channels.slack.guide.appTokenScope'
     | 'channels.slack.guide.botEvents'
@@ -6775,6 +6776,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "channels.email.setup.trust",
   "channels.email.setup.trustDescription",
   "channels.email.trust.missing",
+  "channels.github.provider.description",
   "channels.slack.guide.appToken",
   "channels.slack.guide.appTokenScope",
   "channels.slack.guide.botEvents",

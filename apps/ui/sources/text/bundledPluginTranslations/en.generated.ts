@@ -65,6 +65,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "channels.email.setup.trust": "Sender authentication",
   "channels.email.setup.trustDescription": "How Happier confirms a sender is who they claim to be before an agent reads their mail.",
   "channels.email.trust.missing": "Internal mail lacks the trust markers this strategy needs.",
+  "channels.github.provider.description": "Comments on issues and pull requests. You need a GitHub account with access to the repository.",
   "channels.slack.guide.appToken": "Generate an app-level token with the connections:write scope",
   "channels.slack.guide.appTokenScope": "App-level token scope",
   "channels.slack.guide.botEvents": "Bot events",

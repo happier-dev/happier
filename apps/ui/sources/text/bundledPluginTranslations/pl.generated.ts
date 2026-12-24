@@ -65,6 +65,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "channels.email.setup.trust": "Uwierzytelnianie nadawcy",
   "channels.email.setup.trustDescription": "Jak Happier potwierdza, że nadawca jest tym, za kogo się podaje, zanim agent przeczyta wiadomość.",
   "channels.email.trust.missing": "Poczta wewnętrzna nie zawiera znaczników uwierzytelniania wymaganych przez tę metodę.",
+  "channels.github.provider.description": "Komentarze do zgłoszeń i pull requestów. Potrzebujesz konta GitHub z dostępem do repozytorium.",
   "channels.slack.guide.appToken": "Wygeneruj token aplikacji z zakresem connections:write",
   "channels.slack.guide.appTokenScope": "zakres tokenu aplikacji",
   "channels.slack.guide.botEvents": "zdarzenia bota",
