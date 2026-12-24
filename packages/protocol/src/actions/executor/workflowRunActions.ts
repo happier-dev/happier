@@ -4049,10 +4049,11 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
                 const rawDisplay = displayEnvelopesByRunId[run.id];
                 const envelope = typeof rawEnvelope === 'string' ? parseWorkflowStoredContentEnvelopeV1(rawEnvelope) : null;
                 if (typeof rawEnvelope === 'string' && !envelope) throw workflowError('content_unavailable');
-                if (!envelope && rawDisplay == null && run.state === 'waiting_for_review' && hasHeldProjection) {
-                  const hold = projectHeldStep(heldProgressByRunId[run.id], run.id, census.ownerAccountId, resolved.encryption,
-                    () => summarizedStepContext(undefined, { blockId: '$root', scope: [] }));
-                  if (hold?.invocationId === workflowAdmissionReviewIdV1(run.id)) {
+                // This Run waits for its commit's approval: its program isn't sealed yet, which is not unreadable content.
+                if (!envelope && rawDisplay == null && run.state === 'waiting_for_review' && run.workflowCustodyState === 'pending') {
+                  const hold = hasHeldProjection ? projectHeldStep(heldProgressByRunId[run.id], run.id, census.ownerAccountId, resolved.encryption,
+                    () => summarizedStepContext(undefined, { blockId: '$root', scope: [] })) : null;
+                  if (!hasHeldProjection || hold?.invocationId === workflowAdmissionReviewIdV1(run.id)) {
                     assertRunResourceRestriction(args.context, { machineId: run.machineId }, deps.normalizeAbsolutePath);
                     if (matchesDestination && matchesUnder) {
                       return {
@@ -4063,7 +4064,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
                         projected: null,
                         rowInvocationProvenance,
                         rowActiveWaits,
-                        row: activity ? run : { ...run, heldStep: hold },
+                        row: activity || !hold ? run : { ...run, heldStep: hold },
                       };
                     }
                     return {

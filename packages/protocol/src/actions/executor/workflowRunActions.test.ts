@@ -2930,6 +2930,16 @@ definition:
     await expect(list()).resolves.toMatchObject({ callerAccessByRunId: { [run.id]: { canEdit: false } } });
   });
 
+  it('does not call a Run unreadable while it waits for its commit to be approved', async () => {
+    const snapshot = runSnapshot();
+    const run = WorkflowRunSummaryV1Schema.parse({ ...snapshot.run, state: 'waiting_for_review', workflowCustodyState: 'pending' });
+    const owner = createWorkflowAccountRunActionOwner(ownerDeps({ execute: async () => ({ runs: [run],
+      acceptedEnvelopesByRunId: { [run.id]: null }, keyCensusByRunId: { [run.id]: snapshot.keyCensus }, rootProgressByRunId: {} }) }));
+    const page = await owner.execute({ actionId: 'workflow.run.list', input: {}, context: {} });
+    expect(page).toMatchObject({ runs: [{ id: run.id, state: 'waiting_for_review' }] });
+    expect(page).toHaveProperty('metadataByRunId', {});
+  });
+
   it.each([401, 403])('preserves an untyped HTTP %s history refusal as access denied during Another round', async status => {
     if (!acceptedSnapshotResult.ok) throw new Error('snapshot_fixture_failed');
     const rounds = { ...definition, inputs: [{ name: 'previousRoundContext', valueType: 'json' as const, required: false }],
