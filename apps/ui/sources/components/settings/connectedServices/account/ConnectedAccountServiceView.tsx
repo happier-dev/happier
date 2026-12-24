@@ -624,7 +624,8 @@ const ConnectedAccountServiceController = React.memo(
             setErrorCode(readControlFailureCode(accountDescriptionResponse, 'connected_account_service_description_unavailable'), 'load',
                 readConnectedServiceSettingsErrorRequestId(accountDescriptionResponse));
         } else {
-            setErrorCode(null);
+            // A fresh description settles what could not be loaded. A refused sign-in stays: it can arrive before this effect.
+            setError(previous => previous.phase === 'load' ? { code: null, phase: 'change' } : previous);
         }
     }, [accountAuthenticationModes, accountDescriptionResponse, accountDirectMode, accountServiceDescription.current, setErrorCode]);
     React.useEffect(() => {
@@ -1269,7 +1270,7 @@ const ConnectedAccountServiceController = React.memo(
                 });
                 return;
             }
-            await refreshDescription();
+            if (await refreshDescription() && isControllerCurrent()) setErrorCode(null);
         } catch (error) {
             if (isControllerCurrent()) setErrorCode(readConnectedServiceSettingsErrorCode(error) ?? 'connected_account_daemon_unavailable', errorPhase,
                 readConnectedServiceSettingsErrorRequestId(error));

@@ -162,6 +162,13 @@ await prepareAuthenticationInventory(packaged, { manifest: vercelDeploymentPlugi
     target: { artifactId: 'account-runtime', exportName: 'activateAccount' },
     projectPath: 'packages/plugins/deploy-vercel', entryPath: 'packages/plugins/deploy-vercel/src/account.ts',
     packageName: '@happier-dev/plugins-deploy-vercel' });
+// A plugin whose sign-in code did not make it into the App: declared, but without its artifact.
+const { PLUGIN_MANIFEST: DISCORD_MANIFEST } = await import('../../../../../../../packages/plugins/channel-discord/src/manifest');
+const undeliveredDiscord = { pluginId: DISCORD_MANIFEST.id, localId: 'discord-bot' };
+const undeliveredDeclaration = await projectBundledPluginUiDeclaration({ packageName: '@happier-dev/plugins-channel-discord',
+    packageVersion: DISCORD_MANIFEST.version, manifest: DISCORD_MANIFEST, artifactGraphs: [] });
+packaged.declarations.push({ ...await projectBundledPluginUiFirstPaintDeclaration(undeliveredDeclaration),
+    loadDeclaration: async () => undeliveredDeclaration });
 
 let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | undefined;
 afterEach(async () => {
@@ -815,6 +822,21 @@ it.each(['typed', 'Saved Secret'] as const)('retries a restored manual attempt r
         expect([...fixture.transactions.values()]).toMatchObject([{ kind: 'manual', scope: { phase: 'awaitingManual' } }]);
         expect(fixture.machineReads).toBe(0);
         expect(fixture.machineRpcs).toBe(0);
+    } finally { await screen.unmount(); }
+});
+
+it('says again why a sign-in cannot start when Retry meets the same refusal', async () => {
+    const fixture = await restorePortableFixture(undeliveredDiscord);
+    const screen = await renderScreen(<PortableSetup credentials={fixture.credentials} service={undeliveredDiscord} onCancel={() => {}} />);
+    try {
+        await vi.waitFor(() => expect(screen.findHostByTestId('connected-account-manual:token'), screen.getTextContent()).not.toBeNull());
+        await act(async () => screen.changeTextByTestId('connected-account-manual:token', 'synthetic-refused-token'));
+        await screen.pressByTestIdAsync('connected-account-manual:submit');
+        await vi.waitFor(() => expect(screen.findHostByTestId('connected-account:error:retry'), screen.getTextContent()).not.toBeNull());
+        await screen.pressByTestIdAsync('connected-account:error:retry');
+        await flushHookEffects({ cycles: 10 });
+        await vi.waitFor(() => expect(screen.findHostByTestId('connected-account:error:retry'), screen.getTextContent()).not.toBeNull());
+        expect(screen.getTextContent()).toContain(t('connectedServices.errors.accountAppServiceUnavailable'));
     } finally { await screen.unmount(); }
 });
 
