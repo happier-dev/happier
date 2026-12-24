@@ -31,6 +31,8 @@ import { ProviderModelBindingSourceV1Schema } from '@happier-dev/protocol/provid
 import { ExecutionRunHostBridge } from '@/agent/runtime/bridges/executionRun/ExecutionRunHostBridge';
 import { resolveCliEngineRegistry } from '@/agent/runtime/registry/engineRegistry';
 import { PROVIDER_BROKER_ENDPOINT_PATH_HEADER, PROVIDER_BROKER_PRIVATE_ENDPOINT_PATH } from '@/providers/broker/providerBrokerPrivateProtocol';
+import { SessionTeamCredentialBindingRejectedError } from '@/api/session/sessionCreationInitialAccess';
+import type { TeamCredentialProviderModelSelectionV1 } from '@happier-dev/protocol';
 import { openSessionTeamCredentialProviderBinding } from '@/providers/broker/sessionTeamCredentialProviderBinding';
 import { resolveProviderSourceFacts } from '@/providers/registry/sourceFacts';
 import { createManagedRunLaunchFixture } from './managedRunLaunch.testkit';
@@ -395,10 +397,12 @@ it('pays for a Run on the owner\'s pool with the shared account active in it, at
             binding: { v: 1, slot: { kind: 'provider_model' }, resourceId: selection.resourceId, teamId: selection.teamId,
               expectedResourceRevision: selection.expectedResourceRevision, deliveryMode: selection.deliveryMode },
             lease: fixture.lease, materializationBaseDir: homeDir, signal: new AbortController().signal,
-            readCatalog: async () => [{ selection, descriptor: { id: selection.modelId, name: 'Example' }, sourceRevision: 'source-v1',
+            readCatalog: async () => shared ? [{ selection, descriptor: { id: selection.modelId, name: 'Example' }, sourceRevision: 'source-v1',
               availability: 'available', application, sourceFacts: ProviderModelBindingSourceV1Schema.parse({
                 endpoint: { id: template.id, protocol: template.protocol, capabilities: template.capabilities },
-                credential: facts.credential, compatibilityOverrides: facts.compatibilityOverrides }) }],
+                credential: facts.credential, compatibilityOverrides: facts.compatibilityOverrides }) }]
+              // What the real reader throws once the Home no longer lists the account for this person.
+              : Promise.reject(new SessionTeamCredentialBindingRejectedError('access_removed')),
             openBroker: async request => ({ ok: true, authority: { payload: {
               v: 1, grantId: 'grant', aud: 'happier-provider-broker-route-v1', issuedAt: 1, expiresAt: 2, teamId: 'team',
               resourceId: request.resourceId, sourceRevision: 'source-v1', brokerPlacementFingerprint: 'c'.repeat(64), initiatorTokenEpoch: 0,
@@ -414,10 +418,11 @@ it('pays for a Run on the owner\'s pool with the shared account active in it, at
       const connectedServices = { v: 2, bindingsByServiceId: {
         'acme.shared-registry/accounts': { source: 'connected', selection: 'group', groupId: 'source-pool' } } } as const;
       const started: string[] = [];
-      const start = async (accountId: string, turn: string) => {
+      const start = async (accountId: string, turn: string, direct?: TeamCredentialProviderModelSelectionV1) => {
         const run = await bridge.start({ sessionId: null, intent: 'agent',
         backendTarget: convertBackendTargetRefV2ToV1({ kind: 'backend', backendId: fixture.agentId }), instructions: turn,
-        modelSelection: choice, connectedServices, permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'long_lived',
+        ...(direct ? { teamCredentialModel: direct } : { modelSelection: choice, connectedServices }),
+        permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'long_lived',
         ioMode: 'request_response', requesterWorkAttributionV1: { serverId: 'home', accountId, machineId: fixture.machineId, installationId: 'installation' } });
         started.push(run.runId);
         return run;
@@ -435,10 +440,10 @@ it('pays for a Run on the owner\'s pool with the shared account active in it, at
           teamCredentialProviderModel: { resourceId: 'team-account', deliveryMode: 'brokered' } }) }]);
         expect(bridge.getPublic(runId)?.resolvedSelection).toMatchObject({ modelSelection: choice, connectedServices });
         expect(bridge.getPublic(runId)?.resolvedSelection).not.toHaveProperty('teamCredentialModel');
-        const reopen = async (turn: string) => {
-          await bridge.stop(runId);
-          await bridge.waitForTerminal(runId);
-          return await bridge.send(runId, { message: turn, resume: true });
+        const reopen = async (turn: string, reopened = runId) => {
+          await bridge.stop(reopened);
+          await bridge.waitForTerminal(reopened);
+          return await bridge.send(reopened, { message: turn, resume: true });
         };
 
         const second = await reopen('second');
@@ -461,13 +466,19 @@ it('pays for a Run on the owner\'s pool with the shared account active in it, at
         expect(homeReads.filter(path => path.includes('/qualified/group') || path.includes('/credential-resources/'))).toEqual([]);
         expect(opened).toHaveLength(2);
 
+        // The same shared account picked directly, without the pool.
+        const direct = await start('owner', 'direct', { kind: 'team_credential_provider_model', agentTargetKey: fixture.agentTargetKey, ...borrowed });
+        await answered(4);
+
         shared = false;
-        expect(await reopen('fourth')).toMatchObject({ ok: false, errorCode: 'session_team_credential_binding_rejected' });
+        const refusal = { ok: false, errorCode: 'session_team_credential_binding_rejected', details: { reason: 'access_removed' } };
+        expect(await reopen('fourth')).toMatchObject(refusal);
+        expect(await reopen('direct again', direct.runId)).toMatchObject(refusal);
         const refused = await start('owner', 'fifth');
         await bridge.waitForTerminal(refused.runId);
         expect(bridge.getPublic(refused.runId)?.error).toMatchObject({ code: 'session_team_credential_binding_rejected',
           details: { reason: 'access_removed' } });
-        expect(brokerBodies.length + vendorKeys.length).toBe(3);
+        expect(brokerBodies.length + vendorKeys.length).toBe(4);
       } finally {
         await bridge.dispose();
         resetActiveAccountSettingsSnapshotForTests();

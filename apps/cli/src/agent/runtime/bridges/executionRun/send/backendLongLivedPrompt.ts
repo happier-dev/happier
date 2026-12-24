@@ -22,6 +22,7 @@ import {
 } from '@/agent/executionRuns/controllers/failureSignal';
 import type { FinishExecutionRun } from '../executionRunFinishRun';
 import { takeExecutionRunInput } from '../takeExecutionRunInput';
+import type { ExecutionRunEnsureFailureDetails } from '../ensureExecutionRun';
 import { resumeBackendControllerForResumableRun, type ExecutionRunResumeMaterializationHooks } from '../resumeBackendController';
 import { createRunSteerUnavailable, isAbortLikeError, normalizeExecutionRunSendDelivery, readExactInFlightRunInputRefusal, resolveInFlightDeliveryAction } from '../turnDelivery';
 import type { ExecutionRunHostRuntime } from '../executionRunHostRuntime';
@@ -106,7 +107,7 @@ export async function sendBackendLongLivedRun(args: Readonly<{
   readNativeOfferedModel?: ExecutionRunController['readNativeOfferedModel'];
   nativeModelRegistry?: ExecutionRunController['nativeModelRegistry'];
   authorizeProviderEffect?: () => Promise<{ ok: boolean; errorCode?: string; error?: string }>;
-  }>): Promise<{ ok: boolean; errorCode?: string; error?: string }
+  }>): Promise<{ ok: boolean; errorCode?: string; error?: string; details?: ExecutionRunEnsureFailureDetails }
     & Pick<NonNullable<ExecutionRunState['error']>, 'failureCause' | 'runtimeIssueV1'>> {
   const failureContext = { runId: args.runId,
     requestId: args.params.actionRequestId ?? args.params.actionRequestAttributionV1?.requestRef };

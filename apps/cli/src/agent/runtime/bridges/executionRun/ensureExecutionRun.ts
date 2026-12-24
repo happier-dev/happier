@@ -27,13 +27,17 @@ import { resolveExecutionRunLifecycle } from './resolveExecutionRunLifecycle';
 import { resolveExecutionRunResumeBackendOptions, type ExecutionRunResumeBackendOptions } from './resolveExecutionRunResumeBackendOptions';
 import { readExecutionRunErrorCode, readExecutionRunErrorMessage } from './errors';
 
+/** Why a stopped Run did not start again: the startup diagnostic, or the reason a failed Run's own error carries. */
+export type ExecutionRunEnsureFailureDetails = AgentStartupFailureDetails
+  | NonNullable<NonNullable<ExecutionRunState['error']>['details']>;
+
 export type ExecutionRunEnsureResult =
   | Readonly<{ ok: true; actionInvocation?: ExecutionRunState['actionInvocation'] }>
   | Readonly<{
       ok: false;
       errorCode: string;
       error: string;
-      details?: AgentStartupFailureDetails;
+      details?: ExecutionRunEnsureFailureDetails;
       resumeFailureKind: 'permanent' | 'indeterminate';
     }>;
 

@@ -9,6 +9,7 @@ import { FilesystemEffectFailureDetailsV1Schema } from '@happier-dev/protocol/ma
 import { readDeploymentArchiveRpcEffectV1 } from '@happier-dev/protocol/deployments/deploymentArchiveRpcV1';
 import { WorkflowTargetUnavailableReasonV1Schema } from '@happier-dev/protocol/workflows/workflowTargetUnavailableReasonV1';
 import { TargetedActionRpcRequestV1Schema, listActionSpecRpcRegistrations } from '@happier-dev/protocol/actions/actionRpcTransport';
+import { SessionTeamCredentialBindingMutationRejectionV1Schema } from '@happier-dev/protocol/teams/credentials/sessionBindingRejectionV1';
 import { readExecutionRunStartRunCreation, withExecutionRunStartFailureDetails } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { sanitizeSessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { readConnectedServiceUxDiagnosticFromError } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
@@ -155,6 +156,11 @@ export function unwrapActionResultForRpc(actionId: ActionId, result: ActionExecu
         if (runtimeIssueV1 || uxDiagnostic) {
             details = { ...runStartDetails, ...(runtimeIssueV1 ? { runtimeIssueV1 } : {}), ...(uxDiagnostic ? { uxDiagnostic } : {}) };
         }
+    }
+    if (actionId === 'execution.run.send' || actionId === 'execution.run.ensure') {
+        const refusal = SessionTeamCredentialBindingMutationRejectionV1Schema.safeParse({
+            code: result.errorCode, reason: readObjectValue(result.details, 'reason') });
+        if (refusal.success) details = { reason: refusal.data.reason };
     }
     if (result.errorCode === 'unsupported_action') {
         const scopeFailure = ActionCurrentSessionScopeFailureDetailsV1Schema.safeParse(result.details);

@@ -26,7 +26,7 @@ import type {
   ExecutionRunState,
 } from './executionRunTypes';
 import type { ExecutionRunUserTranscriptDirective } from '@happier-dev/protocol';
-import type { AgentStartupFailureDetails } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import type { ExecutionRunEnsureFailureDetails } from './ensureExecutionRun';
 import type { ExecutionRunParentSessionPermissionResponseTarget } from '@/agent/executionRuns/policy/executionRunPermissionInteractionPolicy';
 import type { RuntimePermissionResponseOutcome } from './executionRunHostRuntime';
 import type { ExecutionRunPermissionRequestStore } from './executionRunPermissionResponseTarget';
@@ -121,14 +121,14 @@ export interface ExecutionRunHostBridgeContract {
       /** Host-private exact-input interaction target; never an RPC field. */
       permissionRequestStore?: ExecutionRunPermissionRequestStore;
     }>,
-  ): Promise<{ ok: boolean; errorCode?: string; error?: string; failureCause?: ActionFailureCauseV1 }>;
+  ): Promise<{ ok: boolean; errorCode?: string; error?: string; details?: ExecutionRunEnsureFailureDetails; failureCause?: ActionFailureCauseV1 }>;
   ensure(
     runId: string,
     params: Readonly<{ actionInvocation?: ExecutionRunState['actionInvocation']; resume?: boolean; signal?: AbortSignal; causalPermissionAuthority?: SessionInputCausalPermissionAuthorityV1;
       /** State admitted for this call by the request scope reader. */
       admittedRun?: ExecutionRunState;
       projectLaunchContext?: import('@/agent/runtime/registry/engineRegistryTypes').ExecutionRunProjectLaunchContext; }>,
-  ): Promise<{ ok: boolean; actionInvocation?: ExecutionRunState['actionInvocation']; errorCode?: string; error?: string; details?: AgentStartupFailureDetails }>;
+  ): Promise<{ ok: boolean; actionInvocation?: ExecutionRunState['actionInvocation']; errorCode?: string; error?: string; details?: ExecutionRunEnsureFailureDetails }>;
   ensureOrStart(params: Readonly<{
     runId?: string | null;
     start?: ExecutionRunManagerStartParams;
@@ -137,7 +137,7 @@ export interface ExecutionRunHostBridgeContract {
   }>): Promise<
     | { ok: true; runId: string; created: false }
     | (ExecutionRunStartResult & { ok: true; created: true })
-    | { ok: false; errorCode?: string; error: string; details?: AgentStartupFailureDetails }
+    | { ok: false; errorCode?: string; error: string; details?: ExecutionRunEnsureFailureDetails }
   >;
   startTurnStream(
     runId: string,

@@ -193,7 +193,7 @@ export async function resumeBackendControllerForResumableRun(args: Readonly<{
     const projected = projectExecutionRunError(error, { runId: args.runId });
     const errorCode = missing ? 'execution_run_provider_state_missing' : projected.code;
     const message = projected.runtimeIssueV1 ? projected.message : readExecutionRunErrorMessage(error, 'Resume failed');
-    const details = readAgentStartupFailureDetails(error);
+    const details = readAgentStartupFailureDetails(error) ?? projected.details;
     // Only the exact retained occurrence may publish this definitive result.
     // Keep its provider identity for inspection; an unavailable handle never
     // authorizes substitution of a new provider thread.

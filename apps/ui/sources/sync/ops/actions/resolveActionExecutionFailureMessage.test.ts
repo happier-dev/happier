@@ -881,6 +881,13 @@ describe('Action failure presentation', () => {
             .toBe(t('workflows.problem.roleTargetUnavailable'));
     });
 
+    it('says why a stopped Run could not go on with a shared account, from the Team\'s own reason', () => {
+        const refused = (reason: string) => resolveActionExecutionFailureMessage({ ok: false, errorCode: 'session_team_credential_binding_rejected',
+            error: 'Team credential binding refused during Session creation', details: { reason } }, 'fallback');
+        expect(refused('access_removed')).toBe(t('session.startFailure.teamCredentialBinding.access_removed'));
+        expect(refused('team_visibility_required')).toBe(t('session.startFailure.teamCredentialBinding.runTeamVisibilityRequired'));
+    });
+
     it('says that a reply Happier could not read was unreadable, never the raw code', () => {
         // The exact-Home Session reader's typed cause reaches the person as the Action's own code.
         const failure = { ok: false, errorCode: 'invalid_response', error: 'invalid_response' };

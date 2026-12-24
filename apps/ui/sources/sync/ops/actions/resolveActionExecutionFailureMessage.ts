@@ -34,6 +34,7 @@ import { connectedServiceUxDiagnosticBodyKey } from '@/components/sessions/conne
 import { describeManagedAcquisitionRefusal } from './managedAcquisitionFailureCopy';
 import { discussionFailureLabel } from '@/components/discussions/discussionFailureLabel';
 import { getSessionInputFailureLabelKey } from '@/components/sessions/pending/pendingMessageVisualState';
+import { presentRunTeamCredentialRejection, readExecutionRunTeamCredentialRejection } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { readTransientAvailabilityFailure } from '@/utils/errors/transientAvailability';
 import { isFetchTransportFailure } from '@/sync/runtime/connectivity/transientConnectivityErrors';
 import { readSessionSpawnNewFailure, resolveSessionSpawnNewResultFailureMessage, type SessionSpawnFailureCodePlacement } from './sessionSpawnFailurePresentation';
@@ -314,6 +315,8 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
     if (moveStorage) return moveStorage;
     const stalePluginViewMessage = typeof code === 'string' ? resolvePluginSurfaceStaleReasonMessage(code) : null;
     if (stalePluginViewMessage) return stalePluginViewMessage;
+    const teamCredentialRefusal = readExecutionRunTeamCredentialRejection(code, asRecord(record.details)?.reason);
+    if (teamCredentialRefusal) return presentRunTeamCredentialRejection(teamCredentialRefusal.reason);
     const teamCreationRefusal = readTeamCreationPolicyRefusalV1(code, record.details);
     if (teamCreationRefusal) return teamsCreateRefusalText(teamCreationRefusal.reason === 'managed_only'
         ? { kind: 'administered', administratorNames: [] }

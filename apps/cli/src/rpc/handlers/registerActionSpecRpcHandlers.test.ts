@@ -204,6 +204,14 @@ describe('ActionSpec-derived RPC registrar', () => {
         });
     });
 
+    it.each(['execution.run.send', 'execution.run.ensure'] as const)('says why the shared account refused a stopped Run (%s)', actionId => {
+        const failure = ActionExecuteFailureSchema.parse({ ok: false, errorCode: 'session_team_credential_binding_rejected',
+            error: 'Team credential binding refused', details: { reason: 'access_removed', credential: 'private' } });
+        expect(module.unwrapActionResultForRpc(actionId, failure)).toEqual({ ok: false,
+            errorCode: 'session_team_credential_binding_rejected', error: 'Team credential binding refused', details: { reason: 'access_removed' } });
+        expect(module.unwrapActionResultForRpc(actionId, { ...failure, details: { reason: 'private reason' } })).not.toHaveProperty('details');
+    });
+
     it('keeps only the declared reachability facts at the Action RPC failure sink', () => {
         const busy = { ok: false as const, errorCode: 'effect_in_progress', error: 'effect_in_progress',
             effectAttempted: false, details: { actionOperationId: 'held-owner-compose' } };
