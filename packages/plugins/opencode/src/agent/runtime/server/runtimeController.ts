@@ -392,6 +392,8 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
   const resolveEffectivePromptModel = async (): Promise<OpenCodePromptModel | null> => {
     if (promptModel) return promptModel;
     if (params.providerModelId) return normalizeOpenCodePromptConfigUpdate({ modelId: params.providerModelId }).model;
+    // Without a pick, the model this Session runs; the configured default only before its first answer.
+    if (modelCatalog.currentModelId) return normalizeOpenCodePromptConfigUpdate({ modelId: modelCatalog.currentModelId }).model;
     const config = await client.globalConfigGet().catch(() => ({}));
     const configuredDefault = normalizeString(asRecord(config)?.model);
     if (!configuredDefault || configuredDefault === 'default') return null;

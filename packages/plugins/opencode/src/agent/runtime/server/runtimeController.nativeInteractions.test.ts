@@ -915,6 +915,24 @@ describe('OpenCode native interactions', () => {
     });
   });
 
+  it('compacts with the model a default-model Session runs when the server names no default', async () => {
+    const client = createClient();
+    // A V2 server has no route for its configured default.
+    vi.mocked(client.globalConfigGet).mockRejectedValue(new Error('unsupported'));
+    const runtime = await createRuntime({ client, askQuestions: vi.fn(), dialect: 'v2' });
+    await runtime.handleProviderEvent({ type: 'message.updated', properties: { info: {
+      id: 'assistant-1', role: 'assistant', sessionID: 'provider-session-1', providerID: 'anthropic', modelID: 'haiku',
+    } } });
+
+    await runtime.compactContext({ compactionId: 'compact-running-model', trigger: 'manual' });
+
+    expect(client.sessionSummarize).toHaveBeenCalledWith({
+      sessionId: 'provider-session-1',
+      model: { providerID: 'anthropic', modelID: 'haiku' },
+      auto: false,
+    });
+  });
+
   it('projects provider summary evidence as one automatic compaction lifecycle', async () => {
     const client = createClient();
     const runtime = await createRuntime({
