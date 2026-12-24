@@ -605,6 +605,97 @@ export type TriageStartPullRequestReviewResultV1 = ReturnType<
     typeof TriageStartPullRequestReviewResultV1Schema.parse
 >;
 
+// The large outcomes have named types, so declaration output refers to them instead of repeating the send result in each.
+const startEntrySessionOpenedMembers = {
+    v: defineProtocolLiteral(1),
+    type: defineProtocolLiteral('opened'),
+    linkTag: triageIdentifier.optional(),
+    sessionAddress: ActionSessionAddressV1Schema.optional(),
+    deliveryResult: SessionMessageSendResultV1ProtocolSchema.optional(),
+    sessionId: SessionIdSchema,
+    disposition: TriageEntrySessionDispositionV1Schema,
+    delivery: triageDeliveryOutcome,
+    review: TriageStartEntrySessionReviewContextV1Schema.optional(),
+    preparedReviewWorkspace: TriageStartEntrySessionPreparedReviewWorkspaceV1Schema.optional(),
+};
+type StartEntrySessionOpenedSchema = ReturnType<typeof defineProtocolObject<typeof startEntrySessionOpenedMembers, { readonly policy: 'closed' }>>;
+export interface TriageStartEntrySessionOpenedAuthoredV1 extends ProtocolSchemaInput<StartEntrySessionOpenedSchema> {}
+export interface TriageStartEntrySessionOpenedV1 extends ProtocolSchemaOutput<StartEntrySessionOpenedSchema> {}
+const startEntrySessionOpened: ProtocolComposableSchema<Readonly<TriageStartEntrySessionOpenedAuthoredV1>, Readonly<TriageStartEntrySessionOpenedV1>> =
+    defineProtocolObject(startEntrySessionOpenedMembers, { policy: 'closed' });
+
+const startEntrySessionLinkedMembers = {
+    v: defineProtocolLiteral(1),
+    /** Linked and delivered; the batch owner retained final navigation. */
+    type: defineProtocolLiteral('linked'),
+    linkTag: triageIdentifier.optional(),
+    sessionAddress: ActionSessionAddressV1Schema.optional(),
+    deliveryResult: SessionMessageSendResultV1ProtocolSchema.optional(),
+    sessionId: SessionIdSchema,
+    disposition: TriageEntrySessionDispositionV1Schema,
+    delivery: triageDeliveryOutcome,
+    finalOpen: TriageStartEntrySessionFinalOpenV1Schema,
+    review: TriageStartEntrySessionReviewContextV1Schema.optional(),
+    preparedReviewWorkspace: TriageStartEntrySessionPreparedReviewWorkspaceV1Schema.optional(),
+};
+type StartEntrySessionLinkedSchema = ReturnType<typeof defineProtocolObject<typeof startEntrySessionLinkedMembers, { readonly policy: 'closed' }>>;
+export interface TriageStartEntrySessionLinkedAuthoredV1 extends ProtocolSchemaInput<StartEntrySessionLinkedSchema> {}
+export interface TriageStartEntrySessionLinkedV1 extends ProtocolSchemaOutput<StartEntrySessionLinkedSchema> {}
+const startEntrySessionLinked: ProtocolComposableSchema<Readonly<TriageStartEntrySessionLinkedAuthoredV1>, Readonly<TriageStartEntrySessionLinkedV1>> =
+    defineProtocolObject(startEntrySessionLinkedMembers, { policy: 'closed' });
+
+const startEntrySessionLinkPendingMembers = {
+    v: defineProtocolLiteral(1),
+    /** The Session exists; the link did not commit. Retry links, then opens. */
+    type: defineProtocolLiteral('linkPending'),
+    failure: TriageNewSessionFailureV1Schema.optional(),
+    sessionAddress: ActionSessionAddressV1Schema.optional(),
+    deliveryResult: SessionMessageSendResultV1ProtocolSchema.optional(),
+    sessionId: SessionIdSchema,
+    disposition: TriageEntrySessionDispositionV1Schema,
+    delivery: triageDeliveryOutcome.optional(),
+    preparedReviewWorkspace: TriageStartEntrySessionPreparedReviewWorkspaceV1Schema.optional(),
+};
+type StartEntrySessionLinkPendingSchema = ReturnType<typeof defineProtocolObject<typeof startEntrySessionLinkPendingMembers, { readonly policy: 'closed' }>>;
+export interface TriageStartEntrySessionLinkPendingAuthoredV1 extends ProtocolSchemaInput<StartEntrySessionLinkPendingSchema> {}
+export interface TriageStartEntrySessionLinkPendingV1 extends ProtocolSchemaOutput<StartEntrySessionLinkPendingSchema> {}
+const startEntrySessionLinkPending: ProtocolComposableSchema<Readonly<TriageStartEntrySessionLinkPendingAuthoredV1>, Readonly<TriageStartEntrySessionLinkPendingV1>> =
+    defineProtocolObject(startEntrySessionLinkPendingMembers, { policy: 'closed' });
+
+const startEntrySessionOpenPendingMembers = {
+    v: defineProtocolLiteral(1),
+    /** Linked and delivered, but navigation failed. Retry re-opens. */
+    type: defineProtocolLiteral('openPending'),
+    linkTag: triageIdentifier.optional(),
+    failure: TriageNewSessionFailureV1Schema.optional(),
+    sessionAddress: ActionSessionAddressV1Schema.optional(),
+    deliveryResult: SessionMessageSendResultV1ProtocolSchema.optional(),
+    sessionId: SessionIdSchema,
+    disposition: TriageEntrySessionDispositionV1Schema,
+    delivery: triageDeliveryOutcome,
+    preparedReviewWorkspace: TriageStartEntrySessionPreparedReviewWorkspaceV1Schema.optional(),
+};
+type StartEntrySessionOpenPendingSchema = ReturnType<typeof defineProtocolObject<typeof startEntrySessionOpenPendingMembers, { readonly policy: 'closed' }>>;
+export interface TriageStartEntrySessionOpenPendingAuthoredV1 extends ProtocolSchemaInput<StartEntrySessionOpenPendingSchema> {}
+export interface TriageStartEntrySessionOpenPendingV1 extends ProtocolSchemaOutput<StartEntrySessionOpenPendingSchema> {}
+const startEntrySessionOpenPending: ProtocolComposableSchema<Readonly<TriageStartEntrySessionOpenPendingAuthoredV1>, Readonly<TriageStartEntrySessionOpenPendingV1>> =
+    defineProtocolObject(startEntrySessionOpenPendingMembers, { policy: 'closed' });
+
+const startEntrySessionCreationFailedMembers = {
+    v: defineProtocolLiteral(1),
+    type: defineProtocolLiteral('creationFailed'),
+    failureCode: defineProtocolString().optional(),
+    failureCause: ActionFailureCauseV1ProtocolSchema.optional(),
+    spawnFailure: defineProtocolJsonValue().optional(),
+    /** The creator committed the Session. Retry its launch with the admitted workspace and the same key. */
+    preparedReviewWorkspace: TriageStartEntrySessionPreparedReviewWorkspaceV1Schema.optional(),
+};
+type StartEntrySessionCreationFailedSchema = ReturnType<typeof defineProtocolObject<typeof startEntrySessionCreationFailedMembers, { readonly policy: 'closed' }>>;
+export interface TriageStartEntrySessionCreationFailedAuthoredV1 extends ProtocolSchemaInput<StartEntrySessionCreationFailedSchema> {}
+export interface TriageStartEntrySessionCreationFailedV1 extends ProtocolSchemaOutput<StartEntrySessionCreationFailedSchema> {}
+const startEntrySessionCreationFailed: ProtocolComposableSchema<Readonly<TriageStartEntrySessionCreationFailedAuthoredV1>, Readonly<TriageStartEntrySessionCreationFailedV1>> =
+    defineProtocolObject(startEntrySessionCreationFailedMembers, { policy: 'closed' });
+
 /**
  * The orchestrator's own phase-local verdict, carried out unchanged.
  *
@@ -625,57 +716,10 @@ export type TriageStartPullRequestReviewResultV1 = ReturnType<
  * success, having awaited the send and discarded its value.
  */
 const startEntrySessionResult = defineProtocolUnion([
-    defineProtocolObject({
-        v: defineProtocolLiteral(1),
-        type: defineProtocolLiteral('opened'),
-        linkTag: triageIdentifier.optional(),
-        sessionAddress: ActionSessionAddressV1Schema.optional(),
-        deliveryResult: SessionMessageSendResultV1ProtocolSchema.optional(),
-        sessionId: SessionIdSchema,
-        disposition: TriageEntrySessionDispositionV1Schema,
-        delivery: triageDeliveryOutcome,
-        review: TriageStartEntrySessionReviewContextV1Schema.optional(),
-        preparedReviewWorkspace: TriageStartEntrySessionPreparedReviewWorkspaceV1Schema.optional(),
-    }, { policy: 'closed' }),
-    defineProtocolObject({
-        v: defineProtocolLiteral(1),
-        /** Linked and delivered; the batch owner retained final navigation. */
-        type: defineProtocolLiteral('linked'),
-        linkTag: triageIdentifier.optional(),
-        sessionAddress: ActionSessionAddressV1Schema.optional(),
-        deliveryResult: SessionMessageSendResultV1ProtocolSchema.optional(),
-        sessionId: SessionIdSchema,
-        disposition: TriageEntrySessionDispositionV1Schema,
-        delivery: triageDeliveryOutcome,
-        finalOpen: TriageStartEntrySessionFinalOpenV1Schema,
-        review: TriageStartEntrySessionReviewContextV1Schema.optional(),
-        preparedReviewWorkspace: TriageStartEntrySessionPreparedReviewWorkspaceV1Schema.optional(),
-    }, { policy: 'closed' }),
-    defineProtocolObject({
-        v: defineProtocolLiteral(1),
-        /** The Session exists; the link did not commit. Retry links, then opens. */
-        type: defineProtocolLiteral('linkPending'),
-        failure: TriageNewSessionFailureV1Schema.optional(),
-        sessionAddress: ActionSessionAddressV1Schema.optional(),
-        deliveryResult: SessionMessageSendResultV1ProtocolSchema.optional(),
-        sessionId: SessionIdSchema,
-        disposition: TriageEntrySessionDispositionV1Schema,
-        delivery: triageDeliveryOutcome.optional(),
-        preparedReviewWorkspace: TriageStartEntrySessionPreparedReviewWorkspaceV1Schema.optional(),
-    }, { policy: 'closed' }),
-    defineProtocolObject({
-        v: defineProtocolLiteral(1),
-        /** Linked and delivered, but navigation failed. Retry re-opens. */
-        type: defineProtocolLiteral('openPending'),
-        linkTag: triageIdentifier.optional(),
-        failure: TriageNewSessionFailureV1Schema.optional(),
-        sessionAddress: ActionSessionAddressV1Schema.optional(),
-        deliveryResult: SessionMessageSendResultV1ProtocolSchema.optional(),
-        sessionId: SessionIdSchema,
-        disposition: TriageEntrySessionDispositionV1Schema,
-        delivery: triageDeliveryOutcome,
-        preparedReviewWorkspace: TriageStartEntrySessionPreparedReviewWorkspaceV1Schema.optional(),
-    }, { policy: 'closed' }),
+    startEntrySessionOpened,
+    startEntrySessionLinked,
+    startEntrySessionLinkPending,
+    startEntrySessionOpenPending,
     defineProtocolObject({
         v: defineProtocolLiteral(1),
         /** Retry the same request under the same creation key; nothing was linked. */
@@ -686,15 +730,7 @@ const startEntrySessionResult = defineProtocolUnion([
         ]),
         preparedReviewWorkspace: TriageStartEntrySessionPreparedReviewWorkspaceV1Schema.optional(),
     }, { policy: 'closed' }),
-    defineProtocolObject({
-        v: defineProtocolLiteral(1),
-        type: defineProtocolLiteral('creationFailed'),
-        failureCode: defineProtocolString().optional(),
-        failureCause: ActionFailureCauseV1ProtocolSchema.optional(),
-        spawnFailure: defineProtocolJsonValue().optional(),
-        /** The creator committed the Session. Retry its launch with the admitted workspace and the same key. */
-        preparedReviewWorkspace: TriageStartEntrySessionPreparedReviewWorkspaceV1Schema.optional(),
-    }, { policy: 'closed' }),
+    startEntrySessionCreationFailed,
     defineProtocolObject({
         v: defineProtocolLiteral(1),
         type: defineProtocolLiteral('workspacePreparationFailed'),
