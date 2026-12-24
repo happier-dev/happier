@@ -16,7 +16,7 @@ describe('Usage and visual Action approval parity', () => {
       'settings.set', 'widgets.item.add', 'widgets.item.remove', 'widgets.item.inputs.set',
       'widgets.area.layout.create', 'widgets.area.layout.rename', 'widgets.area.layout.delete',
       ...USAGE_COACH_ACTION_IDS,
-      'usage.sources.consent.set', 'usage.sources.stop', 'usage.sources.history.delete',
+      'usage.sources.history.delete',
       'connectedServices.subscription.price.set', 'widgets.definition.saveFromSession',
       'widgets.item.network.set',
     ] as const) {

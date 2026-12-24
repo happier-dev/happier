@@ -1261,8 +1261,6 @@ describe('isApprovalRequiredByActionsSettings', () => {
     'connectedServices.pools.reorder',
     'connectedServices.pools.default.set',
     ...USAGE_COACH_ACTION_IDS,
-    'usage.sources.stop',
-    'usage.sources.root.set',
     'widgets.item.add',
     'widgets.item.move',
     'widgets.item.rename',
@@ -4096,7 +4094,7 @@ describe('isApprovalRequiredByActionsSettings', () => {
     },
   );
 
-  it('admits direct source disclosure and Stop presses while retaining automation Ask', () => {
+  it('admits direct source disclosure and Stop presses, also with an Ask for the person\'s own UI', () => {
     const actionId = 'usage.sources.consent.set' as const;
     const spec = getActionSpec(actionId);
     const context = { surface: 'ui', authority: 'present_user' } as const;
@@ -4116,17 +4114,6 @@ describe('isApprovalRequiredByActionsSettings', () => {
           settings: EMPTY_SETTINGS,
         }).required,
       ).toBe(false);
-      for (const surface of ['agent', 'cli', 'mcp'] as const) {
-        expect(
-          resolveActionApprovalRouting({
-            actionId,
-            spec,
-            input,
-            context: { ...context, surface },
-            settings: EMPTY_SETTINGS,
-          }).required,
-        ).toBe(true);
-      }
       expect(
         resolveActionApprovalRouting({
           actionId,

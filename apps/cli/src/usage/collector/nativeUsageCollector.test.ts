@@ -340,6 +340,8 @@ describe('consented native accounting collector', () => {
         let historyDeletes = 0;
         let reads = 0;
         let notify: (() => void) | undefined;
+        const readRoots: (string | null)[] = [];
+        const watchedRoots = new Set<string | null>();
         const descriptor = (root: string) => ({ agent: { pluginId: 'fixture.agent', localId: 'agent' },
             source: { kind: 'fixture' }, sourceKey: root, root, supported: true });
         const collector = createNativeUsageCollector({ authority, storage,
@@ -353,10 +355,11 @@ describe('consented native accounting collector', () => {
             budgetRegistry: new ExecutionBudgetRegistry(),
             discoverSources: async () => [{ ...descriptor(discoveredRoot), sourceKey: directory }],
             resolveRoot: async () => descriptor(replacementRoot),
-            readAccounting: async () => { reads++; return { ok: true, value: { outcome: 'unchanged' } }; },
-            subscribeSource: async (_source, onChange) => {
+            readAccounting: async (source) => { reads++; readRoots.push(source.root); return { ok: true, value: { outcome: 'unchanged' } }; },
+            subscribeSource: async (source, onChange) => {
                 notify = () => onChange();
-                return { dispose() { notify = undefined; } };
+                watchedRoots.add(source.root);
+                return { dispose() { notify = undefined; watchedRoots.delete(source.root); } };
             },
             publishNativeBatch: async (batch) => {
                 expect(batch).toHaveLength(0);
@@ -414,12 +417,18 @@ describe('consented native accounting collector', () => {
             }
 
             const replacement = await collector.setRoot(source.sourceId, replacementRoot);
-            expect(replacement).toMatchObject({ consent: 'disabled', root: { path: replacementRoot } });
+            // The person allowed this source: its new folder is read without asking again, the old one no longer.
+            expect(replacement).toMatchObject({ consent: 'enabled', root: { path: replacementRoot } });
             expect((await durable.read()).sources).toMatchObject([
                 { sourceId: source.sourceId, consented: false },
-                { sourceId: replacement.sourceId, consented: false },
+                { sourceId: replacement.sourceId, consented: true },
             ]);
-            expect(notify).toBeUndefined();
+            await collector.flushPending();
+            expect(readRoots.at(-1)).toBe(replacementRoot);
+            expect([...watchedRoots]).toEqual([replacementRoot]);
+            // Naming the same folder again keeps it collecting.
+            await expect(collector.setRoot(replacement.sourceId, replacementRoot)).resolves.toMatchObject({ consent: 'enabled' });
+            expect([...watchedRoots]).toEqual([replacementRoot]);
         } finally { await collector.dispose(); await rm(directory, { recursive: true, force: true }); }
     });
 
@@ -2076,6 +2085,8 @@ describe('consented native accounting collector', () => {
             expect(coverageSent).toHaveLength(beforeReconnect + 2);
         } finally {
             await Promise.allSettled(notices);
+            // Stop tells the Home in the background and then saves; the folder goes only afterwards.
+            await collector.flushPending();
             await collector.dispose();
             await rm(directory, { recursive: true, force: true });
         }

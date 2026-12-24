@@ -43,7 +43,7 @@ function harness(rpc: Parameters<typeof createUsageSourceActionPort>[0]['rpc'], 
     const scope = lifetimeHarness();
     const settings = ActionsSettingsV1Schema.parse({ v: 1,
         ...(options.agentDisabled ? { actions: Object.fromEntries(USAGE_SOURCE_ACTION_IDS.map(id => [id, { disabledSurfaces: ['agent'] }])) } : {}),
-        ...(options.approve === false ? {} : {
+        ...(options.approve === false ? { actions: { 'usage.sources.consent.set': { approvalRequiredSurfaces: ['ui'] } } } : {
         approvalWaivedSurfaces: {
             'usage.sources.consent.set': ['ui'], 'usage.sources.stop': ['ui'],
             'usage.sources.root.set': ['ui'], 'usage.sources.history.delete': ['ui'],
@@ -326,7 +326,7 @@ describe('Usage Sources consent controller', () => {
         controller.dispose();
     });
 
-    it('honors ordinary dangerous Action approval rather than optimistically granting consent', async () => {
+    it('honors an Ask the person set rather than optimistically granting consent', async () => {
         let applied = false;
         const { controller } = harness(async request => {
             if (request.actionId === 'usage.sources.consent.set') { applied = true; return { source: { ...source, consent: 'enabled' } }; }

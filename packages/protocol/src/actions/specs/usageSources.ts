@@ -41,14 +41,13 @@ function projectDeletionReview(raw: unknown) {
     ...(dateRange?.startMs === undefined ? {} : { fromAtMs: dateRange.startMs }),
     ...(dateRange?.endMs === undefined ? {} : { untilAtMs: dateRange.endMs }) };
 }
-const collectionStops = ['stops', 'Stops until you allow it again', 'approvals.usageReview.collectionStops'] as const;
 const deletionReview = sourceReview([
   reviewLine('scope', 'Deletes', ['all', 'Everything collected from this source', 'approvals.usageReview.deletesAll'],
     ['dates', 'Only usage from these dates', 'approvals.usageReview.deletesDates']),
   { path: 'fromAtMs', title: 'From', widget: 'number' },
   { path: 'untilAtMs', title: 'Until', widget: 'number' },
   reviewLine('keeps', 'Keeps', ['happier_sessions', "Usage from Happier sessions isn't affected.", 'usage.board.sources.deleteKeeps']),
-  reviewLine('collection', 'Collection', collectionStops),
+  reviewLine('collection', 'Collection', ['stops', 'Stops until you allow it again', 'approvals.usageReview.collectionStops']),
 ], { inputSchema: deletionReviewSchema, projectInput: projectDeletionReview });
 
 const target = inputs[USAGE_SOURCE_STOP_ACTION_ID];
@@ -90,9 +89,7 @@ function projectFolderChange(raw: unknown) {
 const folderReview = sourceReview([
   reviewLine('folder', 'Folder', ['named', 'A folder named in the request. Its path isn’t kept here, so check it with whoever asked.', 'approvals.usageReview.folderNamed'],
     ['default', 'Default folder', 'usage.board.sources.defaultFolder']),
-  reviewLine('collection', 'Collection', collectionStops),
-], { inputSchema: lazyZodSchema(() => z.strictObject({ ...folderObservationSchema.shape, collection: z._default(z.literal('stops'), 'stops') })),
-  projectInput: projectFolderChange });
+], { inputSchema: folderObservationSchema, projectInput: projectFolderChange });
 const reviews: Partial<Record<UsageSourceActionId, SourceReview>> = {
   [USAGE_SOURCE_HISTORY_DELETE_ACTION_ID]: deletionReview,
   [USAGE_SOURCE_CONSENT_SET_ACTION_ID]: collectionReview(raw => inputs[USAGE_SOURCE_CONSENT_SET_ACTION_ID].parse(raw).enabled),
@@ -107,7 +104,8 @@ function spec<K extends UsageSourceActionId>(id: K, title: string, summary: stri
     ...(id === USAGE_SOURCE_HISTORY_DELETE_ACTION_ID ? { irreversible: true as const } : {}),
     ...(reviews[id] ? { approvalPresentation: reviews[id] } : {}),
     returnsContent: 'none',
-    safety: read || dismiss ? 'safe' : 'danger', sideEffectClass: read ? 'read' : 'write', changesAccount: !read,
+    // Collection holds numbers only and can be allowed, stopped or moved again at any time. Deleting can't be undone.
+    safety: id === USAGE_SOURCE_HISTORY_DELETE_ACTION_ID ? 'danger' : 'safe', sideEffectClass: read ? 'read' : 'write', changesAccount: !read,
     ...(id === USAGE_SOURCE_STOP_ACTION_ID || id === USAGE_SOURCE_ROOT_SET_ACTION_ID
       ? { approvalPolicy: { uiConfirmation: 'direct' as const } } : {}),
     ...(id === USAGE_SOURCE_CONSENT_SET_ACTION_ID ? { approvalPolicy: {
@@ -158,7 +156,7 @@ function createUsageSourceActionSpecs() {
   spec(USAGE_SOURCE_STOP_ACTION_ID, 'Stop collecting usage',
     'Stop collecting usage from a source. What was already collected stays.', 'Stop future usage collection from this source and keep the usage already collected.'),
   spec(USAGE_SOURCE_ROOT_SET_ACTION_ID, 'Set usage source folder',
-    'Tell Happier which folder on the machine holds a source\'s usage records.', 'Choose the folder where Happier looks for this Machine’s usage records.'),
+    'Tell Happier which folder on the machine holds a source\'s usage records. If collection from the source is allowed, it continues from the new folder and stops for the old one.', 'Choose the folder where Happier looks for this Machine’s usage records. Collection continues if you allowed it.'),
   spec(USAGE_SOURCE_HISTORY_DELETE_ACTION_ID, 'Delete collected usage',
     'Permanently delete the usage Happier collected from a source.', 'Permanently delete the selected usage records from this source and stop collecting until you opt in again.'),
 ] as const;

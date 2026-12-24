@@ -578,7 +578,7 @@ describe('native usage daemon lifetime', () => {
             const defaultOverride = await runtime.owner.service.setRoot(override.sourceId, directory);
             expect(defaultOverride.root.kind).toBe('override');
             const restored = await runtime.owner.service.setRoot(defaultOverride.sourceId, null);
-            expect(restored).toMatchObject({ consent: 'disabled', root: { kind: 'default', path: directory } });
+            expect(restored).toMatchObject({ consent: 'enabled', root: { kind: 'default', path: directory } });
         } finally {
             await runtime?.dispose(); await observation.dispose(); await admitted.dispose();
             profile.mockRestore(); features.mockRestore(); post.mockRestore(); vi.unstubAllEnvs();

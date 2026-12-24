@@ -987,23 +987,26 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
                 const descriptor = projectCaptureSourceDescriptor(await input.resolveRoot(old, root));
                 checkSignal(signal);
                 const replacementId = sourceRootKey(descriptor);
+                const alreadyAllowed = sources.some(source => source.sourceId === replacementId && source.consented);
                 await commit(next => {
                     const prior = next.find(source => source.sourceId === sourceId)!;
-                    const wasConsented = prior.consented;
+                    // The person allowed the source, not one folder: its new folder takes that over, and only it is read.
+                    const consented = prior.consented || alreadyAllowed;
+                    const priorChanged = prior.consented && replacementId !== sourceId;
                     prior.consented = false;
                     const current = next.find(source => source.sourceId === replacementId);
                     if (!current) {
-                        next.push({ ...descriptor, sourceId: replacementId, consented: false, pendingCount: 0 });
+                        next.push({ ...descriptor, sourceId: replacementId, consented, pendingCount: 0 });
                         return true;
                     }
                     const before = projectCaptureSourceDescriptor(current);
-                    const changedConsent = wasConsented || current.consented;
                     applyCaptureSourceDescriptor(current, descriptor, true);
-                    current.consented = false;
-                    return changedConsent || !isDeepStrictEqual(before, projectCaptureSourceDescriptor(current));
+                    current.consented = consented;
+                    return priorChanged || !isDeepStrictEqual(before, projectCaptureSourceDescriptor(current));
                 }, replacementId === sourceId ? [sourceId] : [sourceId, replacementId]);
                 // Disabled roots have no capture task to publish their settled metadata.
                 if (!isDeepStrictEqual(previous, sources.map(view))) input.onSourceChanged?.();
+                await activate(replacementId, !alreadyAllowed);
                 void queueStops();
                 return view(requireSource(replacementId));
             });

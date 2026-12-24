@@ -77,6 +77,8 @@ describe('Usage source Action admission', () => {
         return { ok: true };
       },
       isApprovalExecutionOriginCurrent: async () => true,
+      readActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1, actions: {
+        'usage.sources.consent.set': { approvalRequiredSurfaces: ['cli'] } } }),
       usageSourceAction: createUsageSourceActionPort({ serverId: 'home', assertCurrent() {},
         rpc: async request => { effects.push(request.input); return { source }; } }),
     });
@@ -104,7 +106,7 @@ describe('Usage source Action admission', () => {
     expect(ApprovalRequestV2Schema.parse(stored)).toMatchObject({ status: 'executed', execution: { ok: true, result: {} } });
   });
 
-  it('admits metadata reads and keeps consent, root edits and scoped deletion behind ordinary approval', () => {
+  it('lets an Agent allow, stop and move collection, and asks before collected usage is deleted', () => {
     for (const id of ['usage.sources.discover', 'usage.sources.get', 'usage.sources.dismiss']) {
       expect(ActionIdSchema.safeParse(id).success, id).toBe(true);
       expect(getActionSpec(ActionIdSchema.parse(id)).safety).toBe('safe');
@@ -112,8 +114,15 @@ describe('Usage source Action admission', () => {
     for (const id of ['usage.sources.consent.set', 'usage.sources.stop', 'usage.sources.root.set', 'usage.sources.history.delete']) {
       expect(ActionIdSchema.safeParse(id).success, id).toBe(true);
       const actionId = ActionIdSchema.parse(id);
-      expect(resolveActionApprovalRouting({ actionId, spec: getActionSpec(actionId),
-        context: { surface: 'agent', authority: 'account_automation' } }).required).toBe(true);
+      for (const surface of ['agent', 'mcp', 'cli'] as const) {
+        const context = { surface, authority: 'account_automation' as const };
+        // Only deletion can't be undone. An Ask the person set still holds for the others.
+        expect(resolveActionApprovalRouting({ actionId, spec: getActionSpec(actionId), context }).required, id)
+          .toBe(id === 'usage.sources.history.delete');
+        expect(resolveActionApprovalRouting({ actionId, spec: getActionSpec(actionId), context,
+          settings: ActionsSettingsV1Schema.parse({ v: 1, actions: { [actionId]: { approvalRequiredSurfaces: [surface] } } }) }).required, id)
+          .toBe(true);
+      }
       // Private input retains its invocation; live results stay with the original
       // person. Durable automated requests defer the result to the deciding person.
       expect(resolveActionApprovalRouting({ actionId, spec: getActionSpec(actionId), requiredByPolicy: true,
@@ -203,14 +212,13 @@ describe('Usage source Action admission', () => {
       expect(describeApprovalRequestFields(open).rows).toContainEqual(expect.objectContaining({
         path: 'sourceId', value: 'old-root', reference: { kind: 'usageSource', id: 'old-root', machineId: 'machine' },
       }));
-      // The stored request says a folder was named and what changing it does; the path stays with the live invocation.
+      // The stored request says a folder was named; the path stays with the live invocation.
       for (const request of [open, persisted.at(-1)!]) {
         const described = describeApprovalRequestFields(request);
         expect(described.unrepresentable).toBeNull();
         expect(described.rows.flatMap(row => row.kind === 'value' && !row.technical ? [[row.path, row.value]] : [])).toEqual([
           ['sourceId', 'old-root'], ['machineId', 'machine'],
           ['folder', 'A folder named in the request. Its path isn’t kept here, so check it with whoever asked.'],
-          ['collection', 'Stops until you allow it again'],
         ]);
       }
       expect(projectApprovalRequestForPublicRead(open)).toMatchObject({

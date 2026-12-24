@@ -5265,9 +5265,11 @@ matches Agent contribution identities without guessing from local ids.
 Its descriptor and Sources-only preset require only that inventory projection,
 not a complete accounting query. Consent, Stop, root
 changes and native-history deletion execute at the Machine's captured Account
-custodian through the canonical Action approval owner. Consent, root changes
-and deletion retain dangerous-Action approval (Ask first by default); a caller's
-`confirmed` flag cannot grant it. After the Machine confirms an eligible found
+custodian through the canonical Action approval owner. Consent, Stop and root
+changes are safe writes: they hold numbers only and can be undone, so an Agent
+the person runs does them without asking unless the person set an Ask. Deletion
+keeps dangerous-Action approval (Ask first by default); a caller's `confirmed`
+flag cannot grant it. After the Machine confirms an eligible found
 source, dismissal records the opaque source ID in Account KV for that Machine.
 The UI, CLI and Agent dispatch the Action to that Account owner. Discovery and
 inventory separate dismissed sources from the normal picker. Agent and MCP
@@ -5301,8 +5303,9 @@ candidates only after capture consent or an explicit browse interaction. Explici
 browsing/linking never enables capture; root, consent and Account changes retire
 the applicable browse intent and late candidate/link results. Stop and history deletion follow their
 consent/history authority even when the source's reader or ingest is unsupported.
-Discovered and stopped rows can change their root through the existing root Action;
-the resulting root still requires fresh capture consent.
+A row can change its root through the existing root Action. If the source was
+allowed, its new root takes the consent over and is read at once, and the old root
+stops. A source that wasn't allowed stays off.
 
 The collector emits a content-free `usage-sources-invalidated` wake through the
 admitted Machine socket when an explicit import starts, when its acknowledged
