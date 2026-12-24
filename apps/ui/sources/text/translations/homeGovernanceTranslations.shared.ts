@@ -1579,7 +1579,7 @@ export const en = {
         errorWideningUnconfirmed: 'This change lets more people in, so it needs your confirmation. Nothing was changed.',
         withdrawal: {
             staysOn: ({ method }: { method: string }) => `${method} stays on`,
-            onlyWayIn: 'At least one person can only sign in this way. Ask people to add another sign-in method first.',
+            onlyWayIn: 'Without it, someone would have no way to sign in. Add another sign-in method first.',
             teamRequires: 'A Team requires certificate sign-in. Keep a working certificate route for its members.',
             certificateStops: 'Saving stops new sign-ins with a certificate. The setup is kept.',
         },

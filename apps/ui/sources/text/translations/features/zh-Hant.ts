@@ -10273,7 +10273,7 @@ const zhHant: typeof en = {
         errorWideningUnconfirmed: '此變更會讓更多人進入，需要你確認。未做任何變更。',
         withdrawal: {
             staysOn: ({ method }: { method: string }) => `${method} 仍保持開啟`,
-            onlyWayIn: '至少有一個人只能透過這種方式登入。請先讓大家新增另一種登入方式。',
+            onlyWayIn: '沒有它，就會有人無法登入。請先新增另一種登入方式。',
             teamRequires: '有團隊要求使用憑證登入。請確保其成員仍能以憑證登入。',
             certificateStops: '儲存後將停止新的憑證登入。設定會保留。',
         },

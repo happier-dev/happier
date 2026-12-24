@@ -10384,7 +10384,7 @@ const pl: typeof en = {
         errorWideningUnconfirmed: 'Ta zmiana wpuszcza więcej osób i wymaga twojego potwierdzenia. Nic nie zostało zmienione.',
         withdrawal: {
             staysOn: ({ method }: { method: string }) => `${method} pozostaje włączone`,
-            onlyWayIn: 'Co najmniej jedna osoba może się zalogować tylko w ten sposób. Poproś ludzi, aby najpierw dodali inną metodę logowania.',
+            onlyWayIn: 'Bez tego ktoś nie miałby jak się zalogować. Najpierw dodaj inną metodę logowania.',
             teamRequires: 'Zespół wymaga logowania certyfikatem. Zachowaj tę możliwość dla jego członków.',
             certificateStops: 'Zapisanie zatrzyma nowe logowania certyfikatem. Konfiguracja zostaje.',
         },

@@ -10251,7 +10251,7 @@ const es: typeof en = {
         errorWideningUnconfirmed: 'Este cambio deja entrar a más personas y necesita tu confirmación. No se cambió nada.',
         withdrawal: {
             staysOn: ({ method }: { method: string }) => `${method} sigue activado`,
-            onlyWayIn: 'Al menos una persona solo puede iniciar sesión así. Pide a la gente que añada antes otro método de inicio de sesión.',
+            onlyWayIn: 'Sin él, alguien se quedaría sin forma de iniciar sesión. Añade antes otro método de inicio de sesión.',
             teamRequires: 'Un equipo requiere iniciar sesión con certificado. Mantén esta vía disponible para sus miembros.',
             certificateStops: 'Al guardar, se detienen los nuevos inicios de sesión con certificado. La configuración se conserva.',
         },

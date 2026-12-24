@@ -10365,7 +10365,7 @@ const de: typeof en = {
         errorWideningUnconfirmed: 'Diese Änderung lässt mehr Personen herein und braucht deine Bestätigung. Es wurde nichts geändert.',
         withdrawal: {
             staysOn: ({ method }: { method: string }) => `${method} bleibt an`,
-            onlyWayIn: 'Mindestens eine Person kann sich nur so anmelden. Bitte die Leute, zuerst eine weitere Anmeldemethode hinzuzufügen.',
+            onlyWayIn: 'Ohne sie könnte sich jemand gar nicht mehr anmelden. Füge zuerst eine weitere Anmeldemethode hinzu.',
             teamRequires: 'Ein Team verlangt die Anmeldung mit Zertifikat. Erhalte diesen Anmeldeweg für seine Mitglieder.',
             certificateStops: 'Nach dem Speichern enden neue Anmeldungen mit Zertifikat. Die Einrichtung bleibt.',
         },

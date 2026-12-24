@@ -10253,7 +10253,7 @@ const zhHans: typeof en = {
         errorWideningUnconfirmed: '此更改会让更多人进入，需要你确认。未做任何更改。',
         withdrawal: {
             staysOn: ({ method }: { method: string }) => `${method} 仍保持开启`,
-            onlyWayIn: '至少有一个人只能通过这种方式登录。请先让大家添加另一种登录方式。',
+            onlyWayIn: '没有它，就会有人无法登录。请先添加另一种登录方式。',
             teamRequires: '有团队要求使用证书登录。请确保其成员仍能通过证书登录。',
             certificateStops: '保存后将停止新的证书登录。设置会保留。',
         },

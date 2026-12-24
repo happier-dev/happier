@@ -10356,7 +10356,7 @@ const ca: typeof en = {
         errorWideningUnconfirmed: 'Aquest canvi deixa entrar més persones i necessita la teva confirmació. No s’ha canviat res.',
         withdrawal: {
             staysOn: ({ method }: { method: string }) => `${method} continua activat`,
-            onlyWayIn: 'Almenys una persona només pot iniciar la sessió així. Demana a la gent que primer hi afegeixi un altre mètode d’inici de sessió.',
+            onlyWayIn: 'Sense això, algú es quedaria sense cap manera d’iniciar la sessió. Primer afegeix un altre mètode d’inici de sessió.',
             teamRequires: 'Un equip requereix l’inici de sessió amb certificat. Mantén aquesta via disponible per als seus membres.',
             certificateStops: 'En desar, s’aturen els nous inicis de sessió amb certificat. La configuració es conserva.',
         },

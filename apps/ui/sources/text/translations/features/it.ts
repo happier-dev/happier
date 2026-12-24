@@ -10364,7 +10364,7 @@ const it: typeof en = {
         errorWideningUnconfirmed: 'Questa modifica fa entrare più persone e richiede la tua conferma. Non è stato cambiato nulla.',
         withdrawal: {
             staysOn: ({ method }: { method: string }) => `${method} resta attivo`,
-            onlyWayIn: 'Almeno una persona può accedere solo in questo modo. Chiedi prima alle persone di aggiungere un altro metodo di accesso.',
+            onlyWayIn: 'Senza, qualcuno non avrebbe più modo di accedere. Aggiungi prima un altro metodo di accesso.',
             teamRequires: 'Un team richiede l’accesso tramite certificato. Mantieni disponibile questo metodo per i suoi membri.',
             certificateStops: 'Il salvataggio interrompe i nuovi accessi con certificato. La configurazione resta.',
         },
