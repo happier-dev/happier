@@ -2,7 +2,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { Duplex } from 'node:stream';
+import { Duplex, Transform } from 'node:stream';
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
@@ -31,6 +31,8 @@ describe.skipIf(process.platform === 'win32' || !holderExecutable)('workspace co
     let agent: SessionHolderChild;
     let client: SessionHolderChild | undefined;
     let channels: ChildProcess[];
+    /** The connection to this socket breaks inside the next message it carries. */
+    let cutNextMessageOf: string | null;
 
     const startAgent = async () => {
         agent = spawnSessionHolderChild({ executablePath: holderExecutable!, socketPath, command: 'sleep', args: ['600'], cwd: directory, target });
@@ -41,6 +43,7 @@ describe.skipIf(process.platform === 'win32' || !holderExecutable)('workspace co
         directory = await mkdtemp(join(tmpdir(), 'holder-ops-'));
         socketPath = join(directory, 'h.sock');
         channels = [];
+        cutNextMessageOf = null;
         target = {
             id: 'local-test-target', holderPath: holderExecutable!, socketDirectory: directory,
             exec: command => new Promise((resolve, reject) => {
@@ -53,7 +56,16 @@ describe.skipIf(process.platform === 'win32' || !holderExecutable)('workspace co
             openChannel: argv => {
                 const child = spawn(argv[0]!, argv.slice(1), { stdio: ['pipe', 'pipe', 'ignore'] });
                 if (argv.includes(`${socketPath}.ops`)) channels.push(child);
-                const channel = Duplex.from({ readable: child.stdout!, writable: child.stdin! });
+                const received = child.stdout!.pipe(new Transform({
+                    transform(bytes: Buffer, _encoding, done) {
+                        if (cutNextMessageOf === null || !argv.includes(cutNextMessageOf)) { done(null, bytes); return; }
+                        cutNextMessageOf = null;
+                        child.stdout!.unpipe(this);
+                        done(null, bytes.subarray(0, -2));
+                        child.kill('SIGKILL');
+                    },
+                }));
+                const channel = Duplex.from({ readable: received, writable: child.stdin! });
                 child.once('close', () => channel.destroy());
                 return channel;
             },
@@ -88,4 +100,29 @@ describe.skipIf(process.platform === 'win32' || !holderExecutable)('workspace co
         channels[0]!.kill('SIGKILL');
         await expect(ended).rejects.toMatchObject({ code: 'agent_cli_target_unavailable' });
     }, 15_000);
+
+    it('answers after a connection that broke inside a message', async () => {
+        cutNextMessageOf = `${socketPath}.ops`;
+        await expect(run(client!, ['/bin/echo', 'cut'])).rejects.toMatchObject({ code: expect.any(String) });
+        expect(await run(client!, ['/bin/echo', 'second'])).toBe('second\n');
+    }, 15_000);
+
+    it('keeps every line of an Agent whose connection broke inside a message', async () => {
+        const agentSocket = join(directory, 'a.sock');
+        const cat = spawnSessionHolderChild({ executablePath: holderExecutable!, socketPath: agentSocket, command: 'cat', args: [], cwd: directory, target });
+        await new Promise<void>((resolve, reject) => { cat.once('spawn', () => resolve()); cat.once('error', reject); });
+        let output = '';
+        cat.stdout.on('data', (bytes: Buffer) => { output += bytes.toString(); });
+        try {
+            cat.stdin.write('one\n');
+            await expect.poll(() => output).toBe('one\n');
+            cutNextMessageOf = agentSocket;
+            cat.stdin.write('two\n');
+            await expect.poll(() => output, { timeout: 5_000 }).toBe('one\ntwo\n');
+            cat.stdin.write('three\n');
+            await expect.poll(() => output, { timeout: 5_000 }).toBe('one\ntwo\nthree\n');
+        } finally {
+            await cat.terminateGroup({ graceMs: 100 });
+        }
+    }, 20_000);
 });

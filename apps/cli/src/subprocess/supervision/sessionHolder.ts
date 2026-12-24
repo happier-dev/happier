@@ -755,7 +755,7 @@ export class SessionHolderChild extends HolderProcess {
     private reattaching = false;
     /** The current attachment received the holder's hello (it was live). */
     private attachmentLive = false;
-    private readonly frameBuffer = new HolderFrameBuffer();
+    private frameBuffer = new HolderFrameBuffer();
     private exitSeen = false;
     private closed = false;
     private finiteWorkspaceChannel = false;
@@ -1015,6 +1015,8 @@ export class SessionHolderChild extends HolderProcess {
         attachedHolderClients.add(this);
         this.attachedOnce = true;
         this.attachmentLive = false;
+        // The former connection may have broken inside a message. The holder sends everything unacknowledged again.
+        this.frameBuffer = new HolderFrameBuffer();
         for (const [kind, payload, callback] of this.pendingFrames.splice(0)) this.sendFrame(kind, payload, callback);
         this.onHello = onHello;
         this.pauseAfterHello = pauseAfterHello;
