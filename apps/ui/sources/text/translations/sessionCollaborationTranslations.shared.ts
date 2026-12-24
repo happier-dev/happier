@@ -41,7 +41,7 @@ participants: { title: "Participants", loading: "Checking who’s here…", more
         titlePlaceholder: 'Discussion title', messagePlaceholder: 'Write to everyone here…',
         active: 'Active', activeDisclosure: 'Show active Discussions', archived: 'Archived', archivedDisclosure: 'Show archived Discussions',
         emptyActive: 'No active Discussions yet.', emptyArchived: 'No archived Discussions.',
-        loading: 'Loading Discussions…', loadError: 'Discussions could not be loaded.', retry: 'Try again', checking: 'Checking for updates…', deliveryUnknown: 'Delivery unknown — check before retrying.',
+        loading: 'Loading Discussions…', loadError: 'Discussions could not be loaded.', retry: 'Try again', checking: 'Checking for updates…', deliveryUnknown: 'Not confirmed yet. It’s safe to try again.',
         locked: 'You can read this Discussion, but you cannot post to it.', offline: 'You’re offline. Reconnect to continue.', unavailable: 'This Discussion is unavailable.',
         listUnavailable: 'Discussions aren’t available.',
         featureUnavailable: 'Discussions are not enabled on this Home.',
