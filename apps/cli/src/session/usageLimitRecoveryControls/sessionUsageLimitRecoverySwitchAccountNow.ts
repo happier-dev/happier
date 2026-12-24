@@ -1,5 +1,6 @@
 import { normalizeConnectedServiceLimitCategoryV1 } from '@happier-dev/protocol/connect/connected-service-limit-category';
 import { normalizeConnectedServiceUxDiagnosticV1 } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
+import { buildUsageLimitIssueFingerprint } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 import type { ConnectedServiceUxDiagnosticV1, SessionUsageLimitRecoveryOperationResultV1, SessionRuntimeIssueV1 } from '@happier-dev/protocol';
 
 import { reportConnectedServiceRuntimeAuthFailureToDaemon } from '@/daemon/connectedServices/runtimeAuth/reportConnectedServiceRuntimeAuthFailureToDaemon';
@@ -120,6 +121,7 @@ function buildRuntimeAuthClassificationFromUsageLimitIssue(
     limitCategory: normalizeUsageLimitCategoryForRuntimeRecovery(usageLimit.limitCategory),
     rateLimits: null,
     source: 'provider_runtime_marker',
+    runtimeIssueFingerprint: buildUsageLimitIssueFingerprint(issue),
   };
 }
 

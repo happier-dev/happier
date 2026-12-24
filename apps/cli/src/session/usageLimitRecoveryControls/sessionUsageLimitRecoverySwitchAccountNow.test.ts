@@ -1,11 +1,14 @@
 import { describe, expect, it, vi } from 'vitest';
 import { SessionRuntimeIssueV1Schema, type SessionRuntimeIssueV1 } from '@happier-dev/protocol';
+import { isSessionUsageLimitRecoveryForIssue } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 
 import type { RawSessionRecord } from '@/session/transport/http/sessionsHttp';
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 
 import { routeSessionUsageLimitRecoverySwitchAccountNow } from './sessionUsageLimitRecoverySwitchAccountNow';
 import { handleConnectedServiceRuntimeAuthFailureForSession } from '@/daemon/connectedServices/runtimeAuth/handleConnectedServiceRuntimeAuthFailureForSession';
+import { RuntimeAuthRecoveryScheduler } from '@/daemon/connectedServices/runtimeAuth/RuntimeAuthRecoveryScheduler';
+import { buildRuntimeAuthUsageLimitRecoveryProjection } from '@/daemon/connectedServices/runtimeAuth/projection/connectedServiceRuntimeAuthRecoveryUsageLimitMetadata';
 import { sanitizeConnectedServiceRuntimeFailureClassification } from '@/daemon/connectedServices/runtimeAuth/sanitizeConnectedServiceRuntimeFailureClassification';
 import { resolveRuntimeAuthFailureSourceProfile } from '@/daemon/connectedServices/runtimeAuth/resolveRuntimeAuthFailureSourceProfile';
 import { ConnectedServiceAuthGroupSwitchCoordinator, InMemoryConnectedServiceAuthGroupSwitchLeaseRegistry,
@@ -140,6 +143,32 @@ describe('routeSessionUsageLimitRecoverySwitchAccountNow', () => {
       }),
       resumePromptMode: 'custom',
     });
+  });
+
+  it('keeps waiting for the limit on the page when every account of the pool is used up', async () => {
+    const issue = createUsageLimitIssue();
+    const unavailable = { status: 'no_eligible_member', groupExhausted: true } as const;
+    const scheduler = new RuntimeAuthRecoveryScheduler({ nowMs: () => 1_500, recover: async () => unavailable });
+    try {
+      await routeSessionUsageLimitRecoverySwitchAccountNow({
+        sessionId: 'session-1',
+        rawSession: createRawSession(issue),
+        notifyRuntimeAuthFailure: async ({ sessionId, classification }) => {
+          const failure = sanitizeConnectedServiceRuntimeFailureClassification(classification)!;
+          const intake = await scheduler.beginClassifiedFailure({ reportId: 'runtime-auth-report:button', sessionId, classification: failure });
+          if (intake.status !== 'scheduled') throw new Error('Expected admitted recovery');
+          await scheduler.settleResultByKey({ ...failure, sessionId, classificationFailureKind: failure.kind,
+            expectedAttemptId: intake.attemptId, classificationResetsAtMs: failure.resetsAtMs, result: unavailable });
+          return { ok: true, result: unavailable };
+        },
+      });
+      const wait = buildRuntimeAuthUsageLimitRecoveryProjection(scheduler.read('session-1')!);
+      expect(wait).toMatchObject({ status: 'waiting', nextCheckAtMs: 10_000 });
+      // The page shows a wait only for the limit it belongs to.
+      expect(isSessionUsageLimitRecoveryForIssue(issue, wait!)).toBe(true);
+    } finally {
+      scheduler.dispose();
+    }
   });
 
   it('maps no eligible group member to exhausted', async () => {
