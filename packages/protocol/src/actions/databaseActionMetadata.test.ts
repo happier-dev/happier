@@ -2,8 +2,8 @@ import { describe, expect, it } from 'vitest';
 
 import {
   DATABASE_ACTION_IDS_V1, DATABASE_CAPTURE_CONFIGURE_ACTION_ID_V1, DATABASE_DESCRIBE_ACTION_ID_V1,
-  DATABASE_EDITS_APPLY_ACTION_ID_V1, DATABASE_STATEMENT_RUN_ACTION_ID_V1, DATABASE_STATS_ENABLE_ACTION_ID_V1,
-  DATABASE_TARGETS_CONNECT_ACTION_ID_V1, TELEMETRY_EXCEPTION_ISSUES_REFRESH_ACTION_ID_V1,
+  DATABASE_EDITS_APPLY_ACTION_ID_V1, DATABASE_STATEMENT_EXPLAIN_ACTION_ID_V1, DATABASE_STATEMENT_RUN_ACTION_ID_V1, DATABASE_STATS_ENABLE_ACTION_ID_V1,
+  DATABASE_TARGETS_CONNECT_ACTION_ID_V1, TELEMETRY_EXCEPTION_ISSUES_REFRESH_ACTION_ID_V1, TELEMETRY_FUNNEL_SET_ACTION_ID_V1,
 } from './actionIdsDatabaseV1.js';
 import { describeApprovalRequestFields } from './actionApprovalPresentation.js';
 import { databaseActionMetadata, readDatabaseActionMachineAdmissionV1 } from './databaseActionMetadata.js';
@@ -62,6 +62,20 @@ describe('the question before a database change', () => {
   });
 });
 
+it.each([
+  ['Run in Write mode', DATABASE_STATEMENT_RUN_ACTION_ID_V1, { mode: 'write' }],
+  ['Analyze in Write mode', DATABASE_STATEMENT_EXPLAIN_ACTION_ID_V1, { mode: 'analyze', accessMode: 'write' }],
+  ['Save funnel', TELEMETRY_FUNNEL_SET_ACTION_ID_V1, {}],
+] as const)('takes the person’s own press on %s as the yes, and still asks for an Agent or a script', (_press, actionId, input) => {
+  const action = databaseActionMetadata[actionId];
+  const asks = (surface: string, authority?: 'present_user' | 'account_automation') =>
+    pluginActionDeclarationRequiresConfirmationForInput(action, surface, input, authority);
+  expect(asks('ui', 'present_user')).toBe(false);
+  expect(asks('ui', 'account_automation')).toBe(true);
+  expect(asks('agent')).toBe(true);
+  expect(asks('cli', 'present_user')).toBe(true);
+});
+
 describe('database capture confirmations', () => {
   it('asks once before capture turns on (or retries), never when it turns off', () => {
     const configure = databaseActionMetadata[DATABASE_CAPTURE_CONFIGURE_ACTION_ID_V1];
@@ -72,13 +86,12 @@ describe('database capture confirmations', () => {
     expect(asks({ project, enabled: false })).toBe(false);
   });
 
-  it('lets mounted requests and CLI refresh one issue while bulk refresh and saved Ask still confirm', () => {
+  it('lets a person refresh issues while an Agent’s bulk refresh and saved Ask still confirm', () => {
     const refresh = databaseActionMetadata[TELEMETRY_EXCEPTION_ISSUES_REFRESH_ACTION_ID_V1];
     const environment = { serverId: 'home', environmentId: 'env' };
     const issue = { ...environment, issueId: 'opened-issue' };
     expect(pluginActionRequiresPresentUserIntent(refresh, 'ui', issue, 'present_user')).toBe(false);
-    expect(pluginActionRequiresPresentUserIntent(refresh, 'ui', environment, 'present_user')).toBe(true);
-    expect(pluginActionRequiresPresentUserIntent(refresh, 'ui', { ...issue, issueId: '' }, 'present_user')).toBe(true);
+    expect(pluginActionRequiresPresentUserIntent(refresh, 'ui', environment, 'present_user')).toBe(false);
     expect(pluginActionRequiresPresentUserIntent(refresh, 'ui', issue, 'account_automation')).toBe(false);
     expect(pluginActionRequiresPresentUserIntent(refresh, 'ui', environment, 'account_automation')).toBe(true);
     expect(pluginActionRequiresPresentUserIntent(refresh, 'ui', { ...issue, issueId: '' }, 'account_automation')).toBe(true);

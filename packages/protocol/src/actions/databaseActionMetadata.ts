@@ -70,8 +70,8 @@ type Metadata = Pick<PluginActionContributionV2,
 
 const read = { dangerLevel: 'safe', readOnly: true, returnsContent: 'none', placementBindings: [] } satisfies Omit<Metadata, 'title'>;
 const write = { dangerLevel: 'writesRemote', readOnly: false } as const;
-/** A structure or row read of the selected target. Machine Use admits only the carrier: the connection and
- * worktree resolvers still admit the requester's own grant or Worktree, and Environment targets keep their own path. */
+/** A read of the selected target or capture source. Machine Use admits only the carrier: the connection, worktree and
+ * capture owners still admit the requester's own grant, Worktree or recorded requests, and Environments keep their own path. */
 const targetRead = { ...read, machineAdmission: 'use' } as const;
 const databaseOperation = { version: 1, visibility: 'activity', progress: 'indeterminate',
     cancellation: 'supported', presentation: { onStart: 'activity' } } as const;
@@ -127,7 +127,8 @@ const databaseActionDeclarations = {
         operation: databaseOperation,
         approvalInputCustody: 'live_only',
         readOnly: { op: 'eq', path: 'mode', value: 'read' },
-        confirmationWhen: { op: 'eq', path: 'mode', value: 'write' },
+        // Choosing Write and pressing Run is the person's yes; an Agent or a script still gets the question.
+        confirmationWhen: { presentUserUi: false, default: { op: 'eq', path: 'mode', value: 'write' } },
         confirmation: { title: { key: 'bundledPlugins.shared.runTheseDatabaseChangesQuestion', fallback: 'Run these database changes?' }, body: { key: 'bundledPlugins.shared.runsTheSqlInAWriteTransaction', fallback: 'Runs the SQL in a write transaction.' }, inputFields: [
             { path: 'statements.[].sql', title: 'SQL' }, { path: 'statements.[].parameters.[].value', title: { key: 'bundledPlugins.shared.parameters', fallback: 'Parameters' } },
         ] },
@@ -140,10 +141,10 @@ const databaseActionDeclarations = {
             { op: 'eq', path: 'mode', value: 'plan' },
             { op: 'eq', path: 'accessMode', value: 'read' },
         ] },
-        confirmationWhen: { op: 'and', all: [
+        confirmationWhen: { presentUserUi: false, default: { op: 'and', all: [
             { op: 'eq', path: 'mode', value: 'analyze' },
             { op: 'eq', path: 'accessMode', value: 'write' },
-        ] },
+        ] } },
         confirmation: { title: { key: 'bundledPlugins.shared.analyzeTheseDatabaseChangesQuestion', fallback: 'Analyze these database changes?' }, inputFields: [
             { path: 'statement.sql', title: 'SQL' }, { path: 'statement.parameters.[].value', title: { key: 'bundledPlugins.shared.parameters', fallback: 'Parameters' } },
         ] },
@@ -231,19 +232,19 @@ const databaseActionDeclarations = {
         confirmation: { title: { key: 'bundledPlugins.shared.dismissThisDatabaseFindingQuestion', fallback: 'Dismiss this database finding?' } },
     },
     [database.DATABASE_INSIGHTS_BRIEF_BUILD_ACTION_ID_V1]: { ...read, title: { key: 'bundledPlugins.shared.prepareDatabaseBrief', fallback: 'Prepare database brief' } },
-    [database.DATABASE_CAPTURE_STATUS_ACTION_ID_V1]: { ...read, returnsContent: 'none', machineAdmission: 'use', title: { key: 'bundledPlugins.shared.readDatabaseCaptureStatus', fallback: 'Read database capture status' },
+    [database.DATABASE_CAPTURE_STATUS_ACTION_ID_V1]: { ...targetRead, returnsContent: 'none', title: { key: 'bundledPlugins.shared.readDatabaseCaptureStatus', fallback: 'Read database capture status' },
         description: 'Read the configured capabilities and retained capture coverage for the selected Environment or worktree.' },
-    [database.DATABASE_CAPTURE_QUERIES_LIST_ACTION_ID_V1]: { ...read, returnsContent: 'files', title: { key: 'bundledPlugins.shared.listCapturedQueries', fallback: 'List captured queries' },
+    [database.DATABASE_CAPTURE_QUERIES_LIST_ACTION_ID_V1]: { ...targetRead, returnsContent: 'files', title: { key: 'bundledPlugins.shared.listCapturedQueries', fallback: 'List captured queries' },
         description: 'Page through captured database query summaries within the requested source and time range.' },
-    [database.DATABASE_CAPTURE_QUERY_GET_ACTION_ID_V1]: { ...read, returnsContent: 'files', title: { key: 'bundledPlugins.shared.readCapturedQuery', fallback: 'Read captured query' },
+    [database.DATABASE_CAPTURE_QUERY_GET_ACTION_ID_V1]: { ...targetRead, returnsContent: 'files', title: { key: 'bundledPlugins.shared.readCapturedQuery', fallback: 'Read captured query' },
         description: 'Read retained detail for one captured query. Select kind "log" to read the body of a retained application log.' },
-    [database.DATABASE_CAPTURE_TRACES_LIST_ACTION_ID_V1]: { ...read, returnsContent: 'files', title: { key: 'bundledPlugins.shared.listCapturedTraces', fallback: 'List captured traces' },
+    [database.DATABASE_CAPTURE_TRACES_LIST_ACTION_ID_V1]: { ...targetRead, returnsContent: 'files', title: { key: 'bundledPlugins.shared.listCapturedTraces', fallback: 'List captured traces' },
         description: 'Page through captured trace summaries within the requested source and time range.' },
-    [database.DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1]: { ...read, returnsContent: 'files', title: { key: 'bundledPlugins.shared.readCapturedTrace', fallback: 'Read captured trace' },
+    [database.DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1]: { ...targetRead, returnsContent: 'files', title: { key: 'bundledPlugins.shared.readCapturedTrace', fallback: 'Read captured trace' },
         description: 'Read the waterfall for one retained trace. Select evidence "application" for app spans and correlated logs. Agents need an exact Worktree database target to read database evidence.' },
-    [database.DATABASE_CAPTURE_LOGS_LIST_ACTION_ID_V1]: { ...read, returnsContent: 'files', title: { key: 'bundledPlugins.shared.listCapturedLogs', fallback: 'List captured logs' },
+    [database.DATABASE_CAPTURE_LOGS_LIST_ACTION_ID_V1]: { ...targetRead, returnsContent: 'files', title: { key: 'bundledPlugins.shared.listCapturedLogs', fallback: 'List captured logs' },
         description: 'Page through retained log summaries within the requested source and time range.' },
-    [database.DATABASE_CAPTURE_ENDPOINTS_LIST_ACTION_ID_V1]: { ...read, returnsContent: 'none', title: { key: 'bundledPlugins.shared.listCapturedEndpoints', fallback: 'List captured endpoints' },
+    [database.DATABASE_CAPTURE_ENDPOINTS_LIST_ACTION_ID_V1]: { ...targetRead, returnsContent: 'none', title: { key: 'bundledPlugins.shared.listCapturedEndpoints', fallback: 'List captured endpoints' },
         description: 'Read aggregated endpoint activity within the requested source and time range, or inspect one named endpoint.' },
     [database.DATABASE_CAPTURE_CLEAR_ACTION_ID_V1]: {
         description: 'Delete the retained telemetry in the selected Environment or worktree capture partition.',
@@ -288,6 +289,7 @@ const databaseActionDeclarations = {
     [database.TELEMETRY_FUNNEL_READ_ACTION_ID_V1]: { ...read, returnsContent: 'none', title: { key: 'bundledPlugins.shared.readTheProductFunnel', fallback: 'Read the product funnel' } },
     [database.TELEMETRY_FUNNEL_SET_ACTION_ID_V1]: {
         ...write, title: 'Save the product funnel',
+        confirmationWhen: { presentUserUi: false },
         confirmation: { title: { key: 'bundledPlugins.shared.saveThisEnvironmentsProductFunnelQuestion', fallback: 'Save this Environment’s product funnel?' } },
     },
     [database.TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1]: { ...read, returnsContent: 'none', title: { key: 'bundledPlugins.shared.compareRetainedDeploymentWindows', fallback: 'Compare retained deployment windows' } },
@@ -306,7 +308,7 @@ const databaseActionDeclarations = {
     [database.TELEMETRY_EXCEPTION_ISSUES_REFRESH_ACTION_ID_V1]: {
         ...write, title: { key: 'bundledPlugins.shared.refreshExceptionIssues', fallback: 'Refresh exception issues' }, placementBindings: [],
         confirmationWhen: {
-            presentUserUi: { op: 'not', predicate: { op: 'truthy', path: 'issueId' } },
+            presentUserUi: false,
             default: { op: 'not', predicate: { op: 'truthy', path: 'issueId' } },
         },
         confirmation: { title: { key: 'bundledPlugins.shared.refreshExceptionIssuesQuestion', fallback: 'Refresh exception issues?' } },
