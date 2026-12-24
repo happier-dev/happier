@@ -1,8 +1,10 @@
+import type { RequesterSessionAccountContextCustody } from '../sessionEncryption/requesterSessionAccountContextCustody';
 import type { TrackedSession } from '../types';
 
 import { SessionWorkspaceLocationV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionWorkspaceLocationV1';
 
 import { ensureSessionMachineAccessKeyBinding } from '@/api/session/ensureSessionMachineAccessKeyBinding';
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { StoredCredentials } from '@/persistence';
 import { updateSessionMetadataWithRetry } from '@/session/metadata/updateSessionMetadataWithRetry';
 import { fetchSessionByIdCompat } from '@/session/transport/http/sessionsHttp';
@@ -50,7 +52,9 @@ export async function reconcileRecoveredSessionMachineControl(params: Readonly<{
 
 /** Pending recovery belongs to the daemon; a failed binding is retried on reconnect. */
 export function createRecoveredSessionMachineControlReconciler(params: Readonly<{
+  /** This Machine's own Account. A guest's Session is taken over as the guest, or not at all. */
   credentials: StoredCredentials;
+  withSessionAccountContext: RequesterSessionAccountContextCustody['withSessionAccountContext'];
   machineId: string;
   recoveredSessionIds: Iterable<string>;
   getLiveSessions: () => Iterable<Pick<TrackedSession, 'happySessionId' | 'pid' | 'sessionRunnerPid'>>;
@@ -66,9 +70,13 @@ export function createRecoveredSessionMachineControlReconciler(params: Readonly<
       return;
     }
     try {
-      await reconcileRecoveredSessionMachineControl({
-        credentials: params.credentials, sessionId, machineId: params.machineId,
-        runnerPid: tracked.sessionRunnerPid ?? tracked.pid,
+      await params.withSessionAccountContext(sessionId, async context => {
+        const reconcile = (credentials: StoredCredentials) => reconcileRecoveredSessionMachineControl({
+          credentials, sessionId, machineId: params.machineId, runnerPid: tracked.sessionRunnerPid ?? tracked.pid,
+        });
+        return context
+          ? await runWithServerHttpBaseUrl(context.bootstrap.serverHttpBaseUrl, () => reconcile(context.bootstrap.credentials))
+          : await reconcile(params.credentials);
       });
       pending.delete(sessionId);
     } catch (error) {

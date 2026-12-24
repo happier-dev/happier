@@ -127,6 +127,7 @@ describe('reconcileRecoveredSessionMachineControl bounded concurrency (W26-5)', 
     const errors: Array<{ sessionId: string; message: string }> = [];
     const recovery = createRecoveredSessionMachineControlReconciler({
       credentials,
+      withSessionAccountContext: async (_sessionId, operation) => await operation(null),
       machineId: 'w26-conc-machine',
       recoveredSessionIds: sessionIds,
       getLiveSessions: () => sessionIds.map((happySessionId, index) => ({ happySessionId, pid: 1000 + index })),
@@ -184,6 +185,7 @@ describe('reconcileRecoveredSessionMachineControl bounded concurrency (W26-5)', 
     const errors: unknown[] = [];
     const recovery = createRecoveredSessionMachineControlReconciler({
       credentials,
+      withSessionAccountContext: async (_sessionId, operation) => await operation(null),
       machineId: 'w26-coal-machine',
       recoveredSessionIds: sessionIds,
       getLiveSessions: () => sessionIds.map((happySessionId, index) => ({ happySessionId, pid: 2000 + index })),
@@ -237,6 +239,7 @@ describe('reconcileRecoveredSessionMachineControl bounded concurrency (W26-5)', 
     const errors: unknown[] = [];
     const recovery = createRecoveredSessionMachineControlReconciler({
       credentials,
+      withSessionAccountContext: async (_sessionId, operation) => await operation(null),
       machineId: 'w26-enq-machine',
       recoveredSessionIds: ['w26-enq-1', 'w26-enq-2'],
       getLiveSessions: () => liveSessions,

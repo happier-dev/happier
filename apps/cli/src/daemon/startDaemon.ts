@@ -1584,6 +1584,9 @@ export async function startDaemon(
     }).catch(error => logger.warn('[DAEMON RUN] Skill store startup reconciliation unavailable', { error }));
     const sessionMachineControlRecovery = createRecoveredSessionMachineControlReconciler({
       credentials, machineId,
+      withSessionAccountContext: async (sessionId, operation) =>
+        readTrackedSessionRequester(trackedSessionsByKey.values(), sessionId, requesterRuntimeServerId)?.accountId === externalActionAccountId
+          ? await operation(null) : await withSessionAccountContext(sessionId, operation),
       recoveredSessionIds: startupReattachResult.recoveredLiveSessionIds ?? [],
       getLiveSessions: () => trackedSessionsByKey.values(),
       isMachineReady: () => Boolean(apiMachineForSessions),

@@ -10,6 +10,10 @@ import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { buildSessionMetadataEnvelopeFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
 import { readSessionMetadataTupleWriterSnapshot } from '@/session/metadata/updateSessionMetadataWithRetry';
+import type { TrackedSession } from '@/daemon/types';
+import { mintSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
+import { createRequesterSessionAccountContextCustody } from '@/daemon/sessionEncryption/requesterSessionAccountContextCustody';
+import { createRequesterSessionRuntimeContextResolver, type RequesterSessionRuntimeContext } from '@/daemon/sessionEncryption/requesterSessionCredentials';
 import { createRecoveredSessionMachineControlReconciler, reconcileRecoveredSessionMachineControl } from './reconcileRecoveredSessionMachineControl';
 
 const http = vi.hoisted(() => ({
@@ -142,6 +146,7 @@ describe('recovered runner machine control', () => {
     const failures: unknown[] = [];
     const recovery = createRecoveredSessionMachineControlReconciler({
       credentials, machineId: 'scope-machine', recoveredSessionIds: ['scope-blocked'],
+      withSessionAccountContext: async (_sessionId, operation) => await operation(null),
       getLiveSessions: () => [
         { happySessionId: 'scope-blocked', pid: 1 },
         { happySessionId: 'scope-adopted', pid: 2 },
@@ -164,6 +169,57 @@ describe('recovered runner machine control', () => {
       await Promise.all([background, adopted]);
     }
     expect(requests.filter(id => id === 'scope-adopted')).toHaveLength(1);
+  });
+
+  it("takes a guest's Session over as the guest, and leaves one alone whose person's sign-in isn't here", async () => {
+    const owner: StoredCredentials = { token: 'computer-owner-token', encryption: null };
+    const guest: StoredCredentials = { token: 'guest-token', encryption: null };
+    const attribution = { serverId: 'home', accountId: 'guest', machineId: 'person-machine', installationId: 'installation' };
+    const track = (happySessionId: string, pid: number, extra: Partial<TrackedSession>): TrackedSession =>
+      ({ trackingKey: mintSessionTrackingKey(), startedBy: 'daemon', happySessionId, pid, ...extra });
+    // The kept sign-in stands in for its Home observation; the custody that chooses it is the daemon's own.
+    const kept = { bootstrap: { attribution, credentials: guest, serverHttpBaseUrl: 'https://home.test',
+      getBoundSessionId: () => 'person-guest' }, isCurrent: async () => true } as unknown as RequesterSessionRuntimeContext;
+    const tracked = [
+      track('person-owner', 1, {}),
+      track('person-guest', 2, { requesterWorkAttributionV1: attribution, requesterSessionRuntimeContext: kept }),
+      track('person-without-sign-in', 3, { scopedSessionRequester: { attribution, homeServerIdentityId: 'home' } }),
+    ];
+    const trackedSessions = new Map(tracked.map(session => [session.trackingKey!, session]));
+    const { withSessionAccountContext } = createRequesterSessionAccountContextCustody({ trackedSessions,
+      resolveRequesterSessionRuntimeContext: createRequesterSessionRuntimeContextResolver({ trackedSessions,
+        getCreateRuntime: () => null, recoverBootstrap: async () => null }),
+      serverId: 'home', machineId: 'person-machine', externalActionAccountId: 'owner', isRetired: () => false });
+    http.currentness.mockResolvedValue({
+      mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
+      recipientEnvelopeReadiness: { status: 'unavailable', reason: 'plain_account' },
+    });
+    const calls: string[] = [];
+    vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
+      calls.push(`${String(url).split('/').at(-2)}: ${String(config?.headers?.Authorization)}`);
+      return { status: 200, data: { accessKey: { id: 'binding' } } };
+    });
+    http.fetch.mockImplementation(async ({ sessionId, token }: { sessionId: string; token: string }) => {
+      calls.push(`${sessionId}: Bearer ${token}`);
+      const fields = buildSessionMetadataEnvelopeFields({
+        writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }),
+        credentials: owner, accountEncryptionMode: 'plain', storedContentMode: 'plain',
+        metadata: createTestMetadata({ machineId: 'person-machine', hostPid: 2 }), agentState: null,
+      });
+      return createSessionRecordFixture({
+        id: sessionId, encryptionMode: 'plain', dataEncryptionKey: null,
+        metadataLayoutVersion: 1, share: null, metadataVersion: 1, agentStateVersion: 0,
+        metadata: fields.sharedMetadata.ciphertext, ownerMetadata: fields.ownerMetadata, agentState: fields.agentState,
+      });
+    });
+    const failures: string[] = [];
+    await createRecoveredSessionMachineControlReconciler({
+      credentials: owner, withSessionAccountContext, machineId: 'person-machine',
+      recoveredSessionIds: tracked.map(session => session.happySessionId!), getLiveSessions: () => tracked,
+      isMachineReady: () => true, onError: (_error, sessionId) => { failures.push(sessionId); },
+    }).reconcilePending();
+    expect(new Set(calls)).toEqual(new Set(['person-owner: Bearer computer-owner-token', 'person-guest: Bearer guest-token']));
+    expect(failures).toEqual(['person-without-sign-in']);
   });
 
 });
