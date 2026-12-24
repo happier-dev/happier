@@ -3,32 +3,16 @@ import { CollectionCellText } from '@happier-dev/plugin-ui';
 
 import { readSessionResourceFigures } from '@/components/sessions/info/SessionAboutResources';
 import { useSessionMachineControlTargetState } from '@/components/sessions/model/useSessionMachineTarget';
-import { readSessionSummaryMetric, scopedMachineProcessesResourceKey,
-    type ScopedMachineProcessesStoreKey, type SessionSummaryLiveTotal } from '@/sync/domains/machines/processes/machineProcessesStore';
-import { useCapturedSessionSummaryRetirements, useMachineSessionSummary, useMachineSessionSummaryDemand } from '@/sync/domains/machines/processes/useMachineProcesses';
+import { readSessionSummaryMetric, type SessionSummaryLiveTotal } from '@/sync/domains/machines/processes/machineProcessesStore';
+import { useMachineSessionSummary, useMachineSessionSummaryDemand } from '@/sync/domains/machines/processes/useMachineProcesses';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { normalizeCredentialScopeServerId, ServerCredentialAccountScopeBindingProvider, useServerCredentialAccountScopeStates } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { t } from '@/text';
 
 export type SessionsLibraryResourceMetric = 'cpu' | 'memory';
 
-type SortReadingTarget = Readonly<{
-    rowKey: string;
-    metric: SessionsLibraryResourceMetric;
-    machineId: string;
-    binding: ServerAccountScopeLifetime;
-}>;
-type SortReading = SortReadingTarget & Readonly<{
-    serverId: string;
-    sessionId: string;
-    machineIsKnown: boolean;
-    summaryKey: ScopedMachineProcessesStoreKey;
-    value: number;
-}>;
-type SortReadings = Readonly<{
-    delivered: Map<string, Partial<Record<SessionsLibraryResourceMetric, SortReading>>>;
-    retire: (targets: readonly SortReadingTarget[]) => void;
-}>;
+type SortReading = Readonly<{ serverId: string; binding: ServerAccountScopeLifetime; value: number }>;
+type SortReadings = Map<string, Partial<Record<SessionsLibraryResourceMetric, SortReading>>>;
 type SessionsLibraryResourceSort = Readonly<{
     key: SessionsLibraryResourceMetric;
     direction: 'ascending' | 'descending';
@@ -72,7 +56,7 @@ function retainEligibleSortReadings(chosen: ChosenSort | null, accounts: Readonl
     return snapshot ? { ...chosen, snapshot } : chosen;
 }
 
-/** Sort only on user intent and retire individual captured inputs with their qualified target. */
+/** Sort only on user intent. The order stays until the next sort; an Account that changes or signs out takes its readings along. */
 export function useSessionsLibraryResourceSort<Row extends Readonly<{ key: string; item: Readonly<{ type: string }> }>>(
     accounts: ReadonlyMap<string, string> | undefined, fallback: (left: Row, right: Row) => number,
 ) {
@@ -84,22 +68,7 @@ export function useSessionsLibraryResourceSort<Row extends Readonly<{ key: strin
         }
     }, [accounts, chosen, current]);
 
-    const [readings] = React.useState<SortReadings>(() => ({
-        delivered: new Map(),
-        retire(targets) {
-            setChosen(previous => {
-                if (!previous) return previous;
-                let snapshot: Map<string, SortReading> | undefined;
-                for (const { rowKey, metric, machineId, binding } of targets) {
-                    const captured = previous.snapshot.get(rowKey);
-                    if (captured?.metric !== metric || captured.machineId !== machineId || captured.binding !== binding) continue;
-                    snapshot ??= new Map(previous.snapshot);
-                    snapshot.delete(rowKey);
-                }
-                return snapshot ? { ...previous, snapshot } : previous;
-            });
-        },
-    }));
+    const [readings] = React.useState<SortReadings>(() => new Map());
     const order = React.useMemo(() => current ? compareSessionsLibraryResource(current, fallback) : fallback, [current, fallback]);
     const sort = React.useMemo(() => ({
         key: current?.key ?? '', direction: current?.direction ?? 'descending' as const,
@@ -107,46 +76,14 @@ export function useSessionsLibraryResourceSort<Row extends Readonly<{ key: strin
             if (key !== 'cpu' && key !== 'memory') return;
             const again = current?.key === key && current.direction === 'descending';
             const snapshot = new Map<string, SortReading>();
-            for (const [rowKey, values] of readings.delivered) {
+            for (const [rowKey, values] of readings) {
                 const value = values[key];
                 if (value?.binding.isCurrent() && accountMatches(value, accounts)) snapshot.set(rowKey, value);
             }
             setChosen({ key, direction: again ? 'ascending' : 'descending', snapshot });
         },
     }), [accounts, current, readings]);
-    const capturedTargets = React.useMemo(() => {
-        if (!current?.snapshot.size) return null;
-        const groups = new Map<string, SortReading[]>();
-        for (const reading of current.snapshot.values()) {
-            const key = scopedMachineProcessesResourceKey(reading.summaryKey);
-            const group = groups.get(key);
-            if (group) group.push(reading);
-            else groups.set(key, [reading]);
-        }
-        return [...groups].map(([key, captured]) =>
-            <CapturedMachineSortInputs key={key} captured={captured} retire={readings.retire} />);
-    }, [current, readings]);
-    return { readings, order, sort, capturedTargets };
-}
-
-type RetireSortReadings = SortReadings['retire'];
-
-/** The captured viewport reading uses the same availability decision once its cell scrolls away. */
-function CapturedMachineSortInputs({ captured, retire }: Readonly<{ captured: readonly SortReading[]; retire: RetireSortReadings }>) {
-    const { binding, summaryKey } = captured[0]!;
-    const retired = useCapturedSessionSummaryRetirements(summaryKey, binding, captured);
-    React.useLayoutEffect(() => {
-        if (retired.length > 0) retire(retired);
-    }, [retired, retire]);
-    return <>{captured.map(reading => <CapturedSessionSortInput key={reading.rowKey} reading={reading} retire={retire} />)}</>;
-}
-
-function CapturedSessionSortInput({ reading, retire }: Readonly<{ reading: SortReading; retire: RetireSortReadings }>) {
-    const target = useSessionMachineControlTargetState(reading.sessionId, reading.serverId);
-    React.useLayoutEffect(() => {
-        if (target.status === 'unavailable' || (target.status === 'ready' && target.machineId !== reading.machineId)) retire([reading]);
-    }, [reading, retire, target]);
-    return null;
+    return { readings, order, sort };
 }
 
 function sameLiveResourceMetric(
@@ -235,7 +172,7 @@ const MachineSessionResource = React.memo(function MachineSessionResource(
     const resources = useMachineSessionSummary({ serverId, sessionId, machineId }, {
         demand: false, sameLiveTotal: compareSessionResourceMetric[metric],
     });
-    const { binding, availability, machineIsKnown, summaryKey } = resources;
+    const { binding, availability } = resources;
     const presentation = availability.kind !== 'live' && resources.reading?.state === 'live'
         ? { ...resources, reading: undefined } : resources;
     const figures = readSessionResourceFigures(presentation, resources.machineName ?? t('common.unknown'));
@@ -243,16 +180,13 @@ const MachineSessionResource = React.memo(function MachineSessionResource(
     const value = readSessionSummaryMetric(availability, metric);
     React.useLayoutEffect(() => {
         if (!binding || value === null) return;
-        const delivered = readings.delivered;
-        delivered.set(rowKey, { ...delivered.get(rowKey), [metric]: {
-            rowKey, serverId, sessionId, metric, machineId, binding, machineIsKnown, summaryKey, value,
-        } });
+        readings.set(rowKey, { ...readings.get(rowKey), [metric]: { serverId, binding, value } });
         return () => {
-            const { [metric]: _left, ...rest } = delivered.get(rowKey) ?? {};
-            if (Object.keys(rest).length > 0) delivered.set(rowKey, rest);
-            else delivered.delete(rowKey);
+            const { [metric]: _left, ...rest } = readings.get(rowKey) ?? {};
+            if (Object.keys(rest).length > 0) readings.set(rowKey, rest);
+            else readings.delete(rowKey);
         };
-    }, [binding, machineId, machineIsKnown, metric, readings, rowKey, serverId, sessionId, summaryKey, value]);
+    }, [binding, metric, readings, rowKey, serverId, value]);
     const text = value === null ? '—' : [figure.text, figure.qualifier].filter(Boolean).join(' · ');
     const reason = value === null ? (metric === 'cpu' ? figures.cpu.unavailableReason : undefined) ?? figures.reason : undefined;
     return <CollectionCellText tabular testID={`sessions-library:${metric}`}

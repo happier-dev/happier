@@ -75,13 +75,9 @@ it('retires a Home’s captured reading on Account change and preserves another 
     let accounts: ReadonlyMap<string, string> = new Map([[changedHome, 'first'], [steadyHome, 'steady']]);
     const hook = await renderHook(() => useSessionsLibraryResourceSort(accounts, newestFirst));
     const keys = () => [...rows].sort(hook.getCurrent().order).map(entry => entry.key);
-    const delivered = hook.getCurrent().readings.delivered;
-    delivered.set('b', { cpu: { rowKey: 'b', metric: 'cpu', value: 50, machineId: 'machine', serverId: changedHome,
-        sessionId: 'b', binding: captureServerCredentialAccountScopeLifetime(first), machineIsKnown: false,
-        summaryKey: { machineId: 'machine', serverId: changedHome, accountId: 'first', selector: { kind: 'summary', sessionIds: ['b'] } } } });
-    delivered.set('c', { cpu: { rowKey: 'c', metric: 'cpu', value: 1, machineId: 'machine', serverId: steadyHome,
-        sessionId: 'c', binding: captureServerCredentialAccountScopeLifetime(steady), machineIsKnown: false,
-        summaryKey: { machineId: 'machine', serverId: steadyHome, accountId: 'steady', selector: { kind: 'summary', sessionIds: ['c'] } } } });
+    const delivered = hook.getCurrent().readings;
+    delivered.set('b', { cpu: { value: 50, serverId: changedHome, binding: captureServerCredentialAccountScopeLifetime(first) } });
+    delivered.set('c', { cpu: { value: 1, serverId: steadyHome, binding: captureServerCredentialAccountScopeLifetime(steady) } });
     try {
         await act(async () => { hook.getCurrent().sort.onChange('cpu'); });
         expect(keys()).toEqual(['b', 'c', 'a']);
@@ -145,10 +141,10 @@ it('commits only the changed CPU cell and dates held About from the latest equal
     </>);
     try {
         await vi.waitFor(() => {
-            expect(readings.delivered.get('changes')?.cpu?.value).toBe(0);
-            expect(readings.delivered.get('changes')?.memory?.value).toBe(64 * MB);
-            expect(readings.delivered.get('unchanged')?.cpu?.value).toBe(12);
-            expect(readings.delivered.get('unchanged')?.memory?.value).toBe(64 * MB);
+            expect(readings.get('changes')?.cpu?.value).toBe(0);
+            expect(readings.get('changes')?.memory?.value).toBe(64 * MB);
+            expect(readings.get('unchanged')?.cpu?.value).toBe(12);
+            expect(readings.get('unchanged')?.memory?.value).toBe(64 * MB);
             expect(screen.getTextContent()).toContain('12% · 64 MiB');
         });
         commits.length = 0;
@@ -156,8 +152,8 @@ it('commits only the changed CPU cell and dates held About from the latest equal
             snapshot = { cursor: 'updated', cpu: 16, observedAtMs: latestAtMs };
             nextSample.resolve(batch(sessionIds, snapshot.cursor, snapshot.cpu, snapshot.observedAtMs));
         });
-        expect(readings.delivered.get('changes')?.cpu?.value).toBe(16);
-        expect(readings.delivered.get('changes')?.memory?.value).toBe(64 * MB);
+        expect(readings.get('changes')?.cpu?.value).toBe(16);
+        expect(readings.get('changes')?.memory?.value).toBe(64 * MB);
         expect.soft(commits).toEqual(['changes:cpu']);
 
         await act(async () => storage.getState().setSocketStatus('disconnected'));
@@ -219,7 +215,7 @@ it('reads one summary per Machine for the visible cells and About together, and 
     const visible = [cell('a1', 'cpu'), cell('a1', 'memory'), cell('a2', 'cpu'), cell('b1', 'cpu'), cell('cloud', 'cpu')];
     const screen = await renderScreenWithHappierUi(tree(visible));
     try {
-        await vi.waitFor(() => expect(readings.delivered.get('b1')?.cpu?.value).toBe(12));
+        await vi.waitFor(() => expect(readings.get('b1')?.cpu?.value).toBe(12));
         expect(snapshots.map(read => [read.machineId, [...read.sessionIds].sort()]).sort())
             .toEqual([['m1', ['a1', 'a2']], ['m2', ['b1']]]);
         const texts = screen.root.findAll(node => typeof node.props.testID === 'string' && /^sessions-library:(cpu|memory)$/u.test(node.props.testID)
@@ -236,15 +232,15 @@ it('reads one summary per Machine for the visible cells and About together, and 
         // A cell with no reading reads an em dash, never 0: a pinned column stays visible when every row is empty.
         expect(cpuTexts).toEqual(expect.arrayContaining(['0%', '12%', '—']));
         expect(screen.getTextContent()).toContain('0% · 54.7 MiB · Partial');
-        expect(readings.delivered.get('a1')?.cpu?.value).toBe(0);
-        expect(readings.delivered.get('a1')?.memory?.value).toBe(57_400_000);
-        expect(readings.delivered.has('a2')).toBe(false);
+        expect(readings.get('a1')?.cpu?.value).toBe(0);
+        expect(readings.get('a1')?.memory?.value).toBe(57_400_000);
+        expect(readings.has('a2')).toBe(false);
         // First move the existing cells, then recycle them, keeping the interested Session set unchanged.
         const initialReads = snapshots.slice();
         await screen.update(tree([...visible].reverse(), true));
         expect.soft(snapshots, 'stable-key reorder').toEqual(initialReads);
         await screen.update(tree([...visible].reverse().map(element => React.cloneElement(element, { key: `${String(element.key)}:again` })), true));
-        await vi.waitFor(() => expect(readings.delivered.get('b1')?.cpu?.value).toBe(12));
+        await vi.waitFor(() => expect(readings.get('b1')?.cpu?.value).toBe(12));
         expect(snapshots, 'recycled cells with unchanged interests').toEqual(initialReads);
     } finally {
         await screen.unmount();
@@ -360,7 +356,7 @@ it('publishes the whole committed viewport in one replacement when two rows cros
     }
 });
 
-it.each(['offline', 'handoff', 'offscreen handoff', 'offscreen monitoring Off', 'leaving the app and coming back', 'losing the connection for a moment'] as const)('settles the captured Memory order after %s', async mode => {
+it.each(['the Machine goes offline', 'the Session moves to another Machine', 'leaving the app and coming back', 'losing the connection for a moment'] as const)('keeps the chosen Memory order when %s', async mode => {
     const serverId = await homes.addHome({ name: 'Library Resources', serverUrl: 'https://library-resources.test',
         serverIdentityId: 'srv_library_resources', accountId: 'owner', currentAccount: true });
     await setActiveServer({ serverId, scope: 'tab' });
@@ -375,22 +371,14 @@ it.each(['offline', 'handoff', 'offscreen handoff', 'offscreen monitoring Off', 
         id, serverId, active: true, updatedAt: version, metadataVersion: version,
         metadata: { machineId, path: '/repo', host: machineId },
     });
-    const offscreenOff = mode === 'offscreen monitoring Off';
-    const aboutSession = offscreenOff ? 'c' : 'a';
-    storage.getState().applySessions([session('a', 'm1', 1), session('b', 'm2', 1),
-        ...(offscreenOff ? [session('c', 'm1', 1)] : [])]);
+    storage.getState().applySessions([session('a', 'm1', 1), session('b', 'm2', 1)]);
     const snapshots: string[] = [];
-    const parkedOff = createDeferred<unknown>();
-    const watches: string[] = [];
     const connectionLost = createDeferred<never>();
     let measured = true;
     connectionLost.promise.catch(() => {});
     network.execute.mockImplementation(async (input: { machineId: string;
         payload: { cursor?: string; sessionIds: string[] }; signal: AbortSignal }) => {
         if (input.payload.cursor) {
-            const selector = `${input.machineId}:${input.payload.sessionIds.join(',')}`;
-            watches.push(selector);
-            if (offscreenOff && selector === 'm1:c' && input.payload.cursor !== 'off') return parkedOff.promise;
             const parked = new Promise(resolve => input.signal.addEventListener('abort', () => resolve({ changed: false }), { once: true }));
             return mode === 'losing the connection for a moment' ? Promise.race([parked, connectionLost.promise]) : parked;
         }
@@ -408,15 +396,14 @@ it.each(['offline', 'handoff', 'offscreen handoff', 'offscreen monitoring Off', 
     const accounts = new Map([[serverId, 'owner']]);
     let changeSort: ((key: string) => void) | undefined;
     let rowOrder: readonly string[] = [];
-    function Table({ hideA = false }: Readonly<{ hideA?: boolean }>) {
-        const { order, readings, sort, capturedTargets } = useSessionsLibraryResourceSort(accounts, newestFirst);
+    function Table() {
+        const { order, readings, sort } = useSessionsLibraryResourceSort(accounts, newestFirst);
         changeSort = sort.onChange;
         rowOrder = [...rows].sort(order).map(({ key }) => key);
-        const visible = rowOrder.filter(key => !hideA || key !== 'a');
-        return <>{capturedTargets}
-            <SessionsLibraryResourceViewport sessions={visible.map(sessionId => ({ rowKey: sessionId, serverId, sessionId }))} />
-            {visible.map(key => <SessionsLibraryResource key={key} rowKey={key} serverId={serverId} sessionId={key} metric="memory" readings={readings} />)}
-            <SessionAboutResources serverId={serverId} sessionId={aboutSession} />
+        return <>
+            <SessionsLibraryResourceViewport sessions={rowOrder.map(sessionId => ({ rowKey: sessionId, serverId, sessionId }))} />
+            {rowOrder.map(key => <SessionsLibraryResource key={key} rowKey={key} serverId={serverId} sessionId={key} metric="memory" readings={readings} />)}
+            <SessionAboutResources serverId={serverId} sessionId="a" />
         </>;
     }
     const screen = await renderScreenWithHappierUi(<Table />);
@@ -428,11 +415,10 @@ it.each(['offline', 'handoff', 'offscreen handoff', 'offscreen monitoring Off', 
         await act(async () => { changeSort?.('memory'); });
         expect(cells()).toEqual(['420 MiB', '64 MiB']);
         expect(snapshots).toHaveLength(2);
-        if (mode === 'offline') {
+        if (mode === 'the Machine goes offline') {
             await act(async () => { await publishMachineInventoryForTest(scope, [machine('m1', false), machine('m2')]); });
-            await vi.waitFor(() => expect(rowOrder).toEqual(['b', 'a']));
-            expect(cells()).toEqual(['64 MiB', '—']);
-            expect(snapshots).toHaveLength(2);
+            await vi.waitFor(() => expect(cells()).toEqual(['—', '64 MiB']));
+            expect(rowOrder).toEqual(['a', 'b']);
         } else if (mode === 'leaving the app and coming back') {
             await act(async () => { changeSort?.('memory'); });
             expect(rowOrder).toEqual(['b', 'a']);
@@ -456,48 +442,17 @@ it.each(['offline', 'handoff', 'offscreen handoff', 'offscreen monitoring Off', 
             await act(async () => { storage.getState().setSocketStatus('connected'); });
             expect(rowOrder).toEqual(['b', 'a']);
             return;
-        } else if (mode === 'offscreen monitoring Off') {
-            await screen.update(<Table hideA />);
-            expect(cells()).toEqual(['64 MiB']);
-            expect(rowOrder).toEqual(['a', 'b']);
-            await vi.waitFor(() => expect(watches).toContain('m1:c'));
-            // The one replacement removes A after scrolling. Only About's C is still demanded on M1.
-            expect(snapshots).toHaveLength(3);
-            const callsBeforeOff = network.execute.mock.calls.length;
-            await act(async () => parkedOff.resolve({ changed: true, cursor: 'off', answer: { kind: 'summary',
-                sessions: [{ sessionId: aboutSession, result: { state: 'unavailable', reason: 'monitoring_off' } }],
-            } }));
-            const { t } = await import('@/text');
-            expect(screen.root.findAll(node => node.props.testID === 'session-info-resources'
-                && node.props.subtitle === t('session.rightPanel.resources.monitoringOffTitle', { machine: 'm1' }))).not.toHaveLength(0);
-            expect(rowOrder).toEqual(['b', 'a']);
-            expect(network.execute.mock.calls.slice(callsBeforeOff).map(([input]) => [input.machineId, input.payload.cursor]))
-                .toEqual([['m1', 'off']]);
-            return;
         } else {
-            if (mode === 'offscreen handoff') {
-                await screen.update(<Table hideA />);
-                expect(cells()).toEqual(['64 MiB']);
-                expect(rowOrder).toEqual(['a', 'b']);
-                expect(snapshots).toHaveLength(2);
-            }
             await act(async () => { storage.getState().applySessions([session('a', 'm2', 2)]); });
-            if (mode === 'offscreen handoff') {
-                // About stays mounted, so its replacement reading proves the new target settled without the cell.
-                await vi.waitFor(() => expect(screen.root.findAll(node => node.props.testID === 'session-info-resources'
-                    && typeof node.props.detail === 'string' && node.props.detail.includes('256 MiB'))).not.toHaveLength(0));
-                expect(rowOrder).toEqual(['b', 'a']);
-                await screen.update(<Table />);
-            }
-            await vi.waitFor(() => expect(cells()).toContain('256 MiB'));
-            expect(cells()).toEqual(['64 MiB', '256 MiB']);
+            await vi.waitFor(() => expect(cells()).toEqual(['256 MiB', '64 MiB']));
+            expect(rowOrder).toEqual(['a', 'b']);
         }
         // The next deliberate sort captures current figures and still toggles from descending to ascending.
         const readsBeforeSort = snapshots.length;
         await act(async () => { changeSort?.('memory'); });
-        expect(cells()).toEqual(mode === 'offline' ? ['64 MiB', '—'] : ['64 MiB', '256 MiB']);
+        expect(cells()).toEqual(mode === 'the Machine goes offline' ? ['64 MiB', '—'] : ['64 MiB', '256 MiB']);
         await act(async () => { changeSort?.('memory'); });
-        expect(cells()).toEqual(mode === 'offline' ? ['64 MiB', '—'] : ['256 MiB', '64 MiB']);
+        expect(cells()).toEqual(mode === 'the Machine goes offline' ? ['64 MiB', '—'] : ['256 MiB', '64 MiB']);
         expect(snapshots).toHaveLength(readsBeforeSort);
     } finally { await screen.unmount(); }
 });
@@ -557,7 +512,7 @@ it('evaluates summary snapshots only for changed sessions and skips viewport/cel
     const screen = await renderScreenWithHappierUi(renderTree(0));
     const summarySpy = vi.spyOn(scopedMachineProcessesStore, 'getSessionSummary');
     try {
-        await vi.waitFor(() => expect(readings.delivered.get('s-11')?.cpu?.value).toBe(5));
+        await vi.waitFor(() => expect(readings.get('s-11')?.cpu?.value).toBe(5));
 
         // 1. Live daemon tick where only s-00 changes: only s-00's cells evaluate snapshots (24 -> <=4; 0 for s-01..s-11).
         summarySpy.mockClear();
@@ -566,7 +521,7 @@ it('evaluates summary snapshots only for changed sessions and skips viewport/cel
             nextTick.resolve({ changed: true, cursor: 'tick-2', answer: { kind: 'summary',
                 sessions: sessionIds.map(id => summary(id, id === 's-00' ? 48 : 5, 2000)) } });
         });
-        expect(readings.delivered.get('s-00')?.cpu?.value).toBe(48);
+        expect(readings.get('s-00')?.cpu?.value).toBe(48);
         expect(cellCommits).toBe(1);
         const readSessionIds = summarySpy.mock.calls.map(([, sessionId]) => sessionId);
         expect(new Set(readSessionIds)).toEqual(new Set(['s-00']));

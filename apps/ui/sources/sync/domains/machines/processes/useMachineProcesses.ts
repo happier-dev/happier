@@ -4,11 +4,10 @@ import { EMPTY_MACHINE_PROCESSES_STATE, machineProcessesStore, EMPTY_SCOPED_MACH
     scopedMachineProcessesStore, type ScopedMachineProcessesStoreKey,
     type SessionSummaryLiveTotal, type SessionSummaryReading } from './machineProcessesStore';
 import type { MachineProcessesKey, MachineProcessesScopedKey } from './machineProcessesRpc';
-import { isMachineDaemonReadUnreachable, useMachineDaemonReadTarget, useMachineDaemonRevisionObserver } from '../useMachineDaemonReadTarget';
+import { useMachineDaemonReadTarget, useMachineDaemonRevisionObserver } from '../useMachineDaemonReadTarget';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { useStorage } from '@/sync/domains/state/storageStore';
-import { useMachinePresenceSummary, type MachinePresenceSummary } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 import { readServerAccountScopeOwnerLifetime, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { snapshotReferenceSelectionKey } from '@/sync/domains/scope/snapshotReferenceSelectionKey';
 import type { ServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
@@ -130,9 +129,9 @@ export function useScopedMachineProcesses(input: SessionProcessReadInput & Reado
 }
 
 
-function useMachineInventoryWithdrawal(resource: string, known: boolean, initiallyKnown = false) {
+function useMachineInventoryWithdrawal(resource: string, known: boolean) {
     const seen = React.useRef<{ resource: string; known: boolean } | null>(null);
-    const wasKnown = initiallyKnown || known || (seen.current?.resource === resource && seen.current.known);
+    const wasKnown = known || (seen.current?.resource === resource && seen.current.known);
     React.useLayoutEffect(() => {
         seen.current = { resource, known: wasKnown };
     }, [resource, wasKnown]);
@@ -151,58 +150,15 @@ function useSessionSummaryMachineDisposition(input: Readonly<{
     serverId: string | null | undefined;
     resource: string;
     machineIsKnown: boolean;
-    initiallyKnown?: boolean;
     offline: boolean;
     binding: ServerAccountScopeLifetime | null;
 }>) {
-    const withdrawn = useMachineInventoryWithdrawal(input.resource, input.machineIsKnown, input.initiallyKnown);
+    const withdrawn = useMachineInventoryWithdrawal(input.resource, input.machineIsKnown);
     const socketStatus = useSessionResourcesHomeSocketStatus(input.serverId);
     const reconnecting = socketStatus === 'connecting' || socketStatus === 'disconnected';
-    const present = Boolean(input.binding) && !input.offline && !withdrawn;
-    const available = present && !reconnecting && socketStatus !== 'paused' && socketStatus !== 'error';
-    return { present, available, reconnecting, withdrawn };
-}
-
-const sameSummaryMachinePresence = (left: MachinePresenceSummary, right: MachinePresenceSummary) =>
-    left.reachability === right.reachability && left.machineIsKnown === right.machineIsKnown;
-
-type CapturedSummaryInput = Readonly<{
-    sessionId: string;
-    machineIsKnown: boolean;
-}>;
-
-/** Subscribe to the same summary publication as About without adding a Session ID to its demand. */
-export function useCapturedSessionSummaryRetirements<T extends CapturedSummaryInput>(
-    key: ScopedMachineProcessesStoreKey, binding: ServerAccountScopeLifetime, captured: readonly T[],
-): readonly T[] {
-    const { serverId } = binding.scope;
-    const presence = useMachinePresenceSummary(serverId, key.machineId, binding, sameSummaryMachinePresence);
-    const { present } = useSessionSummaryMachineDisposition({
-        serverId, resource: scopedMachineProcessesResourceKey(key), binding,
-        initiallyKnown: captured.some(input => input.machineIsKnown), machineIsKnown: presence.machineIsKnown === true,
-        offline: isMachineDaemonReadUnreachable(presence.reachability),
-    });
-    const capturedIds = React.useMemo(() => [...new Set(captured.map(item => item.sessionId))], [captured]);
-    const subscribe = React.useCallback((listener: () => void) => {
-        const release = scopedMachineProcessesStore.observeSessionSummary(key, listener, capturedIds);
-        const retirement = binding.onRetire(listener);
-        return () => { retirement.dispose(); release(); };
-    }, [binding, capturedIds, key]);
-    const snapshot = React.useMemo(() => {
-        let retired: readonly T[] = [];
-        return () => {
-            // A paused or lost connection, a failed read or a figure still warming up says nothing about the order the person chose.
-            const eligible = present && binding.isCurrent();
-            const { accessRefused } = scopedMachineProcessesStore.getState(key);
-            const next = captured.filter(input => {
-                const reading = scopedMachineProcessesStore.getSessionSummary(key, input.sessionId)?.reading;
-                return readSessionSummaryAvailability({ eligible, refused: accessRefused === true, held: false, reading }).kind === 'unavailable';
-            });
-            if (next.length !== retired.length || next.some((input, index) => input !== retired[index])) retired = next;
-            return retired;
-        };
-    }, [binding, captured, key, present]);
-    return React.useSyncExternalStore(subscribe, snapshot, snapshot);
+    const available = Boolean(input.binding) && !input.offline && !withdrawn && !reconnecting
+        && socketStatus !== 'paused' && socketStatus !== 'error';
+    return { available, reconnecting, withdrawn };
 }
 
 type SessionSummaryReadInput = SessionProcessReadInput & Readonly<{ sessionId: string }>;
@@ -286,8 +242,8 @@ export function useMachineSessionSummary(
         reading?.state === 'live' && observedAtMs !== undefined ? { ...reading, observedAtMs } : reading;
     const availability = readSessionSummaryAvailability({ eligible: active && available, refused, held: isHeld, reading });
     return { reading: presentedReading, failure: value.failure, refused, machineName: target.machineName,
-        offline: target.presenceOffline, held: isHeld, availability, machineIsKnown: target.machineIsKnown,
-        binding: binding ? readServerAccountScopeOwnerLifetime(binding) : null, summaryKey: key };
+        offline: target.presenceOffline, held: isHeld, availability,
+        binding: binding ? readServerAccountScopeOwnerLifetime(binding) : null };
 }
 
 /** A stable viewport host participates in the same union as expanded About. */

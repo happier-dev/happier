@@ -146,7 +146,7 @@ export function SessionsLibrary() {
         axis: projection.groups, groupOf: groupKey, retainEmpty: !pruneForLibraryFilters && tab !== 'active',
     }, [display.groupBy, projection.groups, pruneForLibraryFilters, tab]);
     // CPU and Memory sort on the readings delivered when the person sorts (lab r3b `t-sorthelp`); arrivals never reorder.
-    const { readings: resourceReadings, order, sort, capturedTargets } = useSessionsLibraryResourceSort(
+    const { readings: resourceReadings, order, sort } = useSessionsLibraryResourceSort(
         filters.viewerAccountIdByServerId, byUpdated,
     );
     const router = useRouter();
@@ -414,7 +414,6 @@ export function SessionsLibrary() {
             <PageContentColumn>
                 <CoreCollectionScope renderPageScroller={passThroughPageScroller}>
                     <SessionListSurfaceDataActiveProvider dataActive={active}>
-                    {capturedTargets}
                     {state}
                     {(!state || showEmptyFolders) && <Collection testID="sessions-library:collection" model={model} anatomy={anatomy} useRowItem={useSessionsLibraryRowItem} accessibilityLabel={title} presentation={phone ? 'list' : 'table'} responsiveBranches
                         detail="none" scroll="page-virtualized" columns={{ collectionId: COLLECTION_ID }} sort={sort}
