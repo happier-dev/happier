@@ -145,7 +145,7 @@ describe('DigitalOcean acquire consumes the admitted private guest-host lease', 
         // Registration/context are the host boundary; lease, lifetime and leaf logic stay real.
         await activateDigitalOceanAccount({ actions: { register(id: string, handler: PluginAccountActionHandler) {
             handlers.set(id, handler); return { dispose() {} };
-        } } } as unknown as PluginAccountApi);
+        } }, connectedAccounts: { register() { return { dispose() {} }; } } } as unknown as PluginAccountApi);
         expect(handlers.has('acquire')).toBe(true);
         const requests: HttpRequest[] = [];
         const credentialContext = { signal: lifetime.signal, credentials: { get: async () => 'captured-private' } } as unknown as ConnectedAccountReadContext;
