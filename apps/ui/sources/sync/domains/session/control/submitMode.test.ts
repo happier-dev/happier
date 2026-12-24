@@ -65,6 +65,25 @@ describe('selectSessionPendingRequestedAction', () => {
         });
     });
 
+    it('carries the steering policy when the foreground is ready, including without observed background activity', () => {
+        const session = {
+            ...activeIdle, pendingVersion: 2, metadata: { version: '999.0.0' },
+            runtimeActivityState: 'active', runtimeActivityActiveCount: 1, runtimeActivityObservedAt: now,
+        };
+        const options = { configuredMode: 'server_pending' as const, session, nowMs: now };
+        expect(decideSessionMessageDelivery({ ...options, busySteerSendPolicy: 'steer_immediately' })).toMatchObject({
+            mode: 'server_pending', requestedAction: { v: 1, kind: 'steer_if_active' },
+        });
+        expect(decideSessionMessageDelivery({
+            ...options, session: { ...session, runtimeActivityState: undefined },
+            busySteerSendPolicy: 'steer_immediately',
+        }).requestedAction).toEqual({ v: 1, kind: 'steer_if_active' });
+        const actions = resolveSessionComposerSendActions({ ...options, busySteerSendPolicy: 'server_pending' });
+        expect(actions).toMatchObject({ alternateMode: 'agent_queue', modes: ['send', 'server_pending'] });
+        expect(decideSessionMessageDelivery({ ...options, busySteerSendPolicy: 'server_pending', explicitMode: actions.alternateMode }))
+            .toMatchObject({ requestedAction: { v: 1, kind: 'steer_now' } });
+    });
+
     it('keeps Always enqueue distinct from Always steer and resolves immediate actions exactly', () => {
         expect(selectSessionPendingRequestedAction({ session: activeSteerable, nowMs: now, preferSteer: false })).toEqual({
             v: 1, kind: 'enqueue',
@@ -485,6 +504,7 @@ describe('chooseSubmitMode', () => {
         })).toMatchObject({
             mode: 'agent_queue',
             reason: 'configured_mode',
+            requestedAction: { v: 1, kind: 'steer_if_active' },
         });
     });
 

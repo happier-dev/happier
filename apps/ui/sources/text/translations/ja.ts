@@ -6732,7 +6732,6 @@ localTailscale: {
             viewLess: "折りたたむ",
           steerNow: "今すぐ挿入",
           sendNow: "今すぐ送信",
-          sendToAgentNow: "今すぐエージェントに送信",
           sendNowInterrupt: "今すぐ送信（中断）",
           interruptAndRunNow: "中断して今すぐ実行",
           continueWaiting: "このまま待つ",
@@ -6769,9 +6768,7 @@ localTailscale: {
         sendConfirm: {
           title: "今すぐ送信しますか？",
           interruptTitle: "今すぐ送信（中断）しますか？",
-          backgroundTitle: "今すぐエージェントに送信しますか？",
           body: "現在のターンを停止し、このメッセージをすぐに送信します。",
-          backgroundBody: "エージェントはこのメッセージを今すぐ受信します。バックグラウンド作業は続行されます。",
           resumeBody: "セッションを再開し、このメッセージをすぐに送信します。",
         },
         discarded: {
@@ -8061,6 +8058,7 @@ localTailscale: {
         question: "Claude がダイアログを表示しています。ターミナルを開いて内容を確認し、続行方法を選択してください。",
         openTerminal: "ターミナルを開く",
         description: "Claude のターミナルでダイアログを確認して回答します。",
+        closedInTerminal: "Claude のターミナルで閉じられました",
       },
       multipleQuestions: ({ count }: { count: number }) => `${count}件の質問`,
       other: "その他",
@@ -11766,6 +11764,13 @@ settingsSession: {
     codeCopied: "コードをコピーしました",
     copyFailed: "コピーに失敗しました",
     mermaidRenderFailed: "Mermaidダイアグラムのレンダリングに失敗しました",
+    mermaidViewer: {
+        title: "Mermaid ダイアグラム",
+        open: "ダイアグラムを拡大表示",
+        fit: "ダイアグラムを画面に合わせる",
+        zoomIn: "拡大",
+        zoomOut: "縮小",
+    },
     table: {
         open: "表を開く",
         copyCsv: "CSVとしてコピー",

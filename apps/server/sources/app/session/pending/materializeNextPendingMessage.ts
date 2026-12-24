@@ -20,6 +20,8 @@ import {
     pendingDeliveryStatusV1ToPersistedFields,
     PendingProviderActionSchema,
     PendingRequestedActionV1Schema,
+    resolvePendingPriorityInvocation,
+    type PendingForegroundState,
     readPendingLocalId,
     type PendingProviderAction,
     type PendingRequestedActionV1,
@@ -62,7 +64,7 @@ type RuntimeActivityPendingDeferredReason =
     | "waiting_for_runtime_activity"
     | "runtime_activity_unknown";
 
-export type PendingForegroundState = "ready" | "active_steerable" | "active_unsteerable";
+export type { PendingForegroundState } from "@happier-dev/protocol";
 export type { TrustedPendingPublisherFence } from "@/app/presence/publisherWriteAuthority";
 
 export type MaterializeNextPendingMessageResult =
@@ -476,23 +478,43 @@ async function materializeNextPendingMessageInTx(
                 },
                 select: { localId: true },
             }) !== null;
-            const exactActions = new Map<PendingRequestedActionV1["kind"], PendingProviderAction>([
-                ["send_now", foregroundState === "ready" ? "send" : "interrupt_and_send"],
-                ["steer_now", foregroundState === "ready" ? "send" : "steer"],
-            ]);
-            if (foregroundState === "active_steerable" && !explicitActionsOnly) exactActions.set("steer_if_active", "steer");
+            const priorityKinds: readonly PendingRequestedActionV1["kind"][] = explicitActionsOnly
+                ? ["send_now", "steer_now"] : ["send_now", "steer_now", "steer_if_active"];
+            const resolvePriorityActions = (ordinaryDeliveryWaitsForRuntimeIdle: boolean) => new Map(
+                priorityKinds.flatMap((kind): [PendingRequestedActionV1["kind"], PendingProviderAction][] => {
+                    const action = resolvePendingPriorityInvocation(kind, foregroundState, ordinaryDeliveryWaitsForRuntimeIdle);
+                    return action === null ? [] : [[kind, action]];
+                }),
+            );
             const headAction = PendingRequestedActionV1Schema.safeParse(queueHead.requestedAction);
             // All writers store the strict, canonical { v, kind } projection. Query that projection
             // and keep both the FIFO and explicit-action lookups to one row of headers apiece.
-            const exactActionCandidate = queueHead.deliveryState === null && headAction.success && exactActions.has(headAction.data.kind)
-                ? queueHead : await tx.sessionPendingMessage.findFirst({
-                    where: {
-                        sessionId, ...pendingMessageMaterializationWhere,
-                        OR: Array.from(exactActions.keys(), kind => ({ requestedAction: { equals: { v: 1, kind } } })),
-                    },
-                    orderBy: PENDING_CLAIM_ORDER,
-                    select: pendingClaimCandidateSelect,
-                });
+            const findPriorityCandidate = async (actions: ReturnType<typeof resolvePriorityActions>) =>
+                queueHead.deliveryState === null && headAction.success && actions.has(headAction.data.kind)
+                    ? queueHead : await tx.sessionPendingMessage.findFirst({
+                        where: {
+                            sessionId, ...pendingMessageMaterializationWhere,
+                            OR: Array.from(actions.keys(), kind => ({ requestedAction: { equals: { v: 1, kind } } })),
+                        },
+                        orderBy: PENDING_CLAIM_ORDER,
+                        select: pendingClaimCandidateSelect,
+                    });
+            let exactActions = resolvePriorityActions(false);
+            let exactActionCandidate = await findPriorityCandidate(exactActions);
+            let runtimeIdleAdmission: ReturnType<typeof decideRuntimeIdleAdmission> | { decision: "defer"; reason: "unknown" } | null = null;
+            let claimsDuringRuntimeActivity = false;
+            if (!exactActionCandidate && foregroundState === "ready" && deliveryTiming === "after_runtime_idle") {
+                const activityRead = readStoredSessionRuntimeActivityProjectionResult(sessionBefore);
+                runtimeIdleAdmission = activityRead.status === "valid"
+                    ? decideRuntimeIdleAdmission(activityRead.projection)
+                    : { decision: "defer", reason: "unknown" };
+                // Steering can start a foreground turn while ordinary queued input waits for idle.
+                if (runtimeIdleAdmission.decision === "defer" && runtimeIdleAdmission.reason === "active") {
+                    exactActions = resolvePriorityActions(true);
+                    exactActionCandidate = await findPriorityCandidate(exactActions);
+                    claimsDuringRuntimeActivity = exactActionCandidate !== null;
+                }
+            }
             if (!exactActionCandidate && (explicitActionsOnly || queueHead.deliveryState !== null)) {
                 return {
                     ok: true,
@@ -531,15 +553,8 @@ async function materializeNextPendingMessageInTx(
                 const rejoined = await rejoinUnresolvedClaim();
                 if (rejoined !== null) return rejoined;
             }
-            const consumesRuntimeActivity = deliveryTiming === "after_runtime_idle" && (
-                requestedAction.kind === "enqueue"
-                || (requestedAction.kind === "steer_if_active" && foregroundState !== "active_steerable")
-            );
-            if (consumesRuntimeActivity) {
-                const activityRead = readStoredSessionRuntimeActivityProjectionResult(sessionBefore);
-                const activityDecision = activityRead.status === "valid"
-                    ? decideRuntimeIdleAdmission(activityRead.projection)
-                    : { decision: "defer" as const, reason: "unknown" as const };
+            const activityDecision = exactActionCandidate ? null : runtimeIdleAdmission;
+            if (activityDecision) {
                 if (activityDecision.decision === "defer") {
                     return {
                         ok: true,
@@ -691,8 +706,8 @@ async function materializeNextPendingMessageInTx(
                 const sessionFence = await tx.session.updateMany({
                     where: {
                         ...publisherSession.where,
-                        ...(consumesRuntimeActivity
-                            ? { runtimeActivityRevision: BigInt(params.expectedRuntimeActivityRevision!) }
+                        ...(activityDecision || claimsDuringRuntimeActivity
+                            ? { runtimeActivityRevision: sessionBefore.runtimeActivityRevision }
                             : {}),
                     },
                     data: { pendingCount, pendingBlockedCount, pendingVersion: { increment: 1 } },

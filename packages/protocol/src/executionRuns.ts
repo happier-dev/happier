@@ -89,6 +89,7 @@ export const ExecutionRunTransportErrorCodeSchema = lazySchema(() => z.enum([
   'execution_run_invalid_action_input',
   'execution_run_stream_not_found',
   'execution_run_busy',
+  'execution_run_steer_unsupported',
   'execution_run_failed',
   'execution_run_send_outcome_unknown',
   'execution_run_budget_exceeded',
@@ -172,11 +173,19 @@ export const ExecutionRunGetResponseSchema = lazySchema(() => z.object({
 }).passthrough());
 export type ExecutionRunGetResponse = z.infer<typeof ExecutionRunGetResponseSchema>;
 
+export const ExecutionRunSendDeliverySchema = lazySchema(() => z.enum([
+  'prompt',
+  'steer',
+  'steer_if_supported',
+  'interrupt',
+]));
+export type ExecutionRunSendDelivery = z.infer<typeof ExecutionRunSendDeliverySchema>;
+
 export const ExecutionRunSendRequestSchema = lazySchema(() => z.object({
   runId: z.string().min(1),
   message: z.string().min(1),
   resume: z.boolean().optional(),
-  delivery: z.enum(['prompt', 'steer_if_supported', 'interrupt']).optional(),
+  delivery: ExecutionRunSendDeliverySchema.optional(),
 }).passthrough());
 export type ExecutionRunSendRequest = z.infer<typeof ExecutionRunSendRequestSchema>;
 

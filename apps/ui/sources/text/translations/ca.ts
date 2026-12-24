@@ -6112,7 +6112,6 @@ deps: {
                     viewLess: 'Mostra\'n menys',
                   steerNow: 'Insereix ara',
                   sendNow: 'Envia ara',
-                  sendToAgentNow: 'Envia-ho ara a l’agent',
                   sendNowInterrupt: 'Envia ara (interromp)',
                   interruptAndRunNow: 'Interromp i executa ara',
                   continueWaiting: 'Continua esperant',
@@ -6149,9 +6148,7 @@ deps: {
               sendConfirm: {
                   title: 'Envia ara?',
                   interruptTitle: 'Envia ara (interrompre)?',
-                  backgroundTitle: 'Vols enviar-ho ara a l’agent?',
                   body: 'Això aturarà el torn actual i enviarà aquest missatge immediatament.',
-                  backgroundBody: 'L’agent rebrà aquest missatge ara. El treball en segon pla continuarà.',
                   resumeBody: 'Això reprendrà la sessió i enviarà aquest missatge immediatament.',
               },
               discarded: {
@@ -7427,6 +7424,7 @@ deps: {
                 question: 'Claude mostra un diàleg. Obre el terminal per revisar-lo i triar com continuar.',
                 openTerminal: 'Obre el terminal',
                 description: 'Revisa i respon el diàleg al terminal de Claude.',
+                closedInTerminal: 'Tancat al terminal de Claude',
             },
             multipleQuestions: ({ count }: { count: number }) => `${count} ${plural({ count, singular: 'pregunta', plural: 'preguntes' })}`,
             other: 'Altres',
@@ -10807,6 +10805,13 @@ settingsSession: {
           codeCopied: 'Codi copiat',
           copyFailed: 'Error al copiar',
           mermaidRenderFailed: 'Error al renderitzar el diagrama mermaid',
+          mermaidViewer: {
+              title: "Diagrama Mermaid",
+              open: "Amplia el diagrama",
+              fit: "Ajusta el diagrama a la pantalla",
+              zoomIn: "Apropa",
+              zoomOut: "Allunya",
+          },
           table: {
               open: 'Obre la taula',
               copyCsv: 'Copia com a CSV',

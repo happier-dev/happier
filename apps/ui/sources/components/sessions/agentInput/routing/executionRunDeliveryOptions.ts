@@ -1,3 +1,4 @@
+import { Modal } from '@/modal';
 import { t } from '@/text';
 
 import type { AgentInputChipPickerOption } from '@/components/sessions/agentInput/components/AgentInputChipPickerTypes';
@@ -14,6 +15,11 @@ export function resolveExecutionRunDeliveryLabel(mode: ExecutionRunDeliveryMode)
     if (mode === 'interrupt') return t('runs.delivery.interruptLabel');
     if (mode === 'prompt') return t('runs.delivery.promptLabel');
     return t('runs.delivery.steerLabel');
+}
+
+export function confirmExecutionRunInterrupt(): Promise<boolean> {
+    const label = resolveExecutionRunDeliveryLabel('interrupt');
+    return Modal.confirm(label, t('runs.delivery.interruptHelp'), { confirmText: label, destructive: true });
 }
 
 function resolveExecutionRunDeliverySubtitle(mode: ExecutionRunDeliveryMode): string | undefined {

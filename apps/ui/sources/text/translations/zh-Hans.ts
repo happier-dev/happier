@@ -6267,7 +6267,6 @@ export const zhHans: TranslationStructure = {
             viewLess: "收起",
           steerNow: "立即插入",
           sendNow: "立即发送",
-          sendToAgentNow: "立即发送给智能体",
           sendNowInterrupt: "立即发送（中断）",
           interruptAndRunNow: "中断并立即运行",
           continueWaiting: "继续等待",
@@ -6304,9 +6303,7 @@ export const zhHans: TranslationStructure = {
         sendConfirm: {
           title: "立即发送？",
           interruptTitle: "立即发送（中断）？",
-          backgroundTitle: "立即发送给智能体？",
           body: "这会停止当前轮次并立即发送此消息。",
-          backgroundBody: "智能体将立即收到此消息。后台工作将继续。",
           resumeBody: "这将恢复会话并立即发送此消息。",
         },
         discarded: {
@@ -7641,6 +7638,7 @@ export const zhHans: TranslationStructure = {
         question: "Claude 正在显示对话框。请打开终端查看并选择如何继续。",
         openTerminal: "打开终端",
         description: "在 Claude 终端中查看并回答该对话框。",
+        closedInTerminal: "已在 Claude 终端中关闭",
       },
       multipleQuestions: ({ count }: { count: number }) => `${count} 个问题`,
       other: "其他",
@@ -11153,6 +11151,13 @@ settingsSession: {
     codeCopied: "代码已复制",
     copyFailed: "复制失败",
     mermaidRenderFailed: "渲染 mermaid 图表失败",
+    mermaidViewer: {
+        title: "Mermaid 图表",
+        open: "展开图表",
+        fit: "将图表适配到屏幕",
+        zoomIn: "放大",
+        zoomOut: "缩小",
+    },
     table: {
         open: "打开表格",
         copyCsv: "复制为 CSV",

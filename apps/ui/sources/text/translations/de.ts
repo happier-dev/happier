@@ -6112,7 +6112,6 @@ export const de: TranslationStructure = {
                 viewLess: 'Weniger anzeigen',
                 steerNow: 'Jetzt steuern',
                 sendNow: 'Jetzt senden',
-                sendToAgentNow: 'Jetzt an den Agent senden',
                 sendNowInterrupt: 'Jetzt senden (unterbrechen)',
                 interruptAndRunNow: 'Unterbrechen und jetzt ausführen',
                 continueWaiting: 'Weiter warten',
@@ -6149,9 +6148,7 @@ export const de: TranslationStructure = {
             sendConfirm: {
                 title: 'Jetzt senden?',
                 interruptTitle: 'Jetzt senden (unterbrechen)?',
-                backgroundTitle: 'Jetzt an den Agent senden?',
                 body: 'Damit wird der aktuelle Turn gestoppt und diese Nachricht sofort gesendet.',
-                backgroundBody: 'Der Agent erhält sie jetzt. Die Hintergrundarbeit läuft weiter.',
                 resumeBody: 'Damit wird die Session fortgesetzt und diese Nachricht sofort gesendet.',
             },
             discarded: {
@@ -7411,6 +7408,7 @@ export const de: TranslationStructure = {
                 question: 'Claude zeigt einen Dialog. Öffne das Terminal, um ihn anzusehen und zu entscheiden, wie es weitergeht.',
                 openTerminal: 'Claude-Terminal öffnen',
                 description: 'Sieh dir den Dialog in Claudes Terminal an und beantworte ihn.',
+                closedInTerminal: 'In Claudes Terminal geschlossen',
             },
             multipleQuestions: ({ count }: { count: number }) => `${count} Fragen`,
             other: 'Andere',
@@ -10871,6 +10869,13 @@ settingsSession: {
         codeCopied: 'Code kopiert',
         copyFailed: 'Kopieren fehlgeschlagen',
         mermaidRenderFailed: 'Das Mermaid-Diagramm ließ sich nicht darstellen',
+        mermaidViewer: {
+            title: "Mermaid-Diagramm",
+            open: "Diagramm vergrößern",
+            fit: "Diagramm an Bildschirm anpassen",
+            zoomIn: "Hineinzoomen",
+            zoomOut: "Herauszoomen",
+        },
         table: {
             open: 'Tabelle öffnen',
             copyCsv: 'Als CSV kopieren',

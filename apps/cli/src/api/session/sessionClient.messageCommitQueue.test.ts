@@ -342,6 +342,46 @@ describe('ApiSessionClient message commit queue', () => {
     }
   });
 
+  it('persists canonical Gemini usage without sending a separate scalar usage report', async () => {
+    vi.resetModules();
+    sessionSocketStub = createApiSessionSocketStub({
+      connected: true,
+      emitWithAck: (event, payload) => event === 'message'
+        ? { ok: true, id: 'm1', seq: 1, localId: (payload as { localId: string }).localId }
+        : resolveApiSessionSocketDefaultAck(event, payload),
+    });
+    userSocketStub = createApiSessionSocketStub({ connected: true });
+    const { ApiSessionClient } = await import('./sessionClient');
+    const { createGeminiBackendMessageHandler } = await import('@/backends/gemini/runtime/createGeminiBackendMessageHandler');
+    const { createGeminiTurnMessageState } = await import('@/backends/gemini/runtime/geminiTurnMessageState');
+    const { GeminiDiffProcessor } = await import('@/backends/gemini/utils/diffProcessor');
+    const { MessageBuffer } = await import('@/ui/ink/messageBuffer');
+    const client = new ApiSessionClient('tok', createPlainSessionFixture({ id: 'gemini-usage-session' }));
+    try {
+      const handleMessage = createGeminiBackendMessageHandler({
+        session: client,
+        messageBuffer: new MessageBuffer(),
+        state: createGeminiTurnMessageState(),
+        diffProcessor: new GeminiDiffProcessor(),
+      });
+      const tokens = { total: 15, input: 10, output: 5 };
+      handleMessage({ type: 'token-count', key: 'acp-prompt-usage', tokens, modelId: 'gemini-test' });
+      await client.flush();
+
+      const transcriptWrites = sessionSocketStub.emitWithAck.mock.calls
+        .filter(([event]) => event === 'message')
+        .map(([, payload]) => payload);
+      expect(transcriptWrites).toMatchObject([{
+        message: { t: 'plain', v: { content: { type: 'acp', provider: 'gemini', data: {
+          type: 'token_count', key: 'acp-prompt-usage', model: 'gemini-test', tokens,
+        } } } },
+      }]);
+      expect(sessionSocketStub.emit.mock.calls.filter(([event]) => event === 'usage-report')).toEqual([]);
+    } finally {
+      await client.close();
+    }
+  });
+
   it.each(['agent', 'codex'] as const)('preserves complete scalar usage across paid context, replay, and a fresh %s client', async (path) => {
     vi.resetModules();
     const stored = new Map<string, UsageReportV1>();

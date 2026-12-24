@@ -18,6 +18,13 @@ describe('turnDelivery', () => {
     expect(resolveInFlightDeliveryAction({ delivery: 'interrupt', hasSteer: true })).toBe('cancel_and_send');
   });
 
+  it('refuses safe steering when the run cannot steer', () => {
+    const delivery = normalizeExecutionRunSendDelivery('steer');
+
+    expect(resolveInFlightDeliveryAction({ delivery, hasSteer: true })).toBe('steer');
+    expect(resolveInFlightDeliveryAction({ delivery, hasSteer: false })).toBe('steering_unavailable');
+  });
+
   it('detects abort-like errors', () => {
     expect(isAbortLikeError(new Error('aborted'))).toBe(true);
     expect(isAbortLikeError(new Error('Cancelled by user'))).toBe(true);

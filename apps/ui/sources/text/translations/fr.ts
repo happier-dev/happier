@@ -6099,7 +6099,6 @@ export const fr: TranslationStructure = {
                 viewLess: 'Voir moins',
                 steerNow: 'Orienter maintenant',
                 sendNow: 'Envoyer maintenant',
-                sendToAgentNow: 'Envoyer à l’agent maintenant',
                 sendNowInterrupt: 'Envoyer maintenant (interrompre)',
                 interruptAndRunNow: 'Interrompre et exécuter',
                 continueWaiting: 'Continuer d’attendre',
@@ -6136,9 +6135,7 @@ export const fr: TranslationStructure = {
             sendConfirm: {
                 title: 'Envoyer maintenant ?',
                 interruptTitle: 'Envoyer maintenant (interrompre) ?',
-                backgroundTitle: 'Envoyer à l’agent maintenant ?',
                 body: 'Cela arrêtera le tour en cours et enverra ce message immédiatement.',
-                backgroundBody: 'L’agent va le recevoir maintenant. Le travail en arrière-plan continuera.',
                 resumeBody: 'Cela reprendra la session et enverra ce message immédiatement.',
             },
             discarded: {
@@ -7398,6 +7395,7 @@ export const fr: TranslationStructure = {
                 question: 'Claude affiche un dialogue. Ouvre le terminal pour le consulter et choisir la suite.',
                 openTerminal: 'Ouvrir le terminal Claude',
                 description: 'Consulte et réponds au dialogue dans le terminal de Claude.',
+                closedInTerminal: 'Fermé dans le terminal de Claude',
             },
             multipleQuestions: ({ count }: { count: number }) => `${count} questions`,
             other: 'Autre',
@@ -10858,6 +10856,13 @@ settingsSession: {
         codeCopied: 'Code copié',
         copyFailed: 'Échec de la copie',
         mermaidRenderFailed: 'Échec du rendu du diagramme mermaid',
+        mermaidViewer: {
+            title: "Diagramme Mermaid",
+            open: "Agrandir le diagramme",
+            fit: "Ajuster le diagramme à l’écran",
+            zoomIn: "Zoom avant",
+            zoomOut: "Zoom arrière",
+        },
         table: {
             open: 'Ouvrir le tableau',
             copyCsv: 'Copier en CSV',

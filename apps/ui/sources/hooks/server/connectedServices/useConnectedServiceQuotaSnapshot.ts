@@ -25,7 +25,7 @@ import {
     subscribeQuotaSnapshotEntry,
     type QuotaSnapshotLoadContext,
 } from '@/sync/domains/connectedServices/connectedServiceQuotaSnapshotStore';
-import { useConnectedServiceRecoveryCreditMachineTarget } from './useConnectedServiceRecoveryCreditMachineTarget';
+import { useConnectedServiceRecoveryCreditMachineTargets } from './useConnectedServiceRecoveryCreditMachineTargets';
 
 export type UseConnectedServiceQuotaSnapshotResult = Readonly<{
     snapshot: ReturnType<typeof getQuotaSnapshotEntry>['snapshot'];
@@ -105,7 +105,8 @@ export function useConnectedServiceQuotaSnapshot(params: Readonly<{
     const isStale = snapshot ? nowMs - snapshot.fetchedAt > snapshot.staleAfterMs : false;
     const canConsumeRecoveryCredit = credentialHealthUsable && snapshot !== null;
     const recoveryCreditSummary = summarizeConnectedServiceQuotaRecoveryCredits(snapshot?.recoveryCredits, nowMs);
-    const recoveryCreditMachineId = useConnectedServiceRecoveryCreditMachineTarget();
+    const recoveryCreditMachineIds = useConnectedServiceRecoveryCreditMachineTargets();
+    const recoveryCreditMachineId = recoveryCreditMachineIds[0] ?? null;
 
     const [actionError, setActionError] = React.useState<string | null>(null);
     const [consumeRecoveryCreditPendingTarget, setConsumeRecoveryCreditPendingTarget] = React.useState<Readonly<{
@@ -142,6 +143,7 @@ export function useConnectedServiceQuotaSnapshot(params: Readonly<{
             const result = await consumeQuotaRecoveryCredit(key, {
                 ...loadContext,
                 machineId: recoveryCreditMachineId,
+                fallbackMachineIds: recoveryCreditMachineIds.slice(1),
                 providerCreditId: targetCreditId,
             });
             if (!result.ok) {
@@ -153,7 +155,7 @@ export function useConnectedServiceQuotaSnapshot(params: Readonly<{
         } finally {
             setConsumeRecoveryCreditPendingTarget(null);
         }
-    }, [canConsumeRecoveryCredit, key, loadContext, recoveryCreditMachineId, recoveryCreditSummary]);
+    }, [canConsumeRecoveryCredit, key, loadContext, recoveryCreditMachineId, recoveryCreditMachineIds, recoveryCreditSummary]);
 
     const pinnedByKey = useSetting('connectedServicesQuotaPinnedMeterIdsByKey');
     const applySettings = useApplySettings();

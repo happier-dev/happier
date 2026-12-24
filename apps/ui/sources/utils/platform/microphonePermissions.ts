@@ -2,6 +2,9 @@ import { Platform, Linking } from 'react-native';
 import { Modal } from '@/modal';
 import { AudioModule } from 'expo-audio';
 import { t } from '@/text';
+import { invokeTauri, isTauriDesktop } from '@/utils/platform/tauri';
+import { isWindowsWebHost } from '@/utils/platform/webMobileHeuristics';
+import { fireAndForget } from '@/utils/system/fireAndForget';
 import { ensureVoiceForegroundAudioMode } from '@/voice/runtime/voiceAudioMode';
 
 export interface MicrophonePermissionResult {
@@ -81,27 +84,31 @@ export async function checkMicrophonePermission(): Promise<MicrophonePermissionR
  */
 export function showMicrophonePermissionDeniedAlert(canAskAgain: boolean = false) {
   const title = t('modals.microphoneAccessRequiredTitle');
-  const message = canAskAgain
+  const isWeb = Platform.OS === 'web';
+  if (isWeb && !isTauriDesktop()) {
+    Modal.alert(title, t('modals.microphoneAccessRequiredBrowserInstructions'), [{ text: t('common.ok') }]);
+    return;
+  }
+
+  const message = !isWeb && canAskAgain
     ? t('modals.microphoneAccessRequiredRequestPermission')
     : t('modals.microphoneAccessRequiredEnableInSettings');
+  const settingsUrl = isWeb ? getTauriMicrophoneSettingsUrl() : null;
+  const openSettings = settingsUrl
+    ? () => invokeTauri('plugin:opener|open_url', { url: settingsUrl })
+    : isWeb ? null : () => Linking.openSettings();
 
-  if (Platform.OS === 'web') {
-    // Web: Show browser-specific instructions
-    Modal.alert(
-      title,
-      t('modals.microphoneAccessRequiredBrowserInstructions'),
-      [{ text: t('common.ok') }]
-    );
-  } else {
-    Modal.alert(title, message, [
-      { text: t('common.cancel'), style: 'cancel' },
-      {
-        text: t('modals.openSettings'),
-        onPress: () => {
-          // Opens app settings on iOS/Android
-          Linking.openSettings();
-        }
-      }
-    ]);
+  Modal.alert(title, message, openSettings ? [
+    { text: t('common.cancel'), style: 'cancel' },
+    { text: t('modals.openSettings'), onPress: () => fireAndForget(openSettings(), { tag: 'microphone.openSettings' }) },
+  ] : [{ text: t('common.ok') }]);
+}
+
+function getTauriMicrophoneSettingsUrl(): string | null {
+  if (isWindowsWebHost()) return 'ms-settings:privacy-microphone';
+  const userAgent = typeof navigator === 'undefined' ? '' : navigator.userAgent;
+  if (/Macintosh/i.test(userAgent)) {
+    return 'x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone';
   }
+  return null;
 }

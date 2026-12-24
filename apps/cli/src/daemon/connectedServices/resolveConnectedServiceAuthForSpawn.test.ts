@@ -285,6 +285,81 @@ describe('resolveConnectedServiceAuthForSpawn', () => {
     })).rejects.toMatchObject({ kind: 'reconnect_required' });
   });
 
+  async function admitThenRefreshDuringMaterialization(
+    status: 'refreshed' | 'not_needed' | 'lease_not_acquired' | 'blocked_by_credential_health',
+  ) {
+    const now = 1_000_000;
+    const expiresAt = now + 60 * 60_000;
+    const buildRecord = (token: string) => buildConnectedServiceCredentialRecord({
+      now, serviceId: 'claude-subscription', profileId: 'work', kind: 'oauth', expiresAt,
+      oauth: { accessToken: token, refreshToken: 'refresh', idToken: null,
+        scope: CLAUDE_SUBSCRIPTION_OAUTH_SCOPE, tokenType: 'Bearer', providerAccountId: 'acct', providerEmail: null },
+    });
+    const encryption = { type: 'legacy', secret: new Uint8Array(32).fill(7) } as const;
+    const credentials = { token: 'happy-token', encryption } satisfies Credentials;
+    const ciphertext = sealAccountScopedBlobCiphertext({
+      kind: 'connected_service_credential', material: encryption, payload: buildRecord('admitted-access'), randomBytes,
+    });
+    const api = {
+      getConnectedServiceCredentialSealed: async () => ({
+        sealed: { format: 'account_scoped_v1', ciphertext },
+        metadata: { kind: 'oauth', providerEmail: null, providerAccountId: 'acct', expiresAt },
+        revisionSemantics: 'revisioned',
+        credentialRevision: `csr_${'a'.repeat(22)}`,
+      }),
+    } as unknown as ApiClient;
+    const input = {
+      agentId: 'claude' as const, credentials, api, nowMs: () => now,
+      connectedServicesBindingsRaw: { v: 1, bindingsByServiceId: {
+        'claude-subscription': { source: 'connected', profileId: 'work' },
+      } },
+    };
+    const admittedAuth = await admitConnectedServiceAuthForSpawn(input);
+    if (!admittedAuth) throw new Error('Expected a resolved credential');
+
+    const spawn = resolveConnectedServiceAuthForSpawn({
+      ...input, admittedAuth, materializationKey: 'session-1',
+      activeServerDir: await mkdtemp(join(tmpdir(), 'happier-connected-services-server-test-')),
+      baseDir: await mkdtemp(join(tmpdir(), 'happier-connected-services-test-')),
+      processEnv: await createIsolatedClaudeSourceEnv(),
+      credentialRefreshService: {
+        refreshConnectedServiceCredentialForSpawnPreflight: async () => ({
+          status,
+          credential: status === 'refreshed' || status === 'not_needed' ? buildRecord('stored-access') : null,
+          credentialRevision: `csr_${'b'.repeat(22)}`,
+          diagnostic: {
+            serviceId: 'claude-subscription', profileId: 'work', reason: 'spawn_preflight', status,
+            expiresAt, expiryAgeMs: now - expiresAt, refreshWindowMs: 600_000,
+          },
+        }),
+      },
+    });
+
+    return { admittedAuth, spawn };
+  }
+
+  it.each([
+    { outcome: 'adopts the stored credential', status: 'refreshed', accessToken: 'stored-access', credentialRevision: `csr_${'b'.repeat(22)}` },
+    { outcome: 'uses the current stored credential without rotating', status: 'not_needed', accessToken: 'stored-access', credentialRevision: `csr_${'b'.repeat(22)}` },
+    { outcome: 'keeps its own credential', status: 'lease_not_acquired', accessToken: 'admitted-access', credentialRevision: `csr_${'a'.repeat(22)}` },
+  ] as const)('keeps the admitted credential and its revision paired when materialization $outcome', async ({ status, accessToken, credentialRevision }) => {
+    const { admittedAuth, spawn } = await admitThenRefreshDuringMaterialization(status);
+    const materialized = await spawn;
+    const credential = await readClaudeCodeNativeCredential(materialized!.env.CLAUDE_CONFIG_DIR!);
+    expect(credential).toMatchObject({ claudeAiOauth: { accessToken } });
+    expect(materialized?.runtimeAccountIdentitySelections).toEqual([
+      expect.objectContaining({ record: expect.objectContaining({ oauth: expect.objectContaining({ accessToken }) }) }),
+    ]);
+
+    expect(admittedAuth.recordsByServiceId.get('claude-subscription')).toMatchObject({ oauth: { accessToken } });
+    expect(admittedAuth.credentialRevisionsByServiceId.get('claude-subscription')).toBe(credentialRevision);
+  });
+
+  it('fails the spawn when credential health blocks the stored credential', async () => {
+    const { spawn } = await admitThenRefreshDuringMaterialization('blocked_by_credential_health');
+    await expect(spawn).rejects.toMatchObject({ kind: 'reconnect_required' });
+  });
+
   it('fails before spawning when materialized Claude native OAuth is expired and cannot be refreshed', async () => {
     const baseDir = await mkdtemp(join(tmpdir(), 'happier-connected-services-test-'));
     const activeServerDir = await mkdtemp(join(tmpdir(), 'happier-connected-services-server-test-'));
@@ -669,18 +744,19 @@ describe('resolveConnectedServiceAuthForSpawn', () => {
     });
   });
 
-  it('still fails spawn when preflight refresh loses the lease on an expired credential', async () => {
-    const baseDir = await mkdtemp(join(tmpdir(), 'happier-connected-services-test-'));
-    const activeServerDir = await mkdtemp(join(tmpdir(), 'happier-connected-services-server-test-'));
-    const processEnv = await createIsolatedClaudeSourceEnv();
+  it.each([
+    { moment: 'before admission', expiryOffsetMs: -60_000 },
+    { moment: 'while waiting on refresh', expiryOffsetMs: 1 },
+  ])('fails admission when the credential expires $moment and refresh loses the lease', async ({ expiryOffsetMs }) => {
     const now = 1_000_000;
+    let clockMs = now;
 
     const expiredRecord = buildConnectedServiceCredentialRecord({
       now,
       serviceId: 'claude-subscription',
       profileId: 'work',
       kind: 'oauth',
-      expiresAt: now - 60_000,
+      expiresAt: now + expiryOffsetMs,
       oauth: {
         accessToken: 'expired-access',
         refreshToken: 'expired-refresh',
@@ -705,19 +781,22 @@ describe('resolveConnectedServiceAuthForSpawn', () => {
       payload: expiredRecord,
       randomBytes: (length) => randomBytes(length),
     });
-    const refreshConnectedServiceCredentialForSpawnPreflight = vi.fn(async () => ({
-      status: 'lease_not_acquired' as const,
-      credential: null,
-      diagnostic: {
-        serviceId: 'claude-subscription' as const,
-        profileId: 'work',
-        reason: 'spawn_preflight' as const,
+    const refreshConnectedServiceCredentialForSpawnPreflight = vi.fn(async () => {
+      clockMs = now + 1;
+      return {
         status: 'lease_not_acquired' as const,
-        expiresAt: expiredRecord.expiresAt,
-        expiryAgeMs: now - (expiredRecord.expiresAt ?? now),
-        refreshWindowMs: 600_000,
-      },
-    }));
+        credential: null,
+        diagnostic: {
+          serviceId: 'claude-subscription' as const,
+          profileId: 'work',
+          reason: 'spawn_preflight' as const,
+          status: 'lease_not_acquired' as const,
+          expiresAt: expiredRecord.expiresAt,
+          expiryAgeMs: clockMs - (expiredRecord.expiresAt ?? clockMs),
+          refreshWindowMs: 600_000,
+        },
+      };
+    });
     const api = {
       getConnectedServiceCredentialSealed: async () => ({
         sealed: { format: 'account_scoped_v1', ciphertext },
@@ -725,7 +804,7 @@ describe('resolveConnectedServiceAuthForSpawn', () => {
       }),
     } as unknown as ApiClient;
 
-    await expect(resolveConnectedServiceAuthForSpawn({
+    await expect(admitConnectedServiceAuthForSpawn({
       agentId: 'claude',
       connectedServicesBindingsRaw: {
         v: 1,
@@ -733,13 +812,9 @@ describe('resolveConnectedServiceAuthForSpawn', () => {
           'claude-subscription': { source: 'connected', profileId: 'work' },
         },
       },
-      materializationKey: 'session-1',
-      activeServerDir,
-      baseDir,
       credentials,
       api,
-      nowMs: () => now,
-      processEnv,
+      nowMs: () => clockMs,
       credentialRefreshService: {
         refreshConnectedServiceCredentialForSpawnPreflight,
       },
@@ -1913,7 +1988,7 @@ describe('resolveConnectedServiceAuthForSpawn', () => {
     }));
   });
 
-  it('continues the committed group fallback from spawn preflight refresh failure into materialization', async () => {
+  it.each(['admission', 'materialization'] as const)('uses the committed fallback when refresh fails during spawn %s', async (phase) => {
     const baseDir = await mkdtemp(join(tmpdir(), 'happier-connected-services-test-'));
     const activeServerDir = await mkdtemp(join(tmpdir(), 'happier-connected-services-server-test-'));
     const processEnv = await createIsolatedClaudeSourceEnv();
@@ -1924,7 +1999,7 @@ describe('resolveConnectedServiceAuthForSpawn', () => {
       serviceId: 'claude-subscription',
       profileId: 'primary',
       kind: 'oauth',
-      expiresAt: now - 1_000,
+      expiresAt: phase === 'admission' ? now - 1_000 : now + 60_000,
       oauth: {
         accessToken: 'primary-access',
         refreshToken: 'primary-refresh',
@@ -2135,8 +2210,8 @@ describe('resolveConnectedServiceAuthForSpawn', () => {
       };
     });
 
-    await expect(resolveConnectedServiceAuthForSpawn({
-      agentId: 'claude',
+    const spawnInput = {
+      agentId: 'claude' as const,
       connectedServicesBindingsRaw: {
         v: 1,
         bindingsByServiceId: {
@@ -2157,9 +2232,14 @@ describe('resolveConnectedServiceAuthForSpawn', () => {
       processEnv,
       sessionId: 'session-1',
       authGroupSwitchCoordinator: coordinator,
-      credentialRefreshService: {
-        refreshConnectedServiceCredentialForSpawnPreflight,
-      },
+    };
+    const admittedAuth = phase === 'materialization'
+      ? await admitConnectedServiceAuthForSpawn(spawnInput)
+      : null;
+    await expect(resolveConnectedServiceAuthForSpawn({
+      ...spawnInput,
+      ...(admittedAuth ? { admittedAuth } : {}),
+      credentialRefreshService: { refreshConnectedServiceCredentialForSpawnPreflight },
     })).resolves.not.toBeNull();
 
     expect(updateConnectedServiceAuthGroupActiveProfile).toHaveBeenCalledWith(expect.objectContaining({
@@ -2771,7 +2851,7 @@ describe('resolveConnectedServiceAuthForSpawn', () => {
     expect((api as unknown as { getConnectedServiceCredentialSealed: ReturnType<typeof vi.fn> }).getConnectedServiceCredentialSealed).not.toHaveBeenCalled();
   });
 
-  it.each([false, true])('switches exhausted group active profile before materializing spawn auth (superseded before write: %s)', async (supersededBeforeWrite) => {
+  it.each(['stable', 'new_generation', 'new_profile', 'new_revision'] as const)('materializes the authoritative Codex group selection after %s', async (scenario) => {
     const baseDir = await mkdtemp(join(tmpdir(), 'happier-connected-services-test-'));
     const activeServerDir = await mkdtemp(join(tmpdir(), 'happier-connected-services-server-test-'));
 
@@ -2832,6 +2912,8 @@ describe('resolveConnectedServiceAuthForSpawn', () => {
 
     let activeProfileId = 'primary';
     let generation = 7;
+    let advancedBeforeWrite = false;
+    let credentialRevision = 'csr_0123456789ABCDEFGHJKMNPQRS';
     const getConnectedServiceAuthGroup = async (): Promise<ConnectedServiceAuthGroupV1> => ({
         v: 1,
         serviceId: 'openai-codex',
@@ -2887,12 +2969,17 @@ describe('resolveConnectedServiceAuthForSpawn', () => {
         } as const;
         const sealedCiphertext = ciphertextByProfileId[profileId as keyof typeof ciphertextByProfileId];
         if (!sealedCiphertext) return null;
-        if (supersededBeforeWrite && profileId === 'backup') {
-          // Another client commits a selection while the credential GET is in flight.
-          activeProfileId = 'primary';
-          generation += 1;
+        const revisionRead = credentialRevision;
+        if (scenario !== 'stable' && profileId === 'backup' && !advancedBeforeWrite) {
+          // Another client commits a generation while the credential GET is in flight.
+          advancedBeforeWrite = true;
+          if (scenario === 'new_profile') activeProfileId = 'primary';
+          if (scenario === 'new_revision') credentialRevision = 'csr_1123456789ABCDEFGHJKMNPQRS';
+          else generation += 1;
         }
         return {
+          revisionSemantics: 'revisioned',
+          credentialRevision: revisionRead,
           sealed: { format: 'account_scoped_v1', ciphertext: sealedCiphertext },
           metadata: { kind: 'oauth', providerEmail: null, providerAccountId: `${profileId}-acct`, expiresAt: null },
         };
@@ -2951,24 +3038,24 @@ describe('resolveConnectedServiceAuthForSpawn', () => {
       authGroupSwitchCoordinator: coordinator,
     });
 
-    if (supersededBeforeWrite) {
-      await expect(resolution).rejects.toMatchObject({
-        name: 'ConnectedServiceSpawnMaterializationError',
-        diagnostics: [expect.objectContaining({ code: 'codex_connected_service_generation_superseded' })],
-      });
-      await expect(readFile(join(targetHome, 'auth.json'), 'utf8')).resolves.toBe(existingAuth);
-      expect((await getConnectedServiceAuthGroup()).generation).toBeGreaterThan(8);
-      return;
-    }
     const connectedServiceAuth = await resolution;
     expect(updateConnectedServiceAuthGroupActiveProfile).toHaveBeenCalledWith(expect.objectContaining({
       activeProfileId: 'backup', expectedGeneration: 7, switchReason: 'usage_limit',
     }));
-    expect(await getConnectedServiceAuthGroup()).toMatchObject({ activeProfileId: 'backup', generation: 8 });
+    const expectedProfile = scenario === 'new_profile' ? 'primary' : 'backup';
+    expect(await getConnectedServiceAuthGroup()).toMatchObject({
+      activeProfileId: expectedProfile,
+      generation: scenario === 'stable' || scenario === 'new_revision' ? 8 : 9,
+    });
+    expect(updateConnectedServiceAuthGroupActiveProfile).toHaveBeenCalledOnce();
+    expect(connectedServiceAuth?.runtimeAccountIdentitySelections).toContainEqual(expect.objectContaining({
+      profileId: expectedProfile,
+      groupGeneration: scenario === 'stable' || scenario === 'new_revision' ? 8 : 9,
+    }));
     expect(connectedServiceAuth).not.toBeNull();
     expect(connectedServiceAuth!.env.CODEX_HOME).toBe(targetHome);
     const auth = JSON.parse(await readFile(join(connectedServiceAuth!.env.CODEX_HOME, 'auth.json'), 'utf8'));
-    expect(auth.access_token).toBe('backup-access');
+    expect(auth.access_token).toBe(`${expectedProfile}-access`);
   });
 
   it('uses the authoritative server active profile for hard usage-limit fallback when automatic selection reports no eligible member from stale evidence', async () => {

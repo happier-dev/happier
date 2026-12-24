@@ -11,6 +11,8 @@ export type PruneLogsByCountParams = Readonly<{
   maxTotalBytes?: number;
   keepPath?: string;
   keepPaths?: readonly string[];
+  /** Protect live writers from this enumeration, including launches after a prior directory scan. */
+  keepFile?: (path: string) => boolean;
 }>;
 
 export type PruneLogsByCountResult = Readonly<{
@@ -39,6 +41,11 @@ export async function pruneLogsByCount(params: PruneLogsByCountParams): Promise<
     const keep = new Set(entries.slice(0, keepCount));
     const exempt = new Set(keepNames);
     if (keepName !== null) exempt.add(keepName);
+    if (params.keepFile) {
+      for (const name of entries) {
+        if (!exempt.has(name) && params.keepFile(join(params.dir, name))) exempt.add(name);
+      }
+    }
     for (const name of exempt) keep.add(name);
 
     if (params.maxTotalBytes !== undefined) {

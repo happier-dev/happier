@@ -295,6 +295,18 @@ describe('getPendingMessageVisualState', () => {
         })).not.toHaveProperty('queuedBehindTurn');
     });
 
+    it('presents a ready-foreground steer ahead of ordinary input waiting for background work', () => {
+        const message = pendingMessage({ requestedAction: { v: 1, kind: 'steer_if_active' } });
+        const sessionRuntime = {
+            isWorking: false, runtimeReachable: true, runtimeActivityState: 'active',
+            foregroundState: 'ready', deliveryTiming: 'after_runtime_idle',
+        } as const;
+        const options = { sessionRuntime, hasEarlierPendingPredecessor: true };
+        expect(getPendingMessageVisualState(message, options).kind).toBe('queued');
+        expect(getPendingMessageVisualState(message, { ...options, hasProviderDeliveryInFlight: true }))
+            .toMatchObject({ queuedBehindTurn: { reason: 'waiting_for_predecessor' } });
+    });
+
     it('keeps an exact urgent action serialized behind an earlier provider-custody claim', () => {
         expect(getPendingMessageVisualState(pendingMessage({
             requestedAction: { v: 1, kind: 'send_now' },

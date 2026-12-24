@@ -1,6 +1,6 @@
 import { mkdirSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { canBuildBeforeSourceValidation, canRunReleaseNodeInPlace, npmCandidateNodes, npmProductsForNode, planGraph, releaseNodeVersion } from './release-graph.mjs';
+import { canBuildBeforeSourceValidation, canRunReleaseNodeInPlace, isPublicDockerNode, npmCandidateNodes, npmProductsForNode, planGraph, releaseNodeVersion } from './release-graph.mjs';
 import { RELEASE_VERIFICATION_RISK_IDS } from '../release-validation/release-risk.mjs';
 import { SOURCE_CI_ADMISSION_SURFACE, summarizeReleaseStatus } from './summarize-release-status.mjs';
 
@@ -78,14 +78,14 @@ export async function runRelease({
   if (recordStatus) mkdirSync(operationDir, { recursive: true });
   const output = join(operationDir, 'release-status.json');
   const npm = nodes.find(({ id }) => id === 'npm:publish');
-  const dockerProducts = byId.get('docker:publish')?.products;
   const risks = admitted.verificationRisks ?? admitted.risks;
   const verificationRisks = Object.fromEntries(RELEASE_VERIFICATION_RISK_IDS.map((id) => [id, Boolean(risks?.[id])]));
   const observe = (id, result, identity = {}) => {
     const version = releaseNodeVersion(admitted, id);
+    const node = byId.get(id);
     observations.set(id, { id, result, identity: {
       ...(version && { version }), ...(id === npm?.id && { products: npmProductsForNode(npm) }),
-      ...(id === 'docker:publish' && dockerProducts && { products: dockerProducts }),
+      ...(node && isPublicDockerNode(node) && node.products && { products: node.products }),
       ...identity,
     } });
   };

@@ -233,7 +233,7 @@ describe('requestPlannedRunnerRestart completion lifecycle', () => {
       requestSignal: async ({ shouldSignal }) => await shouldSignal() ? { status: 'requested' } : { status: 'skipped_stale_owner' },
       // Outbound notification boundary: a failing transcript transport must remain nonfatal.
       onRestartSignaled: () => { throw new Error('notification_transport_unavailable'); },
-      observeRunnerRetirement: async (tracked) => {
+      observeRunnerRetirement: async ({ tracked }) => {
         await waitForExistingSessionExitIfStopRequested({
           sessionId: 'sess-1', pidToTrackedSession: harness.pidToTrackedSession, trackedPids: [tracked.pid],
           timeoutMs: 60_000, pollIntervalMs: 100, readRunState: async () => 'dead',
@@ -246,27 +246,40 @@ describe('requestPlannedRunnerRestart completion lifecycle', () => {
     expect(warnings).toEqual([expect.objectContaining({ message: 'notification_transport_unavailable' })]);
   });
 
-  it('observes a slow adopted runner exit throughout the completion window', async () => {
+  it.each([false, true])('observes a slow adopted runner exit throughout the completion window (promoted: %s)', async (promoted) => {
     vi.useFakeTimers();
     const harness = createHarness();
     const startedAt = Date.now();
+    const runnerPid = 43;
+    if (promoted) {
+      harness.tracked.sessionRunnerPid = runnerPid;
+      harness.tracked.processCommandHash = 'a'.repeat(64);
+    }
     const restart = requestPlannedRunnerRestart({
       sessionId: 'sess-1', tracked: harness.tracked, reason: 'version_runtime_refresh', deferral: { kind: 'none' },
       completionWaiters: harness.completionWaiters, awaitCompletion: true,
       restartRequestedPids: harness.restartRequestedPids, pidToTrackedSession: harness.pidToTrackedSession,
       isProcessSafeToSignal: async () => true,
       requestSignal: async ({ shouldSignal }) => await shouldSignal() ? { status: 'requested' } : { status: 'skipped_stale_owner' },
-      observeRunnerRetirement: async (tracked) => {
+      observeRunnerRetirement: async (waiter, sessionId) => {
         await waitForExistingSessionExitIfStopRequested({
-          sessionId: 'sess-1', pidToTrackedSession: harness.pidToTrackedSession, trackedPids: [tracked.pid],
+          sessionId, pidToTrackedSession: harness.pidToTrackedSession, trackedPids: [waiter.tracked.pid],
           timeoutMs: 60_000, pollIntervalMs: 100,
           readRunState: async () => Date.now() - startedAt >= 10_000 ? 'dead' : 'servable',
-          onExitObserved: () => harness.completionWaiters.settle('sess-1', tracked.pid, { ok: true }),
+          readCurrentTrackedSession: () => waiter.tracked,
+          onExitObserved: (pid) => harness.completionWaiters.settle(sessionId, pid, { ok: true }),
         });
       },
       logDebug: () => {},
     });
-    await vi.advanceTimersByTimeAsync(10_100);
+    await vi.advanceTimersByTimeAsync(5_000);
+    if (promoted) {
+      const current = { ...harness.tracked, pid: runnerPid, sessionRunnerPid: undefined };
+      harness.pidToTrackedSession.delete(harness.tracked.pid);
+      harness.pidToTrackedSession.set(runnerPid, current);
+      harness.completionWaiters.transferPid('sess-1', harness.tracked, current);
+    }
+    await vi.advanceTimersByTimeAsync(55_100);
     await expect(restart).resolves.toEqual({ signaled: true, completion: { ok: true } });
   });
 

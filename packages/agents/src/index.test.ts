@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  CLAUDE_DIALOG_RESOLVED_IN_TERMINAL_REASON,
+  CLAUDE_RESUME_DIALOG_RESOLVED_IN_TERMINAL_REASON,
+  isClaudeDialogResolvedInTerminalReason,
   CLAUDE_LOCAL_PERMISSION_BRIDGE_REQUEST_SOURCE,
   CLAUDE_LOCAL_PERMISSION_BRIDGE_STOPPED_REASON,
   CLAUDE_UNIFIED_TERMINAL_DIALOG_CHOICE_REQUEST_SOURCE,
@@ -14,6 +17,7 @@ import {
   resolveConnectedServiceProfileLabel,
 } from './index.js';
 import {
+  CLAUDE_DIALOG_RESOLVED_IN_TERMINAL_REASON as CLAUDE_DIALOG_RESOLVED_IN_TERMINAL_REASON_FROM_CLAUDE_INDEX,
   CLAUDE_LOCAL_PERMISSION_BRIDGE_REQUEST_SOURCE as CLAUDE_LOCAL_PERMISSION_BRIDGE_REQUEST_SOURCE_FROM_CLAUDE_INDEX,
   CLAUDE_LOCAL_PERMISSION_BRIDGE_STOPPED_REASON as CLAUDE_LOCAL_PERMISSION_BRIDGE_STOPPED_REASON_FROM_CLAUDE_INDEX,
   CLAUDE_UNIFIED_TERMINAL_DIALOG_CHOICE_REQUEST_SOURCE as CLAUDE_UNIFIED_TERMINAL_DIALOG_CHOICE_REQUEST_SOURCE_FROM_CLAUDE_INDEX,
@@ -37,6 +41,15 @@ describe('agents package exports', () => {
     expect(isClaudeUnifiedTerminalDialogChoiceAgentStateRequest({
       source: CLAUDE_LOCAL_PERMISSION_BRIDGE_REQUEST_SOURCE,
     })).toBe(false);
+  });
+
+  it('keeps the released resolved-in-terminal completion reason on both entrypoints', () => {
+    expect(CLAUDE_DIALOG_RESOLVED_IN_TERMINAL_REASON).toBe('claude_dialog_resolved_in_terminal');
+    expect(CLAUDE_DIALOG_RESOLVED_IN_TERMINAL_REASON_FROM_CLAUDE_INDEX).toBe(CLAUDE_DIALOG_RESOLVED_IN_TERMINAL_REASON);
+    expect(CLAUDE_RESUME_DIALOG_RESOLVED_IN_TERMINAL_REASON).toBe('resume_dialog_resolved_in_terminal');
+    expect(isClaudeDialogResolvedInTerminalReason(CLAUDE_DIALOG_RESOLVED_IN_TERMINAL_REASON)).toBe(true);
+    expect(isClaudeDialogResolvedInTerminalReason(CLAUDE_RESUME_DIALOG_RESOLVED_IN_TERMINAL_REASON)).toBe(true);
+    expect(isClaudeDialogResolvedInTerminalReason('claude_unified_dialog_changed')).toBe(false);
   });
 
   it('re-exports the Claude local permission bridge helper from the Claude provider entrypoint', () => {

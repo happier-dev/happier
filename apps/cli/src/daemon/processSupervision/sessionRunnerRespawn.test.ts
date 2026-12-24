@@ -7,6 +7,7 @@ import {
   SPAWN_SESSION_ERROR_DETAIL_KINDS,
 } from '@happier-dev/protocol';
 
+import { createOnChildExited } from '@/daemon/sessions/onChildExited';
 import type { TrackedSession } from '@/daemon/types';
 import type { SpawnSessionOptions } from '@/rpc/handlers/registerSessionHandlers';
 
@@ -34,7 +35,13 @@ describe('createSessionRunnerRespawnManager', () => {
       startedBy: 'daemon',
       pid: 111,
       happySessionId: 'sess-1',
-      spawnOptions: { directory: '/tmp', backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, resume: 'vendor-sess-1' } as any,
+      spawnOptions: {
+        directory: '/tmp',
+        backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
+        resume: 'vendor-sess-1',
+        spawnNonce: 'previous-launch',
+        approvedNewDirectoryCreation: false,
+      },
     };
 
     manager.handleUnexpectedExit(tracked, { reason: 'process-missing', code: null, signal: null });
@@ -45,9 +52,10 @@ describe('createSessionRunnerRespawnManager', () => {
       expect.objectContaining({
         existingSessionId: 'sess-1',
         resume: 'vendor-sess-1',
-        approvedNewDirectoryCreation: true,
+        approvedNewDirectoryCreation: false,
       }),
     );
+    expect(spawnSession.mock.calls[0]?.[0]).not.toHaveProperty('spawnNonce');
   });
 
   it('uses tracked vendorResumeId when spawnOptions has no resume', async () => {
@@ -672,7 +680,7 @@ describe('createSessionRunnerRespawnManager', () => {
     expect(spawnSession).toHaveBeenCalledTimes(0);
   });
 
-  it('respawns after the stop request is cleared (e.g. on resume)', async () => {
+  it.each([false, true])('clears only the Stop witnessed by a successful explicit Resume (newer Stop: %s)', async (hasNewerStop) => {
     vi.useFakeTimers();
     const spawnSession = vi.fn(async (_opts: unknown) => ({ type: 'success' as const, pid: 123 }));
 
@@ -692,7 +700,11 @@ describe('createSessionRunnerRespawnManager', () => {
     // A user stop sets the flag; an explicit resume must clear it so a LATER genuine crash respawns
     // (otherwise the stale flag silently vetoes the respawn forever — see the exit-143 crash RCA).
     manager.markStopRequested('sess-1', { reason: 'daemon_stop_session', requestedAtMs: 1_000 });
-    manager.clearStopRequested('sess-1');
+    const completeResume = manager.prepareExplicitResumeAdmission('sess-1');
+    if (hasNewerStop) {
+      manager.markStopRequested('sess-1', { reason: 'daemon_stop_session', requestedAtMs: 1_000 });
+    }
+    completeResume();
 
     const tracked: TrackedSession = {
       startedBy: 'daemon',
@@ -703,10 +715,10 @@ describe('createSessionRunnerRespawnManager', () => {
 
     manager.handleUnexpectedExit(tracked, { reason: 'process-missing', code: null, signal: null });
     await vi.advanceTimersByTimeAsync(50);
-    expect(spawnSession).toHaveBeenCalledTimes(1);
+    expect(spawnSession).toHaveBeenCalledTimes(hasNewerStop ? 0 : 1);
   });
 
-  it('respawns on a forced connected-service restart even when stop was requested', async () => {
+  it('keeps an explicit Stop authoritative for a forced connected-service restart', async () => {
     vi.useFakeTimers();
     const spawnSession = vi.fn(async (_opts: unknown) => ({ type: 'success' as const, pid: 123 }));
 
@@ -723,9 +735,6 @@ describe('createSessionRunnerRespawnManager', () => {
       logWarn: () => {},
     });
 
-    // A stale stop flag (e.g. from an earlier manual stop that the resume path never cleared) must
-    // NOT veto a connected-service-initiated forced restart — otherwise the forced kill leaves the
-    // session dead (the exit-143 "crash" RCA).
     manager.markStopRequested('sess-1', { reason: 'daemon_stop_session', requestedAtMs: 1_000 });
 
     const tracked: TrackedSession = {
@@ -741,7 +750,181 @@ describe('createSessionRunnerRespawnManager', () => {
       { forceRestart: true },
     );
     await vi.advanceTimersByTimeAsync(50);
-    expect(spawnSession).toHaveBeenCalledTimes(1);
+    expect(spawnSession).not.toHaveBeenCalled();
+  });
+
+  it.each(['stop_requested', 'already_running', 'superseded_waiter'] as const)(
+    'suppresses a respawn when %s arrives while preparing its launch options',
+    async (reason) => {
+      vi.useFakeTimers();
+      let releasePreparation!: () => void;
+      const preparation = new Promise<void>((resolve) => { releasePreparation = resolve; });
+      const resolveRespawnOptions = vi.fn<SessionRunnerRespawnOptionsResolver>(async ({ defaultOptions }) => {
+        await preparation;
+        return defaultOptions;
+      });
+      let replacementRunning = false;
+      const spawnSession = vi.fn(async () => ({ type: 'success' as const, pid: 123 }));
+      const onRespawnTerminal = vi.fn();
+      const manager = createSessionRunnerRespawnManager({
+        enabled: false,
+        maxRestarts: 1,
+        baseDelayMs: 50,
+        maxDelayMs: 50,
+        jitterMs: 0,
+        isSessionAlreadyRunning: () => replacementRunning,
+        spawnSession,
+        resolveRespawnOptions,
+        onRespawnTerminal,
+        random: () => 0,
+        logDebug: () => {},
+        logWarn: () => {},
+      });
+      manager.handleUnexpectedExit({
+        startedBy: 'daemon', pid: 111, happySessionId: 'sess-1',
+        spawnOptions: { directory: '/tmp', spawnNonce: 'accepted-first-launch' },
+      }, { reason: 'process-missing', code: null, signal: null }, { forceRestart: true });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(resolveRespawnOptions).toHaveBeenCalledOnce();
+      if (reason === 'stop_requested') {
+        manager.markStopRequested('sess-1', { reason: 'daemon_stop_session', requestedAtMs: Date.now() });
+      } else if (reason === 'already_running') {
+        replacementRunning = true;
+      } else {
+        manager.handleUnexpectedExit({
+          startedBy: 'daemon', pid: 222, happySessionId: 'sess-1',
+          spawnOptions: { directory: '/tmp', resume: 'successor-resume' },
+        }, { reason: 'process-missing', code: null, signal: null }, { forceRestart: true });
+      }
+      releasePreparation();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(onRespawnTerminal).toHaveBeenCalledWith({ sessionId: 'sess-1', previousPid: 111, reason });
+      if (reason === 'superseded_waiter') {
+        expect(spawnSession).toHaveBeenCalledTimes(1);
+        expect(spawnSession).toHaveBeenCalledWith(
+          expect.objectContaining({ resume: 'successor-resume' }), expect.objectContaining({ isCurrent: expect.any(Function) }),
+        );
+      } else {
+        expect(spawnSession).not.toHaveBeenCalled();
+      }
+    },
+  );
+
+  it.each([
+    { errorCode: SPAWN_SESSION_ERROR_CODES.CHILD_EXITED_BEFORE_WEBHOOK, promoted: false },
+    { errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_FAILED, promoted: false },
+    { errorCode: SPAWN_SESSION_ERROR_CODES.CHILD_EXITED_BEFORE_WEBHOOK, promoted: true },
+    { errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_FAILED, promoted: true },
+  ])('keeps the original planned restart after $errorCode (promoted: $promoted)', async ({ errorCode, promoted }) => {
+    vi.useFakeTimers();
+    const onRespawnTerminal = vi.fn();
+    const onRespawnSuccess = vi.fn();
+    const tracked: TrackedSession = {
+      startedBy: 'daemon', pid: 111, happySessionId: 'sess-1',
+      spawnOptions: { directory: '/tmp', resume: 'thread-1' },
+    };
+    const failedReplacement = { ...tracked, pid: 222, ...(promoted ? { sessionRunnerPid: process.pid } : {}) };
+    const pidToTrackedSession = new Map([[failedReplacement.pid, failedReplacement]]);
+    const spawnSession = vi.fn()
+      .mockImplementationOnce(async (_options, admission: import('./sessionRunnerRespawn').SessionRunnerRespawnAdmission) => {
+        admission.trackReplacement(failedReplacement);
+        return { type: 'error', errorCode };
+      })
+      .mockResolvedValueOnce({ type: 'success', pid: 333 });
+    const manager = createSessionRunnerRespawnManager({
+      enabled: false,
+      maxRestarts: 0,
+      maxIntendedRestarts: 2,
+      baseDelayMs: 50,
+      maxDelayMs: 50,
+      jitterMs: 0,
+      isSessionAlreadyRunning: () => false,
+      spawnSession,
+      onRespawnTerminal,
+      onRespawnSuccess,
+      random: () => 0,
+      logDebug: () => {},
+      logWarn: () => {},
+    });
+
+    const onChildExited = createOnChildExited({
+      pidToTrackedSession,
+      spawnResourceCleanupByPid: new Map(),
+      sessionAttachCleanupByPid: new Map(),
+      getApiMachineForSessions: () => null,
+      removeSessionMarkerFn: async () => {},
+      onUnexpectedExit: manager.handleUnexpectedExit,
+      onPidPromoted: ({ previousTrackedSession, trackedSession }) =>
+        manager.transferReplacement(previousTrackedSession, trackedSession),
+    });
+
+    manager.handleUnexpectedExit(tracked, { reason: 'process-missing', code: null, signal: null }, { forceRestart: true });
+    await vi.advanceTimersByTimeAsync(0);
+    if (promoted) {
+      await onChildExited(failedReplacement.pid, { reason: 'process-exited', code: 0, signal: null });
+    }
+    await onChildExited(promoted ? process.pid : failedReplacement.pid, { reason: 'process-exited', code: 1, signal: null });
+    await vi.advanceTimersByTimeAsync(50);
+
+    expect(onRespawnTerminal).not.toHaveBeenCalled();
+    expect(onRespawnSuccess).toHaveBeenCalledWith({
+      sessionId: 'sess-1', previousPid: 111, result: { type: 'success', pid: 333 },
+    });
+  });
+
+  it.each([
+    { moment: 'after the retry stood down', duringPresenceCheck: false },
+    { moment: 'during the retry’s presence check', duringPresenceCheck: true },
+  ])('recovers when a replacement left live by a spawn failure exits $moment', async ({ duringPresenceCheck }) => {
+    vi.useFakeTimers();
+    const onRespawnTerminal = vi.fn();
+    const onRespawnSuccess = vi.fn();
+    const predecessor: TrackedSession = {
+      startedBy: 'daemon', pid: 111, happySessionId: 'sess-1',
+      spawnOptions: { directory: '/tmp', resume: 'thread-1' },
+    };
+    const replacement = { ...predecessor, pid: 222 };
+    let replacementRunning = false;
+    let reportPresence!: (running: boolean) => void;
+    const pendingPresence = new Promise<boolean>((resolve) => { reportPresence = resolve; });
+    const spawnSession = vi.fn()
+      .mockImplementationOnce(async (_options, admission: import('./sessionRunnerRespawn').SessionRunnerRespawnAdmission) => {
+        admission.trackReplacement(replacement);
+        replacementRunning = true;
+        return { type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_FAILED };
+      })
+      .mockResolvedValueOnce({ type: 'success', pid: 333 });
+    const manager = createSessionRunnerRespawnManager({
+      enabled: true,
+      maxRestarts: 2,
+      maxIntendedRestarts: 2,
+      baseDelayMs: 50,
+      maxDelayMs: 50,
+      jitterMs: 0,
+      isSessionAlreadyRunning: () => replacementRunning && duringPresenceCheck ? pendingPresence : replacementRunning,
+      spawnSession,
+      onRespawnTerminal,
+      onRespawnSuccess,
+      random: () => 0,
+      logDebug: () => {},
+      logWarn: () => {},
+    });
+
+    manager.handleUnexpectedExit(predecessor, { reason: 'process-missing', code: null, signal: null }, { forceRestart: true });
+    await vi.advanceTimersByTimeAsync(50);
+    if (!duringPresenceCheck) {
+      expect(onRespawnTerminal).toHaveBeenCalledWith({
+        sessionId: 'sess-1', previousPid: 111, reason: 'already_running',
+      });
+    }
+
+    replacementRunning = false;
+    manager.handleUnexpectedExit(replacement, { reason: 'process-exited', code: 1, signal: null });
+    reportPresence(true);
+    await vi.advanceTimersByTimeAsync(50);
+    expect(onRespawnSuccess).toHaveBeenCalledWith({
+      sessionId: 'sess-1', previousPid: duringPresenceCheck ? 111 : 222, result: { type: 'success', pid: 333 },
+    });
   });
 
   it('resets restart state when a replacement session is already running before the timer fires', async () => {
