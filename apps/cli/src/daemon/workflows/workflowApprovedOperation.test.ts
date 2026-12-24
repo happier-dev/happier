@@ -224,7 +224,7 @@ describe('Workflow approved operation private custody', () => {
         }, delete: unavailable,
       },
       resolveEncryption: async () => ({ kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } }),
-      resolveWorkflow: async ref => { if (ref !== workflow) throw new Error('Expected the selected Workflow'); return { definition, revision }; },
+      resolveWorkflow: async ref => { if (ref !== workflow) throw new Error('Expected the selected Workflow'); return { definition, revision, owner: { kind: 'account', accountId } }; },
       resolveMaterializer: async () => materializer, resolveWorkflowTeamIds: async () => [],
       randomBytes: size => new Uint8Array(size), newId: () => ids.shift() ?? 'unexpected-id',
       nativeAccount: { accountId, serverId: 'home', isCurrent: async () => true },
@@ -627,10 +627,10 @@ describe('Workflow approved operation private custody', () => {
         record = request.record; revision++;
         return { status: 'updated', revision, cursor: revision };
       },
-      readArtifactHeader: async id => {
-        const header = artifacts.get(id)?.header;
-        return header ? { header, owned: true } : null;
-      },
+      readArtifactHeaders: async ids => ids.flatMap(artifactId => {
+        const header = artifacts.get(artifactId)?.header;
+        return header ? [{ artifactId, header, owned: true }] : [];
+      }),
     };
     const store: PromptLibraryArtifactStore = { organization, read: async id => artifacts.get(id) ?? null,
       update: async () => { throw new Error('unexpected artifact update'); },

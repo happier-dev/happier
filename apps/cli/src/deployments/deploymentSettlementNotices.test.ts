@@ -3,15 +3,16 @@ import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/aut
 import { AutomationSourceSelectorIdV1Schema } from '@happier-dev/protocol/automations/automationEventDeclarationV1';
 import { randomBytes } from 'node:crypto';
 import { x25519 } from '@noble/curves/ed25519';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createDeploymentEnvironmentDetailV1, createDeploymentReceiptDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { readOwnedNoticeArtifactV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { createMachineContentCodec } from '@/api/machine/machineStoredContent';
-import { readCarrierMutation } from '@/api/artifacts/accountArtifactStore.testkit';
+import { readArtifactMutationKind, readCarrierMutation } from '@/api/artifacts/accountArtifactStore.testkit';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { artifactListResponse, artifactReadResponse } from '@/testkit/http/artifactHome';
-import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
+import { createAccountEncryptionCurrentnessFixture, createAccountSealCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { runDeploymentBackupV1 } from '@happier-dev/deployments';
 import { createActionExecutor } from '@happier-dev/protocol';
 import { createCliInboxReadAction } from '@/session/actions/inboxActions';
@@ -40,7 +41,7 @@ import { readDeploymentNoticeMachineLabels } from './deploymentNoticeLabels';
 import { readOwnServerDeploymentReceiptHistoryForHost } from './readReceiptForHost';
 import { MIGRATION_STEP } from './targets/ownServer/migration';
 
-afterEach(() => { vi.restoreAllMocks(); resetActiveAccountSettingsSnapshotForTests(); });
+afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); resetActiveAccountSettingsSnapshotForTests(); });
 
 describe('settlement notice admission and arrival cost', () => {
   it('retains code-only causes when optional notice history and machine labels cannot be read', async () => {
@@ -111,13 +112,18 @@ describe('settlement notice admission and arrival cost', () => {
     const token = `header.${Buffer.from(JSON.stringify({ sub: 'account-owner' })).toString('base64url')}.signature`;
     const machineKey = new Uint8Array(randomBytes(32));
     const credentials = { token, encryption: mode === 'plain' ? null
-      : { type: 'dataKey' as const, machineKey, publicKey: x25519.getPublicKey(machineKey) } };
+      : { type: 'dataKey' as const, machineKey, publicKey: x25519.getPublicKey(machineKey),
+        contentRoot: deriveAccountContentRootV2(machineKey) } };
     const push = vi.spyOn(PushNotificationClient.prototype, 'sendToAllDevicesAsync').mockResolvedValue(true);
     setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({}), settingsVersion: 1,
       loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials),
       notificationChannelCatalog: { status: 'ready', revision: 1, diagnostics: [], channels: [
         NotificationChannelRecordV1Schema.parse({ v: 1, id: 'health-push', kind: 'expo_push', topics: { machines: true } }),
       ] } });
+    // Encrypted writes ask the Home who it is and take this Account's own signed recipient key.
+    const homeId = `srv_${'n'.repeat(32)}`;
+    const currentness = await createAccountSealCurrentnessFixture(credentials, homeId);
+    vi.stubGlobal('fetch', async () => Response.json({ features: {}, capabilities: { serverIdentity: { serverIdentityId: homeId } } }));
     const environment = createDeploymentEnvironmentDetailV1();
     const receipt = createDeploymentReceiptDetailV1();
     // Sanitized receipt identity/order from COR3R-163/startfirst/receipts.json.
@@ -163,8 +169,7 @@ describe('settlement notice admission and arrival cost', () => {
     vi.spyOn(axios, 'get').mockImplementation(async (url: string) => {
       const path = new URL(url).pathname;
       if (path === '/v1/account/encryption') return { status: 200, data: { mode, updatedAt: 1 } };
-      if (path === '/v1/account/encryption/currentness') return { status: 200,
-        data: createAccountEncryptionCurrentnessFixture({ mode }) };
+      if (path === '/v1/account/encryption/currentness') return { status: 200, data: currentness };
       if (path === '/v1/machines' || path === '/v1/machines/machine-a') {
         const machine = machineRow();
         return { status: 200, data: path === '/v1/machines' ? [machine] : { machine } };
@@ -196,8 +201,10 @@ describe('settlement notice admission and arrival cost', () => {
       const prior = rows.get(id);
       const version = Number(prior?.bodyVersion ?? 0) + 1;
       mutations++;
-      rows.set(id, { ...prior, ...mutation, id, ownerAccountId: 'account-owner', access: 'owner',
-        publicAudience: 'none', encryptionMode: mode, headerVersion: version, bodyVersion: version,
+      const kind = readArtifactMutationKind(input, mutation);
+      rows.set(id, { ...prior, ...mutation, id,
+        kind: kind.kind ?? prior?.kind ?? null, kindHint: kind.kind === null ? prior?.kindHint ?? null : kind.kindHint,
+        ownerAccountId: 'account-owner', access: 'owner', publicAudience: 'none', encryptionMode: mode, headerVersion: version, bodyVersion: version,
         seq: version, createdAt: 1, updatedAt: version });
       return { status: 200, data: { id, success: true, headerVersion: version, bodyVersion: version } };
     });
@@ -456,8 +463,8 @@ describe('settlement notice admission and arrival cost', () => {
         expect(rows.size).toBe(0);
         continue;
       }
-      expect.soft(rows.size, 'an admitted run settles even before its native worker starts').toBe(1);
-      if (!rows.size) continue;
+      // The backup result returns before its notice is stored.
+      await vi.waitFor(() => expect(rows.size, 'an admitted run settles even before its native worker starts').toBe(1));
       const artifact = await runWithServerHttpBaseUrl(baseUrl,
         () => store.read([...rows.keys()][0]!, { includeSharedAudience: false }));
       const notice = artifact && readOwnedNoticeArtifactV1(artifact, 'account-owner');
