@@ -2,16 +2,23 @@ import { Platform } from 'react-native';
 import { AccountMtlsIdentityConnectChallengeV1Schema } from '@happier-dev/protocol/auth/accountSecurity';
 
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
+import { createHomeCertificateRepairAction } from '@/components/homes/add/homeCertificateRepairAction';
 import { encodeBase64 } from '@/encryption/base64';
 import { encodeHex } from '@/encryption/hex';
 import { getRandomBytesAsync } from '@/platform/cryptoRandom';
 import { digest } from '@/platform/digest';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { withApprovedHomeCertificateDispatch } from '@/sync/runtime/homeCarrierPolicy';
+import {
+    cancelHomeClientCertificateAttempt, commitVerifiedHomeClientCertificate, isManagedHomeClientCertificateLocked,
+    readHomeClientCertificateBinding,
+} from '@/sync/runtime/homeClientCertificates/runtime';
+import type { HomeCertificateAttempt } from '@/sync/runtime/homeClientCertificates/selection';
 import type { ServerAccountResponseRequest } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
 import { parseToken } from '@/utils/auth/parseToken';
 import { desktopHostKind } from '@/utils/platform/desktopHost';
 import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
+import { resolveHomeCertificateSignInSources } from './homeCertificateSignIn';
 import { collectMtlsBrowserAuthorizationCode, MTLS_IDENTITY_BROWSER_RETURN_PARAM } from './mtlsBrowserHandoff';
 import { resolveHomeAuthenticationTarget } from './resolveHomeAuthenticationTarget';
 import { resolveMtlsBrowserStartUrl } from './resolveMtlsBrowserStartUrl';
@@ -119,18 +126,43 @@ export async function beginMtlsIdentityConnection(input: MtlsIdentityConnectionI
             return await input.request('/v1/auth/mtls',
                 postBody({ purpose, code: returned.code, proof }, input.signal), { retry: 'none' }, readPreview);
         };
-        const preview = browserOrigin
-            ? await readBrowserPreview(browserOrigin)
-            : await withApprovedHomeCertificateDispatch({
-                target: gateway,
-                canonicalAuthUrl: target.canonicalServerUrl,
-                expectedHome: {
-                    serverIdentityId: target.serverIdentityId,
-                    verification: { kind: 'authenticated', token: input.credentials.token },
+        const requestPreview = (certificateAttempt?: HomeCertificateAttempt) => withApprovedHomeCertificateDispatch({
+            target: gateway,
+            canonicalAuthUrl: target.canonicalServerUrl,
+            expectedHome: {
+                serverIdentityId: target.serverIdentityId,
+                verification: { kind: 'authenticated', token: input.credentials.token },
+            },
+            credentials: input.credentials,
+            certificateAttempt,
+            signal: input.signal,
+        }, request => request('/v1/auth/mtls', postBody({ purpose, proofHash }, input.signal), readPreview));
+        /** A device without a usable certificate for this address asks for one first, then goes on with it. */
+        const readDevicePreview = async () => {
+            const address = gateway.applicationUrl;
+            const locked = isManagedHomeClientCertificateLocked(address);
+            const binding = await readHomeClientCertificateBinding(new URL(address).origin);
+            if (locked || resolveHomeCertificateSignInSources(binding, locked).device) return await requestPreview();
+            const code = binding?.status === 'failed' ? binding.code
+                : binding?.status === 'expired' ? 'client_certificate_expired' : 'client_certificate_required';
+            let preview: Awaited<ReturnType<typeof requestPreview>> | typeof cancelled = cancelled;
+            const choice = createHomeCertificateRepairAction({
+                address, failure: { code }, signal: input.signal,
+                retryWithCertificate: async attempt => {
+                    try {
+                        preview = await requestPreview(attempt);
+                        // Saving is for the next time. If it fails, this check still counts and the device asks again.
+                        if (preview.kind === 'prepared') await commitVerifiedHomeClientCertificate(address, attempt);
+                    } finally {
+                        await cancelHomeClientCertificateAttempt(address, attempt).catch(() => {});
+                    }
                 },
-                credentials: input.credentials,
-                signal: input.signal,
-            }, request => request('/v1/auth/mtls', postBody({ purpose, proofHash }, input.signal), readPreview));
+            }, 'settings-account-identity-mtls-choose');
+            if (!choice) return await requestPreview();
+            await choice.onPress();
+            return preview;
+        };
+        const preview = browserOrigin ? await readBrowserPreview(browserOrigin) : await readDevicePreview();
         if (input.signal?.aborted) return cancelled;
         if (!currentTarget()) return { kind: 'failed', reason: 'destination_unavailable' };
         if (preview.kind !== 'prepared') return preview;
