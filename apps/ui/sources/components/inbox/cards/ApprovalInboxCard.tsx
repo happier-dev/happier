@@ -202,7 +202,7 @@ export const ApprovalInboxCard = React.memo(
       readApprovalOriginMachineId(parsedApproval, sessionId),
     );
 
-    const workflowRun = useApprovalRequesterWorkflowRun(parsedApproval?.request ?? null, serverId || null);
+    const workflowRun = useApprovalRequesterWorkflowRun(parsedApproval, serverId || null);
 
     // The one title rule shared with the approval page and its tab.
     const { title, actionTitle } = useApprovalRequestTitle(

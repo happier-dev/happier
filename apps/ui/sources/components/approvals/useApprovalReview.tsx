@@ -315,7 +315,7 @@ export function useApprovalReview(props: ApprovalReviewInput) {
     if (requestedServerId) return requestedServerId;
     return sessionId ? resolvePreferredServerIdForSessionId(sessionId) ?? null : null;
   }, [artifactServerId, replayRoute?.serverId, parsed, requestedServerId, sessionId]);
-  const askingWorkflowRun = useApprovalRequesterWorkflowRun(parsed?.request ?? null, approvalServerId);
+  const askingWorkflowRun = useApprovalRequesterWorkflowRun(matchedBody, approvalServerId);
   // A deploy names its decision and consequence from its own review (lab d3); others keep the request's title.
   const deploymentDecision = useDeploymentReviewDecision(deploymentReview,
     parsed?.kind === 'built_in' ? parsed.request.actionId : null, approvalServerId,

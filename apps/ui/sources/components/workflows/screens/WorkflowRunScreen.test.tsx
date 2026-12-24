@@ -2045,7 +2045,7 @@ describe('WorkflowRunScreen', () => {
         const setUp = screen.tree.root.findAll(node => node.props.accessibilityLabel === 'machineAgents.setUp' && typeof node.props.onPress === 'function')[0];
         await act(async () => { setUp!.props.onPress(); });
         expect(JSON.stringify(routerSpy.push.mock.calls.at(-1))).toContain('agents');
-        const machine = storeState.state.machines[run.machineId]!;
+        const machine = storeState.state.machines[run.machineId!]!;
         await act(async () => getStorage().getState().applyMachines([{ ...machine, access: { ...machine.access!, role: 'use' } }],
             true, { sourceServerId: servedHomeId, sourceAccountId: 'account-a' }));
         await vi.waitFor(() => expect(screen.getTextContent()).not.toContain('machineAgents.setUp'));
