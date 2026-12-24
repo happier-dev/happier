@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { DATABASE_PLUGIN_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
-import { arePluginMachineExecutionOriginsEqual, getPluginMachineExecutionOriginRef } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
+import { arePluginMachineExecutionOriginsEqual, getPluginMachineExecutionOriginRef, type PluginMachineExecutionOriginV1 } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
 import { usePluginExecutionOriginProjectionDemand } from '@/sync/domains/machines/administration/usePluginExecutionOriginProjectionDemand';
 import { PluginContributionIdentityV1Schema } from '@happier-dev/protocol/plugins/contribution-identity';
 
@@ -15,7 +15,7 @@ import { readPluginUiContributionSupplies } from '@/sync/domains/plugins/ui/proj
 import { readPluginUiAccountExecutableOrigin } from '@/sync/domains/plugins/ui/projectionOrigins';
 import { mountedPluginUiSections, pluginUiSections } from '@/sync/domains/plugins/ui/projectionSections';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
-import { getPluginExecutionOriginCandidateOrigin, type PluginExecutionOriginContextualTarget, type PluginMachineOriginRejectionReasonV1 } from '@/sync/domains/machines/administration/pluginExecutionOrigin';
+import { getPluginExecutionOriginCandidateOrigin, type PluginExecutionOriginCandidateV1, type PluginExecutionOriginContextualTarget, type PluginMachineOriginRejectionReasonV1 } from '@/sync/domains/machines/administration/pluginExecutionOrigin';
 import { resolvePluginUiProjectionContributionId } from '@/sync/domains/plugins/ui/projectionRefs';
 import { readSelectedPluginUiResourceCapability } from '@/sync/domains/plugins/ui/resourceCapability';
 import type { PluginUiHostApiSurfaceTargetV1 } from '@happier-dev/protocol/plugins/ui';
@@ -32,6 +32,26 @@ function isMachinePresentationTransportWithdrawal(reason: PluginMachineOriginRej
     return reason === 'offline' || reason === 'stale' || reason === 'home_unreachable'
         || reason === 'daemon_unavailable' || reason === 'daemon_invalid_response'
         || reason === 'account_mode_downgrade_unverified';
+}
+
+/** The Machine can't be asked, or its answer isn't complete yet. Neither ends an open page. */
+function isMachinePresentationOutage(reason: PluginMachineOriginRejectionReasonV1 | 'no_materialization'): boolean {
+    return reason === 'unknown' || isMachinePresentationTransportWithdrawal(reason);
+}
+
+function isMachineInstallationRefusal(reason: PluginMachineOriginRejectionReasonV1): boolean {
+    return reason === 'disabled' || reason === 'revoked' || reason === 'untrusted' || reason === 'missing' || reason === 'replaced';
+}
+
+function readMachineRefusals(
+    candidates: readonly PluginExecutionOriginCandidateV1[], origin: PluginMachineExecutionOriginV1,
+): readonly PluginMachineOriginRejectionReasonV1[] {
+    const { machineId } = getPluginMachineExecutionOriginRef(origin);
+    return candidates.flatMap(candidate => {
+        const listed = getPluginExecutionOriginCandidateOrigin(candidate);
+        return candidate.validation.kind === 'rejected' && listed.serverIdentityId === origin.serverIdentityId
+            && getPluginMachineExecutionOriginRef(listed).machineId === machineId ? [candidate.validation.reason] : [];
+    });
 }
 
 type PluginSurfaceMachineDemandInput = Readonly<{
@@ -227,11 +247,17 @@ export function usePluginSurfaceExecutionOrigin(params: Readonly<{
         && confirmsPreviousOrigin && previousOriginTemporarilyUnavailable;
     // The offline census can outlast the runtime supply for this exact
     // installation. Use its scoped refusal to retain presentation only.
-    const machinePresentationOrigin = hasSameExactPresentation && readPluginUiAccountExecutableOrigin(params.entry)
+    // Auto keeps it as well. While Machines still load, only a definite refusal by its own Machine ends it:
+    // one that just came back lists its installation before its running source.
+    const machineRefusals = selection.state.kind === 'unavailable' && previous?.supply.executionOrigin
+        ? readMachineRefusals(selection.state.candidates, previous.supply.executionOrigin) : [];
+    const outageReasons = selection.state.kind !== 'unavailable' ? []
+        : machineRefusals.length > 0 ? machineRefusals : selection.state.reasons;
+    const machinePresentationOrigin = hasSamePresentation && readPluginUiAccountExecutableOrigin(params.entry)
         && !selection.contextualTargetRefusal && confirmsPreviousOrigin
-        && (selection.state.kind === 'selected' || selection.loading || previousOriginTemporarilyUnavailable
-            || (selection.state.kind === 'unavailable' && selection.state.candidates.every(candidate => 'materialization' in candidate)
-                && selection.state.reasons.length > 0 && selection.state.reasons.every(isMachinePresentationTransportWithdrawal)))
+        && (selection.state.kind === 'selected' || previousOriginTemporarilyUnavailable
+            || (selection.loading && !machineRefusals.some(isMachineInstallationRefusal))
+            || (outageReasons.length > 0 && outageReasons.every(isMachinePresentationOutage)))
         ? previous.supply.executionOrigin : null;
     const retainedSupply = keepExactPresentation || canRetainSupply ? readPluginUiContributionSupplies(params.entry).find(supply => (
         matchesPreviousSupply(supply)

@@ -730,10 +730,15 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
         onTestFinished(clearPluginAccountAvailabilityProjection);
         const custody = await readPluginAccountAvailability(scope).ensureCurrentAccountExecution(FACTS.pluginId);
         if (custody.kind !== 'available') throw new Error(`Browser Account fixture unavailable: ${custody.code}`);
+        // Every read of the same Machine publishes its Action choices as a new object.
+        const actionChoices = (title: string) => ({ hasPluginProjection: true, hasTargetedContributions: true, targetedContributions: null,
+            selected: [{ pluginId: FACTS.pluginId, plugin: { id: FACTS.pluginId, title } as never, hasTranslations: false, bundles: null }] });
         const live = { ...FACTS, occurrenceId: custody.custodyId, daemonOccurrenceId: FACTS.occurrenceId,
-            accountExecutionOrigin: { ...scope, custodyId: custody.custodyId, sourceCustody: custody.sourceCustody } };
+            accountExecutionOrigin: { ...scope, custodyId: custody.custodyId, sourceCustody: custody.sourceCustody },
+            actionInputSelectionFactsKey: actionChoices('Browser') };
         const offline = { ...live, machineId: null, daemonOccurrenceId: undefined, executionOrigin: null,
-            daemonInteractionEnabled: false };
+            daemonInteractionEnabled: false, actionInputSelectionFactsKey: { hasPluginProjection: false,
+                hasTargetedContributions: false, targetedContributions: null, selected: [] } };
         const hook = await renderHook<ReturnType<typeof useBoundPluginSurfaceController>, import('./boundPluginSurfaceController').BoundPluginSurfaceFacts & {
             actionInputSelectionFactsKey: typeof FACTS.actionInputSelectionFactsKey;
         }>(facts => useBoundPluginSurfaceController({ facts }), { initialProps: live });
@@ -747,7 +752,7 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
             expect(held.readAdmittedMachineBinding?.()).toBeNull();
             expect(held.canInteractWithDaemon()).toBe(false);
 
-            const reconnected = await hook.rerender(live);
+            const reconnected = await hook.rerender({ ...live, actionInputSelectionFactsKey: actionChoices('Browser') });
             expect(reconnected.hostApi).toBe(mounted.hostApi);
             expect(reconnected.readAdmittedMachineBinding?.()).toMatchObject({ machineId: FACTS.machineId,
                 expectedOccurrenceId: FACTS.occurrenceId });

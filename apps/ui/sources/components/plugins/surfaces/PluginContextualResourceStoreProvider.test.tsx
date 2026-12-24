@@ -25,7 +25,7 @@ import { createPluginUiResourceStore, createPluginUiHostApiResourceClient } from
 import { widgetProjectionOf, widgetInstalledPackage, widgetExecutionOrigin } from '@/dev/testkit/fixtures/pluginWidgetProjectionFixtures';
 import { AppShellPluginUiProjectionValueProvider } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { unionPluginUiProjections } from '@/sync/domains/plugins/ui/projectionUnion';
-import { createBoundPluginSurfaceController } from './boundPluginSurfaceController';
+import { createBoundPluginSurfaceController, type BoundPluginSurfaceFacts } from './boundPluginSurfaceController';
 import { createPluginContextualResourceReadClient, createPluginSurfaceResourceReadHandler, readPluginResourceStoreSnapshot } from './pluginSurfaceResourceRead';
 import { createPluginContextualResourceWatchClient, createPluginSurfaceResourceWatchHandlers } from './pluginSurfaceResourceWatch';
 import { DeclarativeWidgetDocument } from '@/components/widgets/DeclarativeWidgetDocument';
@@ -2067,6 +2067,43 @@ it('admits the first Account Resource baseline through a Machine capability chan
         await vi.waitFor(() => expect(entry.getSnapshot()).toMatchObject({ subscription: 'live', freshness: 'fresh' }));
         expect(new TextDecoder().decode(entry.getSnapshot().value?.bytes)).toBe('{"linked":true}');
     } finally { ready.resolve(); release(); controller.dispose(); await harness.dispose(); }
+});
+
+it('keeps what a page read while its computer is out of reach, and reads anew on another computer', async () => {
+    const harness = await createPortableAccountResourceHarness({ read: () => '{"sites":[]}', observe: () => ({ dispose() {} }) });
+    const serverIdentityId = 'srv_fixture';
+    const originOn = (machineId: string) => ({ serverIdentityId, materializationRef: { serverIdentityId, machineId,
+        materializationId: 'installation', pluginId: harness.pluginId, version: '1.0.0', sourceClass: 'localPath' as const } });
+    const reachable = (machineId: string) => ({ machineId, executionOrigin: originOn(machineId),
+        machinePresentationOrigin: originOn(machineId), resourceCapability: { readable: true, dynamic: true },
+        resourceDeclarations: harness.input.resourcesById });
+    let current: Partial<BoundPluginSurfaceFacts> = reachable('machine-a');
+    const controller = createBoundPluginSurfaceController({ facts: {
+        pluginId: harness.pluginId, contributionId: 'sites', surfaceId: 'sites', placement: 'appPage',
+        platform: 'web', channel: 'internal', machineId: null, serverId: harness.input.serverId,
+        occurrenceId: harness.input.expectedCallerOccurrenceId, accountLifetime: harness.account.lifetime,
+        sessionId: harness.input.sessionId, interactionEnabled: true, daemonInteractionEnabled: true,
+        readActionInputFacts: () => current,
+    } });
+    const entry = controller.resourceStore!.getEntry('status');
+    const release = entry.subscribe(() => {}, true);
+    const read = () => new TextDecoder().decode(entry.getSnapshot().value?.bytes);
+    try {
+        await vi.waitFor(() => expect(read()).toBe('{"sites":[]}'));
+        current = { machineId: null, executionOrigin: null, machinePresentationOrigin: originOn('machine-a') };
+        controller.updateMountedBindings?.({});
+        expect(read()).toBe('{"sites":[]}');
+        // The computer is back before it says again which data it offers.
+        current = { ...reachable('machine-a'), resourceDeclarations: undefined };
+        controller.updateMountedBindings?.({});
+        expect(read()).toBe('{"sites":[]}');
+        current = reachable('machine-a');
+        controller.updateMountedBindings?.({});
+        expect(read()).toBe('{"sites":[]}');
+        current = reachable('machine-b');
+        controller.updateMountedBindings?.({});
+        expect(entry.getSnapshot()).toMatchObject({ error: { code: 'plugin_surface_retired' } });
+    } finally { release(); controller.dispose(); await harness.dispose(); }
 });
 
 it('preserves the cancellation source and request ID when a Resource cancels its own Action dependency', async () => {

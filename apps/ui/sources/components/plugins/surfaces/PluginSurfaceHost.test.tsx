@@ -16090,23 +16090,29 @@ describe('mounted plugin surface context (§3.2, §3.3, UI-D11/D12/D13)', () => 
             await expect(pendingRead).resolves.toEqual({ read: true });
 
             // An actual admission remains remembered through temporary
-            // reachability loss. A later supplier withdrawal is a real fence.
+            // reachability loss, also when the unreachable Machine's supply leaves
+            // the projection: a page keeps what the person typed. Another choice of
+            // Machine is a real fence.
             const admittedMachine = readRenderContext();
             pluginSurfaceConnectivity.machineOnlineById.set('machine_1', false);
             applyPluginSurfaceConnectivity();
             await vi.waitFor(() => expect(readRenderContext().surface.machineExecutionReady).toBe(false));
             expect(readRenderContext().signal).toBe(admittedMachine.signal);
             await screen.update(render(initialPublication));
-            await vi.waitFor(() => expect(readRenderContext().signal).not.toBe(admittedMachine.signal));
-            expect(admittedMachine.signal.aborted).toBe(true);
+            await vi.waitFor(() => expect(executionSelection?.selectedSupply).toBeNull());
+            expect(readRenderContext().signal).toBe(admittedMachine.signal);
+            expect(admittedMachine.signal.aborted).toBe(false);
+            expect(readRenderContext().surface.machineExecutionReady).toBe(false);
 
-            // The admitted supplier has gone. This successor Account caller
+            // The choice of that Machine has gone. This successor Account caller
             // owns no admitted Machine yet; Auto finding its first candidate
             // must update optional bindings without cancelling Account work.
             await act(async () => {
                 administration.replace({});
             });
             await screen.update(render(initialPublication));
+            await vi.waitFor(() => expect(readRenderContext().signal).not.toBe(admittedMachine.signal));
+            expect(admittedMachine.signal.aborted).toBe(true);
             await vi.waitFor(() => expect(executionSelection?.selectedSupply?.machineId ?? null).toBeNull());
             const coldSuccessor = readRenderContext();
             expect(coldSuccessor.surface.machineExecutionReady).toBe(false);

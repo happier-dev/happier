@@ -274,7 +274,7 @@ describe('plugin surface execution requirement', () => {
             .toMatchObject([currentSupply]);
     });
 
-    it('keeps the addressed Account document when the offline installation census replaces its runtime supply', async () => {
+    it.each(['fixed computer', 'Auto'] as const)('keeps the addressed Account document when the offline installation census replaces its runtime supply (%s)', async choice => {
         const accountId = 'account-held-surface';
         const serverIdentityId = 'srv_held_surface';
         const machineId = 'held-surface-machine';
@@ -343,7 +343,7 @@ describe('plugin surface execution requirement', () => {
                 reloadConnectedAccountProjection() {}, clientExecutableActivation: { status: 'ready' }, reloadClientExecutables() {},
             }, children });
         }
-        const contextualTarget = { serverIdentityId, machineId, installationId };
+        const contextualTarget = choice === 'Auto' ? undefined : { serverIdentityId, machineId, installationId };
         const hook = await renderHook(() => {
             const mountedEntry = { ...projection.surfacePlacementsById[entry.id]!, hostAccountOrigin };
             return usePluginSurfaceExecutionOrigin({ pluginId, projection, enabled: true, contextualTarget, entry: mountedEntry });
@@ -362,10 +362,30 @@ describe('plugin surface execution requirement', () => {
             });
             projection = declaration;
             await hook.rerender();
-            expect(hook.getCurrent().selection.state).toMatchObject({ kind: 'unavailable', reasons: ['offline'] });
+            expect(hook.getCurrent().selection.state).toMatchObject({ kind: 'unavailable', reasons: [choice === 'Auto' ? 'unknown' : 'offline'] });
             expect(hook.getCurrent().isExecutionOriginCurrent()).toBe(false);
             expect(hook.getCurrent().selectedSupply).toBeNull();
             expect(hook.getCurrent().machinePresentationOrigin).toEqual(executionOrigin);
+            if (choice === 'Auto') {
+                // The page that stayed gets its computer back; nothing ran in between.
+                projection = mounted;
+                await act(async () => publishMachine({ ...machine, seq: 3, activeAt: Date.now() }));
+                await hook.rerender();
+                expect(hook.getCurrent().selection.state).toMatchObject({ kind: 'selected' });
+                expect(hook.getCurrent().machinePresentationOrigin).toEqual(executionOrigin);
+                expect(hook.getCurrent().isExecutionOriginCurrent()).toBe(true);
+                // Switched off on that computer is an answer, not an outage.
+                projection = declaration;
+                await act(async () => {
+                    replacePluginAccountAvailabilityProjection({ scope, snapshot: { availabilityCursor: 2, intentReads: [],
+                        materializations: [{ ...materialization, enabled: false, observedAt: 2 }], snapshots: [] } });
+                });
+                await hook.rerender();
+                expect(hook.getCurrent().selection.state).toMatchObject({ kind: 'unavailable',
+                    candidates: [{ validation: { kind: 'rejected', reason: 'disabled' } }] });
+                expect(hook.getCurrent().machinePresentationOrigin).toBeNull();
+                return;
+            }
             await act(async () => publishMachine({ ...machine, seq: 3, installationId: 'replacement-installation', active: false, activeAt: Date.now() }));
             expect(hook.getCurrent().machinePresentationOrigin).toBeNull();
         } finally {

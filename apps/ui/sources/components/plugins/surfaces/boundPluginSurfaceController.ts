@@ -705,6 +705,17 @@ function readMachineBindingsKey(facts: BoundPluginSurfaceFacts, identity = readM
     return stableJsonStringify([...identity, facts.resourceCapability?.readable === true, facts.resourceCapability?.dynamic === true]);
 }
 
+/** The mount still belongs to the Machine that supplied `origin`, whether that Machine is in reach or not. */
+function isSameMachineSupply(facts: BoundPluginSurfaceFacts, origin: BoundPluginSurfaceFacts['executionOrigin']): boolean {
+    const current = facts.executionOrigin ?? facts.machinePresentationOrigin;
+    return Boolean(current && origin && arePluginMachineExecutionOriginsEqual(current, origin));
+}
+
+/** The Machine that supplied `origin` is out of reach, not replaced: the page it supplied is still the one on screen. */
+function isMachineSupplyOutOfReach(facts: BoundPluginSurfaceFacts, origin: BoundPluginSurfaceFacts['executionOrigin']): boolean {
+    return !facts.executionOrigin && !facts.daemonOccurrenceId && isSameMachineSupply(facts, origin);
+}
+
 function createBoundPluginSurfaceActionDispatcher(input: Readonly<{
     surfaceContext: PluginUiSurfaceContextV1;
     hostApi: PluginSurfaceHostApiV1;
@@ -1157,6 +1168,9 @@ export function createBoundPluginSurfaceController(input: Readonly<{
     const initialMachineResourceIdentity = readMachineResourceBindingIdentity(machineBindingFacts);
     let machineResourceIdentityKey = stableJsonStringify(initialMachineResourceIdentity);
     let machineBindingsKey = readMachineBindingsKey(machineBindingFacts, initialMachineResourceIdentity);
+    /** The Machine binding the mounted Resource stores were built for. It outlives a Machine that is out of reach. */
+    let resourceBinding: { key: string; origin: BoundPluginSurfaceFacts['executionOrigin'];
+        declarations?: BoundPluginSurfaceFacts['resourceDeclarations'] } = { key: machineBindingsKey, origin: machineBindingFacts.executionOrigin };
     let daemon = resolveDaemonBinding(machineBindingFacts);
     // The generic executable index resolves client targets by exact occurrence,
     // executable target and execution origin without aggregate admission.
@@ -1242,9 +1256,12 @@ export function createBoundPluginSurfaceController(input: Readonly<{
             );
             if (accountDeclarations !== undefined) return accountDeclarations;
         }
-        if (facts.resourceDeclarations !== undefined) return facts.resourceDeclarations;
-        return readCompletePluginUiResourceDeclarations(facts.pluginUiProjection, input.facts.pluginId,
-            daemon?.expectedOccurrenceId ?? facts.accountExecutionOrigin?.custodyId);
+        const declarations = facts.resourceDeclarations ?? readCompletePluginUiResourceDeclarations(facts.pluginUiProjection,
+            input.facts.pluginId, daemon?.expectedOccurrenceId ?? facts.accountExecutionOrigin?.custodyId);
+        // A Machine that is out of reach, or just back, has not answered yet. That withdraws nothing it declared before.
+        if (declarations === undefined && isSameMachineSupply(facts, resourceBinding.origin)) return resourceBinding.declarations;
+        resourceBinding.declarations = declarations;
+        return declarations;
     };
     const hasAccountResources = () => Object.values(readCompleteResourceDeclarations() ?? {})
         .some(resource => resource.pluginId === input.facts.pluginId && resource.execution?.target === 'account');
@@ -2055,8 +2072,14 @@ export function createBoundPluginSurfaceController(input: Readonly<{
                 const nextAuthorityKey = readMachineAuthorityKey(currentFacts);
                 const nextResourceIdentityKey = stableJsonStringify(nextMachineResourceIdentity);
                 const authorityChanged = machineAuthorityKey !== nextAuthorityKey;
-                ordinaryResourceStore?.dispose();
-                ordinaryResourceStore = null;
+                // What the page already read stays while its Machine is out of reach, and that Machine's return continues it.
+                const keepsResources = nextMachineBindingsKey === resourceBinding.key
+                    || isMachineSupplyOutOfReach(currentFacts, resourceBinding.origin);
+                if (!keepsResources) {
+                    ordinaryResourceStore?.dispose();
+                    ordinaryResourceStore = null;
+                    resourceBinding = { key: nextMachineBindingsKey, origin: currentFacts.executionOrigin };
+                }
                 machineBindingFacts = currentFacts;
                 machineAuthorityKey = nextAuthorityKey;
                 machineBindingsKey = nextMachineBindingsKey;
@@ -2066,12 +2089,14 @@ export function createBoundPluginSurfaceController(input: Readonly<{
                 canWatchResource = (canReadResource && currentFacts.resourceCapability?.dynamic === true) || accountResources;
                 // Capability delivery changes the Machine transport. Account
                 // demand keeps its lease while the address and context stay exact.
-                machineBindingsChanged = declaredResourceStore !== null && accountResources
-                    && machineResourceIdentityKey === nextResourceIdentityKey;
-                machineResourceIdentityKey = nextResourceIdentityKey;
-                if (!machineBindingsChanged) {
-                    declaredResourceStore?.dispose();
-                    declaredResourceStore = createDeclaredResourceStore();
+                if (!keepsResources) {
+                    machineBindingsChanged = declaredResourceStore !== null && accountResources
+                        && machineResourceIdentityKey === nextResourceIdentityKey;
+                    machineResourceIdentityKey = nextResourceIdentityKey;
+                    if (!machineBindingsChanged) {
+                        declaredResourceStore?.dispose();
+                        declaredResourceStore = createDeclaredResourceStore();
+                    }
                 }
                 resourceStore = hostReadResourceStore ?? declaredResourceStore;
                 if (authorityChanged) {
@@ -2140,9 +2165,7 @@ export function useBoundPluginSurfaceController(input: Readonly<{
     // revalidates the same Machine source. Live transport still consumes the
     // current facts in updateMountedBindings.
     const retainsMachinePresentation = facts.accountExecutionOrigin && committedMachineAuthority.admitted
-        && !facts.executionOrigin && !facts.daemonOccurrenceId
-        && facts.machinePresentationOrigin && committedMachineAuthority.origin
-        && arePluginMachineExecutionOriginsEqual(facts.machinePresentationOrigin, committedMachineAuthority.origin);
+        && isMachineSupplyOutOfReach(facts, committedMachineAuthority.origin);
     // Initial binding delivery keeps the same controller. A changed or
     // removed admitted source retires it only when that render commits.
     const renderedMachineAuthority = committedMachineAuthority.current === currentMachineAuthority || retainsMachinePresentation
@@ -2201,10 +2224,13 @@ export function useBoundPluginSurfaceController(input: Readonly<{
     const selectedActionInputs = facts.actionInputSelectionFactsKey.selected.length === 0
         ? null : facts.actionInputSelectionFactsKey;
     const selectionLifetime = React.useRef({ selection: selectedActionInputs, key: selectedActionInputs });
-    if (selectionLifetime.current.selection !== selectedActionInputs) {
-        const initialAdmission = selectionLifetime.current.selection === null;
-        selectionLifetime.current = { selection: selectedActionInputs,
-            key: initialAdmission ? selectionLifetime.current.key : facts.actionInputSelectionFactsKey };
+    // A Machine that is out of reach, or just back, has not answered yet: that withdraws no choice it offered before.
+    const selectionUnanswered = Boolean(facts.accountExecutionOrigin) && !facts.actionInputSelectionFactsKey.hasPluginProjection
+        && isSameMachineSupply(facts, committedMachineAuthority.origin);
+    if (selectionLifetime.current.selection !== selectedActionInputs && !selectionUnanswered) {
+        const { selection, key } = selectionLifetime.current;
+        const continues = selection === null || (selectedActionInputs !== null && sameStrictJsonValue(selection, selectedActionInputs));
+        selectionLifetime.current = { selection: selectedActionInputs, key: continues ? key : facts.actionInputSelectionFactsKey };
     }
     const actionInputSelectionFactsKey = selectionLifetime.current.key;
     const controller = React.useMemo(
