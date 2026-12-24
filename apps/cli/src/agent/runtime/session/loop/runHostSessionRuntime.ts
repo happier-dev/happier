@@ -3869,6 +3869,8 @@ async function runHostedSessionRuntime(
     );
   // Startup configuration admits the route; it does not observe execution.
   let latestExactActiveSelectionFact: SessionActiveModelSelection | null = null;
+  // While the Session starts, its first models save carries the confirmed model too.
+  let firstModelsSaveAhead = false;
   const modelMutationAccountCredentials = runtimeAuthority.scope === 'account' ? runtimeAuthority.accountCredentials : null;
   const modelMutationAccountId = modelMutationAccountCredentials ? readAccountIdFromToken(modelMutationAccountCredentials.token) : null;
   modelMutationScope = modelMutationAccountId ? {
@@ -3983,7 +3985,7 @@ async function runHostedSessionRuntime(
             activeSelectionV1,
             publishActive,
           });
-        } else {
+        } else if (!firstModelsSaveAhead) {
           await publishActive();
         }
       } catch (error) {
@@ -4113,6 +4115,7 @@ async function runHostedSessionRuntime(
       if (publisherAuthority.status === 'unsupported') {
         return publisherAuthority;
       }
+      firstModelsSaveAhead = !runtimeModelsPublisher && !!hookRuntime.models && claimedSession.canWriteOwnerMetadata();
 
       const freshTypedIntent = readSessionModelSelectionV2FromMetadata(claimedSession.getMetadataSnapshot());
       const freshLegacyIntent = freshTypedIntent ? null
@@ -4171,7 +4174,7 @@ async function runHostedSessionRuntime(
             agentTargetKey: modelTargetKey,
             runnerProcessIdentity,
             initialActiveSelection: activeSelection,
-            ...(activeSelection ? {} : { initialActiveTarget: activeTarget }),
+            initialActiveTarget: activeTarget,
             applyInitialMetadata,
             session: currentLifecycleSession,
             source: hookRuntime.models,
@@ -4214,6 +4217,7 @@ async function runHostedSessionRuntime(
       }
       return publisherAuthority;
     } finally {
+      firstModelsSaveAhead = false;
       modelTransitionMetadataSession = previousMetadataSession;
     }
   };
