@@ -220,10 +220,10 @@ export function LocalServicesSurfaceHost(props: LocalServicesSurfaceHostProps): 
         return targets.length === 0 ? undefined : {
             name: targets.map(target => target.title).join(', '),
             // The first restart that does not succeed is the answer the person sees.
-            run: async () => {
+            run: async (options?: Readonly<{ pressed: true }>) => {
                 let result: unknown;
                 for (const target of targets) {
-                    result = await restartManagedService(target);
+                    result = await restartManagedService(target, options?.pressed ? CONFIRMED_BY_PRESS : undefined);
                     if (readLocalServiceActionOutcome(result).kind !== 'succeeded') break;
                 }
                 return result;
@@ -287,7 +287,7 @@ export function LocalServicesSurfaceHost(props: LocalServicesSurfaceHostProps): 
     const restartTarget = logOccurrence?.restartTarget;
     const onRestart = entryActions.handlers.onRestartManagedService;
     const restartSelectedService = capture && restartTarget && onRestart
-        ? { name: restartTarget.title, run: async () => onRestart(restartTarget) } : undefined;
+        ? { name: restartTarget.title, run: async (options?: Readonly<{ pressed: true }>) => onRestart(restartTarget, options?.pressed ? CONFIRMED_BY_PRESS : undefined) } : undefined;
 
     return (<>
         <DetectedLocalServicesPane
@@ -377,12 +377,15 @@ function WorktreeNativeLogs(props: Readonly<{
     );
 }
 
+/** The press named this restart ("Turn on and restart"); a changed start command is still reviewed. */
+const CONFIRMED_BY_PRESS = { confirmation: async () => true } as const;
+
 function LocalServiceLogsCompanion({ serverId, occurrence, capture, occurrenceFault, restartSelectedService, effectReview, onClose, testID }: Readonly<{
     serverId: string;
     occurrence: LocalServiceLogOccurrence;
     capture: Readonly<{ lifetime: ServerAccountScopeLifetime; worktree: LocalServiceCaptureWorktree }> | null;
     occurrenceFault: LocalServiceOccurrenceFault | null | undefined;
-    restartSelectedService?: Readonly<{ name: string; run: () => Promise<unknown> }>;
+    restartSelectedService?: React.ComponentProps<typeof LocalServiceCaptureView>['restartSelectedService'];
     effectReview: React.ReactNode;
     onClose: () => void;
     testID: string;

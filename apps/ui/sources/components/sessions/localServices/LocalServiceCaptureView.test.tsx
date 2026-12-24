@@ -542,6 +542,8 @@ describe('LocalServiceCaptureView', () => {
       // `settle` crosses the Configure Action and its owned restart before this assertion.
       expect(run).toHaveBeenCalledOnce();
       expect(turnOnLabel).toContain('Turn on and restart');
+      // The button named the restart, so its press answers the restart's question too.
+      expect(run).toHaveBeenCalledWith({ pressed: true });
     } finally {
       screen.unmount();
     }

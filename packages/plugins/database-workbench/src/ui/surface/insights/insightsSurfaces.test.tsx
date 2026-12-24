@@ -288,6 +288,7 @@ describe('Database Insights surfaces', () => {
       await settle();
       expect(await page.getByText('Capture is off')).toBeTruthy();
       expect(await page.queryByText('No queries in this window')).toBeUndefined();
+      expect(await page.getByText('Records each request’s route, time, database queries and logs on this Machine.')).toBeTruthy();
       await act(async () => { await control.press('Turn on capture'); });
       await settle();
       expect(configure.mock.calls[0]?.[0].input).toEqual({ project: { serverId, machineId, projectId: target.projectKey }, enabled: true });

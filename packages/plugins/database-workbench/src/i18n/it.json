@@ -24,6 +24,7 @@
   "plugins.database.capture.lastGapStoreBusy": "L’ultima lacuna si è verificata mentre l’acquisizione salvava un altro gruppo di dati.",
   "plugins.database.capture.off": "L’acquisizione è disattivata",
   "plugins.database.capture.on": "L’acquisizione è attiva",
+  "plugins.database.capture.records": "Registra su questa macchina il percorso, la durata, le query al database e i log di ogni richiesta.",
   "plugins.database.capture.pending": "In attesa di approvazione.",
   "plugins.database.capture.preparing": "Preparazione dell’acquisizione…",
   "plugins.database.capture.restartRequired": "Riavvia i servizi interessati in «Server di sviluppo» per applicare la modifica all’acquisizione.",

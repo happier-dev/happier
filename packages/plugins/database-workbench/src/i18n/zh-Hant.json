@@ -24,6 +24,7 @@
   "plugins.database.capture.lastGapStoreBusy": "最近一次遺漏發生在擷取功能儲存另一批資料時。",
   "plugins.database.capture.off": "擷取已關閉",
   "plugins.database.capture.on": "擷取已開啟",
+  "plugins.database.capture.records": "在這台機器上記錄每個要求的路由、時間、資料庫查詢和記錄。",
   "plugins.database.capture.pending": "正在等待核准。",
   "plugins.database.capture.preparing": "正在準備擷取…",
   "plugins.database.capture.restartRequired": "請在「開發伺服器」中重新啟動受影響的服務，以套用擷取變更。",

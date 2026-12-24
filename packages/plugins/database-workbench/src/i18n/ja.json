@@ -24,6 +24,7 @@
   "plugins.database.capture.lastGapStoreBusy": "別のバッチを保存している間に、直近のキャプチャの欠落が発生しました。",
   "plugins.database.capture.off": "キャプチャはオフです",
   "plugins.database.capture.on": "キャプチャはオンです",
+  "plugins.database.capture.records": "このマシン上で、各リクエストのルート、時間、データベースクエリ、ログを記録します。",
   "plugins.database.capture.pending": "承認を待っています。",
   "plugins.database.capture.preparing": "キャプチャを準備しています…",
   "plugins.database.capture.restartRequired": "キャプチャの変更を適用するには、「開発サーバー」で対象のサービスを再起動してください。",

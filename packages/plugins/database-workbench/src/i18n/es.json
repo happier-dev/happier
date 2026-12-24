@@ -24,6 +24,7 @@
   "plugins.database.capture.lastGapStoreBusy": "La última interrupción se produjo mientras la captura guardaba otro lote.",
   "plugins.database.capture.off": "La captura está desactivada",
   "plugins.database.capture.on": "La captura está activada",
+  "plugins.database.capture.records": "Guarda en esta máquina la ruta, la hora, las consultas a la base de datos y los registros de cada solicitud.",
   "plugins.database.capture.pending": "Esperando aprobación.",
   "plugins.database.capture.preparing": "Preparando la captura…",
   "plugins.database.capture.restartRequired": "Reinicia los servicios afectados en «Servidores de desarrollo» para aplicar el cambio en la captura.",

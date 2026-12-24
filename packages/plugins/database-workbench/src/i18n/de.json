@@ -24,6 +24,7 @@
   "plugins.database.capture.lastGapStoreBusy": "Die letzte Erfassungslücke entstand, während ein anderer Stapel gespeichert wurde.",
   "plugins.database.capture.off": "Die Erfassung ist deaktiviert",
   "plugins.database.capture.on": "Die Erfassung ist aktiviert",
+  "plugins.database.capture.records": "Zeichnet auf diesem Rechner für jede Anfrage Route, Dauer, Datenbankabfragen und Logs auf.",
   "plugins.database.capture.pending": "Warten auf Genehmigung.",
   "plugins.database.capture.preparing": "Erfassung wird vorbereitet…",
   "plugins.database.capture.restartRequired": "Starte die betroffenen Dienste unter „Entwicklungsserver“ neu, um die Änderung an der Erfassung anzuwenden.",

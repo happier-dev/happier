@@ -24,6 +24,7 @@
   "plugins.database.capture.lastGapStoreBusy": "Ostatnia luka wystąpiła podczas zapisywania innej partii danych przez rejestrator.",
   "plugins.database.capture.off": "Rejestrowanie jest wyłączone",
   "plugins.database.capture.on": "Rejestrowanie jest włączone",
+  "plugins.database.capture.records": "Zapisuje trasę, czas, zapytania do bazy danych i logi każdego żądania na tej Maszynie.",
   "plugins.database.capture.pending": "Oczekiwanie na zatwierdzenie.",
   "plugins.database.capture.preparing": "Przygotowywanie rejestrowania…",
   "plugins.database.capture.restartRequired": "Uruchom ponownie odpowiednie usługi w sekcji „Serwery deweloperskie”, aby zastosować zmianę rejestrowania.",

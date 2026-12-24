@@ -24,6 +24,7 @@
   "plugins.database.capture.lastGapStoreBusy": "最近一次遗漏发生在捕获功能保存另一批数据时。",
   "plugins.database.capture.off": "捕获已关闭",
   "plugins.database.capture.on": "捕获已开启",
+  "plugins.database.capture.records": "在这台机器上记录每个请求的路由、时间、数据库查询和日志。",
   "plugins.database.capture.pending": "正在等待批准。",
   "plugins.database.capture.preparing": "正在准备捕获…",
   "plugins.database.capture.restartRequired": "请在「开发服务器」中重启受影响的服务以应用捕获变更。",

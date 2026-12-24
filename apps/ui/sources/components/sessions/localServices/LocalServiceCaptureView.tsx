@@ -102,7 +102,8 @@ export function LocalServiceCaptureView(
     active: boolean;
     machineName: string;
     onShowServers: () => void;
-    restartSelectedService?: Readonly<{ name: string; run: () => Promise<unknown> }>;
+    /** `pressed`: the button already named the restart, so the restart's own question isn't asked again. */
+    restartSelectedService?: Readonly<{ name: string; run: (options?: Readonly<{ pressed: true }>) => Promise<unknown> }>;
     /** The selected occurrence's own supervisor fault: an empty capture says why it is empty instead of waiting. */
     occurrenceFault?: LocalServiceOccurrenceFault | null;
     /** Offered while capture waits for its first request: opening the app is what makes one (lab dbCapture-empty). */
@@ -164,13 +165,13 @@ export function LocalServiceCaptureView(
   // Running, but its launch points at capture listeners the previous daemon held: capture says nothing true for it.
   const listenersLost = fault?.state === 'listenersLost';
   const restarting = serviceAction.pendingId === 'restart';
-  const restart = React.useCallback(async (): Promise<boolean> => {
+  const restart = React.useCallback(async (options?: Readonly<{ pressed: true }>): Promise<boolean> => {
     if (!selected || restarting) return false;
     if (await serviceAction.run({
       id: 'restart',
       serviceName: selected.name,
       failureTitle: t('localServices.actions.failureTitle.restart', { service: selected.name }),
-      action: selected.run,
+      action: () => selected.run(options),
     })) {
       retry();
       return true;
@@ -197,7 +198,7 @@ export function LocalServiceCaptureView(
   );
   const completeTurnOn = React.useCallback(async (): Promise<'consumed' | 'ignored'> => {
     if (!lifetime?.isCurrent()) return 'ignored';
-    if (!(await restart()) && lifetime.isCurrent()) retry();
+    if (!(await restart({ pressed: true })) && lifetime.isCurrent()) retry();
     return 'consumed';
   }, [lifetime, restart, retry]);
   const approval = useActionApprovalContinuation({

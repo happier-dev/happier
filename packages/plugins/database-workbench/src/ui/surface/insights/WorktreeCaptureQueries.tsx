@@ -161,6 +161,10 @@ function NoCapturedQueries({ source, enabled, refresh }: Readonly<{
             if (settled.status === 'success') refresh();
           } }} />
       </Row>
+      <Text tone="secondary" value={t(
+        'plugins.database.capture.records',
+        'Records each request’s route, time, database queries and logs on this Machine.',
+      )} />
       {execution ? <Action.Failure execution={execution} /> : null}
     </Stack>
   </ContentInset>;

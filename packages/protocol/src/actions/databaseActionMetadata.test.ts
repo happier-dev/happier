@@ -84,6 +84,11 @@ describe('database capture confirmations', () => {
     expect(asks({ project, enabled: true })).toBe(true);
     expect(asks({ project, enabled: true, retry: true })).toBe(true);
     expect(asks({ project, enabled: false })).toBe(false);
+    // The person's own press on "Turn on capture" is the yes; an Agent or a script still asks.
+    const input = { project, enabled: true };
+    expect(pluginActionRequiresPresentUserIntent(configure, 'ui', input, 'present_user')).toBe(false);
+    expect(pluginActionRequiresPresentUserIntent(configure, 'ui', input, 'account_automation')).toBe(true);
+    expect(pluginActionRequiresPresentUserIntent(configure, 'cli', input, 'present_user')).toBe(true);
   });
 
   it('lets a person refresh issues while an Agent’s bulk refresh and saved Ask still confirm', () => {

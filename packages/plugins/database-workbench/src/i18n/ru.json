@@ -24,6 +24,7 @@
   "plugins.database.capture.lastGapStoreBusy": "Последний пропуск произошёл во время сохранения другой партии данных записи.",
   "plugins.database.capture.off": "Запись выключена",
   "plugins.database.capture.on": "Запись включена",
+  "plugins.database.capture.records": "Записывает маршрут, время, запросы к базе данных и журналы каждого запроса на этой машине.",
   "plugins.database.capture.pending": "Ожидание подтверждения.",
   "plugins.database.capture.preparing": "Подготовка записи…",
   "plugins.database.capture.restartRequired": "Чтобы применить изменение настроек записи, перезапустите затронутые службы в разделе «Серверы разработки».",
