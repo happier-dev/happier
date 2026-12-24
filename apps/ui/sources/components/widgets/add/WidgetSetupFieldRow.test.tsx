@@ -10,6 +10,7 @@ import { flattenTestStyle, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createInputTypePickerPort } from '@/components/sessions/actions/inputTypePickerPort';
 import { selectBuiltinWidgetCandidates } from '@/components/widgets/widgetCatalog';
 import { buildWidgetCandidateSetup, widgetGroupSurfaceContext } from '@/components/widgets/surface/widgetSurfaceSetup';
+import { createPluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
 import { describeWidgetSetupRow, setWidgetSetupBinding } from './widgetSetupModel';
 
 import {
@@ -60,8 +61,11 @@ describe('widget setup fields share the typed-field owners', () => {
         ));
         const view = manifest.contributes.ui?.views?.find(candidate => candidate.id === ANALYTICS_VIEW_WIDGET_ID);
         const fields = view && 'inputs' in view ? view.inputs?.fields : undefined;
-        const range = fields?.find(field => field.path === 'range');
-        const parameters = fields?.find(field => field.path === 'parameters');
+        // The catalog hands the row its texts in the App's language (widgetCatalog localizes them).
+        const localize = createPluginLocalizedTextResolver({ projection: null });
+        const localized = (path: string) => fields?.filter(field => field.path === path).map(field => ({ ...field, title: localize(manifest.id, field.title) }))[0];
+        const range = localized('range');
+        const parameters = localized('parameters');
         if (!range || !parameters) throw new Error('The bundled Board View requires both override fields');
         const from = new Date(2026, 9, 3, 10, 15, 5, 120).getTime();
         const to = new Date(2026, 9, 7, 11, 0).getTime();

@@ -4,6 +4,7 @@ import { WidgetPresentationProvider } from '@happier-dev/plugin-ui';
 import { act } from 'react-test-renderer';
 import { describe, expect, it, vi } from 'vitest';
 
+import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createTestSessionTranscriptSource, renderWithSessionTranscriptSource } from '@/dev/testkit/sessionTranscriptSource';
@@ -16,6 +17,9 @@ vi.mock('@/text', async () => {
 
 import { SessionSummaryCard } from './SessionSummaryCard';
 import type { SessionSummaryCardModel } from './sessionSummaryProjection';
+
+// The prompt card loads its tool body lazily; settle that import before the first render.
+await import('@/components/tools/shell/views/ToolInlineBody');
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -118,6 +122,7 @@ describe('SessionSummaryCard (the Companion hero)', () => {
             }),
         );
         expect(screen.findByTestId('user-action-prompt-card')).not.toBeNull();
+        await flushHookEffects({ cycles: 4 });
         await vi.waitFor(() => expect(screen.findByTestId('ask-user-question')).not.toBeNull());
         expect(screen.findByTestId('session-companion-summary-allow')).toBeNull();
         expect(screen.findByTestId('ask-user-question.option:0:0')?.props.disabled).toBe(false);
@@ -153,6 +158,7 @@ describe('SessionSummaryCard (the Companion hero)', () => {
                 kind: 'app',
             },
         );
+        await flushHookEffects({ cycles: 4 });
         await vi.waitFor(() => expect(screen.findByTestId('ask-user-question.option:0:0')?.props.disabled).toBe(true));
         await act(async () => { screen.findByTestId('ask-user-question.option:0:0')?.props.onPress(); });
         expect(screen.findByTestId('ask-user-question.submit')).toBeNull();

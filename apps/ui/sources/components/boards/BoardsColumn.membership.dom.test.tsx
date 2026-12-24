@@ -11,6 +11,7 @@ import { createSessionListQuerySourceHarness } from '@/dev/testkit/harness/sessi
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { createSessionListSourceFixture } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { createPlainSessionCurrentProjectionRecordFixture, createSessionFixture, createSessionOwnerViewerFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { invalidateSessionListQueryHome } from '@/sync/domains/session/listing/sessionListQueryInvalidation';
 import type { Artifact } from '@/sync/domains/artifacts/artifactTypes';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
@@ -68,16 +69,20 @@ it('keeps the settled rail line across navigation and shares it with a newly mou
     );
     const queries = () => boundary.http.requestsFor('/v2/sessions/query').filter(request => request.serverId === serverId).length;
     try {
-        await waitForHomeGovernance(async () => { await flushHookEffects(); expect(railLine()).toEqual(expect.any(String)); expect(railLine()).not.toBe(''); });
-        const settledLine: unknown = railLine();
-        expect(queries()).toBe(1);
+        // The list reads no Board body itself: opening the Board is what gives its row a live line.
+        await waitForHomeGovernance(async () => { await flushHookEffects(); expect(screen.findAllByType(CollectionNavigationRow).length).toBeGreaterThan(0); });
+        expect(queries()).toBe(0);
         await update(true, true);
-        await flushHookEffects();
+        await waitForHomeGovernance(async () => { await flushHookEffects(); expect(railLine()).toEqual(expect.any(String)); expect(railLine()).not.toBe(''); });
+        await waitForHomeGovernance(async () => { await flushHookEffects(); expect(pageMembership).toMatchObject({ settled: true }); });
+        const settledLine: unknown = railLine();
         expect(queries()).toBe(1);
         expect(pageMembership).toMatchObject({ settled: true, members: [expect.objectContaining({ key: expect.stringContaining('retained-member') })], undetermined: { count: 1 } });
         await update(false, false);
         holding = true;
         ids = [];
+        // Something changed while nobody looked, so the reopened list and page read again.
+        await invalidateSessionListQueryHome(serverId);
         record = true;
         await update(true, true);
         await waitForHomeGovernance(async () => { await flushHookEffects(); expect(queries()).toBe(2); });
