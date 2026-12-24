@@ -1,7 +1,8 @@
 import { SCM_REMOTE_PUSH_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import type { ActionSettingsActionId } from '@happier-dev/protocol/actions/actionSettings';
 import { isActionEnabledByActionsSettings, normalizeActionsSettingsV1, type ActionEnablementContext, type ActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
-import { isApprovalRequiredByActionsSettings, readExplicitActionApprovalPreferenceV1 } from '@happier-dev/protocol/actions/actionApprovalPolicy';
+import { isApprovalRequiredByActionsSettings, readExplicitActionApprovalPreferenceV1, resolveActionApprovalRouting } from '@happier-dev/protocol/actions/actionApprovalPolicy';
+import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 
 import { isExecutionRunsFeatureAction } from '@/sync/domains/actions/isExecutionRunsFeatureAction';
 import { resolveLocalFeaturePolicyEnabled } from '@/sync/domains/features/featureLocalPolicy';
@@ -86,12 +87,12 @@ export function isActionApprovalRequiredByAccountSettings(
     actionId: ActionSettingsActionId,
     accountSettings: ActionSettingsAccountSnapshot | null | undefined,
     ctx: ApprovalContext,
-    options?: Readonly<{ defaultSafety?: Parameters<typeof isApprovalRequiredByActionsSettings>[3]; defaultUiConfirmation?: boolean; contributedApprovalDefault?: boolean; input?: unknown;
+    options?: Readonly<{ defaultSafety?: Parameters<typeof isApprovalRequiredByActionsSettings>[3]; contributedApprovalDefault?: boolean; input?: unknown;
       approvedOperation?: Parameters<typeof isApprovalRequiredByActionsSettings>[8]; approvalScope?: Parameters<typeof isApprovalRequiredByActionsSettings>[9] }>,
 ): boolean {
     return isApprovalRequiredByActionsSettings(
         actionId, resolveExecutorActionsSettingsV1(accountSettings), ctx,
-        options?.defaultSafety, options?.contributedApprovalDefault, options?.input, options?.defaultUiConfirmation,
+        options?.defaultSafety, options?.contributedApprovalDefault, options?.input, undefined,
         undefined, options?.approvedOperation, options?.approvalScope,
     );
 }
@@ -129,19 +130,28 @@ export function isActionApprovalRequiredForAccount(actionId: ActionSettingsActio
     return settings === null || isActionApprovalRequiredByAccountSettings(actionId, settings, ctx);
 }
 
-/** A scoped control reads the same captured Home settings as the UI Action host. */
+/**
+ * Whether running this Action asks the person first, from the same captured Home settings and routing as the UI
+ * Action host: an approval, or the confirmation the Action itself asks of a person's own press.
+ */
 export async function isActionApprovalRequiredForHome(
     actionId: ActionId,
     ctx: Parameters<typeof isApprovalRequiredByActionsSettings>[2],
     serverId?: string | null,
 ): Promise<boolean> {
-    if (!serverId) return isActionApprovalRequiredInState(storage.getState(), actionId, ctx);
+    const asks = (accountSettings: ActionSettingsAccountSnapshot | null | undefined): boolean => {
+        const routing = resolveActionApprovalRouting({
+            actionId, spec: getActionSpec(actionId), settings: resolveExecutorActionsSettingsV1(accountSettings), context: ctx,
+        });
+        return routing.required || routing.uiConfirmationRequired === true;
+    };
+    if (!serverId) return asks(storage.getState().settings);
     const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
     const account = await captureLazyActionAccountContext(serverId);
     try {
         const settings = await account.readSettings();
         account.assertCurrent();
-        return isActionApprovalRequiredInState({ settings }, actionId, ctx);
+        return asks(settings);
     } finally {
         account.dispose();
     }

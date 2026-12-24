@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
+import { storage } from '@/sync/domains/state/storage';
 import { settingsParse } from './settings';
-import { isActionEnabledInState, isActionApprovalRequiredByAccountSettings, isActionApprovalRequiredInState, isActionApprovalSavedAsRequiredInState, resolveActionsSettingsV1FromState } from './actionsSettings';
+import { isActionEnabledInState, isActionApprovalRequiredForHome, isActionApprovalRequiredInState, isActionApprovalSavedAsRequiredInState, resolveActionsSettingsV1FromState } from './actionsSettings';
 
 describe('actionsSettings', () => {
     it('tells a saved Ask apart from the default question a shared window already answers', () => {
@@ -13,16 +14,24 @@ describe('actionsSettings', () => {
         expect(isActionApprovalSavedAsRequiredInState(saved, 'computer.capture', agent)).toBe(true);
     });
 
-    it('resolves admitted UI confirmation defaults against the current Account waiver and Ask-first policy', () => {
-        const actionId = 'widgets.item.move';
-        const context = { surface: 'ui', authority: 'present_user' } as const;
-        const defaults = { defaultUiConfirmation: true };
-        expect(isActionApprovalRequiredByAccountSettings(actionId, {}, context, defaults)).toBe(true);
-        const waived = settingsParse({ actionsSettingsV1: { v: 1, approvalWaivedSurfaces: { [actionId]: ['ui'] } } });
-        expect(isActionApprovalRequiredByAccountSettings(actionId, waived, context, defaults)).toBe(false);
-        const ask = settingsParse({ actionsSettingsV1: { ...waived.actionsSettingsV1,
-            actions: { [actionId]: { approvalRequiredSurfaces: ['ui'] } } } });
-        expect(isActionApprovalRequiredByAccountSettings(actionId, ask, context, defaults)).toBe(true);
+    it("says that a person's own press is asked about where the Action itself asks, unless the Account waived it", async () => {
+        const press = { surface: 'ui', authority: 'present_user' } as const;
+        const previous = storage.getState().settings;
+        const asks = (saved: Parameters<typeof settingsParse>[0]) => {
+            storage.setState({ settings: settingsParse(saved) });
+            return isActionApprovalRequiredForHome('machines.terminal.close', press);
+        };
+        try {
+            expect(await asks({})).toBe(true);
+            const waived = { v: 1, approvalWaivedSurfaces: { 'machines.terminal.close': ['ui'] } };
+            expect(await asks({ actionsSettingsV1: waived })).toBe(false);
+            expect(await asks({ actionsSettingsV1: { ...waived,
+                actions: { 'machines.terminal.close': { approvalRequiredSurfaces: ['ui'] } } } })).toBe(true);
+            // Opening one starts with the press alone.
+            expect(await isActionApprovalRequiredForHome('machines.terminal.open', press)).toBe(false);
+        } finally {
+            storage.setState({ settings: previous });
+        }
     });
 
     it('reuses admitted policy across checks and immediately reads a replacement revision', () => {
@@ -95,7 +104,7 @@ describe('actionsSettings', () => {
         const disabledState: any = {
             settings: settingsParse({
                 experiments: false,
-                featureToggles: {},
+                featureToggles: { 'execution.runs': false },
                 actionsSettingsV1: { v: 1, actions: {} },
             }),
         };

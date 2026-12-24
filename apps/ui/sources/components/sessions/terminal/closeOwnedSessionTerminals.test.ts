@@ -5,7 +5,8 @@ import {
 } from '@/components/appShell/panes/model/appPaneReducer';
 import { invokeSessionTerminalAction } from './sessionTerminalActions';
 import { registerSessionTerminalWorkspaceOwner } from './sessionTerminalWorkspaceRuntime';
-import { serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
+import { createServedTerminalActionRelay, servedMachineActionRelayInstallationPublicKey } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
+import { serveActionHomes, type ServedHomeRequest } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { createPlainProjectAccountRowListFixture } from '@/dev/testkit/fixtures/projectAccountRows';
 import { readCurrentProjectAccountRows } from '@/sync/store/domains/projectAccountRows';
 import { storage } from '@/sync/domains/state/storage';
@@ -13,7 +14,7 @@ import { buildProjectPaneScopeId } from '@/components/projects/detail/projectPan
 import { buildProjectTerminalKey } from '@/components/projects/detail/projectTerminalScope';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
-import { createPlainMachineRowFixture } from '@/dev/testkit';
+import { createMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit';
 
 // Machine transport and the person's dialog are the boundaries; the Action executor and its approval policy stay real.
 const machineRpc = vi.hoisted(() => vi.fn());
@@ -34,6 +35,20 @@ afterEach(() => {
   machineRpc.mockReset();
 });
 
+/** The Home's Machine reads, and its relay of terminal Actions to the daemon boundary. */
+async function serveProjectMachine(home: Readonly<{ serverUrl: string; serverIdentityId: string }>) {
+  const machine = createPlainMachineRowFixture({ id: 'machine', accountId: 'bob',
+    machine: createMachineFixture({ id: 'machine', activeAt: Date.now(),
+      installationPublicKey: await servedMachineActionRelayInstallationPublicKey() }) });
+  const relay = await createServedTerminalActionRelay({ machineIds: ['machine'], machineRpc: request => machineRpc(request),
+    homes: [{ ...home, serverId: home.serverIdentityId, accountId: 'bob' }] });
+  return async (request: ServedHomeRequest): Promise<Response | undefined> => {
+    if (request.path === '/v1/machines') return Response.json([machine]);
+    if (request.path === '/v1/machines/machine') return Response.json({ machine });
+    return await relay.handle(request) ?? undefined;
+  };
+}
+
 describe('closing several Project Shells', () => {
   it.each([true, false])(
     'asks once, naming the count, before stopping them (confirmed: %s)',
@@ -51,31 +66,28 @@ describe('closing several Project Shells', () => {
         projectKey: 'project',
         createdAtMs: 1,
       };
+      const serverUrl = `https://close-many-${answer}.test`;
+      const answerMachine = await serveProjectMachine({ serverUrl, serverIdentityId: serverId });
       // No waiver: a Project Shell's close is a Machine terminal Action the UI confirms by default.
       const home = await serveActionHomes({
         homes: [
           {
             key: 'project',
-            serverUrl: `https://close-many-${answer}.test`,
+            serverUrl,
             accountId: 'bob',
+            currentAccount: true,
             serverIdentityId: serverId,
           },
         ],
-        route: (request) =>
-          request.path === '/v1/machines'
-            ? Response.json([
-                createPlainMachineRowFixture({
-                  id: 'machine',
-                  accountId: 'bob',
-                }),
-              ])
-            : request.path === '/v1/account/project-rows/list'
+        route: async (request) =>
+          await answerMachine(request)
+            ?? (request.path === '/v1/account/project-rows/list'
               ? Response.json(
                   createPlainProjectAccountRowListFixture({
                     workspaceRefs: [checkout],
                   }),
                 )
-              : undefined,
+              : undefined),
       });
       publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
       const scopeId = buildProjectPaneScopeId(
@@ -180,11 +192,11 @@ describe('closing several Project Shells', () => {
         confirm.mockClear();
         const serverId = 'srv_close_one';
         const checkout = { id: 'accepted', serverId, machineId: 'machine', rootPath: '/accepted', projectKey: 'project', createdAtMs: 1 };
-        const home = await serveActionHomes({ homes: [{ key: 'project', serverUrl: 'https://close-one.test', accountId: 'bob', serverIdentityId: serverId }],
-            route: request => request.path === '/v1/machines'
-                ? Response.json([createPlainMachineRowFixture({ id: 'machine', accountId: 'bob' })])
-                : request.path === '/v1/account/project-rows/list'
-                    ? Response.json(createPlainProjectAccountRowListFixture({ workspaceRefs: [checkout] })) : undefined });
+        const serverUrl = 'https://close-one.test';
+        const answerMachine = await serveProjectMachine({ serverUrl, serverIdentityId: serverId });
+        const home = await serveActionHomes({ homes: [{ key: 'project', serverUrl, accountId: 'bob', currentAccount: true, serverIdentityId: serverId }],
+            route: async request => await answerMachine(request) ?? (request.path === '/v1/account/project-rows/list'
+                ? Response.json(createPlainProjectAccountRowListFixture({ workspaceRefs: [checkout] })) : undefined) });
         publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
         const scopeId = buildProjectPaneScopeId(checkout.id, serverId, 'destination');
         const workspace = { serverId, workspaceId: checkout.id, machineId: checkout.machineId, rootPath: checkout.rootPath };
