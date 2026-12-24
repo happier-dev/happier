@@ -452,11 +452,8 @@ describe('TranscriptEventRow', () => {
                     type: 'connected-service-account-switch',
                     serviceId: 'openai-codex',
                     groupId: 'codex-main',
-                    groupLabel: 'Happier',
                     fromProfileId: 'work',
                     toProfileId: 'backup',
-                    fromProfileLabel: 'team@happier.dev',
-                    toProfileLabel: 'leeroy.brun@gmail.com',
                     reason: 'usage_limit',
                     mode: 'hot_apply',
                     effectiveRemainingPct: 12,
@@ -467,7 +464,7 @@ describe('TranscriptEventRow', () => {
         const serialized = JSON.stringify(screen.tree.toJSON());
         expect(screen.findByProps({ testID: 'transcript-event-connected-service-account-switch' })).toBeTruthy();
         expect(screen.findByProps({ testID: 'session-event-connected-service-account-switch' })).toBeTruthy();
-        expect(serialized).toContain('Switched ChatGPT group Happier from team@happier.dev to leeroy.brun@gmail.com');
+        expect(serialized).toContain('Switched ChatGPT account from ChatGPT account 2 to ChatGPT account');
         expect(serialized).not.toContain('from group');
         expect(serialized).not.toContain('to profile');
     });
@@ -542,29 +539,6 @@ describe('TranscriptEventRow', () => {
             storage.getState().applyLocalSettings({ hideConnectedAccountIdentities: initial.localSettings.hideConnectedAccountIdentities });
             browserLocks.restore(); browserStorage.restore();
         }
-    });
-
-    it('renders event-carried switch selection labels instead of raw profile ids (P7 identity display)', async () => {
-        const screen = await renderScreen(
-            <TranscriptEventRow
-                event={{
-                    type: 'connected-service-account-switch',
-                    serviceId: 'claude-subscription',
-                    groupId: 'team-pool',
-                    fromProfileId: 'batiplus',
-                    toProfileId: 'batiplus',
-                    fromProfileLabel: 'leeroy',
-                    toProfileLabel: 'leeroy',
-                    reason: 'usage_limit',
-                    mode: 'restart_resume',
-                }}
-            />,
-        );
-
-        const serialized = JSON.stringify(screen.tree.toJSON());
-        expect(screen.findByProps({ testID: 'session-event-connected-service-account-switch' })).toBeTruthy();
-        expect(serialized).toContain('leeroy');
-        expect(serialized).not.toContain('batiplus');
     });
 
     it('renders native connected-service account switch sides without leaking null labels', async () => {

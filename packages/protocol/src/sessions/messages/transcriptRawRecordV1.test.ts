@@ -429,52 +429,20 @@ describe('TranscriptRawRecordV1Schema', () => {
     expect(parsed.success).toBe(true);
   });
 
-  it('parses connected-service account switch events with event-carried endpoint display labels', () => {
+  it('still reads an earlier account switch notice that stored account names', () => {
     const parsed = TranscriptRawAgentEventV1Schema.safeParse({
       type: 'connected-service-account-switch',
       serviceId: 'claude-subscription',
       groupId: 'team-pool',
       groupLabel: 'Team Pool',
-      fromProfileId: 'batiplus',
-      toProfileId: 'batiplus',
-      fromProfileLabel: 'leeroy',
+      fromProfileId: 'first',
+      toProfileId: 'second',
+      fromProfileLabel: 'owner@example.com',
       toProfileLabel: null,
       reason: 'usage_limit',
     });
 
-    expect(parsed.success).toBe(true);
-    if (!parsed.success || parsed.data.type !== 'connected-service-account-switch') {
-      throw new Error('expected a parsed connected-service-account-switch event');
-    }
-    expect(parsed.data.groupLabel).toBe('Team Pool');
-    expect(parsed.data.fromProfileLabel).toBe('leeroy');
-    expect(parsed.data.toProfileLabel).toBeNull();
-  });
-
-  it('rejects connected-service account switch display labels that are empty after trimming', () => {
-    const parsed = TranscriptRawAgentEventV1Schema.safeParse({
-      type: 'connected-service-account-switch',
-      serviceId: 'claude-subscription',
-      groupId: null,
-      fromProfileId: 'batiplus',
-      toProfileId: 'other',
-      fromProfileLabel: '   ',
-      reason: 'manual',
-    });
-
-    expect(parsed.success).toBe(false);
-
-    const groupLabelParsed = TranscriptRawAgentEventV1Schema.safeParse({
-      type: 'connected-service-account-switch',
-      serviceId: 'claude-subscription',
-      groupId: 'team-pool',
-      groupLabel: '   ',
-      fromProfileId: 'batiplus',
-      toProfileId: 'other',
-      reason: 'manual',
-    });
-
-    expect(groupLabelParsed.success).toBe(false);
+    expect(parsed.success && parsed.data).toMatchObject({ fromProfileId: 'first', toProfileId: 'second' });
   });
 
   it('parses connected-service switch attempts with explicit failed hot-apply outcome semantics', () => {

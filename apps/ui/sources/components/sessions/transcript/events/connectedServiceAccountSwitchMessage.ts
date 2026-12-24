@@ -15,12 +15,8 @@ type ConnectedServiceAccountSwitchEvent = Readonly<{
     /** Canonical qualified key on current writers; released bundled scalar ids retain legacy display. */
     serviceId: string;
     groupId: string | null;
-    /** Earlier notices carried the names; current ones carry ids and each reader names what its own Account has. */
-    groupLabel?: string | null;
     fromProfileId: string | null;
     toProfileId: string | null;
-    fromProfileLabel?: string | null;
-    toProfileLabel?: string | null;
 }>;
 
 function readDisplayLabel(value: unknown): string | null {
@@ -68,7 +64,7 @@ export function buildConnectedServiceAccountSwitchMessage(params: Readonly<{
     const accounts = service ? (params.accounts ?? []).filter(account => account.ref.service.pluginId === service.pluginId
         && account.ref.service.localId === service.localId) : [];
     const accountsById = new Map(accounts.map(account => [account.ref.accountId, account] as const));
-    const nameEntry = (profileId: string | null, profileLabel?: string | null) => {
+    const nameEntry = (profileId: string | null) => {
         const accountId = readDisplayLabel(profileId);
         const account = accountId ? accountsById.get(accountId) : undefined;
         return {
@@ -76,15 +72,15 @@ export function buildConnectedServiceAccountSwitchMessage(params: Readonly<{
             userLabel: accountId ? resolveConnectedServiceProfileLabel({ labelsByKey, serviceId: serviceKey ?? params.event.serviceId, profileId: accountId })
                 ?? resolveConnectedServiceProfileLabel({ labelsByKey, serviceId: params.event.serviceId, profileId: accountId })
                 : t('connectedServices.authModal.nativeAuthTitle'),
-            providerDisplayName: account?.displayName ?? readDisplayLabel(profileLabel),
+            providerDisplayName: account?.displayName,
             email: account?.providerIdentity?.email,
             providerAccountId: account?.providerIdentity?.accountId,
             presentIdentity: params.presentIdentity,
         };
     };
     const sides = [
-        nameEntry(params.event.fromProfileId, params.event.fromProfileLabel),
-        nameEntry(params.event.toProfileId, params.event.toProfileLabel),
+        nameEntry(params.event.fromProfileId),
+        nameEntry(params.event.toProfileId),
     ];
     // A third account can share an endpoint's name even when the two switched names differ.
     const names = presentConnectedAccountNames([...sides, ...accounts.map(account => nameEntry(account.ref.accountId))]);
@@ -95,8 +91,8 @@ export function buildConnectedServiceAccountSwitchMessage(params: Readonly<{
     const groupId = readDisplayLabel(params.event.groupId);
     const pool = service && groupId ? params.groups?.find(group => group.ref.groupId === groupId
         && group.ref.service.pluginId === service.pluginId && group.ref.service.localId === service.localId) : undefined;
-    const group = (pool ? resolveQualifiedConnectedAccountGroupLabel({ group: pool.ref, labelsByKey }) ?? readDisplayLabel(pool.displayName) : null)
-        ?? (groupId ? readDisplayLabel(params.event.groupLabel) : null);
+    // A name stored in an earlier notice is never shown: everyone the Session is shared with reads it.
+    const group = pool ? resolveQualifiedConnectedAccountGroupLabel({ group: pool.ref, labelsByKey }) ?? readDisplayLabel(pool.displayName) : null;
     if (group !== null) {
         return t('message.connectedServiceGroupAccountSwitch', {
             provider,

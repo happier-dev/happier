@@ -699,13 +699,10 @@ const AgentEventSchema = lazyZodSchema(() => z.pipe(z.discriminatedUnion('type',
       type: z.literal('connected-service-account-switch'),
       serviceId: ConnectedAccountServiceKeyIngressSchema,
       groupId: z.nullable(ConnectedServiceAuthGroupIdSchema),
-      groupLabel: z.optional(z.nullable(z.string().check(z.trim(), z.minLength(1)))),
       fromProfileId: z.nullable(ConnectedServiceProfileIdSchema),
       toProfileId: z.nullable(ConnectedServiceProfileIdSchema),
-      // Read from earlier notices only. Everyone the Session is shared with reads this event, so
-      // current writers send ids and each reader names the accounts its own Account has.
-      fromProfileLabel: z.optional(z.nullable(z.string().check(z.trim(), z.minLength(1)))),
-      toProfileLabel: z.optional(z.nullable(z.string().check(z.trim(), z.minLength(1)))),
+      // Ids only: everyone the Session is shared with reads this event, so each reader names the
+      // accounts its own Account has.
       reason: z.string(),
       mode: z.optional(z.enum(['hot_apply', 'restart_resume', 'spawn_next_turn', 'manual'])),
       effectiveRemainingPct: z.optional(z.nullable(z.number())),

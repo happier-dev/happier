@@ -6,18 +6,17 @@ import { presentConnectedAccountIdentity } from '@/sync/domains/connectedService
 import { buildConnectedServiceAccountSwitchMessage } from './connectedServiceAccountSwitchMessage';
 
 describe('buildConnectedServiceAccountSwitchMessage', () => {
-    it('renders a group-driven switch using display labels without group-to-profile wording', () => {
+    it('renders a pool switch with the names the reading Account has, without pool-to-account wording', () => {
+        const service = { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
         const message = buildConnectedServiceAccountSwitchMessage({
+            groups: [{ ref: { service, groupId: 'codex-main' }, displayName: 'Happier' }],
             event: {
                 serviceId: 'openai-codex',
                 groupId: 'codex-main',
-                groupLabel: 'Happier',
                 fromProfileId: 'work',
                 toProfileId: 'backup',
-                fromProfileLabel: 'team@happier.dev',
-                toProfileLabel: 'leeroy.brun@gmail.com',
             },
-            labelsByKey: undefined,
+            labelsByKey: { 'openai-codex/work': 'team@happier.dev', 'openai-codex/backup': 'leeroy.brun@gmail.com' },
         });
 
         expect(message).toBe('Switched ChatGPT group Happier from team@happier.dev to leeroy.brun@gmail.com');
@@ -25,40 +24,19 @@ describe('buildConnectedServiceAccountSwitchMessage', () => {
         expect(message).not.toContain('to profile');
     });
 
-    it('uses labels carried by the transcript event when settings labels are not hydrated', () => {
-        const message = buildConnectedServiceAccountSwitchMessage({
-            event: {
-                serviceId: 'claude-subscription',
-                groupId: 'team-pool',
-                groupLabel: 'Team Pool',
-                fromProfileId: 'batiplus',
-                toProfileId: 'batiplus',
-                fromProfileLabel: 'leeroy',
-                toProfileLabel: 'leeroy',
-            },
-            labelsByKey: undefined,
-        });
+    it('shows a guest only the service when an old notice carries stored names', () => {
+        const oldNotice = {
+            serviceId: 'claude-subscription',
+            groupId: 'team-pool',
+            groupLabel: 'Team Pool',
+            fromProfileId: 'work',
+            toProfileId: 'backup',
+            fromProfileLabel: 'owner@example.com',
+            toProfileLabel: 'leeroy',
+        };
+        const message = buildConnectedServiceAccountSwitchMessage({ event: oldNotice, labelsByKey: undefined });
 
-        expect(message).toBe('Switched Claude group Team Pool from leeroy to leeroy');
-        expect(message).not.toContain('batiplus');
-        expect(message).not.toContain('from group');
-        expect(message).not.toContain('to profile');
-    });
-
-    it('reads as an account switch when the pool has no name here, never its id', () => {
-        const message = buildConnectedServiceAccountSwitchMessage({
-            event: {
-                serviceId: 'claude-subscription',
-                groupId: 'team-pool',
-                fromProfileId: 'batiplus',
-                toProfileId: 'batiplus',
-                fromProfileLabel: 'leeroy',
-                toProfileLabel: 'leeroy',
-            },
-            labelsByKey: undefined,
-        });
-
-        expect(message).toBe('Switched Claude account from leeroy to leeroy');
+        expect(message).toBe('Switched Claude account from Claude account 2 to Claude account');
     });
 
     it('describes both sides as profiles for a direct (non-group) switch', () => {
@@ -98,8 +76,6 @@ describe('buildConnectedServiceAccountSwitchMessage', () => {
                 groupId: null,
                 fromProfileId: 'work',
                 toProfileId: 'backup',
-                fromProfileLabel: 'work',
-                toProfileLabel: 'backup',
             },
             labelsByKey: undefined,
         });
