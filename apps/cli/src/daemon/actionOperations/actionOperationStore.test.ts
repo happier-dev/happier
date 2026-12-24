@@ -434,7 +434,7 @@ describe('action operation store', () => {
     store.fail('finite-duration', { errorCode: 'project_command_step_failed', error: 'Process failed' });
     expect(store.get(ACCOUNT_SCOPE, 'finite-duration')).toMatchObject({ state: 'failed', createdAt: 100, startedAt: 120, settledAt: 200 });
   });
-  it.each(['managed.intent.waiting-idle', 'managed.intent.waiting-deadline'])(
+  it.each(['managed.intent.waiting-idle', 'managed.intent.waiting-deadline', 'managed.intent.busy', 'managed.intent.activity-unknown'])(
     'excludes only an owner-confirmed passive managed wait (%s) and restores material custody before native submission', phase => {
     const store = createActionOperationStore();
     for (const [operationId, actionId] of [['stop', 'machines.managed.power.set'],

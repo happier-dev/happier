@@ -136,6 +136,31 @@ describe('managed activity inventory', () => {
             expect(facts).toBe(2);
         } finally { unsubscribe(); unsubscribeFacts(); inventory.dispose(); }
     });
+    it('becomes idle again when the work ends that this computer\'s own sleep timer was waiting for', async () => {
+        let now = 100;
+        const scope = { accountId: 'owner', machineId: 'machine' };
+        const operations = createActionOperationStore({ now: () => now });
+        operations.create({ operationId: 'timer', actionId: 'machines.managed.power.set', scope,
+            title: 'Stop when unused', cancellation: 'supported', inputIdentity: '{}' });
+        const phase = (name: string) => operations.updateProgress('timer', { kind: 'phase', phase: name, label: name });
+        const inventory = createManagedActivityInventory({ producers: [
+            { read: operations.readLiveWork, subscribe: operations.subscribe }], now: () => now });
+        try {
+            phase('managed.intent.waiting-idle');
+            expect(await inventory.readDecision()).toEqual({ kind: 'idle', since: 100 });
+            operations.create({ operationId: 'work', actionId: 'projects.compute.exec', scope,
+                title: 'Work', cancellation: 'supported', inputIdentity: '{}' });
+            expect(await inventory.readDecision()).toEqual({ kind: 'busy', reasons: ['finite'] });
+            phase('managed.intent.busy');
+            now = 200;
+            operations.succeed('work', {});
+            expect(await inventory.readDecision()).toEqual({ kind: 'idle', since: 200 });
+            // The timer now sees the unused computer and goes on counting from the same moment.
+            now = 300;
+            phase('managed.intent.waiting-idle');
+            expect(await inventory.readDecision()).toEqual({ kind: 'idle', since: 200 });
+        } finally { inventory.dispose(); }
+    });
     it('keeps a scheduled assignment awake without blocking maintenance or expanding reboot receipts', async () => {
         const source = producer();
         const inventory = createManagedActivityInventory({ producers: [source.source] });

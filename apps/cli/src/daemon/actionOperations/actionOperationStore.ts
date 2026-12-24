@@ -112,6 +112,10 @@ function isTerminal(snapshot: ActionOperationSnapshotV1): boolean {
   return TERMINAL_STATES.has(snapshot.state);
 }
 
+const PASSIVE_MANAGED_INTENT_PHASES: ReadonlySet<string> = new Set([
+  'managed.intent.waiting-idle', 'managed.intent.waiting-deadline', 'managed.intent.busy', 'managed.intent.activity-unknown',
+]);
+
 function materialCategory(snapshot: ActionOperationSnapshotV1): LiveWorkCategoryV1 | null {
   if (snapshot.domainRef?.kind === 'projectCommand') {
     return snapshot.domainRef.purpose === 'setup' || snapshot.domainRef.purpose === 'teardown' ? 'setup' : 'finite';
@@ -213,11 +217,11 @@ export function createActionOperationStore(options?: Readonly<{
   };
   const subscribers = new Set<LiveWorkListenerV1>();
   const projectLiveWork = (snapshot: ActionOperationSnapshotV1): LiveWorkItemV1 | null => {
-    // Passive intent waits have no native custody until their owner advances phase.
+    // Passive intent waits have no native custody until their owner advances phase. Waiting for this computer's
+    // work to end is one of them: counted as work, a computer's own sleep timer would wait for itself.
     if ((snapshot.actionId === 'machines.managed.power.set' || snapshot.actionId === 'machines.managed.delete')
       && !isTerminal(snapshot) && !snapshot.observation && snapshot.progress?.kind === 'phase'
-      && (snapshot.progress.phase === 'managed.intent.waiting-idle'
-        || snapshot.progress.phase === 'managed.intent.waiting-deadline')) return null;
+      && PASSIVE_MANAGED_INTENT_PHASES.has(snapshot.progress.phase)) return null;
     // Nothing runs while a change waits for a person's review; going on clears the observation first.
     if (snapshot.observation?.kind === 'review_required') return null;
     const category = materialCategory(snapshot);
