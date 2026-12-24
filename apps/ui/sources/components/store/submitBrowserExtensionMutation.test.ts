@@ -39,6 +39,9 @@ describe('adding a browser extension', () => {
         expect(requests[1]).toMatchObject({ reviewedPermissions: review });
         expect(dialogs.show).not.toHaveBeenCalled();
         expect(dialogs.confirm).not.toHaveBeenCalled();
+        // The form closes and the listing keeps its Add for other profiles, so a notice says where it went.
+        const { readPresentationNotices } = await import('@/components/sessions/presentation/presentationNotices');
+        expect(readPresentationNotices().at(-1)?.message).toMatch(/Passwords.*work/);
     });
 
     it('still asks before it closes the pages of a running browser', async () => {

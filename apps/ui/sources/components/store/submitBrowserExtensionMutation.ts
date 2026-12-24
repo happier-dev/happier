@@ -3,6 +3,7 @@ import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import type { BrowserExtensionPermissionReviewV1, BrowserExtensionWebStoreSourceV1 } from '@happier-dev/protocol/browser/profile/extensionsV1';
 import type { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { createActionInputForm, type ActionInputFormSubmissionResult } from '@/components/plugins/actions/actionInputForm';
+import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 import { presentActionInputForm } from '@/components/plugins/actions/presentActionInputForm';
 import { Modal } from '@/modal';
 import { t } from '@/text';
@@ -39,6 +40,11 @@ export async function submitBrowserExtensionMutation(params: Readonly<{
             { signal: params.signal, externalActionTarget: { kind: 'machine', machineId: params.machineId } });
         if (!response.ok) return { ...response, code: response.errorCode };
         const result = BrowserExtensionMutationResultV1Schema.parse(response.result);
+        if (result.status === 'updated' && params.actionId === 'browser.extensions.install') {
+            const { extension, profileId } = result.entry;
+            publishPresentationNotice({ key: `browser-extension-added:${profileId}:${extension.id}`, severity: 'info',
+                message: `${t('capabilities.store.added')}: ${extension.name} · ${profileId}`, emphasis: extension.name });
+        }
         if (result.status === 'updated' || result.status === 'removed') return { ok: true };
         if (result.status === 'unavailable') return { ok: false, code: result.code };
         if (result.status === 'needs_review') {
