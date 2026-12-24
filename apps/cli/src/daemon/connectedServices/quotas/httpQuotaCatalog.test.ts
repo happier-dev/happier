@@ -19,7 +19,6 @@ import { QualifiedProviderAccountUsageWriteV4Schema } from '@happier-dev/protoco
 import { buildQualifiedConnectedAccountLocalSubjectId } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { createAccountEncryptionCurrentnessRequestFixture } from '@/testkit/backends/sessionFixtures';
-import { SavedSecretOperationAdmissionError } from '@/settings/secrets/savedSecretCatalogRead';
 import { createConnectedAccountHostRuntimeInvoker } from '@/plugins/runtime/connectedAccounts/runtimeInvoker';
 import { createGlobalFetchRuntime } from '@/plugins/runtime/fetch/globalFetchRuntime';
 import { createPluginHttpService } from '@/plugins/runtime/fetch/service';
@@ -90,7 +89,6 @@ async function fixture(endpoint: string, { storageMode = 'e2ee', bearerToken = t
     metadata: { scopes: [], kind: 'token' }, content: seal('credential', { v: 1, values: { configured: 'true' } }),
   });
   const savedSecretRef = formatSharedSavedSecretRefV1('quota-account-secret');
-  let savedSecretAvailable = true;
   const configurationContent = seal('configuration', {
     values: { endpoint }, secretRefs: useSavedSecret ? { bearerToken: savedSecretRef } : {},
     ...(bearerToken === null || useSavedSecret ? {} : { secretValues: { bearerToken } }),
@@ -114,7 +112,6 @@ async function fixture(endpoint: string, { storageMode = 'e2ee', bearerToken = t
     configuration: { read: async () => null, secrets: {
       admit: async references => {
         if (!useSavedSecret || !references.includes(savedSecretRef)) return;
-        if (!savedSecretAvailable) throw new SavedSecretOperationAdmissionError({ reason: 'reference_forbidden', reference: savedSecretRef });
         return { read: async reference => reference === savedSecretRef ? bearerToken : null };
       },
       has: async reference => useSavedSecret && reference === savedSecretRef,
@@ -126,7 +123,6 @@ async function fixture(endpoint: string, { storageMode = 'e2ee', bearerToken = t
   const recover = vi.fn(async () => false);
   return {
     profile, recover, configurationContent, owner, encryption,
-    setSavedSecretAvailable: (available: boolean) => { savedSecretAvailable = available; },
     setConfigurationMalformed: (malformed: boolean) => {
       configurationMalformed = malformed;
       return malformed ? { ...profile, configurationRevision: malformedConfigurationRevision } : profile;
@@ -173,25 +169,22 @@ describe('configured HTTP quota through the qualified operation', () => {
     expect(requestAuthorization).toHaveBeenCalledExactlyOnceWith(undefined);
   });
 
-  it('resolves the selected Saved Secret from the exact account configuration', async () => {
+  it('refuses a Saved Secret reference in an account configuration before reading the endpoint', async () => {
     const requestAuthorization = vi.fn();
     const origin = await listen((request, response) => {
       requestAuthorization(request.headers.authorization);
       response.end(JSON.stringify(sample));
     });
-    const { profile, invoke, configurationContent } = await fixture(`${origin}${endpointPath}`, { useSavedSecret: true });
-    expect(configurationContent.t).toBe('encrypted');
-    expect(JSON.stringify(configurationContent)).not.toMatch(/quota-account-secret|private-bearer/);
-    await expect(invoke({ ...profile, ref: { ...profile.ref, accountId: 'sibling' } })).rejects.toThrow();
-    await expect(invoke()).resolves.toMatchObject({ result: { observedAtMs } });
-    expect(requestAuthorization).toHaveBeenCalledExactlyOnceWith(`Bearer ${token}`);
+    // Account configuration keeps its secrets inline; only service configuration can reference a Saved Secret.
+    const { invoke } = await fixture(`${origin}${endpointPath}`, { useSavedSecret: true });
+    await expect(invoke()).rejects.toMatchObject({ code: 'connected_account_configuration_invalid' });
+    expect(requestAuthorization).not.toHaveBeenCalled();
   });
 
   it.each([
     ['withdrawn consent', 'quota_refresh_consent_required'],
     ['OAuth reconnection required', 'quota_refresh_reconnect_required'],
     ['OAuth reconnection required after a failed outcome write', 'quota_refresh_reconnect_required'],
-    ['revoked Saved Secret', 'connected_account_configuration_secret_unavailable'],
     ['configuration without secretRefs', 'connected_account_configuration_invalid'],
   ] as const)('settles an addressed E2EE refresh with %s and recovers on the next request', async (refusal, code) => {
     let now = observedAtMs;
@@ -203,7 +196,7 @@ describe('configured HTTP quota through the qualified operation', () => {
       calls.push(request.headers.authorization);
       response.end(JSON.stringify({ ...sample, observedAtMs: now }));
     });
-    const { profile, invoke, owner, encryption, setSavedSecretAvailable, setConfigurationMalformed } = await fixture(`${origin}${endpointPath}`, { useSavedSecret: true });
+    const { profile, invoke, owner, encryption, setConfigurationMalformed } = await fixture(`${origin}${endpointPath}`);
     const { result } = await invoke();
     if (!result) throw new Error('Expected retained provider usage');
     const initial = buildProviderAccountUsageSnapshotFromPluginConnectedAccountQuota({ profile, quota: result, staleAfterMs: 120_000 });
@@ -278,7 +271,6 @@ describe('configured HTTP quota through the qualified operation', () => {
     await tick();
     if (refusal === 'withdrawn consent') consented = false;
     if (code === 'quota_refresh_reconnect_required') listedProfile = { ...profile, status: 'needs_reauth' };
-    if (refusal === 'revoked Saved Secret') setSavedSecretAvailable(false);
     if (refusal === 'configuration without secretRefs') listedProfile = setConfigurationMalformed(true);
     requestRefresh();
     const requestedAt = now;
@@ -304,7 +296,6 @@ describe('configured HTTP quota through the qualified operation', () => {
     expect(writes).toHaveLength(1);
 
     consented = true;
-    setSavedSecretAvailable(true);
     listedProfile = setConfigurationMalformed(false);
     requestRefresh();
     await tick();
