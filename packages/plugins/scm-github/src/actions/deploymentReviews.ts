@@ -8,6 +8,7 @@ import {
 import type { TriageSourceFailureV1 } from '@happier-dev/triage-protocol/v1';
 import type { GithubApiClientV1 } from '../observations/githubApiClient.js';
 import { readGithubPositiveDecimal } from '../observations/githubProviderContracts.js';
+import { classifyGithubRefusedWrite } from '../observations/githubResponseFailure.js';
 import { classifyGithubResponseFailure, classifyGithubTransportFailure, isGithubSuccessStatus, isGithubWriteResponseAmbiguous } from '../triage/errors.js';
 import { githubCiRepositoryUrl, readExactGithubRun, requestGithubCiJson, GithubCiReadError } from './reads.js';
 import { githubRecord as record } from './mapping.js';
@@ -123,8 +124,8 @@ async function reviewDeployments(input: ReviewInput, decision: 'approved' | 'rej
       const response = await client.request({ url: `${url}/pending_deployments`, method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: new TextEncoder().encode(JSON.stringify({ environment_ids: environmentIds, state: decision, comment: input.comment })) });
-      if (isGithubWriteResponseAmbiguous(response) || (isGithubSuccessStatus(response.status) && response.status !== 200)) return { kind: 'outcome_unknown', affected, webUrl, failure: classifyGithubResponseFailure(response, context.invokedAtMs) };
-      if (!isGithubSuccessStatus(response.status)) return { kind: 'rejected', failure: classifyGithubResponseFailure(response, context.invokedAtMs) };
+      if (isGithubWriteResponseAmbiguous(response)) return { kind: 'outcome_unknown', affected, webUrl, failure: classifyGithubResponseFailure(response, context.invokedAtMs) };
+      if (!isGithubSuccessStatus(response.status)) return { kind: 'rejected', failure: classifyGithubRefusedWrite(response, context.invokedAtMs) };
       return { kind: 'accepted', affected };
     } catch (error) { return { kind: 'outcome_unknown', affected, webUrl, failure: classifyGithubTransportFailure(error) }; }
   } catch (error) { return { kind: 'rejected', failure: error instanceof GithubCiReadError ? error.failure : error instanceof RangeError ? invalid('github_deployment_response_invalid') : classifyGithubTransportFailure(error) }; }

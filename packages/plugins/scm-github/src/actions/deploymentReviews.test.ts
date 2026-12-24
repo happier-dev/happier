@@ -105,6 +105,19 @@ describe('GitHub deployment review Actions', () => {
     expect(transport.requests.every(request => request.method === 'GET')).toBe(true);
   });
 
+  it.each([
+    [204, { kind: 'accepted', affected: { environmentIds: ['42'] } }],
+    // GitHub hides a missing write permission behind 404.
+    [404, { kind: 'rejected', failure: { class: 'permission', signIn: { kind: 'account', login: 'octo' } } }],
+  ])('takes a %s answer to the review as GitHub meant it', async (status, expected) => {
+    const { result } = await invoke('deployment-approve', { repository, runId: '81', attempt: '2', environmentIds: ['42'], comment: '' }, request => {
+      if (request.method === 'POST') return { status };
+      if (new URL(request.url).pathname === '/user') return { status: 200, body: { login: 'octo' } };
+      return { status: 200, body: request.url.endsWith('/pending_deployments') ? pending : run };
+    });
+    expect(ForgeCiActionResultSchemasV1.approveDeployment.parse(result)).toMatchObject(expected);
+  });
+
   it('keeps a lost response unknown and never repeats the review POST', async () => {
     let writes = 0;
     const { result } = await invoke('deployment-reject', { repository, runId: '81', attempt: '2', environmentIds: ['42'], comment: 'Needs a correction.' }, request => {
