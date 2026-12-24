@@ -3228,7 +3228,7 @@ export const zhHans: TranslationStructure = {
           unreachableSource: ({ source }: { source: string }) => `无法连接 ${source}`,
           unreachableAll: "无法连接目录",
           authFailed: "令牌被拒绝。请替换令牌。",
-          needsMachine: "请将机器连接到网络以浏览此注册表。",
+          needsMachine: "应用无法自行读取此注册表。请连接一台机器以浏览它。",
           newerFormat: "此注册表使用较新的格式。",
           invalidSource: "无法读取此注册表。",
         },

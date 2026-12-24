@@ -50,9 +50,38 @@ describe('UI registry HTTP boundary', () => {
             .toEqual({ ok: false, status: { state: 'invalid_source' } });
     });
 
-    it('never materializes a source token in the UI', async () => {
+    it('sends a saved token only to the registry it belongs to and never follows it elsewhere', async () => {
+        const source = { id: 'private', title: 'Private', format: 'happier-catalog' as const, kinds: ['app' as const],
+            url: 'https://registry.example.com/catalog.json', enabled: true, addedAt: 0,
+            token: { secretRef: 'opaque-secret-reference', header: { name: 'X-Registry-Key' } } };
+        const sent: { url: string; key: string | null; redirect?: RequestRedirect }[] = [];
+        const opened: string[] = [];
+        const fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+            sent.push({ url: String(input), key: new Headers(init?.headers).get('x-registry-key'), redirect: init?.redirect });
+            return Response.json({});
+        };
+        const http = createUiRegistryHttpV1(fetch, undefined, undefined, undefined, undefined, undefined,
+            async selected => { opened.push(selected.token!.secretRef); return 'saved-token'; });
+        await http.getJson(source.url, { source });
+        await http.getBytes('https://registry.example.com/files/icon.png', { source });
+        await http.getJson('https://cdn.example.net/files.json', { source });
+        await http.getJson('https://registry.example.com.evil.example/catalog.json', { source });
+        await http.getJson(source.url);
+        expect(sent.map(({ url, key }) => [url, key])).toEqual([
+            [source.url, 'saved-token'],
+            ['https://registry.example.com/files/icon.png', 'saved-token'],
+            ['https://cdn.example.net/files.json', null],
+            ['https://registry.example.com.evil.example/catalog.json', null],
+            [source.url, null],
+        ]);
+        expect(sent.slice(0, 2).map(request => request.redirect)).toEqual(['error', 'error']);
+        expect(opened).toEqual(['opaque-secret-reference']);
+    });
+
+    it('asks nobody when the saved token cannot be opened', async () => {
         let called = false;
-        const http = createUiRegistryHttpV1(async () => { called = true; return new Response('{}'); });
+        const http = createUiRegistryHttpV1(async () => { called = true; return new Response('{}'); },
+            undefined, undefined, undefined, undefined, undefined, async () => null);
         expect(await http.getJson('https://example.com', { source: { id: 'private', title: 'Private',
             format: 'git', kinds: ['skill'], url: 'https://example.com', enabled: true, addedAt: 0,
             token: { secretRef: 'opaque-secret-reference' } } })).toEqual({ ok: false, status: { state: 'auth_failed' } });

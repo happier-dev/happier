@@ -3248,7 +3248,7 @@ export const pl: TranslationStructure = {
           unreachableSource: ({ source }: { source: string }) => `Nie można połączyć się z ${source}`,
           unreachableAll: "Nie można połączyć się z katalogami",
           authFailed: "Token odrzucony. Zastąp go.",
-          needsMachine: "Połącz maszynę, aby przeglądać ten rejestr.",
+          needsMachine: "Aplikacja nie może sama odczytać tego rejestru. Połącz maszynę, aby go przeglądać.",
           newerFormat: "Ten rejestr używa nowszego formatu.",
           invalidSource: "Nie można odczytać tego rejestru.",
         },

@@ -3021,7 +3021,7 @@ export const de: TranslationStructure = {
           unreachableSource: ({ source }: { source: string }) => `${source} ist nicht erreichbar`,
           unreachableAll: "Die Kataloge sind nicht erreichbar",
           authFailed: "Token abgelehnt. Ersetze es.",
-          needsMachine: "Bring einen Rechner online, um diese Registry zu durchsuchen.",
+          needsMachine: "Die App kann diese Registry nicht allein lesen. Verbinde einen Rechner, um sie zu durchsuchen.",
           newerFormat: "Diese Registry verwendet ein neueres Format.",
           invalidSource: "Diese Registry konnte nicht gelesen werden.",
         },

@@ -44,3 +44,51 @@ it.each(['invalid HTTP content', 'source kind mismatch'] as const)('preserves %s
   expect(response.op === 'list' ? response.page.status : response.op === 'error' ? response.status : null)
     .toEqual({ state: 'invalid_source' });
 });
+
+describe('a private registry with a saved token', () => {
+  const token = { secretRef: 'happier:shared-secret:v1:private-resource' };
+  const catalog = { schemaVersion: 1, apps: [] };
+  const privateSource = (url: string, format: 'happier-catalog' | 'git'): RegistrySourceDescriptorV1 => ({ id: 'private', title: 'Private', format,
+    kinds: [format === 'git' ? 'skill' : 'app'], url, enabled: true, addedAt: 0, token, origin: { kind: 'user' }, removable: true });
+  const hostFor = (host: 'web' | 'native', source: RegistrySourceDescriptorV1, read: () => Promise<unknown>) => {
+    const asked: string[] = [];
+    const getJson = async (url: string, options?: { source?: unknown }) => {
+      expect(options?.source).toMatchObject({ token }); asked.push(url);
+      return { ok: true as const, value: await read(), fetchedAt: 1 };
+    };
+    const forbidden = async () => { throw new Error('Unexpected transport'); };
+    return { asked, registry: createRegistryHostV1({ host, readSources: async () => [source], http: { getJson, getText: forbidden, getBytes: forbidden },
+      daemonFetch: async () => ({ op: 'error', status: { state: 'needs_machine' } }) }) };
+  };
+
+  it.each(['web', 'native'] as const)('is read by the %s App itself', async host => {
+    const { registry, asked } = hostFor(host, privateSource('https://registry.example/catalog.json', 'happier-catalog'), async () => catalog);
+    expect(await registry.fetchRequest({ op: 'list', kind: 'app', sourceId: 'private' })).toMatchObject({ op: 'list', page: { status: { state: 'ok' } } });
+    expect(asked).toEqual(['https://registry.example/catalog.json']);
+  });
+
+  it.each(['web', 'native'] as const)('moves to a computer when the %s App cannot reach it', async host => {
+    const { registry } = hostFor(host, privateSource('https://registry.internal/catalog.json', 'happier-catalog'),
+      async () => { throw new TypeError('Failed to fetch'); });
+    expect(await registry.fetchRequest({ op: 'list', kind: 'app', sourceId: 'private' })).toMatchObject({ op: 'error', status: { state: 'needs_machine' } });
+  });
+
+  it('leaves a GitHub token to a computer, because GitHub answers at another address than the registry', async () => {
+    const { registry, asked } = hostFor('web', privateSource('https://github.com/account/private', 'git'), async () => ({}));
+    expect(await registry.fetchRequest({ op: 'list', kind: 'skill', sourceId: 'private' })).toMatchObject({ op: 'error', status: { state: 'needs_machine' } });
+    expect(asked).toEqual([]);
+  });
+
+  it('is added from the App without a computer', async () => {
+    const stored: unknown[] = [];
+    const forbidden = async () => { throw new Error('Unexpected transport'); };
+    const host = createRegistryHostV1({ host: 'web', readSources: async () => [], mutateSources: async mutation => { stored.push(mutation); return { status: 'updated', revision: 1 }; },
+      http: { getText: forbidden, getBytes: forbidden, getJson: async (url, options) => {
+        expect(options?.source?.token).toEqual(token);
+        return url === 'https://registry.example/catalog.json' ? { ok: true, value: catalog, fetchedAt: 1 } : { ok: false, status: { state: 'invalid_source' } };
+      } } });
+    expect(await host.execute('registries.sources.create', { url: 'https://registry.example/catalog.json', token }))
+      .toMatchObject({ existing: false, source: { format: 'happier-catalog', token } });
+    expect(stored).toMatchObject([{ kind: 'create', source: { token } }]);
+  });
+});

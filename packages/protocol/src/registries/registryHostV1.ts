@@ -177,7 +177,7 @@ export function createRegistryHostV1(deps:RegistryHostDepsV1) {
         if (!status || !isAnonymousGitHubRefusal(status)) return response;
         fallbackStatus = status;
       } catch (error) {
-        if (hasFallback && deps.host === 'web' && error instanceof RegistryTransportFailureV1) {
+        if (hasFallback && (deps.host === 'web' || source.token) && error instanceof RegistryTransportFailureV1) {
           fallbackStatus = { state: 'unreachable' };
         } else if (error instanceof RegistryFetchErrorV1 && isAnonymousGitHubRefusal(error.status)) {
           fallbackStatus = error.status;
@@ -576,16 +576,15 @@ export function createRegistryHostV1(deps:RegistryHostDepsV1) {
           output = { source: existing, existing: true };
           if (args.kinds || 'packageContent' in existing || existing.origin.kind !== 'user'
             || existing.format !== 'happier-catalog') break;
-          if (existing.token && deps.host !== 'node') {
-            if (!deps.createSourceOnDaemon) throw new RegistryFetchErrorV1({ state: 'needs_machine' });
-            output = await deps.createSourceOnDaemon({ url });
-            break;
-          }
           let detected;
           try {
             const tokenSource = existing.token ? existing : undefined;
             detected = await detectAdmitted(url, design, tokenSource, 'happier-catalog');
           } catch (error) {
+            if (error instanceof RegistryTransportFailureV1 && existing.token && deps.createSourceOnDaemon) {
+              output = await deps.createSourceOnDaemon({ url });
+              break;
+            }
             if (error instanceof RegistryTransportFailureV1
               || (error instanceof RegistryFetchErrorV1 && error.status.state === 'unreachable')) break;
             throw error;
@@ -598,15 +597,20 @@ export function createRegistryHostV1(deps:RegistryHostDepsV1) {
           }
           break;
         }
-        if(args.token && deps.host!=='node') {
-          if(!deps.createSourceOnDaemon)throw new RegistryFetchErrorV1({state:'needs_machine'});
-          output=await deps.createSourceOnDaemon({...args,url});
-          break;
-        }
         const tokenSource:RegistryRemoteSourceDescriptorV1|undefined=args.token?{origin:{kind:'user'},removable:true,id:deriveRegistrySourceIdV1(url, design ? 'design-md' : 'git'),title:url,
           ...(design ? { format: 'design-md', kinds: ['designSystem'] } : { format: 'git', kinds: ['skill'] }),url,
           enabled:true,addedAt:0,token:args.token}:undefined;
-        const detected = await detectAdmitted(url, design, tokenSource);
+        let detected: Awaited<ReturnType<typeof detectAdmitted>> | undefined;
+        // The App checks a private registry at its own address; GitHub and what the App can't reach need a computer.
+        if (!args.token || deps.host === 'node' || !readGitHubRepositoryV1(url)) {
+          try { detected = await detectAdmitted(url, design, tokenSource); }
+          catch (error) { if (!args.token || deps.host === 'node' || !(error instanceof RegistryTransportFailureV1)) throw error; }
+        }
+        if (detected === undefined) {
+          if (!deps.createSourceOnDaemon) throw new RegistryFetchErrorV1({ state: 'needs_machine' });
+          output = await deps.createSourceOnDaemon({ ...args, url });
+          break;
+        }
         if (!detected) throw new RegistryFetchErrorV1({ state: 'invalid_source' });
         if ('unsupported' in detected) throw new Error(detected.unsupported);
         if (args.kinds?.some(kind => !detected.kinds.includes(kind))) throw new Error('invalid_source_kind');

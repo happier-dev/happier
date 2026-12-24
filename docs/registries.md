@@ -85,6 +85,14 @@ HTTPS scoped process configuration, never token argv, and refuses redirects:
 Git matches scoped headers against the original URL rather than redirected URLs.
 The source must therefore identify its final HTTPS destination.
 
+The App reads a registry with a saved token itself: it opens the Account's own
+Saved Secret through the Saved Secret catalog and sends the declared header only
+to the registry's own origin, refusing redirects. Other addresses named by the
+catalog are read without the token. When the App can't reach the registry (a
+private network, or a browser refused by CORS), the read falls back to a
+computer. Tokened GitHub sources always use a computer, because GitHub answers
+from other origins than the source URL. `registryFetchPlanV1` owns that choice.
+
 Registry reads for another Account take their custody from the SCM owner
 (`selectScmRequesterCustody`). Their Git runs through the host
 relay without this Machine's Git configuration or sign-in, anonymously or with
@@ -120,14 +128,14 @@ owner before reading the profile credential; npm requests and retries consume
 that result. A refusal preserves Home's `access_denied` and `requiredRole: manage`
 in the registry status and template Action failure details. This does not
 grant access to another Account's Saved Secrets or Connected Accounts.
-UI tokened list/read and fallback after a configured GitHub source refuses an anonymous read use that carrier. Registry-backed skill installation and
+Tokened GitHub list/read, the computer fallback for other tokened sources, and fallback after a configured GitHub source refuses an anonymous read use that carrier. Registry-backed skill installation and
 update diff/apply keep their pinned file reads inside the whole originating-Account
 Action; the retained registry-install shim uses the same custody with its explicit
 Machine target. A received content ACK survives later cancellation or projection
 failure; preview/read content still requires the captured Account to be current.
 
-Theme listing acquisition uses this same requester-safe carrier for tokened
-sources. The placement owner carries the internal `registryThemeContent` operand
+Theme listing acquisition uses this same requester-safe carrier when a tokened
+source needs a computer. The placement owner carries the internal `registryThemeContent` operand
 inside the original Account envelope and opens it into executor context; the
 daemon registry host consumes it as `themeContent`. Ordinary
 `registries.items.read` input remains metadata-only. In E2EE mode the operand is
@@ -593,7 +601,7 @@ the shelf's visible composition remains capabilities-program UI work.
 
 The development-source MCP reader is registered with the same generic source
 and fetch owners. Public v0.1 catalogs browse directly on web and native clients;
-tokened sources retain the daemon path. List paging and name search use the
+tokened sources follow the token rule above. List paging and name search use the
 Registry API, with its 100-item page boundary. A pinned read checks both server
 identity and version before passing the normalized payload to MCP Actions.
 Published file hashes remain data; this reader adds no checksum confirmation.

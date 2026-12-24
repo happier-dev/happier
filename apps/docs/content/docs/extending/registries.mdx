@@ -237,8 +237,11 @@ happier registries add https://github.com/owner/private --token-secret registry-
 ```
 
 The secret value comes from a hidden prompt or stdin, never a command-line value.
-The source stores the Saved Secret's reference. Token-protected requests run on
-the CLI or a connected machine; the browser does not materialize the token.
+The source stores the Saved Secret's reference. The App opens
+your own Saved Secret and sends the token only to the registry's own address, so
+you can browse a private registry without a connected machine. A connected
+machine is used when the App can't reach the registry, for example inside a
+private network, and always for private GitHub repositories.
 Private Saved Secrets do not require Teams.
 
 A bound token prevents deletion of its Saved Secret. Clear or replace the binding

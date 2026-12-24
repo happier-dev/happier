@@ -645,7 +645,6 @@
     "src/providers/sessions/resolveNativeAgentModelApplyPolicy.ts",
     "src/registries/appCatalogReads.ts",
     "src/registries/registryHttp.ts",
-    "src/registries/registryTokenHeader.ts",
     "src/rpc/handlers/actionSpecRpcExceptions.ts",
     "src/rpc/handlers/actionSpecRpcRegistration.ts",
     "src/rpc/handlers/scmStatusSnapshotProjection.ts",

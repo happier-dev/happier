@@ -3249,7 +3249,7 @@ export const ru: TranslationStructure = {
           unreachableSource: ({ source }: { source: string }) => `Не удалось подключиться к ${source}`,
           unreachableAll: "Не удалось подключиться к каталогам",
           authFailed: "Токен отклонён. Замените его.",
-          needsMachine: "Подключите машину, чтобы просматривать этот реестр.",
+          needsMachine: "Приложение не может само прочитать этот реестр. Подключите машину, чтобы просматривать его.",
           newerFormat: "Этот реестр использует более новый формат.",
           invalidSource: "Не удалось прочитать этот реестр.",
         },

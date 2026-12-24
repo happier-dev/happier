@@ -3242,7 +3242,7 @@ export const fr: TranslationStructure = {
           unreachableSource: ({ source }: { source: string }) => `Impossible de joindre ${source}`,
           unreachableAll: "Impossible de joindre les catalogues",
           authFailed: "Jeton rejeté. Remplacez-le.",
-          needsMachine: "Connectez une machine pour parcourir ce registre.",
+          needsMachine: "L’app ne peut pas lire ce registre seule. Connectez une machine pour le parcourir.",
           newerFormat: "Ce registre utilise un format plus récent.",
           invalidSource: "Impossible de lire ce registre.",
         },

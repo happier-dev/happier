@@ -3414,7 +3414,7 @@ export const es: TranslationStructure = {
           unreachableSource: ({ source }: { source: string }) => `No se pudo contactar con ${source}`,
           unreachableAll: "No se pudo contactar con los catálogos",
           authFailed: "Token rechazado. Sustitúyelo.",
-          needsMachine: "Conecta una máquina para explorar este registro.",
+          needsMachine: "La app no puede leer este registro por sí sola. Conecta una máquina para explorarlo.",
           newerFormat: "Este registro utiliza un formato más reciente.",
           invalidSource: "No se pudo leer este registro.",
         },

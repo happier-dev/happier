@@ -10,10 +10,9 @@ import { SCM_OPERATION_ERROR_CODES } from '@happier-dev/protocol/scm/operationEr
 import { appendGitConfigEnvironment } from '@/scm/gitConfigEnvironment';
 import {
   RegistryFetchErrorV1, computeGitBlobShaV1, computeGitTreeShaV1, type RegistryFetchContextV1, type RegistrySourceV1,
-  type RegistrySkillSourceV1, type RegistrySkillFileBytesV1, type RegistryContentRefV1
+  type RegistrySkillSourceV1, type RegistrySkillFileBytesV1, type RegistryContentRefV1, registryTokenHeaderV1,
 } from '@happier-dev/protocol/registries';
 import { readSkillFrontmatterV1 } from '@happier-dev/protocol/prompts/library/skills/skillLibraryItemV1';
-import { registryTokenHeader } from './registryTokenHeader';
 
 function admitRepository(url: string): void {
   const valid = /^(https|ssh|git):\/\//.test(url) || /^[\w.-]+@[\w.-]+:[^\0]+$/.test(url) || isAbsolute(url) || /^[A-Za-z]:[\\/]/.test(url);
@@ -33,7 +32,7 @@ function registryGitOutput(result: Awaited<ReturnType<typeof runScmCommand>>): s
 }
 
 type GitProtocol = NonNullable<RegistryFetchContextV1['git']>;
-type RepositoryAccess = Readonly<{ env: Record<string, string>; header?: ReturnType<typeof registryTokenHeader> }>;
+type RepositoryAccess = Readonly<{ env: Record<string, string>; header?: ReturnType<typeof registryTokenHeaderV1> }>;
 type GitCommandOptions = Pick<Parameters<typeof runScmCommand>[0], 'maxOutputBytes' | 'stdoutConsumer' | 'stdin'>;
 type Repository = Readonly<{ commit: string; run: (args: string[], options?: GitCommandOptions) => Promise<string> }>;
 type GitCheckout = Readonly<{ sourceRootPath: string; commit: string }>;
@@ -52,8 +51,8 @@ export function createRegistryGitProtocolV1(input: Readonly<{ signal?: AbortSign
       const value = await input.resolveToken?.(source);
       if (!value) throw new RegistryFetchErrorV1({ state: 'auth_failed' });
       if (!source.url.startsWith('https://')) throw new RegistryFetchErrorV1({ state: 'invalid_source' });
-      let header: ReturnType<typeof registryTokenHeader>;
-      try { header = registryTokenHeader(source, value); } catch { throw new RegistryFetchErrorV1({ state: 'auth_failed' }); }
+      let header: ReturnType<typeof registryTokenHeaderV1>;
+      try { header = registryTokenHeaderV1(source, value); } catch { throw new RegistryFetchErrorV1({ state: 'auth_failed' }); }
       if (input.anotherAccount) return { env, header };
       // Git matches scoped headers against the original URL, not redirect URLs.
       // A credentialed repository must therefore use its final HTTPS destination.

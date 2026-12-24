@@ -3251,7 +3251,7 @@ export const ca: TranslationStructure = {
           unreachableSource: ({ source }: { source: string }) => `No es pot contactar amb ${source}`,
           unreachableAll: "No es pot contactar amb els catàlegs",
           authFailed: "Token rebutjat. Substitueix-lo.",
-          needsMachine: "Connecta una màquina per explorar aquest registre.",
+          needsMachine: "L’app no pot llegir aquest registre tota sola. Connecta una màquina per explorar-lo.",
           newerFormat: "Aquest registre fa servir un format més nou.",
           invalidSource: "No s’ha pogut llegir aquest registre.",
         },

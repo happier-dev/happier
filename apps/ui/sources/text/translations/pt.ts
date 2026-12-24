@@ -3449,7 +3449,7 @@ export const pt: TranslationStructure = {
           unreachableSource: ({ source }: { source: string }) => `Não foi possível acessar ${source}`,
           unreachableAll: "Não foi possível acessar os catálogos",
           authFailed: "Token rejeitado. Substitua-o.",
-          needsMachine: "Conecte uma máquina para explorar este registro.",
+          needsMachine: "O app não consegue ler este registro sozinho. Conecte uma máquina para explorá-lo.",
           newerFormat: "Este registro usa um formato mais recente.",
           invalidSource: "Não foi possível ler este registro.",
         },

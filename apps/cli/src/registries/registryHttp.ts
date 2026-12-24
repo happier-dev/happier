@@ -1,6 +1,5 @@
 import type { RegistryHttpV1,RegistryHttpResultV1,RegistrySourceV1 } from '@happier-dev/protocol/registries';
-import { isCommunityIndexExactReadUrlV1, readCommunityIndexCatalogFailureV1, readCommunityIndexHttpRefusalV1, readCommunityIndexUpdatePostRefusalV1, readGitHubRepositoryV1, readRegistryHttpRateLimitV1 } from '@happier-dev/protocol/registries';
-import { registryTokenHeader } from './registryTokenHeader';
+import { isCommunityIndexExactReadUrlV1, readCommunityIndexCatalogFailureV1, readCommunityIndexHttpRefusalV1, readCommunityIndexUpdatePostRefusalV1, readGitHubRepositoryV1, readRegistryHttpRateLimitV1, registryTokenHeaderV1 } from '@happier-dev/protocol/registries';
 import { CredentialRequestRedirectError, fetchWithCredentialRedirectRefusal } from '@happier-dev/release-runtime/httpRedirects';
 import { createHash } from 'node:crypto';
 type Memo=Readonly<{bytes:Uint8Array;etag?:string;lastModified?:string;fetchedAt:number}>;
@@ -46,7 +45,7 @@ export function createRegistryHttpV1(input:Readonly<{signal?:AbortSignal;fetch?:
         :target.origin===sourceOrigin||githubTarget;
       const quotaKey=JSON.stringify([target.origin,token&&allowed?credentialKey:'anonymous']);
       const retryAt=rateLimitedUntil.get(quotaKey);if(retryAt&&retryAt>Date.now())return {ok:false,status:{state:'rate_limited',retryAt}};
-      if(token&&allowed&&source){try{const header=registryTokenHeader(source,token);headers.set(header.name,header.value);credentialHeaderNames.add(header.name.toLowerCase());}catch{return {ok:false,status:{state:'auth_failed'}};}}
+      if(token&&allowed&&source){try{const header=registryTokenHeaderV1(source,token);headers.set(header.name,header.value);credentialHeaderNames.add(header.name.toLowerCase());}catch{return {ok:false,status:{state:'auth_failed'}};}}
       if(contentType) headers.set('content-type',contentType);
       if(cached&&target.href===original.href){if(cached.etag)headers.set('If-None-Match',cached.etag);if(cached.lastModified)headers.set('If-Modified-Since',cached.lastModified);}
       let response:Response;

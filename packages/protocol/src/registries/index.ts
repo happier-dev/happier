@@ -10,6 +10,7 @@ export * from './registryUpdatesV1.js';
 export * from './registrySourcesMutationV1.js';
 export * from './registryGitTreeV1.js';
 export * from './registryFetchPlanV1.js';
+export * from './registryTokenHeaderV1.js';
 export * from './registryRpcV1.js';
 export * from './registryActionsV1.js';
 export * from './registryHostV1.js';

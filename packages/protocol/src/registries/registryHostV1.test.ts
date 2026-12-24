@@ -508,7 +508,7 @@ describe('registry source admission', () => {
     const refusal = createActionExecuteFailureError({
       ok: false, errorCode: 'registry_revision_conflict', error: 'registry_revision_conflict',
     });
-    const unused = async () => { throw new Error('Credentialed re-add must use its daemon carrier'); };
+    const unused = async () => { throw new TypeError('The App cannot reach this private registry'); };
     const host = createRegistryHostV1({ host: 'web', readSources: async () => [existing],
       http: { getJson: unused, getText: unused, getBytes: unused }, mutateSources: unused,
       createSourceOnDaemon: async () => { throw refusal; } });

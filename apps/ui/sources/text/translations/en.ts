@@ -2434,7 +2434,7 @@ const enPromptLibrary = {
     unreachableSource: ({ source }: { source: string }) => `Couldn’t reach ${source}`,
     unreachableAll: "Couldn’t reach the catalogs",
     authFailed: "Token rejected. Replace the token.",
-    needsMachine: "Bring a machine online to browse this registry.",
+    needsMachine: "The App can’t read this registry on its own. Connect a machine to browse it.",
     newerFormat: "This registry uses a newer format.",
     invalidSource: "This registry could not be read.",
   },

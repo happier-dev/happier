@@ -106,6 +106,15 @@ const { useSkillsUpdates } = await import('@/components/settings/skills/updates/
 const { useSkillDetail } = await import('@/components/settings/skills/detail/useSkillDetail');
 const { useRegistrySources } = await import('./useRegistrySources');
 
+/** The Home's answer for the person's own Saved Secret "requester-secret". */
+const requesterSecretMaterials = (ownerAccountId: string) => Response.json({ resources: [{ resourceId: 'requester-secret',
+    encryptionMode: 'plain', recipientEnvelope: null,
+    storedContent: { t: 'plain', v: { v: 1, name: 'Registry token', kind: 'token', value: 'requester-registry-token' } },
+    entry: { ref: 'happier:shared-secret:v1:requester-secret', source: 'shared_resource', relationship: 'owner', ownerAccountId,
+        name: 'Registry token', kind: 'token', revision: 1, materialStatus: 'ready',
+        capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } } }] });
+const SAVED_SECRET_MATERIALS_PATH = '/v1/account/saved-secrets/resources/materials';
+
 it.each(['public', 'private'] as const)('checks installed %s theme header provenance through the captured Account without reading face bodies', async visibility => {
     const themeSource: RegistrySourceV1 = { id: 'private-theme-headers', title: 'Private themes', enabled: true, addedAt: 0,
         token: { secretRef: 'happier:shared-secret:v1:requester-secret' },
@@ -113,6 +122,7 @@ it.each(['public', 'private'] as const)('checks installed %s theme header proven
     const catalog = createPromptLibraryCatalogBoundary({ records: [{ key: 'registry-sources',
         value: { v: 2, disabledSourceIds: [], sources: visibility === 'private' ? [themeSource] : [] } }], revision: 1, settingsVersion: 1 });
     const checkedMachineIds: string[] = [];
+    let registryReachable = false;
     const fixture = await createArtifactInventoryDemandHarness({
       ...(visibility === 'private' ? { serverIdentityId: 'srv_theme_headers' } : {}),
       handleRequest: async (url, init) => {
@@ -122,9 +132,14 @@ it.each(['public', 'private'] as const)('checks installed %s theme header proven
                 return null;
             });
         }
+        if (visibility === 'private' && url.pathname === SAVED_SECRET_MATERIALS_PATH) {
+            return requesterSecretMaterials(storage.getState().settingsScope!.accountId);
+        }
+        if (url.origin === new URL(themeSource.url).origin && !registryReachable) throw new TypeError('Network request failed');
         const response = await catalog.handle(`${url.pathname}${url.search}`, init);
         if (response) return response;
-        if (url.href === 'https://open-vsx.org/api/sample/palette/latest') return Response.json({
+        if (url.href === 'https://open-vsx.org/api/sample/palette/latest'
+            || url.href === `${themeSource.url}/sample/palette/latest`) return Response.json({
             namespace: 'sample', name: 'palette', version: '2.0.0', displayName: 'Palette',
             files: { manifest: 'https://open-vsx.org/manifest.json', download: 'https://open-vsx.org/package.vsix',
                 sha256: 'https://open-vsx.org/package.sha256' } });
@@ -163,7 +178,7 @@ it.each(['public', 'private'] as const)('checks installed %s theme header proven
         await execute({ actionId: 'registries.updates.check', input: { kind: 'theme' }, context }));
     if (visibility === 'private') {
         expect(result.results.map(item => item.upstream)).toEqual(fixture.inventory.map(() => ({
-            state: 'unchecked', reason: { state: 'needs_machine' },
+            state: 'unchecked', reason: { state: 'unreachable' },
         })));
         expect(checkedMachineIds).toEqual([]);
         const input = { kind: 'theme', sourceId: themeSource.id, itemId: provenance.itemId };
@@ -172,6 +187,17 @@ it.each(['public', 'private'] as const)('checks installed %s theme header proven
         // real trust boundary refuses the read without falling back to custodian access.
         await expect(execute({ actionId: 'registries.items.read', input, context })).rejects.toMatchObject({ code: 'access_denied' });
         expect(checkedMachineIds).toEqual([machine.id]);
+        // Once the App can reach the registry itself, no computer is needed and only the registry sees the token.
+        registryReachable = true; checkedMachineIds.length = 0; fixture.network.httpRequests.length = 0;
+        const updates = { kind: 'theme' } as const;
+        invalidateUiRegistryUpdateMemoV1(account, updates);
+        const direct = REGISTRY_ACTION_OUTPUT_SCHEMAS_V1['registries.updates.check'].parse(
+            await execute({ actionId: 'registries.updates.check', input: updates, context }));
+        expect(direct.results.map(item => item.upstream.state)).toEqual(['update_available', 'update_available']);
+        expect(checkedMachineIds).toEqual([]);
+        const registryRequests = fixture.network.httpRequests.filter(request => request.token === 'Bearer requester-registry-token');
+        expect(registryRequests.length).toBeGreaterThan(0);
+        expect(new Set(registryRequests.map(request => new URL(request.url).origin))).toEqual(new Set([new URL(themeSource.url).origin]));
         return;
     }
     expect(Object.fromEntries(result.results.map(item => [item.key, { kind: item.kind, state: item.upstream.state }])))
@@ -533,6 +559,7 @@ it('opens authenticated Open VSX theme faces through captured requester custody 
         const catalogResponse = await catalog.handle(request.path, { method: request.method, headers: request.headers,
             ...(request.body === undefined ? {} : { body: JSON.stringify(request.body) }) });
         if (catalogResponse) return catalogResponse;
+        if (request.path.startsWith(SAVED_SECRET_MATERIALS_PATH)) return requesterSecretMaterials(request.accountId!);
         if (request.path === '/v1/machines') return Response.json([machineRow]);
         if (request.path === '/v1/machines/read-batch') return createMachineReadBatchResponseFixture(request.body, id => id === machineId
             ? { ...createPlainMachineRowFixture({ id: machineId, accountId: 'theme-custodian' }), ...publishedThemeMachine } : null);
@@ -555,8 +582,12 @@ it('opens authenticated Open VSX theme faces through captured requester custody 
         return Response.json({ v: 1, actionId, requestId: envelope.requestId, execution: { ok: true, result } });
     } });
     onTestFinished(async () => { await standardCleanup(); await homes.dispose(); });
-    setRuntimeFetch((input, init) => String(input) === DEFAULT_CURATED_MARKETPLACE_SOURCE_URL
-        ? Promise.resolve(new Response(null, { status: 503 })) : homes.fetch(input, init));
+    setRuntimeFetch(async (input, init) => {
+        if (String(input) === DEFAULT_CURATED_MARKETPLACE_SOURCE_URL) return new Response(null, { status: 503 });
+        // This registry answers only inside the computer's network.
+        if (String(input).startsWith('https://private-themes.example.test/')) throw new TypeError('Network request failed');
+        return homes.fetch(input, init);
+    });
     await setServerProfileIdentityForUrl(homes.homes.home!.serverUrl, homeIdentityId);
     publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
     const account = await captureLazyActionAccountContext(homes.homes.home!.id);
@@ -701,7 +732,7 @@ it('previews a public configured GitHub Skill without a Machine', async () => {
 });
 
 
-it('refreshes daemon-created sources in the UI and reads tokened sources through the captured requester Account',
+it('refreshes daemon-created sources in the UI and reads private GitHub sources through the captured requester Account',
     () => exerciseRequesterRegistry(false));
 
 it('routes copy summaries and mounted Bot recovery through the captured requester and selected supplier',
@@ -844,6 +875,7 @@ async function exerciseRequesterRegistry(checkCopyUpdates: boolean) {
         const catalogResponse = await catalog.handle(request.path, { method: request.method, headers: request.headers,
             ...(request.body === undefined ? {} : { body: JSON.stringify(request.body) }) });
         if (catalogResponse) return catalogResponse;
+        if (request.path.startsWith(SAVED_SECRET_MATERIALS_PATH)) return requesterSecretMaterials(requesterAccountId);
         if (request.path === `/v1/deployments/environments/${appEnvironment.id}`) {
             appMetadataReads++;
             return Response.json(appReadable
@@ -938,7 +970,7 @@ async function exerciseRequesterRegistry(checkCopyUpdates: boolean) {
     setRuntimeFetch(async (input, init) => {
         const url = String(input);
         if (url === DEFAULT_CURATED_MARKETPLACE_SOURCE_URL) return new Response(null, { status: 503 });
-        if (url.startsWith('https://requester-store.example/')) throw new Error('Tokened source must use requester Machine');
+        if (url.startsWith('https://requester-store.example/')) throw new TypeError('Network request failed');
         return homes.fetch(input, init);
     });
     const { setServerProfileIdentityForUrl } = await import('@/sync/domains/server/serverProfiles');

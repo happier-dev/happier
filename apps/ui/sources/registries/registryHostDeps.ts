@@ -24,6 +24,7 @@ import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { REGISTRY_ITEMS_LIST_ACTION_ID_V1, REGISTRY_ITEMS_READ_ACTION_ID_V1 } from '@happier-dev/protocol/registries/registryActionIdsV1';
 import { withActionAccountRequestSignal, type LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { createUiRegistryHttpV1 } from './registryHttpV1';
+import { readSavedSecretReferenceInContext } from '@/sync/api/account/apiSavedSecretCatalog';
 import { projectPluginRegistrySources } from './pluginRegistrySources';
 import { registrySourceRevision } from './registrySourceRevision';
 import { readCurrentAppShellPluginUiProjection, subscribeCommittedAppShellPluginUiProjection } from '@/components/appShell/plugins/committedPluginUiProjection';
@@ -217,6 +218,11 @@ async function composeUiRegistryHostV1(account: LazyActionAccountContext, port: 
         githubSkillAction?: true; debounceRegistryQuery?: true }>) {
     const { runtimeFetch } = await import('@/utils/system/runtimeFetch');
     const memo = memoFor(account);
+    // The person's own Saved Secret, opened in the App.
+    const openToken: NonNullable<Parameters<typeof createUiRegistryHttpV1>[6]> = async (source, signal) => {
+        const read = await readSavedSecretReferenceInContext(account, source.token!.secretRef, signal);
+        return read.ok ? read.value : null;
+    };
     const assertAccountStillCurrent = () => {
         if (typeof account.assertAccountCurrent === 'function') account.assertAccountCurrent();
         else account.assertCurrent();
@@ -263,10 +269,10 @@ async function composeUiRegistryHostV1(account: LazyActionAccountContext, port: 
             if (!machineId) throw new RegistryFetchErrorV1({ state: 'needs_machine' });
             return executeOnMachine(machineId, actionId, input);
         };
-        const http = createUiRegistryHttpV1(runtimeFetch, readSignal, Date.now, memo.rateLimitedUntil, jsonScope);
+        const http = createUiRegistryHttpV1(runtimeFetch, readSignal, Date.now, memo.rateLimitedUntil, jsonScope, undefined, openToken);
         const admitSource: NonNullable<RegistryHostDepsV1['admitSource']> = async source => ({
             http: isUserGitHubRegistrySourceV1(source) && 'url' in source
-                ? createUiRegistryHttpV1(runtimeFetch, readSignal, Date.now, memo.rateLimitedUntil, jsonScope, source.url) : http,
+                ? createUiRegistryHttpV1(runtimeFetch, readSignal, Date.now, memo.rateLimitedUntil, jsonScope, source.url, openToken) : http,
             signal: readSignal, withAppCatalog: memo.appCatalogIndexes,
         });
         const innerHost = createRegistryHostV1({ host: Platform.OS === 'web' ? 'web' : 'native', signal: readSignal,
@@ -516,7 +522,7 @@ async function composeUiRegistryHostV1(account: LazyActionAccountContext, port: 
                     import('@happier-dev/protocol/deployments/deploymentActionsV1'),
                     import('@happier-dev/deployments'),
                 ]);
-                const uiHttp = createUiRegistryHttpV1(runtimeFetch, readSignal, Date.now, memo.rateLimitedUntil);
+                const uiHttp = createUiRegistryHttpV1(runtimeFetch, readSignal, Date.now, memo.rateLimitedUntil, undefined, undefined, openToken);
                 result = REGISTRY_ACTION_OUTPUT_SCHEMAS_V1['registries.updates.check'].parse(
                     await checkRegistryAppUpdatesV1(
                         { http: uiHttp, signal: readSignal, sha256Bytes: bytes => digest('SHA-256', bytes), withAppCatalog: memo.appCatalogIndexes },

@@ -1,6 +1,6 @@
 import type { RegistryHttpV1, RegistryHttpResultV1 } from '@happier-dev/protocol/registries';
 import type { RegistrySourceV1 } from '@happier-dev/protocol/registries';
-import { isCommunityIndexExactReadUrlV1, readCommunityIndexCatalogFailureV1, readCommunityIndexHttpRefusalV1, readCommunityIndexUpdatePostRefusalV1, readGitHubRepositoryV1, readRegistryHttpRateLimitV1 } from '@happier-dev/protocol/registries';
+import { isCommunityIndexExactReadUrlV1, readCommunityIndexCatalogFailureV1, readCommunityIndexHttpRefusalV1, readCommunityIndexUpdatePostRefusalV1, readGitHubRepositoryV1, readRegistryHttpRateLimitV1, registryTokenHeaderV1 } from '@happier-dev/protocol/registries';
 import { createScopedResolutionSingleFlight } from '@/sync/runtime/orchestration/serverScopedRpc/scopedResolutionSingleFlight';
 
 type RegistryFetch = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
@@ -9,7 +9,20 @@ const decodeJson = (response: Response): Promise<unknown> => response.json();
 
 /** Platform HTTP only. Protocol owns format interpretation and direct/daemon placement. */
 export function createUiRegistryHttpV1(fetch: RegistryFetch, signal?: AbortSignal,
-    nowMs: () => number = Date.now, rateLimitedUntil = new Map<string, number>(), jsonReadScope?: object, configuredGitHubUrl?: string): RegistryHttpV1 {
+    nowMs: () => number = Date.now, rateLimitedUntil = new Map<string, number>(), jsonReadScope?: object, configuredGitHubUrl?: string,
+    openToken?: (source: RegistrySourceV1, signal?: AbortSignal) => Promise<string | null>): RegistryHttpV1 {
+    // One finite reader opens each saved token once.
+    const tokens = new Map<string, Promise<string | null>>();
+    const tokenFor = (source: RegistrySourceV1, tokenSignal?: AbortSignal): Promise<string | null> => {
+        const ref = source.token!.secretRef;
+        let token = tokens.get(ref);
+        if (!token) {
+            token = openToken?.(source, tokenSignal) ?? Promise.resolve(null);
+            tokens.set(ref, token);
+            void token.catch(() => { tokens.delete(ref); });
+        }
+        return token;
+    };
     const repo = configuredGitHubUrl ? readGitHubRepositoryV1(configuredGitHubUrl) : null;
     const repoPath = repo ? `/${encodeURIComponent(repo.owner)}/${encodeURIComponent(repo.repo)}` : undefined;
     const read = async <T>(url: string, opts: { source?: RegistrySourceV1 } | undefined,
@@ -18,16 +31,29 @@ export function createUiRegistryHttpV1(fetch: RegistryFetch, signal?: AbortSigna
         }> = {}): Promise<RegistryHttpResultV1<T>> => {
         const requestSignal = request.signal ?? signal;
         requestSignal?.throwIfAborted();
-        // Saved Secrets materialize only in CLI/daemon processes, including on native clients.
-        if (opts?.source?.token) return { ok: false, status: { state: 'auth_failed' } };
         const { origin, pathname } = new URL(url);
+        const source = opts?.source;
+        // The token goes to the registry's own address only. Other addresses the catalog names are read without it.
+        let tokenHeader: ReturnType<typeof registryTokenHeaderV1> | null = null;
+        if (source?.token) {
+            const token = await tokenFor(source, requestSignal);
+            requestSignal?.throwIfAborted();
+            if (!token) return { ok: false, status: { state: 'auth_failed' } };
+            if (new URL(source.url).origin === origin) {
+                try { tokenHeader = registryTokenHeaderV1(source, token); }
+                catch { return { ok: false, status: { state: 'auth_failed' } }; }
+            }
+        }
         const limitedUntil = rateLimitedUntil.get(origin);
         if (limitedUntil !== undefined && limitedUntil > nowMs()) {
             return { ok: false, status: { state: 'rate_limited', retryAt: limitedUntil } };
         }
         // TypeError stays intact: only protocol's ordered fetch plan may move to a daemon.
         const communityExact = request.communityExact ?? isCommunityIndexExactReadUrlV1(url, opts?.source);
-        const response = await fetch(url, { ...request.init, credentials: 'omit', ...(communityExact ? { cache: 'no-cache' } : {}), ...(requestSignal ? { signal: requestSignal } : {}) });
+        const response = await fetch(url, { ...request.init,
+            // A redirect could carry the token to another address.
+            ...(tokenHeader ? { redirect: 'error' as const, headers: { ...request.init?.headers as Record<string, string> | undefined, [tokenHeader.name]: tokenHeader.value } } : {}),
+            credentials: 'omit', ...(communityExact ? { cache: 'no-cache' } : {}), ...(requestSignal ? { signal: requestSignal } : {}) });
         requestSignal?.throwIfAborted();
         if (!response.ok) {
             const rateLimit = readRegistryHttpRateLimitV1({ status: response.status, headers: response.headers, nowMs: nowMs() });

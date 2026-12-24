@@ -3394,7 +3394,7 @@ export const ja: TranslationStructure = {
           unreachableSource: ({ source }: { source: string }) => `${source} に接続できません`,
           unreachableAll: "カタログに接続できません",
           authFailed: "トークンが拒否されました。置き換えてください。",
-          needsMachine: "このレジストリを閲覧するにはマシンをオンラインにしてください。",
+          needsMachine: "このレジストリはアプリだけでは読み込めません。閲覧するにはマシンを接続してください。",
           newerFormat: "このレジストリは新しい形式を使用しています。",
           invalidSource: "このレジストリを読み取れませんでした。",
         },
