@@ -11273,7 +11273,7 @@ const ja: HomesJourneysTranslation = {
     moveHome: 'Home を移動…',
     useService: ({ service }) => `${service} を使う`,
     certificate: {
-        use: 'クライアント証明書を使う',
+        use: '証明書を選ぶ',
         unnamed: 'クライアント証明書',
         validUntil: ({ date }) => `${date} まで有効`,
         forAddress: ({ address }) => `${address} 用`,

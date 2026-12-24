@@ -88,6 +88,7 @@ const { t } = await import('@/text');
 const ORIGIN = 'https://harbor.example.test:8443';
 const CERTIFICATE = 'settings.homes.home.certificate';
 const CARD = `${CERTIFICATE}.card`;
+const ATTENTION = 'settings.homes.home.attention';
 
 beforeEach(async () => {
     await home.reset();
@@ -251,7 +252,7 @@ describe('A saved Home’s certificate on this device', () => {
         const screen = await renderHome();
         await vi.waitFor(() => expect(screen.findByTestId('settings.homes.home.header')).not.toBeNull());
         expect(screen.findByTestId(CARD)).toBeNull();
-        expect(screen.findByTestId(`${CERTIFICATE}.problem`)).toBeNull();
+        expect(screen.getTextContent()).not.toContain('homesJourneys.certificate');
     });
 
     it.each([
@@ -270,10 +271,12 @@ describe('A saved Home’s certificate on this device', () => {
                 storage.getState().setHomeAdmission({ target: { serverId, serverUrl, generation },
                     verdict: { kind: 'refused', code, retryable: false } });
             });
-            await vi.waitFor(() => expect(screen.findByTestId(`${CERTIFICATE}.problem`)).not.toBeNull());
-            expect(screen.getTextContent()).toContain(t(title));
-            expect(screen.getTextContent()).toContain(t(press));
-            expect(screen.findByTestId(`${CERTIFICATE}.problem.choose`)).not.toBeNull();
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain(t(title)));
+            // The page gives one reason and one way on, not also the advice for a Home that is switched off.
+            expect(screen.getTextContent().split(t(title))).toHaveLength(2);
+            expect(screen.getTextContent().split(t(press))).toHaveLength(2);
+            expect(screen.getTextContent()).not.toContain(t('server.homes.unavailableDescription'));
+            expect(screen.findByTestId(`${ATTENTION}.action`)).not.toBeNull();
 
             await home.addHome({ name: 'Other', serverUrl: 'https://other.example.test', accountId: null, active: false });
             const { listServerProfiles } = await import('@/sync/domains/server/serverProfiles');
@@ -282,7 +285,7 @@ describe('A saved Home’s certificate on this device', () => {
                 <HomesCollectionProvider><HomeSettingsPage homeId={other?.id ?? ''} /></HomesCollectionProvider>
             </AuthProvider>);
             await vi.waitFor(() => expect(otherPage.findByTestId('settings.homes.home.header')).not.toBeNull());
-            expect(otherPage.findByTestId(`${CERTIFICATE}.problem`)).toBeNull();
+            expect(otherPage.findByTestId(ATTENTION)).toBeNull();
         } finally {
             act(() => { storage.getState().setHomeAdmission(null); });
         }

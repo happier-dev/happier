@@ -11327,7 +11327,7 @@ const de: HomesJourneysTranslation = {
     moveHome: 'Home verschieben…',
     useService: ({ service }) => `${service} nutzen`,
     certificate: {
-        use: 'Client-Zertifikat verwenden',
+        use: 'Zertifikat wählen',
         unnamed: 'Client-Zertifikat',
         validUntil: ({ date }) => `Gültig bis ${date}`,
         forAddress: ({ address }) => `Für ${address}`,

@@ -11213,7 +11213,7 @@ const zhHans: HomesJourneysTranslation = {
     moveHome: '移动 Home…',
     useService: ({ service }) => `使用 ${service}`,
     certificate: {
-        use: '使用客户端证书',
+        use: '选择证书',
         unnamed: '客户端证书',
         validUntil: ({ date }) => `有效期至 ${date}`,
         forAddress: ({ address }) => `用于 ${address}`,

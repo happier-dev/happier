@@ -5,6 +5,7 @@ import { useDestinationInstanceKey } from '@/components/appShell/workspace/desti
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { HomeMark } from '@/components/homes/HomeMark';
+import { useScopedHomeCertificateProblem } from '@/components/navigation/connectionStatus/HomeReachabilityGate';
 import { OrganizationPolicyFieldNotice, readOrganizationPolicyFieldState } from '@/components/organizationPolicy/OrganizationPolicyFieldNotice';
 import { homeAdministrationOverviewPath, homeAdministrationRuntimePath } from '@/components/settings/home/governance/homeAdministrationRoutes';
 import { resolveHomeDisplayAddress, resolveHomeDisplayName, resolveHomeSentenceLabel } from '@/components/settings/server/homeDisplayName';
@@ -94,6 +95,8 @@ const HomeSettingsPageContent = React.memo(function HomeSettingsPageContent(prop
         summaryKind: row.summary.kind,
     });
     const attention = row.current ? resolveCurrentHomeAttention(row.summary) : null;
+    const certificateProblem = useScopedHomeCertificateProblem(profile);
+    const repairCertificate = certificateProblem?.action;
 
     const navigate = React.useCallback((href: Href, tag: string, replace = false) => {
         const result = runGuardedNavigation(() => (replace ? router.replace(href) : router.push(href)));
@@ -159,7 +162,16 @@ const HomeSettingsPageContent = React.memo(function HomeSettingsPageContent(prop
             />
 
             <OrganizationPolicyFieldNotice field="home" />
-            {attention ? (
+            {certificateProblem ? (
+                <AttentionBanner
+                    testID="settings.homes.home.attention"
+                    title={certificateProblem.title}
+                    description={certificateProblem.body}
+                    action={repairCertificate
+                        ? { label: repairCertificate.label, onPress: () => fireAndForget(repairCertificate.onPress(), { tag: 'HomeSettingsPage.certificate' }) }
+                        : { label: t('common.retry'), onPress: retry }}
+                />
+            ) : attention ? (
                 <AttentionBanner
                     testID="settings.homes.home.attention"
                     title={attention === 'signIn'

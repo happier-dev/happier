@@ -344,7 +344,7 @@ export const en: HomesJourneysTranslation = {
     moveHome: 'Move Home…',
     useService: ({ service }) => `Use ${service}`,
     certificate: {
-        use: 'Use a client certificate',
+        use: 'Choose a certificate',
         unnamed: 'Client certificate',
         validUntil: ({ date }) => `Valid until ${date}`,
         forAddress: ({ address }) => `For ${address}`,

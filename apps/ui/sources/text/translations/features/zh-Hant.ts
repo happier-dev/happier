@@ -11233,7 +11233,7 @@ const zhHant: HomesJourneysTranslation = {
     moveHome: '移動 Home…',
     useService: ({ service }) => `使用 ${service}`,
     certificate: {
-        use: '使用用戶端憑證',
+        use: '選擇憑證',
         unnamed: '用戶端憑證',
         validUntil: ({ date }) => `有效期限至 ${date}`,
         forAddress: ({ address }) => `用於 ${address}`,
