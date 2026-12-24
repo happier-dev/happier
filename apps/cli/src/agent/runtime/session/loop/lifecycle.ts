@@ -387,6 +387,8 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
   const ownAccountId = params.opts.credentials ? readAccountIdFromToken(params.opts.credentials.token) : null;
   /** Someone other than the Session's own Account this process may still work for, by name if it knows it. */
   let latestOtherPerson: ActionRequestAttributionV1 | null = null;
+  /** Only the crashed process knew who asked for the turn this one took over. */
+  let tookOverTurn = false;
   // Names nobody and no message, so whoever reads it can't settle on a person.
   const withoutKnownPerson = (attribution: ActionRequestAttributionV1, turnId: string): ActionRequestAttributionV1 =>
     ({ ...attribution, requestRef: turnId, requester: null, origin: null });
@@ -476,7 +478,16 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
     /** The person this turn works for; absent when nobody but the Session's own Account does. */
     actionRequestAttributionV1?: ActionRequestAttributionV1;
     hasAcceptedInput?: boolean;
+    /** Started without a message after a crash, so nobody here knows whose work it is. */
+    requesterLost?: true;
   }>();
+  /** Home's identity can arrive after the turn started, so a lost requester is written down only here. */
+  const readClosingRowRequester = (turnId: string): ActionRequestAttributionV1 | undefined => {
+    const state = runtimeTranscriptStateByTurnId.get(turnId);
+    const serverId = state?.requesterLost && !state.hasAcceptedInput ? params.session.getServerIdentityId() : null;
+    return serverId ? { requestRef: turnId, requester: null, persona: { serverId, sessionId: params.session.sessionId }, origin: null }
+      : state?.actionRequestAttributionV1;
+  };
   const pendingInputSettlementsByLocalId = new Map<string, Promise<void>>();
   const retireTurnTranscriptState = (turnId: string): void => {
     for (const localId of runtimeTranscriptStateByTurnId.get(turnId)?.userLocalIds ?? []) {
@@ -589,7 +600,7 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
             issue: transcriptPreview === undefined || terminalStatusOverride
               ? mutation.issue : { ...mutation.issue, sanitizedPreview: transcriptPreview },
             terminalSourceMessage: turnState?.terminalSourceMessage,
-            ...(turnState?.actionRequestAttributionV1 ? { actionRequestAttributionV1: turnState.actionRequestAttributionV1 } : {}),
+            actionRequestAttributionV1: readClosingRowRequester(mutation.turnId),
           });
           if (turnState && marker) {
             turnState.terminalSourceMessage = marker;
@@ -933,10 +944,7 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
       const state = readTurnTranscriptState(message.turnId);
       if (consumeAdoptedSessionTurn(message.turnId, environment)) {
         state.adoptedReadyCapture = { turnId: message.turnId, snapshotScope: null };
-        // Only the crashed process knew who asked for this turn.
-        const serverId = params.session.getServerIdentityId();
-        if (serverId) latestOtherPerson ??= { requestRef: message.turnId, requester: null,
-          persona: { serverId, sessionId: params.session.sessionId }, origin: null };
+        tookOverTurn = true;
       }
       delete state.failure;
       // A turn the Agent starts itself has no input; its admission says whom it goes on for.
@@ -946,6 +954,8 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
       } else if (!state.hasAcceptedInput && latestOtherPerson) {
         // Without an admission it may still finish what another person asked for earlier.
         state.actionRequestAttributionV1 = withoutKnownPerson(latestOtherPerson, message.turnId);
+      } else if (!state.hasAcceptedInput && tookOverTurn) {
+        state.requesterLost = true;
       }
       const startSeq = params.session.getLastObservedMessageSeq?.();
       if (typeof startSeq === 'number' && Number.isSafeInteger(startSeq) && startSeq >= 0) state.startSeqExclusive = startSeq;
@@ -1007,7 +1017,7 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
       skillDelivery: params.config.readSkillDelivery?.(),
       usageAccount: params.config.skillUsageAccount,
       event: message,
-      ...(message.kind === 'turn-failed' ? { actionRequestAttributionV1: readTurnTranscriptState(message.turnId).actionRequestAttributionV1 } : {}),
+      ...(message.kind === 'turn-failed' ? { actionRequestAttributionV1: readClosingRowRequester(message.turnId) } : {}),
       questionWaitTurnId,
       priorProjection: runtimeTranscriptProjectionSerial,
     });
