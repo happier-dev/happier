@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { ConnectedAccountsService } from '@happier-dev/plugin-sdk/connected-accounts';
 import type { AgentSessionRuntimeContext } from '@happier-dev/plugin-sdk/agents/runtime';
 
-import { COPILOT_AUTH_ENV_VARS } from '../auth/services/copilotAuth.js';
+import { COPILOT_AUTH_ENV_VARS, COPILOT_NO_GITHUB_CLI_SIGN_IN } from '../auth/services/copilotAuth.js';
 import { COPILOT_CONNECTED_ACCOUNT_LAUNCH } from '../auth/services/continuity.js';
 import { COPILOT_PROVIDER_OWNED_ENV_KEYS } from '../providerBinding.js';
 import { COPILOT_PLUGIN } from '../../manifest.js';
@@ -145,6 +145,20 @@ describe('Copilot selected native GitHub account', () => {
         if (selected) await expect(stat(dirname(selected))).rejects.toMatchObject({ code: 'ENOENT' });
       }
     } finally { await rm(userHome, { recursive: true, force: true }); }
+  });
+
+  // Copilot 1.0.129 asks `gh auth token` when it has no sign-in, or when GitHub refuses the one it was given.
+  it.each([
+    { chosen: 'an account', purposes: ['github-copilot'], values: {}, gh: 'gho_selected-fake-token' },
+    { chosen: 'a saved key', purposes: [], values: { COPILOT_GITHUB_TOKEN: 'guest-key' }, gh: 'guest-key' },
+    { chosen: 'a saved key under the last name', purposes: [], values: { GITHUB_TOKEN: 'guest-key' }, gh: 'guest-key' },
+    { chosen: 'only a model key', purposes: [], values: {}, gh: COPILOT_NO_GITHUB_CLI_SIGN_IN },
+  ])('lets the GitHub CLI answer a guest who chose $chosen with nothing of the owner\'s', async ({ purposes, values, gh }) => {
+    const { context } = fixture(purposes);
+    const own = { PATH: '/bin', HOME: '/guest', COPILOT_HOME: '/guest' };
+    const prepared = await prepareCopilotConnectedAccount({ ...request, launchEnvironment: { values: { ...own, ...values }, unset: ['GH_TOKEN'] } }, context);
+    expect(prepared.request.launchEnvironment).toMatchObject({ values: { ...own, GH_TOKEN: gh } });
+    expect(prepared.request.launchEnvironment.unset).not.toContain('GH_TOKEN');
   });
 
   it('preserves native-default launch inputs when neither purpose is selected', async () => {

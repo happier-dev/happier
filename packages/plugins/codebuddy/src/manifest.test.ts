@@ -40,12 +40,13 @@ describe('CodeBuddy plugin', () => {
     });
     expect(agent).not.toHaveProperty('factory');
     expect(agent.cli.auth).not.toHaveProperty('probe');
-    expect(agent.capabilities).toEqual(projectAgentCapabilitiesV2FromDefinition(AGENT_DEFINITION.core, {
+    const unshared = { modes: ['isolated'], supported: false, unavailableReason: 'not_implemented' } as const;
+    expect(agent.capabilities).toEqual({ ...projectAgentCapabilitiesV2FromDefinition(AGENT_DEFINITION.core, {
       surfaces: ['externalSessions'],
       skills: { delivery: 'session_dir', nativeDisable: 'unsupported', liveReload: 'unsupported',
         nativeRoots: { user: [['.codebuddy', 'skills']], project: [['.codebuddy', 'skills']] } },
       sessions: { open: ['create', 'resume'], delivery: ['newTurn', 'followUp'], cancel: true, configuration: true, executionRunContext: { versions: [1] } },
-    }));
+    }), providerStateSharing: { config: unshared, state: unshared } });
     expect(agent.capabilities).toMatchObject({ surfaces: expect.arrayContaining(['externalSessions', 'terminal']), tools: { delivery: 'native_mcp' } });
   });
 

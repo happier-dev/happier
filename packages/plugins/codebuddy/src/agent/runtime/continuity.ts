@@ -1,6 +1,7 @@
 import { createAcpSessionLoadResumeReachabilityProbe } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { AgentConnectedAccountLaunchContributionV1 } from '@happier-dev/plugin-sdk/agents/runtime';
 import { CODEBUDDY_ACP_COMMAND } from '../acp/preflight.js';
+import { CODEBUDDY_NATIVE_HOME } from '../externalSessions/source.js';
 
 const restartRequired = () => ({
   supported: false, supportsInTurnApply: false, applied: false,
@@ -9,6 +10,15 @@ const restartRequired = () => ({
 });
 
 export const CODEBUDDY_CONNECTED_ACCOUNT_LAUNCH = {
+  // Somebody else's Session on this computer gets a home of its own. Nothing is shared with the computer's own CodeBuddy.
+  // CodeBuddy 2.191.6 keeps its sign-in in CODEBUDDY_CONFIG_DIR, so HOME needn't move.
+  stateSharingDescriptor: {
+    nativeHome: { ...CODEBUDDY_NATIVE_HOME, requesterEnvironment: {} },
+    providerSupportStatus: 'unsupported',
+    config: { supported: false, modes: ['isolated'], entries: [], unavailableReason: 'not_implemented' },
+    state: { supported: false, modes: ['isolated'], entries: [], symlinkUnavailableDegradePolicy: 'block_continuity', unavailableReason: 'not_implemented' },
+    authIsolation: { mode: 'process_env', secretEntries: ['CODEBUDDY_API_KEY', 'CODEBUDDY_AUTH_TOKEN'] },
+  },
   switchContinuity: { continuityMode: 'restart_same_home',
     supportedTransitions: ['native_to_connected', 'connected_to_native', 'connected_to_connected', 'same_connected_group'] },
   continuity: {

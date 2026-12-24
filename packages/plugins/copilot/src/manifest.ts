@@ -37,7 +37,7 @@ export const COPILOT_PLUGIN = definePlugin({
         executables: [
           { kind: 'systemTool', id: 'copilot-cli' },
         ],
-        envKeys: [...COPILOT_AUTH_ENV_VARS, ...COPILOT_PROVIDER_OWNED_ENV_KEYS, COPILOT_NATIVE_HOME.environmentKey, COPILOT_GITHUB_HOST_ENV_VAR],
+        envKeys: [...COPILOT_AUTH_ENV_VARS, ...COPILOT_PROVIDER_OWNED_ENV_KEYS, COPILOT_NATIVE_HOME.environmentKey, 'HOME', 'USERPROFILE', COPILOT_GITHUB_HOST_ENV_VAR],
       },
     }],
     optional: [],

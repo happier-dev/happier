@@ -535,11 +535,6 @@ export async function prepareDaemonConnectedServices(input: Readonly<{
     }
 
     if (!auth && input.catalogAgentId && (requiresRequesterNativeHome || providerHomeSource)) {
-        const ownedHomeKey = materializationIdentity?.id || input.normalizedExistingSessionId || input.requestedSessionId;
-        // A home no Session names could be handed to the next person's launch.
-        if (!allowNativeAccountCredentials && !ownedHomeKey) {
-            return { ok: false, result: projectSpawnValidationFailure('requester_agent_credential_isolation_unavailable', REQUESTER_AGENT_HOME_UNAVAILABLE_MESSAGE) };
-        }
         try {
             const isolated = await materializeConnectedServicesForSpawn({ agentId: input.catalogAgentId,
                 ...(agentLaunchTarget ? { agentLaunchTarget } : {}),

@@ -12,7 +12,7 @@ import type { ConnectedAccountsService } from '@happier-dev/plugin-sdk/connected
 
 import { COPILOT_ACP_MODEL_CONTROLS } from '../acp/modelControls.js';
 import { COPILOT_CONNECTED_ACCOUNT_PURPOSES, COPILOT_GITHUB_PURPOSE_ID, COPILOT_NATIVE_KEY_PURPOSES } from '../auth/services/accountPurposes.js';
-import { COPILOT_AUTH_ENV_VARS, COPILOT_GITHUB_TOKEN_ENV_VAR } from '../auth/services/copilotAuth.js';
+import { COPILOT_AUTH_ENV_VARS, COPILOT_GITHUB_TOKEN_ENV_VAR, COPILOT_NATIVE_HOME, COPILOT_NO_GITHUB_CLI_SIGN_IN } from '../auth/services/copilotAuth.js';
 import { COPILOT_PROVIDER_OWNED_ENV_KEYS, buildCopilotProviderEnvironment } from '../providerBinding.js';
 
 const PROVIDER_NAME = 'happier-chatgpt';
@@ -55,14 +55,36 @@ function withProvidersFile<T extends CopilotAccountRequest>(request: T, path: st
     unset: (request.launchEnvironment?.unset ?? []).filter(key => key !== 'COPILOT_PROVIDERS_CONFIG') } };
 }
 
-/** One static access-token snapshot per native process; the host owns renewal. */
+/**
+ * Copilot 1.0.129 asks `gh auth token` when it has no sign-in, or when GitHub refuses the one it was given. That
+ * reads the keyring of this computer's user from any home, so a guest would go on with the owner's account. `gh`
+ * answers with GH_TOKEN first. Only a guest's launch moves both homes (COPILOT_CONNECTED_ACCOUNT_LAUNCH).
+ */
+function withGuestGithubCli<T extends CopilotAccountRequest>(request: T): T {
+  const values = request.launchEnvironment?.values;
+  if (!values?.HOME || values[COPILOT_NATIVE_HOME.environmentKey] !== values.HOME) return request;
+  const token = COPILOT_AUTH_ENV_VARS.map(key => values[key]?.trim()).find(Boolean) ?? COPILOT_NO_GITHUB_CLI_SIGN_IN;
+  return { ...request, launchEnvironment: { values: { ...values, GH_TOKEN: token },
+    unset: (request.launchEnvironment?.unset ?? []).filter(key => key !== 'GH_TOKEN') } };
+}
+
+type PreparedCopilotAccount<T> = Readonly<{ request: T; models?: AgentAcpModelControls; connectedServiceId?: string; dispose(): void }>;
+
 export async function prepareCopilotConnectedAccount<T extends CopilotAccountRequest>(
+  ...input: Parameters<typeof prepareSelectedAccount<T>>
+): Promise<PreparedCopilotAccount<T>> {
+  const prepared = await prepareSelectedAccount(...input);
+  return { ...prepared, request: withGuestGithubCli(prepared.request) };
+}
+
+/** One static access-token snapshot per native process; the host owns renewal. */
+async function prepareSelectedAccount<T extends CopilotAccountRequest>(
   request: T,
   context: Pick<AgentRuntimeContext, 'signal'> & Readonly<{
     services: Readonly<{ connectedAccounts: Pick<ConnectedAccountsService, 'getBinding' | 'materialize'> }>;
   }>,
   modelId?: string | null,
-): Promise<Readonly<{ request: T; models?: AgentAcpModelControls; connectedServiceId?: string; dispose(): void }>> {
+): Promise<PreparedCopilotAccount<T>> {
   const accounts = context.services.connectedAccounts;
   const selections = await Promise.all(COPILOT_CONNECTED_ACCOUNT_PURPOSES.map(async declaration => {
     // The host records this selection only after successful launch materialization.

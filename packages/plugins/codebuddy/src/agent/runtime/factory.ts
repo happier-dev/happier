@@ -2,7 +2,8 @@ import { createAcpConversationOpener } from '@happier-dev/plugin-sdk/agents/runt
 import type { AgentAcpRuntimeOptions, AgentAcpToolNameResolver, AgentRuntimeContext, AgentRuntimeFactory, AgentSessionOpenRequest } from '@happier-dev/plugin-sdk/agents/runtime';
 import { CODEBUDDY_ACP_RUNTIME_DECLARATION } from '../acp/runtimeDeclaration.js';
 import { projectCodeBuddyTerminalEvidence } from '../acp/failures.js';
-import { prepareOpenedCodeBuddyTranscriptSource } from '../externalSessions/source.js';
+import { canonicalizePathSync, resolveHomeDirFromEnvironment } from '@happier-dev/plugin-sdk/fs';
+import { CODEBUDDY_NATIVE_HOME, prepareOpenedCodeBuddyTranscriptSource } from '../externalSessions/source.js';
 import { CODEBUDDY_TERMINAL_SURFACE } from '../terminal/contribution.js';
 import { prepareCodeBuddyConnectedAccount } from './connectedAccounts.js';
 import { codeBuddyNativeSandboxSettings } from './launchSettings.js';
@@ -23,7 +24,7 @@ export const resolveCodeBuddyAcpToolName: AgentAcpToolNameResolver = ({ toolName
     ? params as Readonly<Record<string, unknown>> : {} };
 };
 
-async function prepare(request: Pick<AgentSessionOpenRequest, 'configuration' | 'providerBinding'>, context: AgentRuntimeContext) {
+async function prepare(request: Pick<AgentSessionOpenRequest, 'cwd' | 'launchEnvironment' | 'configuration' | 'providerBinding'>, context: AgentRuntimeContext) {
   const account = await prepareCodeBuddyConnectedAccount({ modelId: request.configuration?.model.value,
     providerBinding: request.providerBinding, nativeSandbox: request.configuration?.nativeSandbox }, context);
   const { transport, definition } = CODEBUDDY_ACP_RUNTIME_DECLARATION;
@@ -34,7 +35,13 @@ async function prepare(request: Pick<AgentSessionOpenRequest, 'configuration' | 
   const nativeSettingsArgs = request.providerBinding
     ? ['--model', request.providerBinding.model.id, '--settings', JSON.stringify({ ...sandbox, env: {} })]
     : request.configuration?.nativeSandbox === undefined ? [] : ['--settings', JSON.stringify(sandbox)];
-  const options: AgentAcpRuntimeOptions = { transport: { ...transport, args: [...transport.args, ...(account?.args ?? nativeSettingsArgs)], ...(account ? { env: account.env } : {}) },
+  // In the home folder itself, CodeBuddy takes the settings of this computer's user, sign-in included, for the
+  // project's. A Session with a home of its own (another person's) then reads only its own settings.
+  const launched = request.launchEnvironment?.values ?? {};
+  const ownSettingsArgs = launched[CODEBUDDY_NATIVE_HOME.environmentKey]
+    && canonicalizePathSync(request.cwd) === canonicalizePathSync(resolveHomeDirFromEnvironment({ ...process.env, ...launched }))
+    ? ['--setting-sources', 'user'] : [];
+  const options: AgentAcpRuntimeOptions = { transport: { ...transport, args: [...transport.args, ...ownSettingsArgs, ...(account?.args ?? nativeSettingsArgs)], ...(account ? { env: account.env } : {}) },
     prepareExternalTranscriptSource: ({ cwd, environment }) => prepareOpenedCodeBuddyTranscriptSource(cwd, environment),
     definition: { ...definition, toolNameResolver: resolveCodeBuddyAcpToolName, usage: createCodeBuddyPromptUsage(),
       sessionUpdates: { project: () => null,

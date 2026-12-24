@@ -200,7 +200,7 @@ describe('Copilot ChatGPT static native launch', () => {
     const { registration } = await fixture();
     const launch = registration.connectedAccountLaunch!;
     expect(launch.requestAuthUses).toBeUndefined();
-    expect(launch.stateSharingDescriptor).toBeUndefined();
+    expect(launch.stateSharingDescriptor).toMatchObject({ providerSupportStatus: 'unsupported' });
     expect(launch.continuity!.runtimeAuthAdapter!.canHotApply({ target: { agentId: 'copilot' }, selection: {} })).toMatchObject({ supported: false, recovery: 'restart_resume' });
     expect(await launch.continuity!.runtimeAuthAdapter!.verifyActiveAccount!({ target: { agentId: 'copilot' }, selection: {} })).toMatchObject({ status: 'unavailable', retryable: false });
     const requests: Array<{ method: string; params: unknown }> = [];

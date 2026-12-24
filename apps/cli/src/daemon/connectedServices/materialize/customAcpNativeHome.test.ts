@@ -153,24 +153,4 @@ describe("custom Agent in another person's Session", () => {
     await expect(access(first.home!)).rejects.toMatchObject({ code: 'ENOENT' });
     await expect(access(other.home!)).resolves.toBeUndefined();
   });
-
-  it('refuses a private home that no Session names', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'custom-acp-unnamed-home-'));
-    onTestFinished(() => rm(root, { recursive: true, force: true }));
-    const runtime = await createCustomAcpAdmittedRuntimeFixture({ controller: pluginReloadController });
-    onTestFinished(() => runtime.dispose());
-    const agentId = [...runtime.registry.contributes.agentDefinitionsById.values()]
-      .find(agent => agent.identity?.pluginId === 'happier.agent.custom-acp')!.id;
-    const prepared = await prepareDaemonConnectedServices({
-      options: { directory: root }, allowNativeAccountCredentials: false, accountSettingsSnapshot: null,
-      normalizedExistingSessionId: '', requestedSessionId: '', effectiveResume: '', catalogAgentId: agentId,
-      credentials: { token: 'synthetic', encryption: null },
-      api: new Proxy({} as ApiClient, { get() { throw new Error('This launch must not read Account credentials'); } }),
-      activeServerDir: join(root, 'server'), connectedServicesMaterializationBaseDir: join(root, 'materialized'),
-      connectedServiceRefreshCoordinator: null, processEnv: {}, pluginRuntimeRegistry: runtime.registry,
-    });
-    expect(prepared).toMatchObject({ ok: false,
-      result: { errorDetail: { code: 'requester_agent_credential_isolation_unavailable' } } });
-    expect(await readdir(root)).not.toContain('materialized');
-  });
 });

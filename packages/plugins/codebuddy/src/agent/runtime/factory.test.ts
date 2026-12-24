@@ -86,6 +86,22 @@ describe('CodeBuddy selected account default', () => {
   });
 });
 
+describe('CodeBuddy in somebody\'s home folder', () => {
+  // CodeBuddy 2.191.6 reads `.codebuddy/settings.json` of the folder it works in, sign-in included.
+  it.each([
+    { who: 'a guest in the owner\'s home folder', cwd: '/home/owner', values: { CODEBUDDY_CONFIG_DIR: '/guest' }, own: true },
+    { who: 'a guest in a project', cwd: '/home/owner/project', values: { CODEBUDDY_CONFIG_DIR: '/guest' }, own: false },
+    { who: 'the owner in their home folder', cwd: '/home/owner', values: {}, own: false },
+  ])('starts $who with their own settings only: $own', async ({ cwd, values, own }) => {
+    const open = vi.fn(async (_request: unknown, _options: AgentAcpRuntimeOptions) => ({ async dispose() {} }));
+    const context = { services: { connectedAccounts: { getBinding: async () => null } }, protocols: { acp: { open } } } as unknown as AgentRuntimeContext;
+    await createCodeBuddyAgentRuntime().sessions!.open({ kind: 'create', sessionId: 'home', cwd,
+      launchEnvironment: { values: { HOME: '/home/owner', ...values }, unset: [] } }, context);
+    const { transport } = open.mock.calls[0]![1];
+    expect(transport.kind === 'stdio' && transport.args?.join(' ').includes('--setting-sources user')).toBe(own);
+  });
+});
+
 describe('CodeBuddy admitted Provider startup', () => {
   it.each(['create', 'resume', 'execution_run'] as const)(
     'starts %s on the admitted model and suppresses saved environment overrides',

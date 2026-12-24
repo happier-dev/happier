@@ -8,3 +8,6 @@ export const COPILOT_AUTH_ENV_VARS = Object.freeze([
   'GH_TOKEN',
   'GITHUB_TOKEN',
 ] as const);
+
+/** No token: `gh auth token` answers with it instead of the sign-in it keeps for this computer's user. */
+export const COPILOT_NO_GITHUB_CLI_SIGN_IN = 'no-github-cli-sign-in' as const;

@@ -8,7 +8,6 @@ import type { ApiClient } from '@/api/api';
 import { resolveNativeAgentLaunchEnvironment } from '@/agent/runtime/launchEnvironment';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
-import { REQUESTER_AGENT_HOME_UNAVAILABLE_MESSAGE } from '@/session/shared/spawnSessionContract';
 import { writeExecutableShimSync } from '@/testkit/fs/executableShim';
 import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
 import { buildSpawnChildProcessEnv } from './buildSpawnChildProcessEnv';
@@ -41,6 +40,10 @@ const ROWS: readonly Row[] = [
     keyName: 'KIRO_API_KEY', homeKeys: { HOME: '', USERPROFILE: '', XDG_DATA_HOME: '' } },
   { agentId: 'qwen', exported: { OPENAI_API_KEY: 'owner-sign-in', DASHSCOPE_API_KEY: 'owner-sign-in' }, signInFile: '.qwen/oauth_creds.json',
     keyName: null, homeKeys: { HOME: '', USERPROFILE: '', QWEN_HOME: '' } },
+  { agentId: 'copilot', exported: { GH_TOKEN: 'owner-sign-in', GITHUB_TOKEN: 'owner-sign-in' }, signInFile: '.copilot/config.json',
+    keyName: 'COPILOT_GITHUB_TOKEN', homeKeys: { HOME: '', USERPROFILE: '', COPILOT_HOME: '' } },
+  { agentId: 'codebuddy', exported: { CODEBUDDY_API_KEY: 'owner-sign-in', CODEBUDDY_AUTH_TOKEN: 'owner-sign-in' }, signInFile: '.codebuddy/settings.json',
+    keyName: 'CODEBUDDY_API_KEY', homeKeys: { CODEBUDDY_CONFIG_DIR: '' } },
 ];
 
 let fixture: Awaited<ReturnType<typeof createAdmittedPluginRuntimeFixture>>;
@@ -55,7 +58,7 @@ beforeAll(async () => {
     await writeFile(join(ownerHome, signInFile), 'owner-sign-in');
   }
   fixture = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
-    runtimeOptions: { pluginIds: [...ROWS.map(row => row.agentId), 'copilot', 'codebuddy'].map(id => `happier.agent.${id}`) } });
+    runtimeOptions: { pluginIds: ROWS.map(row => `happier.agent.${row.agentId}`) } });
 });
 afterAll(async () => {
   await fixture.dispose();
@@ -119,7 +122,8 @@ describe.skipIf(process.platform === 'win32')('an Agent on somebody else\'s comp
     }
   });
 
-  it.each(ROWS)('asks a guest without a sign-in for $agentId to choose one', async row => {
+  // Copilot starts, finds no sign-in and says so.
+  it.each(ROWS.filter(row => row.agentId !== 'copilot'))('asks a guest without a sign-in for $agentId to choose one', async row => {
     await expect(refusal(row.agentId, {})).resolves.toMatchObject({ errorCode: SPAWN_SESSION_ERROR_CODES.AGENT_SIGNED_OUT,
       errorDetail: { failureCause: { code: 'requester_agent_credential_required' } } });
   });
@@ -127,13 +131,5 @@ describe.skipIf(process.platform === 'win32')('an Agent on somebody else\'s comp
   // Qwen Code takes these names from a `.env` above the project first, so a guest's key under them could lose to the owner's.
   it.each(['OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'GEMINI_API_KEY', 'DASHSCOPE_API_KEY'])('takes no saved %s as a guest\'s sign-in for Qwen Code', async key => {
     await expect(refusal('qwen', { key })).resolves.toMatchObject({ errorCode: SPAWN_SESSION_ERROR_CODES.AGENT_SIGNED_OUT });
-  });
-
-  it.each([
-    ['copilot', 'COPILOT_GITHUB_TOKEN'], // asks the computer's keychain
-    ['codebuddy', 'CODEBUDDY_API_KEY'], // takes the owner's settings for the project's when the project is their home folder
-  ])('refuses %s, which can\'t be kept apart from the owner\'s sign-in, in words a person can act on', async (agentId, key) => {
-    await expect(refusal(agentId, { key, provider: true })).resolves.toMatchObject({
-      errorMessage: REQUESTER_AGENT_HOME_UNAVAILABLE_MESSAGE, errorDetail: { code: 'requester_agent_credential_isolation_unavailable' } });
   });
 });

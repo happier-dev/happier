@@ -144,7 +144,7 @@ describe('Copilot plugin manifest', () => {
           scope: {
             executables: [{ kind: 'systemTool', id: 'copilot-cli' }],
             envKeys: ['COPILOT_GITHUB_TOKEN', 'GH_TOKEN', 'GITHUB_TOKEN', ...COPILOT_PROVIDER_OWNED_ENV_KEYS,
-              COPILOT_NATIVE_HOME.environmentKey, COPILOT_GITHUB_HOST_ENV_VAR],
+              COPILOT_NATIVE_HOME.environmentKey, 'HOME', 'USERPROFILE', COPILOT_GITHUB_HOST_ENV_VAR],
           },
         }],
         optional: [],
