@@ -225,6 +225,8 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
     settleAfterPromptAcceptance?: true;
   };
   let providerStatus: ProviderStatusObservation | null = null;
+  /** What OpenCode V1 last reported against the current turn. It proves nothing until the turn is idle without an answer. */
+  let currentTurnSessionError: Readonly<{ error: unknown }> | null = null;
   let nextStatusObservationSequence = 0;
   let acceptedStatusObservationSequence = 0;
   let turnCompletionReadAbort: AbortController | null = null;
@@ -637,6 +639,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
     state.currentTurnPromptSubmittedAtMs = null;
     state.currentTurnPromptAcceptedAtMs = null;
     forgetTurnIdle();
+    currentTurnSessionError = null;
     state.currentTurnTerminalAssistantMessageIds.clear();
     state.currentTurnOutputLimitReached = false;
     state.currentTurnPublishedAssistantMessageIds.clear();
@@ -1042,6 +1045,11 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
     const terminalAssistant = executionFailed ? null : selectTerminalAssistantFromHistory(
       currentTurnAssistantMessages, 'inventory', executionSucceeded,
     );
+    // V1 refuses some messages, such as one for an unknown model, before it stores any answer.
+    if (!isV2 && currentTurnSessionError && currentTurnAssistantMessages.length === 0
+      && providerUserMessageResolution.status === 'resolved' && providerStatus?.type === 'idle') {
+      return { ...EMPTY_ASSISTANT_HISTORY_PROJECTION_RESULT, providerSessionError: currentTurnSessionError.error };
+    }
     if (!executionFailed && !terminalAssistant) {
       return { ...EMPTY_ASSISTANT_HISTORY_PROJECTION_RESULT, ...(executionSucceeded ? { executionSucceeded: true } : {}) };
     }
@@ -2188,6 +2196,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
     if (type === 'session.error') {
       // OpenCode emits this before the terminal assistant message is committed. Treat it only as a
       // nonterminal lifecycle hint; exact-parent authoritative history owns turn failure attribution.
+      if (state.turnInFlight && eventSessionId === state.providerSessionId) currentTurnSessionError = { error: properties.error };
       return;
     }
 

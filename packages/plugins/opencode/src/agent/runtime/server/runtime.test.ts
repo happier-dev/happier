@@ -7486,6 +7486,32 @@ describe('createOpenCodeServerRuntime', () => {
     } finally { subscription.dispose(); await conversation.dispose(); }
   });
 
+  it('ends the turn when OpenCode refuses it before an answer began, such as an unknown model', async () => {
+    const { ctx, harness, runtimeEvents } = createContextFixture();
+    const client = createClientFixture();
+    let providerUserMessageId = '';
+    vi.mocked(client.sessionPromptImplementation).mockImplementationOnce(async (input) => {
+      providerUserMessageId = input.messageId ?? '';
+    });
+    const runtime = await createStartedRuntime({ ctx, client, harness });
+    beginTestHostTurn(runtime);
+    await runtime.sendTurnPrompt('hello');
+    client.setMessages([{
+      info: { id: providerUserMessageId, role: 'user', sessionID: 'ses-1', time: { created: 10 } },
+      parts: [{ id: 'part-current-user', type: 'text', text: 'hello' }],
+    }]);
+    // The order OpenCode 1.19.6 sends. It stores no answer for such a message.
+    await runtime.handleProviderEvent({ payload: { type: 'session.error', properties: { sessionID: 'ses-1',
+      error: { name: 'UnknownError', data: { message: 'Model not found: example/nosuchmodel.' } } } } });
+    expect(runtimeEvents.some((event) => event.kind === 'turn-failed')).toBe(false);
+    await runtime.handleProviderEvent({ payload: { type: 'session.idle', properties: { sessionID: 'ses-1' } } });
+
+    expect(runtimeEvents.filter((event) => event.kind === 'turn-failed')).toEqual([expect.objectContaining({
+      issue: expect.objectContaining({ code: 'opencode_provider_session_error',
+        sanitizedPreview: expect.stringContaining('Model not found: example/nosuchmodel') }),
+    })]);
+  });
+
   it('does not let an uncorrelated live session.error override a valid current assistant completion', async () => {
     const { ctx, harness, runtimeEvents } = createContextFixture();
     const client = createClientFixture();
