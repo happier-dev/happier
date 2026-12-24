@@ -54,4 +54,9 @@ describe('OpenCode config composition', () => {
     expect(mergeOpenCodeConfigContent([])).toBe('{}');
     expect(() => readOpenCodeConfigPart('[]')).toThrow();
   });
+
+  it('reads inherited config as OpenCode does, with comments and trailing commas', () => {
+    expect(readOpenCodeConfigPart('{ // mine\n "model": "a/b", /* more */ "share": "manual", }')).toEqual({ model: 'a/b', share: 'manual' });
+    expect(() => readOpenCodeConfigPart('{ "model": ')).toThrow(/OPENCODE_CONFIG_CONTENT/);
+  });
 });

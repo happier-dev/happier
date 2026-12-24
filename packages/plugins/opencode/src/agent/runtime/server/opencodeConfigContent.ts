@@ -1,3 +1,5 @@
+import JSON5 from 'json5';
+
 export type OpenCodeConfigPart = Readonly<Record<string, unknown>>;
 
 function isObject(value: unknown): value is Record<string, unknown> {
@@ -5,7 +7,13 @@ function isObject(value: unknown): value is Record<string, unknown> {
 }
 
 export function readOpenCodeConfigPart(content: string): OpenCodeConfigPart {
-  const parsed: unknown = JSON.parse(content);
+  let parsed: unknown;
+  try {
+    // OpenCode itself accepts comments and trailing commas here.
+    parsed = JSON5.parse(content);
+  } catch {
+    throw new Error('OpenCode cannot start: OPENCODE_CONFIG_CONTENT is not valid JSON. Correct or remove that environment variable.');
+  }
   if (!isObject(parsed)) throw new Error('OpenCode config content must be a JSON object');
   return parsed;
 }
