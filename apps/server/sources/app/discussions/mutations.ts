@@ -287,7 +287,7 @@ async function readDiscussionCreationAdmissionInTx(tx: Tx, input: DiscussionCrea
 async function fenceDiscussionCreationAdmissionInTx(tx: Tx,
     { admissionAudience, admissionSessionIds, admissionAccountIds, artifactId }: Awaited<ReturnType<typeof readDiscussionCreationAdmissionInTx>>) {
     await fenceSessionAccountCursorAudienceInTx(tx, admissionAudience, admissionSessionIds, admissionAccountIds, {
-        intent: artifactId ? resolveArtifactPublicationAdmissionIntent() : 'content',
+        intent: artifactId ? await resolveArtifactPublicationAdmissionIntent(tx) : 'content',
     });
     if (artifactId) await acquireArtifactPublicationLocksInTx(tx, artifactId, admissionAudience.accountIds, { intent: 'content' });
 }

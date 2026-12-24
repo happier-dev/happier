@@ -95,7 +95,7 @@ async function fenceDiscussionMutationAudienceInTx(tx: Tx, input: DiscussionMuta
     // Quoted Artifact admission must be selected before Session/resource locks;
     // asking for stronger quota admission later would replay every attempt.
     await fenceSessionAccountCursorAudienceInTx(tx, audience, sessionIds, additionalAccountIds, {
-        intent: artifactIds.length > 0 ? resolveArtifactPublicationAdmissionIntent() : 'content',
+        intent: artifactIds.length > 0 ? await resolveArtifactPublicationAdmissionIntent(tx) : 'content',
     });
     const admittedAccounts = new Set(audience.accountIds);
     const admittedSessions = new Set(sessionIds);

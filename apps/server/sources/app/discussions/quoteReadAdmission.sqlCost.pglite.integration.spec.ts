@@ -6,11 +6,15 @@ import { PGlite } from '@electric-sql/pglite';
 import type { Prisma } from '@prisma/client';
 import { decodeBase64, encodeBase64 } from 'privacy-kit';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { ARTIFACT_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/storage/artifactStoredContent';
+import { DiscussionCreateRequestV1Schema, DiscussionPostRequestV1Schema } from '@happier-dev/protocol/discussions/api';
+import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 
 import { applyPostgresMigrations } from '../../../scripts/prismaMigrations';
 import { openPgliteMigrationSession, type PgliteMigrationSession } from '../../../scripts/pgliteMigrationSession';
+import { createArtifact } from '@/app/artifacts/artifactWriteService';
 import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
+import { ensureHandyMasterSecret } from '@/flavors/light/env';
+import { initEncrypt } from '@/modules/encrypt';
 import { db, initDbPostgres, shutdownDbClient } from '@/storage/db';
 import type { DriverStatement } from '@/storage/prismaDriverAdapters';
 import {
@@ -20,6 +24,7 @@ import {
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { applyEnvValues, restoreEnv, snapshotEnv } from '@/testkit/env';
 
+import { createDiscussion, postDiscussionMessage } from './mutations';
 import {
     admitDiscussionQuoteSourcesInTx,
     discussionQuoteSourceKey,
@@ -106,6 +111,8 @@ describe('Discussion quote admission batching PostgreSQL EXPLAIN & parity (PGlit
             HAPPIER_FEATURE_SESSIONS__ENABLED: '1',
             HAPPIER_FEATURE_SESSIONS_CONVERSATIONS__ENABLED: '1',
         });
+        await ensureHandyMasterSecret(process.env);
+        await initEncrypt();
         initDbPostgres({
             onDriverStatement: (stmt) => {
                 if (captureActive) captured.push(stmt);
@@ -415,5 +422,35 @@ describe('Discussion quote admission batching PostgreSQL EXPLAIN & parity (PGlit
             error: 'discussion_access_forbidden',
         });
         expect(disclosureRun.statements.filter(s => isTopLevelTableSelect(s.query, 'Session')).length).toBeLessThanOrEqual(8);
+    });
+
+    it('lets the readers of a Doc keep writing while somebody comments on it', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const doc = await createArtifact({ actorUserId: owner.id, artifactId: randomUUID(),
+            header: decodeBase64(encodePlainArtifactStoredContent({ title: 'Source', kind: 'markdown' })),
+            body: decodeBase64(encodePlainArtifactStoredContent({ body: 'Commented text' })),
+            dataEncryptionKey: decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER) });
+        if (!doc.ok) throw new Error(doc.error);
+        const source = { ref: { kind: 'doc' as const, artifactId: doc.artifact.id, serverId: 'test-home' },
+            revision: { headerVersion: doc.artifact.headerVersion, bodyVersion: doc.artifact.bodyVersion } };
+        const comment = () => ({ localId: randomUUID(), mentionedAccountIds: [], replyTarget: { kind: 'doc_passage' as const, doc: source },
+            content: { t: 'plain' as const, v: { kind: 'doc_passage_comment', content: { v: 1, parts: [{ t: 'text', text: 'Why?' }] },
+                passage: { ...source, range: { start: 0, end: 9 }, quote: 'Commented', prefix: '', suffix: ' text' } } } });
+        const created = await capture(() => createDiscussion({ authentication, actorAccountId: owner.id,
+            request: DiscussionCreateRequestV1Schema.parse({ creationLocalId: randomUUID(), anchor: { kind: 'doc', doc: source },
+                titleContent: { t: 'plain', v: { v: 1, title: 'Document comments' } }, firstMessage: comment() }) }));
+        if (!created.result.ok) throw new Error(created.result.error);
+        const discussionId = created.result.value.discussion.id;
+        const posted = await capture(() => postDiscussionMessage({ authentication, actorAccountId: owner.id, discussionId,
+            request: DiscussionPostRequestV1Schema.parse(comment()) }));
+        expect(posted.result).toMatchObject({ ok: true });
+
+        // An exclusive Account lock also stops every write that only refers to the Account.
+        for (const { statements } of [created, posted]) {
+            const accountLocks = statements.map(statement => statement.query)
+                .filter(query => /FROM "Account"/.test(query) && /FOR (?:NO KEY UPDATE|KEY SHARE|UPDATE)/.test(query));
+            expect(accountLocks).not.toEqual([]);
+            expect(accountLocks.filter(query => /FOR UPDATE/.test(query))).toEqual([]);
+        }
     });
 });
