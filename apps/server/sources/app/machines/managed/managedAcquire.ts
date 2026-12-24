@@ -395,6 +395,9 @@ Promise<ManagedAcquireAdmissionResult> {
                     ...(presetContentOverride ? { presetContentOverride } : {}),
                     ...(homeCreation ? { homeCreation } : {}),
                 };
+                // The key it is made with, which the Home compares with later. An armed copy is held to its own revision.
+                const currentKey = hostedProviderSecretRef && !escrowCopy ? await tx.savedSecretResource.findUnique({
+                    where: { id: hostedProviderSecretRef.resourceId }, select: { revision: true } }) : null;
                 let row = await tx.managedMachine.create({ data: {
                     ...(privateAllocationId ? { id: privateAllocationId } : {}),
                     homeId: review.homeId, custodianAccountId: selected.custodianAccountId,
@@ -410,7 +413,8 @@ Promise<ManagedAcquireAdmissionResult> {
                         ...presetContent,
                         ...(selected.preset.controllerPoolId ? { controllerPoolId: selected.preset.controllerPoolId } : {}),
                     }),
-                    ...(hostedProviderSecretRef ? { bootstrapCredentialRef: { kind: 'shared_resource', ...hostedProviderSecretRef } } : {}),
+                    ...(hostedProviderSecretRef ? { bootstrapCredentialRef: { kind: 'shared_resource', ...hostedProviderSecretRef,
+                        ...(currentKey ? { resourceRevision: currentKey.revision } : {}) } } : {}),
                     retention, wakeOnAcceptedMessage,
                 } });
                 if (escrowCopy) {

@@ -434,6 +434,8 @@ export async function mintPluginWebhookSecretUseInTx<
 
 /**
  * Mints a credential use from the requester's live Machine or its pending hosted orphan cleanup.
+ * A computer the Home runs follows its Saved Secret: after an edit it uses the current revision, so the Home can still
+ * stop and delete it. The reader checks consent and access on that revision, and an armed Workflow keeps its own pins.
  */
 export async function mintManagedMachineSecretUseInTx(
     tx: Tx,
@@ -476,11 +478,13 @@ export async function mintManagedMachineSecretUseInTx(
             return { ok: false, error: 'binding_secret_mismatch' };
         }
     }
+    const current = input.hostedPreset
+        ? await tx.savedSecretResource.findUnique({ where: { id: input.resourceId }, select: { revision: true } }) : null;
     return createAdmittedSecretUse({
         domainOwner: 'managed_machine',
         requesterAccountId: input.requesterAccountId,
         resourceId: input.resourceId,
-        expectedRevision: input.expectedRevision,
+        expectedRevision: current?.revision ?? input.expectedRevision,
         service: 'always_on',
         purpose: 'cloud_machine_wake',
         jobId: input.jobId,

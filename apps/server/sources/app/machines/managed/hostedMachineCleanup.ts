@@ -14,17 +14,18 @@ import { digestManagedControllerPresetContentV1, projectManagedOpaquePresetAcqui
 import { MANAGED_DELETE_ACTION_ID_V1, MANAGED_RETIRE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import type { AccountErasureUnconfirmedMachineV1 } from '@happier-dev/protocol/home/governance';
 import { PRIVATE_PROVISION_BROKER_FUNDED_PROVIDER_V1 } from '@happier-dev/protocol/machines/managed/privateProvisionBrokerV1';
-import { projectManagedOpaquePresetObservationV1, SharedSavedSecretRefV1Schema, AcquireResultV1Schema, type AcquireResultV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
+import { projectManagedOpaquePresetObservationV1, ProviderObservationV1Schema, SharedSavedSecretRefV1Schema, AcquireResultV1Schema, type AcquireResultV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
 import { isJsonObject, StrictJsonValueSchema, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugins/contributions/public-types';
 
+import { isHostedWakeKeyUnchangedSinceInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { extractHostedSandboxProviderResourceId, recordHostedSandboxResourceInTx, settleLoadedHostedSandboxLeaseInTx } from '@/app/sandboxes/sandboxLedger';
 import { openHostedProvider, openManagedMachineProviderEffectHost } from '@/app/workers/hostedMachineProviderEffectHost';
 import { createHostedMachineMaterializer, hostedMachineProvisionerTargets, readHostedMachineProvisionerTargetKey } from '@/app/workers/hostedMachineProvisionerTargets';
 import { decryptBytes, encryptBytes } from '@/modules/encrypt';
 import { db } from '@/storage/db';
-import { inTx, type Tx } from '@/storage/inTx';
+import { inReadSnapshot, inTx, type Tx } from '@/storage/inTx';
 import { jsonPathEquals } from '@/storage/jsonPathFilter';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { warn } from '@/utils/logging/log';
@@ -32,7 +33,7 @@ import { warn } from '@/utils/logging/log';
 import { admitManagedControl, reportManagedAcquire, reportManagedIntent, submitManagedIntent } from './managedMutations';
 import { cancelManagedCreation } from './managedRead';
 import { readPrivateProvisionLifecycleRequest, submitPrivateProvisionLifecycle } from './readPrivateProvisionBrokerReceipt';
-import { ManagedMachineError, projectManagedMachine, readManagedAdmissionState, readManagedCurrentRequestId, readStoredOpaquePresetLaunch,
+import { invalidateManagedMachineInTx, ManagedMachineError, projectManagedMachine, readManagedAdmissionState, readManagedCurrentRequestId, readStoredOpaquePresetLaunch,
     type StoredManagedMachine } from './managedRows';
 
 export type HostedArchiveDeleter = (input: Readonly<{
@@ -302,6 +303,21 @@ export async function destroyHostedPresetMachine(row: StoredManagedMachine, io: 
             localId: providerTarget.localId, ...policy, fetch: io.fetch, signal: io.signal,
             bindMaterializer: context => createHostedMachineMaterializer(providerTarget, provider, credential, context, savedSecret),
         });
+        const { inspect } = native.provisioner.actions;
+        // To another team's key every computer is absent, and Delete would say so of one that still runs.
+        // After a Delete was sent, absent is its result.
+        if (machine.submittedNativeEffect?.intent !== 'delete'
+            && !await inReadSnapshot(tx => isHostedWakeKeyUnchangedSinceInTx(tx, { ...savedSecret, since: row.createdAt }))
+            && ProviderObservationV1Schema.parse(await native.invoke(inspect, { resource: machine.resource.value })).availability === 'absent') {
+            const reason = 'resource_absent_under_current_key';
+            const said = row.cleanup as { reason?: unknown } | null;
+            if (said?.reason !== reason) await inTx(async tx => {
+                const { count } = await tx.managedMachine.updateMany({ where: { id: row.id, archivedAt: null, intentRevision: machine.intentRevision },
+                    data: { cleanup: { disposition: 'unavailable', reason } } });
+                if (count) await invalidateManagedMachineInTx(tx, row);
+            });
+            throw new ManagedMachineNativeRefusal(reason);
+        }
         const submitted = await submitManagedIntent(correlation);
         if (submitted.machine.submittedNativeEffect?.intent !== 'delete') return false;
         const deletion = await executeManagedMachineDeleteIntent({ machine, io, async invoke(role, value) {
@@ -403,6 +419,8 @@ export async function reconcileMayExistHostedPresetOrphan(
         : { correlation: { managedId: row.id, requestId: row.admittedActionRequestId, launch: launch.choices } };
     const result = AcquireResultV1Schema.parse(await invoke(provisioner.reconciliation.action, lookup));
     if (result.kind === 'unknown') return false;
+    // Another team's key doesn't find what an unanswered creation left behind.
+    if (result.kind === 'rejected' && !await inReadSnapshot(tx => isHostedWakeKeyUnchangedSinceInTx(tx, { ...savedSecret, since: row.createdAt }))) return false;
     // For encrypted `may-exist` orphans, keep `allocation: 'may-exist'` until destroy is terminal so
     // a transient destroy failure can re-reconcile from `launch.choices` without rewriting ciphertext.
     if (parsed.t === 'encrypted' && result.kind === 'bound') {

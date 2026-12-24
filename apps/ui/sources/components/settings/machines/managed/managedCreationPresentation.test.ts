@@ -146,6 +146,12 @@ describe('managed creation presentation', () => {
     }, cancelled)).toBe(cancelled);
   });
 
+  it('says that the key may have changed when a Delete could not confirm the machine, and offers the way out', () => {
+    const refused = { ...machine, desired: 'delete' as const, cleanup: { disposition: 'unavailable' as const, reason: 'resource_absent_under_current_key' } };
+    expect(describeManagedCreation(refused)).toMatchObject({ cause: t('managedMachines.creation.absentUnderCurrentKey'),
+      actions: expect.arrayContaining(['remove', 'openProvider']) });
+  });
+
   it('does not claim an unsubmitted allocation is waiting for active creation', () => {
     const unsubmitted = { ...machine, allocation: 'unsubmitted' as const, resource: undefined };
     expect(describeManagedCreation(unsubmitted).line).toBe(t('managedMachines.inspect.notCreated'));

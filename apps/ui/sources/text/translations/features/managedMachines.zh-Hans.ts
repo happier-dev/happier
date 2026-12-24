@@ -433,7 +433,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             unreadTitle: ({ name }: { name: string }) => `目前无法检查 ${name}`,
             unreadCause: "目前无法读取它的状态。这台电脑可能仍然存在，运行期间可能会计费。如果一直这样，请在“机器”中打开它的页面，取消它或改由另一台电脑管理。",
             homePreparesFiles: "Home 仍在准备安装文件。请过几分钟再试。",
-            absentUnderCurrentKey: "提供商找不到这台机器，但自机器创建以来密钥可能已更改。请换回之前的密钥，或删除这台机器。",
+            absentUnderCurrentKey: "提供商找不到这台机器，但自机器创建以来密钥可能已更改。请换回之前的密钥；如果机器在提供商处已不存在，请将其归档。",
             earlierNotEnded: "无法结束之前的尝试，因此没有发送新的请求。请重试。",
             stoppedTitle: ({ name }: { name: string }) => `你已停止启动 ${name}`,
             stoppedCause: "这台电脑仍然存在。",

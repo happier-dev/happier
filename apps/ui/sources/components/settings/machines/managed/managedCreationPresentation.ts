@@ -148,7 +148,7 @@ export function managedCreationState(machine: ManagedMachineReadSnapshotV1, cont
     if (machine.cleanup) return machine.creationState === 'canceled' && machine.cleanup.disposition === 'pending'
         ? { kind: 'creationCanceledCleanup', cost: resolveManagedConfigurationCost({ ...machine.reviewedFacts, provider: context.provider ?? null }) }
         : machine.cleanup.reason === 'manual_responsibility' ? { kind: 'cleanupManual', ...(context.provider ? { provider: context.provider } : {}) }
-            : { kind: 'cleanupUnknown' };
+            : { kind: 'cleanupUnknown', ...(machine.cleanup.reason === 'resource_absent_under_current_key' ? { keyMayHaveChanged: true as const } : {}) };
     if (machine.allocation === 'may-exist') {
         const operation = currentManagedCreationOperation(machine, context.operation, context);
         const acquire = operation?.observation === 'available' && !operation.isUnavailableProjection

@@ -978,7 +978,7 @@ it.each(['consented', 'quiet-stop', 'retention-delete', 'unreported', 'unresolve
                 expect(onError).toHaveBeenCalledWith(expect.objectContaining({
                     code: scenario === 'pool-disabled' ? 'acquisition_disabled'
                         : scenario === 'pool-enabled-without-lease' ? 'insufficient_credits'
-                        : 'provider_unavailable',
+                        : scenario === 'unconsented' ? 'automation_resource_consent_required' : 'provider_unavailable',
                 }));
                 expect(calls).toHaveLength(0);
                 expect(await db.machine.count({ where: { accountId: account.id } })).toBe(0);

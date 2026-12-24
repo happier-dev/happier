@@ -192,8 +192,9 @@ export async function openHostedProvider(
         const grant = await readRuntimeWorkerWakeSecretInTx(tx, minted.value);
         if (!grant.ok) {
             if (grant.error === 'automation_rearm_required' || grant.error === 'automation_resource_consent_required') {
-                throw new ManagedMachineError(grant.error);
+                throw new ManagedMachineNativeRefusal(grant.error);
             }
+            if (grant.error === 'hosted_worker_use_not_allowed') throw new ManagedMachineNativeRefusal('automation_resource_consent_required');
             // The person deleted the key or disconnected the account, so no later try finds one. The computer itself is still there.
             if (grant.error === 'resource_not_found' || grant.error === 'cloud_credential_missing') throw new ManagedMachineNativeRefusal('credential_unavailable');
             return null;
@@ -204,6 +205,7 @@ export async function openHostedProvider(
             : secretValue;
     });
     if (credential === null) throw new ManagedMachineError('provider_unavailable');
+    // The revision the computer was made with: a later one may hold another team's key.
     return { target, provider, policy, credential,
         savedSecret: { resourceId: input.resourceId, resourceRevision: input.resourceRevision } };
 }

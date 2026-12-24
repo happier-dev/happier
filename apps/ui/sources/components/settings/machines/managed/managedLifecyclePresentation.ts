@@ -52,7 +52,8 @@ export type ManagedLifecycleState =
   | Readonly<{ kind: 'activityUnknown' }>
   | Readonly<{ kind: 'draining' }>
   | Readonly<{ kind: 'cleanupPending'; reason?: string; cost?: ManagedCost }>
-  | Readonly<{ kind: 'cleanupUnknown' }>
+  /** `keyMayHaveChanged`: the provider doesn't find it, which another team's key says of every machine. */
+  | Readonly<{ kind: 'cleanupUnknown'; keyMayHaveChanged?: true }>
   /** Happier no longer tries to delete it: what may be left at the provider is for the person to delete. */
   | Readonly<{ kind: 'cleanupManual'; provider?: string }>
   | Readonly<{ kind: 'providerRemoved'; provider: string }>
@@ -318,7 +319,7 @@ export function describeManagedLifecycleState(
     case 'cleanupUnknown':
       return { ...present(
         'warning',
-        {
+        state.keyMayHaveChanged ? { cause: t('managedMachines.creation.absentUnderCurrentKey') } : {
           cause: t('managedMachines.cleanup.unknownCause'),
           detail: t('managedMachines.cleanup.unknownDetail'),
         },

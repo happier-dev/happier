@@ -1,10 +1,11 @@
 import { randomUUID } from 'node:crypto';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { serializeAutomationStoredWorkflowDefinitionRecipeV2 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
 import { SavedSecretResourceStoredContentV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { deleteQualifiedConnectedServiceCredential, mutateQualifiedConnectedServiceCredential, mutateQualifiedConnectedServiceCredentialHealth } from '@/app/api/routes/connect/qualifiedConnectedAccounts/credentialRepository';
+import { updateSavedSecretResourceInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
 import { createSessionMachineAccessKeyInTx } from '@/app/accessKeys/sessionMachineAccessKeyMutations';
 import { machinesRoutes } from '@/app/api/routes/machines/machinesRoutes';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
@@ -44,7 +45,7 @@ type Failure = 401 | 500 | 'unreachable';
 function createE2bWeb() {
     const sandboxes = new Map<string, { managedId: string; state: 'running' | 'paused'; guest: ReturnType<typeof createHostedPlainGuest> }>();
     const calls: string[] = [];
-    const state: { failure?: Failure; failsWhileDeleting: boolean; created: number } = { failsWhileDeleting: false, created: 0 };
+    const state: { failure?: Failure; acceptedKey?: string; seesNothing?: boolean; failsWhileDeleting: boolean; created: number } = { failsWhileDeleting: false, created: 0 };
     const frame = (value: unknown, flags = 0) => {
         const bytes = Buffer.from(JSON.stringify(value)), header = Buffer.alloc(5);
         header[0] = flags;
@@ -57,6 +58,9 @@ function createE2bWeb() {
         if (origin === 'https://api.e2b.app') {
             if (state.failure === 'unreachable') throw new TypeError('fetch failed');
             if (state.failure) return new Response(null, { status: state.failure });
+            if (state.acceptedKey && new Headers(init?.headers).get('x-api-key') !== state.acceptedKey) return new Response(null, { status: 401 });
+            // Another team's key works, and that team has none of these computers.
+            if (state.seesNothing) return pathname === '/v2/sandboxes' ? Response.json([]) : new Response(null, { status: 404 });
             if (state.failsWhileDeleting && await db.managedMachine.count({ where: { desired: 'delete' } })) return new Response(null, { status: 500 });
             if (pathname === '/v2/sandboxes' && init?.method === 'POST') {
                 const sandboxID = `sandbox-${++state.created}`;
@@ -90,10 +94,22 @@ function createE2bWeb() {
 const ref = { service: { pluginId: 'happier.machine.e2b', localId: 'e2b-account' }, accountId: 'my-e2b' };
 /** Connecting the same account again, for example with another team's key. */
 async function connectKey(accountId: string, token: string, expectedCredentialRevision: string | null) {
-    const written = await mutateQualifiedConnectedServiceCredential({ accountId, ref, expectedCredentialRevision, expectedConfigurationRevision: null, authenticationModeId: 'api-key',
+    const written = await mutateQualifiedConnectedServiceCredential({ accountId, ref,
+        ...(expectedCredentialRevision ? { expectedCredentialRevision, expectedConfigurationRevision: null } : { expectedCredentialRevision: null }), authenticationModeId: 'api-key',
         content: { t: 'plain', v: { v: 1, values: { token } } }, metadata: { kind: 'token', scopes: [] } });
     if (written.status !== 'written') throw new Error(`Connecting failed: ${written.status}`);
     return written.credentialRevision;
+}
+
+/** The person puts a new key of the same provider account into the Saved Secret, which ends the old one, or only renames it. */
+async function editSecret(change: 'new key' | 'new name' | 'withdrawn consent', used: Awaited<ReturnType<typeof createUsedComputer>>) {
+    const { id: resourceId, revision } = await db.savedSecretResource.findFirstOrThrow({ where: { ownerAccountId: used.account.id } });
+    const value = change === 'new name' ? 'provider-key' : 'next-key', name = change === 'new name' ? 'My E2B' : 'E2B';
+    expect(await inTx(tx => updateSavedSecretResourceInTx(tx, { accountId: used.account.id, resourceId, expectedRevision: revision, displayName: name, kind: 'token',
+        storedContent: { t: 'plain', v: { v: 1, value, name, kind: 'token',
+            hostedWorkerConsents: change === 'withdrawn consent' ? [] : [{ service: 'always_on', purpose: 'cloud_machine_wake' }] } } })))
+        .toMatchObject({ ok: true });
+    used.e2b.state.acceptedKey = value;
 }
 
 /** The person disconnects the provider account, deletes its Saved Secret, or the Home can't read the key right now. */
@@ -335,6 +351,135 @@ it('keeps a computer it cannot delete without a key, and deletes it once the acc
         await used.look();
         expect(await used.read()).toMatchObject({ allocation: 'confirmed-absent' });
         expect(used.e2b.sandboxes.size).toBe(0);
+    } finally { await used.worker.stop(); }
+}, 120_000);
+
+describe.each(['new key', 'new name'] as const)('after its Saved Secret got a %s', change => {
+    it.each(['Start', 'Stop', 'Delete', 'waiting Run'] as const)('a computer still follows a %s', async effect => {
+        const used = await createUsedComputer();
+        try {
+            if (effect === 'Start') await used.stop();
+            const runId = effect === 'waiting Run' ? await used.admitWaitingRun() : null;
+            await editSecret(change, used);
+            if (effect === 'Start') await used.setPower('resume');
+            else if (effect === 'Stop') await used.setPower('suspend');
+            else if (effect === 'waiting Run') await used.hearNothing();
+            else await admitManagedControl({ actorAccountId: used.account.id, custodianAccountId: used.account.id, input: { action: 'machines.managed.delete',
+                requestId: randomUUID(), input: { homeId, managedId: used.managedId, intent: 'delete', when: 'now',
+                    expectedRevision: (await used.read()).intentRevision, reviewedDependencies: true } } });
+            await used.look();
+            expect([...used.e2b.sandboxes.values()].map(sandbox => sandbox.state))
+                .toEqual(effect === 'Delete' ? [] : [effect === 'Start' ? 'running' : 'paused']);
+            if (effect === 'Delete') expect(await used.read()).toMatchObject({ allocation: 'confirmed-absent' });
+            // The Home could stop the computer that went silent, so the Run ends as it does for any such computer.
+            if (runId) expect(await db.automationRun.findUniqueOrThrow({ where: { id: runId } })).toMatchObject({ state: 'failed', errorCode: 'provider_unavailable' });
+        } finally { await used.worker.stop(); }
+    }, 120_000);
+
+    it('a new Run gets a computer', async () => {
+        const used = await createUsedComputer();
+        try {
+            await used.stop();
+            await editSecret(change, used);
+            const runId = await used.admitRun();
+            await used.look();
+            expect(await db.automationRunAssignment.count({ where: { runId } })).toBe(1);
+        } finally { await used.worker.stop(); }
+    }, 120_000);
+});
+
+describe.each([
+    ['its owner no longer allows the Home to use it', 'automation_resource_consent_required'],
+    ['it is no longer shared with the person', 'credential_unavailable'],
+] as const)('refuses an edited Saved Secret when %s', (_, errorCode) => {
+    it.each(['a new Run', 'a Run that waits for a silent computer'] as const)('and tells %s', async kind => {
+        const used = await createUsedComputer();
+        try {
+            const waiting = kind === 'a new Run' ? null : await used.admitWaitingRun();
+            if (!waiting) await used.stop();
+            await editSecret(errorCode === 'credential_unavailable' ? 'new key' : 'withdrawn consent', used);
+            if (errorCode === 'credential_unavailable') {
+                const other = await db.account.create({ data: { encryptionMode: 'plain' } });
+                await db.savedSecretResource.updateMany({ where: { ownerAccountId: used.account.id }, data: { ownerAccountId: other.id } });
+            }
+            const before = used.e2b.calls.length;
+            const runId = waiting ?? await used.admitRun();
+            await (waiting ? used.hearNothing() : used.look());
+            expect(await db.automationRun.findUniqueOrThrow({ where: { id: runId } })).toMatchObject({ state: 'failed', errorCode });
+            expect(used.e2b.calls.slice(before)).toEqual([]);
+            expect(await used.read()).toMatchObject({ allocation: 'bound', archivedAt: null });
+        } finally { await used.worker.stop(); }
+    }, 120_000);
+});
+
+it.each(['Saved Secret', 'connected account'] as const)('does not record a deletion that the key now in the %s cannot confirm', async kind => {
+    const used = await createUsedComputer(kind === 'connected account');
+    const control = (input: Parameters<typeof admitManagedControl>[0]['input']) =>
+        admitManagedControl({ actorAccountId: used.account.id, custodianAccountId: used.account.id, input });
+    try {
+        if (kind === 'Saved Secret') await editSecret('new key', used);
+        else await connectKey(used.account.id, 'next-key', used.credentialRevision);
+        used.e2b.state.seesNothing = true;
+        await control({ action: 'machines.managed.delete', requestId: randomUUID(), input: { homeId, managedId: used.managedId,
+            intent: 'delete', when: 'now', expectedRevision: (await used.read()).intentRevision, reviewedDependencies: true } });
+        await used.look();
+        expect(await used.read()).toMatchObject({ allocation: 'bound', desired: 'delete', archivedAt: null,
+            cleanup: { disposition: 'unavailable', reason: 'resource_absent_under_current_key' } });
+        expect(used.e2b.calls.filter(call => call.startsWith('DELETE'))).toEqual([]);
+        if (kind === 'Saved Secret') {
+            // With a key of the right team it goes.
+            used.e2b.state.seesNothing = false;
+            await used.look();
+            expect(await used.read()).toMatchObject({ allocation: 'confirmed-absent', cleanup: null });
+            expect(used.e2b.sandboxes.size).toBe(0);
+        } else {
+            // The person looked at the provider and takes it off the list.
+            await control({ action: 'machines.managed.retire', requestId: randomUUID(), input: { homeId, managedId: used.managedId,
+                expectedIntentRevision: (await used.read()).intentRevision, manualResponsibility: true } });
+            expect((await used.read()).archivedAt).not.toBeNull();
+        }
+    } finally { await used.worker.stop(); }
+}, 120_000);
+
+it('gives a Run another computer when a lost one was made after its Saved Secret was edited', async () => {
+    const used = await createUsedComputer();
+    try {
+        await used.setPower('suspend');
+        await editSecret('new name', used);
+        await admitManagedControl({ actorAccountId: used.account.id, custodianAccountId: used.account.id, input: { action: 'machines.managed.delete', requestId: randomUUID(),
+            input: { homeId, managedId: used.managedId, intent: 'delete', when: 'now', expectedRevision: (await used.read()).intentRevision, reviewedDependencies: true } } });
+        await used.look();
+        const machineOf = async (runId: string) => (await db.automationRunAssignment.findFirstOrThrow({ where: { runId } })).machineId;
+        const first = await used.admitRun();
+        await used.look();
+        const lost = await machineOf(first);
+        await db.automationRun.update({ where: { id: first }, data: { state: 'succeeded', workflowCustodyState: 'settled', finishedAt: new Date() } });
+        const made = await db.managedMachine.findFirstOrThrow({ where: { enrolledMachineId: lost } });
+        await admitManagedControl({ actorAccountId: used.account.id, custodianAccountId: used.account.id, input: { action: 'machines.managed.power.set', requestId: randomUUID(),
+            input: { homeId, managedId: made.id, intent: 'suspend', when: 'now', expectedRevision: made.intentRevision } } });
+        await used.look();
+        await db.machine.update({ where: { id: lost }, data: { active: false } });
+        used.e2b.sandboxes.clear();
+        const next = await used.admitRun();
+        await used.look();
+        await used.look();
+        expect(await db.automationRun.findUniqueOrThrow({ where: { id: next } })).toMatchObject({ errorCode: null });
+        expect(await machineOf(next)).not.toBe(lost);
+        expect(await db.managedMachine.findFirstOrThrow({ where: { enrolledMachineId: lost } })).toMatchObject({ allocation: 'confirmed-absent' });
+    } finally { await used.worker.stop(); }
+}, 120_000);
+
+it('does not take a computer for deleted when an edited Saved Secret no longer finds it', async () => {
+    const used = await createUsedComputer();
+    try {
+        await used.stop();
+        await editSecret('new key', used);
+        used.e2b.sandboxes.clear();
+        const runId = await used.admitRun();
+        await used.look();
+        expect(await used.read()).toMatchObject({ allocation: 'bound', archivedAt: null });
+        expect(await db.automationRun.findUniqueOrThrow({ where: { id: runId } })).toMatchObject({ state: 'failed', errorCode: 'resource_absent_under_current_key' });
+        expect(used.e2b.state.created).toBe(1);
     } finally { await used.worker.stop(); }
 }, 120_000);
 
