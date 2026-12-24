@@ -298,7 +298,7 @@ export async function startExecutionRunWithSelectionV1(
   const request = leaveProfileToHost ? startInput : { ...startInput,
     approvalProfileId: resolveInheritedApprovalProfileIdV1(approvalProfileId, inheritedProfile) };
   const admitted = current && !context.startedCrewRunRow
-    ? stampAgentStartSelectionV1(request, { workDepth: context.agentStartWorkDepth ?? 0 }, 'execution_run', current) : request;
+    ? stampAgentStartSelectionV1(request, { workDepth: context.agentStartWorkDepth ?? 0 }, 'execution_run', current, sessionId) : request;
   // The refusal-only baseline cannot admit other selections that previously
   // needed a full snapshot. An explicit Account default is already independent.
   if (resolved?.baseline.directParentCustody

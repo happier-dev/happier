@@ -373,6 +373,14 @@ describe('canonical Action agent-start adapter', () => {
       expect(stampAgentStartSelectionV1({ ...input, ...explicitSource }, { workDepth: 1 }, 'execution_run', context))
         .not.toHaveProperty('connectedServices');
     }
+    // Only the host of a Run in the caller's own Session can take the Session's whole selection.
+    const unnamed = { backendTarget: nativeTarget };
+    expect(stampAgentStartSelectionV1(unnamed, { workDepth: 1 }, 'execution_run', context, 'lead')).not.toHaveProperty('connectedServices');
+    for (const runSession of [null, 'other-session']) {
+      expect(stampAgentStartSelectionV1(unnamed, { workDepth: 1 }, 'execution_run', context, runSession)).toMatchObject({ connectedServices });
+    }
+    expect(stampAgentStartSelectionV1({ ...unnamed, connectedServices: null }, { workDepth: 1 }, 'execution_run', context, 'lead'))
+      .toMatchObject({ connectedServices: null });
   });
 
   it('refuses inherited direct Team custody before it becomes an explicit child binding', () => {

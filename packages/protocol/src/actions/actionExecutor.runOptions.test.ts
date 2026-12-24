@@ -684,9 +684,41 @@ it('does not turn an omitted attached Review selection into an explicit Account-
   expect(await createActionExecutor(deps).execute('review.start', {
     sessionId: 's1', scope: 'repository', reviewers: [{ kind: 'engine', engineId: START_TARGET_KEY }], instructions: 'Review',
   }, { ...RUN_DISPATCHER_CALLER, actionCaller: context.caller, agentStartContext: context })).toMatchObject({ ok: true });
-  expect(received).toMatchObject([{ connectedServices }]);
+  expect(received).toHaveLength(1);
+  expect(received[0]).not.toHaveProperty('connectedServices');
   expect(received[0]).not.toHaveProperty('childSelection');
 });
+
+it.each(['execution.run.start', 'review.start', 'subagents.delegate.start'] as const)(
+  'leaves the model, Provider and sign-ins of its own Session to the Run host through %s', async actionId => {
+    const connectedServices = { v: 2 as const, bindingsByServiceId: {
+      'happier.agent.codex/openai-codex': { source: 'connected' as const, selection: 'profile' as const, profileId: 'session-account' },
+    } };
+    const provider = { agentTargetKey: START_TARGET_KEY, providerConnectionId: 'pc_session', modelId: 'provider-model' };
+    const context = { ...START_CONTEXT, baseline: { ...START_CONTEXT.baseline, configuration: {
+      agentTarget: parseBackendTargetKeyV2(START_TARGET_KEY), connectedServices, modelSelection: { v: 1 as const, updatedAt: 1, ref: provider },
+    } } };
+    const received: ReturnType<typeof ExecutionRunStartRequestSchema.parse>[] = [];
+    const deps = createDeps({ resolveAgentStartContext: async () => context,
+      reviewEnginesList: async () => ({ items: [{ targetKey: START_TARGET_KEY, label: 'Codex' }] }),
+      executionRunStart: async (_id, input) => {
+        received.push(ExecutionRunStartRequestSchema.parse(input));
+        return { runId: 'run_1', callId: 'call_1', sidechainId: 'call_1' };
+      } });
+    const start = async (selection: Readonly<Record<string, unknown>>, caller: Readonly<Record<string, unknown>> = {}) => await createActionExecutor(deps).execute(actionId,
+      actionId === 'execution.run.start' ? { ...RUN_START_BASE, ...selection } : { sessionId: 's1', instructions: 'Do the work', ...selection,
+        ...(actionId === 'review.start' ? { scope: 'repository', reviewers: [{ kind: 'engine', engineId: START_TARGET_KEY }] } : { backendTargetKeys: [START_TARGET_KEY] }) },
+      { ...RUN_DISPATCHER_CALLER, actionCaller: context.caller, agentStartContext: context, ...caller });
+    // Sign-ins on their own would read as another choice at the host and lose the Session's Provider.
+    expect(await start({})).toMatchObject({ ok: true });
+    expect(received[0]).not.toHaveProperty('connectedServices');
+    expect(await start({ connectedServices: 'native' })).toMatchObject({ ok: true });
+    expect(received[1]).toMatchObject({ connectedServices: null });
+    // A caller limited to named models still can't leave the model open.
+    expect(JSON.stringify(await start({}, { callerInputConstraints: { models: [], permissionModes: null } }))).toContain('model_not_granted');
+    expect(received).toHaveLength(2);
+  },
+);
 
 it.each([undefined, 'agentDefault'] as const)('preserves authored choice for a detached engine-only Review (%s)', async childSelection => {
   const received: ReturnType<typeof ExecutionRunStartRequestSchema.parse>[] = [];

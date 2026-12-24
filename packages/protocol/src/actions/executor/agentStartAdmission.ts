@@ -1074,7 +1074,7 @@ export function isCallerEngineV1(engine: RoleEngineV1, baseline: AgentStartConte
 }
 export function stampAgentStartSelectionV1(input: Readonly<Record<string, unknown>>, stamped: Extract<ReturnType<typeof admitAgentStartV1>, {
     ok: true;
-}>['stamped'], kind: 'spawn_new' | 'execution_run', context: AgentStartContextV1): Record<string, unknown> {
+}>['stamped'], kind: 'spawn_new' | 'execution_run', context: AgentStartContextV1, runSessionId?: string | null): Record<string, unknown> {
     const baseline = context.caller.kind === 'session' ? context.baseline : { machineId: context.baseline.machineId, directory: context.baseline.directory };
     const roleSelection = stamped.roleId && stamped.engine
         ? projectAgentStartSelectionV1(input, { ...stamped, engine: stamped.engine }, kind, baseline)
@@ -1100,9 +1100,12 @@ export function stampAgentStartSelectionV1(input: Readonly<Record<string, unknow
             teamCredentialModel: selected.teamCredentialModel, childSelection: selected.childSelection,
         }, crewStart || machineId !== undefined && machineId !== baseline.machineId ? undefined
             : baseline.directParentCustody ? { directParentCustody: true } : baseline.configuration);
+        // The host of a Run in the caller's own Session takes model, Provider and sign-ins from it together.
+        const hostInherits = kind === 'execution_run' && context.caller.kind === 'session' && runSessionId === context.caller.sessionId
+            && selected.modelId === undefined && selected.modelSelection === undefined && selected.connectedServices === undefined;
         return { ...selected,
             ...(inherited.profileId !== undefined ? { [profileField]: inherited.profileId } : {}),
-            ...(inherited.connectedServices !== undefined ? { connectedServices: projectStartConnectedServicesV1(inherited.connectedServices, kind) } : {}),
+            ...(inherited.connectedServices !== undefined && !hostInherits ? { connectedServices: projectStartConnectedServicesV1(inherited.connectedServices, kind) } : {}),
         };
     } catch (error) {
         if (error instanceof AgentStartBaselineSelectionErrorV1 && target) {
