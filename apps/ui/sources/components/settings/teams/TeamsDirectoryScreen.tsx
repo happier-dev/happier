@@ -29,6 +29,7 @@ import {
 } from './collection/teamsCollection';
 import { useTeamsCollection, type TeamsCollection } from './collection/useTeamsCollection';
 import { teamsCreateEligibilityFailureText, teamsCreateRefusalText } from './collection/teamsCreateGuidanceText';
+import { homeAdministrationOverviewPath } from '@/components/settings/home/governance/homeAdministrationRoutes';
 import { homeTeamCreationPolicyHref } from '@/components/settings/home/governance/homeTeamsPolicySettings';
 import { useHappierCollectionIndexView } from '@happier-dev/plugin-ui/presentation';
 
@@ -146,7 +147,11 @@ const TeamsEmptyState = React.memo(function TeamsEmptyState(props: Readonly<{
                 disabled: !collection.canCreateTeam,
                 testID: 'teams-directory-empty-create',
             } : undefined}
-            secondaryAction={openCreationPolicyServerId ? {
+            secondaryAction={refusal?.kind === 'unowned' ? {
+                label: t('homeGovernance.claim.codeTitle'),
+                onPress: () => router.push(homeAdministrationOverviewPath(refusal.serverId) as never),
+                testID: 'teams-directory-claim-home',
+            } : openCreationPolicyServerId ? {
                 label: t('teams.directory.letEveryoneCreate'),
                 onPress: () => router.push(homeTeamCreationPolicyHref(openCreationPolicyServerId) as never),
                 testID: 'teams-directory-open-creation-policy',

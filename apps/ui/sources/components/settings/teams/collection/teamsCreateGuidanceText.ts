@@ -59,6 +59,8 @@ export function teamsCreateRefusalText(refusal: TeamsCreateRefusal): string {
             names: administratorList(refusal.administratorNames),
           })
         : t('teams.directory.createAdministeredUnnamed');
+    case 'unowned':
+      return t('homeGovernance.claim.emptyTitle');
     case 'off':
       return t('teams.directory.createOff');
     case 'denied':

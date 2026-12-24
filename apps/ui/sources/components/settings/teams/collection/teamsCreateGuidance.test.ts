@@ -31,6 +31,19 @@ describe('resolveTeamsCreateGuidance', () => {
         });
     });
 
+    it('says the Home has no owner yet, instead of sending the person to nobody', () => {
+        const fresh = { teamCreationPolicy: 'managed_only', administratorNames: [] } as const;
+        expect(resolveTeamsCreateGuidance({
+            homesInView: 1,
+            answers: [answer('a', { ...fresh, homeAdministration: true })],
+        }).refusal).toEqual({ kind: 'unowned', serverId: 'a' });
+        // An owner without a display name is still an owner.
+        expect(resolveTeamsCreateGuidance({
+            homesInView: 1,
+            answers: [answer('a', { ...fresh, homeAdministration: false })],
+        }).refusal).toEqual({ kind: 'administered', administratorNames: [] });
+    });
+
     it('says creation is off, without anyone to ask, when the one Home in view disabled it', () => {
         expect(resolveTeamsCreateGuidance({
             homesInView: 1,

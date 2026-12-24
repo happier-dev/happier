@@ -11,12 +11,14 @@ export type TeamsCreateAnswer = Readonly<{
  * Why nobody in view can create a Team from here, and who can.
  *
  * - `administered`: the one Home in view has its administrators create Teams; they are named.
+ * - `unowned`: the one Home in view has no owner yet, so there is nobody to ask; the viewer may claim it.
  * - `off`: the one Home in view turned Team creation off.
  * - `denied`: the Homes that refuse, named, when the Home predates the policy class or several
  *   Homes are in view.
  */
 export type TeamsCreateRefusal =
     | Readonly<{ kind: 'administered'; administratorNames: readonly string[] }>
+    | Readonly<{ kind: 'unowned'; serverId: string }>
     | Readonly<{ kind: 'off' }>
     | Readonly<{ kind: 'denied'; homeNames: readonly string[] }>;
 
@@ -49,6 +51,10 @@ export function resolveTeamsCreateGuidance(input: Readonly<{
 
     const only = input.homesInView === 1 && input.answers.length === 1 ? input.answers[0]! : null;
     if (only?.eligibility.teamCreationPolicy === 'managed_only') {
+        // The Home answers its administration to somebody who doesn't administer it only while it has no owner.
+        if (only.eligibility.homeAdministration === true && only.eligibility.administratorNames?.length === 0) {
+            return { refusal: { kind: 'unowned', serverId: only.serverId }, openCreationPolicyServerId };
+        }
         return {
             refusal: { kind: 'administered', administratorNames: only.eligibility.administratorNames ?? [] },
             openCreationPolicyServerId,
