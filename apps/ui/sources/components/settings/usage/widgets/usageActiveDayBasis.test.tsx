@@ -136,16 +136,19 @@ it('uses one word for the days Rhythm counts: its streak and its calendar', asyn
 
 it('keeps the Agent time place while its read runs, and gives it up only when the read ends without one', async () => {
   const sessionQuery = normalizeUsageQuery({ ...query, includeSessionEvidence: true });
-  const sliceFor = (pending: boolean) => resolveUsagePageAggregation({ queries: [sessionQuery],
-    accounting: [{ query: sessionQuery, status: 'available', value: accounting }],
+  const sliceFor = (pending: boolean, value: UsageAnalyticsQueryResponse = { ...accounting, messageStats: { sessionCount: 1, messageCount: 2 } }) => resolveUsagePageAggregation({ queries: [sessionQuery],
+    accounting: [{ query: sessionQuery, status: 'available', value }],
     howYouWorkProgress: new Map([[getUsageQueryKey(sessionQuery), { pending }]]),
     ...(pending ? {} : { howYouWork: [{ query: sessionQuery, asOfMs: startMs + 7 * day, detail: { status: 'partial' as const, facts: [] } }] }),
   }, bundledUsageModelPriceCatalog).results[0]!;
-  const body = (pending: boolean) => <UsagePeriodSummaryWidget {...props} query={sessionQuery} slice={sliceFor(pending)} id="usage_period_summary" />;
+  const body = (pending: boolean, value?: UsageAnalyticsQueryResponse) => <UsagePeriodSummaryWidget {...props} query={sessionQuery} slice={sliceFor(pending, value)} id="usage_period_summary" />;
   const screen = await renderScreen(body(true));
   const agent = () => screen.findByType(UsagePeriodSummaryBody).props.stats.find((stat: { id: string }) => stat.id === 'agent');
   expect(agent()).toMatchObject({ label: t('usage.board.page.agentTime'), pending: true });
   await screen.update(body(false));
+  expect(agent()).toBeUndefined();
+  // Usage that ran outside Happier has no turns to time, so no place opens for it to close again.
+  await screen.update(body(true, { ...accounting, messageStats: { sessionCount: 0, messageCount: 0 } }));
   expect(agent()).toBeUndefined();
   await screen.unmount();
 });

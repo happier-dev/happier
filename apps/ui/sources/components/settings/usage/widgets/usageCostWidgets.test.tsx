@@ -1225,13 +1225,13 @@ describe('one selected money basis across Usage bodies', () => {
     const statLabels = () => screen.findAllByType(HappierDataMetric)
       .filter(metric => metric.props.size === 'stat').map(metric => metric.props.label);
     // A Cost-mode hero is the cost, so the first column is the tokens (R135 N2); merged work this fixture never read
-    // and an Agent time without complete intervals take no slot. Before its read has answered, Agent time keeps its place.
-    for (const [batch, expected] of [[cold, 'reading'], [partial, null], [complete, formatUsageDurationCompact(3_600_000)], [completeIntervals, formatUsageDurationCompact(3_600_000)], [measuredZero, formatUsageDurationCompact(0)], [pending, formatUsageDurationCompact(3_600_000)], [partial, null], [refused, null]] as const) {
+    // and an Agent time without complete intervals take no slot.
+    for (const [batch, expected] of [[cold, null], [partial, null], [complete, formatUsageDurationCompact(3_600_000)], [completeIntervals, formatUsageDurationCompact(3_600_000)], [measuredZero, formatUsageDurationCompact(0)], [pending, formatUsageDurationCompact(3_600_000)], [partial, null], [refused, null]] as const) {
       await screen.update(<UsagePeriodSummaryWidget {...props} query={query}
         slice={batch.results[0]!} id="usage_period_summary" testID="summary" />);
       expect(statLabels()).toEqual(expected === null ? [t('usage.tokens')] : [t('usage.tokens'), t('usage.board.page.agentTime')]);
-      const agentTime = screen.findAllByType(HappierDataMetric).find(metric => metric.props.label === t('usage.board.page.agentTime'))?.props;
-      expect(agentTime?.pending ? 'reading' : agentTime?.value ?? null).toBe(expected);
+      expect(screen.findAllByType(HappierDataMetric).find(metric => metric.props.label === t('usage.board.page.agentTime'))?.props.value)
+        .toBe(expected ?? undefined);
       expect(screen.getTextContent()).not.toContain(t('usage.board.page.notMeasuredYet'));
     }
   });

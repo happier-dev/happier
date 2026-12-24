@@ -59,9 +59,9 @@ export function UsagePeriodSummaryWidget(props: UsageBodyProps) {
   const intervals = measuredIntervals?.coverage === 'complete_for_supplied_facts' ? measuredIntervals : null;
   const agentTime = intervals ? formatUsageDurationCompact(intervals.agentTimeMs) : null;
   // Until the Session activity it comes from has answered, Agent time keeps its place in the row; it leaves it only when
-  // that read ends without one.
+  // that read ends without one. Usage that ran outside Happier has no turns to time, so it opens no place.
   const activityRead = props.slice.sources.find(source => source.source === 'how_you_work')?.status;
-  const agentTimeReading = agentTime === null && props.slice.pending
+  const agentTimeReading = agentTime === null && props.slice.pending && (view?.hero.sessions ?? 0) > 0
     && (activityRead === undefined || activityRead === 'pending' || activityRead === 'not_loaded');
   const elapsedTime = intervals ? formatUsageDurationCompact(intervals.elapsedBusyMs) : null;
   const elapsedCaption = elapsedTime === null || elapsedTime === agentTime ? undefined : t('usage.board.page.elapsedTime', { time: elapsedTime });
