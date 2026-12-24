@@ -29,7 +29,7 @@ export async function resolveDeploymentPreviewWorkflowSourceForHost(input: Pick<
     contributes: ResolvedContributionRegistry; signal?: AbortSignal;
 }>) {
     const context: ActionExecutorContext = { surface: 'cli', authority: 'account_automation',
-        actionCaller: { kind: 'host' }, ...(input.signal ? { signal: input.signal } : {}) };
+        actionCaller: { kind: 'host' }, accountMadeRunContentOnly: true, ...(input.signal ? { signal: input.signal } : {}) };
     const artifacts = createCredentialedAccountArtifactStore(input.credentials);
     const open = (artifactId: string) => runWithServerHttpBaseUrl(input.serverHttpBaseUrl, () => artifacts.read(artifactId,
         { prepareRecipients: false, includeSharedAudience: false, ...(input.signal ? { signal: input.signal } : {}) }));

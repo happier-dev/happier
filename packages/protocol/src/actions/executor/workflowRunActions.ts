@@ -1154,12 +1154,13 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     signal?: AbortSignal,
     publisherMachineId?: string,
     suppliedSnapshot?: ReturnType<typeof parseSnapshot>,
-    options?: Readonly<{ includeUsage?: boolean; projectionOnly?: true }>,
+    options?: Readonly<{ includeUsage?: boolean; projectionOnly?: true; accountMadeOnly?: true }>,
   ) => {
     const snapshot = suppliedSnapshot ?? await getSnapshot(runId, signal, publisherMachineId, options);
     const accountId = snapshot.keyCensus.ownerAccountId;
     const resolveCallerEncryption = options?.projectionOnly ? readEncryption : encryption;
-    const resolved = await resolveWorkflowRunDataKeyV1({ encryption: await resolveCallerEncryption(signal), census: snapshot.keyCensus });
+    const resolved = await resolveWorkflowRunDataKeyV1({ encryption: await resolveCallerEncryption(signal), census: snapshot.keyCensus,
+      ...(options?.accountMadeOnly ? { accountMadeOnly: true } : {}) });
     if (resolved.kind !== 'available') throw workflowError(resolved.reason);
     const enc = resolved.encryption;
     const envelope = parseWorkflowStoredContentEnvelopeV1(snapshot.acceptedEnvelope);
@@ -4212,7 +4213,8 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         args.context.signal,
         undefined,
         undefined,
-        { projectionOnly: true, includeUsage: wantsUsage },
+        { projectionOnly: true, includeUsage: wantsUsage,
+          ...(args.context.accountMadeRunContentOnly ? { accountMadeOnly: true } : {}) },
       );
       assertRunResourceRestriction(args.context, { machineId: accepted.machineId, project: accepted.workspaceTarget?.project }, deps.normalizeAbsolutePath);
       await prepareRunRecipients(args.input.runId, enc, snapshot.keyCensus, args.context.signal);
@@ -4439,7 +4441,8 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         ...(automaticRun.errorCode === undefined ? {} : { errorCode: automaticRun.errorCode }) };
       if (typeof raw.resultEnvelope !== 'string') return automaticObservation ?? WorkflowActionOutputSchemasV1[args.actionId].parse(base);
       const census = WorkflowRunRecipientCensusResponseV1Schema.parse(raw.keyCensus);
-      const resolved = await resolveWorkflowRunDataKeyV1({ encryption: await encryption(args.context.signal), census });
+      const resolved = await resolveWorkflowRunDataKeyV1({ encryption: await encryption(args.context.signal), census,
+        ...(args.context.accountMadeRunContentOnly ? { accountMadeOnly: true } : {}) });
       if (resolved.kind !== 'available') throw workflowError(resolved.reason);
       await prepareRunRecipients(args.input.runId, resolved.encryption, census, args.context.signal);
       const envelope = parseWorkflowStoredContentEnvelopeV1(raw.resultEnvelope);
@@ -4473,7 +4476,8 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         if (result.invocations.length === 0) return { ...result, invocationDetails: [] };
         const census = WorkflowRunRecipientCensusResponseV1Schema.parse(page.keyCensus);
         if (census.runId !== input.runId) throw workflowError('content_unavailable');
-        const resolved = await resolveWorkflowRunDataKeyV1({ encryption: await readEncryption(args.context.signal), census });
+        const resolved = await resolveWorkflowRunDataKeyV1({ encryption: await readEncryption(args.context.signal), census,
+          ...(args.context.accountMadeRunContentOnly ? { accountMadeOnly: true } : {}) });
         if (resolved.kind !== 'available') throw workflowError(resolved.reason);
         await prepareRunRecipients(input.runId, resolved.encryption, census, args.context.signal);
         const envelopes = record(page.progressEnvelopesByInvocationId);
@@ -4507,7 +4511,8 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         args.context.signal ? { signal: args.context.signal } : {},
       );
       void rawInvocationPromise.catch(() => undefined);
-      const acceptedRun = await openAccepted(args.input.runId, args.context.signal);
+      const acceptedRun = await openAccepted(args.input.runId, args.context.signal, undefined, undefined,
+        args.context.accountMadeRunContentOnly ? { accountMadeOnly: true } : undefined);
       if (target !== undefined) {
         assertRunResourceRestriction(
           args.context,

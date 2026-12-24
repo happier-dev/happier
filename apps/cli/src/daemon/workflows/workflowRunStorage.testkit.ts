@@ -628,7 +628,7 @@ export function createWorkflowRunStorageTestkit(params: Readonly<{
         }
         if (isTerminalAutomationRunStateV3(state)) {
           return { ...(conditions.includes('terminal') ? { observation: 'terminal', matchedCondition: 'terminal' }
-            : { observation: 'not_matched_terminal' }), run: summary(), ...(resultEnvelope ? { resultEnvelope } : {}) };
+            : { observation: 'not_matched_terminal' }), run: summary(), ...(resultEnvelope ? { resultEnvelope, keyCensus } : {}) };
         }
         if (state === 'paused' && conditions.includes('paused')) return { observation: 'paused', matchedCondition: 'paused', run: summary() };
         if (operation.afterRevision !== undefined && revision !== operation.afterRevision) {

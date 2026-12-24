@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import * as privacyKit from "privacy-kit";
 import { parseEncryptedDataKeyEnvelopeV1, readEncryptedDataKeyEnvelopeV1Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
-import { ENCRYPTED_DATA_KEY_LEGACY_TAG, ENCRYPTED_DATA_KEY_OTHER_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
+import { ENCRYPTED_DATA_KEY_LEGACY_TAG, ENCRYPTED_DATA_KEY_OTHER_TAG, ENCRYPTED_DATA_KEY_SELF_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { AutomationAccountCurrentnessWitnessV1Schema, projectAutomationAccountCurrentnessWitnessV1, type AutomationAccountCurrentnessWitnessV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
 import { resolveWorkflowRunVisibleTeamV1, type WorkflowRunConsentForV1 } from '@happier-dev/protocol/workflows';
 import { ArtifactCoarseKindV1Schema, getArtifactTeamResourceStoredKindsV1, WORKFLOW_DEFINITION_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
@@ -568,7 +568,7 @@ function projectKeys(input: RunKeyProjectionInput, access: WorkflowRunAccess,
         let encryptedDataKey: string | null = null;
         if (!plain && envelope) {
             const tag = readEncryptedDataKeyEnvelopeV1Tag(envelope.encryptedDataKey);
-            const readerFingerprint = tag === ENCRYPTED_DATA_KEY_OTHER_TAG ? signed?.recipient.bindingFingerprint : predecessorFingerprint;
+            const readerFingerprint = tag === ENCRYPTED_DATA_KEY_OTHER_TAG || tag === ENCRYPTED_DATA_KEY_SELF_TAG ? signed?.recipient.bindingFingerprint : predecessorFingerprint;
             const fingerprintMatches = readerFingerprint === envelope.recipientContentPublicKeyFingerprint;
             if (recipientAccount.id === access.ownerAccountId) {
                 ownerKeyComputed = true;
@@ -576,7 +576,7 @@ function projectKeys(input: RunKeyProjectionInput, access: WorkflowRunAccess,
                     const encoded = privacyKit.encodeBase64(new Uint8Array(envelope.encryptedDataKey));
                     ownerKey = encoded;
                     // The owner protects old wraps with its recovery material and new wraps with the admitted X-Wing key.
-                    if (fingerprintMatches || tag === ENCRYPTED_DATA_KEY_OTHER_TAG) encryptedDataKey = encoded;
+                    if (fingerprintMatches || tag === ENCRYPTED_DATA_KEY_OTHER_TAG || tag === ENCRYPTED_DATA_KEY_SELF_TAG) encryptedDataKey = encoded;
                 }
             } else if (fingerprintMatches && tag !== null) {
                 encryptedDataKey = privacyKit.encodeBase64(new Uint8Array(envelope.encryptedDataKey));
@@ -1052,11 +1052,13 @@ export async function readWorkflowRunRecipientCensusInTx(tx: Tx, input: Workflow
     return census;
 }
 
-function validateEnvelopeInputs(envelopes: readonly WorkflowRunRecipientKeyEnvelopeV1[]): void {
+/** Only the Run's owner may bring a key sealed with their own secret, and only where the owner's copy is written. */
+function validateEnvelopeInputs(envelopes: readonly WorkflowRunRecipientKeyEnvelopeV1[], selfRecipientAccountId?: string): void {
     if (new Set(envelopes.map(envelope => envelope.recipientAccountId)).size !== envelopes.length) throw new WorkflowRunAccessError("invalid_input");
     for (const envelope of envelopes) {
         const tag = readEncryptedDataKeyEnvelopeV1Tag(privacyKit.decodeBase64(envelope.encryptedDataKey));
-        if (tag === ENCRYPTED_DATA_KEY_LEGACY_TAG || (tag === ENCRYPTED_DATA_KEY_OTHER_TAG)) continue;
+        if (tag === ENCRYPTED_DATA_KEY_LEGACY_TAG || tag === ENCRYPTED_DATA_KEY_OTHER_TAG
+            || tag === ENCRYPTED_DATA_KEY_SELF_TAG && envelope.recipientAccountId === selfRecipientAccountId) continue;
         throw new WorkflowRunAccessError("invalid_input");
     }
 }
@@ -1092,9 +1094,10 @@ async function applyPreparedEnvelopesInTx(tx: Tx, input: Readonly<{
                 ownerAccountId: ownerId,
                 ownerContentPublicKeyFingerprint: ownerTargetFingerprint,
                 targetRecipient: targetAccountRecipient,
+                acceptsSelf: true,
                 envelopes: [normalized],
             })
-            : readResourceRecipientEnvelopeRejectionV1({ envelopes: [normalized], recipientsById });
+            : readResourceRecipientEnvelopeRejectionV1({ envelopes: [normalized], recipientsById, selfRecipientAccountId: ownerId });
         if (!audience.has(normalized.accountId) || rejection) {
             skippedRecipientAccountIds.push(normalized.accountId);
             continue;
@@ -1129,7 +1132,7 @@ export async function storeWorkflowRunInitialKeyEnvelopesInTx(tx: Tx, input: Rea
     actorAccountId: string; runId: string; sourceArtifactId: string | null; visibleTeamId: string | null;
     encryptionMode: "plain" | "e2ee"; recipientKeyEnvelopes: readonly WorkflowRunRecipientKeyEnvelopeV1[];
 }>): Promise<void> {
-    validateEnvelopeInputs(input.recipientKeyEnvelopes);
+    validateEnvelopeInputs(input.recipientKeyEnvelopes, input.actorAccountId);
     if (input.encryptionMode === "plain") {
         if (input.recipientKeyEnvelopes.length > 0) throw new WorkflowRunAccessError("data_key_not_required");
         return;
@@ -1173,7 +1176,7 @@ export async function replaceWorkflowRunKeyEnvelopesInTx(tx: Tx, input: Readonly
     ownerContentPublicKeyFingerprint?: string;
     targetAccountRecipient?: VerifiedOtherResourceRecipientV1;
 }>): Promise<void> {
-    validateEnvelopeInputs(input.recipientKeyEnvelopes);
+    validateEnvelopeInputs(input.recipientKeyEnvelopes, input.actorAccountId);
     const row = await readRunFactsInTx(tx, input.runId);
     const account = await tx.account.findUnique({ where: { id: input.actorAccountId }, select: { encryptionMode: true } });
     if (!row || !account || row.accountId !== input.actorAccountId) throw new WorkflowRunAccessError("currentness_conflict");

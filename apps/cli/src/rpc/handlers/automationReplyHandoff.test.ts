@@ -14,7 +14,13 @@ import {
   sealAutomationRunResultStoredEnvelopeV1,
   type AccountEncryptionCurrentnessResponse,
   type AccountScopedCryptoMaterialSnapshotV1,
+  prepareWorkflowRunDataKeyV1,
+  sealWorkflowFinalResultStoredEnvelopeV1,
+  type WorkflowRunRecipientCensusResponseV1,
 } from '@happier-dev/protocol';
+import { randomBytes } from 'node:crypto';
+import { deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 
 import type { RpcHandler, RpcHandlerRegistrar } from '@/api/rpc/types';
 import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
@@ -272,6 +278,7 @@ function createRegistration(overrides?: Readonly<{
   executeContributedAction?: AutomationReplyHandoffActionExecutor;
   currentnessSequence?: readonly AccountEncryptionCurrentnessResponse[];
   materialSequence?: readonly (AccountScopedCryptoMaterialSnapshotV1 | null)[];
+  workflowRunCensus?: WorkflowRunRecipientCensusResponseV1;
 }>) {
   const { handlers, registrar } = createRegistrar();
   const registry = createRuntimeRegistry(() => overrides?.materializationId === undefined
@@ -296,7 +303,7 @@ function createRegistration(overrides?: Readonly<{
   );
   registerAutomationReplyHandoffRpcHandler(registrar, {
     machineId: overrides?.machineId ?? 'machine-1',
-    workflowRunStorage: { execute: async () => { throw new Error('Ordinary Automation handoffs must not read Workflow storage'); } },
+    workflowRunStorage: { execute: async () => { if (overrides?.workflowRunCensus) return overrides.workflowRunCensus; throw new Error('Ordinary Automation handoffs must not read Workflow storage'); } },
     resolveAccountId: async () => overrides?.accountId === undefined ? 'account-1' : overrides.accountId,
     resolveInstallationId: () => overrides?.installationId === undefined ? 'installation-1' : overrides.installationId,
     resolveAccountEncryptionCurrentness,
@@ -822,6 +829,38 @@ describe('registerAutomationReplyHandoffRpcHandler', () => {
       'settlement',
     ]);
     expect(executeContributedAction).toHaveBeenCalledOnce();
+  });
+
+  it.each(['account', 'home'] as const)('replies with a Workflow result only under a Run key the Account made (made by %s)', async madeBy => {
+    const contentRoot = randomBytes(32);
+    const publicKey = await deriveAccountXWingDraft11PublicKey(contentRoot);
+    const recipient = { recipientAccountId: 'account-1', publicKey, bindingFingerprint: computeContentPublicKeyFingerprint(publicKey) };
+    const snapshot = createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
+      material: { type: 'legacy', secret: randomBytes(32), contentRoot } });
+    const currentness = e2eeCurrentness(snapshot, 8);
+    // Home knows only the Account's public key.
+    const key = await prepareWorkflowRunDataKeyV1({ accountId: 'account-1', randomBytes, targetAccountRecipient: recipient,
+      ...(madeBy === 'account' ? { targetContentRoot: contentRoot } : {}) });
+    const encryptedDataKey = key.recipientKeyEnvelopes[0]!.encryptedDataKey;
+    const { handler, executeContributedAction } = createRegistration({
+      currentnessSequence: [currentness], materialSequence: [snapshot],
+      workflowRunCensus: { runId: correspondence.runId, ownerAccountId: 'account-1', access: 'owner', visibleTeamId: null, encryptionMode: 'e2ee',
+        ownerAccountCurrentness: { mode: 'e2ee', version: 8, contentKeyFingerprint: currentness.contentKeyFingerprint! },
+        dataEncryptionKey: encryptedDataKey, callerDataEncryptionKey: encryptedDataKey, recipients: [] },
+    });
+    const encrypted = createEncryptedRequest(snapshot);
+    const response = await handler({ ...encrypted, handoff: { ...encrypted.handoff, recipeKind: 'workflow-v2',
+      resultEnvelope: sealWorkflowFinalResultStoredEnvelopeV1({ ...key.runCrypto, randomBytes,
+        binding: { v: 1, purpose: 'final_result', accountId: 'account-1', runId: correspondence.runId },
+        finalResult: { kind: 'happier.workflow-final-result.v1', result: { kind: 'text', value: 'Completed.' },
+          producerInvocation: { recordId: 'producer' } } }) } });
+    if (madeBy === 'account') {
+      expect(response).toMatchObject({ kind: 'settled', settlement: { kind: 'accepted' } });
+      expect(executeContributedAction).toHaveBeenCalledOnce();
+    } else {
+      expect(response).toMatchObject({ kind: 'settled', settlement: { kind: 'blocked' } });
+      expect(executeContributedAction).not.toHaveBeenCalled();
+    }
   });
 
   it('returns retry if Account currentness changes after the Action effect', async () => {

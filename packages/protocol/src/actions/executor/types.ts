@@ -703,6 +703,8 @@ export type ActionExecutorContext = Readonly<{
   machineSetupAppBlockIds?: readonly string[];
   /** Per-selection native launch projection decided by Agent admission; never Action/RPC input. */
   reviewReviewerLaunchInputs?: Readonly<Record<number, Readonly<Record<string, unknown>> & Readonly<{ intent?: import('../../execution/runs/runPrimitives.js').ExecutionRunIntent }>>>;
+  /** Host-local: automatic work reads a Run it then acts on only under a key the Account made. Never Action/RPC input. */
+  accountMadeRunContentOnly?: true;
   /** Opened requester registry-read operand; never part of public Action input. */
   registryThemeContent?: import('../externalActionApi.js').ExternalActionRequestEnvelopeV1['registryThemeContent'];
   /** Host-private admission shared by direct dispatch, prepared invocation and approved continuation. */

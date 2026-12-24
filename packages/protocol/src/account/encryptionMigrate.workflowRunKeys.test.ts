@@ -82,11 +82,12 @@ describe('active Account transition Workflow participant', () => {
     const target = { kind: 'available' as const, witness: { mode: 'e2ee' as const, version: 2,
       contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(material.contentPublicKeyFingerprint) }, material };
     const encrypted = await convertWorkflowRunAccountEncryptionV1({ accountId, run, sourceEncryption: plain, homeId,
-      targetAccountRecipient: projectVerifiedOtherResourceRecipientV1(targetBinding), randomBytes });
+      targetAccountRecipient: projectVerifiedOtherResourceRecipientV1(targetBinding), targetContentRoot: material.material.contentRoot, randomBytes });
     const envelope = encrypted.workflow.recipientKeyEnvelopes[0].encryptedDataKey;
     const census = { ...run.workflow!.keyCensus, encryptionMode: 'e2ee' as const, ownerAccountCurrentness: target.witness,
       dataEncryptionKey: envelope, callerDataEncryptionKey: envelope };
-    const resolved = await resolveWorkflowRunDataKeyV1({ encryption: target, census });
+    // The computer can go on with a Run that was waiting when the Account was encrypted.
+    const resolved = await resolveWorkflowRunDataKeyV1({ encryption: target, census, accountMadeOnly: true });
     if (resolved.kind !== 'available') throw new Error('target_key_unavailable');
     const crypto = resolved.encryption.runCrypto;
     expect(openWorkflowAcceptedSnapshotStoredEnvelopeV1({ ...crypto, binding: { ...binding, purpose: 'accepted_snapshot' },

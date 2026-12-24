@@ -579,11 +579,13 @@ describe('Workflow preview data creation capture composition', () => {
             const workflowReads = createWorkflowRunActionOwner({ storage: stored, resolveAccountId: async () => accountId,
                 definitions: { get: async () => { throw new Error('No saved Workflow definition is read'); } },
                 resolveEncryption: async () => ({ kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } }) });
+            const closeReadsNeedAccountMadeRun: unknown[] = [];
             const { executor: closeExecutor } = createCliActionExecutorHarness(fixtureHost,
                 { ...createUnavailableActionTransportDeps(), deploymentAction: native.deploymentAction,
                 resolveEnvironmentApprovalScope: native.resolveEnvironmentApprovalScope,
                 workflowAction: async request => {
                     if (request.actionId !== 'workflow.run.invocations.list') throw new Error('Close reads only captured invocations');
+                    closeReadsNeedAccountMadeRun.push(request.context.accountMadeRunContentOnly);
                     return workflowReads.execute({ actionId: request.actionId,
                         input: WorkflowActionInputSchemasV1[request.actionId].parse(request.input), context: request.context });
                 } });
@@ -593,6 +595,8 @@ describe('Workflow preview data creation capture composition', () => {
                 sourceEnrollment, readCurrentPullRequest: async ({ event }) => event,
                 contributes: mounted.registry.contributes });
             if (closed.kind !== 'available') throw new Error(closed.reason);
+            // Nobody presses anything when a pull request closes.
+            expect(closeReadsNeedAccountMadeRun).toEqual([true]);
             const captureIndex = progress.findIndex(row => row.invocationPath.blockId === 'preview-data-0');
             const captureInvocationId = stored.rows()[captureIndex]!.index.id;
             expect(closed.definition.blocks).toMatchObject([

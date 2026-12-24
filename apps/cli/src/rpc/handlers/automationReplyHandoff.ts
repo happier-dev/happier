@@ -246,7 +246,7 @@ export function registerAutomationReplyHandoffRpcHandler(
         const resultContent = recipeKind === 'workflow-v2'
             ? await (async () => {
                 if (!workflowCensus) return { kind: 'unavailable' as const, causeCode: 'targetUnavailable' as const };
-                const resolved = await resolveWorkflowRunDataKeyV1({ encryption: encryptionAtOpen, census: workflowCensus });
+                const resolved = await resolveWorkflowRunDataKeyV1({ encryption: encryptionAtOpen, census: workflowCensus, accountMadeOnly: true });
                 if (resolved.kind !== 'available') return { kind: 'unavailable' as const, causeCode: resolved.reason };
                 const opened = openWorkflowFinalResultStoredEnvelopeV1({
                     ...resolved.encryption.runCrypto,

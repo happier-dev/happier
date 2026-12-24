@@ -686,6 +686,7 @@ describe.each(['plain', 'e2ee'] as const)('frozen result recovery (%s)', (mode) 
     acceptedAvailable?: boolean;
     observationAvailable?: boolean;
     initialReason?: WorkflowProgressEnvelopeV1['reason'];
+    keyFromHome?: boolean;
   }> = {}) {
     const secret = new Uint8Array(32).fill(7);
     const material = mode === 'e2ee' ? createAccountScopedCryptoMaterialSnapshotV1({
@@ -698,7 +699,10 @@ describe.each(['plain', 'e2ee'] as const)('frozen result recovery (%s)', (mode) 
     const census = encryption.witness.mode === 'e2ee' ? await createEncryptedWorkflowRunKeyCensusFixture({
       accountId, runId, witness: encryption.witness, recoverySecret: secret, randomBytes,
     }) : undefined;
-    const prepared = await prepareWorkflowRunDataKeyV1({ accountId, encryption, census, randomBytes });
+    const recipient = options.keyFromHome && census?.ownerWriteRecipient?.kind === 'other' ? census.ownerWriteRecipient : undefined;
+    const prepared = await prepareWorkflowRunDataKeyV1(recipient ? { accountId, randomBytes, targetAccountRecipient: { recipientAccountId: accountId,
+      publicKey: new Uint8Array(Buffer.from(recipient.publicKey, 'base64')), bindingFingerprint: recipient.bindingFingerprint } }
+      : { accountId, encryption, census, randomBytes });
     const sealMode = prepared.runCrypto.mode === 'plain' ? prepared.runCrypto
       : { ...prepared.runCrypto, randomBytes: (length: number) => new Uint8Array(length).fill(3) };
     const ownerEnvelope = prepared.recipientKeyEnvelopes[0]?.encryptedDataKey ?? null;
@@ -784,6 +788,12 @@ describe.each(['plain', 'e2ee'] as const)('frozen result recovery (%s)', (mode) 
     expect(recovered.progress.replyOutcome).toEqual(test.observed.kind === 'fulfilled' ? test.observed.outcome : undefined);
     expect(recovered.custody).toBe('settled');
     if (test.observed.kind !== 'typed') expect(recovered.observeSession).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'session-1', localId: 'input-1' }));
+  });
+
+  it.runIf(mode === 'e2ee')('leaves a Run alone whose key only names the Account', async () => {
+    const recovered = await recoverResult(cases[1]!, { keyFromHome: true });
+    expect(recovered.lifecycle).toBe('running');
+    expect(recovered.observeSession).not.toHaveBeenCalled();
   });
 
   it('keeps completion unresolved when the accepted contract cannot be opened', async () => {

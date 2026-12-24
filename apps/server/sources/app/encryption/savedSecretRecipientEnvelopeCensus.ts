@@ -349,6 +349,8 @@ export function readTargetOwnerRecipientEnvelopeRejectionV1(
         ownerContentPublicKeyFingerprint: string;
         targetRecipient?: VerifiedOtherResourceRecipientV1;
         envelopes: readonly ResourceRecipientEnvelopeRow[];
+        /** The owner's device may seal its own copy with the Account's secret. */
+        acceptsSelf?: true;
     }>,
 ): TargetOwnerRecipientEnvelopeRejectionV1 | null {
     if (input.envelopes.length !== 1) return "recipient_set_mismatch";
@@ -357,8 +359,9 @@ export function readTargetOwnerRecipientEnvelopeRejectionV1(
     const target = input.targetRecipient;
     if (!target) return "key_unavailable";
     if (target.recipientAccountId !== input.ownerAccountId) return "owner_recipient_mismatch";
+    const self = input.acceptsSelf && readEncryptedDataKeyEnvelopeV1Tag(ownerEnvelope.encryptedDataKey) === ENCRYPTED_DATA_KEY_SELF_TAG;
     return readResourceRecipientEnvelopeBindingRejectionV1(
-        ownerEnvelope, { tag: ENCRYPTED_DATA_KEY_OTHER_TAG, fingerprint: target.bindingFingerprint });
+        ownerEnvelope, { tag: self ? ENCRYPTED_DATA_KEY_SELF_TAG : ENCRYPTED_DATA_KEY_OTHER_TAG, fingerprint: target.bindingFingerprint });
 }
 
 /** A Team-authored E2EE revision must cover its complete current recipient audience. */

@@ -8,7 +8,7 @@ import type { ActionExecutorContext, ActionExecutorDeps, ActionPreparedOperation
 import { computeActionInputApprovalDigestV1 } from '../decisionAuthority.js';
 import { SessionStatusResultSchema } from '../../sessions/control/contract.js';
 import { resolveSessionIdFromInput, resolveServerIdForSession } from './sessionScope.js';
-import { isPresentUserHostInvocation, isSignedSessionSpawnWithoutRequesterTeam } from '../invocationAuthority.js';
+import { isPresentUserHostInvocation, isSignedSessionSpawnWithoutRequesterTeam, resolveHostStampedAuthority } from '../invocationAuthority.js';
 import { type ApprovalRequestV1 } from '../../approvals/approvalRequestV1.js';
 import { getActionSpec, type ActionSpec } from '../actionSpecs.js';
 import { PluginSessionHookInstallProposalInputV1Schema, PluginSessionHookStatusResponseV1Schema,
@@ -279,7 +279,8 @@ export async function readDeploymentPreparation(deps: ActionExecutorDeps, action
         }),
       } : {}),
       readWorkflowInvocation: async reference => deps.workflowAction
-        ? deps.workflowAction({ actionId: 'workflow.run.invocations.get', input: reference, context })
+        ? deps.workflowAction({ actionId: 'workflow.run.invocations.get', input: reference,
+          context: resolveHostStampedAuthority(context) === 'present_user' ? context : { ...context, accountMadeRunContentOnly: true } })
         : { ok: false, errorCode: 'deployment_unavailable', error: 'deployment_unavailable' } });
     if ('errorCode' in prepared) return prepared;
     const reviewed = DeploymentTeardownPreparedInputV1Schema.safeParse(prepared.input);

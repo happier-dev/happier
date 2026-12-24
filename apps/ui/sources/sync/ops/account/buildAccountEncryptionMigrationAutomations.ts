@@ -297,9 +297,11 @@ export async function buildAccountEncryptionMigrationAutomations(params: Readonl
                     ? { kind: 'available', witness: { mode: 'e2ee', version: witness.version + 1,
                         contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(targetMaterial.contentPublicKeyFingerprint) }, material: targetMaterial }
                     : { kind: 'available', witness: { mode: 'plain', version: witness.version + 1, contentKeyFingerprint: null } };
+                const targetContentRoot = targetMaterial?.material.contentRoot;
+                if (params.targetAccountRecipient && !targetContentRoot) throw new AutomationTemplateEncryptionMaterialUnavailableError();
                 workflowTarget = await convertWorkflowRunAccountEncryptionV1({ accountId: params.accountId, run: row,
                     sourceEncryption, homeId: params.targetRecipientHomeId,
-                    ...(params.targetAccountRecipient ? { targetAccountRecipient: params.targetAccountRecipient } : { targetEncryption }),
+                    ...(params.targetAccountRecipient && targetContentRoot ? { targetAccountRecipient: params.targetAccountRecipient, targetContentRoot } : { targetEncryption }),
                     randomBytes: getRandomBytes });
             }
             let occurrenceEvidenceEqualityTag: string | null = null;

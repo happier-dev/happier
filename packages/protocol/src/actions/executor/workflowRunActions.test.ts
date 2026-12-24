@@ -25,7 +25,7 @@ import { parseWorkflowDocumentYamlIngressV1 } from '../../workflows/workflowDocu
 import { readActionErrorCodeV1 } from '../actionErrorClassV1.js';
 import { materializeWorkflowAcceptedSnapshotV1 } from '../../workflows/materializeWorkflowAcceptedSnapshotV1.js';
 import { WorkflowRunGetRequestV1Schema, WorkflowRunGetResultV1Schema, WorkflowRunStartRequestV1Schema, WorkflowRunWaitRequestV1Schema, WorkflowRunListRequestV1Schema, WorkflowRunSummariesRequestV1Schema } from '../../workflows/actionsV1.js';
-import { projectWorkflowRunDisplaySummaryV1, sealWorkflowRunDisplaySummaryStoredEnvelopeV1, sealWorkflowAcceptedSnapshotStoredEnvelopeV1, sealWorkflowCheckpointStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1, openWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '../../workflows/workflowStoredContentV1.js';
+import { projectWorkflowRunDisplaySummaryV1, sealWorkflowRunDisplaySummaryStoredEnvelopeV1, sealWorkflowAcceptedSnapshotStoredEnvelopeV1, sealWorkflowCheckpointStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1, sealWorkflowFinalResultStoredEnvelopeV1, openWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '../../workflows/workflowStoredContentV1.js';
 import { WorkflowRunSummaryV1Schema, WorkflowRunInvocationIndexV1Schema, WorkflowProgressEnvelopeV1Schema, type WorkflowRunInvocationIndexV1 } from '../../workflows/workflowProgressV1.js';
 import { openWorkflowAcceptedSnapshotStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1 } from '../../workflows/workflowStoredContentV1.js';
 import { SessionAgentSpawnPolicyV1StrictSchema } from '../../account/settings/sessionAgentSpawnPolicyV1.js';
@@ -53,7 +53,7 @@ import { ActionsSettingsV1Schema } from '../actionSettings.js';
 import { createProjectAccountRowCipherV1 } from '../../projects/projectAccountRowCipherV1.js';
 import { ExternalActionExecutionAuthorizationV1Schema, type ExternalActionExecutionAuthorizationV1 } from '../externalActionApi.js';
 import { computeActionInputApprovalDigestV1, computeActionReviewDigestV1 } from '../decisionAuthority.js';
-import { prepareApprovalRequest } from './approvalPreparation.js';
+import { prepareApprovalRequest, readDeploymentPreparation } from './approvalPreparation.js';
 import { ApprovalRequestV2Schema, type ApprovalRequest } from '../../approvals/approvalRequestV1.js';
 import { decideApprovalRequestTransition } from '../../approvals/approvalRequestTransition.js';
 import { readWorkflowRunDisplayMetadataV1, readWorkflowRunSourceSavedByV1 } from '../../workflows/workflowRunDisplayMetadataV1.js';
@@ -3469,6 +3469,73 @@ definition:
     await expect(owner.execute({
       actionId: 'workflow.run.list', input, context: { externalActionTarget: { kind: 'session', sessionId: 'session-a' } },
     })).rejects.toMatchObject({ code: 'target_unavailable' });
+  });
+
+  it('lets automatic work act on Run content only under a key the Account made', async () => {
+    if (!acceptedSnapshotResult.ok) throw new Error('snapshot_fixture_failed');
+    const acceptedSnapshot = acceptedSnapshotResult.snapshot;
+    const { encryption, census } = await currentE2eeRunAccountFixture();
+    const ownerPublicKey = census.ownerWriteRecipient;
+    if (ownerPublicKey?.kind !== 'other') throw new Error('expected the Account public key');
+    const read = async (madeBy: 'account' | 'home') => {
+      // Home knows only the Account's public key.
+      const key = await prepareWorkflowRunDataKeyV1({ accountId: census.ownerAccountId, randomBytes, ...(madeBy === 'account'
+        ? { encryption, census } : { targetAccountRecipient: { recipientAccountId: census.ownerAccountId,
+          publicKey: base64.decodeBase64(ownerPublicKey.publicKey), bindingFingerprint: ownerPublicKey.bindingFingerprint } }) });
+      const encryptedDataKey = key.recipientKeyEnvelopes[0]!.encryptedDataKey;
+      const snapshot = runSnapshot();
+      snapshot.keyCensus = WorkflowRunRecipientCensusResponseV1Schema.parse({ ...census,
+        dataEncryptionKey: encryptedDataKey, callerDataEncryptionKey: encryptedDataKey });
+      snapshot.acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+        ...key.runCrypto, randomBytes, binding: { v: 1, purpose: 'accepted_snapshot', accountId: census.ownerAccountId, runId }, acceptedSnapshot }));
+      const index = WorkflowRunInvocationIndexV1Schema.parse({ id: 'root', runId, sequence: '0', parentRecordId: null, memberOrdinal: '0',
+        attempt: '0', contentRevision: '1', lifecycle: 'completed', createdAt: snapshot.run.createdAt, updatedAt: snapshot.run.updatedAt });
+      const contentEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
+        ...key.runCrypto, randomBytes, binding: { v: 1, purpose: 'invocation_progress', accountId: census.ownerAccountId, runId,
+          recordId: index.id, sequence: index.sequence, parentRecordId: null, memberOrdinal: '0', attempt: '0' },
+        progress: { kind: 'happier.workflow-progress.v1', blockKind: 'root', attempt: '0', logicalInvocationRecordId: index.id,
+          invocationPath: { blockId: '$root', scope: [] } } }));
+      const resultEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowFinalResultStoredEnvelopeV1({
+        ...key.runCrypto, randomBytes, binding: { v: 1, purpose: 'final_result', accountId: census.ownerAccountId, runId },
+        finalResult: { kind: 'happier.workflow-final-result.v1', result: { kind: 'text', value: 'Fix this' }, producerInvocation: { recordId: index.id } } }));
+      // Storage is the system boundary; every key and content codec stays real.
+      const owner = createWorkflowAccountRunActionOwner({ ...ownerDeps({ execute: async operation => {
+        if (operation.operation === 'get') return snapshot;
+        if (operation.operation === 'wait') return { observation: 'terminal', matchedCondition: 'terminal',
+          run: { ...snapshot.run, state: 'succeeded' }, resultEnvelope, keyCensus: snapshot.keyCensus };
+        if (operation.operation === 'invocations.get') return { invocation: { index, contentEnvelope, parentRevision: 1 } };
+        if (operation.operation === 'invocations.list') return { invocations: [index], parentRevision: 1,
+          keyCensus: snapshot.keyCensus, progressEnvelopesByInvocationId: { [index.id]: contentEnvelope } };
+        throw new Error(`unexpected_storage_operation:${operation.operation}`);
+      } }), resolveEncryption: async () => encryption, resolveSubjectServerId: async () => runFixtureHomeId, randomBytes });
+      const outcome = async (work: Promise<unknown>) => await work.then(() => 'read', error => readActionErrorCodeV1(error));
+      const direct = async (context: ActionExecutorContext) => [
+        await outcome(owner.execute({ actionId: 'workflow.run.get', input: { runId }, context })),
+        await outcome(owner.execute({ actionId: 'workflow.run.invocations.list', input: { runId, includeContent: true }, context })),
+        await outcome(owner.execute({ actionId: 'workflow.run.invocations.get', input: { runId, invocationId: index.id }, context })),
+        await outcome(owner.execute({ actionId: 'workflow.run.wait', input: { runId, conditions: ['terminal'] }, context })),
+      ];
+      // Closing a preview reads its creating Run a second time while the teardown is prepared.
+      const teardown = async (authority: 'present_user' | 'account_automation') => {
+        let settled = 'not_read';
+        await readDeploymentPreparation({
+          workflowAction: args => owner.execute({ actionId: 'workflow.run.invocations.get',
+            input: { runId, invocationId: index.id }, context: args.context }),
+          prepareDeploymentTeardown: async request => {
+            settled = await outcome(request.readWorkflowInvocation({ runId, invocationId: index.id }));
+            return { ok: false, errorCode: 'deployment_unavailable', error: 'deployment_unavailable' };
+          },
+        }, 'deployments.teardown', { serverId: 'home', environmentId: 'environment', targetLinkId: 'data', expectedRevision: 1,
+          expectedTargetLinkRevision: 1, requestKey: 'close', reason: 'previewClosed', dataCreation: { runId, invocationId: index.id } },
+        { surface: 'cli', authority, actionCaller: { kind: 'host' } });
+        return settled;
+      };
+      return { person: await direct({}), automatic: await direct({ accountMadeRunContentOnly: true }),
+        teardown: [await teardown('present_user'), await teardown('account_automation')] };
+    };
+    await expect(read('account')).resolves.toEqual({ person: ['read', 'read', 'read', 'read'], automatic: ['read', 'read', 'read', 'read'], teardown: ['read', 'read'] });
+    await expect(read('home')).resolves.toEqual({ person: ['read', 'read', 'read', 'read'],
+      automatic: ['waiting_for_keys', 'waiting_for_keys', 'waiting_for_keys', 'waiting_for_keys'], teardown: ['read', 'waiting_for_keys'] });
   });
 
   it('opens an E2EE Run page from its batched census without depending on per-Run census reads', async () => {

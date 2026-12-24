@@ -2481,7 +2481,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
               const census = WorkflowRunRecipientCensusResponseV1Schema.parse(recorded.keyCensus);
               if (census.runId !== claim.runId || census.ownerAccountId !== params.accountId)
                 return refuse('pull_request_admission', 'content_unavailable');
-              const key = await resolveWorkflowRunDataKeyV1({ encryption: accountEncryption, census });
+              const key = await resolveWorkflowRunDataKeyV1({ encryption: accountEncryption, census, accountMadeOnly: true });
               if (key.kind !== 'available') return refuse('pull_request_admission', key.reason);
               encryption = key.encryption;
             }
@@ -3112,7 +3112,8 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       : undefined;
     const initial: RunStorageSnapshot = cancellation?.snapshot ?? resolvedSnapshot ?? claimedSnapshot
       ?? parseRunSnapshot(await storage.execute({ operation: 'get', runId: claim.runId }, { ...(claim.signal ? { signal: claim.signal } : {}) }));
-    const resolved = await resolveWorkflowRunDataKeyV1({ encryption: accountEncryption, census: initial.keyCensus });
+    // Every claim meets here, before any step. Home can hand over a Run, but can't make one for this Account.
+    const resolved = await resolveWorkflowRunDataKeyV1({ encryption: accountEncryption, census: initial.keyCensus, accountMadeOnly: true });
     if (resolved.kind !== 'available' || initial.keyCensus.ownerAccountId !== params.accountId) {
       logger.debug('[WORKFLOW] Run key unavailable before initialization', { runId: claim.runId, attempt: claim.attempt,
         stage: 'run_key', reason: resolved.kind === 'unavailable' ? resolved.reason : 'owner_mismatch' });

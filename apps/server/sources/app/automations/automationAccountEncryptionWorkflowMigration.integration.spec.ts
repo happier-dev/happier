@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import tweetnacl from "tweetnacl";
 import * as privacyKit from "privacy-kit";
+import { deriveAccountContentRootV2 } from "@happier-dev/protocol/crypto/keyDerivation";
 import { admitAccountWritePolicy, buildAccountStoredContentCompatibilityHttpHeadersV1, sealEncryptedDataKeyEnvelopeV1 } from "@happier-dev/protocol";
 import {
     AutomationTriggerIdSchema,
@@ -17,7 +18,7 @@ import {
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
-import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
+import { createConversionRecipientFixture, createSignedAccountContentBinding, storeAccountPqEnrollmentFixture } from "@/testkit/accountEncryption";
 import { verifyAccountContentKeyBindingForAccountPublicKey } from "@/app/encryption/accountContentKeyAdmission";
 import { withAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { registerAccountEncryptionMigrateRoutes } from "@/app/api/routes/account/registerAccountEncryptionMigrateRoutes";
@@ -73,7 +74,8 @@ describe("active Account migration of current Workflow content (real SQLite)", (
 
     async function fixture() {
         const keyPair = tweetnacl.box.keyPair();
-        const binding = createSignedAccountContentBinding(keyPair.publicKey);
+        const recoverySecret = tweetnacl.randomBytes(32);
+        const binding = createSignedAccountContentBinding(keyPair.publicKey, tweetnacl.sign.keyPair.fromSeed(recoverySecret));
         const verifiedBinding = verifyAccountContentKeyBindingForAccountPublicKey({
             accountPublicKeyHex: binding.publicKey,
             contentPublicKey: binding.contentPublicKey,
@@ -146,7 +148,7 @@ describe("active Account migration of current Workflow content (real SQLite)", (
                 recipientKeyEnvelopes: [recipientKeyEnvelope], invocations: [{ id: recordId,
                     expectedContentRevision: "0", sourceContentEnvelope: sourceProgress, contentEnvelope: targetProgress }] },
         }] };
-        return { account, runId, recordId, directive, targetAccepted, targetProgress, recipientKeyEnvelope, verifiedBinding };
+        return { account, runId, recordId, directive, targetAccepted, targetProgress, recipientKeyEnvelope, verifiedBinding, recoverySecret };
     }
 
     it.each([
@@ -267,8 +269,19 @@ describe("active Account migration of current Workflow content (real SQLite)", (
         }
     });
 
+    /** The key copy the owner's device makes with its own secret, and the recipient the Account route verified for it. */
+    async function sealOwnRunKey(f: Awaited<ReturnType<typeof fixture>>) {
+        const { enrollment, recipient } = await createConversionRecipientFixture(f.account.id, f.recoverySecret);
+        const encryptedDataKey = privacyKit.encodeBase64(new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ suite: "self", purpose: "workflow-run",
+            contentRoot: deriveAccountContentRootV2(f.recoverySecret), dataKey: tweetnacl.randomBytes(32), randomBytes: tweetnacl.randomBytes })));
+        return { enrollment, recipient, encryptedDataKey };
+    }
+
     it.each([false, true])("transitions current run content with legacy duplicate %s and advances the invocation token", async legacyDuplicate => {
         const f = await fixture();
+        const own = await sealOwnRunKey(f);
+        f.directive.runs[0]!.workflow.recipientKeyEnvelopes = [{ recipientAccountId: f.account.id,
+            recipientContentPublicKeyFingerprint: own.recipient.bindingFingerprint, encryptedDataKey: own.encryptedDataKey }];
         if (!legacyDuplicate) {
             await db.automationRun.update({ where: { id: f.runId }, data: { executionInputEnvelope: null } });
         }
@@ -277,7 +290,8 @@ describe("active Account migration of current Workflow content (real SQLite)", (
         })) };
         const result = await inTx(tx => migrateAutomationAccountEncryptionInTx({
             tx, accountId: f.account.id, toMode: "e2ee", directive,
-            ownerContentPublicKeyFingerprint: f.verifiedBinding.contentPublicKeyFingerprint,
+            ownerContentPublicKeyFingerprint: own.recipient.bindingFingerprint,
+            targetAccountRecipient: own.recipient,
         }));
         expect(result).toEqual({ status: "applied" });
         const run = await db.automationRun.findUniqueOrThrow({ where: { id: f.runId } });
@@ -288,9 +302,10 @@ describe("active Account migration of current Workflow content (real SQLite)", (
         const ownerEnvelope = await db.workflowRunDataKeyEnvelope.findUniqueOrThrow({
             where: { runId_recipientAccountId: { runId: f.runId, recipientAccountId: f.account.id } },
         });
-        expect(privacyKit.encodeBase64(ownerEnvelope.encryptedDataKey)).toBe(f.recipientKeyEnvelope.encryptedDataKey);
-        expect(ownerEnvelope.recipientContentPublicKeyFingerprint).toBe(f.recipientKeyEnvelope.recipientContentPublicKeyFingerprint);
-        // The Account route commits the target mode after applying its participants.
+        expect(privacyKit.encodeBase64(ownerEnvelope.encryptedDataKey)).toBe(own.encryptedDataKey);
+        expect(ownerEnvelope.recipientContentPublicKeyFingerprint).toBe(own.recipient.bindingFingerprint);
+        // The Account route commits the target mode and the verified recipient key with its participants.
+        await storeAccountPqEnrollmentFixture(f.account.id, own.enrollment);
         await db.account.update({ where: { id: f.account.id }, data: { encryptionMode: "e2ee" } });
         const replay = () => inTx(tx => matchAutomationAccountEncryptionMigrationPostStateInTx({
             tx, accountId: f.account.id, toMode: "e2ee", directive,
@@ -303,6 +318,25 @@ describe("active Account migration of current Workflow content (real SQLite)", (
             data: { encryptedDataKey: alteredKey },
         });
         expect(await replay()).toEqual({ status: "mismatch" });
+    });
+
+    it.each(["owner", "stranger"] as const)("keeps the key copy the owner's device sealed with its own secret, and only that one (%s)", async holder => {
+        const f = await fixture();
+        const { recipient, encryptedDataKey } = await sealOwnRunKey(f);
+        const recipientAccountId = holder === "owner" ? f.account.id : (await db.account.create({ data: { encryptionMode: "plain" } })).id;
+        f.directive.runs[0]!.workflow.recipientKeyEnvelopes = [{ recipientAccountId, recipientContentPublicKeyFingerprint: recipient.bindingFingerprint, encryptedDataKey }];
+        const migrate = () => inTx(tx => migrateAutomationAccountEncryptionInTx({ tx, accountId: f.account.id, toMode: "e2ee", directive: f.directive,
+            ownerContentPublicKeyFingerprint: recipient.bindingFingerprint,
+            targetAccountRecipient: recipient }));
+        if (holder === "stranger") {
+            await expect(migrate()).rejects.toMatchObject({ code: "invalid_input" });
+            expect(await db.workflowRunDataKeyEnvelope.count({ where: { runId: f.runId } })).toBe(0);
+            return;
+        }
+        expect(await migrate()).toEqual({ status: "applied" });
+        const stored = await db.workflowRunDataKeyEnvelope.findUniqueOrThrow({
+            where: { runId_recipientAccountId: { runId: f.runId, recipientAccountId: f.account.id } } });
+        expect(privacyKit.encodeBase64(stored.encryptedDataKey)).toBe(encryptedDataKey);
     });
 
     it("refuses stale invocation source bytes without committing any run or key replacement", async () => {

@@ -73,6 +73,11 @@ details; this list is the overview.
 - **Computers a Home creates.** When a Home creates a hosted computer (not
   offered yet), it can prepare that computer's first key itself. Use a computer you connected yourself when the Home must not be
   able to read its private data.
+- **A Run's key proves who made the Run, not every line in it.** Somebody who
+  received the key of a shared Run and also controls the Home could present
+  their own content under that Run.
+- **Turning encryption on takes over waiting Runs.** They come from the Home as
+  it stored them before, and become the Account's own at that moment.
 - **Sharing a Run includes its steps.** The recipient gets the keys of the
   Sessions the Run's steps created.
 - **Operational facts stay visible.** The Home sees ids, times, sizes and
@@ -415,6 +420,13 @@ opens its frozen Account template and trigger content with current custody first
 If the content predates recovery rotation, a purpose-checked read can borrow
 verified recovery history for that claim and clears it before creating Run state
 or calling an Action. Accepted snapshots and invocation content use the Run key.
+The owner's copy of that key is a SELF envelope, made on the owner's device with
+the Account content root. An encrypted Account's computer claims, continues or
+recovers a Run only with such a copy. A copy sealed to the Account's public key,
+or a Run stored as Plain, stays readable and ends the claim with
+`waiting_for_keys`. The same rule applies where a computer passes on Run content
+by itself: to the Session that started the Run, as an automatic reply, or to
+close a preview. An Account mode change seals the copies of existing Runs the same way.
 A predecessor Home's true currentness-route 404 may fall back to its mode route
 for descriptive mode only. That fallback never grants a currentness identity.
 Artifact owner reads compare stored mode with this admitted mode. Signed Artifact

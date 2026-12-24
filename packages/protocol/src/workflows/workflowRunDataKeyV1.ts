@@ -4,8 +4,9 @@ import { AccountRecipientKeyUnavailableError, sealResourceRecipientKeyEnvelopesV
 import { isAvailableE2eeAutomationAccountEncryptionV1, type AvailableAutomationAccountEncryptionV1,
   type AutomationAccountCurrentnessWitnessV1 } from '../automations/automationAccountCurrentnessV1.js';
 import { resolveAccountContentSecretKey } from '../crypto/accountScopedCipher.js';
-import { decodeEncryptedDataKeyEnvelopeV1Base64, openEncryptedDataKeyEnvelopeV1, parseEncryptedDataKeyEnvelopeV1 } from '../crypto/encryptedDataKeyEnvelopeV1.js';
-import { ENCRYPTED_DATA_KEY_LEGACY_TAG, ENCRYPTED_DATA_KEY_OTHER_TAG } from '../crypto/encryptedDataKeyEnvelopeFormatV1.js';
+import { decodeEncryptedDataKeyEnvelopeV1Base64, openEncryptedDataKeyEnvelopeV1, parseEncryptedDataKeyEnvelopeV1, sealEncryptedDataKeyEnvelopeV1 } from '../crypto/encryptedDataKeyEnvelopeV1.js';
+import { encodeBase64 } from '../crypto/base64.js';
+import { ENCRYPTED_DATA_KEY_LEGACY_TAG, ENCRYPTED_DATA_KEY_OTHER_TAG, ENCRYPTED_DATA_KEY_SELF_TAG } from '../crypto/encryptedDataKeyEnvelopeFormatV1.js';
 import { deriveAccountXWingSeedV1 } from '../crypto/keyDerivation.js';
 import { createXWingDraft11Recipient, deriveAccountXWingDraft11PublicKey, loadXWingDraft11, readXWingDraft11PublicKeyBase64 } from '../crypto/xWingDraft11.js';
 import type { WorkflowRunRecipientCensusResponseV1, WorkflowRunRecipientKeyEnvelopeV1,
@@ -69,6 +70,7 @@ export async function withWorkflowRunOwnerKeyOpenerV1<T>(
       openerState.legacySecret ??= resolveAccountContentSecretKey(snapshot.material);
       return openEncryptedDataKeyEnvelopeV1({ envelope, recipientSecretKeyOrSeed: openerState.legacySecret });
     }
+    if (parsed?.tag === ENCRYPTED_DATA_KEY_SELF_TAG) return openWorkflowRunOwnerKey(envelope, snapshot);
     if (parsed?.tag !== ENCRYPTED_DATA_KEY_OTHER_TAG || !snapshot.material.contentRoot) return null;
     if (!openerState.xwingStatePromise) {
       const contentRoot = snapshot.material.contentRoot;
@@ -138,6 +140,9 @@ async function openWorkflowRunOwnerKey(envelope: Uint8Array, snapshot: Pick<Acco
       secret.fill(0);
     }
   }
+  if (parsed?.tag === ENCRYPTED_DATA_KEY_SELF_TAG && snapshot.material.contentRoot) {
+    return openEncryptedDataKeyEnvelopeV1({ envelope, purpose: 'workflow-run', contentRoot: snapshot.material.contentRoot });
+  }
   if (parsed?.tag !== ENCRYPTED_DATA_KEY_OTHER_TAG || !snapshot.material.contentRoot) return null;
   const seed = deriveAccountXWingSeedV1(snapshot.material.contentRoot);
   try {
@@ -173,12 +178,26 @@ async function sealWorkflowRunOwnerKey(input: Readonly<{
       ok: false, errorCode: 'requester_account_material_unavailable', error: 'requester_account_material_unavailable',
     });
   }
-  const publicKey = readXWingDraft11PublicKeyBase64(ownerRecipient.publicKey);
-  if (!publicKey || !tweetnacl.verify(publicKey, await deriveAccountXWingDraft11PublicKey(root))) {
+  return sealWorkflowRunKeyWithContentRoot({ accountId, contentRoot: root, dataKey, randomBytes,
+    publicKey: readXWingDraft11PublicKeyBase64(ownerRecipient.publicKey), bindingFingerprint: ownerRecipient.bindingFingerprint });
+}
+
+/** The owner's copy needs the Account's own secret, so a computer can later tell its Account's Run from any other. */
+async function sealWorkflowRunKeyWithContentRoot(input: Readonly<{
+  accountId: string;
+  contentRoot: Uint8Array;
+  publicKey: Uint8Array | null;
+  bindingFingerprint: string;
+  dataKey: Uint8Array;
+  randomBytes: (length: number) => Uint8Array;
+}>): Promise<WorkflowRunRecipientKeyEnvelopeV1> {
+  const { contentRoot, publicKey, dataKey, randomBytes } = input;
+  if (!publicKey || !tweetnacl.verify(publicKey, await deriveAccountXWingDraft11PublicKey(contentRoot))) {
     throw new AccountRecipientKeyUnavailableError('encryption_inconsistent');
   }
-  return sealAccountRecipientDataKey({ purpose: 'workflow-run', dataKey, randomBytes,
-    recipient: { kind: 'other', recipient: { recipientAccountId: accountId, publicKey, bindingFingerprint: ownerRecipient.bindingFingerprint } } });
+  return { recipientAccountId: input.accountId, recipientContentPublicKeyFingerprint: input.bindingFingerprint,
+    encryptedDataKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ suite: 'self', purpose: 'workflow-run',
+      contentRoot, dataKey, randomBytes })) };
 }
 
 /** Admission and Account transition both allocate one independent key per Run. */
@@ -190,7 +209,8 @@ export async function prepareWorkflowRunDataKeyV1(params: Readonly<{
   randomBytes: (length: number) => Uint8Array;
 }> & (
   | Readonly<{ encryption: AvailableAutomationAccountEncryptionV1; targetAccountRecipient?: never }>
-  | Readonly<{ encryption?: never; targetAccountRecipient: VerifiedOtherResourceRecipientV1 }>
+  /** The owner's device passes its content root. Without it the Run stays readable, but no computer continues it. */
+  | Readonly<{ encryption?: never; targetAccountRecipient: VerifiedOtherResourceRecipientV1; targetContentRoot?: Uint8Array }>
 )): Promise<Readonly<{ runCrypto: WorkflowRunDataKeyV1; recipientKeyEnvelopes: WorkflowRunRecipientKeyEnvelopeV1[] }>> {
   if (!params.targetAccountRecipient && !isAvailableE2eeAutomationAccountEncryptionV1(params.encryption)) {
     return { runCrypto: { mode: 'plain' }, recipientKeyEnvelopes: [] };
@@ -202,7 +222,10 @@ export async function prepareWorkflowRunDataKeyV1(params: Readonly<{
     throw new Error('workflow_run_key_owner_mismatch');
   }
   const owner = params.targetAccountRecipient
-    ? await sealAccountRecipientDataKey({ purpose: 'workflow-run', dataKey: runDataKey, randomBytes: params.randomBytes,
+    ? params.targetContentRoot ? await sealWorkflowRunKeyWithContentRoot({ accountId: params.accountId,
+        contentRoot: params.targetContentRoot, publicKey: params.targetAccountRecipient.publicKey,
+        bindingFingerprint: params.targetAccountRecipient.bindingFingerprint, dataKey: runDataKey, randomBytes: params.randomBytes })
+    : await sealAccountRecipientDataKey({ purpose: 'workflow-run', dataKey: runDataKey, randomBytes: params.randomBytes,
         recipient: { kind: 'other', recipient: params.targetAccountRecipient } })
     : await sealWorkflowRunOwnerKey({ accountId: params.accountId, snapshot: params.encryption.material!,
         census: params.census, dataKey: runDataKey, randomBytes: params.randomBytes });
@@ -217,6 +240,8 @@ export async function resolveWorkflowRunDataKeyV1(params: Readonly<{
   encryption: WorkflowRunReadEncryptionV1;
   census: WorkflowRunRecipientCensusResponseV1;
   openOwnerKey?: WorkflowRunOwnerKeyOpenerV1;
+  /** For work that starts without a person: only a key made with the Account's own secret opens the Run. */
+  accountMadeOnly?: true;
 }>): Promise<Readonly<{ kind: 'available'; encryption: WorkflowRunEncryptionV1 }>
   | Readonly<{ kind: 'unavailable'; reason: 'history_not_readable' | 'encryption_setup_required' | 'waiting_for_keys' }>> {
   const { census } = params;
@@ -224,6 +249,7 @@ export async function resolveWorkflowRunDataKeyV1(params: Readonly<{
     return { kind: 'unavailable', reason: 'waiting_for_keys' };
   }
   if (census.encryptionMode === 'plain') {
+    if (params.accountMadeOnly && params.encryption.witness.mode !== 'plain') return { kind: 'unavailable', reason: 'waiting_for_keys' };
     return { kind: 'available', encryption: { witness: census.ownerAccountCurrentness, runCrypto: { mode: 'plain' } } };
   }
   // An erased owner's receipt has no owner envelope. A member who already holds one still opens it.
@@ -233,6 +259,7 @@ export async function resolveWorkflowRunDataKeyV1(params: Readonly<{
   const { material } = params.encryption;
   try {
     const envelope = decodeEncryptedDataKeyEnvelopeV1Base64(census.callerDataEncryptionKey);
+    if (params.accountMadeOnly && envelope?.[0] !== ENCRYPTED_DATA_KEY_SELF_TAG) return { kind: 'unavailable', reason: 'waiting_for_keys' };
     const runDataKey = envelope && (params.openOwnerKey ? await params.openOwnerKey(envelope, material)
       : await withWorkflowRunOwnerKeyOpenerV1(params.encryption, open => open(envelope, material)));
     if (runDataKey) return { kind: 'available', encryption: { witness: census.ownerAccountCurrentness,

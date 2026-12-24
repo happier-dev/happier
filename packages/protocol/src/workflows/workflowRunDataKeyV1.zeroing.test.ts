@@ -45,7 +45,7 @@ vi.mock('../crypto/xWingDraft11.js', async (importOriginal) => {
 import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '../account/encryptionKeyFingerprintV1.js';
 import type { AvailableAutomationAccountEncryptionV1 } from '../automations/automationAccountCurrentnessV1.js';
 import { createAccountScopedCryptoMaterialSnapshotV1 } from '../crypto/accountScopedCipher.js';
-import { decodeBase64, encodeBase64 } from '../crypto/base64.js';
+import { decodeBase64 } from '../crypto/base64.js';
 import { deriveAccountXWingDraft11PublicKey } from '../crypto/xWingDraft11.js';
 import { computeContentPublicKeyFingerprint } from '../machines/identity/contentPublicKeyFingerprint.js';
 import { prepareWorkflowRunDataKeyV1, withWorkflowRunOwnerKeyOpenerV1 } from './workflowRunDataKeyV1.js';
@@ -70,23 +70,9 @@ describe('withWorkflowRunOwnerKeyOpenerV1 key zeroing', () => {
       },
       material,
     };
-    const prepared = await prepareWorkflowRunDataKeyV1({
-      accountId: 'owner',
-      encryption,
-      census: {
-        runId: 'run',
-        ownerAccountId: 'owner',
-        access: 'owner',
-        encryptionMode: 'e2ee',
-        visibleTeamId: null,
-        ownerAccountCurrentness: encryption.witness,
-        dataEncryptionKey: null,
-        callerDataEncryptionKey: null,
-        recipients: [],
-        ownerWriteRecipient: { kind: 'other', publicKey: encodeBase64(publicKey), bindingFingerprint: fingerprint },
-      },
-      randomBytes,
-    });
+    // Sealed to the public key only, as Home seals a Run it settles itself.
+    const prepared = await prepareWorkflowRunDataKeyV1({ accountId: 'owner', randomBytes,
+      targetAccountRecipient: { recipientAccountId: 'owner', publicKey, bindingFingerprint: fingerprint } });
     const envelope = decodeBase64(prepared.recipientKeyEnvelopes[0]!.encryptedDataKey);
 
     // Reset counters after test fixture setup.

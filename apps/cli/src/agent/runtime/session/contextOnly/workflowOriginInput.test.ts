@@ -412,7 +412,7 @@ describe('origin workflow current-state pull', () => {
     }
   });
 
-  it.each(['available', 'protected-host', 'missing', 'wrong-run'] as const)('opens only the census-bound Run key for an E2EE origin (%s)', async (keyState) => {
+  it.each(['available', 'protected-host', 'missing', 'wrong-run', 'made-from-public-key'] as const)('opens only the census-bound Run key for an E2EE origin (%s)', async (keyState) => {
     const contentRoot = randomBytes(32);
     const publicKey = await deriveAccountXWingDraft11PublicKey(contentRoot);
     const material = createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
@@ -420,7 +420,9 @@ describe('origin workflow current-state pull', () => {
     const encryption: AvailableE2eeAutomationAccountEncryptionV1 = { kind: 'available', material,
       witness: { mode: 'e2ee', version: 1,
         contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(material.contentPublicKeyFingerprint) } };
-    const prepared = await prepareWorkflowRunDataKeyV1({ accountId, encryption, randomBytes, census: {
+    const prepared = await prepareWorkflowRunDataKeyV1(keyState === 'made-from-public-key' ? { accountId, randomBytes,
+      targetAccountRecipient: { recipientAccountId: accountId, publicKey, bindingFingerprint: computeContentPublicKeyFingerprint(publicKey) },
+    } : { accountId, encryption, randomBytes, census: {
       ...plainCensus, encryptionMode: 'e2ee', ownerAccountCurrentness: encryption.witness,
       ownerWriteRecipient: { kind: 'other', publicKey: encodeBase64(publicKey), bindingFingerprint: computeContentPublicKeyFingerprint(publicKey) },
     } });

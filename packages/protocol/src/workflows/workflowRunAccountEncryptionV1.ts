@@ -21,7 +21,7 @@ export async function convertWorkflowRunAccountEncryptionV1(params: Readonly<{
 }> & (
   // The target does not activate or override the persisted Account mode.
   | Readonly<{ targetEncryption: AvailableAutomationAccountEncryptionV1; targetAccountRecipient?: never }>
-  | Readonly<{ targetEncryption?: never; targetAccountRecipient: VerifiedOtherResourceRecipientV1 }>
+  | Readonly<{ targetEncryption?: never; targetAccountRecipient: VerifiedOtherResourceRecipientV1; targetContentRoot: Uint8Array }>
 )): Promise<Readonly<{ workflow: AccountEncryptionMigrateWorkflowRunDirective; resultEnvelope: string | null }>> {
   const source = params.run.workflow;
   const unavailable = () => Object.assign(new Error('content_unavailable'), { code: 'content_unavailable' });
@@ -29,7 +29,8 @@ export async function convertWorkflowRunAccountEncryptionV1(params: Readonly<{
   const resolved = await resolveWorkflowRunDataKeyV1({ encryption: params.sourceEncryption, census: source.keyCensus });
   if (resolved.kind !== 'available') throw unavailable();
   const prepared = await prepareWorkflowRunDataKeyV1({ accountId: params.accountId, homeId: params.homeId,
-    ...(params.targetAccountRecipient ? { targetAccountRecipient: params.targetAccountRecipient } : { encryption: params.targetEncryption }),
+    ...(params.targetAccountRecipient ? { targetAccountRecipient: params.targetAccountRecipient, targetContentRoot: params.targetContentRoot }
+      : { encryption: params.targetEncryption }),
     census: source.keyCensus, randomBytes: params.randomBytes });
   const openMode = resolved.encryption.runCrypto;
   const sealMode = prepared.runCrypto.mode === 'plain' ? prepared.runCrypto

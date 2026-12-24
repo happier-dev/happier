@@ -520,6 +520,55 @@ describe('durable review coordinator', () => {
       accountCurrentness: accountEncryption.witness, acceptedEnvelope })).toMatchObject({ state: 'failed', reason: 'content_unavailable' });
     expect(boundary.checkpointEnvelope()).toBe(contentBeforeRefusal);
   });
+  it.each(['its own', 'only the public', "another Account's", 'no'] as const)('starts a claimed Run of an encrypted Account only with its own key (%s key)', async key => {
+    const createAccount = (byte: number) => {
+      const secret = new Uint8Array(32).fill(byte);
+      const material = createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
+        material: { type: 'legacy', secret, contentRoot: deriveAccountContentRootV2(secret) } });
+      return { secret, encryption: { kind: 'available' as const, witness: { mode: 'e2ee' as const, version: 1,
+        contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(material.contentPublicKeyFingerprint) }, material } };
+    };
+    const own = createAccount(7), sender = key === "another Account's" ? createAccount(9) : own;
+    const randomBytes = (length: number) => new Uint8Array(length).fill(5);
+    const census = key === 'no' ? createPlainWorkflowRunKeyCensusFixture({ runId, accountId })
+      : await createEncryptedWorkflowRunKeyCensusFixture({ runId, accountId, witness: own.encryption.witness, recoverySecret: sender.secret, randomBytes });
+    const recipient = census.ownerWriteRecipient?.kind === 'other' ? census.ownerWriteRecipient : undefined;
+    const prepared = key === 'no' ? { runCrypto: encryption.runCrypto, recipientKeyEnvelopes: [] }
+      : key === 'only the public' ? await prepareWorkflowRunDataKeyV1({ accountId, randomBytes, targetAccountRecipient: { recipientAccountId: accountId,
+        publicKey: new Uint8Array(Buffer.from(recipient!.publicKey, 'base64')), bindingFingerprint: recipient!.bindingFingerprint } })
+      : await prepareWorkflowRunDataKeyV1({ accountId, encryption: sender.encryption, census, randomBytes });
+    const ownerEnvelope = prepared.recipientKeyEnvelopes[0]?.encryptedDataKey ?? null;
+    const definition: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: {}, blocks: [
+      { kind: 'wait', id: 'human', document: { text: 'Continue', references: [], attachments: [] } }] };
+    const acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+      ...(prepared.runCrypto.mode === 'plain' ? prepared.runCrypto : { ...prepared.runCrypto, randomBytes }),
+      binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId }, acceptedSnapshot: {
+        authoredDefinition: definition, definition, startedBy: 'user', workDepth: 0, metadata: null, frozenChildren: {},
+        materializedLeaves: [{ sourceKey: '$root', blockId: 'human', kind: 'wait',
+          selection: {}, authoredWorkspace: { kind: 'inherit' }, executionTarget: { kind: 'session' } }],
+        source: { kind: 'inline' }, inputs: {}, machineId: 'machine', executionTarget: { kind: 'session' },
+        workspaceTarget: { project: workspace }, origin: { kind: 'direct' },
+        authorization: { admittedPermissionCeiling: 'default', principal: { kind: 'host' } },
+      } }));
+    const boundary = createWorkflowRunStorageTestkit({ runId, machineId: 'machine', origin: { kind: 'direct' }, acceptedEnvelope,
+      state: 'claimed', keyCensus: { ...census, dataEncryptionKey: ownerEnvelope, callerDataEncryptionKey: ownerEnvelope } });
+    const coordinate = createProductionWorkflowRunCoordinator({ token: 'token', accountId, machineId: 'machine', storage: boundary,
+      resolveControllerContext: async () => ({ surface: 'cli', authority: 'account_automation', callerPermissionMode: 'default' }),
+      resolveAccountEncryption: async () => own.encryption,
+      isAcceptedAuthorizationCurrent: async () => true, onCommittedTransition: async () => {}, onReviewEntered: async () => {},
+      execution: { credentials: { token: 'token', encryption: null }, serverId: 'server',
+        machineAdmissionTransport: async () => { throw new Error('Wait cannot admit input'); },
+        resolveExistingSessionConversation: async () => null,
+        detachedRun: { actionExecutor: createActionExecutor({} as ActionExecutorDeps),
+          buildActionContext: () => ({ surface: 'agent', authority: 'account_automation' }) },
+      } });
+    const result = await coordinate({ runId, attempt: 0, expectedRevision: 0, acceptedEnvelope, accountCurrentness: own.encryption.witness });
+    if (key === 'its own') expect(result).toMatchObject({ state: 'waiting_for_review' });
+    else {
+      expect(result).toEqual({ state: 'failed', reason: 'waiting_for_keys', preInitializationFailure: true });
+      expect(boundary.rows()).toEqual([]);
+    }
+  });
   it.each(['unchanged', 'committed'] as const)('reconciles review park transport failure from the actual parent (%s)', async (parent) => {
     const acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
       binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId }, acceptedSnapshot: {

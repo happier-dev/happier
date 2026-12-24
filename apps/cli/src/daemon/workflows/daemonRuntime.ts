@@ -637,7 +637,9 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
               return observed.operation;
             },
             observeWorkflow: async (workflow, context) => {
-              const observed = await actionExecutor.execute('workflow.run.wait', { runId: workflow.runId, conditions: ['terminal'] }, context);
+              const observed = await actionExecutor.execute('workflow.run.wait', { runId: workflow.runId, conditions: ['terminal'] },
+                // The next step acts on this result with nobody in between.
+                { ...context, accountMadeRunContentOnly: true });
               if (!observed.ok) throw new Error(observed.errorCode);
               return observed.result;
             },
@@ -869,7 +871,8 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
           },
           nativeActionWorkflows: {
             get: async (runId, signal) => {
-              const result = await actionExecutor.execute('workflow.run.get', { runId, includeUsage: false }, { surface: 'cli', authority: 'account_automation', ...(signal ? { signal } : {}) });
+              const result = await actionExecutor.execute('workflow.run.get', { runId, includeUsage: false }, { surface: 'cli', authority: 'account_automation',
+                accountMadeRunContentOnly: true, ...(signal ? { signal } : {}) });
               if (!result.ok) throw Object.assign(new Error(result.errorCode), { code: result.errorCode });
               return result.result;
             },
@@ -879,7 +882,8 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
               return result.result;
             },
             wait: async (runId, signal) => {
-              const result = await actionExecutor.execute('workflow.run.wait', { runId, conditions: ['terminal'] }, { surface: 'cli', authority: 'account_automation', ...(signal ? { signal } : {}) });
+              const result = await actionExecutor.execute('workflow.run.wait', { runId, conditions: ['terminal'] }, { surface: 'cli', authority: 'account_automation',
+                accountMadeRunContentOnly: true, ...(signal ? { signal } : {}) });
               if (!result.ok) throw Object.assign(new Error(result.errorCode), { code: result.errorCode });
               return result.result;
             },

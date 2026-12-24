@@ -1079,7 +1079,7 @@ export function createWorkflowRunRecoveryReader(params: Readonly<{
     const census = WorkflowRunRecipientCensusResponseV1Schema.parse(await params.storage.execute({
       operation: 'run-key.census', runId: run.id,
     }, signal ? { signal } : {}));
-    const resolved = await resolveWorkflowRunDataKeyV1({ encryption: accountEncryption, census });
+    const resolved = await resolveWorkflowRunDataKeyV1({ encryption: accountEncryption, census, accountMadeOnly: true });
     if (resolved.kind !== 'available' || census.ownerAccountId !== params.accountId) return;
     const encryption = resolved.encryption;
     let cachedCensus: WorkflowRunRecipientCensusResponseV1 | undefined = census;

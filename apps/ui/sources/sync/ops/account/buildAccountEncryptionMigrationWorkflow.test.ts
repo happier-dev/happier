@@ -1,10 +1,11 @@
+import { AutomationTemplateEncryptionMaterialUnavailableError } from '@/sync/domains/automations/automationTemplateAvailability';
 import { readEncryptedDataKeyEnvelopeV1Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { PLAIN_ACCOUNT_SCOPED_STORAGE_FIXTURE } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
-import { ENCRYPTED_DATA_KEY_OTHER_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
+import { ENCRYPTED_DATA_KEY_SELF_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
-import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { deriveAccountMachineKeyFromRecoverySecret, admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { describe, expect, it } from 'vitest';
 import { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, sealWorkflowCheckpointStoredEnvelopeV1,
   sealWorkflowProgressStoredEnvelopeV1, sealWorkflowFinalResultStoredEnvelopeV1,
@@ -101,7 +102,7 @@ describe('active Account migration Workflow client', () => {
     const target = directive.automations.runs?.[0];
     {
       const ownerEnvelope = target?.workflow?.recipientKeyEnvelopes[0]?.encryptedDataKey;
-      expect(ownerEnvelope && readEncryptedDataKeyEnvelopeV1Tag(Buffer.from(ownerEnvelope, 'base64'))).toBe(ENCRYPTED_DATA_KEY_OTHER_TAG);
+      expect(ownerEnvelope && readEncryptedDataKeyEnvelopeV1Tag(Buffer.from(ownerEnvelope, 'base64'))).toBe(ENCRYPTED_DATA_KEY_SELF_TAG);
     }
     expect(target?.occurrenceEvidenceEqualityTag).toBe(deriveAutomationOccurrenceTriggerEvidenceEqualityTagV1({
       material: targetMaterial, accountId, automationId, triggerId, evidence,
@@ -116,6 +117,11 @@ describe('active Account migration Workflow client', () => {
       invocations: target?.workflow?.invocations.map(row => row.contentEnvelope) });
     expect(targetBytes).not.toContain('Private task');
     expect(targetBytes).not.toContain('Private answer');
+    // Without the content root the Run's key could not be told from one the Home made, and no computer would continue it.
+    const targetKey = Buffer.from(params.targetEncryption.contentDataKey).toString('base64');
+    await expect(buildAccountEncryptionMigrationStorageDirectives({ ...params,
+      sessionTargetCredentials: { token: 'token', encryption: { publicKey: targetKey, machineKey: Buffer.from(deriveAccountMachineKeyFromRecoverySecret(new Uint8Array(32).fill(7))).toString('base64') } },
+    })).rejects.toBeInstanceOf(AutomationTemplateEncryptionMaterialUnavailableError);
     const mismatchedOccurrenceKey = deriveAutomationOccurrenceKeyV1({
       triggerId, evidence: { ...evidence, occurrenceId: 'another-delivery' },
     });
