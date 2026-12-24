@@ -29,8 +29,8 @@ export type AutomationSessionLifecycleSourceFacts = Readonly<{
     runtimeMachineTarget: unknown;
     /** Available only to the atomic birth producer, on the current Home. */
     birthMachineId?: string;
-    /** Exact newborn audience already admitted in the birth transaction; avoids re-querying Session/Account/SessionShare. */
-    birthRecipientAccountIds?: readonly string[];
+    /** The Session's current audience when this transaction already read it; avoids re-querying Session/Account/SessionShare. */
+    knownRecipientAccountIds?: readonly string[];
     launchProfileDigest?: string | null;
 }>;
 
@@ -249,8 +249,8 @@ export async function readAutomationSessionLifecycleCandidatesInTx(
         const knownRecipientsBySession = new Map<string, readonly string[]>();
         const sessionsNeedingRecipientLookup: string[] = [];
         for (const session of missing) {
-            if (session.birthRecipientAccountIds !== undefined) {
-                knownRecipientsBySession.set(session.id, session.birthRecipientAccountIds);
+            if (session.knownRecipientAccountIds !== undefined) {
+                knownRecipientsBySession.set(session.id, session.knownRecipientAccountIds);
             } else {
                 sessionsNeedingRecipientLookup.push(session.id);
             }

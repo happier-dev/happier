@@ -551,7 +551,7 @@ export async function insertLayout1SessionRowInTx(
     const lifecycleAdmissions = await admitSessionLifecycleAutomationRunsTx({
         tx, accountId: prepared.accountId,
         presetPoolSelections: params.presetPoolSelections,
-        sourceSession: { ...session, birthMachineId, birthRecipientAccountIds },
+        sourceSession: { ...session, birthMachineId, knownRecipientAccountIds: birthRecipientAccountIds },
         recipientAccountIds: birthRecipientAccountIds,
         occurrence: { v: 1, kind: "sessionLifecycle", event: "sessionStarted",
             sourceSessionId: session.id, occurredAt: session.createdAt.getTime() },

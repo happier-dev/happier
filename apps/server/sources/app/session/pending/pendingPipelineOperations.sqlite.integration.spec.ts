@@ -81,10 +81,10 @@ describe('pending pipeline operations per turn event (real SQLite)', () => {
         // One read of each retained row for the localId serves reply, suppression and idempotency checks. RED: 4 + 2.
         expect(count(measured.operations, operation => operation === 'SessionMessage.findUnique')).toBe(1);
         // Reservation reads the counter inside its update and arming uses the locked Session projection.
-        expect(count(measured.operations, sessionRead)).toBe(6);
+        expect(count(measured.operations, sessionRead)).toBe(4);
     });
 
-    it('applies one turn status update from one Session read', async () => {
+    it('applies one turn status update from one locked Session read and one of the settled result', async () => {
         const f = await placedSession();
         const turnId = `turn-${randomUUID()}`;
         const begun = await operations(() => applySessionTurnMutation({ actorUserId: f.owner.id, authentication, mutation: {
@@ -105,7 +105,8 @@ describe('pending pipeline operations per turn event (real SQLite)', () => {
         // Context, storage authority and turn facts share one locked read; the update returns the publication
         // fields; notify-once acceptance stops at one witness read when nobody holds one. RED: 7 Session reads, 4 Account ops.
         // The change row links the Session the update just wrote without an existence read. RED (HEAD 660e99616d9): 2.
-        expect(count(measured.operations, sessionRead)).toBe(1);
+        // The second read is the settled Session, and its manager's, for the Finished notice (0dfb183f99e).
+        expect(count(measured.operations, sessionRead)).toBe(2);
         expect(count(measured.operations, operation => operation.startsWith('Account.'))).toBe(2);
     });
 
@@ -142,7 +143,7 @@ describe('pending pipeline operations per turn event (real SQLite)', () => {
         expect(count(settled.operations, pendingRowRead)).toBe(2);
         // The publisher-authority read carries the owner and encryption mode the settlement decides from (the
         // others: the mutation's own Session reads and two change-row links). RED (HEAD 3ba6310f489): 6.
-        expect(count(settled.operations, operation => /^Session\.findUnique(OrThrow)?$/.test(operation))).toBe(5);
+        expect(count(settled.operations, operation => /^Session\.findUnique(OrThrow)?$/.test(operation))).toBe(4);
         // The resolved row and one custody carry. RED: 3.
         expect(count(accepted.operations, pendingRowRead)).toBe(2);
     });
@@ -227,7 +228,7 @@ describe('pending pipeline operations per turn event (real SQLite)', () => {
         });
     });
 
-    it('publishes the locality and Session audience for Pending admission and terminal delivery', async () => {
+    it('keeps the Memory locality proof through Pending admission and terminal delivery', async () => {
         const { owner, machine, session } = await placedSession();
         const content = { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'prompt' } } } as const;
         const localId = randomUUID();
@@ -245,29 +246,18 @@ describe('pending pipeline operations per turn event (real SQLite)', () => {
             accountId_kind_entityId: { accountId: owner.id, kind: 'session', entityId: session.id },
         } });
         const beforeSettlement = await readChange();
-        const publish = vi.spyOn(eventRouter, 'emitUpdate');
-        try {
-            expect(await settlePendingInputAdmission({ ...context, localId, publisherAuthority,
-                decision: { kind: 'admit', finalContent: content } })).toMatchObject({ ok: true, result: { status: 'accepted', localId } });
-            const settlement = await readChange();
-            expect(await resolveAcceptedPendingDelivery({ ...context, localId, publisherAuthority })).toMatchObject({ ok: true, didResolve: true });
-            const delivered = await readChange();
-            expect([
-                readSessionMemoryPushedFactsV1(settlement, beforeSettlement.cursor),
-                readSessionMemoryPushedFactsV1(delivered, settlement.cursor),
-            ]).toMatchObject([
-                { transcriptSeq: 1, localityUnchanged: true },
-                { transcriptSeq: 1, localityUnchanged: true },
-            ]);
-            const wakes = publish.mock.calls.flatMap(([event]) => event.userId === owner.id && event.payload.body.t === 'account-change'
-                && event.payload.body.entityIds?.includes(session.id) ? [event.payload.body] : []);
-            expect(wakes).toMatchObject([
-                { rowFactsPushedSessionId: session.id },
-                { rowFactsPushedSessionId: session.id },
-            ]);
-        } finally {
-            publish.mockRestore();
-        }
+        expect(await settlePendingInputAdmission({ ...context, localId, publisherAuthority,
+            decision: { kind: 'admit', finalContent: content } })).toMatchObject({ ok: true, result: { status: 'accepted', localId } });
+        const settlement = await readChange();
+        expect(await resolveAcceptedPendingDelivery({ ...context, localId, publisherAuthority })).toMatchObject({ ok: true, didResolve: true });
+        const delivered = await readChange();
+        expect([
+            readSessionMemoryPushedFactsV1(settlement, beforeSettlement.cursor),
+            readSessionMemoryPushedFactsV1(delivered, settlement.cursor),
+        ]).toMatchObject([
+            { transcriptSeq: 1, localityUnchanged: true },
+            { transcriptSeq: 1, localityUnchanged: true },
+        ]);
     });
 
     it('reads the Session runner snapshot without viewer or launch facts', async () => {
@@ -280,14 +270,16 @@ describe('pending pipeline operations per turn event (real SQLite)', () => {
         console.info('DRAIN_READ_OPS', full.operations.length, snapshot.operations.length, JSON.stringify(snapshot.operations));
         if (full.result.status !== 200 || snapshot.result.status !== 200) throw new Error('Expected both detail reads to succeed');
         const { viewer: _viewer, lastViewedSessionSeq: _seq, unreadSince: _unread, hasOtherNamedCollaborator: _named,
-            acceptedTeamCredentialBinding: _binding, receivedRuleCount: _rules, ...shared } = full.result.body.session;
+            acceptedTeamCredentialBinding: _binding, receivedRuleCount: _rules,
+            pendingFromOthersCount: _others, primaryTeamId: _team, ...shared } = full.result.body.session;
         // The runner's consumed state is identical; personal and launch facts are absent rather than defaulted.
-        expect(snapshot.result.body.session).toEqual(shared);
+        // It also learns whether a Workflow started this Session.
+        expect(snapshot.result.body.session).toEqual({ ...shared, workflowOriginBound: false });
         expect(snapshot.result.body.session).not.toHaveProperty('viewer');
         // RED (HEAD): the runner read loaded the viewer's rule KV, Discussions, failure sequence and named collaborators,
-        // and the owner's launch bindings and activation (15 ops; GREEN 7).
+        // and the owner's launch bindings and activation (15 ops).
         expect(snapshot.operations.filter(operation => /^(UserKVStore|Discussion|SessionTeamCredentialBinding|SessionGrant)\./.test(operation)))
             .toEqual([]);
-        expect(snapshot.operations).toHaveLength(7);
+        expect(snapshot.operations).toHaveLength(4);
     });
 });

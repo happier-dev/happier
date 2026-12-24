@@ -3218,7 +3218,8 @@ async function publishCommittedSessionRequestOccurrencesInTx(tx: Tx, input: Read
         const lifecycleAdmissions = await admitSessionLifecycleAutomationRunsTx({
             tx, accountId: input.ownerAccountId,
             presetPoolSelections: input.presetPoolSelections,
-            sourceSession: input.sourceSession, recipientAccountIds: input.recipientAccountIds,
+            sourceSession: { ...input.sourceSession, knownRecipientAccountIds: input.recipientAccountIds },
+            recipientAccountIds: input.recipientAccountIds,
             sourceLatestTurnId: input.source.latestTurnId, planProposed: occurrence.planProposed,
             occurrence: buildSessionUserActionRequiredLifecycleOccurrence({ sessionId: input.sessionId, occurrence }),
         });
@@ -4406,7 +4407,8 @@ async function applySessionTurnMutationWithOwnerAccessInTx(params: {
                 tx,
                 accountId: writeAuthority.accountId,
                 presetPoolSelections: params.presetPoolSelections,
-                sourceSession: { ...session, id: sessionId }, recipientAccountIds: access.recipientAccountIds,
+                sourceSession: { ...session, id: sessionId, knownRecipientAccountIds: access.recipientAccountIds },
+                recipientAccountIds: access.recipientAccountIds,
                 sourceTurnFacts: parseStoredSessionTurnFacts(appliedTurn),
                 providerLimited,
                 occurrence: {
