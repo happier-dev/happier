@@ -4,7 +4,10 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { useOptionalAuth } from '@/auth/context/AuthContext';
 import type { ConnectFamilyPhase } from '@/components/connectFamily/ConnectFamilyHead';
+import { useGlyphFieldTap } from '@/components/atmosphere/glyph/useHomeGlyphField';
 import { ConnectFamilyFrame } from '@/components/connectFamily/ConnectFamilyFrame';
+import { useUnauthShellLayout } from '@/components/onboarding/unauthShell/useUnauthShellLayout';
+import { WelcomeAtmosphere } from '@/components/onboarding/unauthShell/WelcomeAtmosphere';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { FlowSurfaceActions } from '@/components/ui/flowSurface';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
@@ -47,6 +50,10 @@ export type TerminalConnectSurfaceProps = Readonly<{
 }>;
 
 const stylesheet = StyleSheet.create((theme) => ({
+    page: {
+        flex: 1,
+        backgroundColor: theme.colors.background.canvas,
+    },
     // How it works: the browser line, then the facts as a small two-column table centred under it (lab `.facts`).
     how: {
         alignItems: 'center',
@@ -91,7 +98,21 @@ const stylesheet = StyleSheet.create((theme) => ({
 
 /** The terminal's frame: the family's, with the machine at the end of the line and the route's step identity. */
 function TerminalConnectFrame(props: Omit<React.ComponentProps<typeof ConnectFamilyFrame>, 'end' | 'stepId' | 'testID'> & Readonly<{ testID?: string }>) {
-    return <ConnectFamilyFrame {...props} end="machine" stepId="terminal-connect" testID={props.testID ?? 'terminal-connect-surface'} />;
+    const frame = <ConnectFamilyFrame {...props} end="machine" stepId="terminal-connect" testID={props.testID ?? 'terminal-connect-surface'} />;
+    return props.signedIn ? <TerminalConnectPage>{frame}</TerminalConnectPage> : frame;
+}
+
+/** Signed in, this route is still a whole page of its own, so its sheet stands on the signed-out page's atmosphere. */
+function TerminalConnectPage(props: Readonly<{ children: React.ReactNode }>) {
+    const host = React.useRef<View | null>(null);
+    const { tap, onTouchEnd } = useGlyphFieldTap(host);
+    const phone = useUnauthShellLayout() === 'compact';
+    return (
+        <View ref={host} collapsable={false} style={stylesheet.page} onTouchEnd={onTouchEnd}>
+            <WelcomeAtmosphere state="deep" stepId="terminal-connect" phone={phone} host={host} nativeTap={tap} quietColumn={null} />
+            {props.children}
+        </View>
+    );
 }
 
 /**

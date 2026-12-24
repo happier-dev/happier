@@ -58,6 +58,14 @@ describe('terminal pairing storage disclosure', () => {
         expect(screen.getTextContent()).not.toContain('terminal.linkNameHint');
     });
 
+    it('asks the signed-in question on the same atmosphere as the signed-out page', async () => {
+        const screen = await renderScreen(<TerminalConnectSurface state={{
+            kind: 'approval', isLoading: false, storageMode: 'e2ee', homeUrl: 'https://target-home.example.test',
+            onApprove: vi.fn(), onReject: vi.fn(),
+        }} />);
+        expect(screen.findByTestId('welcome-atmosphere')).toBeTruthy();
+    });
+
     it('keeps approval unavailable until the target Account mode is known', async () => {
         const state = {
             kind: 'approval' as const,
