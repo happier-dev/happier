@@ -476,6 +476,8 @@ it('renders compact trigger disposition rows when present and omits them when em
   expect(home.requestsFor(route)).toHaveLength(readsBeforeWake + 1);
   expect(screen.findByTestId('session-work-trigger-history:hourly-disposition:d2')).not.toBeNull();
   expect(screen.findByTestId('session-work-trigger-history:hourly-disposition:d3')).not.toBeNull();
+  // The Home marks every row of an encrypted Account as locked; that says nothing about this device.
+  expect(screen.getTextContent()).not.toContain(t('workflows.contentUnavailable'));
   // Empty-state card does not appear when disposition rows are present
   expect(screen.getTextContent()).not.toContain(t('workflows.empty.runsTitle'));
   expect(screen.getTextContent()).toContain(t('workflows.triggers.activity.history.admittedRan'));
@@ -661,7 +663,7 @@ it('explains a typed Run failure while keeping the observed Event private', asyn
 
   await waitForHomeGovernance(() => {
     expect(screen.getTextContent()).toContain(t('automations.detail.runDetail.invalidTemplate'));
-    expect(screen.getTextContent()).toContain(t('workflows.contentUnavailable'));
+    expect(screen.getTextContent()).not.toContain(t('workflows.contentUnavailable'));
   });
   expect(screen.getTextContent()).not.toContain('private event body');
 });

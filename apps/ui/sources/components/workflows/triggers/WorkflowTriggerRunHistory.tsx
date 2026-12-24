@@ -165,10 +165,8 @@ function splitDispositionExcerpt(entry: AutomationTriggerDispositionEntryV1): Re
     subject: string | null;
     detail: string | null;
 }> {
-    if (entry.contentLocked) {
-        return { subject: null, detail: t('workflows.contentUnavailable') };
-    }
-    const raw = entry.payloadExcerpt?.trim();
+    // Locked means the Home can't read the event, not that this device can't: the Run it started shows it.
+    const raw = entry.contentLocked ? undefined : entry.payloadExcerpt?.trim();
     if (!raw) {
         return { subject: null, detail: null };
     }
@@ -290,15 +288,6 @@ const dispositionStyles = StyleSheet.create((theme) => ({
     subjectText: {
         ...Typography.variant('body', 'semiBold'),
         color: theme.colors.text.primary,
-    },
-    lockedRow: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        gap: theme.space.s6,
-    },
-    lockedTitle: {
-        ...Typography.variant('body'),
-        color: theme.colors.text.secondary,
     },
     detailText: {
         ...Typography.variant('meta'),
@@ -692,27 +681,16 @@ export const WorkflowTriggerRunHistoryContent = React.memo(function WorkflowTrig
                                                 {outcomeTitle}
                                             </Text>
                                         ) : null}
-                                        {entry.contentLocked ? (
-                                            <View style={dispositionStyles.lockedRow}>
-                                                <Icon name="lock" size={13} color={theme.colors.text.tertiary} />
-                                                <Text style={dispositionStyles.lockedTitle}>
-                                                    {t('workflows.contentUnavailable')}
-                                                </Text>
-                                            </View>
-                                        ) : (
-                                            <>
-                                                {excerpt.subject ? (
-                                                    <Text style={dispositionStyles.subjectText} numberOfLines={2}>
-                                                        {excerpt.subject}
-                                                    </Text>
-                                                ) : null}
-                                                {excerpt.detail && !quietOutcome ? (
-                                                    <Text style={dispositionStyles.detailText} numberOfLines={2}>
-                                                        {excerpt.detail}
-                                                    </Text>
-                                                ) : null}
-                                            </>
-                                        )}
+                                        {excerpt.subject ? (
+                                            <Text style={dispositionStyles.subjectText} numberOfLines={2}>
+                                                {excerpt.subject}
+                                            </Text>
+                                        ) : null}
+                                        {excerpt.detail && !quietOutcome ? (
+                                            <Text style={dispositionStyles.detailText} numberOfLines={2}>
+                                                {excerpt.detail}
+                                            </Text>
+                                        ) : null}
                                     </View>
 
                                     <View style={dispositionStyles.trailing}>
