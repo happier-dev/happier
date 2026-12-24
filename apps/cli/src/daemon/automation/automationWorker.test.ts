@@ -2739,4 +2739,102 @@ describe('automationWorker', () => {
     }
   });
 
+  it('claims a requester-scoped Workflow Run that arrives while an installed-account empty claim is in flight', async () => {
+    const now = Date.now();
+    const machineId = 'machine-empty-claim-requester-overlap';
+    const triggerId = 'trigger-overlap-1';
+    const automationId = 'automation-overlap-1';
+    const runId = '00000000-0000-4000-8000-000000000099';
+    process.env.HAPPIER_HOME_DIR = join(os.tmpdir(), `happier-aw-overlap-${now}-${Math.random()}`);
+    reloadCapacityConfiguration();
+    const { configuration } = await import('@/configuration');
+    const attribution = {
+      serverId: configuration.activeServerId, accountId: 'guest',
+      machineId, installationId: 'installation-overlap',
+    };
+    const homeId = 'srv_overlap_home';
+    mockGet.mockImplementation(async (url: string) => ({
+      status: 200,
+      data: url.endsWith('/profile') ? { id: 'guest' }
+        : url.endsWith('/currentness') ? createAccountCurrentnessResponse(V3_CLAIM_CURRENTNESS, now)
+        : { assignments: [], settings: DEFAULT_WORKER_SETTINGS },
+    }));
+    const emptyClaim = { run: null, automation: null, accountCurrentness: null };
+    const installedClaimStarted = createDeferred<void>();
+    const releaseInstalledClaim = createDeferred<void>();
+    let guestClaimCount = 0;
+    let holdInstalledClaim = false;
+    mockPost.mockImplementation(async (url: string, body: { scope?: string }, options: { headers: { Authorization: string } }) => {
+      if (url.endsWith('/workflow-storage')) return { data: { runs: [] } };
+      if (url.endsWith('/runs/claim') && holdInstalledClaim
+        && options.headers.Authorization === 'Bearer custodian-token') {
+        installedClaimStarted.resolve();
+        await releaseInstalledClaim.promise;
+        return { data: emptyClaim };
+      }
+      if (url.endsWith('/runs/claim') && body.scope === 'workflow' && options.headers.Authorization === 'Bearer guest-token') {
+        guestClaimCount += 1;
+        return { data: emptyClaim };
+      }
+      return { data: emptyClaim };
+    });
+
+    // A saved trigger: its requester's credentials are here before the worker and the Run.
+    await retainWorkflowRequesterCredentials({
+      scopeId: triggerId, happyHomeDir: configuration.happyHomeDir,
+      attribution, credentials: { token: 'guest-token', encryption: null },
+      homeServerIdentityId: homeId,
+      machineAdmission: {
+        actorAccountId: 'guest', custodianAccountId: 'custodian', machineId,
+        installationId: attribution.installationId, role: 'manage', encryptionMode: 'plain',
+      },
+    });
+    const worker = startCapacityAutomationWorker({
+      machineId,
+      token: 'custodian-token',
+      credentials: { token: 'custodian-token', encryption: null },
+      requesterHomeServerIdentityId: homeId,
+      requesterWorkAttributionV1: { ...attribution, accountId: 'custodian' },
+    });
+    try {
+      // Startup looks for work for both Accounts once and then settles.
+      await expect.poll(() => guestClaimCount, { timeout: 5_000 }).toBeGreaterThan(0);
+      await pauseForHttp(250);
+      const settledGuestClaims = guestClaimCount;
+      holdInstalledClaim = true;
+
+      // Trigger an installed-account claim that stays in flight and returns empty.
+      worker.handleServerUpdate({
+        id: 'evt-installed-queued', seq: 1, createdAt: now,
+        body: {
+          t: 'automation-run-updated', runId: 'installed-empty-run', automationId: null,
+          state: 'queued', scheduledAt: now, startedAt: null, finishedAt: null, updatedAt: now,
+          machineId: null, targetMachineId: machineId,
+        },
+      } satisfies Update);
+      await installedClaimStarted.promise;
+
+      // While the installed-account empty claim is in flight, a requester-scoped
+      // Workflow Run arrives and its 0ms claim timer fires into claimInFlight.
+      worker.handleServerUpdate({
+        id: 'evt-guest-queued', seq: 2, createdAt: now,
+        body: {
+          t: 'automation-run-updated', runId, automationId,
+          requesterScope: { kind: 'workflow_trigger', id: triggerId },
+          state: 'queued', scheduledAt: now, startedAt: null, finishedAt: null, updatedAt: now,
+          machineId: null, targetMachineId: machineId,
+        },
+      } satisfies Update);
+      await pauseForHttp(25);
+
+      // Release the installed-account empty claim. The worker must NOT drop the
+      // due requester wake via futureOnly emptyClaim rescheduling.
+      releaseInstalledClaim.resolve();
+      await expect.poll(() => guestClaimCount, { timeout: 5_000 }).toBe(settledGuestClaims + 1);
+    } finally {
+      releaseInstalledClaim.resolve();
+      await worker.stop();
+    }
+  });
+
 });

@@ -1113,7 +1113,9 @@ export function startAutomationWorker(params: {
       if (!hasClaimCapacity()) {
         return;
       }
-      if (pendingQueuedWake) {
+      // An empty claim for this Account says nothing about a requester's Run that became due meanwhile.
+      const requesterWakeDue = [...requesterWakes.values()].some(wake => wake.nextClaimAt <= Date.now());
+      if (pendingQueuedWake || requesterWakeDue) {
         if (Math.max(claimRetryAfter, assignmentRetryAfter) > Date.now()) {
           rescheduleClaim('queued-wake-blocked');
         } else if (claimReadFailed || assignmentReadFailed) {
