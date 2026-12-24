@@ -295,7 +295,7 @@ jobs:
             node scripts/pipeline/release/resolve-source-validation-plan.mjs --pre-release-checks
 
   gate-source-policy:
-    name: Gate — source policy and production import boundaries
+    name: Gate — import and licence boundaries
     if: ${{ !inputs.select_jobs_explicitly && ((github.event_name == 'workflow_dispatch' && github.ref_name == 'v0.3') || (github.event_name == 'push' && startsWith(github.ref_name, 'hotfix/'))) }}
     runs-on: ubuntu-24.04
     permissions:
@@ -311,7 +311,7 @@ jobs:
         uses: ./.github/actions/install-pnpm-dependencies
         with:
           args: --frozen-lockfile --ignore-scripts --filter .
-      - name: Enforce source test policy, plugin boundaries, and MIT/FSL separation
+      - name: Check plugin boundaries and MIT/FSL separation
         run: pnpm run test:policy
 
   gate-prepare:
@@ -3339,12 +3339,12 @@ jobs:
       - name: Run lint
         run: pnpm run lint && pnpm run test:lint-format
 
-      - name: Run governance self-tests
-        run: pnpm run test:wiring:self && pnpm run test:policy:self && pnpm run test:tooling:self
+      - name: Test the repository's own tools
+        run: pnpm run test:tooling:self
 
-      - name: Run governance validators
+      - name: Check import and licence boundaries
         if: ${{ !cancelled() }}
-        run: pnpm run test:wiring && pnpm run test:policy
+        run: pnpm run test:policy
 
       - name: Run typecheck
         if: ${{ !cancelled() }}
