@@ -186,7 +186,13 @@ export function createTargetActionCurrentIntentAdapter(deps: Readonly<{
     }
     if (!automaticApproval) await currentIntent.onLiveApprovalRequested?.(artifactId);
     const result = automaticApproval ? { decision: 'approve' as const, request }
-      : await liveDecision.waitForDecision({ artifactId, request });
+      : await liveDecision.waitForDecision({ artifactId, request }).catch(async (error: unknown) => {
+        // The ended call held the only operands, so no answer can run it any more. The transition
+        // owner keeps a decision that won the race; a failed write leaves the call's own ending.
+        await update?.({ artifactId, request: { ...request, status: 'canceled',
+          updatedAtMs: Math.max((deps.now ?? Date.now)(), request.updatedAtMs) } }).catch(() => undefined);
+        throw error;
+      });
     const decidedRequest = StoredTargetActionApprovalRequestV1Schema.safeParse(result.request);
     if (!decidedRequest.success
       || decidedRequest.data.subjectFingerprint !== fingerprint

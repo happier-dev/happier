@@ -27,7 +27,9 @@ type InstalledProjectAgentLaunchFixture = Awaited<ReturnType<typeof createInstal
 type InstalledProjectAgentDaemonFixtureOwners = Readonly<{
   signal: AbortSignal;
   cwd: string;
-  dispatch(operation: AgentRuntimeDaemonServiceRequestV1['operation'], executionRunSnapshotId?: string): Promise<AgentRuntimeDaemonServiceResponseV1>;
+  dispatch(operation: AgentRuntimeDaemonServiceRequestV1['operation'], executionRunSnapshotId?: string,
+    /** The turn's own request, which ends when the turn is stopped or its Session process goes away. */
+    callerSignal?: AbortSignal): Promise<AgentRuntimeDaemonServiceResponseV1>;
   operationBase(invocationId?: string): { invocationId: string; requestId: string };
   sessionId: string;
   retainedAgent: AgentSessionRunnerBindingV1;
@@ -250,11 +252,11 @@ export async function createInstalledProjectAgentDaemonFixture(readControl: () =
   const services = readControl()?.agentRuntimeDaemonServices;
   if (!services) throw new Error('Missing production private dispatcher');
   let sequence = 0;
-  const dispatch = async (operation: AgentRuntimeDaemonServiceRequestV1['operation'], executionRunSnapshotId?: string) => AgentRuntimeDaemonServiceResponseV1Schema.parse(await services.dispatch(
+  const dispatch = async (operation: AgentRuntimeDaemonServiceRequestV1['operation'], executionRunSnapshotId?: string, callerSignal?: AbortSignal) => AgentRuntimeDaemonServiceResponseV1Schema.parse(await services.dispatch(
     AgentRuntimeDaemonServiceRequestV1Schema.parse({ v: 1, context: { token: 'a'.repeat(43), sessionId,
       ...(executionRunSnapshotId ? { executionRunSnapshotId } : {}) }, operation }),
     { sessionId, runner, retainedAgent, trackedSession: tracked, invocationContext: tracked.runnerAgentInvocationContext!,
-      isCurrent: async () => true, signal }));
+      isCurrent: async () => true, signal: callerSignal ? AbortSignal.any([signal, callerSignal]) : signal }));
   const operationBase = (invocationId = 'cold-invocation') => ({ invocationId, requestId: `request-${++sequence}` });
   return { ...fixture, signal, cwd, dispatch, operationBase, sessionId, retainedAgent, requester, runner, tracked, plugin, trackedSessionsByKey, connectedServiceRuntimeRegistry, spawnAwaiterByKey, daemon,
     sessionsRoleFamily: machineRpcLifecycle.sessionsRoleFamily,

@@ -296,7 +296,7 @@ async function sessionPluginChild(options: Readonly<{ requester?: string; approv
     return readDaemonSourceDeclarations(h.plugin.registry, DaemonPluginUiTargetedContributionsReadRequestSchema.parse(request.request));
   });
   await runWithServerHttpBaseUrl(homeUrl, () => ensureCliActionPolicySettings(credentials, homeUrl));
-  const invoke = (action: Readonly<{ pluginId: string; localId: string }>) => h.dispatch({
+  const invoke = (action: Readonly<{ pluginId: string; localId: string }>, turn?: AbortSignal) => h.dispatch({
     kind: 'action.execute', surface: 'agent', actionId: 'action.invoke', requestId: h.operationBase().requestId, toolCallId: 'tool-start',
     input: { action, input: {} },
     witness: { turnId: 'turn', inputId: 'input', userMessageSeq: 1, userMessageSeqs: [1], workDepth: 0,
@@ -304,7 +304,7 @@ async function sessionPluginChild(options: Readonly<{ requester?: string; approv
       causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'default' },
       actionRequestAttributionV1: { requestRef: 'input', requester: { serverId: homeId, accountId: options.requester ?? 'requester' },
         persona: { serverId: homeId, sessionId: h.sessionId }, origin: null } },
-  });
+  }, undefined, turn);
   // The same signed request without a Session behind it, as the person's own command line sends it.
   const startWithoutSession = async (localId = 'chain') => {
     const requestId = 'request-without-session';
@@ -475,6 +475,19 @@ it('ends the first Action without the effect when the guest declines', async () 
   const answered = await child.answer('guest', 'reject');
   expect(answered, JSON.stringify(answered)).toMatchObject({ ok: true });
   expect(await pending).toMatchObject({ ok: true, result: { outcome: { ok: false } } });
+  expect(child.effects).toEqual([]);
+}, 120_000);
+
+it('closes the question of the second Action when the turn that asked it ends', async () => {
+  const child = await sessionPluginChild({ requester: 'guest', effect: 'externalSideEffect' });
+  const turn = new AbortController();
+  const pending = child.invoke(lead, turn.signal);
+  await waitForAsk(child, pending);
+  turn.abort();
+  await pending;
+  await vi.waitFor(() => expect(child.readAsk()).toMatchObject({ kind: 'plugin_target_action', status: 'canceled' }), { timeout: 5_000 });
+  expect(await child.answer('guest', 'approve')).toMatchObject({ ok: false });
+  expect(child.readAsk()).toMatchObject({ status: 'canceled' });
   expect(child.effects).toEqual([]);
 }, 120_000);
 

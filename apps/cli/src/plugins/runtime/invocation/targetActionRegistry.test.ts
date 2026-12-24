@@ -747,7 +747,7 @@ describe('target action invocation registry', () => {
                     requestCurrentIntent: request => adapter({ ...request, approvalInputCustody: 'live_only' }),
                 });
                 expect(stored).toMatchObject({ qualifiedActionId: `${manifest.id}/actions/${localId}`,
-                    approvalInputCustody: 'live_only', requestedSurface: 'cli', status: 'open' });
+                    approvalInputCustody: 'live_only', requestedSurface: 'cli', status: 'canceled' });
                 expect(held).toMatchObject({ status: 'unavailable', code: 'plugin_action_aborted' });
                 expect(await rows()).toHaveLength(localId === localIds[0] ? 0 : 1);
                 if (localId === localIds[1]) await invoke(localId, 'cli');
