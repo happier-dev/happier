@@ -2367,8 +2367,10 @@ export function createOpenCodeServerRuntime(params: {
     }
   };
 
-  const startNativeChildRun = (child: NativeChildSession): string => {
-    if (child.run && !child.run.observationLost) return child.run.callId;
+  const startNativeChildRun = (child: NativeChildSession): void => {
+    // V1 busy, attention and receipts identify the child, even across a gap.
+    // Wait for its next terminal boundary before opening another observation.
+    if (child.run && (!child.run.observationLost || !child.usesExecutionEvents)) return;
     if (child.run) retireNativeChildAttention(child.remoteSessionId);
     const callId = randomUUID();
     child.run = { callId, observationLost: false };
@@ -2378,7 +2380,6 @@ export function createOpenCodeServerRuntime(params: {
       input: { sidechainId: child.sidechainId, ...(child.description ? { description: child.description } : {}) },
       ...(child.parentSidechainId ? { sidechainId: child.parentSidechainId } : {}),
     });
-    return callId;
   };
 
   const finishNativeChildRun = async (
@@ -2417,8 +2418,6 @@ export function createOpenCodeServerRuntime(params: {
     if (!child.background) nativeChildByRemoteSessionId.delete(remoteSessionId);
     child.callRevision += 1;
     retireNativeChildAttention(remoteSessionId);
-    // V1 has no execution-start frame. A terminal assistant can prove work before its acknowledgement.
-    if (child.background && !child.usesExecutionEvents && !child.run) startNativeChildRun(child);
     const status = !error ? 'completed' : isAbortLikeError(error) ? 'cancelled' : 'failed';
     await finishNativeChildRun(child, status, error);
   };
@@ -2438,29 +2437,10 @@ export function createOpenCodeServerRuntime(params: {
   };
 
   const closeLostNativeChildObservations = async (): Promise<void> => {
-    const c = client;
-    const providerSessionId = sessionId;
     const interruptedObservations: Array<Promise<void>> = [];
-    const legacyObservations: Array<{ child: NativeChildSession; revision: number }> = [];
     for (const child of activeNativeChildren) {
-      if (!child.run || child.run.observationLost) continue;
-      if (child.usesExecutionEvents) interruptedObservations.push(finishNativeChildRun(child, 'unknown'));
-      else legacyObservations.push({ child, revision: child.callRevision });
-    }
-    if (c && legacyObservations.length > 0) {
-      interruptedObservations.push((async () => {
-        // V1 still exposes a live session as busy even when its assistant events have a gap.
-        const statuses = asRecord(await c.sessionStatusList());
-        if (client !== c || sessionId !== providerSessionId || resetInFlight || !statuses) return;
-        await Promise.all(legacyObservations.map(async ({ child, revision }) => {
-          if (getActiveNativeChild(child.remoteSessionId) !== child || child.callRevision !== revision
-            || !projectSessionControlStatus(statuses, child.remoteSessionId).isIdle) return;
-          // Idle establishes that the witnessed run cannot continue. Its outcome is unproven.
-          await finishNativeChildRun(child, 'unknown');
-        }));
-      })().catch((error) => {
-        logger.warnFile('[OpenCodeServer] Failed to reconcile child activity after reconnect', { error });
-      }));
+      // Session activity cannot identify an execution across a stream gap.
+      if (child.run && !child.run.observationLost) interruptedObservations.push(finishNativeChildRun(child, 'unknown'));
     }
     await Promise.all(interruptedObservations);
   };
@@ -3480,7 +3460,7 @@ export function createOpenCodeServerRuntime(params: {
       } else if (!provenance.observeForeground || !turnLiveKnownToolCallKeys.has(callKey)
         || !toolCallForwardingByCallKey.has(callKey)) return;
     } else {
-      if (isNativeTask && toolResultSentByCallId.has(callKey)) return;
+      if (toolResultSentByCallId.get(callKey) === 'runtime') return;
       if (!sidechainId) markTurnActivity();
       if (sidechainId) sidechainStreamSeenBySidechainId.add(sidechainId);
       if (!sidechainId && turnPromptActive) turnLiveKnownToolCallKeys.add(callKey);
@@ -3573,7 +3553,9 @@ export function createOpenCodeServerRuntime(params: {
     }
     const publishToolResult = (output: unknown, isError = false): void => {
       if (toolResultSentByCallId.has(callKey)) return;
-      toolResultSentByCallId.set(callKey, isNativeTask ? 'runtime' : 'turn');
+      // A result recovered across a turn reset can still be replayed by the live stream.
+      const survivesTurn = isNativeTask || callForwarding?.historyResult === 'retained';
+      toolResultSentByCallId.set(callKey, survivesTurn ? 'runtime' : 'turn');
       if (isNativeTask) {
         if (child?.calls.delete(callKey)) child.callRevision += 1;
         nativeTaskChildByCallKey.delete(callKey);
@@ -3588,9 +3570,10 @@ export function createOpenCodeServerRuntime(params: {
     const publishTerminalPart = (): void => {
       if (!forwardingIsCurrent() || toolResultSentByCallId.has(callKey)) return;
       if (isBackgroundLaunch && child && childCall) {
-        // V1 has no execution-start frame. Its successful background Task result
-        // establishes a running child unless that child already finished.
-        if (!child.usesExecutionEvents && getActiveNativeChild(child.remoteSessionId) === child) startNativeChildRun(child);
+        // A live V1 acknowledgement can open a newly observed child run. A receipt
+        // recovered from history confirms submission after the execution may have ended.
+        if (provenance.source === 'provider-live-subscription' && !child.usesExecutionEvents
+          && getActiveNativeChild(child.remoteSessionId) === child) startNativeChildRun(child);
         publishToolResult(createSubAgentLaunchReceipt(child.sidechainId));
         return;
       }
