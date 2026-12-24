@@ -1148,6 +1148,18 @@ describe('workspace navigation adapter', () => {
       ),
     ).toHaveLength(3);
   });
+  it('shows the addressed page on a cold open although the Project is open elsewhere on another page', () => {
+    const h = harness([], { serverId: 'home-a', accountId: 'account-a' });
+    h.adapter.openHref('/projects/wr_1/code?serverId=home-a&initialFile=src%2Fa.ts', { mode: 'newTab', reuseExisting: true });
+    const project = h.active().id;
+    h.adapter.openHref('/projects/wr_2/overview?serverId=home-a', { mode: 'newTab', reuseExisting: true });
+    const tabCount = Object.keys(h.state().tabs).length;
+    // The browser already shows this address, so the tab has to show its page too.
+    h.adapter.initialize('/projects/wr_1/overview?serverId=home-a');
+    expect(h.active().id).toBe(project);
+    expect(hrefForDestinationRef(h.catalog, h.active().target)).toBe('/projects/wr_1/overview?serverId=home-a');
+    expect(Object.keys(h.state().tabs)).toHaveLength(tabCount);
+  });
   it('keeps a Project preview in its originating instance rather than an older duplicate', () => {
     const h = harness([], { serverId: 'home-a', accountId: 'account-a' });
     h.adapter.openHref('/projects/wr_1/code?serverId=home-a&initialFile=src%2Fa.ts', { mode: 'newTab', reuseExisting: false });

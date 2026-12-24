@@ -410,7 +410,8 @@ export function createWorkspaceNavigationAdapter(input: Readonly<{
             let finishOpen: ((opened: WorkspaceNavigationEntry) => void) | undefined = undefined;
             const admittedSingleton = temporaryPage ? null : singletonActions(state, target);
             // A default Project open retains the current page. An addressed open selects its requested resource.
-            const addressedProject = target.kind === 'project' && !isProjectDefaultOpen(target);
+            // An address the browser already shows (a cold open) always selects its page: the URL isn't written again.
+            const addressedProject = target.kind === 'project' && (!projectUrl || !isProjectDefaultOpen(target));
             const presentationPreview = mode === 'preview' && options.reuseExisting !== false
                 && (isSessionTerminal(target) || (target.kind === 'session' && (
                     target.params.mobileSurface === 'tabs'
