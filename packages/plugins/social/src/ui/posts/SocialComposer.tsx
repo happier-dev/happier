@@ -15,6 +15,7 @@ import {
   ScrollArea,
   Select,
   Stack,
+  Surface,
   Text,
   TextField,
   Toggle,
@@ -552,9 +553,9 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
         });
 
   const pendingImages = new Map<string, ImageReceipt>();
-  if (preview && props.intents.previewImage) {
-    for (const media of draft.media ?? []) {
-      const receipt = imageReceipt(media);
+  if (props.intents.previewImage) {
+    for (const attachment of media) {
+      const receipt = imageReceipt(attachment);
       if (receipt && !images.has(imageKey(receipt))) pendingImages.set(imageKey(receipt), receipt);
     }
   }
@@ -575,6 +576,13 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
     setImages(current => new Map([...current, ...results.flatMap(result => result.status === 'fulfilled' ? [result.value] : [])]));
     setImageStatus(results.some(result => result.status === 'rejected') ? 'failed' : 'idle');
   }
+  // The person sees the pictures they attached. After a failed read, the next one waits for their press.
+  useEffect(() => {
+    if (pendingImages.size && imageStatus === 'idle') void loadImages();
+  });
+  /** A picture that came without a name of its own is called by its place. */
+  const visualName = (path: string, index: number) => /^attachment\.\w+$/u.test(path)
+    ? t('plugins.social.compose.image', 'Image {number}', { number: index + 1 }) : fileName(path);
 
   const columnStyle = props.narrow ? { minWidth: 0 } : { flexBasis: 0, minWidth: 0 };
   const draftColumn = (
@@ -589,13 +597,23 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
       <Stack gap="small" testID="social.compose.visuals">
         <Heading level={3}>{t('plugins.social.compose.visuals', 'Visuals')}</Heading>
         {media.map((attachment, index) => {
-          const file = fileName(attachment.path);
+          const file = visualName(attachment.path, index);
+          const receipt = imageReceipt(attachment);
+          const uri = receipt && images.get(imageKey(receipt));
           const described = Boolean(draft.media?.[index]?.altText);
           const report = attachment.designReport;
           const hasIssues = (report?.issues.length ?? 0) > 0;
           const passed = DESIGN_VISUAL_CHECKS.every(check => report?.checks?.[check] === 'passed');
           return (
-            <Row key={`${attachment.artifactId ?? attachment.path}:${index}`} gap="small" align="flex-end" testID={`social.compose.media.${index}`}>
+            <Row key={`${attachment.artifactId ?? attachment.path}:${index}`} gap="small" align="flex-start" testID={`social.compose.media.${index}`}>
+              {receipt ? (
+                <Stack style={{ width: 74, flexShrink: 0 }}>
+                  <Surface tone="muted">
+                    {uri ? <Image source={{ uri }} resizeMode="contain" style={{ width: '100%', height: 72 }}
+                      accessibilityRole="image" accessibilityLabel={attachment.altText || file} /> : <Stack style={{ height: 72 }} />}
+                  </Surface>
+                </Stack>
+              ) : null}
               <Stack grow gap="xsmall" style={{ flexBasis: 0, minWidth: 0 }}>
                 <Row gap="xsmall" align="center">
                   <Text variant="body" value={file} />
@@ -652,9 +670,15 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
             </Row>
           );
         })}
+        {imageStatus === 'failed' && pendingImages.size ? (
+          <Row gap="small" align="center">
+            <Text tone="warning" value={t('plugins.social.compose.previewUnavailable', 'Some images could not be previewed.')} />
+            <Button title={t('plugins.social.compose.previewImages', 'Preview images')} variant="plain" size="small" onPress={loadImages} />
+          </Row>
+        ) : null}
         {removed ? (
           <Row gap="small" align="center" testID="social.compose.removed">
-            <Text variant="meta" tone="secondary" value={t('plugins.social.compose.removed', 'Removed {file}.', { file: fileName(removed.entry.path) })} />
+            <Text variant="meta" tone="secondary" value={t('plugins.social.compose.removed', 'Removed {file}.', { file: visualName(removed.entry.path, removed.index) })} />
             <Button
               title={t('plugins.social.compose.undoRemove', 'Undo')}
               variant="plain"
@@ -1121,10 +1145,6 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
           {trackingInput ? <Button title={t('plugins.social.compose.previewLinks', 'Preview tracked links')}
             variant="secondary" disabled={trackingBusy || busy || draft.text === ''}
             onPress={async () => { await prepareTracking(); }} /> : null}
-          {pendingImages.size ? <Button title={t('plugins.social.compose.previewImages', 'Preview images')}
-            variant="secondary" disabled={imageStatus === 'loading'} onPress={loadImages} /> : null}
-          {imageStatus === 'failed' && pendingImages.size ? <Text tone="warning"
-            value={t('plugins.social.compose.previewUnavailable', 'Some images could not be previewed.')} /> : null}
           <ThreadPreview
             account={preview.account}
             renderMedia={media => {

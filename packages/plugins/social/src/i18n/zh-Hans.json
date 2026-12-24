@@ -174,6 +174,7 @@
   "plugins.social.compose.schedule": "定时 {count} 条帖子",
   "plugins.social.compose.text": "帖子文本",
   "plugins.social.compose.visuals": "视觉素材",
+  "plugins.social.compose.image": "图片 {number}",
   "plugins.social.compose.altPresent": "ALT",
   "plugins.social.compose.altMissing": "缺少替代文本",
   "plugins.social.compose.designWarnings": "设计警告",

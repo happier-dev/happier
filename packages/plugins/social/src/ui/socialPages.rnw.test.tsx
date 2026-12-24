@@ -1930,19 +1930,19 @@ describe('Growth → Social → New post', () => {
     await enterText('Artifact ID', 'artifact-photo');
     await page.press(await page.getByRole('button', { name: 'Attach' }));
     await media.settled();
-    await enterText('Alt text for attachment.jpg', 'Release photo');
-    expect(byTestId('social.compose.media.0')?.textContent).toContain('attachment.png');
-    expect(byTestId('social.compose.media.1')?.textContent).toContain('attachment.jpg');
-    await page.press(await page.getByRole('button', { name: 'Remove attachment.png' }));
-    expect(byTestId('social.compose.media.0')?.textContent).toContain('attachment.jpg');
+    await enterText('Alt text for Image 2', 'Release photo');
+    expect(byTestId('social.compose.media.0')?.textContent).toContain('PNG');
+    expect(byTestId('social.compose.media.1')?.textContent).toContain('JPEG');
+    await page.press(await page.getByRole('button', { name: 'Remove Image 1' }));
+    expect(byTestId('social.compose.media.0')?.textContent).toContain('JPEG');
     expect(byTestId('social.compose.media.1')).toBeNull();
     await page.press(await page.getByRole('button', { name: 'Add attachment' }));
     expect(document.activeElement?.getAttribute('aria-label')).toBe('Artifact ID');
-    expect(byTestId('social.compose.media.0')?.textContent).toContain('attachment.jpg');
+    expect(byTestId('social.compose.media.0')?.textContent).toContain('JPEG');
     expect(byTestId('social.compose.media.1')).toBeNull();
     await page.press(await page.getByRole('button', { name: 'Undo' }));
-    expect(byTestId('social.compose.media.0')?.textContent).toContain('attachment.png');
-    expect(byTestId('social.compose.media.1')?.textContent).toContain('attachment.jpg');
+    expect(byTestId('social.compose.media.0')?.textContent).toContain('PNG');
+    expect(byTestId('social.compose.media.1')?.textContent).toContain('JPEG');
     expect(prepared).toEqual([{ artifactId: 'artifact-card' }, { artifactId: 'artifact-photo' }]);
     await page.press(await buttonNamed(page, 'Post to 1 account'));
     expect(sent).toEqual([{ account: accountFor('x'), parts: [{ text: 'Lumen ships today.', media: [
@@ -2727,7 +2727,7 @@ describe('Social surface: Send to Social', () => {
     await act(async () => { setPresented?.(true); });
     await vi.waitFor(() => {
       expect(prepare).toHaveBeenCalledTimes(1);
-      expect(byTestId('social.compose.visuals')?.textContent).toContain('attachment.png');
+      expect(byTestId('social.compose.visuals')?.textContent).toContain('Image 1');
     });
   });
 
@@ -2749,8 +2749,8 @@ describe('Social surface: Send to Social', () => {
     }, { compose: { media: [capture] } });
     expect(byTestId('social.compose')).not.toBeNull();
     expect(calls).toEqual([['media/prepare', capture]]);
-    expect(byTestId('social.compose.visuals')?.textContent).toContain('attachment.png');
-    const alt = [...document.querySelectorAll('input')].find(field => field.getAttribute('aria-label') === 'Alt text for attachment.png');
+    expect(byTestId('social.compose.visuals')?.textContent).toContain('Image 1');
+    const alt = [...document.querySelectorAll('input')].find(field => field.getAttribute('aria-label') === 'Alt text for Image 1');
     expect(alt?.value).toBe('Lumen 1.43 launch card');
     await page.press(await page.getByRole('button', { name: 'Back to posts' }));
     expect(byTestId('social.compose')).toBeNull();
@@ -2841,7 +2841,7 @@ describe('Social surface: Send to Social', () => {
     expect(shown()?.textContent).toContain('2 / 3');
   });
 
-  it('opens the exact captured pixels only on request; admission reads the recorded body, not the bytes', async () => {
+  it('shows the exact captured pixels without a press; admission reads the recorded body, not the bytes', async () => {
     const { default: surface } = await import('./SocialPostsSurface.js');
     const base64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jR2QAAAAASUVORK5CYII=';
     const bytes = Buffer.from(base64, 'base64');
@@ -2870,15 +2870,13 @@ describe('Social surface: Send to Social', () => {
       },
     }, { compose: { media: [exact] } });
     const exactRead = { artifactId: capture.artifactId, revision: capture.artifactRevision };
-    expect(reads).toEqual([exactRead]);
-    expect(binaryReads).toEqual([]);
-    await page.press(await page.getByRole('button', { name: 'Preview images' }));
     await vi.waitFor(() => {
       const image = byTestId('social.thread-part-0-media-0')?.querySelector('img');
       expect(image?.getAttribute('alt')).toBe(exact.altText);
       expect(image?.getAttribute('src')).toBe('data:image/png;base64,' + base64);
     });
     expect(binaryReads).toEqual([exactRead]);
+    expect(reads).toEqual([exactRead, exactRead]);
   });
 
   it('reviews a captured image before a publishing account has been connected', async () => {
@@ -2891,7 +2889,7 @@ describe('Social surface: Send to Social', () => {
         return { items: [], nextCursor: null };
       },
     }, { compose: { media: [capture] } });
-    expect(byTestId('social.compose.visuals')?.textContent).toContain('attachment.png');
+    expect(byTestId('social.compose.visuals')?.textContent).toContain('Image 1');
     expect(byTestId('social.noAccount')).not.toBeNull();
     const submit = byTestId('social.compose.submit');
     expect(submit).not.toBeNull();
@@ -2928,7 +2926,7 @@ describe('Social surface: Send to Social', () => {
     await mountNative(surface, handlers, { compose: { text: 'Lumen 1.43 ships today.', media: [capture] } });
     const field = [...document.querySelectorAll('textarea')].find(item => item.getAttribute('aria-label') === 'Post text');
     expect(field?.value).toBe('Lumen 1.43 ships today.');
-    expect(byTestId('social.compose.visuals')?.textContent).toContain('attachment.png');
+    expect(byTestId('social.compose.visuals')?.textContent).toContain('Image 1');
   });
 
   it('opens the Posts page as usual when the hand-over is not an exact capture', async () => {
