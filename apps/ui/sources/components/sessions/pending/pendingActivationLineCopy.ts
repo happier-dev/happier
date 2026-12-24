@@ -13,12 +13,11 @@ const HELD_BODY = {
 /**
  * The words the composer's status line says for queued input waiting on this Session to start
  * (`resolvePendingActivationBanner` decides the kind and action). The line names the Machine
- * while offline and when a held message can resume.
+ * while offline.
  */
 export function pendingActivationLineCopy(
   kind: PendingActivationBannerPresentation['kind'],
   machine: string,
-  primaryAction: PendingActivationBannerPresentation['primaryAction'] = null,
   holdCause: SessionInputHeldCauseV1 = 'held_by_person',
   /** The Session owner's name, or null while this device has none. */
   owner: string | null = null,
@@ -46,9 +45,7 @@ export function pendingActivationLineCopy(
       };
     case 'held':
       return {
-        text: primaryAction === 'resume'
-          ? t('session.pendingActivation.held.machineBackTitle', { machine })
-          : t('session.pendingActivation.held.title'),
+        text: t('session.pendingActivation.held.title'),
         detail: HELD_BODY[holdCause](),
       };
     case 'waiting_for_owner':

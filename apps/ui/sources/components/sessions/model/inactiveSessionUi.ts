@@ -19,7 +19,7 @@ export function getInactiveSessionUiState(opts: {
     /** Null means the viewer has no owner facts; it is not an unsupported-context verdict. */
     isResumable: boolean | null;
     isMachineOnline: boolean | null;
-    /** Archived sessions say so; sending resumes one, and resuming unarchives it. */
+    /** An archived Session says so. It takes no message until it is resumed, which unarchives it. */
     isArchived?: boolean;
     allowInputWhileInactive?: boolean;
     /**

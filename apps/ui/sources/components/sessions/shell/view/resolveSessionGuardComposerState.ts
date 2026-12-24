@@ -14,6 +14,8 @@ export type SessionGuardComposerState =
 export function resolveSessionGuardComposerState(input: Readonly<{
     guard: SessionListGuardState | null;
     sessionActive: boolean;
+    /** The person's setting lets a message start a stopped Session; without it the stopped line promises nothing. */
+    messageStartsSession: boolean;
     /** The existing wake on the next message is under way (`sessionStatus.state === 'resuming'`). */
     resuming: boolean;
     nowMs: number;
@@ -26,7 +28,7 @@ export function resolveSessionGuardComposerState(input: Readonly<{
         return { kind: 'warning', text: t('machineGuard.session.stoppingIn'), countdownTo: guard.stopAt, action: 'keep_running' };
     }
     if (input.resuming) return { kind: 'waking', text: t('machineGuard.session.waking') };
-    if (input.sessionActive) return null;
+    if (input.sessionActive || !input.messageStartsSession) return null;
     return {
         kind: 'stopped',
         text: guard.rule === 'ceiling' ? t('machineGuard.session.stoppedAtCeiling') : t('machineGuard.session.stoppedToFreeMemory'),

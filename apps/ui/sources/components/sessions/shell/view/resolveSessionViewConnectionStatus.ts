@@ -125,6 +125,8 @@ export function resolveSessionViewConnectionStatus(input: Readonly<{
     guard?: Readonly<{ state: SessionGuardComposerState | null; attentionColor: string; quietColor: string }>;
     /** The machine or runtime cannot serve this Session (`isAskHappierStatusOfferState`); that cause outranks the binding. */
     sessionUnservable?: boolean;
+    /** The Machine this Session runs on is known to be offline: nothing there answers now. */
+    machineOfflineText?: string | null;
     providerBinding?: SessionViewProviderBindingLine | null;
     /**
      * The transcript's queued input, stated here rather than as a header over the queue: its waiting
@@ -242,6 +244,9 @@ export function resolveSessionViewConnectionStatus(input: Readonly<{
     // canonical presenter's more specific failure, current request or process-terminal fact.
     const inactiveStatusText = input.sessionStatusState === 'disconnected' || input.sessionStatusState === 'unknown'
         ? input.inactiveStatusText : null;
+    // "Ready" and "Online" promise an answer now, which an offline Machine can't give.
+    const machineOfflineText = input.sessionStatusState === 'ready' || input.sessionStatusState === 'waiting'
+        ? input.machineOfflineText : null;
     // Before the runtime has been observed there is no status to state: the line stays empty
     // rather than reading "unknown". A restart, a failed switch, an inactive Session or queued
     // input is a real fact and still speaks.
@@ -270,7 +275,7 @@ export function resolveSessionViewConnectionStatus(input: Readonly<{
             ? input.switchFailedText
             : input.sessionStatusResuming
                 ? input.sessionStatusText
-                : (unheldStop?.wakeOnMessageText || inactiveStatusText || input.sessionStatusText);
+                : (unheldStop?.wakeOnMessageText || inactiveStatusText || machineOfflineText || input.sessionStatusText);
     return {
         // The queue's size rides the ordinary status. A restart or failed switch keeps its own words,
         // and resuming speaks alone: the resume is what delivers the queue.

@@ -142,7 +142,7 @@ export function createSessionMessageDelivery(params: Readonly<{
         }
         throw error;
       }
-      if (target.archived) return buildUnavailableSessionInputTargetFailureV1();
+      if (target.archived) return { ok: false, errorCode: 'session_input_archived', error: 'session_input_archived', effectAttempted: false };
       if (target.runtimePlacement?.kind === 'home') {
         if (args.sessionInputSource || composerSubmission?.legacyAttachments) {
           return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action:session.message.send' };

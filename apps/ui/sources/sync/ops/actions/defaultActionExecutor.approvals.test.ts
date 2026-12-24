@@ -1580,7 +1580,8 @@ describe('createDefaultActionExecutor approvals', () => {
             } });
             const decided = await executor.execute('approval.request.decide', { artifactId, decision: 'approve' }, context());
             const unavailable = state === 'deleted' || state === 'archived';
-            const delivery = unavailable ? { status: 'rejected', code: 'session_input_target_unavailable', effectAttempted: false }
+            const delivery = unavailable ? { status: 'rejected', effectAttempted: false,
+                code: state === 'archived' ? 'session_input_archived' : 'session_input_target_unavailable' }
                 : state === 'stopped' ? outcome : { status: 'outcomeUnknown' };
             expect(outgoing).toEqual([]);
             expect(homes.requestsFor('/v2/sessions/s1/pending')).toHaveLength(0);

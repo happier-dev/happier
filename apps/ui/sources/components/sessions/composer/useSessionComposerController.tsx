@@ -6175,7 +6175,7 @@ export function useSessionComposerController({
                 ? presentation.primaryAction
                 : presentation.secondaryAction && presentation.row?.localId ? 'keep_queued' : null;
             // Offline kinds name the Machine the message waits for.
-            const copy = pendingActivationLineCopy(presentation.kind, pendingQueueMachineName, presentation.primaryAction, presentation.holdCause, waitingForOwnerName);
+            const copy = pendingActivationLineCopy(presentation.kind, pendingQueueMachineName, presentation.holdCause, waitingForOwnerName);
             return {
                 text: presentation.titleKey ? t(presentation.titleKey) : copy.text,
                 detail: presentation.holdReason === 'managed_power_required'
@@ -6231,12 +6231,15 @@ export function useSessionComposerController({
             sessionAccountLifetime, sessionAccountScope, sessionId]);
         // The machine's guard is about to stop this Session, stopped it, or the next message is waking it.
         const guardPresentationKey = JSON.stringify(ownerMetadata?.sessionGuardStateV1 ?? null);
+        // Under "manual" a message only waits, so no line may promise that it starts the Session.
+        const messageStartsSession = useSetting('sessionInactiveResumePolicy') !== 'manual';
         const guardComposerState = React.useMemo(() => resolveSessionGuardComposerState({
             guard: autoResumeAdmission === 'held_by_person' ? null : readSessionListGuardState(JSON.parse(guardPresentationKey)),
+            messageStartsSession,
             sessionActive: session.active === true,
             resuming: sessionStatusResuming,
             nowMs: Date.now(),
-        }), [autoResumeAdmission, guardPresentationKey, session.active, sessionStatusResuming]);
+        }), [autoResumeAdmission, guardPresentationKey, messageStartsSession, session.active, sessionStatusResuming]);
         const guardMachineId = controlMachineTarget?.machineId ?? null;
         const keepGuardedSessionRunning = React.useCallback(() => {
             if (!guardMachineId || !sessionAccountLifetime?.isCurrent()) return;
@@ -6293,7 +6296,7 @@ export function useSessionComposerController({
             endedReasonText: inactiveUi.inactiveStatusTextKey === 'session.accessWithdrawn' ? t('session.accessWithdrawn') : null,
             inactiveResumeAvailable: !inactiveUi.resumeBlockedWhileStarting && !isSessionActive && isResumable && isMachineReachable
                 && canOpenSession && !sessionMachineAccessRemoved,
-            inactiveStop: inactiveUi.inactiveStatusTextKey === 'session.inactiveResumable' ? {
+            inactiveStop: messageStartsSession && inactiveUi.inactiveStatusTextKey === 'session.inactiveResumable' ? {
                 session,
                 wakeOnMessageText: t('sessionInfo.inactiveNextMessageCanRestart'),
                 canStop: !!sessionAccountLifetime && !embedded
@@ -6310,6 +6313,8 @@ export function useSessionComposerController({
             sessionStatusPulsing: sessionStatus.isPulsing === true,
             guard: { state: guardComposerState, attentionColor: theme.colors.state.attention.textForeground, quietColor: theme.colors.text.tertiary },
             sessionUnservable: isAskHappierStatusOfferState(sessionStatus.state),
+            machineOfflineText: machineReachability === 'unreachable'
+                ? t('session.pendingActivation.queued_offline.title', { machine: pendingQueueMachineName }) : null,
             providerBinding: providerBindingLine,
             pendingQueue: {
                 line: pendingQueueLine,
@@ -6338,9 +6343,11 @@ export function useSessionComposerController({
             approvalAskWaiting,
             providerBindingLine,
             pendingQueueLine,
+            pendingQueueMachineName,
             mainPendingCount,
             queuedAreNextTurnUpdates,
             guardComposerState,
+            messageStartsSession,
             theme.colors.state.attention.textForeground,
             theme.colors.text.tertiary,
             connectedServicesRestartState,

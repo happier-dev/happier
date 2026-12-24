@@ -20,11 +20,7 @@ describe('pendingActivationLineCopy', () => {
     ).not.toBe(pendingActivationLineCopy('queued_offline', 'Studio Mac').text);
   });
 
-  it('says the Machine is back when the held message can resume', () => {
-    expect(pendingActivationLineCopy('held', 'Studio Mac', 'resume').text).toBe('Studio Mac is back ·');
-  });
-
-  it('keeps the existing held copy while reachability is unknown', () => {
+  it('says a held Session is stopped, never that its reachable Machine was away', () => {
     expect(pendingActivationLineCopy('held', 'Studio Mac').text).toBe('Stopped');
   });
 
@@ -35,14 +31,7 @@ describe('pendingActivationLineCopy', () => {
   });
 
   it('uses the existing Machine fallback when the name is unavailable', () => {
-    expect(pendingActivationLineCopy('held', getMachineSentenceName(null), 'resume').text).toBe(
-      'This machine is back ·',
-    );
-  });
-
-  it('keeps the full name of a Machine with a long right-to-left name', () => {
-    const machine = 'محطة التطوير الرئيسية لاختبار التطبيقات على شبكة المكتب';
-    expect(pendingActivationLineCopy('held', machine, 'resume').text).toBe(`${machine} is back ·`);
+    expect(pendingActivationLineCopy('queued_offline', getMachineSentenceName(null)).text).toBe('This machine is offline');
   });
 
   it.each(['queued', 'held', 'waiting', 'failed'] as const)(
@@ -55,7 +44,7 @@ describe('pendingActivationLineCopy', () => {
   );
 
   it('names the owner a guest’s message waits for, and says so plainly without a name', () => {
-    expect(pendingActivationLineCopy('waiting_for_owner', 'Studio Mac', null, undefined, 'Alice Martin').text).toBe(
+    expect(pendingActivationLineCopy('waiting_for_owner', 'Studio Mac', undefined, 'Alice Martin').text).toBe(
       'Waits until Alice Martin resumes this session',
     );
     expect(pendingActivationLineCopy('waiting_for_owner', 'Studio Mac').text).toBe(

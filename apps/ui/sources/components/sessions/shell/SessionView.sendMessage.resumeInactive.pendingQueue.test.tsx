@@ -1349,7 +1349,7 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
             await publishDurablePendingState(durablePendingRow(localId, 'enqueue'));
             expect(resumeCalls()).toEqual([]);
             expect(pendingWrites()).toEqual([]);
-            expect(queueLine(screen)).toMatchObject({ text: 'session.pendingActivation.held.machineBackTitle',
+            expect(queueLine(screen)).toMatchObject({ text: 'session.pendingActivation.held.title',
                 detail, action: { label: 'session.pendingActivation.actions.resume' } });
             expect(readComposerText(findAgentInput(screen))).toBe('');
             expect(storage.getState().sessionPending.s1.messages).toMatchObject([{ localId, pendingDeliveryStatus: 'server_queued' }]);
@@ -1678,6 +1678,50 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
         } finally { await screen.unmount(); }
     });
 
+    it.each([
+        { turn: 'a finished turn', latestTurnStatus: 'completed' as const, active: true },
+        { turn: 'no turn yet', latestTurnStatus: null, active: true },
+        { turn: 'a finished turn', latestTurnStatus: 'completed' as const, active: false },
+    ])('names the offline Machine instead of saying the Session is ready ($turn, active $active)', async ({ latestTurnStatus, active }) => {
+        updateSession({ active, ...(active ? { activeAt: Date.now(), presence: 'online' as const } : {}), latestTurnStatus, latestTurnStatusObservedAt: latestTurnStatus ? 50 : null });
+        setMachineOnline(false);
+        const screen = await renderSessionView({ routeServerId: runtime.serverId });
+        try {
+            expect(queueLine(screen)?.text).toBe('session.pendingActivation.queued_offline.title');
+            await act(async () => { setMachineOnline(true); });
+            expect(queueLine(screen)?.text).not.toBe('session.pendingActivation.queued_offline.title');
+        } finally { await screen.unmount(); }
+    });
+
+    it.each([
+        { policy: 'online_only', text: 'sessionInfo.inactiveNextMessageCanRestart' },
+        { policy: 'manual', text: 'session.inactiveResumable' },
+    ] as const)('promises a restart by the next message only when that setting starts one ($policy)', async ({ policy, text }) => {
+        storage.setState({ settings: { ...storage.getState().settings, sessionInactiveResumePolicy: policy } });
+        updateSession({ active: false, presence: 0 });
+        setMachineOnline(true);
+        const screen = await renderSessionView({ routeServerId: runtime.serverId });
+        try {
+            expect(queueLine(screen)?.text).toBe(text);
+        } finally { await screen.unmount(); }
+    });
+
+    it('says an archived Session takes no message and keeps the draft', async () => {
+        updateSession({ active: false, presence: 0, archivedAt: 1 });
+        setMachineOnline(true);
+        const screen = await renderSessionView({ routeServerId: runtime.serverId });
+        try {
+            await changeText(screen, 'Written to an archived Session');
+            await send(screen);
+            await waitForSubmittedDraft(screen);
+            expect(modalMockState.current?.spies.alert.mock.calls.map(call => call[1]))
+                .toEqual(['session.pendingMessages.admissionRejected.archived']);
+            expect(readComposerText(findAgentInput(screen))).toBe('Written to an archived Session');
+            expect(homeSends).toEqual([]);
+            expect(pendingWrites()).toEqual([]);
+        } finally { await screen.unmount(); }
+    });
+
     it.each(['online_only', 'when_available'] as const)('holds ordinary Send in Home Pending while the Machine is offline (%s)', async (policy) => {
         storage.setState({ settings: { ...storage.getState().settings, sessionInactiveResumePolicy: policy } });
         setMachineOnline(false);
@@ -1728,7 +1772,8 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
         setMachineOnline(false);
         const screen = await renderSessionView({ routeServerId: runtime.serverId });
         try {
-            expect(queueLine(screen)?.text).toBe('machineGuard.session.stoppedToFreeMemory');
+            expect(queueLine(screen)?.text).toBe(starts ? 'machineGuard.session.stoppedToFreeMemory' : 'session.inactiveMachineOffline');
+            expect(findAgentInput(screen).props.placeholder === 'machineGuard.session.wakePlaceholder').toBe(starts);
             await changeText(screen, 'Go on');
             await send(screen);
             await waitForSubmittedDraft(screen);
