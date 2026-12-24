@@ -270,6 +270,28 @@ describe('createSessionHandleAuthService runtime auth refresh', () => {
         }, { timeoutMs: 120_000 });
     });
 
+    it('asks the daemon when the Session process itself has no adapter for its Agent', async () => {
+        const refreshViaDaemon = vi.fn(async () => ({
+            status: 'failed' as const,
+            reason: 'connected_service_credential_reconnect_required',
+        }));
+        const auth = createSessionHandleAuthService({
+            readSessionId: async () => 'happy-session-1',
+            readAgentId: async () => 'codex',
+            // Plugins with an adapter are activated in the daemon, not in a Session's own process.
+            resolveAdapter: async () => null,
+            refreshViaDaemon,
+        });
+
+        await expect(auth.services.refreshRuntimeAuth({
+            serviceId: 'openai-codex',
+            refreshAttemptId: 'codex-refresh-attempt-1',
+            selection: { kind: 'profile', profileId: 'work' },
+            expectedCredentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS',
+        })).resolves.toEqual({ status: 'failed', reason: 'connected_service_credential_reconnect_required' });
+        expect(refreshViaDaemon).toHaveBeenCalledOnce();
+    });
+
     it.each([
         {
             name: 'unavailable',

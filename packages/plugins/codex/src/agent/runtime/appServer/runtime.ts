@@ -308,6 +308,8 @@ type PendingTurn = {
   retryAttempt?: number;
   retrying?: boolean;
   endpointFailureOnRetry?: Error;
+  /** The host could not renew the account's sign-in; Codex then reports only a failed request. */
+  refusedRenewal?: Error;
   promise: Promise<void>;
   resolve: () => void;
   reject: (error: Error) => void;
@@ -1634,7 +1636,8 @@ export function createCodexAppServerRuntime(
     if (!refreshRuntimeAuth) {
       throw new Error('connected_service_chatgpt_refresh_unavailable');
     }
-    const expectedCredentialRevision = latestConnectedServiceRuntimeIdentity?.credentialRevision ?? null;
+    const refusedAccount = latestConnectedServiceRuntimeIdentity;
+    const expectedCredentialRevision = refusedAccount?.credentialRevision ?? null;
     if (!expectedCredentialRevision) {
       throw new Error('connected_service_credential_revision_unavailable');
     }
@@ -1662,7 +1665,13 @@ export function createCodexAppServerRuntime(
       });
     } while (isCodexChatGptAuthTokensRefreshPending(refreshServiceResult, refreshAttempt.refreshAttemptId));
     const refreshed = readCodexChatGptAuthTokensRefreshResult(refreshServiceResult);
+    if (pendingTurn && refreshed) pendingTurn.refusedRenewal = undefined;
     if (!refreshed) {
+      const refusal = refreshServiceResult.status === 'failed'
+        ? createErrorFromAppServerNotification({ error: { code: refreshServiceResult.reason } }, refusedAccount) : null;
+      if (pendingTurn && refusal && readCodexAppServerRuntimeIssueSource(refusal) === 'auth_error') pendingTurn.refusedRenewal = refusal;
+      params.host.logger.warn('Codex sign-in could not be renewed', refreshServiceResult.status === 'refreshed'
+        ? { status: 'invalid_result' } : { status: refreshServiceResult.status, reason: 'reason' in refreshServiceResult ? refreshServiceResult.reason : null });
       throw new Error('connected_service_chatgpt_refresh_invalid_result');
     }
     pendingChatGptRefreshAttempt = null;
@@ -2298,10 +2307,10 @@ export function createCodexAppServerRuntime(
       const cause = readCodexAppServerFailureCause(failure);
       // Native retry exhaustion can replace a structured disconnect with Other.
       // An explicit terminal cause still takes precedence.
-      const endpointFailure = pendingTurn?.endpointFailureOnRetry;
-      failPendingTurn(endpointFailure && !cause?.code && cause?.providerErrorCode === 'Other'
+      const typedFailure = pendingTurn?.refusedRenewal ?? pendingTurn?.endpointFailureOnRetry;
+      failPendingTurn(typedFailure && !cause?.code && cause?.providerErrorCode === 'Other'
         && cause.failureReason === 'unclassified_provider_error' && cause.httpStatus === undefined
-        ? endpointFailure : failure);
+        ? typedFailure : failure);
       return;
     }
     completePendingTurn(outcome === 'interrupted' ? 'interrupted' : 'completed', notificationParams);

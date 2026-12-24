@@ -1374,7 +1374,8 @@ export class ConnectedServiceRefreshCoordinator {
           health: buildCredentialHealthFromPluginRefresh(settlement, this.params.now()),
         });
         this.credentialHealthReprobeState.delete(key);
-        await this.notifyQualifiedConnectedAccountCredentialUpdated(profile.ref);
+        const handOut = this.notifyQualifiedConnectedAccountCredentialUpdated(profile.ref);
+        if (signal?.aborted) await handOut;
         return 'expiresAt' in settlement.result ? settlement.result.expiresAt : expiresAt;
       }
       if (settlement.status === 'unchanged') {
@@ -1622,8 +1623,12 @@ export class ConnectedServiceRefreshCoordinator {
       expectedCredentialRevision: input.expectedCredentialRevision, authority: input.authority,
       targetBinding: selection, targetPid: target.pid, promise, settlement: 'pending' as 'pending' | 'fulfilled' | 'rejected' };
     this.bridgeRefreshAttemptByBinding.set(attemptKey, attempt);
-    void promise.then(() => { attempt.settlement = 'fulfilled'; },
-      () => { attempt.settlement = 'rejected'; });
+    void promise.then(() => { attempt.settlement = 'fulfilled'; }, () => {
+      attempt.settlement = 'rejected';
+      // An Agent keeps its attempt until it succeeds. Replaying one passing outage would refuse
+      // every later message.
+      if (this.bridgeRefreshAttemptByBinding.get(attemptKey) === attempt) this.bridgeRefreshAttemptByBinding.delete(attemptKey);
+    });
     const result = await promise;
     await this.assertAccountRuntimeCurrent();
     return result;
@@ -2319,10 +2324,11 @@ export class ConnectedServiceRefreshCoordinator {
       if (result.status !== 'not_needed') return result;
       const rematerialization = await this.maybeRematerializeStaleMaterializedHomesForFreshStoreBinding(binding, signal);
       if (!rematerialization || rematerialization.rematerializedTargets.length === 0) return result;
-      await this.notifyAuthUpdatedForRefreshedBinding(binding, rematerialization.rematerializedTargets, signal);
+      void this.notifyAuthUpdatedForRefreshedBinding(binding, rematerialization.rematerializedTargets, signal)
+        .catch(error => this.logDeferredRefreshApplicationFailure(binding, error));
       return result;
     }
-    // A 'refreshed' result already rematerialized + notified BY CONSTRUCTION on the completion path (RR-1).
+    // A 'refreshed' result is rematerialized + notified BY CONSTRUCTION on the completion path (RR-1).
     return result;
   }
 
@@ -2413,6 +2419,9 @@ export class ConnectedServiceRefreshCoordinator {
     const key = bindingKey(binding);
     const insideSwitch = options.adoptCredentialReadyFromInFlightRefresh === true
       && hasActiveConnectedServiceAuthSwitch();
+    // A Session takes a credential over under its own switch lock, which can take minutes. A scheduled
+    // check that waited for it would hold back the checks, and so the renewals, of every other account.
+    const scheduled = options.reason === 'scheduled';
     while (true) {
       const existing = this.inFlightRefreshes.get(key);
       if (existing?.kind === 'binding') {
@@ -2420,7 +2429,7 @@ export class ConnectedServiceRefreshCoordinator {
         // not improve; every joiner adopts the same rejection rather than firing a duplicate refresh.
         const observed = await (signal ? waitForSharedOperation(existing.credentialReady, signal) : existing.credentialReady);
         if (inFlightResultSatisfiesCaller(observed, options)) {
-          const result = options.adoptCredentialReadyFromInFlightRefresh === true && observed.status === 'refreshed'
+          const result = (scheduled || options.adoptCredentialReadyFromInFlightRefresh === true) && observed.status === 'refreshed'
             ? observed
             : await (signal ? waitForSharedOperation(existing.completion, signal) : existing.completion);
           await this.assertAccountRuntimeCurrent(signal);
@@ -2448,9 +2457,10 @@ export class ConnectedServiceRefreshCoordinator {
         }
       };
       void completion.then(clear, clear);
-      if (insideSwitch) {
-        const observed = await (signal ? waitForSharedOperation(credentialReady, signal) : credentialReady);
-        if (observed.status === 'refreshed') {
+      if (insideSwitch || scheduled) {
+        const observed = await (signal && !scheduled ? waitForSharedOperation(credentialReady, signal) : credentialReady);
+        // A loop stopped during the renewal still sees its hand-out through.
+        if (observed.status === 'refreshed' && !(scheduled && signal?.aborted)) {
           void completion.catch(error => this.logDeferredRefreshApplicationFailure(binding, error));
           await this.assertAccountRuntimeCurrent(signal);
           return observed;

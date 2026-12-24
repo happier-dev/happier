@@ -1,5 +1,5 @@
 import { parseTimestampMs } from '@happier-dev/plugin-sdk';
-import { classifyProviderLimitEvidence } from '@happier-dev/plugin-sdk/connected-accounts';
+import { classifyProviderLimitEvidence, CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '@happier-dev/plugin-sdk/connected-accounts';
 
 type ProviderLimitCategory = ReturnType<typeof classifyProviderLimitEvidence>['category'];
 
@@ -137,7 +137,9 @@ function readNativeAuthErrorCode(message: unknown): string | null {
 function isStructuredRefreshFailureCode(value: string | null): boolean {
   return value === 'refresh_token_invalidated'
     || value === 'refresh_token_reused'
-    || value === 'refresh_token_revoked';
+    || value === 'refresh_token_revoked'
+    // The host's own answer once the vendor has refused the renewal for good.
+    || value === CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired;
 }
 
 function containsOauthTokenInvalidatedMessage(text: string): boolean {

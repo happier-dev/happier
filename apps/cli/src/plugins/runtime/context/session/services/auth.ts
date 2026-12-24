@@ -143,8 +143,11 @@ export function createSessionHandleAuthService(
                         ...(recovery ? { recovery } : {}),
                     });
                 }
+                // A Session's own process activates no plugin runtime, so it usually has no adapter.
+                // The daemon owns the sign-in: it takes a classified refusal as a whole, and renews
+                // for a plain request as it does for an adapter that can't.
                 const adapter = await raceWithAbort(resolveAdapter(agentId), options?.signal);
-                if (!adapter) {
+                if (!adapter && request.classification) {
                     const recovery = await reportRecoveryIfPossible(params, request, options?.signal);
                     return Object.freeze({
                         status: 'unavailable',
@@ -153,10 +156,12 @@ export function createSessionHandleAuthService(
                     });
                 }
                 try {
-                    const result = await raceWithAbort(
-                        adapter.refreshActiveProfile(buildRefreshInput(agentId, request)),
-                        options?.signal,
-                    );
+                    const result = adapter
+                        ? await raceWithAbort(
+                            adapter.refreshActiveProfile(buildRefreshInput(agentId, request)),
+                            options?.signal,
+                        )
+                        : { status: 'unsupported' };
                     if (isRecord(result) && result.status === 'unsupported') {
                         if (!request.expectedCredentialRevision) {
                             return Object.freeze({

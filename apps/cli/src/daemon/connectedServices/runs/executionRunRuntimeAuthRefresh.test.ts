@@ -273,6 +273,20 @@ describe('execution Run runtime auth refresh HTTP authority', () => {
             .toMatchObject({ tokens: { access_token: 'concurrent-access', refresh_token: '' } });
     });
 
+    it('renews again under the same attempt once a passing failure is over', async () => {
+        const fetch = vi.fn()
+            .mockResolvedValueOnce(new Response('{}', { status: 503, headers: { 'content-type': 'application/json' } }))
+            .mockResolvedValueOnce(oauthResponse('after-failure-access'));
+        vi.stubGlobal('fetch', fetch);
+        await h.activate();
+        expect((await h.post()).json()).toMatchObject({ ok: true, result: { status: 'failed',
+            reason: 'connected_service_credential_refresh_unavailable' } });
+        // An Agent keeps one attempt until it succeeds.
+        expect((await h.post()).json()).toMatchObject({ ok: true, result: { status: 'refreshed',
+            result: { accessToken: 'after-failure-access' } } });
+        expect(fetch).toHaveBeenCalledTimes(2);
+    });
+
     it('does not rematerialize or disclose provider material after another credential writer wins the CAS', async () => {
         let started!: () => void;
         const entered = new Promise<void>((resolve) => { started = resolve; });
