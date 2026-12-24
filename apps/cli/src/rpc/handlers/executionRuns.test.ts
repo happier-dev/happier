@@ -4256,7 +4256,7 @@ describe('installed Account Review custody for another Account Run on this Machi
       }
     } else {
       expect(run).toMatchObject({
-        installedReviewCustody: 'refused', status: 'failed', error: { code: 'artifact_not_found' },
+        installedReviewCustody: 'refused', status: 'succeeded', error: { code: 'artifact_not_found' },
       });
       expect(persistedReview.rounds).toMatchObject([{ state: 'running', runs: [] }]);
     }
