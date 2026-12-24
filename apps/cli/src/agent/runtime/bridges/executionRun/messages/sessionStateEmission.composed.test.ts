@@ -170,6 +170,43 @@ describe('createExecutionRunControllerMessageHandler', () => {
     }
   });
 
+  it.each(['stopped', 'error'] as const)('ends a call without a result when its turn ends (%s), and still shows a result that comes later', async (status) => {
+    const ctrl = createController();
+    const state = createReducer();
+    let row = 0;
+    const handler = createExecutionRunControllerMessageHandler({
+      ctrl, runId: 'run_1', sidechainId: 'sidechain_1', ioMode: 'request_response', computeSidechainStreamText: () => null,
+      sendAcp: async (_provider, body, opts) => {
+        row += 1;
+        const message = normalizeRawMessage(`row-${row}`, opts?.localId ?? null, row,
+          buildAcpAgentMessageEnvelope({ provider: 'opencode', body, ...(opts?.meta ? { meta: opts.meta } : {}) }));
+        if (message) reducer(state, [message], null);
+      },
+      parentProvider: 'opencode', runs: new Map([['run_1', createRunningRun()]]),
+      backendSupportsResume: true, writeActivityMarker: async () => {}, getNowMs: () => 123,
+    });
+    const readTools = async () => {
+      await ctrl.pendingHostBarrier;
+      return projectSidechainMessages(state, 'sidechain_1').flatMap(message => message.kind === 'tool-call'
+        ? [{ name: message.tool.name, state: message.tool.state, result: message.tool.result }] : []);
+    };
+    handler({ type: 'tool-call', toolName: 'Read', args: {}, callId: 'done' });
+    handler({ type: 'tool-result', toolName: 'Read', result: 'text', callId: 'done' });
+    handler({ type: 'tool-call', toolName: 'Bash', args: { command: 'sleep 60' }, callId: 'open' });
+    expect((await readTools()).map(tool => tool.state)).toEqual(['completed', 'running']);
+
+    handler({ type: 'status', status });
+    expect(await readTools()).toEqual([
+      expect.objectContaining({ name: 'Read', state: 'completed', result: 'text' }),
+      expect.objectContaining({ name: 'Bash', state: 'error',
+        result: expect.objectContaining({ status: status === 'stopped' ? 'cancelled' : 'failed' }) }),
+    ]);
+
+    handler({ type: 'tool-result', toolName: 'Bash', result: 'late output', callId: 'open' });
+    expect((await readTools())[1]).toMatchObject({ state: 'completed' });
+    expect(JSON.stringify((await readTools())[1]?.result)).toContain('late output');
+  });
+
   it('joins a streamed walkthrough answer to its admitted stop question after the controller advances', async () => {
     // Captured QA shape: Session seq 25 is participant_message.v1 with a stop stamp;
     // seq 26 is an ACP sidechain message with happierStreamSegmentV1 (2026-10-25).

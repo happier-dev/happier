@@ -5,6 +5,7 @@ import {
   projectLiveToolSnapshot,
   type LiveToolOutputPolicy,
 } from '@happier-dev/agent-session-host/liveToolOutput';
+import { buildUnansweredToolResultOutput } from '@happier-dev/agent-session-host/projectRuntimeTranscriptEvent';
 import type { AgentMessage } from '../../core';
 import { buildTokenCountSessionMessageForForwarding } from '../runtime/tokenCountForwarding';
 import {
@@ -50,6 +51,7 @@ export function createAcpAgentMessageForwarder(params: {
   let terminalToolCallSent = false;
   const suppressedThinkToolCallIds = new Set<string>();
   const runningCallRowIds = new Map<string, string>();
+  const unansweredCallIds = new Set<string>();
   const liveToolOutput = createLiveToolOutputJoiner();
   let pendingThinkingDelta = '';
   let lastThinkingDeltaEmittedAtMs = -Infinity;
@@ -143,6 +145,21 @@ export function createAcpAgentMessageForwarder(params: {
       case 'status':
         if (msg.status === 'stopped' || msg.status === 'error') {
           flushPendingThinkingDelta();
+          // A call can't outlive its turn. A result that still comes replaces this one.
+          for (const callId of runningCallRowIds.keys()) {
+            liveToolOutput.settle(callId);
+            unansweredCallIds.add(callId);
+            forwardAcpToolResult({
+              sendAcp: params.sendAcp,
+              provider: params.provider,
+              callId,
+              output: buildUnansweredToolResultOutput(msg.status === 'stopped' ? 'cancelled' : 'failed'),
+              id: params.makeId(),
+              isError: true,
+              ...(sidechainId ? { sidechainId } : {}),
+            });
+          }
+          runningCallRowIds.clear();
         }
         return;
       case 'permission-response':
@@ -161,7 +178,7 @@ export function createAcpAgentMessageForwarder(params: {
           return;
         }
         const rowId = msg.localId ?? params.makeId();
-        if (params.live) runningCallRowIds.set(ns(msg.callId), rowId);
+        runningCallRowIds.set(ns(msg.callId), rowId);
         forwardAcpToolCall({
           sendAcp: params.sendAcp,
           provider: params.provider,
@@ -208,6 +225,7 @@ export function createAcpAgentMessageForwarder(params: {
           ...(msg.localId ? { localId: msg.localId } : {}),
           ...(typeof (msg as any).isError === 'boolean' ? { isError: (msg as any).isError } : {}),
           ...(sidechainId ? { sidechainId } : {}),
+          ...(unansweredCallIds.delete(ns(msg.callId)) ? { meta: { source: 'runtime', runtimeEventKind: 'tool-result' } } : {}),
         });
         return;
 

@@ -258,6 +258,11 @@ export async function commitRuntimeTurnFailureMarker(params: Readonly<{
   };
 }
 
+/** What a call's row says when its turn ended without a result. The external effect stays open. */
+export function buildUnansweredToolResultOutput(status: 'cancelled' | 'failed') {
+  return { status, error: 'The turn ended before a tool result was received. The operation may have taken effect.' };
+}
+
 /** Calls retain correction custody until their native result arrives: a revised row keeps its first creation time. */
 export function createRuntimeTranscriptProjector(): (
   params: AdmittedRuntimeTranscriptProjectionParams & Readonly<{ priorProjection?: Promise<void> }>,
@@ -296,10 +301,7 @@ export function createRuntimeTranscriptProjector(): (
             kind: 'tool-result', sessionId: call.sessionId, turnId: call.turnId,
             toolCallId: call.toolCallId, sequence: event.sequence, emittedAtMs: event.emittedAtMs,
             isError: true,
-            output: {
-              status: event.kind === 'turn-cancelled' ? 'cancelled' : 'failed',
-              error: 'The turn ended before a tool result was received. The operation may have taken effect.',
-            },
+            output: buildUnansweredToolResultOutput(event.kind === 'turn-cancelled' ? 'cancelled' : 'failed'),
           } });
           if (settlement.projected) call.provisionalResultCreatedAtMs = event.emittedAtMs;
         }

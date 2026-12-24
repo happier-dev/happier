@@ -41,6 +41,7 @@ export function forwardAcpToolResult(params: {
   localId?: string;
   isError?: boolean;
   sidechainId?: string;
+  meta?: Record<string, unknown>;
 }): void {
   params.sendAcp(params.provider, {
     type: 'tool-result',
@@ -49,5 +50,7 @@ export function forwardAcpToolResult(params: {
     id: params.localId ?? params.id,
     ...(params.isError !== undefined ? { isError: params.isError } : {}),
     ...(params.sidechainId ? { sidechainId: params.sidechainId } : {}),
-  }, params.localId ? { localId: params.localId } : undefined);
+  }, params.localId || params.meta
+    ? { ...(params.localId ? { localId: params.localId } : {}), ...(params.meta ? { meta: params.meta } : {}) }
+    : undefined);
 }
