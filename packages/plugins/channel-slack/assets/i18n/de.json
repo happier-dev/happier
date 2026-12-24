@@ -14,5 +14,5 @@
   "channels.slack.guide.scopes": "Lege die Scopes des Bots fest und abonniere Nachrichten-Events",
   "channels.slack.guide.botScopes": "Bot-Scopes",
   "channels.slack.guide.botEvents": "Bot-Events",
-  "channels.slack.guide.install": "Installiere die App, lade ihren Bot in jede Unterhaltung ein und speichere Bot- und App-Token in einem Connected Account für den Slack-Bot"
+  "channels.slack.guide.install": "Installiere die App, lade ihren Bot in jede Unterhaltung ein und speichere Bot- und App-Token in einem verbundenen Konto für den Slack-Bot"
 }
