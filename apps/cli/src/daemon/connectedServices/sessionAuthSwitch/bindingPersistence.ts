@@ -1,9 +1,10 @@
 import { projectProviderObservedAccountMetadata } from './providerObservedAccountMetadata';
 import { readConnectedServiceMaterializationIdentityV1FromMetadata, writeConnectedServiceMaterializationIdentityV1ToMetadata } from '@happier-dev/protocol/sessions/metadata/connectedServiceMaterializationIdentityV1';
 import type { ConnectedServiceBindingsV2, ConnectedServiceMaterializationIdentityV1, SessionUsageLimitRecoveryV1 } from '@happier-dev/protocol';
-import { SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
+import { readSessionUsageLimitRecoveryFromMetadata, SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaqueIdentifier';
 import type { CatalogAgentId } from '@/agent/catalog/types';
+import { hasSameUsageLimitRecoveryIdentity } from '@/session/usageLimitRecoveryControls/mergeUsageLimitRecoveryIntent';
 import { readUsageLimitWaitOfReplacedAccount } from '@/session/usageLimitRecoveryControls/usageLimitRecoverySelectedAuth';
 import { updateSessionMetadataWithRetry } from '@/session/metadata/updateSessionMetadataWithRetry';
 import { fetchSessionByIdCompat } from '@/session/transport/http/sessionsHttp';
@@ -19,6 +20,8 @@ export async function persistSessionConnectedServiceBindings(
     connectedServiceMaterializationIdentityV1?: ConnectedServiceMaterializationIdentityV1 | null;
     teamCredentialBindings?: import('@happier-dev/protocol/teams').SessionTeamCredentialBindingIntentListV1;
     teamVisibilityGrantConsent?: Readonly<{ teamId: string }>;
+    /** The wait a failed switch had ended, put back together with the account it waits for. */
+    restoredUsageLimitWait?: SessionUsageLimitRecoveryV1;
   }> & (Readonly<{ normalizedBindings: ConnectedServiceBindingsV2; providerObservedAccount?: never; isCurrent?: never }>
     | Readonly<{ normalizedBindings?: never; providerObservedAccount: Readonly<{ serviceId: import('@happier-dev/protocol').ConnectedAccountServiceKey; groupId: string; profileId: string }>; isCurrent: () => boolean | Promise<boolean> }>),
 ): Promise<Readonly<{ endedUsageLimitWait: SessionUsageLimitRecoveryV1 | null }>> {
@@ -63,9 +66,13 @@ export async function persistSessionConnectedServiceBindings(
       // The old account's reset no longer matters to a Session that moved to another account.
       const endedWait = readUsageLimitWaitOfReplacedAccount(metadata, projected.connectedServices);
       endedUsageLimitWait = endedWait;
+      const saved = readSessionUsageLimitRecoveryFromMetadata(metadata);
+      const restoredWait = input.restoredUsageLimitWait && saved?.status === 'cancelled'
+        && hasSameUsageLimitRecoveryIdentity(saved, input.restoredUsageLimitWait) ? input.restoredUsageLimitWait : null;
       const nextMetadata = {
         ...projected,
         ...(endedWait ? { [SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY]: { ...endedWait, status: 'cancelled', nextCheckAtMs: null } } : {}),
+        ...(restoredWait ? { [SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY]: restoredWait } : {}),
         connectedServicesUpdatedAt: Math.max(Date.now(), existingUpdatedAt + 1),
       };
       return materializationIdentity

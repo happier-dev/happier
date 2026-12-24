@@ -2,7 +2,7 @@ import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountSco
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { SessionMetadataTuplePatchV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { openSessionOwnerMetadataEnvelopeV1, projectSessionOwnerCompatibilityViewV1,
-  projectSessionAccessCapabilitiesV1, SessionEffectiveAccessV1Schema } from '@happier-dev/protocol';
+  projectSessionAccessCapabilitiesV1, SessionEffectiveAccessV1Schema, type SessionUsageLimitRecoveryV1 } from '@happier-dev/protocol';
 import { buildSessionMetadataEnvelopeFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
 import { persistSessionConnectedServiceBindings } from './bindingPersistence';
 
@@ -77,18 +77,26 @@ describe('applied account metadata persistence', () => {
       selectedAuth: { kind: 'group', serviceId, groupId: 'pool', profileId: 'fallback' } };
     const other = { v: 2 as const, bindingsByServiceId: { [serviceId]: {
       source: 'connected' as const, selection: 'profile' as const, profileId: 'other' } } };
-    const persist = async (recovery: Record<string, unknown>, normalizedBindings: typeof bindings | typeof other) => {
+    const persist = async (recovery: Record<string, unknown>, normalizedBindings: typeof bindings | typeof other,
+      restoredUsageLimitWait?: SessionUsageLimitRecoveryV1) => {
       http.patch.mockClear();
       const initial = fixture(recovery);
       http.read.mockResolvedValue(initial);
       const { endedUsageLimitWait: ended } = await persistSessionConnectedServiceBindings({ token: credentials.token, credentials,
-        sessionId: initial.id, normalizedBindings });
+        sessionId: initial.id, normalizedBindings, ...(restoredUsageLimitWait ? { restoredUsageLimitWait } : {}) });
       const { patch, metadata } = readPatch(0);
       return { recovery: metadata.sessionUsageLimitRecoveryV1, wait: patch.usageLimitWaitV1, ended };
     };
     expect(await persist(waiting, bindings)).toMatchObject({ recovery: { status: 'waiting', nextCheckAtMs: 5_000 }, wait: undefined, ended: null });
     expect(await persist(waiting, other)).toMatchObject({ recovery: { status: 'cancelled', nextCheckAtMs: null },
       wait: { status: 'cleared', dueAtMs: null }, ended: { issueFingerprint: waiting.issueFingerprint, resumePromptMode: 'standard' } });
+    // A failed switch puts the old account back, and with it the wait it had ended; never over a newer one.
+    const restored = { ...waiting, status: 'waiting' as const, resumePromptMode: 'standard' as const,
+      selectedAuth: { ...waiting.selectedAuth, kind: 'group' as const } } as never;
+    expect(await persist({ ...waiting, status: 'cancelled', nextCheckAtMs: null }, bindings, restored)).toMatchObject({
+      recovery: waiting, wait: { status: 'armed', dueAtMs: 5_000 }, ended: null });
+    expect(await persist({ ...waiting, issueFingerprint: 'newer', armedAtMs: 2 }, bindings, restored)).toMatchObject({
+      recovery: { issueFingerprint: 'newer', status: 'waiting' }, wait: undefined });
     // A pool's own recovery moves to another member by itself; only leaving the pool ends its wait.
     const linked = { ...waiting, runtimeAuthRecoveryAttemptId: 'attempt' };
     const otherMember = { v: 2 as const, bindingsByServiceId: { [serviceId]: { ...bindings.bindingsByServiceId[serviceId], profileId: 'second' } } };

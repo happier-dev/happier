@@ -258,7 +258,7 @@ import { bindInactiveSessionControlLaunchScope } from '../spawn/inactiveSessionC
 import { prepareInactiveSessionControlLaunchScope } from '../spawn/prepareInactiveSessionControlLaunchScope';
 import type { ExecutionRunProviderLaunchRequest } from '@/agent/runtime/bridges/executionRun/runtime/providerLaunch';
 import { reportRunProviderAuthorizationRefusal, type RunnerExecutionRunProviderPreparation, type RunProviderAuthorizationRefusal } from '@/daemon/agentRuntime/runnerExecutionRunProviderLaunch';
-import type { ExternalActionExecutionAuthorizationV1, ComposerRefV1, ConnectedAccountServiceKey, ConnectedServiceBindingsV2, ConnectedServiceCredentialRevisionV1, ConnectedServiceExecutionAuthorityV1, ConnectedServiceId, ConnectedServiceMaterializationIdentityV1, ConnectedServiceUsageSourceV1, ProviderAccountUsageSnapshotV1, MachineSessionTerminalAuthorityV1, QualifiedConnectedAccountServiceRef, ProviderAccountUsageRecordId, RequestAuthFailureOutcomeV1, SessionContinuationResumePromptModeV1, SessionRunnerRestartDisabledReason, SessionRunnerRuntimeStateV1, SessionRunnerRuntimeStatusV2, SessionRunnerStatusGetRequestV1 } from '@happier-dev/protocol';
+import type { ExternalActionExecutionAuthorizationV1, ComposerRefV1, ConnectedAccountServiceKey, ConnectedServiceBindingsV2, ConnectedServiceCredentialRevisionV1, ConnectedServiceExecutionAuthorityV1, ConnectedServiceId, ConnectedServiceMaterializationIdentityV1, ConnectedServiceUsageSourceV1, ProviderAccountUsageSnapshotV1, MachineSessionTerminalAuthorityV1, QualifiedConnectedAccountServiceRef, ProviderAccountUsageRecordId, RequestAuthFailureOutcomeV1, SessionContinuationResumePromptModeV1, SessionRunnerRestartDisabledReason, SessionRunnerRuntimeStateV1, SessionRunnerRuntimeStatusV2, SessionRunnerStatusGetRequestV1, SessionUsageLimitRecoveryV1 } from '@happier-dev/protocol';
 
 import { pluginSourceCustodyV1Equal } from '@happier-dev/protocol/plugins/runtime/sourceCustody';
 import { TeamCredentialErrorCodeV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
@@ -5711,6 +5711,17 @@ export async function startDaemonSessionControlRuntime(
   // not execution authority. Load the intent so a fresh manual retry can use it, but do not arm
   // timers that could recreate a runner or provider process after daemon/computer restart.
   temporaryThrottleScheduler.hydrate({ schedule: false });
+  /** The Session goes on with another account; a wait for the old account's reset would make it go on a second time. */
+  const endUsageLimitWaitOfReplacedAccount = async (sessionId: string, runtimeAuthRecoveryAttemptId?: string): Promise<void> => {
+    try {
+      if (runtimeAuthRecoveryAttemptId) await runtimeAuthRecoveryScheduler.cancelExact({ sessionId, attemptId: runtimeAuthRecoveryAttemptId });
+      else await temporaryThrottleScheduler.cancel({ sessionId });
+    } catch (error) {
+      logger.warn('[DAEMON RUN] The wait for a limit reset could not be ended after an account switch', {
+        sessionId, error: serializeAxiosErrorForLog(error),
+      });
+    }
+  };
 
   const connectedServiceContinuationProviderActivityTimeoutMs =
     resolvePositiveIntEnv(
@@ -9690,12 +9701,7 @@ export async function startDaemonSessionControlRuntime(
           return result;
         if (input.requestedSwitch && result.status === 'switch_attempted' && 'result' in result
           && (result.result.status === 'switched' || result.result.status === 'observed_generation')) {
-          // The Session goes on now; a wait for the old account's reset would make it go on a second time.
-          await temporaryThrottleScheduler.cancel({ sessionId: input.sessionId }).catch((error: unknown) => {
-            logger.warn('[DAEMON RUN] The wait for a limit reset could not be ended after a requested account switch', {
-              sessionId: input.sessionId, error: serializeAxiosErrorForLog(error),
-            });
-          });
+          await endUsageLimitWaitOfReplacedAccount(input.sessionId);
         }
         if (modelSourceRefusal) {
           // The refused request already recorded the account and moved the pool for every Session on it.
@@ -16495,6 +16501,7 @@ export async function startDaemonSessionControlRuntime(
               };
             }
 
+            let endedWait = null as SessionUsageLimitRecoveryV1 | null;
             // Manual auth switch routes through the FSM (reachability
             // gate at respawn, binding persistence, hot-apply-in-place when eligible).
             const result = await switchSessionConnectedServiceAuth({
@@ -16660,6 +16667,7 @@ export async function startDaemonSessionControlRuntime(
                 sessionId,
                 normalizedBindings,
                 connectedServiceMaterializationIdentityV1,
+                restoredUsageLimitWait,
               }) => {
                 await assertSessionAccountCurrent(sessionId, accountContext);
                 const tracked = findTrackedSessionByHappySessionId(
@@ -16672,11 +16680,12 @@ export async function startDaemonSessionControlRuntime(
                     next: input.teamCredentialBindings,
                     previous: input.previousTeamCredentialBindings,
                   });
-                return await persistSessionConnectedServiceBindings({
+                const persisted = await persistSessionConnectedServiceBindings({
                   token: sessionCredentials.token,
                   credentials: sessionCredentials,
                   sessionId,
                   normalizedBindings,
+                  ...(restoredUsageLimitWait ? { restoredUsageLimitWait } : {}),
                   ...(bindingIntents.intents
                     ? { teamCredentialBindings: bindingIntents.intents }
                     : {}),
@@ -16693,6 +16702,8 @@ export async function startDaemonSessionControlRuntime(
                         )
                       : connectedServiceMaterializationIdentityV1,
                 });
+                endedWait ??= persisted.endedUsageLimitWait;
+                return persisted;
               },
               continueAfterRuntimeAuthSwitch:
                 createConnectedServiceContinuationHandler({
@@ -16758,6 +16769,7 @@ export async function startDaemonSessionControlRuntime(
               },
               request: input,
             });
+            if (result.ok && endedWait) await endUsageLimitWaitOfReplacedAccount(input.sessionId, endedWait.runtimeAuthRecoveryAttemptId);
             const resultWithDiagnostics =
               attachConnectedServiceAuthSwitchDiagnostics(result, diagnostics);
             logConnectedServiceAuthSwitchResult({

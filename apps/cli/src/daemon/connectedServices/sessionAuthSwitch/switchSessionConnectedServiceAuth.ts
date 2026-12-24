@@ -467,6 +467,7 @@ async function settleFailedRestartAttempt(input: Readonly<{
   sessionId: string;
   previousBindings: ConnectedServiceBindingsV2;
   previousSpawnOptions: TrackedSession['spawnOptions'];
+  endedWait: SessionUsageLimitRecoveryV1 | null;
   tracked: TrackedSession;
   reason: ConnectedServiceSessionAuthSwitchReason;
   diagnosticSource: ConnectedServiceUxDiagnosticV1['source'];
@@ -491,6 +492,7 @@ async function settleFailedRestartAttempt(input: Readonly<{
     persistSessionBindings: input.persistSessionBindings,
     sessionId: input.sessionId,
     previousBindings: input.previousBindings,
+    endedWait: input.endedWait,
     connectedServiceMaterializationIdentityV1:
       readConnectedServiceMaterializationIdentityFromSpawnOptions(input.previousSpawnOptions),
   });
@@ -670,6 +672,8 @@ export type SwitchSessionConnectedServiceAuthInput = Readonly<{
     sessionId: string;
     normalizedBindings: ConnectedServiceBindingsV2;
     connectedServiceMaterializationIdentityV1?: ConnectedServiceMaterializationIdentityV1 | null;
+    /** Only when a failed switch is undone: the wait it had ended. */
+    restoredUsageLimitWait?: SessionUsageLimitRecoveryV1;
   }>): Promise<void | Readonly<{ endedUsageLimitWait: SessionUsageLimitRecoveryV1 | null }>>;
   recoverAfterRuntimeAuthSwitch?(input: SwitchPostAuthRecoveryInput): Promise<SwitchPostAuthRecoveryResult>;
   continueAfterRuntimeAuthSwitch?(input: SwitchContinuationRecoveryInput): Promise<unknown>;
@@ -716,6 +720,7 @@ async function rollbackPersistedSessionBindings(input: Readonly<{
   persistSessionBindings: SwitchSessionConnectedServiceAuthInput['persistSessionBindings'];
   sessionId: string;
   previousBindings: ConnectedServiceBindingsV2;
+  endedWait: SessionUsageLimitRecoveryV1 | null;
   connectedServiceMaterializationIdentityV1?: ConnectedServiceMaterializationIdentityV1 | null;
 }>): Promise<RollbackPersistedSessionBindingsResult> {
   if (!input.persistSessionBindings) return { ok: true };
@@ -723,6 +728,7 @@ async function rollbackPersistedSessionBindings(input: Readonly<{
     await input.persistSessionBindings({
       sessionId: input.sessionId,
       normalizedBindings: input.previousBindings,
+      ...(input.endedWait ? { restoredUsageLimitWait: input.endedWait } : {}),
       ...(input.connectedServiceMaterializationIdentityV1 !== undefined
         ? { connectedServiceMaterializationIdentityV1: input.connectedServiceMaterializationIdentityV1 }
         : {}),
@@ -2127,6 +2133,7 @@ export async function applyConnectedServiceAuthGenerationToTrackedSession(
           persistSessionBindings: input.persistSessionBindings,
           sessionId: input.request.sessionId,
           previousBindings,
+          endedWait,
           connectedServiceMaterializationIdentityV1:
             readConnectedServiceMaterializationIdentityFromSpawnOptions(previousSpawnOptions),
         });
@@ -2212,6 +2219,7 @@ export async function applyConnectedServiceAuthGenerationToTrackedSession(
           sessionId: input.request.sessionId,
           previousBindings,
           previousSpawnOptions,
+          endedWait,
           tracked,
           reason: switchReason,
           diagnosticSource,

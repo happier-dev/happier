@@ -28,6 +28,10 @@ import { join, resolve } from 'node:path';
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { answerLatestTurnInputsRead, createLatestTurnProjectionFixture } from '@/testkit/backends/latestTurnInputs';
 import axios, { CanceledError } from 'axios';
+import { buildRuntimeAuthUsageLimitRecoveryProjection } from '../connectedServices/runtimeAuth/projection/connectedServiceRuntimeAuthRecoveryUsageLimitMetadata';
+import { buildUsageLimitIssueFingerprint } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
+import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol';
+import { projectTemporaryThrottleRecoveryMetadata } from '../connectedServices/runtimeAuth/projection/temporaryThrottleRecoveryMetadata';
 import tweetnacl from 'tweetnacl';
 import { getSharedBlockingApprovalCoordinator } from '@happier-dev/protocol/actions/blockingApprovalCoordinator';
 import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
@@ -24710,6 +24714,123 @@ describe('startDaemonSessionControlRuntime', () => {
         }));
         expect(updateSessionMetadataWithRetryMock).toHaveBeenCalled();
         expect(calls).toEqual(expect.arrayContaining(['persist', 'signal']));
+    });
+
+    it.each([
+        { limit: 'an account', quotaScope: 'account' as const, fails: null },
+        { limit: 'an unknown scope', quotaScope: 'unknown' as const, fails: null },
+        { limit: 'an account', quotaScope: 'account' as const, fails: 'restart' as const },
+        { limit: 'an unknown scope', quotaScope: 'unknown' as const, fails: 'restart' as const },
+        { limit: 'an account', quotaScope: 'account' as const, fails: 'live change' as const },
+    ])('goes on once when another account is chosen while the Session waits for the reset of $limit (failing: $fails)', async ({ quotaScope, fails }) => {
+        const sessionId = 'sess-chosen-account';
+        const serviceId = 'happier.agent.gemini/gemini-account';
+        const chosen = (profileId: string) => ({ v: 2 as const, bindingsByServiceId: { [serviceId]: {
+            source: 'connected' as const, selection: 'profile' as const, profileId } } });
+        answerGeminiAccounts('gemini-primary', 'gemini-backup');
+        const credentialRevision = 'csr_0123456789ABCDEFGHJKMNPQRS';
+        answerPlainAccountCurrentness();
+        // No live program is registered, so a live change has nothing to apply to.
+        resolveConnectedServiceSwitchContinuityMock.mockResolvedValueOnce({ mode: fails === 'live change' ? 'hot_apply' : 'restart_same_home' });
+        if (fails === 'restart') requestConnectedServiceSessionRestartSignalMock.mockRejectedValueOnce(new Error('restart unavailable'));
+        const resetsAtMs = Date.now() + 60 * 60_000;
+        const lastRuntimeIssue = { v: 1 as const, scope: 'primary_session' as const, status: 'failed' as const, code: 'usage_limit' as const, source: 'usage_limit' as const,
+            agentId: 'gemini', agentTurnId: 'stopped', occurredAt: Date.now() - 1_000, usageLimit: { v: 1 as const, resetAtMs: resetsAtMs, retryAfterMs: null,
+                quotaScope, recoverability: 'wait' as const, connectedService: { serviceId, profileId: 'gemini-primary', groupId: null } } };
+        const failedTurn = { id: sessionId, encryptionMode: 'plain', metadataVersion: 1, latestTurnId: 'stopped', latestTurnStatus: 'failed', lastRuntimeIssue };
+        let metadata: Record<string, unknown> = { flavor: 'gemini', machineId: 'machine-1', connectedServices: chosen('gemini-primary') };
+        const readSession = async () => ({ ...failedTurn, metadata: JSON.stringify(metadata) });
+        fetchSessionByIdCompatMock.mockImplementation(readSession);
+        onTestFinished(resetFetchSessionByIdCompatMock);
+        const readExactSession = fetchSessionByIdMock.getMockImplementation()!;
+        fetchSessionByIdMock.mockImplementation(readSession);
+        onTestFinished(() => { fetchSessionByIdMock.mockImplementation(readExactSession); });
+        const saveMetadata = updateSessionMetadataWithRetryMock.getMockImplementation()!;
+        updateSessionMetadataWithRetryMock.mockImplementation(async ({ updater }) => ({ version: 2, metadata: metadata = await updater(metadata) }));
+        onTestFinished(() => { updateSessionMetadataWithRetryMock.mockImplementation(saveMetadata); });
+        fetchSessionTurnsProjectionMock.mockImplementation((async () => createLatestTurnProjectionFixture(sessionId, 'stopped')) as never);
+        const readHome = vi.mocked(axios.get).getMockImplementation()!;
+        vi.mocked(axios.get).mockImplementation(async (url, options) => {
+            if (new URL(url).pathname !== '/v4/connect/qualified/credential') return answerLatestTurnInputsRead(url, sessionId, 'stopped') ?? await readHome(url, options);
+            return { status: 200, data: { ref: JSON.parse(new URL(url).searchParams.get('ref')!),
+                authenticationModeId: 'oauth', revisionSemantics: 'revisioned', credentialRevision, configurationRevision: null, metadata: { scopes: [] },
+                content: { t: 'plain', v: { v: 1, values: { accessToken: 'synthetic-token', refreshToken: 'synthetic-refresh' } } } } };
+        });
+        sendSessionMessageMock.mockReset();
+        sendSessionMessageMock.mockResolvedValue({ ok: true, sessionId, localId: 'continuation', waited: false });
+        getActiveAccountSettingsSnapshotMock.mockImplementation(() => ({ settings: {} }) as never);
+        const stubbedRecovery = handleConnectedServiceRuntimeAuthFailureForSessionMock.getMockImplementation()!;
+        const actual = await vi.importActual<typeof import('../connectedServices/runtimeAuth/handleConnectedServiceRuntimeAuthFailureForSession')>(
+            '../connectedServices/runtimeAuth/handleConnectedServiceRuntimeAuthFailureForSession');
+        handleConnectedServiceRuntimeAuthFailureForSessionMock.mockImplementation(actual.handleConnectedServiceRuntimeAuthFailureForSession as never);
+        onTestFinished(() => { handleConnectedServiceRuntimeAuthFailureForSessionMock.mockImplementation(stubbedRecovery); });
+        const serverDirectory = await mkdtemp(join(tmpdir(), 'happier-chosen-account-'));
+        // Saved recoveries belong to this daemon alone.
+        const { activeServerDir } = configuration;
+        Object.assign(configuration, { activeServerDir: serverDirectory });
+        onTestFinished(async () => {
+            Object.assign(configuration, { activeServerDir });
+            await rm(serverDirectory, { recursive: true, force: true });
+        });
+        const tracked: TrackedSession = { trackingKey: legacyPidSessionTrackingKey(8891), startedBy: 'daemon', happySessionId: sessionId, pid: 8891,
+            processCommandHash: 'hash-sess-chosen', processStartTimeMs: 12_345, vendorResumeId: 'gemini-thread-1',
+            spawnOptions: { directory: '/tmp/project', backendTarget: { kind: 'backend', backendId: 'gemini', sourceKind: 'built_in' },
+                connectedServiceMaterializationIdentityV1: connectedServiceMaterializationIdentity, connectedServices: chosen('gemini-primary') } };
+        const runtime = await startDaemonSessionControlRuntime({
+            machineId: 'machine-1', credentials: { token: 'token-daemon', encryption: null },
+            api: { getAccountEncryptionMode: async () => 'plain', getConnectedServiceAuthGroup: async () => null,
+                push: () => ({ sendPushNotification: async () => {} }) } as never,
+            connectedServicesMaterializationBaseDir: '/tmp/connected-services',
+            getConnectedServiceRefreshCoordinator: () => null, getConnectedServiceQuotasCoordinator: () => null,
+            trackedSessionsByKey: new Map([[tracked.trackingKey, tracked]]), spawnAwaiterByKey: new Map(), spawnResultResolverByKey: new Map(),
+            spawnWebhookTimeoutByKey: new Map(), getApiMachineForSessions: () => null, spawnResourceCleanupByKey: new Map(),
+            sessionAttachCleanupByKey: new Map(), connectedServicesRestartRequestedSessions: new Set(), beforeShutdown: vi.fn(),
+            onHappySessionWebhook: vi.fn(), requestShutdown: vi.fn(), processEnv: {},
+        });
+        onTestFinished(async () => { await runtime.stopControlServer(); });
+        const controlServerInput = vi.mocked(startDaemonControlServer).mock.calls.at(-1)![0];
+        const recovery = controlServerInput.runtimeAuthRecoveryScheduler!;
+        const classification = { kind: 'usage_limit' as const, limitCategory: 'usage_limit' as const, serviceId, profileId: 'gemini-primary', groupId: null,
+            resetsAtMs, retryAfterMs: null, quotaScope, providerLimitId: null, action: null, planType: null, rateLimits: null,
+            expectedCredentialRevision: credentialRevision, runtimeIssueFingerprint: buildUsageLimitIssueFingerprint(lastRuntimeIssue as SessionRuntimeIssueV1),
+            source: 'structured_provider_error' as const };
+        if (quotaScope === 'account') {
+            await recovery.beginClassifiedFailure({ reportId: 'chosen-account', sessionId, switchesThisTurn: 0, classification } as never);
+            const [waiting] = recovery.readForSession(sessionId);
+            metadata = { ...metadata, sessionUsageLimitRecoveryV1: buildRuntimeAuthUsageLimitRecoveryProjection(waiting!) };
+        } else {
+            await controlServerInput.handleConnectedServiceRuntimeAuthFailure!({ sessionId, switchesThisTurn: 0, classification, interruptedOriginId: 'stopped' } as never);
+            metadata = projectTemporaryThrottleRecoveryMetadata(metadata, runtime.readTemporaryThrottleRecovery(sessionId), null);
+        }
+        const waitingBefore = metadata.sessionUsageLimitRecoveryV1 as Record<string, unknown>;
+        expect(waitingBefore).toMatchObject({ status: 'waiting' });
+
+        const switched = await controlServerInput.handleSessionConnectedServiceAuthSwitch!({
+            sessionId, agentId: 'gemini', bindings: chosen('gemini-backup') }, new AbortController().signal);
+        const reachReset = async () => {
+            const clock = vi.spyOn(Date, 'now').mockReturnValue(resetsAtMs + 60_000);
+            onTestFinished(() => { clock.mockRestore(); });
+            await recovery.wake({ sessionId, reason: 'manual' });
+            await runtime.retryTemporaryThrottleNow({ sessionId });
+        };
+        if (fails) {
+            expect(switched, JSON.stringify(switched)).toMatchObject({ ok: false, errorCode: fails === 'restart' ? 'restart_failed' : 'hot_apply_failed' });
+            // The old account stays, and with it the wait for its reset.
+            expect(metadata).toMatchObject({ connectedServices: chosen('gemini-primary'), sessionUsageLimitRecoveryV1: waitingBefore });
+            expect(sendSessionMessageMock).not.toHaveBeenCalled();
+            await reachReset();
+            expect(sendSessionMessageMock).toHaveBeenCalledOnce();
+            return;
+        }
+        expect(switched, JSON.stringify(switched)).toMatchObject({ ok: true, action: 'restart_requested' });
+        expect(metadata.sessionUsageLimitRecoveryV1).toMatchObject({ status: 'cancelled' });
+        expect(sendSessionMessageMock).toHaveBeenCalledOnce();
+
+        // Neither a new daemon nor the old account's reset finds the wait again.
+        expect([...recovery.hydrate().map(({ status }) => status), runtime.readTemporaryThrottleRecovery(sessionId)?.status ?? 'cancelled'])
+            .not.toContain('waiting');
+        await reachReset();
+        expect(sendSessionMessageMock).toHaveBeenCalledOnce();
     });
 
     it('uses layout-v1 owner metadata for inactive connected-service auth switches', async () => {
