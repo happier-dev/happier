@@ -697,6 +697,17 @@ describe('workflow editor declared bindings', () => {
         await vi.waitFor(() => expect(bound.findByTestId('editor-action-series-field-viewRef')).not.toBeNull());
         expect(bound.findByTestId(field)).toBeNull();
         await bound.unmount();
+
+        // Added from the menu, the step is named after its Action: the heading says it, the card does not repeat it.
+        saved = { ...initial, name: 'Read Data View series' };
+        const named = await renderScreen(<Editor />);
+        await vi.waitFor(() => expect(named.findByTestId(field)).not.toBeNull());
+        expect(named.findByTestId('editor-action-series-card-title')).toBeNull();
+        await named.unmount();
+        saved = { ...initial, name: 'Shop revenue' };
+        const renamed = await renderScreen(<Editor />);
+        await vi.waitFor(() => expect(renamed.findByTestId('editor-action-series-card-title')).not.toBeNull());
+        await renamed.unmount();
     });
     it('sets, clears and reopens the review options the real Prepare Action declares', async () => {
         const { chooseDropdownMenuItem } = await import('@/dev/testkit/harness/dropdownMenuHarness');

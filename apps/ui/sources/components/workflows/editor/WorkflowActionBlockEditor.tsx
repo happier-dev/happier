@@ -231,8 +231,9 @@ export function WorkflowActionBlockEditor(props: Readonly<{
     const displayName = workflowBlockReferenceLabel(block, actionTitle);
     const rowPrefix = `${testIDPrefix}-action-${block.id}`;
     const actionGlyph = spec?.plugin ? resolvePluginContributedActionIconName(spec.plugin.icon) : WORKFLOW_BLOCK_KIND_GLYPH.action;
-    // Unnamed, the heading carries the card's identity and the card shows only its rows.
-    const headingCarriesCard = props.heading !== false && resolveWorkflowUnnamedHeading(block) === 'card';
+    // Unnamed, or named after its Action, the heading carries the card's identity and the card shows only its rows.
+    const headingCarriesCard = props.heading !== false
+        && (resolveWorkflowUnnamedHeading(block) === 'card' || displayName === actionTitle);
     const catalogReadLabel = !needsCatalog || catalog.phase === 'ready' ? null : catalog.phase === 'error'
         ? t('common.requestFailed') : catalog.phase === 'loading' ? t('common.loading') : t('common.unavailable');
     // While the catalog cannot be read, the card's note says so once; the source line does not repeat it.
