@@ -17396,7 +17396,7 @@ const enSettingsSession = {
     unlistedAsk: 'Ask first',
     unlistedAskSubtitle: 'Asks before using a tool that isn’t listed.',
     unlistedDeny: 'Deny',
-    unlistedDenySubtitle: 'Refuses tools that aren’t listed without asking, for sessions nobody watches.',
+    unlistedDenySubtitle: 'Refuses tools that aren’t listed without asking, for sessions nobody watches. Some Agents still read files.',
   },
   windows: {
     title: 'Windows',

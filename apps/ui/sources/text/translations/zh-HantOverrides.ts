@@ -13342,7 +13342,7 @@ settingsSession: {
             unlistedAsk: '先詢問',
             unlistedAskSubtitle: '使用清單外的工具前先詢問。',
             unlistedDeny: '拒絕',
-            unlistedDenySubtitle: '不詢問直接拒絕清單外的工具，適用於無人看管的工作階段。',
+            unlistedDenySubtitle: '不詢問直接拒絕清單外的工具，適用於無人看管的工作階段。部分 Agent 仍會讀取檔案。',
         },
         windows: {
             title: 'Windows',

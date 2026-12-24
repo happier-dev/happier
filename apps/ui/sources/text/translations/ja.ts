@@ -15538,7 +15538,7 @@ settingsSession: {
         unlistedAsk: '先に確認',
         unlistedAskSubtitle: 'リストにないツールを使う前に確認します。',
         unlistedDeny: '拒否',
-        unlistedDenySubtitle: 'リストにないツールを確認せずに拒否します。誰も見ていないセッション向けです。',
+        unlistedDenySubtitle: 'リストにないツールを確認せずに拒否します。誰も見ていないセッション向けです。一部のエージェントはファイルを読み取ることがあります。',
     },
     windows: {
         title: 'Windows',

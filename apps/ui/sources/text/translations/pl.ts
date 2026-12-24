@@ -15064,7 +15064,7 @@ settingsSession: {
           unlistedAsk: 'Najpierw zapytaj',
           unlistedAskSubtitle: 'Pyta przed użyciem narzędzia spoza listy.',
           unlistedDeny: 'Odmów',
-          unlistedDenySubtitle: 'Odrzuca narzędzia spoza listy bez pytania – dla sesji, których nikt nie obserwuje.',
+          unlistedDenySubtitle: 'Odrzuca narzędzia spoza listy bez pytania – dla sesji, których nikt nie obserwuje. Niektórzy agenci mimo to czytają pliki.',
       },
       windows: {
           title: 'Windows',

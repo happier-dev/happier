@@ -15345,7 +15345,7 @@ settingsSession: {
           unlistedAsk: 'Perguntar primeiro',
           unlistedAskSubtitle: 'Pergunta antes de usar uma ferramenta que não está na lista.',
           unlistedDeny: 'Negar',
-          unlistedDenySubtitle: 'Recusa sem perguntar as ferramentas fora da lista, para sessões que ninguém acompanha.',
+          unlistedDenySubtitle: 'Recusa sem perguntar as ferramentas fora da lista, para sessões que ninguém acompanha. Alguns agentes continuam a ler arquivos.',
       },
       windows: {
           title: 'Windows',

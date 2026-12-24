@@ -15772,7 +15772,7 @@ settingsSession: {
             unlistedAsk: 'Zuerst fragen',
             unlistedAskSubtitle: 'Fragt nach, bevor ein nicht aufgeführtes Tool verwendet wird.',
             unlistedDeny: 'Ablehnen',
-            unlistedDenySubtitle: 'Lehnt nicht aufgeführte Tools ohne Nachfrage ab – für Sessions, die niemand beobachtet.',
+            unlistedDenySubtitle: 'Lehnt nicht aufgeführte Tools ohne Nachfrage ab – für Sessions, die niemand beobachtet. Manche Agenten lesen trotzdem Dateien.',
         },
         windows: {
             title: 'Windows',

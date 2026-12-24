@@ -15464,7 +15464,7 @@ settingsSession: {
           unlistedAsk: 'Chiedi prima',
           unlistedAskSubtitle: 'Chiede prima di usare uno strumento non elencato.',
           unlistedDeny: 'Nega',
-          unlistedDenySubtitle: 'Rifiuta senza chiedere gli strumenti non elencati, per le sessioni che nessuno segue.',
+          unlistedDenySubtitle: 'Rifiuta senza chiedere gli strumenti non elencati, per le sessioni che nessuno segue. Alcuni agenti leggono comunque i file.',
       },
       windows: {
           title: 'Windows',

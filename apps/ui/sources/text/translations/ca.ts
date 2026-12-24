@@ -14506,7 +14506,7 @@ settingsSession: {
                 unlistedAsk: 'Pregunta primer',
                 unlistedAskSubtitle: 'Pregunta abans de fer servir una eina que no és a la llista.',
                 unlistedDeny: 'Denega',
-                unlistedDenySubtitle: 'Rebutja sense preguntar les eines que no són a la llista, per a sessions que ningú no supervisa.',
+                unlistedDenySubtitle: 'Rebutja sense preguntar les eines que no són a la llista, per a sessions que ningú no supervisa. Alguns agents encara llegeixen fitxers.',
             },
             windows: {
                 title: 'Windows',

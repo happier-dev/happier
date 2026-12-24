@@ -14874,7 +14874,7 @@ settingsSession: {
         unlistedAsk: '先询问',
         unlistedAskSubtitle: '使用列表外的工具前先询问。',
         unlistedDeny: '拒绝',
-        unlistedDenySubtitle: '不询问直接拒绝列表外的工具，适用于无人值守的会话。',
+        unlistedDenySubtitle: '不询问直接拒绝列表外的工具，适用于无人值守的会话。部分 Agent 仍会读取文件。',
       },
       windows: {
         title: 'Windows',

@@ -15072,7 +15072,7 @@ settingsSession: {
           unlistedAsk: 'Demander d’abord',
           unlistedAskSubtitle: 'Demande avant d’utiliser un outil absent de la liste.',
           unlistedDeny: 'Refuser',
-          unlistedDenySubtitle: 'Refuse sans demander les outils absents de la liste, pour les sessions que personne ne surveille.',
+          unlistedDenySubtitle: 'Refuse sans demander les outils absents de la liste, pour les sessions que personne ne surveille. Certains agents lisent quand même des fichiers.',
       },
       windows: {
           title: 'Windows',
