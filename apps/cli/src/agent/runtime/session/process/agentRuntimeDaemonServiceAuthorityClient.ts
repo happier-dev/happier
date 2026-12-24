@@ -14,6 +14,7 @@ import {
   PROVIDER_BROKER_CARRIER_OPEN_PHASE,
   AgentRuntimeDaemonServiceRequestV1Schema,
   AgentRuntimeDaemonServiceResponseV1Schema,
+  isTurnPreparationOperation,
   type AgentRuntimeDaemonServiceRequestV1,
   type AgentRuntimeDaemonServiceResponseV1,
   type RunnerDaemonPluginServicesPreparationCauseV1,
@@ -1040,13 +1041,8 @@ async function dispatchAtAuthority(
   }
 
   const operation = request.operation;
-  const waitForAttachment = allowAttachmentWait && input.signal && !input.authority.executionRunSnapshotId && (
-    operation.kind === 'turn.admission.authorize'
-    || (operation.kind === 'turn_contributions.resolve'
-      && operation.request.kind !== 'lifecycleHook'
-      && operation.request.kind !== 'composerAttachmentAccepted'
-      && operation.request.kind !== 'settleComposerStagedMedia')
-  );
+  const waitForAttachment = allowAttachmentWait && input.signal && !input.authority.executionRunSnapshotId
+    && isTurnPreparationOperation(operation);
 
   try {
     const response = await readDaemonControlHttpResponse({
@@ -1079,6 +1075,12 @@ async function dispatchAtAuthority(
         && settled.data.error.failureCause?.phase === PROVIDER_BROKER_CARRIER_OPEN_PHASE) {
         return settled.data;
       }
+      const daemonShuttingDown = settledCandidate !== null && typeof settledCandidate === 'object'
+        && 'errorCode' in settledCandidate && settledCandidate.errorCode === 'daemon_shutting_down';
+      if (daemonShuttingDown && waitForAttachment && signal) {
+        const replacement = await waitForReplacementTurnAuthority(input.authority, authority, signal);
+        if (replacement) return await dispatchAtAuthority(input, replacement, signal, timeoutSignal, false);
+      }
       if (await didCurrentRunnerAuthorityRotate({
         expected: input.authority,
         observed: authority,
@@ -1090,8 +1092,7 @@ async function dispatchAtAuthority(
       // capability paths, tokens, request content and response text never do.
       const diagnosticCode = settled.success && !settled.data.ok
         ? readMcpRequestAuthDiagnosticCode(settled.data.error)
-        : settledCandidate && typeof settledCandidate === 'object' && 'errorCode' in settledCandidate
-          && settledCandidate.errorCode === 'daemon_shutting_down'
+        : daemonShuttingDown
           ? 'daemon_shutting_down'
           : NATIVE_AGENT_SESSION_EFFECT_AUTHORITY_UNAVAILABLE_CODE;
       logger.infoFile('[AgentRuntime] Daemon service authority refused', {

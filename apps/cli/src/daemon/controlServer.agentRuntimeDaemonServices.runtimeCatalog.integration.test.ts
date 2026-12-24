@@ -40,7 +40,7 @@ import { acquireAuthoritativePluginRuntimeRegistryLease } from '@/plugins/runtim
 import { authorizeSessionModelTransitionProviderTargetWithLease } from '@/providers/sessions/authorizeSessionModelTransitionTarget';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
 import { openSessionTeamCredentialProviderBinding } from '@/providers/broker/sessionTeamCredentialProviderBinding';
-import { openCurrentRunnerTeamCredentialProviderBinding } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceAuthorityClient';
+import { openCurrentRunnerTeamCredentialProviderBinding, resolveCurrentAgentRuntimeDaemonTurnContributions } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceAuthorityClient';
 import { readSessionPreparationFailureDiagnostic } from '@/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue';
 import { ProviderModelBindingSourceV1Schema } from '@happier-dev/protocol/providers/binding-compatibility';
 import { registerManagedActivityRpcHandlers } from '@/api/machine/rpcHandlers.managedActivity';
@@ -57,6 +57,7 @@ import { createDeferred } from '@/testkit/async/deferred';
 import { authorizeRunnerAgentTurnAdmission } from './agentRuntime/runnerAgentTurnAdmission';
 import { writeSessionMarker, updateSessionMarkerActiveTurn, readSessionMarker, removeSessionMarker } from './sessionRegistry';
 import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
+import { writeJsonAtomicSync } from '@/utils/fs/writeJsonAtomicSync';
 
 type RecordAdmission = NonNullable<
   Parameters<typeof createDaemonControlApp>[0][
@@ -640,6 +641,81 @@ describe('daemon control server: runner-scoped Agent runtime services', () => {
       await app.close();
       await removeAgentRuntimeDaemonServiceAuthorityIfOwned({ happyHomeDir: configuration.happyHomeDir,
         publicReleaseRing: configuration.publicReleaseRing, path: authorityPath, capabilityDigest: authority.capabilityDigest });
+    }
+  });
+
+  it.each(['cancelled', 'completed'] as const)('prepares a message once that arrives while the daemon is being replaced (%s)', async outcome => {
+    const sessionId = `session-replacement-${outcome}`;
+    const root = await mkdtemp(join(tmpdir(), 'happier-replacement-turn-'));
+    const retainedAgent = createRetainedAgent();
+    const runner = { pid: 2239, processStartTimeMs: 1_717_171_717_500,
+      processCommandHash: 'f'.repeat(64), snapshotIdentity: 'snapshot:replacement-turn' };
+    const place = { happyHomeDir: configuration.happyHomeDir, publicReleaseRing: configuration.publicReleaseRing };
+    const authorityPath = await createAgentRuntimeDaemonServiceAuthorityPath(place);
+    const previousStateFile = configuration.daemonStateFile;
+    const daemonStateFile = join(root, 'daemon.state.json');
+    Object.assign(configuration, { daemonStateFile });
+    const prepared: string[] = [];
+    let handoffQuiescing = false;
+    const startDaemon = async (name: string, capability: string) => {
+      const children: TrackedSession[] = [];
+      const admissionDrain = createDaemonAdmissionDrain({ isPluginHandoffQuiescing: () => name === 'incumbent' && handoffQuiescing });
+      const app = createDaemonControlApp({ getChildren: () => children, machineId: 'machine-1',
+        stopSession: async () => ({ status: 'not_found' as const }),
+        spawnSession: async () => ({ type: 'success' as const, sessionId: 'unused' }),
+        requestShutdown: () => {}, onHappySessionWebhook: () => {}, controlToken: 'control-token', admissionDrain,
+        agentRuntimeDaemonServices: { dispatch: async () => {
+          prepared.push(name);
+          return { ok: true, result: { kind: 'turn_contributions', status: 'resolved',
+            contributions: { kind: 'transformAgentContext', payload: { input: name } } } };
+        } } });
+      await app.listen({ port: 0, host: '127.0.0.1' });
+      const address = app.server.address();
+      if (!address || typeof address === 'string') throw new Error('Expected TCP listener');
+      const authority = await publishAgentRuntimeDaemonServiceAuthority({ ...place, path: authorityPath, sessionId, runner,
+        retainedAgent, httpPort: address.port, capability, readPluginHardRevocationRevision: async () => 0 });
+      children.push({ trackingKey: legacyPidSessionTrackingKey(runner.pid), startedBy: 'daemon', pid: runner.pid, sessionRunnerPid: runner.pid,
+        happySessionId: sessionId, processStartTimeMs: runner.processStartTimeMs, processCommandHash: runner.processCommandHash,
+        agentRuntimeDaemonServiceAuthorityFilePath: authorityPath, agentRuntimeDaemonServiceCapabilityHash: authority.capabilityDigest,
+        runnerAgentSourceCustodyV1: retainedAgent.sourceCustody,
+        runnerAgentInvocationContext: Object.freeze({ cwd: '/workspace', environment: Object.freeze({}), providerBindingActive: false }) });
+      writeJsonAtomicSync(daemonStateFile, { pid: process.pid, httpPort: address.port, startedAt: Date.now(), startedWithCliVersion: 'fixture' });
+      return { app, admissionDrain, capabilityDigest: authority.capabilityDigest };
+    };
+    const lifetime = new AbortController();
+    const incumbent = await startDaemon('incumbent', capabilityA);
+    let successor: Awaited<ReturnType<typeof startDaemon>> | undefined;
+    try {
+      handoffQuiescing = true;
+      incumbent.admissionDrain.notifyPluginHandoffChanged();
+      const preparation = resolveCurrentAgentRuntimeDaemonTurnContributions({
+        authority: { ...place, path: authorityPath, sessionId, runner, retainedAgent },
+        requestId: 'during-replacement', request: { kind: 'transformAgentContext', payload: { input: 'prompt' } }, signal: lifetime.signal });
+      const settled = vi.fn();
+      void preparation.then(settled, settled);
+      await new Promise(resolve => setTimeout(resolve, 100));
+      expect(settled.mock.calls).toEqual([]);
+      if (outcome === 'cancelled') {
+        handoffQuiescing = false;
+        incumbent.admissionDrain.notifyPluginHandoffChanged();
+      } else {
+        incumbent.admissionDrain.beginShutdown();
+        await new Promise(resolve => setTimeout(resolve, 100));
+        expect(settled.mock.calls).toEqual([]);
+        await incumbent.app.close();
+        successor = await startDaemon('successor', capabilityB);
+      }
+      const answeredBy = outcome === 'cancelled' ? 'incumbent' : 'successor';
+      await expect(preparation).resolves.toEqual({ kind: 'transformAgentContext', payload: { input: answeredBy } });
+      expect(prepared).toEqual([answeredBy]);
+    } finally {
+      lifetime.abort();
+      await incumbent.app.close();
+      await successor?.app.close();
+      Object.assign(configuration, { daemonStateFile: previousStateFile });
+      await removeAgentRuntimeDaemonServiceAuthorityIfOwned({ ...place, path: authorityPath,
+        capabilityDigest: (successor ?? incumbent).capabilityDigest });
+      await rm(root, { recursive: true, force: true });
     }
   });
 

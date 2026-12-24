@@ -191,6 +191,7 @@ import {
   PROVIDER_BROKER_CARRIER_OPEN_PHASE,
   AgentRuntimeDaemonServiceRequestV1Schema,
   AgentRuntimeDaemonServiceResponseV1Schema,
+  isTurnPreparationOperation,
   type AgentRuntimeDaemonServiceRequestV1,
   type AgentRuntimeDaemonServiceResponseV1,
 } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
@@ -3509,8 +3510,10 @@ export function createDaemonControlApp({
       || request.body.operation.kind === 'mcp.plugin.discover'
       || request.body.operation.kind === 'session.input.admit'
       || request.body.operation.kind === 'managed_server.supervision.authorize';
+    // A message whose preparation arrives during a replacement waits like its turn. Nothing of it has started.
+    const preparesTurn = !request.body.context.executionRunSnapshotId && isTurnPreparationOperation(request.body.operation);
     if (request.body.operation.kind !== 'native_realtime.input.retire'
-      && (releasesNewWork ? admissionDrain.isFinalShutdown() : admissionDrain.isPublicationQuiescing())) {
+      && (releasesNewWork || preparesTurn ? admissionDrain.isFinalShutdown() : admissionDrain.isPublicationQuiescing())) {
       reply.code(503);
       const refusal = daemonAdmissionRefusal();
       return admissionDrain.isFinalShutdown() ? daemonAdmissionRefusedResponse() : {
@@ -3678,7 +3681,7 @@ export function createDaemonControlApp({
         message: 'Native input is not a Queue turn admission' } };
     }
     // New native input uses the same incumbent drain lifetime as ordinary admission.
-    while (releasesNewWork && isDaemonQuiescing()) {
+    while (releasesNewWork ? isDaemonQuiescing() : preparesTurn && admissionDrain.isPublicationQuiescing()) {
       try {
         await waitForDaemonAdmission(admissionDrain, requestLifetime.signal);
       } catch (error) {

@@ -531,6 +531,15 @@ export type AgentRuntimeDaemonServiceRequestV1 = {
   operation: AgentRuntimeDaemonServiceOperationV1;
 };
 
+/** What a Session asks before its input reaches the Agent: it waits while the daemon is being replaced. */
+export function isTurnPreparationOperation(operation: AgentRuntimeDaemonServiceOperationV1): boolean {
+  return operation.kind === 'turn.admission.authorize'
+    || (operation.kind === 'turn_contributions.resolve'
+      && operation.request.kind !== 'lifecycleHook'
+      && operation.request.kind !== 'composerAttachmentAccepted'
+      && operation.request.kind !== 'settleComposerStagedMedia');
+}
+
 export const AgentRuntimeDaemonServiceRequestV1Schema: z.ZodMiniType<AgentRuntimeDaemonServiceRequestV1> = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
   context: AgentRuntimeDaemonServiceRequestContextV1Schema,
