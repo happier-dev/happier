@@ -24,7 +24,7 @@ export function useSessionSubagentMenu(props: Readonly<{
     const { serverId, subagent } = props;
     const router = useRouter();
     const actions = useSessionSubagentActions(props);
-    const anchorRef = React.useRef<View | null>(null);
+    const anchorRef = React.useRef<React.ComponentRef<typeof View>>(null);
     const [open, setOpen] = React.useState(false);
     const hasActions = actions.items.length > 0;
     const openMenu = React.useCallback(() => setOpen(true), []);
