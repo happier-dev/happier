@@ -1952,7 +1952,9 @@ initialization. No backup run creates a repository: Back up now, the nightly run
 the backup before a migration and the safety backup before a restore fail with
 `backup_repository_missing` when none is there, for example because the disk that
 holds the folder isn't mounted. Inventory, verification, pruning and
-restore-source reads fail with the same code. Its recovery opens the Environment's
+restore-source reads fail with the same code. The restic image pin carries the
+manifest and configuration digests of each platform, so a backup operation asks no
+registry; only a missing image is pulled. Its recovery opens the Environment's
 backup settings, and a failed run's Inbox notice states it. Restore
 preparation retains the recorded repository's S3 region and addressing options.
 This follows restic's [exit-code contract](https://restic.readthedocs.io/en/stable/075_scripting.html#exit-codes)

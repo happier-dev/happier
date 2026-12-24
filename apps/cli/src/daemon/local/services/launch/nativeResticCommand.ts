@@ -26,6 +26,18 @@ import { refuseNativeResticHostNetwork } from './nativeResticFailure';
 import { canonicalAbsolutePathsEqual, isCanonicalAbsolutePathInsideRoot } from '@/utils/path/expandHomeDirPath';
 import { findPhysicalAncestor } from '@/utils/path/physicalAncestorPath';
 
+/** The pinned runtime for this Engine. The pin fixes every digest, so no registry is asked: that took seconds before each
+ * backup operation, and made backups on a computer that has the image depend on a reachable registry. */
+export function readPinnedResticImage(platform: string): DeploymentImageV1 & Readonly<{ registryReference: string }> {
+    const { image, variants } = RESTIC_RUNTIME_V1;
+    const normalized = normalizeNativeComposePlatform(platform);
+    const variant = Object.entries(variants).find(([name]) => name === normalized)?.[1];
+    if (!variant) throw new PluginError({ code: 'deployment_image_unavailable', message: 'The exact platform image is unavailable' });
+    const [repository, indexDigest] = image.split('@') as [string, string];
+    return { service: 'restic', platform: normalized, ...variant, indexDigest,
+        registryReference: `${repository}@${variant.manifestDigest}` };
+}
+
 export type NativeResticCommandInput = Readonly<{
     render: Pick<NativeComposeProjectRender, 'engine' | 'platform' | 'projectName'>; context: MachineNativeEffectContext;
     runtimeImage: DeploymentImageV1;
@@ -312,9 +324,7 @@ export async function withNativeBackupRepositoryForHost<T>(input: NativeBackupRe
         const signal = context.operation.signal!;
         const [runtimeImageOutcome, destinationOutcome] = await Promise.allSettled([
             machineNativeEffectAdmission.runStage(context, async () => {
-                const [image] = await identity.resolveVariants({ service: 'restic', reference: RESTIC_RUNTIME_V1.image,
-                    platforms: [platform] }, { signal });
-                if (!image?.registryReference) return refuse();
+                const image = readPinnedResticImage(platform);
                 await identity.acquire(image, { references: [image.registryReference], purpose: 'operationRuntime',
                     authority: { context }, pull: async (_registry, reference) => {
                         const result = await run(['pull', '--platform', image.platform, reference], signal);

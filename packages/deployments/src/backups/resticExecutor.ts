@@ -9,6 +9,18 @@ export const RESTIC_VOLUME_STAGE_PATH_V1 = '/happier/staging';
 export const RESTIC_RUNTIME_V1 = Object.freeze({
     version: '0.19.1', repositoryVersion: 2,
     image: 'restic/restic:0.19.1@sha256:136600b6ff6843d61d355f7f71f460a166429f35de6fd11b568fece3c9a4d510',
+    /** What that immutable index names per platform. Change it only together with `image`
+     * (`docker buildx imagetools inspect --raw` on the index, then on each manifest). */
+    variants: {
+        'linux/amd64': { manifestDigest: 'sha256:08916bcda4a4435f9d9828ebb4e91bb7ada3d2c8a53699788930e0ae1bd4fa67',
+            configDigest: 'sha256:a626e3712f1361f9eeac31b2f62c887f9ff8c38d293611ad7286edca1d99e082' },
+        'linux/arm64': { manifestDigest: 'sha256:42a2588b740784d3cd20d178cd47c5afa5eef56060bc368a8e5a8d46f557800e',
+            configDigest: 'sha256:5043375f5d32dba95ea3867349d7bfc385419ef6264c0e6a642d02ee5818d623' },
+        'linux/arm/v7': { manifestDigest: 'sha256:01c24759b514bfdacae73e1c586484350d0ded458e018a4c515a32c8a2fec786',
+            configDigest: 'sha256:2eab1f48f201c2cd1cbf489a3c8b984b30800be8efd8587912a69254dc9fd038' },
+        'linux/386': { manifestDigest: 'sha256:fe6f6dbfac347c914f6fe8235d6d00d1fdff544233d9c7ec14811c1eb0c92f12',
+            configDigest: 'sha256:035c9f7dfc4c3020e211453793ab1519d6a8111d0b75391703e517d2c70ee7d4' },
+    },
 } as const);
 
 /** Locator comes from the selected destination open; paths/names come from P42 custody. */

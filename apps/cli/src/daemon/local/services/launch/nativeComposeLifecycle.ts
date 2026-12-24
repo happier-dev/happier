@@ -60,8 +60,8 @@ import { assertServiceOutputRedactionForHost } from './serviceOutputRedaction';
 import type { AdmittedServiceExecContextV1, ServiceCommandV1 } from './serviceCommand';
 import type { HostDeploymentRuntimeProjectionV1 } from '@/deployments/secrets/deploymentExecEnvPort';
 import { createNativeRuntimeProjectionForHost, type NativeComposeTelemetryProjectionFact } from './candidateRuntimeProjection';
-import { admitNativeResticCommand, type NativeResticCommandInput } from './nativeResticCommand';
-import { RESTIC_RUNTIME_V1, type DeploymentRestoreCopyV1 } from '@happier-dev/deployments';
+import { admitNativeResticCommand, readPinnedResticImage, type NativeResticCommandInput } from './nativeResticCommand';
+import type { DeploymentRestoreCopyV1 } from '@happier-dev/deployments';
 import { createNativeComposeActivatedProject } from './nativeComposeActivatedProject';
 import { readNativeComposePorts } from './nativeComposePorts';
 import { projectNativeComposeConfigurationDetails } from './nativeComposeConfigurationDetails';
@@ -1846,9 +1846,7 @@ function createEnvironmentProject(input: Omit<NativeComposeEnvironmentProjectInp
             if (input.phase === 'build' || !capture) return candidateRefusal('native_restic_source_unavailable');
             return admittedImageEffect(request.context, async authority => {
                 const signal = request.context.operation.signal;
-                const [image] = await capture.identity.resolveVariants({ service: 'restic', reference: RESTIC_RUNTIME_V1.image,
-                    platforms: [request.render.platform] }, { signal });
-                if (!image?.registryReference) return nativeRefusal('deployment_image_unavailable');
+                const image = readPinnedResticImage(request.render.platform);
                 await capture.identity.acquire(image, { references: [image.registryReference], purpose: 'operationRuntime', authority,
                     pull: async (registry, reference) => { await run(['pull', '--platform', image.platform, reference], signal, registry, true, authority); } });
                 return image;

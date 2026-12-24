@@ -41,6 +41,7 @@ import { createDeploymentBackupEnvironmentForHost } from '@/deployments/secrets/
 import { sealMachineSecretGrant } from '@/deployments/secrets/machineSecretGrant';
 import { createNativeComposeImageIdentity } from './nativeComposeImageIdentity';
 import { nativeRestic0191 } from './nativeResticRegistry.testkit';
+import { readPinnedResticImage } from './nativeResticCommand';
 import { qualifyNativeBackupNetworking } from './nativeResticNetwork.testkit';
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { MachineServiceExecResultV1Schema } from '@happier-dev/protocol';
@@ -296,6 +297,9 @@ describe('admitted finite Compose command', () => {
                 platforms: ['linux/amd64'] });
             if (!runtimeImage) throw new Error('Expected the recorded platform variant');
             expect(runtimeImage.indexDigest).toBe(RESTIC_RUNTIME_V1.image.split('@')[1]);
+            // The digests written beside the pin are the ones its recorded index and manifest name.
+            expect(readPinnedResticImage(runtimeImage.platform)).toEqual(runtimeImage);
+            for (const { manifestDigest } of Object.values(RESTIC_RUNTIME_V1.variants)) expect(nativeRestic0191.index).toContain(manifestDigest);
             const render = await project.render();
             const activated = await machineNativeEffectAdmission.run({ operation: { operationId: 'restic-fixture-deploy', kind: 'deploy' },
                 keys: render.keys, settleNative: project.settleNative }, context => project.activate({ render, context }));

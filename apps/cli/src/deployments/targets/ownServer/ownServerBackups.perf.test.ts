@@ -478,9 +478,11 @@ describe('ownServer backups performance (Item 1A — Findings #1 & #3)', () => {
 
                 let inFlight = 0;
                 let maxConcurrent = 0;
+                const registryReads: string[] = [];
                 const wrappedIo: typeof baseRuntime.nativeIo = {
                     ...baseRuntime.nativeIo,
                     run: async request => {
+                        if (request.args.includes('imagetools')) registryReads.push(request.args.join(' '));
                         const isResticImageResolve = request.args.some(arg => arg.includes('manifest') || arg.includes('image'));
                         if (isResticImageResolve) {
                             inFlight++;
@@ -523,6 +525,8 @@ describe('ownServer backups performance (Item 1A — Findings #1 & #3)', () => {
                 }, async () => 'done');
 
                 expect(maxConcurrent, 'prepareDestination and restic runtime preparation should overlap').toBeGreaterThanOrEqual(2);
+                // The pin already names the image: asking its registry again took seconds before every backup operation.
+                expect(registryReads).toEqual([]);
             } finally {
                 env.restore();
             }
