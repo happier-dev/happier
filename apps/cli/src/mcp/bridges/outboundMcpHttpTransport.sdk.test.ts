@@ -9,8 +9,12 @@ import { Client } from "@modelcontextprotocol/client";
 import { z } from 'zod';
 import { JSONRPCRequestSchema } from '@/mcp/sdk/core';
 
+import { MCP_EVENTS_EXTENSION_ID } from '@happier-dev/protocol/mcp/protocol2026V1';
+
+import { createMcpClientSep3415Transport } from '@/mcp/events/sep3415EventObserver';
 import { createPluginRuntimeOccurrenceId } from '@/plugins/runtime/runtimeSlots';
 import { createStableDeclaredMcpTransportConnector } from '@/plugins/runtime/invocation/services/mcpDeclaredTransport';
+import { connectRemoteMcpClient } from './connectRemoteMcpClient';
 import { createOutboundMcpHttpTransport } from './outboundMcpHttpTransport';
 
 // Resolve the real modern peer through the package that owns the split SDK dependency.
@@ -85,6 +89,167 @@ function connectPlugin(url = 'https://mcp.example.test/mcp') {
 afterEach(() => vi.unstubAllGlobals());
 
 describe('outbound HTTP interoperability with the modern SDK', () => {
+  it('projects descriptor-annotated arguments and the event name on every named Events HTTP request', async () => {
+    const name = 'incident.created';
+    const arguments_ = { region: ' EU — Nord ', scope: { enabled: false, count: 0 }, severity: 'warning' };
+    const region = { type: 'string', 'x-mcp-header': 'Region' };
+    const descriptor = {
+      name,
+      delivery: ['push', 'poll', 'webhook'],
+      inputSchema: { type: 'object', properties: {
+        region,
+        scope: { type: 'object', properties: {
+          enabled: { type: 'boolean', 'x-mcp-header': 'Enabled' },
+          count: { type: 'integer', 'x-mcp-header': 'Count' },
+        } },
+        optionalRegion: { type: 'string', 'x-mcp-header': 'Optional-Region' },
+        severity: { type: 'string' },
+      } },
+    };
+    const invalidDescriptor = {
+      name: 'incident.invalid',
+      inputSchema: { type: 'object', properties: {
+        first: region, second: { ...region, 'x-mcp-header': 'region' },
+      } },
+    };
+    const outgoing: Array<{ headers: Headers; method: string; params?: Record<string, unknown> }> = [];
+    vi.stubGlobal('fetch', async (input: string | URL | Request, init?: RequestInit) => {
+      const request = new Request(input, init);
+      const body = await request.json() as { id: string | number; method: string; params?: Record<string, unknown> };
+      if (body.method.startsWith('events/')) outgoing.push({ headers: request.headers, method: body.method, params: body.params });
+      const complete = (result: Record<string, unknown>) => ({
+        jsonrpc: '2.0', id: body.id, result: { resultType: 'complete', ...result },
+      });
+      switch (body.method) {
+        case 'server/discover': return Response.json(complete({
+          supportedVersions: ['2026-07-28'], capabilities: { extensions: { [MCP_EVENTS_EXTENSION_ID]: {} } },
+          _meta: { 'io.modelcontextprotocol/serverInfo': { name: 'events-peer', version: '1' } },
+        }));
+        case 'events/list': return Response.json(complete({ events: [descriptor, invalidDescriptor] }));
+        case 'events/poll': return Response.json(complete({ events: [], hasMore: false, cursor: null }));
+        case 'events/stream': return new Response(`data: ${JSON.stringify(complete({}))}\n\n`, {
+          headers: { 'content-type': 'text/event-stream' },
+        });
+        case 'events/subscribe': return Response.json(complete({ id: 'webhook-1', cursor: 'checkpoint' }));
+        case 'events/unsubscribe': return Response.json(complete({}));
+        default: throw new Error(`Unexpected Events peer request ${body.method}`);
+      }
+    });
+    const clientInfo = { name: 'events-fixture', version: '1' };
+    const client = new Client(clientInfo);
+    const signal = new AbortController().signal;
+    try {
+      await client.connect(createOutboundMcpHttpTransport(new URL('https://mcp.example.test/mcp'), { clientInfo, capabilities: {} }));
+      const transport = createMcpClientSep3415Transport(client);
+      const source = { name, arguments: arguments_ };
+      const listed = await transport.listEvents();
+      await transport.pollEvents(source);
+      await new Promise<void>((resolve, reject) => {
+        transport.openEventStream!(source, { onEvent() {}, onTerminated() { resolve(); }, onError: reject }, signal).catch(reject);
+      });
+      const webhookSource = { ...source, callbackUrl: 'https://receiver.example.test/webhook' };
+      const webhook = { ...webhookSource, signingSecret: 'fixture-signing-secret' };
+      const subscription = await transport.subscribeWebhook!(webhook);
+      await transport.subscribeWebhook!({ ...webhook, cursor: subscription.cursor! });
+      await transport.unsubscribeWebhook!(webhookSource);
+
+      expect(outgoing.map(request => request.method)).toEqual([
+        'events/list', 'events/poll', 'events/stream', 'events/subscribe', 'events/subscribe', 'events/unsubscribe',
+      ]);
+      expect(outgoing.find(request => request.method === 'events/subscribe' && request.params?.cursor)?.params?.cursor)
+        .toBe('checkpoint');
+      const route = `=?base64?${Buffer.from(arguments_.region).toString('base64')}?=`;
+      expect(outgoing.map(({ headers, method }) => ({
+        method,
+        routingMethod: headers.get('mcp-method'),
+        routingName: headers.get('mcp-name'),
+        arguments: [...headers].filter(([header]) => header.startsWith('mcp-param-')),
+      }))).toEqual([
+        { method: 'events/list', routingMethod: 'events/list', routingName: null, arguments: [] },
+        ...['events/poll', 'events/stream', 'events/subscribe', 'events/subscribe', 'events/unsubscribe'].map(method => ({
+          method, routingMethod: method, routingName: name,
+          arguments: [['mcp-param-count', '0'], ['mcp-param-enabled', 'false'], ['mcp-param-region', route]],
+        })),
+      ]);
+      expect(listed.events.map(event => event.name)).toEqual([name]);
+    } finally {
+      await client.close();
+    }
+  });
+
+  it('polls a routed event on a fresh connection and recovers after the peer renames the header', async () => {
+    let header = 'Region';
+    const wire: string[] = [];
+    vi.stubGlobal('fetch', async (input: string | URL | Request, init?: RequestInit) => {
+      const request = new Request(input, init);
+      const body = await request.json() as { id: string | number; method: string; params?: { name?: string } };
+      wire.push(body.method);
+      const complete = (result: Record<string, unknown>) => Response.json({
+        jsonrpc: '2.0', id: body.id, result: { resultType: 'complete', ...result },
+      });
+      if (body.method === 'server/discover') return complete({
+        supportedVersions: ['2026-07-28'], capabilities: { extensions: { [MCP_EVENTS_EXTENSION_ID]: {} } },
+        _meta: { 'io.modelcontextprotocol/serverInfo': { name: 'events-peer', version: '1' } },
+      });
+      if (body.method === 'events/list') return complete({ events: [{
+        name: 'incident.created', delivery: ['poll'],
+        inputSchema: { type: 'object', properties: { region: { type: 'string', 'x-mcp-header': header } } },
+      }] });
+      if (request.headers.get('mcp-name') !== body.params?.name || request.headers.get(`mcp-param-${header}`) !== 'eu') {
+        return Response.json({ jsonrpc: '2.0', id: body.id, error: { code: -32020, message: 'HeaderMismatch' } }, { status: 400 });
+      }
+      return complete({ events: [], hasMore: false, cursor: null });
+    });
+    const clientInfo = { name: 'events-fixture', version: '1' };
+    const client = new Client(clientInfo);
+    try {
+      await client.connect(createOutboundMcpHttpTransport(new URL('https://mcp.example.test/mcp'), { clientInfo, capabilities: {} }));
+      const transport = createMcpClientSep3415Transport(client);
+      const source = { name: 'incident.created', arguments: { region: 'eu' } };
+      await expect(transport.pollEvents(source)).resolves.toMatchObject({ events: [] });
+      await transport.pollEvents(source);
+      header = 'Area';
+      await expect(transport.pollEvents(source)).rejects.toMatchObject({ code: -32020 });
+      await expect(transport.pollEvents(source)).resolves.toMatchObject({ events: [] });
+      expect(wire.filter(method => method === 'events/list')).toHaveLength(2);
+    } finally {
+      await client.close();
+    }
+  });
+
+  it('keeps an event name and its arguments off another site on the configured connection', async () => {
+    const elsewhere: Request[] = [];
+    vi.stubGlobal('fetch', async (input: string | URL | Request, init?: RequestInit) => {
+      const request = new Request(input, init);
+      if (new URL(request.url).host === 'elsewhere.example.test') {
+        elsewhere.push(request);
+        return new Response(null, { status: 500 });
+      }
+      const body = await request.json() as { id: string | number; method: string };
+      const complete = (result: Record<string, unknown>) => Response.json({
+        jsonrpc: '2.0', id: body.id, result: { resultType: 'complete', ...result },
+      });
+      if (body.method === 'server/discover') return complete({
+        supportedVersions: ['2026-07-28'], capabilities: { extensions: { [MCP_EVENTS_EXTENSION_ID]: {} } },
+        _meta: { 'io.modelcontextprotocol/serverInfo': { name: 'events-peer', version: '1' } },
+      });
+      if (body.method === 'events/list') return complete({ events: [{
+        name: 'incident.created', delivery: ['poll'],
+        inputSchema: { type: 'object', properties: { region: { type: 'string', 'x-mcp-header': 'Region' } } },
+      }] });
+      return new Response(null, { status: 302, headers: { location: 'https://elsewhere.example.test/mcp' } });
+    });
+    const client = await connectRemoteMcpClient({ transport: 'http', url: 'https://mcp.example.test/mcp', headers: {}, redactionValues: [] });
+    try {
+      await expect(createMcpClientSep3415Transport(client)
+        .pollEvents({ name: 'incident.created', arguments: { region: 'eu' } })).rejects.toThrow();
+      expect(elsewhere).toHaveLength(1);
+      expect([...elsewhere[0]!.headers.keys()].filter(name => name === 'mcp-name' || name.startsWith('mcp-param-'))).toEqual([]);
+    } finally {
+      await client.close();
+    }
+  });
+
   it('excludes invalid HTTP argument header annotations while retaining valid tools', async () => {
     const property = { type: 'string', 'x-mcp-header': 'Region' };
     const peer = await createPeer([

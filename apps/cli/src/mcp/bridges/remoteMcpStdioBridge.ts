@@ -18,7 +18,7 @@ import { CallToolResultSchema, JSONRPCMessageSchema } from "@/mcp/sdk/core";
 import type { Client } from "@/mcp/sdk/client";
 import { serveMcpStdio, registerMcpSubscriptionSource } from '@/mcp/sdk/protocolBoundary';
 import type { StdioServerHandle } from '@/mcp/sdk/serverStdio';
-import { getOutboundMcpListen } from './outboundMcpTransport';
+import { getOutboundMcpListen } from './outboundMcpListen';
 import { StdioServerTransport } from "@/mcp/sdk/serverStdio";
 import { Server, ProtocolErrorCode } from "@/mcp/sdk/server";
 import { McpServerDiscoverRequestSchema } from '@happier-dev/protocol/mcp/protocol2026V1';

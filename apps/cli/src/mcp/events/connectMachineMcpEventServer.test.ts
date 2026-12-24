@@ -1,7 +1,7 @@
 import { createServer } from 'node:http';
 import { NodeStreamableHTTPServerTransport } from "@modelcontextprotocol/node";
 import { Server } from "@modelcontextprotocol/server";
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { MCP_EVENTS_EXTENSION_ID, McpEventsListRequestSchema, McpEventsPollRequestSchema, SEP3415_MCP_EVENTS_PLUGIN_ID_V1 } from '@happier-dev/protocol/mcp/protocol2026V1';
 import { McpServersSettingsV1Schema } from '@happier-dev/protocol/mcp/servers/settingsV1';
@@ -14,6 +14,43 @@ import { connectMachineMcpEventServer } from './connectMachineMcpEventServer';
 import { buildMcpEventContributionLocalId } from './projectMcpEventsToAutomationCatalog';
 
 describe('Machine MCP event source custody', () => {
+    afterEach(() => vi.unstubAllGlobals());
+
+    it('lets Home renew a plain event and keeps an event with routed arguments on this computer', async () => {
+        vi.stubGlobal('fetch', async (input: string | URL | Request, init?: RequestInit) => {
+            const body = await new Request(input, init).json() as { id: string | number; method: string };
+            const complete = (result: Record<string, unknown>) => Response.json({
+                jsonrpc: '2.0', id: body.id, result: { resultType: 'complete', ...result },
+            });
+            if (body.method === 'server/discover') return complete({
+                supportedVersions: ['2026-07-28'], capabilities: { extensions: { [MCP_EVENTS_EXTENSION_ID]: {} } },
+                _meta: { 'io.modelcontextprotocol/serverInfo': { name: 'events-peer', version: '1' } },
+            });
+            if (body.method === 'events/list') return complete({ events: [
+                { name: 'release.ready', delivery: ['webhook'], inputSchema: { type: 'object', properties: { channel: { type: 'string' } } } },
+                { name: 'incident.created', delivery: ['webhook'],
+                    inputSchema: { type: 'object', properties: { region: { type: 'string', 'x-mcp-header': 'Region' } } } },
+            ] });
+            return complete({ id: 'subscription', cursor: null });
+        });
+        const url = 'https://mcp.example.test/mcp';
+        const connection = await connectMachineMcpEventServer({ machineId: 'declaring-machine', serverId: 'release-server',
+            settings: McpServersSettingsV1Schema.parse({ v: 1, strictMode: true, bindings: [], servers: [{
+                id: 'release-server', name: 'release', transport: 'http',
+                origin: { kind: 'machine', machineId: 'declaring-machine', agentId: 'codex' },
+                remote: { url, headers: {} }, env: {}, createdAt: 1, updatedAt: 1,
+            }] }) });
+        try {
+            const delivery = { callbackUrl: 'https://receiver.example.test/webhook', signingSecret: 'fixture-signing-secret' };
+            await connection!.transport.subscribeWebhook!({ name: 'release.ready', arguments: { channel: 'beta' }, ...delivery });
+            await connection!.transport.subscribeWebhook!({ name: 'incident.created', arguments: { region: 'eu' }, ...delivery });
+            expect(connection!.homeRenewalUrlFor('release.ready')).toBe(url);
+            expect(connection!.homeRenewalUrlFor('incident.created')).toBeUndefined();
+        } finally {
+            await connection?.close();
+        }
+    });
+
     it('serves distinct installed event declarations and setup Actions only on the current declaring Machine without dialing', async () => {
         const machineId = 'declaring-machine';
         const settings = McpServersSettingsV1Schema.parse({ v: 1, strictMode: true, bindings: [], servers: [{

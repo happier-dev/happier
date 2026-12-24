@@ -96,7 +96,7 @@ export function createSessionCustomMcpClientPool(input: Readonly<{
     lifetime.signal.throwIfAborted();
     const previous = clients.get(serverId);
     if (previous) return previous;
-    const pending = import('@/mcp/bridges/outboundMcpTransport').then(({ getOutboundMcpListen }) => open(connection).then(entry => {
+    const pending = import('@/mcp/bridges/outboundMcpListen').then(({ getOutboundMcpListen }) => open(connection).then(entry => {
       let notifying = Promise.resolve();
       const notifyToolsChanged = () => {
         notifying = notifying.then(async () => {

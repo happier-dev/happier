@@ -8,8 +8,9 @@ import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import { Client, SdkErrorCode } from "@modelcontextprotocol/client";
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
-import { McpSubscriptionAcknowledgedNotificationSchema, McpSubscriptionUpdatedNotificationSchema } from '@happier-dev/protocol/mcp/protocol2026V1';
+import { MCP_EVENTS_EXTENSION_ID, McpSubscriptionAcknowledgedNotificationSchema, McpSubscriptionUpdatedNotificationSchema } from '@happier-dev/protocol/mcp/protocol2026V1';
 
+import { createMcpClientSep3415Transport, createSep3415EventObserverManager } from '@/mcp/events/sep3415EventObserver';
 import { resolveNodeBackedMcpServerCommand } from '@/mcp/runtime/resolveNodeBackedMcpServerCommand';
 import { createStableDeclaredMcpTransportConnector } from '@/plugins/runtime/invocation/services/mcpDeclaredTransport';
 import { createPluginRuntimeOccurrenceId } from '@/plugins/runtime/runtimeSlots';
@@ -55,11 +56,16 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
 `;
 
 async function withMcpEndpoint(
-  mode: 'modern' | 'legacy' | 'newer' | 'unauthorized' | 'discovery-failed',
+  mode: 'modern' | 'event-catalog' | 'legacy' | 'newer' | 'unauthorized' | 'discovery-failed',
   run: (url: string, wire: string[], events: EventEmitter) => Promise<void>,
 ) {
   const wire: string[] = [];
   const events = new EventEmitter();
+  const eventDescriptor = { name: 'release.ready', description: 'Original description', delivery: ['poll'] };
+  events.on('set-catalog-description', (description: string) => {
+    eventDescriptor.description = description;
+    events.emit('catalog-changed');
+  });
   const server = createServer(async (request, reply) => {
     if (request.method !== 'POST') {
       wire.push(request.method ?? '');
@@ -98,15 +104,23 @@ async function withMcpEndpoint(
       } });
       if (body.method === 'server/discover') return respond(200, {
         result: {
-          resultType: 'complete', supportedVersions: [version], capabilities: { tools: {}, resources: { subscribe: true } },
+          resultType: 'complete', supportedVersions: [version], capabilities: {
+            tools: {}, resources: { subscribe: true },
+            ...(mode === 'event-catalog' ? { extensions: { [MCP_EVENTS_EXTENSION_ID]: { listChanged: true } } } : {}),
+          },
           _meta: { 'io.modelcontextprotocol/serverInfo': { name: 'modern-fixture', version: '1' } },
         },
       });
       if (body.method === 'tools/list') return respond(200, { result: { resultType: 'complete', tools: [fixtureTool] } });
       if (body.method === 'events/list') {
         reply.writeHead(200, { 'content-type': 'text/event-stream' });
-        reply.end(`data: ${JSON.stringify({ jsonrpc: '2.0', id: body.id, result: { resultType: 'complete', events: [] } })}\n\n`);
+        reply.end(`data: ${JSON.stringify({ jsonrpc: '2.0', id: body.id, result: {
+          resultType: 'complete', events: mode === 'event-catalog' ? [eventDescriptor] : [],
+        } })}\n\n`);
         return;
+      }
+      if (body.method === 'events/poll' && mode === 'event-catalog') {
+        return respond(200, { result: { resultType: 'complete', events: [], cursor: null, hasMore: false } });
       }
       if (body.method === 'subscriptions/listen') {
         reply.writeHead(200, { 'content-type': 'text/event-stream' });
@@ -118,6 +132,11 @@ async function withMcpEndpoint(
         send('notifications/subscriptions/acknowledged', { notifications: body.params.notifications });
         const uri = body.params.notifications?.resourceSubscriptions?.[0];
         if (uri) events.once('update', () => send('notifications/resources/updated', { uri }));
+        if (body.params.notifications?.eventsListChanged === true) {
+          const notifyCatalogChanged = () => send('notifications/events/list_changed');
+          events.on('catalog-changed', notifyCatalogChanged);
+          reply.once('close', () => events.off('catalog-changed', notifyCatalogChanged));
+        }
         reply.once('close', () => events.emit('stream-closed'));
         return;
       }
@@ -210,6 +229,43 @@ function connectPlugin(transport: Extract<Parameters<DeclaredTransportConnector>
 }
 
 describe('outbound MCP wire era negotiation', () => {
+  it('opts into upstream Events catalog changes once for active triggers and retires the watch with the last trigger', async () => {
+    await withMcpEndpoint('event-catalog', async (url, wire, peer) => {
+      const client = await connect(url);
+      const transport = createMcpClientSep3415Transport(client);
+      const observedCatalogs: Array<{ serverId: string; descriptions: Array<string | null | undefined> }> = [];
+      const manager = createSep3415EventObserverManager({
+        resolveTransport: () => transport,
+        checkpointStore: { async loadCursor() { return null; }, async saveCursor() {} },
+        async admitOccurrence() {},
+        onCatalogRefreshed(serverId, entries) {
+          observedCatalogs.push({ serverId, descriptions: entries.map(entry => entry.event.description) });
+        },
+      });
+      const spec = { serverId: 'releases', eventName: 'release.ready', mode: 'poll', pollIntervalMs: 60_000 } as const;
+      const first = { ...spec, subscriptionId: 'release-trigger-a' };
+      const second = { ...spec, subscriptionId: 'release-trigger-b', input: { channel: 'beta' } };
+      try {
+        expect((await transport.listEvents()).events).toMatchObject([{ description: 'Original description' }]);
+        await manager.reconcileSubscriptions([first, second]);
+        await expect.poll(() => wire.filter(method => method === 'events/poll')).toHaveLength(2);
+        await expect.poll(() => peer.listenerCount('catalog-changed')).toBe(1);
+        peer.emit('set-catalog-description', 'Updated description');
+        await expect.poll(() => observedCatalogs).toEqual([{ serverId: 'releases', descriptions: ['Updated description'] }]);
+        expect(wire.filter(method => method === 'events/list')).toHaveLength(2);
+
+        await manager.reconcileSubscriptions([second]);
+        expect(peer.listenerCount('catalog-changed')).toBe(1);
+        expect(wire.filter(method => method === 'subscriptions/listen')).toHaveLength(1);
+        await manager.reconcileSubscriptions([]);
+        await expect.poll(() => peer.listenerCount('catalog-changed')).toBe(0);
+      } finally {
+        await manager.dispose();
+        await client.close();
+      }
+    });
+  });
+
   it('uses discovery and modern metadata with JSON and POST SSE on the real HTTP bridge', async () => {
     await withMcpEndpoint('modern', async (url, wire) => {
       const client = await connect(url);

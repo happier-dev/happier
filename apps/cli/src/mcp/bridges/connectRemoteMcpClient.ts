@@ -154,6 +154,9 @@ export async function connectRemoteMcpClient(
   const headers = { ...config.headers };
   // Configured headers can contain materialized Saved Secrets under arbitrary names.
   const configuredPrivateHeaderNames = new Set(new Headers(headers).keys());
+  // A request also names what it addresses and its routed arguments; keep those off another site too.
+  const privateHeaderNamesOf = (init?: RequestInit) => new Set([...configuredPrivateHeaderNames,
+    ...[...new Headers(init?.headers).keys()].filter(name => name === 'mcp-name' || name.startsWith('mcp-param-'))]);
   // Node fetch (undici) defaults to gzip/deflate only; advertise Brotli so Remote
   // MCP endpoints serve pre-baked Brotli responses and undici transparently decodes them.
   if (config.transport === "http" && !configuredPrivateHeaderNames.has("accept-encoding")) {
@@ -208,7 +211,7 @@ export async function connectRemoteMcpClient(
     };
     const send = async (lease: Awaited<ReturnType<typeof lookup>>) => {
       const requestHeaders = new Headers(init?.headers);
-      const privateHeaderNames = new Set(configuredPrivateHeaderNames);
+      const privateHeaderNames = privateHeaderNamesOf(init);
       for (const [name, value] of Object.entries(lease.headers)) {
         requestHeaders.set(name, value);
         privateHeaderNames.add(name.toLowerCase());
@@ -237,7 +240,7 @@ export async function connectRemoteMcpClient(
       }
     }
     return response;
-  } : (target, init) => fetchWithCredentialRedirectRefusal(target, init, undefined, configuredPrivateHeaderNames);
+  } : (target, init) => fetchWithCredentialRedirectRefusal(target, init, undefined, privateHeaderNamesOf(init));
   // EventSource converts fetch failures into SseError. Keep the closed refusal
   // at this transport boundary so startup cleanup preserves its public code.
   let redirectRefusal: CredentialRequestRedirectError | undefined;

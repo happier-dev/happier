@@ -4,6 +4,7 @@ import { fetchWithCredentialRedirectRefusal } from '@happier-dev/cli-common/home
 import type { FetchLike, Transport, JSONRPCMessage, JSONRPCRequest, RequestId } from "@/mcp/sdk/client";
 import {
   createMcp2026HttpRequestHeadersV1,
+  encodeMcp2026HttpHeaderValueV1,
   McpServerDiscoverRequestSchema,
   readMcpHttpEventStream,
 } from '@happier-dev/protocol/mcp/protocol2026V1';
@@ -13,7 +14,7 @@ import { logger } from '@/ui/logger';
 
 type McpHttpHeaders = Parameters<typeof createMcp2026HttpRequestHeadersV1>[1];
 type HttpOptions = Readonly<{ headers?: McpHttpHeaders; fetch?: FetchLike }>;
-type ToolHeader = Readonly<{ name: string; path: readonly string[]; type: 'string' | 'boolean' | 'integer' }>;
+type ArgumentHeader = Readonly<{ name: string; path: readonly string[]; type: 'string' | 'boolean' | 'integer' }>;
 
 function record(value: unknown): Record<string, unknown> | undefined {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -21,8 +22,8 @@ function record(value: unknown): Record<string, unknown> | undefined {
 }
 
 /** MCP 2026 permits annotations only along a static chain of properties. */
-function toolHeaders(inputSchema: unknown): readonly ToolHeader[] | undefined {
-  const headers: ToolHeader[] = [];
+function argumentHeaders(inputSchema: unknown): readonly ArgumentHeader[] | undefined {
+  const headers: ArgumentHeader[] = [];
   const names = new Set<string>();
   const nonStaticSchemas = new Set([
     'items', 'prefixItems', 'contains', 'additionalProperties', 'unevaluatedProperties',
@@ -57,20 +58,14 @@ function toolHeaders(inputSchema: unknown): readonly ToolHeader[] | undefined {
   return visit(inputSchema, [], true) ? headers : undefined;
 }
 
-function encodeHeader(value: string): string {
-  const unsafe = !/^[\x09\x20-\x7e]*$/u.test(value) || value.trim() !== value
-    || (value.startsWith('=?base64?') && value.endsWith('?='));
-  return unsafe ? `=?base64?${Buffer.from(value, 'utf8').toString('base64')}?=` : value;
-}
+const NAMED_METHODS = new Set([
+  'tools/call', 'prompts/get', 'events/poll', 'events/stream', 'events/subscribe', 'events/unsubscribe',
+]);
 
-function requestHeaders(message: JSONRPCRequest, configured: McpHttpHeaders | undefined, parameters: readonly ToolHeader[]): Headers {
-  const headers = createMcp2026HttpRequestHeadersV1(message.method, configured);
+function requestHeaders(message: JSONRPCRequest, configured: McpHttpHeaders | undefined, parameters: readonly ArgumentHeader[]): Headers {
   const name = message.method === 'resources/read' ? message.params?.uri
-    : message.method === 'tools/call' || message.method === 'prompts/get' ? message.params?.name
-      : undefined;
-  if (typeof name === 'string') {
-    headers.set('mcp-name', encodeHeader(name));
-  }
+    : NAMED_METHODS.has(message.method) ? message.params?.name : undefined;
+  const headers = createMcp2026HttpRequestHeadersV1(message.method, configured, typeof name === 'string' ? name : undefined);
   for (const parameter of parameters) {
     let value: unknown = message.params?.arguments;
     for (const key of parameter.path) {
@@ -80,18 +75,33 @@ function requestHeaders(message: JSONRPCRequest, configured: McpHttpHeaders | un
     if ((parameter.type === 'string' && typeof value === 'string')
       || (parameter.type === 'boolean' && typeof value === 'boolean')
       || (parameter.type === 'integer' && typeof value === 'number' && Number.isSafeInteger(value))) {
-      headers.set(`Mcp-Param-${parameter.name}`, encodeHeader(String(value)));
+      headers.set(`Mcp-Param-${parameter.name}`, encodeMcp2026HttpHeaderValueV1(String(value)));
     }
   }
   return headers;
 }
 
-function createModernHttpTransport(url: URL, options: HttpOptions): Transport {
+function createModernHttpTransport(url: URL, options: HttpOptions) {
   const fetchRequest: FetchLike = options.fetch ?? ((target, init) => fetchWithCredentialRedirectRefusal(
     target, init, undefined, new Set(new Headers(init?.headers).keys()),
   ));
   const inFlight = new Map<RequestId, AbortController>();
-  const toolParameters = new Map<string, readonly ToolHeader[]>();
+  const toolParameters = new Map<string, readonly ArgumentHeader[]>();
+  const eventParameters = new Map<string, readonly ArgumentHeader[]>();
+  /** Learns each listed item's argument headers and leaves out items whose annotations are invalid. */
+  const readListed = (listed: readonly unknown[], kind: 'tool' | 'event') => listed.filter((item) => {
+    const definition = record(item);
+    if (!definition || typeof definition.name !== 'string') return true;
+    const known = kind === 'tool' ? toolParameters : eventParameters;
+    const parameters = argumentHeaders(definition.inputSchema);
+    if (parameters === undefined) {
+      known.delete(definition.name);
+      logger.debug(`[MCP] Excluding ${kind} with invalid x-mcp-header annotations`, { [kind]: definition.name });
+      return false;
+    }
+    known.set(definition.name, parameters);
+    return true;
+  });
   const onResponse = (request: JSONRPCRequest, response: JSONRPCMessage) => {
     if (isJSONRPCNotification(response)) {
       transport.onmessage?.(response);
@@ -102,19 +112,10 @@ function createModernHttpTransport(url: URL, options: HttpOptions): Transport {
     }
     if (request.method === 'tools/list' && isJSONRPCResultResponse(response) && Array.isArray(response.result.tools)) {
       if (request.params?.cursor === undefined) toolParameters.clear();
-      const tools = response.result.tools.filter((tool: unknown) => {
-        const definition = record(tool);
-        if (!definition || typeof definition.name !== 'string') return true;
-        toolParameters.delete(definition.name);
-        const parameters = toolHeaders(definition.inputSchema);
-        if (parameters === undefined) {
-          logger.debug('[MCP] Excluding tool with invalid x-mcp-header annotations', { tool: definition.name });
-          return false;
-        }
-        toolParameters.set(definition.name, parameters);
-        return true;
-      });
-      response = { ...response, result: { ...response.result, tools } };
+      response = { ...response, result: { ...response.result, tools: readListed(response.result.tools, 'tool') } };
+    }
+    if (request.method === 'events/list' && isJSONRPCResultResponse(response) && Array.isArray(response.result.events)) {
+      response = { ...response, result: { ...response.result, events: readListed(response.result.events, 'event') } };
     }
     transport.onmessage?.(response);
     return true;
@@ -133,9 +134,9 @@ function createModernHttpTransport(url: URL, options: HttpOptions): Transport {
       try {
         const response = await fetchRequest(url, {
           method: 'POST',
-          headers: requestHeaders(message, options.headers,
-            message.method === 'tools/call' && typeof message.params?.name === 'string'
-              ? toolParameters.get(message.params.name) ?? [] : []),
+          headers: requestHeaders(message, options.headers, typeof message.params?.name !== 'string' ? []
+            : (message.method === 'tools/call' ? toolParameters
+              : message.method.startsWith('events/') ? eventParameters : undefined)?.get(message.params.name) ?? []),
           body: JSON.stringify(message),
           signal: controller.signal,
         });
@@ -192,12 +193,21 @@ function createModernHttpTransport(url: URL, options: HttpOptions): Transport {
       transport.onclose?.();
     },
   };
-  return transport;
+  return {
+    transport,
+    eventHasArgumentHeaders: (name: string) => (eventParameters.get(name)?.length ?? 0) > 0,
+  };
 }
 
-export function createOutboundMcpHttpTransport(url: URL, peer: OutboundMcpPeer, options: HttpOptions = {}): OutboundMcpTransport {
-  return createOutboundMcpTransport(createModernHttpTransport(url, options), new StreamableHTTPClientTransport(url, {
+export type OutboundMcpHttpTransport = OutboundMcpTransport & Readonly<{
+  /** Whether the last read `events/list` asks for this event's arguments in request headers. */
+  eventHasArgumentHeaders(name: string): boolean;
+}>;
+
+export function createOutboundMcpHttpTransport(url: URL, peer: OutboundMcpPeer, options: HttpOptions = {}): OutboundMcpHttpTransport {
+  const { transport, eventHasArgumentHeaders } = createModernHttpTransport(url, options);
+  return Object.assign(createOutboundMcpTransport(transport, new StreamableHTTPClientTransport(url, {
     requestInit: { headers: options.headers },
     fetch: options.fetch,
-  }), peer);
+  }), peer), { eventHasArgumentHeaders });
 }

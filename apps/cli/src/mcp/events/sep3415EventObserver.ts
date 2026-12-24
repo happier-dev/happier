@@ -1,4 +1,6 @@
 import type { Client } from '@/mcp/sdk/client';
+import { getOutboundMcpListen } from '@/mcp/bridges/outboundMcpListen';
+import type { OutboundMcpHttpTransport } from '@/mcp/bridges/outboundMcpHttpTransport';
 import type { AutomationEventSourceStatusReportV1 } from '@happier-dev/protocol/automations/automationActionSpecsV1';
 import { raceWithAbort } from '@happier-dev/cli-common/plugins/http';
 import type { AutomationEligibleEventCatalogEntryV1 } from '@happier-dev/protocol/daemon/automationEligibleEvents';
@@ -16,6 +18,7 @@ import {
   McpEventsPollResultSchema,
   McpEventsSubscribeResultSchema,
   McpEventsTerminatedNotificationSchema,
+  McpSubscriptionAcknowledgedNotificationSchema,
   type McpEventDefinitionV1,
   type McpEventEnvelopeV1,
   type McpEventsListResult,
@@ -124,6 +127,7 @@ export type Sep3415ClientTransport = Readonly<{
 }>;
 
 const MCP_RELATED_REQUEST_ID_META_KEY = 'io.modelcontextprotocol/related-request-id';
+const MCP_HTTP_HEADER_MISMATCH_CODE = -32020;
 const LONG_LIVED_STREAM_REQUEST_TIMEOUT_MS = 2_147_483_647;
 
 function readNotificationCorrelationIds(
@@ -196,6 +200,64 @@ export function createMcpClientSep3415Transport(client: Client, outputRedaction?
   const streamListenersById = new Map<string, RegisteredStreamCallbacks>();
   const listChangedListeners = new Set<() => void>();
   let notificationHandlersRegistered = false;
+  const listen = getOutboundMcpListen(client.transport);
+  let catalogWatch: AbortController | undefined;
+  // A current HTTP peer can want an event's arguments in request headers; only its event list says which.
+  const routesArguments = listen !== undefined
+    && (client.transport as Partial<OutboundMcpHttpTransport>).eventHasArgumentHeaders !== undefined;
+  let eventListCurrent = false;
+
+  const listEvents: Sep3415ClientTransport['listEvents'] = async (params, signal) => {
+    const raw = await client.request(
+      {
+        method: 'events/list',
+        ...(params?.cursor ? { params: { cursor: params.cursor } } : {}),
+      },
+      McpEventsListResultSchema as unknown as Parameters<Client['request']>[1],
+      signal ? { signal } : undefined,
+    );
+    const list = McpEventsListResultSchema.parse(raw);
+    if (!list.nextCursor) eventListCurrent = true;
+    if (!outputRedaction) return list;
+    const events = list.events.filter(event => outputRedaction.redact(event.name) === event.name);
+    return McpEventsListResultSchema.parse({ ...list, events: outputRedaction.project(events) });
+  };
+
+  async function prepareArgumentHeaders(args: Readonly<Record<string, unknown>> | undefined, signal?: AbortSignal): Promise<void> {
+    if (!routesArguments || eventListCurrent || !args || Object.keys(args).length === 0) return;
+    await discoverMcpEventDefinitions({ transport: { listEvents }, ...(signal ? { signal } : {}) });
+  }
+
+  /** The caller's own retry reads the event list again after the peer refuses the headers. */
+  function observeHeaderRefusal<Result>(request: Promise<Result>): Promise<Result> {
+    return request.catch((error: unknown) => {
+      if (error instanceof Error && 'code' in error && error.code === MCP_HTTP_HEADER_MISMATCH_CODE) eventListCurrent = false;
+      throw error;
+    });
+  }
+
+  function notifyListChanged(): void {
+    for (const listener of [...listChangedListeners]) {
+      listener();
+    }
+  }
+
+  /** Current peers announce a changed event list only on a stream that asked for it. */
+  function watchEventList(): AbortController | undefined {
+    const events = client.getServerCapabilities()?.extensions?.[MCP_EVENTS_EXTENSION_ID] as { listChanged?: unknown } | undefined;
+    if (!listen || events?.listChanged !== true) return undefined;
+    const controller = new AbortController();
+    void listen({ notifications: { eventsListChanged: true } }, {
+      signal: controller.signal,
+      async onNotification(notification) {
+        if (notification.method === McpSubscriptionAcknowledgedNotificationSchema.shape.method.value) return;
+        if (McpEventsListChangedNotificationSchema.safeParse(notification).success) notifyListChanged();
+      },
+    }).catch(() => {
+      // Event delivery does not depend on list announcements; a reconnect asks again.
+    });
+    return controller;
+  }
 
   const projectCursor = (cursor: string | null | undefined) => typeof cursor === 'string'
     && outputRedaction && outputRedaction.redact(cursor) !== cursor
@@ -298,31 +360,15 @@ export function createMcpClientSep3415Transport(client: Client, outputRedaction?
         }
       }
     });
-    client.setNotificationHandler(McpEventsListChangedNotificationSchema.shape.method.value, { params: McpEventsListChangedNotificationSchema.shape.params }, () => {
-      for (const listener of [...listChangedListeners]) {
-        listener();
-      }
-    });
+    client.setNotificationHandler(McpEventsListChangedNotificationSchema.shape.method.value, { params: McpEventsListChangedNotificationSchema.shape.params }, notifyListChanged);
   }
 
   return Object.freeze({
-    async listEvents(params, signal) {
-      const raw = await client.request(
-        {
-          method: 'events/list',
-          ...(params?.cursor ? { params: { cursor: params.cursor } } : {}),
-        },
-        McpEventsListResultSchema as unknown as Parameters<Client['request']>[1],
-        signal ? { signal } : undefined,
-      );
-      const list = McpEventsListResultSchema.parse(raw);
-      if (!outputRedaction) return list;
-      const events = list.events.filter(event => outputRedaction.redact(event.name) === event.name);
-      return McpEventsListResultSchema.parse({ ...list, events: outputRedaction.project(events) });
-    },
+    listEvents,
 
     async pollEvents(params, signal) {
-      const raw = await client.request(
+      await prepareArgumentHeaders(params.arguments, signal);
+      const raw = await observeHeaderRefusal(client.request(
         {
           method: 'events/poll',
           params: {
@@ -334,12 +380,13 @@ export function createMcpClientSep3415Transport(client: Client, outputRedaction?
         },
         McpEventsPollResultSchema as unknown as Parameters<Client['request']>[1],
         signal ? { signal } : undefined,
-      );
+      ));
       const poll = McpEventsPollResultSchema.parse(raw);
       return outputRedaction ? { ...poll, cursor: projectCursor(poll.cursor), events: poll.events.map(projectEvent) } : poll;
     },
 
     async openEventStream(params, handlers, signal) {
+      await prepareArgumentHeaders(params.arguments, signal);
       ensureNotificationHandlers();
 
       const registeredRequestIds = new Set<string>();
@@ -414,7 +461,7 @@ export function createMcpClientSep3415Transport(client: Client, outputRedaction?
         }
       };
 
-      const streamRequest = client.request(
+      const streamRequest = observeHeaderRefusal(client.request(
         {
           method: 'events/stream',
           params: {
@@ -425,7 +472,7 @@ export function createMcpClientSep3415Transport(client: Client, outputRedaction?
         },
         McpEventsStreamAckSchema as unknown as Parameters<Client['request']>[1],
         { signal: streamAbort.signal, timeout: LONG_LIVED_STREAM_REQUEST_TIMEOUT_MS },
-      );
+      ));
 
       void streamRequest.then(
         (ack) => {
@@ -469,7 +516,8 @@ export function createMcpClientSep3415Transport(client: Client, outputRedaction?
     },
 
     async subscribeWebhook(params, signal) {
-      const raw = await client.request(
+      await prepareArgumentHeaders(params.arguments, signal);
+      const raw = await observeHeaderRefusal(client.request(
         {
           method: 'events/subscribe',
           params: {
@@ -486,7 +534,7 @@ export function createMcpClientSep3415Transport(client: Client, outputRedaction?
         },
         McpEventsSubscribeResultSchema as unknown as Parameters<Client['request']>[1],
         signal ? { signal } : undefined,
-      );
+      ));
       const result = McpEventsSubscribeResultSchema.parse(raw);
       if (Object.values(result).some(value => typeof value === 'string' && (
         value.includes(params.signingSecret) || (outputRedaction && outputRedaction.redact(value) !== value)
@@ -497,7 +545,8 @@ export function createMcpClientSep3415Transport(client: Client, outputRedaction?
     },
 
     async unsubscribeWebhook(params, signal) {
-      await client.request(
+      await prepareArgumentHeaders(params.arguments, signal);
+      await observeHeaderRefusal(client.request(
         {
           method: 'events/unsubscribe',
           params: {
@@ -508,14 +557,18 @@ export function createMcpClientSep3415Transport(client: Client, outputRedaction?
         } satisfies z.infer<typeof McpEventsUnsubscribeRequestSchema>,
         McpEventsStreamAckSchema as unknown as Parameters<Client['request']>[1],
         signal ? { signal } : undefined,
-      );
+      ));
     },
 
     onListChanged(listener) {
       ensureNotificationHandlers();
       listChangedListeners.add(listener);
+      catalogWatch ??= watchEventList();
       return () => {
         listChangedListeners.delete(listener);
+        if (listChangedListeners.size > 0) return;
+        catalogWatch?.abort();
+        catalogWatch = undefined;
       };
     },
   });

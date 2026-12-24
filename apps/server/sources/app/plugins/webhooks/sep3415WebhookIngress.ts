@@ -494,7 +494,7 @@ export async function renewSep3415WebhookSubscriptionOverHttpV1(
     try {
         const response = await transport.fetch(url, {
             method: "POST",
-            headers: createMcp2026HttpRequestHeadersV1(method),
+            headers: createMcp2026HttpRequestHeadersV1(method, undefined, input.eventName),
             body: JSON.stringify({
                 jsonrpc: "2.0", id, method,
                 params: {

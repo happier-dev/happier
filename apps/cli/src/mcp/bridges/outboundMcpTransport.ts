@@ -33,13 +33,6 @@ export type OutboundMcpListen = (params: McpListenParams, options: Readonly<{
 }>) => Promise<JSONRPCResultResponse['result']>;
 export type OutboundMcpTransport = Transport & Readonly<{ protocolVersion?: string; listen: OutboundMcpListen }>;
 
-/** Read the listen port owned by this negotiated outbound transport. */
-export function getOutboundMcpListen(transport: Transport | undefined): OutboundMcpListen | undefined {
-  return transport && 'protocolVersion' in transport && transport.protocolVersion === MCP_PROTOCOL_VERSION_2026_07_28
-    && 'listen' in transport && typeof transport.listen === 'function'
-    ? transport.listen as OutboundMcpListen : undefined;
-}
-
 const DISCOVERY_ID = 'happier:server/discover';
 const MODERN_VERSION = MCP_PROTOCOL_VERSION_2026_07_28;
 const UNSUPPORTED_PROTOCOL_VERSION = -32022;

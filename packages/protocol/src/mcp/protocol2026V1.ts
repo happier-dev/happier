@@ -1,3 +1,4 @@
+import { encodeBase64 } from '../crypto/base64.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { computeCanonicalDomainSeparatedDigest, computeSha256HexDigest } from '../crypto/canonicalDigest.js';
 import { z } from '../zodRuntimePolicy.js';
@@ -37,7 +38,15 @@ export function readSep3415HomeRenewalUrlV1(candidate: string | undefined): stri
   }
 }
 
-export function createMcp2026HttpRequestHeadersV1(method: string, configured?: HeadersInit): Headers {
+/** Header values outside plain ASCII travel in the transport's Base64 form. */
+export function encodeMcp2026HttpHeaderValueV1(value: string): string {
+  const unsafe = !/^[\x09\x20-\x7e]*$/u.test(value) || value.trim() !== value
+    || (value.startsWith('=?base64?') && value.endsWith('?='));
+  return unsafe ? `=?base64?${encodeBase64(new TextEncoder().encode(value))}?=` : value;
+}
+
+/** `name` is the tool, prompt, resource or event a request addresses. */
+export function createMcp2026HttpRequestHeadersV1(method: string, configured?: HeadersInit, name?: string): Headers {
   const headers = new Headers(configured);
   headers.set('accept', 'application/json, text/event-stream');
   headers.set('content-type', 'application/json');
@@ -46,6 +55,7 @@ export function createMcp2026HttpRequestHeadersV1(method: string, configured?: H
   headers.delete('mcp-session-id');
   headers.delete('last-event-id');
   headers.delete('mcp-name');
+  if (name !== undefined) headers.set('mcp-name', encodeMcp2026HttpHeaderValueV1(name));
   return headers;
 }
 
@@ -217,6 +227,7 @@ export const McpSubscriptionNotificationFilterV1Schema = z.object({
   toolsListChanged: z.optional(z.boolean()),
   promptsListChanged: z.optional(z.boolean()),
   resourcesListChanged: z.optional(z.boolean()),
+  eventsListChanged: z.optional(z.boolean()),
 });
 export type McpSubscriptionNotificationFilterV1 = z.infer<typeof McpSubscriptionNotificationFilterV1Schema>;
 

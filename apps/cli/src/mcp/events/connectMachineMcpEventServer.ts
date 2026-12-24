@@ -10,7 +10,7 @@ import { readMachineMcpServerEventsObservationV1 } from '@happier-dev/protocol/m
 import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { IssueMcpTestRequestAuth } from '@/daemon/connectedServices/requestAuth/createDaemonMcpRequestAuthForTest';
 import type { connectRemoteMcpClient, createRemoteMcpOutputRedaction } from '@/mcp/bridges/connectRemoteMcpClient';
-import type { OutboundMcpTransport } from '@/mcp/bridges/outboundMcpTransport';
+import type { OutboundMcpHttpTransport } from '@/mcp/bridges/outboundMcpHttpTransport';
 import { MCP_APP_CLIENT_CAPABILITIES } from '@/mcp/mcpAppClientCapabilities';
 import { materializeMcpServerConfigRecord } from '@/mcp/servers/materializeMcpServerConfigRecord';
 import { readMcpServersSettingsFromAccountSettings } from '@/mcp/servers/readMcpServersSettingsFromAccountSettings';
@@ -86,10 +86,12 @@ export async function connectMachineMcpEventServer(input: Readonly<{
             return null;
         }
         const requiresMachineOnlySecret = config.auth !== undefined || Object.keys(config.headers).length > 0 || config.redactionValues.length > 0;
-        const negotiated = client.transport as OutboundMcpTransport | undefined;
+        const negotiated = client.transport as Partial<OutboundMcpHttpTransport> | undefined;
         const homeRenewalUrl = !requiresMachineOnlySecret && config.transport === 'http' && config.url === remote.url
             && isMcpProtocol2026OrNewer(negotiated?.protocolVersion) ? readSep3415HomeRenewalUrlV1(remote.url) : undefined;
-        return { client, close, transport: createMcpClientSep3415Transport(client, redaction), requiresMachineOnlySecret, homeRenewalUrl };
+        return { client, close, transport: createMcpClientSep3415Transport(client, redaction), requiresMachineOnlySecret,
+            // Home cannot read the event list, so this computer renews an event whose arguments travel in headers.
+            homeRenewalUrlFor: (eventName: string) => negotiated?.eventHasArgumentHeaders?.(eventName) ? undefined : homeRenewalUrl };
     } catch (error) {
         await close().catch(() => undefined);
         throw error;

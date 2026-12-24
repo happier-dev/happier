@@ -1179,6 +1179,7 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
             expect(String(url)).toBe("https://mcp.linear.example/mcp");
             expect(new Headers(init?.headers).get("mcp-protocol-version")).toBe(MCP_PROTOCOL_VERSION_2026_07_28);
             expect(new Headers(init?.headers).get("mcp-method")).toBe("events/subscribe");
+            expect(new Headers(init?.headers).get("mcp-name")).toBe("issues.updated");
             const payload = JSON.parse(String(init?.body ?? "{}")) as {
                 id: string;
                 method?: string;
