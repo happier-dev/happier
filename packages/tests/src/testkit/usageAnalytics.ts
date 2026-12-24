@@ -12,7 +12,7 @@ import {
   formatRecoveryKey,
   MACHINE_PLAIN_DATA_KEY_MARKER,
   projectSessionSharedMetadataV1,
-  sealEncryptedDataKeyEnvelopeV1,
+  sealSessionOwnerMetadataEnvelopeV1,
   SessionTurnMutationV1Schema,
   UsageEventIngestRequestSchema,
   type UsageEventIngestRequest,
@@ -23,6 +23,9 @@ import {
   AccountEncryptionModeResponseSchema,
 } from '@happier-dev/protocol/account/encryptionMode';
 import { createProjectAccountRowCipherV1 } from '@happier-dev/protocol/projects/projectAccountRowCipherV1';
+import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
+import { sealOwnResourceDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { AccountPqEnrollmentMutationResponseV1Schema } from '@happier-dev/protocol/crypto/accountPqEnrollment';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import {
   PROJECT_ACCOUNT_ROWS_ROUTE_V1,
@@ -41,7 +44,6 @@ import type { TestAuth, TestSigningAuth } from './auth';
 import { fetchJson } from './http';
 import { createMachineInstallationIdentityFixture, registerMachineIdentity } from './machineIdentity';
 import { encryptDataKeyBase64 } from './rpcCrypto';
-import { createSessionWithCiphertexts } from './sessions';
 import { runStressTaskCountWithConcurrencyLimit } from './stress/scenarios/runStressTasksWithConcurrencyLimit';
 import { seedUsageQaQuota } from './usageQa/seedUsageQaQuota';
 
@@ -78,8 +80,10 @@ export async function seedUsageQaAccount(input: Readonly<{
   accountId: string;
   preset: keyof typeof USAGE_QA_PRESETS;
   nowMs?: number;
+  /** The computer sign-in of an enrolled Account: its Home registers a computer only through one, with keys sealed to the Account's own root. */
+  terminal?: Pick<TestAuth, 'token'>;
 }>) {
-  const { baseUrl, auth, accountId } = input;
+  const { baseUrl, auth, accountId, terminal } = input;
   const preset = USAGE_QA_PRESETS[input.preset];
   const census = input.preset === 'census';
   const nowMs = input.nowMs ?? Date.now();
@@ -96,7 +100,7 @@ export async function seedUsageQaAccount(input: Readonly<{
       throw new Error(`Usage QA ${method} ${endpoint} did not complete`, { cause });
     });
     if (response.status !== 200) {
-      throw new Error(`Usage QA ${method} ${endpoint} failed (status=${response.status})`);
+      throw new Error(`Usage QA ${method} ${endpoint} failed (status=${response.status} ${JSON.stringify(response.data)?.slice(0, 200)})`);
     }
     return response.data;
   }
@@ -127,7 +131,8 @@ export async function seedUsageQaAccount(input: Readonly<{
     return {
       key,
       ciphertext: encryptDataKeyBase64(value, key),
-      envelope: Buffer.from(sealEncryptedDataKeyEnvelopeV1({ suite: 'legacy', purpose, dataKey: key, recipientPublicKey: publicKey, randomBytes })).toString('base64'),
+      envelope: Buffer.from(sealOwnResourceDataKeyEnvelopeV1({ purpose, dataKey: key, randomBytes,
+        ...(terminal && material ? { contentRoot: material.contentRoot } : { predecessorPublicKey: publicKey }) })).toString('base64'),
     };
   }
   const homeDir = '/home/qa';
@@ -136,12 +141,18 @@ export async function seedUsageQaAccount(input: Readonly<{
     happyHomeDir: `${homeDir}/.happier`, happyCliVersion: '0.0.0-qa-bed-fixture',
   };
   const encryptedMachine = recipientPublicKey && encryptedContent(machineMetadata, 'machine', recipientPublicKey);
+  const enrollment = terminal && material ? AccountPqEnrollmentMutationResponseV1Schema.parse(
+    await request('/v1/account/encryption', 'PATCH', { operation: 'prepare_pq_enrollment' })) : null;
+  const accountKey = enrollment?.status === 'enrolled' ? Buffer.from(enrollment.enrollment.binding.xWingDraft11Pk, 'base64url') : null;
   const machine = await registerMachineIdentity({
-    baseUrl, token: auth.token, installation: createMachineInstallationIdentityFixture(), compatibilityHeaders: headers,
+    baseUrl, token: (terminal ?? auth).token, installation: createMachineInstallationIdentityFixture(),
+    compatibilityHeaders: { ...headers, Authorization: `Bearer ${(terminal ?? auth).token}` },
     metadata: encryptedMachine?.ciphertext ?? encodePlainMachineStoredContent(machineMetadata),
     dataEncryptionKey: encryptedMachine?.envelope ?? MACHINE_PLAIN_DATA_KEY_MARKER,
+    // An enrolled Account's Home admits a computer only under that Account's current key.
+    ...(accountKey ? { contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(accountKey) } : {}),
   });
-  if (machine.status !== 200 || machine.machine?.id !== machine.machineId) throw new Error(`Usage QA Machine registration failed (status=${machine.status})`);
+  if (machine.status !== 200 || machine.machine?.id !== machine.machineId) throw new Error(`Usage QA Machine registration failed (status=${machine.status} ${JSON.stringify(machine.data).slice(0, 200)})`);
   const { machineId } = machine;
   const projectLabels = census ? [...PROJECTS, 'Usage research', 'Release tooling'] : PROJECTS;
   const workspaces = projectLabels.map(label => {
@@ -232,22 +243,17 @@ export async function seedUsageQaAccount(input: Readonly<{
         const name = `${task} · ${project} ${ordinal + 1}`;
         const metadata = { name, path, homeDir, machineId, host: machineMetadata.host, flavor: agent.id };
         const encrypted = recipientPublicKey && encryptedContent(metadata, 'session', recipientPublicKey);
-        if (encrypted) {
-          ({ sessionId } = await createSessionWithCiphertexts({
-            baseUrl, token: auth.token, tag: sessionKey, metadataCiphertextBase64: encrypted.ciphertext,
-            dataEncryptionKeyBase64: encrypted.envelope,
-          }));
-        } else {
-          const owner = createSessionOwnerMetadataV1({ metadata });
-          if (!owner.ok) throw new Error('Usage QA Session metadata refused');
-          const response = await request<{ session?: { id: string } }>('/v1/sessions', 'POST', {
-            tag: sessionKey, encryptionMode: 'plain', metadataLayoutVersion: SESSION_METADATA_LAYOUT_VERSION_V1,
-            sharedMetadata: { ciphertext: JSON.stringify(projectSessionSharedMetadataV1({ metadata, agentState: null })) },
-            ownerMetadata: createPlainSessionOwnerMetadataEnvelopeV1(owner.ownerMetadata),
-            agentState: null, dataEncryptionKey: null,
-          });
-          sessionId = response.session?.id;
-        }
+        const owner = createSessionOwnerMetadataV1({ metadata });
+        if (!owner.ok) throw new Error('Usage QA Session metadata refused');
+        const shared = projectSessionSharedMetadataV1({ metadata, agentState: null });
+        const response = await request<{ session?: { id: string } }>('/v1/sessions', 'POST', {
+          tag: sessionKey, encryptionMode: account.mode, metadataLayoutVersion: SESSION_METADATA_LAYOUT_VERSION_V1,
+          sharedMetadata: { ciphertext: encrypted ? encryptDataKeyBase64(shared, encrypted.key) : JSON.stringify(shared) },
+          ownerMetadata: material ? sealSessionOwnerMetadataEnvelopeV1({ material, writePolicy, randomBytes, ownerMetadata: owner.ownerMetadata })
+            : createPlainSessionOwnerMetadataEnvelopeV1(owner.ownerMetadata),
+          agentState: null, dataEncryptionKey: encrypted ? encrypted.envelope : null,
+        });
+        sessionId = response.session?.id;
         if (!sessionId) throw new Error('Usage QA Session creation did not return an ID');
         for (const [action, observedAt] of [['begin', start], ['complete', start + duration]] as const) {
           const written = await request<{ applied: boolean }>(`/v1/sessions/${sessionId}/turns/mutations`, 'POST',
