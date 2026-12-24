@@ -50,6 +50,7 @@ it.each([
   { name: "follows the member's own rules when the owner asks first", ownerActions: asks, memberActions: allows, placement: 'remote', outcome: 'handed over' },
   { name: "follows the member's own rules when only the member asks first", ownerActions: allows, memberActions: asks, placement: 'remote', outcome: 'action_interactive_review_required' },
   { name: "refuses a Preset that would run on the owner's own computer", ownerActions: allows, memberActions: allows, placement: 'controller-local', outcome: 'requester_account_material_unavailable' },
+  { name: "is refused when it doesn't bring the member's own rules", ownerActions: allows, memberActions: null, placement: 'remote', outcome: 'requester_prepare_unavailable' },
 ] as const)("a member's start with a Team Preset $name", async ({ ownerActions, memberActions, placement, outcome }) => {
   resetServerFeaturesClientForTests();
   onTestFinished(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); boundary.control = null; resetActiveAccountSettingsSnapshotForTests(); resetServerFeaturesClientForTests(); });
@@ -157,7 +158,7 @@ it.each([
     account: { accountId: 'member', serverId: homeId }, authentication: principal.authentication,
     context: { actionCaller: { kind: 'host' }, surface: 'ui', authority: 'present_user',
       sessionCreationDefaults: { context: {}, authoredChoices: {}, managedPresetAcquisition: acquisition } },
-    requesterPolicy: { requestId: envelope.requestId!, input, settings: ActionsSettingsV1Schema.parse(memberActions), settingsVersion: 1 } });
+    ...(memberActions ? { requesterPolicy: { requestId: envelope.requestId!, input, settings: ActionsSettingsV1Schema.parse(memberActions), settingsVersion: 1 } } : {}) });
   if (!invocation || 'ok' in invocation) throw new Error(`The member's app could not project its start: ${JSON.stringify(invocation)}`);
   const executionAuthorization = sealManagedControllerActionCodecV1({ authorization: root, invocation,
     material: { type: 'dataKey', machineKey: nacl.randomBytes(32) }, randomBytes: nacl.randomBytes,
@@ -206,10 +207,11 @@ it.each([
     if (method === EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1) dispatch = handler;
   } }, { ...owner, machineId: 'machine', resolveAccountId: async () => 'owner', resolveInstallationId: () => controller.installationId,
     verifyExecutionAuthorization: async () => true });
-  const relayed = parseExternalActionDaemonDispatchResultV1(await dispatch!({ actionId: 'session.spawn_new', envelope, executionAuthorization,
+  const reply = await dispatch!({ actionId: 'session.spawn_new', envelope, executionAuthorization,
     principal, placement: { machineId: 'machine', target } }, { authorization: ACTION_API_SERVER_ORIGIN, signal: h.signal,
-    machineAdmission: { actorAccountId: 'member', custodianAccountId: 'owner', ...controller, role: 'use', encryptionMode: 'plain' } }));
-  const result = relayed?.kind === 'response' ? { kind: 'response', response: relayed.prepared.response } : relayed;
+    machineAdmission: { actorAccountId: 'member', custodianAccountId: 'owner', ...controller, role: 'use', encryptionMode: 'plain' } });
+  const relayed = parseExternalActionDaemonDispatchResultV1(reply);
+  const result = relayed?.kind === 'response' ? { kind: 'response', response: relayed.prepared.response } : reply;
 
   const seen = JSON.stringify({ result, homePaths, ownerRuleReads });
   expect(ownerRuleReads, seen).toEqual([]);
@@ -220,7 +222,9 @@ it.each([
       managedContinuation: expect.objectContaining({ managedId: 'team-guest' }) })]);
     return;
   }
-  expect(result, seen).toMatchObject({ kind: 'response', response: { execution: { ok: false, errorCode: outcome } } });
+  // Without the member's rules the packet itself isn't valid, so nothing decides in their place.
+  expect(result, seen).toMatchObject(memberActions ? { kind: 'response', response: { execution: { ok: false, errorCode: outcome } } }
+    : { kind: 'invalid_request', failureCause: { nativeErrorReason: outcome } });
   if (placement === 'controller-local') expect(result, seen).toMatchObject({ response: { execution: {
     failureCause: { nativeErrorReason: TEAM_PRESET_WITHOUT_OWN_COMPUTER_REASON_V1 }, effectAttempted: false } } });
   expect(homePaths.filter(path => path.endsWith('/controller/admit')), seen).toEqual([]);
