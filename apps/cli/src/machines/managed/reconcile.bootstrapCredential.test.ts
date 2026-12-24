@@ -2,7 +2,7 @@ import axios from 'axios';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createManagedBootstrapSshCredential, readManagedBootstrapCredential } from '@happier-dev/cli-common/machines/managed';
 import { resolveHomeTargetFromDescriptor } from '@happier-dev/cli-common/homeTarget';
-import { ManagedMachineV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { ManagedMachineFullV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
@@ -122,7 +122,7 @@ describe('managed acquire guest-host private reader producer', () => {
                 }
             },
         });
-        const current = ManagedMachineV1Schema.parse({ id: 'managed-guest', homeId, custodianAccountId,
+        const current = ManagedMachineFullV1Schema.parse({ id: 'managed-guest', homeId, custodianAccountId,
             controller: { machineId: 'controller-1', installationId: 'installation-1' },
             launch: { provider: { pluginId: 'acme.compute', localId: 'vm' }, schemaVersion: 1, name: 'Guest', choices: {} },
             enrollmentIdentity: { kind: 'existingUser', role: 'adopted' }, allocation: 'unsubmitted', creationState: 'active',

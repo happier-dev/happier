@@ -23,7 +23,7 @@ import { MachineProvisionerContributionV1Schema, MachineProvisionerOptionsResult
 import { resolveHomeTargetFromDescriptor } from '@happier-dev/cli-common/homeTarget';
 import { SystemTaskExecutionError } from '@happier-dev/cli-common/systemTasks';
 import { fetchGitHubReleaseByTag } from '@happier-dev/release-runtime/github';
-import { ManagedMachineV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { ManagedMachineFullV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { buildManagedConfigurationFactsV1 } from '@happier-dev/protocol/machines/managed/managedConfigurationV1';
 import { createPluginJsonSchemaZodValueAdapter } from '@happier-dev/protocol/plugins/actions/jsonSchemaValidation';
 import { deriveManagedDevcontainerChildProjectionV1 } from '@happier-dev/protocol/machines/managed/devcontainerV1';
@@ -194,7 +194,7 @@ async function lifecycleFixture(root: string, onTestFinished: (cleanup: () => vo
     createRedactionLease: () => ({ add() {}, close() {} }) });
   const input = { token, serverUrl: origin, homeId, controller, runtimeRegistry, credentials: { token, encryption: null },
     managedProviderOperationAuthority: authority, homeTarget: target };
-  let row = ManagedMachineV1Schema.parse({ id: 'retained-child', homeId, custodianAccountId: 'owner', controller,
+  let row = ManagedMachineFullV1Schema.parse({ id: 'retained-child', homeId, custodianAccountId: 'owner', controller,
     launch: { provider: contributionRef, schemaVersion: 1, name: 'Child', choices: { name: 'native-original' } },
     allocation: 'unsubmitted', creationState: 'active', desired: 'start', desiredWhen: 'now', intentRevision: 1,
     retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
@@ -219,7 +219,7 @@ async function lifecycleFixture(root: string, onTestFinished: (cleanup: () => vo
       expect(verifyMachineInstallationProof({ payload: { version: 1, machineId: registration.id,
         installationId: registration.installationId, accountId: 'owner' }, publicKey: registration.installationPublicKey,
         proof: MachineInstallationProofV1Schema.parse(registration.installationProof) })).toBe(true);
-      row = ManagedMachineV1Schema.parse({ ...row, enrolledMachineId: registration.id });
+      row = ManagedMachineFullV1Schema.parse({ ...row, enrolledMachineId: registration.id });
       return { status: 200, data: { machine: { id: registration.id, metadata: registration.metadata, metadataVersion: 1,
         daemonState: null, daemonStateVersion: 0, storageMode: 'plain', dataEncryptionKey: null,
         devcontainerChild: deriveManagedDevcontainerChildProjectionV1({ managedMachineId: row.id, controllerMachineId: controller.machineId,
@@ -228,24 +228,24 @@ async function lifecycleFixture(root: string, onTestFinished: (cleanup: () => vo
     if (path.endsWith('/admit')) {
       const admission = ManagedAdmissionInputV1Schema.parse(body);
       if (admission.input.selection.kind !== 'one-off') throw new Error('This boundary accepts only the reviewed one-off selection');
-      row = ManagedMachineV1Schema.parse({ ...row, launch: admission.input.selection.launch,
+      row = ManagedMachineFullV1Schema.parse({ ...row, launch: admission.input.selection.launch,
         reviewedFacts: admission.input.reviewedFacts, enrollmentIdentity: admission.input.enrollmentIdentity });
       return { status: 200, data: { machine: row, replayed: false } };
     }
     if (path.endsWith('/context')) return { status: 200, data: { machine: row, requestId: 'approved-create' } };
     if (path.endsWith('/admit-control')) {
-      row = ManagedMachineV1Schema.parse({ ...row, desired: 'rebuild', intentRevision: row.intentRevision + 1 });
+      row = ManagedMachineFullV1Schema.parse({ ...row, desired: 'rebuild', intentRevision: row.intentRevision + 1 });
       return { status: 200, data: { machine: row, replayed: false } };
     }
-    if (path.endsWith('/submit')) { row = ManagedMachineV1Schema.parse({ ...row, allocation: 'may-exist' }); return { status: 200, data: { machine: row, submitted: true } }; }
+    if (path.endsWith('/submit')) { row = ManagedMachineFullV1Schema.parse({ ...row, allocation: 'may-exist' }); return { status: 200, data: { machine: row, submitted: true } }; }
     if (path.endsWith('/submit-intent')) {
-      row = ManagedMachineV1Schema.parse({ ...row, submittedNativeEffect: { intentRevision: row.intentRevision,
+      row = ManagedMachineFullV1Schema.parse({ ...row, submittedNativeEffect: { intentRevision: row.intentRevision,
         requestId: 'reviewed-rebuild', intent: 'rebuild', controller } });
       return { status: 200, data: { machine: row, submitted: true } };
     }
     if (path.endsWith('/report') || path.endsWith('/report-intent')) {
       const result = AcquireResultV1Schema.safeParse(body && typeof body === 'object' && 'result' in body ? body.result : undefined);
-      if (result.success && result.data.kind === 'bound') row = ManagedMachineV1Schema.parse({ ...row, allocation: 'bound',
+      if (result.success && result.data.kind === 'bound') row = ManagedMachineFullV1Schema.parse({ ...row, allocation: 'bound',
         resource: result.data.resource, ...(path.endsWith('/report-intent') ? { enrolledMachineId: undefined, submittedNativeEffect: undefined } : {}) });
     }
     if (path.endsWith('/enrollment-context')) stopBeforeEnrollment?.abort();

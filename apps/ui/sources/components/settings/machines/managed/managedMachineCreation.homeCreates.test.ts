@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
-import type { ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import type { ManagedOpaquePresetMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { SessionCreationKeyV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 import { installApprovalCommonModuleMocks } from '@/components/approvals/approvalsTestHelpers';
 import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { isServerFetchConnectivityProbeRequest } from '@/dev/testkit/mocks/serverFetch';
@@ -23,7 +24,7 @@ const preset = { id: 'box', homeId, revision: 2, owner: { kind: 'account' as con
     launch, hostedProviderSecretRef: { resourceId: 'key', resourceRevision: 1 } };
 const row = { id: 'made', homeId, custodianAccountId: 'person', preset: { id: preset.id, revision: 2, contentEncryptionMode: 'plain' as const },
     allocation: 'unsubmitted' as const, creationState: 'active' as const, desired: 'start' as const, desiredWhen: 'now' as const, intentRevision: 1,
-    retention: { kind: 'until-delete' as const }, wakeOnAcceptedMessage: true, homeCreation: { pending: true as const } } satisfies ManagedMachineV1;
+    retention: { kind: 'until-delete' as const }, wakeOnAcceptedMessage: true, homeCreation: { pending: true as const } } satisfies ManagedOpaquePresetMachineV1;
 const presetContent = { content: { t: 'plain' as const, v: { v: 1 as const, name: 'Box', launch } }, recipientEnvelope: null };
 
 /** The person's Home: it takes the press, and its own worker and the new computer change the row. */
@@ -31,11 +32,11 @@ async function openHome() {
     const profile = await upsertAndActivateServer({ serverUrl });
     await setServerProfileIdentityForUrl(serverUrl, homeId);
     await TokenStorage.setCredentialsForServerUrl(serverUrl, { serverId: homeId }, { token: createAccountTokenForTests('person', { currentAccount: true }) });
-    const home = { machine: row as ManagedMachineV1, presses: [] as { input: unknown; originalActionEnvelope?: { input: unknown } }[],
+    const home = { machine: row as ManagedOpaquePresetMachineV1, presses: [] as { input: unknown; originalActionEnvelope?: { input: unknown } }[],
         session: null as string | null, reads: 0, deletes: [] as unknown[], serverId: profile.id,
-        async change(next: Partial<ManagedMachineV1>) {
+        async change(next: Partial<ManagedOpaquePresetMachineV1>) {
             home.machine = { ...home.machine, ...next };
-            publishHomeAccountChange(profile.id, undefined, { source: 'socket', managedMachineChangedIds: [row.id], kinds: ['account'], entityIds: [row.id] });
+            publishHomeAccountChange(profile.id, undefined, { source: 'socket', managedMachineChangedIds: [row.id] });
         } };
     setRuntimeFetch(async (url, init) => {
         const { pathname } = new URL(String(url));
@@ -65,7 +66,7 @@ function press(home: Awaited<ReturnType<typeof openHome>>, cancelRequested?: Abo
     const draft = createManagedMachineSelectionDraft({ deferredAuthorPreset: true, selection: { kind: 'preset', homeId, id: preset.id, revision: 2 },
         presetContentOverride: { content: presetContent.content }, presetOrigin: { ...managedMachinePresetOrigin(preset), name: 'Box' } });
     const agentStart = { agentTarget: { kind: 'agent' as const, identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
-        directory: { kind: 'path' as const, path: '/work' }, creationKey: 'press-1', initialInput: { text: 'Tidy the README' } };
+        directory: { kind: 'path' as const, path: '/work' }, creationKey: SessionCreationKeyV1Schema.parse('press-1'), initialInput: { text: 'Tidy the README' } };
     const result = runManagedMachineCreation({ draft, agentStart, acquisition: { requestId: '5f1a53b0-45c5-4d14-a4c0-3a39f1a6e111', selection: draft.selection },
         scope: { serverId: home.serverId, accountId: 'person' }, signal: new AbortController().signal, isCurrent: () => true, cancelRequested,
         reviewDelete: async () => { throw new Error('Nothing was made to ask about'); },

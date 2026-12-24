@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { ManagedMachineV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { ManagedMachineFullV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { MachineProvisionerContributionV1Schema } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import { readCliManagedAccountGuestDiagnostics } from './accountDiagnostics';
 
@@ -14,7 +14,7 @@ it('retains missing Account diagnostic admission instead of reporting provider a
     });
     const launch = { provider: { pluginId: 'acme.compute', localId: 'vm' }, schemaVersion: 1, name: 'Guest', choices: {} };
     const retention = { kind: 'until-delete' };
-    const machine = ManagedMachineV1Schema.parse({ id: 'managed', homeId: 'home', custodianAccountId: 'owner',
+    const machine = ManagedMachineFullV1Schema.parse({ id: 'managed', homeId: 'home', custodianAccountId: 'owner',
         enrolledMachineId: 'guest', launch, resource: { contributionRef: launch.provider, schemaVersion: 1, value: {} },
         allocation: 'bound', creationState: 'active', desired: 'start', desiredWhen: 'now', intentRevision: 1,
         retention, wakeOnAcceptedMessage: false,

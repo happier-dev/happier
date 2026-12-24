@@ -332,8 +332,8 @@ describe('machine preset content envelopes', () => {
         onTestFinished(await seedMachinePresetProvisionerFixture({ serverId, accountId: 'owner', contribution: launch.provider }));
         const owner = ownerKind === 'team' ? { kind: 'team' as const, teamId: 'team-1' }
             : { kind: 'account' as const, accountId: 'owner' };
-        const privateContent = { v: 1, name: 'Retained private name', launch,
-            setup: { scripts: [{ body: 'retained private setup' }] }, controllerDisplayName: 'Retained controller' } as const;
+        const privateContent = { v: 1 as const, name: 'Retained private name', launch,
+            setup: { scripts: [{ body: 'retained private setup' }] }, controllerDisplayName: 'Retained controller' };
         const incumbent = {
             id: 'legacy-preset', homeId, revision: 22, owner, controller,
             contentEncryptionMode: 'plain' as const, content: { t: 'plain' as const, v: privateContent }, recipients: [],

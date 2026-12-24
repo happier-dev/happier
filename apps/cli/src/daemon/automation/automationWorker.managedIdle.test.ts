@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { setImmediate, setTimeout as pause } from 'node:timers/promises';
 import nacl from 'tweetnacl';
 import { DEFAULT_AUTOMATION_V3_MAX_ACTIVE_RUNS_PER_MACHINE } from '@happier-dev/protocol';
-import { ManagedMachineV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { ManagedMachineFullV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { MANAGED_ACTIVITY_READ_RPC_METHOD, MANAGED_ADMISSION_DRAIN_CONFIRM_RPC_METHOD,
     ManagedActivityBridgeResultV1Schema } from '@happier-dev/protocol/machines/managed/managedIntentV1';
 import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
@@ -271,7 +271,7 @@ describe('Automation observation and managed unused retention', () => {
         const handlers = new Map<string, RpcHandler<unknown, unknown>>();
         const key = nacl.sign.keyPair();
         const controller = { machineId: 'controller', installationId: 'controller-installation' };
-        const machine = ManagedMachineV1Schema.parse({ id: 'managed', homeId: 'srv_managed_idle', custodianAccountId: 'owner',
+        const machine = ManagedMachineFullV1Schema.parse({ id: 'managed', homeId: 'srv_managed_idle', custodianAccountId: 'owner',
             controller,
             launch: { provider: { pluginId: 'acme.compute', localId: 'vm' }, schemaVersion: 1, name: 'guest', choices: {} },
             allocation: 'bound', creationState: 'active',

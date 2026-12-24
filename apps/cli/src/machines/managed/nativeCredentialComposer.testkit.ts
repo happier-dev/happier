@@ -4,7 +4,7 @@ import { vi } from 'vitest';
 import nacl from 'tweetnacl';
 import { FeaturesResponseSchema } from '@happier-dev/protocol';
 import { resolveHomeTargetFromDescriptor } from '@happier-dev/cli-common/homeTarget';
-import { ManagedMachineV1Schema, type ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { ManagedMachineFullV1Schema, type ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { ManagedControllerCredentialDeliveryReportV1Schema, ManagedNativeCredentialBindingV1Schema, type ManagedNativeCredentialBindingV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { TeamCredentialProviderModelCatalogEntryV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import { MachineProvisionerNativeCredentialApplyInputV1Schema } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
@@ -57,7 +57,7 @@ export async function createNativeCredentialComposerFixture(fixtureOptions: Read
   const row = group?.rows[0];
   if (!group?.sourceRevision || !row?.nativeSource || !row.application) throw new Error('Expected native source facts');
   const controller = { machineId: source.machineId, installationId: 'controller-installation' };
-  const machine = ManagedMachineV1Schema.parse({ id: 'managed', homeId: 'srv_native_composer', custodianAccountId: 'controller-account',
+  const machine = ManagedMachineFullV1Schema.parse({ id: 'managed', homeId: 'srv_native_composer', custodianAccountId: 'controller-account',
     controller, enrolledMachineId: 'guest', launch: { provider: { pluginId: 'acme.compute', localId: 'vm' },
       schemaVersion: 1, name: 'guest', choices: {} }, allocation: 'bound', resource: {
       contributionRef: { pluginId: 'acme.compute', localId: 'vm' }, schemaVersion: 1, value: {} },

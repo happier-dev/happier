@@ -2242,7 +2242,7 @@ export function startHostedPresetWorker(options: Readonly<{
                 ? await inReadSnapshot(tx => readHostedPresetReadyPlacementInTx(tx, {
                     homeId, managedId: admitted.machine.id, runId: candidate.runId,
                 })) : null;
-            const resumeNativeEnrollment = mayResumeNativeEnrollment && !readyPlacement;
+            const resumeNativeEnrollment = Boolean(mayResumeNativeEnrollment) && !readyPlacement;
             let replayArchiveCleanupPromise: Promise<void> | undefined;
             if (!admitted.machine.enrolledMachineId || resumeNativeEnrollment) {
                 await makeHostedComputer({ job, managed: admitted.machine, resume: resumeNativeEnrollment,

@@ -10,7 +10,7 @@ import { buildMachineProvisionerShellCommand } from '@happier-dev/plugin-sdk/mac
 import { compilePluginJsonSchema, parsePluginManifest } from '@happier-dev/plugin-sdk/manifest';
 import type { JsonValue } from '@happier-dev/protocol';
 import { createPluginAccountBundledSelectionV1, resolvePluginAccountExecutionSelectionV1 } from '@happier-dev/protocol/plugins/availability';
-import { ManagedMachineV1Schema, type ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { ManagedMachineFullV1Schema, type ManagedMachineFullV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { projectManagedEnrollmentCorrelationV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { MACHINE_PROVISIONER_SIZE_DIMENSIONS_V1, MachineProvisionerContributionV1Schema, MachineProvisionerOptionsResultV1Schema,
     requiresMachineProvisionerEffectReviewV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
@@ -167,7 +167,7 @@ for (const leaf of leaves) {
                     Object.assign(vendor.launch, reviewed.launch);
                     reviewedEffectDigest = reviewed.effectReview.reviewedEffectDigest;
                 }
-                let row = ManagedMachineV1Schema.parse({ id: MANAGED_ID, homeId: 'conformance-home', custodianAccountId: 'owner',
+                let row = ManagedMachineFullV1Schema.parse({ id: MANAGED_ID, homeId: 'conformance-home', custodianAccountId: 'owner',
                     ...(options.accountOnly ? {} : { controller: { machineId: 'controller', installationId: 'installation' } }),
                     launch: { provider: { pluginId: manifest.id, localId: provisioner.id }, schemaVersion: provisioner.schemaVersion, name: 'Conformance', choices: vendor.launch },
                     allocation: 'unsubmitted', creationState: 'active', desired: 'start', desiredWhen: 'now', intentRevision: 0,
@@ -183,7 +183,7 @@ for (const leaf of leaves) {
                 // Home is a persistence boundary. This fake keeps only the row transitions Home owns
                 // (bound/pending/unknown/absent reports, Cancel during allocation, Delete settlement).
                 let cancelDuringAllocation = false;
-                const report = async (machine: ManagedMachineV1, result: unknown) => {
+                const report = async (machine: ManagedMachineFullV1, result: unknown) => {
                     const fact = AcquireResultV1Schema.parse(result);
                     // Cancel settled at Home while the provider allocated: the late fact keeps cleanup custody.
                     const canceled = cancelDuringAllocation && (fact.kind === 'bound' || fact.kind === 'pending')
@@ -204,7 +204,7 @@ for (const leaf of leaves) {
                             if (path === 'report') {
                                 const parsed = body as { result: unknown; observation?: unknown };
                                 await report(row, parsed.result);
-                                if (parsed.observation) row = ManagedMachineV1Schema.parse({ ...row,
+                                if (parsed.observation) row = ManagedMachineFullV1Schema.parse({ ...row,
                                     observation: ProviderObservationV1Schema.parse(parsed.observation) });
                             }
                             return row;
@@ -227,7 +227,7 @@ for (const leaf of leaves) {
                 }
                 /** Home admits Delete now; the core Delete owners recover identity, then settle native cleanup through Home. */
                 async function deleteThroughCore() {
-                    row = ManagedMachineV1Schema.parse({ ...row, desired: 'delete', desiredWhen: 'now', intentRevision: row.intentRevision + 1 });
+                    row = ManagedMachineFullV1Schema.parse({ ...row, desired: 'delete', desiredWhen: 'now', intentRevision: row.intentRevision + 1 });
                     const prepared = await prepareManagedMachineDeleteIntent({ machine: row, requestId: 'conformance-delete', provisioner, invoke,
                         home: { correlation, row: input.home.row } });
                     if (prepared.allocation === 'confirmed-absent') return prepared;
@@ -243,7 +243,7 @@ for (const leaf of leaves) {
                                 if (unsettled > 2) observing.abort();
                             }
                             const nativeOperationRef = 'nativeOperationRef' in result ? result.nativeOperationRef : undefined;
-                            return row = ManagedMachineV1Schema.parse(result.kind === 'confirmed'
+                            return row = ManagedMachineFullV1Schema.parse(result.kind === 'confirmed'
                                 ? { ...row, allocation: 'confirmed-absent', resource: undefined, nativeOperationRef: undefined, ...(observation ? { observation } : {}) }
                                 : { ...row, ...(nativeOperationRef ? { nativeOperationRef } : {}), ...(observation ? { observation } : {}) });
                         },
@@ -257,14 +257,14 @@ for (const leaf of leaves) {
                     cancelDuringAllocation() { cancelDuringAllocation = true; },
                     /** The row Home holds when the acquire call itself failed after submit (reconcile.ts acquire catch: unknown + recovery). */
                     failAcquireReply() {
-                        row = ManagedMachineV1Schema.parse({ ...row, allocation: 'may-exist', resource: undefined, enrolledMachineId: undefined,
+                        row = ManagedMachineFullV1Schema.parse({ ...row, allocation: 'may-exist', resource: undefined, enrolledMachineId: undefined,
                             observation: undefined, nativeOperationRef: undefined,
                             recovery: { reference: row.id, reason: 'native_acquisition_unconfirmed' } });
                     },
                     loseAcquireResponse(retained = row.resource) {
                         const acceptsResource = retained && provisioner.reconciliation
                             && compilePluginJsonSchema(provisioner.reconciliation.nativeOperationSchema)(retained.value);
-                        row = ManagedMachineV1Schema.parse({ ...row, allocation: 'may-exist', resource: undefined,
+                        row = ManagedMachineFullV1Schema.parse({ ...row, allocation: 'may-exist', resource: undefined,
                             enrolledMachineId: undefined, observation: undefined,
                             nativeOperationRef: acceptsResource ? { contributionRef: retained.contributionRef,
                                 schemaVersion: retained.schemaVersion, value: retained.value } : undefined });

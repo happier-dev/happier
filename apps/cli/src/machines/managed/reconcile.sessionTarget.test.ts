@@ -8,7 +8,6 @@ import { ManagedOpaquePresetMachineV1Schema } from '@happier-dev/protocol/machin
 import { ManagedMachinePresetContentV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { digestManagedControllerPresetContentV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { resolveHomeTargetFromDescriptor } from '@happier-dev/cli-common/homeTarget';
-import { ManagedMachineV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { ManagedMachineFullV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import type { ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { MANAGED_CONTROLLER_WORKSPACE_CLI_REPORT_PATH_V1, MANAGED_POLICY_PROOF_HEADER,
@@ -100,7 +99,7 @@ vi.mock('node:child_process', async original => {
  * handlers are the fixture's native boundary).
  */
 const homeId = 'srv_session_target';
-const machine = ManagedMachineV1Schema.parse({ id: 'managed-target', homeId, custodianAccountId: 'owner',
+const machine = ManagedMachineFullV1Schema.parse({ id: 'managed-target', homeId, custodianAccountId: 'owner',
     controller: { machineId: 'controller-1', installationId: 'installation-1' },
     launch: { provider: { pluginId: 'acme.compute', localId: 'vm' }, schemaVersion: 1, name: 'Target', choices: {} },
     enrollmentIdentity: { kind: 'existingUser', role: 'adopted' }, allocation: 'bound', creationState: 'active',
@@ -824,7 +823,7 @@ describe('Session placement on a managed target (driver)', () => {
             const artifact = (bytes: Buffer) => ({ bytes, sha256: createHash('sha256').update(bytes).digest('hex') });
             const holderArtifact = artifact(Buffer.from('#!/bin/sh\nprintf "%s:%s\\n" "$USER" "$HOME"\n'));
             const helperArtifact = artifact(Buffer.from([0, 0xff, 13, 10]));
-            const row = ManagedMachineV1Schema.parse({ ...machine, bootstrapInstalled: true,
+            const row = ManagedMachineFullV1Schema.parse({ ...machine, bootstrapInstalled: true,
                 enrollmentIdentity: { kind: 'dedicatedDaemonUser', username: 'happier', serviceMode: 'user',
                     role: 'server', adminAccessAtCreation: 'none' } });
             const driver = createManagedMachineAcquisitionDriver({ ...h.input, readTargetCurrent: async () => ({ machine: row, admitted: true }) });
@@ -893,7 +892,7 @@ describe('Session placement on a managed target (driver)', () => {
         { name: 'guest without creation provenance', created: false, identity: { kind: 'guestProcess', role: 'sandbox' }, sandbox: undefined },
     ] as const)('marks only Happier-created targets sandboxed for Agent launches ($name)', async scenario => {
         const h = harness({ guest: true });
-        const row = ManagedMachineV1Schema.parse({ ...machine, bootstrapInstalled: true, enrollmentIdentity: scenario.identity,
+        const row = ManagedMachineFullV1Schema.parse({ ...machine, bootstrapInstalled: true, enrollmentIdentity: scenario.identity,
             resource: { ...machine.resource, ...(scenario.created ? { origin: 'created' } : {}) } });
         const lifetime = new AbortController();
         onTestFinished(() => lifetime.abort());
@@ -956,7 +955,7 @@ describe('Session placement on a managed target (driver)', () => {
         } });
         const lifetime = new AbortController();
         onTestFinished(() => lifetime.abort());
-        const row = ManagedMachineV1Schema.parse({ ...machine, bootstrapInstalled: true });
+        const row = ManagedMachineFullV1Schema.parse({ ...machine, bootstrapInstalled: true });
         const posts = vi.spyOn(axios, 'post').mockResolvedValue({ status: 200, data: { observed: true } });
         onTestFinished(() => posts.mockRestore());
         const keys = nacl.sign.keyPair();
@@ -1035,7 +1034,7 @@ describe('Session placement on a managed target (driver)', () => {
                     }
                 },
             });
-            const row = ManagedMachineV1Schema.parse({ ...machine, bootstrapInstalled: true,
+            const row = ManagedMachineFullV1Schema.parse({ ...machine, bootstrapInstalled: true,
                 workspaceAttachment: { os: 'linux', arch: process.arch, home: guestHome } });
             const driver = createManagedMachineAcquisitionDriver({ ...h.input,
                 readTargetCurrent: async (_id, request) => {
@@ -1070,7 +1069,7 @@ describe('Session placement on a managed target (driver)', () => {
 
     it('refuses the other requester at Workflow admission before a guest bootstrap or file effect', async () => {
         const h = harness({ guest: true, holdStream: true });
-        const row = ManagedMachineV1Schema.parse({ ...machine, bootstrapInstalled: true });
+        const row = ManagedMachineFullV1Schema.parse({ ...machine, bootstrapInstalled: true });
         const requesterIds: string[] = [];
         const driver = createManagedMachineAcquisitionDriver({
             ...h.input,
@@ -1102,7 +1101,7 @@ describe('Session placement on a managed target (driver)', () => {
         const h = harness({ guest: true, holdStream: true });
         const lifetime = new AbortController();
         onTestFinished(() => lifetime.abort());
-        let row = ManagedMachineV1Schema.parse({ ...machine, bootstrapInstalled: true });
+        let row = ManagedMachineFullV1Schema.parse({ ...machine, bootstrapInstalled: true });
         let reads = 0;
         let listener: Parameters<NonNullable<ManagedMachineAcquisitionDriverInput['subscribeManagedMachineChanges']>>[0] | undefined;
         const driver = createManagedMachineAcquisitionDriver({ ...h.input, readTargetCurrent: async (_id, target) => { reads++; return { machine: row, admitted: target.requesterAccountId === 'owner' }; },
@@ -1341,7 +1340,7 @@ describe('Session placement on a managed target (driver)', () => {
         const h = harness({ guest: true, holdStream: true });
         const session = new AbortController(), relationship = new AbortController();
         onTestFinished(() => { session.abort(); relationship.abort(); });
-        const row = ManagedMachineV1Schema.parse({ ...machine, bootstrapInstalled: true });
+        const row = ManagedMachineFullV1Schema.parse({ ...machine, bootstrapInstalled: true });
         let reads = 0;
         const driver = createManagedMachineAcquisitionDriver({ ...h.input, readTargetCurrent: async () => { reads++; return { machine: row, admitted: true }; } });
         const sessionTarget = await driver.openSessionTarget({ managedId: row.id, sessionId: 'origin-session',
@@ -1389,7 +1388,7 @@ describe('Session placement on a managed target (driver)', () => {
 
     it('opens the existing guest CLI for native workspace operations without enrolling a Machine', async () => {
         const h = harness({ guest: true });
-        const row = ManagedMachineV1Schema.parse({ ...machine, bootstrapInstalled: true });
+        const row = ManagedMachineFullV1Schema.parse({ ...machine, bootstrapInstalled: true });
         const driver = createManagedMachineAcquisitionDriver({ ...h.input, readTargetCurrent: async () => ({ machine: row, admitted: true }) });
         const target = await driver.openSessionTarget({ managedId: row.id, sessionId: 'workspace-session',
             requesterAccountId: 'owner', lifetime: new AbortController().signal, holder });
@@ -1426,7 +1425,7 @@ describe('Session placement on a managed target (driver)', () => {
 
     it.each(['absent', 'empty', 'succeeded', 'skipped'] as const)('starts through the relay on a loopback-only Home without CLI installation when Setup is %s', async state => {
         const h = harness({ guest: true });
-        const row = ManagedMachineV1Schema.parse({ ...machine, acquisitionMode: 'resource-bound',
+        const row = ManagedMachineFullV1Schema.parse({ ...machine, acquisitionMode: 'resource-bound',
             preset: { id: 'preset', revision: 1, contentEncryptionMode: 'plain' },
             ...(state === 'absent' ? {} : { machineSetup: state === 'empty'
                 ? { setup: { items: [], scripts: [{ body: '' }] }, state: 'pending' }
@@ -1564,7 +1563,7 @@ describe('Session placement on a managed target (driver)', () => {
             serverIdentityId: homeId, actionId: 'session.spawn_new', requestId: 'creation', machineId: target.machineId,
             installationId: machine.controller!.installationId, target, requestEnvelopeDigest: 'a'.repeat(43),
         } });
-        let retained = ManagedMachineV1Schema.parse({ ...machine, acquisitionMode: 'resource-bound', preset: { id: 'preset', revision: 1, contentEncryptionMode: 'plain' },
+        let retained = ManagedMachineFullV1Schema.parse({ ...machine, acquisitionMode: 'resource-bound', preset: { id: 'preset', revision: 1, contentEncryptionMode: 'plain' },
             machineSetup: { setup: { items: [{ kind: 'setupRecipe', selection: {
                 ref: { pluginId: 'guest.tools', recipeId: recipe.id, revision: recipe.revision }, inputs: {} } }],
                 scripts: [{ body: 'exit 19' }] }, state: 'pending' } });
@@ -1579,10 +1578,10 @@ describe('Session placement on a managed target (driver)', () => {
                 method: 'POST', path: '/v1/machines/setup/report', body,
                 signature: String(config?.headers?.[EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]), publicKey: keys.publicKey })).toBe(true);
             if ('bootstrapInstalled' in body) {
-                retained = ManagedMachineV1Schema.parse({ ...retained, bootstrapInstalled: true }); reports++;
+                retained = ManagedMachineFullV1Schema.parse({ ...retained, bootstrapInstalled: true }); reports++;
             } else {
                 const report = body as { state: 'running' | 'succeeded' | 'failed' };
-                retained = ManagedMachineV1Schema.parse({ ...retained, machineSetup: { ...retained.machineSetup!, state: report.state } });
+                retained = ManagedMachineFullV1Schema.parse({ ...retained, machineSetup: { ...retained.machineSetup!, state: report.state } });
             }
             return { status: 200, data: { machine: retained } };
         });
@@ -1676,7 +1675,7 @@ describe('Session placement on a managed target (driver)', () => {
 
     it('refuses unfinished Setup before admitting an Agent target and preserves whole-success reuse', async () => {
         const h = harness({ guest: true });
-        const row = ManagedMachineV1Schema.parse({ ...machine, acquisitionMode: 'resource-bound', bootstrapInstalled: true,
+        const row = ManagedMachineFullV1Schema.parse({ ...machine, acquisitionMode: 'resource-bound', bootstrapInstalled: true,
             preset: { id: 'preset', revision: 1, contentEncryptionMode: 'plain' },
             machineSetup: { setup: { scripts: [{ body: 'required-setup-script' }] }, state: 'pending' } });
         const driver = createManagedMachineAcquisitionDriver({ ...h.input, readTargetCurrent: async () => ({ machine: row, admitted: true }) });
@@ -1696,7 +1695,7 @@ describe('Session placement on a managed target (driver)', () => {
 
     it('requires the committed Session carrier before preparing a fresh bound target', async () => {
         const h = harness({ guest: true });
-        const row = ManagedMachineV1Schema.parse({ ...machine, acquisitionMode: 'resource-bound' });
+        const row = ManagedMachineFullV1Schema.parse({ ...machine, acquisitionMode: 'resource-bound' });
         const driver = createManagedMachineAcquisitionDriver({ ...h.input, readTargetCurrent: async () => ({ machine: row, admitted: true }) });
         await expect(driver.openSessionTarget({ managedId: row.id, sessionId: 'holder-nonce', requesterAccountId: 'owner',
             lifetime: new AbortController().signal, holder, operation: { actionRequestId: 'startup-operation',
@@ -1736,7 +1735,7 @@ describe('Session placement on a managed target (driver)', () => {
     it.each(['admitted', 'uncommitted', 'different-requester', 'unbound'] as const)(
       'places only the committed resource-bound creator Session across controller custody (%s)', async scenario => {
         const h = harness({ guest: true });
-        const row = ManagedMachineV1Schema.parse({ ...machine, enrollmentAccountId: 'member',
+        const row = ManagedMachineFullV1Schema.parse({ ...machine, enrollmentAccountId: 'member',
             ...(scenario === 'unbound' ? {} : { acquisitionMode: 'resource-bound' }),
             preset: { id: 'team-preset', revision: 3, contentEncryptionMode: 'plain' } });
         const driver = createManagedMachineAcquisitionDriver({ ...h.input, readTargetCurrent: async () => ({ machine: row, admitted: scenario === 'admitted' }) });
@@ -1971,7 +1970,7 @@ describe('Session placement on a managed target (driver)', () => {
         const h = harness({ holdStream: true, guest: true });
         const session = new AbortController();
         onTestFinished(() => session.abort());
-        let row = ManagedMachineV1Schema.parse({ ...machine,
+        let row = ManagedMachineFullV1Schema.parse({ ...machine,
             workspaceAttachment: { os: 'linux', arch: process.arch, home: '/g' },
         });
         let notify: ((change?: ManagedMachinePolicyInvalidation) => void | Promise<void>) | undefined;
