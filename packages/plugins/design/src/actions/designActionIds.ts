@@ -31,6 +31,11 @@ export const DESIGN_ACTION_IDS = {
     libraryImageInsert: DESIGN_BLOCK_ACTION_IDS.insertImage,
 } as const;
 
+/** The full id an Agent runs an Action by. Text written for an Agent names Actions this way. */
+export function designActionName(id: string) {
+    return `${DESIGN_PLUGIN_ID}/actions/${id}`;
+}
+
 /** Follow-up on the admitted revision so a person or agent can request rendered findings. */
 export function designCheckHint<T>(input: T) {
     return { action: DESIGN_ACTION_IDS.lint, input } as const;

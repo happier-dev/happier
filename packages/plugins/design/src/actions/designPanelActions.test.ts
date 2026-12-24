@@ -30,6 +30,43 @@ it.each([
         ? input.engines.map(({ modelSelection }) => modelSelection.ref.modelId) : undefined);
 });
 
+it('draws something new from a title and a size, on a frame it saves first', async () => {
+    const calls: Array<readonly [string, unknown]> = [];
+    const revision = { headerVersion: 1, bodyVersion: 1 };
+    const start = async (engines?: unknown[], designs?: number) => designPanelStartAction.run({ sessionId: 'session', brief: 'Three directions for a bakery app', ...(engines ? { engines } : {}), ...(designs ? { designs } : {}),
+        target: { title: 'Bakery app', width: 390, height: 844 } }, {
+        plugin: { id: 'happier.design', version: '1' }, accountScope: { serverId: 'home', accountId: 'person' },
+        sessionTargetsV1: { targets: [{ serverId: 'home', sessionId: 'session' }] }, signal: new AbortController().signal,
+        services: { actions: { execute: async (id: string, input: unknown) => {
+            calls.push([id, input]);
+            if (id === 'session.status.get') return { ok: true, session: { id: 'session' }, ...engine('flash') };
+            return id === 'artifact.create' ? { artifactId: 'new-work', revision } : { started: true };
+        } } },
+    } as unknown as Parameters<typeof designPanelStartAction.run>[1]);
+    await start([engine('flash')]);
+    expect(calls.map(([id]) => id)).toEqual(['artifact.create', 'workflow.run.start']);
+    calls.length = 0;
+    // A model id is not an engine: say where engines come from, and leave no unused design behind.
+    await expect(start(['google/gemini'])).rejects.toMatchObject({ code: 'design_invalid_edit', message: expect.stringContaining('execution.backends.enabled') });
+    expect(calls).toEqual([]);
+    await start([engine('flash')]);
+    const created = calls[0]![1] as { header: { title: string }; body: string };
+    expect(created.header.title).toBe('Bakery app');
+    const work = JSON.parse(created.body) as { viewports: unknown[]; frames: Record<string, { frameRevision: number }> };
+    expect(work.viewports).toEqual([expect.objectContaining({ width: 390, height: 844 })]);
+    const [[frameId, frame]] = Object.entries(work.frames) as [[string, (typeof work.frames)[string]]];
+    expect(calls[1]![1]).toMatchObject({ runId: expect.stringMatching(/^[0-9a-f-]{36}$/u), inputs: { target: {
+        ref: { serverId: 'home', artifactId: 'new-work' }, revision, frames: [{ frameId, frameRevision: frame.frameRevision }] } } });
+    // Asked for in a Session without naming engines, that Session’s own Agent and model draw them.
+    calls.length = 0;
+    await start(undefined, 2);
+    expect(calls.map(([id]) => id)).toEqual(['session.status.get', 'artifact.create', 'workflow.run.start']);
+    expect(calls[2]![1]).toMatchObject({ inputs: { engines: [engine('flash'), engine('flash')] } });
+    const projection = projectTargetActionApprovalInput({ brief: 'Bakery', target: { title: 'Bakery app', width: 390, height: 844 } }, [])!;
+    expect(projectTargetActionApprovalOperandRows(projection, confirmation.inputFields ?? []))
+        .toContainEqual(expect.objectContaining({ title: 'Design', value: 'Bakery app' }));
+});
+
 it('asks before Keep improving as an improvement of one design, with its rounds, the improver and the Judge', () => {
     const improve = { ref: { serverId: 'home', artifactId: 'work' }, revision: { headerVersion: 1, bodyVersion: 2 }, frameId: 'phone', rounds: 3 };
     const projection = projectTargetActionApprovalInput({ previous, improve, engines: [engine('flash')], judgeEngine: engine('pro') }, [])!;

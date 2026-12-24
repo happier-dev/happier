@@ -1,5 +1,5 @@
 import { DomHandler, Parser, Tokenizer, parseDocument, type TokenizerCallbacks } from 'htmlparser2';
-import { computeSha256HexDigest } from '@happier-dev/plugin-sdk';
+import { computeSha256HexDigest, isRecord } from '@happier-dev/plugin-sdk';
 import postcss from 'postcss';
 import valueParser from 'postcss-value-parser';
 import { z } from 'zod/v4';
@@ -87,8 +87,15 @@ export function designReferenceId(token: valueParser.FunctionNode): string | und
 const isDesignCssDeclaration = ([property, value]: [string, string]) =>
     isDesignCssProperty(property) && isDesignCssValue(value);
 
-export const DesignStylesV1Schema = z.record(z.string(), z.string()).refine(styles =>
-    Object.entries(styles).every(isDesignCssDeclaration), 'Use CSS property names such as font-size with a supported value.');
+/** `fontSize` is `font-size`. Agents often write the script form; designs keep the CSS one. */
+export const designCssPropertyNames = <Value>(styles: Readonly<Record<string, Value>>): Record<string, Value> =>
+    Object.fromEntries(Object.entries(styles).map(([property, value]) => [property.startsWith('--') ? property
+        : property.replace(/[A-Z]/gu, letter => `-${letter.toLowerCase()}`), value]));
+
+export const DesignStylesV1Schema = z.preprocess(
+    styles => isRecord(styles) ? designCssPropertyNames(styles) : styles,
+    z.record(z.string(), z.string()).refine(styles => Object.entries(styles).every(isDesignCssDeclaration),
+        'Use CSS property names such as font-size with a supported value.'));
 export type DesignStylesV1 = z.infer<typeof DesignStylesV1Schema>;
 
 export function parseDesignStylesheet(source: string, report?: (line: number, message: string) => void) {

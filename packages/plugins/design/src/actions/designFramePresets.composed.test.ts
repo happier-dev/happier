@@ -31,6 +31,11 @@ it('discovers all social frame presets and captures Design work at their exact s
     try {
         const context = { surface: 'agent', accountScope } as const;
         const guide = await kit.invokeAction(ids.guide, {}, context);
+        // An Agent runs an Action by the full id. A short one sends it looking for something that isn't there.
+        const text = (guide as { guide: string }).guide;
+        for (const id of [ids.panelStart, ids.create, ids.viewports, ids.frame]) {
+            expect(text.split(id).slice(0, -1).filter(before => !before.endsWith('happier.design/actions/')), id).toEqual([]);
+        }
         const expected = [
             { id: 'social-og-card', width: 1200, height: 630 },
             { id: 'social-landscape-post', width: 1600, height: 900 },
@@ -94,7 +99,7 @@ it('gives Agents a first Design work they can save as it is', async () => {
         const mistaken = structuredClone(starterWork);
         const heading = mistaken.frames.page?.layerTree.nodes.heading;
         if (heading?.kind !== 'element') throw new Error('Expected the starter heading');
-        heading.styles = { fontSize: '32px' };
+        heading.styles = { textSize: '32px' };
         await expect(kit.invokeAction(ids.create, { title: 'Kettle shop', work: mistaken }, context)).rejects.toMatchObject({
             code: 'design_invalid_edit', message: expect.stringContaining('work.frames.page.layerTree.nodes.heading.styles'),
         });

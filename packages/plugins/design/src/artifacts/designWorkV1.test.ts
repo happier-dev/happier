@@ -100,6 +100,15 @@ describe('Work parameters and brand locks', () => {
             .toThrow(expect.objectContaining({ code: 'design_layer_locked' }));
     });
 
+    it('reads a style written the script way as the CSS property, when it changes one and when it removes one', () => {
+        const work = workWithImages();
+        const styles = (names: Record<string, string | null>, from = work) => editDesignWorkLayers(from, 'card',
+            [{ op: 'set_styles', nodeId: 'box', styles: names }], 2).work;
+        const larger = styles({ fontSize: '20px', maxWidth: '10rem', '--param-myGap': '4px' });
+        expect(larger.frames.card!.layerTree.nodes.box).toMatchObject({ styles: { 'font-size': '20px', 'max-width': '10rem', '--param-myGap': '4px' } });
+        expect(styles({ fontSize: null }, larger).frames.card!.layerTree.nodes.box).not.toHaveProperty(['styles', 'font-size']);
+    });
+
     it('allows content changes and blocks changes to layout, metadata and structure', () => {
         const work = lockedWork('content');
         const result = editDesignWorkLayers(work, 'card', [

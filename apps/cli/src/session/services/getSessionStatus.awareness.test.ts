@@ -354,6 +354,9 @@ describe('getSessionStatus awareness acquisition', () => {
         ] },
       sessionModesV2: { v: 2, agentId: 'opencode', updatedAt: 12, currentModeId: 'plan', availableModes: [] },
       sessionModeOverrideV1: { v: 1, updatedAt: 11, modeId: 'build' },
+      // What the person picked says which connection serves the model, which the running model's id alone can't.
+      modelSelectionIntentV1: { v: 1, updatedAt: 11, selection: { agentTargetKey: 'agent:happier.agent.opencode/opencode',
+        providerConnectionId: 'pc-router', modelId: 'test/selected' } },
     };
     const fields = buildSessionMetadataEnvelopeFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), credentials, accountEncryptionMode: 'plain', storedContentMode: 'plain',
       metadata, agentState: {} });
@@ -369,6 +372,9 @@ describe('getSessionStatus awareness acquisition', () => {
     expect(SessionStatusActionResultV1Schema.parse(result)).toHaveProperty('observedControls', {
       model: { id: 'test/selected', reasoningEffort: 'low' }, modeId: 'plan',
     });
+    expect(SessionStatusActionResultV1Schema.parse(result)).toMatchObject({
+      modelSelection: { ref: { providerConnectionId: 'pc-router', modelId: 'test/selected' } },
+    });
   });
 
   it('omits private control readback for a legacy shared Session', async () => {
@@ -376,6 +382,8 @@ describe('getSessionStatus awareness acquisition', () => {
       share: { accessLevel: 'view', canApprovePermissions: false }, metadata: JSON.stringify({
         summary: { text: 'Shared safe title', updatedAt: 1 },
         sessionModesV2: { v: 2, agentId: 'opencode', updatedAt: 12, currentModeId: 'plan', availableModes: [] },
+        modelSelectionIntentV2: { v: 2, updatedAt: 11, ref: { source: 'account_provider_connection', agentTargetKey: 'agent:happier.agent.opencode/opencode',
+          providerConnectionId: 'pc-router', modelId: 'test/selected' } },
       }),
     });
     vi.mocked(axios.get).mockImplementation(async url => {
@@ -386,6 +394,7 @@ describe('getSessionStatus awareness acquisition', () => {
     const result = await getSessionStatus({ credentials, idOrPrefix: sessionId, live: false });
     expect(result).toMatchObject({ ok: true, session: { title: 'Shared safe title' } });
     expect(result).not.toHaveProperty('observedControls');
+    expect(result).not.toHaveProperty('modelSelection');
   });
 
   it('keeps the authorized full fallback when the same admitted Account token cannot write', async () => {

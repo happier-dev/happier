@@ -11,7 +11,10 @@ import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/proto
 
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { projectRequesterAccountActionAuthorization } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
+import { bindContextualActionToolInput } from '@/agent/tools/happierTools/actionToolContext';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
+import { resolvePluginToolPromptContributionsThroughRuntimeRegistry } from '@/plugins/runtime/hooks/execution/dispatchAgentTurnHooks';
+import { projectExecutablePluginToolCatalog } from '@/plugins/runtime/toolCatalog';
 import { openLocalWorktreeCheckout } from '@/rpc/handlers/fileSystem/worktreeCheckout';
 import { OS_USER_FILESYSTEM_ACCESS_POLICY } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemAccessPolicy';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
@@ -20,6 +23,20 @@ import { createPlainProjectAccountRefRow, projectAccountRowsReadHttpResponse } f
 import { DesignWorkV1Schema } from '../../../../../packages/plugins/design/src/artifacts/designWorkV1';
 import { copyDesignWorkToRepo } from '../../../../../packages/plugins/design/src/actions/designRepoWork';
 import { DesignRepoReadResultSchema } from '../../../../../packages/plugins/design/src/actions/designRepoContracts';
+
+it('tells an ordinary Session how to draw a design only while Design is on', async () => {
+    const runtime = await createAdmittedPluginRuntimeFixture({ runtimeOptions: { pluginIds: [DESIGN_PLUGIN_ID] } });
+    onTestFinished(() => runtime.dispose());
+    const [told, ...others] = resolvePluginToolPromptContributionsThroughRuntimeRegistry(runtime.registry);
+    expect(others).toEqual([]);
+    // The sentence names an Action this Session's Agent can run as written.
+    const action = projectExecutablePluginToolCatalog(runtime.registry).find(entry => told?.promptSnippet?.includes(`\`${entry.actionId}\``));
+    expect(action).toMatchObject({ toolId: `${DESIGN_PLUGIN_ID}/${DESIGN_ACTION_IDS.guide}`, surfaces: expect.arrayContaining(['agent']) });
+    expect(resolvePluginToolPromptContributionsThroughRuntimeRegistry(runtime.registry, { excludePluginIds: [DESIGN_PLUGIN_ID] })).toEqual([]);
+    // A panel the Agent starts without naming a Session draws in the Session it works in.
+    expect(bindContextualActionToolInput({ actionId: `${DESIGN_PLUGIN_ID}/actions/${DESIGN_ACTION_IDS.panelStart}`, input: { brief: 'A bakery app' },
+        registry: runtime.registry.contributes, context: { defaultSessionId: 'calling-session' } })).toEqual({ brief: 'A bakery app', sessionId: 'calling-session' });
+});
 
 it.each([false, true])('admits the requester checkout through the real Design host (agent Session: %s)', async agent => {
     const root = await mkdtemp(join(tmpdir(), 'happier-design-requester-host-'));

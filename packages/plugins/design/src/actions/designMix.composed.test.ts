@@ -324,12 +324,18 @@ it('refuses a proposal that cannot be applied, with the reason, before anyone ha
             target: { v: 1, ref, frameId, frameRevision, nodeId: 'card', baseRevision: revision },
             operations: [{ op: 'set_text', nodeId: 'card', text: 'Choose a plan' }], localId: 'proposal-on-a-box',
         })).rejects.toMatchObject({ code: 'design_invalid_edit', message: 'The selected layer has no text value.' });
-        // A style written the script way names the CSS way, so the author can correct it.
+        // A property CSS doesn’t have names the way to write one, so the author can correct it.
         await expect(f.invoke(ids.proposalsCreate, {
             target: { v: 1, ref, frameId, frameRevision, nodeId: 'card', baseRevision: revision },
-            operations: [{ op: 'set_styles', nodeId: 'card', styles: { fontSize: '1.5rem' } }], localId: 'proposal-script-style',
+            operations: [{ op: 'set_styles', nodeId: 'card', styles: { textSize: '1.5rem' } }], localId: 'proposal-unknown-style',
         })).rejects.toMatchObject({ code: 'design_invalid_edit', message: expect.stringContaining('font-size') });
         expect(f.proposals).toHaveLength(0);
+        // Agents often write CSS names the script way; those are the same properties.
+        await f.invoke(ids.proposalsCreate, {
+            target: { v: 1, ref, frameId, frameRevision, nodeId: 'card', baseRevision: revision },
+            operations: [{ op: 'set_styles', nodeId: 'card', styles: { fontSize: '1.5rem', '--param-myGap': '4px' } }], localId: 'proposal-script-style',
+        });
+        expect(f.proposals).toHaveLength(1);
     } finally { await f.dispose(); }
 });
 

@@ -9726,7 +9726,10 @@ child-choice refusal. Inherited choices are re-admitted before materialization.
 `session.status.get` on `self` exposes the authorized Session's
 content-free `connectedServices` selection for explicit reuse; a missing field
 means unavailable selection evidence, not native authentication. Pool reads and
-inheritance preserve the pool id without pinning its current member.
+inheritance preserve the pool id without pinning its current member. The Session's
+owner also gets `modelSelection`, the model and connection chosen for its Agent; a
+missing field means no choice was made or it belongs to another Agent. A Design panel
+that names no engines draws with this Agent and model.
 
 In unreleased 0.3, `launch_profiles.create` and `launch_profiles.save` accept the
 same model selection in `profile.preferredModelSelection` that

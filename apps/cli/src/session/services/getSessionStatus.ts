@@ -29,6 +29,9 @@ import { projectSessionObservedControlsV1 } from '@happier-dev/protocol/sessions
 import { ensureSessionDisplayProjectionAfterOwnerRead } from '@/session/metadata/updateSessionMetadataWithRetry';
 import type { SessionAcceptedWorkspaceV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { resolveAgentExecutionTargetFromSessionMetadata, resolveAgentIdFromSessionMetadata } from '@happier-dev/agents/runtime/identity/resolveAgentIdFromSessionMetadata';
+import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { SessionModelSelectionResolutionError } from '@happier-dev/protocol/providers/model-selection';
+import { resolveSessionModelSelectionFromMetadata } from '@happier-dev/agents/session/state/metadataReaders';
 import { evaluateAgentSessionCompactionAvailability, readPublishedAgentSessionRollbackModes } from '@happier-dev/agents/session/controls/sessionCapabilities';
 
 export type GetSessionStatusResult =
@@ -39,6 +42,7 @@ export type GetSessionStatusResult =
       acceptedProject?: SessionStatusResult['acceptedProject'];
       projectContextSource?: SessionStatusResult['projectContextSource'];
       agentTarget?: SessionStatusResult['agentTarget'];
+      modelSelection?: SessionStatusResult['modelSelection'];
       compaction: NonNullable<SessionStatusResult['compaction']>;
       rollbackModes?: SessionStatusResult['rollbackModes'];
       triggeringPendingRequest?: NonNullable<SessionStatusResult['pendingRequests']>[number];
@@ -74,6 +78,16 @@ function resolveLiveStatusWaitMs(): number {
   const liveWaitRaw = String(sessionProcessEnvironment().HAPPIER_SESSION_STATUS_LIVE_WAIT_MS ?? '').trim();
   const liveWaitParsed = liveWaitRaw ? Number.parseInt(liveWaitRaw, 10) : NaN;
   return Number.isFinite(liveWaitParsed) && liveWaitParsed > 0 ? Math.min(30_000, liveWaitParsed) : 3_000;
+}
+
+/** A stored choice for another Agent, or one that can't be read, is no choice; status still answers. */
+function readChosenModel(metadata: unknown, agentTargetKey: string) {
+  try {
+    return resolveSessionModelSelectionFromMetadata(metadata, agentTargetKey);
+  } catch (error) {
+    if (error instanceof SessionModelSelectionResolutionError) return null;
+    throw error;
+  }
 }
 
 export async function getSessionStatus(params: Readonly<{
@@ -218,6 +232,7 @@ export async function getSessionStatus(params: Readonly<{
   const connectedServices = ConnectedServiceBindingsV2IngressSchema.safeParse(ownerMetadata?.connectedServices);
   const observedControls = accessRole === 'owner' ? projectSessionObservedControlsV1(ownerMetadata) : undefined;
   const agentTarget = resolveAgentExecutionTargetFromSessionMetadata(ownerMetadata);
+  const modelSelection = accessRole === 'owner' && agentTarget ? readChosenModel(ownerMetadata, buildBackendTargetKeyV2(agentTarget)) : null;
   // A readable shared Session does not admit the viewing Account's private checkout census.
   const explicitAccess = sessionTarget.rawSession.effectiveAccess !== undefined || sessionTarget.rawSession.share !== undefined;
   params.signal?.throwIfAborted();
@@ -256,6 +271,7 @@ export async function getSessionStatus(params: Readonly<{
     }),
     ...(rollbackModes ? { rollbackModes } : {}),
     ...(agentTarget ? { agentTarget } : {}),
+    ...(modelSelection ? { modelSelection } : {}),
     ...(workspaceContext ?? (params.includeAcceptedWorkspace === true ? { projectContextSource: { kind: 'unavailable' as const } } : {})),
     ...(connectedServices.success ? { connectedServices: projectConnectedServiceBindingsForChild(connectedServices.data) } : {}),
     session: summarizeSessionRowWithMetadata({

@@ -3,7 +3,7 @@ import { DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources'
 import { CanvasEditOperationV1Schema, CanvasInsertLayersV1Schema } from '@happier-dev/plugin-sdk/resources';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
-import { DESIGN_BLOCK_BASE_ATTRIBUTE, designId, designTreeHasBlockProvenance, DesignLayerTreeV1Schema, DesignLayerV1Schema, DesignStylesV1Schema, DesignStylesheetV1Schema, importDesignHtml, isDesignCssValue, isDesignForest, renameDesignCssVariables, replaceDesignCssValue,
+import { DESIGN_BLOCK_BASE_ATTRIBUTE, designCssPropertyNames, designId, designTreeHasBlockProvenance, DesignLayerTreeV1Schema, DesignLayerV1Schema, DesignStylesV1Schema, DesignStylesheetV1Schema, importDesignHtml, isDesignCssValue, isDesignForest, renameDesignCssVariables, replaceDesignCssValue,
     type DesignLayerTreeV1, type DesignLayerV1 } from './designMarkup.js';
 import { DESIGN_MEDIA_CREDIT_ATTRIBUTES } from './designUnsplashPhoto.js';
 import { DesignBreakpointsV1Schema, DesignTokenModesV1Schema, DesignTokensV1Schema, type DesignTokenModeV1 } from './designSystemV1.js';
@@ -730,14 +730,14 @@ function applyDesignLayerEdits(frame: DesignFrameV1, operations: readonly Design
                 break;
             }
             case 'set_styles':
-                inverse.push([{ ...edit, styles: updateProperties(mutableElement(edit.nodeId).styles, edit.styles) }]);
+                inverse.push([{ ...edit, styles: updateProperties(mutableElement(edit.nodeId).styles, designCssPropertyNames(edit.styles)) }]);
                 break;
             case 'set_frame_styles':
                 if (!frameStylesDirty) {
                     frameStyles = { ...frameStyles };
                     frameStylesDirty = true;
                 }
-                inverse.push([{ ...edit, styles: updateProperties(frameStyles, edit.styles) }]);
+                inverse.push([{ ...edit, styles: updateProperties(frameStyles, designCssPropertyNames(edit.styles)) }]);
                 break;
             case 'set_stylesheet': {
                 const parsed = DesignStylesheetV1Schema.safeParse(edit.stylesheet);

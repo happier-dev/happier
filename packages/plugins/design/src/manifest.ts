@@ -4,7 +4,7 @@ import { defineContributionProtocol } from '@happier-dev/plugin-sdk/contribution
 import { defineProtocolLiteral, defineProtocolObject, defineProtocolString, defineProtocolUnion } from '@happier-dev/plugin-sdk/protocol';
 import { DESIGN_FRAME_PRESETS } from './artifacts/designFramePresets.js';
 import { starterWork } from './artifacts/designWorkCreation.js';
-import { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID } from './actions/designActionIds.js';
+import { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID, designActionName } from './actions/designActionIds.js';
 import { DESIGN_REPO_MANIFEST_PATH_PATTERN } from './actions/designRepoContracts.js';
 import { designAccountStorageAccess, designActions } from './actions/designActions.js';
 import { designBlockActions } from './actions/designBlockActions.js';
@@ -103,11 +103,18 @@ export const plugin = definePlugin({
             title: { key: 'plugins.design.actions.guide', fallback: 'Read the Design guide' },
             description: 'Ask one Needs You decision question before designing if an open choice about the audience, desired feeling, or trade-off would change the design. Read the guide before you create Design work, for a starter to save, and for branded social or Open Graph presets and capture.',
             surfaces: ['cli', 'mcp', 'agent', 'plugin'],
+            // An ordinary Session hears about Design here, only while the plugin is on.
+            tool: { name: 'design_guide', promptSnippet: `When the person asks to see a screen design, a mockup or several design directions, first run the Action \`${designActionName(DESIGN_ACTION_IDS.guide)}\` with \`action_execute\` and start a Design panel as it says, instead of describing or sketching them yourself. Requests to write UI code don’t need it.` },
             cli: { path: ['design', 'guide'] },
             dangerLevel: 'safe',
             inputSchema: { type: 'object', additionalProperties: false },
             run: () => ({
-                guide: 'Before creating a Design work or starting a panel, decide whether an open product choice would change the design. '
+                guide: `When someone asks for several directions, options or variants, start a panel with ${designActionName(DESIGN_ACTION_IDS.panelStart)} so the designs appear side by side on the Session’s Board. `
+                    + 'Pass brief (what they asked for, in full) and target: for something new {"title":"Bakery app","width":390,"height":844} with their screen size, otherwise the saved frame. '
+                    + 'Pass designs when they ask for another number than 3. Leave out runId, and leave out engines unless they name other models. '
+                    + 'Don’t ask which look they prefer first: the directions show them different ones. '
+                    + 'The panel does the drawing, so don’t create a Design work for it yourself.\n\n'
+                    + 'Before creating a Design work or starting a panel, decide whether an open product choice would change the design. '
                     + 'For example, if the layout depends on whom a home page should help first, ask about the audience. Use the Session’s Ask the user Action for one Needs You decision in wait mode. '
                     + 'Offer concrete choices and room for another approach. Wait for the reply, then use it in the brief. Start directly for a clear request or a sent Explore badge. '
                     + 'Use Approaches to try different structures or interactions. Use Styles to vary the visual treatment of the same approach. '
@@ -116,15 +123,12 @@ export const plugin = definePlugin({
                     + 'If wording is the open choice, offer two or three versions in the question. '
                     + 'Start implementation when the person presses Implement or asks to build. Treat preferences and comments as feedback. '
                     + 'Describe relevant details from references in the brief because generators cannot open the attachments. Quote any wording the person wants kept.\n\n'
-                    + `When someone asks for several directions, options or variants, start a panel with ${DESIGN_ACTION_IDS.panelStart} so the designs appear side by side on the Session’s Board. `
-                    + `The panel needs a saved frame as its target. For something new, call ${DESIGN_ACTION_IDS.create} with a title and starterWork from this result as work, with its size and heading changed to fit. `
-                    + 'Then target frame page at frameRevision 1 with the artifactId and revision that call returned.\n\n'
                     + 'Open or create a Design work. Read a frame before editing. Send its frame revision with the Artifact revision or repository save basis. '
                     + 'After a conflict, reopen the work. Use the export Actions to get frame code or design tokens. '
                     + 'For branded social and Open Graph visuals, follow the project\'s DESIGN.md. '
-                    + `Use the preset's id, name, width and height in work.viewports in ${DESIGN_ACTION_IDS.create} or ${DESIGN_ACTION_IDS.viewports}. `
-                    + `Set the frame's viewportId to the preset id in work.frames or in ${DESIGN_ACTION_IDS.frame}. `
-                    + `Call ${DESIGN_ACTION_IDS.screenshot} or ${DESIGN_ACTION_IDS.lint} with the Work reference, frame revision, preset viewportId, and selected modeId (default if the work has no modes). `
+                    + `Use the preset's id, name, width and height in work.viewports in ${designActionName(DESIGN_ACTION_IDS.create)} or ${designActionName(DESIGN_ACTION_IDS.viewports)}. `
+                    + `Set the frame's viewportId to the preset id in work.frames or in ${designActionName(DESIGN_ACTION_IDS.frame)}. `
+                    + `Call ${designActionName(DESIGN_ACTION_IDS.screenshot)} or ${designActionName(DESIGN_ACTION_IDS.lint)} with the Work reference, frame revision, preset viewportId, and selected modeId (default if the work has no modes). `
                     + 'For an Artifact, also supply its saved revision. For repository Work, select the exact Machine with the checkout. '
                     + 'Use a global screenshot invocation to save the PNG as a Happier Artifact.',
                 framePresets: DESIGN_FRAME_PRESETS,

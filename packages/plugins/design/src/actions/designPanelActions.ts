@@ -2,7 +2,7 @@ import { z } from 'zod/v4';
 import { isRecord } from '@happier-dev/plugin-sdk';
 import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
-import { isPluginActionApprovalRequestCreated, WORKFLOW_RUN_GET_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, WorkflowRunGetResultV1Schema } from '@happier-dev/plugin-sdk/actions';
+import { isPluginActionApprovalRequestCreated, type PluginAccountActionContext, WORKFLOW_RUN_GET_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, WorkflowRunGetResultV1Schema } from '@happier-dev/plugin-sdk/actions';
 import { ArtifactRevisionV1Schema } from '@happier-dev/plugin-sdk/resources';
 import {
     formatWorkflowDefinitionRefV1,
@@ -14,7 +14,9 @@ import { DesignPanelTargetSchema } from './designPanelResultActions.js';
 import { designId } from '../artifacts/designMarkup.js';
 import { DEFAULT_DESIGN_EXPLORATION_MODE, DesignExplorationModeSchema, DesignPanelImproveEngineLabelsSchema, DesignPanelImproveInputSchema, DesignPanelPreviousSchema } from '../workflows/designPanelResults.js';
 import { designPanelPublication, DESIGN_PANEL_IMPROVE_WORKFLOW, DESIGN_PANEL_WORKFLOW } from '../workflows/designPanel.js';
-import { defineDesignAccountAction } from './designActions.js';
+import { createDesignWork, defineDesignAccountAction } from './designActions.js';
+import { starterWork } from '../artifacts/designWorkCreation.js';
+import { DesignViewportV1Schema } from '../artifacts/designWorkV1.js';
 import { DESIGN_ACTION_IDS } from './designActionIds.js';
 import { DesignPanelKeepSchema, readDesignPanelSentBrief } from '../artifacts/designExplore.js';
 import { resolveDesignPanelKeep } from './designMixActions.js';
@@ -23,11 +25,17 @@ const pinnedArtifact = {
     ref: z.strictObject({ serverId: designId, artifactId: designId }),
     revision: ArtifactRevisionV1Schema,
 };
-const engineSelection = z.union([z.string(), z.looseObject({})]);
+const engineSelection = z.union([
+    z.string().regex(/^agent:/u, 'Use the value of an execution.backends.enabled option.').describe('The value of an execution.backends.enabled option, such as agent:happier.agent.codex/codex.'), z.looseObject({}),
+]);
+/** Something new: the panel saves its first frame, so nobody has to make a Design before asking for one. */
+const newDesignTarget = z.strictObject({
+    title: z.string().trim().min(1), width: DesignViewportV1Schema.shape.width, height: DesignViewportV1Schema.shape.height,
+});
 const panelInputs = z.strictObject({
     brief: z.string().trim().min(1),
     mode: DesignExplorationModeSchema.optional(),
-    target: DesignPanelTargetSchema,
+    target: z.union([newDesignTarget, DesignPanelTargetSchema]),
     system: z.strictObject(pinnedArtifact).optional(),
     evidence: z.array(z.strictObject(pinnedArtifact)).optional(),
     engines: z.array(engineSelection).min(1),
@@ -35,10 +43,11 @@ const panelInputs = z.strictObject({
     keep: z.array(DesignPanelKeepSchema).optional(),
 });
 const input = panelInputs.partial().extend({
-    runId: WorkflowDirectRunAdmissionIdV1Schema,
+    runId: z.optional(WorkflowDirectRunAdmissionIdV1Schema),
     sessionId: z.optional(designId),
     improve: DesignPanelImproveInputSchema.optional(),
     engineLabels: DesignPanelImproveEngineLabelsSchema.optional(),
+    designs: z.number().int().positive().describe('How many designs this Session’s own Agent and model draw, 3 when left out. Use engines instead to name others.').optional(),
     previous: DesignPanelPreviousSchema.optional(),
     note: z.string().describe('For an Explore badge, copy the person’s exact accompanying message, including an empty message. Put generation instructions in brief.').optional(),
 });
@@ -91,9 +100,17 @@ function selectEngine(engine: z.infer<typeof engineSelection>) {
     return parsed.data;
 }
 
+async function saveNewDesignTarget(context: PluginAccountActionContext, { title, width, height }: z.output<typeof newDesignTarget>, serverId?: string) {
+    if (!serverId) throw new PluginError({ code: 'design_content_unavailable', message: 'Select Design references on this Home.' });
+    const [viewport] = starterWork.viewports;
+    const { artifactId, revision } = await createDesignWork(context, { title, work: { ...starterWork, viewports: [{ ...viewport!, name: title, width, height }] } });
+    const { frameId, frameRevision } = starterWork.frames.page;
+    return { ref: { serverId, artifactId }, revision, frames: [{ frameId, frameRevision }] };
+}
+
 export const designPanelStartAction = {
     ...defineDesignAccountAction(DESIGN_ACTION_IDS.panelStart, { key: 'plugins.design.actions.panel.start', fallback: 'Start a Design panel' }, input, true,
-        async ({ runId, sessionId, previous, note, improve, engineLabels, ...explicit }, context) => {
+        async ({ runId = globalThis.crypto.randomUUID(), sessionId, previous, note, improve, engineLabels, designs = 3, ...explicit }, context) => {
             const targets = context.sessionTargetsV1?.targets;
             const session = sessionId && targets?.length === 1 ? targets[0] : undefined;
             if ((sessionId || previous || improve) && !session) {
@@ -144,25 +161,34 @@ export const designPanelStartAction = {
                     previousBoardItemId = previous.runId;
                 }
             }
+            if (session && isRecord(fields) && fields.engines === undefined) {
+                const status = await context.services.actions.execute('session.status.get', { sessionId: session.sessionId },
+                    { sessionAddress: session, signal: context.signal });
+                const { agentTarget, modelSelection }: Record<string, unknown> = isRecord(status) ? status : {};
+                if (agentTarget) fields = { ...fields, engines: Array.from({ length: designs }, () => ({ agentTarget, ...(modelSelection ? { modelSelection } : {}) })) };
+            }
             const parsed = panelInputs.safeParse(fields);
             const brief = readDesignPanelSentBrief(parsed.data?.brief ?? '');
             if (!parsed.success || !brief) {
                 throw new PluginError({ code: 'invalid_input', message: 'Choose a Design brief, target and at least one engine.' });
             }
             const { mode = DEFAULT_DESIGN_EXPLORATION_MODE, target, system, evidence, engines, judgeEngine } = parsed.data;
-            if ([target, ...(system ? [system] : []), ...(evidence ?? [])]
+            if ([...('ref' in target ? [target] : []), ...(system ? [system] : []), ...(evidence ?? [])]
                 .some(artifact => artifact.ref.serverId !== serverId)) {
                 throw new PluginError({ code: session ? 'session_target_unavailable' : 'design_content_unavailable',
                     message: 'Select Design references on this Home.' });
             }
+            const drawing = engines.map(selectEngine);
+            const judging = judgeEngine == null ? [] : [selectEngine(judgeEngine)];
             const [openedKeptParts] = openingKeptParts ? await openingKeptParts : [];
             if (openedKeptParts?.status === 'rejected') throw openedKeptParts.reason;
             const kept = openedKeptParts?.value ?? await resolveDesignPanelKeep(context, keep);
+            const drawnOn = 'ref' in target ? target : await saveNewDesignTarget(context, target, serverId);
             return context.services.actions.execute(WORKFLOW_RUN_START_ACTION_ID_V1, {
                 runId,
                 source: { kind: 'catalog', workflow: designPanelWorkflowReference(context.plugin.id), pluginVersion: context.plugin.version },
-                inputs: { request: { brief, references: keep, ...kept }, mode, target, system: system ?? null, evidence: evidence ?? [], engines: engines.map(selectEngine),
-                    judgeSelection: judgeEngine == null ? [] : [selectEngine(judgeEngine)],
+                inputs: { request: { brief, references: keep, ...kept }, mode, target: drawnOn, system: system ?? null, evidence: evidence ?? [], engines: drawing,
+                    judgeSelection: judging,
                     ...(note === undefined ? {} : { note }), ...(previous ? { previous } : {}), ...(previousBoardItemId ? { previousBoardItemId } : {}),
                     ...(session ? { publication: designPanelPublication(runId, session) } : {}) },
                 executionTarget: session ? { kind: 'session' } : { kind: 'detached_run' },
@@ -174,12 +200,13 @@ export const designPanelStartAction = {
     confirmation: {
         // A first round, Try again, Regenerate and Explore again all draw, with any number of engines.
         title: { key: 'plugins.design.text.drawDesignsQuestion', fallback: 'Draw designs?' }, body: { key: 'plugins.design.text.theseEnginesDrawFromTheBriefThe', fallback: 'These engines draw from the brief. The designs appear on the session’s Board.' }, confirmLabel: { key: 'plugins.design.text.draw', fallback: 'Draw' },
-        inputFields: [{ path: 'target.ref', title: { key: 'plugins.design.text.design', fallback: 'Design' } }, { path: 'brief', title: { key: 'plugins.design.text.brief', fallback: 'Brief' } }, { path: 'engines', title: { key: 'plugins.design.text.engines', fallback: 'Engines' } }],
+        inputFields: [{ path: 'target.ref', title: { key: 'plugins.design.text.design', fallback: 'Design' } }, { path: 'target.title', title: { key: 'plugins.design.text.design', fallback: 'Design' } }, { path: 'brief', title: { key: 'plugins.design.text.brief', fallback: 'Brief' } }, { path: 'designs', title: { key: 'plugins.design.ui.designs', fallback: 'Designs' } }, { path: 'engines', title: { key: 'plugins.design.text.engines', fallback: 'Engines' } }],
         variant: { when: { op: 'truthy' as const, path: 'improve' }, title: { key: 'plugins.design.text.keepImprovingThisDesignQuestion', fallback: 'Keep improving this design?' },
             body: { key: 'plugins.design.text.oneEngineRedrawsTheDesignAndThe', fallback: 'One engine redraws the design and the other reviews it, for up to the number of rounds below. Every round stays on the session’s Board.' }, confirmLabel: { key: 'plugins.design.text.keepImproving', fallback: 'Keep improving' },
             inputFields: [{ path: 'improve.ref', title: { key: 'plugins.design.text.design', fallback: 'Design' } }, { path: 'improve.revision.bodyVersion', title: { key: 'plugins.design.text.revision', fallback: 'Revision' } }, { path: 'improve.rounds', title: { key: 'plugins.design.text.roundsAtMost', fallback: 'Rounds, at most' } },
                 { path: 'engines', title: { key: 'plugins.design.text.improveWith', fallback: 'Improve with' } }, { path: 'judgeEngine', title: { key: 'plugins.design.text.reviewWith', fallback: 'Review with' } }, { path: 'brief', title: { key: 'plugins.design.text.brief', fallback: 'Brief' } }] },
     },
-    description: 'Draw several designs from one brief, side by side on the Session’s Board. Use this when someone asks for design directions, options or variants. The target is a frame in a saved Design work; the Design guide has a starter to save for something new. Before starting a panel, use the Session’s Ask the user Action to ask one decision question and wait if the audience, desired feeling, or trade-off is still open and would change the design. Start directly for a clear request, including Styles of the same approach, or for a sent Explore badge.',
+    description: 'Draw several designs from one brief, side by side on the Session’s Board. Use this when someone asks for design directions, options or variants. For something new, the target is a title with the width and height of the screen; otherwise it is a frame in a saved Design work. The designs appear in this Session, and its own model draws them. Before starting a panel, use the Session’s Ask the user Action to ask one decision question and wait if the audience, desired feeling, or trade-off is still open and would change the design. Start directly for a clear request, including Styles of the same approach, or for a sent Explore badge.',
     sessionTarget: { field: 'sessionId', cardinality: 'one' } as const,
+    contextualDefaults: { sessionId: 'current_session' } as const,
 };

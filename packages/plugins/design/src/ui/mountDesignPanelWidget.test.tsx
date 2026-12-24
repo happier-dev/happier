@@ -1505,7 +1505,7 @@ describe('Design Panel journeys from the mounted card', () => {
             if (!resolved || resolved.status !== 'ready' || !resolved.context) throw new Error('The receiving Agent did not get the Explore badge');
             const { keep, request, ...badge } = JSON.parse(resolved.context);
             // Without it an Agent took the badge for a note and edited the project's files.
-            expect(request).toContain('happier.design/panel/start');
+            expect(request).toContain('happier.design/actions/panel/start');
             const exploration = DesignExploreAttachmentValueSchema.parse(badge);
             expect(exploration.parts).toMatchObject(takeParts ? [{ ...destination, nodeId: 'card' }, { ...other, nodeId: 'copy' }] : []);
             // The dispatch receipt provides the Action input so the Agent doesn't have to reconstruct its pins.

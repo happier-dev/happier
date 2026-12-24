@@ -2,7 +2,7 @@ import { z } from 'zod/v4';
 import type { $ZodType } from 'zod/v4/core';
 import { ArtifactRevisionV1Schema, CanvasArtifactRefV1Schema } from '@happier-dev/plugin-sdk/resources';
 
-import { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID } from '../actions/designActionIds.js';
+import { DESIGN_ACTION_IDS, designActionName } from '../actions/designActionIds.js';
 import { DesignExplorationModeSchema, DesignPanelPreviousSchema, designPanelVariantRevisionKey } from '../workflows/designPanelResults.js';
 import { designId } from './designMarkup.js';
 
@@ -43,8 +43,8 @@ function pinnedFrameKey({ ref, revision, frameId, frameRevision }: PinnedFrame) 
 }
 
 /** Tells the Agent which Action the badge asks for: the message beside it often reads like a request to change files. */
-const EXPLORE_REQUEST = `The person wants new designs side by side. Start a Design panel with the Action ${DESIGN_PLUGIN_ID}/${DESIGN_ACTION_IDS.panelStart}. `
-    + 'Pass this mode, previous and, if present, keep, this sessionId, their exact message as note, and a new runId. Leave project files as they are.';
+const EXPLORE_REQUEST = `The person wants new designs side by side. Start a Design panel with the Action ${designActionName(DESIGN_ACTION_IDS.panelStart)}. `
+    + 'Pass this mode, previous and, if present, keep, this sessionId, and their exact message as note. Leave project files as they are.';
 
 /** New Session opens with this line below the brief, so its Agent leaves the drawing to the panel and the brief names the Session. */
 const NEW_SESSION_PANEL_LINE = 'The Design panel draws designs for this brief on the Board. Wait until I choose one.';

@@ -44,6 +44,7 @@ import { PendingLocalIdSchema } from '../pending/pendingLocalId.js';
 import { SessionOrganizationPlacementV1Schema } from '../creation/sessionSpawnNewResultV1.js';
 import { ExternalSessionStorageStateV1Schema } from '../external/operationV1.js';
 import { PendingActivationAuthorizationV1Schema, PendingActivationFailureDetailsV1Schema } from '../pending/pendingActivationAuthorizationV1.js';
+import { SessionModelSelectionSchema } from '../../providers/selection/schemas.js';
 import { SubAgentRunResultV2Schema } from '../../tools/v2/schemas.js';
 import { SessionStopProcessFailureSchema, StopSessionIncompleteReasonSchema } from '../../sessionStop.js';
 import { ActionFailureCauseV1Schema } from '../../actions/actionExecutionResult.js';
@@ -708,6 +709,8 @@ export const SessionStatusResultSchema = lazyZodSchema(() => z.looseObject({
   acceptedProject: z.optional(QualifiedProjectKeyV1Schema),
   projectContextSource: z.optional(ProjectContextSourceResolutionV1Schema),
   agentTarget: z.optional(AgentExecutionTargetV1Schema),
+  // The model and connection its owner chose for that Agent, for reuse in the work it starts.
+  modelSelection: z.optional(SessionModelSelectionSchema),
   // Content-free Session selection; omitted when its owner metadata cannot be opened.
   connectedServices: z.optional(ConnectedServiceBindingsV2Schema),
   readiness: z.optional(SessionReadinessV1Schema),

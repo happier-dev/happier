@@ -26,7 +26,7 @@ import { DiscussionMessageRefV1Schema, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@
 
 import type { DesignHistoryActions } from './editor/DesignWorkHistory.js';
 import { listDesignProjects, type DesignProjectChoice } from './designProjects.js';
-import { DESIGN_ACTION_IDS, DESIGN_BLOCK_ACTION_IDS, DESIGN_PLUGIN_ID } from '../actions/designActionIds.js';
+import { DESIGN_ACTION_IDS, DESIGN_BLOCK_ACTION_IDS, DESIGN_PLUGIN_ID, designActionName } from '../actions/designActionIds.js';
 import { DESIGN_MIX_ATTACHMENT_ID } from '../actions/designAttachmentIds.js';
 import { DesignPreviewListResultSchema } from '../actions/designPreviewContracts.js';
 import { listDesignArtifacts, readDesignSystemDocument, type DesignStoreCopy } from './designArtifactReads.js';
@@ -1195,7 +1195,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   function openRefinementDraft(prompt: string, target: CanvasNodeRefV1, parentMessageRef?: DiscussionOpenedMessageV1['messageRef']) {
     return openAgent(prompt, {
       target, selection: [target.nodeId], ...(parentMessageRef ? { parentMessageRef } : {}),
-      guidance: 'Use the published “Propose a change” command. If unavailable, read the design with work/read for its layer ids, use proposals/create on the attached target and ask the person to reopen Refine. Propose edits without applying them directly and summarize the change without quoting the request.',
+      guidance: `Use the published “Propose a change” command. If unavailable, read the design with ${designActionName(DESIGN_ACTION_IDS.read)} for its layer ids, use ${designActionName(DESIGN_ACTION_IDS.proposalsCreate)} on the attached target and ask the person to reopen Refine. Propose edits without applying them directly and summarize the change without quoting the request.`,
     }, { pinWork: true });
   }
 
