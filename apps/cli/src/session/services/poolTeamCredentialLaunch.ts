@@ -57,15 +57,16 @@ function withoutPoolService(input: Parameters<typeof readPoolBinding>[0]): Conne
  * checks the model and the account's readiness, as it does when the person picks that account for a Run.
  */
 export async function resolvePoolRunTeamAccount(input: Parameters<typeof readPoolActiveTeamCredential>[0] & Readonly<{
-    homeDomainAction: NonNullable<ActionExecutorDeps['homeDomainAction']>;
+    homeDomainAction: ActionExecutorDeps['homeDomainAction'];
 }>): Promise<Readonly<{
     teamCredentialModel: TeamCredentialProviderModelSelectionV1 | undefined;
     connectedServices: ConnectedServiceBindingsV2 | null;
 }>> {
-    const { ref, connectedServices } = input;
+    const { ref, connectedServices, homeDomainAction } = input;
     const active = await readPoolActiveTeamCredential(input);
     if (!active) return { teamCredentialModel: undefined, connectedServices };
-    const [resource] = await readSessionTeamCredentialResourceCatalog({ homeDomainAction: input.homeDomainAction,
+    if (!homeDomainAction) throw new SessionTeamCredentialLaunchUnavailableError();
+    const [resource] = await readSessionTeamCredentialResourceCatalog({ homeDomainAction,
         teamIds: [active.teamId], resourceIds: [active.resourceId], applications: [], ...(input.signal ? { signal: input.signal } : {}) });
     if (!resource) throw new SessionTeamCredentialBindingRejectedError('access_removed');
     return {
