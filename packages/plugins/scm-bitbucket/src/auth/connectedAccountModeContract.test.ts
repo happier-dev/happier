@@ -18,12 +18,12 @@ describe('Bitbucket Connected Account mode contract', () => {
           fields: [
             expect.objectContaining({
               id: 'identity',
-              title: 'Atlassian account email',
+              title: expect.objectContaining({ fallback: 'Atlassian account email' }),
             }),
             expect.objectContaining({
               id: 'token',
               secret: true,
-              description: expect.stringContaining('read:user:bitbucket'),
+              description: expect.objectContaining({ fallback: expect.stringContaining('read:user:bitbucket') }),
             }),
           ],
         }],

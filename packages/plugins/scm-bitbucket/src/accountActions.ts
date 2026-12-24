@@ -21,14 +21,14 @@ export const INSTANCE_ACCOUNT_BINDINGS = [{
 export const BITBUCKET_ACCOUNT_EXECUTION = { target: 'account', account: { artifactId: 'bitbucket-account-runtime', exportName: 'activate' } } as const;
 
 const bitbucketEntryReviewFields = [
-  { path: 'lastKnownLocator.routingToken', title: 'Repository' },
-  { path: 'instance.locator.displayLabel', title: 'Source' },
-  { path: 'localRef.entryId', title: 'Item' },
+  { path: 'lastKnownLocator.routingToken', title: { key: 'bundledPlugins.shared.repository', fallback: 'Repository' } },
+  { path: 'instance.locator.displayLabel', title: { key: 'bundledPlugins.shared.source', fallback: 'Source' } },
+  { path: 'localRef.entryId', title: { key: 'bundledPlugins.shared.item', fallback: 'Item' } },
 ] as const;
 
 export const BITBUCKET_ACCOUNT_ACTIONS = {
     [BITBUCKET_TRIAGE_ACTION_IDS.listInstances]: {
-      title: 'Discover Bitbucket Cloud workspaces',
+      title: { key: 'plugins.scmBitbucket.text.discoverBitbucketCloudWorkspaces', fallback: 'Discover Bitbucket Cloud workspaces' },
       description: 'Enumerates the workspaces reachable by each authorized Bitbucket Cloud account.',
       surfaces: sources.operations.listInstances.declaration.surfaces,
       placementBindings: [],
@@ -52,7 +52,7 @@ export const BITBUCKET_ACCOUNT_ACTIONS = {
       execution: BITBUCKET_ACCOUNT_EXECUTION,
     },
     [BITBUCKET_TRIAGE_ACTION_IDS.get]: {
-      title: 'Read one Bitbucket Cloud pull request',
+      title: { key: 'plugins.scmBitbucket.text.readOneBitbucketCloudPullRequest', fallback: 'Read one Bitbucket Cloud pull request' },
       description: 'Reads one pull request authoritatively through one exact configured Bitbucket Cloud instance.',
       surfaces: sources.operations.get.declaration.surfaces,
       placementBindings: [],
@@ -67,7 +67,7 @@ export const BITBUCKET_ACCOUNT_ACTIONS = {
     [BITBUCKET_TRIAGE_ACTION_IDS.resolveResource]: {
       readOnly: true,
       returnsContent: 'none',
-      title: 'Resolve a Bitbucket pull request link',
+      title: { key: 'plugins.scmBitbucket.text.resolveABitbucketPullRequestLink', fallback: 'Resolve a Bitbucket pull request link' },
       description: 'Resolves a Bitbucket Cloud pull request URL through its configured workspace.',
       surfaces: sources.operations.resolveResource.declaration.surfaces,
       placementBindings: [],
@@ -80,7 +80,7 @@ export const BITBUCKET_ACCOUNT_ACTIONS = {
       execution: BITBUCKET_ACCOUNT_EXECUTION,
     },
     [BITBUCKET_TRIAGE_DETAIL_ACTION_IDS.listActivity]: {
-      title: 'Read a Bitbucket activity page',
+      title: { key: 'plugins.scmBitbucket.text.readABitbucketActivityPage', fallback: 'Read a Bitbucket activity page' },
       description: 'Reads one bounded page of the combined approval, update and comment activity'
         + ' of one pull request.',
       surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'],
@@ -93,7 +93,7 @@ export const BITBUCKET_ACCOUNT_ACTIONS = {
       execution: BITBUCKET_ACCOUNT_EXECUTION,
     },
     [BITBUCKET_TRIAGE_DETAIL_ACTION_IDS.readOverview]: {
-      title: 'Refresh a Bitbucket pull-request overview',
+      title: { key: 'plugins.scmBitbucket.text.refreshABitbucketPullRequestOverview', fallback: 'Refresh a Bitbucket pull-request overview' },
       description: 'Reads the pull request authoritatively from Bitbucket for the mounted Overview.',
       surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'],
       placementBindings: [],
@@ -105,7 +105,7 @@ export const BITBUCKET_ACCOUNT_ACTIONS = {
       execution: BITBUCKET_ACCOUNT_EXECUTION,
     },
     [BITBUCKET_TRIAGE_DETAIL_ACTION_IDS.readDiff]: {
-      title: 'Read a Bitbucket pull-request diff',
+      title: { key: 'plugins.scmBitbucket.text.readABitbucketPullRequestDiff', fallback: 'Read a Bitbucket pull-request diff' },
       description: 'Reads the raw diff and its bounded diffstat projection without dropping the pull request.',
       surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'],
       placementBindings: [],
@@ -117,7 +117,7 @@ export const BITBUCKET_ACCOUNT_ACTIONS = {
       execution: BITBUCKET_ACCOUNT_EXECUTION,
     },
     [BITBUCKET_TRIAGE_DETAIL_ACTION_IDS.listBuilds]: {
-      title: 'Read a Bitbucket build-status page',
+      title: { key: 'plugins.scmBitbucket.text.readABitbucketBuildStatusPage', fallback: 'Read a Bitbucket build-status page' },
       description: 'Reads one bounded page of the build statuses reported against one pull'
         + ' request, with a rollup only when that page is the whole collection.',
       surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'],
@@ -130,7 +130,7 @@ export const BITBUCKET_ACCOUNT_ACTIONS = {
       execution: BITBUCKET_ACCOUNT_EXECUTION,
     },
     [BITBUCKET_TRIAGE_DETAIL_ACTION_IDS.listComments]: {
-      title: 'Read a Bitbucket comment page',
+      title: { key: 'plugins.scmBitbucket.text.readABitbucketCommentPage', fallback: 'Read a Bitbucket comment page' },
       description: 'Reads one bounded page of the comments on one pull request, in provider'
         + ' order, with their real resolution tri-state.',
       surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'],
@@ -143,7 +143,7 @@ export const BITBUCKET_ACCOUNT_ACTIONS = {
       execution: BITBUCKET_ACCOUNT_EXECUTION,
     },
     [BITBUCKET_TRIAGE_MUTATION_ACTION_IDS.merge]: {
-      title: 'Merge a Bitbucket pull request',
+      title: { key: 'plugins.scmBitbucket.text.mergeABitbucketPullRequest', fallback: 'Merge a Bitbucket pull request' },
       description: 'Merges one pull request with the exact strategy and source-branch decision the'
         + ' user chose, only while its head is still the commit they saw. Merge commits and squash'
         + ' can remove agent co-author trailers from an explicit commit message.',
@@ -152,7 +152,7 @@ export const BITBUCKET_ACCOUNT_ACTIONS = {
       dangerLevel: 'destructive',
       confirmation: {
         title: {
-          key: 'plugins.bitbucket.ui.mutations.merge.button',
+          key: 'plugins.bitbucket.ui.mutations.merge.button.confirm',
           fallback: 'Merge this pull request?',
         },
         body: {
@@ -166,15 +166,15 @@ export const BITBUCKET_ACCOUNT_ACTIONS = {
         },
         inputFields: [
           ...bitbucketEntryReviewFields,
-          { path: 'observedHeadCommit', title: 'Reviewed head' },
-          { path: 'closeSourceBranch', title: 'Close source branch' },
-          { path: 'mergeStrategy', title: 'Merge strategy' },
-          { path: 'message', title: 'Message' },
-          { path: 'stripAgentCoAuthorTrailers', title: 'Remove agent co-author credits' },
+          { path: 'observedHeadCommit', title: { key: 'bundledPlugins.shared.reviewedHead', fallback: 'Reviewed head' } },
+          { path: 'closeSourceBranch', title: { key: 'plugins.scmBitbucket.text.closeSourceBranch', fallback: 'Close source branch' } },
+          { path: 'mergeStrategy', title: { key: 'plugins.scmBitbucket.text.mergeStrategy', fallback: 'Merge strategy' } },
+          { path: 'message', title: { key: 'bundledPlugins.shared.message', fallback: 'Message' } },
+          { path: 'stripAgentCoAuthorTrailers', title: { key: 'bundledPlugins.shared.removeAgentCoAuthorCredits', fallback: 'Remove agent co-author credits' } },
         ],
       },
       inputHints: triageEntryActionInputHintsV1('lastKnownLocator', {
-        path: 'observedHeadCommit', title: 'Reviewed head', widget: 'text', required: true,
+        path: 'observedHeadCommit', title: { key: 'bundledPlugins.shared.reviewedHead', fallback: 'Reviewed head' }, widget: 'text', required: true,
         description: triageReviewedHeadInputDescriptionV1,
       }),
       inputSchema: BitbucketMergeInputV1Schema.jsonSchema,
@@ -185,7 +185,7 @@ export const BITBUCKET_ACCOUNT_ACTIONS = {
       execution: BITBUCKET_ACCOUNT_EXECUTION,
     },
     [BITBUCKET_TRIAGE_MUTATION_ACTION_IDS.decline]: {
-      title: 'Decline a Bitbucket pull request',
+      title: { key: 'plugins.scmBitbucket.text.declineABitbucketPullRequest', fallback: 'Decline a Bitbucket pull request' },
       description: 'Declines one open pull request. Bitbucket has no reopen, so this cannot be'
         + ' undone through its API.',
       surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'],
@@ -193,11 +193,11 @@ export const BITBUCKET_ACCOUNT_ACTIONS = {
       dangerLevel: 'writesRemote',
       confirmation: {
         title: {
-          key: 'plugins.bitbucket.ui.mutations.decline.button',
+          key: 'plugins.bitbucket.ui.mutations.decline.button.confirm',
           fallback: 'Decline this pull request?',
         },
         body: {
-          key: 'plugins.bitbucket.ui.mutations.decline.description',
+          key: 'plugins.bitbucket.ui.mutations.decline.description.confirm',
           fallback: 'Bitbucket cannot reopen a declined pull request through its API.',
         },
         confirmLabel: {
@@ -217,7 +217,7 @@ export const BITBUCKET_ACCOUNT_ACTIONS = {
       execution: BITBUCKET_ACCOUNT_EXECUTION,
     },
     [BITBUCKET_TRIAGE_MUTATION_ACTION_IDS.resolveComment]: {
-      title: 'Resolve a Bitbucket comment thread',
+      title: { key: 'plugins.scmBitbucket.text.resolveABitbucketCommentThread', fallback: 'Resolve a Bitbucket comment thread' },
       description: 'Marks one comment thread on this pull request resolved, and confirms it from'
         + ' the comment itself.',
       surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'],
@@ -226,7 +226,7 @@ export const BITBUCKET_ACCOUNT_ACTIONS = {
       confirmationWhen: { presentUserUi: false },
       confirmation: {
         title: {
-          key: 'plugins.bitbucket.ui.mutations.comment.resolve',
+          key: 'plugins.bitbucket.ui.mutations.comment.resolve.confirm',
           fallback: 'Resolve this comment thread?',
         },
         body: {
@@ -239,11 +239,11 @@ export const BITBUCKET_ACCOUNT_ACTIONS = {
         },
         inputFields: [
           ...bitbucketEntryReviewFields,
-          { path: 'commentId', title: 'Comment' },
+          { path: 'commentId', title: { key: 'bundledPlugins.shared.comment', fallback: 'Comment' } },
         ],
       },
       inputHints: triageEntryActionInputHintsV1('lastKnownLocator', {
-        path: 'commentId', title: 'Review comment', widget: 'text', required: true,
+        path: 'commentId', title: { key: 'plugins.scmBitbucket.text.reviewComment', fallback: 'Review comment' }, widget: 'text', required: true,
         description: 'Read happier.scm.forge.bitbucket/actions/' + BITBUCKET_TRIAGE_DETAIL_ACTION_IDS.listComments + ' and copy the comment id as text.',
       }),
       inputSchema: BitbucketCommentResolutionInputV1Schema.jsonSchema,
@@ -254,7 +254,7 @@ export const BITBUCKET_ACCOUNT_ACTIONS = {
       execution: BITBUCKET_ACCOUNT_EXECUTION,
     },
     [BITBUCKET_TRIAGE_MUTATION_ACTION_IDS.unresolveComment]: {
-      title: 'Reopen a Bitbucket comment thread',
+      title: { key: 'plugins.scmBitbucket.text.reopenABitbucketCommentThread', fallback: 'Reopen a Bitbucket comment thread' },
       description: 'Reopens one resolved comment thread on this pull request, and confirms it from'
         + ' the comment itself.',
       surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'],
@@ -263,7 +263,7 @@ export const BITBUCKET_ACCOUNT_ACTIONS = {
       confirmationWhen: { presentUserUi: false },
       confirmation: {
         title: {
-          key: 'plugins.bitbucket.ui.mutations.comment.reopen',
+          key: 'plugins.bitbucket.ui.mutations.comment.reopen.confirm',
           fallback: 'Reopen this comment thread?',
         },
         body: {
@@ -276,11 +276,11 @@ export const BITBUCKET_ACCOUNT_ACTIONS = {
         },
         inputFields: [
           ...bitbucketEntryReviewFields,
-          { path: 'commentId', title: 'Comment' },
+          { path: 'commentId', title: { key: 'bundledPlugins.shared.comment', fallback: 'Comment' } },
         ],
       },
       inputHints: triageEntryActionInputHintsV1('lastKnownLocator', {
-        path: 'commentId', title: 'Review comment', widget: 'text', required: true,
+        path: 'commentId', title: { key: 'plugins.scmBitbucket.text.reviewComment', fallback: 'Review comment' }, widget: 'text', required: true,
         description: 'Read happier.scm.forge.bitbucket/actions/' + BITBUCKET_TRIAGE_DETAIL_ACTION_IDS.listComments + ' and copy the comment id as text.',
       }),
       inputSchema: BitbucketCommentResolutionInputV1Schema.jsonSchema,
@@ -291,7 +291,7 @@ export const BITBUCKET_ACCOUNT_ACTIONS = {
       execution: BITBUCKET_ACCOUNT_EXECUTION,
     },
     [BITBUCKET_TRIAGE_MUTATION_ACTION_IDS.submitReview]: {
-      title: 'Submit this Bitbucket pull-request review',
+      title: { key: 'plugins.scmBitbucket.text.submitThisBitbucketPullRequestReview', fallback: 'Submit this Bitbucket pull-request review' },
       description: 'Publishes the selected canonical Happier review comments in order, then applies the requested Bitbucket verdict against the exact base and head revisions shown.',
       surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'],
       placementBindings: ['detailsPanel'],
@@ -311,14 +311,14 @@ export const BITBUCKET_ACCOUNT_ACTIONS = {
         },
         inputFields: [
           ...bitbucketEntryReviewFields,
-          { path: 'publicationPlan.headRevision', title: 'Reviewed head' },
-          { path: 'publicationPlan.entries.[].body', title: 'Comments' },
+          { path: 'publicationPlan.headRevision', title: { key: 'bundledPlugins.shared.reviewedHead', fallback: 'Reviewed head' } },
+          { path: 'publicationPlan.entries.[].body', title: { key: 'bundledPlugins.shared.comments', fallback: 'Comments' } },
           triageReviewPublicationVerdictConfirmationFieldV1,
-          { path: 'publicationPlan.verdict.body', title: 'Review summary' },
+          { path: 'publicationPlan.verdict.body', title: { key: 'bundledPlugins.shared.reviewSummary', fallback: 'Review summary' } },
         ],
       },
       inputHints: triageEntryActionInputHintsV1('lastKnownLocator', {
-        path: 'publicationPlan', title: 'Review publication plan', widget: 'json', required: true,
+        path: 'publicationPlan', title: { key: 'bundledPlugins.shared.reviewPublicationPlan', fallback: 'Review publication plan' }, widget: 'json', required: true,
         description: triageReviewPublicationPlanInputDescriptionV1,
       }),
       inputSchema: BitbucketReviewPublicationInputV1Schema.jsonSchema,
@@ -329,7 +329,7 @@ export const BITBUCKET_ACCOUNT_ACTIONS = {
       execution: BITBUCKET_ACCOUNT_EXECUTION,
     },
     [BITBUCKET_TRIAGE_MUTATION_ACTION_IDS.createReviewComment]: {
-      title: 'Publish this Bitbucket review comment',
+      title: { key: 'plugins.scmBitbucket.text.publishThisBitbucketReviewComment', fallback: 'Publish this Bitbucket review comment' },
       description: 'Publishes one canonical Happier proposal at its exact pinned Bitbucket diff anchor.',
       surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'],
       placementBindings: ['detailsPanel'],
@@ -340,8 +340,8 @@ export const BITBUCKET_ACCOUNT_ACTIONS = {
         confirmLabel: { key: 'plugins.bitbucket.ui.mutations.reviewComment.publish', fallback: 'Publish comment' },
         inputFields: [
           ...bitbucketEntryReviewFields,
-          { path: 'publicationPlan.headRevision', title: 'Reviewed head' },
-          { path: 'publicationPlan.entries.[].body', title: 'Comments' },
+          { path: 'publicationPlan.headRevision', title: { key: 'bundledPlugins.shared.reviewedHead', fallback: 'Reviewed head' } },
+          { path: 'publicationPlan.entries.[].body', title: { key: 'bundledPlugins.shared.comments', fallback: 'Comments' } },
         ],
       },
       inputSchema: BitbucketReviewCommentCreateInputV1Schema.jsonSchema,
@@ -352,7 +352,7 @@ export const BITBUCKET_ACCOUNT_ACTIONS = {
       execution: BITBUCKET_ACCOUNT_EXECUTION,
     },
     [BITBUCKET_TRIAGE_MUTATION_ACTION_IDS.replyToReviewComment]: {
-      title: 'Reply to this Bitbucket review comment',
+      title: { key: 'plugins.scmBitbucket.text.replyToThisBitbucketReviewComment', fallback: 'Reply to this Bitbucket review comment' },
       description: 'Publishes one canonical Happier proposal beneath one exact Bitbucket pull-request comment.',
       surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'],
       placementBindings: ['detailsPanel'],
@@ -363,9 +363,9 @@ export const BITBUCKET_ACCOUNT_ACTIONS = {
         confirmLabel: { key: 'plugins.bitbucket.ui.mutations.reviewReply.publish', fallback: 'Post reply' },
         inputFields: [
           ...bitbucketEntryReviewFields,
-          { path: 'publicationPlan.headRevision', title: 'Reviewed head' },
-          { path: 'publicationPlan.entries.[].body', title: 'Comments' },
-          { path: 'parentCommentId', title: 'Parent comment' },
+          { path: 'publicationPlan.headRevision', title: { key: 'bundledPlugins.shared.reviewedHead', fallback: 'Reviewed head' } },
+          { path: 'publicationPlan.entries.[].body', title: { key: 'bundledPlugins.shared.comments', fallback: 'Comments' } },
+          { path: 'parentCommentId', title: { key: 'bundledPlugins.shared.parentComment', fallback: 'Parent comment' } },
         ],
       },
       inputSchema: BitbucketReviewCommentReplyInputV1Schema.jsonSchema,

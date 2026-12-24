@@ -267,30 +267,30 @@ export const AZURE_DEVOPS_PLUGIN = definePlugin({
   actions: {
     ...AZURE_DEVOPS_ACCOUNT_ACTIONS,
     [AZURE_DEVOPS_EVENT_ACTION_IDS.setup]: {
-      title: 'Set up Azure DevOps pull request events',
+      title: { key: 'plugins.scmAzureDevops.text.setUpAzureDevopsPullRequestEvents', fallback: 'Set up Azure DevOps pull request events' },
       description: 'Checks one repository using the selected Azure DevOps account.',
       surfaces: ['plugin', 'ui', 'agent', 'mcp', 'cli'],
       dangerLevel: 'safe',
       inputSchema: AzureDevOpsEventSetupInputSchema.jsonSchema,
       inputHints: { fields: [{
-        path: 'credentialRef', title: 'Azure DevOps account', widget: 'select', required: true,
+        path: 'credentialRef', title: { key: 'plugins.scmAzureDevops.text.azureDevopsAccount', fallback: 'Azure DevOps account' }, widget: 'select', required: true,
         connectedAccountOptions: true, requireExplicitSelection: true,
       }, {
-        path: 'baseUrl', title: 'Organization or collection URL', widget: 'text', required: true,
-        description: 'Enter the URL in the selected Azure DevOps account.',
+        path: 'baseUrl', title: { key: 'plugins.scmAzureDevops.text.organizationOrCollectionUrl', fallback: 'Organization or collection URL' }, widget: 'text', required: true,
+        description: { key: 'plugins.scmAzureDevops.text.enterTheUrlInTheSelectedAzure', fallback: 'Enter the URL in the selected Azure DevOps account.' },
       }, {
-        path: 'project', title: 'Project ID', widget: 'text', required: true,
+        path: 'project', title: { key: 'bundledPlugins.shared.projectId', fallback: 'Project ID' }, widget: 'text', required: true,
       }, {
-        path: 'repository', title: 'Repository ID', widget: 'text', required: true,
+        path: 'repository', title: { key: 'plugins.scmAzureDevops.text.repositoryId', fallback: 'Repository ID' }, widget: 'text', required: true,
       }, {
-        path: 'changes', title: 'Pull request changes', widget: 'select', required: true,
-        description: 'Use the returned URL for the matching Azure DevOps Service Hooks and send all resource details.',
+        path: 'changes', title: { key: 'plugins.scmAzureDevops.text.pullRequestChanges', fallback: 'Pull request changes' }, widget: 'select', required: true,
+        description: { key: 'plugins.scmAzureDevops.text.useTheReturnedUrlForTheMatching', fallback: 'Use the returned URL for the matching Azure DevOps Service Hooks and send all resource details.' },
         options: [{
-          value: 'sourceBranch', label: 'Opened or source branch updated',
-          description: 'Set up Pull request created and Pull request updated hooks. Filter updates to source branch pushes.',
+          value: 'sourceBranch', label: { key: 'plugins.scmAzureDevops.text.openedOrSourceBranchUpdated', fallback: 'Opened or source branch updated' },
+          description: { key: 'plugins.scmAzureDevops.text.setUpPullRequestCreatedAndPull', fallback: 'Set up Pull request created and Pull request updated hooks. Filter updates to source branch pushes.' },
         }, {
-          value: 'status', label: 'Reopened',
-          description: 'Set up a Pull request updated hook filtered to status changes.',
+          value: 'status', label: { key: 'plugins.scmAzureDevops.text.reopened', fallback: 'Reopened' },
+          description: { key: 'plugins.scmAzureDevops.text.setUpAPullRequestUpdatedHook', fallback: 'Set up a Pull request updated hook filtered to status changes.' },
         }],
       }] },
       resultSchema: createPluginEventAutomationSetupResultV1JsonSchema(
@@ -324,14 +324,14 @@ export const AZURE_DEVOPS_PLUGIN = definePlugin({
       dangerLevel: sources.operations.prepareReviewWorkspace.declaration.dangerLevel,
       operation: TRIAGE_REVIEW_WORKSPACE_OPERATION_V1,
       confirmation: {
-        title: 'Prepare Azure DevOps review workspace',
+        title: { key: 'plugins.scmAzureDevops.text.prepareAzureDevopsReviewWorkspace', fallback: 'Prepare Azure DevOps review workspace' },
         confirmLabel: 'Prepare workspace',
         inputFields: [
-          { path: 'lastKnownLocator.routingToken', title: 'Repository' },
-          { path: 'instance.locator.displayLabel', title: 'Source' },
-          { path: 'entryRef.entryId', title: 'Item' },
-          { path: 'observed.headSha', title: 'Reviewed head' },
-          { path: 'workspace.rootPath', title: 'Workspace path' },
+          { path: 'lastKnownLocator.routingToken', title: { key: 'bundledPlugins.shared.repository', fallback: 'Repository' } },
+          { path: 'instance.locator.displayLabel', title: { key: 'bundledPlugins.shared.source', fallback: 'Source' } },
+          { path: 'entryRef.entryId', title: { key: 'bundledPlugins.shared.item', fallback: 'Item' } },
+          { path: 'observed.headSha', title: { key: 'bundledPlugins.shared.reviewedHead', fallback: 'Reviewed head' } },
+          { path: 'workspace.rootPath', title: { key: 'bundledPlugins.shared.workspacePath', fallback: 'Workspace path' } },
         ],
       },
       // The person's own press is the consent for the checkout they asked for;
@@ -340,7 +340,7 @@ export const AZURE_DEVOPS_PLUGIN = definePlugin({
       inputSchema: TriageSourceConnectedAccountInputsV1.prepareReviewWorkspace.jsonSchema,
       // The person's own bound account is the one field; a draft that already names it settles without a form,
       // and placement and the observed PR facts come from their host owners.
-      inputHints: { fields: [{ path: 'instance.binding.account', title: 'Azure DevOps account', widget: 'select',
+      inputHints: { fields: [{ path: 'instance.binding.account', title: { key: 'plugins.scmAzureDevops.text.azureDevopsAccount', fallback: 'Azure DevOps account' }, widget: 'select',
         required: true, connectedAccountOptions: true }] },
       resultSchema: sources.operations.prepareReviewWorkspace.declaration.resultSchema.jsonSchema,
       hostAccess: READ_HOST_ACCESS,
@@ -364,8 +364,8 @@ export const AZURE_DEVOPS_PLUGIN = definePlugin({
     [AZURE_DEVOPS_PULL_REQUEST_EVENT_ID]: {
       declaration: {
         kind: 'event',
-        title: 'Azure DevOps pull request lifecycle changed',
-        description: 'A pull request was opened, reopened, or received a source branch push.',
+        title: { key: 'plugins.scmAzureDevops.text.azureDevopsPullRequestLifecycleChanged', fallback: 'Azure DevOps pull request lifecycle changed' },
+        description: { key: 'plugins.scmAzureDevops.text.aPullRequestWasOpenedReopenedOr', fallback: 'A pull request was opened, reopened, or received a source branch push.' },
         payloadSchema: AzureDevOpsPullRequestEventPayloadSchema.jsonSchema,
         automation: {
           v: 1,
@@ -427,8 +427,8 @@ export const AZURE_DEVOPS_PLUGIN = definePlugin({
             kind: 'manual',
             setup: {
               url: 'https://learn.microsoft.com/en-us/azure/devops/organizations/accounts/use-personal-access-tokens-to-authenticate?view=azure-devops',
-              checklist: ['In the Azure DevOps deployment you will connect, open User settings > Personal access tokens and create a token.', 'Select the organization, expiration, and Code and Work Items permissions needed for the actions you want to use.', 'Copy the token and enter the matching organization or collection URL here.'],
-              createKeyTitle: 'Read Azure DevOps token instructions',
+              checklist: [{ key: 'plugins.scmAzureDevops.text.inTheAzureDevopsDeploymentYouWill', fallback: 'In the Azure DevOps deployment you will connect, open User settings > Personal access tokens and create a token.' }, { key: 'plugins.scmAzureDevops.text.selectTheOrganizationExpirationAndCodeAnd', fallback: 'Select the organization, expiration, and Code and Work Items permissions needed for the actions you want to use.' }, { key: 'plugins.scmAzureDevops.text.copyTheTokenAndEnterTheMatching', fallback: 'Copy the token and enter the matching organization or collection URL here.' }],
+              createKeyTitle: { key: 'plugins.scmAzureDevops.text.readAzureDevopsTokenInstructions', fallback: 'Read Azure DevOps token instructions' },
             },
             credentialOrigin: 'authentication',
             directExport: { contractVersion: CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 },
@@ -456,7 +456,7 @@ export const AZURE_DEVOPS_PLUGIN = definePlugin({
   systemTools: {
     [AZURE_CLI_SYSTEM_TOOL_ID]: {
       title: 'Azure CLI',
-      description: 'Azure command line client used for authenticated Azure DevOps operations.',
+      description: { key: 'plugins.scmAzureDevops.text.azureCommandLineClientUsedForAuthenticated', fallback: 'Azure command line client used for authenticated Azure DevOps operations.' },
       executableNames: ['az'],
     },
   },

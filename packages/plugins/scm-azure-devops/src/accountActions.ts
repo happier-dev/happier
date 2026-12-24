@@ -23,14 +23,14 @@ export const INSTANCE_ACCOUNT_BINDINGS = [{
 const ACCOUNT_EXECUTION = { target: 'account', account: { artifactId: 'azure-devops-account-runtime', exportName: 'activate' } } as const;
 
 const azureEntryReviewFields = [
-  { path: 'routingToken', title: 'Repository' },
-  { path: 'instance.locator.displayLabel', title: 'Source' },
-  { path: 'localRef.entryId', title: 'Item' },
+  { path: 'routingToken', title: { key: 'bundledPlugins.shared.repository', fallback: 'Repository' } },
+  { path: 'instance.locator.displayLabel', title: { key: 'bundledPlugins.shared.source', fallback: 'Source' } },
+  { path: 'localRef.entryId', title: { key: 'bundledPlugins.shared.item', fallback: 'Item' } },
 ] as const;
 
 export const AZURE_DEVOPS_ACCOUNT_ACTIONS = {
     [AZURE_DEVOPS_TRIAGE_ACTION_IDS.listInstances]: {
-      title: 'Discover Azure DevOps organizations',
+      title: { key: 'plugins.scmAzureDevops.text.discoverAzureDevopsOrganizations', fallback: 'Discover Azure DevOps organizations' },
       description: 'Lists the Azure DevOps deployments each connected account can reach.',
       surfaces: sources.operations.listInstances.declaration.surfaces,
       placementBindings: [],
@@ -54,7 +54,7 @@ export const AZURE_DEVOPS_ACCOUNT_ACTIONS = {
       execution: ACCOUNT_EXECUTION,
     },
     [AZURE_DEVOPS_TRIAGE_ACTION_IDS.get]: {
-      title: 'Read an Azure DevOps pull request',
+      title: { key: 'plugins.scmAzureDevops.text.readAnAzureDevopsPullRequest', fallback: 'Read an Azure DevOps pull request' },
       description: 'Reads one pull request authoritatively through its configured deployment.',
       surfaces: sources.operations.get.declaration.surfaces,
       placementBindings: [],
@@ -69,7 +69,7 @@ export const AZURE_DEVOPS_ACCOUNT_ACTIONS = {
     [AZURE_DEVOPS_TRIAGE_ACTION_IDS.resolveResource]: {
       readOnly: true,
       returnsContent: 'none',
-      title: 'Resolve an Azure DevOps pull request link',
+      title: { key: 'plugins.scmAzureDevops.text.resolveAnAzureDevopsPullRequestLink', fallback: 'Resolve an Azure DevOps pull request link' },
       description: 'Resolves an Azure DevOps pull request URL through its configured deployment.',
       surfaces: sources.operations.resolveResource.declaration.surfaces,
       placementBindings: [],
@@ -82,7 +82,7 @@ export const AZURE_DEVOPS_ACCOUNT_ACTIONS = {
       execution: ACCOUNT_EXECUTION,
     },
     [AZURE_DEVOPS_TRIAGE_DETAIL_ACTION_IDS.readIterations]: {
-      title: 'Read the Azure DevOps iterations of a pull request',
+      title: { key: 'plugins.scmAzureDevops.text.readTheAzureDevopsIterationsOfA', fallback: 'Read the Azure DevOps iterations of a pull request' },
       description: 'Reads the pull request\u2019s iteration list once, and names the real'
         + ' current iteration the Files and Activity tabs both compare against.',
       surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'],
@@ -95,7 +95,7 @@ export const AZURE_DEVOPS_ACCOUNT_ACTIONS = {
       execution: ACCOUNT_EXECUTION,
     },
     [AZURE_DEVOPS_TRIAGE_DETAIL_ACTION_IDS.listCommits]: {
-      title: 'Read an Azure DevOps commit page',
+      title: { key: 'plugins.scmAzureDevops.text.readAnAzureDevopsCommitPage', fallback: 'Read an Azure DevOps commit page' },
       description: 'Reads one bounded page of the commits of one pull request, positioned only'
         + ' by the continuation token Azure DevOps issued.',
       surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'],
@@ -108,7 +108,7 @@ export const AZURE_DEVOPS_ACCOUNT_ACTIONS = {
       execution: ACCOUNT_EXECUTION,
     },
     [AZURE_DEVOPS_TRIAGE_DETAIL_ACTION_IDS.listIterationChanges]: {
-      title: 'Read an Azure DevOps iteration change page',
+      title: { key: 'plugins.scmAzureDevops.text.readAnAzureDevopsIterationChangePage', fallback: 'Read an Azure DevOps iteration change page' },
       description: 'Reads one bounded page of the files one pull-request iteration changes,'
         + ' advancing only through the skip and top Azure DevOps issued.',
       surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'],
@@ -121,7 +121,7 @@ export const AZURE_DEVOPS_ACCOUNT_ACTIONS = {
       execution: ACCOUNT_EXECUTION,
     },
     [AZURE_DEVOPS_TRIAGE_DETAIL_ACTION_IDS.readPolicies]: {
-      title: 'Read the Azure DevOps policies of a pull request',
+      title: { key: 'plugins.scmAzureDevops.text.readTheAzureDevopsPoliciesOfA', fallback: 'Read the Azure DevOps policies of a pull request' },
       description: 'Reads the statuses and policy evaluations of one pull request, with'
         + ' enforcement taken only from a returned evaluation.',
       surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'],
@@ -134,7 +134,7 @@ export const AZURE_DEVOPS_ACCOUNT_ACTIONS = {
       execution: ACCOUNT_EXECUTION,
     },
     [AZURE_DEVOPS_TRIAGE_DETAIL_ACTION_IDS.readThreads]: {
-      title: 'Read the Azure DevOps threads of a pull request',
+      title: { key: 'plugins.scmAzureDevops.text.readTheAzureDevopsThreadsOfA', fallback: 'Read the Azure DevOps threads of a pull request' },
       description: 'Reads every review thread of one pull request in the one response the'
         + ' documented endpoint returns.',
       surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'],
@@ -147,7 +147,7 @@ export const AZURE_DEVOPS_ACCOUNT_ACTIONS = {
       execution: ACCOUNT_EXECUTION,
     },
     [AZURE_DEVOPS_TRIAGE_MUTATION_ACTION_IDS.complete]: {
-      title: 'Complete an Azure DevOps pull request',
+      title: { key: 'plugins.scmAzureDevops.text.completeAnAzureDevopsPullRequest', fallback: 'Complete an Azure DevOps pull request' },
       description: 'Completes one active pull request with the branch decision the user chose,'
         + ' only while its merge source is still the commit they saw, and reports the polled'
         + ' terminal state rather than the accepted request.',
@@ -166,12 +166,12 @@ export const AZURE_DEVOPS_ACCOUNT_ACTIONS = {
         confirmLabel: { key: 'plugins.azureDevops.actions.complete.confirm.label', fallback: 'Complete' },
         inputFields: [
           ...azureEntryReviewFields,
-          { path: 'observedSourceCommitId', title: 'Reviewed source commit' },
-          { path: 'deleteSourceBranch', title: 'Delete source branch' },
+          { path: 'observedSourceCommitId', title: { key: 'plugins.scmAzureDevops.text.reviewedSourceCommit', fallback: 'Reviewed source commit' } },
+          { path: 'deleteSourceBranch', title: { key: 'plugins.scmAzureDevops.text.deleteSourceBranch', fallback: 'Delete source branch' } },
         ],
       },
       inputHints: triageEntryActionInputHintsV1('routingToken', {
-        path: 'observedSourceCommitId', title: 'Reviewed source commit', widget: 'text', required: true,
+        path: 'observedSourceCommitId', title: { key: 'plugins.scmAzureDevops.text.reviewedSourceCommit', fallback: 'Reviewed source commit' }, widget: 'text', required: true,
         description: triageReviewedHeadInputDescriptionV1,
       }),
       inputSchema: AzureCompleteInputV1Schema.jsonSchema,
@@ -182,7 +182,7 @@ export const AZURE_DEVOPS_ACCOUNT_ACTIONS = {
       execution: ACCOUNT_EXECUTION,
     },
     [AZURE_DEVOPS_TRIAGE_MUTATION_ACTION_IDS.abandon]: {
-      title: 'Abandon an Azure DevOps pull request',
+      title: { key: 'plugins.scmAzureDevops.text.abandonAnAzureDevopsPullRequest', fallback: 'Abandon an Azure DevOps pull request' },
       description: 'Abandons one active pull request. Azure can reactivate an abandoned pull'
         + ' request later.',
       surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'],
@@ -210,7 +210,7 @@ export const AZURE_DEVOPS_ACCOUNT_ACTIONS = {
       execution: ACCOUNT_EXECUTION,
     },
     [AZURE_DEVOPS_TRIAGE_MUTATION_ACTION_IDS.reactivate]: {
-      title: 'Reactivate an Azure DevOps pull request',
+      title: { key: 'plugins.scmAzureDevops.text.reactivateAnAzureDevopsPullRequest', fallback: 'Reactivate an Azure DevOps pull request' },
       description: 'Reactivates one abandoned pull request, which is Azure’s reopen. A'
         + ' completed pull request is refused rather than reactivated.',
       surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'],
@@ -238,7 +238,7 @@ export const AZURE_DEVOPS_ACCOUNT_ACTIONS = {
       execution: ACCOUNT_EXECUTION,
     },
     [AZURE_DEVOPS_TRIAGE_MUTATION_ACTION_IDS.requestReview]: {
-      title: 'Request review on an Azure DevOps pull request',
+      title: { key: 'plugins.scmAzureDevops.text.requestReviewOnAnAzureDevopsPull', fallback: 'Request review on an Azure DevOps pull request' },
       description: 'Adds the selected identities as reviewers of one active pull request through'
         + ' one additive request, leaving every existing reviewer and vote untouched.',
       surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'],
@@ -254,8 +254,8 @@ export const AZURE_DEVOPS_ACCOUNT_ACTIONS = {
         confirmLabel: { key: 'plugins.azureDevops.actions.requestReview.confirm.label', fallback: 'Request review' },
         inputFields: [
           ...azureEntryReviewFields,
-          { path: 'observedSourceCommitId', title: 'Reviewed source commit' },
-          { path: 'reviewerIds', title: 'Reviewers' },
+          { path: 'observedSourceCommitId', title: { key: 'plugins.scmAzureDevops.text.reviewedSourceCommit', fallback: 'Reviewed source commit' } },
+          { path: 'reviewerIds', title: { key: 'bundledPlugins.shared.reviewers', fallback: 'Reviewers' } },
         ],
       },
       inputSchema: AzureRequestReviewInputV1Schema.jsonSchema,
@@ -266,7 +266,7 @@ export const AZURE_DEVOPS_ACCOUNT_ACTIONS = {
       execution: ACCOUNT_EXECUTION,
     },
     [AZURE_DEVOPS_TRIAGE_MUTATION_ACTION_IDS.threadStatus]: {
-      title: 'Set the status of an Azure DevOps review thread',
+      title: { key: 'plugins.scmAzureDevops.text.setTheStatusOfAnAzureDevops', fallback: 'Set the status of an Azure DevOps review thread' },
       description: 'Sets one review thread’s status and confirms it from the thread itself.'
         + ' The conversation in the thread is never rewritten.',
       surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'],
@@ -283,12 +283,12 @@ export const AZURE_DEVOPS_ACCOUNT_ACTIONS = {
         confirmLabel: { key: 'plugins.azureDevops.actions.threadStatus.confirm.label', fallback: 'Set status' },
         inputFields: [
           ...azureEntryReviewFields,
-          { path: 'threadId', title: 'Thread' },
-          { path: 'status', title: 'Status' },
+          { path: 'threadId', title: { key: 'bundledPlugins.shared.thread', fallback: 'Thread' } },
+          { path: 'status', title: { key: 'bundledPlugins.shared.status', fallback: 'Status' } },
         ],
       },
       inputHints: triageEntryActionInputHintsV1('routingToken', {
-        path: 'threadId', title: 'Review thread', widget: 'text', required: true,
+        path: 'threadId', title: { key: 'plugins.scmAzureDevops.text.reviewThread', fallback: 'Review thread' }, widget: 'text', required: true,
         description: 'Read happier.scm.forge.azure-devops/actions/' + AZURE_DEVOPS_TRIAGE_DETAIL_ACTION_IDS.readThreads + ' and copy the thread id as text.',
       }),
       inputSchema: AzureThreadStatusInputV1Schema.jsonSchema,
@@ -299,7 +299,7 @@ export const AZURE_DEVOPS_ACCOUNT_ACTIONS = {
       execution: ACCOUNT_EXECUTION,
     },
     [AZURE_DEVOPS_TRIAGE_MUTATION_ACTION_IDS.submitReview]: {
-      title: 'Submit an Azure DevOps pull request review',
+      title: { key: 'plugins.scmAzureDevops.text.submitAnAzureDevopsPullRequestReview', fallback: 'Submit an Azure DevOps pull request review' },
       description: 'Publishes the selected canonical review comments in order and submits the'
         + ' viewer verdict last, only while the exact base and head remain current.',
       surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'],
@@ -311,14 +311,14 @@ export const AZURE_DEVOPS_ACCOUNT_ACTIONS = {
         confirmLabel: { key: 'plugins.azureDevops.actions.submitReview.confirm.label', fallback: 'Submit review' },
         inputFields: [
           ...azureEntryReviewFields,
-          { path: 'publicationPlan.headRevision', title: 'Reviewed head' },
-          { path: 'publicationPlan.entries.[].body', title: 'Comments' },
+          { path: 'publicationPlan.headRevision', title: { key: 'bundledPlugins.shared.reviewedHead', fallback: 'Reviewed head' } },
+          { path: 'publicationPlan.entries.[].body', title: { key: 'bundledPlugins.shared.comments', fallback: 'Comments' } },
           triageReviewPublicationVerdictConfirmationFieldV1,
-          { path: 'publicationPlan.verdict.body', title: 'Review summary' },
+          { path: 'publicationPlan.verdict.body', title: { key: 'bundledPlugins.shared.reviewSummary', fallback: 'Review summary' } },
         ],
       },
       inputHints: triageEntryActionInputHintsV1('routingToken', {
-        path: 'publicationPlan', title: 'Review publication plan', widget: 'json', required: true,
+        path: 'publicationPlan', title: { key: 'bundledPlugins.shared.reviewPublicationPlan', fallback: 'Review publication plan' }, widget: 'json', required: true,
         description: triageReviewPublicationPlanInputDescriptionV1,
       }),
       inputSchema: AzureSubmitReviewInputV1Schema.jsonSchema,
@@ -329,7 +329,7 @@ export const AZURE_DEVOPS_ACCOUNT_ACTIONS = {
       execution: ACCOUNT_EXECUTION,
     },
     [AZURE_DEVOPS_TRIAGE_MUTATION_ACTION_IDS.threadCommentCreate]: {
-      title: 'Publish an Azure DevOps pull request review comment',
+      title: { key: 'plugins.scmAzureDevops.text.publishAnAzureDevopsPullRequestReview', fallback: 'Publish an Azure DevOps pull request review comment' },
       description: 'Publishes one canonical Happier proposal as a new review thread at its exact'
         + ' preflighted Azure DevOps anchor.',
       surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'],
@@ -341,8 +341,8 @@ export const AZURE_DEVOPS_ACCOUNT_ACTIONS = {
         confirmLabel: { key: 'plugins.azureDevops.actions.threadCommentCreate.confirm.label', fallback: 'Publish comment' },
         inputFields: [
           ...azureEntryReviewFields,
-          { path: 'publicationPlan.headRevision', title: 'Reviewed head' },
-          { path: 'publicationPlan.entries.[].body', title: 'Comments' },
+          { path: 'publicationPlan.headRevision', title: { key: 'bundledPlugins.shared.reviewedHead', fallback: 'Reviewed head' } },
+          { path: 'publicationPlan.entries.[].body', title: { key: 'bundledPlugins.shared.comments', fallback: 'Comments' } },
         ],
       },
       inputSchema: AzureThreadCommentCreateInputV1Schema.jsonSchema,
@@ -353,7 +353,7 @@ export const AZURE_DEVOPS_ACCOUNT_ACTIONS = {
       execution: ACCOUNT_EXECUTION,
     },
     [AZURE_DEVOPS_TRIAGE_MUTATION_ACTION_IDS.threadReply]: {
-      title: 'Reply to an Azure DevOps pull request review thread',
+      title: { key: 'plugins.scmAzureDevops.text.replyToAnAzureDevopsPullRequest', fallback: 'Reply to an Azure DevOps pull request review thread' },
       description: 'Publishes one canonical Happier proposal as a reply to the exact Azure DevOps'
         + ' thread and parent comment selected by the reader.',
       surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'],
@@ -365,10 +365,10 @@ export const AZURE_DEVOPS_ACCOUNT_ACTIONS = {
         confirmLabel: { key: 'plugins.azureDevops.actions.threadReply.confirm.label', fallback: 'Post reply' },
         inputFields: [
           ...azureEntryReviewFields,
-          { path: 'publicationPlan.headRevision', title: 'Reviewed head' },
-          { path: 'publicationPlan.entries.[].body', title: 'Comments' },
-          { path: 'threadId', title: 'Thread' },
-          { path: 'parentCommentId', title: 'Parent comment' },
+          { path: 'publicationPlan.headRevision', title: { key: 'bundledPlugins.shared.reviewedHead', fallback: 'Reviewed head' } },
+          { path: 'publicationPlan.entries.[].body', title: { key: 'bundledPlugins.shared.comments', fallback: 'Comments' } },
+          { path: 'threadId', title: { key: 'bundledPlugins.shared.thread', fallback: 'Thread' } },
+          { path: 'parentCommentId', title: { key: 'bundledPlugins.shared.parentComment', fallback: 'Parent comment' } },
         ],
       },
       inputSchema: AzureThreadReplyInputV1Schema.jsonSchema,

@@ -205,7 +205,7 @@ export const BITBUCKET_PLUGIN = definePlugin({
   },
   actions: {
     [BITBUCKET_EVENT_ACTION_IDS.setup]: {
-      title: 'Set up Bitbucket repository Event source',
+      title: { key: 'plugins.scmBitbucket.text.setUpBitbucketRepositoryEventSource', fallback: 'Set up Bitbucket repository Event source' },
       description: 'Resolves a repository through the exact selected Connected Account. Configure its Created, Pushed, Merged and Declined webhook events with the generated secret.',
       surfaces: ['plugin', 'ui', 'agent', 'mcp', 'cli'], dangerLevel: 'safe',
       inputSchema: BitbucketEventSetupInputSchema.jsonSchema,
@@ -235,14 +235,14 @@ export const BITBUCKET_PLUGIN = definePlugin({
       dangerLevel: sources.operations.prepareReviewWorkspace.declaration.dangerLevel,
       operation: TRIAGE_REVIEW_WORKSPACE_OPERATION_V1,
       confirmation: {
-        title: 'Prepare Bitbucket review workspace',
+        title: { key: 'plugins.scmBitbucket.text.prepareBitbucketReviewWorkspace', fallback: 'Prepare Bitbucket review workspace' },
         confirmLabel: 'Prepare workspace',
         inputFields: [
-          { path: 'lastKnownLocator.routingToken', title: 'Repository' },
-          { path: 'instance.locator.displayLabel', title: 'Source' },
-          { path: 'entryRef.entryId', title: 'Item' },
-          { path: 'observed.headSha', title: 'Reviewed head' },
-          { path: 'workspace.rootPath', title: 'Workspace path' },
+          { path: 'lastKnownLocator.routingToken', title: { key: 'bundledPlugins.shared.repository', fallback: 'Repository' } },
+          { path: 'instance.locator.displayLabel', title: { key: 'bundledPlugins.shared.source', fallback: 'Source' } },
+          { path: 'entryRef.entryId', title: { key: 'bundledPlugins.shared.item', fallback: 'Item' } },
+          { path: 'observed.headSha', title: { key: 'bundledPlugins.shared.reviewedHead', fallback: 'Reviewed head' } },
+          { path: 'workspace.rootPath', title: { key: 'bundledPlugins.shared.workspacePath', fallback: 'Workspace path' } },
         ],
       },
       // The person's own press is the consent for the checkout they asked for;
@@ -251,7 +251,7 @@ export const BITBUCKET_PLUGIN = definePlugin({
       inputSchema: TriageSourceConnectedAccountInputsV1.prepareReviewWorkspace.jsonSchema,
       // The person's own bound account is the one field; a draft that already names it settles without a form,
       // and placement and the observed PR facts come from their host owners.
-      inputHints: { fields: [{ path: 'instance.binding.account', title: 'Bitbucket account', widget: 'select',
+      inputHints: { fields: [{ path: 'instance.binding.account', title: { key: 'plugins.scmBitbucket.text.bitbucketAccount', fallback: 'Bitbucket account' }, widget: 'select',
         required: true, connectedAccountOptions: true }] },
       resultSchema: sources.operations.prepareReviewWorkspace.declaration.resultSchema.jsonSchema,
       hostAccess: READ_HOST_ACCESS,
@@ -295,9 +295,9 @@ export const BITBUCKET_PLUGIN = definePlugin({
   connectedAccountDescriptors: {
     [BITBUCKET_CONNECTED_ACCOUNT_SERVICE_ID]: {
       declaration: {
-        title: 'Bitbucket account',
+        title: { key: 'plugins.scmBitbucket.text.bitbucketAccount', fallback: 'Bitbucket account' },
         ui: { shortName: 'Bitbucket' },
-        description: 'Bitbucket account used for repository and pull-request operations.',
+        description: { key: 'plugins.scmBitbucket.text.bitbucketAccountUsedForRepositoryAndPull', fallback: 'Bitbucket account used for repository and pull-request operations.' },
         authentication: {
           account: { artifactId: 'bitbucket-account-runtime', exportName: 'activate' },
           defaultModeId: 'manual',
@@ -306,8 +306,8 @@ export const BITBUCKET_PLUGIN = definePlugin({
             kind: 'manual',
             setup: {
               url: 'https://id.atlassian.com/manage-profile/security/api-tokens',
-              checklist: ['Create an API token with scopes in your [Atlassian account] and select Bitbucket as the app.', 'Grant the repository, pull request, and issue permissions needed for the actions you want to use.', 'Copy the token and enter the email address of the Atlassian account that created it.'],
-              createKeyTitle: 'Open Atlassian API tokens',
+              checklist: [{ key: 'plugins.scmBitbucket.text.createAnApiTokenWithScopesIn', fallback: 'Create an API token with scopes in your [Atlassian account] and select Bitbucket as the app.' }, { key: 'plugins.scmBitbucket.text.grantTheRepositoryPullRequestAndIssue', fallback: 'Grant the repository, pull request, and issue permissions needed for the actions you want to use.' }, { key: 'bundledPlugins.shared.copyTheTokenAndEnterTheEmail', fallback: 'Copy the token and enter the email address of the Atlassian account that created it.' }],
+              createKeyTitle: { key: 'bundledPlugins.shared.openAtlassianApiTokens', fallback: 'Open Atlassian API tokens' },
             },
             credentialOrigin: 'authentication',
             directExport: { contractVersion: CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 },
@@ -319,19 +319,19 @@ export const BITBUCKET_PLUGIN = definePlugin({
                 // identity substitute, and inviting one here is how a reader ends up with a 401 on
                 // every call (sources/SCM.md §5.1).
                 id: 'identity',
-                title: 'Atlassian account email',
-                description: 'The email address of the Atlassian account this API token belongs to.',
+                title: { key: 'bundledPlugins.shared.atlassianAccountEmail', fallback: 'Atlassian account email' },
+                description: { key: 'plugins.scmBitbucket.text.theEmailAddressOfTheAtlassianAccount', fallback: 'The email address of the Atlassian account this API token belongs to.' },
                 schema: { type: 'string', minLength: 1 },
                 secret: false,
               },
               {
                 id: 'token',
-                title: 'API token',
+                title: { key: 'bundledPlugins.shared.apiToken', fallback: 'API token' },
                 // App passwords were disabled on 2026-06-09 and no longer work, so there is
                 // nothing to fall back to and nothing to name but an API token.
-                description: 'A Bitbucket API token with read:user:bitbucket, read:workspace:bitbucket, '
+                description: { key: 'plugins.scmBitbucket.text.aBitbucketApiTokenWithReadUser', fallback: 'A Bitbucket API token with read:user:bitbucket, read:workspace:bitbucket, '
                   + 'read:repository:bitbucket, read:pullrequest:bitbucket, and write:pullrequest:bitbucket '
-                  + 'scopes. Add write:repository:bitbucket when Sessions will push changes.',
+                  + 'scopes. Add write:repository:bitbucket when Sessions will push changes.' },
                 schema: { type: 'string', minLength: 1 },
                 secret: true,
               },

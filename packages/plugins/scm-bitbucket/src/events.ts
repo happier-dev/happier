@@ -24,8 +24,8 @@ const BitbucketLifecyclePayloadSchema = defineProtocolObject({ repository: Bitbu
   reviewTarget: TriagePullRequestReviewTargetV1Schema,
 }, { policy: 'closed' });
 export const BITBUCKET_EVENT_CATALOG = [{ localId: BITBUCKET_EVENT_LOCAL_ID,
-  title: 'Bitbucket pull request lifecycle',
-  description: 'A pull request opened, received commits, merged or was declined. Bitbucket Cloud cannot reopen declined pull requests.',
+  title: { key: 'plugins.scmBitbucket.text.bitbucketPullRequestLifecycle', fallback: 'Bitbucket pull request lifecycle' },
+  description: { key: 'plugins.scmBitbucket.text.aPullRequestOpenedReceivedCommitsMerged', fallback: 'A pull request opened, received commits, merged or was declined. Bitbucket Cloud cannot reopen declined pull requests.' },
   payloadSchema: BitbucketLifecyclePayloadSchema.jsonSchema,
 }] as const;
 
