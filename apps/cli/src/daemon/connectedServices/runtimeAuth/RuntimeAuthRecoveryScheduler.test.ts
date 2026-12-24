@@ -1109,13 +1109,13 @@ describe('RuntimeAuthRecoveryScheduler', () => {
 
     expect(scheduler.read('sess_1')).toMatchObject({
       status: 'cancelled',
-      terminalReason: 'recovery_action_required',
+      terminalReason: 'connected_service_credential_reconnect_required',
     });
     expect(diagnostics).toEqual(expect.arrayContaining([
       expect.objectContaining({
         event: 'runtime_auth_recovery_terminal',
         sessionId: 'sess_1',
-        reason: 'recovery_action_required',
+        reason: 'connected_service_credential_reconnect_required',
       }),
     ]));
   });
@@ -3114,6 +3114,10 @@ describe('RuntimeAuthRecoveryScheduler', () => {
     expect(scheduler.read('session-terminal-new-attempt')).toMatchObject({
       status: 'cancelled',
       attemptId: first.attemptId,
+      // The transcript asks for the sign-in of this account instead of only saying that it stopped.
+      pendingVisibleEvents: expect.arrayContaining([expect.objectContaining({ transition: 'terminal',
+        transcriptEvent: expect.objectContaining({ profileId: 'primary', diagnostic: expect.objectContaining({
+          code: 'connected_service_credential_reconnect_required', profileId: 'primary' }) }) })]),
     });
 
     await scheduler.beginClassifiedFailure({

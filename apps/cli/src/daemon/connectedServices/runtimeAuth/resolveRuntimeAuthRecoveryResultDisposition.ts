@@ -1,3 +1,4 @@
+import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
 import { isTerminalProviderOutcomeProof } from '../recovery/providerOutcomeProof';
 import { MultiProviderPoolRecoveryV1Schema, type MultiProviderPoolRecoveryV1 } from '@happier-dev/protocol/connect/multiProviderPoolV1';
 import {
@@ -190,6 +191,9 @@ export function resolveRuntimeAuthRecoveryResultDisposition(input: Readonly<{
     if (isTerminalProviderOutcomeProof(proof)) return { kind: 'terminal', reason: proof };
     if (isLocallyCompleteWithoutProof(input.result)) return { kind: 'local_completion', targetChanged: outer?.status === 'switch_attempted' };
     const status = readString(switchResult.status);
+    if (status === 'recovery_action_required' && isRecord(switchResult.action) && switchResult.action.kind === 'reconnect_profile') {
+        return { kind: 'terminal', reason: CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired };
+    }
     if (
         status === 'auto_switch_disabled'
         || status === 'switch_reason_disabled'
