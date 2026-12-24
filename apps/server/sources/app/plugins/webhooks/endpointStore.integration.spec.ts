@@ -28,6 +28,7 @@ import { createPluginWebhookEndpointActionsV1 } from "./endpointActions";
 import { createInitialPluginWebhookCredentialV1 } from "./credentialStore";
 import { ingestPluginWebhookV1, preparePluginWebhookSignatureVerifierV1 } from "./ingest";
 import { createHmac } from "node:crypto";
+import { readProviderInstallationBindingIdV1 } from "./routingKind";
 import { authorizeSharedInstallationV1, issueSharedInstallationAuthorizationV1 } from "./sharedInstallationAuthorization";
 
 const ACCOUNT_ID = "account-webhook-endpoint";
@@ -292,6 +293,42 @@ describe("plugin webhook endpoint lifecycle store", () => {
         // The same place approved once more, without the provider ever reporting a removal.
         await expect(approve("456", await authorizeFixtureInstallation(route.id, "456"), "ensure-approved-installation-0003"))
             .resolves.toMatchObject({ readiness: expect.any(String) });
+    });
+
+    it.each([
+        ["Slack", "slack_events_hmac_v1", { kind: "slackSharedInstallationV1", teamId: "T1", appId: "A1" }],
+        ["Discord", "discord_gateway_v1", { kind: "discordSharedInstallationV1", applicationId: "1",
+            scope: { kind: "directMessage", userId: "2" } }],
+    ] as const)("lets a person approve %s again after an attempt they left halfway, and nobody else", async (_name, verifierKind, binding) => {
+        await seedAccount();
+        const otherAccountId = "account-webhook-endpoint-other";
+        await db.account.create({ data: { id: otherAccountId, publicKey: null, encryptionMode: "plain" } });
+        const contribution = { ...SHARED_CONTRIBUTION, verifierKind };
+        const route = await seedSharedInstallationRoute();
+        await db.pluginWebhookRoute.update({ where: { id: route.id },
+            data: { verifierKind, ...(binding.kind === "discordSharedInstallationV1" ? { currentCredentialId: null } : {}) } });
+        const providerInstallationId = readProviderInstallationBindingIdV1(binding)!;
+        const approve = async (accountId: string, attempt: string, proof?: string) => await ensurePluginWebhookEndpointV1({
+            accountId, contribution, target: TARGET, publicBaseUrl: "https://happier.example",
+            authorizeSharedInstallation: authorizeSharedInstallationV1,
+            input: ensureInput({ sourceInstanceId: `source-${attempt}`, idempotencyKey: `ensure-left-halfway-${attempt}`,
+                setup: { ...binding, installationAuthorizationRef: proof ?? await issueSharedInstallationAuthorizationV1(
+                    { accountId, routeId: route.id, providerInstallationId, installerUserId: binding.kind === "slackSharedInstallationV1" ? "U1" : "2" },
+                    new Date(Date.now() + 60_000)) } }),
+        });
+        const left = await approve(ACCOUNT_ID, "attempt-0001");
+
+        await expect(approve(ACCOUNT_ID, "attempt-0002", "unproved-installation")).rejects.toMatchObject({ code: "installation_conflict" });
+        await expect(approve(otherAccountId, "attempt-0003")).rejects.toMatchObject({ code: "installation_conflict" });
+        await expect(db.pluginWebhookEndpoint.findUniqueOrThrow({ where: { id: left.webhookEndpointId } }))
+            .resolves.toMatchObject({ accountId: ACCOUNT_ID, enabled: true, providerInstallationId });
+
+        const again = await approve(ACCOUNT_ID, "attempt-0004");
+        await expect(db.pluginWebhookEndpoint.findMany({ where: { providerInstallationId }, select: { id: true, accountId: true, enabled: true } }))
+            .resolves.toEqual([{ id: again.webhookEndpointId, accountId: ACCOUNT_ID, enabled: true }]);
+        await expect(db.pluginWebhookEndpoint.findUniqueOrThrow({ where: { id: left.webhookEndpointId } }))
+            .resolves.toMatchObject({ enabled: false, releasedAt: expect.any(Date) });
+        await expect(approve(otherAccountId, "attempt-0005")).rejects.toMatchObject({ code: "installation_conflict" });
     });
 
     it("refuses an unproved shared installation at the persistence owner", async () => {

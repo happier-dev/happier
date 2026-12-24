@@ -473,10 +473,16 @@ export async function ensurePluginWebhookEndpointV1(params: Readonly<{
                     allowedSenderIds: [installation.installerUserId],
                 }).data
                 : undefined);
-            // The proved approval replaces the one this connection was using.
+            // The proved approval replaces the one this connection was using, and
+            // the one this Account left halfway for the same workspace or place.
+            // A GitHub installation covers many repositories, so its first
+            // connection keeps it.
             if (shared) await tx.pluginWebhookEndpoint.updateMany({
                 where: { accountId: params.accountId, pluginId: params.contribution.pluginId,
-                    webhookContributionId: params.contribution.localId, sourceInstanceId: params.input.sourceInstanceId },
+                    webhookContributionId: params.contribution.localId,
+                    OR: [{ sourceInstanceId: params.input.sourceInstanceId },
+                        ...(params.input.setup.kind === "githubSharedInstallationV1" ? []
+                            : [{ providerInstallationId: shared.installationId }])] },
                 data: releasedPluginWebhookInstallationV1(new Date()),
             });
             const conflict = await readEnsureDeterministicConflictV1({ ...params, tx });
