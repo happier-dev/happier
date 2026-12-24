@@ -411,8 +411,10 @@ if (process.argv.includes('--version')) {
         nativeAccountSettings: {}, logDebug: () => {}, logInfo: () => {}, logWarn: () => {},
       });
     };
-    await expect(prepare(noCredential.profile.id, {}))
-      .resolves.toMatchObject({ ok: false, errorCode: 'agent_signed_out' });
+    // Without the secret Pi starts too, because it may have a sign-in of its own; it just doesn't get the secret.
+    const withoutSecret = await prepare(noCredential.profile.id, {});
+    if (!withoutSecret.ok) throw new Error(`Pi refused a profile without a key: ${withoutSecret.errorCode}`);
+    expect(withoutSecret.extraEnvForChild).not.toHaveProperty('DEEPSEEK_API_KEY');
     const ready = await prepare(profile.id, profileEnvironmentVariables);
     if (!ready.ok) throw new Error(`Pi refused the bound profile at readiness: ${ready.errorCode}`);
     const launch = ready.agentCliLaunchSpec;
@@ -819,8 +821,7 @@ process.exit(auth.tokens.access_token === 'fixture-access' ? 0 : 1); } catch { p
     await expect(resolveSpawnChildEnvironment({ ...params, allowNativeAccountCredentials: false,
       processEnv: { ...params.processEnv, ANTHROPIC_API_KEY: 'synthetic-owner-key' },
       connectedServiceAuth: { env: { PI_CODING_AGENT_DIR: guestHome }, targetMaterializedRoot: guestHome,
-        cleanupOnFailure: null, cleanupOnExit: null,
-        connectedServicesBindings: { v: 2, bindingsByServiceId: {} }, qualifiedPurposeBindingSnapshot: null } })).resolves.toMatchObject({ ok: false, errorCode: 'agent_signed_out', agentId: 'pi' });
+        cleanupOnFailure: null, cleanupOnExit: null } })).resolves.toMatchObject({ ok: false, errorCode: 'agent_signed_out', agentId: 'pi' });
   });
 
   it('does not invoke prerequisite acquisition when the Agent CLI is missing', async () => {
