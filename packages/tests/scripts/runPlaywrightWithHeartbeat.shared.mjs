@@ -174,8 +174,7 @@ export async function runHeartbeatWrappedCommand(params) {
   let spawnOptions = {
     ...params.spawnOptions,
     env: { ...(params.spawnOptions.env ?? process.env),
-      HAPPIER_MANAGED_TOOLS_ROOT: resolveTestManagedToolsRoot(params.spawnOptions.env ?? process.env),
-      HAPPIER_TEST_TEMP_ROOTS: process.env.HAPPIER_TEST_TEMP_ROOTS },
+      HAPPIER_MANAGED_TOOLS_ROOT: resolveTestManagedToolsRoot(params.spawnOptions.env ?? process.env) },
   };
   const childEnv = spawnOptions.env ?? process.env;
   let ownedRunLogDir;
@@ -192,7 +191,7 @@ export async function runHeartbeatWrappedCommand(params) {
     const { root } = createTestTempDirectory('happier-playwright-');
     spawnOptions = {
       ...spawnOptions,
-      env: { ...spawnOptions.env, HAPPIER_TEST_TEMP_ROOTS: process.env.HAPPIER_TEST_TEMP_ROOTS, TMPDIR: root, TMP: root, TEMP: root },
+      env: { ...spawnOptions.env, TMPDIR: root, TMP: root, TEMP: root },
     };
   }
 

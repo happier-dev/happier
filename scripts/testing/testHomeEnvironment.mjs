@@ -16,7 +16,7 @@ export function resolveTestRustEnvironment() {
 // Shared by config-time admission and worker setup. No application imports:
 // configuration and its persistence readers must only see disposable roots.
 export function createTestHomeEnvironment() {
-  const temporary = createTestTempDirectory('happier-test-home-');
+  const temporary = createTestTempDirectory('happier-home-');
   const env = resolveTestHomeEnvironment(temporary.root);
   mkdirSync(env.HAPPIER_HOME_DIR, { recursive: true });
   mkdirSync(env.HOME, { recursive: true });

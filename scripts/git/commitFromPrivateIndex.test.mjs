@@ -153,16 +153,19 @@ for (const how of ['by rename', 'in place']) {
       const { dir, a, b } = setup(t, { 'file.txt': numbered, 'gone.txt': 'gone\n', 'mine.txt': 'mine\n' });
       b.write('file.txt', numbered.replace('line 5\n', 'line 5 from b\n'));
       rmSync(join(b.root, 'gone.txt'));
-      b.land(['file.txt', 'gone.txt']);
+      b.write('fresh.txt', 'from b\n');
+      b.land(['file.txt', 'gone.txt', 'fresh.txt']);
       a.write('mine.txt', 'mine changed\n');
       writeFileSync(join(dir, 'late'), numbered.replace('line 25\n', 'line 25 late\n'));
       const save = how === 'by rename' ? `mv '${dir}/late' '${a.root}/file.txt'` : `cat '${dir}/late' > '${a.root}/file.txt'`;
-      lateSave(t, dir, `${save}; echo late > '${a.root}/gone.txt'`);
+      lateSave(t, dir, `${save}; echo late > '${a.root}/gone.txt'; echo mine > '${a.root}/fresh.txt'`);
       if (moves === 'landing') a.land(['mine.txt']); else catchUp(a.root);
       assert.equal(existsSync(join(dir, 'saved')), true);
       assert.equal(a.read('file.txt'), numbered.replace('line 5\n', 'line 5 from b\n').replace('line 25\n', 'line 25 late\n'));
       assert.equal(a.read('gone.txt'), 'late\n');
+      assert.equal(a.read('fresh.txt'), 'mine\n');
       assert.throws(() => a.land(['gone.txt']), /also changed/u);
+      assert.throws(() => a.land(['fresh.txt']), /also changed/u);
     });
   }
 }

@@ -161,7 +161,7 @@ test('package harnesses isolate even a configuration import before worker setup'
         const { configuration } = await ctx.import(resolve(repoRoot, 'apps/cli/src/configuration.ts'));
         assertTestHomePath(configuration.happyHomeDir);
         writeFileSync(join(configuration.happyHomeDir, 'fixture-write'), 'disposable fixture', { flag: 'wx' });
-        assert.deepEqual(readdirSync(sentinel.root).filter(name => name !== '.happier-test-temp-owner'), [], config);
+        assert.deepEqual(readdirSync(sentinel.root), [], config);
         assert.notEqual(configuration.happyHomeDir, sentinel.root, config);
         if (config === 'apps/cli/vitest.config.ts') {
           process.env.HAPPIER_TEST_HOME_ROOT = join(configuration.happyHomeDir, 'different-root');
@@ -245,6 +245,6 @@ test('native cli-common lane isolates Home before importing its persistence owne
       encoding: 'utf8',
     });
     assert.equal(result.status, 0, result.stderr);
-    assert.deepEqual(readdirSync(sentinel.root).filter(name => name !== '.happier-test-temp-owner'), []);
+    assert.deepEqual(readdirSync(sentinel.root), []);
   } finally { sentinel.cleanup(); }
 });
