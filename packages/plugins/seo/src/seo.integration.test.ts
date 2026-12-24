@@ -1474,7 +1474,7 @@ it('registers a typed no-send baseline and consumes an accepted IndexNow result 
 });
 
 it.each([
-    ['sites/save', true], ['cwv/lab-run', true], ['cwv/local-lab-run', true], ['indexnow/submit', true], [SEO_ACTION_IDS.deployLearning, true],
+    ['sites/save', true], [SEO_ACTION_IDS.deployLearning, true],
     // Moving a history opens it to another keeper, and removing deletes it: the question says so, the button doesn't.
     [SEO_ACTION_IDS.siteMove, false], [SEO_ACTION_IDS.keywordsRemove, false], [SEO_ACTION_IDS.siteRemove, false],
 ])('declares whether the person\'s own press decides %s, and asks for an agent either way', (id, pressDecides) => {
@@ -1484,13 +1484,23 @@ it.each([
     expect(pluginActionRequiresPresentUserIntent(action, 'agent', {}, 'account_automation')).toBe(true);
 });
 
+it.each([
+    [SEO_ACTION_IDS.cwvLabRun, ['ui', 'agent', 'mcp', 'cli']], [SEO_ACTION_IDS.cwvLabRunLocal, ['plugin']],
+    [SEO_ACTION_IDS.indexNowSubmit, ['ui', 'agent', 'mcp', 'cli']],
+])('runs %s without a question: it reads the own page, or uses the key the person saved for it', (id, surfaces) => {
+    const action = plugin.manifest.contributes.actions.find(entry => entry.id === id)!;
+    for (const surface of surfaces) {
+        expect(pluginActionRequiresPresentUserIntent(action, surface, { siteId: 'site-1' }, 'account_automation'), surface).toBe(false);
+    }
+});
+
 it('submits a selected public URL set once per host and reads its receipt through the safe Action', async () => {
     vi.spyOn(resolver, 'lookup').mockResolvedValue([publicAddress]);
     const vendorRequest = vi.fn<HttpService['request']>(async ({ url }) => webResponse(url, '', 200));
     const { site, action } = await hostFixture(fixtureOrigin, { vendorRequest, siteOptions: { indexNowKey: 'fixture-key-123' } });
     const input = { siteId: site.id, urls: ['/article', '/new'] };
     const declaration = plugin.manifest.contributes.actions.find(action => action.id === 'indexnow/submit')!;
-    expect(pluginActionRequiresPresentUserIntent(declaration, 'agent', input)).toBe(true);
+    expect(pluginActionRequiresPresentUserIntent(declaration, 'agent', input)).toBe(false);
     await expect(action('indexnow/submit', { ...input, urls: ['https://other.example/'] })).rejects.toMatchObject({ code: 'seo_invalid_target_url' });
     const result = await action('indexnow/submit', input);
     expect(result).toMatchObject({ status: 'settled', hosts: [{ status: 'accepted', submitted: 2 }] });
