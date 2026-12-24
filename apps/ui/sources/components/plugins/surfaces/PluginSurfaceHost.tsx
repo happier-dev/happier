@@ -3260,7 +3260,7 @@ function PluginSurfaceHostMount(props: Readonly<(
         ? resolvedSurfaceTarget.target : null;
     const hostsDesignExpressions = mountedPluginId === DESIGN_PLUGIN_ID && renderer.kind === 'hostedWeb'
         && props.binding?.openableContent === undefined;
-    const { context: expressionMedia, mediaSourcesRevision } = useExpressionMediaSourceContext(hostsDesignExpressions);
+    const { context: expressionMedia, mediaSourcesRevision } = useExpressionMediaSourceContext(hostsDesignExpressions, accountLifetime);
     const postedGifMediaRevision = React.useMemo(() => hostsDesignExpressions
         ? { context: expressionMedia, mediaSourcesRevision }
         : undefined, [expressionMedia, hostsDesignExpressions, mediaSourcesRevision]);
