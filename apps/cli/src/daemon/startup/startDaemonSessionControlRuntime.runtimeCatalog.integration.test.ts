@@ -21167,6 +21167,7 @@ describe('startDaemonSessionControlRuntime', () => {
             trackingKey: tracked.trackingKey,
             sessionId: 'sess-begin-custody',
             activeTurnId: null,
+            expectedActiveTurnId: 'session-turn:exact-1',
         });
         expect(tracked.activeTurnId).toBeUndefined();
         await vi.waitFor(() => {

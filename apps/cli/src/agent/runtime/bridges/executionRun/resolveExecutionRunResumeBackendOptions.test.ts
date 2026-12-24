@@ -85,8 +85,8 @@ describe('readExecutionRunAppliedChildSelection', () => {
   });
 
   it('does not hand on a Team credential the Run holds directly', () => {
-    const run = baseRun({ teamCredentialModel: { kind: 'team_resource', resourceId: 'resource', purpose: { pluginId: 'acme', localId: 'model' },
-      deliveryMode: 'direct', agentTargetKey: MODEL_SELECTION.agentTargetKey, modelId: 'gpt-5.5' } } as ExecutionRunState['launch']);
+    const run = baseRun({ teamCredentialModel: { kind: 'team_credential_provider_model', resourceId: 'resource', teamId: 'team',
+      expectedResourceRevision: 1, deliveryMode: 'direct', agentTargetKey: MODEL_SELECTION.agentTargetKey, modelId: 'gpt-5.5' } });
     expect(() => startChild(run)).toThrow(expect.objectContaining({ code: 'execution_run_child_choice_required' }));
   });
 });
