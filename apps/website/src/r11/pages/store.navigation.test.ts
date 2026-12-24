@@ -107,6 +107,7 @@ it('opens an exact listing while browse is pending and restores Discover with th
     let finishInitialCatalog!: (response: Response) => void;
     const initialCatalog = new Promise<Response>((resolve) => { finishInitialCatalog = resolve; });
     let catalogReads = 0;
+    let versionReads = 0;
     let listingState: 'restricted' | 'live' = 'live';
     vi.stubGlobal('fetch', async (url: string) => {
         if (url === '/r11/data/store/index.json') {
@@ -124,7 +125,8 @@ it('opens an exact listing while browse is pending and restores Discover with th
                 versions: [{ version: '2', changelog: null, createdAt: 1 }],
             });
         }
-        if (url === versionUrl) return Response.json({ summary, payload, fetchedAt: 1 });
+        if (url === versionUrl) return (versionReads += 1) === 1 ? new Response('', { status: 503 })
+            : Response.json({ summary, payload, fetchedAt: 1 });
         for (const [summary, payload] of [[designSummary, designPayload], [assetSummary, assetPayload]] as const) {
             const exactListing = new URL(communityIndexListingUrlV1(catalogUrl, summary.itemId));
             exactListing.searchParams.set('creatorProfile', '1');
@@ -148,6 +150,9 @@ it('opens an exact listing while browse is pending and restores Discover with th
         await import('./store.js');
         await vi.waitFor(() => expect(document.querySelector('[data-page] h1')?.textContent).toBe('Starlight'));
         const pageStage = document.querySelector('[data-page] [data-stage]');
+        await vi.waitFor(() => expect(pageStage?.querySelector('[data-preview-failure] button')).not.toBeNull(), { timeout: 25_000 });
+        pageStage!.querySelector<HTMLButtonElement>('[data-preview-failure] button')!.click();
+        expect(pageStage!.querySelector('[data-preview-failure]')).toBeNull();
         // The cold path resolves and transforms the shared viewer on first use in Vitest.
         await vi.waitFor(() => expect(pageStage?.textContent).toContain('Confirm release'), { timeout: 25_000 });
         expect(pageStage?.closest('[aria-hidden="true"]')).toBeNull();

@@ -34,13 +34,14 @@ it('preserves the visitor report while discovery loads and enforces copyright co
     const listingUrl = communityIndexListingUrlV1(catalogUrl, summary.itemId);
     let finishCatalog!: (response: Response) => void;
     const pending = new Promise<Response>(resolve => { finishCatalog = resolve; });
+    let listingReads = 0;
     const reportRequests: Array<{ endpoint: string; credentials?: RequestCredentials; body: unknown }> = [];
     vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
         if (url === '/r11/data/store/index.json') return Response.json({
             kinds: {}, sources: {}, items: [], total: 0, featured: [], jobs: [], discoveryCopy: {},
         });
         if (url === catalogUrl) return pending;
-        if (url === `${listingUrl}?creatorProfile=1`) return Response.json({
+        if (url === `${listingUrl}?creatorProfile=1`) return (listingReads += 1) === 1 ? new Response('', { status: 503 }) : Response.json({
             status: 'live', summary, markdownDescription: '', galleryKeys: [], cover: null, creatorAccountId: null,
             versions: [{ version: summary.version, changelog: null, createdAt: 1 }],
         });
@@ -54,6 +55,10 @@ it('preserves the visitor report while discovery loads and enforces copyright co
     });
     try {
         await import('./store.js');
+        // A Store that is down for a moment keeps the visitor on their link, with a way to try again.
+        await vi.waitFor(() => expect(document.querySelector('[data-page] [data-retry-listing]')).not.toBeNull());
+        expect(location.hash).toBe('#page-community-starlight');
+        document.querySelector<HTMLButtonElement>('[data-page] [data-retry-listing]')!.click();
         await vi.waitFor(() => expect(document.querySelector('[data-page] h1')?.textContent).toBe(summary.title));
         const getForm = () => document.querySelector<HTMLFormElement>('[data-page] [data-store-report]');
         const form = getForm();

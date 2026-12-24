@@ -597,11 +597,26 @@ function mountLiveCommunityPreview(container, it, page) {
       item: it,
       readPayload: (slug, version, signal) => storeData.payload(slug, version, signal),
       onRefusal: (refusal) => { if (!cancelled) showListingRefusal(refusal, it.slug, page); },
+      onFailure: () => { if (!cancelled) showPreviewFailure(container, it, page); },
     }).then((dispose) => {
       if (cancelled) dispose?.();
       else innerDispose = dispose;
     });
-  }).catch(() => {});
+  }, () => { if (!cancelled) showPreviewFailure(container, it, page); });
+}
+// The listing's facts stay usable when its preview can't load; say so on the stage and offer one retry.
+function showPreviewFailure(container, it, page) {
+  container.querySelector('[data-preview-failure]')?.remove();
+  const note = document.createElement('div');
+  note.className = 'stage-note';
+  note.setAttribute('data-preview-failure', '');
+  note.setAttribute('role', 'status');
+  note.innerHTML = '<span>The preview couldn’t load.</span><button class="btn btn--ghost" type="button">Try again</button>';
+  note.querySelector('button').addEventListener('click', () => {
+    note.remove();
+    mountLiveCommunityPreview(container, it, page);
+  });
+  container.append(note);
 }
 const sheetOpen = () => sheet.hasAttribute('data-open');
 // Locking scroll removes a classic scrollbar; its gutter stays so the page doesn't jump sideways.
@@ -797,18 +812,24 @@ sheetBody?.addEventListener('click', (e) => {
   if (a) { e.preventDefault(); history.replaceState(null, '', a.getAttribute('href')); route(); }
 });
 scrim?.addEventListener('click', closeSheetViaHistory);
+addEventListener('click', (e) => { if (e.target.closest?.('[data-retry-listing]')) route(); });
 
 function showListingRefusal(refusal, slug, page, signal) {
-  const title = refusal.status === 'restricted' ? 'This listing is restricted' : 'Listing not found';
-  const description = refusal.status === 'restricted' ? refusal.reason : 'This listing is no longer available.';
+  showListingMessage(refusal.status === 'restricted'
+    ? { title: 'This listing is restricted', description: refusal.reason }
+    : { title: 'Listing not found', description: 'This listing is no longer available.' }, slug, page, signal);
+}
+// Takes the listing's own place, on its page or in the overlay, so the link stays and Try again can read it again.
+function showListingMessage({ title, description, retryable = false }, slug, page, signal) {
+  const retry = retryable ? '<button class="btn btn--ghost" type="button" data-retry-listing>Try again</button>' : '';
   if (page) {
     closeSheet();
     showPage({ title, slug }, () => `<div class="empty"><h1 id="lp-title" tabindex="-1">${title}</h1>
-      <p>${esc(description)}</p><a class="btn btn--ghost" href="#store">Back to Store</a></div>`, signal);
+      <p>${esc(description)}</p>${retry}<a class="btn btn--ghost" href="#store">Back to Store</a></div>`, signal);
   } else {
     showStore();
     sheetSteps.replaceChildren();
-    openSheet(`<div class="empty"><h2 id="sheet-title" tabindex="-1">${title}</h2><p>${esc(description)}</p></div>`, 'Happier Community');
+    openSheet(`<div class="empty"><h2 id="sheet-title" tabindex="-1">${title}</h2><p>${esc(description)}</p>${retry}</div>`, 'Happier Community');
   }
 }
 
@@ -855,7 +876,15 @@ async function route() {
     const slug = communityItemId === undefined ? (page ? 'item-' + h.slice(5) : h) : communityStoreItemSlug(communityItemId);
     const navigation = new AbortController();
     detailNavigation = navigation;
-    const it = await storeData.detail(slug, navigation.signal).catch(() => null);
+    let it;
+    try {
+      it = await storeData.detail(slug, navigation.signal);
+    } catch {
+      if (navigation.signal.aborted || location.hash !== hash) return;
+      showListingMessage({ title: 'This listing couldn’t load', description: 'The Store didn’t answer. Try again in a moment.', retryable: true },
+        slug, page, navigation.signal);
+      return;
+    }
     if (navigation.signal.aborted || location.hash !== hash) return;
     if (it?.status) { showListingRefusal(it, slug, page, navigation.signal); return; }
     if (!it || !KIND[it.kind]) { closeSheet(); showStore(); return; }

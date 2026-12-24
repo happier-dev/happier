@@ -230,4 +230,19 @@ describe('mountCommunityPayloadPreview', () => {
       host.remove();
     }
   });
+
+  it('reports an unreadable version to its caller instead of rejecting or mounting', async () => {
+    const host = document.createElement('div');
+    const onFailure = vi.fn();
+    const unavailable = new Error('Community version 503');
+    const dispose = await mountCommunityPayloadPreview({
+      container: host,
+      item: { slug: 'item-community-deploy-flow', title: 'Deploy flow', version: '3', kind: 'workflow' },
+      readPayload: async () => { throw unavailable; },
+      onFailure,
+    });
+    expect(onFailure).toHaveBeenCalledWith(unavailable);
+    expect(host.children.length).toBe(0);
+    dispose();
+  });
 });

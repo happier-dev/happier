@@ -403,6 +403,8 @@ mark { background: color-mix(in oklab, var(--sun) 24%, transparent); color: inhe
 .ls__stage { position: relative; height: 188px; border-radius: 10px; overflow: hidden; isolation: isolate; display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); box-shadow: 0 0 0 1px var(--line) inset; }
 .ls__stage > canvas { z-index: -1; }
 .ls__stage .lp__float { margin-top: 0; }
+.stage-note { position: absolute; inset: auto 12px 12px; z-index: 2; display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  padding: 6px 6px 6px 12px; border-radius: 8px; background: var(--fill); box-shadow: 0 0 0 1px var(--line) inset; font-size: 13px; color: var(--fg-2); }
 :is(.lp__stage, .ls__stage):has(> .design-preview) { height: min(60dvh, 400px); }
 :is(.lp__stage, .ls__stage):has(.dss-pv) { height: min(72dvh, 540px); }
 :is(.lp__stage, .ls__stage):has(> .store-pack-gallery-mount) { height: auto; }
