@@ -7780,10 +7780,11 @@ describe('startDaemon spawn resume wiring (integration)', () => {
   it.each([
     { name: 'starts it fresh when load is declared', supportsLoadSession: true, started: true },
     { name: 'starts it fresh when load is not declared', supportsLoadSession: false, started: true },
-    { name: 'refuses once a provider has accepted the context', supportsLoadSession: true, appliedToLocalId: 'local-1', started: false },
+    { name: 'refuses once the context is retired', supportsLoadSession: true, seedText: '', appliedToLocalId: 'local-1', started: false },
+    { name: 'refuses context marked as applied', supportsLoadSession: true, appliedToLocalId: 'local-1', started: false },
     { name: 'refuses when the context belongs to another backend', supportsLoadSession: true, currentBackendId: 'other', started: false },
   ])('launches a configured ACP transition target from its pending context: $name', async ({
-    supportsLoadSession, appliedToLocalId, currentBackendId = 'custom-kiro', started,
+    supportsLoadSession, seedText = 'Earlier conversation', appliedToLocalId, currentBackendId = 'custom-kiro', started,
   }) => {
     const exitSpy = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
     const refreshEnvOriginal = process.env.HAPPIER_CONNECTED_SERVICES_REFRESH_ENABLED;
@@ -7796,7 +7797,7 @@ describe('startDaemon spawn resume wiring (integration)', () => {
         acpConfiguredBackendV1: { v: 1, updatedAt: 1, backendId: currentBackendId, title: 'Custom Kiro' },
         replaySeedV1: {
           v: 1,
-          seedText: appliedToLocalId ? '' : 'Earlier conversation',
+          seedText,
           sourceSessionId: 'sess_plain',
           sourceCutoffSeqInclusive: 5,
           createdAtMs: 1,
