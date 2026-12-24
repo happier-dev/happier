@@ -461,7 +461,7 @@ describe('Receipt → release cleaned up', () => {
   });
 });
 
-it.each(['retained', 'serving'] as const)('deploys an exact retained image release when the same Compose revision served a different digest (%s receipt)', async (viewed) => {
+it.each(['retained', 'serving'] as const)('goes back to a kept image release from its header, and deploys the running one again from its images (%s receipt)', async (viewed) => {
   const base = createDeploymentEnvironmentDetailV1();
   const sourceIntent = {
     kind: 'stored' as const, document: 'services:\n  app:\n    image: registry.example/app:latest\n',
@@ -507,16 +507,17 @@ it.each(['retained', 'serving'] as const)('deploys an exact retained image relea
   try {
     await act(async () => { await controller.refreshDemanded(); });
     const again = 'project-deployments.receipt.deployReleaseAgain';
-    expect(screen.findByTestId(again)).not.toBeNull();
+    const back = 'project-deployments.receipt.rollback';
+    expect(screen.findByTestId(back)).not.toBeNull();
+    expect(Boolean(screen.findByTestId(again))).toBe(viewed === 'serving');
     expect(screen.getTextContent()).toContain(requestedReference);
     expect(screen.getTextContent()).toContain(`registry.example/app@${viewed === 'serving' ? digest('d') : digest('b')}`);
-    expect(Boolean(screen.findByTestId('project-deployments.receipt.rollback'))).toBe(viewed === 'serving');
-    await screen.pressByTestIdAsync(again);
+    await screen.pressByTestIdAsync(viewed === 'serving' ? again : back);
     expect(rollback).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
       environmentId: detail.environment.id, deploymentId: receipt.deployment.id,
     }), expect.objectContaining({ actionRequestId: expect.any(String) }));
     if (viewed === 'serving') {
-      await screen.pressByTestIdAsync('project-deployments.receipt.rollback');
+      await screen.pressByTestIdAsync(back);
       expect(rollback).toHaveBeenCalledTimes(1);
       await screen.pressByTestIdAsync(again);
       expect(rollback.mock.calls[1]).toEqual(rollback.mock.calls[0]);

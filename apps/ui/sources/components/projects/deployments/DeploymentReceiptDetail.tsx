@@ -91,6 +91,7 @@ import {
   deploymentActorLabel,
   keptForRollbackValue,
   readDeploymentRefusalRecovery,
+  deploymentReceiptAtMs,
   deploymentReceiptPageTitle,
   deploymentEnvironmentSubject,
   formatDeploymentClockTime,
@@ -99,6 +100,7 @@ import {
   deploymentRemovalVolumes,
   deploymentRemovalSteps,
 } from './deploymentPresentation';
+import { useRelativeTime } from '@/components/sessions/agents/presentation/agentActivityClock';
 import { useDeploymentActorPresentations } from './useDeploymentActorPresentations';
 import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { describeReceipt, DeployOutcomeBanner, type DeploymentReviewHandle } from './DeploymentEnvironmentDetail';
@@ -181,6 +183,7 @@ export const DeploymentReceiptDetail = React.memo(
     const environmentValue = receipt.environmentSnapshot.value;
     const activeId = environmentValue?.runtimeTargetLink?.activeDeploymentId ?? null;
     const value = receipt.snapshot.value;
+    const age = useRelativeTime(value ? deploymentReceiptAtMs(value.deployment) : 0);
     const opened = value?.content ? value : null;
     const runtime = environmentValue?.runtimeTargetLink;
     const platformRef = runtime?.source.kind === 'plugin' && opened?.deployment.targetLinkId === runtime.id
@@ -350,7 +353,7 @@ export const DeploymentReceiptDetail = React.memo(
                 description={t('projects.deployments.receipt.detailsRemoved')}
                 meta={[
                   { key: 'outcome', text: deploymentStateLabel(deployment.state) },
-                  { key: 'when', text: describeReceipt(deployment, actor) },
+                  { key: 'when', text: describeReceipt(deployment, actor, age) },
                 ]}
                 actions={phone ? undefined : cancelButton}
                 actionsPlacement="page"
@@ -559,6 +562,7 @@ export const DeploymentReceiptDetail = React.memo(
           deployment,
           deploymentActorIsViewer(facts.actor, props.accountId) ? t('projects.deployments.byYou')
             : actorPresentation ? deploymentActorLabel(actorPresentation, facts.actor, props.accountId) : null,
+          age,
         ),
       },
       ...(props.environmentName
@@ -582,9 +586,8 @@ export const DeploymentReceiptDetail = React.memo(
     const machineUnreachable = singleMachineId !== null && singleMachineOnline === false;
     const canDeployExactImage = rollback !== null && !machineUnreachable && isDeploymentRollbackSourceEligibleV1(deployment.state)
       && content.sourceIntent?.kind === 'stored' && images.some(image => image.registryReference !== undefined)
-      && (serving || retainedTarget?.deploymentId === deployment.id);
+      && serving;
     const rollbackButton = retainedTarget && rollback && retainedTarget.deploymentId !== bannerRollbackId && !restoredAfterFailure
-      && !(canDeployExactImage && retainedTarget.deploymentId === deployment.id)
       && !machineUnreachable ? (
       <RoundButton
         testID="project-deployments.receipt.rollback"
