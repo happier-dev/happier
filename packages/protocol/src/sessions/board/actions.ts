@@ -242,15 +242,10 @@ export const SessionBoardItemUpsertInputV1Schema: z.ZodMiniType<SessionBoardItem
   if (input.destination === 'transcript' && input.placement) {
     context.addIssue({ code: 'custom', path: ['placement'], message: 'Transcript destination does not modify Board layout' });
   }
-  if (input.expectedItemRevision === null && (input.destination === 'board' || input.destination === 'both') && !input.placement) {
-    context.addIssue({
-      code: 'custom',
-      path: ['placement'],
-      message: 'Item creation requires an atomic first placement',
-    });
-  }
 })), z.transform(input => input.expectedItemRevision === null
-  ? { ...input, destination: input.destination ?? (input.placement ? 'board' as const : 'transcript' as const) }
+  ? { ...input, destination: input.destination ?? (input.placement ? 'board' as const : 'transcript' as const),
+    // An empty placement is the Board's first view, or a new Overview.
+    ...((input.destination === 'board' || input.destination === 'both') && !input.placement ? { placement: {} } : {}) }
   : input)));
 export type SessionBoardItemUpsertInputV1 = z.input<typeof SessionBoardItemUpsertInputV1Schema>;
 

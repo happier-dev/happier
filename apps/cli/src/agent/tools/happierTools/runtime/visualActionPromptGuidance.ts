@@ -6,7 +6,7 @@ export const HAPPIER_VISUAL_AUTHORING_GUIDANCE = `A \`mermaid\` code block in yo
 
 Prefer typed declarative charts and tables. Map chart rows via typed x/series/value fields: bar and area stack, line is independent, and x/y is single-series. Use one observation per x/series pair and omit missing observations. Validate declarative content with the Action result instead of a browser or preview server. For custom visuals, use a self-contained HTML entrypoint and relative assets, preferably from the Action's workspace source.
 
-Call \`action_execute\` with \`session.board.item.upsert\` and structured input. The default destination is transcript. Include first placement for \`board\` or \`both\`. Pin/Unpin updates the same item's layout. Keep the item id and use the exact returned revision for updates.
+Call \`action_execute\` with \`session.board.item.upsert\` and structured input. The default destination is transcript. \`board\` or \`both\` puts it on the Board's first view unless \`placement\` names another. Pin/Unpin updates the same item's layout. Keep the item id and use the exact returned revision for updates.
 
 HTML controls follow the viewer theme without imports. Wrap native inputs in \`happier-tabs role="radiogroup" aria-label="…"\` (label and radio per tab), \`happier-slider label="…" unit="…"\` (range), \`happier-select\` (select), or \`happier-toggle\` (label and checkbox with role="switch"). Use \`happier-button\` for buttons (variant="primary" for the main one), \`happier-stats\` with \`happier-stat\` (label, <b> value, <small> context), \`happier-legend\` (child per series), and \`happier-table\` (table). Read values and events from native elements. Use \`--happier-series-1\`, \`-2\`, \`-3\` and \`--happier-plugin-color-*\` for colors.
 

@@ -141,15 +141,16 @@ describe('Session Board Action contracts', () => {
     });
   });
 
-  it('defaults visual creation to transcript and requires placement only for explicit Board destinations', () => {
+  it('defaults visual creation to transcript, and a Board destination to its first view', () => {
     const create = { itemId: 'note', expectedItemRevision: null, item };
     expect(SessionBoardItemUpsertInputV1Schema.parse(create)).toMatchObject({ destination: 'transcript' });
     const update = { itemId: 'note', expectedItemRevision: revision, item };
     expect(SessionBoardItemUpsertInputV1Schema.parse(update)).toEqual(update);
     expect(SessionBoardItemUpsertInputV1Schema.safeParse({ ...create, destination: 'transcript', placement: { width: 'wide' } }).success).toBe(false);
     for (const destination of ['board', 'both']) {
-      expect(SessionBoardItemUpsertInputV1Schema.safeParse({ ...create, destination }).success).toBe(false);
+      expect(SessionBoardItemUpsertInputV1Schema.parse({ ...create, destination })).toMatchObject({ destination, placement: {} });
       expect(SessionBoardItemUpsertInputV1Schema.safeParse({ ...create, destination, placement: { width: 'wide' } }).success).toBe(true);
+      expect(SessionBoardItemUpsertInputV1Schema.parse({ ...update, destination })).toEqual({ ...update, destination });
     }
     expect(SessionBoardItemRemoveInputV1Schema.safeParse({ itemId: 'note', expectedItemRevision: revision }).success).toBe(true);
   });
@@ -516,9 +517,8 @@ describe('Session Board Action contracts', () => {
     }).items[0]).not.toHaveProperty('item');
   });
 
-  it('requires atomic Board creation and stable anchors for every move', () => {
+  it('admits atomic Board creation and requires stable anchors for every move', () => {
     const create = { itemId: 'note', expectedItemRevision: null, item, destination: 'board' };
-    expect(SessionBoardItemUpsertInputV1Schema.safeParse(create).success).toBe(false);
     expect(SessionBoardItemUpsertInputV1Schema.safeParse({
       ...create,
       placement: { tabId: 'overview', tabTitle: 'Overview', width: 'wide' },
