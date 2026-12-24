@@ -18,9 +18,11 @@ export function buildSessionConfigOptionOverridesFromServerStart(
   });
 }
 
-/** The portable selection shared by Workflow authoring and legacy conversion. */
+/** The portable selection shared by Workflow authoring and legacy conversion. It never names where the work runs. */
 export function buildWorkflowSelectionFromServerStartSpawnDraftV1(
-  spawn: SessionServerStartSpawnDraftV1,
+  spawn: Partial<Pick<SessionServerStartSpawnDraftV1, 'agentTarget' | 'modelSelection' | 'teamCredentialBindings' | 'profileId'
+    | 'approvalProfileId' | 'permissionMode' | 'agentModeId' | 'configuration' | 'capabilitySelection' | 'connectedServices'
+    | 'transcriptStorage' | 'terminal'>>,
 ): WorkflowStepExecutionSelection {
   const windows = spawn.terminal?.windows;
   const overrides = spawn.configuration === undefined

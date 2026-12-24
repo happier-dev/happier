@@ -32,4 +32,14 @@ describe('New session automation status', () => {
         expect(choose).toHaveBeenCalledWith('machine');
         await screen.unmount();
     });
+
+    it('leads to the preset that must allow cloud runs', async () => {
+        const open = vi.fn();
+        const screen = await renderScreen(<NewSessionAutomationStatusLine status={{ kind: 'needs', missing: 'cloud_runs_required' }}
+            onChoosePlacement={vi.fn()} onOpenPreset={open} />);
+        expect(screen.findByTestId('new-session-automation-choose-machine')).toBeNull();
+        await screen.pressByTestIdAsync('new-session-automation-open-preset');
+        expect(open).toHaveBeenCalledOnce();
+        await screen.unmount();
+    });
 });

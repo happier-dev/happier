@@ -19,6 +19,7 @@ import {
     storeNewSessionAutomationHandoffSeed,
     type NewSessionAutomationComposerCapture,
     type NewSessionAutomationHandoffResult,
+    type NewSessionAutomationPreset,
 } from '@/sync/domains/workflows/newSessionAutomationHandoffSeed';
 import { randomUUID } from '@/platform/randomUUID';
 import { validateWorkflowEditorDraft } from '@/sync/domains/workflows/workflowAuthoring';
@@ -62,20 +63,23 @@ export function useNewSessionAutomationCreation(params: Readonly<{
     setDraft: React.Dispatch<React.SetStateAction<NewSessionAutomationDraft>>;
     accountLifetime: ServerAccountScopeLifetime | null;
     buildAuthoringDraft: (automation: NewSessionAutomationDraft) => SessionAuthoringDraft;
+    /** The saved preset the composer starts on, when it isn't one of the person's machines. */
+    preset?: NewSessionAutomationPreset | null;
     readComposer: () => NewSessionAutomationComposerCapture | null;
     composerDocument: NewSessionComposerDocument;
     router: Pick<ReturnType<typeof useRouter>, 'push'>;
 }>) {
-    const { availability, draft, setDraft, accountLifetime, buildAuthoringDraft, readComposer, composerDocument, router } = params;
+    const { availability, draft, setDraft, accountLifetime, buildAuthoringDraft, preset, readComposer, composerDocument, router } = params;
     const { isCurrent: isComposerCurrent, captureSubmissionSnapshot, clearAcceptedSnapshot, scopeSignal } = composerDocument;
     const buildSeed = React.useCallback((automation: NewSessionAutomationDraft, snapshot: NewSessionAutomationComposerCapture | null) => (
         buildNewSessionAutomationHandoffSeed({
             draftId: automation.pendingAutomationId ?? randomUUID(),
             authoring: buildAuthoringDraft(automation),
             automation,
+            preset,
             ...(snapshot === null ? {} : { composer: snapshot }),
         })
-    ), [buildAuthoringDraft]);
+    ), [buildAuthoringDraft, preset]);
 
     const handoff = React.useCallback((automation: NewSessionAutomationDraft): NewSessionAutomationIncomplete | null => {
         if (availability !== 'available') return { kind: 'incomplete', reason: availability };
@@ -108,8 +112,8 @@ export function useNewSessionAutomationCreation(params: Readonly<{
 
     // Read from the same draft Create builds, so the composer says what's missing before the press.
     const composerAutomation = draft.creationMode === 'composer' && draft.triggers.length > 0;
-    const missing = React.useMemo(() => composerAutomation ? readNewSessionAutomationPrerequisite(buildAuthoringDraft(draft)) : null,
-        [buildAuthoringDraft, composerAutomation, draft]);
+    const missing = React.useMemo(() => composerAutomation ? readNewSessionAutomationPrerequisite(buildAuthoringDraft(draft), preset) : null,
+        [buildAuthoringDraft, composerAutomation, draft, preset]);
     const [created, setCreated] = React.useState<CreatedAutomation | null>(null);
     const [savedWithoutSchedule, setSavedWithoutSchedule] = React.useState<Readonly<{
         definitionId: WorkflowDefinitionCreateResultV1['definitionId'];
@@ -219,7 +223,7 @@ export function useNewSessionAutomationCreation(params: Readonly<{
         ? { kind: 'created' as const, when: lowerTriggerSentenceStart(formatTriggerSetSummary(
             confirmation.triggers.map(({ definition }) => definition), { form: 'clause' })) }
         : recovery && failure ? { kind: 'failed' as const, message: failure, savedDefinition: true }
-            : composerAutomation && missing ? { kind: 'needs' as const, missing }
+            : composerAutomation && missing && missing !== 'preset_loading' ? { kind: 'needs' as const, missing }
                 : composerAutomation && failure ? { kind: 'failed' as const, message: failure } : null,
     [composerAutomation, confirmation, failure, missing, recovery]);
     const dismissStatus = React.useCallback(() => { setCreated(null); setSavedWithoutSchedule(null); setFailure(null); }, []);

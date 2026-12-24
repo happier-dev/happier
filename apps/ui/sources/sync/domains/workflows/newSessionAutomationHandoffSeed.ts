@@ -1,7 +1,10 @@
 import { PluginJsonValueV2Schema } from '@happier-dev/protocol/plugins/contributions/jsonSchema';
 import type { AutomationRunExecutionTargetV1 } from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
 import type { ComposerSnapshotV1 } from '@happier-dev/protocol/plugins/ui/composer';
-import type { WorkflowAuthoringTarget } from './workflowProjectTarget';
+import { canHomeCreateFromPresetContentV1, isHomeManagedPreset } from '@happier-dev/protocol/machines/managed/homeCreationV1';
+import type { OpenedManagedMachinePresetV1 } from '@/sync/ops/machines/machinePresetCollectionClientImpl';
+import { LEGACY_AUTOMATION_WORKFLOW_STEP_ID } from '@happier-dev/protocol/automations/automationLegacyWorkflowV1';
+import { setWorkflowProjectSessionPlacement, workflowCloudProject, type WorkflowAuthoringTarget, type WorkflowPresetPlacement } from './workflowProjectTarget';
 import type { WorkflowBlock } from '@happier-dev/protocol/workflows/workflowV1';
 
 import {
@@ -9,13 +12,14 @@ import {
     projectPortableAuthoringDocument,
     type AuthoringComposerSeed,
 } from '@/components/sessions/authoring/authoringComposerCustody';
-import { buildSessionServerStartSpawnDraftV1FromAuthoringDraft } from '@/components/sessions/authoring/draft/sessionAuthoringDraftAdapters';
+import { buildSessionServerStartSpawnDraftV1FromAuthoringDraft, buildWorkflowSelectionFromAuthoringDraft } from '@/components/sessions/authoring/draft/sessionAuthoringDraftAdapters';
 import type { SessionAuthoringDraft } from '@/components/sessions/authoring/draft/sessionAuthoringDraft';
 import type { NewSessionAutomationDraft } from '@/sync/domains/automations/automationDraft';
 import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { readWorkflowEditorDraftSeed, storeWorkflowEditorDraftSeed } from './workflowEditorDraftSeed';
 
 import { projectLegacyAutomationRecipeToEditorDraft } from './automationRecipeWorkflowDraft';
+import { buildWorkflowEditorDraftFromDefinition } from './workflowAuthoring';
 import { type WorkflowEditorDraft } from './workflowEditorDraft';
 import { updateWorkflowBlock } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 
@@ -106,21 +110,45 @@ function withCapturedDocument(
     };
 }
 
-export type NewSessionAutomationPrerequisite = 'agent_required' | 'placement_required';
+/** The saved preset New Session starts on, instead of one of the person's machines. */
+export type NewSessionAutomationPreset = Readonly<{
+    /** The preset with the repository or folder chosen for its computer. */
+    placement: WorkflowPresetPlacement;
+    /** The preset as saved now: undefined while it's read, null when it can't be. */
+    record: Pick<OpenedManagedMachinePresetV1, 'owner' | 'contentEncryptionMode' | 'controller' | 'controllerPoolId'
+        | 'launch' | 'hostedProviderSecretRef' | 'funding'> | null | undefined;
+}>;
+
+export type NewSessionAutomationPrerequisite = 'agent_required' | 'placement_required' | 'cloud_runs_required' | 'preset_loading';
 
 /** What the draft still needs before any Workflow surface can take it, in the order the person chooses it. */
 export function readNewSessionAutomationPrerequisite(
     authoring: Pick<SessionAuthoringDraft, 'agentTarget' | 'executionTarget'>,
+    preset?: NewSessionAutomationPreset | null,
 ): NewSessionAutomationPrerequisite | null {
     if (!authoring.agentTarget) return 'agent_required';
+    if (preset) {
+        const { record } = preset;
+        if (!record) return record === null ? 'placement_required' : 'preset_loading';
+        // Nobody is there at the scheduled time, so only the Home could make this computer, and it may not yet.
+        return isHomeManagedPreset(record) && !canHomeCreateFromPresetContentV1(record) ? 'cloud_runs_required' : null;
+    }
     if (authoring.executionTarget?.kind !== 'machine') return 'placement_required';
     return null;
+}
+
+/** The Workflow page's own place for a preset: with the machine that creates its computers, or alone. */
+function presetProject({ placement, record }: NewSessionAutomationPreset): WorkflowAuthoringTarget {
+    return record?.controller
+        ? setWorkflowProjectSessionPlacement({ machineId: record.controller.machineId, directory: '~' }, placement)
+        : workflowCloudProject(placement);
 }
 
 export function buildNewSessionAutomationHandoffSeed(params: Readonly<{
     draftId: string;
     authoring: SessionAuthoringDraft;
     automation: NewSessionAutomationDraft;
+    preset?: NewSessionAutomationPreset | null;
     /** Read from the live composer at the action boundary, when one is mounted. */
     composer?: NewSessionAutomationComposerCapture;
 }>): NewSessionAutomationHandoffResult {
@@ -133,18 +161,31 @@ export function buildNewSessionAutomationHandoffSeed(params: Readonly<{
         triggers: params.automation.triggers,
     };
 
-    const missing = readNewSessionAutomationPrerequisite(params.authoring);
+    const missing = readNewSessionAutomationPrerequisite(params.authoring, params.preset);
     if (missing) return { kind: 'incomplete', reason: missing };
+    const authored = {
+        draft: params.authoring,
+        permissionMode: params.authoring.permissionMode ?? 'default',
+        configurationUpdatedAtMs: params.authoring.permissionModeUpdatedAt ?? 0,
+    };
+
+    if (params.preset) {
+        try {
+            const draft = buildWorkflowEditorDraftFromDefinition({ draftId: params.draftId, name, definition: { version: 1, inputs: [],
+                defaults: { ...buildWorkflowSelectionFromAuthoringDraft(authored), conversation: { kind: 'fresh' } },
+                blocks: [{ kind: 'step', id: LEGACY_AUTOMATION_WORKFLOW_STEP_ID,
+                    document: { text: prompt, references: [], attachments: [] }, input: [], result: { kind: 'text' } }] } });
+            return { kind: 'ready', ...base, ...withCapturedDocument(draft, params.composer), project: presetProject(params.preset) };
+        } catch {
+            return { kind: 'incomplete', reason: 'selection_unrepresentable' };
+        }
+    }
 
     let target: Extract<AutomationRunExecutionTargetV1, { kind: 'newSession' }>;
     try {
         target = {
             kind: 'newSession',
-            spawn: buildSessionServerStartSpawnDraftV1FromAuthoringDraft({
-                draft: params.authoring,
-                permissionMode: params.authoring.permissionMode ?? 'default',
-                configurationUpdatedAtMs: params.authoring.permissionModeUpdatedAt ?? 0,
-            }),
+            spawn: buildSessionServerStartSpawnDraftV1FromAuthoringDraft(authored),
         };
     } catch {
         return { kind: 'incomplete', reason: 'selection_unrepresentable' };

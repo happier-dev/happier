@@ -198,7 +198,7 @@ export function setWorkflowProjectDirectory(input: Readonly<{
     return withWorkspaceRefId({ ...target, ...(sessionPlacement ? { sessionPlacement } : {}) }, workspaceRefId);
 }
 
-type WorkflowPresetPlacement = Extract<WorkflowProjectTargetV1['sessionPlacement'], { kind: 'preset' }>;
+export type WorkflowPresetPlacement = Extract<WorkflowProjectTargetV1['sessionPlacement'], { kind: 'preset' }>;
 
 /** A resolved repository or no files need no folder of a computer. */
 function needsNoFolder(files: SessionProjectFilesV1 | undefined): boolean {

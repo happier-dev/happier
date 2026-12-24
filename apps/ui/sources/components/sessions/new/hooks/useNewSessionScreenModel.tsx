@@ -96,6 +96,8 @@ import type { NewSessionData } from '@/utils/sessions/tempDataStore';
 import { useNewSessionTargetRequest } from './screenModel/useNewSessionTargetRequest';
 import { navigateWithBlurOnWeb } from '@/utils/platform/deferOnWeb';
 import { useNewSessionAutomationCreation } from './screenModel/useNewSessionAutomationCreation';
+import type { NewSessionAutomationPreset } from '@/sync/domains/workflows/newSessionAutomationHandoffSeed';
+import { machinePresetCollectionHref } from '@/components/settings/machines/collection/machineCollectionModel';
 import type { NewSessionAutomationDraft } from '@/sync/domains/automations/automationDraft';
 import { readBackendNewSessionOptionStateByTargetKey, type BackendNewSessionOptionStateByTargetKey } from '@/utils/sessions/backendNewSessionOptionState';
 import { fireAndForget } from '@/utils/system/fireAndForget';
@@ -3987,16 +3989,25 @@ export function useNewSessionScreenModel(input?: Readonly<{
         pluginProjectionV2: currentProjectionInputs?.pluginProjectionV2 ?? null,
     });
     const composerResumePopover = cloudSelected && !cloudResumeById ? undefined : resumePopover;
+    const automationPresetRead = managedPlacementPresetRecord.state;
     const buildAutomationAuthoringDraft = React.useCallback((automation: NewSessionAutomationDraft) => ({
         ...buildCurrentAuthoringDraft(automation),
         agentTarget: canonicalAgentTarget,
     }), [buildCurrentAuthoringDraft, canonicalAgentTarget]);
+    const automationPreset = React.useMemo<NewSessionAutomationPreset | null>(() => {
+        const selected = managedMachineSelection?.selection.kind === 'preset' ? managedMachineSelection.selection : null;
+        const files = projectFilesPlacement.localSessionPlacement;
+        const placement = !selected ? managedPlacementPreset
+            : files?.kind === 'preset' ? files : { kind: 'preset' as const, homeId: selected.homeId, presetId: selected.id };
+        return placement ? { placement, record: automationPresetRead.value ?? (automationPresetRead.error ? null : undefined) } : null;
+    }, [automationPresetRead.error, automationPresetRead.value, managedMachineSelection, managedPlacementPreset, projectFilesPlacement.localSessionPlacement]);
     const newSessionAutomation = useNewSessionAutomationCreation({
         availability: automationAvailability,
         draft: automationDraft,
         setDraft: setAutomationDraft,
         accountLifetime: temporaryComputerTargetBinding,
         buildAuthoringDraft: buildAutomationAuthoringDraft,
+        preset: automationPreset,
         readComposer: newSessionComposerDocument.readCurrentDocumentSnapshot,
         composerDocument: newSessionComposerDocument,
         router,
@@ -5603,6 +5614,8 @@ export function useNewSessionScreenModel(input?: Readonly<{
     const automationStatus = status === null ? undefined : {
         status, onOpen: openCreated, onRunNow: () => void runCreated(), runNowPending: runPending, runNowRejoin: runRejoin, onDismiss: dismissStatus,
         onChoosePlacement: (kind: 'machine' | 'folder') => setComposerPickerRequest({ kind, key: randomUUID() }),
+        ...(targetServerId && managedPresetId ? { onOpenPreset: () => navigateWithBlurOnWeb(() => router.push(
+            machinePresetCollectionHref({ serverId: targetServerId, presetId: managedPresetId }) as never)) } : {}),
     };
     const savedProviderProjection = providerModelProjection.data?.combinedProjection?.savedConnections;
 

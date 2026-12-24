@@ -16,7 +16,7 @@ import { SessionServerStartSpawnDraftV1Schema, projectSessionSpawnNewActionAutho
 import { ManagedAcquireAgentStartV1Schema, type ManagedAcquireAgentStartV1 } from '@happier-dev/protocol/machines/managed/agentStartV1';
 import { RawIngressStructuredInputV1Schema, type RawIngressStructuredInputV1 } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 import { countSessionStructuredInputAttachmentsV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAuthoringV1';
-import { buildSessionConfigOptionOverridesFromServerStart } from '@happier-dev/protocol/workflows/workflowSessionAuthoringV1';
+import { buildSessionConfigOptionOverridesFromServerStart, buildWorkflowSelectionFromServerStartSpawnDraftV1 } from '@happier-dev/protocol/workflows/workflowSessionAuthoringV1';
 import type { SecretReferenceOverlayV1 } from '@happier-dev/protocol/profiles/secretReferenceOverlayV1';
 import { SessionModelSelectionSchema, type SessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
 import { areSessionCapabilitySelectionsEquivalentV1 } from '@happier-dev/protocol/reach/sessionCapabilitySelectionV1';
@@ -41,7 +41,7 @@ import {
     ConnectedServiceBindingsV2IngressSchema,
     type ConnectedServiceBindingsV2,
 } from '@happier-dev/protocol/connect/connected-service-bindings';
-import type { WorkflowSessionAuthoringSelection } from '@happier-dev/protocol/workflows/workflowV1';
+import type { WorkflowSessionAuthoringSelection, WorkflowStepExecutionSelection } from '@happier-dev/protocol/workflows/workflowV1';
 
 import {
     DEFAULT_AGENT_ID,
@@ -1126,6 +1126,11 @@ export function buildSessionServerStartSpawnDraftV1FromAuthoringDraft(
         executionTarget: executionTarget.target,
         ...(executionTarget.selectionOrigin ? { placementOrigin: executionTarget.selectionOrigin } : {}),
     });
+}
+
+/** What the authored Session chose, without where it runs: a Workflow names its place itself. */
+export function buildWorkflowSelectionFromAuthoringDraft(params: SessionServerStartSpawnDraftFromAuthoringParams): WorkflowStepExecutionSelection {
+    return buildWorkflowSelectionFromServerStartSpawnDraftV1(resolveSessionAuthoringSpawnInput(params));
 }
 
 /** Read-only model picking uses the same selected setup as ordinary Session authoring. */

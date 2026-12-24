@@ -6,6 +6,7 @@ import { composerStructuredMentionsFromReferences } from '@/components/sessions/
 import { createNewSessionPromptStore } from '@/components/sessions/new/hooks/screenModel/newSessionPromptStore';
 import { useNewSessionComposerDocument } from '@/components/sessions/new/hooks/screenModel/useNewSessionComposerDocument';
 import { renderHook, standardCleanup } from '@/dev/testkit';
+import { createPlainManagedMachinePresetFixture } from '@/dev/testkit/fixtures/machineProvisionerFixtures';
 import { getStorage } from '@/sync/domains/state/storageStore';
 import { getAppliedActiveServerSnapshot, isAppliedActiveServerRuntimeAvailable, publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { consumeWorkflowEditorDraftSeed } from './workflowEditorDraftSeed';
@@ -324,5 +325,39 @@ describe('New Session → Automation handoff', () => {
             authoring: authoringDraft({ executionTarget: null }),
             automation: automationDraft,
         })).toEqual({ kind: 'incomplete', reason: 'placement_required' });
+    });
+
+    describe('on a saved cloud preset', () => {
+        const placement = { kind: 'preset' as const, homeId: 'home-a', presetId: 'box' };
+        const record = createPlainManagedMachinePresetFixture({ id: 'box', homeId: 'home-a', revision: 1, name: 'Box',
+            owner: { kind: 'account', accountId: 'account-a' }, hostedProviderSecretRef: { resourceId: 'key', resourceRevision: 1 },
+            launch: { provider: { pluginId: 'happier.machine.e2b', localId: 'e2b' }, schemaVersion: 1, name: 'Box', choices: {} } }).opened;
+        const seedOn = (preset: NonNullable<Parameters<typeof buildNewSessionAutomationHandoffSeed>[0]['preset']>) =>
+            buildNewSessionAutomationHandoffSeed({ draftId: 'handoff-cloud', authoring: authoringDraft({ executionTarget: null }),
+                automation: automationDraft, preset });
+
+        it('keeps the repository chosen for the cloud computer and leaves an unchosen one out', () => {
+            const projectFiles = { kind: 'git_clone' as const, branch: 'main',
+                source: { providerId: 'github', repository: { owner: 'acme', name: 'web' } } } as never;
+            expect(seedOn({ placement: { ...placement, projectFiles }, record })).toMatchObject({ kind: 'ready',
+                project: { directory: '~', sessionPlacement: { ...placement, projectFiles } } });
+            expect(seedOn({ placement: { ...placement, projectFiles: { kind: 'git_clone' } }, record })).toMatchObject({ kind: 'ready',
+                project: { directory: '~', sessionPlacement: placement } });
+        });
+
+        it('names the machine that creates the preset’s computers when it has one', () => {
+            const { hostedProviderSecretRef: _key, ...delegated } = record;
+            expect(seedOn({ placement, record: { ...delegated, controller: { machineId: 'devbox', installationId: 'installation' } } }))
+                .toMatchObject({ kind: 'ready', project: { machineId: 'devbox', directory: '~', sessionPlacement: placement } });
+        });
+
+        it('leaves an encrypted preset to the save, which gives the schedule its permission', () => {
+            const { hostedProviderSecretRef: _key, ...encrypted } = record;
+            expect(seedOn({ placement, record: { ...encrypted, contentEncryptionMode: 'e2ee' } })).toMatchObject({ kind: 'ready' });
+        });
+
+        it.each([[undefined, 'preset_loading'], [null, 'placement_required']] as const)('refuses a preset read as %s', (read, reason) => {
+            expect(seedOn({ placement, record: read })).toEqual({ kind: 'incomplete', reason });
+        });
     });
 });

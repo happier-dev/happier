@@ -4907,6 +4907,79 @@ describe('multi-Home Session creation composition', () => {
         } finally { await hook.unmount(); }
     });
 
+    it.each(['allowed', 'not allowed'] as const)('schedules on a cloud preset for an account without a machine (cloud runs %s)', async cloudRuns => {
+        const { createWorkflowAutomationHttpBoundary } = await import('@/dev/testkit/harness/workflowAutomationHttpBoundary');
+        const { writeNewSessionDraftToRepository } = await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');
+        const { createPlainManagedMachinePresetFixture } = await import('@/dev/testkit/fixtures/machineProvisionerFixtures');
+        const { managedMachinePresetOrigin } = await import('@/sync/domains/state/newSessionManagedMachineDraft');
+        const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => 'account-a', encryptionMode: 'plain' });
+        const automations = createWorkflowAutomationHttpBoundary();
+        const coreHttp = await createDraftSurfaceCoreHttpBoundary();
+        const launch = { provider: { pluginId: 'happier.machine.e2b', localId: 'e2b' }, schemaVersion: 1, name: 'Box', choices: {} };
+        const preset = createPlainManagedMachinePresetFixture({ id: 'box', homeId: 'srv_home_a_cloud_schedule', revision: 2, name: 'Box', launch,
+            owner: { kind: 'account', accountId: 'account-a' },
+            ...(cloudRuns === 'allowed' ? { hostedProviderSecretRef: { resourceId: 'key', resourceRevision: 1 } } : {}) });
+        sessionHttpBoundary = async (url, init) => {
+            const parsed = new URL(url);
+            if (parsed.origin === 'https://home-a-cloud-schedule.example.test') {
+                if (parsed.pathname === '/v1/machines/presets/get') return Response.json({ kind: 'found', preset });
+                if (parsed.pathname.startsWith('/v1/artifacts')) return artifacts.handle(`${parsed.pathname}${parsed.search}`, init);
+                const response = await automations.handle(parsed, init);
+                if (response) return response;
+            }
+            return coreHttp(parsed.pathname);
+        };
+        ({ homeA, homeAScopeId, homeAToken } = await arrangeFocusedHomeA('cloud-schedule', { applyConnectionManager: true }));
+        const scope = { serverId: homeAScopeId, accountId: 'account-a' };
+        const draftId = crypto.randomUUID();
+        const clientId = crypto.randomUUID();
+        routeBoundary.params = { spawnServerId: scope.serverId, draftServerId: scope.serverId, draftAccountId: scope.accountId };
+        writeNewSessionDraftToRepository({ scope, draftId, materializationIntent: 'seeded', draft: {
+            input: 'Read the release notes.', selectedMachineId: null, selectedPath: '',
+            selectedProfileId: null, selectedSecretId: null, agentType: 'codex', permissionMode: 'default',
+            targetServerId: scope.serverId, agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+            // Chosen through a machine pool: the schedule keeps the preset the pool led to.
+            managedMachineSelection: { deferredAuthorPreset: true, archiveEffect: 'keep',
+                selection: { kind: 'preset', homeId: preset.homeId, id: preset.id, revision: 2, poolId: 'cloud-pool' },
+                presetContentOverride: { content: { t: 'plain', v: { v: 1, name: 'Box', launch } } },
+                presetOrigin: { ...managedMachinePresetOrigin(preset.opened), name: 'Box' } },
+            acpSessionModeId: null, updatedAt: 1, entryIntent: 'session',
+            automationDraft: { enabled: true, name: '', description: '', creationMode: 'composer', pendingAutomationId: clientId,
+                triggers: [{ clientId, definition: { kind: 'schedule', enabled: true,
+                    schedule: { kind: 'cron', scheduleExpr: '0 9 * * 1-5', everyMs: null, timezone: 'Europe/Zurich' } } }] },
+        } });
+        const hook = await renderProductionCreateCaller({ activeServerId: scope.serverId, draftId });
+        const readProps = () => {
+            const model = hook.getCurrent();
+            return model.variant === 'simple' ? model.simpleProps : model.wizardProps.footer;
+        };
+        try {
+            await vi.waitFor(() => expect(hook.getCurrent().managedMachineDraft?.selection?.selection).toMatchObject({ id: 'box' }));
+            if (cloudRuns === 'not allowed') {
+                // Only a computer of the person could make this one, so the line leads to the preset that decides it.
+                await vi.waitFor(() => expect(readProps().automationStatus?.status).toEqual({ kind: 'needs', missing: 'cloud_runs_required' }));
+                expect(readProps().automationSubmit?.disabled).toBe(true);
+                await act(async () => readProps().automationStatus?.onOpenPreset?.());
+                expect(JSON.stringify(routeBoundary.push.mock.lastCall?.[0])).toContain('box');
+                return;
+            }
+            await vi.waitFor(() => expect({ disabled: readProps().automationSubmit?.disabled, status: readProps().automationStatus?.status })
+                .toEqual({ disabled: false, status: undefined }));
+            await act(async () => { await readProps().automationSubmit?.submit(); });
+            await vi.waitFor(() => expect(readProps().automationStatus?.status, JSON.stringify(readProps().automationStatus?.status)).toMatchObject({ kind: 'created' }));
+            expect(automations.creates).toMatchObject([{ enabled: true, triggers: [{ trigger: { kind: 'schedule', enabled: true } }],
+                executionRecipe: { workflow: { v: { workspace: { directory: '~',
+                    sessionPlacement: { kind: 'preset', homeId: preset.homeId, presetId: 'box' } } } } } }]);
+            // No computer of the person is named anywhere in the saved schedule.
+            expect(automations.creates[0]?.assignments ?? []).toEqual([]);
+            expect(JSON.stringify(automations.creates)).not.toContain('machineId');
+            const [definition] = artifacts.list();
+            expect(JSON.parse(artifacts.readPlainBody(definition!.id)!)).toMatchObject({ definition: { defaults: {
+                agentTarget: { identity: { localId: 'codex' } }, conversation: { kind: 'fresh' } } } });
+            expect(sessionSpawnCalls()).toHaveLength(0);
+        } finally { await hook.unmount(); }
+    });
+
     it.each([false, true])('exposes and retains the separate follow-up after Create automation (remove: %s)', async (removeFollowUp) => {
         const { NEW_SESSION_TRIGGERS_CHIP_KEY } = await import('../newSessionActionChipPlacements');
         const { SessionSpawnNewInputV2Schema } = await import('@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2');

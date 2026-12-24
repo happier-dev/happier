@@ -27,6 +27,8 @@ export type NewSessionAutomationStatusLineProps = Readonly<{
     onRetry?: () => void;
     /** Opens the composer's own picker for the missing choice. */
     onChoosePlacement?: (picker: 'machine') => void;
+    /** Opens the chosen preset, where cloud runs are allowed. */
+    onOpenPreset?: () => void;
     onDismiss?: () => void;
 }>;
 
@@ -44,6 +46,7 @@ export const NewSessionAutomationStatusLine = React.memo(function NewSessionAuto
     const text = status.kind === 'created' ? t('workflows.triggers.composerSentence.created', { when: status.when })
         : status.kind === 'failed' ? status.message
             : status.kind === 'needs' ? t(status.missing === 'agent_required' ? 'workflows.triggers.composerSentence.needsAgent'
+                : status.missing === 'cloud_runs_required' ? 'workflows.triggers.composerSentence.needsCloudRuns'
                 : 'workflows.triggers.composerSentence.needsMachine')
                 : t('workflows.triggers.composerSentence.offline');
     const glyph = status.kind === 'created' ? 'check' : failed ? 'warning-circle' : status.kind === 'needs' ? 'info' : 'cloud-slash';
@@ -63,6 +66,9 @@ export const NewSessionAutomationStatusLine = React.memo(function NewSessionAuto
                 {needsMachine && props.onChoosePlacement ? <RoundButton size="small" display="secondary"
                     testID="new-session-automation-choose-machine" title={t('agentInput.runOn')}
                     onPress={() => props.onChoosePlacement?.('machine')} /> : null}
+                {status.kind === 'needs' && status.missing === 'cloud_runs_required' && props.onOpenPreset ? <RoundButton size="small"
+                    display="secondary" testID="new-session-automation-open-preset" title={t('machinePresets.cloudRuns')}
+                    onPress={props.onOpenPreset} /> : null}
                 {status.kind === 'created' && props.onDismiss ? <IconButton testID="new-session-automation-dismiss" iconName="x"
                     variant="plain" accessibilityLabel={t('common.close')} onPress={props.onDismiss} /> : null}
             </View>

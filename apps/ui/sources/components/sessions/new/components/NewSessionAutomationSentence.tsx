@@ -92,7 +92,8 @@ function toNewSessionAutomationTriggerWhen(when: NewSessionAutomationWhen, nowMs
 
 function editorRefusal(result: NewSessionAutomationIncomplete): string {
     return result.reason === 'agent_required' ? word('needsAgent')
-        : result.reason === 'placement_required' ? word('needsMachine') : word('editorCannotOpen');
+        : result.reason === 'placement_required' ? word('needsMachine')
+            : result.reason === 'cloud_runs_required' ? word('needsCloudRuns') : word('editorCannotOpen');
 }
 
 /** One choice of the sentence and the menu it opens: the shared sentence chip over the app's dropdown. */
