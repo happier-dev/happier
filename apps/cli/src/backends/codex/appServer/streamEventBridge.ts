@@ -40,6 +40,7 @@ export type CodexAppServerStreamUpdate =
     | Readonly<{ type: 'review-mode-completed'; itemId: string; review: string }>
     | Readonly<{ type: 'context-compaction'; phase: 'started' | 'completed'; itemId: string }>
     | Readonly<{ type: 'turn-diff-updated'; turnId: string | null; unifiedDiff: string }>
+    | Readonly<{ type: 'native-child-model'; threadIds: readonly string[]; model: string }>
     | Readonly<{ type: 'tool-call'; toolKind: ToolKind; callId: string; name: string; input: unknown }>
     | Readonly<{ type: 'tool-result'; toolKind: ToolKind; callId: string; name?: string; input?: unknown; output: unknown }>
     | Readonly<{
@@ -107,6 +108,21 @@ function readItemId(value: RecordLike): string | null {
 
 function readItemType(value: RecordLike): string | null {
     return normalizeType(readString(value.type) ?? readString(value.itemType));
+}
+
+function readNativeChildModel(
+    item: RecordLike,
+    itemType: string,
+): Extract<CodexAppServerStreamUpdate, { type: 'native-child-model' }> | null {
+    const model = readString(item.model)?.trim();
+    if (!model) return null;
+    const named = itemType === 'subagentactivity' && item.kind === 'started'
+        ? [item.agentThreadId]
+        : itemType === 'collabagenttoolcall' && item.tool === 'spawnAgent' && item.status === 'completed' && Array.isArray(item.receiverThreadIds)
+            ? item.receiverThreadIds
+            : [];
+    const threadIds = named.flatMap((value) => readString(value) ?? []);
+    return threadIds.length > 0 ? { type: 'native-child-model', threadIds, model } : null;
 }
 
 function readContextCompactionItemId(item: RecordLike): string | null {
@@ -354,12 +370,15 @@ export function createCodexAppServerStreamEventBridge(): Readonly<{
                 return text ? [{ type: 'reasoning-final', itemId, text }] : [];
             }
 
+            // A successful spawn completion carries the resolved model. The start can carry the requested model.
+            const childModel = readNativeChildModel(item, itemType);
+            const childModelUpdates = childModel ? [childModel] : [];
             const rememberedToolContext = toolContextByCallId.get(itemId) ?? null;
             const synthesizedToolContext = rememberedToolContext ?? readToolContextFromItem(item);
-            if (!synthesizedToolContext) return [];
+            if (!synthesizedToolContext) return childModelUpdates;
             toolContextByCallId.delete(itemId);
             if (rememberedToolContext) {
-                return [{
+                return [...childModelUpdates, {
                     type: 'tool-result',
                     toolKind: rememberedToolContext.toolKind,
                     callId: itemId,
@@ -369,6 +388,7 @@ export function createCodexAppServerStreamEventBridge(): Readonly<{
                 }];
             }
             return [
+                ...childModelUpdates,
                 {
                     type: 'tool-call',
                     toolKind: synthesizedToolContext.toolKind,

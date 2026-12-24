@@ -13,7 +13,7 @@ type PendingSpawn = Readonly<{
 
 type SemanticTrackerState = {
     pendingSpawnByCallId: Map<string, PendingSpawn>;
-    startedThreadIds: Set<string>;
+    startedThreadHasModel: Map<string, boolean>;
     completedThreadIds: Set<string>;
 };
 
@@ -36,9 +36,9 @@ function consumeInto(
         const pendingSpawn = state.pendingSpawnByCallId.get(action.callId);
         state.pendingSpawnByCallId.delete(action.callId);
         if (!action.threadId) return [];
-        if (state.startedThreadIds.has(action.threadId)) return [];
+        if (state.startedThreadHasModel.has(action.threadId)) return [];
 
-        state.startedThreadIds.add(action.threadId);
+        state.startedThreadHasModel.set(action.threadId, false);
         return [{
             type: 'subagent-spawn',
             threadId: action.threadId,
@@ -49,8 +49,9 @@ function consumeInto(
     }
 
     if (action.type === 'subagent-spawn') {
-        if (state.startedThreadIds.has(action.threadId)) return [];
-        state.startedThreadIds.add(action.threadId);
+        const hasModel = state.startedThreadHasModel.get(action.threadId);
+        if (hasModel === true || (hasModel === false && !action.model)) return [];
+        state.startedThreadHasModel.set(action.threadId, Boolean(action.model));
         return [action];
     }
 
@@ -58,8 +59,8 @@ function consumeInto(
         if (state.completedThreadIds.has(action.threadId)) return [];
         state.completedThreadIds.add(action.threadId);
 
-        if (!state.startedThreadIds.has(action.threadId)) {
-            state.startedThreadIds.add(action.threadId);
+        if (!state.startedThreadHasModel.has(action.threadId)) {
+            state.startedThreadHasModel.set(action.threadId, false);
             return [
                 {
                     type: 'subagent-spawn',
@@ -81,7 +82,7 @@ function consumeInto(
 function cloneState(state: SemanticTrackerState): SemanticTrackerState {
     return {
         pendingSpawnByCallId: new Map(state.pendingSpawnByCallId),
-        startedThreadIds: new Set(state.startedThreadIds),
+        startedThreadHasModel: new Map(state.startedThreadHasModel),
         completedThreadIds: new Set(state.completedThreadIds),
     };
 }
@@ -101,9 +102,9 @@ function commitStateTransition(
             current.pendingSpawnByCallId.set(callId, pending);
         }
     }
-    for (const threadId of after.startedThreadIds) {
-        if (!before.startedThreadIds.has(threadId)) {
-            current.startedThreadIds.add(threadId);
+    for (const [threadId, hasModel] of after.startedThreadHasModel) {
+        if (before.startedThreadHasModel.get(threadId) !== hasModel) {
+            current.startedThreadHasModel.set(threadId, hasModel || current.startedThreadHasModel.get(threadId) === true);
         }
     }
     for (const threadId of after.completedThreadIds) {
@@ -116,7 +117,7 @@ function commitStateTransition(
 export function createCodexRolloutSemanticTracker() {
     const state: SemanticTrackerState = {
         pendingSpawnByCallId: new Map<string, PendingSpawn>(),
-        startedThreadIds: new Set<string>(),
+        startedThreadHasModel: new Map(),
         completedThreadIds: new Set<string>(),
     };
 

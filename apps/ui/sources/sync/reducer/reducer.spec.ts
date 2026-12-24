@@ -1063,6 +1063,33 @@ describe('reducer', () => {
             expect(toolMessage?.tool?.result).toBeUndefined();
         });
 
+        it('enriches a completed native child without changing its duration or creating a second card', () => {
+            const state = createReducer();
+            const call = (id: string, createdAt: number, input: object): NormalizedMessage => ({
+                id, localId: null, createdAt, role: 'agent', isSidechain: false,
+                content: [{
+                    type: 'tool-call', id: 'child', name: 'SubAgent', input,
+                    description: null, uuid: id, parentUUID: null,
+                }],
+            });
+            reducer(state, [call('start', 1000, { threadId: 'child' })]);
+            reducer(state, [{
+                id: 'end', localId: null, createdAt: 2000, role: 'agent', isSidechain: false,
+                content: [{
+                    type: 'tool-result', tool_use_id: 'child', content: { status: 'completed' },
+                    is_error: false, uuid: 'end', parentUUID: null,
+                }],
+            }]);
+            const cardId = state.toolIdToMessageId.get('child');
+            const update = reducer(state, [call('model-report', 3000, { threadId: 'child', model: 'gpt-5.4-mini' })]);
+            expect(update.messages).toHaveLength(1);
+            expect(update.messages[0]).toMatchObject({
+                id: cardId,
+                kind: 'tool-call',
+                tool: { state: 'completed', startedAt: 1000, completedAt: 2000, input: { model: 'gpt-5.4-mini' } },
+            });
+        });
+
         it('applies late success results after unavailable closure', () => {
             const state = createReducer();
 

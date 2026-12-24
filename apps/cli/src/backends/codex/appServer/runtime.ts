@@ -2317,6 +2317,13 @@ export function createCodexAppServerRuntime(params: Readonly<{
             markActiveTurnMeaningfulContextWindowRecoveryActivity();
         }
 
+        if (update.type === 'native-child-model') {
+            for (const threadId of update.threadIds) {
+                await syntheticSubagentTracker.observeModel(threadId, update.model);
+            }
+            return;
+        }
+
         if (update.type === 'provider-user-text') {
             if (context.sidechainId) return;
             const clientId = update.clientId;

@@ -7,16 +7,22 @@ import { describe, expect, it } from 'vitest';
 import { createCodexAppServerStreamEventBridge } from './streamEventBridge';
 
 describe('createCodexAppServerStreamEventBridge', () => {
-    it('retains collaboration identities that arrive only when a live tool completes', () => {
+    it('reports the child identity and resolved model from the successful spawn completion', () => {
         const bridge = createCodexAppServerStreamEventBridge();
-        bridge.onNotification({ method: 'item/started', params: { item: {
-            id: 'spawn', type: 'collabAgentToolCall', tool: 'spawnAgent', receiverThreadIds: [],
+        const started = bridge.onNotification({ method: 'item/started', params: { item: {
+            id: 'spawn', type: 'collabAgentToolCall', tool: 'spawnAgent', receiverThreadIds: [], model: 'requested-model',
         } } });
+        expect(started).toEqual([expect.objectContaining({ type: 'tool-call' })]);
         const result = bridge.onNotification({ method: 'item/completed', params: { item: {
-            id: 'spawn', type: 'collabAgentToolCall', tool: 'spawnAgent', receiverThreadIds: ['child'], status: 'completed',
+            id: 'spawn', type: 'collabAgentToolCall', tool: 'spawnAgent', receiverThreadIds: ['child'],
+            model: 'resolved-model', status: 'completed',
         } } });
-        expect(result).toEqual([expect.objectContaining({ type: 'tool-result', output: expect.objectContaining({ receiverThreadIds: ['child'] }) })]);
+        expect(result).toEqual([
+            { type: 'native-child-model', threadIds: ['child'], model: 'resolved-model' },
+            expect.objectContaining({ type: 'tool-result', output: expect.objectContaining({ receiverThreadIds: ['child'] }) }),
+        ]);
     });
+
     it.each([
         { type: 'subAgentActivity', name: 'subAgentActivity', input: { kind: 'interacted', agentThreadId: 'child-1', agentPath: '/root/child', model: 'model', reasoningEffort: 'high' }, result: { completedAtMs: 20 } },
         { type: 'collabAgentToolCall', name: 'spawnAgent', input: { tool: 'spawnAgent', senderThreadId: 'parent', receiverThreadIds: ['child-1'], prompt: 'Inspect fixture', model: 'model' }, result: { status: 'completed', agentsStates: { 'child-1': { status: 'running' } } } },
@@ -24,14 +30,15 @@ describe('createCodexAppServerStreamEventBridge', () => {
     ])('preserves native $type inputs and results in both history and live projection', ({ type, name, input, result }) => {
         const completed = { id: 'call-1', type, ...input, ...result };
         const history = createCodexAppServerStreamEventBridge().onNotification({ method: 'item/completed', params: { item: completed } });
-        expect(history).toEqual([
+        expect(history.filter(update => update.type !== 'native-child-model')).toEqual([
             expect.objectContaining({ type: 'tool-call', callId: 'call-1', name, input }),
             expect.objectContaining({ type: 'tool-result', callId: 'call-1', output: result }),
         ]);
         const live = createCodexAppServerStreamEventBridge();
         expect(live.onNotification({ method: 'item/started', params: { item: { id: 'call-1', type, ...input } } }))
             .toEqual([expect.objectContaining({ type: 'tool-call', name, input })]);
-        const settled = live.onNotification({ method: 'item/completed', params: { item: completed } });
+        const settled = live.onNotification({ method: 'item/completed', params: { item: completed } })
+            .filter(update => update.type !== 'native-child-model');
         expect(settled).toHaveLength(1);
         expect(settled[0]).toMatchObject({ type: 'tool-result', callId: 'call-1', output: result });
     });
