@@ -50,7 +50,7 @@ import { projectProviderCatalogPresentation } from '@/providers/catalog';
 import { createProviderRuntimeStateStore, type ProviderRuntimeStateStore } from '@/providers/runtimeState';
 import { getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifetimeToken, type ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { projectAccountProviderConnectionModelsV1 } from '@happier-dev/protocol/providers/catalog/accountModelProjectionV1';
-import { createProviderCatalogAdmissionError as catalogAdmissionError, readProviderProjectionSnapshot, readProviderSettingsForCli } from '@/providers/settings/read';
+import { createProviderCatalogAdmissionError as catalogAdmissionError, readProviderSettingsForCli } from '@/providers/settings/read';
 import { prepareProviderConnectionsCatalogForCli, refreshProviderConnectionsCatalogForCli } from '@/providers/settings/hydrate';
 import type { SavedSecretCatalogResourceInputV1 } from '@/settings/secrets/savedSecretCatalog';
 import { acquireSavedSecretMaterializerForOperation, type SavedSecretOperationReferenceV1 } from '@/settings/secrets/savedSecretCatalogRead';
@@ -669,6 +669,7 @@ export function composeRuntimeProviderServices(input: RuntimeProviderServicesInp
       ...identity,
       registry,
       dnsEvidenceByEndpointUrl,
+      requiresMachineGrant: snapshot?.requiresMachineGrant,
       ...(input.localCandidateUrlsByConnectionId
         ? { localCandidateUrlsByConnectionId: input.localCandidateUrlsByConnectionId }
         : {}),
@@ -1898,16 +1899,14 @@ export function composeRuntimeProviderServices(input: RuntimeProviderServicesInp
     models: async (identity, signal): Promise<ProviderSavedModelsRpcResult> => {
       if (!isProviderFeatureEnabled()) return providerFeatureDisabled(identity);
       const operationScope = { ...withOperationLifetime(undefined, signal), ...scope };
-      const operation = operationScope.savedSecretOperationContext;
-      const selected = operation?.selectedProviderConnection;
-      if (selected && operation) {
-        if (operationScope.forceRefresh || selected.machineId !== identity.machineId
-          || selected.catalog.connections[0]?.id !== identity.connectionId) {
-          return { status: 'error', error: createProviderErrorV1('provider_authorization_changed', identity) };
-        }
-        const snapshot = readProviderProjectionSnapshot(operation);
-        const selectedScope = { ...operationScope, getAccountSettingsSnapshot: () => snapshot };
-        const resolved = await resolveConnectionContext(identity, selectedScope);
+      const selected = operationScope.savedSecretOperationContext?.selectedProviderConnection;
+      if (selected && (operationScope.forceRefresh || selected.machineId !== identity.machineId
+        || selected.catalog.connections[0]?.id !== identity.connectionId)) {
+        return { status: 'error', error: createProviderErrorV1('provider_authorization_changed', identity) };
+      }
+      // Where the requester hasn't enabled it, their connection only shows the models saved with it.
+      if (selected && !selected.credentials) {
+        const resolved = await resolveConnectionContext(identity, operationScope);
         if (!resolved.ok) return { status: 'error', error: resolved.error };
         const { connection, snapshot: admitted } = resolved.value;
         const catalog = admitted?.providerConnectionsCatalog;
@@ -1915,7 +1914,7 @@ export function composeRuntimeProviderServices(input: RuntimeProviderServicesInp
         const source = connection.source.kind === 'contribution' ? connection.source.definition : connection.source.template;
         const models = projectAccountProviderConnectionModelsV1({ catalog: catalog.catalog, connection: connection.connection, source });
         if (!models.length && 'probes' in source.catalog) {
-          const admission = await resolveSavedFromAdmittedContext(identity, resolved.value, 'catalog', selectedScope);
+          const admission = await resolveSavedFromAdmittedContext(identity, resolved.value, 'catalog', operationScope);
           if (!admission.ok) return { status: 'error', error: admission.error };
           return { status: 'error', error: createProviderErrorV1('provider_catalog_unavailable', identity) };
         }

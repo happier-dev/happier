@@ -1,5 +1,6 @@
 import { readAiLaunchProfileEnabledV1 } from '@happier-dev/protocol/profiles/read';
 import { prepareRestrictedSessionStartV1 } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
+import { selectProviderConnectionForActionV1 } from '@happier-dev/protocol/providers/connections/selectedConnectionV1';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { StoredCredentials } from '@/persistence';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
@@ -8,6 +9,8 @@ import type { SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecr
 export async function prepareRestrictedSessionStart(input: Readonly<{
   credentials: StoredCredentials;
   serverHttpBaseUrl: string;
+  /** The Machine this start is addressed to. */
+  machineId?: string;
   spawnInput: Parameters<typeof prepareRestrictedSessionStartV1>[0]['spawnInput'];
   signal?: AbortSignal;
   isCurrent(): Promise<boolean>;
@@ -44,6 +47,14 @@ export async function prepareRestrictedSessionStart(input: Readonly<{
         throw error;
       }
     },
+    ...(input.machineId ? { selectProviderConnection: async (connectionId: string) => {
+      const operationContext = await readOperation();
+      const [{ prepareProviderConnectionsCatalogForCli }, { resolveAccountSettingsScopeKey }] = await Promise.all([
+        import('@/providers/settings/hydrate'), import('@/settings/accountSettings/accountSettingsScopeKey')]);
+      return selectProviderConnectionForActionV1({ connectionId, machineId: input.machineId!,
+        snapshot: await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => prepareProviderConnectionsCatalogForCli({
+          expectedScopeKey: resolveAccountSettingsScopeKey(credentials), operationContext, signal })) });
+    } } : {}),
     readSavedSecretRevisions: async resourceIds => {
       const { readExactSavedSecretResourceRevisionsForOperation } = await import('@/settings/secrets/savedSecretCatalogRead');
       return await readExactSavedSecretResourceRevisionsForOperation({ credentials, serverHttpBaseUrl,

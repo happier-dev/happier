@@ -59,6 +59,8 @@ export async function admitRuntimeProviderSavedSecret(input: Readonly<{
   getAccountSettingsSnapshot: () => ActiveAccountSettingsSnapshot | null;
   lifetime: ProviderOperationLifetime;
   operationContext?: SavedSecretOperationContextV1 | null;
+  /** The new Session is granted this connection's keys, so nothing is read for them here. */
+  grantedToSession?: boolean;
   /** Selects a declared usage source; callers never supply an arbitrary secret slot. */
   usageSourceId?: string;
   /** Required companions of the operation's canonically selected transport only. */
@@ -109,9 +111,14 @@ export async function admitRuntimeProviderSavedSecret(input: Readonly<{
   if (!snapshot.scopeKey || input.getAccountSettingsSnapshot()?.scopeKey !== snapshot.scopeKey) {
     return { ok: false, error: createProviderErrorV1('provider_authorization_changed', context) };
   }
-  // The selected foreign catalog carries references only. It cannot authorize
-  // a probe or read the requester's withheld Account Settings.
-  if (input.operationContext?.selectedProviderConnection) {
+  if (input.grantedToSession) return { ok: true, snapshot, catalogRead: false, primaryReference };
+  // A requester's selected connection brings the keys it may use here. Nothing
+  // on this Machine can read another from their withheld Account Settings.
+  const selected = input.operationContext?.selectedProviderConnection;
+  if (selected) {
+    if (references.every(({ ref }) => selected.credentials?.some(credential => credential.ref === ref))) {
+      return { ok: true, snapshot, catalogRead: false, primaryReference };
+    }
     return { ok: false, error: createLaunchSecretReferenceOverlayProviderErrorV1('reference_unavailable', context) };
   }
   if (input.operationContext === null) {

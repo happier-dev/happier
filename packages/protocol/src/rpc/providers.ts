@@ -27,7 +27,7 @@ import {
 } from '../providers/fingerprints.js';
 import { ProviderBrokerApplicationBindingV1Schema, ProviderBrokerSourceApplicationBindingV1Schema } from '../providers/brokerRouteGrantV1.js';
 import { ProviderCredentialTransportV1Schema } from '../providers/credentials/v1.js';
-import { ProviderBindingAuthorizationTicketV1Schema } from '../providers/grants/v1.js';
+import { ProviderBindingAuthorizationTicketV1Schema, ProviderMachineGrantV1Schema } from '../providers/grants/v1.js';
 import { ProviderEndpointUrlSyntaxSchema } from '../providers/endpointUrlSchema.js';
 import { ProviderPublicHeadersV1Schema } from '../providers/publicHeadersSchema.js';
 import { ProviderEndpointPolicyV1Shape } from '../providers/endpointPolicyV1.js';
@@ -767,6 +767,8 @@ export const DaemonProviderConnectionMutationResponseV1Schema = lazyZodSchema(()
     action: z.enum(['createContribution', 'createCustom', 'enableDetected', 'update', 'setEndpointOverride', 'duplicate', 'setEnabled', 'bindSecret']),
     connection: DaemonProviderConnectionViewV1Schema,
     created: z.optional(z.boolean()),
+    /** Another person's Machine resolved this grant for its requester, whose own device saves it. */
+    machineGrant: z.optional(ProviderMachineGrantV1Schema),
   }),
   z.strictObject({ status: z.literal('success'), action: z.literal('delete'), deletedConnectionId: ProviderConnectionIdSchema }),
   z.strictObject({

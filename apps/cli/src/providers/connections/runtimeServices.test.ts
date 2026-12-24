@@ -2,7 +2,7 @@ import { unexpectedProjectNativeAdapterResolution } from "@/plugins/testkit/unex
 import { unexpectedCaptureSourceResolution } from "@/plugins/testkit/unexpectedCaptureSourceResolution";
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import axios from 'axios';
-import { AccountSettingsSchema, DEFAULT_PROVIDER_SETTINGS_V1, FeaturesResponseSchema, ProviderConnectionIdSchema, ProviderConnectionV1Schema, ProviderContributionV1Schema, SavedSecretSchema, createProviderErrorV1, createProviderDiscoveryCandidateIdV1 } from '@happier-dev/protocol';
+import { AccountSettingsSchema, DEFAULT_PROVIDER_SETTINGS_V1, FeaturesResponseSchema, ProviderConnectionIdSchema, ProviderConnectionV1Schema, ProviderContributionV1Schema, ProviderProbeObservationIdentityV1Schema, SavedSecretSchema, createProviderErrorV1, createProviderDiscoveryCandidateIdV1 } from '@happier-dev/protocol';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { projectProviderDescribeV1 } from '@happier-dev/protocol/providers/connections/describeProjectionV1';
@@ -24,6 +24,7 @@ import { createPluginReloadController } from '@/plugins/runtime/reload/controlle
 import { resolveExecutablePluginRuntimeRegistry, type ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
 import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveProviderConnectionForMachine } from '@/providers/registry';
 import { emptyAccountSettingsHistoryCaptureResponse } from '@/settings/accountSettings/emptyAccountSettingsHistoryCapture.testkit';
 
 // Stored credentials are a filesystem boundary; the secret transaction stays real.
@@ -413,8 +414,9 @@ describe('runtime Provider connection composition', () => {
     const { defaultsByAgentTargetKey: _defaults, ...catalog } = providerSettings;
     const projection = projectProviderDescribeV1({ ...catalog,
       connections: [connection, { ...connection, id: ProviderConnectionIdSchema.parse('pc_other'), displayName: 'Other' }],
-      accountGrants: [{ v: 1, connectionId: connection.id,
-        connectionSecurityFingerprint: resolved.record.connectionSecurityFingerprint, confirmedAt: 1 }],
+      machineGrants: [{ v: 1, connectionId: connection.id, machineId,
+        connectionSecurityFingerprint: resolved.record.connectionSecurityFingerprint,
+        endpointSetFingerprint: resolved.record.endpointSetFingerprint, confirmedAt: 1 }],
     }, { machineId, connectionId: connection.id });
     const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'describe-root', binding: {
       accountId: 'requester', custodianAccountId: 'worker', authentication: { kind: 'account', tokenEpoch: 1 },
@@ -496,6 +498,57 @@ describe('runtime Provider connection composition', () => {
     expect(persistenceBoundary.readStoredCredentials).not.toHaveBeenCalled();
     expect(runtimeSummary).not.toHaveBeenCalled();
     expect(callMachineAction).not.toHaveBeenCalled();
+  });
+
+  it("turns a guest's Provider with a public address on for the shared Machine alone", async () => {
+    const { createInvocationSavedSecretOperationContextV1 } = await import('@/settings/secrets/savedSecretOperationContext');
+    const { createRuntimeProviderConnectionServices } = await import('./runtimeServices');
+    const { selectProviderConnectionForActionV1 } = await import('@happier-dev/protocol/providers/connections/selectedConnectionV1');
+    const machineId = 'shared-machine';
+    const credentials: StoredCredentials = { token: 'guest-public-provider', encryption: null };
+    const connection = ProviderConnectionV1Schema.parse({ v: 1, id: 'pc_public', role: 'named', displayName: 'Mine', displayNameMode: 'custom',
+      revision: 0, createdAt: 1, updatedAt: 1, modelSettings: { 'model-a': { temperature: 1 } },
+      source: { kind: 'custom', template: { v: 1, name: 'Mine',
+        endpointTemplates: [{ id: 'chat', protocol: 'openai-chat', baseUrl: 'https://provider.example/v1', publicHeaders: { 'x-workspace': 'guest-workspace' },
+          capabilities: { streaming: 'unknown', toolRoundTrips: 'unknown', statefulResponses: 'unknown', reasoningControls: 'unknown' } }],
+        catalog: { source: 'manual', manualModelPolicy: 'allowed' } } } });
+    const resolveAddresses = async () => ['1.1.1.1'];
+    const registry = { providersByContributionKey: new Map() };
+    const resolved = resolveProviderConnectionForMachine({ providerSettings: { ...DEFAULT_PROVIDER_SETTINGS_V1, connections: [connection] },
+      registry, machineId, connectionId: connection.id, dnsEvidenceByEndpointUrl: new Map([['https://provider.example/v1', ['1.1.1.1']]]) });
+    if (resolved.status !== 'resolved') throw new Error('Public Provider did not resolve');
+    const { defaultsByAgentTargetKey: _defaults, ...empty } = DEFAULT_PROVIDER_SETTINGS_V1;
+    // On for all of the guest's own Machines.
+    const catalog = { ...empty, connections: [connection], accountGrants: [{ v: 1 as const, connectionId: connection.id,
+      connectionSecurityFingerprint: resolved.record.connectionSecurityFingerprint, confirmedAt: 1 }] };
+    mockProviderCatalogReadHttp(catalog);
+    const selected = selectProviderConnectionForActionV1({ connectionId: connection.id, machineId, snapshot: { status: 'ready', revision: 1, catalog } });
+    if (!selected.ok) throw new Error(selected.error.code);
+    const on = (selectedProviderConnection?: typeof selected.selectedProviderConnection) => createRuntimeProviderConnectionServices({ machineId, credentials,
+      happyHomeDir: configuration.happyHomeDir, featureGate: { isEnabled: () => true }, resolveRegistry: async () => registry, resolveAddresses,
+      runtimeSummary: async () => ({ status: 'success', probeObservationIdentity: ProviderProbeObservationIdentityV1Schema.parse('probe-observation:v1:fixture-current-facts'),
+        summary: { health: 'not_checked', modelCount: null, checkedAt: null, endpoints: [] } }),
+      operationContext: createInvocationSavedSecretOperationContextV1({ credentials, serverHttpBaseUrl: 'https://home.test', isCurrent: async () => true,
+        machineAdmission: { actorAccountId: 'guest', custodianAccountId: 'owner', role: 'use' },
+        // With a selected Provider, the shared Machine gets that one and none of the guest's settings.
+        ...(selectedProviderConnection ? { selectedProviderConnection, settingsWithheld: true, snapshot: null } : { snapshot: { source: 'network',
+          settings: AccountSettingsSchema.parse({}), rawSettings: {}, settingsVersion: 1, loadedAtMs: 1,
+          settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials) } }) }) });
+    const off = { scope: 'machine', authorized: false, authorizationError: { code: 'provider_not_enabled_on_machine' },
+      grants: { accountState: 'absent', machineState: 'absent' } };
+    // A plain Account's own catalog and the sealed list say the same: not on there yet.
+    await expect(on().describeConnections({ machineId })).resolves.toMatchObject({ status: 'success', connections: [off] });
+    const list = projectProviderDescribeV1(catalog, { machineId });
+    await expect(on().describeForRequester(machineId, list)).resolves.toMatchObject({ status: 'success', connections: [off] });
+    // The list names the Provider. Its headers and model settings wait until the guest uses it there.
+    expect(JSON.stringify(list)).toContain('https://provider.example/v1');
+    expect(JSON.stringify(list)).not.toMatch(/guest-workspace|temperature/);
+
+    const enabled = await on(selected.selectedProviderConnection).mutateConnection({ action: 'setEnabled', scope: 'machine', enabled: true, machineId, connectionId: connection.id });
+    expect(enabled).toMatchObject({ status: 'success', connection: { authorized: true }, machineGrant: { machineId, connectionId: connection.id } });
+    if (enabled.status !== 'success' || !('machineGrant' in enabled) || !enabled.machineGrant) throw new Error('Expected the grant for the guest');
+    await expect(on().describeForRequester(machineId, projectProviderDescribeV1({ ...catalog, machineGrants: [enabled.machineGrant] }, { machineId })))
+      .resolves.toMatchObject({ status: 'success', connections: [{ scope: 'machine', authorized: true, grants: { machineState: 'valid' } }] });
   });
 
   it('resolves each eligible hostname once per Machine Describe and keeps each row', async () => {

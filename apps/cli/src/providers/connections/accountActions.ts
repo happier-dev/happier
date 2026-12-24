@@ -1,4 +1,3 @@
-import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { createAccountProviderActionExecuteV1 } from '@happier-dev/protocol/providers/connections/accountProviderActionV1';
 import { parseProviderContributionIdentityV1 } from '@happier-dev/protocol/providers/contribution-identity';
@@ -21,12 +20,12 @@ export function createCliAccountProviderActionExecuteV1(params: Readonly<{
   readDefinitions?: Parameters<typeof createAccountProviderActionExecuteV1>[0]['readDefinitions'];
   now?: () => number;
   preparedSavedSecret?: Parameters<typeof promoteSavedSecretWithProviderConnectionsCatalog>[0]['preparedSavedSecret'];
-}>): NonNullable<ActionExecutorDeps['providerActionExecute']> {
+}>): ReturnType<typeof createAccountProviderActionExecuteV1> {
   const accountStorageDependencies = {
     readCredentials: async () => params.credentials,
     resolveBaseUrl: resolveServerHttpBaseUrl,
   };
-  return (request, context) => runWithServerHttpBaseUrl(params.serverHttpBaseUrl, async (): Promise<ActionExecuteResult> => {
+  return (request, context, machineGrant) => runWithServerHttpBaseUrl(params.serverHttpBaseUrl, async (): Promise<ActionExecuteResult> => {
     const { prepareCliProviderConnectionsStore } = await import("@/providers/settings/catalogStore");
     const store = await prepareCliProviderConnectionsStore({ credentials: params.credentials,
       operationContext: params.operationContext, signal: context.signal, isCredentialCurrent: params.isCredentialCurrent });
@@ -99,7 +98,7 @@ export function createCliAccountProviderActionExecuteV1(params: Readonly<{
       },
       now: params.now ?? Date.now,
     });
-    const result = await execute(request, context);
+    const result = await execute(request, context, machineGrant);
     if (!wroteCatalog) await store.verifyCurrent();
     if (result.ok && wroteCatalog) {
       try {

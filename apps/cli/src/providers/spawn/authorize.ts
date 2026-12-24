@@ -464,6 +464,8 @@ export async function createRuntimeProviderSpawnAuthorizationAttempt(input: Read
   resolveManagedPurposeBindingIntent?: ResolveManagedProviderPurposeBindingIntent;
   managedPurposeBindingSnapshot?: QualifiedConnectedAccountPurposeBindingsV1;
   savedSecretOperationContext?: SavedSecretOperationContextV1;
+  /** Keys by reference which the Session itself is granted. They arrive with its birth, after this authorization. */
+  sessionGrantedSecrets?: ReadonlyMap<string, string>;
   signal?: AbortSignal;
 }>): Promise<Readonly<
   | { ok: true; attempt: ProviderSpawnAuthorizationAttempt; managedSourceModelCatalogs?: readonly ProviderManagedSourceModelCatalogV1[] }
@@ -597,6 +599,7 @@ export async function createRuntimeProviderSpawnAuthorizationAttempt(input: Read
       providerSettings,
       registry,
       dnsEvidenceByEndpointUrl,
+      requiresMachineGrant: snapshot.requiresMachineGrant,
       ...(input.localCandidateUrlsByConnectionId
         ? {
             localCandidateUrlsByConnectionId:
@@ -616,6 +619,7 @@ export async function createRuntimeProviderSpawnAuthorizationAttempt(input: Read
         snapshot,
         getAccountSettingsSnapshot,
         lifetime: admissionLifetime,
+        grantedToSession: input.sessionGrantedSecrets !== undefined,
         ...(input.savedSecretOperationContext ? { operationContext: input.savedSecretOperationContext } : {}),
       });
       if (!admitted.ok) return admitted;
@@ -775,6 +779,7 @@ export async function createRuntimeProviderSpawnAuthorizationAttempt(input: Read
       providerSettings,
       registry,
       dnsEvidenceByEndpointUrl,
+      requiresMachineGrant: snapshot.requiresMachineGrant,
       lease: input.lease,
       ...(managedProviderRuntime ? { managedProviderRuntime } : {}),
       ...(managedPurposeBindingSnapshot ? { managedPurposeBindingSnapshot } : {}),
@@ -794,6 +799,7 @@ export async function createRuntimeProviderSpawnAuthorizationAttempt(input: Read
     if (prepared.companion) {
       const admitted = await admitRuntimeProviderSavedSecret({
         ...prepared.companion, providerSettings, snapshot, getAccountSettingsSnapshot, lifetime: admissionLifetime,
+        grantedToSession: input.sessionGrantedSecrets !== undefined,
         ...(admittedSavedSecretCatalog ? { admittedPrimaryCredential: admittedSavedSecretCatalog } : {}),
         ...(input.savedSecretOperationContext ? { operationContext: input.savedSecretOperationContext } : {}),
       });
@@ -832,7 +838,7 @@ export async function createRuntimeProviderSpawnAuthorizationAttempt(input: Read
   const credentialReference = initial.authorization.credentialReference;
   let savedSecretMaterializer: SavedSecretMaterializerV1 | undefined;
   try {
-    savedSecretMaterializer = admittedSnapshot && credentialReference.kind === 'apiKey'
+    savedSecretMaterializer = admittedSnapshot && credentialReference.kind === 'apiKey' && !input.sessionGrantedSecrets
       ? await acquireSavedSecretMaterializerForOperation({
       snapshot: admittedSnapshot,
       references: [{ ref: credentialReference.secretId }, ...(credentialReference.additionalCredentials ?? []).map(row => ({ ref: row.secretId }))],
@@ -898,6 +904,15 @@ export async function createRuntimeProviderSpawnAuthorizationAttempt(input: Read
               machineId: input.machineId,
             }),
           };
+        }
+        const { sessionGrantedSecrets } = input;
+        if (sessionGrantedSecrets && credentialReference.kind === 'apiKey') {
+          const value = sessionGrantedSecrets.get(credentialReference.secretId);
+          const additional = (credentialReference.additionalCredentials ?? []).map(({ slotId, secretId }) =>
+            ({ slotId, value: sessionGrantedSecrets.get(secretId) ?? '' }));
+          if (!value || additional.some(row => !row.value)) return { ok: false, error: createProviderErrorV1('provider_secret_missing', {
+            connectionId: initial.authorization.ticket.connectionId, machineId: input.machineId }) };
+          return { ok: true, credential: { kind: 'apiKey', value, ...(additional.length ? { additionalCredentials: additional } : {}) } };
         }
         return resolveProviderCredentialPlaintext({
           reference: initial.authorization.credentialReference,

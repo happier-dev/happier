@@ -327,6 +327,7 @@ export type ResolveProviderSpawnAuthorizationInput = Readonly<{
   teamCredentialResource?: Parameters<typeof resolveProviderModelCompatibility>[0]['teamCredentialResource'];
   registry: ProviderContributionRegistryView;
   dnsEvidenceByEndpointUrl: ProviderEndpointDnsEvidence;
+  requiresMachineGrant?: boolean;
   localCandidateUrlsByConnectionId?: Parameters<typeof resolveProviderConnectionForMachine>[0]['localCandidateUrlsByConnectionId'];
   lease: PluginRuntimeRegistryLease;
   /** Exact selected-model descriptor from the current runtime catalog snapshot. */
@@ -705,6 +706,7 @@ export async function resolveProviderModelLoadAuthorization(input: Readonly<{
     providerSettings,
     registry: input.registry,
     dnsEvidenceByEndpointUrl: input.dnsEvidenceByEndpointUrl,
+    requiresMachineGrant: input.snapshot.requiresMachineGrant,
     ...(input.localCandidateUrlsByConnectionId
       ? { localCandidateUrlsByConnectionId: input.localCandidateUrlsByConnectionId }
       : {}),
@@ -1045,6 +1047,7 @@ export function resolveProviderSpawnSelection(
     providerSettings,
     registry: input.registry,
     dnsEvidenceByEndpointUrl: input.dnsEvidenceByEndpointUrl,
+    requiresMachineGrant: input.requiresMachineGrant,
     ...(input.localCandidateUrlsByConnectionId
       ? { localCandidateUrlsByConnectionId: input.localCandidateUrlsByConnectionId }
       : {}),

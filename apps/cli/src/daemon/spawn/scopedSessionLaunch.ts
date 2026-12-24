@@ -100,6 +100,8 @@ export async function resolveScopedSessionCredentialRefusal(input: Readonly<{
   registry: Pick<ResolvedExecutablePluginRuntimeRegistry, 'contributes' | 'acquireAgentCatalogEntry'>;
   connectedServices: SpawnSessionOptions['connectedServices'];
   environmentVariables: Readonly<Record<string, string>>;
+  /** The start brought the requester's own Provider connection, which is the Agent's sign-in. */
+  suppliedProvider: boolean;
   /** Grants are opened only by a Session birth; a reopening has none to read. */
   grantedSecrets: SpawnSessionOptions['secretReferenceOverlay'];
   /** The Home signed this birth as Full on both sides, so the person's one picked account per service arrives as its own grant. */
@@ -128,7 +130,7 @@ export async function resolveScopedSessionCredentialRefusal(input: Readonly<{
   // A key also reaches the Agent under a name it declares only for its connected accounts.
   const signInNames = [...readAgentCredentialEnvironmentNames(agent),
     ...entry?.connectedAccountEnvironmentUses?.filter(use => use.signsIn).map(use => use.environmentKey) ?? []];
-  const selected = signInNames.some(name => Boolean(input.environmentVariables[name]?.trim())
+  const selected = input.suppliedProvider || signInNames.some(name => Boolean(input.environmentVariables[name]?.trim())
     || Object.hasOwn(input.grantedSecrets?.bindings ?? {}, name));
   const observesLocalCredentials = !selected && (await entry?.getCliAuthSpec?.())?.observesLocalCredentials;
   if (!selected && !(agent?.identity && isCustomAcpAgentContributionIdentityV1(agent.identity)) && !observesLocalCredentials) {

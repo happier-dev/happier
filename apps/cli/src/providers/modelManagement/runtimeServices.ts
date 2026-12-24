@@ -221,7 +221,9 @@ export type RuntimeProviderAccountModelProjectionContext = Readonly<{
 }>;
 
 export function createProviderAccountOperationScope(context: RuntimeProviderAccountModelProjectionContext): Omit<RuntimeProviderOperationScope, 'lifetime'> {
-  return { getAccountSettingsSnapshot: context.getAccountSettingsSnapshot,
+  const operation = context.savedSecretOperationContext;
+  const selected = operation?.selectedProviderConnection ? readProviderProjectionSnapshot(operation) : null;
+  return { getAccountSettingsSnapshot: selected ? () => selected : context.getAccountSettingsSnapshot,
     resolveManagedPurposeBindingIntent: context.resolveManagedPurposeBindingIntent,
     isAccountCurrent: context.isCurrent,
     savedSecretOperationContext: context.savedSecretOperationContext ?? null,
@@ -2037,6 +2039,7 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
             providerSettings,
             registry,
             dnsEvidenceByEndpointUrl,
+            requiresMachineGrant: snapshot.requiresMachineGrant,
             lease,
             ...(managedProviderRuntime ? { managedProviderRuntime } : {}),
             ...(managedPurposeBindingSnapshot
@@ -2132,7 +2135,7 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
         return { status: 'error', error: createProviderErrorV1('provider_authorization_changed', { machineId: request.machineId }) };
       }
       const snapshot = readProviderProjectionSnapshot(operation);
-      return projectModels({ ...request, refreshPolicy: 'current_only' }, {
+      return projectModels({ ...request, refreshPolicy: selected.credentials ? undefined : 'current_only' }, {
         ...context, getAccountSettingsSnapshot: () => snapshot,
       });
     };

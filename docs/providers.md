@@ -1263,6 +1263,18 @@ Machine-scoped grants, bindings, probes and model refreshes use their Machine
 authority. Local detection, model loading and execution also use that authority. A successful Account write
 does not prove runtime access or endpoint health.
 
+On another person's Machine the requester's own device brings the facts, sealed to
+that installation: Describe carries the saved connections (references only; a list leaves out
+model settings, and headers until the connection is on there), and every
+other operation carries the one selected connection (`selectedConnectionV1.ts`). An
+Account-wide enable covers the requester's own Machines, so another person's Machine
+needs its own Machine grant. That Machine resolves the grant and returns it; the
+requester's device saves it. Only with that grant does the device add the connection's
+key, for that one request. A Session start names the key by reference and receives it as
+the Session's own grant, never in its start values; that grant lasts as long as the Session.
+The Machine's owner gets neither the
+connection nor the key.
+
 Provider settings read the Account projection independently before requesting
 selected-machine facts. The open Machines section lists the Home's selectable
 Machines and reads the connection on the selected Machine. Selecting a peer

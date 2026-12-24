@@ -9,6 +9,7 @@ import { createProviderErrorV1, ProviderErrorV1Schema, providerErrorFromRpcFailu
 import { PROVIDER_ACTION_OUTPUT_SCHEMAS_V1, PROVIDER_CONNECTION_ACTION_ID_BY_OPERATION_V1, resolveProviderActionOwnerV1, type ProviderActionRequestV1 } from './providerActionsV1.js';
 import { resolveProviderActionRpcRouteV1 } from './providerActionIdsV1.js';
 export { resolveProviderActionRpcRouteV1 } from './providerActionIdsV1.js';
+import type { ProviderMachineGrantV1 } from './grants/v1.js';
 import type { ProviderConnectionId } from './ids.js';
 import { readSessionModelSelectionIntentSourceV1, type ProviderDefaultModelSelectionMutationV1 } from './selection/v1.js';
 import { projectSessionModelSelectionV2ToV1 } from './selection/projection.js';
@@ -106,7 +107,7 @@ export function createProviderActionExecuteV1(host: Readonly<{
   rpc(input: Readonly<{ machineId: string; method: string; request: ProviderActionRequestV1; context: ActionExecutorContext;
     operationTimeoutMs?: null }>): Promise<unknown>;
   setDefault(input: ProviderDefaultModelSelectionMutationV1, context: ActionExecutorContext): Promise<Pick<AccountSettingsMutationResult, 'status'>>;
-  account?(request: ProviderActionRequestV1, context: ActionExecutorContext): Promise<ActionExecuteResult>;
+  account?(request: ProviderActionRequestV1, context: ActionExecutorContext, machineGrant?: ProviderMachineGrantV1): Promise<ActionExecuteResult>;
 }>): NonNullable<ActionExecutorDeps['providerActionExecute']> {
   return async (request, context): Promise<ActionExecuteResult> => {
     host.assertCurrent(context, request);
@@ -216,6 +217,13 @@ export function createProviderActionExecuteV1(host: Readonly<{
       return { ok: true, result: { ...parsed.data, providerBindingSecurityChangeConfirmationV1: {
         ...bindingConfirmation, nextBindingSecurityFingerprint: parsed.data.nextBindingSecurityFingerprint,
       } } };
+    }
+    // Another person's Machine resolves the grant and can't write the requester's catalog.
+    // The device that asked saves it; a Machine answering for someone passes it back.
+    if (request.actionId === 'providers.connections.enabled.set' && 'machineGrant' in parsed.data && parsed.data.machineGrant && host.account && !context.externalActionExecutionAuthorization) {
+      const { machineGrant, ...enabled } = parsed.data;
+      const saved = await host.account(request, context, machineGrant);
+      return saved.ok ? { ok: true, result: enabled } : saved;
     }
     return { ok: true, result: parsed.data };
   };

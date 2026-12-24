@@ -64,7 +64,7 @@ export function createUiProviderActionExecuteV1(account: LazyActionAccountContex
     }),
     setDefault: (input, context) => account.mutateRawSettings(raw => applyProviderDefaultModelSelectionV1(raw, input),
       { signal: context.signal, observeOutcome: true }),
-    account: (request, context) => {
+    account: (request, context, machineGrant) => {
       const machineId = 'machineId' in request.input ? request.input.machineId : null;
       const readDeclarationProjection = async () => {
         // Account-only actions retain bundled declarations; installed sources
@@ -107,7 +107,7 @@ export function createUiProviderActionExecuteV1(account: LazyActionAccountContex
           signal => usage.probe({ ...request, signal })),
         now: Date.now,
       });
-      return execute(request, context);
+      return execute(request, context, machineGrant);
     },
   });
 }

@@ -319,7 +319,7 @@ describe('externalActionAccountTransport requester Provider read parallelism and
                     settingsVersion: 11,
                     providerDescribe: {
                         connectionId: 'pc_saved',
-                        connection: { displayName: 'Requester Primary v1' },
+                        rows: [{ connection: { displayName: 'Requester Primary v1' } }],
                     },
                 });
                 expect(JSON.stringify(observedPolicies.get(machine.machineId))).not.toContain('pc_other');
@@ -361,7 +361,7 @@ describe('externalActionAccountTransport requester Provider read parallelism and
                 settingsVersion: 12,
                 providerDescribe: {
                     connectionId: 'pc_saved',
-                    connection: { displayName: 'Requester Primary v2' },
+                    rows: [{ connection: { displayName: 'Requester Primary v2' } }],
                 },
             });
             expect(homes.requestsFor('/v2/account/settings')).toHaveLength(2);

@@ -132,10 +132,10 @@ export type ProviderConnectionRuntimeSummaryInput = Readonly<{
   lifetime: ProviderOperationLifetime;
 }>;
 
-/** Admitted saved-connection Describe carries one row and no runtime credential material. */
+/** Admitted saved-connection Describe carries the read's own rows and no runtime credential material. */
 export type LoadProviderConnectionDescribeProjection = () => Promise<
   Pick<ProviderConnectionServiceSnapshot, 'providerSettings' | 'providerSettingsDiagnostics' | 'registry'>
-  & Readonly<{ additionalEndpointTemplateIds?: readonly string[] }>
+  & Readonly<{ additionalEndpointTemplateIdsByConnectionId: ReadonlyMap<string, readonly string[]> }>
 >;
 
 export type ProviderConnectionServiceDeps = Readonly<{
@@ -182,6 +182,7 @@ export type ProviderConnectionServiceDeps = Readonly<{
     machineId: string;
     registry: ProviderContributionRegistryView;
     dnsEvidence: ProviderEndpointDnsEvidence;
+    requiresMachineGrant?: boolean;
     additionalEndpointTemplateIds?: readonly string[];
   }>): ProviderConnectionResolution;
   runtimeSummary(input: ProviderConnectionRuntimeSummaryInput): Promise<ProviderConnectionRuntimeProjection>;

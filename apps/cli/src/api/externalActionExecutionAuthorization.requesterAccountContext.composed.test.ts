@@ -145,7 +145,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { executeExternalAction } from '@/daemon/externalActions/executeExternalAction';
 import { verifyExternalActionExecutionAuthorizationCurrent } from './externalActionExecutionAuthorization';
 import { createManagedRunLaunchFixture } from '@/providers/lifecycle/managedRunLaunch.testkit';
-import { createRuntimeProviderModelManagementServices } from '@/providers/modelManagement/runtimeServices';
+import { createProviderAccountOperationScope, createRuntimeProviderModelManagementServices } from '@/providers/modelManagement/runtimeServices';
 import { resolveProviderContributionRegistryView } from '@/providers/registry/contributions';
 import { splitProviderSettingsV1 } from '@happier-dev/protocol';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
@@ -606,10 +606,11 @@ it.each(['app', 'cli', 'cli-rotated', 'app-list', 'cli-list', 'invalid-list', 'a
       ...(operation ? {
         executeProviderForAccount: async (request, context) => {
           if (request.actionId !== 'providers.models.list') return unexpected();
-          return providers.models({ ...request.input, machineId: machineTarget.machineId }, context.signal, {
+          return providers.models({ ...request.input, machineId: machineTarget.machineId }, context.signal, createProviderAccountOperationScope({
+            signal: context.signal ?? new AbortController().signal, resolveManagedPurposeBindingIntent: unexpected,
             savedSecretOperationContext: operation, getAccountSettingsSnapshot: operation.readSnapshot,
-            isAccountCurrent: () => operation.isCurrent(context.signal),
-          });
+            isCurrent: () => operation.isCurrent(context.signal),
+          }));
         },
         projectModelsForAccount: (request, context) => providers.projectModelsForAccount(request, {
         signal: context.signal ?? new AbortController().signal,
@@ -778,7 +779,7 @@ it.each([
     input: { machineId: 'alice-machine', authoringPreview: { connectionId: 'pc_saved',
       contributionKey: 'happier.provider.deepseek/deepseek', displayName: 'Draft', selectedCandidateId: null } },
     result: emptyProviderDescription },
-  { name: 'Probe', actionId: 'providers.probe', row: 'unread',
+  { name: 'Probe', actionId: 'providers.probe', row: 'selected',
     input: { machineId: 'alice-machine', connectionId: 'pc_saved' }, result: { status: 'not_supported' } },
   { name: 'unrelated read', actionId: 'agents.models.list', row: 'unread', input: ownMachineInput, result: ownMachineResult },
   { name: 'unrelated read from a rotated-only Account', actionId: 'agents.models.list', row: 'rotated-unread',
@@ -795,7 +796,7 @@ it.each([
   const accountScopedWriteV2At = predecessorOnly ? null : 1;
   const accountMaterial = { type: 'dataKey' as const, machineKey: predecessorKey };
   const contentRoot = deriveAccountContentRootV2(secret);
-  const unread = row === 'unread' || row === 'rotated-unread';
+  const unread = row === 'unread' || row === 'rotated-unread' || row === 'selected';
   const rotated = row === 'rotated' || row === 'rotated-unread' ? await (async () => {
     const { deriveAccountXWingDraft11PublicKey } = await import('@happier-dev/protocol/crypto/xWingDraft11');
     return computeAccountEncryptionMigrateKeyFingerprintV1(await deriveAccountXWingDraft11PublicKey(contentRoot));
@@ -839,7 +840,7 @@ it.each([
     expect(target.readReceived()).toBeUndefined();
     return;
   }
-  expect(providerRequests).toEqual(unread || row === 'supplied' ? [] : [{ method: 'GET', requester: true }]);
+  expect(providerRequests).toEqual(row !== 'selected' && unread || row === 'supplied' ? [] : [{ method: 'GET', requester: true }]);
   if (row === 'saved' || row === 'absent' || row === 'rotated' || row === 'predecessor') expect(events.slice(0, 2)).toEqual(['home-authorized', 'provider-read']);
   if (row === 'absent') {
     expect(dispatched).toMatchObject({ ok: false, errorCode: 'provider_catalog_unavailable', effectAttempted: false,
@@ -858,6 +859,8 @@ it.each([
     expect(Object.keys(accountContext?.credentials ?? {}).sort()).toEqual(['accountXWingPublicKey', 'token']);
     expect(accountContext?.invocation?.requesterPolicy).toMatchObject({ actionId, requestId: 'request-1' });
     expect(accountContext?.invocation?.requesterPolicy).not.toHaveProperty('providerDescribe');
+    expect(accountContext?.invocation?.selectedProviderConnection?.catalog.connections.map(({ id }) => id))
+      .toEqual(row === 'selected' ? ['pc_saved'] : undefined);
     expect(delivered.executionAuthorization.invocationTransportKey).toBeDefined();
     return;
   }
@@ -873,7 +876,7 @@ it.each([
   expect(openManagedControllerActionCodecV1({ ...recipient, installationPrivateKey: otherInstallation.secretKey })).toBeNull();
   const policy = opened?.invocation?.requesterPolicy;
   expect(policy).toMatchObject({ actionId, requestId: 'request-1', providerDescribe: { connectionId: 'pc_saved',
-    connection: { id: 'pc_saved', displayName: 'Requester connection' } } });
+    rows: [{ connection: { id: 'pc_saved', displayName: 'Requester connection' } }] } });
   if (supplied) expect(policy).toEqual(supplied.requesterPolicy);
   expect(JSON.stringify(policy)).not.toContain('pc_other');
 });

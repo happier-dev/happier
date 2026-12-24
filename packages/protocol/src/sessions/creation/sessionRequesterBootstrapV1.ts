@@ -344,12 +344,13 @@ type RequesterPolicyProjection = Readonly<{
   invocation?: ExternalActionRequesterInvocationV1;
 }>;
 
-/** Draft previews, Account reads and probes never request a saved Machine operand. */
+/** The saved connection a Describe names, or every one when it names none. Drafts, Account reads and probes have no saved operand here. */
 export function savedProviderDescribeTargetV1(args: Pick<RequesterInvocationProjection, 'actionId' | 'target'> & { input: unknown }) {
   if (args.actionId !== PROVIDER_CONNECTION_DESCRIBE_ACTION_ID_V1 || args.target.kind !== 'machine') return;
   const parsed = DaemonProviderConnectionsDescribeRequestV1Schema.safeParse(args.input);
-  if (!parsed.success || parsed.data.authoringPreview || !parsed.data.connectionId || parsed.data.machineId !== args.target.machineId) return;
-  return { connectionId: parsed.data.connectionId, machineId: parsed.data.machineId };
+  if (!parsed.success || parsed.data.authoringPreview || parsed.data.machineId !== args.target.machineId) return;
+  const { connectionId, machineId } = parsed.data;
+  return { machineId, ...(connectionId ? { connectionId } : {}) };
 }
 
 // Only the admitted requester reads its catalog, after Home selected a Full installation.
@@ -1038,6 +1039,11 @@ export function readRequesterAccountContextTargetOwnerAccountIdV1(
   return binding.custodianAccountId;
 }
 
+/** The computer that wakes the target never uses the requester's Provider, so its box carries neither the connection nor its key. */
+function withoutSelectedProviderConnection({ selectedProviderConnection: _selected, ...invocation }: ExternalActionRequesterInvocationV1): ExternalActionRequesterInvocationV1 {
+  return invocation;
+}
+
 /** Reuses the installed-key box and credential codec on the existing Home authorization carrier. */
 export function sealExternalActionRequesterAccountContextV1(input: Readonly<{
   authorization: ExternalActionExecutionAuthorizationV1;
@@ -1072,8 +1078,9 @@ export function sealExternalActionRequesterAccountContextV1(input: Readonly<{
   const destinationOwnerAccountId = readRequesterAccountContextTargetOwnerAccountIdV1(authorization, input.purpose);
   const ownDestination = destinationOwnerAccountId === authorization.binding.accountId;
   const ownRequest = authorization.binding.accountEncryptionMode === 'e2ee' && ownDestination;
+  const carried = wake && input.invocation ? withoutSelectedProviderConnection(input.invocation) : input.invocation;
   // The content of an own encrypted call travels with its input, under the Account key.
-  const invocation = input.invocation && ownRequest ? splitExternalActionInvocationContentV1(input.invocation).invocation : input.invocation;
+  const invocation = carried && ownRequest ? splitExternalActionInvocationContentV1(carried).invocation : carried;
   const plaintext = RequesterAccountContextPlaintextV1Schema.parse({ v: 1,
     authorization: { v: authorization.v, token: authorization.token, binding: authorization.binding },
     purpose: projectRequesterAccountContextPurpose(input.purpose, authorization.binding.machineId),

@@ -545,9 +545,10 @@ it.each([
       const ingress = host.runtime.externalActionIngressOwner!;
       const transport = prepareRecipientSealedExternalActionTransportV2({ foreignCustodian: true, accountEncryptionMode: 'e2ee' }, randomBytes);
       if (!transport) throw new Error('Expected installation-sealed invocation');
-      const selectedProviderConnection = projectSelectedProviderConnectionV1({ machineId: fixture.machineId,
+      const selected = projectSelectedProviderConnectionV1({ machineId: fixture.machineId,
         connectionId: 'run-gateway', snapshot: { status: 'ready', revision: catalogRevision, catalog: requesterCatalog } });
-      if (!selectedProviderConnection) throw new Error('Expected selected requester connection');
+      if (!selected) throw new Error('Expected selected requester connection');
+      const selectedProviderConnection = loadAsk ? { ...selected, credentials: [{ ref: resourceRef, value: secretValue }] } : selected;
       const dispatch = async (operation: 'load' | 'cancel',
         requesterCredentials = sealedRequesterCredentials!, requestSuffix = '') => {
         const actionId = operation === 'load' ? 'providers.models.load' : 'providers.models.cancel_load';
@@ -658,7 +659,7 @@ it.each([
           const askKey = await openResourceDataKeyEnvelope({ credentials: encryptedRequester,
             dataEncryptionKey: String(ask?.dataEncryptionKey), purpose: 'artifact' });
           if (!askKey) throw new Error('Expected the requester to open their Ask');
-          // What waits for the answer names the Provider and has no key.
+          // The request brought the Provider key. What waits for the answer names the Provider and has no key.
           for (const part of [ask?.header, ask?.body]) {
             expect(JSON.stringify(decryptWithDataKey(decodeBase64(String(part), 'base64'), askKey))).not.toContain(secretValue);
           }

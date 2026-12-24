@@ -87,6 +87,7 @@ export async function prepareDaemonProviderLaunch(input: Readonly<{
     readAccountSettingsSnapshot?: () => ActiveAccountSettingsSnapshot | null;
     providerRuntimeHomeDir?: string;
     savedSecretOperationContext?: SavedSecretOperationContextV1;
+    sessionGrantedSecrets?: ReadonlyMap<string, string>;
     readModelProjection?: ProviderRuntimeModelProjectionReader;
 }> & Pick<ManagedPurposeLaunchContext, 'purposeBindings' | 'connectedAccountRequestAuth' | 'providerConnectionHttpTransport' | 'resolveProviderAddresses' | 'observeConnectedAccountSourceModels'>): Promise<PreparedDaemonProviderLaunch | DaemonProviderLaunchRefusal> {
     const sourceModel = input.teamModelRow;
@@ -249,6 +250,7 @@ export async function prepareDaemonProviderLaunch(input: Readonly<{
                 ...(input.readModelProjection ? { readModelProjection: input.readModelProjection } : {}),
                 materializationBaseDir: join(input.providerRuntimeHomeDir ?? configuration.happyHomeDir, 'providers', 'materialized'),
                 ...(input.savedSecretOperationContext ? { savedSecretOperationContext: input.savedSecretOperationContext } : {}),
+                ...(input.sessionGrantedSecrets ? { sessionGrantedSecrets: input.sessionGrantedSecrets } : {}),
                 ...(providerSessionId ? { sessionId: providerSessionId } : {}),
                 ...(input.resolveManagedPurposeBindingIntent
                     ? {

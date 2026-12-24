@@ -4,6 +4,7 @@ import { z } from '../../zodRuntimePolicy.js';
 import { ProviderMachineIdSchema } from '../ids.js';
 import { deserializeModelVisibilityRefV1 } from '../selection/v1.js';
 import { ProviderSettingsV1BaseSchema } from '../settings/v1.js';
+import { resolveSavedSecretSlotBindingIdV1 } from '../settings/operationsV1.js';
 import { ProviderConnectionsCatalogV1Schema, type ProviderConnectionsCatalogSnapshotV1 } from './catalogSchemasV1.js';
 
 type ReadyCatalog = Extract<ProviderConnectionsCatalogSnapshotV1, { status: 'ready' }>;
@@ -25,6 +26,11 @@ export const SelectedProviderConnectionV1Schema = lazyZodSchema(() => z.strictOb
       && ProviderConnectionsCatalogV1Schema.safeParse({ ...catalog, connectionTombstones: [] }).success;
     if (!valid) context.addIssue({ code: 'custom', message: 'Expected one selected Provider connection' });
   })),
+  /** The keys this connection is bound to, for one request. Only inside a packet sealed to the addressed installation. */
+  credentials: z.optional(z.array(z.strictObject({
+    ref: z.string().check(z.minLength(1)),
+    value: z.string().check(z.minLength(1)),
+  }))),
 }).check(z.superRefine(({ catalog, machineId }, context) => {
   if (Object.keys(catalog.connections[0]?.endpointOverridesByMachineId ?? {}).some(id => id !== machineId)
     || catalog.machineGrants.some(grant => grant.machineId !== machineId)
@@ -55,6 +61,27 @@ type SelectionInput = Readonly<{
   connectionId: string;
 }>;
 
+/** The saved keys the addressed Machine uses for this connection. */
+export function listSelectedProviderCredentialRefsV1({ catalog, machineId }: SelectedProviderConnectionV1): readonly string[] {
+  const slots = catalog.secretBindingsByConnectionId[catalog.connections[0]!.id];
+  const slotIds = new Set([...Object.keys(slots?.account ?? {}), ...Object.keys(slots?.byMachineId?.[machineId] ?? {})]);
+  return [...new Set([...slotIds].flatMap(slotId => resolveSavedSecretSlotBindingIdV1(slots, machineId, slotId) ?? []))];
+}
+
+/** The requester's device opens the connection's keys, only for a Machine where the requester enabled it.
+ * One it can't open stays out, and the Machine refuses its use as unavailable. */
+export async function openSelectedProviderCredentialsV1(selected: SelectedProviderConnectionV1,
+  open: (ref: string) => Promise<string | null>): Promise<SelectedProviderConnectionV1> {
+  if (!selected.catalog.machineGrants.length) return selected;
+  const opened = await Promise.all(listSelectedProviderCredentialRefsV1(selected).map(async ref => ({ ref, value: await open(ref) })));
+  return { ...selected, credentials: opened.flatMap(({ ref, value }) => value ? [{ ref, value }] : []) };
+}
+
+/** The names under which a Session on the addressed Machine is granted those keys. They never reach the Agent as variables. */
+export function listSelectedProviderSessionGrantsV1(selected: SelectedProviderConnectionV1): readonly Readonly<{ name: string; ref: string }>[] {
+  return listSelectedProviderCredentialRefsV1(selected).map((ref, index) => ({ name: `HAPPIER_SESSION_PROVIDER_KEY_${index + 1}`, ref }));
+}
+
 export function projectSelectedProviderConnectionV1(input: SelectionInput): SelectedProviderConnectionV1 | null {
   const result = selectProviderConnectionForActionV1(input);
   return result.ok ? result.selectedProviderConnection : null;
@@ -82,7 +109,8 @@ export function selectProviderConnectionForActionV1(input: SelectionInput) {
       connections: [{ ...connectionFacts,
         ...(machineOverrides ? { endpointOverridesByMachineId: { [machineId]: machineOverrides } } : {}),
       }],
-      accountGrants: catalog.accountGrants.filter(grant => grant.connectionId === connectionId),
+      // "All machines" means the requester's own. Another person's Machine needs its own grant.
+      accountGrants: [],
       machineGrants: catalog.machineGrants.filter(grant => grant.connectionId === connectionId && grant.machineId === machineId),
       secretBindingsByConnectionId: slots ? { [connectionId]: {
         ...(slots.account ? { account: slots.account } : {}),

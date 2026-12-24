@@ -1,5 +1,6 @@
 import { expect, it } from 'vitest';
-import { AccountSettingsSchema, sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol';
+import { AccountSettingsSchema, DEFAULT_PROVIDER_SETTINGS_V1, ProviderConnectionIdSchema, sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol';
+import { splitProviderSettingsV1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import type { ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { withdrawSavedSecretCatalogInSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
@@ -77,4 +78,26 @@ it('loads the admitted Account Settings on the first dependent effect and retire
   expect(await context.isCurrent()).toBe(false);
   await expect(context.prepareSettings?.()).rejects.toMatchObject({ name: expect.any(String) });
   expect(reads).toBe(1);
+});
+
+it.each([
+  ['their own Machine keeps', 'guest', 1],
+  ["another person's Machine leaves out", 'owner', 0],
+] as const)('%s a Provider that is on for all of the requester\'s Machines', async (_name, custodianAccountId, expected) => {
+  const catalog = { status: 'ready' as const, revision: 1, catalog: { ...splitProviderSettingsV1(DEFAULT_PROVIDER_SETTINGS_V1).catalog,
+    accountGrants: [{ v: 1 as const, connectionId: ProviderConnectionIdSchema.parse('pc_mine'), connectionSecurityFingerprint: 'fingerprint', confirmedAt: 1 }] } };
+  const context = createInvocationSavedSecretOperationContextV1({
+    snapshot: { ...sourceSnapshot(1), providerConnectionsCatalog: catalog }, credentials: { token, encryption: null },
+    serverHttpBaseUrl: 'https://home.test', isCurrent: async () => true,
+    machineAdmission: { actorAccountId: 'guest', custodianAccountId, role: 'use' },
+  });
+  const grants = () => {
+    const current = context.readSnapshot()?.providerConnectionsCatalog;
+    return current?.status === 'ready' ? current.catalog.accountGrants.length : null;
+  };
+  expect(grants()).toBe(expected);
+  await context.commitProviderConnectionsCatalog({ expectedSettingsVersion: 1, catalog: { ...catalog, revision: 2 } });
+  expect(grants()).toBe(expected);
+  await context.replaceAccountSettings({ ...sourceSnapshot(2), providerConnectionsCatalog: { ...catalog, revision: 3 } });
+  expect(grants()).toBe(expected);
 });

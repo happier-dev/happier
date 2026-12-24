@@ -7433,7 +7433,7 @@ const enSettingsProviders = {
       'Control where this provider can be used and check its current status.',
     accountAccess: 'Use on all machines',
     accountAccessDescription:
-      'Available wherever this provider resolves to a public endpoint',
+      'Available wherever this provider resolves to a public endpoint. Turn it on separately on a computer shared with you.',
     testConnection: 'Test connection',
     testDescription: 'Check the endpoint and refresh its model catalog',
     testSucceeded: 'Connected successfully',

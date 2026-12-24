@@ -1384,16 +1384,18 @@ describe('captured Account Action response decoding', () => {
                 // D1: the rotated Account's ordinary read goes through the one-request transport, never a re-link.
                 expect(collection).toMatchObject({ status: 'fulfilled' });
                 expect(mints).toBe(2);
-                // One collection read and one shared detail Describe; only the Describe carries the requester's saved row.
+                // One collection read and one shared detail Describe; the collection carries every saved row, the detail only its own.
                 expect(homes.requestsFor(path)).toHaveLength(2);
                 const details = openedRequests.filter(request => JSON.stringify(request.input) === JSON.stringify(input));
                 expect(details).toHaveLength(1);
                 expect(details[0]?.requesterPolicy).toMatchObject({ providerDescribe: {
-                    connectionId: input.connectionId, connection: { displayName: 'Requester connection' },
+                    connectionId: input.connectionId, rows: [{ connection: { displayName: 'Requester connection' } }],
                 } });
+                expect(JSON.stringify(details[0]?.requesterPolicy)).not.toContain('pc_other');
                 const collectionRead = openedRequests.find(request => request !== details[0]);
-                expect(collectionRead).toBeDefined();
-                expect(JSON.stringify(collectionRead?.requesterPolicy ?? {})).not.toContain('providerDescribe');
+                expect(collectionRead?.requesterPolicy).toMatchObject({ providerDescribe: {
+                    rows: [{ connectionId: input.connectionId }, { connectionId: 'pc_other' }],
+                } });
             } finally {
                 releaseCollectionMint.resolve();
             }
@@ -1467,7 +1469,7 @@ describe('captured Account Action response decoding', () => {
         })).toBeNull();
         expect(openedInput).toEqual(input);
         expect(requesterPolicy).toMatchObject({ actionId: root.actionId, requestId: root.requestId, providerDescribe: {
-            connectionId: 'pc_saved', connection: { id: 'pc_saved', displayName: 'Requester connection' },
+            connectionId: 'pc_saved', rows: [{ connection: { id: 'pc_saved', displayName: 'Requester connection' } }],
         } });
         if (supplied) expect(requesterPolicy).toEqual(supplied.requesterPolicy);
         if (rotated) expect(requesterPolicy).toMatchObject({ settingsVersion: 17, approvalRequired: false });

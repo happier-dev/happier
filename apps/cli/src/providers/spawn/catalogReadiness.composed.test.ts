@@ -8,6 +8,7 @@ import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { readLeasedAgentProviderBindingAdapter } from '@/plugins/runtime/providerBindings/adapter';
 import * as persistence from '@/persistence';
+import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { getActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { emptyAccountSettingsHistoryCaptureResponse } from '@/settings/accountSettings/emptyAccountSettingsHistoryCapture.testkit';
@@ -191,6 +192,15 @@ it.each(['ready', 'unavailable', 'cancelled'] as const)(
       expect(materialized.ok ? null : materialized.error).toBeNull();
       expect(materialized).toMatchObject({ ok: true, sessionBindingMetadata: { connectionId, model: { id: model.id } } });
       holdRead = false;
+      // On another person's Machine the same Provider, on for all of the requester's own, says where to turn it on.
+      const shared = createInvocationSavedSecretOperationContextV1({ credentials, serverHttpBaseUrl: base, isCurrent: async () => true,
+        snapshot: getActiveAccountSettingsSnapshot(), machineAdmission: { actorAccountId: 'guest', custodianAccountId: 'owner', role: 'use' } });
+      await expect(createRuntimeProviderSpawnAuthorizationAttempt({
+        selection: { v: 1, updatedAt: 1, ref: { agentTargetKey, providerConnectionId: connectionId, modelId: model.id } },
+        machineId: 'machine-a', agentTargetKey, agentId: 'codex', lease: runtime.lease,
+        getAccountSettingsSnapshot: shared.readSnapshot, savedSecretOperationContext: shared,
+        resolveAddresses: async () => ['1.1.1.1'], materializationBaseDir: runtime.happyHomeDir, sessionId: 'shared-machine-session',
+      })).resolves.toMatchObject({ ok: false, error: { code: 'provider_not_enabled_on_machine', connectionId } });
       // A subsequent admission observes the changed Account grant.
       expect(await execute(parseProviderActionRequestV1('providers.connections.enabled.set', {
         action: 'setEnabled', scope: 'account', connectionId, enabled: false,

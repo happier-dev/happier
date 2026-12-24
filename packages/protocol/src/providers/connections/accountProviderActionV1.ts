@@ -32,7 +32,7 @@ import { resolveEffectiveProviderEndpointV1, patchProviderEndpointOverrideV1 } f
 import { providerEndpointPolicySecurityFactsV1 } from '../endpointPolicyV1.js';
 import type { ProviderWireProtocol } from '../capabilities/v1.js';
 import { readOwnRecordValue } from '../ownRecordValue.js';
-import type { ProviderAccountGrantV1 } from '../grants/v1.js';
+import type { ProviderAccountGrantV1, ProviderMachineGrantV1 } from '../grants/v1.js';
 import { acquireProviderConnectionUsageV1, type ProviderUsageObservationV1 } from '../acquireProviderConnectionUsageV1.js';
 import { applyProviderCatalogRefreshV1, providerCatalogPermitsUnlistedModelIdV1, type ProviderCatalogProbeModelV1 } from '../catalog/merge.js';
 import { resolveProviderCatalogProbePathV1, type ProviderCatalogProbeV1, type ProviderContributedCatalogProbeV1 } from '../catalog/descriptorV1.js';
@@ -290,10 +290,12 @@ export function createAccountProviderActionExecuteV1(host: Readonly<{
   probe?(request: AccountProviderProbeReadV1): Promise<AccountProviderProbeObservation>;
   readAgentProviderRequirements?(agentTargetKey: string): AgentProviderRequirementsV1 | null | Promise<AgentProviderRequirementsV1 | null>;
   now(): number;
-}>): (request: ProviderActionRequestV1, context: ActionExecutorContext) => Promise<ActionExecuteResult> {
-  return async (request, context) => {
+}>): (request: ProviderActionRequestV1, context: ActionExecutorContext,
+  /** What another person's Machine resolved for this enable. Only the Account's own device saves it. */
+  machineGrant?: ProviderMachineGrantV1) => Promise<ActionExecuteResult> {
+  return async (request, context, machineGrant) => {
     context.signal?.throwIfAborted(); host.assertCurrent();
-    if (resolveProviderActionOwnerV1(request) !== 'accountCatalog') {
+    if (!machineGrant && resolveProviderActionOwnerV1(request) !== 'accountCatalog') {
       return { ok: false, errorCode: 'provider_account_action_unavailable', error: 'provider_account_action_unavailable' };
     }
     if (request.actionId === 'providers.gateways.choose') {
@@ -678,7 +680,9 @@ export function createAccountProviderActionExecuteV1(host: Readonly<{
           const input = request.input; const connection = find(input.connectionId);
           if (input.scope === 'machine') {
             const machineId = input.machineId ?? refuse('provider_connection_invalid', connection.id);
-            const next = removeProviderMachineGrantV1(settings, connection.id, machineId);
+            const removed = removeProviderMachineGrantV1(settings, connection.id, machineId);
+            if (machineGrant && (machineGrant.connectionId !== connection.id || machineGrant.machineId !== machineId)) refuse('provider_connection_invalid', connection.id);
+            const next = machineGrant ? { ...removed, machineGrants: [...removed.machineGrants, machineGrant] } : removed;
             mutation = next !== settings;
             settings = next;
           } else {

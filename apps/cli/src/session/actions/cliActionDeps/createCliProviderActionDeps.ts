@@ -5,7 +5,7 @@ import { readExternalActionRequesterPolicy } from '@happier-dev/protocol/actions
 import { createProviderActionExecuteV1 } from '@happier-dev/protocol/providers/executeProviderActionV1';
 import { readRequesterProviderMachineActionRoleV1, isProviderBatchActionRequestV1, isProviderModelLoadActionRequestV1, resolveProviderActionOwnerV1, type ProviderActionRequestV1 } from '@happier-dev/protocol/providers/providerActionsV1';
 import { resolveProviderActionOwnershipV1 } from '@happier-dev/protocol/providers/providerActionOwnershipV1';
-import { PROVIDER_CONNECTION_DESCRIBE_ACTION_ID_V1, PROVIDER_MODEL_LOAD_ACTION_ID_BY_OPERATION_V1, PROVIDER_MODEL_PROJECTION_ACTION_ID_V1, PROVIDER_USAGE_REFRESH_ACTION_ID_V1, selectedProviderConnectionInputKeyV1, resolveProviderActionRpcEffectV1 } from '@happier-dev/protocol/providers/providerActionIdsV1';
+import { PROVIDER_CONNECTION_DESCRIBE_ACTION_ID_V1, PROVIDER_MODEL_LOAD_ACTION_ID_BY_OPERATION_V1, PROVIDER_USAGE_REFRESH_ACTION_ID_V1, selectedProviderConnectionInputKeyV1, resolveProviderActionRpcEffectV1 } from '@happier-dev/protocol/providers/providerActionIdsV1';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { CliActionDepsParams } from './types';
 import type { StoredCredentials } from '@/persistence';
@@ -191,22 +191,16 @@ export function createCliProviderActionExecuteV1(params: Readonly<{
       const requesterAction = params.executeProviderForAccount
         && !usesNativeCredentialSource
         && (requesterActionRole || request.actionId === 'providers.models.refresh' && 'connectionId' in request.input);
-      if (requesterAction && request.actionId === 'providers.models.list' && params.operationContext?.selectedProviderConnection) {
-        return params.executeProviderForAccount!(request, context);
-      }
-      if (requesterProjection && request.actionId === PROVIDER_MODEL_PROJECTION_ACTION_ID_V1
-        && params.operationContext?.selectedProviderConnection) {
-        return params.projectModelsForAccount!({ ...request.input, machineId }, context);
-      }
       if (requesterModelLoad && requesterAction && readForeignRequesterRootRole(context)
-        && (request.actionId === PROVIDER_MODEL_LOAD_ACTION_ID_BY_OPERATION_V1.cancel
-          || params.operationContext?.selectedProviderConnection)) {
+        && request.actionId === PROVIDER_MODEL_LOAD_ACTION_ID_BY_OPERATION_V1.cancel) {
         return params.executeProviderForAccount!(request, context);
       }
       if (params.operationContext && (requesterProjection || requesterAction)) {
-        const catalog = await prepareProviderConnectionsCatalogForCli({ expectedScopeKey: scopeKey,
-          operationContext: params.operationContext, signal: context.signal });
-        if (catalog.status !== 'ready') {
+        // The connection the requester selected on their own device is this operation's whole catalog.
+        const catalog = params.operationContext.selectedProviderConnection ? null
+          : await prepareProviderConnectionsCatalogForCli({ expectedScopeKey: scopeKey,
+            operationContext: params.operationContext, signal: context.signal });
+        if (catalog && catalog.status !== 'ready') {
           const error = createProviderErrorV1('provider_catalog_unavailable', { machineId });
           return request.actionId === 'providers.binding.status'
             ? { status: 'incompatible', error }

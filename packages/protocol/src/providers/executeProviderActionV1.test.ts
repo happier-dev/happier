@@ -208,6 +208,29 @@ describe('shared Provider Action recipient catalog admission', () => {
       scope: 'account', connectionId: 'pc_work',
     }, { surface: 'ui', authority: 'present_user' })).toMatchObject({ ok: true, result: reply });
   });
+  it.each(['the asking device', 'a Machine answering for someone', 'nobody after a different request'])('hands the grant another person’s Machine resolved to %s', async place => {
+    const machineGrant = { v: 1, connectionId: 'pc_1', machineId: 'machine-a', connectionSecurityFingerprint: 'connection',
+      endpointSetFingerprint: 'endpoints', confirmedAt: 1 };
+    const saved: unknown[] = [];
+    const connection = { connectionId: 'pc_1', contributionKey: null, displayName: 'Mine', providerName: 'Mine', icon: null, role: 'named',
+      displayNameMode: 'custom', sourceStatus: 'available', probeCapability: 'none', manualModelPolicy: 'allowed', compatibility: [],
+      grants: { accountEnabled: false, enabledMachineIds: ['machine-a'] }, credential: null, endpoints: [],
+      scope: 'machine', authorized: true, authorizationError: null, revision: 1,
+      runtime: { health: 'not_checked', modelCount: null, checkedAt: null } };
+    const execute = createProviderActionExecuteV1({ assertCurrent() {},
+      rpc: async ({ request }) => ({ status: 'success', action: 'action' in request.input ? request.input.action : null, connection, machineGrant }),
+      setDefault: async () => ({ status: 'unchanged' }),
+      account: async (_request, _context, grant) => { saved.push(grant); return { ok: true, result: {} }; } });
+    const saves = place === 'the asking device';
+    const target = { scope: 'machine', machineId: 'machine-a', connectionId: 'pc_1' };
+    const request = place === 'nobody after a different request'
+      ? parseProviderActionRequestV1('providers.connections.secrets.bind', { ...target, action: 'bindSecret', credentialSlotId: 'key', savedSecretId: null })
+      : parseProviderActionRequestV1('providers.connections.enabled.set', { ...target, action: 'setEnabled', enabled: true });
+    const result = await execute(request, place === 'a Machine answering for someone' ? { externalActionExecutionAuthorization: {} as never } : {});
+    expect(saved).toEqual(saves ? [machineGrant] : []);
+    expect(result).toMatchObject({ ok: true, result: { status: 'success', connection: { connectionId: 'pc_1' } } });
+    expect(JSON.stringify(result).includes('endpointSetFingerprint')).toBe(!saves);
+  });
   it('admits each Team presentation batch once', async () => {
     // Observe both real entry points; neither validator implementation is replaced.
     const admissions = vi.spyOn(DaemonProviderModelProjectionResponseV1Schema, 'safeParse');

@@ -3,6 +3,9 @@ import { lazyZodSchema } from '../../lazyZodSchema.js';
 import type { ActionExecuteFailure } from '../../actions/actionExecutionResult.js';
 import { parseSavedSecretRefV1 } from '../../account/settings/savedSecretReferenceV1.js';
 import { AcpCatalogDefinitionV1Schema, type AcpCatalogDefinitionV1 } from '../../acp/catalog/catalogSchemasV1.js';
+import { listSelectedProviderSessionGrantsV1, SelectedProviderConnectionV1Schema, type selectProviderConnectionForActionV1 } from '../../providers/connections/selectedConnectionV1.js';
+import type { SessionModelSelection } from '../../providers/selection/v2.js';
+import { readSessionModelSelectionProviderConnectionId } from '../../providers/selection/v2.js';
 import type { AgentExecutionTargetV1 } from '../../agents/executionTargetV1.js';
 import { AiLaunchProfileV1Schema, isLaunchProfileV2, type AiLaunchProfile } from '../../profiles/read.js';
 import { listSecretReferenceOverlayV1BindingNames, readSecretReferenceOverlayV1Reference,
@@ -32,8 +35,8 @@ const PROFILE_SOURCE_FIELDS = ['artifactId', 'secretBindings', 'shared', 'viewOn
 
 /**
  * What a Session on another person's Machine can't read from its requester's Account: the selected custom
- * Agent's catalog entry and the selected launch profile. Neither carries a secret value or a secret
- * reference; selected secrets reach the Session as its own grants.
+ * Agent's catalog entry, the selected launch profile and the selected Provider connection. None carries a
+ * secret value; the connection names its keys by reference, and selected secrets reach the Session as its own grants.
  */
 export const RestrictedSessionStartValuesV1Schema = lazyZodSchema(() => z.strictObject({
   agent: z.optional(AcpCatalogDefinitionV1Schema.check(z.refine(
@@ -43,6 +46,8 @@ export const RestrictedSessionStartValuesV1Schema = lazyZodSchema(() => z.strict
   launchProfile: z.optional(AiLaunchProfileV1Schema.check(
     z.refine(profile => PROFILE_SOURCE_FIELDS.every(field => profile[field] === undefined), 'Start values carry only the profile body'),
     z.refine(profile => !listProfileEnvironmentVariables(profile).some(isLiteralSecret), 'Start values carry no secret value'))),
+  provider: z.optional(SelectedProviderConnectionV1Schema.check(
+    z.refine(selected => selected.credentials === undefined, 'Start values carry no secret value'))),
 }));
 export type RestrictedSessionStartValuesV1 = Readonly<z.infer<typeof RestrictedSessionStartValuesV1Schema>>;
 
@@ -78,9 +83,12 @@ export async function prepareRestrictedSessionStartV1(input: Readonly<{
     profileId?: string | null | undefined;
     secretReferenceOverlay?: SecretReferenceOverlayV1 | undefined;
     environmentVariables?: Readonly<Record<string, string>> | undefined;
+    modelSelection?: SessionModelSelection | undefined;
   }>;
   readAgentDefinition(definitionId: string): Promise<AcpCatalogDefinitionV1 | null>;
   readLaunchProfile(profileId: string): Promise<AiLaunchProfile | null>;
+  /** The requester's own connection as the addressed Machine may see it. */
+  selectProviderConnection?(connectionId: string): Promise<ReturnType<typeof selectProviderConnectionForActionV1>>;
   /** One fresh observation of the selected Profile and Agent defaults. Unavailable resources are absent. */
   readSavedSecretRevisions(resourceIds: readonly string[]): Promise<ReadonlyMap<string, number>>;
 }>): Promise<PreparedRestrictedSessionStartV1 | ActionExecuteFailure> {
@@ -162,6 +170,23 @@ export async function prepareRestrictedSessionStartV1(input: Readonly<{
     }
   }
 
+  let provider: RestrictedSessionStartValuesV1['provider'];
+  const model = spawnInput.modelSelection?.ref;
+  const connectionId = spawnInput.modelSelection && readSessionModelSelectionProviderConnectionId(spawnInput.modelSelection);
+  if (model && connectionId && !refusal && input.selectProviderConnection) {
+    const selection = await input.selectProviderConnection(connectionId);
+    if (!selection.ok) return refuse(selection.error.code, selection.error.code, selection.error);
+    const selected = selection.selectedProviderConnection;
+    // The Machine can't ask this person's Account which models it offered, so the picked one travels with it.
+    const saved = selected.catalog.manualModelsByConnectionId[connectionId] ?? [];
+    provider = { ...selected, catalog: { ...selected.catalog, manualModelsByConnectionId: {
+      [connectionId]: saved.some(row => row.id === model.modelId) ? saved : [...saved, { id: model.modelId, addedAt: 0 }] } } };
+    // Its key goes only where this person enabled it. Elsewhere the Machine refuses the start and says so.
+    for (const { name, ref } of selected.catalog.machineGrants.length ? listSelectedProviderSessionGrantsV1(provider) : []) {
+      refusal ??= selectDefault(name, ref);
+    }
+  }
+
   // A reviewed selection supplies the revision wherever the same resource is used.
   const reviewedRevisions = new Map<string, number>();
   for (const binding of Object.values(bindings)) {
@@ -181,7 +206,7 @@ export async function prepareRestrictedSessionStartV1(input: Readonly<{
   if (agentReadFailure) throw agentReadFailure.error;
 
   return { ok: true,
-    ...(agent || launchProfile ? { startValues: RestrictedSessionStartValuesV1Schema.parse({
-      ...(agent ? { agent } : {}), ...(launchProfile ? { launchProfile } : {}) }) } : {}),
+    ...(agent || launchProfile || provider ? { startValues: RestrictedSessionStartValuesV1Schema.parse({
+      ...(agent ? { agent } : {}), ...(launchProfile ? { launchProfile } : {}), ...(provider ? { provider } : {}) }) } : {}),
     ...(Object.keys(bindings).length > 0 ? { secretReferenceOverlay: { v: 1, bindings } } : {}) };
 }

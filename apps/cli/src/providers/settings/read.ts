@@ -1,7 +1,9 @@
 export { createProviderCatalogAdmissionError } from '@happier-dev/protocol/providers/connections/selectedConnectionV1';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import type { ProviderSettingsReadResultV1 } from '@happier-dev/protocol';
-import { createProviderCatalogAdmissionError, readSelectedProviderConnectionCatalogV1 } from '@happier-dev/protocol/providers/connections/selectedConnectionV1';
+import { createProviderCatalogAdmissionError, readSelectedProviderConnectionCatalogV1, type SelectedProviderConnectionV1 } from '@happier-dev/protocol/providers/connections/selectedConnectionV1';
+import { parseSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
+import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
@@ -11,21 +13,42 @@ import type { ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/a
 
 export type { ProviderSettingsReadResultV1 } from '@happier-dev/protocol';
 
-/** Adapt the selected catalog to the Provider resolver. It never replaces Account Settings. */
+/** Adapt the selected connection, with the keys sent for it, to the Provider resolver. It never replaces Account Settings. */
 export function readProviderProjectionSnapshot(
   operation: SavedSecretOperationContextV1,
 ): ActiveAccountSettingsSnapshot | null {
   const selected = operation.selectedProviderConnection;
   if (!selected) return operation.readSnapshot();
-  return {
-    source: 'none',
+  return projectSelectedProviderSnapshot(selected, {
+    ownerAccountId: readAccountIdFromToken(operation.credentials.token) ?? '',
     scopeKey: runWithServerHttpBaseUrl(operation.serverHttpBaseUrl,
       () => resolveAccountSettingsScopeKey(operation.credentials)),
+  });
+}
+
+/** One selected connection as the only Account state its operation or Session can read. */
+export function projectSelectedProviderSnapshot(selected: SelectedProviderConnectionV1,
+  { scopeKey, ownerAccountId }: Readonly<{ scopeKey: string; ownerAccountId: string }>): ActiveAccountSettingsSnapshot {
+  return {
+    source: 'none',
+    scopeKey,
     settings: accountSettingsParse({}),
     settingsVersion: 0,
     loadedAtMs: 0,
     settingsSecretsReadKeys: [],
     providerConnectionsCatalog: readSelectedProviderConnectionCatalogV1(selected),
+    requiresMachineGrant: true,
+    ...(selected.credentials ? {
+      savedSecretCatalogState: 'ready' as const,
+      savedSecretResources: selected.credentials.flatMap(({ ref, value }) => {
+        const parsed = parseSavedSecretRefV1(ref);
+        if (parsed.kind !== 'shared_resource') return [];
+        const { resourceId } = parsed;
+        return [{ resourceId, ownerAccountId, displayName: null, kind: 'apiKey' as const, encryptionMode: 'plain' as const,
+          revision: 1, materialStatus: 'ready' as const,
+          storedContent: { t: 'plain' as const, v: { v: 1 as const, name: resourceId, kind: 'apiKey' as const, value } } }];
+      }),
+    } : {}),
   };
 }
 

@@ -379,7 +379,7 @@ function resolveProviderConnectionFromSettings(
     && isProviderDestinationGrantFingerprintV2(grant.connectionSecurityFingerprint));
   const syntaxRequiresMachine = endpoints.some(endpoint => endpoint.machineOverrideApplied
     || classifyProviderEndpointSyntaxScope(endpoint.normalizedUrl) === 'machine');
-  const scope: ResolvedProviderConnectionRecord['scope'] = syntaxRequiresMachine || hasMachineConsent
+  const scope: ResolvedProviderConnectionRecord['scope'] = syntaxRequiresMachine || hasMachineConsent || input.requiresMachineGrant
     ? 'machine'
     : hasAccountConsent ? 'account' : endpoints.some(endpoint => endpoint.endpointScope === 'machine') ? 'machine' : 'account';
   const securityFacts = {

@@ -86,10 +86,17 @@ describe('private requester Account context on an external Action', () => {
       requestEnvelopeDigest: 'a'.repeat(43),
     }, managedFiniteWake: { target, installationPublicKey: Buffer.from(controller.publicKey).toString('base64url') } };
     const credentials = { token: 'private-bob' };
-    const guestCarrier = seal({ authorization, credentials, purpose: { kind: 'external_action' },
+    // The Provider and its key are for the computer that does the work, not for the one that wakes it.
+    const invocation = { caller: { kind: 'host' }, surface: 'ui', authority: 'present_user' };
+    const selectedProviderConnection = { machineId: 'guest', revision: 1, credentials: [{ ref: 'key', value: 'provider-key' }],
+      catalog: { v: 1, connections: [{ v: 1, id: 'pc_mine', role: 'named', source: { kind: 'contribution', contributionKey: 'plugin/gateway' },
+        displayName: 'Mine', displayNameMode: 'custom', revision: 1, createdAt: 1, updatedAt: 1 }], accountGrants: [], machineGrants: [],
+        secretBindingsByConnectionId: {}, manualModelsByConnectionId: {}, modelVisibilityByRef: {}, experimentalBindingConfirmations: [] } };
+    const work = { ...invocation, selectedProviderConnection };
+    const guestCarrier = seal({ authorization, credentials, invocation: work, purpose: { kind: 'external_action' },
       ...(mode === 'e2ee' ? { transportMaterial: { type: 'dataKey', machineKey: tweetnacl.randomBytes(32) } } : {}),
       installationPublicKey: guest.publicKey, randomBytes: tweetnacl.randomBytes });
-    const controllerCarrier = seal({ authorization: guestCarrier, credentials, purpose: { kind: 'managed_finite_wake', target },
+    const controllerCarrier = seal({ authorization: guestCarrier, credentials, invocation: work, purpose: { kind: 'managed_finite_wake', target },
       installationPublicKey: controller.publicKey, randomBytes: tweetnacl.randomBytes });
     expect(controllerCarrier.requesterAccountContext).toEqual(guestCarrier.requesterAccountContext);
     expect(controllerCarrier.binding).toEqual(authorization.binding);
@@ -98,8 +105,10 @@ describe('private requester Account context on an external Action', () => {
       machineId: 'controller', installationId: 'controller-installation', serverIdentityId: 'home',
       installationPrivateKey: controller.secretKey };
     expect(open(receive)).toEqual(credentials);
+    expect(open({ ...receive, includeInvocation: true })?.invocation).toEqual(invocation);
     expect(open({ authorization: controllerCarrier, purpose: { kind: 'external_action' }, machineId: 'guest',
-      installationId: 'guest-installation', serverIdentityId: 'home', installationPrivateKey: guest.secretKey })).toEqual(credentials);
+      installationId: 'guest-installation', serverIdentityId: 'home', installationPrivateKey: guest.secretKey, includeInvocation: true }))
+      .toMatchObject({ credentials, invocation: work });
     expect(open({ ...receive, installationPrivateKey: guest.secretKey })).toBeNull();
     expect(open({ ...receive, purpose: { kind: 'managed_finite_wake', target: { ...target, expectedIntentRevision: 5 } } })).toBeNull();
     expect(open({ ...receive, authorization: { ...controllerCarrier, binding: { ...controllerCarrier.binding, requestId: 'other-request' } } })).toBeNull();

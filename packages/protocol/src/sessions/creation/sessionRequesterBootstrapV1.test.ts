@@ -390,12 +390,16 @@ describe('requester bootstrap installation confidentiality', () => {
     expect(bootstrap.openExternalActionRequesterAccountContextV1({ ...recipient, purpose: { kind: 'external_action' } })).toBeNull();
     const opened = bootstrap.openManagedControllerActionCodecV1({ ...recipient, includeInvocation: true });
     expect(opened?.material).toEqual(material);
-    expect(opened?.invocation?.requesterPolicy).toHaveProperty('providerDescribe', {
-      connectionId, connection: { ...connection, endpointOverridesByMachineId: { selected } }, accountGrant, machineGrant,
+    expect(opened?.invocation?.requesterPolicy).toHaveProperty('providerDescribe', { connectionId, rows: [{
+      connectionId, connection: { ...connection, endpointOverridesByMachineId: { selected } }, machineGrant,
       additionalEndpointTemplateIds: ['archive', 'former'],
       bindings: { account: { key: 'account-ref' }, byMachineId: { selected: { key: 'selected-ref' } } },
-    });
-    for (const other of [project({ machineId: 'other', connectionId }), project({ machineId: target.machineId }),
+    }] });
+    // The picker asks for every saved connection at once: the same facts, each for this Machine only.
+    const all = project({ machineId: target.machineId });
+    expect(all).toMatchObject({ requesterPolicy: { providerDescribe: { rows: [{ connectionId, machineGrant }, { connectionId: 'pc_other' }] } } });
+    expect(JSON.stringify(all)).not.toMatch(/other-ref|other\.example/);
+    for (const other of [project({ machineId: 'other', connectionId }), project({ machineId: 'other' }),
       project({ ...input, authoringPreview: { connectionId, contributionKey: 'plugin/gateway', displayName: null, selectedCandidateId: null } }),
       project(input, 'providers.probe')]) {
       expect(other).not.toHaveProperty('requesterPolicy.providerDescribe');

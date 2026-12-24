@@ -176,6 +176,8 @@ export type ResolveProviderConnectionForMachineInput = Readonly<{
   providerSettings: ProviderSettingsV1;
   registry: ProviderContributionRegistryView;
   dnsEvidenceByEndpointUrl: ProviderEndpointDnsEvidence;
+  /** From the Account snapshot: a public address needs this Machine's own grant too. */
+  requiresMachineGrant?: boolean;
   additionalEndpointTemplateIds?: readonly string[];
   localCandidateUrlsByConnectionId?: ReadonlyMap<
     ProviderConnectionId,

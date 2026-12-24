@@ -113,13 +113,30 @@ export function createInvocationSavedSecretOperationContextV1(input: Readonly<{
   if (input.snapshot && (!scopeKey || scopeKey !== resolveAccountSettingsScopeKeyForToken(input.credentials.token))) {
     throw new Error('saved_secret_account_snapshot_unavailable');
   }
-  let snapshot: ActiveAccountSettingsSnapshot | null = input.snapshot ? captureInvocationSecretMaterial(input.snapshot) : null;
+  // A requester Session runner holds the daemon's admission in its private credential custody.
+  const requester = input.credentials.requesterSessionCredentialScope?.requesterSession;
+  const machineAdmission = input.machineAdmission === undefined && requester?.machineAdmission
+    ? { actorAccountId: requester.attribution.accountId, ...requester.machineAdmission } : input.machineAdmission;
+  /** "All machines" means the requester's own. Another person's Machine needs its own grant. */
+  const foreignMachine = Boolean(machineAdmission && machineAdmission.actorAccountId !== machineAdmission.custodianAccountId);
+  const grantedHere = (catalog: ProviderConnectionsCatalogSnapshotV1): ProviderConnectionsCatalogSnapshotV1 =>
+    foreignMachine && (catalog.status === 'ready' || catalog.status === 'partial') && catalog.catalog.accountGrants.length
+      ? { ...catalog, catalog: { ...catalog.catalog, accountGrants: [] } } : catalog;
+  const captureSnapshot = (next: ActiveAccountSettingsSnapshot): ActiveAccountSettingsSnapshot => {
+    if (!foreignMachine) return next;
+    const incumbent = next.providerConnectionsCatalog;
+    const providerConnectionsCatalog = incumbent && grantedHere(incumbent);
+    return next.requiresMachineGrant && providerConnectionsCatalog === incumbent ? next
+      : { ...next, requiresMachineGrant: true, ...(providerConnectionsCatalog ? { providerConnectionsCatalog } : {}) };
+  };
+  let snapshot: ActiveAccountSettingsSnapshot | null = input.snapshot ? captureSnapshot(captureInvocationSecretMaterial(input.snapshot)) : null;
   let mcpLaunchRead: LaunchCatalogRead | undefined;
   let skillRulesLaunchRead: LaunchCatalogRead | undefined;
   let roleOverridesLaunchRead: LaunchCatalogRead | undefined;
   const settingsListeners = new Set<ActiveAccountSettingsSnapshotListener>();
-  const replaceSnapshot = (next: ActiveAccountSettingsSnapshot | null) => {
+  const replaceSnapshot = (replacement: ActiveAccountSettingsSnapshot | null) => {
     const previous = snapshot;
+    const next = replacement && captureSnapshot(replacement);
     snapshot = next;
     if (previous?.mcpServerCatalog !== next?.mcpServerCatalog) mcpLaunchRead = undefined;
     if (previous?.promptLibraryCatalog !== next?.promptLibraryCatalog) {
@@ -230,10 +247,6 @@ export function createInvocationSavedSecretOperationContextV1(input: Readonly<{
       retire();
     } else if (snapshot) replaceSnapshot(withdrawSavedSecretCatalogInSnapshot(snapshot));
   };
-  // A requester Session runner holds the daemon's admission in its private credential custody.
-  const requester = input.credentials.requesterSessionCredentialScope?.requesterSession;
-  const machineAdmission = input.machineAdmission === undefined && requester?.machineAdmission
-    ? { actorAccountId: requester.attribution.accountId, ...requester.machineAdmission } : input.machineAdmission;
   return Object.freeze({
     ...(machineAdmission ? { machineAdmission: Object.freeze({
       actorAccountId: machineAdmission.actorAccountId,
@@ -318,7 +331,8 @@ export function createInvocationSavedSecretOperationContextV1(input: Readonly<{
       if (launchRead?.()) mcpLaunchRead = launchRead;
       return true;
     },
-    commitProviderConnectionsCatalog: async ({ catalog, expectedSettingsVersion }: Parameters<SavedSecretOperationContextV1['commitProviderConnectionsCatalog']>[0]) => {
+    commitProviderConnectionsCatalog: async ({ catalog: observed, expectedSettingsVersion }: Parameters<SavedSecretOperationContextV1['commitProviderConnectionsCatalog']>[0]) => {
+      const catalog = grantedHere(observed);
       if (!await isCurrent() || !snapshot) return false;
       if ((catalog.status === 'ready' || catalog.status === 'partial') && catalog.revision === 'absent'
         && snapshot.settingsVersion !== expectedSettingsVersion) return false;

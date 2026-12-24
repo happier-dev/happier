@@ -1233,11 +1233,11 @@ describe('machine-aware provider connection resolver', () => {
     const input = { ...target, registry: registry(), dnsEvidenceByEndpointUrl: publicDns };
     expect(resolveProviderConnectionForMachine({ ...input, providerSettings: settings })).toMatchObject(expected);
     const projection = projectProviderDescribeV1(splitProviderSettingsV1(settings).catalog, target);
-    expect(projection.connection).not.toHaveProperty('endpointOverridesByMachineId');
+    expect(projection.rows[0]?.connection).not.toHaveProperty('endpointOverridesByMachineId');
     expect(resolveProviderConnectionForMachine({
       ...input,
       providerSettings: providerSettingsForDescribeProjectionV1(projection),
-      additionalEndpointTemplateIds: projection.additionalEndpointTemplateIds,
+      additionalEndpointTemplateIds: projection.rows[0]?.additionalEndpointTemplateIds,
     })).toMatchObject(expected);
   });
 

@@ -13,7 +13,7 @@ import {
   type ProviderContributionRegistryView,
 } from '@/providers/registry';
 import { collectProviderConnectionDnsEvidence, collectProviderConnectionsDnsEvidence } from '@/providers/registry/dnsEvidence';
-import { readProviderSettingsForCli } from '@/providers/settings/read';
+import { readProviderProjectionSnapshot, readProviderSettingsForCli } from '@/providers/settings/read';
 import { createCliProviderConnectionsStore, createCliProviderConnectionsStoreForOperation } from '@/providers/settings/catalogStore';
 import { prepareProviderConnectionsCatalogForCli, refreshActiveProviderConnectionsCatalog, refreshProviderConnectionsCatalogForCli } from '@/providers/settings/hydrate';
 import { getActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
@@ -88,7 +88,11 @@ export function createRuntimeProviderConnectionServices(input: Readonly<{
     trigger: 'enable',
   ) => Promise<unknown>;
 }>): RuntimeProviderConnectionServices {
-  const readSnapshot = input.operationContext?.readSnapshot ?? getActiveAccountSettingsSnapshot;
+  // A requester's selected connection is their own row for this one operation. Only their device saves it.
+  let selectedSnapshot = input.operationContext?.selectedProviderConnection
+    ? readProviderProjectionSnapshot(input.operationContext) : null;
+  const readSnapshot = selectedSnapshot ? () => selectedSnapshot
+    : input.operationContext?.readSnapshot ?? getActiveAccountSettingsSnapshot;
   const captureStore = (signal?: AbortSignal) => input.operationContext
     ? createCliProviderConnectionsStoreForOperation({ operationContext: input.operationContext, signal })
     : createCliProviderConnectionsStore({ credentials: input.credentials, signal });
@@ -160,7 +164,8 @@ export function createRuntimeProviderConnectionServices(input: Readonly<{
           mode: 'blocking',
         });
       if (!active) throw createProviderErrorV1('provider_catalog_unavailable');
-      const capturedStore = captureStore(signal);
+      // A selected connection brings its whole catalog; the Account's own is not here to read.
+      const capturedStore = selectedSnapshot ? null : captureStore(signal);
       // The Account-change observer invalidates settled presentation rows.
       // Operations that need a fresh row still read it through the same owner.
       const reuseSettled = input.operationContext || catalogObservation === 'settled';
@@ -172,7 +177,7 @@ export function createRuntimeProviderConnectionServices(input: Readonly<{
           ...(input.operationContext ? { operationContext: input.operationContext } : {}),
           ...(signal ? { signal } : {}),
         });
-      capturedStore.assertCurrent();
+      capturedStore?.assertCurrent();
       if (catalog.status !== 'ready' && catalog.status !== 'partial') throw createProviderErrorV1('provider_catalog_unavailable');
       const refreshed = readSnapshot();
       if (!refreshed || refreshed.scopeKey !== scopeKey) throw createProviderErrorV1('provider_settings_invalid');
@@ -212,7 +217,7 @@ export function createRuntimeProviderConnectionServices(input: Readonly<{
         }
       }
       const projection = registryProjection ?? await loadRegistryProjection();
-      capturedStore.assertCurrent();
+      capturedStore?.assertCurrent();
       return {
         accountSettings: active.settings,
         accountSettingsScopeKey: active.scopeKey,
@@ -229,6 +234,12 @@ export function createRuntimeProviderConnectionServices(input: Readonly<{
       };
     },
     updateProviderSettings: async (mutate, options) => {
+      if (selectedSnapshot?.providerConnectionsCatalog?.status === 'ready') {
+        const next = mutate(readProviderSettingsForCli(selectedSnapshot).settings);
+        selectedSnapshot = { ...selectedSnapshot, providerConnectionsCatalog: {
+          ...selectedSnapshot.providerConnectionsCatalog, catalog: splitProviderSettingsV1(next).catalog } };
+        return next;
+      }
       const store = captureStore();
       const captured = await store.readCatalog();
       if (captured.status !== 'ready') throw createProviderErrorV1('provider_settings_invalid');
@@ -283,9 +294,10 @@ export function createRuntimeProviderConnectionServices(input: Readonly<{
       ...request,
       ...(input.resolveAddresses ? { resolveAddresses: input.resolveAddresses } : {}),
     }),
-    resolveConnection: ({ providerSettings, connectionId, machineId, registry, dnsEvidence, additionalEndpointTemplateIds }) =>
+    resolveConnection: ({ providerSettings, connectionId, machineId, registry, dnsEvidence, additionalEndpointTemplateIds, requiresMachineGrant }) =>
       resolveProviderConnectionForMachine({
         providerSettings, connectionId, machineId, registry, additionalEndpointTemplateIds,
+        requiresMachineGrant: requiresMachineGrant ?? readSnapshot()?.requiresMachineGrant,
         dnsEvidenceByEndpointUrl: dnsEvidence,
       }),
     runtimeSummary: async (request) => {
@@ -338,8 +350,16 @@ export function createRuntimeProviderConnectionServices(input: Readonly<{
   const describeForRequester: RuntimeRequesterProviderDescribe = (machineId, projection, signal) =>
     rpc.describeConnections({ machineId, connectionId: projection.connectionId }, signal, async () => ({
       providerSettings: providerSettingsForDescribeProjectionV1(projection),
-      additionalEndpointTemplateIds: projection.additionalEndpointTemplateIds,
+      additionalEndpointTemplateIdsByConnectionId: new Map(projection.rows.map(row =>
+        [row.connectionId, row.additionalEndpointTemplateIds ?? []])),
       registry: (await loadRegistryProjection()).registry,
     }));
-  return Object.freeze({ service, ...rpc, describeForRequester });
+  const mutateConnection: typeof rpc.mutateConnection = async (request, preparedSavedSecret) => {
+    const result = await rpc.mutateConnection(request, preparedSavedSecret);
+    if (!selectedSnapshot || result.status !== 'success' || result.action !== 'setEnabled') return result;
+    const machineGrant = readProviderSettingsForCli(selectedSnapshot).settings.machineGrants
+      .find(grant => grant.connectionId === result.connection.connectionId && grant.machineId === input.machineId);
+    return machineGrant ? { ...result, machineGrant } : result;
+  };
+  return Object.freeze({ service, ...rpc, mutateConnection, describeForRequester });
 }

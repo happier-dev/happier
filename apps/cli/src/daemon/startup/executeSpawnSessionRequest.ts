@@ -186,6 +186,8 @@ import { readBuiltInSessionPreset } from '@happier-dev/protocol/profiles/visibil
 import { readAccountStartRoleSelection } from '@/session/roles/roleSources';
 import { projectAdmittedSpawnProfileValues, refuseSpawnLaunchProfile, type ResolveSpawnLaunchProfileDefaultsResult } from '../spawn/resolveSpawnLaunchProfileDefaults';
 import { resolveRequesterSessionRuntimeDirectories } from '../sessionEncryption/requesterSessionRuntimeDirectories';
+import { listSelectedProviderSessionGrantsV1 } from '@happier-dev/protocol/providers/connections/selectedConnectionV1';
+import { projectSelectedProviderSnapshot } from '@/providers/settings/read';
 import { allowsNativeAccountCredentials, isScopedSessionLaunch, readScopedSessionRequester, refuseScopedSessionCredential, resolveScopedSessionCredentialRefusal } from '../spawn/scopedSessionLaunch';
 import { readRestrictedSessionBirthCarrier } from '@/daemon/sessionEncryption/restrictedSessionBirthCarrier';
 import { readProfileSettingsFromAccountSnapshot,
@@ -359,6 +361,13 @@ export async function executeSpawnSessionRequest(
     const suppliedProfile = suppliedStart && suppliedStart.launchProfile;
     const suppliedAcpDefinition = suppliedStart?.agent && scopedStartAuthorization
         ? { definition: suppliedStart.agent, accountId: scopedStartAuthorization.binding.accountId } : undefined;
+    const suppliedProvider = scopedStartAuthorization && suppliedStart?.provider;
+    const suppliedProviderGrants = suppliedProvider ? listSelectedProviderSessionGrantsV1(suppliedProvider) : [];
+    const suppliedProviderSnapshot = suppliedProvider ? projectSelectedProviderSnapshot(
+        { ...suppliedProvider, credentials: suppliedProviderGrants.map(({ ref }) => ({ ref, value: '' })) },
+        { scopeKey: resolveAccountSettingsScopeKey(params.credentials), ownerAccountId: scopedStartAuthorization.binding.accountId }) : null;
+    /** Filled when the new Session's own grants are read, before its Agent process is prepared. */
+    const suppliedProviderSecrets = new Map<string, string>();
     if (options.requesterSessionBootstrap) {
         if (!requesterRuntime || requesterRuntime.bootstrap !== options.requesterSessionBootstrap
             || !await readRequesterHomeWithinActionLifetime(() => requesterRuntime.isCurrent(preparationSignal), preparationSignal)) {
@@ -853,7 +862,7 @@ export async function executeSpawnSessionRequest(
             if (scopedSession) {
                 const refusal = await resolveScopedSessionCredentialRefusal({ agentId: catalogAgentId,
                     registry: appliedPluginRuntimeLease.registry, connectedServices: prepared.connectedServices,
-                    environmentVariables: profileLaunchEnvironment,
+                    environmentVariables: profileLaunchEnvironment, suppliedProvider: Boolean(suppliedProvider),
                     grantedSecrets: normalizedExistingSessionId ? undefined : options.secretReferenceOverlay,
                     sessionCredentialGrants: !normalizedExistingSessionId
                         && options.spawnActionContext?.externalActionExecutionAuthorization?.binding.sessionCredentialGrants === true,
@@ -1003,7 +1012,8 @@ export async function executeSpawnSessionRequest(
                 admittedAgentCliLaunch: cloudAgentCliAdmission,
                 agentIsolation: params.agentIsolation,
                 signal: params.signal,
-                readModelProjection: params.readRequesterModelProjection ?? createAccountScopedProviderModelProjectionReader({
+                // A scoped Session's requester answered with the model they picked; no Account here can.
+                readModelProjection: scopedSession ? undefined : params.readRequesterModelProjection ?? createAccountScopedProviderModelProjectionReader({
                     serverUrl: requesterRuntime?.bootstrap.savedSecretOperationContext.serverHttpBaseUrl
                         ?? resolveServerHttpBaseUrl(),
                     readCredentials: async () => params.credentials,
@@ -1012,14 +1022,15 @@ export async function executeSpawnSessionRequest(
                         : readLaunchSettings(),
                     isCurrent: async () => requesterRuntime
                         ? await requesterRuntime.isCurrent()
-                        : !scopedSession && installedAccountIsCurrent(),
+                        : installedAccountIsCurrent(),
                     localAdmittedProjection,
                 }),
                 ...(requesterRuntime ? { accountSettingsSnapshot: requesterRuntime.readAccountSettingsSnapshot(),
                     readAccountSettingsSnapshot: () => requesterRuntime.bootstrap.savedSecretOperationContext.readSnapshot(),
                     providerRuntimeHomeDir: requesterRuntime.activeServerDir,
                     savedSecretOperationContext: requesterRuntime.bootstrap.savedSecretOperationContext,
-                } : scopedSession ? { accountSettingsSnapshot: null } : {}),
+                } : scopedSession ? { accountSettingsSnapshot: suppliedProviderSnapshot,
+                    ...(suppliedProvider ? { sessionGrantedSecrets: suppliedProviderSecrets } : {}) } : {}),
                 options,
                 effectiveBackendTarget: effectiveBackendTargetV2,
                 catalogAgentId,
@@ -1424,7 +1435,14 @@ export async function executeSpawnSessionRequest(
                 launchSessionAttachPayload = committed.session.attachPayload;
                 launchOptions = committed.session.options;
                 if (committed.session.restrictedEnvironment) {
-                    const values = committed.session.restrictedEnvironment;
+                    const values = { ...committed.session.restrictedEnvironment };
+                    for (const { name, ref } of suppliedProviderGrants) {
+                        const value = values[name];
+                        if (value === undefined) continue;
+                        suppliedProviderSecrets.set(ref, value);
+                        providerDiagnosticRedactionLease.add([value]);
+                        delete values[name];
+                    }
                     profileLaunchEnvironment = Object.freeze({ ...profileLaunchEnvironment, ...values });
                     providerDiagnosticRedactionLease.add(Object.values(values));
                 }

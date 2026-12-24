@@ -65,7 +65,7 @@ import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invoc
 import { readAuthTokenProvenance } from '@happier-dev/protocol/auth/authToken';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { selectedProviderConnectionInputKeyV1 } from '@happier-dev/protocol/providers/providerActionIdsV1';
-import { selectProviderConnectionForActionV1 } from '@happier-dev/protocol/providers/connections/selectedConnectionV1';
+import { openSelectedProviderCredentialsV1, selectProviderConnectionForActionV1 } from '@happier-dev/protocol/providers/connections/selectedConnectionV1';
 import { readProviderCatalogForAction } from '@/sync/engine/settings/providerCatalogEngine';
 import { captureLazyActionAccountContext, withActionAccountRequestSignal, type LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
@@ -874,13 +874,16 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
         ? admitSessionSpawnNewTargetedAuthoringInputV2(admitted?.spawnInput ?? projectSessionSpawnHome(SessionSpawnNewMachineActionInputV2Schema.parse(input),
             { serverId: binding.serverIdentityId, machineId: binding.target.machineId })) : null;
     let restrictedStartValues: RestrictedSessionStartValuesV1 | undefined;
-    if (foreignSessionSpawn && spawnInput) {
+    if (foreignSessionSpawn && spawnInput && binding.target.kind === 'machine') {
+        const spawnMachineId = binding.target.machineId;
         const prepared = await prepareRestrictedSessionStartV1({ spawnInput,
             readAgentDefinition: async definitionId => {
                 const { catalog } = await readAcpCatalogInContext(account, params.signal);
                 return catalog.status === 'ready' ? catalog.record.definitions.find(definition => definition.id === definitionId) ?? null : null;
             },
             readLaunchProfile: profileId => readSelectedProfileCatalogProfileInContext(account, profileId, { signal: params.signal }),
+            selectProviderConnection: async connectionId => selectProviderConnectionForActionV1({ connectionId,
+                machineId: spawnMachineId, snapshot: await readProviderCatalogForAction(account.accountLifetime.scope, params.signal) }),
             readSavedSecretRevisions: resourceIds => readSelectedSavedSecretRevisionsInContext(account, resourceIds, params.signal),
         });
         account.assertCurrent();
@@ -905,7 +908,8 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
         ? readRecord(input) : null;
     const selectedId = operand && projection?.[operand];
     const sourceConnectionId = typeof selectedId === 'string' ? selectedId : undefined;
-    if (projection && !sourceConnectionId && projection.connectedAccountTarget === undefined && projection.connectedServices === undefined) {
+    // An unsaved draft brings its own values and names no saved connection.
+    if (projection && !sourceConnectionId && projection.kind !== 'draft' && projection.connectedAccountTarget === undefined && projection.connectedServices === undefined) {
         return failure('provider_authorization_changed');
     }
     if (sourceConnectionId && !receivingMachineId) return failure('provider_catalog_unavailable');
@@ -920,7 +924,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                 ? async () => (await readActionMachineAtHome(account, receivingMachineId, params.signal)).row?.access?.custodian.accountId !== account.accountId
                 : foreignGuest || Boolean(deploymentReadCarrier && !custody));
             return resolveActionTransportCrypto(account, params.signal, retainedRoot ? 'identity' : 'fresh-authority',
-                foreignCustodian);
+                foreignCustodian, savedProviderDescribe);
         })())
         : undefined;
     const providerCatalogPromise = sourceConnectionId && receivingMachineId
@@ -955,7 +959,10 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
             connectionId: sourceConnectionId!, machineId: receivingMachineId!, snapshot: catalogOutcome.value,
         });
         if (!providerSelection.ok) return { ...failure(providerSelection.error.code), failureCause: providerSelection.error.failureCause };
-        selectedProviderConnection = providerSelection.selectedProviderConnection;
+        selectedProviderConnection = await openSelectedProviderCredentialsV1(providerSelection.selectedProviderConnection, async ref => {
+            const material = await readSavedSecretReferenceInContext(account, ref, params.signal);
+            return material.ok ? material.value : null;
+        });
     }
     // Captures this person's own Action settings for the receiving Machine to decide by.
     const attachRequesterPolicy = async (): Promise<ActionExecuteFailure | null> => {

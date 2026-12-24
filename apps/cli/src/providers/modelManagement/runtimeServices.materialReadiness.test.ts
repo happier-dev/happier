@@ -5,7 +5,7 @@ import { projectSelectedProviderConnectionV1 } from '@happier-dev/protocol/provi
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { createPluginReloadController } from '@/plugins/runtime/reload/controller';
 import { createManagedRunLaunchFixture } from '@/providers/lifecycle/managedRunLaunch.testkit';
-import { createRuntimeProviderModelManagementServices } from './runtimeServices';
+import { createProviderAccountOperationScope, createRuntimeProviderModelManagementServices } from './runtimeServices';
 import { resolveProviderConnectionForMachine } from '@/providers/registry';
 import { resolveProviderContributionRegistryView } from '@/providers/registry/contributions';
 import { createConnectedAccountPurposeBindingOwner } from '@/daemon/connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner';
@@ -41,6 +41,10 @@ it.each(['ready', 'temporarily_unavailable', 'selected-requester', 'missing-bind
       if (resolved.status !== 'resolved') throw new Error('Expected external Provider');
       const settings = ProviderSettingsV1Schema.parse({ ...external, accountGrants: [{ v: 1, connectionId,
         connectionSecurityFingerprint: resolved.record.connectionSecurityFingerprint, confirmedAt: 1 }] });
+      // "All machines" means the requester's own; another person's Machine needs its own grant.
+      const machineGrants = [{ v: 1, connectionId, machineId: fixture.machineId,
+        connectionSecurityFingerprint: resolved.record.connectionSecurityFingerprint,
+        endpointSetFingerprint: resolved.record.endpointSetFingerprint, confirmedAt: 1 }];
       setActiveAccountSettingsSnapshot({ ...fixture.snapshot,
         providerConnectionsCatalog: { status: 'ready', revision: 1, catalog: splitProviderSettingsV1(settings).catalog },
         savedSecretCatalogState: 'ready', savedSecretResources: [{ resourceId: 'picker-key', ownerAccountId: 'owner',
@@ -100,7 +104,7 @@ it.each(['ready', 'temporarily_unavailable', 'selected-requester', 'missing-bind
           snapshot: { status: 'ready', revision: 1, catalog: splitProviderSettingsV1(ProviderSettingsV1Schema.parse({
             ...settings,
             ...(state === 'missing-binding' ? { secretBindingsByConnectionId: {} } : {}),
-            ...(state === 'no-grant' ? { accountGrants: [] } : {}),
+            ...(state === 'no-grant' ? {} : { machineGrants }),
             manualModelsByConnectionId: state === 'no-grant' || state === 'withheld' ? {} : { [connectionId]: [{ id: 'guest-manual', addedAt: 1 }] },
           })).catalog },
           machineId: fixture.machineId, connectionId,
@@ -112,11 +116,11 @@ it.each(['ready', 'temporarily_unavailable', 'selected-requester', 'missing-bind
           machineAdmission: { actorAccountId: 'guest', custodianAccountId: 'owner', role: 'use' },
         });
         if (state === 'no-grant' || state === 'withheld') {
-          const result = await services.models({ machineId: fixture.machineId, connectionId }, account.signal, {
-            savedSecretOperationContext: operation, getAccountSettingsSnapshot: operation.readSnapshot,
-          });
+          const result = await services.models({ machineId: fixture.machineId, connectionId }, account.signal, createProviderAccountOperationScope({
+            ...account, savedSecretOperationContext: operation, getAccountSettingsSnapshot: operation.readSnapshot,
+          }));
           expect(result).toMatchObject({ status: 'error', error: state === 'no-grant'
-            ? { code: 'provider_connection_disabled' }
+            ? { code: 'provider_not_enabled_on_machine' }
             : { code: 'provider_secret_unavailable', savedSecretReason: 'reference_unavailable' } });
           return;
         }
