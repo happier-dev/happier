@@ -278,7 +278,7 @@ describe('Keywords library', () => {
           added: [list.terms[1]!],
           onUndo,
           undoing: false,
-          onConnectResearch: () => undefined,
+          onResearchConnected: () => undefined,
         }}
       />
     ));

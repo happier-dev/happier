@@ -198,6 +198,8 @@ Site crawling, technical SEO and Search Console reporting, plus optional keyword
 
 In Keywords, choose **New list** to name a reusable list and enter one keyword per line. You can save the list without a Machine or Search Console account. **Build a list with agent** opens a Session for assisted research.
 
+In the 0.3 development source, open a site’s **More site actions** menu and choose **Search sources** to connect Search Console or Bing Webmaster in the account picker. For Search Console, confirm the property to read. Each source is read once when you connect it. To read Search Console again, choose **Sync Search Console now** in the same menu, or turn on its daily sync.
+
 For a Cloud-placed site, daily Search Console sync can run from Home while your Machines are offline. Select a Home-managed Saved Secret with hosted sync permission so Home can use it for the scheduled run.
 
 In the 0.3 development source, Search Console sync sends a critical search notice when a site’s clicks fall by at least 30% between consecutive finalized 28-day windows and the earlier window had at least 50 clicks. The notice can fire again after clicks recover.
@@ -237,6 +239,8 @@ happier actions invoke workflow.trigger.add --input-json '{
 ```
 
 Open the run in Workflows when it finishes. Its result links to the editable Artifact. Pause the saved schedule in Automations to stop future reviews.
+
+To get next week's posts proposed, schedule **Propose next week's Social posts** with `workflow: plugin:happier.social/social-weekly-proposals` on one of your Machines. It reads how recent posts did and which drafts already wait, asks your default Agent for a few posts and leaves them under Drafts on the Social page, marked **Proposed**. You edit, schedule or delete them. The Workflow never schedules or publishes a post, and it stays off until you schedule it.
 
 | Plugin | Id | What it does |
 | --- | --- | --- |

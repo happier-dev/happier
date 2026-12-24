@@ -31,8 +31,15 @@ export function siteSettings({ createdAt, updatedAt, workflowTriggers, keywordAt
   return settings;
 }
 
-export function SeoSiteForm({ site, onSave, onCancel }: Readonly<{
+/** Google also has address properties; its domain property covers the whole site, so the person starts from that one. */
+function searchConsoleDomainProperty(siteUrl: string): string {
+  return `sc-domain:${new URL(siteUrl).hostname.replace(/^www\./u, '')}`;
+}
+
+export function SeoSiteForm({ site, connectGscAccount, onSave, onCancel }: Readonly<{
   site?: Site;
+  /** The Google account the person just connected; the form then asks which property to read with it. */
+  connectGscAccount?: string;
   onSave: (site: Site) => void;
   onCancel: () => void;
 }>) {
@@ -42,8 +49,8 @@ export function SeoSiteForm({ site, onSave, onCancel }: Readonly<{
   const [name, setName] = useState(site?.displayName ?? '');
   const [url, setUrl] = useState(site?.baseUrl ?? '');
   const [machineId, setMachineId] = useState(site?.homeMachineId ?? '');
-  const [gscProperty, setGscProperty] = useState(site?.gscProperty ?? '');
-  const [gscAccount, setGscAccount] = useState(site?.gscConnectedAccountId ?? null);
+  const [gscProperty, setGscProperty] = useState(site?.gscProperty ?? (site && connectGscAccount ? searchConsoleDomainProperty(site.baseUrl) : ''));
+  const [gscAccount, setGscAccount] = useState(connectGscAccount ?? site?.gscConnectedAccountId ?? null);
   const [cloudGscSecret, setCloudGscSecret] = useState(site?.cloudGscSecret ?? null);
   const [syncGscDaily, setSyncGscDaily] = useState(site?.syncGscDaily ?? false);
   const [directory, setDirectory] = useState(site?.workspaceTarget?.directory ?? '');

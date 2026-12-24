@@ -8,6 +8,7 @@ import * as React from 'react';
 import {
   Badge,
   Button,
+  ErrorState,
   Item,
   ItemGroup,
   PageHeader,
@@ -27,7 +28,7 @@ import {
   type SeoLibraryRow,
   type SeoSiteKeywordRow,
 } from './keywordModel.js';
-import { sourceSetup } from './sources.js';
+import { DataForSeoAccountPicker } from './DataForSeoAccountPicker.js';
 
 /** Paid research is the person's own DataForSEO account; its cost is said before anything runs. */
 export type SeoPaidResearch =
@@ -45,12 +46,13 @@ export type SeoAiAddProps = Readonly<{
   added: readonly SeoKeywordTerm[] | null;
   onUndo: () => void;
   undoing: boolean;
-  onConnectResearch: () => void;
+  onResearchConnected: () => void;
 }>;
 
 export function SeoKeywordAiAdd(props: SeoAiAddProps) {
   const text = usePluginTranslation();
   const { research } = props;
+  const [failure, setFailure] = React.useState<{ code?: string; message: string } | null>(null);
   return (
     <ItemGroup
       title={text('plugins.seo.ui.searchAddKeywordsWithAi', 'Search & add keywords with AI')}
@@ -79,12 +81,7 @@ export function SeoKeywordAiAdd(props: SeoAiAddProps) {
       />
       <Row gap="small" align="center">
         {research.kind === 'missing' ? (
-          <Button
-            title={sourceSetup(text).dataforseo.action}
-            variant="plain"
-            size="small"
-            onPress={props.onConnectResearch}
-          />
+          <DataForSeoAccountPicker accountId={null} disabled={false} onSelect={props.onResearchConnected} onFailure={setFailure} />
         ) : null}
         <Stack grow />
         <Button
@@ -94,6 +91,7 @@ export function SeoKeywordAiAdd(props: SeoAiAddProps) {
           testID="seo-keywords-ai-search"
         />
       </Row>
+      {failure ? <ErrorState title={failure.message} details={failure.code} /> : null}
       {props.added ? (
         <Row gap="medium" align="center" testID="seo-keywords-ai-result">
           <Stack grow gap="none">

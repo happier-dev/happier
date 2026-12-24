@@ -1793,6 +1793,53 @@ describe('the Growth v2 tabs on the mounted site page', () => {
     if (outcome === 'refused') await settle(mounted, 'bing_access_denied');
   });
 
+  it.each(['saved property', 'no property yet', 'dismissed', 'refused'] as const)('connects Search Console with its Google account (%s)', async (scenario) => {
+    const boundary = handlers(false, []);
+    const site = { ...SITES[0]!, baseUrl: 'https://www.fathom.dev/docs', gscConnectedAccountId: null,
+      gscProperty: scenario === 'saved property' ? 'https://www.fathom.dev/' : null };
+    const account = { service: { pluginId: 'happier.seo', localId: 'gsc' }, accountId: 'google-account' };
+    const openNewSession = vi.fn();
+    const executeAction = vi.fn(async (call: { action: unknown; input?: unknown }) => {
+      const { localId } = call.action as { localId?: string };
+      if (localId === SEO_ACTION_IDS.siteSave) return json({ site: { ...site, ...(call.input as object) } });
+      if (localId === SEO_ACTION_IDS.gscSync) {
+        if (scenario === 'refused') throw new PluginError({ code: 'gsc_access_denied' });
+        return json({ latestFinalDate: '2026-12-02', dailyRows: 1, queries: 1, pages: 1 });
+      }
+      return boundary.executeAction(call);
+    });
+    const inputsOf = (id: string) => executeAction.mock.calls
+      .flatMap(([call]) => (call.action as { localId?: string }).localId === id ? [call.input] : []);
+    const openConnectedAccounts = vi.fn(async ({ request }: { request: unknown }) => {
+      expect(request).toEqual({ service: account.service });
+      return scenario === 'dismissed' ? { kind: 'dismissed' as const } : { kind: 'connected' as const, account };
+    });
+    mounted = await mountSeo(() => <SeoSiteSurface siteId={site.id} initialSite={site} now={NOW} />,
+      { ...boundary, executeAction, openConnectedAccounts, openNewSession });
+    await settle(mounted, '11.7k');
+    await selectSiteAction(mounted, 'Search sources');
+    await mounted.pressByName('Connect');
+    await vi.waitFor(() => expect(openConnectedAccounts).toHaveBeenCalledOnce());
+    expect(openNewSession).not.toHaveBeenCalled();
+    if (scenario === 'dismissed') {
+      expect(inputsOf(SEO_ACTION_IDS.siteSave)).toEqual([]);
+      return;
+    }
+    if (scenario !== 'saved property') {
+      // Google has domain and address properties, so the person confirms which one before anything is saved.
+      await vi.waitFor(() => expect(document.querySelector<HTMLInputElement>('input[aria-label="Search Console property"]')?.value)
+        .toBe('sc-domain:fathom.dev'));
+      expect(inputsOf(SEO_ACTION_IDS.siteSave)).toEqual([]);
+      await mounted.pressByName('Save changes');
+    }
+    await vi.waitFor(() => expect(inputsOf(SEO_ACTION_IDS.gscSync)).toEqual([{ siteId: site.id, connectedAccount: account }]));
+    expect(inputsOf(SEO_ACTION_IDS.siteSave)).toEqual([expect.objectContaining({
+      id: site.id, displayName: site.displayName, gscConnectedAccountId: account.accountId,
+      gscProperty: scenario === 'saved property' ? 'https://www.fathom.dev/' : 'sc-domain:fathom.dev',
+    })]);
+    if (scenario === 'refused') await settle(mounted, 'gsc_access_denied');
+  });
+
   it('updates open Referrals when a Bing sync settles', async () => {
     const boundary = handlers(false, []);
     const site = { ...SITES[0]!, bingProperty: SITES[0]!.baseUrl, bingConnectedAccountId: 'bing-account' };
@@ -2121,6 +2168,31 @@ describe('the Growth v2 tabs on the mounted site page', () => {
     }));
     expect(executeAction.mock.calls.filter(([{ action }]) => typeof action === 'object'
       && (action as { pluginId?: string }).pluginId === 'happier.seo.dataforseo')).toHaveLength(0);
+  });
+
+  it('takes the DataForSEO account in the account picker and checks availability again', async () => {
+    const boundary = handlers(false, []);
+    const openNewSession = vi.fn();
+    let connected = false;
+    const openConnectedAccounts = vi.fn(async ({ request }: { request: unknown }) => {
+      expect(request).toEqual({ service: dataForSeoAccountRef });
+      connected = true;
+      return { kind: 'connected' as const, account: { service: dataForSeoAccountRef, accountId: 'research' } };
+    });
+    mounted = await mountSeoSurface(renderSeoSurface, { ...boundary, openConnectedAccounts, openNewSession,
+      executeAction: async (call) => {
+        if (call.action === 'action.spec.get') {
+          if (!connected) throw new PluginError({ code: 'plugin_action_unavailable' });
+          return json({ id: 'happier.seo.dataforseo/actions/keywords/ideas' });
+        }
+        return (call.action as { localId?: string }).localId === SEO_ACTION_IDS.keywordsList
+          ? json({ items: [{ id: 'core', name: 'Core product', terms: [] }], nextCursor: null }) : boundary.executeAction(call);
+      } }, { view: 'keywords' });
+    await settle(mounted, 'Volume and difficulty need your DataForSEO account');
+    await mounted.pressByName('Choose DataForSEO account');
+    await settle(mounted, 'Each search uses credits');
+    expect(openConnectedAccounts).toHaveBeenCalledOnce();
+    expect(openNewSession).not.toHaveBeenCalled();
   });
 
   it('shows retained Search Console periods, term changes and unavailable competing-page evidence on the mounted Site', async () => {

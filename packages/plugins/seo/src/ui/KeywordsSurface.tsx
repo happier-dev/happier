@@ -89,7 +89,7 @@ export function SeoKeywordLibrarySurface(
     if (active && !wasActive.current && addition) retry();
     wasActive.current = active;
   }, [active, addition, retry]);
-  const [discovery] = useSeoRead(
+  const [discovery, retryDiscovery] = useSeoRead(
     signal => host.executeAction('action.spec.get', {
       id: `${dataForSeoKeywordIdeasRef.pluginId}/actions/${dataForSeoKeywordIdeasRef.localId}`,
       includeOutputSchema: false,
@@ -193,12 +193,7 @@ export function SeoKeywordLibrarySurface(
                 if (outcome) setAddition(current => current === addition ? null : current);
                 retry();
               },
-              onConnectResearch: () =>
-                void host.openNewSession({
-                  sessionName: text('plugins.seo.ui.connectDataforseo', 'Connect DataForSEO'),
-                  prompt:
-                    'Help me connect my DataForSEO account to Happier for keyword volume and difficulty.',
-                }),
+              onResearchConnected: retryDiscovery,
             }
           : null
       }

@@ -168,7 +168,7 @@ export function SeoSiteSurface(
   );
 
   const [tab, setTab] = React.useState<SeoSiteTab>('overview');
-  const [siteForm, setSiteForm] = React.useState<'edit' | 'add' | null>(null);
+  const [siteForm, setSiteForm] = React.useState<'edit' | 'add' | { connectGscAccount: string } | null>(null);
   const [savedSite, setSavedSite] = React.useState<Site | null>(null);
   const [removed, setRemoved] = React.useState(false);
   const [extensions, setExtensions] = React.useState<SeoAuditRead | null>(null);
@@ -341,9 +341,9 @@ export function SeoSiteSurface(
   const crawl = useExecutePluginAction(action(SEO_ACTION_IDS.crawlRun));
   const indexNow = useExecutePluginAction(action(SEO_ACTION_IDS.indexNowSubmit));
   const sync = useExecutePluginAction(action(SEO_ACTION_IDS.gscSync));
-  const saveBing = useExecutePluginAction(action(SEO_ACTION_IDS.siteSave));
+  const saveAccount = useExecutePluginAction(action(SEO_ACTION_IDS.siteSave));
   const syncBing = useExecutePluginAction(action(SEO_ACTION_IDS.searchSync));
-  const [bingFailure, setBingFailure] = React.useState<{ code: string; message: string } | null>(null);
+  const [pickerFailure, setPickerFailure] = React.useState<{ code: string; message: string } | null>(null);
   const remove = useExecutePluginAction(action(SEO_ACTION_IDS.siteRemove));
   const enrichAudit = useExecutePluginAction(action(SEO_ACTION_IDS.audit));
   const keyword = useExecutePluginAction(action(SEO_ACTION_IDS.keywordMetric));
@@ -375,14 +375,28 @@ export function SeoSiteSurface(
     [exec, site?.id, site?.workspaceTarget?.directory], true,
   );
 
+  /** One read of a connected search source, after connecting it and whenever the person asks again. */
+  async function readSource(source: 'gsc' | 'bing', { gscProperty, gscConnectedAccountId, bingProperty, bingConnectedAccountId }: Site) {
+    const property = source === 'gsc' ? gscProperty : bingProperty;
+    const accountId = source === 'gsc' ? gscConnectedAccountId : bingConnectedAccountId;
+    if (!property || !accountId) return;
+    const outcome = source === 'gsc'
+      ? await sync.execute({ siteId, connectedAccount: { service: gscServiceRef, accountId } })
+      : await syncBing.execute({ siteId, source, bingAccount: { service: bingServiceRef, accountId } });
+    if (outcome.status === 'success' && historyResource.subscription !== 'live') await refreshHistory();
+  }
+
   if (removed) return <SeoGrowthLanding removedSiteId={siteId} />;
   // Adding or editing a site is a flow sheet over the page it started from.
-  const siteFormSheet = siteForm ? <SeoSiteForm site={siteForm === 'edit' ? site ?? undefined : undefined}
+  const connectGscAccount = typeof siteForm === 'object' ? siteForm?.connectGscAccount : undefined;
+  const siteFormSheet = siteForm ? <SeoSiteForm site={siteForm === 'add' ? undefined : site ?? undefined}
+    connectGscAccount={connectGscAccount}
     onCancel={() => setSiteForm(null)} onSave={(updated) => {
       if (updated.id === siteId) {
         setSavedSite(updated);
         setDevice('all');
         setCountry(null);
+        if (connectGscAccount) void readSource('gsc', updated);
       } else {
         void hostApi.openSurface({ pluginId: SEO_PLUGIN_ID, localId: 'growth' }, { siteId: updated.id });
       }
@@ -447,15 +461,16 @@ export function SeoSiteSurface(
   const diff = diffRead.kind === 'ready' && diffRead.value.crawlId === diffCrawlId ? diffRead.value : null;
   const diffCrawl = diff ? crawls?.items.find((item) => item.crawlId === diff.crawlId) : undefined;
   const auditViewCrawl = auditMode === 'diff' ? diffCrawl : audit !== null ? audit.crawl : latest;
-  const actionError = [crawl.execution, sync.execution, remove.execution, enrichAudit.execution].find(
+  const sourceError = pickerFailure ?? [saveAccount.execution, sync.execution, syncBing.execution].find(
     outcome => outcome.status === 'error' || outcome.status === 'outcomeUnknown');
+  const actionError = [crawl.execution, remove.execution, enrichAudit.execution].find(
+    outcome => outcome.status === 'error' || outcome.status === 'outcomeUnknown') ?? sourceError;
   async function onSiteAction(id: string) {
     if (id === 'edit' || id === 'add') setSiteForm(id);
     if (id === 'sources') setShowSources(true);
     if (id === 'move') setShowMove(true);
     if (id === 'remove' && (await remove.execute({ siteId })).status === 'success') setRemoved(true);
-    if (id === 'sync' && connectedAccount && (await sync.execute({ siteId, connectedAccount })).status === 'success'
-      && historyResource.subscription !== 'live') await refreshHistory();
+    if (id === 'gsc' && site) await readSource(id, site);
   }
   async function readKeyword(value: string) {
     setKeywordMissing(false);
@@ -466,26 +481,23 @@ export function SeoSiteSurface(
     else setKeywordMissing(true);
   }
 
-  const connectSearchConsole = () => openAgent({
-    skill: 'seo-growth',
-    title: text('plugins.seo.ui.connectSearchConsole', 'Connect Search Console'),
-    prompt: `Use the seo-growth skill to connect Google Search Console to ${header.name} and set its property.`,
-  });
-  // Bing takes a key, so the person pastes it in Happier's own account picker; the property is the site itself.
-  const connectBing = async () => {
-    setBingFailure(null);
+  // The person signs in or pastes a key in Happier's own account picker, never in an Agent draft.
+  const connectSource = async (source: 'gsc' | 'bing') => {
+    setPickerFailure(null);
     try {
-      const selection = await hostApi.openConnectedAccounts({ service: bingServiceRef });
+      const selection = await hostApi.openConnectedAccounts({ service: source === 'gsc' ? gscServiceRef : bingServiceRef });
       if (selection?.kind !== 'connected' && selection?.kind !== 'selected') return;
       const { accountId } = selection.account;
-      const saved = await saveBing.execute({ ...siteSettings(site),
-        bingProperty: new URL('/', site.baseUrl).href, bingConnectedAccountId: accountId });
+      // Bing's property is the site itself. Google has several kinds, so the person confirms theirs in the site form.
+      if (source === 'gsc' && !site.gscProperty) return setSiteForm({ connectGscAccount: accountId });
+      const saved = await saveAccount.execute({ ...siteSettings(site), ...(source === 'gsc' ? { gscConnectedAccountId: accountId }
+        : { bingProperty: new URL('/', site.baseUrl).href, bingConnectedAccountId: accountId }) });
       if (saved.status !== 'success') return;
-      setSavedSite((saved.result as { site: Site }).site);
-      const synced = await syncBing.execute({ siteId, source: 'bing', bingAccount: { service: bingServiceRef, accountId } });
-      if (synced.status === 'success' && historyResource.subscription !== 'live') await refreshHistory();
+      const { site: updated } = saved.result as { site: Site };
+      setSavedSite(updated);
+      await readSource(source, updated);
     } catch (error) {
-      setBingFailure({ code: errorCode(error), message: errorMessage(error, text) });
+      setPickerFailure({ code: errorCode(error), message: errorMessage(error, text) });
     }
   };
   if (showSources) {
@@ -503,8 +515,6 @@ export function SeoSiteSurface(
         if (checkLatestDeploy) retryLatestReceipts();
       } else setIndexNowNote(indexNowNotes(text)[status] ?? text('plugins.seo.ui.nothingWasSentToIndexnow', 'Nothing was sent to IndexNow.'));
     };
-    const bingError = bingFailure ?? [saveBing.execution, syncBing.execution].find(
-      outcome => outcome.status === 'error' || outcome.status === 'outcomeUnknown');
     const indexNowError = indexNow.execution.status === 'error' || indexNow.execution.status === 'outcomeUnknown'
       ? indexNow.execution : null;
     return (
@@ -514,12 +524,12 @@ export function SeoSiteSurface(
           description={receiptsRead.message} details={receiptsRead.code} onRetry={retryReceipts} /> : null}
         {checkLatestDeploy && latestReceipts.kind === 'failed' ? <ErrorState title={text('plugins.seo.ui.theLatestDeploysIndexnowReceipt', 'The latest deploy’s IndexNow receipt could not be read')}
           description={latestReceipts.message} details={latestReceipts.code} onRetry={retryLatestReceipts} /> : null}
-        {bingError && 'code' in bingError ? <ErrorState title={bingError.message} details={bingError.code} /> : null}
+        {sourceError && 'code' in sourceError ? <ErrorState title={sourceError.message} details={sourceError.code} /> : null}
         {indexNowError ? <ErrorState title={indexNowError.message} details={indexNowError.code} /> : null}
         {indexNowNote ? <ErrorState kind="unavailable" layout="line" title={indexNowNote} /> : null}
         <SeoSearchSources
           sources={{
-            gsc: site.gscProperty
+            gsc: site.gscProperty && connectedAccount
               ? { property: site.gscProperty, through: report?.latestFinalDate ? formatDay(report.latestFinalDate, words.locale) : null }
               : null,
             bing: site.bingProperty ? { property: site.bingProperty } : null,
@@ -537,7 +547,7 @@ export function SeoSiteSurface(
                 onPress: () => void sendIndexNow({ deploymentId: latestDeploy.deploymentId }, 'submit'),
               }
             : null}
-          onConnect={source => { if (source === 'bing') void connectBing(); else connectSearchConsole(); }}
+          onConnect={source => void connectSource(source)}
           onEditIndexNow={() => setSiteForm('edit')}
           onRetry={(deploymentId, host, receiptRevision) =>
             void sendIndexNow({ deploymentId, host, retry: true,
@@ -559,7 +569,7 @@ export function SeoSiteSurface(
       url={inspectUrl}
       inspection={inspectionRead.kind === 'ready' ? inspectionView(inspectionRead.value.inspectionResult, words) : null}
       unavailable={!connectedAccount
-        ? { line: sourceSetup(text).gsc.line, action: { title: sourceSetup(text).gsc.action, onPress: connectSearchConsole } }
+        ? { line: sourceSetup(text).gsc.line, action: { title: sourceSetup(text).gsc.action, onPress: () => void connectSource('gsc') } }
         : inspectionRead.kind === 'failed'
           ? { line: inspectionRead.message, action: { title: text('plugins.seo.ui.retry', 'Retry'), onPress: retryInspection } }
           : null}
@@ -574,7 +584,7 @@ export function SeoSiteSurface(
 
   return (
     <Stack gap="medium">
-    {actionError?.status === 'error' || actionError?.status === 'outcomeUnknown'
+    {actionError && 'code' in actionError
       ? <ErrorState title={actionError.message} details={actionError.code} /> : null}
     <SeoSitePage
       header={header}
@@ -585,7 +595,7 @@ export function SeoSiteSurface(
         { id: 'add', label: text('plugins.seo.ui.addASite', 'Add a site') },
         { id: 'sources', label: text('plugins.seo.ui.searchSources', 'Search sources') },
         { id: 'move', label: text('plugins.seo.ui.moveSite', 'Move site') },
-        ...(connectedAccount && site.gscProperty ? [{ id: 'sync', label: text('plugins.seo.ui.syncSearchConsoleNow', 'Sync Search Console now'), disabled: offline || sync.execution.status === 'pending' }] : []),
+        ...(connectedAccount && site.gscProperty ? [{ id: 'gsc', label: text('plugins.seo.ui.syncSearchConsoleNow', 'Sync Search Console now'), disabled: offline || sync.execution.status === 'pending' }] : []),
         { id: 'remove', label: text('plugins.seo.ui.removeSite', 'Remove site'), destructive: true, disabled: remove.execution.status === 'pending' },
       ]}
       onMenuSelect={onSiteAction}
