@@ -1309,7 +1309,7 @@ export function useCreateNewSession(params: Readonly<{
                             machineName: machine ? getMachineSentenceName(machine) : readManagedMachineSelectionName(managedDraft) ?? t('managedMachines.picker.newMachine'),
                             setupOwnerName: !machine ? null
                                 : machine.access?.role === 'use' ? machine.access.custodian.displayName?.trim() || null : undefined,
-                            setupTarget: presentsInPlaceRef.current ? null : { machineId, serverId: scope.serverId },
+                            setupTarget: hostSpawnExecutorRef.current ? null : { machineId, serverId: scope.serverId },
                             openSetup: href => submitted.router.push(href as never),
                         });
                     }
@@ -2983,7 +2983,7 @@ export function useCreateNewSession(params: Readonly<{
                             machineName: current.selectedMachine ? getMachineSentenceName(current.selectedMachine) : selectedMachineId,
                             setupOwnerName: current.selectedMachine?.access?.role === 'use'
                                 ? current.selectedMachine.access.custodian.displayName?.trim() || null : undefined,
-                            setupTarget: presentsInPlaceRef.current ? null : { machineId: selectedMachineId, serverId: resolvedTargetServerId },
+                            setupTarget: hostSpawnExecutorRef.current ? null : { machineId: selectedMachineId, serverId: resolvedTargetServerId },
                             openSetup: (href) => current.router.push(href as never),
                         })
                     ) {

@@ -3052,6 +3052,37 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
   });
 
   it.each([
+    { surface: 'the docked composer', hostStarts: false, offered: true },
+    { surface: 'a chat embedded on another site', hostStarts: true, offered: false },
+  ])('offers to choose an account or key when a shared Machine asks for one: $offered in $surface', async ({ hostStarts, offered }) => {
+    const context = await setupTaskHarness();
+    const refusal = { type: 'error' as const, code: 'agent_signed_out' as const, agentId: 'codex', retryable: false,
+      launchError: { kind: 'launch_error' as const, code: 'agent_signed_out', message: 'Choose your own credential.',
+        failureCause: { code: 'requester_agent_credential_required' as const, phase: 'authentication' as const, failureReason: 'authentication_required' as const } } };
+    context.sessionSpawnNewActionBoundarySpy.mockImplementation(async () => refusal);
+    const { NewSessionEmbeddedHostProvider } = await import('@/components/sessions/new/navigation/newSessionHost');
+    const { t } = await import('@/text');
+    const host = { kind: 'docked' as const, params: {}, demanded: true, createdSessionPresentation: 'inPlace' as const,
+      setParams: () => {}, openDraft: () => {}, onHandedOff: () => {},
+      ...(hostStarts ? { executeSpawnAction: async () => ({ ok: true as const, result: refusal }) } : {}) };
+    const router = { push: vi.fn(), replace: vi.fn() };
+    const hook = await renderHook(() => context.useCreateNewSession(createRetryParams(context.storageState.settings, {
+      draftScope: context.scope, targetAccountScope: context.scope, targetServerId: context.scope.serverId,
+      allowedTargetServerIds: [context.scope.serverId], launchUserAttemptId: 'own-credential-attempt',
+      selectedMachine: createMachineFixture({ id: 'm1' }), promptStore: createNewSessionPromptStore('Start here'), router,
+    })), { wrapper: ({ children }) => React.createElement(NewSessionEmbeddedHostProvider, { host, children }) });
+    try {
+      await act(async () => { await hook.getCurrent().handleCreateSession(); });
+      const [title, , buttons = []]: [string?, string?, (readonly { text: string; onPress?: () => void }[])?] = context.modalAlertSpy.mock.calls.at(-1) ?? [];
+      expect(title).toBe(t('machineAgents.requesterCredentialRequired', { agent: 'Codex', machine: 'm1' }));
+      const choose = buttons.find(button => button.text === t('machineAgents.chooseAccountOrKey'));
+      expect(Boolean(choose), JSON.stringify(context.modalAlertSpy.mock.calls)).toBe(offered);
+      choose?.onPress?.();
+      if (offered) expect(router.push).toHaveBeenCalledWith(expect.stringContaining('/machines/m1/agents'));
+    } finally { await hook.unmount(); }
+  });
+
+  it.each([
     { outcome: 'accepted', surface: 'page' },
     { outcome: 'refused', surface: 'page' },
     { outcome: 'accepted', surface: 'docked handoff' },
