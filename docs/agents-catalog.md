@@ -2646,6 +2646,9 @@ In development source, the daemon's default Claude history root comes from
 configured OS home. Browse, Link and later transcript reads use the admitted
 source. `agent/environment.ts` owns config selection. Native launches still use
 `CLAUDE_CONFIG_DIR` first so a connected Account can name its materialized root.
+A Session that Happier starts receives that launch folder in both variables when
+`HAPPIER_CLAUDE_CONFIG_DIR` is set, so it looks up its own history where its Claude
+runs. `agent/lifecycle/spawnHooks.ts` owns that hand-over.
 
 Takeover keeps `CLAUDE_CONFIG_DIR` unset when the admitted transcript root matches
 the implicit native default. Otherwise it pins the admitted root in the launch

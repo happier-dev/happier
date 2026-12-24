@@ -5,6 +5,8 @@ import {
     augmentClaudeDaemonSpawnEnv,
     resolveClaudeDaemonSpawnPrerequisites,
 } from './spawnHooks.js';
+import { resolveClaudeNativeBaseLaunchEnvironment } from '../runtime/launchSettings.js';
+import { resolveConfiguredClaudeConfigDir } from '../surfaces/sessions/external/source.js';
 
 describe('resolveClaudeDaemonSpawnPrerequisites', () => {
     it('reuses the daemon tool lookup admitted during Provider preflight', async () => {
@@ -90,6 +92,24 @@ describe('augmentClaudeDaemonSpawnEnv', () => {
         }
     });
 
+    it.each([
+        { launch: 'a connected account with its own state', env: { CLAUDE_CONFIG_DIR: '/account/claude' }, saved: undefined, folder: '/account/claude' },
+        { launch: 'a reopened Session', env: {}, saved: '/saved-account', folder: '/saved-account' },
+        { launch: 'the folder the daemon itself inherited', env: {}, saved: undefined, folder: '/inherited/claude' },
+        { launch: 'only the daemon\'s history folder is named', env: {}, saved: undefined, inherited: null, folder: '/daemon-history/claude' },
+    ])('lets the Session look up its history where Claude starts: $launch', ({ env, saved, inherited, folder }) => {
+        vi.stubEnv('CLAUDE_CONFIG_DIR', inherited === null ? undefined : '/inherited/claude');
+        vi.stubEnv('HAPPIER_CLAUDE_CONFIG_DIR', '/daemon-history/claude');
+        try {
+            const child = { ...process.env, ...augmentClaudeDaemonSpawnEnv({ payload: { runtimeSelection: { env,
+                ...(saved ? { runtimeDescriptorV1: { v: 1, agentId: 'claude', agent: { configDir: saved } } } : {}) } } }) };
+            expect(resolveClaudeNativeBaseLaunchEnvironment({ processEnv: child }).CLAUDE_CONFIG_DIR).toBe(folder);
+            expect(resolveConfiguredClaudeConfigDir({ env: child })).toBe(folder);
+        } finally {
+            vi.unstubAllEnvs();
+        }
+    });
+
     it('does not force CLAUDE_CONFIG_DIR when no override is set', () => {
         expect(augmentClaudeDaemonSpawnEnv({
             payload: { runtimeSelection: {
@@ -120,6 +140,7 @@ describe('augmentClaudeDaemonSpawnEnv', () => {
             } },
         })).toEqual({
             CLAUDE_CONFIG_DIR: '/tmp/claude-primary',
+            HAPPIER_CLAUDE_CONFIG_DIR: '/tmp/claude-primary',
         });
     });
 

@@ -1,6 +1,6 @@
 import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
 
-import { resolveClaudeConfigDirOverride, resolveClaudeConfigDirEnvOverlay } from '../environment.js';
+import { HAPPIER_CLAUDE_CONFIG_DIR_ENV, resolveClaudeConfigDirOverride, resolveClaudeConfigDirEnvOverlay } from '../environment.js';
 import { resolveClaudeExternalSandboxEnv } from '../runtime/launchSettings.js';
 
 type ClaudeDaemonResolvedTool =
@@ -99,9 +99,13 @@ export function augmentClaudeDaemonSpawnEnv(event: unknown): Record<string, stri
     // Its ambient daemon account must not replace the saved native account.
     const explicitConfigDir = readRecord(runtimeSelection.env) ? resolveClaudeConfigDirOverride(env) : null;
     const claudeConfigDir = explicitConfigDir ?? savedConfigDir ?? resolveClaudeConfigDirOverride(env);
+    const launchedConfigDir = claudeConfigDir ?? resolveClaudeConfigDirOverride(process.env);
+    const namesHistoryDir = Boolean({ ...process.env, ...env }[HAPPIER_CLAUDE_CONFIG_DIR_ENV]);
 
     return {
         ...resolveClaudeConfigDirEnvOverlay({ CLAUDE_CONFIG_DIR: claudeConfigDir ?? undefined }),
+        // The Session's own history is where its Claude starts, not in the daemon's history folder.
+        ...(launchedConfigDir && namesHistoryDir ? { [HAPPIER_CLAUDE_CONFIG_DIR_ENV]: launchedConfigDir } : {}),
         ...resolveClaudeExternalSandboxEnv(env),
     };
 }
