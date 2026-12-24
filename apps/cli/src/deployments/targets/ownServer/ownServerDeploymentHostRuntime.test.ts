@@ -323,7 +323,7 @@ describe('own-server installed host acquisition', () => {
         mockProjectAccountRowsHttpBoundary([createPlainProjectAccountRefRow({ id: 'checkout', serverId: 'home',
             machineId: 'machine', rootPath: checkout, source: { sourceId: 'source', revision: 1 }, createdAtMs: 1 })]);
         vi.spyOn(axios, 'request').mockResolvedValue({ status: 200, data: { ok: true, canManage: true,
-            source: { id: 'source', revision: 1, name: 'Source', audience: [], createdByAccountId: 'owner',
+            source: { id: 'source', revision: 1, name: 'Source', owner: { kind: 'account', accountId: 'owner' }, audience: [], createdByAccountId: 'owner',
                 repository: { provider: { id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
                     repository: { nameWithOwner: 'owner/source', cloneUrl: 'https://github.com/owner/source.git' }, protocol: 'https' } } } });
         const platformEnvironment = structuredClone(environment);
@@ -458,6 +458,8 @@ describe('own-server installed host acquisition', () => {
             if (!handler) throw new Error('Installed child handler was not registered');
             await expect(handler(fixture.job, { signal, callerInputAuthorization: requester.authorization,
                 originalActionEnvelope: fixture.envelope, workspaceSyncSourceExecution: fixture.packet,
+                // For another person's encrypted Account the RPC manager hands over the child the Home verified.
+                ...(encryptionMode === 'e2ee' ? { homeVerifiedDeploymentChild: fixture.job } : {}),
                 machineAdmission: { actorAccountId: fixture.root.binding.accountId, custodianAccountId: 'receiver-owner',
                     machineId: fixture.job.machineId, installationId: fixture.installed.installationId,
                     role: 'use', encryptionMode }, verifyMachineAdmissionCurrent })).resolves.toMatchObject({
@@ -1259,7 +1261,7 @@ describe('own-server installed host acquisition', () => {
             }
             sourceReads++;
             return { status: 200, data: { ok: true, canManage: true,
-            source: { id: 'source', revision: sourceCurrentRevision, name: 'Source', audience: [], createdByAccountId: 'owner',
+            source: { id: 'source', revision: sourceCurrentRevision, name: 'Source', owner: { kind: 'account', accountId: 'owner' }, audience: [], createdByAccountId: 'owner',
                 repository: { provider: { id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
                     repository: { nameWithOwner: 'owner/source', cloneUrl: 'https://github.com/owner/source.git' }, protocol: 'https' } } } };
         });
@@ -1355,7 +1357,7 @@ describe('own-server installed host acquisition', () => {
             privateKey: Buffer.alloc(64).toString('base64url') });
         vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
         vi.spyOn(axios, 'request').mockResolvedValue({ status: 200, data: { ok: true, canManage: true,
-            source: { id: 'source', revision: 2, name: 'Source', audience: [], createdByAccountId: 'owner',
+            source: { id: 'source', revision: 2, name: 'Source', owner: { kind: 'account', accountId: 'owner' }, audience: [], createdByAccountId: 'owner',
                 repository: { provider: { id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
                     repository: { nameWithOwner: 'owner/source', cloneUrl: 'https://github.com/owner/source.git' }, protocol: 'https' } } } });
         const runtime = createOwnServerDeploymentRuntimeForHost({ credentials: { token: 'token', encryption: null }, serverId: 'home',

@@ -1298,9 +1298,12 @@ it.skipIf(process.platform === 'win32').each(['membership join installed', 'memb
                     : scenario === 'administrator native check unavailable' ? 'native_check_unavailable'
                     : homeRefusalPhase ? 'action_forbidden' : 'home_unreachable';
             expect.soft(result, JSON.stringify(result)).toMatchObject({ ok: false, errorCode, details });
-            if (removingNativeOutput || nativeOutcomeUnknown && !nativeUnknownWithFact) {
+            if (removingNativeOutput) {
                 // Only the missing Domain result is known; no child-native step is fabricated.
                 expect(result).not.toHaveProperty('details.failure');
+            } else if (nativeOutcomeUnknown && !nativeUnknownWithFact) {
+                // The helper reported Apply and then exited with an error, so its own cause is kept.
+                expect(result).toMatchObject({ details: { failure: { kind: 'native_protocol_invalid', phase: 'apply', remedy: expect.any(String) } } });
             }
             if (homeRefusalPhase) expect.soft(result).toMatchObject({
                 failureCause: { phase: `home.authorization.${homeRefusalPhase}`, httpStatus: 401 } });
@@ -1344,7 +1347,8 @@ it.skipIf(process.platform === 'win32').each(['membership join installed', 'memb
                     ok: false, errorCode, details } });
                 if (removingNativeOutput || nativeOutcomeUnknown && !nativeUnknownWithFact) {
                     expect(observed).toHaveProperty('execution.details.requiredFact', 'nativeExecutionResult');
-                    expect(observed).not.toHaveProperty('execution.details.failure');
+                    if (removingNativeOutput) expect(observed).not.toHaveProperty('execution.details.failure');
+                    else expect(observed).toHaveProperty('execution.details.failure.kind', 'native_protocol_invalid');
                 }
                 if (homeRefusalPhase) expect.soft(observed).toMatchObject({ execution: {
                     failureCause: { phase: `home.authorization.${homeRefusalPhase}`, httpStatus: 401 } } });
@@ -1563,7 +1567,8 @@ it.skipIf(process.platform === 'win32').each(['membership join installed', 'memb
         } else {
             expect(result).toMatchObject({ ok: false, errorCode: 'native_route_unavailable' });
             expect(admissions).toHaveLength(1);
-            expect(children).toHaveLength(1);
+            // Separate Machines are asked at the same time, each exactly once.
+            expect(children.map(child => child.machineId).sort()).toEqual(['a', 'b']);
             expect(children[0]?.topology?.tunnelOrigin).toEqual({ service: 'http://172.18.0.2:9381', connectorsPerMachine: 1, members: [
                 { machineId: 'a', installationId: 'installed-a', containerId: 'caddy-100.70.0.2', networkName: 'exact_generation', nativeServer: 'private_app' },
                 { machineId: 'b', installationId: 'installed-b', containerId: 'caddy-100.70.0.3', networkName: 'exact_generation', nativeServer: 'private_app' },

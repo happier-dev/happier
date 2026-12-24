@@ -49,7 +49,7 @@ describe('native Compose local failure diagnostics', () => {
         expect(JSON.stringify(diagnostic.mock.calls)).not.toContain('private-container-secret');
     });
 
-    it('retains malformed watch candidate causes without publishing or mutating a watch', async () => {
+    it('refuses a malformed watch candidate without mutating a watch or logging its content', async () => {
         const diagnostic = vi.spyOn(logger, 'warnLocalFile').mockImplementation(() => {});
         const fixture = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController, runtimeOptions: { pluginIds: [] } });
         const target = { serverId: 'home', machineId: 'machine' };
@@ -60,9 +60,6 @@ describe('native Compose local failure diagnostics', () => {
             expect(await runtime.execute({ actionId: 'machines.services.watch', context: { surface: 'cli', authority: 'present_user' },
                 input: { ...target, candidateId: malformed, expectedRevision: 'a'.repeat(64), lifecyclePurpose: 'deployment' } }))
                 .toEqual({ kind: 'unavailable', reason: 'unavailable' });
-            expect(diagnostic).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({
-                phase: 'machine_service.watch.parse', errorClass: 'SyntaxError', errorCode: null, httpStatus: null,
-            }));
             expect(JSON.stringify(diagnostic.mock.calls)).not.toContain('private-container-secret');
         } finally { await runtime.dispose(); await fixture.dispose(); }
     });

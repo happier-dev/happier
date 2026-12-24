@@ -527,6 +527,8 @@ describe('installed deployment child ingress', () => {
                 machineAdmission: { actorAccountId: fixture.root.binding.accountId, custodianAccountId: 'receiver-owner',
                     machineId: fixture.job.machineId, installationId: fixture.installed.installationId,
                     role: 'use' as const, encryptionMode },
+                // For another person's encrypted Account the RPC manager hands over the child the Home verified.
+                ...(encryptionMode === 'e2ee' ? { homeVerifiedDeploymentChild: fixture.job } : {}),
                 // This is Home's live network-verification boundary, not a local grant.
                 verifyMachineAdmissionCurrent: async () => { admissionReads++; return true; } };
             if (kind !== 'prepare') {
