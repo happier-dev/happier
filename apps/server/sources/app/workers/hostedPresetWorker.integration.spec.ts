@@ -103,16 +103,16 @@ it('does no idle database reads with an acknowledged Redis subscription and drai
         connection.emit('close');
         await vi.advanceTimersByTimeAsync(5_000);
         await worker.settled();
-        expect(reads).toHaveBeenCalledTimes(2);
+        expect(reads).toHaveBeenCalledTimes(3);
         connection.status = 'ready';
         connection.emit('ready');
         await Promise.resolve();
         await worker.settled();
         // Back in touch, it also reads once which sleeping computers got work it could not hear about.
-        expect(reads).toHaveBeenCalledTimes(5);
+        expect(reads).toHaveBeenCalledTimes(6);
         await vi.advanceTimersByTimeAsync(60_000);
         await worker.settled();
-        expect(reads).toHaveBeenCalledTimes(5);
+        expect(reads).toHaveBeenCalledTimes(6);
     } finally {
         await worker.stop();
         vi.useRealTimers();
@@ -1418,12 +1418,13 @@ it('does not page the Home-wide lifecycle inventory for a changed Machine or unr
         const changedMachineId = randomUUID();
         emitHostedPresetWake({ kind: 'machine', machineId: changedMachineId });
         await worker.settled();
-        expect(scans).toHaveLength(1);
+        // Its lifecycle, and the usage limits its Sessions wait for.
+        expect(scans).toHaveLength(2);
         expect(errors.filter(error => error instanceof TypeError)).toEqual([]);
-        expect(scans[0]).toContain(changedMachineId);
+        for (const scan of scans) expect(scan).toContain(changedMachineId);
         emitHostedPresetWake();
         await worker.settled();
-        expect(scans).toHaveLength(1);
+        expect(scans).toHaveLength(2);
     } finally { stopObserving(); await worker.stop(); }
 });
 

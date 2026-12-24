@@ -21,6 +21,7 @@ import { runAutomationScheduleWorkerPass } from '@/app/automations/automationSch
 import { encodeSensitiveContentForAtRestStorage } from '@/app/encryption/sensitiveContentAtRestStorage';
 import { admitManagedControl } from '@/app/machines/managed/managedMutations';
 import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
+import { publishSessionUsageLimitWaitInTx } from '@/app/session/metadata/sessionUsageLimitWait';
 import { enqueuePendingMessage } from '@/app/session/pending/pendingMessageService';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
@@ -257,7 +258,7 @@ it('gives a Run another computer when deleting the lost one first fails', async 
         const runId = await used.admitRun();
         await used.look();
         expect(await used.read()).toMatchObject({ allocation: 'bound', desired: 'delete' });
-        expect(await db.automationRun.findUniqueOrThrow({ where: { id: runId } })).toMatchObject({ state: 'queued', errorCode: null });
+        expect(await db.automationRun.findUniqueOrThrow({ where: { id: runId } })).toMatchObject({ state: 'queued', errorCode: 'preset_limit_reached' });
         used.e2b.state.failsWhileDeleting = false;
         // The Home's next retry ends the deletion, the one after that makes the Run's new computer.
         await used.look();
@@ -654,4 +655,60 @@ it('lets a computer sleep until the schedule that names it is due, and wakes it 
         expect(await keepsInUse(used.machineId)).toEqual([true]);
         expect(used.onError.mock.calls).toEqual([]);
     } finally { await used.worker.stop(); }
+}, 120_000);
+
+it('wakes a sleeping computer when the usage limit one of its Sessions waits for resets', async () => {
+    const used = await createUsedComputer();
+    const states = () => [...used.e2b.sandboxes.values()].map(sandbox => sandbox.state);
+    const connects = () => used.e2b.calls.filter(call => call.includes('/connect')).length;
+    let restarted: ReturnType<typeof startHostedPresetWorker> | undefined;
+    try {
+        await used.worker.stop();
+        const session = await db.session.create({ data: { accountId: used.account.id, tag: randomUUID(), metadata: '{}', encryptionMode: 'plain', active: false } });
+        const { installationId } = await db.machine.findUniqueOrThrow({ where: { id: used.machineId } });
+        await db.session.update({ where: { id: session.id }, data: {
+            runtimeMachineTarget: { homeId, accountId: used.account.id, sessionId: session.id, machineId: used.machineId, installationId } } });
+        expect(await inTx(tx => createSessionMachineAccessKeyInTx(tx, { accountId: used.account.id, sessionId: session.id, machineId: used.machineId, data: 'fixture-session-key' })))
+            .toMatchObject({ ok: true });
+        const waitUntil = (dueAtMs: number) => inTx(tx => publishSessionUsageLimitWaitInTx(tx, { sessionId: session.id, accountId: used.account.id,
+            archived: false, intentRevision: 1, wait: { status: 'armed', dueAtMs } }));
+        restarted = startHostedPresetWorker({ serverRole: 'all', redisEnabled: false, fetch: used.e2b.request, onError: used.onError });
+        await restarted.settled();
+        const dueAtMs = Date.now() + 5_000;
+        await waitUntil(dueAtMs);
+        await admitManagedControl({ actorAccountId: used.account.id, custodianAccountId: used.account.id, input: { action: 'machines.managed.power.set',
+            requestId: randomUUID(), input: { homeId, managedId: used.managedId, intent: 'suspend', when: 'now', expectedRevision: (await used.read()).intentRevision } } });
+        await restarted.settled();
+        await db.machine.update({ where: { id: used.machineId }, data: { active: false } });
+        expect(Date.now()).toBeLessThan(dueAtMs);
+        expect(states()).toEqual(['paused']);
+        const before = connects();
+        await vi.waitFor(() => expect(states()).toEqual(['running']), { timeout: 15_000, interval: 50 });
+        expect(Date.now()).toBeGreaterThanOrEqual(dueAtMs);
+        await restarted.settled();
+        expect(connects() - before).toBe(1);
+
+        // It had its chance: a wait the computer left as it was doesn't start it again after the next sleep.
+        await db.managedMachine.update({ where: { id: used.managedId }, data: { desired: 'stop', desiredWhen: 'now' } });
+        await db.machine.update({ where: { id: used.machineId }, data: { active: false } });
+        restarted.wake();
+        await restarted.settled();
+        restarted.wake();
+        await restarted.settled();
+        expect(states()).toEqual(['paused']);
+
+        // One that can't be started is tried once.
+        expect(used.onError.mock.calls).toEqual([]);
+        await waitUntil(Date.now() + 50);
+        restarted.wake();
+        used.e2b.state.failure = 'unreachable';
+        await vi.waitFor(() => expect(used.onError).toHaveBeenCalled(), { timeout: 10_000, interval: 20 });
+        await restarted.settled();
+        used.e2b.state.failure = undefined;
+        restarted.wake();
+        await restarted.settled();
+        restarted.wake();
+        await restarted.settled();
+        expect(states()).toEqual(['paused']);
+    } finally { await restarted?.stop(); await used.worker.stop(); }
 }, 120_000);

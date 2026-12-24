@@ -1080,25 +1080,64 @@ export async function isWokenByHomeForOwnWork(client: Pick<Tx, 'managedMachine'>
     return row !== null && canHomeStartManagedMachine(row);
 }
 
-/**
- * Computers the Home runs that sleep while accepted work waits for them, one waiting origin of each kind and input.
- * Without `machineIds` the Home may have missed hints, so it reads all work that came while each computer was off. Older work
- * waited while the computer was on: starting it for that at every restart of the Home would never end.
- */
-export async function readHomeStartWakeTargetsInTx(tx: Tx, input: Readonly<{ homeId: string; machineIds?: readonly string[] }>) {
+async function readSleepingHomeMachinesInTx(tx: Tx, input: Readonly<{ homeId: string; machineIds?: readonly string[] }>) {
     const rows: StoredManagedMachine[] = [];
     const readRows = (enrolledMachineId: Prisma.ManagedMachineWhereInput['enrolledMachineId']) => tx.managedMachine.findMany({ where: {
         ...homeWokenMachineWhere, homeId: input.homeId, enrolledMachineId } });
     if (input.machineIds) for (const ids of portableQueryChunks({ values: input.machineIds, bindingsPerValue: 1, fixedBindings: 8 })) {
         rows.push(...await readRows({ in: [...ids] }));
     } else rows.push(...await readRows({ not: null }));
-    const asleep = rows.filter(row => isManagedMachineObservedAsleep(row) && canHomeStartManagedMachine(row));
+    return rows.filter(row => isManagedMachineObservedAsleep(row) && canHomeStartManagedMachine(row));
+}
+
+function asleepSince(row: StoredManagedMachine): number {
+    return (row.observation as { observedAt: number }).observedAt;
+}
+
+/**
+ * Sleeping computers the Home runs that have a Session waiting for a usage limit, with the first reset after `after`. A reset
+ * from before the computer slept is left out: it was on then, and starting it for that again and again would never end.
+ */
+export async function readHomeUsageLimitResetsInTx(tx: Tx, input: Readonly<{ homeId: string; after: number; machineIds?: readonly string[] }>) {
+    const asleep = await readSleepingHomeMachinesInTx(tx, input);
+    if (asleep.length === 0) return [];
+    const byGuest = new Map(asleep.map(row => [row.enrolledMachineId!, row]));
+    const accountIds = [...new Set([...(await readMachineAudienceAccountIdsForMachinesInTx(tx, [...byGuest.keys()])).values()].flat())];
+    const resets = new Map<string, number>();
+    for (const ids of portableQueryChunks({ values: accountIds, bindingsPerValue: 1, fixedBindings: 2 })) {
+        const waits = await tx.sessionUsageLimitWait.findMany({ where: { accountId: { in: [...ids] }, armed: true, dueAtMs: { gt: BigInt(input.after) } },
+            select: { sessionId: true, dueAtMs: true } });
+        for (const { sessionId, dueAtMs } of waits) resets.set(sessionId, Number(dueAtMs));
+    }
+    if (resets.size === 0) return [];
+    const placements = await readSessionContextWakePlacementsInTx(tx, await readManagedWakeSessionsInTx(tx, [...resets.keys()]),
+        { homeId: input.homeId, managedIdByGuest: new Map(asleep.map(row => [row.enrolledMachineId!, row.id])) });
+    const waiting = [...placements].map(([sessionId, { accountId, machineId }]) => ({ actorAccountId: accountId, machineId, resetAt: resets.get(sessionId)! }));
+    const bindings = await readManagedWakeTargetBindingsInTx(tx, waiting);
+    const firstByGuest = new Map<string, number>();
+    waiting.forEach(({ machineId, resetAt }, index) => {
+        const binding = bindings[index];
+        // Whoever may wake this computer with a message may have it continue their Session too.
+        if (!binding || !hasManagedWakeAuthority(binding.controllerRole, binding.wakeOnAcceptedMessage, 'session-input')
+            || resetAt < asleepSince(byGuest.get(machineId)!)) return;
+        firstByGuest.set(machineId, Math.min(resetAt, firstByGuest.get(machineId) ?? resetAt));
+    });
+    return [...firstByGuest].map(([machineId, resetAt]) => ({ row: byGuest.get(machineId)!, resetAt }));
+}
+
+/**
+ * Computers the Home runs that sleep while accepted work waits for them, one waiting origin of each kind and input.
+ * Without `machineIds` the Home may have missed hints, so it reads all work that came while each computer was off. Older work
+ * waited while the computer was on: starting it for that at every restart of the Home would never end.
+ */
+export async function readHomeStartWakeTargetsInTx(tx: Tx, input: Readonly<{ homeId: string; machineIds?: readonly string[] }>) {
+    const asleep = await readSleepingHomeMachinesInTx(tx, input);
     if (asleep.length === 0) return [];
     const managedIdByGuest = new Map(asleep.map(row => [row.enrolledMachineId!, row.id]));
     const audiences = await readMachineAudienceAccountIdsForMachinesInTx(tx, [...managedIdByGuest.keys()]);
     const targets = await readAcceptedWorkWakeTargetsInTx(tx, { homeId: input.homeId, managedIdByGuest,
         originAccountIds: [...new Set([...audiences.values()].flat())], settledWakeRevisions: new Map(),
-        ...(input.machineIds ? {} : { asleepSince: new Map(asleep.map(row => [row.enrolledMachineId!, (row.observation as { observedAt: number }).observedAt])) }) });
+        ...(input.machineIds ? {} : { asleepSince: new Map(asleep.map(row => [row.enrolledMachineId!, asleepSince(row)])) }) });
     return asleep.flatMap(row => {
         const waiting = targets.filter(target => target.managedId === row.id);
         return waiting.length > 0 ? [{ row, targets: waiting }] : [];

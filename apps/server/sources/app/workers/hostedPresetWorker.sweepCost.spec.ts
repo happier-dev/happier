@@ -157,10 +157,9 @@ describe('hostedPresetWorker machine-wake batching cost contract (N09)', () => {
             expect(errors).toEqual([]);
             // BEFORE: 3 serial runHostedLifecycleSweep calls -> 3 ManagedMachine.findMany queries.
             // AFTER: 1 batched runHostedLifecycleSweep call -> 1 ManagedMachine.findMany with { in: [...] }.
-            expect(scans).toHaveLength(1);
-            expect(scans[0]).toContain('m-1');
-            expect(scans[0]).toContain('m-2');
-            expect(scans[0]).toContain('m-3');
+            // The usage limits their Sessions wait for add one, for all of them together.
+            expect(scans).toHaveLength(2);
+            for (const scan of scans) for (const id of ['m-1', 'm-2', 'm-3']) expect(scan).toContain(id);
         } finally {
             stopObserving();
             await worker.stop();

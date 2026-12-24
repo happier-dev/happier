@@ -18,7 +18,7 @@ import { reportManagedAcquire, submitManagedAcquire } from '@/app/machines/manag
 import { invalidateManagedMachineInTx, ManagedMachineError, projectManagedMachine, readManagedAdmissionState, readManagedJsonEqualityOperand, readManagedOpaquePresetContent, readStoredOpaquePresetLaunch, type StoredManagedMachine } from '@/app/machines/managed/managedRows';
 import { destroyHostedPresetMachine, HostedMachineGoneError, reconcileMayExistHostedPresetOrphan, settleGoneHostedMachine, settleActiveHostedSandboxLeaseForMachineInTx } from '@/app/machines/managed/hostedMachineCleanup';
 import { settleManagedHomeCreationInTx } from '@/app/machines/managed/managedCreationBirth';
-import { readHomeStartWakeTargetsInTx } from '@/app/machines/managed/managedWake';
+import { readHomeStartWakeTargetsInTx, readHomeUsageLimitResetsInTx } from '@/app/machines/managed/managedWake';
 import { markPendingActivationFailed } from '@/app/session/pending/pendingMessageService';
 import { emitPendingChanged } from '@/app/session/pending/publishPendingMutation';
 import { readErasingAccounts } from '@/app/account/erasure/accountErasureIntent';
@@ -1240,6 +1240,8 @@ export function startHostedPresetWorker(options: Readonly<{
     const changedMachineIds = new Set<string>();
     const changedRunIds = new Set<string>();
     let lifecycleNextAt: number | undefined;
+    /** Usage limits that reset until then have had their start. */
+    let resetsStartedUntil = 0;
     const nextRenewAt = new Map<string, number>();
     let deadline: ReturnType<typeof setTimeout> | undefined;
     const recoveryDelayMs = options.fallbackPollMs ?? 5_000;
@@ -1452,7 +1454,11 @@ export function startHostedPresetWorker(options: Readonly<{
     /** Accepted work wakes the sleeping computer it waits for: the Home is the controller of the computers it runs. */
     async function wakeForAcceptedWork(homeId: string, machineIds: readonly string[] | undefined,
         sweepMachines: (machineIds: readonly string[]) => Promise<void>): Promise<void> {
-        const waiting = await inReadSnapshot(tx => readHomeStartWakeTargetsInTx(tx, { homeId, ...(machineIds ? { machineIds } : {}) }));
+        await startSleeping(await inReadSnapshot(tx => readHomeStartWakeTargetsInTx(tx, { homeId, ...(machineIds ? { machineIds } : {}) })), sweepMachines);
+    }
+
+    async function startSleeping(waiting: Awaited<ReturnType<typeof readHomeStartWakeTargetsInTx>>,
+        sweepMachines: (machineIds: readonly string[]) => Promise<void>): Promise<void> {
         if (waiting.length === 0) return;
         const erasing = await readErasingAccounts(db, waiting.map(({ row }) => row.custodianAccountId));
         await Promise.all(waiting.map(async ({ row, targets }) => {
@@ -1971,6 +1977,16 @@ export function startHostedPresetWorker(options: Readonly<{
             lifecycleNextAt = await sweep();
         } else if (machineIds.length > 0) {
             considerLifecycleAt(await sweep(machineIds));
+        }
+        if (scanLifecycle || machineIds.length > 0) {
+            const now = Date.now();
+            const resets = await inReadSnapshot(tx => readHomeUsageLimitResetsInTx(tx, { homeId, after: resetsStartedUntil,
+                ...(scanLifecycle ? {} : { machineIds }) }));
+            // The Home that looks at all computers starts them, each reset once. A failed start is not repeated: it could fail for ever.
+            if (scanLifecycle) resetsStartedUntil = now;
+            const due = resets.filter(({ resetAt }) => scanLifecycle && resetAt <= now);
+            for (const reset of resets) if (!due.includes(reset)) considerLifecycleAt(reset.resetAt);
+            await startSleeping(due.map(({ row }) => ({ row, targets: [] })), async ids => considerLifecycleAt(await sweep(ids)));
         }
         // After the sweep, so work accepted while a computer was being stopped finds it stopped and starts it again.
         // Only new work asks: a computer that never takes its work isn't stopped and started for ever.
