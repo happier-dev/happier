@@ -40,7 +40,7 @@ export function useWorkflowActionCatalogScope(scope: AuthoringComposerScope | un
     const sessionMachineId = useStorage(React.useCallback((state) => !enabled || sessionId === null ? null
         : resolveMachineControlTargetForSessionFromState(state, serverId ? { sessionId, serverId } : sessionId)?.machineId ?? null, [enabled, sessionId, serverId]), sessionMachineScope);
     const machineId = scope?.kind === 'machine' ? scope.machineId : sessionMachineId;
-    return { machineId, sessionId, serverId, enabled, accountLifetime: options.accountLifetime };
+    return { machineId, sessionId, serverId, enabled, accountLifetime: options.accountLifetime, runsOnPreset: scope?.runsOnPreset === true };
 }
 
 /**
@@ -57,7 +57,7 @@ export function useWorkflowActionCatalog(scope?: AuthoringComposerScope, purpose
 }
 
 export function useProjectedWorkflowActionCatalog(
-    { machineId, sessionId, serverId, enabled, accountLifetime }: ReturnType<typeof useWorkflowActionCatalogScope>,
+    { machineId, sessionId, serverId, enabled, accountLifetime, runsOnPreset }: ReturnType<typeof useWorkflowActionCatalogScope>,
     purpose: WorkflowActionCatalogPurpose,
     { projection, entry, refreshKey, refresh }: ReturnType<typeof useWorkflowCatalogProjection>,
 ) {
@@ -102,9 +102,13 @@ export function useProjectedWorkflowActionCatalog(
     const current = projection.phase === 'ready' ? projection.inputs?.pluginProjectionV2 ?? null : null;
     const uiProjection = projection.phase === 'ready' ? projection.inputs?.pluginUiProjection ?? null : null;
     const localize = usePluginLocalizedTextResolver({ projection: uiProjection, locale: language, enabled });
-    const specs = React.useMemo(() => enabled
-        ? listWorkflowStepActionSpecs(current, uiProjection, localize, offered, purpose) : EMPTY_SPECS,
-    [enabled, current, uiProjection, language, localize, offered, purpose]);
+    const specs = React.useMemo(() => {
+        if (!enabled) return EMPTY_SPECS;
+        const listed = listWorkflowStepActionSpecs(current, uiProjection, localize, offered, purpose);
+        // This Machine answers for its own plugins; of those, a preset's computer has only the ones shipped with Happier.
+        return runsOnPreset ? listed.filter(spec => !spec.plugin
+            || current?.installedPackagesById[spec.plugin.id]?.source.kind === 'bundled') : listed;
+    }, [enabled, current, uiProjection, language, localize, offered, purpose, runsOnPreset]);
     const phase = !enabled ? 'idle' : !machineId && target === null
         ? accountResolution.kind === 'resolving' ? 'loading' : accountResolution.kind === 'unavailable' ? 'error' : 'unsupported'
         : !machineId || projection.phase === 'ready' ? currentDiscovery?.phase ?? 'loading' : projection.phase;

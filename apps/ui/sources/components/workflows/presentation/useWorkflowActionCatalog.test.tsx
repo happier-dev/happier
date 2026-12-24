@@ -45,6 +45,7 @@ const { restoreConnectionToActiveServer, disconnectActiveServerConnection } = aw
 const { serverScopedRpcSocketPool } = await import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedRpcSocketPool');
 const { resetScopedMachineTransportCacheForTests } = await import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedRpcPool');
 const { useWorkflowActionCatalog } = await import('./useWorkflowActionCatalog');
+const { useWorkflowAuthoringHost } = await import('../screens/useWorkflowAuthoringHost');
 const { useWorkflowTriggerEventOptions } = await import('../triggers/useWorkflowTriggerEventOptions');
 const { useWorkflowEventIntents } = await import('../events/WorkflowEventDetail');
 const { WorkflowTriggerSection } = await import('../triggers/WorkflowTriggerSection');
@@ -176,6 +177,30 @@ describe('useWorkflowActionCatalog', () => {
             });
             expect([...sectionsRead].sort()).toEqual([...demandedDaemonProjectionSections(deferred.manifest, WORKFLOW_STEP_ACTION_CATALOG_SECTIONS)].sort());
             expect(sectionsRead.has('agentsById')).toBe(false);
+        } finally { await hook.unmount(); }
+    });
+
+    it('offers a Workflow that runs on a preset\'s computer only the plugins every computer has', async () => {
+        const shipped = { id: 'first.party', displayName: 'First party', version: '1.0.0', enabled: true,
+            source: { kind: 'bundled' as const, locator: 'first-party' } };
+        deferred = buildDeferredDaemonProjectionSections(DaemonContributionRegistryProjectionDescribeResponseSchema.parse({
+            protocolVersion: 1, projectionDigest: 'd'.repeat(64), projection: { ...projection,
+                installedPackagesById: { ...projection.installedPackagesById, [shipped.id]: shipped },
+                actionsById: { ...projection.actionsById, 'first.party/ship': { ...projection.actionsById['acme.deploy/ship'],
+                    pluginId: shipped.id, occurrenceId: 'occurrence-b', title: 'Ship everywhere' } } } }));
+        const hook = await renderHook((preset: boolean) => useWorkflowActionCatalog(useWorkflowAuthoringHost({ serverId, projectTarget: {
+            machineId: 'machine-1', directory: '/repo',
+            ...(preset ? { sessionPlacement: { kind: 'preset' as const, presetId: 'cloud' } } : {}) } }).composerScope), { initialProps: false });
+        const pluginActions = () => hook.getCurrent().specs.filter(spec => spec.plugin).map(spec => spec.title).sort();
+        try {
+            const { waitForHomeGovernance } = await import('@/dev/testkit/harness/homeGovernanceHarness');
+            await waitForHomeGovernance(() => expect(pluginActions()).toEqual(['Ship everywhere', 'Ship it']));
+            await hook.rerender(true);
+            await waitForHomeGovernance(() => {
+                expect(hook.getCurrent().phase).toBe('ready');
+                expect(pluginActions()).toEqual(['Ship everywhere']);
+            });
+            expect(hook.getCurrent().specs.some(spec => !spec.plugin)).toBe(true);
         } finally { await hook.unmount(); }
     });
 

@@ -1070,6 +1070,7 @@ export function ThenRows(props: Readonly<{
                     testID={props.testID}
                     value={then}
                     machineId={props.machineId}
+                    runsOnPreset={props.sessionPlacement?.kind === 'preset'}
                     serverId={props.serverId}
                     onChange={props.onChange}
                 />
@@ -1280,11 +1281,13 @@ function DoActionRows(props: Readonly<{
     testID: string;
     value: Extract<TriggerThenValue, Readonly<{ kind: 'doAction' }>>;
     machineId: string | null;
+    runsOnPreset: boolean;
     serverId: string | null;
     onChange: (next: TriggerThenValue) => void;
 }>) {
     const { value } = props;
-    const catalog = useWorkflowActionCatalog({ kind: 'machine', machineId: props.machineId, serverId: props.serverId });
+    const catalog = useWorkflowActionCatalog({ kind: 'machine', machineId: props.machineId, serverId: props.serverId,
+        ...(props.runsOnPreset ? { runsOnPreset: true } : {}) });
     const specs = React.useMemo(
         () => catalog.specs.filter((spec) => spec.id !== NOTIFY_ME_ACTION_ID),
         [catalog.specs],

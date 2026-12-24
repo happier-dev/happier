@@ -82,7 +82,10 @@ const SESSION_AUTHORING_SUGGESTION_KINDS: readonly ComposerSuggestionKindId[] = 
  * Machine and project folder a Workflow already selects, so an ordinary Workflow
  * step composes through this one owner without a Session id being invented.
  */
-export type AuthoringComposerScope =
+/** The steps run on a computer a saved preset makes. It has the plugins every computer has, not those added to this one. */
+type AuthoringComposerRunPlace = Readonly<{ runsOnPreset?: true }>;
+
+export type AuthoringComposerScope = AuthoringComposerRunPlace & (
     | Readonly<{ kind: 'session'; sessionId: string; serverId?: string | null }>
     | Readonly<{
         kind: 'machine';
@@ -92,7 +95,7 @@ export type AuthoringComposerScope =
         /** The project folder file search is addressed to; may be home-relative. */
         directory?: string | null;
         machineHomeDir?: string | null;
-    }>;
+    }>);
 
 export type ScopedAuthoringDocument = Readonly<{
     text: string;

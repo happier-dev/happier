@@ -90,11 +90,13 @@ export function useWorkflowAuthoringHost(params: Readonly<{
 
     const capturedSessionId = capturedSession?.sessionId ?? null;
     const capturedServerId = capturedSession?.serverId ?? null;
-    const composerScope = React.useMemo<AuthoringComposerScope>(() => (
-        capturedSessionId === null
+    const runsOnPreset = presetId !== null;
+    const composerScope = React.useMemo<AuthoringComposerScope>(() => ({
+        ...(capturedSessionId === null
             ? { kind: 'machine', machineId, serverId, directory, machineHomeDir }
-            : { kind: 'session', sessionId: capturedSessionId, serverId: capturedServerId }
-    ), [capturedServerId, capturedSessionId, directory, machineHomeDir, machineId, serverId]);
+            : { kind: 'session', sessionId: capturedSessionId, serverId: capturedServerId }),
+        ...(runsOnPreset ? { runsOnPreset } : {}),
+    }), [capturedServerId, capturedSessionId, directory, machineHomeDir, machineId, runsOnPreset, serverId]);
 
     return React.useMemo(
         () => ({ authoringFacts, composerScope, existingSessions, sessionDropCandidates, sessionOptionsStatus, retrySessionOptions, sessionBindingScope, onSessionOptionsDemandChange }),
