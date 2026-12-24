@@ -350,7 +350,7 @@ it("reads the guest's own Account from the owner's computer, and what the owner'
   expect(fixture.signatures).toHaveLength(1);
 }, 180_000);
 
-it("acts as the guest, not as the computer's owner, when the Agent of the guest's Session goes on by itself", async () => {
+it.each(['the Agent goes on by itself', 'somebody types in its terminal'])("acts as the guest, not as the computer's owner, when in the guest's Session %s", async begins => {
   const { fixture, guest, unsharedId, sessionId, execute } = await openGuestJourney('plain');
   const { home } = fixture;
   const settings = (accountId: string) => db.account.findUniqueOrThrow({ where: { id: accountId }, select: { settings: true, settingsVersion: true } });
@@ -391,13 +391,20 @@ it("acts as the guest, not as the computer's owner, when the Agent of the guest'
     return { status: 'admitted' };
   });
   fixture.cleanups.push(async () => { lifetime.abort(); await native.resetOrDisposeRuntime(); });
-  native.setSelfStartedTurnLimit!(createTurnRequester({ sessionId, ownAccountId: guest.accountId, createdHere: true, readLastTypedSender: async () => null }).limit);
+  const turnRequester = createTurnRequester({ sessionId, ownAccountId: guest.accountId, createdHere: true, readLastTypedSender: async () => null,
+    getServerIdentityId: () => home.serverId });
+  native.setSelfStartedTurnLimit!(turnRequester.limit, turnId => ({ ...turnRequester.typedInTerminal(turnId),
+    agentStartCaller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 } }));
   const unsubscribe = native.subscribeRuntimeEvents(() => {});
   fixture.cleanups.push(unsubscribe);
   await native.sendTurnPrompt('asked', { localId: 'asked', turnId: 'asked', userMessageSeq: 1, userMessageSeqs: [1],
     agentStartCaller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 },
     actionRequestAttributionV1: { requestRef: 'asked', requester: { serverId: home.serverId, accountId: guest.accountId }, persona: { serverId: home.serverId, sessionId }, origin: null } });
-  emit({ kind: 'turn-start', turnId: 'by-itself', startedBy: 'provider', causedByTurnId: 'asked', continuationId: 'work' });
+  if (begins === 'the Agent goes on by itself') emit({ kind: 'turn-start', turnId: 'by-itself', startedBy: 'provider', causedByTurnId: 'asked', continuationId: 'work' });
+  else {
+    emit({ kind: 'turn-start', turnId: 'by-itself', startedBy: 'provider' });
+    emit({ kind: 'turn-progress', turnId: 'by-itself', typedInTerminal: true });
+  }
   const witness = projectAgentRuntimeDaemonServiceTurnWitnessV1({ ...native.readActiveTurnAdmissionWitness!()!, callerPermissionMode: 'yolo' });
   expect(witness.turnId).toBe('by-itself');
   const act = async (actionId: ActionId, input: unknown) => {

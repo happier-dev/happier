@@ -616,19 +616,23 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
       const native = 'local-turn-native';
       const hook = async (hook_event_name: string, facts: Readonly<Record<string, unknown>> = {}) =>
         await forward(native, { hook_event_name, session_id: native, ...facts });
-      const interruption = async (timestamp: string) => {
+      const write = async (row: Readonly<Record<string, unknown>>) => {
         for (const follow of follows) await follow.onLine({ sourcePath: follow.path, sequence: 1, line: JSON.stringify({
-          type: 'user', sessionId: native, timestamp,
-          message: { role: 'user', content: [{ type: 'text', text: '[Request interrupted by user]' }] } }) });
+          type: 'user', sessionId: native, ...row }) });
       };
+      const interruption = (timestamp: string) => write({ timestamp,
+        message: { role: 'user', content: [{ type: 'text', text: '[Request interrupted by user]' }] } });
       await hook('SessionStart', { source: 'startup', transcript_path: '/tmp/claude-project/local-turn-native.jsonl' });
       expect(turns).toEqual([]);
 
-      await hook('UserPromptSubmit', { prompt: 'Work for a while' });
-      await hook('UserPromptSubmit', { prompt: 'One more thing' });
+      await hook('UserPromptSubmit', { prompt_id: 'first', prompt: 'Work for a while' });
+      await hook('UserPromptSubmit', { prompt_id: 'second', prompt: 'One more thing' });
       await hook('Stop', { agent_id: 'child-agent' });
       await interruption('2020-01-01T00:00:00.000Z');
+      await write({ uuid: 'second', promptId: 'second', origin: { kind: 'human' }, turnOrigin: 'human', message: { role: 'user', content: 'One more thing' } });
       expect(turns).toEqual([expect.objectContaining({ kind: 'turn-start', startedBy: 'provider' })]);
+      await write({ uuid: 'first', promptId: 'first', origin: { kind: 'human' }, turnOrigin: 'human', message: { role: 'user', content: 'Work for a while' } });
+      expect(turns.splice(1)).toEqual([expect.objectContaining({ kind: 'turn-progress', turnId: turns[0]!.turnId, typedInTerminal: true })]);
 
       if (end === 'an interruption') await interruption(new Date(Date.now() + 1_000).toISOString());
       else if (end === 'the terminal closing') {

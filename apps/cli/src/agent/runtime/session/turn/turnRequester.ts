@@ -6,7 +6,8 @@ import type { PermissionModeQueuedPrompt } from '@/agent/runtime/permissions/que
 import { isContinuationLocalId } from '@/daemon/connectedServices/continuation/continuationLocalId';
 import { isPersonTyped, keepsItsSender, readRelayedSender, readTypedSender, type TypedSender } from '@/session/services/transcript/typedSender';
 
-type RequesterSession = Pick<ApiSessionClient, 'sessionId' | 'ownAccountId' | 'createdHere' | 'readLastTypedSender'>;
+type RequesterSession = Pick<ApiSessionClient, 'sessionId' | 'ownAccountId' | 'createdHere' | 'readLastTypedSender'>
+  & Partial<Pick<ApiSessionClient, 'getServerIdentityId'>>;
 
 /**
  * Whose turn it is. A message somebody typed keeps its sender. A turn nobody typed (a finished Run, a Workflow step,
@@ -30,6 +31,12 @@ export type TurnRequester = Readonly<{
   limit: (startedBy: ActionRequestAttributionV1 | undefined) => Readonly<{ person: ActionRequestAttributionV1 | undefined }> | null;
   /** Undefined is the Session's own Account. Asks the Session's stored messages once if nobody typed in this process yet. */
   resolve: (prompt: PermissionModeQueuedPrompt, signal?: AbortSignal) => Promise<ActionRequestAttributionV1 | undefined>;
+  /**
+   * Text typed in the Agent's own terminal counts as the Session's own Account, as its stored row does. That is not
+   * always the computer's owner. Whoever can type there already works as that Account. Without a known Home nobody is
+   * named, which also is the Session's own Account.
+   */
+  typedInTerminal: (turnId: string) => Readonly<{ person?: ActionRequestAttributionV1 }>;
 }>;
 
 export function createTurnRequester(openedSession: RequesterSession): TurnRequester {
@@ -86,6 +93,13 @@ export function createTurnRequester(openedSession: RequesterSession): TurnReques
           { code: 'turn_requester_unavailable', status: 'preparation_pending' });
       }
       return limited()!.person;
+    },
+    typedInTerminal: (turnId) => {
+      [lastTyped, relayed] = [{ person: null }, null];
+      const { sessionId, ownAccountId: accountId } = session;
+      const serverId = session.getServerIdentityId?.();
+      return serverId && accountId
+        ? { person: { requestRef: turnId, requester: { serverId, accountId }, persona: { serverId, sessionId }, origin: null } } : {};
     },
   };
 }

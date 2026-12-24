@@ -78,6 +78,7 @@ import type {
     PluginRuntimePromptAcceptedHandler,
     PluginRuntimePromptDeliveryOutcome,
     SelfStartedTurnLimit,
+    TurnTypedInTerminal,
 } from './sessionRuntimeHooks';
 import {
     buildPluginHostSessionRuntimeOptions,
@@ -205,6 +206,7 @@ function bindReplaceableNativeAgentSessionOperations(params: Readonly<{
     let rollbackBoundaryHandler: ((input: RuntimeRollbackBoundaryObservation) => void) | null = null;
     let beforeToolExecutionHandler: ((toolName: string) => Promise<void>) | null = null;
     let selfStartedTurnLimit: SelfStartedTurnLimit | null = null;
+    let turnTypedInTerminal: TurnTypedInTerminal | undefined;
     // Both native catalogs follow the existing runtime replacement lifetime.
     // Keep their sources stable for host publishers and fence retired callbacks.
     const bindCatalog = <Snapshot,>(readSource: () => Readonly<{
@@ -286,7 +288,7 @@ function bindReplaceableNativeAgentSessionOperations(params: Readonly<{
     const bindProviderInputHandlersToCurrentRuntime = (): void => {
         const bindingEpoch = runtimeBindingEpoch;
         currentOperations.setBeforeToolExecution?.(beforeToolExecutionHandler);
-        currentOperations.setSelfStartedTurnLimit?.(selfStartedTurnLimit);
+        currentOperations.setSelfStartedTurnLimit?.(selfStartedTurnLimit, turnTypedInTerminal);
         currentOperations.setOnRollbackBoundary?.(rollbackBoundaryHandler
             ? (input) => {
                 if (runtimeClosed || bindingEpoch !== runtimeBindingEpoch) return;
@@ -475,8 +477,9 @@ function bindReplaceableNativeAgentSessionOperations(params: Readonly<{
             promptDeliveryOutcomeHandler = handler;
             bindProviderInputHandlersToCurrentRuntime();
         },
-        setSelfStartedTurnLimit(limit: SelfStartedTurnLimit | null) {
+        setSelfStartedTurnLimit(limit: SelfStartedTurnLimit | null, typedInTerminal?: TurnTypedInTerminal) {
             selfStartedTurnLimit = limit;
+            turnTypedInTerminal = typedInTerminal;
             bindProviderInputHandlersToCurrentRuntime();
         },
         setOnRollbackBoundary(handler: ((input: RuntimeRollbackBoundaryObservation) => void) | null) {

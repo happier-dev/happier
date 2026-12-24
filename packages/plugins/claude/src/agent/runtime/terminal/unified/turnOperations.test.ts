@@ -932,7 +932,7 @@ describe('createClaudeUnifiedTerminalTurnOperations', () => {
       return {
         hook, row,
         shows: (next: string) => { screen = next; },
-        sends: (turnId: string) => session.send({ inputIds: [turnId], input: { text: turnId }, delivery: { kind: 'newTurn', turnId } }),
+        sends: (turnId: string, text = turnId) => session.send({ inputIds: [turnId], input: { text }, delivery: { kind: 'newTurn', turnId } }),
         async asks(turnId: string) {
           await this.sends(turnId);
           await this.reads(turnId);
@@ -951,6 +951,13 @@ describe('createClaudeUnifiedTerminalTurnOperations', () => {
         /** A task ends while Claude works: Claude reads the notice in the running turn, without a hook. */
         toldMeanwhile: (taskId: string, parentUuid: string) => row({ type: 'attachment', uuid: `told-${taskId}`, parentUuid,
           attachment: { type: 'queued_command', commandMode: 'task-notification', origin: { kind: 'task-notification' }, prompt: notice(taskId) } }),
+        /** Somebody types in Claude's terminal. Claude marks text the host pasted there the same way. */
+        typedHook: (text: string, id = text) => hook({ hook_event_name: 'UserPromptSubmit', prompt_id: `typed-${id}`, prompt: text }),
+        typedRow: (text: string, id = text, turnOrigin = 'human') => row({ type: 'user', uuid: `typed-${id}`, promptId: `typed-${id}`,
+          origin: { kind: 'human' }, promptSource: 'typed', turnOrigin, message: { role: 'user', content: text } }),
+        typed: () => events.flatMap(event => event.kind === 'turn-progress' && event.typedInTerminal ? [event.turnId] : []),
+        failsToPaste: () => vi.mocked(ctx.agentRuntime.terminalHost.injectUserPrompt).mockResolvedValueOnce({ status: 'failed', reason: 'host_unavailable',
+          phase: 'during_write', duplicateRisk: 'possible', recoverable: true } as never),
         /** Claude says that a command asks for input. It still runs, so this notice has no status. */
         async asksForInput(taskId: string) {
           const content = `<task-notification>\n<task-id>${taskId}</task-id>\n<summary>Background command appears to be waiting for interactive input</summary>\n</task-notification>`;
@@ -1136,6 +1143,83 @@ describe('createClaudeUnifiedTerminalTurnOperations', () => {
       await claude.stops('Both done');
       await claude.replies('Both done', 'notice-own-command');
       expect(claude.completed()).toEqual(['turn-b']);
+    });
+
+    it.each(['hook', 'row'])('says which turn somebody typed in the terminal, whether its %s comes first', async first => {
+      const claude = await openTerminal();
+      await claude.asks('turn-a');
+      await claude.stops();
+      if (first === 'hook') await claude.typedHook('typed here');
+      await claude.typedRow('typed here');
+      if (first === 'row') await claude.typedHook('typed here');
+      expect(claude.own()).toHaveLength(1);
+      expect(claude.typed()).toEqual([claude.own()[0]!.turnId]);
+      // Work it starts is answered with that turn's person.
+      await claude.starts('command');
+      await claude.stops();
+      await claude.notified('command');
+      await claude.uses();
+      expect(claude.own()[1]).toMatchObject({ causedByTurnId: claude.own()[0]!.turnId });
+      expect(claude.typed()).toHaveLength(1);
+    });
+
+    it('doesn\'t take a message of the App for typed text, also when it reaches Claude after its delivery failed', async () => {
+      const claude = await openTerminal();
+      await claude.sends('turn-a');
+      await claude.typedHook('turn-a');
+      await claude.typedRow('turn-a');
+      await claude.stops();
+      claude.failsToPaste();
+      await claude.sends('turn-b').catch(() => undefined);
+      await claude.typedHook('turn-b');
+      await claude.typedRow('turn-b');
+      expect(claude.typed()).toEqual([]);
+    });
+
+    it('doesn\'t take a message of the App for typed text when its row arrives after its turn failed', async () => {
+      const claude = await openTerminal();
+      await claude.sends('turn-a');
+      await claude.typedHook('turn-a');
+      await claude.hook({ hook_event_name: 'StopFailure', error: 'rate_limit', last_assistant_message: 'Usage limit reached' });
+      await claude.typedRow('turn-a');
+      expect(claude.typed()).toEqual([]);
+    });
+
+    it('doesn\'t take the second of two equal messages of the App for typed text', async () => {
+      const claude = await openTerminal();
+      await claude.asks('turn-a');
+      await claude.stops();
+      claude.failsToPaste();
+      await claude.sends('turn-b', 'go on').catch(() => undefined);
+      await claude.sends('turn-c', 'go on');
+      await claude.typedHook('go on', 'first');
+      await claude.typedRow('go on', 'first');
+      await claude.stops();
+      await claude.typedHook('go on', 'second');
+      await claude.typedRow('go on', 'second');
+      expect(claude.typed()).toEqual([]);
+    });
+
+    it('doesn\'t take a prompt of Claude\'s own scheduler for typed text', async () => {
+      const claude = await openTerminal();
+      await claude.asks('turn-a');
+      await claude.stops();
+      await claude.typedHook('check the build');
+      await claude.typedRow('check the build', 'check the build', 'scheduled');
+      expect(claude.own()).toHaveLength(1);
+      expect(claude.typed()).toEqual([]);
+    });
+
+    it('doesn\'t take text typed into a turn of unknown cause for its start', async () => {
+      const claude = await openTerminal();
+      await claude.asks('turn-a');
+      await claude.stops();
+      await claude.notified('unseen');
+      await claude.uses();
+      await claude.typedHook('typed meanwhile');
+      await claude.typedRow('typed meanwhile');
+      expect(claude.own()).toHaveLength(1);
+      expect(claude.typed()).toEqual([]);
     });
 
     it('names nobody for a command that asks for input, and still names its turn at its end', async () => {

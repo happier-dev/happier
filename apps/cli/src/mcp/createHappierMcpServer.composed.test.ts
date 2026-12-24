@@ -518,8 +518,9 @@ describe('createHappierMcpServer real host admission', () => {
     { starter: 'guest', between: 'owner', rights: 'guest' },
     { starter: 'owner', between: 'guest', rights: 'guest' },
     { starter: 'guest', between: 'owner', rights: 'guest', waits: true },
-  ] as const).map(row => ({ waits: false, ...row, mode, authority })))))(
-    'lets Claude ($mode) answer a background command of the $starter after a message of the $between with the $rights\'s rights ($authority authority, owner\'s message waits: $waits)', async ({ starter, between, rights, waits, mode, authority }) => {
+    ...(mode === 'terminal' ? [{ starter: 'owner', between: 'guest', rights: 'owner', types: true }] as const : []),
+  ] as const).map(row => ({ waits: false, types: false, ...row, mode, authority })))))(
+    'lets Claude ($mode) answer a background command of the $starter after a message of the $between with the $rights\'s rights ($authority authority, owner\'s message waits: $waits, owner types in the terminal: $types)', async ({ starter, between, rights, waits, types, mode, authority }) => {
     const sessionId = 'c777777777777777777777779';
     const nativeId = '20cfb13d-b6d8-4502-a28a-d54a94962b8c';
     const { serverId } = getTestServerBinding();
@@ -608,7 +609,8 @@ describe('createHappierMcpServer real host admission', () => {
         const prompt = ['starts-command', 'message-between', 'message-waiting'][messages - 1]!;
         await this.receives(messages);
         await hook({ hook_event_name: 'UserPromptSubmit', prompt_id: prompt, prompt });
-        await row({ type: 'user', uuid: prompt, promptId: prompt, message: { role: 'user', content: prompt } });
+        // Claude can't tell text the App pastes from text somebody types.
+        await row({ type: 'user', uuid: prompt, promptId: prompt, origin: { kind: 'human' }, promptSource: 'typed', turnOrigin: 'human', message: { role: 'user', content: prompt } });
       },
       async runsInBackground() {
         await hook({ hook_event_name: 'PostToolUse', tool_name: 'Bash', tool_use_id: 'toolu_background',
@@ -628,8 +630,9 @@ describe('createHappierMcpServer real host admission', () => {
       },
     };
     const agent = mode === 'terminal' ? terminal : stream;
-    const turnRequester = createTurnRequester({ sessionId, ownAccountId: 'account-1', createdHere: true, readLastTypedSender: async () => null });
-    native.setSelfStartedTurnLimit!(turnRequester.limit);
+    const turnRequester = createTurnRequester({ sessionId, ownAccountId: 'account-1', createdHere: true, readLastTypedSender: async () => null, getServerIdentityId: () => serverId });
+    native.setSelfStartedTurnLimit!(turnRequester.limit, turnId => ({ ...turnRequester.typedInTerminal(turnId),
+      agentStartCaller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 } }));
     const ask = (name: string, person: 'owner' | 'guest', seq: number) => {
       const accountId = person === 'owner' ? 'account-1' : 'account-2';
       const actionRequestAttributionV1 = { requestRef: `${name}-input`, requester: { serverId, accountId }, persona: { serverId, sessionId }, origin: null };
@@ -658,16 +661,25 @@ describe('createHappierMcpServer real host admission', () => {
         await vi.waitFor(() => expect(events.filter(event => event.kind === 'turn-complete')).toHaveLength(1));
         const asked = ask('message-between', between, 2);
         await agent.takes(2);
+        if (types) expect(await changesAccount(), 'the message of the guest').toBe(false);
         await agent.answers('An answer to the message.');
         await asked;
         await vi.waitFor(() => expect(events.filter(event => event.kind === 'turn-complete')).toHaveLength(2));
         expect(native.readActiveTurnAdmissionWitness?.()).toBeNull();
+        if (types) {
+          await hook({ hook_event_name: 'UserPromptSubmit', prompt_id: 'typed', prompt: 'Typed in the terminal' });
+          await row({ type: 'user', uuid: 'typed', promptId: 'typed', origin: { kind: 'human' }, promptSource: 'typed', turnOrigin: 'human', message: { role: 'user', content: 'Typed in the terminal' } });
+          await vi.waitFor(() => expect(native.readActiveTurnAdmissionWitness?.()).not.toBeNull());
+          expect(await changesAccount(), 'the text typed in the terminal').toBe(true);
+          await agent.answers('An answer to the typed text.');
+          await vi.waitFor(() => expect(events.filter(event => event.kind === 'turn-complete')).toHaveLength(3));
+        }
 
         await agent.learnsOfTheEnd();
         const waiting = waits && ask('message-waiting', 'owner', 3);
         if (waits) await agent.receives(3);
         await agent.goesOn();
-        await vi.waitFor(() => expect(events.filter(event => event.kind === 'turn-start')).toHaveLength(3));
+        await vi.waitFor(() => expect(events.filter(event => event.kind === 'turn-start')).toHaveLength(types ? 4 : 3));
         await vi.waitFor(() => expect(native.readActiveTurnAdmissionWitness?.()).not.toBeNull());
         const answering = native.readActiveTurnAdmissionWitness!()!;
         expect(answering, 'nobody typed the turn the ended command wakes').not.toHaveProperty('personTypedTurn');
@@ -694,11 +706,11 @@ describe('createHappierMcpServer real host admission', () => {
           context: { token, sessionId }, operation: { kind: 'action.execute', requestId: 'late', actionId: 'session.title.set', input: { title: 'Too late' },
             surface: 'agent', witness: projectAgentRuntimeDaemonServiceTurnWitnessV1(answering) } }) });
         expect(late.ok, JSON.stringify(late)).toBe(false);
-        const own = events.find(event => event.kind === 'turn-start' && event.startedBy === 'provider');
+        const own = events.find(event => event.kind === 'turn-start' && event.startedBy === 'provider' && event.causedByTurnId !== undefined);
         expect(own).toMatchObject({ causedByTurnId: 'starts-command' });
         expect(events).toContainEqual(expect.objectContaining({ kind: 'transcript-message-committed', text: 'The command finished.',
           turnId: own && 'turnId' in own ? own.turnId : null }));
-        expect(events.filter(event => event.kind === 'turn-complete')).toHaveLength(waits ? 4 : 3);
+        expect(events.filter(event => event.kind === 'turn-complete')).toHaveLength(waits || types ? 4 : 3);
       }), {
         getActiveTurnAdmissionWitness: () => native.readActiveTurnAdmissionWitness?.() ?? null,
         getActiveTurnPermissionWitness: () => {

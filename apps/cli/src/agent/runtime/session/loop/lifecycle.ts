@@ -976,6 +976,11 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
       const startSeq = params.session.getLastObservedMessageSeq?.();
       if (typeof startSeq === 'number' && Number.isSafeInteger(startSeq) && startSeq >= 0) state.startSeqExclusive = startSeq;
     }
+    if (message.kind === 'turn-progress' && message.typedInTerminal) {
+      const admission = hookRuntimeForCallbacks.readActiveTurnAdmissionWitness?.();
+      // Until now it could have been anybody's.
+      if (admission?.turnId === message.turnId) readTurnTranscriptState(message.turnId).actionRequestAttributionV1 = admission.actionRequestAttributionV1;
+    }
     if (tookOverTurn) takenOverHomeId ??= params.session.getServerIdentityId();
     if (message.kind === 'input-accepted') {
       const event = message;

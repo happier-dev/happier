@@ -50,6 +50,12 @@ export type PluginRuntimeApplyConfigDeltaInFlight = (
 export type SelfStartedTurnLimit = (startedBy: ActionRequestAttributionV1 | undefined) =>
     Readonly<{ person: ActionRequestAttributionV1 | undefined }> | null;
 
+/** Whose a turn is that somebody typed in the Agent's own terminal, and what it may start. Without a `person` it is the Session's own Account. */
+export type TurnTypedInTerminal = (turnId: string) => Readonly<{
+    person?: ActionRequestAttributionV1;
+    agentStartCaller?: import('@happier-dev/protocol').AgentStartSessionCallerV1;
+}>;
+
 export type NativeSessionOperations = RuntimeTurnOperations & Readonly<{
     runtimeAuth?: AgentSessionRuntimeAuthControl;
     /** The admitted native facet, withdrawn when this Session incarnation retires. */
@@ -80,7 +86,7 @@ export type NativeSessionOperations = RuntimeTurnOperations & Readonly<{
     setOnPromptDeliveryOutcome: (
         handler: ((outcome: PluginRuntimePromptDeliveryOutcome) => void) | null,
     ) => void;
-    setSelfStartedTurnLimit?: (limit: SelfStartedTurnLimit | null) => void;
+    setSelfStartedTurnLimit?: (limit: SelfStartedTurnLimit | null, typedInTerminal?: TurnTypedInTerminal) => void;
     setOnPromptTerminallyRejectedBeforeProvider?: (handler: PluginRuntimePromptAcceptedHandler | null) => void;
     clearTerminalComposer?: PluginRuntimeClearTerminalComposer;
     interruptPendingInputAndRun?: PluginRuntimeInterruptPendingInputAndRun;

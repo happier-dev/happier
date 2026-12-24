@@ -96,6 +96,7 @@ export const ClaudeProviderEventSchema = zDiscriminatedUnion('kind', [
       attempt: zNumber().check(zInt(), zPositive()),
       reason: zEnum(['connection_failed', 'rate_limited', 'server_error', 'unknown']),
     })),
+    typedInTerminal: zOptional(zLiteral(true)),
   }),
   zExtend(ProviderTurnEventBaseSchema, {
     kind: zLiteral('turn-agent-id-observed'),

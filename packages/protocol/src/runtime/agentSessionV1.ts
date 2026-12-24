@@ -246,6 +246,8 @@ const LifecycleSchemas = [
     ...TurnEventBaseShape,
     kind: z.literal('turn-progress'),
     retry: z.optional(AgentSessionRuntimeRetryV1Schema),
+    /** The Agent has proof that text a person typed in its own terminal started this turn. Never set for text the host put there. */
+    typedInTerminal: z.optional(z.literal(true)),
   })),
   lazyZodSchema(() => z.strictObject({ ...TurnEventBaseShape, kind: z.literal('turn-agent-id-observed'), agentTurnId: ProviderIdSchema })),
   lazyZodSchema(() => z.strictObject({ ...TurnEventBaseShape, kind: z.literal('turn-complete') })),

@@ -187,6 +187,11 @@ instead of the owner. Who typed is read from Home's receipt and the message's pr
 once from the Session's stored messages; while Home can't answer, the input waits. A process that
 created the Session asks nothing. Who can reach the Session now doesn't matter: somebody whose access ended may
 still have a request in the conversation.
+Text typed in the Agent's own terminal counts as the Session's own Account, for its turn and as typed last;
+in a guest's own Session that is the guest, not the computer's owner. The runtime says so only for a turn
+that this text started (`typedInTerminal` on `turn-progress`), and the host only believes it of a turn that no
+message or known background work began. Today only Claude reports it. Whoever can use the Agent's shell can also
+type into that terminal, for example with `tmux send-keys`, and already works there as the same computer user.
 "Continue where you left off" after a limit stays with the person the stopped turn worked for
 (`sendSessionContinuationMessage.ts`).
 

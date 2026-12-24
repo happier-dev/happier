@@ -339,7 +339,7 @@ function mapEvent(event: ClaudeProviderEvent, runtimeAuthServiceId: string | nul
       return { kind: event.kind, parentTurnId: event.parentTurnId, toolCallIds: event.toolCallIds };
     case 'turn-progress':
       return { kind: event.kind, turnId: event.turnId, ...(event.agentTurnId ? { agentTurnId: event.agentTurnId } : {}),
-        ...(event.retry ? { retry: event.retry } : {}) };
+        ...(event.retry ? { retry: event.retry } : {}), ...(event.typedInTerminal ? { typedInTerminal: true } : {}) };
     case 'turn-agent-id-observed':
       return { kind: event.kind, turnId: event.turnId, agentTurnId: event.agentTurnId };
     case 'sdk-turn-checkpoint':

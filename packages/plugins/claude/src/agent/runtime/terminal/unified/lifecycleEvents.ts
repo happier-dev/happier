@@ -19,7 +19,7 @@ function readString(value: unknown): string | null {
 
 // Native hook prompt_id and JSONL promptId name the same accepted prompt. A turn may
 // contain several inputs, while queued-command consumption owns a distinct transcript row.
-function readAcceptanceEvidenceId(payload: Record<string, unknown>, nested: Record<string, unknown>): string | undefined {
+export function readAcceptanceEvidenceId(payload: Record<string, unknown>, nested: Record<string, unknown>): string | undefined {
   const attachment = isRecord(nested.attachment) ? nested.attachment : null;
   if (attachment?.type !== 'queued_command') {
     const promptId = readString(nested.prompt_id) ?? readString(nested.promptId)

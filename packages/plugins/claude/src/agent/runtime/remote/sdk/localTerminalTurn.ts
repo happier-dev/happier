@@ -3,6 +3,8 @@ import { readClaudeJsonlRowTimestampMs } from '../../../transcripts/jsonlReplayS
 import { buildClaudeJsonlProviderFactLocalIdFromParts } from '../../../transcripts/providerFactIdentity.js';
 import { buildClaudeRuntimeIssue } from '../../issues/runtimeIssues.js';
 import { ClaudeProviderEventSchema, type ClaudeHistoricalSourceEvent, type ClaudeProviderEvent } from '../../providerEvents.js';
+import { createClaudeTypedTurnProof } from '../../terminal/typedTurn.js';
+import { readAcceptanceEvidenceId } from '../../terminal/unified/lifecycleEvents.js';
 import {
     mapClaudeHookEventToTerminalLifecycleObservation,
     mapClaudeTranscriptEventToTerminalLifecycleObservation,
@@ -40,6 +42,12 @@ export function createClaudeLocalTerminalTurn(params: Readonly<{
 }>) {
     let active: Readonly<{ turnId: string; startedAtMs: number }> | null = null;
 
+    const typedTurn = createClaudeTypedTurnProof(turnId => {
+        if (active?.turnId !== turnId) return;
+        params.publish(ClaudeProviderEventSchema.parse({ kind: 'turn-progress', sessionId: params.readSessionId(),
+            emittedAtMs: Date.now(), turnId, typedInTerminal: true }));
+    });
+
     const settle = (terminal: Readonly<Record<string, unknown>>): void => {
         if (!active) return;
         const { turnId } = active;
@@ -65,6 +73,7 @@ export function createClaudeLocalTerminalTurn(params: Readonly<{
                     sessionId: params.readSessionId(), emittedAtMs: active.startedAtMs,
                     kind: 'turn-start', turnId: active.turnId, startedBy: 'provider',
                 }));
+                typedTurn.opens(active.turnId, readAcceptanceEvidenceId({}, payload));
             } else if (observation?.type === 'completion_candidate') {
                 settle({ kind: 'turn-complete' });
             } else if (observation?.type === 'turn_failed') {
@@ -72,6 +81,9 @@ export function createClaudeLocalTerminalTurn(params: Readonly<{
             }
         },
         observeTranscriptRow(row: unknown): void {
+            if (isRecord(row) && row.type === 'user' && readClaudeTypedPrompt(row, params.readSessionId())) {
+                typedTurn.typed(row);
+            }
             // The follower also replays rows from before this turn.
             if (!active || !isRecord(row) || !((readClaudeJsonlRowTimestampMs(row) ?? 0) >= active.startedAtMs)) return;
             const content = isRecord(row.message) ? row.message.content : null;

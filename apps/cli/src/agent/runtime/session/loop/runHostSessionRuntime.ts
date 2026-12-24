@@ -3743,7 +3743,12 @@ async function runHostedSessionRuntime(
       'An admitted host Session runtime must provide the canonical provider delivery outcome port',
     );
   }
-  hookRuntime.setSelfStartedTurnLimit?.(permissionModeState.turnRequester.limit);
+  hookRuntime.setSelfStartedTurnLimit?.(permissionModeState.turnRequester.limit, turnId => {
+    const { sessionId } = currentLifecycleSession;
+    const starterDepth = currentLifecycleSession.getWorkDepth?.();
+    return { ...permissionModeState.turnRequester.typedInTerminal(turnId),
+      ...(starterDepth === undefined ? {} : { agentStartCaller: { kind: 'session' as const, sessionId, starterDepth, turnDepth: 0 } }) };
+  });
   connectedServiceApplicationSettledHandler =
     typeof hookRuntime.connectedServiceApplicationSettled === 'function'
       ? hookRuntime.connectedServiceApplicationSettled.bind(hookRuntime)

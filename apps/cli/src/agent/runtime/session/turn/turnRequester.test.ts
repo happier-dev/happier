@@ -17,7 +17,7 @@ function openSession(readLastTypedSender: () => Promise<StoredSender | null> = a
   let receive: ((message: UserMessage) => unknown) | undefined;
   const stored = vi.fn(readLastTypedSender);
   const session = createMutableApiSessionClientFixture({ sessionId: 'session-1', metadata: createTestMetadata({}),
-    overrides: { onUserMessage: handler => { receive = handler; }, readLastTypedSender: stored, createdHere, ownAccountId: 'owner' } });
+    overrides: { onUserMessage: handler => { receive = handler; }, readLastTypedSender: stored, createdHere, ownAccountId: 'owner', getServerIdentityId: () => 'home' } });
   const state = createPermissionModeQueueState({ session, agentTargetKey: 'agent:happier.agent.codex/codex', initialPermissionMode: 'default' });
   const send = (localId: string, message: Partial<UserMessage>) => receive!({ role: 'user', localId, content: { type: 'text', text: localId }, ...message } as UserMessage);
   return { stored,
@@ -31,6 +31,7 @@ function openSession(readLastTypedSender: () => Promise<StoredSender | null> = a
       return this.turnOf(batch!.message);
     },
     goesOnFor: state.turnRequester.limit,
+    typedInTerminal: state.turnRequester.typedInTerminal,
     resolve: state.turnRequester.resolve,
     async turnOf(prompt: PermissionModeQueuedPrompt): Promise<string> {
       return (await state.turnRequester.resolve(prompt))?.requester?.accountId ?? 'the Session\u2019s own Account';
@@ -103,6 +104,17 @@ it.each([true, false])('keeps the guest\u2019s limits in a Session their Agent s
   expect(session.goesOnFor(undefined)).toEqual({ person: undefined });
   session.typed('owner', 'owner-again');
   expect(await session.next()).toBe('owner');
+  expect(await session.turnOf(wake)).toMatch(/own Account/u);
+});
+
+it('counts text typed in the terminal as typed by the Session\u2019s own Account', async () => {
+  const session = openSession();
+  session.typed('guest', 'guest-message');
+  expect(await session.next()).toBe('guest');
+  const wake: PermissionModeQueuedPrompt = { text: '', localId: 'follow-wake', hostContextOnly: {} as never };
+  expect(await session.turnOf(wake)).toBe('guest');
+  expect(session.typedInTerminal('typed-turn')).toEqual({ person: { requestRef: 'typed-turn', requester: { serverId: 'home', accountId: 'owner' },
+    persona: { serverId: 'home', sessionId: 'session-1' }, origin: null } });
   expect(await session.turnOf(wake)).toMatch(/own Account/u);
 });
 

@@ -292,6 +292,8 @@ export type AgentSessionRuntimeEvent =
         attempt: number;
         reason: 'connection_failed' | 'rate_limited' | 'server_error' | 'unknown';
       }>;
+      /** Set once the Agent has proof that text a person typed in its own terminal started this turn. Never for text the host put there. */
+      typedInTerminal?: true;
     }>
   | (Readonly<{
       sequence: number;
