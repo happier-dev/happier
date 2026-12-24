@@ -10933,7 +10933,9 @@ HTTP and WebSocket traffic share this listener. It serves only requests of the
 process that opened it (`utils/proxy/homeCarrierAdmission.ts`): the shared owners
 of Home requests (`credentialAxios`, the Home fetch, `createHomeSocket`) attach a
 private header for this origin, and the listener removes it before forwarding.
-A request without it is refused and reaches no server. Existing streams close with their retired carrier and reconnect through
+This listener refuses a request without it. On Iroh, the native tunnel behind it
+(`happier-iroh-core/src/home_tunnel.rs`) still accepts any local connection on its
+own port. Existing streams close with their retired carrier and reconnect through
 the same origin; the existing Home identity and authenticated readiness probes
 still verify each replacement before it becomes the listener's upstream.
 
