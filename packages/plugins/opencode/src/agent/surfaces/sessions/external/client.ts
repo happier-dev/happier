@@ -172,14 +172,6 @@ function buildPathAndQuery(path: string, query?: Record<string, string | undefin
   return `${url.pathname}${url.search}`;
 }
 
-function readPositiveResponseByteBudget(value: number | undefined): number | undefined {
-  if (value === undefined) return undefined;
-  if (!Number.isSafeInteger(value) || value < 1) {
-    throw new Error('OpenCode response byte budget must be a positive safe integer.');
-  }
-  return value;
-}
-
 function readUpdatedAtMsSessionListCursor(
   cursor: OpenCodeExternalSessionListCursor | undefined,
   dialect: OpenCodeServerDialect,
@@ -207,15 +199,8 @@ function readSourceTokenSessionListCursor(
   return token;
 }
 
-export class OpenCodeExternalSessionResponseBudgetError extends Error {
-  constructor(maxResponseBytes: number, readonly isSuccessfulResponse: boolean) {
-    super(`OpenCode response body exceeds its ${maxResponseBytes}-byte operation budget`);
-  }
-}
-
 async function readResponseText(
   response: Response,
-  maxResponseBytes: number | undefined,
   signal?: AbortSignal,
 ): Promise<string> {
   if (!response.body) return '';
@@ -232,13 +217,6 @@ async function readResponseText(
       signal?.throwIfAborted();
       if (done) break;
       if (!value || value.byteLength === 0) continue;
-      if (
-        maxResponseBytes !== undefined
-        && value.byteLength > maxResponseBytes - totalBytes
-      ) {
-        await reader.cancel().catch(() => undefined);
-        throw new OpenCodeExternalSessionResponseBudgetError(maxResponseBytes, response.ok);
-      }
       chunks.push(value);
       totalBytes += value.byteLength;
     }
@@ -265,11 +243,10 @@ export class OpenCodeExternalSessionHttpError extends Error {
 async function fetchJsonResponse<T>(
   url: string,
   fetchFn: OpenCodeFetch,
-  maxResponseBytes: number | undefined,
   signal?: AbortSignal,
 ): Promise<Readonly<{ value: T; response: Response }>> {
   const { response } = await openResponse(url, fetchFn, signal);
-  return await decodeJsonResponse<T>(url, response, maxResponseBytes, signal);
+  return await decodeJsonResponse<T>(url, response, signal);
 }
 
 async function openResponse(url: string, fetchFn: OpenCodeFetch, signal?: AbortSignal) {
@@ -283,15 +260,14 @@ async function openResponse(url: string, fetchFn: OpenCodeFetch, signal?: AbortS
 async function decodeJsonResponse<T>(
   url: string,
   response: Response,
-  maxResponseBytes: number | undefined,
   signal?: AbortSignal,
 ): Promise<Readonly<{ value: T; response: Response }>> {
   if (!response.ok) {
-    await readResponseText(response, maxResponseBytes, signal);
+    await readResponseText(response, signal);
     throw new OpenCodeExternalSessionHttpError(response.status, `OpenCode HTTP GET ${url} failed: ${response.status} ${response.statusText}`);
   }
   return {
-    value: JSON.parse(await readResponseText(response, maxResponseBytes, signal)) as T,
+    value: JSON.parse(await readResponseText(response, signal)) as T,
     response,
   };
 }
@@ -299,10 +275,9 @@ async function decodeJsonResponse<T>(
 async function fetchJson<T>(
   url: string,
   fetchFn: OpenCodeFetch,
-  maxResponseBytes: number | undefined,
   signal?: AbortSignal,
 ): Promise<T> {
-  return (await fetchJsonResponse<T>(url, fetchFn, maxResponseBytes, signal)).value;
+  return (await fetchJsonResponse<T>(url, fetchFn, signal)).value;
 }
 
 async function* readWithLookahead<T>(input: Iterable<T>, open: (item: T) => ReturnType<typeof openResponse>) {
@@ -435,7 +410,6 @@ export async function createOpenCodeExternalSessionClient(params: Readonly<{
   env?: Readonly<Record<string, string | undefined>>;
   managedEndpointRead?: AgentExternalSessionsManagedEndpointRead;
   baseUrlAuthority?: 'configured' | 'canonical';
-  maxResponseBytes?: number;
 }>): Promise<OpenCodeExternalSessionClient> {
   const validated = validateOpenCodeExternalSessionsSource({
     source: params.source,
@@ -457,7 +431,6 @@ export async function createOpenCodeExternalSessionClient(params: Readonly<{
   const buildRequestTarget = buildPathAndQuery;
   const directory = resolveDirectory(validated.source);
   const directoryQuery = directory ? { directory } : {};
-  const maxResponseBytes = readPositiveResponseByteBudget(params.maxResponseBytes);
   const v2 = params.dialect === 'v2';
   const identitySegment = (raw: string) => {
     const id = readNonBlankOpaqueIdentifier(raw);
@@ -468,7 +441,7 @@ export async function createOpenCodeExternalSessionClient(params: Readonly<{
   // V2 resolves location from the stored session row; V1 uses the admitted directory.
   const sessionQuery = v2 ? undefined : directoryQuery;
   const sessionGet: OpenCodeExternalSessionClient['sessionGet'] = async ({ sessionId, signal }) => {
-    const value = await fetchJson<unknown>(buildRequestTarget(sessionPath(sessionId), sessionQuery), fetchFn, maxResponseBytes, signal);
+    const value = await fetchJson<unknown>(buildRequestTarget(sessionPath(sessionId), sessionQuery), fetchFn, signal);
     return v2 ? normalizeOpenCodeV2SessionInfo(readOpenCodeV2Data(value)) : value;
   };
   const sessionMessagesGet: OpenCodeExternalSessionClient['sessionMessagesGet'] = async function* ({ sessionId, messageIds, signal }) {
@@ -476,7 +449,7 @@ export async function createOpenCodeExternalSessionClient(params: Readonly<{
       buildRequestTarget(`${sessionPath(sessionId)}/message/${identitySegment(messageId)}`, sessionQuery), fetchFn, signal,
     ));
     for await (const { item: messageId, url, response } of responses) {
-      const { value } = await decodeJsonResponse<unknown>(url, response, maxResponseBytes, signal);
+      const { value } = await decodeJsonResponse<unknown>(url, response, signal);
       yield { messageId, message: v2
         ? normalizeOpenCodeV2Message({ raw: readOpenCodeV2Data(value), sessionId, precedingUserMessageId: null }) : value };
     }
@@ -492,7 +465,7 @@ export async function createOpenCodeExternalSessionClient(params: Readonly<{
   const readMessagePage = async (
     { url, response }: Awaited<ReturnType<typeof openMessagePage>>, sessionId: string, signal?: AbortSignal,
   ): Promise<OpenCodeMessagePage> => {
-    const { value } = await decodeJsonResponse<unknown>(url, response, maxResponseBytes, signal);
+    const { value } = await decodeJsonResponse<unknown>(url, response, signal);
     if (v2) {
       const page = readOpenCodeV2MessagePage(value);
       // Native V2 pages are newest-first. The transcript readers normalize
@@ -518,7 +491,6 @@ export async function createOpenCodeExternalSessionClient(params: Readonly<{
     const raw = await fetchJson<unknown>(
       v2 ? buildRequestTarget('/api/session/active') : buildRequestTarget('/session/status', directoryQuery),
       fetchFn,
-      maxResponseBytes,
       opts?.signal,
     );
     return v2 ? readOpenCodeV2ActiveSessionStatusMap(raw) : parseOpenCodeSessionStatusMap(raw);
@@ -544,7 +516,6 @@ export async function createOpenCodeExternalSessionClient(params: Readonly<{
               cursor: sourceToken,
             }),
           fetchFn,
-          maxResponseBytes,
           signal,
         ));
         return {
@@ -569,7 +540,7 @@ export async function createOpenCodeExternalSessionClient(params: Readonly<{
         ...(limit === undefined ? {} : { limit: String(Math.max(1, Math.trunc(limit))) }),
         ...(search ? { search } : {}),
         ...(sessionCursor !== undefined ? { cursor: sessionCursor } : {}),
-      }), fetchFn, maxResponseBytes, signal);
+      }), fetchFn, signal);
       return {
         items: parseOpenCodeArrayResponse(result.value, '/experimental/session'),
         nextCursor: result.response.headers.get('x-next-cursor'),

@@ -998,7 +998,7 @@ describe('OpenCode public External Sessions contribution', () => {
     });
   });
 
-  it('verifies a default directory without an invented byte ceiling and preserves an explicit budget', async () => {
+  it('verifies a default directory whatever the size of the record OpenCode keeps', async () => {
     stubV1ServerFetch(async (input) => {
       const url = new URL(input);
       expect(url.pathname).toBe('/session/session-persisted');
@@ -1017,18 +1017,15 @@ describe('OpenCode public External Sessions contribution', () => {
       signal: new AbortController().signal,
       managedEndpointRead,
     };
-    const verified = await contribution.resolveLinkedIdentity(request);
-    expect(verified).toMatchObject({
-      ok: true,
-      value: {
-        source: { kind: 'opencodeServer', baseUrl, directory: '/tmp/persisted-project' },
-        remoteSessionId: 'session-persisted',
-      },
-    });
-    await expect(contribution.resolveLinkedIdentity({
-      ...request,
-      maxSerializedBytes: 65_536,
-    })).resolves.toMatchObject({ ok: false, code: 'agent_unavailable', retryable: true });
+    for (const budget of [{}, { maxSerializedBytes: 65_536 }]) {
+      await expect(contribution.resolveLinkedIdentity({ ...request, ...budget })).resolves.toMatchObject({
+        ok: true,
+        value: {
+          source: { kind: 'opencodeServer', baseUrl, directory: '/tmp/persisted-project' },
+          remoteSessionId: 'session-persisted',
+        },
+      });
+    }
   });
 
   it('canonicalizes persisted default links from the vendor-owned session directory', async () => {

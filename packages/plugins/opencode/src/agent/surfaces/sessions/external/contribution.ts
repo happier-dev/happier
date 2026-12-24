@@ -276,7 +276,6 @@ async function canonicalizeMissingOpenCodeDirectory(params: Readonly<{
     source: params.resolved.source,
     dialect: await resolveRequestDialect(params.resolved.source, params.invocation),
     providerSessionId: params.resolved.providerSessionId,
-    maxBytes: params.invocation.maxSerializedBytes,
     signal: params.invocation.signal,
     env: params.env,
     managedEndpointRead: params.invocation.managedEndpointRead,
@@ -365,7 +364,6 @@ export function createOpenCodeExternalSessionsContribution(params: Readonly<{
     dialect: await resolveRequestDialect(source, request),
     env: readEnv(),
     managedEndpointRead: request.managedEndpointRead,
-    maxResponseBytes: request.maxSerializedBytes,
   });
 
   return Object.freeze({
@@ -434,7 +432,6 @@ export function createOpenCodeExternalSessionsContribution(params: Readonly<{
           dialect: await resolveRequestDialect(validation.value.source, request),
           ...(request.cursor ? { cursor: request.cursor } : {}),
           limit: request.maxItems,
-          maxBytes: request.maxSerializedBytes,
           searchTerm: request.searchTerm,
           searchMode: request.searchMode,
           searchTarget: request.searchTarget,

@@ -354,7 +354,6 @@ describe('OpenCode external sessions performance contracts', () => {
     const result = await listOpenCodeSessionCandidates({
       source: { kind: 'opencodeServer', baseUrl: 'http://127.0.0.1:4099' },
       dialect: 'v1',
-      maxBytes: 10 * 1024 * 1024,
       limit: 2,
       searchTarget: 'content',
       searchTerm: 'needle phrase',

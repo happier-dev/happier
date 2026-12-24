@@ -241,34 +241,33 @@ describe('managed External Sessions dialect', () => {
     expect(requests[3]).toBe('/api/session?limit=1&cursor=vendor-next');
   });
 
-  it('continues V2 Browse from a smaller vendor page when session metadata exceeds the byte budget', async () => {
-    const { exec } = createExec(STABLE_EXECUTABLE);
-    const secondSession = { ...V2_SESSION, id: 'ses_second' };
-    const heavySession = { ...V2_SESSION, summary: 'x'.repeat(650) };
-    const { read, requests } = createManagedEndpointRead((pathAndQuery) => {
-      const request = new URL(pathAndQuery, 'http://fixture.invalid');
-      if (request.pathname !== '/api/session') return v2Response(pathAndQuery);
-      if (request.searchParams.get('cursor') === 'native-continuation') {
-        return { data: [secondSession], cursor: {} };
-      }
-      return request.searchParams.get('limit') === '1'
-        ? { data: [heavySession], cursor: { next: 'native-continuation' } }
-        : { data: [heavySession, { ...heavySession, id: secondSession.id }], cursor: {} };
+  it.each(['v1', 'v2'] as const)('lists and opens a %s conversation whose native records are larger than one reply', async (dialect) => {
+    const { exec } = createExec(dialect === 'v2' ? V2_EXECUTABLE : STABLE_EXECUTABLE);
+    // OpenCode 1 keeps every permission rule in its session record; both keep whole tool outputs in a message.
+    const rules = 'x'.repeat(3_000);
+    const session = dialect === 'v2' ? { ...V2_SESSION, summary: rules } : { id: V2_SESSION.id, title: 'Stable session',
+      time: V2_SESSION.time, directory: '/tmp/project', permission: [{ permission: rules, pattern: '*', action: 'allow' }] };
+    const message = dialect === 'v2' ? { ...V2_MESSAGE, metadata: { native: rules } } : {
+      info: { id: 'msg_v1', role: 'user', sessionID: V2_SESSION.id, time: V2_MESSAGE.time, system: rules },
+      parts: [{ id: 'prt_v1', type: 'text', text: V2_MESSAGE.text }],
+    };
+    const { read } = createManagedEndpointRead((pathAndQuery) => {
+      const path = (pathAndQuery.split('?')[0] ?? '').replace(/^\/api\/session/, '/session');
+      const reply = (value: unknown) => dialect === 'v2' ? { data: value, cursor: {} } : value;
+      if (path === '/session' || path === '/experimental/session') return reply([session]);
+      if (path === `/session/${V2_SESSION.id}`) return reply(session);
+      if (path === `/session/${V2_SESSION.id}/message`) return reply([message]);
+      return dialect === 'v2' ? v2Response(pathAndQuery) : v1Response(pathAndQuery);
     });
     const contribution = createOpenCodeExternalSessionsContribution({ env: {} });
-    const input = { ...invocation(read, exec), source: MANAGED_SOURCE, maxItems: 2, maxSerializedBytes: 1_000 };
+    const input = { ...invocation(read, exec), source: MANAGED_SOURCE, maxItems: 10, maxSerializedBytes: 2_000 };
 
-    const first = await contribution.listCandidates(input);
-    expect(first).toMatchObject({ ok: true, value: { candidates: [{ remoteSessionId: V2_SESSION.id }], nextCursor: expect.any(String) } });
-    if (!first.ok || !first.value.nextCursor) throw new Error('The smaller source page must retain its continuation');
-
-    const next = await contribution.listCandidates({ ...input, cursor: first.value.nextCursor });
-    expect(next).toMatchObject({ ok: true, value: { candidates: [{ remoteSessionId: secondSession.id }], nextCursor: null } });
-    expect(requests.filter(path => path.startsWith('/api/session?'))).toEqual([
-      '/api/session?directory=%2Ftmp%2Fproject&limit=2',
-      '/api/session?directory=%2Ftmp%2Fproject&limit=1',
-      '/api/session?limit=2&cursor=native-continuation',
-    ]);
+    await expect(contribution.listCandidates(input)).resolves.toMatchObject({
+      ok: true, value: { candidates: [{ remoteSessionId: V2_SESSION.id }] },
+    });
+    const page = await contribution.pageTranscript({ ...input, remoteSessionId: V2_SESSION.id, direction: 'older' });
+    expect(page).toMatchObject({ ok: true });
+    expect(JSON.stringify(page)).toContain(V2_MESSAGE.text);
   });
 
   it.each([

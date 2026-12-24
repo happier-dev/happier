@@ -465,7 +465,6 @@ describe('createOpenCodeExternalSessionClient', () => {
         directory: '/tmp/project',
       },
       env,
-      maxResponseBytes: 1_024,
       managedEndpointRead: managedRead((pathAndQuery) => {
         requests.push(pathAndQuery);
         return new Response('[]', {
@@ -491,7 +490,6 @@ describe('createOpenCodeExternalSessionClient', () => {
       dialect: 'v1',
       source,
       env,
-      maxResponseBytes: 1_024,
       managedEndpointRead,
     });
 
@@ -499,44 +497,6 @@ describe('createOpenCodeExternalSessionClient', () => {
       'OpenCode session cursor must be a non-negative safe integer.',
     );
     expect(managedEndpointRead).not.toHaveBeenCalled();
-  });
-
-  it('rejects a successful multi-chunk body over the invocation byte budget and cancels it upstream', async () => {
-    const streamed = chunkedResponse({
-      chunks: ['{"session":', '{"type":"busy"}', '}'],
-    });
-    const client = await createOpenCodeExternalSessionClient({
-      dialect: 'v1',
-      source,
-      env,
-      maxResponseBytes: 20,
-      managedEndpointRead: managedRead(() => streamed.response),
-    });
-
-    await expect(client.sessionStatusList()).rejects.toThrow(
-      'OpenCode response body exceeds its 20-byte operation budget',
-    );
-    expect(streamed.cancelled).toHaveBeenCalledOnce();
-  });
-
-  it('rejects an error multi-chunk body over the invocation byte budget and cancels it upstream', async () => {
-    const streamed = chunkedResponse({
-      chunks: ['upstream-', 'error-body', 'must-not-be-read'],
-      status: 503,
-      statusText: 'Service Unavailable',
-    });
-    const client = await createOpenCodeExternalSessionClient({
-      dialect: 'v1',
-      source,
-      env,
-      maxResponseBytes: 12,
-      managedEndpointRead: managedRead(() => streamed.response),
-    });
-
-    await expect(client.sessionStatusList()).rejects.toThrow(
-      'OpenCode response body exceeds its 12-byte operation budget',
-    );
-    expect(streamed.cancelled).toHaveBeenCalledOnce();
   });
 
   /**

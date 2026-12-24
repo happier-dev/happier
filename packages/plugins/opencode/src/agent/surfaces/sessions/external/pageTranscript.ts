@@ -126,7 +126,6 @@ export async function pageOpenCodeTranscript(params: Readonly<{
   const client = await createOpenCodeExternalSessionClient({
     source: params.source,
     dialect: params.dialect,
-    maxResponseBytes: params.maxBytes,
     ...(params.env ? { env: params.env } : {}),
     ...(params.managedEndpointRead ? { managedEndpointRead: params.managedEndpointRead } : {}),
   });

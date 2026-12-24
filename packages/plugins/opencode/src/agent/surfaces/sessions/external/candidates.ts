@@ -23,7 +23,6 @@ import {
 import type { OpenCodeServerDialect } from '../../../runtime/server/dialect.js';
 import {
   createOpenCodeExternalSessionClient,
-  OpenCodeExternalSessionResponseBudgetError,
   type OpenCodeExternalSessionClient,
   type OpenCodeExternalSessionSource,
 } from './client.js';
@@ -169,7 +168,7 @@ async function listOpenCodeContentCandidates(params: Parameters<typeof listOpenC
     throw new Error('OpenCode content candidate source changed under its continuation.');
   }
   const client = await createOpenCodeExternalSessionClient({ source: params.source, dialect: params.dialect,
-    env: params.env, maxResponseBytes: params.maxBytes, managedEndpointRead: params.managedEndpointRead });
+    env: params.env, managedEndpointRead: params.managedEndpointRead });
   const candidates: OpenCodeExternalSessionCandidate[] = [];
   let partial = false;
   let yielded = false;
@@ -421,27 +420,15 @@ async function listOpenCodeSessionCandidatesFromSourceCursor(params: Readonly<{
   scanned: number;
   searchIncomplete?: boolean;
 }>> {
-  let limit = params.limit;
-  let page: Awaited<ReturnType<OpenCodeExternalSessionClient['sessionList']>>;
-  for (;;) {
-    try {
-      page = await params.client.sessionList({
-        limit,
-        ...(params.serverSearch ? { search: params.serverSearch } : {}),
-        ...(params.cursor
-          ? { cursor: { kind: 'sourceToken' as const, token: params.cursor.sourceCursor } }
-          : {}),
-        ...(params.signal ? { signal: params.signal } : {}),
-      });
-      break;
-    } catch (error) {
-      // V2 pages can carry large native metadata that Browse never exposes.
-      // Shrink the same source request so the vendor can mint a usable continuation.
-      if (!(error instanceof OpenCodeExternalSessionResponseBudgetError)
-        || !error.isSuccessfulResponse || limit === 1) throw error;
-      limit = Math.floor(limit / 2);
-    }
-  }
+  const { limit } = params;
+  const page = await params.client.sessionList({
+    limit,
+    ...(params.serverSearch ? { search: params.serverSearch } : {}),
+    ...(params.cursor
+      ? { cursor: { kind: 'sourceToken' as const, token: params.cursor.sourceCursor } }
+      : {}),
+    ...(params.signal ? { signal: params.signal } : {}),
+  });
 
   const sourceCandidates: OpenCodeExternalSessionCandidate[] = [];
   for (const raw of page.items) {
@@ -486,7 +473,6 @@ export async function listOpenCodeSessionCandidates(params: Readonly<{
   dialect: OpenCodeServerDialect;
   cursor?: string;
   limit: number;
-  maxBytes: number;
   searchTerm?: string;
   searchMode?: 'fast' | 'full';
   searchTarget?: 'metadata' | 'content';
@@ -532,7 +518,6 @@ export async function listOpenCodeSessionCandidates(params: Readonly<{
     source: params.source,
     dialect: params.dialect,
     env: params.env,
-    maxResponseBytes: params.maxBytes,
     ...(params.managedEndpointRead ? { managedEndpointRead: params.managedEndpointRead } : {}),
   });
 
@@ -659,7 +644,6 @@ export async function getOpenCodeExternalSessionVerifiedWorkingDirectory(params:
   source: OpenCodeExternalSessionSource;
   dialect: OpenCodeServerDialect;
   providerSessionId: string;
-  maxBytes?: number;
   signal?: AbortSignal;
   env?: Readonly<Record<string, string | undefined>>;
   managedEndpointRead?: AgentExternalSessionsManagedEndpointRead;
@@ -669,7 +653,6 @@ export async function getOpenCodeExternalSessionVerifiedWorkingDirectory(params:
     source: params.source,
     dialect: params.dialect,
     env: params.env,
-    maxResponseBytes: params.maxBytes,
     ...(params.managedEndpointRead ? { managedEndpointRead: params.managedEndpointRead } : {}),
     ...(params.baseUrlAuthority
       ? { baseUrlAuthority: params.baseUrlAuthority }
@@ -697,7 +680,6 @@ export async function getOpenCodeExternalSessionWorkingDirectory(params: Readonl
   source: OpenCodeExternalSessionSource;
   dialect: OpenCodeServerDialect;
   providerSessionId: string;
-  maxBytes: number;
   managedEndpointRead?: AgentExternalSessionsManagedEndpointRead;
 }>): Promise<string | null> {
   const verified = await getOpenCodeExternalSessionVerifiedWorkingDirectory(params);

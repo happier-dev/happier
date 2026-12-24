@@ -66,7 +66,6 @@ describe('listOpenCodeSessionCandidates', () => {
     const request = {
       source: { kind: 'opencodeServer' as const, baseUrl: 'http://127.0.0.1:49196/' },
       dialect: 'v1' as const,
-      maxBytes: 64 * 1024,
       limit: 50,
     };
 
@@ -111,7 +110,6 @@ describe('listOpenCodeSessionCandidates', () => {
     const request = {
       source: { kind: 'opencodeServer' as const, baseUrl: 'http://127.0.0.1:49196/' },
       dialect: 'v1' as const,
-      maxBytes: 64 * 1024,
       limit: 50,
     };
 
@@ -153,7 +151,6 @@ describe('listOpenCodeSessionCandidates', () => {
     const request = {
       source: { kind: 'opencodeServer' as const, baseUrl: 'http://127.0.0.1:49196/' },
       dialect: 'v1' as const,
-      maxBytes: 64 * 1024,
       limit: 2,
       searchTerm: 'needle-session',
       searchMode: 'full' as const,
@@ -206,7 +203,6 @@ describe('listOpenCodeSessionCandidates', () => {
         baseUrl: 'http://127.0.0.1:49196/',
       },
       dialect: 'v1' as const,
-      maxBytes: 1_024,
       limit: 10,
     });
 
