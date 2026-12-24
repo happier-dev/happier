@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { getSerializedActionSpecForSurface } from './actionCatalog.js';
 import type { ActionId } from './actionIds.js';
+import { isApprovalRequiredByActionsSettings } from './actionApprovalPolicy.js';
 import { MACHINE_ADD_SSH_ACTION_IDS } from './specs/machineConnectionActionIdsV1.js';
 
 const clientOperations = [
@@ -22,6 +23,16 @@ describe('CLI parity for existing UI operations', () => {
       expect(getSerializedActionSpecForSurface({ id, surface })?.id).toBe(id);
     }
   });
+
+  it.each(['supporter.profile.update', 'supporter.ring.set'] as const)(
+    'takes the typed command as the yes for %s and still asks for an agent', id => {
+      const asks = (context: Parameters<typeof isApprovalRequiredByActionsSettings>[2]) =>
+        isApprovalRequiredByActionsSettings(id, { v: 1, actions: {} }, context);
+      expect(asks({ surface: 'cli', authority: 'present_user' })).toBe(false);
+      expect(asks({ surface: 'agent', authority: 'account_automation' })).toBe(true);
+      expect(asks({ surface: 'mcp', authority: 'account_automation' })).toBe(true);
+    },
+  );
 
   it.each([
     ['session.export', 'cli'],
