@@ -150,13 +150,17 @@ function compareCounts(
     }).map(({ row }) => row);
 }
 
+/** Every named event that moved, falls first; page views are the total's own bulk, not a named event. */
+const compareNamedEvents = (before: Breakdown | null, after: Breakdown | null) =>
+    compareCounts(before, after, row => row.events)?.filter(row => row.key !== pageview);
+
 function projectProductDetails(
     [before, after]: readonly [ProductWindow, ProductWindow],
     [beforeFunnel, afterFunnel]: readonly [Funnel | undefined, Funnel | undefined],
 ) {
     const actorsOf = (row: Breakdown['rows'][number]) => row.uniqueActors ?? row.events;
-    const dimension = (key: 'path' | 'referrer' | 'event' | 'browser') =>
-        compareCounts(before.breakdowns[key], after.breakdowns[key], key === 'event' ? row => row.events : actorsOf);
+    const dimension = (key: 'path' | 'referrer' | 'browser') =>
+        compareCounts(before.breakdowns[key], after.breakdowns[key], actorsOf);
     const beforeDevice = before.breakdowns.device;
     const afterDevice = after.breakdowns.device;
     const share = (rows: Breakdown['rows'], key: string) => {
@@ -188,7 +192,7 @@ function projectProductDetails(
     return {
         pages: dimension('path'),
         sources: dimension('referrer'),
-        events: dimension('event')?.filter(row => row.key !== pageview),
+        events: compareNamedEvents(before.breakdowns.event, after.breakdowns.event),
         devices: dimension('browser'),
         deviceShares: beforeDevice && afterDevice && !beforeDevice.hasMore && !afterDevice.hasMore
             ? (['desktop', 'mobile', 'tablet'] as const).map(id => ({
@@ -209,6 +213,7 @@ export async function compareProductRegression(input: {
     serviceName?: string;
     funnelRequested?: boolean;
     readTrend: (window: Window & { bucketMs: number }) => Promise<Trend>;
+    readEventBreakdown: (window: Window) => Promise<Breakdown>;
     readProductWindow: (window: Window & { bucketMs: number }) => Promise<ProductWindow>;
     readFunnel?: (window: Window) => Promise<Funnel>;
 }) {
@@ -240,7 +245,13 @@ export async function compareProductRegression(input: {
     const conversion = (funnel: Funnel | undefined) => funnel?.steps[0]?.actors
         ? funnel.steps.at(-1)?.conversionFromStart : undefined;
     if (input.kind === 'events') {
-        return readProduct('events', await Promise.all(windows.map(async window => total(await input.readTrend(trendWindow(window))))));
+        const [beforeTrend, afterTrend, beforeEvents, afterEvents] = await Promise.all([
+            input.readTrend(trendWindow(before)), input.readTrend(trendWindow(after)),
+            input.readEventBreakdown(before), input.readEventBreakdown(after),
+        ]);
+        // A rising total can hide that sign-ups fell, so the named events always come with it, goal or no goal.
+        return { ...readProduct('events', [total(beforeTrend), total(afterTrend)]),
+            productDetails: { events: compareNamedEvents(beforeEvents, afterEvents), deviceShares: [] } };
     }
     const beforeFunnel = readFunnel?.(before);
     const afterFunnel = readFunnel?.(after);

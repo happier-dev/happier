@@ -128,6 +128,8 @@ export const telemetryRegressionActions = {
                     resolved, kind: input.measure.kind, invokedAtMs: context.invokedAtMs, serviceName,
                     funnelRequested: funnelId !== undefined,
                     readTrend: window => store.queryTrend({ ...window, partition, serviceName }),
+                    readEventBreakdown: window => store.queryBreakdown({ ...window, partition, serviceName, signal: context.signal,
+                        limit: productAnalyticsBreakdownLimit, dimension: { kind: 'event' } }),
                     readProductWindow: async window => {
                         const selection = { ...window, partition, serviceName, signal: context.signal };
                         const breakdown = (kind: 'path' | 'referrer' | 'event' | 'browser' | 'device') =>

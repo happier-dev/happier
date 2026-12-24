@@ -92,9 +92,9 @@ it('serves the same admitted analytics partition to a viewer, Team member and ag
         if (id === 'deployments.receipts.list') {
             historyReads.push(input.cursor);
             return input.cursor
-            ? { ok: true, items: previous ? [{ id: 'previous', operation: 'deploy', settledAtMs: previousAt }] : [], nextCursor: null }
-            : { ok: true, items: [{ id: 'repeat', operation: 'deploy', settledAtMs: 2600 },
-                { id: 'latest-release', operation: 'deploy', settledAtMs: 2000 }], nextCursor: 'page-2' };
+            ? { ok: true, items: previous ? [{ id: 'previous', operation: 'deploy', state: 'succeeded', settledAtMs: previousAt }] : [], nextCursor: null }
+            : { ok: true, items: [{ id: 'repeat', operation: 'deploy', state: 'succeeded', settledAtMs: 2600 },
+                { id: 'latest-release', operation: 'deploy', state: 'succeeded', settledAtMs: 2000 }], nextCursor: 'page-2' };
         }
         if (id === 'deployments.receipts.get') return { ok: true,
             investigation: { sourceLabel: { kind: 'repository', sha: (input.deploymentId === 'previous' ? 'b' : 'a').repeat(40) } } };
@@ -157,7 +157,8 @@ it('serves the same admitted analytics partition to a viewer, Team member and ag
         };
         productContentUnavailable = true;
         expect(await compare('events')).toMatchObject({ status: 'comparable', change: 1, liveDeploymentId: 'repeat',
-            previousDeploymentId: 'previous', before: { measurements: { window: { since: 1000, until: 2000 } } } });
+            previousDeploymentId: 'previous', before: { measurements: { window: { since: 1000, until: 2000 } } },
+            productDetails: { events: [{ key: 'buy', before: 0, after: 1, change: null }, { key: 'view', before: 1, after: 1, change: 0 }] } });
         await expect(compare('funnelConversion')).rejects.toMatchObject({ code: 'deployment_content_unavailable' });
         productContentUnavailable = false;
         expect(await compare('funnelConversion')).toMatchObject({ status: 'comparable', change: 1 });

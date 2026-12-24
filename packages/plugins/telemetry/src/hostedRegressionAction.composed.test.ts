@@ -73,8 +73,14 @@ it('compares the same Hosted release for an App and an Agent Session without a C
                 } });
             }
             if (id === DEPLOYMENT_ENVIRONMENT_ANALYTICS_QUERY_ACTION_ID_V1) {
-                expect(value.operation).toBe('trend');
                 const selection = value.input as { since: number };
+                if (value.operation === 'breakdown') {
+                    expect(value.input).toMatchObject({ dimension: { kind: 'event' }, filters: [{ kind: 'service', value: 'checkout' }] });
+                    const row = (key: string, events: number) => ({ key, events, uniqueActors: events });
+                    return { ok: true, result: { hasMore: false, rows: selection.since === 999
+                        ? [row('$pageview', 100), row('sign_up', 50)] : [row('$pageview', 175), row('sign_up', 18), row('new_event', 1)] } };
+                }
+                expect(value.operation).toBe('trend');
                 windows.push(selection);
                 return { ok: true, result: { totalEvents: selection.since === 999 ? 2 : 5, uniqueActors: 1, buckets: [] } };
             }
@@ -102,6 +108,10 @@ it('compares the same Hosted release for an App and an Agent Session without a C
         await expect(mounted).resolves.toMatchObject({
             status: 'comparable', change: 3, liveDeploymentId: 'serving', previousDeploymentId: 'previous-release',
             projectSourceId: sourceId,
+            // More events in total must not hide that sign-ups fell; no saved funnel is needed to see it.
+            productDetails: { events: [
+                { key: 'sign_up', before: 50, after: 18, change: -0.64 }, { key: 'new_event', before: 0, after: 1, change: null },
+            ] },
         });
         await expect(invoke(requesterId, 'agent')).resolves.toEqual(await mounted);
         const filters = [{ kind: 'service', operator: 'is', value: 'checkout' }];

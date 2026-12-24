@@ -113,10 +113,10 @@ describe('native analytics end-to-end activation journey', () => {
                             ok: true,
                             items: [
                                 ...(fleetAddSettled ? [{
-                                    id: 'dep-fleet-add', operation: 'deploy', settledAtMs: deployAt + 30_000,
+                                    id: 'dep-fleet-add', operation: 'deploy', state: 'succeeded', settledAtMs: deployAt + 30_000,
                                 }] : []),
-                                { id: 'dep-v2', operation: 'deploy', settledAtMs: deployAt },
-                                { id: 'dep-v1', operation: 'deploy', settledAtMs: prevDeployAt },
+                                { id: 'dep-v2', operation: 'deploy', state: 'succeeded', settledAtMs: deployAt },
+                                { id: 'dep-v1', operation: 'deploy', state: 'succeeded', settledAtMs: prevDeployAt },
                             ],
                             nextCursor: null,
                         };

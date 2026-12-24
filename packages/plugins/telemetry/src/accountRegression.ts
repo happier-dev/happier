@@ -74,6 +74,10 @@ export const telemetryAccountRegressionActions = {
             const result = await compareProductRegression({
                 resolved, kind, invokedAtMs, serviceName, funnelRequested: funnelId !== undefined,
                 readTrend: async window => analytics.trend.result.parse(await query({ operation: 'trend', input: { ...scoped, ...window } })),
+                readEventBreakdown: async window => analytics.breakdown.result.parse(await query({
+                    operation: 'breakdown',
+                    input: { ...scoped, ...window, limit: productAnalyticsBreakdownLimit, dimension: { kind: 'event' } },
+                })),
                 readProductWindow: async window => analytics.overview.result.parse(await query({
                     operation: 'overview', input: { ...scoped, ...window, limit: productAnalyticsBreakdownLimit },
                 })),
