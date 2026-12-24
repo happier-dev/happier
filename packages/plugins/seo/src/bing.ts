@@ -46,10 +46,10 @@ const runtime: ConnectedAccountRuntime = {
         try { await requestBing('GetUserSites', { apikey: key }, { services: context.services, signal }); }
         catch (error) {
             signal.throwIfAborted();
-            const code = isPluginError(error) ? error.code : 'provider_unavailable';
-            return code === 'bing_access_denied'
-                ? { status: 'rejected', diagnostic: { ...missingKey, message: 'Bing Webmaster refused this API key.' } }
-                : { status: 'unavailable', diagnostic: { code, severity: 'error', message: 'Bing Webmaster could not confirm this API key.' } };
+            // Only Bing's own refusal stops the key: a browser can't read Bing's answer, and the first sync names any other fault.
+            if (isPluginError(error) && error.code === 'bing_access_denied') {
+                return { status: 'rejected', diagnostic: { ...missingKey, message: 'Bing Webmaster refused this API key.' } };
+            }
         }
         await context.attemptCredentials.set(apiKey, key, options);
         return { status: 'connected', displayName: 'Bing Webmaster', scopes: [] };

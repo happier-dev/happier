@@ -998,18 +998,21 @@ it.each([[3, 'bing_access_denied'], [4, 'rate_limited'], [1, 'bing_unavailable']
             .rejects.toMatchObject({ code });
     });
 
-it.each(['accepted', 'refused'] as const)('keeps a Bing key only after Bing answers: %s', async (answer) => {
+// 'unreadable' is the web App: Bing sends no CORS headers, so the browser can't read any answer.
+it.each(['accepted', 'refused', 'unreadable'] as const)('keeps a Bing key unless Bing refuses it: %s', async (answer) => {
     const mode = bingAccount.runtime.authentication.modes.manual;
     if (mode?.kind !== 'manual') throw new Error('Bing uses a manual key');
     const stored = new Map<string, string>();
     const result = await mode.complete({ fields: { 'api-key': ' pasted-key ' } } as never, {
         signal: new AbortController().signal,
         attemptCredentials: { set: async (key: string, value: string) => { stored.set(key, value); } },
-        services: { http: { request: async ({ url }: { url: string }) =>
-            answer === 'accepted' ? webResponse(url, JSON.stringify({ d: [] })) : bingRefusal(url, 3) } },
+        services: { http: { request: async ({ url }: { url: string }) => {
+            if (answer === 'unreadable') throw new TypeError('Failed to fetch');
+            return answer === 'accepted' ? webResponse(url, JSON.stringify({ d: [] })) : bingRefusal(url, 3);
+        } } },
     } as never);
-    expect(result.status).toBe(answer === 'accepted' ? 'connected' : 'rejected');
-    expect([...stored.values()]).toEqual(answer === 'accepted' ? ['pasted-key'] : []);
+    expect(result.status).toBe(answer === 'refused' ? 'rejected' : 'connected');
+    expect([...stored.values()]).toEqual(answer === 'refused' ? [] : ['pasted-key']);
 });
 
 it('keeps Bing observation dates source-specific and inspects the exact URL including its query', async () => {
