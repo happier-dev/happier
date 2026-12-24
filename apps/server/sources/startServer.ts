@@ -139,15 +139,42 @@ export type StartServerOptions = Readonly<{
     printHomeClaimCode?: true;
 }>;
 
+const importApiModules = () => Promise.all([
+    import('@/app/api/api'),
+    import('@/app/integrations/publicUrl/publicServerUrlInference'),
+    import('@/app/iroh/startup'),
+    import('@/app/features/homeConnectionDescriptorContinuity'),
+    import('@/app/home/settings/homeSettings'),
+    import('@/app/home/settings/authDiagnosticsFlag'),
+]);
+
+const importRuntimeWorkerModules = () => Promise.all([
+    import('@/app/billing/billingReconciliationWorker'),
+    import('@/app/workers/hostedPresetWorker'),
+    import('@/app/automations/automationArmingGrant'),
+    import('@/app/teams/directory/runtime/worker'),
+    import('@/app/voice/providerIdentityBackfill/worker'),
+    import('@/app/retention/runtime/startRetentionWorker'),
+    import('@/app/session/messages/sessionMessageContentByteUpgrade'),
+    import('@/app/monitoring/instanceHeartbeat'),
+    import('@/app/home/settings/homeSettings'),
+]);
+
 /**
- * The large graphs an all-in-one Home imports while it starts, in the order it imports them.
- * Loading them early only moves time out of the start; a graph missing here loads there.
+ * The graphs an all-in-one Home imports while it starts, the large ones in the order it imports them.
+ * A graph missing here loads during the start. In a development reload the replaced Home is already
+ * stopped then, so an edit that breaks that graph leaves nobody answering.
  */
 export async function loadAllInOneServerModules(): Promise<void> {
     await import('@/app/presence/timeout');
     await import('@/app/auth/auth');
     await import('@/app/workers/serverRoleWork');
-    await import('@/app/api/api');
+    await importApiModules();
+    await importRuntimeWorkerModules();
+    await import('@/app/plugins/webhooks/homeDiscordGateway');
+    await import('@/app/workers/homeMonitorWorker');
+    await import('@/app/workers/growthWorker');
+    await import('@/app/workers/deploymentWorker');
 }
 
 export async function startServer(flavor: ServerFlavor, options?: StartServerOptions): Promise<void> {
@@ -549,14 +576,7 @@ export async function startServer(flavor: ServerFlavor, options?: StartServerOpt
                 { createHomeConnectionDescriptorContinuityStoreForServer },
                 { readHomeConfigEnv },
                 { refreshAuthDiagnosticsLogsFlag },
-            ] = await Promise.all([
-                import('@/app/api/api'),
-                import('@/app/integrations/publicUrl/publicServerUrlInference'),
-                import('@/app/iroh/startup'),
-                import('@/app/features/homeConnectionDescriptorContinuity'),
-                import('@/app/home/settings/homeSettings'),
-                import('@/app/home/settings/authDiagnosticsFlag'),
-            ]);
+            ] = await importApiModules();
             // Authenticated HTTP and socket handlers read these diagnostic flags in-process.
             await refreshAuthDiagnosticsLogsFlag();
             // Best-effort: warm the read-only public-address inference so the first requests' overlay
@@ -620,17 +640,7 @@ export async function startServer(flavor: ServerFlavor, options?: StartServerOpt
                 { startSessionMessageContentByteUpgrade },
                 { startInstanceHeartbeat },
                 { readHomeConfigEnv },
-            ] = await Promise.all([
-                import('@/app/billing/billingReconciliationWorker'),
-                import('@/app/workers/hostedPresetWorker'),
-                import('@/app/automations/automationArmingGrant'),
-                import('@/app/teams/directory/runtime/worker'),
-                import('@/app/voice/providerIdentityBackfill/worker'),
-                import('@/app/retention/runtime/startRetentionWorker'),
-                import('@/app/session/messages/sessionMessageContentByteUpgrade'),
-                import('@/app/monitoring/instanceHeartbeat'),
-                import('@/app/home/settings/homeSettings'),
-            ]);
+            ] = await importRuntimeWorkerModules();
             const billingReconciliationWorker = startBillingReconciliationWorker({ redisEnabled: shouldEnableRedisAdapter });
             onShutdown('billing-reconciliation-worker', billingReconciliationWorker.stop);
             const hostedPresetWorker = startHostedPresetWorker({

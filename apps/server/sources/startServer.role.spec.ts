@@ -56,6 +56,36 @@ describe('Growth worker lifecycle', () => {
   });
 });
 
+describe('loading an all-in-one Home before it takes over', () => {
+  // The replaced Home is already stopped when this one starts: a module first loaded there that an edit
+  // broke leaves nobody answering.
+  it('includes the Iroh start-up and every background worker', async () => {
+    const startupModules = [
+      '@/app/iroh/startup',
+      '@/app/workers/hostedPresetWorker',
+      '@/app/workers/homeMonitorWorker',
+      '@/app/workers/growthWorker',
+      '@/app/workers/deploymentWorker',
+      '@/app/plugins/webhooks/homeDiscordGateway',
+    ];
+    // Loading these real graphs takes most of a Home start.
+    const largeGraphs = ['@/app/presence/timeout', '@/app/auth/auth', '@/app/workers/serverRoleWork', '@/app/api/api'];
+    const loaded = new Set<string>();
+    vi.resetModules();
+    for (const path of [...largeGraphs, ...startupModules]) {
+      vi.doMock(path, () => { loaded.add(path); return {}; });
+    }
+    try {
+      const { loadAllInOneServerModules } = await import('./startServer');
+      await loadAllInOneServerModules();
+      expect([...loaded]).toEqual(expect.arrayContaining(startupModules));
+    } finally {
+      for (const path of [...largeGraphs, ...startupModules]) vi.doUnmock(path);
+      vi.resetModules();
+    }
+  });
+});
+
 describe('hosted worker roles', () => {
   it.each(['all', 'worker'])('selects only Growth in the %s process', SERVER_ROLE => {
     expect(backends.getHostedWorkerRolesFromEnv({ SERVER_ROLE, HAPPIER_WORKER_ROLES: ' growth ' }))
