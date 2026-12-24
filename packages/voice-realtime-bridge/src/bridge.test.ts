@@ -1116,6 +1116,33 @@ it('says exact words after the tool results without asking the model, and the mo
   f.release();
 });
 
+it('says exact words while a tool still runs, and the model answers with its result afterwards', async () => {
+  const f = await fixture();
+  f.mode('tools');
+  const client = f.connect();
+  await client.event('session.created');
+  client.send({ type: 'session.update', session: { tools: ['lookup', 'summarize'].map(name => ({ type: 'function', name })) } });
+  client.send(user);
+  client.send(create);
+  const first = await client.event('response.done');
+  client.send({ type: 'conversation.item.create', item: {
+    id: 'exact-1', type: 'force_message', content: [{ type: 'output_text', text: 'This deletes the Session.' }],
+  } });
+  const spoken = await client.event('response.done', event => event.response.id !== first.response.id);
+  expect(spoken.response).toMatchObject({ status: 'completed', output: [{ id: 'exact-1' }] });
+  expect(f.requests).toHaveLength(1);
+
+  for (const call_id of ['a', 'b']) client.send({
+    type: 'conversation.item.create', item: { type: 'function_call_output', call_id, output: 'ok-' + call_id },
+  });
+  client.send(create);
+  await vi.waitFor(() => expect(f.requests).toHaveLength(2));
+  expect(f.requests[1]?.messages.slice(-3)).toMatchObject([
+    { role: 'tool', content: 'ok-a' }, { role: 'tool', content: 'ok-b' }, { role: 'assistant', content: 'This deletes the Session.' },
+  ]);
+  f.release();
+});
+
 it('lets the model answer when exact words could not be spoken', async () => {
   const f = await fixture(10_000, false, {}, false, undefined, undefined, false, { ttsFailure: { transport: 'http', status: 503 } });
   const client = f.connect();

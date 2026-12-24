@@ -199,7 +199,8 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
     if (!tts || closed) return;
     const refusal = providerBudgetRefusal(usage, budget);
     if (refusal) return stop(refusal);
-    if (pendingTools) {
+    // Exact words need no result, so a running tool doesn't hold them back.
+    if (pendingTools && !(exactSpeech && pendingTools.results.size !== pendingTools.calls.length)) {
       pendingTools.requested = true;
       if (pendingTools.results.size !== pendingTools.calls.length) return;
       if (active) return;
@@ -254,7 +255,7 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
       const messagesBytes = totalCount === 0 ? 2 : 2 + totalSum + (totalCount - 1);
       inputTokens = (totalCount === 0 ? 0 : Math.ceil(messagesBytes / 4)) + toolTokens + imageTokens + audioTokens;
       const fitsContext = CONTEXT_ENVELOPE_OVERHEAD_BYTES + messagesBytes + mediaBytes + serializedToolsBytes <= limits.maxContextBytes;
-      if (fitsContext && inputTokens < remainingTokens) break;
+      if (exactSpeech || fitsContext && inputTokens < remainingTokens) break;
       let nextTurn = -1;
       for (let i = startIndex + 1; i < history.length; i++) {
         if (history[i]!.role === 'user') {
@@ -478,7 +479,8 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
     } finally {
       if (active === turn) {
         active = undefined;
-        releaseTurnMedia();
+        // A picture of this turn still belongs to the reply after its tools.
+        if (!pendingTools) releaseTurnMedia();
       }
       if (responseRequested) void respond();
     }
