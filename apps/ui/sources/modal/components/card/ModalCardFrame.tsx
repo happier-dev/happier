@@ -282,8 +282,11 @@ export function ModalCardFrame(props: ModalCardFrameProps) {
     // out at their full height (iOS QA: the Customize list stayed 1122 pt tall in a 522 pt body).
     const boundsContent = (fixedHeight || bounded) && bodyScroll !== 'auto';
     // Choose once at presentation: publishing chrome must not retire the body's pending input.
-    // Native raw/bounded content owns its inner scrolling; web keeps a scrollable host throughout.
-    const [usesScrollView] = React.useState(() => Platform.OS === 'web' || (framed && !boundsContent));
+    // On native, content framed as bounded from the start owns its scrolling in a plain View. Content that opens
+    // unframed can still ask for any frame, so it opens in a ScrollView that stays off until its frame scrolls:
+    // in a View a sheet that asked for `bodyScroll: 'auto'` could never reach its last row. A picker with its own
+    // virtualized list therefore gives `Modal.show` its frame.
+    const [usesScrollView] = React.useState(() => Platform.OS === 'web' || !boundsContent);
     // A scrolled body fades into the head and the footer at whichever edge has more to read, as other scrolled
     // surfaces do, so content never meets them with no cue (REREVIEW-C-1207 #10). The mask is a web style.
     const bodyFaded = bodyScroll === 'auto' && Platform.OS === 'web';

@@ -71,6 +71,20 @@ describe('ModalCardFrame body on native', () => {
     },
   );
 
+  // Content opened without a frame can ask for one later: it keeps its container, so nothing typed is lost.
+  it('hands content that opened unframed its exact height once it asks for a bounded body, with the outer scroller off', async () => {
+    const content = React.createElement('RowList');
+    const screen = await renderScreen(<ModalCardFrame framed={false}>{content}</ModalCardFrame>);
+    await screen.update(<ModalCardFrame presentation="sheet" scrollHost="body" bodyScroll="none" title="Bar" dimensions={{ size: 'lg' }}>
+      {content}
+    </ModalCardFrame>);
+    act(() => screen.findHostByTestId('modal-card-body-viewport')!.props.onLayout?.({
+      nativeEvent: { layout: { x: 0, y: 0, width: 390, height: 612 } },
+    }));
+    expect(screen.findAllByType('ScrollView').map((scroller) => scroller.props.scrollEnabled)).toEqual([false]);
+    expect(flattenStyle(screen.findHostByTestId('modal-card-body')!.props.style).height).toBe(612);
+  });
+
   // VISUAL-131 V9: content that grows after its first layout (a row that stacks its control under the label, a
   // command's output) was held to the body's first height, so a phone sheet clipped it under its footer.
   it('lets a bounded body grow into the room its card still has, and no further', async () => {

@@ -634,6 +634,8 @@ export function useComposerScopePluginPresentation(
                     </CurrentUiContextBridge>,
                 ),
             },
+            // A declared layout scrolls its own list, so its frame is bounded from the first render.
+            ...(input.layout === undefined ? {} : { chrome: { kind: 'card' as const, title: input.title, scrollHost: 'body' as const, bodyScroll: 'none' as const } }),
             closeOnBackdrop: true,
             focusReturnRef: input.focusReturnRef,
             onRequestClose: () => retirement.dispose(),

@@ -36,7 +36,9 @@ type AddApprovalProfileActionsProps = Readonly<{
 }>;
 
 export function showAddApprovalProfileActions(props: AddApprovalProfileActionsProps): void {
-    Modal.show({ component: AddApprovalProfileActionsModal, props, closeOnBackdrop: false });
+    // The picker's list scrolls itself, so its frame is bounded from the first render.
+    Modal.show({ component: AddApprovalProfileActionsModal, props, closeOnBackdrop: false, chrome: {
+        kind: 'card', title: t('approvalProfilePage.addTitle', { name: props.profile.name }), phonePresentation: 'fullscreen', scrollHost: 'body' } });
 }
 
 /** Add Actions: the shared picker over everything a profile can name. Done hands the page one edit; Cancel hands it none. */

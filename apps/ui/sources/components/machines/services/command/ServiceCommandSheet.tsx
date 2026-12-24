@@ -59,7 +59,9 @@ export type ServiceCommandSheetProps = Readonly<{
  * The person's press is the approval; the footer says agents ask first.
  */
 export function showServiceCommandSheet(props: ServiceCommandSheetProps): void {
-  Modal.show({ component: ServiceCommandModal, props, closeOnBackdrop: false });
+  // The output's list scrolls itself, so its frame is bounded from the first render.
+  Modal.show({ component: ServiceCommandModal, props, closeOnBackdrop: false, chrome: {
+    kind: 'card', title: t('machineServices.command.title', { service: props.serviceName }), phonePresentation: 'sheet', scrollHost: 'bounded' } });
 }
 
 function ServiceCommandModal(
