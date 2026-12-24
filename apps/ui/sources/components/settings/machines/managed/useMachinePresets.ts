@@ -103,6 +103,7 @@ export function useMachinePresetPreparation(input: Readonly<{
         }
     }, [binding, preset, machineId, scopeKey, execute, approval.requestApproval]);
 
+    const mayPrepare = binding?.isCurrent() === true && preset !== null && machineId !== null;
     const prepared = binding?.isCurrent() ? preset?.prepared ?? null : null;
     // A newer private row wins over a prior click. The accepted receipt remains useful once that row names it.
     const currentAccepted = accepted?.scopeKey === scopeKey
@@ -145,7 +146,7 @@ export function useMachinePresetPreparation(input: Readonly<{
     const steps = operation?.snapshot.progress?.steps ?? EMPTY_PREPARATION_STEPS;
     // The one ready-image summary the Presets table reads too (launch owner's staleness decision).
     const readySummary = React.useMemo(() => readPresetPreparedSummary(preset, prepared), [prepared, preset]);
-    return { prepared, estimates, steps, readySummary, reportedStatus: prepared?.status ?? null, prepare, retry: prepare,
+    return { prepared, estimates, steps, readySummary, reportedStatus: prepared?.status ?? null, mayPrepare, prepare, retry: prepare,
         pending: pendingScope === scopeKey && !approval.approvalPending,
         error: failure?.scopeKey === scopeKey ? failure.code : null,
         approval, operation, openOperation, canCancel, stopControl, interrupted, awaitingOperation };

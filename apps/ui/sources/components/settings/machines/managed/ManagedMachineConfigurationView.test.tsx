@@ -1039,10 +1039,14 @@ describe('mounted managed configurator', () => {
         for (const [path, value] of Object.entries({ kind: 'default', size: '2-4', region: 'us' })) {
           await act(async () => screen.changeTextByTestId(`managed-config.field:${path}`, JSON.stringify(value)));
         }
+        await act(async () => { screen.tree.findByProps({ testID: 'managed-config.prepare.switch' }).props.onValueChange(true); });
       }
       await waitForHomeGovernance(() => expect(screen.findByTestId('managed-config.create')?.props.disabled).toBe(false));
       await screen.pressByTestIdAsync('managed-config.create');
       await waitForHomeGovernance(() => expect(harness.requestsFor('/v1/machines/presets/create')).toHaveLength(1));
+      // A preset saved with an image wanted opens its page to build it; any other only opens.
+      await waitForHomeGovernance(() => expect(route.replace).toHaveBeenCalledTimes(1));
+      expect(String(route.replace.mock.lastCall?.[0]).endsWith('&buildImage=1')).toBe(mode === 'launch');
       const saved = ManagedMachinePresetCreateInputV1Schema.parse(harness.requestsFor('/v1/machines/presets/create')[0]?.input);
       if (saved.content.t !== 'plain') throw new Error('Expected plain preset content');
       expect(ManagedMachinePresetContentV1Schema.parse(saved.content.v).launch).toMatchObject({

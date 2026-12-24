@@ -3521,6 +3521,61 @@ describe('reachable preset detail', () => {
     } finally { await screen.unmount(); }
   });
 
+  it.each(['switch', 'form'] as const)('starts the image build once Keep an image ready is saved (%s)', async from => {
+    const serverId = await seed();
+    const { defineProtocolObject } = await import('@happier-dev/protocol/plugins/actions/protocolComposableSchema');
+    const schema = defineProtocolObject({}, { policy: 'closed' }).jsonSchema;
+    const scopeId = await seedConfiguration(serverId, false, { preparation: { inputSchema: schema, nativeOperationSchema: schema,
+      artifactSchema: defineProtocolObject({ launch: defineProtocolObject({}, { policy: 'closed' }) }, { policy: 'closed' }).jsonSchema, artifactLaunchPath: 'launch',
+      actions: { build: 'prepare-build', inspect: 'prepare-inspect', destroy: 'prepare-destroy' } } });
+    const { MACHINE_PRESET_PREPARE_ACTION_ID_V1 } = await import('@happier-dev/protocol/machines/managed/machinePresetActionsV1');
+    let stored = createPlainManagedMachinePresetFixture({ ...preset, preparation: { enabled: from === 'form' } });
+    harness.answer(serverId, '/v1/machines/presets/get', { select: () => ({ body: { kind: 'found', preset: stored } }) });
+    harness.answer(serverId, '/v1/machines/presets/update', { select: body => {
+      const input = body as { patch: { content?: { t: string; v: { preparation?: unknown } } } };
+      stored = createPlainManagedMachinePresetFixture({ ...preset, revision: stored.revision + 1,
+        preparation: input.patch.content?.v.preparation as { enabled: boolean } });
+      return { body: { kind: 'saved', preset: stored } };
+    } });
+    const builds: unknown[] = [];
+    await answerExternalActionAccountForHome(harness, serverId, {
+      actionId: MACHINE_PRESET_PREPARE_ACTION_ID_V1, machineId: preset.controller.machineId,
+      installationId: preset.controller.installationId, tokenEpoch: 0, requesterInvocation: 'optional',
+      execute: input => { builds.push(input); return { status: 'accepted', operationId: 'first-build', machineId: preset.controller.machineId }; },
+    });
+    if (from === 'form') route.params = { presetId: preset.id, serverId: scopeId, buildImage: '1' };
+    const open = () => renderSettingsView(from === 'form' ? <MachinePresetScreen /> : <MachinePresetView serverId={scopeId} presetId={preset.id} />);
+    let screen = await open();
+    try {
+      const keep = () => screen.tree.findByProps({ testID: 'machine-preset.prepare.keep.switch' }).props as { disabled?: boolean; onValueChange: (next: boolean) => void };
+      await waitForHomeGovernance(() => expect(keep().disabled).toBe(false));
+      if (from === 'switch') {
+        expect(builds).toEqual([]);
+        await act(async () => { keep().onValueChange(true); });
+      }
+      await waitForHomeGovernance(() => expect(builds).toEqual([{ homeId: preset.homeId, id: preset.id,
+        expectedRevision: from === 'switch' ? preset.revision + 1 : preset.revision, machineId: preset.controller.machineId }]));
+      // Opening the page again asks for nothing.
+      await screen.unmount();
+      screen = await open();
+      await waitForHomeGovernance(() => expect(keep().disabled).toBe(false));
+      await flushHookEffects();
+      expect(builds).toHaveLength(1);
+    } finally { await screen.unmount(); }
+  });
+
+  it('opens a preset that keeps an image ready without starting a build', async () => {
+    const serverId = await seed();
+    const scopeId = await seedConfiguration(serverId);
+    harness.answer(serverId, '/v1/machines/presets/get', { body: { kind: 'found',
+      preset: createPlainManagedMachinePresetFixture({ ...preset, preparation: { enabled: true } }) } });
+    const screen = await renderSettingsView(<MachinePresetView serverId={scopeId} presetId={preset.id} />);
+    try {
+      await waitForHomeGovernance(() => expect(screen.findByTestId('machine-preset.preparation.prepare')?.props.disabled).toBe(false));
+      expect(harness.requests.some(request => request.path.includes('machines.presets.prepare'))).toBe(false);
+    } finally { await screen.unmount(); }
+  });
+
   it('a local sandbox preset leaves out the cloud-only sections, and Archive is a row with its own button (lab decision 3)', async () => {
     const serverId = await seed();
     await seedConfiguration(serverId, false, { enrollmentRole: 'sandbox', billing: { location: 'local', stoppedBilling: 'not-billed' } });

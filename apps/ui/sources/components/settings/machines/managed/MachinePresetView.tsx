@@ -81,6 +81,8 @@ function MachinePresetPrepareSection(props: Readonly<{
     /** The preference as it will be after any edit still being saved; the switch and the update choice edit it. */
     preparation: PresetPreparation;
     onPreparationChange?: (next: PresetPreparation) => void;
+    /** The preset was just saved with an image wanted, so its first build starts here. */
+    buildsImage?: boolean;
 }>) {
     const target = useManagedControllerScope({ serverId: props.serverId, preferred: props.preset.controller,
         delegatedPreset: props.preset.controller !== undefined, observeThisComputer: false,
@@ -113,6 +115,16 @@ function MachinePresetPrepareSection(props: Readonly<{
             title={retry || preparation.error ? t('common.retry') : built ? t('machinePresets.prepareRebuild') : t('machinePresets.prepareBuild')}
             disabled={disabled || machineId === null} loading={preparation.pending}
             onPress={() => fireAndForget(preparation.prepare(), { tag: 'MachinePresetView.prepare' })} /> : null;
+    // Turning the switch on is asking for an image: once a revision that wants one is saved, its build starts through the
+    // same Action as Build now. A current image, a running build and an unknown builder start nothing.
+    const wantedAfterRevision = React.useRef<number | null>(props.buildsImage ? -1 : null);
+    const buildable = preparation.mayPrepare && !preparation.pending && props.canManage && !props.busy;
+    React.useEffect(() => {
+        if (wantedAfterRevision.current === null || !buildable || props.preset.preparation?.enabled !== true
+            || props.preset.revision <= wantedAfterRevision.current) return;
+        wantedAfterRevision.current = null;
+        if (!active && (!built || preparation.readySummary?.stale === true)) fireAndForget(preparation.prepare(), { tag: 'MachinePresetView.prepare' });
+    }, [active, buildable, built, preparation.prepare, preparation.readySummary, props.preset]);
     const enabled = props.preparation.enabled;
     const keepHelp = isLimaPreparedDefaultV1(props.preset.launch?.provider)
         ? t('machinePresets.prepareLimaKeepHelp') : t('machinePresets.prepareKeepHelp');
@@ -135,7 +147,10 @@ function MachinePresetPrepareSection(props: Readonly<{
         <Item testID="machine-preset.prepare.keep" title={t('machinePresets.prepareKeep')} subtitle={keepHelp}
             subtitleLines={0} mode="info" showChevron={false}
             rightElement={<Switch testID="machine-preset.prepare.keep.switch" accessibilityLabel={t('machinePresets.prepareKeep')}
-                value={enabled} disabled={!onChange} onValueChange={next => onChange?.({ ...props.preparation, enabled: next })} />} />
+                value={enabled} disabled={!onChange} onValueChange={next => {
+                    wantedAfterRevision.current = next ? props.preset.revision : null;
+                    onChange?.({ ...props.preparation, enabled: next });
+                }} />} />
         {/* A ready image says when and from which revision it was built (lab scene 5 `ready`), then the storage it keeps
             when the builder measured it; an unknown fact stays unsaid (S1). */}
         {showsImage && failure ? <SurfaceStateCard testID="machine-preset.preparation" kind="error" size="line"
@@ -172,21 +187,25 @@ function parameter(value: string | string[] | undefined): string {
 }
 
 export function MachinePresetScreen() {
-    const params = useLocalSearchParams<{ presetId?: string | string[]; serverId?: string | string[]; edit?: string | string[] }>();
+    const params = useLocalSearchParams<{ presetId?: string | string[]; serverId?: string | string[]; edit?: string | string[]; buildImage?: string | string[] }>();
     const serverId = useManagedMachineRouteScope(params.serverId);
+    const router = useRouter();
+    // Asked once: a reload after a failed build must not start another one.
+    const [buildsImage] = React.useState(() => parameter(params.buildImage) === '1');
+    React.useEffect(() => { if (params.buildImage !== undefined) router.setParams({ buildImage: undefined }); }, [params.buildImage, router]);
     // A setup-only preset has no provisioner to open the editor under, so its Edit opens the same editor here.
     return <KnownHomeGate serverId={serverId} testIDPrefix="managed-route">{parameter(params.edit) === 'true'
         ? <ManagedMachineConfigurationView serverId={serverId} provisioner="" presetId={parameter(params.presetId)} presetOnly />
-        : <MachinePresetView serverId={serverId} presetId={parameter(params.presetId)} />}</KnownHomeGate>;
+        : <MachinePresetView serverId={serverId} presetId={parameter(params.presetId)} buildsImage={buildsImage} />}</KnownHomeGate>;
 }
 
 /** The preset is a future launch; opening it and its history never submits an allocation. */
-export function MachinePresetView(props: Readonly<{ serverId: string; presetId: string }>) {
+export function MachinePresetView(props: Readonly<{ serverId: string; presetId: string; buildsImage?: boolean }>) {
     const serverId = resolveServerProfileScopeIdForIdentifier(props.serverId) || props.serverId;
-    return <MachinePresetViewBody key={JSON.stringify([serverId, props.presetId])} serverId={serverId} presetId={props.presetId} />;
+    return <MachinePresetViewBody key={JSON.stringify([serverId, props.presetId])} serverId={serverId} presetId={props.presetId} buildsImage={props.buildsImage} />;
 }
 
-function MachinePresetViewBody(props: Readonly<{ serverId: string; presetId: string }>) {
+function MachinePresetViewBody(props: Readonly<{ serverId: string; presetId: string; buildsImage?: boolean }>) {
     const { theme } = useUnistyles();
     const router = useRouter();
     const layout = useHappierCollectionLayout();
@@ -538,7 +557,7 @@ function MachinePresetViewBody(props: Readonly<{ serverId: string; presetId: str
         ...(!archived && (provisioner?.descriptor.preparation || desiredPreparation.enabled || visiblePreset.prepared)
             ? { prepare: <MachinePresetPrepareSection serverId={props.serverId}
                 preset={visiblePreset} canManage={canManage} busy={busy} onChanged={detail.refresh}
-                preparation={desiredPreparation} bills={receipt.cost?.kind !== 'local'}
+                preparation={desiredPreparation} bills={receipt.cost?.kind !== 'local'} buildsImage={props.buildsImage}
                 {...(canManage && !approval.approvalPending ? { onPreparationChange: (preparation: PresetPreparation) => editContent({ preparation }) } : {})} /> } : {}),
         ...(cloudRunsAccount && cloudRunsLifetime ? { cloudRuns: <MachinePresetCloudRunsSection testID="machine-preset.cloudRuns"
             lifetime={cloudRunsLifetime} account={cloudRunsAccount} accountName={credentialAccount ?? what}

@@ -954,11 +954,13 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
     const presetRetention = draft?.override?.retention ?? draft?.preset?.retention;
     // A preset is reusable; this creation's absolute deadline remains only in its one-off draft.
     const reusablePresetRetention = presetRetention?.kind === 'deadline' ? undefined : presetRetention;
+    // Turning Keep an image ready on is asking for one: the saved preset's own page starts and shows that build.
+    const wantsImage = draft?.preparation?.enabled === true && preset?.preparation?.enabled !== true;
     const completedSave = (value: PresetMutationResultV1) => {
         if (!activeBinding?.isCurrent()) return;
         setBusy(false);
         if (value.kind === 'saved' && continuation) { setError(null); continuation.onReturn(); }
-        else if (value.kind === 'saved') { setSaved({ id: value.preset.id, name: value.preset.name, serverId: activeBinding.serverId }); setError(null); if (props.presetOnly && props.onPresetSaved) props.onPresetSaved({ serverId: activeBinding.serverId, id: value.preset.id, name: value.preset.name }); else if (props.presetOnly) router.replace(`/settings/machines/presets/${encodeURIComponent(value.preset.id)}?serverId=${encodeURIComponent(activeBinding.serverId)}` as never); }
+        else if (value.kind === 'saved') { setSaved({ id: value.preset.id, name: value.preset.name, serverId: activeBinding.serverId }); setError(null); if (props.presetOnly && props.onPresetSaved) props.onPresetSaved({ serverId: activeBinding.serverId, id: value.preset.id, name: value.preset.name }); else if (props.presetOnly) router.replace(`/settings/machines/presets/${encodeURIComponent(value.preset.id)}?serverId=${encodeURIComponent(activeBinding.serverId)}${wantsImage ? '&buildImage=1' : ''}` as never); }
         else if (value.kind === 'refused' && props.presetId && isMachinePresetAccessLost(value.code)) presetQuery.withdraw(value.code);
         else setError(value.kind === 'conflict' ? 'conflict' : value.code, 'save');
     };
