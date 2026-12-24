@@ -9767,6 +9767,7 @@ export const zhHans: TranslationStructure = {
         lent_accounts_session_restart_required: "Happier 已在这台电脑上重新启动。请停止此会话，然后发送一条消息以继续。之后其中的运行即可恢复正常。",
         context_source_unavailable: "主会话的上下文不可用，无法启动新会话。",
         database_transaction_timeout: "服务器在创建此会话时超时。请尝试重新启动会话。",
+        home_refused_session_request: "你的 Home 未接受创建此会话的请求。Home 和这台机器上的 Happier 版本可能不同。请更新两者，然后重试。",
         SOURCE_RUNTIME_RELOAD_REQUIRED: "需要在这台机器上重新加载 Happier，才能开始此步骤",
         agent_session_fork_unavailable: '无法从此处创建原生会话分支。请选择其他位置或开始新会话。',
         agent_cli_update_required: '此会话需要更新版本的智能体 CLI。请更新智能体 CLI 后重试。',

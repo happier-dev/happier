@@ -682,6 +682,7 @@ for (const owner of ['api', 'http'] as const) {
       else vi.mocked(axios.post).mockResolvedValueOnce(response);
       const result = await create({ initialAccess }).catch((error: unknown) => error);
       expect(result).not.toMatchObject({ kind: 'update_required' });
+      if (owner === 'api') expect(result).toMatchObject({ code: 'home_refused_session_request', response: { status: 400 } });
       expect(axios.post).toHaveBeenCalledTimes(1);
     });
 

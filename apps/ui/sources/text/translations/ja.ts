@@ -10387,6 +10387,7 @@ localTailscale: {
         lent_accounts_session_restart_required: "このコンピューターで Happier が再起動しました。このセッションを停止し、メッセージを送って続けてください。その後、Run が再び使えます。",
         context_source_unavailable: "親セッションのコンテキストを利用できなかったため、新しいセッションを開始できませんでした。",
         database_transaction_timeout: "このセッションの作成中にサーバーがタイムアウトしました。もう一度開始してください。",
+        home_refused_session_request: "Home がこのセッションの作成リクエストを受け付けませんでした。Home とこのマシンの Happier のバージョンが異なる可能性があります。両方を更新してから、もう一度お試しください。",
         SOURCE_RUNTIME_RELOAD_REQUIRED: "このステップを開始するには、このマシンで Happier を再読み込みする必要があります",
         agent_session_fork_unavailable: 'この位置からネイティブセッションを分岐できませんでした。別の位置を選ぶか、新しいセッションを開始してください。',
         agent_cli_update_required: 'このセッションにはエージェントの CLI が古すぎます。CLI を更新して、もう一度お試しください。',

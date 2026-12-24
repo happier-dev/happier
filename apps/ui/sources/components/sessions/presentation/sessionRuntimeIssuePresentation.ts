@@ -146,6 +146,8 @@ function resolveSessionStartupFailureCause(
     }
     if (code === 'github_account_access_required') return t('projects.open.githubAccountNeeded');
     if (code === 'database_transaction_timeout') return t('session.startFailure.cause.database_transaction_timeout');
+    // The Home refused the create request itself, so no Agent ran. The code stays for Details.
+    if (code === 'home_refused_session_request') return t('session.startFailure.cause.home_refused_session_request');
     if (code === 'agent_startup_model_reconciliation_failed'
         && failureCause?.failureReason === 'model_selection_required') return t('session.startFailure.modelSelectionRequired');
     const nativeAuth = presentSessionAgentAuthRequired(issue);

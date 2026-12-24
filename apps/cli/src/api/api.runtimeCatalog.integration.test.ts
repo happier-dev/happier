@@ -37,10 +37,12 @@ const {
             activeServerId: 'cloud',
             apiServerUrl: 'https://api.example.com',
             happyHomeDir,
+            serversDir: `${happyHomeDir}/servers`,
             settingsFile: `${happyHomeDir}/settings.json`,
             privateKeyFile: `${happyHomeDir}/servers/cloud/access.key`,
             legacyPrivateKeyFile: `${happyHomeDir}/access.key`,
             installationIdentityFile: '',
+            organizationPolicy: { status: 'absent' },
         },
     };
 });
@@ -48,6 +50,8 @@ const {
 vi.mock('axios', () => ({
     default: {
         defaults: {},
+        getUri: (config?: { url?: string }) => config?.url ?? '',
+        interceptors: { request: { use: vi.fn() } },
         get: mockGet,
         post: mockPost,
         isAxiosError: mockIsAxiosError
@@ -63,7 +67,8 @@ vi.mock('@/ui/logger', () => ({
     }
 }));
 
-vi.mock('@/features/serverFeaturesClient', () => ({
+vi.mock('@/features/serverFeaturesClient', async importOriginal => ({
+    ...await importOriginal<typeof import('@/features/serverFeaturesClient')>(),
     fetchServerFeaturesSnapshot: mockFetchServerFeaturesSnapshot,
 }));
 
@@ -174,7 +179,7 @@ describe('Api server error handling', () => {
         mockGet.mockImplementation(readApiGetFixture);
         connectionState.reset(); // Reset offline state between tests
         rmSync(configurationMock.happyHomeDir, { recursive: true, force: true });
-        mkdirSync(configurationMock.happyHomeDir, { recursive: true });
+        mkdirSync(configurationMock.serversDir, { recursive: true });
 
         // Keep retry loops fast and deterministic in unit tests.
         envScope.patch(Object.fromEntries([
@@ -605,11 +610,11 @@ describe('Api server error handling', () => {
                 (caught: unknown) => caught,
             );
 
+            // Home's own refusal reaches the failed start: its status and its word, never only prose.
             expect(error).toMatchObject({
-                name: 'Error',
                 message: expect.stringContaining('Failed to get or create session'),
+                code: 'another-invalid-parameter', response: { status: 400 },
             });
-            expect(error).not.toMatchObject({ code: 'organization_invalid' });
             expect(connectionState.isOffline()).toBe(false);
         });
 

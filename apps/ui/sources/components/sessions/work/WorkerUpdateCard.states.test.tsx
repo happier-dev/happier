@@ -125,6 +125,22 @@ describe('WorkerUpdateCard states (lab cards-T1/T2)', () => {
         },
     );
 
+    it('says why the Home refused to start a Workflow step, with the bare code only under Details', async () => {
+        const code = 'home_refused_session_request';
+        const update = composeWorkflowRunWorkerUpdateV1({
+            run: createWorkflowRunSummaryFixture({ state: 'failed', attentionRequired: false }),
+            failure: { recordId: 'refused-step', reason: { code, runtimeIssueV1: { v: 1, scope: 'primary_session', status: 'failed',
+                code, source: 'unknown', occurredAt: 1000,
+                failureCause: { phase: 'client_start', failureReason: 'unknown', code, httpStatus: 400 } } } },
+        });
+        if (!update) throw new Error('Expected a failed Workflow worker update');
+        const card = await renderCard(update, getActiveServerSnapshot().serverId);
+        expect(card.getTextContent()).toContain(t('session.startFailure.cause.home_refused_session_request'));
+        expect(card.getTextContent()).not.toContain(code);
+        await card.pressByTestIdAsync('worker-update-details-toggle');
+        expect(card.getTextContent()).toContain(code);
+    });
+
     it.each([1_800_000_000_000, null])('shows the carried failure and only a provider-reported reset (%s)', async resetAtMs => {
         const update: WorkerUpdateV1 = { v: 1, workerKind: 'execution_run', workerId: 'failed-child', ownerState: 'failed',
             wake: 'needs_you', headline: 'Background run failed', canInspect: true,

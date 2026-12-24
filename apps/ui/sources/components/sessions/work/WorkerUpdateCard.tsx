@@ -66,7 +66,7 @@ function buildWorkerUpdateDisplayText(update: WorkerUpdateV1, options: Readonly<
     // presenter says it once, as one line, and keeps the raw text for Details.
     const preview = update.runtimeIssueV1?.sanitizedPreview;
     const resultIsFailure = Boolean(update.runtimeIssueV1 && update.result
-        && (update.result === preview || (preview && update.result.includes(preview))));
+        && (update.result === update.runtimeIssueV1.code || update.result === preview || (preview && update.result.includes(preview))));
     // A Run worker is run again, never restarted as a Session; a Session worker is a Session the person can restart.
     const issue = presentSessionRuntimeIssue(update.runtimeIssueV1, {
         sessionRestart: update.workerKind === 'session' ? undefined : 'unavailable',

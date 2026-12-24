@@ -8477,6 +8477,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
               lent_accounts_session_restart_required: "Happier 已在這台電腦上重新啟動。請停止此工作階段，然後傳送一則訊息以繼續。之後其中的執行即可恢復正常。",
               context_source_unavailable: "主工作階段的上下文無法使用，因此未能啟動新的工作階段。",
               database_transaction_timeout: "伺服器在建立此工作階段時逾時。請嘗試重新啟動工作階段。",
+              home_refused_session_request: "你的 Home 未接受建立此工作階段的請求。Home 和這台機器上的 Happier 版本可能不同。請更新兩者，然後重試。",
               SOURCE_RUNTIME_RELOAD_REQUIRED: "需要在這台機器上重新載入 Happier，才能開始此步驟",
               agent_session_fork_unavailable: '無法從此處建立原生工作階段分支。請選擇其他位置或開始新的工作階段。',
               agent_cli_update_required: '此工作階段需要更新版本的代理程式 CLI。請更新代理程式 CLI 後重試。',

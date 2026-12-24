@@ -176,7 +176,7 @@ import {
   type ConnectedServiceProfileListResult,
 } from './client/connectedServiceCredentialApi';
 export { ConnectedServiceCredentialUnsupportedFormatError } from './client/connectedServiceCredentialApi';
-import { createAuthenticationHttpStatusError, createHttpStatusError, HttpStatusError, readHttpStatus } from './client/httpStatusError';
+import { createAuthenticationHttpStatusError, createHttpStatusError, HttpStatusError, readHomeRefusalCode, readHttpStatus, readServerRefusalCode } from './client/httpStatusError';
 import { readHomeDomainConfirmedRollbackV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
 import {
   createConnectedServiceQuotaApiError,
@@ -712,7 +712,17 @@ export class ApiClient {
           'Failed to get or create session: Happier server could not complete Session creation', rollback?.code);
       }
 
-      throw new Error(`Failed to get or create session: ${error instanceof Error ? error.message : 'Unknown error'}`);
+      const message = `Failed to get or create session: ${error instanceof Error ? error.message : 'Unknown error'}`;
+      // Home answered with a refusal: keep its status and its reason, so the failed start can say why.
+      if (terminalAuthStatus !== null) {
+        const refusal: unknown = axios.isAxiosError(error) ? error.response?.data : undefined;
+        const reason = refusal && typeof refusal === 'object' && 'code' in refusal
+          ? readServerRefusalCode({ error: refusal.code }) : readServerRefusalCode(refusal);
+        // A bare `invalid-params` names no reason. Other requests use the same word, so name this one here.
+        throw createHttpStatusError(terminalAuthStatus, message,
+          (reason === 'invalid-params' ? 'home_refused_session_request' : reason) ?? readHomeRefusalCode(error) ?? undefined);
+      }
+      throw new Error(message);
     };
 
     const serverBaseUrl = resolveServerHttpBaseUrl();

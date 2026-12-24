@@ -783,4 +783,14 @@ describe('unexplained runtime failure summary', () => {
         expect(presented.summary).not.toContain('/tmp/');
         expect(presented.details).toContain(raw);
     });
+
+    it('says that the Home refused to create the Session only for that refusal', () => {
+        const refused = (code: string) => presentSessionRuntimeIssue(issue({ code, source: 'unknown', sanitizedPreview: code,
+            failureCause: { phase: 'client_start', failureReason: 'unknown', code, httpStatus: 400 } }));
+        const sentence = t('session.startFailure.cause.home_refused_session_request');
+        expect(refused('home_refused_session_request')).toMatchObject({ summary: sentence, unexplained: false });
+        for (const other of ['invalid-params', 'another-invalid-parameter', 'SPAWN_FAILED', 'database_transaction_timeout']) {
+            expect(refused(other).summary).not.toBe(sentence);
+        }
+    });
 });

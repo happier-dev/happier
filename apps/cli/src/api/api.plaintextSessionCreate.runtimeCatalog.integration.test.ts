@@ -50,6 +50,7 @@ function serverFeaturesResponse(capabilities: Record<string, unknown>): Response
 vi.mock('axios', () => ({
   default: {
     defaults: {},
+    getUri: (config?: { url?: string }) => config?.url ?? '',
     interceptors: { request: { use: vi.fn() } },
     post: (...args: any[]) => mockPost(...args),
     get: (...args: any[]) => mockGet(...args),
@@ -73,6 +74,7 @@ vi.mock('@/configuration', () => ({
     serverUrl: 'https://api.example.com',
     apiServerUrl: 'https://api.example.com',
     currentCliVersion: '0.0.0-test',
+    organizationPolicy: { status: 'absent' },
   },
 }));
 
@@ -589,6 +591,7 @@ describe('ApiClient.getOrCreateSession (plaintext sessions)', () => {
     expect(error).not.toMatchObject({
       code: 'client-upgrade-required',
     });
+    expect(error).toMatchObject({ code: 'home_refused_session_request', response: { status: 400 } });
     expect(mockPost).toHaveBeenCalledOnce();
   });
 

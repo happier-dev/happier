@@ -10755,6 +10755,7 @@ const enSession = {
       lent_accounts_session_restart_required: 'Happier restarted on this computer. Stop this session and send a message to continue it. Then its runs work again.',
       context_source_unavailable: "The new session couldn’t start because the lead session’s context was unavailable.",
       database_transaction_timeout: "The server timed out while creating this session. Try starting it again.",
+      home_refused_session_request: "Your Home didn’t accept the request to create this session. Happier on your Home and on this machine may be different versions. Update both, then try again.",
       SOURCE_RUNTIME_RELOAD_REQUIRED: 'This machine needs a Happier reload before the step can start',
       agent_session_fork_unavailable: 'The native Session could not fork from this point. Choose another point or start a new Session.',
       agent_cli_update_required: 'The agent’s CLI is too old for this Session. Update the agent’s CLI and try again.',
