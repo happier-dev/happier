@@ -1018,6 +1018,7 @@ vi.mock('@/configuration', async (importOriginal) => {
             apiServerUrl: 'http://127.0.0.1:41001',
             activeServerId: 'server-test',
             happyHomeDir: '/tmp/happier-test-home',
+            settingsFile: '/tmp/happier-test-home/settings.json',
             activeServerDir: '/tmp/happier-test-home/servers/default',
             daemonStateFile: '/tmp/happier-test-home/servers/default/daemon.state.json',
         },
