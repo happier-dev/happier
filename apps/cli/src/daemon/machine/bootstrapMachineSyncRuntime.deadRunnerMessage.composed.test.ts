@@ -1,0 +1,243 @@
+import axios from 'axios';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { configuration, reloadConfiguration } from '@/configuration';
+import { readSessionMarker, writeSessionMarker } from '@/daemon/sessionRegistry';
+import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
+import { createCliRegistryHostV1 } from '@/registries/createCliRegistryHost';
+import { resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { createApiMachineTransportFixture } from '@/testkit/apiMachineTransport';
+import { createDeferred } from '@/testkit/async/deferred';
+import { createAccountEncryptionCurrentnessFixture, createSessionListResponseFixture,
+  createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import { bootstrapMachineSyncRuntime, retireMachineSyncRuntimeAttempt, type BootstrapMachineSyncRuntimeParams } from './bootstrapMachineSyncRuntime';
+
+type MachineClient = NonNullable<Awaited<ReturnType<BootstrapMachineSyncRuntimeParams['createConnectedApiMachine']>>>;
+
+/** What the Home keeps of a Session whose runner died with this computer. */
+type HomeSession = {
+  active: boolean;
+  /** When the Home saw the runner's connection end; it did not see it while the Session still looks connected. */
+  connectionEndedAt?: number;
+  messages: Array<{ localId: string; at: number; owner?: string }>;
+  /** A guest Session that left no sign-in here; the marker names no requester whose messages could be asked for. */
+  guestWithoutSignIn?: true;
+};
+
+/** The Home's HTTP and socket are the replaced boundary; the markers and the Account settings owner are real. */
+describe('a computer that finds a dead runner asks for its waiting messages', () => {
+  const machineId = 'machine';
+  const attribution = (accountId: string) => ({ serverId: configuration.activeServerId, accountId, machineId, installationId: 'installation' });
+  const token = (sub: string) => `e30.${Buffer.from(JSON.stringify({ sub })).toString('base64url')}.signature`;
+  const previousHome = process.env.HAPPIER_HOME_DIR;
+  let root: string;
+  let retire: (() => Promise<void>) | undefined;
+  let pid = 0;
+
+  beforeEach(async () => {
+    root = await mkdtemp(join(tmpdir(), 'happier-dead-runner-message-'));
+    process.env.HAPPIER_HOME_DIR = root;
+    reloadConfiguration();
+    resetActiveAccountSettingsSnapshotForTests();
+    pid = 99_990_000;
+  });
+
+  afterEach(async () => {
+    await retire?.();
+    retire = undefined;
+    vi.restoreAllMocks();
+    resetActiveAccountSettingsSnapshotForTests();
+    if (previousHome === undefined) delete process.env.HAPPIER_HOME_DIR; else process.env.HAPPIER_HOME_DIR = previousHome;
+    reloadConfiguration();
+    await rm(root, { recursive: true, force: true });
+  });
+
+  async function computer(sessions: Record<string, HomeSession>, options: Readonly<{
+    ownPolicy?: () => Promise<string>;
+    guestPolicy?: string;
+    guestSignedOut?: boolean;
+    running?: (sessionId: string) => boolean;
+    respawning?: (sessionId: string) => boolean;
+    refuseAsk?: () => boolean;
+  }> = {}) {
+    const asks: string[] = [];
+    const markers: Record<string, ReturnType<typeof legacyPidSessionTrackingKey>> = {};
+    for (const [sessionId, session] of Object.entries(sessions)) {
+      const owner = session.messages.find(message => message.owner)?.owner;
+      const trackingKey = markers[sessionId] = legacyPidSessionTrackingKey(++pid);
+      await writeSessionMarker({ trackingKey, pid, processStartTimeMs: 1, happySessionId: sessionId, startedBy: 'daemon',
+        ...(owner ? { requesterWorkAttributionV1: attribution(owner) } : {}),
+        ...(session.guestWithoutSignIn ? { scopedSessionRequester: {
+          homeServerIdentityId: 'home', attribution: attribution('guest') } } : {}) });
+    }
+    vi.spyOn(axios, 'get').mockImplementation(async url => {
+      const { pathname } = new URL(String(url));
+      if (pathname === '/v1/account/encryption/currentness') return { status: 200, data: createAccountEncryptionCurrentnessFixture({ mode: 'plain' }) };
+      if (pathname === '/v2/account/settings') return { status: 200, data: { version: 1,
+        content: { t: 'plain', v: { sessionInactiveResumePolicy: await (options.ownPolicy ?? (async () => 'online_only'))() } } } };
+      const [, sessionId, pending] = /^\/v2\/sessions\/([^/]+)(\/pending)?$/u.exec(pathname) ?? [];
+      const session = sessionId ? sessions[sessionId] : undefined;
+      if (session && pending) return { status: 200, data: { pendingVersion: 1, pending: session.messages.map(message => ({
+        localId: message.localId, status: 'queued', deliveryStatus: { status: 'queued' }, requestedAction: { v: 1, kind: 'enqueue' },
+        createdAt: message.at, updatedAt: message.at })) } };
+      if (session) return { status: 200, data: { session: { ...createSessionRecordFixture({ id: sessionId, active: session.active, encryptionMode: 'plain',
+        metadataLayoutVersion: 0, metadataVersion: 1, metadata: JSON.stringify({ machineId, path: root }),
+        ...(session.guestWithoutSignIn ? { share: { accessLevel: 'edit', canApprovePermissions: false } } : {}) }),
+        runtimeActivityState: session.connectionEndedAt === undefined ? 'idle' : 'unknown', runtimeActivityActiveCount: 0,
+        runtimeActivityObservedAt: session.connectionEndedAt ?? 1, runtimeActivityRevision: 1 } } };
+      return { status: 200, data: pathname === '/v2/sessions' ? createSessionListResponseFixture([]) : {} };
+    });
+    vi.spyOn(axios, 'post').mockImplementation(async url => ({ status: 200,
+      data: String(url).includes('/v2/follows/pending-receivers') ? { ok: true, v: 1, sessionIds: [] } : {} }));
+    vi.spyOn(axios, 'patch').mockImplementation(async (url, body, config) => {
+      const [, sessionId, localId] = /^\/v2\/sessions\/([^/]+)\/pending\/([^/]+)\/action$/u.exec(new URL(String(url)).pathname) ?? [];
+      if (!sessionId) return { status: 200, data: { success: true, metadataLayoutVersion: 1, sharedMetadata: { version: 2 }, agentState: { version: 0 } } };
+      // Only then does the Home no longer count the dead runner as running.
+      expect(sessions[sessionId]!.active).toBe(false);
+      expect(body).toEqual({ requestedAction: { v: 1, kind: 'enqueue' }, resumeWhenAvailable: true });
+      if (options.refuseAsk?.()) throw new Error('Home is unavailable');
+      const authorization = String(config?.headers?.Authorization);
+      asks.push(`${sessionId}/${localId} as ${authorization === `Bearer ${token('guest')}` ? 'guest'
+        : authorization === `Bearer ${token('owner')}` ? 'owner' : 'nobody'}`);
+      return { status: 200, data: { ok: true, didUpdate: true, requestedAction: { v: 1, kind: 'enqueue' } } };
+    });
+    let onConnect: (() => void | Promise<void>) | undefined;
+    const transport = {
+      ...createApiMachineTransportFixture(),
+      connect: (input: { onConnect?: () => void | Promise<void> }) => { onConnect = input.onConnect; },
+      setRPCHandlers: () => ({ restoreSessionAccountUsageLimitRecovery: async () => {} }),
+      registerLiveStreamRelayRoutes: () => {},
+      listPendingRequesterSessionBootstraps: async () => [], listWaitingGuestStarts: async () => [],
+      onPendingSessionActivationHint: () => () => {}, waitForStartupAgentIsolation: async () => true,
+      updateDaemonState: async () => 'published' as const, updateMachineMetadata: async () => 'published' as const,
+      requestSessionMessageReplyRecoveryForSession: async () => {},
+      emitExternalSessionTranscriptUpdate: () => {}, sendMachineTransferEnvelope: () => {},
+      sendMachineLiveStreamRelayEnvelope: () => {},
+      getPeerMediationMachineRpcHandlerManager: () => ({ invokeLocal: async () => ({ ok: true }) }),
+      enqueueDaemonTerminalExactTurnEnd: async () => {},
+      captureMachineSessionTerminal: async (sessionId: string): ReturnType<MachineClient['captureMachineSessionTerminal']> =>
+        sessions[sessionId]!.active ? { v: 1, status: 'captured', sessionId, authority: { kind: 'generation', publisherGeneration: '1' } }
+          : { v: 1, status: 'already_inactive', sessionId },
+      finalizeMachineSessionTerminal: async ({ sessionId }: { sessionId: string }): ReturnType<MachineClient['finalizeMachineSessionTerminal']> => {
+        sessions[sessionId]!.active = false;
+        return { v: 1, status: 'closed', sessionId };
+      },
+    };
+    const guest = { bootstrap: { credentials: { token: token('guest'), encryption: null }, serverHttpBaseUrl: configuration.serverUrl,
+      attribution: attribution('guest'),
+      savedSecretOperationContext: { readSnapshot: () => ({ settings: { sessionInactiveResumePolicy: options.guestPolicy ?? 'online_only' } }) } },
+      isCurrent: async () => true };
+    const runtime = await bootstrapMachineSyncRuntime({
+      cliVersion: 'test', machineId,
+      machine: { id: machineId, encryptionMode: 'plain', metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0 },
+      credentials: { token: token('owner'), encryption: null },
+      preferredHost: 'host.local', happyHomeDir: root, happyLibDir: root, filesystemAccessPolicy: { kind: 'osUser' },
+      takeoverRequested: false, isShuttingDown: () => false,
+      createConnectedApiMachine: () => transport as unknown as MachineClient,
+      attachTransferRuntimeStatePublisher: async () => {}, startAutomationWorkerForMachine: () => null,
+      startMemoryWorkerForMachine: async () => null, startVoiceInferenceWorkerForMachine: async () => null,
+      spawnSession: async () => { throw new Error('The Home decides about the start'); },
+      spawnSessionForInternalResume: async () => ({ type: 'error', errorCode: 'UNEXPECTED', errorMessage: 'not here' }),
+      stopSession: async () => ({ status: 'stopped' }),
+      isSessionAlreadyRunning: async sessionId => options.running?.(sessionId) === true,
+      isSessionRespawnPending: sessionId => options.respawning?.(sessionId) === true,
+      requesterServerId: configuration.activeServerId,
+      resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: 'home', machineId }),
+      readRequesterSessionCredentialBindings: async () => ({ status: 'ready', bindings: [] }),
+      // Requester custody boundary; its own suite covers recovery.
+      resolveRequesterSessionRuntimeContext: async (_sessionId, stamp) =>
+        stamp?.accountId === 'guest' && !options.guestSignedOut ? guest as never : null,
+      releaseRequesterSessionRuntimeContext: async () => {},
+      loadLocalSessionMetadataForHandoff: async () => null, beforeShutdown: async () => {}, requestShutdown: () => {},
+      directPeerServerLifecycle: null, directTransferRegistryHost: createCliRegistryHostV1(),
+      connectedServiceRefreshLoopHandle: null, connectedServiceQuotasLoopHandle: null, daemonServerWorkScheduler: {} as never,
+    });
+    retire = () => retireMachineSyncRuntimeAttempt(runtime);
+    return { asks, connect: async () => { await onConnect!(); },
+      keepsMarker: async (sessionId: string) => await readSessionMarker(markers[sessionId]!) !== null };
+  }
+  const message = (localId: string, at = 10, owner?: string) => ({ localId, at, ...(owner ? { owner } : {}) });
+
+  it('once, after the Home knows the Session ended, for the Session that has one', async () => {
+    const f = await computer({ waiting: { active: true, messages: [message('first'), message('second')] },
+      quiet: { active: true, messages: [] } });
+    await f.connect();
+    expect(f.asks).toEqual(['waiting/first as owner']);
+    expect(await f.keepsMarker('waiting')).toBe(false);
+    await f.connect();
+    expect(f.asks).toHaveLength(1);
+  });
+
+  it('as the guest whose Session it is, and not without that guest\'s sign-in', async () => {
+    const guestSession = () => ({ guests: { active: true, messages: [message('theirs', 10, 'guest')] } });
+    // The owner's own choice never decides for a guest.
+    const signedIn = await computer(guestSession(), { ownPolicy: async () => 'manual' });
+    await signedIn.connect();
+    expect(signedIn.asks).toEqual(['guests/theirs as guest']);
+    await retire!();
+    const signedOut = await computer(guestSession(), { guestSignedOut: true });
+    await signedOut.connect();
+    expect(signedOut.asks).toEqual([]);
+    expect(await signedOut.keepsMarker('guests')).toBe(false);
+  });
+
+  it('never as the owner of the computer for a guest Session that left no sign-in here', async () => {
+    const f = await computer({ guests: { active: true, guestWithoutSignIn: true, messages: [message('theirs')] } });
+    await f.connect();
+    expect(f.asks).toEqual([]);
+    expect(await f.keepsMarker('guests')).toBe(false);
+  });
+
+  it.each([{ who: 'the owner', owner: 'owner' }, { who: 'a guest', owner: 'guest' }])('never when $who chose Never automatically', async ({ owner }) => {
+    const f = await computer({ mine: { active: true, messages: [message('held', 10, owner)] } },
+      owner === 'guest' ? { guestPolicy: 'manual' } : { ownPolicy: async () => 'manual' });
+    await f.connect();
+    expect(f.asks).toEqual([]);
+    expect(await f.keepsMarker('mine')).toBe(false);
+  });
+
+  it('only for messages sent while the Session looked running, when the Home ended it earlier', async () => {
+    const f = await computer({
+      before: { active: false, connectionEndedAt: 20, messages: [message('sent-while-running', 10), message('sent-later', 30)] },
+      after: { active: false, connectionEndedAt: 20, messages: [message('sent-to-a-stopped-session', 30)] },
+      cleanly: { active: false, messages: [message('sent-to-an-ended-session', 30)] },
+    });
+    await f.connect();
+    expect(f.asks).toEqual(['before/sent-while-running as owner']);
+    for (const sessionId of ['before', 'after', 'cleanly']) expect(await f.keepsMarker(sessionId)).toBe(false);
+  });
+
+  it('after the settings arrive, however late', async () => {
+    const policy = createDeferred<string>();
+    const f = await computer({ waiting: { active: true, messages: [message('first')] } }, { ownPolicy: () => policy.promise });
+    const connecting = f.connect();
+    await new Promise(resolve => setTimeout(resolve, 50));
+    expect(f.asks).toEqual([]);
+    policy.resolve('online_only');
+    await connecting;
+    expect(f.asks).toEqual(['waiting/first as owner']);
+  });
+
+  it.each(['settings', 'ask'] as const)('again at the next connect when the %s failed', async failing => {
+    let failed = true;
+    const f = await computer({ waiting: { active: true, messages: [message('first')] } }, {
+      ownPolicy: async () => { if (failing === 'settings' && failed) throw new Error('Home is unavailable'); return 'online_only'; },
+      refuseAsk: () => failing === 'ask' && failed });
+    await f.connect();
+    expect(f.asks).toEqual([]);
+    expect(await f.keepsMarker('waiting')).toBe(true);
+    failed = false;
+    await f.connect();
+    expect(f.asks).toEqual(['waiting/first as owner']);
+    expect(await f.keepsMarker('waiting')).toBe(false);
+  });
+
+  it('not for a Session that runs again or is being started again', async () => {
+    const f = await computer({ runs: { active: true, messages: [message('one')] }, respawns: { active: true, messages: [message('two')] } },
+      { running: sessionId => sessionId === 'runs', respawning: sessionId => sessionId === 'respawns' });
+    await f.connect();
+    expect(f.asks).toEqual([]);
+  });
+});

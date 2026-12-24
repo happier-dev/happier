@@ -626,6 +626,100 @@ describe('startDaemon startup wiring (integration)', () => {
     }
   });
 
+  it.each([
+    { sender: 'keeps automatic resume', policy: 'online_only', guest: false, asked: ['waiting'] },
+    { sender: 'chose Never automatically', policy: 'manual', guest: false, asked: [] },
+    { sender: 'is a guest who left no sign-in here', policy: 'online_only', guest: true, asked: [] },
+  ])('starts a message that arrived while it ended a living runner after its own restart: the sender $sender', async ({ policy, guest, asked }) => {
+    const exitSpy = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
+    const originalCredentials = { ...harness.credentials };
+    Object.assign(harness.credentials, { encryption: null });
+    harness.credentials.token = `e30.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`;
+    harness.realMachineClient = true;
+    const { spawn } = await vi.importActual<typeof import('node:child_process')>('node:child_process');
+    const runner = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+    const runnerEnded = new Promise<void>(resolve => runner.once('exit', () => resolve()));
+    const asks: string[] = [];
+    let reads = 0;
+    const server = createServer((request, response) => {
+      const chunks: Buffer[] = [];
+      request.on('data', chunk => chunks.push(chunk));
+      request.on('end', () => {
+        const { pathname } = new URL(request.url ?? '/', 'http://home.test');
+        const reply = (body: unknown) => { response.setHeader('content-type', 'application/json'); response.end(JSON.stringify(body)); };
+        if (pathname === '/v2/account/settings') return reply({ version: 1, content: { t: 'plain', v: { sessionInactiveResumePolicy: policy } } });
+        if (pathname === '/v2/sessions/connected-model') {
+          reads += 1;
+          return reply({ session: { ...createSessionRecordFixture({ id: 'connected-model', encryptionMode: 'plain', metadata: JSON.stringify({ path: '/tmp' }) }),
+            ...(guest ? { share: { accessLevel: 'edit', canApprovePermissions: false } } : {}) } });
+        }
+        if (pathname === '/v2/sessions/connected-model/pending') return reply({ pendingVersion: 1, pending: [{ localId: 'waiting', status: 'queued',
+          deliveryStatus: { status: 'queued' }, requestedAction: { v: 1, kind: 'enqueue' }, createdAt: 10, updatedAt: 10 }] });
+        const asked = /^\/v2\/sessions\/connected-model\/pending\/([^/]+)\/action$/u.exec(pathname)?.[1];
+        if (request.method === 'PATCH' && asked) {
+          // A start is only possible once the old runner is gone.
+          expect(runner.exitCode ?? runner.signalCode).not.toBeNull();
+          expect(JSON.parse(Buffer.concat(chunks).toString())).toMatchObject({ resumeWhenAvailable: true });
+          asks.push(asked);
+          return reply({ ok: true, didUpdate: true, requestedAction: { v: 1, kind: 'enqueue' } });
+        }
+        response.writeHead(404);
+        response.end();
+      });
+    });
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('Expected loopback listener');
+    const { publishServerHttpRuntimeOrigin } = await import('@/api/client/serverHttpBaseUrl');
+    const release = publishServerHttpRuntimeOrigin(`http://127.0.0.1:${address.port}`, 'iroh');
+    // Modules loaded by this file's mocks outlive a module reset, so they take the address from the shared configuration.
+    const { configuration } = await import('@/configuration');
+    const originalApiServerUrl = configuration.apiServerUrl;
+    Object.assign(configuration, { apiServerUrl: `http://127.0.0.1:${address.port}` });
+    let run: Promise<void> | null = null;
+    let removeMarker = async (): Promise<void> => {};
+    try {
+      const { readProcessIdentityByPid } = await import('./processIdentity');
+      const processStartTimeMs = (await readProcessIdentityByPid(runner.pid!))?.processStartTimeMs;
+      const trackingKey = legacyPidSessionTrackingKey(runner.pid!);
+      const { removeSessionMarker, writeSessionMarker } = await import('./sessionRegistry');
+      await writeSessionMarker({ trackingKey, pid: runner.pid!, processStartTimeMs, happySessionId: 'connected-model', startedBy: 'daemon' });
+      removeMarker = () => removeSessionMarker(trackingKey);
+      reattachTrackedSessionsFromMarkersMock.mockImplementation(async ({ trackedSessionsByKey }) => {
+        trackedSessionsByKey.set(trackingKey, { trackingKey, pid: runner.pid!, startedBy: 'daemon', happySessionId: 'connected-model',
+          processStartTimeMs, reattachedFromDiskMarker: true,
+          // Its model is reached through an address of the daemon that is gone.
+          spawnOptions: { directory: '/tmp', modelSelection: { v: 2, ref: { source: 'connected_account' } } as never },
+          ...(guest ? { scopedSessionRequester: { homeServerIdentityId: 'home', attribution: { serverId: 'default', accountId: 'guest',
+            machineId: 'machine-1', installationId: 'installation' } } } : {}) });
+        return { inventoryReliable: true, orphanedDeadDaemonSessions: [], recoveredLiveSessionIds: ['connected-model'], connectedServiceRestartIntents: [] };
+      });
+      const { startDaemon } = await import('./startDaemon');
+      run = startDaemon();
+      await runnerEnded;
+      if (asked.length > 0) await vi.waitFor(() => expect(asks).toEqual(asked), { timeout: 60_000 });
+      else {
+        // The ask follows the finished stop at once.
+        const { logger } = await import('@/ui/logger');
+        await vi.waitFor(() => expect(vi.mocked(logger.infoFile).mock.calls.map(([message]) => message))
+          .toContain('[DAEMON STOP] Physical stop owner completed'), { timeout: 60_000 });
+        await new Promise(resolve => setTimeout(resolve, 2_000));
+        expect(reads).toBeGreaterThan(0);
+        expect(asks).toEqual([]);
+      }
+    } finally {
+      harness.requestShutdown('happier-cli');
+      await run?.catch(() => {});
+      runner.kill('SIGKILL');
+      await removeMarker();
+      Object.assign(harness.credentials, originalCredentials);
+      exitSpy.mockRestore();
+      release();
+      Object.assign(configuration, { apiServerUrl: originalApiServerUrl });
+      await new Promise<void>(resolve => { server.closeAllConnections(); server.close(() => resolve()); });
+    }
+  }, 180_000);
+
   it('enables daemon session runner respawn by default (runner death is non-fatal, adopt-first)', async () => {
     const exitSpy = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
     const refreshEnvOriginal = process.env.HAPPIER_CONNECTED_SERVICES_REFRESH_ENABLED;

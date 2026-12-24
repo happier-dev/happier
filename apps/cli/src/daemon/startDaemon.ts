@@ -86,7 +86,7 @@ import { readCurrentSessionEligibility } from './guard/sessionEligibility';
 import { browserClose } from './guard/actuators/browserClose';
 import { serviceStop } from './guard/actuators/serviceStop';
 import { sessionStop as stopGuardSession } from './guard/actuators/sessionStop';
-import { createGuardSessionRunnerStop } from './guard/actuators/sessionRunnerStop';
+import { createComputerSessionStop, createGuardSessionRunnerStop } from './guard/actuators/sessionRunnerStop';
 import { applySessionMemoryCeilingOverrideToMetadata, readSessionMemoryCeilingOverride } from '@happier-dev/protocol/machines/guard/sessionGuardStateV1';
 import { updateSessionMetadataForTarget } from '@/session/services/updateSessionMetadataForTarget';
 import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
@@ -143,6 +143,7 @@ import { createMachineSessionProjectReclassification, subscribeMachineSessionPro
 import { subscribeActiveProjectAccountRowsSnapshot } from '@/workspaces/projectAccountRows';
 import { getServerProfile, resolveServerProfileHomeIdentityId } from '@/server/serverProfiles';
 import { reconcileAgentRuntimeRestartDisposition } from './sessions/reconcileAgentRuntimeRestartDisposition';
+import { findTrackedSessionByHappySessionId } from './sessionEncryption/requesterSessionAccountContextCustody';
 import { createDaemonSessionHandoffMetadataBridge } from './sessions/createDaemonSessionHandoffMetadataBridge';
 import { startDaemonHeartbeatLoop } from './lifecycle/heartbeat';
 
@@ -3402,9 +3403,10 @@ export async function startDaemon(
           () => homeTransportCancellation.signal.aborted);
       },
     });
-    const stopGuardSessionRunner = createGuardSessionRunnerStop({
-      stopSession: (id, options) => stopSession(id, options), withAccess: withGuardAccess,
-    });
+    const computerStop: Parameters<typeof createComputerSessionStop>[0] = { stopSession: (id, options) => stopSession(id, options),
+      withAccess: withGuardAccess, ownSettingsRead: accountCatalogWarmup.settingsReady };
+    const stopGuardSessionRunner = createGuardSessionRunnerStop(computerStop);
+    const stopRestartedSession = createComputerSessionStop(computerStop);
     const readGuardEligibility = async (tracked: TrackedSession, signal?: AbortSignal) =>
       withGuardAccess(tracked, access => readCurrentSessionEligibility({ access }), signal);
     const guardFacts = createReadGuardFacts({ ...guardSources,
@@ -5235,7 +5237,10 @@ export async function startDaemon(
               const restartRetirementResults =
                 await reconcileAgentRuntimeRestartDisposition({
                   trackedSessions: trackedSessionsByKey.values(),
-                  retireSession: stopSession,
+                  retireSession: async sessionId => {
+                    const tracked = findTrackedSessionByHappySessionId(trackedSessionsByKey.values(), sessionId);
+                    return tracked ? await stopRestartedSession(sessionId, tracked) : { status: 'not_found' };
+                  },
                   isShuttingDown: admissionDrain.isPublicationQuiescing,
                 });
               for (const { sessionId, result } of restartRetirementResults) {

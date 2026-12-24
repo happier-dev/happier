@@ -88,6 +88,7 @@ import { publishOrphanedStartupSessionEnds } from '@/daemon/sessions/publishOrph
 import { readOrphanedDeadPlainRunnerMarkers, type OrphanedDeadDaemonSession } from '@/daemon/sessions/reattachFromMarkers';
 import { reconcileDaemonSessionStarting } from '../spawn/daemonSessionStarting';
 import { retireOrphanedTerminalControlServiceability } from '@/daemon/sessions/retireOrphanedTerminalControlServiceability';
+import { requestDeadRunnerMessageStart } from '@/daemon/sessions/requestDeadRunnerMessageStart';
 import { captureServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { AutomationWorkerHandle } from '../automation/automationWorker';
 import type { MemoryWorkerHandle } from '../memory/memoryWorker';
@@ -2662,6 +2663,9 @@ export async function bootstrapMachineSyncRuntime(
     let hasPendingMachineConnectionPublications = false;
     let machineConnectionPublicationsInFlight: Promise<void> | null = null;
     let pendingOrphanedSessions = params.orphanedDeadDaemonSessions ?? [];
+    let ownSettingsRead: Promise<unknown> = Promise.resolve();
+    // A repeated ask finds a Session this daemon ended already inactive at Home.
+    const sessionsEndedHere = new Set<string>();
     const publishMachineConnectionState = async (): Promise<void> => {
       // Registration retains incumbent state. Publish this daemon's lazy
       // transfer declaration only once the Machine transport is connected.
@@ -2704,6 +2708,14 @@ export async function bootstrapMachineSyncRuntime(
               await retireOrphanedTerminalControlServiceability({ marker, credentials: params.credentials!,
                 resolveRequesterSessionRuntimeContext: params.resolveRequesterSessionRuntimeContext,
                 releaseRequesterSessionRuntimeContext: params.releaseRequesterSessionRuntimeContext });
+            },
+            onSessionEnded: async (marker: OrphanedDeadDaemonSession, end: 'closed' | 'already_inactive') => {
+              if (end === 'closed') sessionsEndedHere.add(marker.sessionId);
+              await requestDeadRunnerMessageStart({ marker, endedHere: sessionsEndedHere.has(marker.sessionId),
+                credentials: params.credentials!, serverHttpBaseUrl: resolveServerHttpBaseUrl(), ownSettingsRead,
+                resolveRequesterSessionRuntimeContext: params.resolveRequesterSessionRuntimeContext,
+                releaseRequesterSessionRuntimeContext: params.releaseRequesterSessionRuntimeContext });
+              sessionsEndedHere.delete(marker.sessionId);
             } } : {}),
           });
           // The next edge reads these from disk again: a respawn may have taken over their turn by then.
@@ -2737,7 +2749,8 @@ export async function bootstrapMachineSyncRuntime(
         // A reconnect supersedes any Settings refresh backoff from the outage.
         resetAccountSettingsRefreshBackoff();
         if (params.credentials) {
-          await warmActiveAccountSettingsSnapshotBestEffort({ credentials: params.credentials, logger, notificationChannels: 'background' });
+          ownSettingsRead = warmActiveAccountSettingsSnapshotBestEffort({ credentials: params.credentials, logger, notificationChannels: 'background' });
+          await ownSettingsRead;
         }
         if (!params.isShuttingDown()) await providerAccountSettingsController?.refresh();
       } catch (error) {

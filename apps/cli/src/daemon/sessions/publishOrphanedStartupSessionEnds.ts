@@ -31,6 +31,8 @@ export async function publishOrphanedStartupSessionEnds(params: Readonly<{
   /** That respawn adopts the dead runner's Agent and completes its turn. */
   isSessionAgentKept?: (sessionId: string) => boolean;
   retireTerminalControlServiceability?: (marker: OrphanedDeadDaemonSession) => Promise<void>;
+  /** Home confirmed the end and no runner follows. A throw keeps the marker, so the next connect repeats it. */
+  onSessionEnded?: (marker: OrphanedDeadDaemonSession, end: 'closed' | 'already_inactive') => Promise<void>;
   isShuttingDown?: () => boolean;
   now?: () => number;
   removeSessionMarkerFn?: typeof removeSessionMarker;
@@ -136,6 +138,7 @@ export async function publishOrphanedStartupSessionEnds(params: Readonly<{
       if (!await stageEvidence(evidence)) return;
       if (captured.status === 'already_inactive') {
         if (!await retireEvidence(evidence)) return;
+        await params.onSessionEnded?.(evidence[0]!, 'already_inactive');
         if (await removeEvidence(evidence)) evidence.forEach(marker => settledMarkers.add(marker));
         return;
       }
@@ -164,6 +167,8 @@ export async function publishOrphanedStartupSessionEnds(params: Readonly<{
       }
       if (isShuttingDown()) return;
       if (!await retireEvidence(evidence)) return;
+      // A superseded end belongs to a new runner, which takes the messages itself.
+      if (finalized.status !== 'superseded') await params.onSessionEnded?.(evidence[0]!, 'closed');
       if (await removeEvidence(evidence)) evidence.forEach(marker => settledMarkers.add(marker));
     } catch (error) {
       logger.debug('[DAEMON] Startup orphan settlement failed; retaining marker evidence', {

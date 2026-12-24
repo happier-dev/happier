@@ -1104,6 +1104,8 @@ export type PendingQueueV2DeliveryStatusEntry = Readonly<{
     deliveryStatus: PendingDeliveryStatusV1;
     /** Exact persisted intent; only a declared recovery action can resume a Run. */
     requestedAction?: PendingRequestedActionV1;
+    /** When Home accepted the message, on Home's clock. */
+    createdAt?: number;
 }>;
 
 type ResolvePendingQueueAuthorizationHeaders = (request: Readonly<{
@@ -1181,7 +1183,8 @@ export async function listPendingQueueV2DeliveryStatusesFromServer(params: {
         const deliveryStatus = readPendingDeliveryStatusFromRecord(record);
         const requestedAction = PendingRequestedActionV1Schema.safeParse(record.requestedAction);
         entries.push({ localId, status: deliveryStatus.status, deliveryStatus,
-            ...(requestedAction.success ? { requestedAction: requestedAction.data } : {}) });
+            ...(requestedAction.success ? { requestedAction: requestedAction.data } : {}),
+            ...(typeof record.createdAt === 'number' ? { createdAt: record.createdAt } : {}) });
     }
     return entries;
 }
