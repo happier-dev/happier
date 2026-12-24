@@ -121,7 +121,8 @@ it('settles cold Sentry Watch Source options with zero and one Account source', 
             const resolveSource = () => executor.execute('action.options.resolve', {
                 actionId,
                 fieldPath: 'sourceInstanceId', draftInput: {},
-            }, { surface: 'ui' });
+            // Account data opens only for a named requester, also through the option Resource.
+            }, { surface: 'ui', runtimeAccountId: accountId });
             const empty = await resolveSource();
             expect(empty.ok ? undefined : empty.errorCode).toBeUndefined();
             expect(empty).toMatchObject({ ok: true, result: { options: [] } });

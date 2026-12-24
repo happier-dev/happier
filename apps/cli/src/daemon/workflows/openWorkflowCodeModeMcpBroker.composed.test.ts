@@ -7,7 +7,7 @@ import { setImmediate } from 'node:timers/promises';
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { CallToolRequestSchema, ErrorCode, McpError } from '@modelcontextprotocol/sdk/types.js';
+import { ErrorCode, McpError } from '@modelcontextprotocol/sdk/types.js';
 import {
   accountSettingsParse,
   createActionExecutor,
@@ -34,7 +34,6 @@ import { createSnapshotActionSettingsProvider } from '@/settings/actionsSettings
 import { runWorkflowCodeStep } from '@/codeMode/runWorkflowCodeStep';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { getSharedBlockingApprovalCoordinator } from '@happier-dev/protocol/actions/blockingApprovalCoordinator';
-import { SessionToolsCallOutputV1Schema } from '@happier-dev/protocol/actions/specs/sessionTools';
 import { SESSION_TOOLS_CALL_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { resolveCustomHappierToolsContext } from '@/agent/tools/happierTools/customMcp/resolveCustomHappierToolsContext';
 import { createSessionCustomMcpClientPool } from '@/agent/tools/happierTools/customMcp/sessionCustomMcpClientPool';
@@ -271,7 +270,7 @@ describe('openWorkflowCodeModeMcpBroker production Ask & live policy (W1)', () =
     const remote = await startTestMcpHttpServer(undefined, undefined, undefined, server => {
       // A genuine remote JSON-RPC error rejects tools/call; a tool isError result
       // would be a successful Action carrying an unsuccessful tool result.
-      server.server.setRequestHandler(CallToolRequestSchema, async () => {
+      server.server.setRequestHandler('tools/call', async () => {
         if (failToolRequests) throw new McpError(ErrorCode.InternalError, 'fixture-tool-endpoint-refused');
         toolCalls += 1;
         statesAtEffect.push(approvalStates.at(-1));
@@ -503,13 +502,10 @@ describe('openWorkflowCodeModeMcpBroker production Ask & live policy (W1)', () =
       v: 2,
       actionId: SESSION_TOOLS_CALL_ACTION_ID_V1,
       status: 'executed',
-      execution: { ok: true, result: { ok: true, result: { structuredContent: { echoed: 'call-1' } } } },
+      // Code gets the full reply; the stored Ask keeps only that it ran.
+      execution: { ok: true, result: { redacted: true } },
     });
-    const recorded = readApproval(approvalIds[0]).execution;
-    if (!approvedOutcome.ok || !recorded?.ok) throw new Error('Expected recorded Code output');
-    const recordedOutput = SessionToolsCallOutputV1Schema.parse(recorded.result);
-    if (!recordedOutput.ok) throw new Error('Expected successful recorded tool result');
-    expect(approvedOutcome.output).toEqual(recordedOutput.result);
+    expect(JSON.stringify(readApproval(approvalIds[0]).execution)).not.toContain('echoed');
     expect(approvalStates).toEqual(['waiting_for_approval', 'running']);
     expect(statesAtEffect, 'Approved tool must run after the running projection').toEqual(['running']);
     const approvedDecision = await decisionResults[0];
