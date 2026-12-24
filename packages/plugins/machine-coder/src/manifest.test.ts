@@ -55,7 +55,7 @@ describe('Coder public authoring entry and portable authentication', () => {
     const mode = PLUGIN.manifest.contributes.connectedAccountDescriptors?.find(entry => entry.id === ACCOUNT_SERVICE.localId)
       ?.authentication.modes.find(entry => entry.id === 'first-admin');
     expect(mode).toMatchObject({ machineSetup: {
-      recipe: { pluginId: 'happier.machine.recipes', recipeId: 'coder', revision: '1' },
+      recipe: { pluginId: 'happier.machine.recipes', recipeId: 'coder', revision: '2' },
       inputPrefill: [{ path: 'accessUrl', source: { kind: 'privateNetworkHttps', provider: { kind: 'builtin', id: 'tailscale' } } }],
       afterApply: { modeId: 'first-admin', configurationFromInputs: { endpoint: 'accessUrl' } },
     } });

@@ -107,7 +107,7 @@ export const PLUGIN = definePlugin({
         id: 'first-admin', title: { key: 'plugins.machineCoder.text.createTheFirstAdministrator', fallback: 'Create the first administrator' }, kind: 'manual', browserReachability: 'unreachable',
         outcomeReconciliation: 'none', credentialOrigin: 'authentication',
         machineSetup: { title: { key: 'plugins.machineCoder.text.installCoderOnAMachine', fallback: 'Install Coder on a Machine' },
-          recipe: { pluginId: 'happier.machine.recipes', recipeId: 'coder', revision: '1' },
+          recipe: { pluginId: 'happier.machine.recipes', recipeId: 'coder', revision: '2' },
           inputPrefill: [{ path: 'accessUrl', source: { kind: 'privateNetworkHttps', provider: { kind: 'builtin', id: 'tailscale' } } }],
           afterApply: { modeId: 'first-admin', configurationFromInputs: { endpoint: 'accessUrl' } } },
         setup: { url: 'https://coder.com/docs/install', checklist: [{ key: 'plugins.machineCoder.text.useThisAfterInstallingCoderOnYour', fallback: 'Use this after installing Coder on your Machine. Happier creates the first administrator, signs in, and keeps only the returned session token in Connected services. Your password stays with Coder.' }] },

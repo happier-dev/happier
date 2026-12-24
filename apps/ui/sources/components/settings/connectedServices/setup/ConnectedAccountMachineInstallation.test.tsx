@@ -1,12 +1,11 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ExternalActionRequestEnvelopeV1Schema, ExternalActionResponseEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { ActionOperationSnapshotV1Schema, type ActionOperationGetV1Response } from '@happier-dev/protocol/actions/operations/v1';
-import type { PluginConnectedAccountMachineSetupV1 } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
 import { MachineSetupApplyInputV1Schema, MachineSetupPlanInputV1Schema, MachineSetupPlanResultV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { PluginPortableReleaseManifestV1Schema } from '@happier-dev/protocol/plugins/availability';
 import { MachineRecipeV1Schema } from '@happier-dev/protocol/machines/setup/machineRecipeV1';
 
 import { AppShellPluginUiProjectionValueProvider } from '@/components/appShell/plugins/AppShellPluginUiProjection';
@@ -25,6 +24,8 @@ import { actionOperationStore } from '@/sync/domains/actionOperations/actionOper
 import { EMPTY_PLUGIN_UI_PROJECTION } from '@/sync/domains/plugins/ui/projection';
 import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import { PLUGIN_MANIFEST as CODER_MANIFEST } from '../../../../../../../packages/plugins/machine-coder/src/manifest';
+import { createActionExecutorWithEmptyAutomationPort } from '../../../../../../../packages/protocol/src/actions/executor/actionAutomationAdmission.testkit';
 import { coder } from '../../../../../../../packages/plugins/machine-recipes/src/coder';
 
 // test-policy-boundary: Metro's lazy module loader is substituted; the actual Action executor stays real.
@@ -64,11 +65,10 @@ installHomeGovernanceBoundaries(homes);
 const { resetScopedHomeActionExecutorsForTests } = await import('@/sync/ops/actions/scopedHomeActionExecutor');
 await loadSyncSingletonForTests();
 
-const declaration = {
-    title: 'Install Coder on a Machine',
-    recipe: { pluginId: 'happier.machine.recipes', recipeId: 'coder', revision: '1' },
-    afterApply: { modeId: 'first-admin', configurationFromInputs: { endpoint: 'accessUrl' } },
-} satisfies PluginConnectedAccountMachineSetupV1;
+// The service's own declaration and the recipe it names: a recipe that moves on without it leaves nothing to install.
+const declaration = PluginPortableReleaseManifestV1Schema.parse(CODER_MANIFEST).contributes.connectedAccountDescriptors
+    .flatMap(service => service.authentication.modes)
+    .flatMap(mode => mode.kind === 'manual' && mode.machineSetup ? [mode.machineSetup] : [])[0]!;
 const recipe = {
     id: `${declaration.recipe.pluginId}/${declaration.recipe.recipeId}`,
     pluginId: declaration.recipe.pluginId,
@@ -151,7 +151,7 @@ it.each(['succeeded', 'failed', 'cancelled'] as const)(
                 requestId: envelope.requestId, execution: { ok: true, result } }) };
         } });
         const applied: unknown[] = [];
-        const receiver = createActionExecutor(createActionExecutorBoundaryFixture({
+        const receiver = createActionExecutorWithEmptyAutomationPort(createActionExecutorBoundaryFixture({
             // Only the installed host's native setup port is substituted; both Action executors run.
             machineSetupApply: async ({ input }) => {
                 applied.push(input);
