@@ -551,7 +551,7 @@ describe('createActionExecutor (review.start)', () => {
     }, { surface: 'ui' });
     expect(result, JSON.stringify(result)).toMatchObject(composed ? { ok: false, errorCode: 'content_unavailable' } : { ok: true });
     const round = ReviewRoundBindingV1Schema.parse(binding);
-    const expectedTitle = 'Fix reconciliation after reconnect · example/repository #42';
+    const expectedTitle = '#42 Fix reconciliation after reconnect · example/repository';
     expect((await records.read(round.reviewId))?.title).toBe(expectedTitle);
     if (composed) expect(workflowTitle).toBe(expectedTitle);
   });
