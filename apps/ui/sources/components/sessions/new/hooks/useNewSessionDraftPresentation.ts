@@ -83,7 +83,7 @@ export function useNewSessionDraftDockPresentation(
     scope: ServerAccountScope | null,
     draftId: string | null,
     includeText = false,
-): Readonly<{ hasText: boolean; text?: string } & NewSessionDraftIdentity> {
+): Readonly<{ hasText: boolean; text?: string; /** A start left its computer in this draft. */ holdsComputer: boolean } & NewSessionDraftIdentity> {
     const subscribe = React.useCallback((listener: () => void) => (
         scope && draftId ? subscribeSessionDraft(scope, { kind: 'newSession', draftId }, listener) : () => undefined
     ), [draftId, scope]);
@@ -92,6 +92,7 @@ export function useNewSessionDraftDockPresentation(
         return {
             hasText: typeof text === 'string' && text.trim().length > 0,
             ...(includeText ? { text: typeof text === 'string' ? text : '' } : {}),
+            holdsComputer: Boolean(snapshot?.localSupplement.newSessionLocalState?.managedMachineAcquisition),
             ...readNewSessionDraftIdentity(snapshot?.document),
         };
     });

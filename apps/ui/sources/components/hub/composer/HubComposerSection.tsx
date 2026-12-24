@@ -38,7 +38,8 @@ import { HubComposerSuggestions, type HomeComposerSuggestionFill } from './sugge
  * continues in the other. Typing and Enter start the session here; the app then opens it, and the
  * next time Home is shown it holds a fresh draft.
  *
- * The folded draft summary stays in the same seat until the person opens the editor or fills a suggestion.
+ * The folded draft summary stays in the same seat until the person opens the editor or fills a suggestion. A draft
+ * that still holds a computer opens by itself: its card says whether that start failed and what may cost money.
  */
 /**
  * How the suggestions stand: `tiles` on the plain page; under Home's atmosphere they step back to links or
@@ -150,11 +151,12 @@ function HubComposerHeld(props: HubComposerSectionProps & Readonly<{ height: num
     )} />;
 }
 
-function HubComposerClosed(props: Readonly<{ draftId: string | null; onOpen: () => void; onBlur: () => void }>) {
+function HubComposerClosed(props: Readonly<{ draftId: string | null; onOpen: () => void; onBlur: () => void; showEditor: () => void }>) {
     const { theme } = useUnistyles();
     const lifetime = useActiveServerAccountScopeLifetime();
-    const { draftId, onOpen } = props;
-    const { hasText, isBot, name, text } = useNewSessionDraftDockPresentation(lifetime?.scope ?? null, draftId, true);
+    const { draftId, onOpen, showEditor } = props;
+    const { hasText, isBot, name, text, holdsComputer } = useNewSessionDraftDockPresentation(lifetime?.scope ?? null, draftId, true);
+    React.useEffect(() => { if (holdsComputer) showEditor(); }, [holdsComputer, showEditor]);
     const label = name ?? (isBot ? t('bots.new') : t('session.inputPlaceholder'));
     const draftBadge = hasText ? t('sessionDrafts.badge') : null;
     const input = React.useRef<NativeTextInput>(null);
@@ -197,12 +199,15 @@ function HubComposerSectionContent(props: HubComposerSectionProps & Readonly<{
     const draftId = typeof host.params.draftId === 'string' ? host.params.draftId : null;
     const setHostParams = host.setParams;
     const focusedDraft = React.useRef<string | null>(null);
-    const open = React.useCallback(() => {
-        focusedDraft.current = draftId;
-        // The editor is heavy: focus taken as Home arrives waits for the move, and this field keeps the typing meanwhile.
+    const showEditor = React.useCallback(() => {
+        // The editor is heavy: asked for as Home arrives, it waits for the move, and the closed field keeps the typing meanwhile.
         if (readHomeArrival().phase === 'none') React.startTransition(markDemanded);
         else void whenHomeArrivalEnds().then(() => React.startTransition(markDemanded));
-    }, [draftId, markDemanded]);
+    }, [markDemanded]);
+    const open = React.useCallback(() => {
+        focusedDraft.current = draftId;
+        showEditor();
+    }, [draftId, showEditor]);
     const blur = React.useCallback(() => { focusedDraft.current = null; }, []);
     const [presented, setPresented] = React.useState<Readonly<{ draftId: string; focus: boolean }> | null>(null);
     const onDraftPresented = React.useCallback((id: string) => {
@@ -238,7 +243,7 @@ function HubComposerSectionContent(props: HubComposerSectionProps & Readonly<{
         >
             <HomeJoiningMachinePlacement pending={props.machineArrival} showControls={markDemanded}>
                 <NewSessionEmbeddedHostProvider host={host}>
-                    {!editorPresented ? <HubComposerClosed key={draftId} draftId={draftId} onOpen={open} onBlur={blur} /> : null}
+                    {!editorPresented ? <HubComposerClosed key={draftId} draftId={draftId} onOpen={open} onBlur={blur} showEditor={showEditor} /> : null}
                     {host.demanded ? (
                         <View style={editorPresented ? undefined : styles.pendingEditor}
                             pointerEvents={editorPresented ? 'auto' : 'none'}

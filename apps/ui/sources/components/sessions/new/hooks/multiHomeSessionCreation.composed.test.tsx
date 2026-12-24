@@ -1997,6 +1997,43 @@ describe('multi-Home Session creation composition', () => {
         } finally { await screen.unmount(); }
     });
 
+    it('shows on Home at once the computer an unfinished start left in its draft', async () => {
+        const coreHttp = await createDraftSurfaceCoreHttpBoundary();
+        sessionHttpBoundary = async url => coreHttp(new URL(url).pathname);
+        ({ homeA, homeAScopeId, homeAToken } = await arrangeFocusedHomeA('home-unfinished-start', { applyConnectionManager: true }));
+        const { storage } = await import('@/sync/domains/state/storage');
+        await storage.getState().activateSettingsScope({ serverId: homeAScopeId, accountId: 'account-a' });
+        storage.getState().applySettingsLocal({ newSessionDraftEntryMode: 'resumePrevious' });
+        const scope = { serverId: homeAScopeId, accountId: 'account-a' };
+        const draftId = '00000000-0000-4000-8000-000000000942';
+        const { writeNewSessionDraft, writeSessionDraftLocalSupplement } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
+        const selection = { kind: 'preset' as const, homeId: homeA.serverIdentityId!, id: 'preset-a', revision: 1 };
+        writeNewSessionDraft({ scope, draftId, materializationIntent: 'userEdit', patch: { text: 'Fix the build' } });
+        writeSessionDraftLocalSupplement({ scope, address: { kind: 'newSession', draftId }, patch: { newSessionLocalState: {
+            targetServerId: homeAScopeId, managedMachineAcquisition: { requestId: 'earlier-send', selection, managedId: 'half-installed' },
+            managedMachineSelection: { selection, archiveEffect: 'keep', receipt: {
+                launch: { provider: { pluginId: 'custom.compute', localId: 'native' }, schemaVersion: 1, name: 'Box', choices: {} },
+                controller: { machineId: 'controller', installationId: 'installation' }, optionStatus: 'current', prerequisites: [],
+                billing: { location: 'local', stoppedBilling: 'not-billed' }, retentionCapabilities: { supportedIntents: ['start', 'stop', 'delete'] },
+                retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false } },
+        } } });
+        rememberOrdinaryNewSessionDraftId(scope, draftId);
+        const { HubComposerSection } = await import('@/components/hub/composer/HubComposerSection');
+        const { DestinationInstanceContext } = await import('@/components/appShell/workspace/destinationInstanceContext');
+        const { AgentInput } = await import('@/components/sessions/agentInput');
+        const navigation = { push: routeBoundary.push, replace: routeBoundary.replace, back: () => {} };
+        const screen = await renderScreen(<InjectedAuthProvider credentials={{ token: homeAToken }}>
+            <DestinationInstanceContext.Provider value={{ tabId: 'home', ref: { kind: 'home', params: {} }, pathname: '/', focused: true, isFocused: () => true, visible: true, navigation }}>
+                <HubComposerSection suggestions="none" />
+            </DestinationInstanceContext.Provider>
+        </InjectedAuthProvider>);
+        try {
+            // Nobody touched the composer.
+            await vi.waitFor(() => expect(screen.findByTestId('hub-composer.open')).toBeNull());
+            expect(composerText(screen.root.findByType(AgentInput))).toBe('Fix the build');
+        } finally { await screen.unmount(); }
+    });
+
     it('keeps the Home composer mounted while a page covers its screen and back again', async () => {
         const coreHttp = await createDraftSurfaceCoreHttpBoundary();
         sessionHttpBoundary = async url => coreHttp(new URL(url).pathname);

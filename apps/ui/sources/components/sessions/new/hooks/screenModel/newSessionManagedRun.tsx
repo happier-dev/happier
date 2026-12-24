@@ -123,9 +123,9 @@ export function presentNewSessionManagedRun(
             name: machineName,
             home: managedCreationHomeName(selection.selection.homeId),
           }),
-          mayBill(retained.machine, receipt)
-            ? t('managedMachines.creation.interruptedMayBill')
-            : t('managedMachines.creation.interruptedWaiting'),
+          ...(mayBill(retained.machine, receipt)
+            ? [t('managedMachines.creation.interruptedMayBill')]
+            : [t('managedMachines.creation.stoppedCause'), t('managedMachines.creation.interruptedWaiting')]),
         ].join(' '),
       },
       ...retryOf(draft.retryInstallation ?? draft.retryCreation),
@@ -166,12 +166,11 @@ export function presentNewSessionManagedRun(
     // The owner's diagnostic, or the code alone: said once, under Technical details.
     const details = (progress.kind === 'failed' ? progress.diagnosticDetail : undefined) ?? run.failure.details;
     const made = draft.retainedMachine?.machine;
-    const stillBills =
-      progress.kind === 'failed' && !progress.stateUnread && made?.allocation === 'bound' &&
-      made.resource && mayBill(made, receipt);
-    const cause = stillBills
-      ? [...(progress.stoppedByPerson ? [] : [run.failure.cause]), t('managedMachines.creation.interruptedMayBill')].join(' ')
-      : run.failure.cause;
+    // What a failed start left behind: a stop already says it, so only its cost is new there.
+    const left = progress.kind !== 'failed' || progress.stateUnread || made?.allocation !== 'bound' ? null
+      : mayBill(made, receipt) ? t('managedMachines.creation.interruptedMayBill') : t('managedMachines.creation.stoppedCause');
+    const stoppedByPerson = progress.kind === 'failed' && progress.stoppedByPerson === true;
+    const cause = left ? [...(stoppedByPerson ? [] : [run.failure.cause]), left].join(' ') : run.failure.cause;
     return {
       kind: 'run',
       title: run.title,

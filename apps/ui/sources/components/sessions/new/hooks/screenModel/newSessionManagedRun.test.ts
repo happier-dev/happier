@@ -238,6 +238,18 @@ describe('a one-off creation above the composer (owner ruling 2026-12-05)', () =
     expect(stepStates(unread)?.some(([, state]) => state === 'failed' || state === 'running')).toBe(false);
   });
 
+  it.each([
+    { left: 'a failed start', progress: { kind: 'failed', code: 'spawn_failed', managedId: row.id } },
+    { left: 'a closed app', progress: { kind: 'idle' } },
+  ] as const)('says that a computer of your own still exists after $left, without a word on cost', ({ progress }) => {
+    const base = selectionFor(CONTROLLER);
+    const selection = { ...base, receipt: { ...accountReceipt, controller: CONTROLLER, billing: { location: 'local' as const, stoppedBilling: 'not-billed' as const } } };
+    const run = presentNewSessionManagedRun({ ...draft({ progress }), selection, retainedMachine: { machine: row } });
+    const cause = run?.kind === 'run' ? run.failure?.cause : undefined;
+    expect(cause).toContain(t('managedMachines.creation.stoppedCause'));
+    expect(cause).not.toContain(t('managedMachines.creation.interruptedMayBill'));
+  });
+
   it('offers Continue without setup only when an optional setup stage failed on a usable machine', () => {
     const continueWithoutSetup = vi.fn();
     const retrySetup = vi.fn();
