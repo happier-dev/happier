@@ -1523,7 +1523,7 @@ it('repairs an HTTP-refused Review relationship from the mounted Task draft with
     const { resolveBoundPluginSurfaceContext } = await import('../../../../../ui/sources/components/plugins/surfaces/boundPluginSurfaceController');
     const { createPluginSurfaceHostApi } = await import('../../../../../ui/sources/components/plugins/surfaces/createPluginSurfaceHostApi');
     const { createCanonicalPluginReactNativeHostApiAdapter } = await import('../../../../../ui/sources/components/plugins/reactNative/hostApi');
-    const { createPluginUiPrivatePresentationHost } = await import('../../../../../ui/sources/components/plugins/surfaces/pluginUiPrivatePresentationHost');
+    const { createMountedPluginUiPresentationHost } = await import('../../../../../ui/sources/components/plugins/surfaces/mountedPluginUiPresentationHost');
     const { createPluginSurfaceContextFixture } = await import('../../../../../ui/sources/dev/testkit/fixtures/pluginSurfaceContextFixture');
     const { act } = await import('react-test-renderer');
     const account = await db.account.create({ data: { encryptionMode: 'plain' } });
@@ -1700,7 +1700,7 @@ it('repairs an HTTP-refused Review relationship from the mounted Task draft with
                 const created: import('@happier-dev/triage-protocol/v1').TriageEntryRefV1[] = [];
                 const screen = await fixture.render(React.createElement(PluginUiProvider, { hostApi: native.api, mountedPluginId: PLUGIN_MANIFEST.id, context: { ...surface, targetedContributions: targeted },
                     ephemeralSharedScope: createTriageEphemeralSharedScopeFixture(),
-                    presentationHost: createPluginUiPrivatePresentationHost(undefined, { actionControls: controls }) },
+                    presentationHost: createMountedPluginUiPresentationHost(undefined, { actionControls: controls }) },
                     React.createElement(TriageCreateTaskFields, { sources: [{ configured, sourceInstanceId: configured.instance.sourceInstanceId, displayLabel: 'Happier tasks' }],
                         sourcesLoaded: true, sourcesUnavailableReason: null, draft: { title: 'Repair selected findings', originReview },
                         onApplied: async () => undefined, onClose() {}, onCreated: value => { created.push(value.entryRef); } })));

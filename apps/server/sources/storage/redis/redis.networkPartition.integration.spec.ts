@@ -53,8 +53,9 @@ describe("Redis client silent network partition recovery", () => {
         const socketClosed = new Promise<void>((resolve) => {
             redis.once("close", resolve);
         });
+        const { blockTimeInMs } = readRedisStreamsAdapterOptionsFromEnv({});
         const blockingRead = redis
-            .xread("BLOCK", readRedisStreamsAdapterOptionsFromEnv({}).blockTimeInMs, "STREAMS", "socket.io-partition-test", "$")
+            .xread("BLOCK", blockTimeInMs, "STREAMS", "socket.io-partition-test", "$")
             .catch(() => null);
         await proxy.waitForForwardedCommand("xread");
         proxy.partition();
@@ -66,9 +67,10 @@ describe("Redis client silent network partition recovery", () => {
         )).resolves.toBeUndefined();
         proxy.heal();
 
+        // The new connection first repeats the interrupted read, so the command waits for its whole block time.
         await expect(withTimeout(
             redis.ping(),
-            5_000,
+            blockTimeInMs + 5_000,
             "Redis adapter command did not recover after network heal",
         )).resolves.toBe("PONG");
         await Promise.allSettled([blockingRead]);

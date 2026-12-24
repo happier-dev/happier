@@ -93,8 +93,10 @@ describe("runtime metric sampling demand", () => {
             expect((await app.inject("/diagnostic/private-id?token=private-token")).statusCode).toBe(200);
             await new Promise(resolve => setTimeout(resolve, 40));
 
-            const warnings = vi.mocked(log).mock.calls.filter(([entry]) =>
-                entry?.module === "runtime-metrics" && entry.level === "warn");
+            const warnings = vi.mocked(log).mock.calls.filter(([entry, message]) =>
+                entry?.module === "runtime-metrics" && entry.level === "warn"
+                // Its own warning, on a computer where the native allocator is not built.
+                && message !== "Native allocator release unavailable");
             if (blockMs) {
                 expect(warnings).toEqual([[
                     {
@@ -180,8 +182,10 @@ describe("runtime metric sampling demand", () => {
         const client = connectSocket(`http://127.0.0.1:${port}`, { transports: ["websocket"], reconnection: false });
         try {
             await client.timeout(10_000).emitWithAck("diagnostic", { token: "private-token" });
-            const warnings = vi.mocked(log).mock.calls.filter(([entry]) =>
-                entry?.module === "runtime-metrics" && entry.level === "warn");
+            const warnings = vi.mocked(log).mock.calls.filter(([entry, message]) =>
+                entry?.module === "runtime-metrics" && entry.level === "warn"
+                // Its own warning, on a computer where the native allocator is not built.
+                && message !== "Native allocator release unavailable");
             expect(warnings).toEqual([[
                 {
                     module: "runtime-metrics",
