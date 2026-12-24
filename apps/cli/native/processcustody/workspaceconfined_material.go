@@ -12,6 +12,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -198,11 +199,12 @@ func extractWorkspaceConfinedMaterial(directory, name string, input io.Reader) e
 		}
 		switch entry.Typeflag {
 		case tar.TypeDir:
-			if err := root.Mkdir(relative, 0700); err != nil {
+			if err := root.Mkdir(relative, 0700|os.FileMode(entry.Mode)&0777); err != nil {
 				return err
 			}
 		case tar.TypeReg:
-			mode := os.FileMode(0600) | (os.FileMode(entry.Mode) & 0100)
+			// The enclosing directory is private; a new file is published with the permissions it was sent with.
+			mode := 0600 | os.FileMode(entry.Mode)&0777
 			file, err := root.OpenFile(relative, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
 			if err != nil {
 				return err
@@ -390,7 +392,25 @@ func observeWorkspaceConfinedPrivateMaterial(path string) (workspaceConfinedExpe
 	return workspaceConfinedExpectation{Kind: workspaceConfinedKindDirectory, Fingerprint: fingerprint.finish()}, nil
 }
 
-func copyWorkspaceConfinedPrivateMaterial(source, destination string) error {
+// Material that replaces an entry keeps that entry's permissions, apart from the reviewed executable bit.
+func workspaceConfinedInstalledPermissions(material os.FileInfo, replaced string) (os.FileMode, bool) {
+	mode := material.Mode().Perm()
+	current, err := os.Lstat(replaced)
+	if err != nil || runtime.GOOS == "windows" || current.Mode().Type() != material.Mode().Type() {
+		return mode, false
+	}
+	// A shared folder's group inheritance is part of its permissions.
+	kept := current.Mode() & (os.ModePerm | os.ModeSetgid)
+	if material.Mode().IsRegular() && (mode&0o111 != 0) != (kept&0o111 != 0) {
+		if mode&0o111 == 0 {
+			return kept &^ 0o111, true
+		}
+		return kept | kept&0o444>>2, true
+	}
+	return kept, true
+}
+
+func copyWorkspaceConfinedPrivateMaterial(source, destination, replaced string) error {
 	info, err := os.Lstat(source)
 	if err != nil {
 		return err
@@ -407,12 +427,16 @@ func copyWorkspaceConfinedPrivateMaterial(source, destination string) error {
 		if err != nil {
 			return err
 		}
-		output, err := os.OpenFile(destination, os.O_WRONLY|os.O_CREATE|os.O_EXCL, info.Mode().Perm())
+		mode, kept := workspaceConfinedInstalledPermissions(info, replaced)
+		output, err := os.OpenFile(destination, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode.Perm())
 		if err != nil {
 			_ = input.Close()
 			return err
 		}
 		_, copyErr := io.Copy(output, input)
+		if copyErr == nil && kept {
+			copyErr = output.Chmod(mode)
+		}
 		syncErr := output.Sync()
 		closeOutErr := output.Close()
 		closeInErr := input.Close()
@@ -430,7 +454,8 @@ func copyWorkspaceConfinedPrivateMaterial(source, destination string) error {
 	if !info.IsDir() {
 		return fmt.Errorf("private material type is unsupported")
 	}
-	if err := os.Mkdir(destination, info.Mode().Perm()); err != nil {
+	mode, kept := workspaceConfinedInstalledPermissions(info, replaced)
+	if err := os.Mkdir(destination, 0o700|mode.Perm()); err != nil {
 		return err
 	}
 	entries, err := os.ReadDir(source)
@@ -438,9 +463,12 @@ func copyWorkspaceConfinedPrivateMaterial(source, destination string) error {
 		return err
 	}
 	for _, entry := range entries {
-		if err := copyWorkspaceConfinedPrivateMaterial(filepath.Join(source, entry.Name()), filepath.Join(destination, entry.Name())); err != nil {
+		if err := copyWorkspaceConfinedPrivateMaterial(filepath.Join(source, entry.Name()), filepath.Join(destination, entry.Name()), filepath.Join(replaced, entry.Name())); err != nil {
 			return err
 		}
+	}
+	if kept {
+		return os.Chmod(destination, mode)
 	}
 	return nil
 }

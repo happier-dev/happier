@@ -148,6 +148,31 @@ describe.skipIf(process.platform === 'win32' || !holderExecutable)('Session hold
         }
     }, 60_000);
 
+    it.each([['without', undefined], ['with', { PROVIDER_TOKEN: 'synthetic' }]] as const)(
+        "keeps the target's own permissions for the files an Agent writes (%s a private environment)", async (name, env) => {
+        const { target } = localTarget(directory, holderExecutable!);
+        const written = join(directory, `written-${name}.txt`);
+        const script = join(directory, `writing-agent-${name}.mjs`);
+        await writeFile(script, `import { writeFileSync } from 'node:fs'; writeFileSync(${JSON.stringify(written)}, 'x'); process.stdout.write('written\\n'); process.stdin.resume();`);
+        const supervised = spawnSupervisedPluginProcess({ command: process.execPath, args: [script], cwd: directory,
+            sessionHolder: { kind: 'spawn', executablePath: holderExecutable!, socketPath: join(directory, `mode-${name}.sock`), role: 'primary',
+                target: { ...target, ...(env ? { prepareLaunch: request => ({ ...request, env }) } : {}),
+                    exec: command => target.exec(`umask 022\n${command}`),
+                    openChannel: argv => target.openChannel(argv[1] === '-s' ? ['sh', '-c', 'umask 022; exec sh -s'] : argv) } },
+            spawnOptions: { detached: true } });
+        const child = supervised.child as unknown as SessionHolderChild;
+        let output = '';
+        child.stdout.on('data', (bytes: Buffer) => { output += bytes.toString(); });
+        try {
+            await new Promise<void>((resolve, reject) => { child.once('spawn', () => resolve()); child.once('error', reject); });
+            await expect.poll(() => output).toBe('written\n');
+            expect((await stat(written)).mode & 0o777).toBe(0o644);
+        } finally {
+            await supervised.dispose();
+            await supervised.handle.waitForExit();
+        }
+    }, 60_000);
+
     it('leaves no credential file when the provider refuses the holder launch', async () => {
         const provider = localTarget(directory, holderExecutable!);
         const environmentPath = join(directory, 'refused-env.sock.environment');

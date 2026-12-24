@@ -136,6 +136,23 @@ func makeSingleFileTar(t *testing.T, name string, content []byte, mode int64) []
 	return buf.Bytes()
 }
 
+// Files brought back to a target keep the permissions they were sent with: a web server there must still be able to read them.
+func TestExtractWorkspaceConfinedMaterialKeepsSentPermissions(t *testing.T) {
+	for _, mode := range []int64{0o644, 0o755, 0o600} {
+		directory := t.TempDir()
+		if err := extractWorkspaceConfinedMaterial(directory, "file.txt", bytes.NewReader(makeSingleFileTar(t, "file.txt", []byte("x"), mode))); err != nil {
+			t.Fatal(err)
+		}
+		info, err := os.Lstat(filepath.Join(directory, "file.txt"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Mode().Perm() != os.FileMode(mode) {
+			t.Fatalf("expected %o, got %o", mode, info.Mode().Perm())
+		}
+	}
+}
+
 func sha1Hex(data []byte) string {
 	sum := sha1.Sum(data)
 	return hex.EncodeToString(sum[:])

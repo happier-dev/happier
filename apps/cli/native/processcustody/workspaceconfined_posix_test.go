@@ -403,3 +403,60 @@ func TestPosixWorkspaceConfinedObserveThenCaptureCopiesTheExactObservedTree(t *t
 		t.Fatalf("partial capture material remained: %v", err)
 	}
 }
+
+// An edit that comes back over a private file must not open it to the target's other users.
+func TestPosixWorkspaceConfinedApplyKeepsTheReplacedFilesPermissions(t *testing.T) {
+	write := func(path string, content string, mode os.FileMode) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(content), mode); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(path, mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	root := t.TempDir()
+	capture := t.TempDir()
+	current, material := filepath.Join(root, "config"), filepath.Join(capture, "config")
+	for _, directory := range []string{current, material} {
+		if err := os.Mkdir(directory, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Chmod(current, 0o775|os.ModeSetgid); err != nil {
+		t.Fatal(err)
+	}
+	write(filepath.Join(current, "secret.yml"), "old", 0o600)
+	write(filepath.Join(current, "run.sh"), "old", 0o640)
+	write(filepath.Join(material, "secret.yml"), "new", 0o644)
+	write(filepath.Join(material, "run.sh"), "new", 0o755)
+	write(filepath.Join(material, "added.txt"), "new", 0o644)
+	expected, err := observeWorkspaceConfinedPrivateMaterial(current)
+	if err != nil {
+		t.Fatal(err)
+	}
+	selected, err := observeWorkspaceConfinedPrivateMaterial(material)
+	if err != nil {
+		t.Fatal(err)
+	}
+	operation, domainErr := prepareWorkspaceConfinedApply(workspaceConfinedApplyRequest{rootPath: root, relativePath: "config", expectedDestination: expected, selectedExpectation: selected, materialPath: &material, recoveryDirectory: t.TempDir(), operationID: "keep-permissions"})
+	if domainErr != nil {
+		t.Fatal(domainErr)
+	}
+	defer operation.close()
+	if result := operation.commit(); result.Status != "installed" {
+		t.Fatalf("reviewed files were not installed: %#v", result)
+	}
+	if info, err := os.Lstat(current); err != nil || info.Mode()&(os.ModePerm|os.ModeSetgid) != 0o775|os.ModeSetgid {
+		t.Errorf("the shared folder lost its permissions: %v %v", info, err)
+	}
+	for name, mode := range map[string]os.FileMode{"secret.yml": 0o600, "run.sh": 0o750, "added.txt": 0o644} {
+		info, err := os.Lstat(filepath.Join(current, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Mode().Perm() != mode {
+			t.Errorf("%s: expected %o, got %o", name, mode, info.Mode().Perm())
+		}
+	}
+}

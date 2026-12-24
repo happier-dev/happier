@@ -211,7 +211,7 @@ func (o *workspaceConfinedDarwinApplyOperation) commit() workspaceConfinedResult
 		return workspaceConfinedError("conflict_resolution_unsupported", "workspace recovery evidence could not be retained").result()
 	}
 	if o.request.materialPath != nil {
-		if err := copyWorkspaceConfinedPrivateMaterial(*o.request.materialPath, candidatePath); err != nil {
+		if err := copyWorkspaceConfinedPrivateMaterial(*o.request.materialPath, candidatePath, filepath.Join(parentPath, finalName)); err != nil {
 			return workspaceConfinedRecoveryNeeded(candidatePath)
 		}
 		candidate, openErr := openWorkspaceConfinedDarwinComponent(parent.fd, candidateName)

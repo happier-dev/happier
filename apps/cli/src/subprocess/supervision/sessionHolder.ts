@@ -1531,10 +1531,11 @@ function spawnTargetSessionHolderChild(launch: SessionHolderLaunch & Readonly<{ 
             : { command: launch.command, args: launch.args, ...(launch.cwd !== undefined ? { cwd: launch.cwd } : {}), env: {} };
         const argv = [prepared.command, ...prepared.args];
         const ready = `${launch.socketPath}.ready`;
-        const renderLaunch = (environmentSetup: string) => ['umask 077', `rm -f ${q(ready)}`, `mkfifo ${q(ready)}`,
+        const renderLaunch = (environmentSetup: string) => ['launch_umask=$(umask); umask 077', `rm -f ${q(ready)}`, `mkfifo ${q(ready)}`,
             ...(prepared.cwd ? [`cd ${q(prepared.cwd)}`] : []),
             // Every held Agent's Session MCP relays reach this Machine through its own holder (`--session-mcp`).
-            '(', environmentSetup,
+            // Only the readiness FIFO is private here: what the Agent writes keeps the target's own permissions.
+            '(', 'umask "$launch_umask"; unset launch_umask', environmentSetup,
             `exec nohup ${[target.holderPath, 'serve', '--socket', launch.socketPath, '--session-mcp', ...holderTerminalArgs(launch), '--', ...argv].map(q).join(' ')}`,
             `) >${q(ready)} 2>/dev/null </dev/null &`,
             `head -n 1 ${q(ready)}`, `rm -f ${q(ready)}`].join('\n');
