@@ -8,6 +8,9 @@ import { workbenchTargetKey } from '../../targetIdentity.js';
 export type OneTimeConnection = NonNullable<
   DatabaseDescribeInputV1['oneTimeConnection']
 >;
+/** The page holds no address for a database opened once, after a reload for example; only the person can give it again. */
+export const DATABASE_ONE_TIME_ADDRESS_FORGOTTEN = 'database_one_time_address_forgotten';
+
 type Holder = {
   connection?: OneTimeConnection;
   settled: Promise<{ error?: unknown }>;

@@ -478,6 +478,8 @@
   "plugins.database.find.workspaceMissing": "Le dossier de ce checkout est introuvable",
   "plugins.database.forgotten.body": "Son secret enregistré est conservé. Reconnectez la base depuis « Serveurs de développement ».",
   "plugins.database.forgotten.title": "{name} n’est plus connectée",
+  "plugins.database.oneTimeForgotten.body": "Elle a été ouverte une seule fois : Happier n’a pas gardé son adresse. Reconnectez-la depuis « Serveurs de développement ».",
+  "plugins.database.oneTimeForgotten.title": "Reconnectez cette base de données",
   "plugins.database.insights.asOf": "relevé à {time}",
   "plugins.database.insights.calls": "Appels",
   "plugins.database.insights.callsLine": "{calls} appels",

@@ -483,6 +483,8 @@
   "plugins.database.find.workspaceMissing": "This checkout’s folder is missing",
   "plugins.database.forgotten.body": "Its Saved Secret stays. Connect it again from Dev servers.",
   "plugins.database.forgotten.title": "{name} is no longer connected",
+  "plugins.database.oneTimeForgotten.body": "It was opened once, so Happier didn’t keep its address. Connect it again from Dev servers.",
+  "plugins.database.oneTimeForgotten.title": "Connect this database again",
   "plugins.database.insights.asOf": "as of {time}",
   "plugins.database.insights.calls": "Calls",
   "plugins.database.insights.callsLine": "{calls} calls",

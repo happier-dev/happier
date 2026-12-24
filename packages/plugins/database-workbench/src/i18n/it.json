@@ -478,6 +478,8 @@
   "plugins.database.find.workspaceMissing": "La cartella di questo checkout non esiste",
   "plugins.database.forgotten.body": "Il segreto salvato rimane disponibile. Ricollega il database da «Server di sviluppo».",
   "plugins.database.forgotten.title": "{name} non è più connesso",
+  "plugins.database.oneTimeForgotten.body": "È stato aperto una sola volta, quindi Happier non ne ha conservato l’indirizzo. Ricollegalo da «Server di sviluppo».",
+  "plugins.database.oneTimeForgotten.title": "Ricollega questo database",
   "plugins.database.insights.asOf": "aggiornamento · {time}",
   "plugins.database.insights.calls": "Chiamate",
   "plugins.database.insights.callsLine": "{calls} chiamate",

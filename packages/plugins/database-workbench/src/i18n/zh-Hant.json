@@ -478,6 +478,8 @@
   "plugins.database.find.workspaceMissing": "此簽出的資料夾不存在",
   "plugins.database.forgotten.body": "已儲存的密鑰會保留。你可以在開發伺服器中重新連線。",
   "plugins.database.forgotten.title": "{name} 已中斷連線",
+  "plugins.database.oneTimeForgotten.body": "此資料庫只開啟一次，因此 Happier 沒有保留其位址。你可以在開發伺服器中重新連線。",
+  "plugins.database.oneTimeForgotten.title": "請重新連線此資料庫",
   "plugins.database.insights.asOf": "截至 {time}",
   "plugins.database.insights.calls": "呼叫次數",
   "plugins.database.insights.callsLine": "{calls} 次呼叫",

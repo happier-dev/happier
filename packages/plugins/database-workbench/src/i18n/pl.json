@@ -478,6 +478,8 @@
   "plugins.database.find.workspaceMissing": "Brak folderu tego checkoutu",
   "plugins.database.forgotten.body": "Adres jest nadal w Zapisanych sekretach. Połącz bazę ponownie w sekcji „Serwery deweloperskie”.",
   "plugins.database.forgotten.title": "Rozłączono bazę danych {name}",
+  "plugins.database.oneTimeForgotten.body": "Została otwarta jednorazowo, więc Happier nie zachował jej adresu. Połącz ją ponownie w sekcji „Serwery deweloperskie”.",
+  "plugins.database.oneTimeForgotten.title": "Połącz tę bazę danych ponownie",
   "plugins.database.insights.asOf": "stan na {time}",
   "plugins.database.insights.calls": "Wywołania",
   "plugins.database.insights.callsLine": "Liczba wywołań: {calls}",

@@ -478,6 +478,8 @@
   "plugins.database.find.workspaceMissing": "Папка этого checkout не найдена",
   "plugins.database.forgotten.body": "Сохранённый секрет остаётся доступен. Подключите базу снова из раздела «Серверы разработки».",
   "plugins.database.forgotten.title": "База данных {name} отключена",
+  "plugins.database.oneTimeForgotten.body": "Она была открыта один раз, поэтому Happier не сохранил её адрес. Подключите её снова из раздела «Серверы разработки».",
+  "plugins.database.oneTimeForgotten.title": "Подключите эту базу данных снова",
   "plugins.database.insights.asOf": "на {time}",
   "plugins.database.insights.calls": "Вызовы",
   "plugins.database.insights.callsLine": "Вызовов: {calls}",

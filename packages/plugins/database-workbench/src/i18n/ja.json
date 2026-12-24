@@ -478,6 +478,8 @@
   "plugins.database.find.workspaceMissing": "このチェックアウトのフォルダーが見つかりません",
   "plugins.database.forgotten.body": "保存済みシークレットは残っています。「開発サーバー」から再接続できます。",
   "plugins.database.forgotten.title": "{name} の接続は削除されました",
+  "plugins.database.oneTimeForgotten.body": "一度だけ開いたため、Happier はアドレスを保存していません。「開発サーバー」から再接続できます。",
+  "plugins.database.oneTimeForgotten.title": "このデータベースに再接続してください",
   "plugins.database.insights.asOf": "{time} 時点",
   "plugins.database.insights.calls": "呼び出し",
   "plugins.database.insights.callsLine": "{calls} 回の呼び出し",

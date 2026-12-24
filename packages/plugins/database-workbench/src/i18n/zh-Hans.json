@@ -478,6 +478,8 @@
   "plugins.database.find.workspaceMissing": "此检出的文件夹不存在",
   "plugins.database.forgotten.body": "对应的已保存密钥会保留。可在「开发服务器」中重新连接。",
   "plugins.database.forgotten.title": "{name} 已断开连接",
+  "plugins.database.oneTimeForgotten.body": "该数据库仅打开一次，因此 Happier 没有保留其地址。可在「开发服务器」中重新连接。",
+  "plugins.database.oneTimeForgotten.title": "请重新连接此数据库",
   "plugins.database.insights.asOf": "截至 {time}",
   "plugins.database.insights.calls": "调用次数",
   "plugins.database.insights.callsLine": "{calls} 次调用",

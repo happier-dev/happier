@@ -11,6 +11,7 @@ import { projectHappierUiEnvironment } from '@happier-dev/plugin-ui/environment'
 import { renderSurface as renderPage } from './WorkbenchPage.js';
 import { WORKBENCH_PAGE_VIEW_ID } from './views.js';
 import { encodeWorkbenchRootSubPath } from './subPath.js';
+import { mintOneTimeConnectionId } from '../../targetIdentity.js';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -121,5 +122,18 @@ it.each(['studio', 'another-machine'])('names the Machine only when it is the of
     // The rail names the file the address points at either way.
     expect(text).toContain('billing.sqlite');
     expect(text).not.toContain('This database');
+  } finally { await page.dispose(); }
+});
+
+// A database opened once keeps no address, so a reload can't reach it again: the page says so instead of blaming the
+// database, and offers no retry that can only fail.
+it('says a database opened once has to be connected again', async () => {
+  const calls = vi.fn(async () => { throw new Error('There is no address to send'); });
+  const page = await openSavedConnection({ watchResource: calls, readResource: calls, executeAction: calls },
+    encodeWorkbenchRootSubPath({ ...target, connectionId: mintOneTimeConnectionId() }));
+  try {
+    expect(await settledText('Connect this database again')).toBe(true);
+    expect(document.body.textContent).not.toContain('isn’t answering');
+    expect(await page.queryByRole('button', { name: 'Try again' })).toBeUndefined();
   } finally { await page.dispose(); }
 });

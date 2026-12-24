@@ -478,6 +478,8 @@
   "plugins.database.find.workspaceMissing": "A pasta deste checkout não existe",
   "plugins.database.forgotten.body": "O Segredo salvo é mantido. Conecte o banco de dados novamente em Servidores de desenvolvimento.",
   "plugins.database.forgotten.title": "{name} não está mais conectado",
+  "plugins.database.oneTimeForgotten.body": "Ele foi aberto uma única vez, então o Happier não guardou o endereço. Conecte-o novamente em Servidores de desenvolvimento.",
+  "plugins.database.oneTimeForgotten.title": "Conecte este banco de dados novamente",
   "plugins.database.insights.asOf": "em {time}",
   "plugins.database.insights.calls": "Chamadas",
   "plugins.database.insights.callsLine": "{calls} chamadas",

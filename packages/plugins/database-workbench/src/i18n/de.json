@@ -478,6 +478,8 @@
   "plugins.database.find.workspaceMissing": "Der Ordner dieses Checkouts fehlt",
   "plugins.database.forgotten.body": "Das Gespeicherte Secret bleibt erhalten. Verbinde die Datenbank unter „Dev-Server“ erneut.",
   "plugins.database.forgotten.title": "{name} ist nicht mehr verbunden",
+  "plugins.database.oneTimeForgotten.body": "Sie wurde nur einmal geöffnet, daher hat Happier ihre Adresse nicht behalten. Verbinde sie unter „Dev-Server“ erneut.",
+  "plugins.database.oneTimeForgotten.title": "Verbinde diese Datenbank erneut",
   "plugins.database.insights.asOf": "Stand {time}",
   "plugins.database.insights.calls": "Aufrufe",
   "plugins.database.insights.callsLine": "{calls} Aufrufe",

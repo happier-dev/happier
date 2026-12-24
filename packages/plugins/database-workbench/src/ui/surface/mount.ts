@@ -19,7 +19,7 @@ import { bindMountedWorkbench } from './openWorkbench.js';
 import type { WorkbenchTargetDisplay } from './subPath.js';
 import { workbenchTargetKey } from '../workbench.js';
 import { isOneTimeConnectionTarget } from '../../targetIdentity.js';
-import { holdOneTimeConnection } from './oneTimeConnection.js';
+import { DATABASE_ONE_TIME_ADDRESS_FORGOTTEN, holdOneTimeConnection } from './oneTimeConnection.js';
 import type { WorkbenchLaunchInput } from './launch.js';
 import { useWorkbenchMountLifetime } from './mountLifetime.js';
 import { WORKBENCH_DISPLAY_PAGE_ROWS } from './pageSize.js';
@@ -154,7 +154,7 @@ export function useLinkedWorkbench(
     const describe = oneTimeTarget
       ? handoff?.hasCredential()
         ? client.connectOnce(target, handoff.take, request.signal)
-        : Promise.reject(new PluginError({ code: 'database_target_unavailable' }))
+        : Promise.reject(new PluginError({ code: DATABASE_ONE_TIME_ADDRESS_FORGOTTEN }))
       : client.describe(target, request.signal).then(result => result.descriptor);
     void describe.then(descriptor => {
       handoff?.settle({});

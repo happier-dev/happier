@@ -5,6 +5,7 @@ import type { DatabaseTargetV1 } from '@happier-dev/plugin-sdk/database';
 import { Stack, SurfaceState, usePluginTranslation } from '@happier-dev/plugin-ui';
 import { useHostDatabaseWorkbench } from '@happier-dev/plugin-ui/hostApi';
 import { ReadAccessSetup } from './ReadAccessSetup.js';
+import { DATABASE_ONE_TIME_ADDRESS_FORGOTTEN } from './oneTimeConnection.js';
 import type { WorkbenchTargetDisplay } from './subPath.js';
 import { renderWorkbenchWriteSetup } from './writeSetup.js';
 
@@ -46,6 +47,12 @@ export function useWorkbenchReadRecovery(target: DatabaseTargetV1, refusal: Read
         body={host?.renderWorktreeServiceStart
           ? <Stack align="center">{host.renderWorktreeServiceStart({ ...worktreeService, source: worktreeService.source })}</Stack>
           : undefined} />;
+    }
+    if (code === DATABASE_ONE_TIME_ADDRESS_FORGOTTEN) {
+      return <SurfaceState kind="unavailable" icon="database" size={size}
+        title={t('plugins.database.oneTimeForgotten.title', 'Connect this database again')}
+        description={t('plugins.database.oneTimeForgotten.body', 'It was opened once, so Happier didn’t keep its address. Connect it again from Dev servers.')}
+        note={railNamesIt ? undefined : display?.label} />;
     }
     if (code === 'database_target_unavailable' || code === 'saved_secret_unavailable') {
       const savedSecret = code === 'saved_secret_unavailable';

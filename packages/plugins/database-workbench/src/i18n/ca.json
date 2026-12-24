@@ -478,6 +478,8 @@
   "plugins.database.find.workspaceMissing": "Falta la carpeta d’aquest checkout",
   "plugins.database.forgotten.body": "Es conserva el secret desat. Torna-la a connectar des de «Servidors de desenvolupament».",
   "plugins.database.forgotten.title": "{name} ja no està connectada",
+  "plugins.database.oneTimeForgotten.body": "Es va obrir una sola vegada, així que Happier no en va desar l’adreça. Torna-la a connectar des de «Servidors de desenvolupament».",
+  "plugins.database.oneTimeForgotten.title": "Torna a connectar aquesta base de dades",
   "plugins.database.insights.asOf": "dades del moment {time}",
   "plugins.database.insights.calls": "Crides",
   "plugins.database.insights.callsLine": "{calls} crides",

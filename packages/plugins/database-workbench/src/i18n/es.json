@@ -478,6 +478,8 @@
   "plugins.database.find.workspaceMissing": "Falta la carpeta de este checkout",
   "plugins.database.forgotten.body": "Se conserva su secreto guardado. Vuelve a conectarla desde «Servidores de desarrollo».",
   "plugins.database.forgotten.title": "{name} ya no está conectada",
+  "plugins.database.oneTimeForgotten.body": "Se abrió una sola vez, así que Happier no guardó su dirección. Vuelve a conectarla desde «Servidores de desarrollo».",
+  "plugins.database.oneTimeForgotten.title": "Vuelve a conectar esta base de datos",
   "plugins.database.insights.asOf": "a las {time}",
   "plugins.database.insights.calls": "Llamadas",
   "plugins.database.insights.callsLine": "{calls} llamadas",
