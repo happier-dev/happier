@@ -218,6 +218,7 @@ async function shareDraft(custodian?: Readonly<{ accountId: string; displayName:
             view = { ...view, ...change };
             publishRegisteredBrowserViews();
         },
+        closeTab: unmountBrowser,
         endVoice() {
             setVoiceSessionSnapshot({ ...snapshot, status: 'disconnected', canStop: false });
             unregister();
@@ -544,6 +545,51 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
             expect(page()).toBe('bank.example.test/transfer');
         } finally {
             await card.unmount();
+        }
+    });
+
+    it('offers a tab of a stopped Session that opens while the person looks at the empty list', async () => {
+        const { BrowserSurfaceHost } = await import('@/components/browser/surfaces/BrowserSurfaceHost');
+        const { applyBrowserControlEvent, createBrowserControlState } = await import('@/sync/domains/browser/control');
+        const { buildBrowserAdapterCapabilities } = await import('@/sync/domains/browser/adapters/capabilities');
+        const { createSessionFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
+        const { publishAppliedActiveServerRuntimeAvailability, publishAppliedActiveServerSnapshot } = await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
+        const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
+        publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
+        const sessionId = 'stopped';
+        storage.getState().applySessions([createSessionFixture({ id: sessionId, active: false, serverId: draft.scope.serverId })]);
+        draft.stopSharing();
+        draft.closeTab();
+        const card = await renderScreen(<VoiceVisualControls canUseBrowserTools processor="Voice" onStop={() => {}} />);
+        let browser: Awaited<ReturnType<typeof renderScreen>> | null = null;
+        try {
+            // What the open list holds; the shared menu draws it, or its empty text.
+            const list = () => card.findAll(node => node.props.testID === 'voice-browser-picker' && Array.isArray(node.props.items))[0]?.props;
+            await vi.waitFor(() => expect(list()).toBeTruthy());
+            await act(async () => { list()!.onOpenChange(true); });
+            expect(list()).toMatchObject({ open: true, items: [], emptyLabel: t('voicePresence.browser.noTabs') });
+
+            const view = { browserSessionId: 'browser-of-stopped', viewId: 'visit', occurredAt: 1 };
+            const shown = ([
+                { ...view, kind: 'sessionCreated', eventId: 'created', profileId: 'profile' },
+                { ...view, kind: 'viewOpened', eventId: 'opened', platform: 'web', currentUrl: 'https://visits.example.test/',
+                    target: { kind: 'externalUrl', targetId: 'visits', url: 'https://visits.example.test/' },
+                    adapterKind: 'chromiumSidecar', engineKind: 'streamedSurface', adapterCapabilities: buildBrowserAdapterCapabilities({
+                        adapterKind: 'chromiumSidecar', supportedTargetKinds: ['externalUrl'], supportedRenderEngines: ['streamedSurface'] }) },
+                { ...view, kind: 'viewFocused', eventId: 'focused' },
+            ] as const).reduce(applyBrowserControlEvent, createBrowserControlState());
+            browser = await renderScreen(<BrowserSurfaceHost browserSessionId={view.browserSessionId} platform="web" initialBrowserState={shown}
+                pluginBrowserActionContext={{ machineId: draft.machineId, serverId: draft.serverId, sessionId }}
+                policy={{ browserEnabled: true, viewTargetsEnabled: true, diagnosticsEnabled: false, contextEnabled: false, automationEnabled: true, recordingEnabled: false }} />);
+            await vi.waitFor(() => expect(list()!.items).toEqual(['computerUse.picker.accessSee', 'computerUse.picker.accessValue'].map(() =>
+                expect.objectContaining({ title: 'https://visits.example.test/' }))));
+            expect(list()!.open).toBe(true);
+            // Asleep all the while: looking at the list or sharing doesn't start the Session.
+            expect(storage.getState().sessions[sessionId]?.active).toBe(false);
+        } finally {
+            await browser?.unmount();
+            await card.unmount();
+            publishAppliedActiveServerRuntimeAvailability(false);
         }
     });
 

@@ -12,7 +12,7 @@ import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { Text } from '@/components/ui/text/Text';
 import { Modal } from '@/modal';
 import { randomUUID } from '@/platform/randomUUID';
-import { listRegisteredManagedBrowserViews } from '@/sync/domains/browser/actions/runtimeControlRegistry';
+import { listRegisteredManagedBrowserViews, subscribeRegisteredBrowserViews } from '@/sync/domains/browser/actions/runtimeControlRegistry';
 import { formatBrowserDisplayUrl, selectBrowserViewDisplayHost } from '@/sync/domains/browser/shell';
 import { isRunningComputerRecording } from '@/sync/domains/computer/computerRecording';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
@@ -172,10 +172,7 @@ function BrowserSharing({ feature, signal, attemptId, processor }: Readonly<{
         return () => selection.signal.removeEventListener('abort', clear);
     }, [selection]);
 
-    const openPicker = React.useCallback((next: boolean) => {
-        setOpen(next);
-        if (!next) return;
-        setShareUnavailable(false);
+    const listChoices = React.useCallback(() => {
         const accountLifetime = captureActiveServerAccountScopeLifetime();
         if (!accountLifetime) {
             setChoices(EMPTY_CHOICES);
@@ -220,6 +217,14 @@ function BrowserSharing({ feature, signal, attemptId, processor }: Readonly<{
         }
         setChoices(nextChoices);
     }, [attemptId, feature, processor, signal]);
+    const openPicker = React.useCallback((next: boolean) => {
+        setOpen(next);
+        if (!next) return;
+        setShareUnavailable(false);
+        listChoices();
+    }, [listChoices]);
+    // A tab that opens or moves on while the person looks at the list shows up in it.
+    React.useEffect(() => open ? subscribeRegisteredBrowserViews(listChoices) : undefined, [open, listChoices]);
 
     const stagedSummon = React.useRef(false);
     React.useEffect(() => {
