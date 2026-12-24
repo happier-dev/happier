@@ -295,7 +295,6 @@ import { captureActionAccountContext } from '@/sync/ops/actions/actionAccountCon
 import { resolveLaunchProfileAuthoringIntent } from '@/sync/domains/profiles/resolveLaunchProfileAuthoringIntent';
 import { useProviderModelProjection } from '@/providers/hooks/useProviderModelProjection';
 import { buildConnectedServicesBindingsPayload } from '@/components/sessions/new/modules/connectedServicesNewSessionBindings';
-import { useConfirmExperimentalProviderModel } from '@/providers/hooks/useConfirmExperimentalProviderModel';
 import { sessionModelSelectionKey } from '@/components/sessions/modelPicker/sessionModelSelectionKey';
 import { hiddenModelVisibilityKeys } from '@/components/sessions/modelPicker/buildSessionModelPickerSections';
 import type { SessionModelPicker } from '@/components/sessions/modelPicker/SessionModelPicker';
@@ -2440,13 +2439,6 @@ export function useNewSessionScreenModel(input?: Readonly<{
         favoriteSelections: favoriteSelectionRefs,
         ...(pickerModelSelection ? { currentSelection: pickerModelSelection } : {}),
     });
-    const confirmExperimentalProviderModel = useConfirmExperimentalProviderModel({
-        enabled: providersFeatureEnabled,
-        machineId: modelMachineId,
-        serverId: capabilityServerId,
-        agentTargetKey: selectedBackendTargetKey,
-        refresh: providerModelProjection.refresh,
-    });
     const applyDraftConnectedAccountBinding = (ref: SessionModelSelection['ref'] | null, binding: QualifiedConnectedAccountPurposeBindingV1 | undefined) => {
         if (!binding) return true;
         if (!ref) return false;
@@ -2946,11 +2938,10 @@ export function useNewSessionScreenModel(input?: Readonly<{
                 : projection?.currentSelectionRecovery ?? null,
             selected: pickerModelSelection,
             probe: hostCatalog ? undefined : modelOptionsProbeState,
-            experimentalConfirmation: hostBoundMachineId === null ? confirmExperimentalProviderModel : undefined,
             canEnterCustomNativeValue: supportsFreeformModelSelectionForSession(selectedUiAgentType, null),
             onSelect: selectCreationModel,
         };
-    }, [modelCatalogConnectedServices, providersFeatureEnabled, capabilityServerId, modelMachineId, readsAccountModelCatalog, creationProfile, confirmExperimentalProviderModel, hiddenNativeModelKeys, hostBoundMachineId, modelOptions,
+    }, [modelCatalogConnectedServices, providersFeatureEnabled, capabilityServerId, modelMachineId, readsAccountModelCatalog, creationProfile, hiddenNativeModelKeys, modelOptions,
         modelOptionsProbeState, pickerModelSelection, providerModelProjection.data, providerModelProjection.error,
         providerModelProjection.pendingApproval, providerModelProjection.refresh, providerModelProjection.refreshFailures, providerModelProjection.status,
         providerModelProjection.combinedProjectionRequested,
@@ -3769,7 +3760,6 @@ export function useNewSessionScreenModel(input?: Readonly<{
         teamModels,
         selectedConnectedServices: cloudModelDescriptor ? connectedServicesBindingsPayload : modelCatalogConnectedServices,
         selectedRuntimeDescriptor: cloudModelDescriptor,
-        experimentalConfirmation: confirmExperimentalProviderModel,
     });
 
     const cloudCode: CloudCodePickerProps | undefined = managedMachineSelection || managedPlacementPreset
@@ -5048,7 +5038,6 @@ export function useNewSessionScreenModel(input?: Readonly<{
         launchUserAttemptId,
         onLaunchUserAttemptIdChange,
         onLaunchApprovalPending: launchApproval.request,
-        authoringCommitPending: confirmExperimentalProviderModel.pending,
         sourceContext: sourceContextState.sourceContext,
         continuationSourceSessionId: continuationParam === '1' ? sourceContextState.sourceContext?.sourceSessionId ?? null : null,
         temporaryComputerLaunch: launchOnTemporaryComputer,
@@ -5162,7 +5151,6 @@ export function useNewSessionScreenModel(input?: Readonly<{
         { ready: organizationPlacementState.valid,
             reason: `${organizationPlacementState.placement.folderId !== null
                 ? t('sessionsList.moveToFolder') : t('sessionTags.editTagsLabel')} · ${t('common.unavailable')}` },
-        { ready: !confirmExperimentalProviderModel.pending, reason: t('settingsProviders.models.experimentalConfirmTitle') },
         // V1 requires the source Session and the target to share a server. Block
         // submission rather than silently dropping the continuation recipe; the
         // user can switch back or remove the chip.
@@ -5737,7 +5725,6 @@ export function useNewSessionScreenModel(input?: Readonly<{
                     : providerModelProjection.data?.currentSelectionRecovery ?? null
                 : null,
             hiddenNativeModelKeys,
-            experimentalModelConfirmation: confirmExperimentalProviderModel,
             selectedIndicatorColor,
             profileMap,
             permissionMode,

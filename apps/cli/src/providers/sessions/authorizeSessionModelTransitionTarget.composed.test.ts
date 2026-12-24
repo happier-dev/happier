@@ -9,7 +9,6 @@ import {
   DEFAULT_PROVIDER_SETTINGS_V1,
   ProviderConnectionIdSchema,
   ProviderSettingsV1Schema,
-  setProviderExperimentalConfirmationV1,
   splitProviderSettingsV1,
   type ProviderBoundModelRef,
   type ProviderModelDescriptorV1,
@@ -17,10 +16,8 @@ import {
 
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { resolveProviderConnectionForMachine } from '@/providers/registry';
-import { resolveProviderModelCompatibility } from '@/providers/catalog/compatibility';
 import { createRuntimeProviderSpawnAuthorizationAttempt } from '@/providers/spawn/authorize';
 import { projectProviderRuntimeBindingBasis } from '@/providers/spawn/runtimeBindingBasis';
-import { readLeasedAgentProviderBindingAdapter } from '@/plugins/runtime/providerBindings/adapter';
 import { prepareProviderLaunch } from '@/providers/lifecycle/prepareLaunch';
 import { createRuntimeProviderModelManagementServices } from '@/providers/modelManagement/runtimeServices';
 import { createManagedRunLaunchFixture } from '@/providers/lifecycle/managedRunLaunch.testkit';
@@ -157,7 +154,7 @@ describe('real Claude registry Provider transition authorization composition', (
     if (connection.status !== 'resolved') {
       throw new Error(`Expected resolved CLIProxyAPI connection, received ${connection.status}`);
     }
-    let settings = ProviderSettingsV1Schema.parse({
+    const settings = ProviderSettingsV1Schema.parse({
       ...initialSettings,
       accountGrants: [{
         v: 1,
@@ -167,40 +164,11 @@ describe('real Claude registry Provider transition authorization composition', (
         confirmedAt: 2,
       }],
     });
-    const adapter = readLeasedAgentProviderBindingAdapter({
-      lease,
-      agentId: 'claude',
-    });
-    if (!adapter) throw new Error('Expected the real Claude Provider adapter');
     const agentTargetKey = buildBackendTargetKeyV2({
       kind: 'backend',
       backendId: 'claude',
       sourceKind: 'built_in',
     });
-    const confirm = (
-      agentTargetKey: string,
-      model: ProviderModelDescriptorV1,
-    ): void => {
-      const compatibility = resolveProviderModelCompatibility({
-        record: connection.record,
-        providerSettings: settings,
-        agentTargetKey,
-        support: adapter.support,
-        adapterVersion: adapter.adapter.adapterVersion,
-        model,
-      });
-      if (compatibility.result.status === 'experimental') {
-        settings = setProviderExperimentalConfirmationV1(settings, {
-          connectionId,
-          agentTargetKey,
-          modelId: compatibility.result.confirmationScope.kind === 'model'
-            ? model.id
-            : null,
-          compatibilityFingerprint: compatibility.compatibilityFingerprint,
-          confirmedAt: 3,
-        });
-      }
-    };
     const createAuthorizationAttempt = async (
       selection: Readonly<{
         v: 1;
@@ -261,7 +229,6 @@ describe('real Claude registry Provider transition authorization composition', (
       }
     };
 
-    confirm(agentTargetKey, haiku);
     const authorizedSelections: ProviderBoundModelRef[] = [];
     const preparedActiveHaiku = await prepareProviderLaunch({
       selection: {
@@ -315,7 +282,6 @@ describe('real Claude registry Provider transition authorization composition', (
     expect(registry.activatedPluginIds.has('happier.agent.claude')).toBe(true);
     expect(registry.pluginDiagnosticsByPluginId['happier.agent.claude'] ?? [])
       .toEqual([]);
-    confirm(agentTargetKey, sonnet);
     const nextSonnet = await authorize(agentTargetKey, sonnet);
     const activeTarget: AuthorizedSessionModelTransitionTarget = {
       selection: activeHaiku.selection,
@@ -369,15 +335,14 @@ describe('real Claude registry Provider transition authorization composition', (
     // Exercise the actual transition entry with an Account-owned model row;
     // unlike the lower authorization fixture, this entry owns its subscription
     // and releases that authorization before returning the admitted target.
-    settings = ProviderSettingsV1Schema.parse({ ...settings,
+    const catalogSettings = ProviderSettingsV1Schema.parse({ ...settings,
       manualModelsByConnectionId: { ...settings.manualModelsByConnectionId,
         [connectionId]: [{ id: sonnet.id, name: sonnet.name, addedAt: 1 }] },
     });
     const publishedModel = mergeProviderCatalogV1({ staticModels: [],
-      manualModels: settings.manualModelsByConnectionId[connectionId]!,
+      manualModels: catalogSettings.manualModelsByConnectionId[connectionId]!,
       probeState: { snapshot: null, staleProbeModels: [] } }).rows[0]!.descriptor;
-    confirm(agentTargetKey, publishedModel);
-    const { catalog, defaults } = splitProviderSettingsV1(settings);
+    const { catalog, defaults } = splitProviderSettingsV1(catalogSettings);
     const accountId = 'g4-requester';
     const credentials = {
       token: `fixture.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.fixture`,

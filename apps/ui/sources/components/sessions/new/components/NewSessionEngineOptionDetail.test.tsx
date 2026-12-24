@@ -473,7 +473,7 @@ describe('NewSessionEngineOptionDetail', () => {
         }));
     });
 
-    it('offers a model that still needs confirmation when the detail reads its own catalog', async () => {
+    it('offers an experimental model when the detail reads its own catalog', async () => {
         const modelId = 'unconfirmed-model';
         providerProjectionSpy.mockReturnValue({
             data: createExperimentalProviderModelProjectionFixture({

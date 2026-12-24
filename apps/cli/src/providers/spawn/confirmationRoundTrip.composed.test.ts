@@ -44,12 +44,12 @@ it.each([
   { agentId: 'opencode', provider: 'openrouter', modelId: 'openai/gpt-4.1-mini' },
   { agentId: 'opencode', provider: 'vercel-ai-gateway', modelId: 'anthropic/claude-sonnet-5' },
 ] as const)(
-  'launches a confirmed $provider model for $agentId from a cold requester Home', async ({ agentId, provider, modelId }) => {
+  'launches an experimental $provider model without a question for $agentId from a cold requester Home', async ({ agentId, provider, modelId }) => {
     const vercelPublic = agentId === 'opencode' && provider === 'vercel-ai-gateway';
     const vercelPublicBase = 'https://ai-gateway.vercel.sh/v1';
     const alternateModelId = 'recursive/flint-v1.1:free';
     const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`, encryption: null };
-    const secretContent = sealSavedSecretResourceStoredContentV1({ resourceId: 'confirmation-fixture', mode: 'plain', content: { v: 1, name: 'Test', kind: 'apiKey', value: 'test-only-secret' } });
+    const secretContent = sealSavedSecretResourceStoredContentV1({ resourceId: 'round-trip-fixture', mode: 'plain', content: { v: 1, name: 'Test', kind: 'apiKey', value: 'test-only-secret' } });
     const readCredentials = vi.spyOn(persistence, 'readStoredCredentials').mockResolvedValue(null);
     let catalog = DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1;
     let revision = 0;
@@ -69,9 +69,9 @@ it.each([
           for await (const chunk of request) body += String(chunk);
           response.end(JSON.stringify(readBundledPluginAvailabilityHttpFixture(request.url, JSON.parse(body))));
         } else if (request.url === '/v1/account/saved-secrets/resources') {
-          response.end(JSON.stringify({ resources: [{ ref: formatSharedSavedSecretRefV1('confirmation-fixture'), source: 'shared_resource', relationship: 'owner', name: 'Test', kind: 'apiKey', ownerAccountId: 'owner', revision: 1, materialStatus: 'ready', capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } }] }));
+          response.end(JSON.stringify({ resources: [{ ref: formatSharedSavedSecretRefV1('round-trip-fixture'), source: 'shared_resource', relationship: 'owner', name: 'Test', kind: 'apiKey', ownerAccountId: 'owner', revision: 1, materialStatus: 'ready', capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } }] }));
         } else if (request.url?.startsWith('/v1/account/saved-secrets/resources/materials')) {
-          response.end(JSON.stringify({ resources: [{ resourceId: 'confirmation-fixture', encryptionMode: 'plain', recipientEnvelope: null, entry: { ref: formatSharedSavedSecretRefV1('confirmation-fixture'), source: 'shared_resource', relationship: 'owner', name: 'Test', kind: 'apiKey', ownerAccountId: 'owner', revision: 1, materialStatus: 'ready', capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } }, storedContent: secretContent }] }));
+          response.end(JSON.stringify({ resources: [{ resourceId: 'round-trip-fixture', encryptionMode: 'plain', recipientEnvelope: null, entry: { ref: formatSharedSavedSecretRefV1('round-trip-fixture'), source: 'shared_resource', relationship: 'owner', name: 'Test', kind: 'apiKey', ownerAccountId: 'owner', revision: 1, materialStatus: 'ready', capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } }, storedContent: secretContent }] }));
         } else if (request.url === '/v1/features') {
           response.end(JSON.stringify({ features: { providers: { enabled: true }, teams: { enabled: true } }, capabilities: {} }));
         } else if (request.url === '/v1/account/encryption') {
@@ -125,16 +125,16 @@ it.each([
             const scopeKey = resolveAccountSettingsScopeKey(credentials);
             setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({}), rawSettings: {},
               settingsVersion: 1, loadedAtMs: 1, scopeKey, settingsSecretsReadKeys: [],
-              providerConnectionsCatalog: { status: 'ready', revision, catalog }, savedSecretCatalogState: 'ready', savedSecretResources: [{ resourceId: 'confirmation-fixture', ownerAccountId: 'owner', displayName: 'Test', kind: 'apiKey', encryptionMode: 'plain', revision: 1, materialStatus: 'ready', storedContent: secretContent }] });
+              providerConnectionsCatalog: { status: 'ready', revision, catalog }, savedSecretCatalogState: 'ready', savedSecretResources: [{ resourceId: 'round-trip-fixture', ownerAccountId: 'owner', displayName: 'Test', kind: 'apiKey', encryptionMode: 'plain', revision: 1, materialStatus: 'ready', storedContent: secretContent }] });
             const execute = createCliAccountProviderActionExecuteV1({ credentials, serverHttpBaseUrl: base });
-            const connectionId = ProviderConnectionIdSchema.parse('pc_round_trip_confirmation');
+            const connectionId = ProviderConnectionIdSchema.parse('pc_round_trip');
             const agentTargetKey = `agent:happier.agent.${agentId}/${agentId}`;
             const model = { id: modelId, name: modelId };
             catalog = { ...catalog, connections: [{ v: 1, id: connectionId,
               source: { kind: 'contribution', contributionKey: `happier.provider.${provider}/${provider}` },
               ...(vercelPublic ? { endpointOverrides: [{ endpointTemplateId: 'vercel-responses', baseUrl: vercelPublicBase }] } : {}),
               role: 'named', displayName: provider, displayNameMode: 'custom', revision: 1, createdAt: 1, updatedAt: 1 }],
-              secretBindingsByConnectionId: { [connectionId]: { account: { apiKey: formatSharedSavedSecretRefV1('confirmation-fixture') } } } };
+              secretBindingsByConnectionId: { [connectionId]: { account: { apiKey: formatSharedSavedSecretRefV1('round-trip-fixture') } } } };
             revision++;
             const initial = getActiveAccountSettingsSnapshot()!;
             setActiveAccountSettingsSnapshot({ ...initial, settingsVersion: initial.settingsVersion + revision, providerConnectionsCatalog: { status: 'ready', revision, catalog } });
@@ -169,7 +169,6 @@ it.each([
             if (!row) throw new Error(JSON.stringify({ failures: projection.refreshFailures, hidden: projection.hiddenSources, groups: projection.groups.map(group => ({ authorization: group.authorization, rows: group.rows.map(row => row.descriptor.id) })), runtime: (await runtimeStore.read()).catalogs.map(c => c.state) }));
             const compatibility = row.compatibility;
             expect(compatibility.result.status).toBe('experimental');
-            if (compatibility.result.status !== 'experimental') throw new Error('Expected confirmation requirement');
             const launchStore = createProviderRuntimeStateStore({ happyHomeDir: join(runtime.happyHomeDir, 'requester'), machineId: 'machine-a' });
             const cancellation = new AbortController();
             const initialSelection = { v: 1 as const, updatedAt: 1, ref: { agentTargetKey, providerConnectionId: connectionId, modelId: model.id } };
@@ -181,20 +180,7 @@ it.each([
               getAccountSettingsSnapshot: getActiveAccountSettingsSnapshot,
               resolveAddresses: async () => ['1.1.1.1'], materializationBaseDir: runtime.happyHomeDir, sessionId,
             });
-            await expect(admit('unconfirmed-session')).resolves.toMatchObject({ ok: false,
-              error: { code: 'provider_compatibility_unverified' } });
-            const confirmation = await execute(parseProviderActionRequestV1('providers.models.experimental.confirm', {
-              action: 'confirmExperimental', connectionId, expectedConnectionRevision: resolved.record.connection.revision,
-              agentTargetKey, modelId: compatibility.result.confirmationScope.kind === 'connection' ? null : compatibility.result.confirmationScope.modelId,
-              compatibilityFingerprint: compatibility.compatibilityFingerprint,
-            }), { surface: 'cli' });
-            if (!confirmation.ok) throw new Error(JSON.stringify({ confirmation, boundaryError: boundaryError instanceof Error ? boundaryError.message : boundaryError }));
-            expect(confirmation).toMatchObject({ ok: true });
-            const confirmedProjection = await services.projectModels({ machineId: 'machine-a', agentTargetKey, sourceConnectionId: connectionId, mode: 'management' });
-            expect(confirmedProjection.status).toBe('success');
-            if (confirmedProjection.status !== 'success') throw new Error('Expected confirmed Provider projection');
-            expect(confirmedProjection.groups.flatMap(group => group.rows).find(candidate => candidate.descriptor.id === modelId)?.compatibility.confirmed).toBe(true);
-            attempt = await admit('confirmed-session');
+            attempt = await admit('experimental-session');
             if (!attempt.ok) throw new Error(JSON.stringify(attempt.error));
             expect(attempt).toMatchObject({ ok: true });
             if (!attempt.ok || !('materializeAfterHooks' in attempt.attempt)) throw new Error('Expected external Provider binding');
@@ -204,19 +190,17 @@ it.each([
             if (agentId === 'codex' && provider === 'openrouter') {
               if (!materialized.ok) throw new Error('Expected first Provider materialization');
               const alternate = projection.groups.flatMap(group => group.rows).find(candidate => candidate.descriptor.id === alternateModelId);
-              expect(compatibility.result.confirmationScope.kind).toBe('connection');
-              expect(alternate?.compatibility.result).toMatchObject({ status: 'experimental', confirmationScope: { kind: 'connection' } });
+              expect(alternate?.compatibility.result.status).toBe('experimental');
               if (!alternate) throw new Error('Expected alternate OpenRouter model');
-              expect(alternate.compatibility.compatibilityFingerprint).not.toBe(compatibility.compatibilityFingerprint);
 
               const executable = await writeExecutableShim({
                 dir: foreground.directory, fileName: process.platform === 'win32' ? 'resume-codex.cmd' : 'resume-codex',
                 contents: process.platform === 'win32' ? '@echo off\r\necho 1.0.0\r\n' : '#!/bin/sh\necho 1.0.0\n',
               });
-              const sessionId = 'confirmed-session';
+              const sessionId = 'experimental-session';
               const backendTarget = { kind: 'backend', backendId: agentId, sourceKind: 'built_in' } as const;
               const metadata = {
-                machineId: 'machine-a', path: foreground.directory, codexSessionId: 'native-confirmed-session',
+                machineId: 'machine-a', path: foreground.directory, codexSessionId: 'native-experimental-session',
                 runtimeDescriptorV1: { v: 1, agentId, agent: {} },
                 modelSelectionIntentV1: { v: 1, updatedAt: 1, selection: row.ref },
                 providerBindingV1: materialized.sessionBindingMetadata,
@@ -250,20 +234,7 @@ it.each([
                   }
                 },
               });
-              await expect(resume('reopen-before-alternate-confirmation')).resolves.toEqual({ ok: true });
-              expect(await execute(parseProviderActionRequestV1('providers.models.experimental.confirm', {
-                action: 'confirmExperimental', connectionId, expectedConnectionRevision: resolved.record.connection.revision,
-                agentTargetKey, modelId: null, compatibilityFingerprint: alternate.compatibility.compatibilityFingerprint,
-              }), { surface: 'cli' })).toMatchObject({ ok: true });
-              await expect(resume('reopen-after-alternate-confirmation')).resolves.toEqual({ ok: true });
-              const refreshedProjection = await services.projectModels({
-                machineId: 'machine-a', agentTargetKey, sourceConnectionId: connectionId, mode: 'management',
-              });
-              if (refreshedProjection.status !== 'success') throw new Error('Expected both confirmed OpenRouter models');
-              const confirmedModels = refreshedProjection.groups.flatMap(group => group.rows)
-                .filter(candidate => candidate.compatibility.confirmed)
-                .map(candidate => candidate.descriptor.id);
-              expect(confirmedModels).toEqual(expect.arrayContaining([modelId, alternateModelId]));
+              await expect(resume('reopen-experimental-model')).resolves.toEqual({ ok: true });
 
               expect(await execute(parseProviderActionRequestV1('providers.connections.endpoint.set', {
                 action: 'setEndpointOverride', connectionId, expectedRevision: 1, scope: 'account',
@@ -312,7 +283,7 @@ it.each([
               return;
             }
             const foregroundAdmission = await foreground.prepare({
-              machineId: 'machine-a', agentId, sessionId: 'foreground-confirmed-session',
+              machineId: 'machine-a', agentId, sessionId: 'foreground-experimental-session',
               backendTarget: { kind: 'backend', backendId: agentId, sourceKind: 'built_in' },
               selection: { v: 1, updatedAt: 1, ref: { agentTargetKey, providerConnectionId: connectionId, modelId: model.id } },
             }, { signal: cancellation.signal, readModelProjection: (request, signal) => services.projectModels(request, signal) });
@@ -357,7 +328,7 @@ it.each([
                   } },
                 });
               };
-              attempt = await admit('confirmed-session');
+              attempt = await admit('experimental-session');
               if (!attempt.ok || !('materializeAfterHooks' in attempt.attempt)) throw new Error(JSON.stringify(attempt));
               const first = await attempt.attempt.materializeAfterHooks();
               assertNativeRouting(first);
@@ -374,7 +345,7 @@ it.each([
               expect(reopen.binding?.modelSettings?.requestRouting).toEqual(first.sessionBindingMetadata.modelSettings?.requestRouting);
               expect(reopen.binding?.runtimeBindingBasis?.endpoint).toEqual(materialized.sessionBindingMetadata.runtimeBindingBasis?.endpoint);
               attempt.attempt.cleanupOnFailure();
-              attempt = await admit('confirmed-session', reopen.selection);
+              attempt = await admit('experimental-session', reopen.selection);
               if (!attempt.ok || !('materializeAfterHooks' in attempt.attempt)) throw new Error(JSON.stringify(attempt));
               assertNativeRouting(await attempt.attempt.materializeAfterHooks());
             }
@@ -392,7 +363,7 @@ it.each([
               }, materialized.sessionBindingMetadata))));
               if (!saved.selection) throw new Error('Expected persisted model selection');
               attempt.attempt.cleanupOnFailure();
-              attempt = await admit('confirmed-session', saved.selection);
+              attempt = await admit('experimental-session', saved.selection);
               if (!attempt.ok || !('materializeAfterHooks' in attempt.attempt)) throw new Error(JSON.stringify(attempt));
               expect(await attempt.attempt.materializeAfterHooks()).toMatchObject({
                 ok: true, sessionBindingMetadata: { connectionId, model: { id: model.id } },

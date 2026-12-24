@@ -811,7 +811,6 @@ import { restartStaleRunnersAfterDaemonStart } from '../plannedRunnerRestart/res
 import { buildSessionRunnerProviderBindingRestartRequestV2 } from '@happier-dev/protocol/sessions/control/sessionRunnerRestartV2';
 import { readSessionRunnerRuntimeStateForRestartV1 } from '@happier-dev/protocol/sessions/control/sessionRunnerRuntimeV1';
 import { prepareProviderLaunch } from '@/providers/lifecycle/prepareLaunch';
-import { prepareProviderSettingsForCli } from '@/providers/settings/hydrate';
 import { createVersionRuntimeRefreshAttemptHandoff, type PreparedConnectedAccountModelRestart } from '../plannedRunnerRestart/versionRuntimeRefreshAttemptHandoff';
 import { buildVersionRuntimeRefreshTerminalCompletion } from '../plannedRunnerRestart/buildVersionRuntimeRefreshTerminalCompletion';
 import type {
@@ -12670,8 +12669,6 @@ export async function startDaemonSessionControlRuntime(
             resolveServerFeaturesSnapshot: params.resolveServerFeaturesSnapshot }),
           managedPurposeContext: {
             lease: registry, happyHomeDir: configuration.happyHomeDir, signal: lifetime,
-            readProviderSettings: () => prepareProviderSettingsForCli({ readSnapshot: owner.provider.getAccountSettingsSnapshot,
-              operationContext: owner.provider.savedSecretOperationContext, signal: lifetime }),
             resolveManagedPurposeBindingIntentSelection: owner.provider.resolveManagedPurposeBindingIntentSelection,
             ...(params.projectProviderModelsForAccount ? { readModelProjection: (query, querySignal) =>
               params.projectProviderModelsForAccount!(query, { ...owner.provider, signal: querySignal }) } : {}),

@@ -22,10 +22,7 @@ import {
     buildSessionModelSelectedTriggerPresentation,
     type SessionModelProjectionGroup,
 } from '@/components/sessions/modelPicker/buildSessionModelPickerSections';
-import {
-    SessionModelPicker,
-    type SessionModelPickerExperimentalConfirmationController,
-} from '@/components/sessions/modelPicker/SessionModelPicker';
+import { SessionModelPicker } from '@/components/sessions/modelPicker/SessionModelPicker';
 import {
     sessionModelSelectionKey,
     sessionModelPickerValueFromRef,
@@ -95,7 +92,6 @@ export type NewSessionModelSelectionContentProps = Readonly<{
     combinedProjectionRequested?: React.ComponentProps<typeof SessionModelPicker>['combinedProjectionRequested'];
     currentSelectionRecovery?: DaemonProviderCurrentSelectionRecoveryV1 | null;
     hiddenNativeModelKeys?: ReadonlySet<string>;
-    experimentalConfirmation?: SessionModelPickerExperimentalConfirmationController;
     onSelectModel: (modelId: ModelMode) => void;
     onSelectSelection?: React.ComponentProps<typeof SessionModelPicker>['onSelect'];
     onSelectTeamCredentialModel?: (selection: TeamCredentialProviderModelSelectionV1) => void;
@@ -312,7 +308,6 @@ export function NewSessionModelSelectionContent(props: NewSessionModelSelectionC
             favoriteKeys={favoriteKeys}
             onToggleFavorite={favoritesEnabled ? toggleFavorite : undefined}
             favoriteActionVisibility={favoritesEnabled ? 'all' : undefined}
-            experimentalConfirmation={props.experimentalConfirmation}
             showTitle={false}
             maxHeight={options.maxHeight}
             heightBehavior={options.maxHeight !== undefined

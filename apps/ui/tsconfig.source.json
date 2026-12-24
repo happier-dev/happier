@@ -2682,7 +2682,6 @@
     "sources/components/settings/providers/collection/ProviderSettingsHome.tsx",
     "sources/components/settings/providers/collection/providerColumnAdapter.ts",
     "sources/components/settings/providers/collection/useProviderFoundContinuation.ts",
-    "sources/components/settings/providers/detail/ProviderCompatibilityReview.tsx",
     "sources/components/settings/providers/detail/ProviderConnectionBatchRows.tsx",
     "sources/components/settings/providers/detail/ProviderConnectionDetailSections.tsx",
     "sources/components/settings/providers/detailScreenTestHelpers.ts",

@@ -1,4 +1,3 @@
-import { readProviderSettingsForCli } from '../settings/read';
 import { describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
 import { once } from 'node:events';
@@ -129,15 +128,7 @@ describe('Provider-managed Connected Account purpose launch', () => {
           connectedServices: retainedServices });
         if (before.status !== 'success') throw new Error(JSON.stringify(before));
         expect(before.groups).toMatchObject([expect.objectContaining({ catalogObserved: true })]);
-        const group = before.groups[0]!;
-        const oldRow = group.rows.find(row => row.descriptor.id === 'key-only')!;
         offeredModels = [{ id: 'example', name: 'Example' }];
-        const confirmation = await catalogs.mutateModelSettings({ action: 'confirmExperimental',
-          machineId: fixture.machineId, agentTargetKey: fixture.agentTargetKey, connectedAccountTarget,
-          connectionId: group.connectionId, catalogSourceKey: oldRow.confirmationSource!.catalogSourceKey,
-          expectedConnectionRevision: group.connectionRevision, modelId: oldRow.descriptor.id,
-          compatibilityFingerprint: oldRow.compatibility.compatibilityFingerprint });
-        expect.soft(confirmation).toMatchObject({ status: 'error', error: { code: 'provider_model_not_found' } });
         const prepared = await prepareDaemonProviderLaunch({
           options: { directory: homeDir, backendTarget, machineId: fixture.machineId, connectedServices: retainedServices },
           effectiveBackendTarget: backendTarget, catalogAgentId: fixture.agentId, modelSelection: selection,
@@ -462,8 +453,8 @@ describe('Provider-managed Connected Account purpose launch', () => {
       } finally { await fixture.cleanup(); }
     });
   });
-  it('refuses an explicit experimental source until its exact catalog source is confirmed', async () => {
-    await withConfiguredDaemonTestHome({ prefix: 'purpose-consent-' }, async ({ homeDir }) => {
+  it('starts an experimental source the person chose without a further question', async () => {
+    await withConfiguredDaemonTestHome({ prefix: 'purpose-experimental-' }, async ({ homeDir }) => {
       const fixture = await createManagedRunLaunchFixture({ directory: join(homeDir, 'fixture'), happyHomeDir: homeDir,
         physicalGateway: true, experimental: true, connectedAccountModels: [{ id: 'example', name: 'Example' }] });
       let cleanup: (() => Promise<void>) | undefined;
@@ -476,38 +467,21 @@ describe('Provider-managed Connected Account purpose launch', () => {
           request: { machineId: fixture.machineId, agentTargetKey: fixture.agentTargetKey, includeDirectMaterialization: true,
             connectedAccountTarget },
           support: adapter.support, adapterVersion: adapter.adapter.adapterVersion,
-          providerSettings: fixture.providerSettings,
           resolveSelection: fixture.gateway!.purposeBindingOwner.resolveBindingIntentSelection });
-        const row = projected.groups.flatMap(group => group.rows).find(row => row.descriptor.id === 'example');
-        if (!row?.confirmationSource || row.compatibility.result.status !== 'experimental') {
-          throw new Error('Expected a projected experimental source with its confirmation identity');
-        }
-        let settings = fixture.providerSettings;
-        let catalogUnavailable = true;
-        const launch = () => prepareProviderLaunch({
+        expect(projected.groups.flatMap(group => group.rows).find(row => row.descriptor.id === 'example')?.compatibility.result.status).toBe('experimental');
+        const launched = await prepareProviderLaunch({
           selection: selectSource(fixture.agentTargetKey, 'example'),
           backendTarget: { kind: 'agent', identity: { pluginId: 'acme.managed-run', localId: 'agent' } },
           machineId: fixture.machineId, agentId: fixture.agentId, previousBinding: null, confirmation: null,
           connectedServices: retainedServices,
           featureEnabled: true, resolvePrerequisites: async () => ({ ok: true }),
           createAuthorizationAttempt: async () => { throw new Error('Saved connection path'); },
-          managedPurposeContext: { lease: fixture.lease, happyHomeDir: homeDir, readProviderSettings: async () => catalogUnavailable
-            ? readProviderSettingsForCli({ ...fixture.snapshot, providerConnectionsCatalog: { status: 'unavailable', reason: 'unreachable' } }).settings
-            : settings,
+          managedPurposeContext: { lease: fixture.lease, happyHomeDir: homeDir,
             resolveManagedPurposeBindingIntentSelection: fixture.gateway!.purposeBindingOwner.resolveBindingIntentSelection },
         });
-        expect(await launch()).toMatchObject({ ok: false, error: { code: 'provider_catalog_unavailable',
-          failureCause: { phase: 'providers.catalog', errorCode: 'unreachable' } } });
-        catalogUnavailable = false;
-        expect(await launch()).toMatchObject({ ok: false, error: { code: 'provider_compatibility_unverified' } });
-        settings = { ...settings, experimentalBindingConfirmations: [{ v: 1, ...row.confirmationSource,
-          agentTargetKey: fixture.agentTargetKey,
-          modelId: row.compatibility.result.confirmationScope.kind === 'model' ? row.descriptor.id : null,
-          compatibilityFingerprint: row.compatibility.compatibilityFingerprint, confirmedAt: 2 }] };
-        const confirmed = await launch();
-        expect(confirmed).toMatchObject({ ok: true, kind: 'managedPurpose' });
-        if (!confirmed.ok || confirmed.kind !== 'managedPurpose') throw new Error('Expected confirmed source admission');
-        const materialized = await confirmed.materialize({ kind: 'session', sessionId: 'confirmed-source-session' });
+        expect(launched).toMatchObject({ ok: true, kind: 'managedPurpose' });
+        if (!launched.ok || launched.kind !== 'managedPurpose') throw new Error('Expected the experimental source to start');
+        const materialized = await launched.materialize({ kind: 'session', sessionId: 'experimental-source-session' });
         expect(materialized).toMatchObject({ ok: true, providerBinding: {
           source: { kind: 'connected_account', account: { service, accountId: 'upstream-account' } }, model: { id: 'example' } } });
         if (!materialized.ok) throw new Error(JSON.stringify(materialized.error));

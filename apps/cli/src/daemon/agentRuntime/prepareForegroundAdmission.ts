@@ -1,7 +1,6 @@
 import { createRequesterLaunchCatalogDemand } from './requesterLaunchCatalogs';
 import { buildConnectedServiceCredentialSpawnErrorResult } from '@/daemon/connectedServices/diagnostics/buildConnectedServiceDiagnosticSpawnErrorResult';
 import { projectSessionSpawnFailure } from '@/session/creation/projectSessionSpawnFailure';
-import { prepareProviderSettingsForCli } from '@/providers/settings/hydrate';
 import type { PrepareAgentIsolationMember } from '../spawn/prepareDaemonConnectedServices';
 import type { AgentLaunchMaterialization } from '../agentIsolation/agentLaunchMaterials';
 import { projectSessionCommandSecretCustody } from '../sessions/sessionSecretRequests';
@@ -514,10 +513,6 @@ async function prepareForegroundProviderLaunch(input: Readonly<{
     connectedServices: request.connectedServices ?? null,
     featureEnabled,
     managedPurposeContext: { lease, signal: dependencies.signal, readModelProjection: dependencies.readModelProjection,
-      readProviderSettings: () => prepareProviderSettingsForCli({
-        readSnapshot: () => readForegroundAccountSnapshot(dependencies),
-        operationContext: requester?.savedSecretOperationContext, signal: dependencies.signal,
-      }),
       happyHomeDir: requester ? dependencies.connectedServicesMaterializationBaseDir! : configuration.happyHomeDir,
       resolveManagedPurposeBindingIntentSelection: dependencies.resolveManagedPurposeBindingIntentSelection,
       accountAuthority: dependencies.managedProviderAccountAuthority,

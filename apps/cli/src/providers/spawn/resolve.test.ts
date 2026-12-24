@@ -35,9 +35,7 @@ import {
   createProviderProbeRequestFingerprintV1,
   createProviderUsageRequestFingerprintV1,
   encryptSecretStringV1,
-  mergeProviderCatalogV1,
   resolveProviderManagedRuntimeFromContributionV1,
-  setProviderExperimentalConfirmationV1,
   type AgentProviderRequirementsV1,
   type ProviderSettingsV1,
 } from '@happier-dev/protocol';
@@ -861,7 +859,7 @@ describe('provider spawn authorization resolver', () => {
     }
   });
 
-  it('admits Team source authorization without consent while personal experimental authorization still requires it', () => {
+  it('starts an experimental model the person chose without any stored confirmation', () => {
     const experimentalDefinition = ProviderContributionV1Schema.parse({ ...definition, compatibilityOverrides: [] });
     const providersByContributionKey = new Map([[canonicalContributionKey, { ...contribution, definition: experimentalDefinition }]]);
     const experimentalRegistry = { providersByContributionKey };
@@ -873,20 +871,15 @@ describe('provider spawn authorization resolver', () => {
     const compatibility = resolveProviderModelCompatibility({ record: resolution.record, providerSettings: settings,
       agentTargetKey: 'agent:happier.agent.codex/codex', support: agentProviderSupport(), adapterVersion: 3, model });
     if (compatibility.result.status !== 'experimental') throw new Error('Expected experimental source pairing');
-    const pairing = { agentTargetKey: 'agent:happier.agent.codex/codex',
-      modelId: compatibility.result.confirmationScope.kind === 'model' ? model.id : null,
-      compatibilityFingerprint: compatibility.compatibilityFingerprint, confirmedAt: 1 };
-    const personallyConfirmed = setProviderExperimentalConfirmationV1(settings, { ...pairing, connectionId });
-    const input = { selection: { v: 1 as const, ref: { agentTargetKey: pairing.agentTargetKey, providerConnectionId: connectionId,
-      modelId: model.id }, updatedAt: 1 }, machineId: 'machine-a', agentTargetKey: pairing.agentTargetKey,
+    const input = { selection: { v: 1 as const, ref: { agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: connectionId,
+      modelId: model.id }, updatedAt: 1 }, machineId: 'machine-a', agentTargetKey: 'agent:happier.agent.codex/codex',
       agentId: 'codex', accountSettings: accountSettings(settings), providerSettings: settings,
       registry: experimentalRegistry, dnsEvidenceByEndpointUrl: dns,
       lease: lease(undefined, true, 'restart_session', providersByContributionKey) };
-    expect(resolveProviderSpawnAuthorization(withSavedSecretMaterializer(input))).toMatchObject({ ok: false,
-      error: { code: 'provider_compatibility_unverified' } });
-    expect(resolveProviderSpawnAuthorization(withSavedSecretMaterializer({ ...input, teamCredentialResource: { resourceId: 'team-resource', resourceRevision: 1 } }))).toMatchObject({ ok: true,
-      authorization: { ticket: { connectionId, machineId: 'machine-a' } } });
-    expect(resolveProviderSpawnAuthorization(withSavedSecretMaterializer({ ...input, providerSettings: personallyConfirmed }))).toMatchObject({ ok: true });
+    for (const source of [{}, { teamCredentialResource: { resourceId: 'team-resource', resourceRevision: 1 } }]) {
+      expect(resolveProviderSpawnAuthorization(withSavedSecretMaterializer({ ...input, ...source }))).toMatchObject({ ok: true,
+        authorization: { ticket: { connectionId, machineId: 'machine-a' }, binding: { selection: { model: { id: 'model-a' } } } } });
+    }
   });
 
   const executableRegistries: ResolvedExecutablePluginRuntimeRegistry[] = [];
@@ -1366,20 +1359,8 @@ describe('provider spawn authorization resolver', () => {
       model,
     });
     if (compatibility.result.status !== 'experimental') {
-      throw new Error('Expected the current Ollama/Codex binding to require confirmation');
+      throw new Error('Expected an experimental Ollama/Codex binding');
     }
-    const ollamaSettings = setProviderExperimentalConfirmationV1(
-      grantedSettings,
-      {
-        connectionId: ollamaConnectionId,
-        agentTargetKey: 'agent:happier.agent.codex/codex',
-        modelId: compatibility.result.confirmationScope.kind === 'model'
-          ? model.id
-          : null,
-        compatibilityFingerprint: compatibility.compatibilityFingerprint,
-        confirmedAt: 1,
-      },
-    );
     const runtimeState = ProviderRuntimeStateFileV1Schema.parse({
       v: 1,
       machineId: 'machine-a',
@@ -1412,8 +1393,8 @@ describe('provider spawn authorization resolver', () => {
     };
     const snapshot: ActiveAccountSettingsSnapshot = {
       source: 'network',
-      settings: AccountSettingsSchema.parse({ providerDefaultModelSelectionsByAgentTargetKeyV1: ollamaSettings.defaultsByAgentTargetKey }),
-      providerConnectionsCatalog: { status: 'ready', revision: 1, catalog: splitProviderSettingsV1(ollamaSettings).catalog },
+      settings: AccountSettingsSchema.parse({ providerDefaultModelSelectionsByAgentTargetKeyV1: grantedSettings.defaultsByAgentTargetKey }),
+      providerConnectionsCatalog: { status: 'ready', revision: 1, catalog: splitProviderSettingsV1(grantedSettings).catalog },
       settingsVersion: 1,
       loadedAtMs: 1,
       settingsSecretsReadKeys: [],
@@ -1476,10 +1457,11 @@ describe('provider spawn authorization resolver', () => {
         },
       }],
     });
-    await expect(authorize(mismatchedState)).resolves.toMatchObject({
-      ok: false,
-      error: { code: 'provider_compatibility_unverified' },
-    });
+    // Another authorization's list isn't evidence: the model starts without the facts it would have added.
+    const mismatched = await authorize(mismatchedState);
+    if (!mismatched.ok) throw new Error(mismatched.error.code);
+    expect(mismatched.attempt.authorization.binding.selection.model.capabilities).toBeUndefined();
+    mismatched.attempt.cleanupOnFailure();
   });
 
   it('carries connection-owned model settings through authorization into native config and refuses an unsupported adapter', async () => {
@@ -1572,18 +1554,9 @@ describe('provider spawn authorization resolver', () => {
         const granted = ProviderSettingsV1Schema.parse({ ...initial, accountGrants: [{ v: 1, connectionId,
           connectionSecurityFingerprint: resolved.record.connectionSecurityFingerprint, confirmedAt: 1 }],
         });
-        const compatibility = resolveProviderModelCompatibility({
-          record: resolved.record, providerSettings: granted, agentTargetKey, model,
-          support: boundAgent.support, adapterVersion: boundAgent.adapter.adapterVersion,
-        });
-        const confirmed = compatibility.result.status === 'experimental'
-          ? setProviderExperimentalConfirmationV1(granted, { connectionId, agentTargetKey,
-            modelId: compatibility.result.confirmationScope.kind === 'model' ? model.id : null,
-            compatibilityFingerprint: compatibility.compatibilityFingerprint, confirmedAt: 1 })
-          : granted;
         return prepareProviderSpawnAuthorization({ ...connectionInput, agentTargetKey, agentId, lease: loadedLease,
           selection: { v: 1, updatedAt: 1, ref: { agentTargetKey, providerConnectionId: connectionId, modelId: model.id } },
-          accountSettings: accountSettings(confirmed), providerSettings: confirmed, runtimeModelDescriptor: model,
+          accountSettings: accountSettings(granted), providerSettings: granted, runtimeModelDescriptor: model,
         });
       };
       expect(prepare(contribution.definition)).toMatchObject({ ok: true,
@@ -1662,20 +1635,10 @@ describe('provider spawn authorization resolver', () => {
     const authorize = (modelId: string, providerSettings = settings, purposeBindings = managedPurposeBindingSnapshot) => {
       const modelDescriptor = { id: modelId, name: modelId, contextWindowTokens: 8192,
         capabilities: { toolRoundTrips: 'supported' as const } };
-      const compatibility = resolveProviderModelCompatibility({
-        record: connection.record, providerSettings, agentTargetKey, model: modelDescriptor,
-        support: capturedAgentBinding.support, adapterVersion: capturedAgentBinding.adapter.adapterVersion,
-      });
-      const confirmedSettings = compatibility.result.status === 'experimental'
-        ? setProviderExperimentalConfirmationV1(providerSettings, {
-            connectionId, agentTargetKey, modelId: compatibility.result.confirmationScope.kind === 'model' ? modelId : null,
-            compatibilityFingerprint: compatibility.compatibilityFingerprint, confirmedAt: 1,
-          })
-        : providerSettings;
       const result = resolveProviderSpawnAuthorization(withSavedSecretMaterializer({
         ...connectionInput, agentTargetKey, agentId: 'opencode', lease: runtimeLease,
         selection: { v: 1, updatedAt: 1, ref: { agentTargetKey, providerConnectionId: connectionId, modelId } },
-        accountSettings: { providerSettingsV1: confirmedSettings }, providerSettings: confirmedSettings, managedProviderRuntime,
+        accountSettings: { providerSettingsV1: providerSettings }, providerSettings, managedProviderRuntime,
         managedPurposeBindingSnapshot: purposeBindings,
         runtimeModelDescriptor: modelDescriptor,
       }));
@@ -1777,7 +1740,7 @@ describe('provider spawn authorization resolver', () => {
     }
   });
 
-  it('refuses a confirmed manual Kimi Chat model without a context window and prepares native launch with one', async () => {
+  it('refuses a manual Kimi Chat model without a context window and prepares native launch with one', async () => {
     const agentTargetKey = 'agent:happier.agent.kimi/kimi';
     const modelId = 'manual-kimi-chat';
     const template = normalizeCustomProviderTemplateV1({ name: 'Custom Chat gateway', protocol: 'openai-chat',
@@ -1811,18 +1774,8 @@ describe('provider spawn authorization resolver', () => {
       manualModelsByConnectionId: { [connectionId]: [{ id: modelId, addedAt: 1, contextWindowTokens }] },
     });
     const withWindow = settingsFor(32768);
-    const model = mergeProviderCatalogV1({ staticModels: [], manualModels: withWindow.manualModelsByConnectionId[connectionId]!,
-      probeState: { snapshot: null, staleProbeModels: [] } }).rows[0]!.descriptor;
-    const compatibility = resolveProviderModelCompatibility({ record: resolution.record, providerSettings: withWindow,
-      agentTargetKey, support, adapterVersion: KIMI_PROVIDER_BINDING_ADAPTER_V1.adapterVersion, model });
-    if (compatibility.result.status !== 'experimental') throw new Error('Expected experimental compatibility');
-    const confirmation = { connectionId, agentTargetKey, modelId, confirmedAt: 1,
-      compatibilityFingerprint: compatibility.compatibilityFingerprint };
-    const authorize = (settings: ProviderSettingsV1) => {
-      const providerSettings = setProviderExperimentalConfirmationV1(settings, confirmation);
-      return resolveProviderSpawnAuthorization(withSavedSecretMaterializer({ ...input,
-        accountSettings: accountSettings(providerSettings), providerSettings }));
-    };
+    const authorize = (providerSettings: ProviderSettingsV1) => resolveProviderSpawnAuthorization(withSavedSecretMaterializer({
+      ...input, accountSettings: accountSettings(providerSettings), providerSettings }));
 
     expect(authorize(settingsFor())).toMatchObject({ ok: false, error: { code: 'model_context_window_required' } });
     const admitted = authorize(withWindow);
@@ -1946,13 +1899,12 @@ describe('provider spawn authorization resolver', () => {
       lease: lease(),
     }));
 
-    expect(result).toMatchObject({
-      ok: false,
-      // The existing two-sided freeform policy still admits the literal id,
-      // but without static capabilities it remains unverified and cannot launch.
-      // The refusal carries what the loaded list proves: it lacks this model.
-      error: { code: 'provider_compatibility_unverified', failureCause: { errorCode: 'provider_model_not_found' } },
-    });
+    // The two-sided freeform policy admits the literal id, without the static capabilities the
+    // loaded list no longer proves. Whether the model exists is the Provider's answer.
+    expect(result).toMatchObject({ ok: true });
+    if (!result.ok) return;
+    expect(result.authorization.binding.selection.model).toMatchObject({ id: 'model-a' });
+    expect(result.authorization.binding.selection.model.capabilities).toBeUndefined();
   });
 
   it('uses authoritative probe capabilities for a same-id static model at spawn', () => {
@@ -2294,12 +2246,7 @@ describe('provider spawn authorization resolver', () => {
     const runtimeLease = lease();
     const adapter = readLeasedAgentProviderBindingAdapter({ lease: runtimeLease, agentId: 'codex' });
     if (!adapter) throw new Error('Expected the admitted Agent adapter');
-    const compatibility = resolveProviderModelCompatibility({ record: connection.record, providerSettings: initialSettings,
-      agentTargetKey: 'agent:happier.agent.codex/codex', support: adapter.support, model, adapterVersion: adapter.adapter.adapterVersion });
-    const settings = compatibility.result.status === 'experimental'
-      ? setProviderExperimentalConfirmationV1(initialSettings, { connectionId, agentTargetKey: 'agent:happier.agent.codex/codex',
-        modelId: compatibility.result.confirmationScope.kind === 'model' ? model.id : null,
-        compatibilityFingerprint: compatibility.compatibilityFingerprint, confirmedAt: 1 }) : initialSettings;
+    const settings = initialSettings;
     for (const [effort, allowed] of [['minimal', true], ['max', false]] as const) {
       const result = spawnResolution.resolveProviderSpawnSelection({
         selection: { v: 1, updatedAt: 1, ref: { agentTargetKey: 'agent:happier.agent.codex/codex',
@@ -2421,9 +2368,8 @@ describe('provider spawn authorization resolver', () => {
       dnsEvidenceByEndpointUrl: new Map(), lease: lease(), managedProviderRuntime: exactManagedProviderRuntime(),
       managedPurposeBindingSnapshot,
     }));
-    expect(result, JSON.stringify(result)).toMatchObject(experimental ? { ok: false, error: { code: 'provider_compatibility_unverified' } }
-      : toolRoundTrips === 'supported' ? { ok: true }
-        : { ok: false, error: { code: 'provider_incompatible_with_agent' } });
+    expect(result, JSON.stringify(result)).toMatchObject(toolRoundTrips === 'supported' ? { ok: true }
+      : { ok: false, error: { code: 'provider_incompatible_with_agent' } });
   });
 
   it.each<{ roleModels: Record<string, string>; accepted: boolean; consumesHelpers: boolean }>([
@@ -3029,11 +2975,11 @@ describe('provider spawn authorization resolver', () => {
       [canonicalContributionKey, experimentalContribution],
     ]);
     const experimentalRegistry = { providersByContributionKey };
-    const unconfirmedSettings = managedGrantedSettings(experimentalRegistry);
+    const managedSettings = managedGrantedSettings(experimentalRegistry);
     const resolution = resolveProviderConnectionForMachine({
       connectionId,
       machineId: 'machine-a',
-      providerSettings: unconfirmedSettings,
+      providerSettings: managedSettings,
       registry: experimentalRegistry,
       dnsEvidenceByEndpointUrl: new Map(),
     });
@@ -3044,31 +2990,6 @@ describe('provider spawn authorization resolver', () => {
       throw new Error('Expected static managed model');
     }
     const model = experimentalDefinition.catalog.staticModels[0]!;
-    const compatibility = resolveProviderModelCompatibility({
-      record: resolution.record,
-      providerSettings: unconfirmedSettings,
-      agentTargetKey: 'agent:happier.agent.codex/codex',
-      support: agentProviderSupport(),
-      adapterVersion: 3,
-      model,
-    });
-    expect(compatibility.result.status).toBe('experimental');
-    expect(compatibility.confirmed).toBe(true);
-    if (compatibility.result.status !== 'experimental') {
-      throw new Error('Expected experimental compatibility');
-    }
-    const confirmedSettings = setProviderExperimentalConfirmationV1(
-      unconfirmedSettings,
-      {
-        connectionId,
-        agentTargetKey: 'agent:happier.agent.codex/codex',
-        modelId: compatibility.result.confirmationScope.kind === 'model'
-          ? model.id
-          : null,
-        compatibilityFingerprint: compatibility.compatibilityFingerprint,
-        confirmedAt: 1,
-      },
-    );
     const snapshot = (
       settings: ProviderSettingsV1,
       settingsVersion: number,
@@ -3081,7 +3002,7 @@ describe('provider spawn authorization resolver', () => {
       settingsSecretsReadKeys: [],
       scopeKey: 'account-a',
     });
-    let currentSnapshot = snapshot(confirmedSettings, 1);
+    let currentSnapshot = snapshot(managedSettings, 1);
     const resolveBindingIntent = vi.fn<
       ResolveManagedProviderPurposeBindingIntent
     >(async (input) => ({
@@ -3117,17 +3038,13 @@ describe('provider spawn authorization resolver', () => {
     if (!result.ok) throw new Error(result.error.code);
     expect(resolveBindingIntent).toHaveBeenCalledTimes(1);
 
-    currentSnapshot = snapshot(unconfirmedSettings, 2);
-    await expect(result.attempt.revalidateBeforeCommit()).resolves.toEqual({ ok: true });
-    expect(resolveBindingIntent).toHaveBeenCalledTimes(1);
-
     currentSnapshot = snapshot(ProviderSettingsV1Schema.parse({
-      ...unconfirmedSettings,
+      ...managedSettings,
       machineGrants: [],
     }), 3);
     expect(result.attempt.isRetainedAuthorizationCurrent({ isExactRetainedRuntimeCurrent: () => true })).toBe(false);
 
-    currentSnapshot = snapshot(confirmedSettings, 4);
+    currentSnapshot = snapshot(managedSettings, 4);
     const revisionAttempt = await createRuntimeProviderSpawnAuthorizationAttempt({
       selection: {
         v: 1,
@@ -3156,8 +3073,8 @@ describe('provider spawn authorization resolver', () => {
     const transferredCleanup = revisionAttempt.attempt.takeCleanupOnExit();
     expect(transferredCleanup).toBeNull();
     currentSnapshot = snapshot(ProviderSettingsV1Schema.parse({
-      ...confirmedSettings,
-      connections: confirmedSettings.connections.map((connection) => (
+      ...managedSettings,
+      connections: managedSettings.connections.map((connection) => (
         connection.id === connectionId
           ? {
               ...connection,
@@ -3172,7 +3089,7 @@ describe('provider spawn authorization resolver', () => {
     await expect(revisionAttempt.attempt.revalidateBeforeCommit()).resolves.toEqual({ ok: true });
     transferredCleanup?.();
 
-    currentSnapshot = snapshot(confirmedSettings, 6);
+    currentSnapshot = snapshot(managedSettings, 6);
     const generationAttempt = await createRuntimeProviderSpawnAuthorizationAttempt({
       selection: {
         v: 1,
@@ -3221,7 +3138,7 @@ describe('provider spawn authorization resolver', () => {
     })).resolves.toMatchObject({ ok: false });
 
     currentSnapshot = snapshot(ProviderSettingsV1Schema.parse({
-      ...confirmedSettings,
+      ...managedSettings,
       machineGrants: [],
     }), 7);
     expect(generationAttempt.attempt.isRetainedAuthorizationCurrent({})).toBe(false);
@@ -3563,17 +3480,9 @@ describe('provider spawn authorization resolver', () => {
       providerSettings: settings, registry, dnsEvidenceByEndpointUrl: dns, lease: lease(),
     }));
 
-    expect(authorize('manual-model')).toMatchObject({
-      ok: false,
-      error: { code: 'provider_compatibility_unverified' },
-    });
-    const unknown = authorize('freeform-model');
-    expect(unknown).toMatchObject({
-      ok: false,
-      error: { code: 'provider_compatibility_unverified' },
-    });
-    // No model list was loaded, so the refusal claims nothing about it.
-    expect(unknown).not.toHaveProperty('error.failureCause');
+    for (const modelId of ['manual-model', 'freeform-model']) {
+      expect(authorize(modelId)).toMatchObject({ ok: true, authorization: { binding: { selection: { model: { id: modelId } } } } });
+    }
     // A Provider that only takes models by name has no list to compare with.
     const listless = { providersByContributionKey: new Map([[canonicalContributionKey, { ...contribution,
       definition: ProviderContributionV1Schema.parse({ ...definition, catalog: { source: 'manual', manualModelPolicy: 'allowed' } }) }]]) };
@@ -3583,8 +3492,7 @@ describe('provider spawn authorization resolver', () => {
       machineId: 'machine-a', agentTargetKey: 'agent:happier.agent.codex/codex', agentId: 'codex', accountSettings: accountSettings(byName),
       providerSettings: byName, registry: listless, dnsEvidenceByEndpointUrl: dns, lease: lease(),
     }));
-    expect(typed).toMatchObject({ ok: false, error: { code: 'provider_compatibility_unverified' } });
-    expect(typed).not.toHaveProperty('error.failureCause');
+    expect(typed).toMatchObject({ ok: true, authorization: { binding: { selection: { model: { id: 'typed-model' } } } } });
   });
 
   it('never reads inherited manual-model rows for legal prototype-name connection ids', () => {
@@ -3609,7 +3517,7 @@ describe('provider spawn authorization resolver', () => {
       registry,
       dnsEvidenceByEndpointUrl: dns,
       lease: lease(),
-    }))).toMatchObject({ ok: false, error: { code: 'provider_compatibility_unverified' } });
+    }))).toMatchObject({ ok: true, authorization: { binding: { selection: { model: { id: 'freeform-model' } } } } });
   });
 
   it('refuses an exact configured target mismatch even when both targets share one runtime agent adapter', () => {

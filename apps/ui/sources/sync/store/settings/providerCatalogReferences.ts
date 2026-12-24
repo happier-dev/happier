@@ -15,7 +15,6 @@ type SourceProjectionInput = Readonly<{
     manualModels: readonly Model[] | undefined;
     hiddenModelKeys: readonly string[];
     pickerVisibility: boolean | undefined;
-    experimentalConfirmations: readonly ProviderConnectionsCatalogV1['experimentalBindingConfirmations'][number][];
 }>;
 type ScopeReferences = Readonly<{
     connections: ReadonlyMap<string, Connection>;
@@ -66,7 +65,6 @@ export class ProviderCatalogReferences {
         const tombstones = new Map(catalog.connectionTombstones.map(row => [row.id, row]));
         const accountGrants = rowsByConnection(catalog.accountGrants);
         const machineGrants = rowsByConnection(catalog.machineGrants);
-        const experimentalConfirmations = rowsByConnection(catalog.experimentalBindingConfirmations);
         const hiddenModelKeys = new Map<ProviderConnectionId, string[]>();
         for (const key of Object.keys(catalog.modelVisibilityByRef)) {
             const id = deserializeModelVisibilityRefV1(key).providerConnectionId;
@@ -87,7 +85,6 @@ export class ProviderCatalogReferences {
                 manualModels: catalog.manualModelsByConnectionId[id],
                 hiddenModelKeys: hiddenModelKeys.get(id)?.sort() ?? [],
                 pickerVisibility: catalog.modelPickerVisibilityByConnectionId?.[id],
-                experimentalConfirmations: experimentalConfirmations.get(id) ?? [],
             };
             const old = previous?.get(id);
             sourceProjectionInputs.set(id, old && sameStrictJsonValue(old, next) ? old : next);

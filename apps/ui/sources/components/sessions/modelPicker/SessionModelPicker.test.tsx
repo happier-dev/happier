@@ -5,12 +5,10 @@ import { createProviderErrorV1} from '@happier-dev/protocol/providers/errors';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
 
 import { createProviderModelProjectionGroupFixture } from '@/dev/testkit/harness/providerSettingsHarness';
-import { renderScreen, withPopoverWebGlobals } from '@/dev/testkit';
+import { renderScreen } from '@/dev/testkit';
 import {
     buildSessionModelPickerNotes,
-    resolveSessionModelPickerSelection,
     SessionModelPicker,
-    type SessionModelPickerExperimentalConfirmationController,
 } from './SessionModelPicker';
 import { ProviderErrorItems } from '@/components/settings/providers/ProviderErrorItems';
 import { SessionModelApplyTimingContext } from './SessionModelSourceBrowseHandoff';
@@ -121,7 +119,6 @@ describe('SessionModelPicker', () => {
             nativeModels={[{ value: connected.modelId, label: 'Native model' }]}
             providerGroups={[{ ...providerGroups[0]!, rows: [{ ...providerGroups[0]!.rows[0]!, ref: connected }] }]}
             providerProjectionAuthoritative selected={connected} onSelect={() => {}}
-            experimentalConfirmation={{ confirm: async () => true, pending: false, error: null, retry: null, clear: () => {} }}
             favoriteKeys={new Set()} onToggleFavorite={onToggleFavorite} />);
         await screen.pressByTestIdAsync('model-picker-overlay-option-favorite:' + sessionModelSelectionKey(connected));
         expect(onToggleFavorite).toHaveBeenCalledWith(connected);
@@ -156,19 +153,16 @@ describe('SessionModelPicker', () => {
             `model-picker-overlay-option-attribution:${sessionModelSelectionKey(selected)}`]);
         expect(findTestInstanceByTypeContainingText(screen.root, Text, 'Team default')).toBeTruthy();
     });
-    it('selects an experimental preference directly while execution still requests confirmation', async () => {
-        const { providerGroups, selected } = experimentalProviderGroup('pc_preference');
+    it.each(['preference', 'execution'] as const)('selects an experimental model at the press (%s)', async purpose => {
+        const { providerGroups, selected } = experimentalProviderGroup('pc_experimental');
         const onSelect = vi.fn();
-        const confirm = vi.fn(async () => true);
-        const screen = await renderScreen(<SessionModelPicker purpose="preference"
+        const screen = await renderScreen(<SessionModelPicker purpose={purpose}
             agentTargetKey={selected.agentTargetKey} declarationContext={{ kind: 'account' }}
             nativeModels={[]} providerGroups={providerGroups} providerProjectionAuthoritative
-            selected={null} onSelect={onSelect}
-            experimentalConfirmation={{ confirm, pending: false, error: null, retry: null, clear: vi.fn() }} />);
+            selected={null} onSelect={onSelect} />);
+        expect(screen.getTextContent()).toContain(t('settingsProviders.models.experimental'));
         await screen.pressByTestIdAsync(`model-picker-overlay-option:${sessionModelSelectionKey(selected)}`);
-        expect(onSelect).toHaveBeenCalledWith(selected);
-        expect(confirm).not.toHaveBeenCalled();
-        expect(resolveSessionModelPickerSelection({ groups: providerGroups, ref: selected }).kind).toBe('confirm-experimental');
+        expect(onSelect).toHaveBeenCalledExactlyOnceWith(selected);
     });
     it('stars and selects a brokered Team model and retains its withdrawal reason', async () => {
         const { selection, active, resource } = brokeredTeamModelFixture();
@@ -243,7 +237,6 @@ describe('SessionModelPicker', () => {
             expect(screen.findByTestId(`model-picker-overlay-option-status-icon:${sessionModelSelectionKey(selection)}`)).toBeNull();
             await screen.pressByTestIdAsync(`model-picker-overlay-option:${sessionModelSelectionKey(active.teamCredentialModel)}`);
             expect(onSelectTeamCredentialModel).toHaveBeenCalledWith(active.teamCredentialModel);
-            expect(screen.findByTestId('model-picker-experimental-approval')).toBeNull();
             for (const [status, expected] of [
                 [{ kind: 'pending' }, t('common.loading')],
                 [{ kind: 'failed', code: 'provider_rpc_response_invalid' }, t('settingsProviders.errors.rpcResponseInvalidDescription')],
@@ -272,11 +265,9 @@ describe('SessionModelPicker', () => {
             await screen.unmount();
         }
     });
-    it('keeps producer-confirmed model rows selectable across absent, ready and withdrawn Machine declarations', async () => {
+    it('keeps experimental model rows selectable across absent, ready and withdrawn Machine declarations', async () => {
         const { selected, providerGroups } = experimentalProviderGroup('pc_independent_account');
-        const group = createProviderModelProjectionGroupFixture({ ...providerGroups[0]!,
-            rows: providerGroups[0]!.rows.map(row => ({ ...row, compatibility: { ...row.compatibility, confirmed: true } })),
-        });
+        const group = createProviderModelProjectionGroupFixture(providerGroups[0]!);
         const projection = PluginProjectionV2Schema.parse({ v: 2, generation: 1, agentsById: {
             codex: { id: 'codex', identity: { pluginId: 'happier.agent.codex', localId: 'codex' },
                 providerRequirements: readAccountAgentProviderRequirements(selected.agentTargetKey, { kind: 'account' }) },
@@ -304,24 +295,6 @@ describe('SessionModelPicker', () => {
             await screen.pressByTestIdAsync(optionId);
             expect(onSelect).toHaveBeenCalledWith(selected);
         }
-    });
-    it.each(['model', 'connection'] as const)('passes the exact source and worker scope to the existing experimental confirmation (%s)', scope => {
-        const { selected, providerGroups } = experimentalProviderGroup('connected-source:catalog-a');
-        const connectedAccountTarget = { kind: 'group' as const,
-            service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' }, groupId: 'pool-a' };
-        const group = createProviderModelProjectionGroupFixture({ ...providerGroups[0]!, connectedAccountTarget, connectionRevision: 0,
-            rows: providerGroups[0]!.rows.map(row => ({ ...row,
-                confirmationSource: { connectionId: selected.providerConnectionId, catalogSourceKey: 's'.repeat(43) },
-                compatibility: { ...row.compatibility, result: { ...row.compatibility.result,
-                    confirmationScope: scope === 'connection' ? { kind: 'connection' } : { kind: 'model', modelId: 'catalog-source-model' },
-                } },
-            })),
-        });
-        expect(resolveSessionModelPickerSelection({
-            groups: [group], ref: selected,
-        })).toMatchObject({ kind: 'confirm-experimental', connectedAccountTarget,
-            connectionId: selected.providerConnectionId, expectedConnectionRevision: 0,
-            catalogSourceKey: 's'.repeat(43), modelId: scope === 'model' ? 'catalog-source-model' : null });
     });
     it.each([false, true])('finds authoritative native models by exact id and label despite an unavailable Provider projection (favorite %s)', async (favorite) => {
         const agentTargetKey = 'agent:acme.agent/reviewer';
@@ -397,27 +370,6 @@ describe('SessionModelPicker', () => {
             />);
             expect(screen.findByTestId('provider-error:provider_catalog_unavailable')).toBeTruthy();
         }
-    });
-    it('confirms unconfirmed experimental compatibility through the Account regardless of model-load availability', () => {
-        const ref = { agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: ProviderConnectionIdSchema.parse('pc_a'), modelId: 'manual-model' };
-        const group = createProviderModelProjectionGroupFixture({ modelLoadAction: 'machine_required', rows: [{
-            ref, descriptor: { id: ref.modelId, name: 'Manual model' },
-            confidence: 'account_unverified', loadState: 'unknown', visibility: 'visible',
-            sources: { manual: true, static: false, probe: false }, endpointHealth: 'not_checked', catalog: { stale: false },
-            compatibility: { compatibilityFingerprint: 'compatibility:v1:declaration', confirmed: false,
-                result: { status: 'experimental' as const, selectedProtocol: 'openai-responses' as const,
-                    reasons: ['compatibility_evidence_missing' as const],
-                    confirmationScope: { kind: 'model' as const, modelId: ref.modelId } } },
-        }] });
-        expect(resolveSessionModelPickerSelection({ groups: [group], ref }))
-            .toMatchObject({ kind: 'confirm-experimental', connectionId: ref.providerConnectionId,
-                expectedConnectionRevision: group.connectionRevision, modelId: ref.modelId,
-                compatibilityFingerprint: 'compatibility:v1:declaration' });
-        expect(resolveSessionModelPickerSelection({ groups: [{ ...group, modelLoadAction: 'available' }], ref }))
-            .toMatchObject({ kind: 'confirm-experimental', modelId: ref.modelId });
-        expect(resolveSessionModelPickerSelection({ groups: [{ ...group, rows: group.rows.map(row => ({
-            ...row, compatibility: { ...row.compatibility, confirmed: true },
-        })) }], ref })).toEqual({ kind: 'select', ref });
     });
     it('labels model groups only when there is more than one to tell apart', async () => {
         const selected = { agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: null, modelId: 'gpt-5.6-sol' } as const;
@@ -523,82 +475,6 @@ describe('SessionModelPicker', () => {
         })).toEqual(['Existing', 'Native sign-in is not used.']);
     });
 
-    it('gives experimental confirmation ownership of the exact selection commit', async () => {
-        const { connectionId, selected, providerGroups } = experimentalProviderGroup('pc_experimental');
-        const onSelect = vi.fn();
-        const confirm = vi.fn<SessionModelPickerExperimentalConfirmationController['confirm']>(async () => true);
-        const screen = await renderScreen(
-            <SessionModelPicker
-                agentTargetKey="agent:happier.agent.codex/codex"
-                nativeModels={[]}
-                providerGroups={providerGroups}
-                providerProjectionAuthoritative
-                selected={null}
-                experimentalConfirmation={{
-                    confirm,
-                    pending: false,
-                    error: null,
-                    retry: null,
-                    clear: vi.fn(),
-                }}
-                onSelect={onSelect}
-            />,
-        );
-
-        await screen.pressByTestIdAsync(`model-picker-overlay-option:${JSON.stringify([
-            selected.agentTargetKey,
-            connectionId,
-            selected.modelId,
-        ])}`);
-
-        expect(confirm).toHaveBeenCalledOnce();
-        const commitSelection = confirm.mock.calls[0]?.[1];
-        expect(commitSelection).toBeTypeOf('function');
-        expect(onSelect).not.toHaveBeenCalled();
-
-        act(() => commitSelection?.());
-
-        expect(onSelect).toHaveBeenCalledOnce();
-        expect(onSelect).toHaveBeenCalledWith(selected);
-    });
-
-    it('keeps an experimental confirmation waiting for approval reviewable in place without a second request', async () => {
-        const { connectionId, selected, providerGroups } = experimentalProviderGroup('pc_experimental_approval');
-        const confirm = vi.fn<SessionModelPickerExperimentalConfirmationController['confirm']>(async () => false);
-        const href = buildApprovalHref('approval-artifact-1', 'srv_picker');
-        const screen = await renderScreen(
-            <SessionModelPicker
-                agentTargetKey="agent:happier.agent.codex/codex"
-                nativeModels={[]}
-                providerGroups={providerGroups}
-                providerProjectionAuthoritative
-                selected={null}
-                experimentalConfirmation={{
-                    confirm,
-                    pending: true,
-                    pendingModelName: 'Experimental model',
-                    pendingApproval: { artifactId: 'approval-artifact-1', href },
-                    error: null,
-                    retry: null,
-                    clear: vi.fn(),
-                }}
-                onSelect={vi.fn()}
-            />,
-        );
-
-        expect(screen.findByTestId('model-picker-experimental-approval')).toBeTruthy();
-        // The line says WHICH choice is waiting, not only that something is.
-        expect(screen.findByTestId('model-picker-experimental-approval.subject')?.props.children).toBe('Experimental model');
-        await screen.pressByTestIdAsync('model-picker-experimental-approval.open');
-        expect(expoRouter.push).toHaveBeenCalledWith(href);
-        await screen.pressByTestIdAsync(`model-picker-overlay-option:${JSON.stringify([
-            selected.agentTargetKey,
-            connectionId,
-            selected.modelId,
-        ])}`);
-        expect(confirm).not.toHaveBeenCalled();
-    });
-
     it('keeps a model-list request waiting for approval reviewable in place beside its loading state', async () => {
         const href = buildApprovalHref('refresh-approval-1', 'srv_picker');
         const screen = await renderScreen(
@@ -645,7 +521,6 @@ describe('SessionModelPicker', () => {
 
     it('emits an exact native structured ref for native freeform entry', async () => {
         const onSelect = vi.fn();
-        const clear = vi.fn();
         const screen = await renderScreen(
             <SessionModelPicker
                 agentTargetKey="agent:happier.agent.codex/codex"
@@ -654,13 +529,6 @@ describe('SessionModelPicker', () => {
                 providerProjectionAuthoritative
                 selected={null}
                 canEnterCustomNativeValue
-                experimentalConfirmation={{
-                    confirm: vi.fn(async () => false),
-                    pending: false,
-                    error: createProviderErrorV1('provider_endpoint_unavailable'),
-                    retry: vi.fn(async () => false),
-                    clear,
-                }}
                 onSelect={onSelect}
             />,
         );
@@ -670,7 +538,6 @@ describe('SessionModelPicker', () => {
         expect(onSelect).toHaveBeenCalledWith({
             agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: null, modelId: 'native-unlisted',
         });
-        expect(clear).toHaveBeenCalledOnce();
     });
 
     const freeformProviderGroup = (freeformPolicy: Readonly<{
@@ -994,9 +861,7 @@ describe('SessionModelPicker', () => {
 
     it('keeps a favorite in the canonical unavailable group until its source recovers', async () => {
         const { selected, providerGroups } = experimentalProviderGroup('pc_favorite_recovery');
-        const ready = createProviderModelProjectionGroupFixture({ ...providerGroups[0]!,
-            rows: providerGroups[0]!.rows.map(row => ({ ...row, compatibility: { ...row.compatibility, confirmed: true } })),
-        });
+        const ready = createProviderModelProjectionGroupFixture(providerGroups[0]!);
         const refused = createProviderModelProjectionGroupFixture({ ...ready,
             authorization: { authorized: false, error: createProviderErrorV1('provider_endpoint_unreachable') },
         });
@@ -1120,41 +985,6 @@ describe('SessionModelPicker', () => {
             ])}`,
         );
         expect(onToggleFavorite).toHaveBeenLastCalledWith(available, 'high');
-    });
-
-    it('preserves the list scope when only experimental-confirmation state changes', async () => {
-        await withPopoverWebGlobals(async () => {
-            const nativeModels = Array.from({ length: 100 }, (_, index) => ({
-                value: `model-${index}`,
-                label: `Model ${index}`,
-            }));
-            const providerGroups = [] as const;
-            const confirm = vi.fn(async () => false);
-            const clear = vi.fn();
-            const renderPicker = (pending: boolean) => (
-                <SessionModelPicker
-                    agentTargetKey="agent:happier.agent.codex/codex"
-                    nativeModels={nativeModels}
-                    providerGroups={providerGroups}
-                    providerProjectionAuthoritative
-                    selected={null}
-                    experimentalConfirmation={{
-                        confirm,
-                        pending,
-                        error: null,
-                        retry: null,
-                        clear,
-                    }}
-                    onSelect={() => {}}
-                />
-            );
-            const screen = await renderScreen(renderPicker(false));
-            const rootStepBefore = screen.findByType(SelectionList).props.rootStep;
-
-            await screen.update(renderPicker(true));
-
-            expect(screen.findByType(SelectionList).props.rootStep).toBe(rootStepBefore);
-        });
     });
 
     it('says when a change applies on the running line the host supplies', async () => {

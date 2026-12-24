@@ -7,7 +7,6 @@ import type { ResolvedBackendCatalogEntry } from '@/agents/backendCatalog/getRes
 import type { OptionPickerProbeState } from '@/components/sessions/pickers/OptionPickerOverlay';
 import type { FavoriteModelSelectionV1 } from '@/sync/domains/models/favoriteModelSelections';
 import type { NewSessionAgentPickerViewV1 } from '@/sync/domains/state/newSessionInteractionSchemas';
-import type { SessionModelPickerExperimentalConfirmationController } from '@/components/sessions/modelPicker/SessionModelPicker';
 import type { NewSessionEngineOptionDetailProps } from '@/components/sessions/new/components/NewSessionEngineOptionDetail';
 
 import type { SessionAgentPickerSelection } from '@/components/sessions/agentPicker/buildSessionAgentPickerDetailContent';
@@ -36,7 +35,6 @@ type BuildNewSessionAgentPickerOptionInteractionsParams = Readonly<{
     nativeSourceLabel?: NewSessionEngineOptionDetailProps['nativeSourceLabel'];
     connectedServices?: ConnectedServiceBindingsV2 | null;
     runtimeDescriptorV1?: RuntimeDescriptorV1 | null;
-    experimentalConfirmation?: SessionModelPickerExperimentalConfirmationController;
     onRememberAgentPickerView?: (view: NewSessionAgentPickerViewV1) => void;
     getEngineSelectionForTargetKey: (targetKey: string) => SessionAgentPickerSelection;
     selectBackendTarget: (entry: ResolvedBackendCatalogEntry) => void;
@@ -115,7 +113,6 @@ export function buildNewSessionAgentPickerOptionInteractions(
                 teamModels: params.teamModels,
                 nativeSourceLabel: params.nativeSourceLabel,
                 ...('connectedServices' in params ? { connectedServices: params.connectedServices } : {}),
-                experimentalConfirmation: params.experimentalConfirmation,
                 onSelectionChange: (nextSelection) => {
                     params.selectEngineSelection(params.entry, nextSelection);
                 },

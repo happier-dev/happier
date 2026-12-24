@@ -30,8 +30,6 @@ import { startManagedProviderConsumerApplication, type ExposeManagedProviderCons
 import { resolveProviderBrokerLocalCredential } from '@/providers/broker/providerBrokerPrivateProtocol';
 import { filterSuppressedConnectedServiceBindings } from '@/providers/spawn/authorize';
 import { composeProviderBindingMaterialization, type ComposedProviderBindingMaterialization } from '@/providers/spawn/compose';
-import { resolveProviderCompatibilityConfirmation } from '@/providers/catalog/compatibility';
-import type { ProviderSettingsV1 } from '@happier-dev/protocol';
 import { createProviderLaunchResourceScope, type ProviderLaunchCleanup, type ProviderLaunchResourceScope } from './resourceScope';
 import type { ProviderRuntimeModelProjectionReader } from '@/providers/spawn/runtimeCatalog';
 import { createConnectedAccountModelObserver, projectManagedConnectedAccountModelCatalogs, type ObserveConnectedAccountSourceModels } from '@/providers/modelManagement/connectedAccountModelObservation';
@@ -40,7 +38,6 @@ import { logger } from '@/ui/logger';
 export type ManagedPurposeLaunchContext = Readonly<{
   lease: PluginRuntimeRegistryLease;
   happyHomeDir: string;
-  readProviderSettings?: () => ProviderSettingsV1 | null | Promise<ProviderSettingsV1 | null>;
   readModelProjection?: ProviderRuntimeModelProjectionReader;
   accountAuthority?: import('@/plugins/runtime/providerBindings/runtimeTypes').ManagedProviderInvocationAccountAuthority | null;
   signal?: AbortSignal;
@@ -151,7 +148,6 @@ export async function prepareManagedPurposeLaunch(input: ManagedPurposeLaunchCon
       } })
     : undefined;
   const admitted = [];
-  let unconfirmed = false;
   // The model is known to be missing only when every usable source has a list and none names it.
   let everySourceListed: boolean | undefined;
   let modelListed = false;
@@ -189,18 +185,12 @@ export async function prepareManagedPurposeLaunch(input: ManagedPurposeLaunchCon
         if (code !== 'provider_incompatible_with_agent') catalogError ??= refuse(code).error;
         continue;
       }
-      const confirmed = resolveProviderCompatibilityConfirmation({ compatibility,
-        declaredManagedModel: group.catalogObserved === true || group.source.family.staticModels?.some(model => model.id === row.descriptor.id) === true,
-        providerSettings: compatibility.result.status === 'experimental' ? await input.readProviderSettings?.() : undefined,
-        confirmationSource: row.confirmationSource!, agentTargetKey, modelId: row.descriptor.id });
-      if (!confirmed.confirmed) { unconfirmed = true; continue; }
       admitted.push({ candidate, provider, group, row, selection, catalog, transport, compatibility });
     }
   }
   const chosen = admitted[0];
   if (!chosen) return catalogError ? { ok: false, error: catalogError }
-    : unconfirmed ? refuse('provider_compatibility_unverified')
-      : { ok: false, error: createProviderErrorV1('provider_model_not_found', { machineId,
+    : { ok: false, error: createProviderErrorV1('provider_model_not_found', { machineId,
         ...(everySourceListed && !modelListed ? { failureCause: MODEL_NOT_IN_PROVIDER_LIST_CAUSE } : {}) }) };
   const { candidate, provider, group, row, selection, catalog, transport, compatibility } = chosen;
   if (input.restartCredentialAdmission) {

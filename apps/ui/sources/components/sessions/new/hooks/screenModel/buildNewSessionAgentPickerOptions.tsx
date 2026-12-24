@@ -14,7 +14,6 @@ import type { OptionPickerProbeState } from '@/components/sessions/pickers/Optio
 import type { FavoriteModelSelectionV1 } from '@/sync/domains/models/favoriteModelSelections';
 import type { NewSessionAgentPickerViewV1 } from '@/sync/domains/state/newSessionInteractionSchemas';
 import type { SessionModelSelectionV1 } from '@happier-dev/protocol/providers/selection/v1';
-import type { SessionModelPickerExperimentalConfirmationController } from '@/components/sessions/modelPicker/SessionModelPicker';
 import type { NewSessionEngineOptionDetailProps } from '@/components/sessions/new/components/NewSessionEngineOptionDetail';
 import { Icon } from '@/components/ui/icons/Icon';
 import { t } from '@/text';
@@ -83,7 +82,6 @@ type BuildNewSessionAgentPickerOptionsParams = Readonly<{
     /** Known only for the selected Agent: the hook that resolves it follows the selection. */
     selectedNativeSourceLabel?: string | null;
     selectedConnectedServices?: ConnectedServiceBindingsV2 | null;
-    experimentalConfirmation?: SessionModelPickerExperimentalConfirmationController;
     /** The agent on the composer's machine, from the one inventory owner (null: nothing known yet). */
     getBackendEntryMachineAgent?: (entry: ResolvedBackendCatalogEntry) => MachineAgent | null;
     /** The compact setup form for an agent that isn't ready here, shown in the right pane instead of its models. */
@@ -309,7 +307,6 @@ export function buildNewSessionAgentPickerOptions(
                 runtimeDescriptorV1: entry.backendTargetKey === params.selectedBackendTargetKey ? params.selectedRuntimeDescriptor : null,
                 ...(entry.backendTargetKey === params.selectedBackendTargetKey && 'selectedConnectedServices' in params
                     ? { connectedServices: params.selectedConnectedServices } : {}),
-                experimentalConfirmation: params.experimentalConfirmation,
                 onRememberAgentPickerView: params.onRememberAgentPickerView,
                 getEngineSelectionForTargetKey: params.getEngineSelectionForTargetKey,
                 selectBackendTarget: params.selectBackendTarget,

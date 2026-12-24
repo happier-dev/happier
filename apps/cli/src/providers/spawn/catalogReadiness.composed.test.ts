@@ -6,14 +6,12 @@ import { normalizeCustomProviderTemplateV1 } from '@happier-dev/protocol/provide
 import { parseProviderActionRequestV1 } from '@happier-dev/protocol/providers/providerActionsV1';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
-import { readLeasedAgentProviderBindingAdapter } from '@/plugins/runtime/providerBindings/adapter';
 import * as persistence from '@/persistence';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { getActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { emptyAccountSettingsHistoryCaptureResponse } from '@/settings/accountSettings/emptyAccountSettingsHistoryCapture.testkit';
 import { createCliAccountProviderActionExecuteV1 } from '../connections/accountActions';
-import { resolveProviderModelCompatibility } from '../catalog/compatibility';
 import { resolveProviderConnectionForMachine } from '../registry/resolve';
 import { refreshActiveProviderConnectionsCatalog, refreshDemandedActiveProviderConnectionsCatalog } from '../settings/hydrate';
 import { readProviderSettingsForCli } from '../settings/read';
@@ -110,16 +108,6 @@ it.each(['ready', 'unavailable', 'cancelled'] as const)(
         registry, dnsEvidenceByEndpointUrl: new Map([['https://custom.example/v1', ['1.1.1.1']]]) });
       if (resolved.status !== 'resolved') throw new Error(`Authored custom connection: ${resolved.status}`);
       await runtime.registry.acquireAgentCatalogEntry('codex');
-      const adapter = readLeasedAgentProviderBindingAdapter({ lease: runtime.lease, agentId: 'codex' });
-      if (!adapter) throw new Error('Expected actual Codex Provider binding');
-      const compatibility = resolveProviderModelCompatibility({ record: resolved.record, providerSettings,
-        agentTargetKey, model, support: adapter.support, adapterVersion: adapter.adapter.adapterVersion });
-      expect(compatibility.result.status).toBe('experimental');
-      expect(await execute(parseProviderActionRequestV1('providers.models.experimental.confirm', {
-        action: 'confirmExperimental', connectionId, expectedConnectionRevision: resolved.record.connection.revision,
-        agentTargetKey, modelId: compatibility.result.status === 'experimental' && compatibility.result.confirmationScope.kind === 'connection' ? null : model.id,
-        compatibilityFingerprint: compatibility.compatibilityFingerprint,
-      }), { surface: 'cli' })).toMatchObject({ ok: true });
       const cancellation = new AbortController();
       if (outcome === 'cancelled') {
         holdRead = true;

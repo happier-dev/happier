@@ -238,7 +238,6 @@ async function projectVoiceToolProviderModels(params: Readonly<{
       teamNameById: teamCatalog.teamNameById,
       providerProjectionAuthoritative: true,
       hiddenNativeModelKeys,
-      canConfirmExperimental: false,
     });
     const connectionNameBySectionId = new Map(
       sections

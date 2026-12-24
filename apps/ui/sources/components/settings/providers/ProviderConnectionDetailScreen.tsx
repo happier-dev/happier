@@ -1,4 +1,3 @@
-import { ProviderCompatibilityReview } from './detail/ProviderCompatibilityReview';
 import { ProviderConnectionBatchRows } from './detail/ProviderConnectionBatchRows';
 import * as React from 'react';
 import { SettingAnchor } from '@/components/settings/shell/SettingRow';
@@ -239,7 +238,6 @@ const ProviderConnectionDetailContent = React.memo(function ProviderConnectionDe
     );
     const { enabled, presentation: availabilityPresentation } = useProviderFeatureAvailability();
     const { providerTarget } = props;
-    const [compatibilityReviewAgent, setCompatibilityReviewAgent] = React.useState<string | null>(null);
     const {
         machineId,
         machineRows,
@@ -1792,15 +1790,7 @@ const ProviderConnectionDetailContent = React.memo(function ProviderConnectionDe
                 </ItemGroup>
             ) : null}
 
-            <ProviderCompatibilitySection summaries={connection.compatibility} onReview={setCompatibilityReviewAgent} />
-            {compatibilityReviewAgent ? <ProviderCompatibilityReview
-                key={JSON.stringify([serverId, machineId, props.connectionId, compatibilityReviewAgent])}
-                connectionId={props.connectionId}
-                agentTargetKey={compatibilityReviewAgent}
-                machineId={machineId}
-                serverId={serverId}
-                onReviewed={() => setCompatibilityReviewAgent(null)}
-            /> : null}
+            <ProviderCompatibilitySection summaries={connection.compatibility} />
 
             {availabilityRepair ? availabilitySection : null}
             {advancedAvailable ? (

@@ -36,12 +36,10 @@ import {
     resolveCanonicalNativeModelSelectionRef,
 } from '@/sync/domains/models/modelOptions';
 import { t } from '@/text';
-import { useConfirmExperimentalProviderModel } from '@/providers/hooks/useConfirmExperimentalProviderModel';
 import { useProviderModelProjection } from '@/providers/hooks/useProviderModelProjection';
 import {
     SessionModelPicker,
     type SessionModelPickerProps,
-    type SessionModelPickerExperimentalConfirmationController,
 } from '@/components/sessions/modelPicker/SessionModelPicker';
 import { PROVIDER_REASONING_EFFORT_OPTION_ID } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
 import { hiddenModelVisibilityKeys, resolveSessionModelSourceDescriptor } from '@/components/sessions/modelPicker/buildSessionModelPickerSections';
@@ -107,7 +105,6 @@ export type NewSessionEngineOptionDetailProps = Readonly<{
     }>;
     /** The account or pool this Agent's own models run through, for the picker's native heading. */
     nativeSourceLabel?: string | null;
-    experimentalConfirmation?: SessionModelPickerExperimentalConfirmationController;
     onSelectionChange?: (selection: Readonly<{
         modelId: string;
         modelSelection: SessionModelSelection | null;
@@ -446,15 +443,6 @@ export function NewSessionEngineOptionDetail(props: NewSessionEngineOptionDetail
         ...(selectedPickerValue ? { currentSelection: selectedPickerValue } : {}),
     });
     const providerProjection = props.providerProjection ?? localProviderProjection;
-    // Whoever reads the catalog also confirms its unverified models; otherwise they could only be shown disabled.
-    const localExperimentalConfirmation = useConfirmExperimentalProviderModel({
-        enabled: !props.experimentalConfirmation && providersFeatureEnabled,
-        machineId: props.selectedMachineId,
-        serverId: props.capabilityServerId,
-        agentTargetKey,
-        refresh: providerProjection.refresh,
-    });
-
     const unifiedProbe = React.useMemo(() => {
         return mergeOptionPickerProbes([
             props.refreshProbe ?? null,
@@ -581,7 +569,6 @@ export function NewSessionEngineOptionDetail(props: NewSessionEngineOptionDetail
                     },
                 });
             }}
-            experimentalConfirmation={props.experimentalConfirmation ?? localExperimentalConfirmation}
             onToggleFavorite={props.onToggleFavoriteModel ? (ref, reasoningEffort, savedModelLabel) => {
                 const key = sessionModelSelectionKey(sessionModelPickerValueFromRef(ref));
                 const group = providerGroups.find((candidate) => candidate.rows.some((row) => (

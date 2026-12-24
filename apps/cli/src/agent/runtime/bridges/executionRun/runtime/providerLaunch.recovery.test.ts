@@ -8,7 +8,7 @@ import { CLIPROXYAPI_PROVIDER_CONTRIBUTION } from '@happier-dev/plugins-cliproxy
 import { OPENROUTER_PROVIDER_CONTRIBUTION } from '@happier-dev/plugins-openrouter';
 import type { AgentSessionOpenRequest, AgentSessionRuntime, AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
 import { AccountSettingsSchema, ProviderBoundModelRefSchema, ProviderConnectionIdSchema,
-    ProviderSettingsV1Schema, ProviderConnectionV1Schema, type PluginAgentContributionV2, setProviderExperimentalConfirmationV1, splitProviderSettingsV1 } from '@happier-dev/protocol';
+    ProviderSettingsV1Schema, ProviderConnectionV1Schema, type PluginAgentContributionV2, splitProviderSettingsV1 } from '@happier-dev/protocol';
 import { normalizeCustomProviderTemplateV1 } from '@happier-dev/protocol/providers/connections/normalizeCustomTemplateV1';
 import { mergeProviderCatalogV1 } from '@happier-dev/protocol/providers/catalog/merge';
 import { composeProviderSettingsV1, DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
@@ -163,13 +163,10 @@ async function createRecoveryFixture(publishCatalog = false, options: Readonly<{
     const compatibility = resolveProviderModelCompatibility({ record: resolved.record, providerSettings: initial,
         agentTargetKey, support: adapter.support, adapterVersion: adapter.adapter.adapterVersion, model });
     expect(compatibility.result.status).toBe('experimental');
-    if (compatibility.result.status !== 'experimental') throw new Error('Expected experimental custom Provider');
-    const settings = setProviderExperimentalConfirmationV1(ProviderSettingsV1Schema.parse({ ...initial, machineGrants: [{
+    const settings = ProviderSettingsV1Schema.parse({ ...initial, machineGrants: [{
         v: 1, connectionId: 'pc_recovery', machineId: 'machine', connectionSecurityFingerprint: resolved.record.connectionSecurityFingerprint,
         endpointSetFingerprint: resolved.record.endpointSetFingerprint, confirmedAt: 1,
-    }] }), { connectionId, agentTargetKey,
-        modelId: compatibility.result.confirmationScope.kind === 'model' ? model.id : null,
-        compatibilityFingerprint: compatibility.compatibilityFingerprint, confirmedAt: 1 });
+    }] });
     const snapshot: ActiveAccountSettingsSnapshot = { source: 'cache', scopeKey: 'recovery-account',
         settings: AccountSettingsSchema.parse({ voiceCleanupRunnerV1: 'inherit',
             ...(options.titleInstructions ? { codingPromptBehaviorV1: { sessionTitleInstructions: options.titleInstructions } } : {}),

@@ -88,7 +88,6 @@ export function presentProviderModelRow(input: Readonly<{
     contextLabel?: string;
     authorization?: ProviderModelProjectionAuthorization;
     compatibility?: ProviderModelProjectionCompatibility;
-    canConfirmExperimental?: boolean;
     endpointHealth?: ProviderModelProjectionEndpointHealth;
     stale?: boolean;
     loadState?: ProviderModelProjectionLoadState;
@@ -108,17 +107,14 @@ export function presentProviderModelRow(input: Readonly<{
     const authorizationError = input.authorization?.authorized === false
         ? input.authorization.error
         : null;
-    // An Account view has no computer to confirm against, so its unconfirmed "experimental" and
+    // An Account view has no computer to confirm against, so its "experimental" and
     // "not checked" are facts about the whole source (see presentProviderSourceStatus), not each row.
     const compatibility = input.confidence === 'account_unverified'
         && input.compatibility?.result.status === 'experimental'
         ? undefined
         : input.compatibility;
     const compatibilityStatus = compatibility?.result.status;
-    const compatibilityBlocksSelection = compatibilityStatus === 'incompatible'
-        || (input.purpose !== 'preference' && compatibilityStatus === 'experimental'
-            && compatibility?.confirmed !== true
-            && input.canConfirmExperimental !== true);
+    const compatibilityBlocksSelection = compatibilityStatus === 'incompatible';
     const endpointLabel = input.confidence === 'account_unverified' && input.endpointHealth === 'not_checked'
         ? null
         : endpointStatusLabel(input.endpointHealth);
@@ -133,9 +129,7 @@ export function presentProviderModelRow(input: Readonly<{
         : compatibilityBlocksSelection
             ? {
                 kind: 'compatibility',
-                label: compatibilityStatus === 'incompatible'
-                    ? t('settingsProviders.compatibility.incompatible')
-                    : t('settingsProviders.errors.unverifiedTitle'),
+                label: t('settingsProviders.compatibility.incompatible'),
                 error: null,
             }
             : endpointLabel

@@ -136,7 +136,6 @@ export function useNewSessionWizardProps(params: Readonly<{
     providerModelProjectionApproval?: NewSessionWizardAgentProps['providerModelProjectionApproval'];
     providerCurrentSelectionRecovery?: NewSessionWizardAgentProps['providerCurrentSelectionRecovery'];
     hiddenNativeModelKeys?: NewSessionWizardAgentProps['hiddenNativeModelKeys'];
-    experimentalModelConfirmation?: NewSessionWizardAgentProps['experimentalModelConfirmation'];
     selectedIndicatorColor: string;
     profileMap: Map<string, AIBackendProfile>;
     permissionMode: PermissionMode;
@@ -461,7 +460,6 @@ export function useNewSessionWizardProps(params: Readonly<{
             providerModelProjectionApproval: params.providerModelProjectionApproval,
             providerCurrentSelectionRecovery: params.providerCurrentSelectionRecovery,
             hiddenNativeModelKeys: params.hiddenNativeModelKeys,
-            experimentalModelConfirmation: params.experimentalModelConfirmation,
             selectedIndicatorColor: params.selectedIndicatorColor,
             profileMap: params.profileMap,
             permissionMode: params.permissionMode,
@@ -495,7 +493,6 @@ export function useNewSessionWizardProps(params: Readonly<{
         params.providerModelProjectionApproval,
         params.providerCurrentSelectionRecovery,
         params.hiddenNativeModelKeys,
-        params.experimentalModelConfirmation,
         params.modelOptions,
         params.modelOptionsProbe,
         params.onModelPickerOpenChange,

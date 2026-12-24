@@ -5,7 +5,6 @@ import type { TeamCredentialProviderModelSelectionV1 } from '@happier-dev/protoc
 import { SessionModelPicker, type SessionModelPickerProps } from '@/components/sessions/modelPicker/SessionModelPicker';
 import { useHomeTeamCredentialModelCatalog } from '@/hooks/teams/useHomeTeamCredentialModelCatalog';
 import { useProviderModelProjection } from '@/providers/hooks/useProviderModelProjection';
-import { useConfirmExperimentalProviderModel } from '@/providers/hooks/useConfirmExperimentalProviderModel';
 import { useProviderSettingsForServer } from '@/providers/hooks/useProviderSettings';
 import { hiddenModelVisibilityKeys } from '@/components/sessions/modelPicker/buildSessionModelPickerSections';
 import { providerDeclarationContext, PROVIDER_DECLARATION_CONTEXT_SECTIONS } from '@/providers/catalog/accountProviderDeclarations';
@@ -38,9 +37,6 @@ export function VoiceAgentModelPicker(props: Readonly<{
   const providerSettings = useProviderSettingsForServer(props.serverId);
   const hiddenNativeModelKeys = React.useMemo(() => hiddenModelVisibilityKeys(providerSettings,
     { providersFeatureEnabled: providersEnabled }), [providerSettings.modelVisibilityByRef, providersEnabled]);
-  const experimentalConfirmation = useConfirmExperimentalProviderModel({ enabled: providersEnabled,
-    machineId: props.machineId, serverId: props.serverId, agentTargetKey: props.picker.agentTargetKey,
-    refresh: projection.refresh });
   const current = React.useRef({ catalog, props });
   current.current = { catalog, props };
   const selectTeamModel = (selection: TeamCredentialProviderModelSelectionV1) => {
@@ -63,7 +59,6 @@ export function VoiceAgentModelPicker(props: Readonly<{
     providerGroups={projection.data?.groups ?? []}
     hiddenSources={projection.data?.hiddenSources}
     hiddenNativeModelKeys={hiddenNativeModelKeys}
-    experimentalConfirmation={experimentalConfirmation}
     providerProjectionAuthoritative={projection.status === 'success'}
     projectionError={projection.error}
     projectionFailures={projection.refreshFailures}

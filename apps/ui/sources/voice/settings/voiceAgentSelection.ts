@@ -31,14 +31,13 @@ export function applyVoiceAgentSelection(voice: VoiceSettings, choice: VoiceAgen
     const projection = choice.modelProjection;
     if (!projection || !backendTargetKeysMatch(projection.agentTargetKey, providerChat.chat.agentTargetKey)) return voice;
     // Reuse the session picker's existing authorization/compatibility/visibility
-    // decision. Selecting an Agent cannot authorize an imported endpoint or
-    // confirm experimental models; execution still reauthorizes at launch.
+    // decision. Selecting an Agent cannot authorize an imported endpoint;
+    // execution still reauthorizes at launch.
     const options = buildSessionModelPickerSections({
         // Legacy Account migration has no selected Machine declaration authority.
         declarationContext: { kind: 'account' },
         agentTargetKey: projection.agentTargetKey, nativeModels: [], providerGroups: projection.groups,
         hiddenNativeModelKeys: new Set(), providerProjectionAuthoritative: true, allowAutomatic: false,
-        canConfirmExperimental: false,
     }).flatMap(section => section.options);
     if (![providerChat.chat, providerChat.commit].every(ref => options.some(option => !option.disabled
         && sessionModelSelectionKey(option.value) === sessionModelSelectionKey(ref)))) return voice;

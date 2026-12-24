@@ -7,7 +7,7 @@ import { CONNECTED_ACCOUNT_REQUEST_AUTH_CAPABILITY_PATH_ENV } from '@happier-dev
 import { prepareKiloConnectedAccount } from '../../../../../packages/plugins/kilo/src/agent/runtime/connectedAccounts';
 import { PLUGIN_MANIFEST as KILO_MANIFEST } from '../../../../../packages/plugins/kilo/src/manifest';
 import { afterEach, expect, it, vi } from 'vitest';
-import { DEFAULT_PROVIDER_SETTINGS_V1, ProviderContributionV1Schema } from '@happier-dev/protocol';
+import { ProviderContributionV1Schema } from '@happier-dev/protocol';
 import { ProviderModelDescriptorV1Schema } from '@happier-dev/protocol/models/descriptor';
 
 import { createConnectedAccountPurposeBindingOwner } from '@/daemon/connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner';
@@ -106,7 +106,7 @@ it('replaces static membership with one exact current account observation across
     return { ok: true, result: { agentId: fixture.agentId, source: 'dynamic', observedAt: 1, refreshError,
       supportsFreeform: false, availableModels: models } };
   } });
-  const input = { registry, providerSettings: DEFAULT_PROVIDER_SETTINGS_V1,
+  const input = { registry,
     resolveSelection: purposes.resolveBindingIntentSelection, request, observeModels };
   const observed = await projectConnectedAccountCatalog(input);
   expect(observed.groups).toHaveLength(3);
@@ -234,7 +234,7 @@ it('projects a thousand admitted descriptors without another per-model validatio
   });
   // Observe the real validator without replacing its implementation.
   const descriptorParses = vi.spyOn(ProviderModelDescriptorV1Schema, 'parse');
-  const result = await projectConnectedAccountCatalog({ registry, providerSettings: DEFAULT_PROVIDER_SETTINGS_V1,
+  const result = await projectConnectedAccountCatalog({ registry,
     resolveSelection: purposes.resolveBindingIntentSelection,
     request: { machineId: 'machine-a', agentTargetKey: 'agent:happier.agent.codex/codex', sourceCatalog: true,
       connectedAccountTarget: { kind: 'account', account: {

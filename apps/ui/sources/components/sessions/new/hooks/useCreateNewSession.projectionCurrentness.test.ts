@@ -410,7 +410,7 @@ async function serveOwnMachineSpawnAdmission() {
     });
 }
 
-async function mount(inputs: DaemonMergedProjectionInputs | null, authoringCommitPending = false,
+async function mount(inputs: DaemonMergedProjectionInputs | null,
     overrides: Partial<Parameters<typeof useCreateNewSession>[0]> = {},
     projectParams: (params: Parameters<typeof useCreateNewSession>[0]) => Parameters<typeof useCreateNewSession>[0] = params => params,
     throughCaller = false) {
@@ -427,7 +427,6 @@ async function mount(inputs: DaemonMergedProjectionInputs | null, authoringCommi
         } }), machine], true, { sourceServerId: runtime.serverId });
     const params: Parameters<typeof useCreateNewSession>[0] = {
         launchIntentSignature: 'projection-currentness-launch-intent',
-        authoringCommitPending,
         router: { push: vi.fn(), replace: vi.fn() },
         selectedMachineId: machine.id, selectedPath: '/tmp', selectedMachine: machine,
         setIsCreating: vi.fn(), setIsResumeSupportChecking: vi.fn(),
@@ -533,7 +532,7 @@ describe('shared guest Send through the screen action caller', () => {
         const draft = buildNewSessionAuthoringDraftFromResolvedInputs({ directory: '/home/member/workspace', prompt: 'Ready',
             agentTarget: target, modelSelection: modelSelection,
             teamCredentialBindings: [teamBinding], connectedServices: null });
-        const hook = await mount(inputs, false, {
+        const hook = await mount(inputs, {
             selectedMachine: createMachineFixture({ id: 'm1', isShared: true, access: {
                 custodian: { accountId: 'guest-owner', displayName: 'Guest owner' },
                 role: 'use', resourceMode: 'plain', accessState: 'ready',
@@ -649,7 +648,7 @@ describe('useCreateNewSession (projection currentness admission)', () => {
                         ...(attemptId ? { launchUserAttemptId: attemptId } : { launchUserAttemptId: undefined }), updatedAt: 2 } });
                 } };
         };
-        const hook = await mount(inputs, false, { draftId, promptStore }, project);
+        const hook = await mount(inputs, { draftId, promptStore }, project);
         if (cause.startsWith('Send composer flush')) promptStore.setPrompt('Text admitted by Send');
         const locks = installWebLockManagerMock();
         const request = navigator.locks.request.bind(navigator.locks);
@@ -757,7 +756,7 @@ describe('useCreateNewSession (projection currentness admission)', () => {
         const attempts: Array<NewSessionLaunchAttempt | null> = [];
         const settlements: unknown[] = [];
         const scope = { serverId: runtime.serverId, accountId: 'account-a' };
-        const hook = await mount(await readCurrentProjection(), false, {
+        const hook = await mount(await readCurrentProjection(), {
             onLaunchAttemptChange: attempt => { attempts.push(attempt); },
         });
         hook.params.promptStore.setPrompt('Keep this launch draft');
@@ -811,7 +810,7 @@ describe('useCreateNewSession (projection currentness admission)', () => {
         newSessionBackgroundLaunches.resetForTests();
         const onStartAnother = vi.fn();
         const inputs = await readCurrentProjection();
-        const hook = await mount(inputs, false, { onStartAnother });
+        const hook = await mount(inputs, { onStartAnother });
         spawnOperationTerminal = createDeferred<void>();
         const locks = installWebLockManagerMock();
         const request = navigator.locks.request.bind(navigator.locks);
@@ -904,7 +903,7 @@ describe('useCreateNewSession (projection currentness admission)', () => {
         let hook: Awaited<ReturnType<typeof mount>>;
         let unmount: Promise<void> | undefined;
         const onStartAnother = vi.fn(() => { unmount = hook.unmount(); });
-        hook = await mount(inputs, false, { draftId, onStartAnother,
+        hook = await mount(inputs, { draftId, onStartAnother,
             promptStore: createNewSessionPromptStore(draft.input),
             authoringDraft: buildNewSessionAuthoringDraftFromPersistedDraft(draft),
             getInstructionsDraft: () => instructionsDraft,
@@ -957,7 +956,7 @@ describe('useCreateNewSession (projection currentness admission)', () => {
 
     it('keeps a retained managed draft readable before its Account scope and operation hydrate', async () => {
         const selection = await createManagedDraft();
-        const hook = await mount(null, false, {
+        const hook = await mount(null, {
             managedMachineSelection: selection,
             managedMachineAcquisition: { requestId: 'retained-send', selection: selection.selection,
                 managedId: 'paid', operation: { operationId: 'not-yet-hydrated' } },
@@ -1051,7 +1050,7 @@ describe('useCreateNewSession (projection currentness admission)', () => {
             reopenedEditor = recovered;
             expect(recovered.getCurrent().connectedServicesBindingsPayload).toEqual(editedBindings);
             expect(recovered.getCurrent().agentNewSessionOptions).toMatchObject({ connectedServices: editedBindings });
-            sendHook = await mount(inputs, false, { authoringDraft,
+            sendHook = await mount(inputs, { authoringDraft,
                 agentNewSessionOptions: recovered.getCurrent().agentNewSessionOptions,
                 promptStore: createNewSessionPromptStore(reopened.input),
                 requireConnectedAccountDefaultsReady: recovered.getCurrent().requireConnectedAccountDefaultsReady,
@@ -1092,7 +1091,7 @@ describe('useCreateNewSession (projection currentness admission)', () => {
         const { storage } = await import('@/sync/domains/state/storageStore');
         storage.getState().applySettingsForScope({ serverId: runtime.serverId, accountId: 'account-a' },
             { ...storage.getState().settings, actionsSettingsV1: managedDeleteSettings }, 1);
-        const hook = await mount(null, false, { managedMachineSelection: selection, authoringDraft,
+        const hook = await mount(null, { managedMachineSelection: selection, authoringDraft,
             selectedMachineId: null, selectedMachine: null, permissionMode: 'read-only', launchUserAttemptId: 'fresh-send',
             promptStore: createNewSessionPromptStore('Submitted work'),
             ...(managedMachineOnly ? { agentType: 'claude', backendTarget: { kind: 'agent' as const,
@@ -1127,7 +1126,7 @@ describe('useCreateNewSession (projection currentness admission)', () => {
         // The last used Agent is on screen; nobody picked it for this draft.
         const authoringDraft = buildNewSessionAuthoringDraftFromResolvedInputs({ directory: '/tmp', prompt: 'Submitted work',
             agentTarget: null, profileId: starts, permissionMode: 'default', connectedServices: null });
-        const hook = await mount(null, false, { managedMachineSelection: selection, authoringDraft,
+        const hook = await mount(null, { managedMachineSelection: selection, authoringDraft,
             selectedMachineId: null, selectedMachine: null, launchUserAttemptId: 'shown-agent', selectedProfileId: starts || null,
             startDefaultsLeaveOpen: { agent: !starts, model: !starts },
             promptStore: createNewSessionPromptStore('Submitted work'),
@@ -1168,7 +1167,7 @@ describe('useCreateNewSession (projection currentness admission)', () => {
             installationId: 'installation', actionId: 'machines.managed.acquire', tokenEpoch: 0,
             // The page is reloaded before this answer arrives.
             execute: async request => { managedAcquireRequests.push(request); return await new Promise(() => {}); } });
-        const sender = await mount(null, false, { managedMachineSelection: selection, draftScope: scope, draftId,
+        const sender = await mount(null, { managedMachineSelection: selection, draftScope: scope, draftId,
             authoringDraft: buildNewSessionAuthoringDraftFromResolvedInputs({ directory: '/tmp', prompt: 'Submitted work',
                 agentTarget: null, profileId: '', permissionMode: 'default', connectedServices: null }),
             selectedMachineId: null, selectedMachine: null, promptStore: createNewSessionPromptStore('Submitted work'),
@@ -1269,7 +1268,7 @@ describe('useCreateNewSession (projection currentness admission)', () => {
         const { storage } = await import('@/sync/domains/state/storageStore');
         storage.getState().applySettingsForScope({ serverId: runtime.serverId, accountId: 'account-a' },
             { ...storage.getState().settings, actionsSettingsV1: managedDeleteSettings }, 1);
-        const hook = await mount(null, false, { managedMachineSelection: selection,
+        const hook = await mount(null, { managedMachineSelection: selection,
             selectedMachineId: null, selectedMachine: null, launchUserAttemptId: 'fresh-send',
             promptStore: createNewSessionPromptStore('Fix the flaky checkout test'),
             onManagedMachineAcquisitionChange: () => {}, onManagedMachineEnrolled: async () => { throw new Error('unexpected_enrollment'); } });
@@ -1305,7 +1304,7 @@ describe('useCreateNewSession (projection currentness admission)', () => {
             resource: { contributionRef: selection.receipt.launch.provider, schemaVersion: 1, value: {} }, creationState: 'active',
             desired: 'start', desiredWhen: 'now', intentRevision: 1, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false };
         const onManagedMachineEnrolled = vi.fn();
-        const hook = await mount(await readCurrentProjection(), false, { managedMachineSelection: selection,
+        const hook = await mount(await readCurrentProjection(), { managedMachineSelection: selection,
             managedMachineAcquisition: { requestId: 'create-only', selection: selection.selection, managedId: managedMachine.id },
             onManagedMachineAcquisitionChange: () => {}, onManagedMachineEnrolled,
             promptStore: createNewSessionPromptStore(prompt) });
@@ -1336,7 +1335,7 @@ describe('useCreateNewSession (projection currentness admission)', () => {
             launch: selection.receipt.launch, controller: selection.receipt.controller, enrolledMachineId: 'm1', allocation: 'bound',
             resource: { contributionRef: selection.receipt.launch.provider, schemaVersion: 1, value: {} }, creationState: 'active',
             desired: 'start', desiredWhen: 'now', intentRevision: 1, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false };
-        const hook = await mount(await readCurrentProjection(), false, { managedMachineSelection: selection,
+        const hook = await mount(await readCurrentProjection(), { managedMachineSelection: selection,
             managedMachineAcquisition: { requestId: 'create-only-throws', selection: selection.selection, managedId: managedMachine.id },
             onManagedMachineAcquisitionChange: () => {}, onManagedMachineEnrolled: async () => { throw thrown; },
             promptStore: createNewSessionPromptStore('') });
@@ -1536,7 +1535,7 @@ describe('useCreateNewSession (projection currentness admission)', () => {
         };
         const enrolled = vi.fn();
         let hook: Awaited<ReturnType<typeof mount>>;
-        hook = await mount(await readCurrentProjection(), false, {
+        hook = await mount(await readCurrentProjection(), {
             managedMachineSelection: selection, managedMachineAcquisition: null, selectedMachineId: null, selectedMachine: null,
             authoringDraft: buildNewSessionAuthoringDraftFromResolvedInputs({ directory: '/tmp', prompt: 'Do the submitted work',
                 agentTarget, connectedServices: null }),
@@ -1617,7 +1616,7 @@ describe('useCreateNewSession (projection currentness admission)', () => {
         const acquisitions: unknown[] = [];
         const attempts: unknown[] = [];
         const retired = vi.fn();
-        const hook = await mount(inputs, false, {
+        const hook = await mount(inputs, {
             managedMachineSelection: selection,
             managedMachineAcquisition: { requestId: 'original-send', selection: selection.selection, managedId: 'delete-paid' },
             launchUserAttemptId: 'original-send', onLaunchUserAttemptIdChange: value => attempts.push(value),
@@ -1682,7 +1681,7 @@ describe('useCreateNewSession (projection currentness admission)', () => {
         const { Modal } = await import('@/modal');
         const acquisitions: unknown[] = [];
         const retired = vi.fn();
-        const hook = await mount(inputs, false, {
+        const hook = await mount(inputs, {
             managedMachineSelection: selection,
             managedMachineAcquisition: { requestId: 'lost-send', selection: selection.selection, managedId: 'lost-delete' },
             launchUserAttemptId: 'lost-send', onLaunchUserAttemptIdChange: () => {},
@@ -1732,7 +1731,7 @@ describe('useCreateNewSession (projection currentness admission)', () => {
         const { buildNewSessionAuthoringDraftFromResolvedInputs } = await import('@/components/sessions/authoring/draft/sessionAuthoringDraftAdapters');
         const acquisitions: unknown[] = [];
         if (draft === 'reopened') settle();
-        const hook = await mount(null, false, { managedMachineSelection: selection,
+        const hook = await mount(null, { managedMachineSelection: selection,
             authoringDraft: buildNewSessionAuthoringDraftFromResolvedInputs({ directory: '/tmp', prompt: 'Submitted work',
                 agentTarget: null, permissionMode: 'default', connectedServices: null }),
             managedMachineAcquisition: draft === 'reopened' ? { requestId: 'earlier-send', selection: selection.selection } : null,
@@ -1801,7 +1800,7 @@ describe('useCreateNewSession (projection currentness admission)', () => {
         managedActionHttp = { ...creations, handle: async (url: URL, init?: RequestInit) =>
             await removals.handle(url, init) ?? await creations.handle(url, init) };
         const { buildNewSessionAuthoringDraftFromResolvedInputs } = await import('@/components/sessions/authoring/draft/sessionAuthoringDraftAdapters');
-        const hook = await mount(null, false, { managedMachineSelection: selection,
+        const hook = await mount(null, { managedMachineSelection: selection,
             authoringDraft: buildNewSessionAuthoringDraftFromResolvedInputs({ directory: '/tmp', prompt: 'Submitted work',
                 agentTarget: null, permissionMode: 'default', connectedServices: null }),
             managedMachineAcquisition: { requestId: 'first-send', selection: selection.selection, managedId: row.id, operation: { operationId: 'bot-install' } },
@@ -1843,7 +1842,7 @@ describe('useCreateNewSession (projection currentness admission)', () => {
             serverIdentityId: runtime.serverIdentityId, accountId: 'account-a', machineId: 'controller',
             installationId: 'installation', actionId: 'machines.managed.acquire', tokenEpoch: 0,
             execute: input => { managedAcquireRequests.push(input); return null; } });
-        const hook = await mount(null, false, { managedMachineSelection: selection,
+        const hook = await mount(null, { managedMachineSelection: selection,
             managedMachineAcquisition: { requestId: 'first-send', selection: selection.selection, managedId: 'not-yet',
                 ...(why === 'its Cancel is refused' || why === 'the Home is making it' ? {} : { operation: { operationId: 'bot-install' } }) },
             selectedMachineId: null, selectedMachine: null, promptStore: createNewSessionPromptStore('Changed work'),
@@ -1889,7 +1888,7 @@ describe('useCreateNewSession (projection currentness admission)', () => {
         const { Modal } = await import('@/modal');
         const order: string[] = [];
         const retired = vi.fn(() => { order.push('released'); });
-        const hook = await mount(inputs, false, {
+        const hook = await mount(inputs, {
             managedMachineSelection: selection,
             managedMachineAcquisition: { requestId: 'replaced-send', selection: selection.selection, managedId: 'replace-paid' },
             launchUserAttemptId: 'replaced-send', onLaunchUserAttemptIdChange: () => {},
@@ -1960,7 +1959,7 @@ describe('useCreateNewSession (projection currentness admission)', () => {
         storage.getState().applySettingsForScope(scope, { ...storage.getState().settings, actionsSettingsV1: managedDeleteSettings }, 1);
         const { Modal } = await import('@/modal');
         const retired = vi.fn();
-        const hook = await mount(inputs, false, {
+        const hook = await mount(inputs, {
             managedMachineSelection: selection,
             managedMachineAcquisition: { requestId: 'replaced-send', selection: selection.selection, managedId: 'replace-paid' },
             launchUserAttemptId: 'replaced-send', onLaunchUserAttemptIdChange: () => {},
@@ -2011,7 +2010,7 @@ describe('useCreateNewSession (projection currentness admission)', () => {
         const params = { agentNewSessionOptions: null,
             requireConnectedAccountDefaultsReady: defaults.getCurrent().requireConnectedAccountDefaultsReady };
         const attempts: NewSessionLaunchAttempt[] = [];
-        const hook = await mount(inputs, false, { ...params,
+        const hook = await mount(inputs, { ...params,
             // An enrolled managed guest is an ordinary shared Machine target,
             // with no new-machine selection or acquisition continuation.
             selectedMachine: createMachineFixture({ id: 'm1', isShared: true, access: {
@@ -2068,7 +2067,7 @@ describe('useCreateNewSession (projection currentness admission)', () => {
         const completedCallbacks: string[] = [];
         const launchFailures: string[] = [];
         let hook: Awaited<ReturnType<typeof mount>>;
-        hook = await mount(await readCurrentProjection(), false, { managedMachineSelection: selection, authoringDraft,
+        hook = await mount(await readCurrentProjection(), { managedMachineSelection: selection, authoringDraft,
             managedMachineAcquisition: { requestId: 'scope-send', selection: selection.selection, managedId: 'paid' },
             onManagedMachineAcquisitionChange: () => {}, onManagedMachineEnrolled: async () => {},
             onLaunchAttemptChange: attempt => { if (attempt) launchFailures.push(...Object.values(attempt.phaseErrors).map(error => error.message)); } });
@@ -2108,7 +2107,7 @@ describe('useCreateNewSession (projection currentness admission)', () => {
         } finally { await hook.unmount(); }
     });
     it('keeps post-create follow-up alive across route unmount and retires it with the captured Account', async () => {
-        const hook = await mount(await readCurrentProjection(), false);
+        const hook = await mount(await readCurrentProjection());
         const entered = createDeferred<void>();
         const release = createDeferred<void>();
         let cancelled = false;
@@ -2178,7 +2177,7 @@ describe('useCreateNewSession (projection currentness admission)', () => {
         vi.mocked(Modal.confirm).mockResolvedValue(false);
         const retired = vi.fn();
         const enrolled = vi.fn(async () => {});
-        const hook = await mount(inputs, false, {
+        const hook = await mount(inputs, {
             managedMachineSelection: selection, selectedMachineId: null, selectedMachine: null,
             managedMachineAcquisition: { requestId: 'cancel-send', selection: selection.selection,
                 managedId: 'cancel-paid', operation: { operationId: 'bot-install' } },
@@ -2265,7 +2264,7 @@ describe('useCreateNewSession (projection currentness admission)', () => {
         let acquisition: import('@/sync/domains/state/newSessionManagedMachineDraft').ManagedMachineAcquisitionDraft | null = { requestId: 'failed-send', selection: selection.selection,
             managedId: failed.id, operation: { operationId: 'bot-install' } };
         const { actionOperationStore } = await import('@/sync/domains/actionOperations/actionOperationStore');
-        const hook = await mount(await readCurrentProjection(), false, {
+        const hook = await mount(await readCurrentProjection(), {
             managedMachineSelection: selection, managedMachineAcquisition: acquisition,
             onManagedMachineAcquisitionChange: value => { acquisition = value; }, onManagedMachineEnrolled: async () => { managedActionHttp = null; await serveOwnMachineSpawnAdmission(); },
         });
@@ -2345,7 +2344,7 @@ describe('useCreateNewSession (projection currentness admission)', () => {
             if (asleep) await hook.rerender({ ...hook.params, daemonMergedProjectionInputs: null });
         });
         const afterCreated = vi.fn();
-        const hook = await mount(await readCurrentProjection(), false, { managedMachineSelection: selection,
+        const hook = await mount(await readCurrentProjection(), { managedMachineSelection: selection,
             managedMachineAcquisition: { requestId: 'first-send', selection: selection.selection, managedId: 'joined', operation: { operationId: 'bot-install' } },
             // An Agent with its own installer, which only a start may ask about.
             ...(expected === 'opens' ? { agentType: 'claude', staticAgentId: 'claude', runtimeCarrierAgentId: 'claude',
@@ -2418,7 +2417,7 @@ describe('useCreateNewSession (projection currentness admission)', () => {
             agentTarget: claude, sessionPlacement: placement, executionTarget: { kind: 'machine', target: { serverId: runtime.serverId, machineId: 'm1' } },
             permissionMode: 'default', connectedServices: null });
         // Mounting it with the stored creation only is the reopened App: nothing of the first request is in memory.
-        const hook = await mount(await readCurrentProjection(), false, {
+        const hook = await mount(await readCurrentProjection(), {
             managedMachineSelection: selection, authoringDraft,
             managedMachineAcquisition: { requestId: 'failed-send', selection: selection.selection, managedId: 'half-installed', operation: { operationId: 'bot-install' } },
             agentType: 'claude', staticAgentId: 'claude', runtimeCarrierAgentId: 'claude', backendTarget: claude, spawnBackendTarget: claude,
@@ -2463,7 +2462,7 @@ describe('useCreateNewSession (projection currentness admission)', () => {
         const completedCallbacks: string[] = [];
         const settlements: unknown[] = [];
         const setIsCreating = vi.fn();
-        const hook = await mount(await readCurrentProjection(), false, {
+        const hook = await mount(await readCurrentProjection(), {
             managedMachineSelection: selection,
             managedMachineAcquisition: { requestId: 'credential-send', selection: selection.selection, managedId: 'credential-paid' },
             onManagedMachineAcquisitionChange: () => {}, onManagedMachineEnrolled: async () => {},
@@ -2521,7 +2520,7 @@ describe('useCreateNewSession (projection currentness admission)', () => {
 
     it('recovers observed install progress from the retained paid draft without submitting another Action', async () => {
         const selection = await createManagedDraft();
-        const hook = await mount(await readCurrentProjection(), false, {
+        const hook = await mount(await readCurrentProjection(), {
             managedMachineSelection: selection, selectedMachineId: null, selectedMachine: null,
             managedMachineAcquisition: { requestId: 'retained-send', selection: selection.selection,
                 managedId: 'retained-paid', operation: { operationId: 'retained-install' } },
@@ -2568,7 +2567,7 @@ describe('useCreateNewSession (projection currentness admission)', () => {
         managedOperationWait = waiting.promise;
         managedOperationSettled = true;
         let hook: Awaited<ReturnType<typeof mount>>;
-        hook = await mount(await readCurrentProjection(), false, {
+        hook = await mount(await readCurrentProjection(), {
             managedMachineSelection: selection,
             managedMachineAcquisition: { requestId: 'same-send', selection: selection.selection, managedId: 'paid', operation: { operationId: 'bot-install' } },
             selectedMachineId: null, selectedMachine: null,
@@ -2643,7 +2642,7 @@ describe('useCreateNewSession (projection currentness admission)', () => {
         const { storage } = await import('@/sync/domains/state/storageStore');
         storage.getState().applySettingsLocal({ memoryUpkeepInNewBots: false });
         let hook: Awaited<ReturnType<typeof mount>>;
-        hook = await mount(projection, false, {
+        hook = await mount(projection, {
             draftId, authoringDraft: buildNewSessionAuthoringDraftFromPersistedDraft(reopened),
             managedMachineSelection: selection, managedMachineAcquisition: acquisition,
             selectedMachineId: null, selectedMachine: null,
@@ -2705,7 +2704,7 @@ describe('useCreateNewSession (projection currentness admission)', () => {
         if (!reopened) throw new Error('Expected ordinary authored Bot draft');
         const submitted = { draftId, authoringDraft: buildNewSessionAuthoringDraftFromPersistedDraft(reopened),
             getInstructionsDraft: () => instructionsDraft, getSessionName: () => 'Renamed before Send' };
-        const hook = await mount(await readCurrentProjection(), false, submitted);
+        const hook = await mount(await readCurrentProjection(), submitted);
         spawnResult.resolve(result);
         try {
             await act(async () => { await hook.getCurrent().handleCreateSession({ initialMessage: 'skip' }); });
@@ -2746,7 +2745,7 @@ describe('useCreateNewSession (projection currentness admission)', () => {
         if (!reopened) throw new Error('Expected ordinary authored Bot draft');
         const onStartAnother = vi.fn();
         const promptStore = createNewSessionPromptStore(reopened.input);
-        const hook = await mount(await readCurrentProjection(), false, { draftId, promptStore, onStartAnother,
+        const hook = await mount(await readCurrentProjection(), { draftId, promptStore, onStartAnother,
             authoringDraft: buildNewSessionAuthoringDraftFromPersistedDraft(reopened), getInstructionsDraft: () => instructionsDraft });
         const { Modal } = await import('@/modal');
         const { t } = await import('@/text');
@@ -2773,7 +2772,7 @@ describe('useCreateNewSession (projection currentness admission)', () => {
         const supported = await createManagedDraft('stop');
         const selection = { ...supported, receipt: { ...supported.receipt,
             retentionCapabilities: { supportedIntents: ['start' as const, 'delete' as const] } } };
-        const hook = await mount(null, false, { managedMachineSelection: selection, selectedMachineId: null, selectedMachine: null });
+        const hook = await mount(null, { managedMachineSelection: selection, selectedMachineId: null, selectedMachine: null });
         await act(async () => { await Promise.resolve(hook.getCurrent().handleCreateSession()); });
         expect(spawnRequests).toEqual([]);
         expect(hook.getCurrent().managedMachineCreationProgress).toMatchObject({ kind: 'failed', code: 'native_intent_unsupported' });
@@ -2787,7 +2786,7 @@ describe('useCreateNewSession (projection currentness admission)', () => {
         const managedDraft = { ...draft, receipt: { ...draft.receipt,
             retentionCapabilities: { supportedIntents: ['start' as const, 'suspend' as const, 'delete' as const] } } };
         const references: Array<NonNullable<Parameters<typeof useCreateNewSession>[0]['managedMachineAcquisition']>> = [];
-        const hook = await mount(null, false, {
+        const hook = await mount(null, {
             managedMachineSelection: managedDraft,
             managedMachineAcquisition: { requestId: 'previous-send', selection: managedDraft.selection, managedId: 'previous-paid' },
             selectedMachineId: null, selectedMachine: null,
@@ -2821,7 +2820,7 @@ describe('useCreateNewSession (projection currentness admission)', () => {
         { sessionName: undefined, title: 'Bug hunt' },
         { sessionName: 'Chosen name', title: 'Chosen name' },
     ])('names the Session from a TITLE read before its prompt was wrapped unless the person named it ($sessionName)', async ({ sessionName, title }) => {
-        const hook = await mount(await readCurrentProjection(), false, sessionName ? { getSessionName: () => sessionName } : {});
+        const hook = await mount(await readCurrentProjection(), sessionName ? { getSessionName: () => sessionName } : {});
         let pending: void | Promise<void> = undefined;
         try {
             await act(async () => { pending = hook.getCurrent().handleCreateSession({ initialMessage: 'skip', initialTitle: 'Bug hunt' }); });
@@ -2844,7 +2843,7 @@ describe('useCreateNewSession (projection currentness admission)', () => {
         vi.mocked(Modal.confirm).mockReturnValue(answer.promise);
         const beginLaunch = vi.fn();
         const promptStore = createNewSessionPromptStore('Keep this draft');
-        const hook = await mount(await readCurrentProjection(), false, {
+        const hook = await mount(await readCurrentProjection(), {
             unavailableConfiguredDefaultModel: { cwd: reportedPath, modelId: 'configured-model' },
             onLaunchUserAttemptIdChange: beginLaunch,
             promptStore,
@@ -2873,12 +2872,6 @@ describe('useCreateNewSession (projection currentness admission)', () => {
             await act(async () => { await pending; });
             await hook.unmount();
         }
-    });
-
-    it('does not issue a Session request while an authoring selection commit is pending', async () => {
-        const hook = await mount(await readCurrentProjection(), true);
-        await act(async () => { await Promise.resolve(hook.getCurrent().handleCreateSession()); });
-        expect(spawnRequests).toEqual([]);
     });
 
     it('fails closed without emitting a spawn payload when the current projection cannot qualify the target', async () => {

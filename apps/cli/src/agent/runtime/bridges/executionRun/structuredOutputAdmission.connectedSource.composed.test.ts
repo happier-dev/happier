@@ -94,7 +94,8 @@ it('admits the selected source model using the same observed descriptor as the n
       expect(projectObservedNativeModelCatalog({ ...control, groups: control.groups.map(group => ({ ...group,
         catalogObserved: false })) }, fixture.agentTargetKey)).toBeNull();
       expect(projectObservedNativeModelCatalog({ ...control, groups: control.groups.map(group => ({ ...group,
-        rows: group.rows.map(row => ({ ...row, compatibility: { ...row.compatibility, confirmed: false } })) })) }, fixture.agentTargetKey))
+        rows: group.rows.map(row => ({ ...row, compatibility: { ...row.compatibility,
+          result: { status: 'incompatible' as const, reasons: ['no_compatible_protocol' as const] } } })) })) }, fixture.agentTargetKey))
         .toEqual({ availableModels: [], supportsFreeform: false });
     } finally { await fixture.cleanup(); }
   });

@@ -19,8 +19,6 @@ import { getActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotFor
 import { createProviderAccountOperationScope, createRuntimeProviderModelManagementServices } from './runtimeServices';
 import { createRuntimeProviderSpawnAuthorizationAttempt } from '@/providers/spawn/authorize';
 import { resolveProviderRuntimeCatalogSelectionObservation } from '@/providers/spawn/runtimeCatalog';
-import { resolveProviderModelCompatibility } from '@/providers/catalog/compatibility';
-import { readLeasedAgentProviderBindingAdapter } from '@/plugins/runtime/providerBindings/adapter';
 import { createAccountScopedProviderModelProjectionReader } from './remoteProjection';
 import { createInvocationSavedSecretOperationContextV1 } from "@/settings/secrets/savedSecretOperationContext";
 import { createSavedSecretMaterializerFromSnapshotV1 } from '@/settings/secrets/savedSecretCatalog';
@@ -274,21 +272,6 @@ async function runGuestProviderCase({ agentId, protocol, credentialEnv, mode }: 
       throw new Error(`Requester launch catalog failed: ${JSON.stringify(error)}`, { cause: error });
     });
     expect(observation).toMatchObject({ model: { id: 'refreshed-3' } });
-    const adapter = readLeasedAgentProviderBindingAdapter({ lease: fixture.lease, agentId });
-    if (!observation?.model || !adapter) throw new Error('Expected requester catalog and worker adapter');
-    const compatibility = resolveProviderModelCompatibility({
-      record: resolved.record, providerSettings: settings, agentTargetKey,
-      model: observation.model, support: adapter.support, adapterVersion: adapter.adapter.adapterVersion,
-    });
-    if (compatibility.result.status === 'experimental') {
-      snapshot = { ...snapshot, providerConnectionsCatalog: { ...snapshot.providerConnectionsCatalog,
-        catalog: splitProviderSettingsV1(ProviderSettingsV1Schema.parse({ ...settings, experimentalBindingConfirmations: [{
-          v: 1, connectionId: request.sourceConnectionId, agentTargetKey,
-          modelId: compatibility.result.confirmationScope.kind === 'connection' ? null : selection.ref.modelId,
-          compatibilityFingerprint: compatibility.compatibilityFingerprint, confirmedAt: 1,
-        }] })).catalog } };
-      context = createContext();
-    }
     const authorizeLaunch = (requester: ReturnType<typeof createContext>) => createRuntimeProviderSpawnAuthorizationAttempt({
       selection, machineId, agentId, agentTargetKey,
       lease: fixture.lease, getAccountSettingsSnapshot: requester.getAccountSettingsSnapshot,

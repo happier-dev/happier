@@ -5,7 +5,6 @@ import { DEFAULT_PROVIDER_SETTINGS_V1, FeaturesResponseSchema, ProviderConnectio
 import { SavedSecretResourceMaterialsResponseV1Schema } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
-import { resolveProviderModelCompatibility } from '@/providers/catalog/compatibility';
 import { resolveProviderConnectionForMachine } from '@/providers/registry';
 import { readLeasedAgentProviderBindingAdapter } from '@/plugins/runtime/providerBindings/adapter';
 import { authorizeCurrentAgentRuntimeDaemonModelTransition, dispatchCurrentRunnerDaemonPluginService } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceAuthorityClient';
@@ -70,14 +69,6 @@ async function createRequesterProviderFixture(options: Readonly<{ materializeInN
         machineGrants: records.map(({ connectionId, record }) => ({ v: 1, machineId, connectionId,
           endpointSetFingerprint: record.endpointSetFingerprint,
           connectionSecurityFingerprint: record.connectionSecurityFingerprint, confirmedAt: 1 })),
-        experimentalBindingConfirmations: records.flatMap(({ connectionId, record }) => [modelId, replacementModelId].flatMap((id, index) => {
-          const compatibility = resolveProviderModelCompatibility({ record, providerSettings: base,
-            agentTargetKey, model: { id, name: id }, support: adapter.support, adapterVersion: adapter.adapter.adapterVersion });
-          if (compatibility.result.status !== 'experimental') return [];
-          const connectionWide = compatibility.result.confirmationScope.kind === 'connection';
-          return connectionWide && index > 0 ? [] : [{ v: 1, connectionId, agentTargetKey, modelId: connectionWide ? null : id,
-            compatibilityFingerprint: compatibility.compatibilityFingerprint, confirmedAt: 1 }];
-        })),
       });
       return { status: 'ready', revision: 2, catalog: splitProviderSettingsV1(settings).catalog };
     },

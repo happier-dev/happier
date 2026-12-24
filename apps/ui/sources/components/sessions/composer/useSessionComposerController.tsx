@@ -367,7 +367,6 @@ import { useProviderSettings } from "@/providers/hooks/useProviderSettings";
 import { useProviderBindingStatus } from "@/providers/hooks/useProviderBindingStatus";
 import { presentSessionProviderBinding } from "@/providers/session/presentation";
 import { useProviderModelProjection } from "@/providers/hooks/useProviderModelProjection";
-import { useConfirmExperimentalProviderModel } from "@/providers/hooks/useConfirmExperimentalProviderModel";
 import { ExistingSessionModelPicker } from "@/components/sessions/modelPicker/ExistingSessionModelPicker";
 import { SessionModelRoutingHint } from '@/components/sessions/modelPicker/SessionModelRoutingHint';
 import { readSessionConnectedServiceBindings } from '@/sync/domains/connectedServices/readSessionConnectedServiceBindings';
@@ -1062,13 +1061,6 @@ export function useSessionComposerController({
             includeSavedConnections: true as const,
         } : {}),
         ...(providerModelSelection ? { currentSelection: providerModelSelection.ref } : {}),
-    });
-    const confirmExperimentalProviderModel = useConfirmExperimentalProviderModel({
-        enabled: providersFeatureEnabled,
-        machineId: typeof machineId === 'string' ? machineId : null,
-        serverId: sessionRouteServerId,
-        agentTargetKey: providerAgentTargetKey,
-        refresh: providerModelProjection.refresh,
     });
     const selectedProviderProjectionGroup = providersFeatureEnabled && providerModelSelection?.ref.providerConnectionId
         ? providerModelProjection.data?.groups.find(
@@ -4743,7 +4735,6 @@ export function useSessionComposerController({
                                 ? { phase: 'loading' }
                                 : { phase: 'idle', onRefresh: () => { void providerModelProjection.refresh(); } }
                             : undefined])}
-                        experimentalConfirmation={confirmExperimentalProviderModel}
                         onSelect={(ref, binding) => {
                             if (ref && 'source' in ref) {
                                 return binding ? publishModelSelection(ref, modelOptionsContext, binding) : false;
@@ -4769,7 +4760,6 @@ export function useSessionComposerController({
         boundConnectedServices,
         declarationContext,
         resolveSessionModelDiscoveryContext,
-        confirmExperimentalProviderModel,
         existingSessionHiddenNativeModelKeys,
         existingSessionNativeModels,
         existingSessionReportedModel,

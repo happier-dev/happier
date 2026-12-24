@@ -1,5 +1,4 @@
 import { readSessionModelSelectionProviderConnectionId, type SessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
-import { prepareProviderSettingsForCli } from '@/providers/settings/hydrate';
 import { join } from 'node:path';
 
 import type {
@@ -182,10 +181,6 @@ export async function prepareDaemonProviderLaunch(input: Readonly<{
         })(),
         featureEnabled: input.resolveProvidersFeatureEnabled ?? (() => false),
         managedPurposeContext: { lease: appliedPluginRuntimeLease, readModelProjection: input.readModelProjection,
-            readProviderSettings: () => prepareProviderSettingsForCli({
-                readSnapshot: readAccountSettingsSnapshot,
-                operationContext: input.savedSecretOperationContext, signal: input.signal,
-            }),
             happyHomeDir: input.providerRuntimeHomeDir ?? configuration.happyHomeDir, signal: input.signal,
             resolveManagedPurposeBindingIntentSelection: input.resolveManagedPurposeBindingIntentSelection,
             purposeBindings: input.purposeBindings, connectedAccountRequestAuth: input.connectedAccountRequestAuth,

@@ -5352,16 +5352,10 @@ describe('Custom ACP fresh daemon launch composition', () => {
     if (listed.status !== 'success') throw new Error(JSON.stringify(listed));
     const compatibility = listed.groups.flatMap(group => group.rows).find(row => row.descriptor.id === modelId)?.compatibility;
     if (compatibility?.result.status !== 'experimental') throw new Error(JSON.stringify(listed));
-    const { confirmationScope } = compatibility.result;
     const start = () => launchForAnotherPerson({ agentTarget, machineId, modelSelection: { v: 2, updatedAt: 1,
       ref: { source: 'account_provider_connection', agentTargetKey, providerConnectionId: connectionId, modelId } } },
     undefined, RestrictedSessionStartValuesV1Schema.parse({ provider: select() }), { resolveProvidersFeatureEnabled: () => true });
 
-    const unconfirmed = await start();
-    expect(unconfirmed.result).toMatchObject({ type: 'error', errorDetail: { providerError: { code: 'provider_compatibility_unverified' } } });
-    expect(unconfirmed.births).toBe(0);
-    catalog = { ...catalog, experimentalBindingConfirmations: [{ v: 1, connectionId, agentTargetKey, confirmedAt: 1,
-      modelId: confirmationScope.kind === 'connection' ? null : confirmationScope.modelId, compatibilityFingerprint: compatibility.compatibilityFingerprint }] };
     const { result, ...reached } = await start();
     // The launch reaches its one birth, which the fixture Home refuses.
     expect(result, JSON.stringify(result)).toMatchObject({ type: 'error', errorDetail: { code: 'credential_scope_denied' } });

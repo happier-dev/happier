@@ -187,8 +187,7 @@ export function oneEndpointPerConnectedAccountModel(
         ? JSON.stringify([group.connectedAccountTarget, qualifiedPurposeKey(row.ref.purpose), row.ref.modelId]) : null;
     const rank = (row: Row) => (input.keptKeys.has(sessionModelSelectionKey(row.ref)) ? 4 : 0)
         + (row.compatibility.result.status !== 'incompatible'
-            && sessionModelProtocolEligible(input.providerProtocols, row.compatibility.result, row.ref) ? 2 : 0)
-        + (row.compatibility.confirmed ? 1 : 0);
+            && sessionModelProtocolEligible(input.providerProtocols, row.compatibility.result, row.ref) ? 2 : 0);
     const listed = new Map<string, Row>();
     let repeated = false;
     for (const group of groups) {
@@ -224,7 +223,6 @@ export function buildSessionModelPickerSections(input: Readonly<{
     providerGroups: readonly SessionModelProjectionGroup[];
     hiddenNativeModelKeys: ReadonlySet<string>;
     providerProtocols?: readonly ProviderWireProtocol[];
-    canConfirmExperimental?: boolean;
     providerProjectionAuthoritative: boolean;
     selected?: SessionModelPickerValue;
     /**
@@ -338,7 +336,6 @@ export function buildSessionModelPickerSections(input: Readonly<{
                 description: row.descriptor.description,
                 authorization: group.authorization,
                 compatibility: row.compatibility,
-                canConfirmExperimental: input.canConfirmExperimental,
                 endpointHealth: row.endpointHealth,
                 stale: row.catalog.stale,
                 loadState: row.loadState,

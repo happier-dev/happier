@@ -10,7 +10,7 @@ export function projectObservedNativeModelCatalog(projection: DaemonProviderMode
   if (projection.status !== 'success' || projection.agentTargetKey !== agentTargetKey
     || projection.groups.length === 0 || !projection.groups.every(group => group.catalogObserved === true)) return null;
   const models = new Map(projection.groups.flatMap(group => group.rows
-    .filter(row => !isSessionModelRefSourceBound(row.ref) && row.compatibility.confirmed)
+    .filter(row => !isSessionModelRefSourceBound(row.ref) && row.compatibility.result.status !== 'incompatible')
     .map(row => [row.ref.modelId, { ...row.descriptor, id: row.ref.modelId }] as const)));
   return { availableModels: [...models.values()],
     supportsFreeform: projection.groups.some(group => group.supportsFreeformModelIds) };

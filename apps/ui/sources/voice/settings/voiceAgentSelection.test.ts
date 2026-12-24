@@ -55,11 +55,9 @@ describe('atomic Voice Agent selection', () => {
     });
 
     it.each(['opencode', 'muse', 'external-registry-id'].flatMap(agentId => [
-        { authorized: false, chatConfirmed: true, commitConfirmed: true, expected: 'needs_selection' },
-        { authorized: true, chatConfirmed: false, commitConfirmed: true, expected: 'needs_selection' },
-        { authorized: true, chatConfirmed: true, commitConfirmed: false, expected: 'needs_selection' },
-        { authorized: true, chatConfirmed: true, commitConfirmed: true, expected: 'configured' },
-    ].map(row => ({ ...row, agentId }))))('uses the incumbent model picker admission for BOTH imported Chat models: %o', ({ agentId, authorized, chatConfirmed, commitConfirmed, expected }) => {
+        { authorized: false, expected: 'needs_selection' },
+        { authorized: true, expected: 'configured' },
+    ].map(row => ({ ...row, agentId }))))('uses the incumbent model picker admission for BOTH imported Chat models: %o', ({ agentId, authorized, expected }) => {
         const local = readLocalConversationVoiceSettings(voiceSettingsDefaults);
         const connectionId = ProviderConnectionIdSchema.parse('voice-openai-compatible-chat');
         const entry = agentId === externalChoice.entry.agentId ? externalChoice.entry
@@ -81,7 +79,7 @@ describe('atomic Voice Agent selection', () => {
                 compatibility: { result: { status: 'experimental', selectedProtocol: 'openai-chat',
                     reasons: ['compatibility_evidence_missing'], confirmationScope: { kind: 'model', modelId } },
                     compatibilityFingerprint: `compatibility:v1:${modelId}`,
-                    confirmed: modelId === 'legacy-commit' ? commitConfirmed : chatConfirmed },
+                    confirmed: false },
                 endpointHealth: 'available', catalog: { stale: false }, loadState: 'unknown', visibility: 'visible',
             })),
         })] });

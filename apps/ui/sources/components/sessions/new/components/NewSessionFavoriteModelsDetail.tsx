@@ -313,7 +313,6 @@ function FavoriteBackendModelsCollector(props: Readonly<{
                 : [],
             providerProjectionAuthoritative: providerProjection.status === 'success',
             hiddenNativeModelKeys: hiddenNativeKeys,
-            canConfirmExperimental: false,
         });
         const native = new Map<string, FavoriteModelAvailability>();
         const provider = new Map<string, FavoriteModelAvailability>();

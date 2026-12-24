@@ -2,7 +2,6 @@ import type { DaemonProviderModelProjectionRequestV1, DaemonProviderModelProject
 import { DaemonProviderModelProjectionResponseV1Schema } from '@happier-dev/protocol/rpc/providers';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { ProviderModelBindingSourceV1Schema, projectProviderModelSourceStateV1 } from '@happier-dev/protocol/providers/binding-compatibility';
-import { getProviderExperimentalConfirmationCatalogSourceKeyV1 } from '@happier-dev/protocol/providers/settings/v1';
 import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
 import type { ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import type { ProviderContributionRegistryView } from '@/providers/registry';
@@ -198,7 +197,6 @@ export function projectProviderConnectionSourceModels(input: Readonly<{
       descriptor: row.row.descriptor, sources: row.row.sources, confidence: row.row.confidence, application,
       gatewaySlots: projectProviderCatalogGatewaySlots(record, row.row),
       sourceFacts: { ...sourceFacts, endpoint: { ...sourceFacts.endpoint, id: application.endpointTemplateId } },
-      confirmationSource: { connectionId: record.connectionId, catalogSourceKey: getProviderExperimentalConfirmationCatalogSourceKeyV1({ connectionId: record.connectionId }) },
       compatibility: projectProviderModelSourceStateV1(sourceFacts, row.row.descriptor),
       endpointHealth: 'not_checked', catalog: row.catalog, loadState: row.loadState, visibility: 'visible',
       ...(input.includeDirectMaterialization && directEndpoint && transport ? { directMaterialization: {

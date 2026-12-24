@@ -119,33 +119,6 @@ const MODEL_PICKER_THEME_SURFACE = {
 } as const satisfies ThemeSelectionSurfaceBinding;
 const MODEL_PICKER_EFFORT_SURFACE = { surface: 'model-picker', part: 'effort', state: 'default' } as const satisfies SurfaceAddress;
 
-export type SessionModelPickerExperimentalConfirmation = Readonly<{
-    kind: 'confirm-experimental';
-    connectionId: string;
-    connectedAccountTarget?: SessionModelProjectionGroup['connectedAccountTarget'];
-    catalogSourceKey?: string;
-    expectedConnectionRevision: number;
-    agentTargetKey: string;
-    modelId: string | null;
-    compatibilityFingerprint: string;
-    providerName: string;
-    modelName: string;
-}>;
-
-export type SessionModelPickerExperimentalConfirmationController = Readonly<{
-    confirm: (
-        confirmation: SessionModelPickerExperimentalConfirmation,
-        commitSelection: () => void,
-    ) => Promise<boolean>;
-    pending: boolean;
-    /** The model the waiting confirmation is for; the picker names it beside the approval it waits on. */
-    pendingModelName?: string | null;
-    pendingApproval?: ProviderPendingApproval | null;
-    error: ProviderErrorV1 | null;
-    retry: (() => Promise<boolean>) | null;
-    clear: () => void;
-}>;
-
 export type SessionModelPickerFavoriteEntry = Readonly<{
     ref: FavoriteModelRef;
     label?: string;
@@ -169,37 +142,6 @@ export function buildSessionModelPickerNotes(input: Readonly<{
     return suppressesConnectedServices
         ? [...input.notes, input.suppressionNote]
         : input.notes;
-}
-
-export function resolveSessionModelPickerSelection(input: Readonly<{
-    purpose?: ProviderModelSelectionPurpose;
-    groups: readonly SessionModelProjectionGroup[];
-    ref: SessionModelPickerOptionValue;
-}>): SessionModelPickerExperimentalConfirmation | Readonly<{ kind: 'select'; ref: SessionModelPickerOptionValue }> {
-    if (input.ref === null || input.purpose === 'preference') return { kind: 'select', ref: input.ref };
-    if (isTeamCredentialProviderModelPickerValue(input.ref)) return { kind: 'select', ref: input.ref };
-    for (const group of input.groups) {
-        const row = group.rows.find((candidate) => (
-            sessionModelSelectionKey(candidate.ref) === sessionModelSelectionKey(input.ref)
-        ));
-        if (!row) continue;
-        if (row.compatibility.result.status === 'experimental' && !row.compatibility.confirmed) {
-            return {
-                kind: 'confirm-experimental',
-                connectionId: group.connectionId,
-                ...(group.connectedAccountTarget ? { connectedAccountTarget: group.connectedAccountTarget } : {}),
-                ...(row.confirmationSource ? { catalogSourceKey: row.confirmationSource.catalogSourceKey } : {}),
-                expectedConnectionRevision: group.connectionRevision,
-                agentTargetKey: row.ref.agentTargetKey,
-                modelId: row.compatibility.result.confirmationScope.kind === 'model' ? row.compatibility.result.confirmationScope.modelId : null,
-                compatibilityFingerprint: row.compatibility.compatibilityFingerprint,
-                providerName: group.providerName,
-                modelName: row.descriptor.name || row.ref.modelId,
-            };
-        }
-        return { kind: 'select', ref: input.ref };
-    }
-    return { kind: 'select', ref: input.ref };
 }
 
 const EMPTY_NATIVE_MODELS: readonly SessionNativeModelOption[] = [];
@@ -288,7 +230,6 @@ export type SessionModelPickerProps = Readonly<{
     /** Draft/session intent, applied to the selected source's own descriptors. */
     modelOptionOverrides?: Readonly<Record<string, string>>;
     onSelectOptionControlValue?: (configId: string, valueId: SessionConfigOptionValueId) => void;
-    experimentalConfirmation?: SessionModelPickerExperimentalConfirmationController;
     fillAvailableSpace?: boolean;
     showTitle?: boolean;
     maxHeight?: number;
@@ -586,7 +527,6 @@ function SessionModelSourceBrowse(props: Readonly<{
             favoriteActionVisibility={picker.favoriteActionVisibility}
             notes={notes}
             probe={probe}
-            experimentalConfirmation={picker.experimentalConfirmation}
             purpose={picker.purpose}
             fillAvailableSpace={picker.fillAvailableSpace}
             showTitle={picker.showTitle}
@@ -620,7 +560,6 @@ function SessionModelPickerPane(props: SessionModelPickerRenderProps & Readonly<
     /** Set while one source is browsed: the scope bar and its way back to every shown source. */
     scope?: Readonly<{ scope: SessionModelBrowseScope; onExit: () => void; attachEntry: ReturnType<typeof useInlineLevelFocusReturn>['attachEntry'] }>;
 }>) {
-    const canConfirmExperimental = Boolean(props.experimentalConfirmation);
     const { declarationContext } = props;
     const router = useRouter();
     const selectedOptionControls = React.useMemo(() => {
@@ -646,14 +585,6 @@ function SessionModelPickerPane(props: SessionModelPickerRenderProps & Readonly<
     }, [props.agentTargetKey, props.modelOptionOverrides, props.onSelectOptionControlValue,
         props.providerGroups, props.selected, props.selectedOptionControls,
         props.selectedTeamCredentialModel, props.teamCredentialResources]);
-    const experimentalApprovalHref = props.experimentalConfirmation?.pending
-        ? props.experimentalConfirmation.pendingApproval?.href ?? null
-        : null;
-    const experimentalPendingModelName = props.experimentalConfirmation?.pendingModelName ?? null;
-    const experimentalApproval = React.useMemo(() => experimentalApprovalHref ? {
-        modelName: experimentalPendingModelName,
-        onOpen: () => router.pushRetainingCurrent(experimentalApprovalHref as never),
-    } : null, [experimentalApprovalHref, experimentalPendingModelName, router]);
     const sourceUsageApprovalHref = props.sourceUsage?.pendingApproval?.href ?? null;
     const sourceUsageApprovalOpen = React.useMemo(() => sourceUsageApprovalHref
         ? () => router.pushRetainingCurrent(sourceUsageApprovalHref as never)
@@ -688,7 +619,6 @@ function SessionModelPickerPane(props: SessionModelPickerRenderProps & Readonly<
         providerGroups: listedGroups,
         providerProtocols: props.providerProtocols,
         hiddenNativeModelKeys: props.hiddenNativeModelKeys ?? new Set<string>(),
-        canConfirmExperimental,
         providerProjectionAuthoritative: props.providerProjectionAuthoritative,
         selected: props.selected,
         allowAutomatic: props.allowAutomatic,
@@ -721,7 +651,6 @@ function SessionModelPickerPane(props: SessionModelPickerRenderProps & Readonly<
         props.currentSelectionRecovery,
         props.hiddenNativeModelKeys,
         props.nativeModels,
-        canConfirmExperimental,
         listedGroups,
         props.providerProtocols,
         props.providerProjectionAuthoritative,
@@ -969,7 +898,6 @@ function SessionModelPickerPane(props: SessionModelPickerRenderProps & Readonly<
         return bindings.length === 1 ? bindings[0] : undefined;
     }, [props.providerGroups]);
     const commitSelection = React.useCallback((ref: SessionModelPickerOptionValue) => {
-        props.experimentalConfirmation?.clear();
         if (isTeamCredentialProviderModelPickerValue(ref)) {
             return props.onSelectTeamCredentialModel?.(ref);
         }
@@ -984,30 +912,16 @@ function SessionModelPickerPane(props: SessionModelPickerRenderProps & Readonly<
             if (binding) return props.onSelect(ref, binding);
         }
         return props.onSelect(!props.clearOption && ref && isNativeAutomaticModelSelectionInputV1(ref) ? null : ref);
-    }, [props.clearOption, props.experimentalConfirmation, props.onSelect, props.onSelectTeamCredentialModel, props.providerGroups, readConnectedAccountBinding]);
-    // Both a card press and a favorite shortcut use the same confirmation.
-    const selectModel = (ref: SessionModelPickerOptionValue, commit = () => commitSelection(ref), group?: SessionModelProjectionGroup) => {
-        const resolution = resolveSessionModelPickerSelection({ purpose: props.purpose, groups: group ? [group] : props.providerGroups, ref });
-        if (resolution.kind === 'select') {
-            commit();
-            return;
-        }
-        // One confirmation at a time: while it waits (on its approval too) the row stays put.
-        if (props.experimentalConfirmation?.pending) return;
-        void props.experimentalConfirmation?.confirm(resolution, commit);
-    };
+    }, [props.clearOption, props.onSelect, props.onSelectTeamCredentialModel, props.providerGroups, readConnectedAccountBinding]);
     const selectOption = useEventCallback((option: SessionModelPickerOption) => {
         const { value, connectedAccountGroup } = option;
         if (!connectedAccountGroup || !value || !('source' in value) || value.source !== 'connected_account') {
-            selectModel(value);
+            void commitSelection(value);
             return;
         }
         const binding = readConnectedAccountBinding(value, connectedAccountGroup);
         if (!binding) return;
-        selectModel(value, () => {
-            props.experimentalConfirmation?.clear();
-            props.onSelect(value, binding);
-        }, connectedAccountGroup);
+        void props.onSelect(value, binding);
     });
     const selectionSections = React.useMemo(() => {
         const modelGroups = new Map<string, Set<string>>();
@@ -1044,16 +958,13 @@ function SessionModelPickerPane(props: SessionModelPickerRenderProps & Readonly<
             void Promise.resolve(commitSelection(ref)).then(selected => { if (selected !== false) close?.(); });
             return;
         }
-        selectModel(ref, () => {
-            props.experimentalConfirmation?.clear();
-            const binding = 'source' in ref ? readConnectedAccountBinding(ref) : undefined;
-            if ('source' in ref && !binding) return;
-            const result = binding
-                ? selectFavoriteModel?.(ref, effort, binding)
-                : selectFavoriteModel?.(ref, effort);
-            void Promise.resolve(result).then((selected) => {
-                if (selected) close?.();
-            });
+        const binding = 'source' in ref ? readConnectedAccountBinding(ref) : undefined;
+        if ('source' in ref && !binding) return;
+        const result = binding
+            ? selectFavoriteModel?.(ref, effort, binding)
+            : selectFavoriteModel?.(ref, effort);
+        void Promise.resolve(result).then((selected) => {
+            if (selected) close?.();
         });
     });
     const favoriteBindings = React.useMemo(() => {
@@ -1345,9 +1256,7 @@ function SessionModelPickerPane(props: SessionModelPickerRenderProps & Readonly<
                 || props.mixedSelection
                 || currentSelectionRecovery
                 || (props.scope && props.sourceUsage)
-                || projectionApprovalOpen
-                || experimentalApproval
-                || props.experimentalConfirmation?.error ? (
+                || projectionApprovalOpen ? (
                 <>
                     {props.mixedSelection ? (
                         <ReportedModelSummary
@@ -1375,25 +1284,6 @@ function SessionModelPickerPane(props: SessionModelPickerRenderProps & Readonly<
                             onOpenApproval={projectionApprovalOpen}
                         />
                     ) : null}
-                    {experimentalApproval ? (
-                        <ActionApprovalPendingNotice
-                            testID="model-picker-experimental-approval"
-                            presentation="line"
-                            summary={experimentalApproval.modelName}
-                            message={t('settingsProvidersCollection.approvalPendingTitle')}
-                            openLabel={t('settingsProvidersCollection.openApproval')}
-                            onOpenApproval={experimentalApproval.onOpen}
-                        />
-                    ) : null}
-                    {props.experimentalConfirmation?.error ? (
-                        <ProviderErrorItems
-                            presentation="line"
-                            error={props.experimentalConfirmation.error}
-                            retry={props.experimentalConfirmation.retry
-                                ? async () => { await props.experimentalConfirmation?.retry?.(); }
-                                : undefined}
-                        />
-                    ) : null}
                     {props.scope && props.sourceUsage && props.scope.scope.connectionId !== null ? (
                         <SessionModelSourceUsage
                             usage={props.sourceUsage}
@@ -1405,7 +1295,7 @@ function SessionModelPickerPane(props: SessionModelPickerRenderProps & Readonly<
                     ) : null}
                 </>
             ) : undefined}
-            onSelect={(ref) => selectModel(ref)}
+            onSelect={(ref) => { void commitSelection(ref); }}
         />
     );
 }

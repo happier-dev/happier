@@ -1,6 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_PROVIDER_SETTINGS_V1 } from '@happier-dev/protocol/providers/settings/v1';
-import { setProviderExperimentalConfirmationV1 } from '@happier-dev/protocol/providers/settings/operationsV1';
 import { ProviderConnectionsCatalogV1Schema, splitProviderSettingsV1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import { DaemonProviderModelProjectionResponseV1Schema } from '@happier-dev/protocol/rpc/providers';
 import { ProviderProbeObservationIdentityV1Schema } from '@happier-dev/protocol/providers/fingerprints';
@@ -124,12 +123,7 @@ describe('scoped Provider row publication', () => {
         const scope = { serverId: 'home', accountId: 'account' };
         const template = buildCustomProviderTemplate({ ...createCustomProviderDraft('openai-chat'),
             name: 'Acme', baseUrl: 'https://models.example/v1', requiresApiKey: false });
-        const confirmed = setProviderExperimentalConfirmationV1(DEFAULT_PROVIDER_SETTINGS_V1, {
-            connectionId: ProviderConnectionIdSchema.parse('connected-source:recipient'), catalogSourceKey: 's'.repeat(43),
-            agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'model-a',
-            compatibilityFingerprint: 'compatibility:v1:experimental', confirmedAt: 1,
-        });
-        const catalog = ProviderConnectionsCatalogV1Schema.parse({ ...splitProviderSettingsV1(confirmed).catalog,
+        const catalog = ProviderConnectionsCatalogV1Schema.parse({ ...splitProviderSettingsV1(DEFAULT_PROVIDER_SETTINGS_V1).catalog,
             connections: Array.from({ length: 400 }, (_, i) => ({ v: 1, id: `pc_${i}`, source: { kind: 'custom', template },
                 role: 'named', displayName: `Connection ${i}`, displayNameMode: 'custom', revision: 1, createdAt: 1, updatedAt: 1 })),
             accountGrants: [{ v: 1, connectionId: 'pc_200', connectionSecurityFingerprint: 'approved', confirmedAt: 1 }],
@@ -161,7 +155,6 @@ describe('scoped Provider row publication', () => {
             expect(admitted.accountGrants).toBe(baseline.accountGrants);
             expect(admitted.machineGrants).toBe(baseline.machineGrants);
             expect(admitted.manualModelsByConnectionId).toBe(baseline.manualModelsByConnectionId);
-            expect(admitted.experimentalBindingConfirmations).toBe(baseline.experimentalBindingConfirmations);
             expect(admitted.connections[200]?.source).toBe(baseline.connections[200]?.source);
             const publication = getProviderCatalogSnapshot(scope)!.catalog;
             if (publication.status !== 'ready') throw new Error('Expected ready publication');

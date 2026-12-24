@@ -227,14 +227,6 @@ describe('CLIProxyAPI ordinary Provider binding', () => {
         connectionSecurityFingerprint: initialResolution.record.connectionSecurityFingerprint,
         confirmedAt: 2,
       }],
-      experimentalBindingConfirmations: [{
-        v: 1,
-        connectionId,
-        agentTargetKey,
-        modelId: null,
-        compatibilityFingerprint: compatibility.compatibilityFingerprint,
-        confirmedAt: 2,
-      }],
     });
     const prepare = vi.fn(() => ({
       v: 1 as const,
@@ -384,14 +376,6 @@ describe('CLIProxyAPI ordinary Provider binding', () => {
         connectionId,
         connectionSecurityFingerprint:
           initialResolution.record.connectionSecurityFingerprint,
-        confirmedAt: 2,
-      }],
-      experimentalBindingConfirmations: [{
-        v: 1,
-        connectionId,
-        agentTargetKey: 'agent:claude',
-        modelId: null,
-        compatibilityFingerprint: compatibility.compatibilityFingerprint,
         confirmedAt: 2,
       }],
     });

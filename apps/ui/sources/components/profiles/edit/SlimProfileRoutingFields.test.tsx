@@ -41,17 +41,6 @@ let optionPickerOverlayProps: Array<OptionPickerOverlayProps<ProviderBoundModelR
 let providerProjectionGroups: SessionModelProjectionGroup[] = [];
 let providerCurrentSelectionRecovery: DaemonProviderCurrentSelectionRecoveryV1 | null = null;
 const providerProjectionRefresh = vi.fn(async () => {});
-const confirmExperimental = vi.fn(async (_confirmation: unknown, commitSelection: () => void) => {
-    commitSelection();
-    return true;
-});
-const clearExperimentalFailure = vi.fn();
-const confirmationHookInputs: Array<Readonly<{
-    enabled: boolean;
-    machineId: string | null;
-    serverId: string | null;
-    agentTargetKey: string | null;
-}>> = [];
 
 // Hoisted, unlike the helper's registration below: the static `@/dev/testkit` imports reach the
 // model-picker presentation (via the sync graph), so the key-echoing text mock must exist first.
@@ -92,23 +81,6 @@ vi.mock('@/providers/hooks/useProviderModelProjection', async importOriginal => 
         status: 'success',
         refresh: providerProjectionRefresh,
     }),
-}));
-
-vi.mock('@/providers/hooks/useConfirmExperimentalProviderModel', () => ({
-    useConfirmExperimentalProviderModel: (input: Readonly<{
-        enabled: boolean;
-        machineId: string | null;
-        serverId: string | null;
-        agentTargetKey: string | null;
-    }>) => {
-        confirmationHookInputs.push(input);
-        return {
-            confirm: confirmExperimental,
-            error: null,
-            retry: null,
-            clear: clearExperimentalFailure,
-        };
-    },
 }));
 
 vi.mock('@/components/sessions/pickers/OptionPickerOverlay', () => ({
@@ -249,9 +221,6 @@ describe('saved model preference row', () => {
         providerProjectionGroups = [];
         providerCurrentSelectionRecovery = null;
         providerProjectionRefresh.mockClear();
-        confirmExperimental.mockClear();
-        clearExperimentalFailure.mockClear();
-        confirmationHookInputs.length = 0;
         getStorage().setState({ settingsScope: { serverId: 'server-profile', accountId: 'profile-routing-fixture' } });
         resetProviderCatalogSnapshotsForTests();
     });
@@ -398,7 +367,7 @@ describe('saved model preference row', () => {
         expect(options.some((option) => option.value?.providerConnectionId === 'pc_stale')).toBe(false);
     });
 
-    it('saves an experimental Profile preference without granting execution consent', async () => {
+    it('saves an experimental Profile preference at the press', async () => {
         providerProjectionGroups = [experimentalProviderGroup()];
         const entry = claudeEntry();
         const agentTargetKey = resolveProfileBackendTargetKeyForEntry(entry);
@@ -407,12 +376,6 @@ describe('saved model preference row', () => {
         const screen = await renderProfileRouting(<PreferredModelRowTestHost agentId="claude" agentTargetKey={agentTargetKey} machineId="machine-profile" serverId="server-profile"
             onChange={onPreferredModelChange} />);
 
-        expect(confirmationHookInputs.at(-1)).toMatchObject({
-            enabled: false,
-            machineId: 'machine-profile',
-            serverId: 'server-profile',
-            agentTargetKey,
-        });
         await pressTestInstanceAsync(preferredModelRow(screen));
         const experimentalRef = experimentalProviderGroup().rows[0]!.ref;
         const experimentalOption = optionPickerOverlayProps.at(-1)?.sections
@@ -424,7 +387,6 @@ describe('saved model preference row', () => {
             await Promise.resolve();
         });
 
-        expect(confirmExperimental).not.toHaveBeenCalled();
         expect(onPreferredModelChange).toHaveBeenCalledWith(expect.objectContaining({
             v: 1,
             ref: experimentalRef,

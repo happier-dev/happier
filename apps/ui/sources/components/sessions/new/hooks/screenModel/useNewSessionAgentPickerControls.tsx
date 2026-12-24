@@ -38,7 +38,6 @@ import { buildFavoriteBackendIdentity } from '@/sync/domains/models/favoriteMode
 import { resolveNewSessionAgentPickerSingleSelectFallbackEntry } from './resolveNewSessionAgentPickerDispatch';
 import { useSessionAgentPickerControls } from '@/components/sessions/agentPicker/useSessionAgentPickerControls';
 import type { useNewSessionAgentPickerEngineSelectionState } from './useNewSessionAgentPickerEngineSelectionState';
-import type { SessionModelPickerExperimentalConfirmationController } from '@/components/sessions/modelPicker/SessionModelPicker';
 import type { NewSessionEngineOptionDetailProps } from '@/components/sessions/new/components/NewSessionEngineOptionDetail';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
@@ -104,7 +103,6 @@ export function useNewSessionAgentPickerControls(params: Readonly<{
     teamModels?: NewSessionEngineOptionDetailProps['teamModels'];
     selectedNativeSourceLabel?: string | null;
     selectedConnectedServices?: ConnectedServiceBindingsV2 | null;
-    experimentalConfirmation?: SessionModelPickerExperimentalConfirmationController;
 }>): Readonly<{
     agentPickerOptions?: ReadonlyArray<AgentInputChipPickerOption>;
     agentPickerSelectedOptionId?: string | null;
@@ -284,7 +282,6 @@ export function useNewSessionAgentPickerControls(params: Readonly<{
         teamModels: params.teamModels,
         selectedNativeSourceLabel: params.selectedNativeSourceLabel,
         ...('selectedConnectedServices' in params ? { selectedConnectedServices: params.selectedConnectedServices } : {}),
-        experimentalConfirmation: params.experimentalConfirmation,
         ...(params.getBackendEntryMachineAgent && params.selectedMachineId ? {
             getBackendEntryMachineAgent: params.getBackendEntryMachineAgent,
             selectedMachineName: params.selectedMachineName ?? null,
@@ -339,7 +336,6 @@ export function useNewSessionAgentPickerControls(params: Readonly<{
         params.setFavoriteModelSelections,
         selectedBackendTargetKey,
         rememberAgentPickerView,
-        params.experimentalConfirmation,
         handleSelectFavoriteModel,
         handleRemoveFavoriteModelSelection,
         handleToggleFavoriteBackendTarget,

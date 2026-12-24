@@ -182,11 +182,10 @@ it.each(['dialog', 'inline'] as const)('reaches a source the list leaves out, an
     await waitForHomeGovernance(() => expect(onSelect.mock.calls[0]?.[0]).toMatchObject(gatewayModel));
 });
 
-it('updates the open exact-model dialog from a delayed projection and confirms its experimental selection', async () => {
+it('updates the open exact-model dialog from a delayed projection and takes its experimental model at the press', async () => {
     rpc.state.machines.push(createMachineFixture({ id: machineId, activeAt: Date.now() }));
     installBundledProviderDeclarationsRpcBoundary(rpc);
     const { serverId } = await account.restore({ catalog, waivedActions: ['providers.models.refresh'] });
-    await account.home.requireUiApproval(serverId, 'providers.models.experimental.confirm');
     let releaseProjection!: () => void;
     const projectionReady = new Promise<void>(resolve => { releaseProjection = resolve; });
     rpc.intercept(RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION, async () => {
@@ -213,18 +212,9 @@ it('updates the open exact-model dialog from a delayed projection and confirms i
     await waitForHomeGovernance(() => expect(screen.findByTestId(optionTestId)).not.toBeNull());
     expect(onSelect).not.toHaveBeenCalled();
     await act(async () => { screen.pressByTestId(optionTestId); });
-    await waitForHomeGovernance(() => expect(screen.findByTestId('actions.confirmation-review.decision-approve')).not.toBeNull());
-    expect(screen.findByTestId('actions.confirmation-review.decision-approve')?.props.disabled).not.toBe(true);
-    expect(onSelect).not.toHaveBeenCalled();
-    expect(account.catalogMutations).toHaveLength(0);
-    // Own UI Ask is answered by the Action's native confirmation, not a retained Artifact.
-    await screen.pressByTestIdAsync('actions.confirmation-review.decision-approve');
     await waitForHomeGovernance(() => expect(onSelect).toHaveBeenCalledWith(ref));
     expect(onSelect).toHaveBeenCalledOnce();
-    expect(account.catalogMutations).toHaveLength(1);
-    expect(account.catalogMutations[0]).toMatchObject({ content: { t: 'plain', v: {
-        experimentalBindingConfirmations: [{ connectionId: ref.providerConnectionId, agentTargetKey,
-            modelId: ref.modelId, compatibilityFingerprint: 'compatibility:v1:x' }],
-    } } });
+    expect(screen.findByTestId('actions.confirmation-review.decision-approve')).toBeNull();
+    expect(account.catalogMutations).toHaveLength(0);
     expect(navigation.spies.push).not.toHaveBeenCalled();
 });

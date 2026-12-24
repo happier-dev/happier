@@ -566,7 +566,6 @@ export function useCreateNewSession(params: Readonly<{
     /** Public source names already read by the mounted recipient catalog. Never executable input. */
     teamCredentialPresentation?: ActionExecutorContext['teamCredentialPresentation'];
     spaceMembership?: import('@happier-dev/protocol/actions').SessionSpaceMembershipTargetV1 | null;
-    authoringCommitPending?: boolean;
     /** Fresh admission of inherited Connected Account purpose defaults; explicit choices bypass in their owner. */
     requireConnectedAccountDefaultsReady?: () => void;
     teamCredentialModelReady?: boolean;
@@ -1030,10 +1029,6 @@ export function useCreateNewSession(params: Readonly<{
                 throw new Error('instructions_draft_retired');
             }
         };
-        if (!deletesManagedMachine && current.authoringCommitPending === true) {
-            reportAfterCreatedSettlement({ status: 'rejected' });
-            return;
-        }
         try {
             if (launchesSession && !current.poolLaunchSelection?.suppliesLaunchRoute) current.requireConnectedAccountDefaultsReady?.();
         } catch (error) {
@@ -1421,10 +1416,6 @@ export function useCreateNewSession(params: Readonly<{
         const staticAgentId = resolveStaticAgentId(current);
         const spawnBehaviorAgentId = poolSuppliesAgent ? null : resolveNewSessionBehaviorAgentId(current);
         const selectedMachineId = current.selectedMachineId;
-        if (current.authoringCommitPending === true) {
-            reportAfterCreatedSettlement({ status: 'rejected' });
-            return;
-        }
         if (current.authoringDraft?.executionTarget?.kind === 'temporary_computer') {
             if (
                 current.authoringDraft.automation != null

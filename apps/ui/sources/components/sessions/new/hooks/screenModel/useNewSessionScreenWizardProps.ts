@@ -119,7 +119,6 @@ export function useNewSessionScreenWizardProps(params: Readonly<{
         | 'providerModelProjectionApproval'
         | 'providerCurrentSelectionRecovery'
         | 'hiddenNativeModelKeys'
-        | 'experimentalModelConfirmation'
         | 'selectedIndicatorColor'
         | 'profileMap'
         | 'permissionMode'

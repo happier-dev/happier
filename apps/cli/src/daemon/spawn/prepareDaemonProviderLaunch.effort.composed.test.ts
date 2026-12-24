@@ -10,15 +10,12 @@ import {
   ProviderSettingsV1Schema,
   SPAWN_SESSION_ERROR_CODES,
   SPAWN_SESSION_ERROR_DETAIL_KINDS,
-  setProviderExperimentalConfirmationV1,
 } from '@happier-dev/protocol';
-import { mergeProviderCatalogV1 } from '@happier-dev/protocol/providers/catalog/merge';
 import { normalizeCustomProviderTemplateV1 } from '@happier-dev/protocol/providers/connections/normalizeCustomTemplateV1';
 import { splitProviderSettingsV1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { readLeasedAgentProviderBindingAdapter } from '@/plugins/runtime/providerBindings/adapter';
-import { resolveProviderModelCompatibility } from '@/providers/catalog/compatibility';
 import { createProviderLaunchResourceScope } from '@/providers/lifecycle/resourceScope';
 import { resolveProviderConnectionForMachine } from '@/providers/registry';
 import type { ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
@@ -76,21 +73,10 @@ describe('Session Provider effort admission through real authorization', () => {
         dnsEvidenceByEndpointUrl: new Map([['https://effort.example.test/v1', ['1.1.1.1']]]),
       });
       if (resolution.status !== 'resolved') throw new Error(`Expected connection: ${resolution.status}`);
-      const granted = ProviderSettingsV1Schema.parse({ ...initial,
+      const settings = ProviderSettingsV1Schema.parse({ ...initial,
         accountGrants: [{ v: 1, connectionId,
           connectionSecurityFingerprint: resolution.record.connectionSecurityFingerprint, confirmedAt: 1 }],
       });
-      const model = mergeProviderCatalogV1({ staticModels: [],
-        manualModels: granted.manualModelsByConnectionId[connectionId]!,
-        probeState: { snapshot: null, staleProbeModels: [] } }).rows[0]!.descriptor;
-      const compatibility = resolveProviderModelCompatibility({ record: resolution.record,
-        providerSettings: granted, agentTargetKey, support: adapter.support,
-        adapterVersion: adapter.adapter.adapterVersion, model });
-      const settings = compatibility.result.status === 'experimental'
-        ? setProviderExperimentalConfirmationV1(granted, { connectionId, agentTargetKey,
-            modelId: compatibility.result.confirmationScope.kind === 'model' ? model.id : null,
-            compatibilityFingerprint: compatibility.compatibilityFingerprint, confirmedAt: 1 })
-        : granted;
       const snapshot: ActiveAccountSettingsSnapshot = {
         source: 'network', settings: accountSettingsParse({ providerSettingsV1: settings }),
         providerConnectionsCatalog: { status: 'ready', revision: 1, catalog: splitProviderSettingsV1(settings).catalog },
@@ -113,7 +99,7 @@ describe('Session Provider effort admission through real authorization', () => {
           sessionConfigOptionOverrides: { v: 1, updatedAt: 1,
             overrides: { reasoning_effort: { value: effort, updatedAt: 1 } } } },
         effectiveBackendTarget: backendTarget, catalogAgentId: 'codex',
-        modelSelection: { v: 1, updatedAt: 1, ref: { agentTargetKey, providerConnectionId: connectionId, modelId: model.id } },
+        modelSelection: { v: 1, updatedAt: 1, ref: { agentTargetKey, providerConnectionId: connectionId, modelId: manualModels[0]!.id } },
         profileEnvironmentVariables: {}, daemonSpawnHooks: null, persistedProviderBinding: null,
         normalizedExistingSessionId: '',
         pluginRuntimeLease: { currentRegistry: runtime.registry, acquire: async () => runtime.lease, release: async () => {} },
@@ -127,7 +113,7 @@ describe('Session Provider effort admission through real authorization', () => {
       if (launch.ok) launch.attempt?.cleanupOnFailure();
       if (admitted) {
         if (!launch.ok || !launch.attempt) throw new Error('Expected successful Provider authorization');
-        expect(launch.attempt.authorization.binding.selection).toMatchObject({ connectionId, model: { id: model.id } });
+        expect(launch.attempt.authorization.binding.selection).toMatchObject({ connectionId, model: { id: manualModels[0]!.id } });
         expect(launch).toMatchObject({ ok: true, options: {
           sessionConfigOptionOverrides: { overrides: { reasoning_effort: { value: effort } } },
         } });

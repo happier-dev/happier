@@ -19,7 +19,6 @@ import { resolveNewSessionModelCapabilityProbeContext } from '@/components/sessi
 import { SessionModelRoutingHint } from '@/components/sessions/modelPicker/SessionModelRoutingHint';
 import type { OptionPickerProbeState } from '@/components/sessions/pickers/OptionPickerOverlay';
 import type { FavoriteModelSelectionV1 } from '@/sync/domains/models/favoriteModelSelections';
-import type { SessionModelPickerExperimentalConfirmationController } from '@/components/sessions/modelPicker/SessionModelPicker';
 import type { FavoriteModelTogglePayload } from '@/components/sessions/new/hooks/screenModel/newSessionFavoriteModelsPickerOption';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -69,7 +68,6 @@ type SessionAgentPickerDetailContentParams = Readonly<{
     accountCatalog?: boolean;
     teamModels?: NewSessionEngineOptionDetailProps['teamModels'];
     nativeSourceLabel?: NewSessionEngineOptionDetailProps['nativeSourceLabel'];
-    experimentalConfirmation?: SessionModelPickerExperimentalConfirmationController;
     onSelectionChange: (selection: SessionAgentPickerSelection) => void;
 }>;
 
@@ -142,7 +140,6 @@ function SessionAgentPickerDetailContent(params: SessionAgentPickerDetailContent
             {...(params.providerProjection ? { providerProjection: params.providerProjection } : {})}
             teamModels={params.teamModels}
             nativeSourceLabel={params.nativeSourceLabel}
-            experimentalConfirmation={params.experimentalConfirmation}
             onSelectionChange={(next) => params.onSelectionChange(next)}
         />
     );

@@ -1,5 +1,4 @@
 import { createPersonalSessionModelSelection, isSessionModelRefSourceBound, readSessionModelRefProviderConnectionId, type PersonalSessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
-import { prepareProviderSettingsForCli } from '@/providers/settings/hydrate';
 import { presentModelNotInProviderList } from '@/providers/lifecycle/presentProviderCliRefusal';
 import { resolveProviderContributionRegistryView } from '@/providers/registry/contributions';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
@@ -145,10 +144,6 @@ function createExecutionRunProviderPreparation(
         managedPurposeContext: { lease, happyHomeDir: input.happyHomeDir, signal: input.signal,
             ...input.connectedAccountProviderLaunch,
             readModelProjection: input.readModelProjection,
-            readProviderSettings: () => prepareProviderSettingsForCli({
-                readSnapshot: input.readAccountSettingsSnapshot ?? (() => input.accountSettingsSnapshot ?? null),
-                operationContext, signal: input.signal,
-            }),
             resolveManagedPurposeBindingIntentSelection: input.resolveManagedPurposeBindingIntentSelection,
             accountAuthority: input.managedProviderAccountAuthority },
         resolvePrerequisites: async () => {

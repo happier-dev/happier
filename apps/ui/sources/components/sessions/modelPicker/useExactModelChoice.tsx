@@ -8,7 +8,6 @@ import { BackendTargetKeyV2Schema, parseBackendTargetKeyV2 } from '@happier-dev/
 
 import {
   SessionModelPicker,
-  type SessionModelPickerExperimentalConfirmationController,
   type SessionModelPickerProps,
 } from '@/components/sessions/modelPicker/SessionModelPicker';
 import { useNewSessionPreflightModelsState } from '@/components/sessions/new/hooks/screenModel/useNewSessionPreflightModelsState';
@@ -20,7 +19,6 @@ import {
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { computeOfferedModelOptionControls } from '@/sync/domains/models/modelOptions';
 import { Modal } from '@/modal';
-import { useConfirmExperimentalProviderModel } from '@/providers/hooks/useConfirmExperimentalProviderModel';
 import { useProviderModelProjection } from '@/providers/hooks/useProviderModelProjection';
 import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import { useProviderCatalogForServer } from '@/sync/store/useProviderCatalog';
@@ -39,7 +37,7 @@ const selectModelVisibility = (snapshot: ProviderCatalogSnapshot | null) =>
 
 
 type TeamModelChoiceProps = Pick<SessionModelPickerProps, 'teamCredentialResources' | 'teamCredentialDisplayNames' | 'teamNameById' | 'homeNameByTeamId'
-  | 'teamCredentialResourceStatusByKey' | 'selectedTeamCredentialModel' | 'onSelectTeamCredentialModel' | 'experimentalConfirmation' | 'probe'>;
+  | 'teamCredentialResourceStatusByKey' | 'selectedTeamCredentialModel' | 'onSelectTeamCredentialModel' | 'probe'>;
 
 function ExactModelChoiceModal(
   props: Readonly<{
@@ -70,14 +68,13 @@ function ExactModelChoiceModal(
     currentSelectionRecovery?: DaemonProviderCurrentSelectionRecoveryV1 | null;
     hiddenNativeModelKeys: ReadonlySet<string>;
     selected: PersonalSessionModelRef | null;
-    experimentalConfirmation: SessionModelPickerExperimentalConfirmationController;
     selectedOptionControls?: SessionModelPickerProps['selectedOptionControls'];
     modelOptionOverrides?: SessionModelPickerProps['modelOptionOverrides'];
     onSelectOptionControlValue?: SessionModelPickerProps['onSelectOptionControlValue'];
     onSelect: SessionModelPickerProps['onSelect'];
     onClose: () => void;
     onPresented: () => () => void;
-  }> & Omit<TeamModelChoiceProps, 'experimentalConfirmation'>,
+  }> & TeamModelChoiceProps,
 ) {
   React.useEffect(props.onPresented, [props.onPresented]);
   return (
@@ -105,7 +102,6 @@ function ExactModelChoiceModal(
       currentSelectionRecovery={props.currentSelectionRecovery}
       hiddenNativeModelKeys={props.hiddenNativeModelKeys}
       selected={props.selected}
-      experimentalConfirmation={props.experimentalConfirmation}
       teamCredentialResources={props.teamCredentialResources}
       teamCredentialDisplayNames={props.teamCredentialDisplayNames}
       teamNameById={props.teamNameById}
@@ -214,13 +210,6 @@ function useExactModelChoiceOwner(params: ExactModelChoiceParams, demanded: bool
     ...(params.selected ? { currentSelection: params.selected } : {}),
     ...(combinedConnectedServices ? { connectedServices: combinedConnectedServices, includeSavedConnections: true as const } : {}),
   });
-  const confirmExperimentalModel = useConfirmExperimentalProviderModel({
-    enabled: providersEnabled && enabled && params.purpose !== 'preference',
-    machineId: params.machineId,
-    serverId: params.serverId,
-    agentTargetKey: params.agentTargetKey,
-    refresh: projection.refresh,
-  });
   const nativeModels = React.useMemo(() => params.agentId ? nativeCatalog.modelOptions : [],
     [nativeCatalog.modelOptions, params.agentId]);
   const { agentId, modelOptionOverrides, onSelectOptionControlValue, selected } = params;
@@ -320,11 +309,8 @@ function useExactModelChoiceOwner(params: ExactModelChoiceParams, demanded: bool
       modelOptionOverrides,
       onSelectOptionControlValue,
       probe,
-      experimentalConfirmation: params.teamModelChoice?.experimentalConfirmation?.pending || params.teamModelChoice?.experimentalConfirmation?.error
-        ? params.teamModelChoice.experimentalConfirmation : confirmExperimentalModel,
     }),
     [
-      confirmExperimentalModel,
       clearOption,
       combinedConnectedServices,
       declarationContext,

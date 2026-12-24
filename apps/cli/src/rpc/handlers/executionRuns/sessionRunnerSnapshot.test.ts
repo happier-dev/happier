@@ -933,9 +933,13 @@ it.each(['session_close', 'planned_refresh_then_stop', 'owner_action_starts', 'm
           providerConnectionId: 'snapshot-unverified-provider', modelId: 'snapshot-provider-model' }), connectedServices: null }) });
       const unverifiedProviderChild = await start(childTarget);
       const unverifiedProviderChildRunId = ExecutionRunStartResponseSchema.parse(unverifiedProviderChild).runId;
-      await composition.manager?.waitForTerminal(unverifiedProviderChildRunId);
-      expect(composition.manager?.getPublic(unverifiedProviderChildRunId)).toMatchObject({ status: 'failed',
-        error: { code: 'provider_compatibility_unverified' } });
+      await vi.waitFor(async () => {
+        const run = composition.manager?.getPublic(unverifiedProviderChildRunId);
+        if (run?.status === 'failed') throw new Error('Unverified Provider child failed: ' + JSON.stringify(run.error));
+        const opens = (await readFile(join(home, 'native-opens.jsonl'), 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+        expect(opens).toEqual(expect.arrayContaining([expect.objectContaining({ agentId: 'child',
+          providerConnectionId: 'snapshot-unverified-provider', materializedProviderModel: 'snapshot-provider-model' })]));
+      }, { timeout: 10_000 });
       expect(daemonRequests.filter(request => request.operation.kind === 'execution_run.provider.prepare_v1'
         && request.operation.runId === unverifiedProviderChildRunId)).toHaveLength(1);
       installRuntimeControls({ readPermissionHandler: () => permissions, readAppliedChildSelection: async () => ({ status: 'applied', backendTarget,

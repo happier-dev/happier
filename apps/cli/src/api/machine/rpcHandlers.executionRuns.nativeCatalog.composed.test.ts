@@ -13,7 +13,6 @@ import { CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1 } from '@happier-dev/protocol/c
 import { PROVIDER_CONNECTIONS_ROWS_ROUTE_V1, splitProviderSettingsV1, type ProviderConnectionsCatalogV1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { readLeasedAgentProviderBindingAdapter } from '@/plugins/runtime/providerBindings/adapter';
-import { resolveProviderModelCompatibility } from '@/providers/catalog/compatibility';
 import { resolveProviderConnectionForMachine } from '@/providers/registry/resolve';
 import { createDeferred } from '@/testkit/async/deferred';
 import { executeScmDiffSummaryAction } from '@/scm/actions/executeScmDiffSummaryAction';
@@ -599,21 +598,12 @@ it.each(['own resource', 'foreign resource', 'wrong installation'] as const)(
         ? declaration.staticModels.find(candidate => candidate.id === modelId)
         : undefined;
     if (!binding || !model) throw new Error('Expected the OpenCode binding and DeepSeek model declaration');
-    const compatibility = resolveProviderModelCompatibility({
-        record: resolved.record, providerSettings, agentTargetKey, model,
-        support: binding.support, adapterVersion: binding.adapter.adapterVersion,
-    });
-    if (compatibility.result.status !== 'experimental') throw new Error('Expected a Provider compatibility confirmation');
-    const scope = compatibility.result.confirmationScope;
     catalog = splitProviderSettingsV1(ProviderSettingsV1Schema.parse({
         ...providerSettings,
         // On another person's Machine only the requester's grant for that Machine counts.
         machineGrants: [{ v: 1, connectionId, machineId: 'machine', confirmedAt: 1,
             endpointSetFingerprint: resolved.record.endpointSetFingerprint,
             connectionSecurityFingerprint: resolved.record.connectionSecurityFingerprint }],
-        experimentalBindingConfirmations: [{ v: 1, connectionId, agentTargetKey, confirmedAt: 1,
-            modelId: scope.kind === 'connection' ? null : scope.modelId,
-            compatibilityFingerprint: compatibility.compatibilityFingerprint }],
     })).catalog;
 
     const repository = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'detached-provider-scm-' });

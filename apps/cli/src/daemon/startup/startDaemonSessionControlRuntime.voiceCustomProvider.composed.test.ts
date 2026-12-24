@@ -2,7 +2,6 @@ import { expect, it, vi } from 'vitest';
 import { DEFAULT_PROVIDER_SETTINGS_V1, FeaturesResponseSchema, ProviderConnectionIdSchema, ProviderSettingsV1Schema, splitProviderSettingsV1 } from '@happier-dev/protocol';
 import { DaemonProviderModelProjectionRequestV1Schema } from '@happier-dev/protocol/rpc/providers';
 import { resolveProviderConnectionForMachine } from '@/providers/registry';
-import { resolveProviderModelCompatibility } from '@/providers/catalog/compatibility';
 import { createAccountConnectionModelProjectionRequest } from '@/providers/broker/applicationProjection';
 import { readLeasedAgentProviderBindingAdapter } from '@/plugins/runtime/providerBindings/adapter';
 import * as machineRpc from '@/session/transport/rpc/machineRpc';
@@ -32,18 +31,15 @@ it.each([
           } } }], manualModelsByConnectionId: { [connectionId]: [{ id: modelId, addedAt: 1 }] },
       });
       const resolved = resolveProviderConnectionForMachine({ connectionId, machineId, providerSettings: base,
-        registry: contributes, dnsEvidenceByEndpointUrl: new Map([[endpointUrl, ['1.1.1.1']]]) });
+        registry: contributes, requiresMachineGrant: issuedRequester, dnsEvidenceByEndpointUrl: new Map([[endpointUrl, ['1.1.1.1']]]) });
       const adapter = readLeasedAgentProviderBindingAdapter({ agentId, lease });
       if (resolved.status !== 'resolved' || !adapter) throw new Error('Expected installed Agent and custom source');
       connectionSecurityFingerprint = resolved.record.connectionSecurityFingerprint;
-      const compatibility = resolveProviderModelCompatibility({ record: resolved.record, providerSettings: base,
-        agentTargetKey, model: { id: modelId, name: modelId }, support: adapter.support, adapterVersion: adapter.adapter.adapterVersion });
-      const settings = ProviderSettingsV1Schema.parse({ ...base, accountGrants: [{ v: 1, connectionId,
-        connectionSecurityFingerprint: resolved.record.connectionSecurityFingerprint, confirmedAt: 1 }],
-        ...(compatibility.result.status === 'experimental' ? { experimentalBindingConfirmations: [{ v: 1, connectionId, agentTargetKey,
-          modelId: compatibility.result.confirmationScope.kind === 'connection' ? null : modelId,
-          compatibilityFingerprint: compatibility.compatibilityFingerprint, confirmedAt: 1 }] } : {}),
-      });
+      const consent = { v: 1 as const, connectionId, connectionSecurityFingerprint: resolved.record.connectionSecurityFingerprint, confirmedAt: 1 };
+      // Someone else's computer needs the guest's yes for that computer.
+      const settings = ProviderSettingsV1Schema.parse({ ...base, ...(issuedRequester
+        ? { machineGrants: [{ ...consent, machineId, endpointSetFingerprint: resolved.record.endpointSetFingerprint }] }
+        : { accountGrants: [consent] }) });
       return { status: 'ready', revision: 2, catalog: splitProviderSettingsV1(settings).catalog };
     },
   });

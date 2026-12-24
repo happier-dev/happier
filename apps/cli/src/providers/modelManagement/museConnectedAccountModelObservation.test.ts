@@ -5,7 +5,7 @@ import { createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/ad
 import { resolveMergedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
 import { createConnectedAccountPurposeBindingOwner } from '@/daemon/connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner';
 import { projectConnectedAccountCatalog, readConnectedAccountModelCatalog } from './connectedAccountCatalog';
-import { AccountSettingsSchema, DEFAULT_PROVIDER_SETTINGS_V1 } from '@happier-dev/protocol';
+import { AccountSettingsSchema } from '@happier-dev/protocol';
 import { QualifiedConnectedAccountProfileV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountProjectionsV4';
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createConnectedAccountModelObserver, type InvokeConnectedAccountNativeModels } from './connectedAccountModelObservation';
@@ -64,7 +64,7 @@ it('observes native Muse models through its published managed account declaratio
     const selection = { agentTargetKey: 'agent:happier.agent.pi/pi', providerConnectionId: result.groups[0]!.connectionId,
       modelId: 'muse-spark-1.2-contributor' };
     const project = (modelId: string) => projectConnectedAccountCatalog({ registry, observeModels,
-      resolveSelection: purposes.resolveBindingIntentSelection, providerSettings: DEFAULT_PROVIDER_SETTINGS_V1,
+      resolveSelection: purposes.resolveBindingIntentSelection,
       request: { machineId: 'machine', agentTargetKey: selection.agentTargetKey, sourceCatalog: true,
         currentSelection: { ...selection, modelId }, connectedAccountTarget: { kind: 'account', account } } });
     const refused = await project(selection.modelId);
@@ -77,7 +77,7 @@ it('observes native Muse models through its published managed account declaratio
       request: { machineId: 'machine', agentTargetKey, connectedAccountTarget: { kind: 'account', account } },
       readModelProjection: async request => {
         const projection = await projectConnectedAccountCatalog({ registry, observeModels,
-          resolveSelection: purposes.resolveBindingIntentSelection, providerSettings: DEFAULT_PROVIDER_SETTINGS_V1, request });
+          resolveSelection: purposes.resolveBindingIntentSelection, request });
         return projection.error ? { status: 'error', error: projection.error }
           : { status: 'success', agentTargetKey: request.agentTargetKey, groups: projection.groups };
       },

@@ -3,7 +3,7 @@ import { basename, delimiter, dirname, join } from 'node:path';
 import { resolveAgentCliManagedCommandPathForRuntime, resolveAgentCliOverrideEnvKey } from '@happier-dev/cli-common/agents/resolution';
 import axios from 'axios';
 import { afterAll, expect, it, onTestFinished, vi } from 'vitest';
-import { accountSettingsParse, encryptSecretStringV1, ProviderConnectionIdSchema, setProviderExperimentalConfirmationV1 } from '@happier-dev/protocol';
+import { accountSettingsParse, encryptSecretStringV1, ProviderConnectionIdSchema } from '@happier-dev/protocol';
 import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, splitProviderSettingsV1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import { ReviewStartInputSchema } from '@happier-dev/protocol/reviews/reviewStart';
 import { ExecutionRunStartRequestBaseSchema } from '@happier-dev/protocol/execution/runs/startRequest';
@@ -104,10 +104,7 @@ async function createSavedProviderSnapshot(
     agentTargetKey, support: adapter.support, adapterVersion: adapter.adapter.adapterVersion,
     model: { id: providerModelId, name: providerModelId } });
   if (compatibility.result.status !== 'experimental') throw new Error(`Fixture Provider compatibility: ${compatibility.result.status}`);
-  const confirmed = setProviderExperimentalConfirmationV1(granted, { connectionId: providerConnectionId, agentTargetKey,
-    modelId: compatibility.result.confirmationScope.kind === 'model' ? providerModelId : null,
-    compatibilityFingerprint: compatibility.compatibilityFingerprint, confirmedAt: 1 });
-  return { ...snapshot, providerConnectionsCatalog: { status: 'ready', revision: 1, catalog: splitProviderSettingsV1(confirmed).catalog } };
+  return { ...snapshot, providerConnectionsCatalog: { status: 'ready', revision: 1, catalog: splitProviderSettingsV1(granted).catalog } };
 }
 
 it.each([

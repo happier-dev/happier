@@ -11,7 +11,6 @@ import {
   formatSharedSavedSecretRefV1, ProviderConnectionIdSchema, ProviderSettingsV1Schema,
   sealSavedSecretResourceStoredContentV1,
 } from '@happier-dev/protocol';
-import { setProviderExperimentalConfirmationV1 } from '@happier-dev/protocol/providers/settings/operationsV1';
 import { splitProviderSettingsV1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import { ProviderErrorV1Schema } from '@happier-dev/protocol/providers/errors';
 
@@ -187,13 +186,6 @@ it('uses one version segment in installed Claude and direct background Messages 
     if (projection.status !== 'success') throw new Error(`Account Messages model projection: ${projection.status}`);
     const model = projection.groups.flatMap(group => group.rows).find(row => row.descriptor.id === modelId);
     if (!model) throw new Error('Account Messages model is missing from the real catalog');
-    const compatibility = model.compatibility;
-    if (compatibility.result.status === 'experimental') {
-      admittedSettings = setProviderExperimentalConfirmationV1(admittedSettings, { connectionId, agentTargetKey,
-        modelId: compatibility.result.confirmationScope.kind === 'connection' ? null : modelId,
-        compatibilityFingerprint: compatibility.compatibilityFingerprint, confirmedAt: 1 });
-      catalog = splitProviderSettingsV1(admittedSettings).catalog;
-    }
     const launch = async (sessionId: string, backgroundTaskDirect?: true) => {
       const scope = { kind: 'session' as const, sessionId };
       const secretContext = createInvocationSavedSecretOperationContextV1({ credentials, snapshot: snapshot(),

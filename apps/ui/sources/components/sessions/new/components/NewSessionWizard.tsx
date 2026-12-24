@@ -90,7 +90,6 @@ import type {
 } from '@/sync/domains/settings/registry/account/accountSessionCreationSettingDefinitions';
 import type { FavoriteModelSelectionV1 } from '@/sync/domains/models/favoriteModelSelections';
 import type { SessionModelProjectionGroup } from '@/components/sessions/modelPicker/buildSessionModelPickerSections';
-import type { SessionModelPickerExperimentalConfirmationController } from '@/components/sessions/modelPicker/SessionModelPicker';
 import {
     NewSessionLaunchPendingPreview,
 } from '@/components/sessions/new/components/NewSessionLaunchPendingPreview';
@@ -214,7 +213,6 @@ export interface NewSessionWizardAgentProps {
     providerCombinedProjectionRequested?: React.ComponentProps<typeof NewSessionModelSelectionContent>['combinedProjectionRequested'];
     providerCurrentSelectionRecovery?: DaemonProviderCurrentSelectionRecoveryV1 | null;
     hiddenNativeModelKeys?: ReadonlySet<string>;
-    experimentalModelConfirmation?: SessionModelPickerExperimentalConfirmationController;
     selectedIndicatorColor: string;
     profileMap: Map<string, AIBackendProfile>;
     permissionMode: PermissionMode;
@@ -537,7 +535,6 @@ export const NewSessionWizard = React.memo(function NewSessionWizard(props: NewS
         providerCombinedProjectionRequested,
         providerCurrentSelectionRecovery,
         hiddenNativeModelKeys,
-        experimentalModelConfirmation,
         selectedIndicatorColor,
         profileMap,
         permissionMode,
@@ -1194,7 +1191,6 @@ export const NewSessionWizard = React.memo(function NewSessionWizard(props: NewS
                                                     combinedProjectionRequested={providerCombinedProjectionRequested}
                                                     currentSelectionRecovery={providerCurrentSelectionRecovery}
                                                     hiddenNativeModelKeys={hiddenNativeModelKeys}
-                                                    experimentalConfirmation={experimentalModelConfirmation}
                                                     onSelectModel={setModelMode}
                                                     onSelectSelection={setModelSelection ? (ref, binding) => {
                                                         const selection = ref ? createPersonalSessionModelSelection(ref, Date.now()) : null;

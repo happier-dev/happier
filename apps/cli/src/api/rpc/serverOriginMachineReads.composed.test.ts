@@ -15,8 +15,6 @@ import { AgentModelsProbeObservationSchema } from '@happier-dev/protocol/capabil
 import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol';
 import type { InvokeConnectedAccountNativeModels } from '@/providers/modelManagement/connectedAccountModelObservation';
 import { TeamCredentialResourceCatalogEntryV1Schema, TeamCredentialSourceBindingV1Schema } from '@happier-dev/protocol/teams';
-import { createAccountProviderActionExecuteV1 } from '@happier-dev/protocol/providers/connections/accountProviderActionV1';
-import { parseProviderActionRequestV1 } from '@happier-dev/protocol/providers/providerActionsV1';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { createCliProviderActionExecuteV1 } from '@/session/actions/cliActionDeps/createCliProviderActionDeps';
@@ -292,8 +290,6 @@ describe('server-origin Machine reads across the E2EE RPC seam', () => {
             }] }] });
             if (before.status !== 'success') throw new Error('Expected worker admission projection');
             // D23: the worker qualifies Team models without reading or writing either Account's consent.
-            expect(recipientRow.catalog.experimentalBindingConfirmations).toEqual([]);
-            expect(custodianSnapshot.providerConnectionsCatalog?.catalog.experimentalBindingConfirmations ?? []).toEqual([]);
             for (const surface of ['cli', 'mcp'] as const) {
                 for (const actionId of ['providers.models.projection', 'providers.models.refresh'] as const) {
                     const projected = await readCli(surface, actionId);
@@ -302,7 +298,6 @@ describe('server-origin Machine reads across the E2EE RPC seam', () => {
                     } });
                 }
             }
-            expect(recipientRow.catalog.experimentalBindingConfirmations).toEqual([]);
             expect(accountReads).not.toHaveBeenCalled();
             return;
             }
@@ -430,33 +425,14 @@ describe('server-origin Machine reads across the E2EE RPC seam', () => {
             if (scenario === 'admit' || scenario === 'admit_pool') {
                 const before = await runtime.projectModels({ machineId, agentTargetKey,
                     connectedAccountTarget: source.target, refreshPolicy: 'current_only', mode: 'management' });
-                if (before.status !== 'success') throw new Error('Expected source catalog before confirmation');
+                if (before.status !== 'success') throw new Error('Expected source catalog');
                 const group = before.groups[0]!;
                 const row = group.rows.find(candidate => candidate.ref.modelId === 'gpt-5.5')!;
-                expect(row.compatibility).toMatchObject({ result: { status: 'experimental' }, confirmed: false });
+                expect(row.compatibility).toMatchObject({ result: { status: 'experimental' } });
                 await expect(runtime.resolveTeamCredentialResourceTestCandidate({ machineId,
                     teamId: input.teamId, resourceId: input.resourceId, expectedResourceRevision: 1,
                     source, refreshPolicy: 'current_only',
                 })).resolves.toMatchObject({ status: 'success' });
-                // The Account-row transport is in-memory; the actual Action parser,
-                // confirmation semantics, strict catalog and CAS writer stay real.
-                const confirmationSnapshot = snapshot;
-                const confirm = createAccountProviderActionExecuteV1({ assertCurrent() {}, now: () => 2,
-                    readCatalog: async () => confirmationSnapshot.providerConnectionsCatalog,
-                    readDefinitions: async () => [],
-                    writeCatalog: async value => {
-                        expect(value.expectedRevision).toBe(confirmationSnapshot.providerConnectionsCatalog.revision);
-                        confirmationSnapshot.providerConnectionsCatalog = { status: 'ready',
-                            revision: value.expectedRevision + 1, catalog: value.catalog };
-                        return { status: 'updated' };
-                    },
-                });
-                expect(await confirm(parseProviderActionRequestV1('providers.models.experimental.confirm', {
-                    action: 'confirmExperimental', connectionId: group.connectionId,
-                    expectedConnectionRevision: group.connectionRevision, connectedAccountTarget: source.target,
-                    agentTargetKey, modelId: row.ref.modelId,
-                    compatibilityFingerprint: row.compatibility.compatibilityFingerprint,
-                }), {})).toMatchObject({ ok: true, result: { status: 'success' } });
                 expect(snapshot.providerConnectionsCatalog.catalog.connections).toEqual([]);
             }
             const daemon = createDaemon();
@@ -490,12 +466,12 @@ describe('server-origin Machine reads across the E2EE RPC seam', () => {
                     expect(projection.groups.every(group => group.authorization.authorized && group.rows.length > 0)).toBe(true);
                     const rows = projection.groups.flatMap(group => group.rows);
                     // Native observation preserves explicit image-only capability.
-                    // Unknown chat support still uses experimental confirmation.
+                    // Unknown chat support is offered as experimental.
                     const unsupported = rows.filter(row => row.descriptor.capabilities?.toolRoundTrips === 'unsupported');
                     expect(new Set(unsupported.map(row => row.ref.modelId))).toEqual(new Set(['gpt-image-1.5', 'gpt-image-2']));
                     for (const row of rows) {
                         expect(row.confidence).toBe('probe');
-                        expect(row.compatibility.confirmed).toBe(false);
+                        expect(row.compatibility.confirmed).toBe(row.compatibility.result.status !== 'incompatible');
                         expect(row.compatibility.result.status).toBe(
                             row.descriptor.capabilities?.toolRoundTrips === 'unsupported' ? 'incompatible' : 'experimental');
                         if (row.compatibility.result.status === 'incompatible') {
@@ -555,7 +531,7 @@ describe('server-origin Machine reads across the E2EE RPC seam', () => {
     it('admits a connected Codex source through the real model projector without a saved Provider connection', () => verifyConnectedSource('admit'));
     it('admits a confirmed connected Codex Pool through the same real projector', () => verifyConnectedSource('admit_pool'));
     it.each(['account', 'pool', 'installed', 'saved_gateway', 'revoked', 'removed', 'different_service', 'no_selection'] as const)(
-        'projects only the current source-qualified SDK catalog, preserving experimental confirmation: %s', verifyConnectedSource,
+        'projects only the current source-qualified SDK catalog, keeping experimental models: %s', verifyConnectedSource,
     );
 
     it('composes the real server eligibility caller and forwarder with the E2EE daemon', async () => {

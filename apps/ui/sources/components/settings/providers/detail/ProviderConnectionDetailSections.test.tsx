@@ -15,19 +15,6 @@ installSettingsViewCommonModuleMocks({ storage: 'real' });
 describe('ProviderCompatibilitySection', () => {
     afterEach(standardCleanup);
 
-    it('opens the shared model review for the experimental Agent without confirming on arrival', async () => {
-        const { ProviderCompatibilitySection } = await import('./ProviderConnectionDetailSections');
-        const review = vi.fn();
-        const screen = await renderScreen(<ProviderCompatibilitySection onReview={review} summaries={[
-            { agentTargetKey: 'agent:happier.agent.opencode/opencode', agentName: 'OpenCode', status: 'experimental', reasons: ['compatibility_evidence_missing'] },
-        ]} />);
-        expect(review).not.toHaveBeenCalled();
-        const row = screen.findAllByType(Item).find(item => item.props.title === 'OpenCode');
-        expect(row?.props.onPress).toBeTypeOf('function');
-        await act(async () => { await row?.props.onPress(); });
-        expect(review).toHaveBeenCalledWith('agent:happier.agent.opencode/opencode');
-    });
-
     it('lists the agents that can use a connection and folds the rest into one row that names them', async () => {
         const { ProviderCompatibilitySection } = await import('./ProviderConnectionDetailSections');
         const screen = await renderScreen(<ProviderCompatibilitySection summaries={[

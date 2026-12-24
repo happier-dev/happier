@@ -1,7 +1,6 @@
 import { createServer } from 'node:http';
 import { expect, it } from 'vitest';
-import { accountSettingsParse, DEFAULT_PROVIDER_SETTINGS_V1, ProviderConnectionIdSchema, ProviderSettingsV1Schema,
-  setProviderExperimentalConfirmationV1 } from '@happier-dev/protocol';
+import { accountSettingsParse, DEFAULT_PROVIDER_SETTINGS_V1, ProviderConnectionIdSchema, ProviderSettingsV1Schema } from '@happier-dev/protocol';
 import { mergeProviderCatalogV1 } from '@happier-dev/protocol/providers/catalog/merge';
 import { splitProviderSettingsV1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import { normalizeCustomProviderTemplateV1 } from '@happier-dev/protocol/providers/connections/normalizeCustomTemplateV1';
@@ -9,7 +8,6 @@ import { resolveAgentCliOverrideEnvKey } from '@happier-dev/cli-common/agents/re
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { readLeasedAgentProviderBindingAdapter } from '@/plugins/runtime/providerBindings/adapter';
 import { resolveProviderConnectionForMachine } from '@/providers/registry';
-import { resolveProviderModelCompatibility } from '@/providers/catalog/compatibility';
 import { createProviderLaunchResourceScope } from '@/providers/lifecycle/resourceScope';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import type { ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
@@ -73,15 +71,9 @@ it('restarts an old Session with its exact Provider confirmation after reconcili
         const resolved = resolveProviderConnectionForMachine({ connectionId, machineId, providerSettings: settings,
           registry: runtime.registry.contributes, dnsEvidenceByEndpointUrl: new Map() });
         if (resolved.status !== 'resolved') throw new Error(`Expected private Provider: ${resolved.status}`);
-        let granted = ProviderSettingsV1Schema.parse({ ...settings, machineGrants: [{ v: 1, connectionId, machineId,
+        return ProviderSettingsV1Schema.parse({ ...settings, machineGrants: [{ v: 1, connectionId, machineId,
           connectionSecurityFingerprint: resolved.record.connectionSecurityFingerprint,
           endpointSetFingerprint: resolved.record.endpointSetFingerprint, confirmedAt: 2 }] });
-        const compatibility = resolveProviderModelCompatibility({ record: resolved.record, providerSettings: granted,
-          agentTargetKey, support: adapter.support, adapterVersion: adapter.adapter.adapterVersion, model });
-        if (compatibility.result.status === 'experimental') granted = setProviderExperimentalConfirmationV1(granted, {
-          connectionId, agentTargetKey, modelId: compatibility.result.confirmationScope.kind === 'model' ? model.id : null,
-          compatibilityFingerprint: compatibility.compatibilityFingerprint, confirmedAt: 2 });
-        return granted;
       };
       const alphaSettings = grant(initial);
       const betaSettings = grant(ProviderSettingsV1Schema.parse({ ...alphaSettings, connections: alphaSettings.connections.map(connection => ({

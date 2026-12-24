@@ -4,7 +4,7 @@ import { computeCanonicalDomainSeparatedDigest } from '@happier-dev/protocol/cry
 import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
 import { resolveProviderBindingCompatibilityFromSourceFactsV1 } from '@happier-dev/protocol/providers/binding-compatibility';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
-import type { AgentProviderRequirementsV1, ProviderBrokerApplicationBindingV1, ProviderSettingsV1, TeamCredentialResourceCatalogEntryV1, ConnectedAccountPurposeDeclarationV1, ConnectedServiceBindingsV2, QualifiedConnectedAccountPurposeV1 } from '@happier-dev/protocol';
+import type { AgentProviderRequirementsV1, ProviderBrokerApplicationBindingV1, TeamCredentialResourceCatalogEntryV1, ConnectedAccountPurposeDeclarationV1, ConnectedServiceBindingsV2, QualifiedConnectedAccountPurposeV1 } from '@happier-dev/protocol';
 import type { PersonalSessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
 import type { DaemonProviderModelProjectionGroupV1, DaemonProviderModelProjectionRequestV1 } from '@happier-dev/protocol/rpc/providers';
 
@@ -17,10 +17,8 @@ import { isCpxBrokerApplication } from '@/providers/broker/teamCredentialBrokerS
 import { resolveProviderConnectionBrokerDownstreamUrl } from '@/providers/broker/providerConnectionBrokerApplication';
 import type { createPurposeTargetResolver } from '@happier-dev/cli-common/connectedAccounts';
 import { resolveProviderBrokerLocalCredential } from '@/providers/broker/providerBrokerPrivateProtocol';
-import { hasProviderExperimentalConfirmation, resolveProviderCompatibilityConfirmation } from '@/providers/catalog/compatibility';
 import { qualifiedPurposeKey } from '@happier-dev/protocol/connect/connected-account-purpose-bindings';
 import { projectConnectedServiceBindingsToQualifiedPurposeBindingSnapshot } from '@/daemon/connectedServices/requestAuth/firstPartyConnectedAccountRequestAuthAdapter';
-import { getProviderExperimentalConfirmationCatalogSourceKeyV1 } from '@happier-dev/protocol/providers/settings/v1';
 import { projectProviderModelSourceStateV1, type ProviderModelBindingSourceV1 } from '@happier-dev/protocol/providers/binding-compatibility';
 import { projectProviderModelReasoningForAgent } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
 import { observedConnectedAccountDescriptors, type ObserveConnectedAccountModels } from './connectedAccountModelObservation';
@@ -129,7 +127,7 @@ export type ConnectedAccountCatalogSource = Awaited<ReturnType<typeof readConnec
 
 /** A projection of the exact source's native observation or unverified declarations. The
  * connection-shaped wire envelope is read-only: its identity never creates a
- * Provider connection, binding or grant. Confirmations name its exact source. */
+ * Provider connection, binding or grant. */
 type ConnectedAccountCatalogInput = Readonly<{
   request: Omit<DaemonProviderModelProjectionRequestV1, 'agentTargetKey' | 'application' | 'currentSelection'> & Readonly<{
     agentTargetKey?: string;
@@ -138,7 +136,6 @@ type ConnectedAccountCatalogInput = Readonly<{
   registry: ProviderContributionRegistryView;
   support?: AgentProviderRequirementsV1;
   adapterVersion?: number;
-  providerSettings: ProviderSettingsV1;
   resolveSelection: ResolveManagedProviderPurposeBindingIntentSelection;
   observeModels?: ObserveConnectedAccountModels;
   readBrokerSelection?: ReadConnectedPoolBrokerSelection;
@@ -173,7 +170,7 @@ type ConnectedAccountSourceGroup = Omit<DaemonProviderModelProjectionGroupV1, 'r
   rows: ProviderSourceModelCatalog['rows'];
 }>;
 
-async function readConnectedAccountModelCatalogFromSource(input: Omit<ConnectedAccountCatalogInput, 'support' | 'adapterVersion' | 'providerSettings'>): Promise<Readonly<{
+async function readConnectedAccountModelCatalogFromSource(input: Omit<ConnectedAccountCatalogInput, 'support' | 'adapterVersion'>): Promise<Readonly<{
   groups: ConnectedAccountSourceGroup[];
   error?: ProviderErrorV1;
   isCurrent(): Promise<boolean>;
@@ -274,14 +271,11 @@ async function readConnectedAccountModelCatalogFromSource(input: Omit<ConnectedA
       }, ...(provider.definition.credential ? { credential: provider.definition.credential } : {}),
         compatibilityOverrides: provider.definition.compatibilityOverrides,
       };
-      const confirmationSource = { connectionId, catalogSourceKey: getProviderExperimentalConfirmationCatalogSourceKeyV1({
-        connectionId, connectedAccountTarget: target,
-      }) };
       const rows: ProviderSourceModelCatalog['rows'] = (observed?.descriptors ?? family.staticModels ?? []).map(descriptor => {
           const compatibility = projectProviderModelSourceStateV1(sourceFacts, descriptor);
           return {
             descriptor,
-            application, sourceFacts, confirmationSource,
+            application, sourceFacts,
             ...(selection ? { gatewaySlots: [selection.binding] } : poolTeamModels
               ? { gatewaySlots: [{ purpose: { consumer: provider.identity, purpose: family.purpose }, target }] } : {}),
             sources: { manual: false, static: !observed, probe: Boolean(observed) },
@@ -370,16 +364,7 @@ export async function projectConnectedAccountCatalog(input: ConnectedAccountCata
           endpointTemplateId: group.source.endpoint.id, agentTargetKey: input.request.agentTargetKey, modelId: row.descriptor.id,
         } : { agentTargetKey: input.request.agentTargetKey, providerConnectionId: input.agentPurpose ? null : group.connectionId,
           modelId: input.agentPurpose ? (input.agentPurpose.nativeModelIdPrefix ?? '') + row.descriptor.id : row.descriptor.id },
-        compatibility: input.agentPurpose || input.sessionPurpose ? resolveProviderCompatibilityConfirmation({ compatibility,
-          declaredManagedModel: group.catalogObserved === true
-            || group.source.family.staticModels?.some(model => model.id === row.descriptor.id) === true,
-          providerSettings: input.providerSettings, confirmationSource: row.confirmationSource!,
-          agentTargetKey: input.request.agentTargetKey, modelId: row.descriptor.id,
-        }) : { ...compatibility, confirmed: !input.request.sourceCatalog && compatibility.result.status === 'experimental'
-          ? hasProviderExperimentalConfirmation({ providerSettings: input.providerSettings, connectionId: group.connectionId,
-            connectedAccountTarget: input.request.connectedAccountTarget, agentTargetKey: input.request.agentTargetKey, modelId: row.descriptor.id,
-            compatibilityFingerprint: compatibility.compatibilityFingerprint, confirmationScope: compatibility.result.confirmationScope })
-          : !input.request.sourceCatalog && compatibility.result.status === 'verified' },
+        compatibility: { ...compatibility, confirmed: compatibility.result.status !== 'incompatible' },
       }];
     });
     const { application: _sourceApplication, source: _source, borrowedEndpointUrl: _borrowedEndpointUrl, ...presentation } = group;
@@ -412,8 +397,7 @@ export async function projectConnectedAccountCatalog(input: ConnectedAccountCata
   for (const group of groups) {
     for (const row of group.rows) {
       const previous = selected.get(row.ref.modelId);
-      if (!previous || !previous.compatibility.confirmed && row.compatibility.confirmed
-        || previous.compatibility.result.status === 'incompatible' && row.compatibility.result.status !== 'incompatible') {
+      if (!previous || previous.compatibility.result.status === 'incompatible' && row.compatibility.result.status !== 'incompatible') {
         selected.set(row.ref.modelId, row);
       }
     }

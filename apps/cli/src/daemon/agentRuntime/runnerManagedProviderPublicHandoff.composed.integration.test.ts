@@ -35,7 +35,6 @@ import {
     DEFAULT_PROVIDER_SETTINGS_V1,
     ProviderConnectionIdSchema,
     ProviderSettingsV1Schema,
-    setProviderExperimentalConfirmationV1,
     type ProviderModelDescriptorV1,
 } from '@happier-dev/protocol';
 
@@ -100,7 +99,6 @@ import {
     createPublicManagedProviderRuntimeStartOperation,
 } from '@/providers/connections/publicManagedRuntimeStart';
 import {
-    resolveProviderModelCompatibility,
 } from '@/providers/catalog/compatibility';
 import {
     createRuntimeProviderSpawnAuthorizationAttempt,
@@ -839,30 +837,6 @@ describe('representative public Provider-to-SVC09 handoff', () => {
         if (!providerAdapter) {
             throw new Error(
                 'Expected the external fixture Provider adapter',
-            );
-        }
-        const compatibility = resolveProviderModelCompatibility({
-            record: resolution.record,
-            providerSettings,
-            agentTargetKey,
-            support: providerAdapter.support,
-            adapterVersion: providerAdapter.adapter.adapterVersion,
-            model,
-        });
-        if (compatibility.result.status === 'experimental') {
-            providerSettings = setProviderExperimentalConfirmationV1(
-                providerSettings,
-                {
-                    connectionId,
-                    agentTargetKey,
-                    modelId:
-                        compatibility.result.confirmationScope.kind === 'model'
-                            ? model.id
-                            : null,
-                    compatibilityFingerprint:
-                        compatibility.compatibilityFingerprint,
-                    confirmedAt: 3,
-                },
             );
         }
         const accountSettings = accountSettingsParse({ providerSettingsV1: providerSettings });

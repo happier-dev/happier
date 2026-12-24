@@ -8328,8 +8328,6 @@
     "sources/providers/hooks/providerAccountActions.test.tsx",
     "sources/providers/hooks/providerRoutingActions.seam.test.ts",
     "sources/providers/hooks/targetMachine.test.ts",
-    "sources/providers/hooks/useConfirmExperimentalProviderModel.approval.test.tsx",
-    "sources/providers/hooks/useConfirmExperimentalProviderModel.test.tsx",
     "sources/providers/hooks/useProviderBindingStatus.test.tsx",
     "sources/providers/hooks/useProviderConnectionMachineViews.test.tsx",
     "sources/providers/hooks/useProviderConnectionModels.test.tsx",

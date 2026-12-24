@@ -63,8 +63,6 @@ import * as accountSnapshots from '@/settings/accountSettings/activeAccountSetti
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { registerMachineProviderRpcHandlers } from '@/api/machine/rpcHandlers.providers';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
-import { MACHINE_RPC_TIMEOUT_ERROR_CODE } from '@happier-dev/protocol/rpcErrors';
-import { createPluginReloadController } from '@/plugins/runtime/reload/controller';
 import { createLegacyProfileMigrationRpcServices } from '@/providers/migrations/rpc';
 import { resolveProviderConnectionForMachine } from '@/providers/registry';
 import * as providerContributions from '@/providers/registry/contributions';
@@ -82,8 +80,6 @@ import { createRuntimeProviderServices } from '@/providers/probe/runtimeServices
 import { createManagedRunLaunchFixture } from '@/providers/lifecycle/managedRunLaunch.testkit';
 import { emptyAccountSettingsHistoryCaptureResponse } from '@/settings/accountSettings/emptyAccountSettingsHistoryCapture.testkit';
 import type { ProviderModelSettingsMutationIntent } from '@/providers/connections';
-import { setProviderExperimentalConfirmationV1 } from '@happier-dev/protocol/providers/settings/operationsV1';
-import { getProviderExperimentalConfirmationCatalogSourceKeyV1 } from '@happier-dev/protocol/providers/settings/v1';
 import { ProviderModelBindingSourceV1Schema } from '@happier-dev/protocol/providers/binding-compatibility';
 import { createTeamCredentialNativeProviderSourceFixture } from '@/providers/broker/teamCredentialNativeProviderSource.testkit';
 import { createPurposeTargetResolver } from '@/daemon/connectedServices/purposeBindings/resolveTarget';
@@ -655,67 +651,6 @@ it.each(['projection', 'manualAdd', 'models'] as const)('cancels the registered 
     expect(transportSignal?.aborted).toBe(true);
     await expect(pending).resolves.toMatchObject({ error: { name: 'ProviderOperationAbandonedError', reason: 'cancelled' } });
   } finally { releaseRow(); await pending; }
-});
-
-it('preserves the RPC timeout when experimental confirmation outlives its current catalog read', async () => {
-  const controller = createPluginReloadController();
-  const fixture = await createManagedRunLaunchFixture({ controller });
-  const credentials = { token: 'provider-confirmation-timeout', encryption: null };
-  const projectionRetiring = Promise.withResolvers<void>();
-  const retireProjection = Promise.withResolvers<void>();
-  let holdLeaseRelease = false;
-  const mutation = vi.fn(async (): Promise<never> => { throw new Error('Unverified confirmation must not mutate'); });
-  const featureGate = { isEnabled: () => true };
-  const services = createRuntimeProviderModelManagementServices({
-    teamCredentialShareAdmission: plainShareAdmission(), machineId: fixture.machineId, happyHomeDir: fixture.happyHomeDir, registry: fixture.contributes,
-    getAccountSettingsSnapshot: () => fixture.snapshot,
-    acquireRuntimeLease: async () => {
-      const lease = controller.tryAcquireRuntimeRegistry();
-      if (!lease) throw new Error('Expected the committed test registry');
-      return { ...lease, release: async () => {
-        if (holdLeaseRelease) {
-          projectionRetiring.resolve();
-          await retireProjection.promise;
-        }
-        await lease.release();
-      } };
-    },
-    featureGate, modelSettingsMutation: mutation,
-  });
-  const connections = createRuntimeProviderConnectionServices({ machineId: fixture.machineId, credentials,
-    happyHomeDir: fixture.happyHomeDir, featureGate, runtimeSummary: services.summary });
-  const rpc = new RpcHandlerManager({ scopePrefix: fixture.machineId, encryptionMode: 'plain', logger: () => {} });
-  registerMachineProviderRpcHandlers({ rpcHandlerManager: rpc, machineId: fixture.machineId, featureGate,
-    services: { ...services, ...connections, ...createLegacyProfileMigrationRpcServices({ credentials }),
-      probe: (input, waiter) => services.probe(input, 'manual_refresh', waiter),
-      probeDraft: (input, waiter) => services.probeDraft(input, waiter) } });
-  const method = `${fixture.machineId}:${RPC_METHODS.DAEMON_PROVIDERS_MODEL_SETTINGS_MUTATE}`;
-  const params = { action: 'confirmExperimental', machineId: fixture.machineId, connectionId: 'pc_missing',
-    expectedConnectionRevision: 1, agentTargetKey: fixture.agentTargetKey, modelId: 'model-a',
-    compatibilityFingerprint: 'compatibility:v1:fixture' };
-  let timed: ReturnType<typeof rpc.handleRequest> | undefined;
-  try {
-    await expect(rpc.handleRequest({ method, params })).resolves.toMatchObject({
-      status: 'error', error: { code: 'provider_compatibility_unverified' },
-    });
-    holdLeaseRelease = true;
-    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
-    timed = rpc.handleRequest({ method, params, timeoutMs: 100 });
-    const result = timed;
-    await Promise.race([projectionRetiring.promise, result.then(() => {
-      throw new Error('Confirmation settled before catalog retirement');
-    })]);
-    await vi.advanceTimersByTimeAsync(101);
-    retireProjection.resolve();
-    await expect(result).resolves.toMatchObject({ errorCode: MACHINE_RPC_TIMEOUT_ERROR_CODE });
-    expect(mutation).not.toHaveBeenCalled();
-  } finally {
-    holdLeaseRelease = false;
-    retireProjection.resolve();
-    vi.useRealTimers();
-    await timed?.catch(() => undefined);
-    await fixture.cleanup();
-  }
 });
 
 function providerSnapshot(
@@ -1336,33 +1271,12 @@ describe('runtime provider model-management composition', () => {
       const group = result.groups.find(group => group.rows.some(row =>
         'providerConnectionId' in row.ref && row.ref.providerConnectionId === null));
       expect(group?.rows).toMatchObject([{ confidence: 'probe', descriptor: { id: 'observed-model' },
-        compatibility: { confirmed: false },
+        compatibility: { confirmed: true },
         application: { protocol: 'openai-responses' },
         ref: { agentTargetKey: fixture.agentTargetKey, providerConnectionId: null, modelId: 'observed-model' } }]);
       expect(result.groups.some(group => group.rows.some(row => 'source' in row.ref
         && row.ref.source === 'connected_account' && row.ref.modelId === 'observed-model'))).toBe(true);
       expect(observations).toBe(2);
-      const row = group?.rows[0];
-      if (!group || !row) throw new Error('Expected the native source row');
-      const confirmedSettings = setProviderExperimentalConfirmationV1(DEFAULT_PROVIDER_SETTINGS_V1, {
-        connectionId: group.connectionId,
-        catalogSourceKey: getProviderExperimentalConfirmationCatalogSourceKeyV1({ connectionId: group.connectionId,
-          connectedAccountTarget: group.connectedAccountTarget }),
-        agentTargetKey: fixture.agentTargetKey,
-        modelId: row.compatibility.result.status === 'experimental' && row.compatibility.result.confirmationScope.kind === 'connection'
-          ? null : row.descriptor.id,
-        compatibilityFingerprint: row.compatibility.compatibilityFingerprint, confirmedAt: 1,
-      });
-      snapshot = providerSnapshot(confirmedSettings);
-      expect(await services.projectModels(request)).toMatchObject({ status: 'success', groups: expect.arrayContaining([expect.objectContaining({ rows: expect.arrayContaining([expect.objectContaining({
-        ref: row.ref, compatibility: expect.objectContaining({ confirmed: true }),
-      })]) })]) });
-      const readySnapshot = snapshot;
-      snapshot = { ...readySnapshot, providerConnectionsCatalog: undefined };
-      expect(await services.projectModels(request)).toMatchObject({ status: 'success', groups: expect.arrayContaining([expect.objectContaining({ rows: expect.arrayContaining([expect.objectContaining({
-        ref: row.ref, compatibility: expect.objectContaining({ confirmed: false }),
-      })]) })]) });
-      snapshot = readySnapshot;
       const inventory = createCliActionInventoryDeps({ token: 'fixture-token', sessionId: '', mode: 'plain', ctx: null,
         callMachineAction: async input => input.method === RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION
           ? services.projectModels(DaemonProviderModelProjectionRequestV1Schema.parse(input.request))
@@ -2365,20 +2279,6 @@ describe('runtime provider model-management composition', () => {
     currentLease = lease;
     expect(JSON.stringify(result)).not.toContain('models.example');
     expect(JSON.stringify(result)).not.toContain('publicHeaders');
-    const projectedRow = result.groups[0]?.rows[0];
-    if (!projectedRow) throw new Error('Expected projected model row');
-    await expect(services.mutateModelSettings({
-      action: 'confirmExperimental',
-      machineId: 'machine-a',
-      connectionId,
-      expectedConnectionRevision: 2,
-      agentTargetKey: 'agent:happier.agent.codex/codex',
-      modelId: projectedRow.ref.modelId,
-      compatibilityFingerprint: projectedRow.compatibility.compatibilityFingerprint,
-    })).resolves.toMatchObject({
-      status: 'error',
-      error: { code: 'provider_compatibility_unverified' },
-    });
     // Metadata projections keep their captured material. Await the explicit
     // probe before later reads and cleanup observe its credential refresh.
     await expect(services.probe({ connectionId, machineId: 'machine-a' }))
@@ -2766,7 +2666,7 @@ describe('runtime provider model-management composition', () => {
       client: createProviderProbeHttpClient({ resolveAddresses: async () => ['1.1.1.1'], transport }),
       getAccountSettingsSnapshot: (() => { const snapshot = providerSnapshot(settings); return () => snapshot; })(),
       featureGate: { isEnabled: () => true },
-      modelSettingsMutation: async () => ({ status: 'success', action: 'confirmExperimental' }),
+      modelSettingsMutation: async () => { throw new Error('A model list changes no settings'); },
     });
 
     // Pool fanout is observation-only: it must neither await nor schedule a
@@ -2792,37 +2692,6 @@ describe('runtime provider model-management composition', () => {
     if (projection.status !== 'success') throw new Error('Expected model projection');
     expect(projection.groups.flatMap((group) => group.rows).map((row) => row.ref.modelId))
       .toEqual(['cold-model']);
-
-    const group = projection.groups[0]!;
-    const offered = group.rows[0]!;
-    const compatibility = offered.compatibility.result;
-    if (compatibility.status !== 'experimental') throw new Error('Expected experimental compatibility');
-    const confirmRequest = {
-      action: 'confirmExperimental' as const,
-      machineId: 'machine-a',
-      agentTargetKey: projection.agentTargetKey,
-      connectionId: group.connectionId,
-      expectedConnectionRevision: group.connectionRevision,
-      modelId: compatibility.confirmationScope.kind === 'model' ? offered.ref.modelId : null,
-      compatibilityFingerprint: offered.compatibility.compatibilityFingerprint,
-    };
-    // The confirmation may outlive the Machine's offer. It validates what is
-    // still available and leaves active discovery to Test or the picker.
-    await runtimeStore.update(() => state);
-    expect(await services.mutateModelSettings(confirmRequest)).toMatchObject({
-      status: 'error', error: { code: 'provider_compatibility_unverified' },
-    });
-    expect(transport).toHaveBeenCalledTimes(1);
-    expect(await services.probe({ machineId: 'machine-a', connectionId: group.connectionId }))
-      .toMatchObject({ status: 'success' });
-    expect(transport).toHaveBeenCalledTimes(2);
-    expect(await services.mutateModelSettings(confirmRequest)).toMatchObject({ status: 'success' });
-    expect(compatibility.confirmationScope.kind).toBe('connection');
-    expect(await services.mutateModelSettings({ ...confirmRequest, modelId: offered.ref.modelId }))
-      .toMatchObject({ status: 'success' });
-    expect(await services.mutateModelSettings({ ...confirmRequest, modelId: 'different-model' }))
-      .toMatchObject({ status: 'error', error: { code: 'provider_compatibility_unverified' } });
-    expect(transport).toHaveBeenCalledTimes(2);
 
     // A fresh observation is reusable without starting another probe. This is
     // also the default read used by an automatic chosen-hub launch.

@@ -5684,7 +5684,6 @@
     "sources/providers/connection/recovery.ts",
     "sources/providers/connection/resolveAccountProviderBearer.ts",
     "sources/providers/hooks/targetMachine.ts",
-    "sources/providers/hooks/useConfirmExperimentalProviderModel.ts",
     "sources/providers/hooks/useFileEditorAiSuggestionSource.ts",
     "sources/providers/hooks/useProviderBindingStatus.ts",
     "sources/providers/hooks/useProviderConnectionModels.ts",

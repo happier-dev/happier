@@ -81,7 +81,6 @@ function sharedCompatibilityReasons(summaries: readonly CompatibilitySummary[]):
  */
 export function ProviderCompatibilitySection(props: Readonly<{
     summaries: readonly CompatibilitySummary[];
-    onReview?: (agentTargetKey: string) => void;
 }>): React.ReactElement | null {
     if (props.summaries.length === 0) return null;
     const usable = props.summaries
@@ -98,11 +97,9 @@ export function ProviderCompatibilitySection(props: Readonly<{
             {usable.map((summary) => (
                 <Item
                     key={summary.agentTargetKey}
-                    mode={summary.status === 'experimental' && props.onReview ? undefined : 'info'}
+                    mode="info"
                     title={summary.agentName}
                     subtitle={compatibilityDetail(summary, said)}
-                    onPress={summary.status === 'experimental' && props.onReview
-                        ? () => props.onReview?.(summary.agentTargetKey) : undefined}
                     rightElement={<StatusPill
                         chrome="plain"
                         variant={summary.status === 'verified' ? 'success' : 'warning'}

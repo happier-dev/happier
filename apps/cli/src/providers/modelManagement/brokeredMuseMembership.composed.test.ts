@@ -1,6 +1,5 @@
 import { expect, it } from 'vitest';
 import { readFile } from 'node:fs/promises';
-import { DEFAULT_PROVIDER_SETTINGS_V1 } from '@happier-dev/protocol';
 import { DaemonProviderModelProjectionRequestV1Schema } from '@happier-dev/protocol/rpc/providers';
 import { TeamCredentialResourceCatalogEntryV1Schema, TeamCredentialSourceBindingV1Schema } from '@happier-dev/protocol/teams';
 import { projectTeamCredentialCatalogModels } from '../../../../server/sources/app/teams/credentials/catalogModels';
@@ -38,7 +37,7 @@ it.each(['pi', 'opencode', 'codex'])('admits the custodian Muse catalog through 
       return recording.rows.find((row: { message?: { result?: { models?: unknown } } }) => row.message?.result?.models)?.message.result;
     } }).refresh()).models;
     const agentTargetKey = `agent:happier.agent.${agentId}/${agentId}`;
-    const broker = await projectConnectedAccountCatalog({ registry, providerSettings: DEFAULT_PROVIDER_SETTINGS_V1,
+    const broker = await projectConnectedAccountCatalog({ registry,
       request: { machineId: 'custodian', agentTargetKey, sourceCatalog: true, connectedAccountTarget: { kind: 'account', account } },
       resolveSelection: purposes.resolveBindingIntentSelection,
       observeModels: createConnectedAccountModelObserver({ registry, invoke: async () => ({ ok: true,

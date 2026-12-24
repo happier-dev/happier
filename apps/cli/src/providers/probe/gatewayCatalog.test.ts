@@ -28,8 +28,6 @@ import type { callExactMachineRpc } from '@/session/transport/rpc/machineRpc';
 import { createRuntimeProviderServices } from './runtimeServices';
 import { createProviderManagedCatalogRuntimePort } from './managedRuntime';
 import { exerciseGatewayStreamJourney, startGatewayJourneyUpstream } from './gatewayJourney.testkit';
-import { createAccountProviderActionExecuteV1 } from '@happier-dev/protocol/providers/connections/accountProviderActionV1';
-import { parseProviderActionRequestV1 } from '@happier-dev/protocol/providers/providerActionsV1';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { authorizeMachineRpcRequest } from '@/api/machine/machineRpcAuthorization';
 import { ApiSessionClient } from '@/api/session/sessionClient';
@@ -742,19 +740,7 @@ it('composes G1 Gateway setup, hub and peer tool turns, isolation, outage, Pendi
       const experimental = await projectPeerModels();
       if (experimental.status !== 'success') throw new Error('Expected experimental source projection');
       const row = experimental.groups[0]!.rows.find(row => row.ref.modelId === 'gateway-model')!;
-      expect(row.compatibility).toMatchObject({ result: { status: 'experimental' }, confirmed: false });
-      const confirm = createAccountProviderActionExecuteV1({ assertCurrent() {}, now: () => 2,
-        readCatalog: async () => ({ status: 'ready', revision, catalog }),
-        readDefinitions: async () => [...fixture.contributes.providersByContributionKey].map(([contributionKey, contribution]) => ({
-          contributionKey, definition: contribution.definition, provenance: contribution.provenance })),
-        writeCatalog: async value => { expect(value.expectedRevision).toBe(revision); catalog = value.catalog; revision += 1;
-          setActiveAccountSettingsSnapshot(snapshot()); return { status: 'updated' }; },
-      });
-      expect(await confirm(parseProviderActionRequestV1('providers.models.experimental.confirm', { action: 'confirmExperimental',
-        connectionId: request.connectionId, expectedConnectionRevision: experimental.groups[0]!.connectionRevision,
-        agentTargetKey: fixture.agentTargetKey, modelId: row.compatibility.result.status === 'experimental'
-          && row.compatibility.result.confirmationScope.kind === 'model' ? row.ref.modelId : null,
-        compatibilityFingerprint: row.compatibility.compatibilityFingerprint }), {})).toMatchObject({ ok: true, result: { status: 'success' } });
+      expect(row.compatibility).toMatchObject({ result: { status: 'experimental' } });
       // Account preferences have their own version. A publication while the
       // hub resolves its upstream must not revoke an unchanged Gateway grant.
       pool = { generation: pool.generation + 1, policy: { autoSwitch: true } };

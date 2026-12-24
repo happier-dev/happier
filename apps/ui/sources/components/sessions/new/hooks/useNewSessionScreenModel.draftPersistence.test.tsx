@@ -2252,60 +2252,6 @@ describe('useNewSessionScreenModel (draft hydration)', () => {
         expect(disabledRenders.at(-1)?.wizardProps?.agent?.modelSelection).toEqual(selected);
     }, 120_000);
 
-    it('shares the pending experimental-model transaction with compact agent-picker details', async () => {
-        settingsState.useEnhancedSessionWizard = true;
-        featureFlags.providersEnabled = true;
-
-        let model: any = null;
-        const hook = await renderNewSessionScreenModel((nextModel) => {
-            model = nextModel;
-        });
-        await settleNewSessionScreenModel();
-
-        const initialOption = model?.wizardProps?.agent?.agentPickerOptions?.find?.(
-            (option: { id: string }) => option.id === 'agent:happier.agent.claude/claude',
-        );
-        const initialConfirmation = model?.wizardProps?.agent?.experimentalModelConfirmation;
-        expect(initialOption).toBeTruthy();
-        expect(initialConfirmation).toBeTruthy();
-
-        let confirmationResult!: Promise<boolean>;
-        await act(async () => {
-            confirmationResult = initialConfirmation.confirm({
-                kind: 'confirm-experimental',
-                connectionId: ProviderConnectionIdSchema.parse('pc_work'),
-                expectedConnectionRevision: 1,
-                agentTargetKey: initialOption.id,
-                modelId: 'experimental-model',
-                compatibilityFingerprint: 'compatibility:v1:experimental',
-                providerName: 'Gateway',
-                modelName: 'Experimental model',
-            }, vi.fn());
-            await Promise.resolve();
-        });
-        await settleNewSessionScreenModel({ cycles: 1, turns: 1 });
-
-        const pendingConfirmation = model?.wizardProps?.agent?.experimentalModelConfirmation;
-        const pendingOption = model?.wizardProps?.agent?.agentPickerOptions?.find?.(
-            (option: { id: string }) => option.id === initialOption.id,
-        );
-        const detail = pendingOption?.renderDetailContent?.();
-        expect(pendingConfirmation?.pending).toBe(true);
-        expect(model?.wizardProps?.footer?.canCreate).toBe(false);
-        expect(useCreateNewSessionArgsRef.current).toEqual(expect.objectContaining({
-            authoringCommitPending: true,
-        }));
-        expect(React.isValidElement<{ experimentalConfirmation?: unknown }>(detail)).toBe(true);
-        if (!React.isValidElement<{ experimentalConfirmation?: unknown }>(detail)) {
-            throw new Error('Expected the compact agent picker to render an engine detail');
-        }
-        expect(detail.props.experimentalConfirmation).toBe(pendingConfirmation);
-
-        // The transaction waits for the person's approval; leaving the screen withdraws it.
-        await hook.unmount();
-        await expect(confirmationResult).resolves.toBe(false);
-    });
-
     it.each(['native', 'account_provider_connection'] as const)('retains the %s V2 carrier through the wizard model Action', async (source) => {
         const { SessionModelSelectionV2Schema } = await import('@happier-dev/protocol/providers/selection/v2');
         Object.assign(settingsState, { useEnhancedSessionWizard: true });

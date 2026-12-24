@@ -4670,7 +4670,6 @@
     "src/providers/broker/teamCredentialWatcher.bundle.test.ts",
     "src/providers/broker/teamCredentialWatcherClient.test.ts",
     "src/providers/catalog/catalog.test.ts",
-    "src/providers/catalog/compatibility.test.ts",
     "src/providers/catalog/projection.test.ts",
     "src/providers/connections/accountSettingsMutationRefusal.test.ts",
     "src/providers/connections/compatibility.test.ts",

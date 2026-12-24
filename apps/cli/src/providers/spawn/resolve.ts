@@ -329,7 +329,7 @@ export type ResolveProviderSpawnAuthorizationInput = Readonly<{
   savedSecretMaterializer: SavedSecretMaterializerV1;
   providerSettings: ProviderSettingsV1;
   /** Current Team source identity supplied by its owning resource admission. */
-  teamCredentialResource?: Parameters<typeof resolveProviderModelCompatibility>[0]['teamCredentialResource'];
+  teamCredentialResource?: Readonly<{ resourceId: string; resourceRevision: number }>;
   registry: ProviderContributionRegistryView;
   dnsEvidenceByEndpointUrl: ProviderEndpointDnsEvidence;
   requiresMachineGrant?: boolean;
@@ -818,7 +818,7 @@ function resolveProviderCatalogModel(input: Readonly<{
   supportsFreeformModelIds: boolean;
   runtimeProbe?: ProviderModelDescriptorV1;
   runtimeCatalogSnapshotExists: boolean;
-}>): Readonly<{ model: ProviderModelDescriptorV1 | null; listed: boolean }> {
+}>): ProviderModelDescriptorV1 | null {
   const runtimeProbe = input.runtimeProbe
     ? ProviderModelDescriptorV1Schema.parse(input.runtimeProbe)
     : null;
@@ -861,14 +861,14 @@ function resolveProviderCatalogModel(input: Readonly<{
     manualModelPolicy: input.catalog.manualModelPolicy,
     agentSupportsFreeformModelIds: input.supportsFreeformModelIds,
   });
-  if (resolution.status === 'listed') return { model: resolution.row.descriptor, listed: true };
+  if (resolution.status === 'listed') return resolution.row.descriptor;
   if (resolution.status === 'not_currently_listed') {
-    return { listed: false, model: ProviderModelDescriptorV1Schema.parse({
+    return ProviderModelDescriptorV1Schema.parse({
       ...resolution.descriptor,
       name: resolveModelDisplayName(resolution.descriptor, input.modelNameCatalog ?? []),
-    }) };
+    });
   }
-  return { model: null, listed: false };
+  return null;
 }
 
 function selectedModel(input: Readonly<{
@@ -994,7 +994,7 @@ export function resolveProviderSpawnDefinitiveRejection(input: Readonly<{
   // manifest never listed, so an unlisted id is not proven invalid here and the
   // launch owner decides it against the live catalog observation instead.
   if (!('probes' in catalog)) {
-    const { model } = resolveProviderCatalogModel({
+    const model = resolveProviderCatalogModel({
       modelId: selection.data.modelId,
       connectionId,
       catalog,
@@ -1077,7 +1077,7 @@ export function resolveProviderSpawnSelection(
   if (!adapter) return { ok: false, error: createProviderErrorV1('provider_incompatible_with_agent', errorContext) };
   const facts = resolveProviderSourceFacts(record);
   const modelNameCatalog = readProviderModelNameCatalog(input.registry);
-  const { model, listed } = selectedModel({
+  const model = selectedModel({
     modelNameCatalog,
     modelId: input.selection.ref.modelId,
     record,
@@ -1093,8 +1093,8 @@ export function resolveProviderSpawnSelection(
   });
   // A static manifest is the whole list; a probed one only once its catalog was loaded. Models named by hand are no list.
   const modelListLoaded = facts.catalog.source === 'static' || input.runtimeCatalogSnapshotExists === true;
-  const modelErrorContext = !listed && modelListLoaded ? { ...errorContext, failureCause: MODEL_NOT_IN_PROVIDER_LIST_CAUSE } : errorContext;
-  if (!model) return { ok: false, error: createProviderErrorV1('provider_model_not_found', modelErrorContext) };
+  if (!model) return { ok: false, error: createProviderErrorV1('provider_model_not_found', {
+    ...errorContext, ...(modelListLoaded ? { failureCause: MODEL_NOT_IN_PROVIDER_LIST_CAUSE } : {}) }) };
   const configuredModelSettings = record.connection.modelSettings?.[model.id];
   const { requestRouting, ...generationSettings } = configuredModelSettings ?? {};
   const hasGenerationSettings = generationSettings.temperature != null || generationSettings.maxTokens != null;
@@ -1104,7 +1104,6 @@ export function resolveProviderSpawnSelection(
   const compatibility = resolveProviderModelCompatibility({
     record,
     providerSettings,
-    ...(input.teamCredentialResource ? { teamCredentialResource: input.teamCredentialResource } : {}),
     agentTargetKey: input.agentTargetKey,
     support: adapter.support,
     model,
@@ -1125,9 +1124,6 @@ export function resolveProviderSpawnSelection(
   }
   if (compatibilityResult.status === 'incompatible') {
     return { ok: false, error: createProviderErrorV1(providerBindingIncompatibilityCodeV1(compatibilityResult), errorContext) };
-  }
-  if (compatibilityResult.status === 'experimental' && !compatibility.confirmed) {
-    return { ok: false, error: createProviderErrorV1('provider_compatibility_unverified', modelErrorContext) };
   }
   const personalRequestRouting = input.teamCredentialResource ? undefined : readConfiguredProviderRequestRoutingV1(requestRouting);
   let requestRoutingFormat: AgentProviderBindingResolvedFacts['requestRoutingFormat'];
@@ -1246,7 +1242,7 @@ function completeProviderSpawnAuthorization(
       const runtimeProbe = modelId === model.id
         ? input.runtimeModelDescriptor
         : input.runtimeAdditionalModelDescriptors?.find((candidate) => candidate.id === modelId);
-      const { model: helperModel } = selectedModel({
+      const helperModel = selectedModel({
         modelNameCatalog,
         modelId,
         record,
@@ -1261,7 +1257,6 @@ function completeProviderSpawnAuthorization(
         return { ok: false, error: createProviderErrorV1('provider_model_not_found', errorContext) };
       }
       const helperCompatibility = resolveProviderModelCompatibility({ record, providerSettings,
-        ...(input.teamCredentialResource ? { teamCredentialResource: input.teamCredentialResource } : {}),
         agentTargetKey: input.agentTargetKey, support: adapter.support, model: helperModel,
         adapterVersion: adapter.adapter.adapterVersion });
       if (helperCompatibility.result.status === 'incompatible') {
@@ -1269,9 +1264,6 @@ function completeProviderSpawnAuthorization(
       }
       if (helperCompatibility.result.selectedProtocol !== compatibilityResult.selectedProtocol) {
         return { ok: false, error: createProviderErrorV1('provider_incompatible_with_agent', errorContext) };
-      }
-      if (helperCompatibility.result.status === 'experimental' && !helperCompatibility.confirmed) {
-        return { ok: false, error: createProviderErrorV1('provider_compatibility_unverified', errorContext) };
       }
     }
     let prepared: AgentProviderBindingPrepared;

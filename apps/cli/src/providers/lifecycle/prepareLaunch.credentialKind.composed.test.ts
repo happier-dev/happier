@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest';
 import { PluginConnectedAccountAuthenticationV2Schema } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
 import { QualifiedConnectedAccountProfileV4Schema } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
-import { ProviderContributionV1Schema, DEFAULT_PROVIDER_SETTINGS_V1 } from '@happier-dev/protocol';
+import { ProviderContributionV1Schema } from '@happier-dev/protocol';
 import { resolveProviderConnectedAccountDeclarationsV1 } from '@happier-dev/protocol/providers/contributions';
 
 import { createRuntimeProviderModelManagementServices } from '@/providers/modelManagement/runtimeServices';
@@ -60,7 +60,7 @@ it.each([
       connectedServices, featureEnabled: true, resolvePrerequisites: async () => ({ ok: true }),
       createAuthorizationAttempt: async () => { throw new Error('Unexpected saved connection path'); },
       managedPurposeContext: { lease, happyHomeDir: fixture.happyHomeDir,
-        resolveManagedPurposeBindingIntentSelection: resolveSelection, readProviderSettings: async () => DEFAULT_PROVIDER_SETTINGS_V1 },
+        resolveManagedPurposeBindingIntentSelection: resolveSelection },
     });
     expect(await catalog()).toMatchObject({ status: 'success', groups: [{ rows: [{ descriptor: { id: 'example' } }] }] });
     expect(await launch()).toMatchObject({ ok: true, kind: 'managedPurpose' });
