@@ -12188,7 +12188,8 @@ If the live invocation is lost, the secret is intentionally unrecoverable: revok
 rotate it through the existing credential owner.
 
 Public `approval.request.get` output omits signed execution authorizations,
-signed-input proofs and original invocation envelopes. CLI, MCP, Agent and UI
+signed-input proofs and original invocation envelopes, and the signed authority a
+Workflow Run keeps for its steps. CLI, MCP, Agent and UI
 Action reads share that projection; generic Artifact Actions reject approval
 documents as internal. Authenticated Account/terminal Artifact storage remains
 the private replay transport. Direct API-token and restricted Session-runner

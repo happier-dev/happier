@@ -94,7 +94,9 @@ function projectPublicApprovalExecutionOrigin(origin: ApprovalExecutionOriginV1 
   const { externalActionExecutionAuthorization: _authorization, externalActionInputSignature: _signature,
     originalActionEnvelope: _envelope, requesterSessionMachineId: _requesterMachine,
     pluginPermissionGrantCallerMaterializationV1: _grantPublisher, workflowInvocationRecordId: _workflowInvocation, ...metadata } = origin;
-  return metadata;
+  if (metadata.caller.kind !== 'workflowRun') return metadata;
+  const { externalActionExecutionAuthorization: _runAuthorization, reviewedChild: _reviewedChild, ...authorization } = metadata.caller.authorization;
+  return { ...metadata, caller: { ...metadata.caller, authorization } };
 }
 
 /** Decisions and public reads share the target Action's existing observation policy. */

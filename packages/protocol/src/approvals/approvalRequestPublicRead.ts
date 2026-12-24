@@ -13,6 +13,7 @@ import {
   ApprovalExecutionOriginV1Schema,
   ApprovalExecutionV1Schema,
   ApprovalExecutionV2Schema,
+  ApprovalPublicExecutionOriginCallerV1Schema,
   ApprovalRequestOriginV1Schema,
   ApprovalRequestV1Schema,
   ApprovalRequestV2Schema,
@@ -28,7 +29,7 @@ const ApprovalPublicExecutionOriginV1Schema = lazyZodSchema(() => {
   const { externalActionExecutionAuthorization: _authorization, externalActionInputSignature: _signature,
     originalActionEnvelope: _envelope, requesterSessionMachineId: _requesterMachine,
     pluginPermissionGrantCallerMaterializationV1: _grantPublisher, workflowInvocationRecordId: _workflowInvocation, ...shape } = ApprovalExecutionOriginV1Schema.shape;
-  return z.strictObject(shape);
+  return z.strictObject({ ...shape, caller: ApprovalPublicExecutionOriginCallerV1Schema });
 });
 
 const HistoricalPublishPublicExecutionOriginV1Schema = lazyZodSchema(() => z.strictObject({

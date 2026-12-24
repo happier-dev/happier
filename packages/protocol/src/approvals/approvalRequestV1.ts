@@ -65,7 +65,7 @@ import {
   SessionInputSourceSessionV1Schema,
 } from '../sessions/messages/sessionInputAdmission.js';
 import { PluginSourceCustodyV1Schema } from '../plugins/runtime/sourceCustody.js';
-import { WorkflowAcceptedAuthorizationV1Schema, WorkflowAcceptedOriginV1Schema, WorkflowRunStartedByV1Schema } from '../workflows/workflowDefinitionV1.js';
+import { WorkflowAcceptedAuthorizationBaseV1Schema, WorkflowAcceptedAuthorizationV1Schema, WorkflowAcceptedOriginV1Schema, WorkflowRunStartedByV1Schema } from '../workflows/workflowDefinitionV1.js';
 import { AgentStartSessionCallerV1Schema } from '../account/settings/admitAgentStartV1.js';
 import { sameStrictJsonValue, StrictJsonValueSchema } from '../json/strictJsonValue.js';
 import { validateConfidentialApprovalRequest } from './confidential.js';
@@ -236,7 +236,7 @@ const ApprovalExecutionOriginSurfaceV1Schema = lazyZodSchema(() => z.enum([
   'plugin',
 ]));
 
-export const ApprovalExecutionOriginCallerV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
+const approvalOriginDirectCallers = () => [
   z.strictObject({ kind: z.literal('host') }),
   AgentStartSessionCallerV1Schema,
   z.strictObject({
@@ -253,21 +253,29 @@ export const ApprovalExecutionOriginCallerV1Schema = lazyZodSchema(() => z.discr
     automationId: z.string().check(z.trim(), z.minLength(1)),
     cause: AutomationRunCauseSchema,
   }),
-  /**
-   * Host-stamped provenance for an admitted Workflow Run, carrying the exact
-   * accepted authorization the live Workflow admission already owns. Replay
-   * currentness resolves the admitted Run and invocation; the Run identity is immutable.
-   */
-  z.strictObject({
-    kind: z.literal('workflowRun'),
-    runId: z.string().check(z.trim(), z.minLength(1)),
-    authorization: WorkflowAcceptedAuthorizationV1Schema,
-    authenticatedStarterV1: WorkflowAcceptedOriginV1Schema.shape.authenticatedStarterV1,
-    discussionModelReservation: z.optional(z.strictObject({
-      discussionId: DiscussionIdSchema, participantSlotId: DiscussionIdSchema,
-      policySurface: z.optional(z.keyof(ActionSurfaceSchema)),
-    })),
-  }),
+] as const;
+/**
+ * Host-stamped provenance for an admitted Workflow Run, carrying the exact
+ * accepted authorization the live Workflow admission already owns. Replay
+ * currentness resolves the admitted Run and invocation; the Run identity is immutable.
+ */
+const ApprovalExecutionOriginWorkflowRunCallerV1Schema = lazyZodSchema(() => z.strictObject({
+  kind: z.literal('workflowRun'),
+  runId: z.string().check(z.trim(), z.minLength(1)),
+  authorization: WorkflowAcceptedAuthorizationV1Schema,
+  authenticatedStarterV1: WorkflowAcceptedOriginV1Schema.shape.authenticatedStarterV1,
+  discussionModelReservation: z.optional(z.strictObject({
+    discussionId: DiscussionIdSchema, participantSlotId: DiscussionIdSchema,
+    policySurface: z.optional(z.keyof(ActionSurfaceSchema)),
+  })),
+}));
+export const ApprovalExecutionOriginCallerV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
+  ...approvalOriginDirectCallers(), ApprovalExecutionOriginWorkflowRunCallerV1Schema,
+]));
+/** The caller a public approval read shows: a Run without the signed authority its host keeps. */
+export const ApprovalPublicExecutionOriginCallerV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
+  ...approvalOriginDirectCallers(),
+  z.strictObject({ ...ApprovalExecutionOriginWorkflowRunCallerV1Schema.shape, authorization: WorkflowAcceptedAuthorizationBaseV1Schema }),
 ]));
 export type ApprovalExecutionOriginCallerV1 = z.infer<typeof ApprovalExecutionOriginCallerV1Schema>;
 

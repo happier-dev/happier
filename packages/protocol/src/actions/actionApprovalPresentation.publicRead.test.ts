@@ -139,6 +139,34 @@ describe('public approval read schema', () => {
     }
   });
 
+  it('leaves the Run\'s signed authority out of a Workflow step\'s Ask', () => {
+    const binding = { serverIdentityId: 'home', accountId: 'owner', custodianAccountId: 'owner', authentication: { kind: 'account', tokenEpoch: 0 },
+      machineId: 'machine', installationId: 'private-installation', actionId: 'workflow.run.start', requestId: 'start',
+      requestEnvelopeDigest: 'd'.repeat(43), target: { kind: 'machine', machineId: 'machine' } };
+    const caller = { kind: 'workflowRun', runId: 'run', authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' } };
+    const executionOriginV1 = { v: 1, authority: 'account_automation', surface: 'agent', serverId: 'home', requestId: 'run/step/0',
+      actionId: 'session.title.set', caller: { ...caller, authorization: { ...caller.authorization,
+        externalActionExecutionAuthorization: { v: 1, token: 'private-token', binding },
+        reviewedChild: { actionId: 'session.title.set', role: 'private-role', inputDigest: 'e'.repeat(43) } } } };
+    const base = { status: 'open', createdAtMs: 1, updatedAtMs: 1, createdBy: { surface: 'agent' }, requestedSurface: 'agent', summary: 'Set title' };
+    const builtIn = ApprovalRequestV2Schema.parse({ ...base, v: 2, executionOriginV1,
+      actionId: 'session.title.set', actionArgs: { sessionId: 'session', title: 'Release' } });
+    const target = TargetActionApprovalRequestV1Schema.parse({ ...base, v: 1, kind: 'plugin_target_action',
+      qualifiedActionId: 'acme.titles/actions/set', input: { title: 'Release' }, secretInputPaths: [],
+      sourceCustody: { kind: 'development', registeredRootId: 'root' }, policyFingerprint: 'a'.repeat(64), subjectFingerprint: 'b'.repeat(64),
+      executionOriginV1: { ...executionOriginV1, actionId: 'action.invoke' } });
+    const schema = getActionSpec('approval.request.get').outputSchema;
+    for (const request of [builtIn, target]) {
+      const publicRead = projectApprovalRequestForPublicRead(request) as { executionOriginV1: object };
+      expect(publicRead.executionOriginV1).toMatchObject({ caller });
+      expect(JSON.stringify(publicRead)).not.toContain('private-');
+      const result = { artifactId: 'approval', request: publicRead, canAllow: false, queryPlan };
+      expect(schema.parse(result)).toEqual(result);
+      expect(schema.safeParse({ ...result, request: { ...publicRead,
+        executionOriginV1: { ...publicRead.executionOriginV1, caller: request.executionOriginV1!.caller } } }).success).toBe(false);
+    }
+  });
+
   it('reads sanitized V1 history without admitting its preserved unknown custody fields', () => {
     const request = ApprovalRequestV1Schema.parse({
       v: 1, status: 'executed', createdAtMs: 1, updatedAtMs: 3, createdBy: { surface: 'cli' },

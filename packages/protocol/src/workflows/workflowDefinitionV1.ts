@@ -378,7 +378,8 @@ const WorkflowAcceptedSnapshotAutomationV1Schema = lazyZodSchema(() => z.strictO
   }
 })));
 
-const WorkflowAcceptedAuthorizationBaseV1Schema = lazyZodSchema(() => z.strictObject({
+/** The accepted facts without the signed authority a host keeps for the Run. */
+export const WorkflowAcceptedAuthorizationBaseV1Schema = lazyZodSchema(() => z.strictObject({
   admittedPermissionCeiling: asProtocolZod(AgentPermissionIntentV1Schema),
   machineDriveReach: zMini.optional(MachineReachV1Schema),
   machineDriveReachCallerMachineId: zMini.optional(preservedBoundedNfcString(191, 'Machine ids')),
