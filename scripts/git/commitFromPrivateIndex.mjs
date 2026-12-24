@@ -3,16 +3,22 @@
 // Each file is merged three ways: its bytes here, the version this checkout started from, and the
 // newest landed version. After the push the checkout moves on the same way and keeps every open edit.
 import { spawn, spawnSync } from 'node:child_process';
-import { closeSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmdirSync, rmSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
-import { dirname, join, posix, resolve } from 'node:path';
+import { dirname, join, posix, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const BRANCH = 'refs/heads/v0.3';
 const ORIGIN = 'refs/remotes/origin/v0.3';
 const usage = `Usage: node scripts/git/commitFromPrivateIndex.mjs --message-file FILE [--dry-run] [--merged FILE]... (--patch-file PATCH | -- <files>)
        node scripts/git/commitFromPrivateIndex.mjs --catch-up`;
+
+/** What is at a path, if anything. */
+function statOf(path) {
+  try { return lstatSync(path); }
+  catch (error) { if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return undefined; throw error; }
+}
 
 function openRepo(cwd) {
   for (const name of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR', 'GIT_LITERAL_PATHSPECS']) delete process.env[name];
@@ -53,12 +59,21 @@ function indexVersions({ git }, index) {
   }));
 }
 
+/** Whether the file's folder is a real folder of the checkout or doesn't exist yet, and not behind a link. */
+function inside({ root }, name) {
+  for (let dir = dirname(join(root, name)); ; dir = dirname(dir)) {
+    try { return realpathSync(dir) === dir; }
+    catch (error) { if (error.code !== 'ENOENT') return false; }
+  }
+}
+
 /** The files as they are in the checkout now. */
 function drafts(repo, names, scratch) {
   const index = join(scratch, 'drafts');
   rmSync(index, { force: true });
   const files = names.filter(name => {
-    const stat = lstatSync(join(repo.root, name), { throwIfNoEntry: false });
+    if (!inside(repo, name)) return false;
+    const stat = statOf(join(repo.root, name));
     return stat && !stat.isDirectory();
   });
   if (!files.length) return new Map();
@@ -141,43 +156,138 @@ function setHold(repo, name, from, to) {
 }
 const clearHold = (repo, name) => rmSync(holdFile(repo, name), { force: true });
 
+// An editor can save a file at any moment. So a file is never written over: the present one is moved
+// aside, and what was really moved decides. Everything lies in .git/p03-swap: "new" has the next
+// versions, "old" the files they replace, "gone" the files that go away.
+const swapDir = repo => join(repo.common, 'p03-swap');
+
+/** Gives a file one more name, if that name is free. */
+function linkFree(file, name) {
+  mkdirSync(dirname(name), { recursive: true });
+  try { linkSync(file, name); return true; }
+  catch (error) { if (error.code === 'EEXIST') return false; throw error; }
+}
+
+/** Returns a file that was moved aside. If its place is taken by now, both stay. */
+function putBack(repo, aside, name) {
+  const place = join(repo.root, name);
+  let target = place;
+  for (let i = 1; !linkFree(aside, target); i += 1) target = `${place}.saved-${i}`;
+  rmSync(aside);
+  if (target !== place) console.error(`${name} was saved twice while v0.3 moved on. The other version is in ${relative(repo.root, target)}`);
+}
+
+/** After an interruption, returns every file that was moved aside and not replaced yet. */
+function recoverSwap(repo) {
+  const dir = swapDir(repo);
+  if (!existsSync(dir)) return;
+  for (const kind of ['old', 'gone']) {
+    const top = join(dir, kind);
+    if (!existsSync(top)) continue;
+    for (const entry of readdirSync(top, { recursive: true, withFileTypes: true })) {
+      if (entry.isDirectory()) continue;
+      const aside = join(entry.parentPath, entry.name);
+      const name = relative(top, aside);
+      const next = statOf(join(dir, 'new', name));
+      const place = statOf(join(repo.root, name));
+      // The next version leaves "new" only when it is in place, and that only after the comparison.
+      if (kind === 'old' && place && (!next || next.ino === place.ino)) continue;
+      putBack(repo, aside, name);
+    }
+  }
+  rmSync(dir, { recursive: true, force: true });
+}
+
 const fingerprint = file => {
-  const stat = lstatSync(file, { throwIfNoEntry: false });
-  return stat && `${stat.ino} ${stat.size} ${stat.mtimeMs}`;
+  const stat = lstatSync(file);
+  return `${stat.size} ${stat.mtimeMs} ${stat.mode}`;
 };
+
+/** Whether the file moved aside is exactly this version. */
+function isVersion({ git }, file, name, version) {
+  const [mode, blob] = version.split(' ');
+  const stat = lstatSync(file);
+  if (mode !== (stat.isSymbolicLink() ? '120000' : stat.mode & 0o100 ? '100755' : '100644')) return false;
+  const bytes = stat.isSymbolicLink() ? Buffer.from(readlinkSync(file)) : readFileSync(file);
+  if (createHash('sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex') === blob) return true;
+  // Git may store a file in another form than it has here, such as with other line ends.
+  return !stat.isSymbolicLink() && git(['hash-object', '--stdin', '--path', name], { input: bytes }).trim() === blob;
+}
+
+/**
+ * Replaces files whose present version is still `draft`, and returns the names of those that were.
+ * `blocked` gets the names whose place cannot take a file.
+ */
+function swap(repo, files, scratch, blocked) {
+  const { root, git } = repo;
+  const dir = swapDir(repo);
+  const index = join(scratch, 'write');
+  rmSync(index, { force: true });
+  const present = files.filter(file => file.next);
+  if (present.length) {
+    git(['update-index', '-z', '--index-info'], { index, input: indexInfo(present.map(({ name, next }) => [name, next])) });
+    git(['checkout-index', '-z', '--stdin', `--prefix=${join(dir, 'new')}/`], { index, input: inputPaths(present.map(file => file.name)) });
+  }
+  const done = new Set();
+  const replaced = [];
+  // Files that go away come first: a folder may become a file, or a file a folder.
+  for (const { name, draft, next } of [...files.filter(file => !file.next), ...present]) {
+    const place = join(root, name);
+    const aside = join(dir, next ? 'old' : 'gone', name);
+    if (draft) {
+      mkdirSync(dirname(aside), { recursive: true });
+      try { renameSync(place, aside); }
+      catch (error) { if (error.code === 'ENOENT' || error.code === 'ENOTDIR') continue; throw error; }
+      if (lstatSync(aside).isDirectory()) { renameSync(aside, place); continue; }
+      const seen = fingerprint(aside);
+      if (!isVersion(repo, aside, name, draft)) { putBack(repo, aside, name); continue; }
+      replaced.push({ name, aside, seen });
+    }
+    if (next) {
+      if (!inside(repo, name) || statOf(place)?.isDirectory()) { blocked.push(name); continue; }
+      const file = join(dir, 'new', name);
+      if (!linkFree(file, place)) continue; // Saved again meanwhile: that version is the draft now.
+      rmSync(file);
+    } else {
+      for (let parent = dirname(place); parent !== root; parent = dirname(parent)) {
+        try { rmdirSync(parent); } catch { break; }
+      }
+    }
+    done.add(name);
+  }
+  // Somebody who had the old file open may have written to it after the comparison.
+  for (const { name, aside, seen } of replaced) if (fingerprint(aside) !== seen) putBack(repo, aside, name);
+  rmSync(dir, { recursive: true, force: true });
+  return done;
+}
 
 /** Moves the checkout from its HEAD to a landed commit. Can be repeated after an interruption. */
 function advance(repo, to, scratch, merged = [], from = repo.rev('HEAD')) {
-  const { root, git } = repo;
+  const { git } = repo;
   if (from === to) return;
   const all = changes(repo, from, to);
   const held = [];
-  for (let rows = all; rows.length;) {
-    const before = new Map(rows.map(({ name }) => [name, fingerprint(join(root, name))]));
+  for (let rows = all, round = 1; rows.length; round += 1) {
     const here = drafts(repo, rows.map(row => row.name), scratch);
-    const write = new Map();
+    const hold = (name, start) => { setHold(repo, name, start ?? from, to); held.push(name); };
+    const files = [];
+    const starts = new Map();
     for (const { name, from: old, to: landed } of rows) {
       const draft = here.get(name);
       const start = holdOf(repo, name);
       const base = start ? versions(repo, start, [name]).get(name) : old;
       const next = merged.includes(name) ? draft : combine(repo, draft, base, landed);
-      if (next === false) { setHold(repo, name, start ?? from, to); held.push(name); continue; }
-      if (start) clearHold(repo, name);
-      if (next !== draft) write.set(name, next);
+      // A file that never comes to rest waits for its author.
+      if (next === false || round > 20) hold(name, start);
+      else if (next !== draft) { files.push({ name, draft, next }); starts.set(name, start); }
+      else if (start) clearHold(repo, name);
     }
-    // Somebody may have saved a file since it was read. Look at that one again.
-    const moved = name => fingerprint(join(root, name)) !== before.get(name);
-    const again = new Set([...write.keys()].filter(moved));
-    const files = [...write].filter(([name]) => !again.has(name));
-    const index = join(scratch, 'write');
-    rmSync(index, { force: true });
-    const present = files.filter(([, version]) => version);
-    if (present.length) {
-      git(['update-index', '-z', '--index-info'], { index, input: indexInfo(present) });
-      git(['checkout-index', '-f', '-z', '--stdin'], { index, input: inputPaths(present.map(([name]) => name)) });
-    }
-    for (const [name, version] of files) if (!version) rmSync(join(root, name), { force: true });
-    rows = rows.filter(({ name }) => again.has(name));
+    const blocked = [];
+    const done = files.length ? swap(repo, files, scratch, blocked) : new Set();
+    for (const name of blocked) hold(name, starts.get(name));
+    for (const name of done) if (starts.get(name)) clearHold(repo, name);
+    // Somebody saved the others since they were read. Look at those again.
+    rows = rows.filter(({ name }) => starts.has(name) && !done.has(name) && !blocked.includes(name));
   }
   // Staged changes of others stay staged.
   const names = all.map(row => row.name);
@@ -248,7 +358,7 @@ function problems(repo, { base, tree, rows, message }) {
         const candidates = [target, ...[target, stem, `${target}/index`].flatMap(path =>
           ['.ts', '.tsx', '.mts', '.cts', '.js', '.mjs', '.cjs', '.json'].map(extension => path + extension))];
         if (candidates.some(path => landed.has(path))) continue;
-        const local = candidates.find(path => lstatSync(join(root, path), { throwIfNoEntry: false })?.isFile());
+        const local = candidates.find(path => statOf(join(root, path))?.isFile());
         if (local) missing.set(local, name);
       }
     });
@@ -301,6 +411,7 @@ function withLock(repo, run) {
       const lock = spawnSync('flock', ['3'], { stdio: ['ignore', 'ignore', 'inherit', fd] });
       if (lock.status !== 0) throw new Error('Could not lock the checkout for landing');
     }
+    recoverSwap(repo);
     return run(scratch);
   } finally {
     closeSync(fd);
@@ -326,7 +437,7 @@ export function land({ cwd = process.cwd(), paths = [], patchFile, messageFile, 
   if (!paths.length === !patchFile) throw new Error(usage);
   for (const name of paths) {
     if (name.startsWith('/') || posix.normalize(name) !== name || name.startsWith('../')) throw new Error(`${name}: name files from the top of the repository`);
-    if (lstatSync(join(repo.root, name), { throwIfNoEntry: false })?.isDirectory()) throw new Error(`${name}: name the files, not the folder`);
+    if (statOf(join(repo.root, name))?.isDirectory()) throw new Error(`${name}: name the files, not the folder`);
   }
   return withLock(repo, scratch => {
     let base = repo.raw(['rev-parse', '--verify', '--quiet', ORIGIN], { exits: [0, 1] }).stdout.trim() || fetchTip(repo);

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import fs, { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
@@ -111,6 +112,130 @@ test('a landed deletion stays deleted when a draft has the removed line in anoth
     assert.equal(landed('far.txt'), `${numbered.replace('line 5\n', '')}line 31\n`);
     assert.equal(landed('file.txt'), change);
   }
+});
+
+/** Runs `action` once, right after (or instead of) the first call of a file function whose arguments match. */
+function interrupt(t, name, matches, action) {
+  const real = fs[name];
+  let hit = false;
+  const restore = () => { fs[name] = real; syncBuiltinESMExports(); };
+  t.after(restore);
+  fs[name] = (...args) => {
+    if (hit || !matches(...args.map(String))) return real(...args);
+    hit = true;
+    if (action.before) return action.before();
+    const result = real(...args);
+    action.after();
+    return result;
+  };
+  syncBuiltinESMExports();
+  return () => { restore(); assert.equal(hit, true); };
+}
+const aside = name => (from, to) => to.includes('p03-swap') && from.endsWith(`/${name}`);
+
+/** Puts a `git` first in PATH that saves a file when the checkout is about to move on. */
+function lateSave(t, dir, command) {
+  const real = execFileSync('which', ['git'], { encoding: 'utf8' }).trim();
+  const bin = join(dir, 'bin');
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(join(bin, 'git'), `#!/bin/sh
+if [ "$1" = checkout-index ] && [ ! -e '${dir}/saved' ]; then : > '${dir}/saved'; ${command}; fi
+exec '${real}' "$@"
+`, { mode: 0o755 });
+  const path = process.env.PATH;
+  process.env.PATH = `${bin}:${path}`;
+  t.after(() => { process.env.PATH = path; });
+}
+
+for (const how of ['by rename', 'in place']) {
+  for (const moves of ['landing', 'catch-up']) {
+    test(`a file saved ${how} in the middle of a ${moves} keeps that edit and gets the landed one`, t => {
+      const { dir, a, b } = setup(t, { 'file.txt': numbered, 'gone.txt': 'gone\n', 'mine.txt': 'mine\n' });
+      b.write('file.txt', numbered.replace('line 5\n', 'line 5 from b\n'));
+      rmSync(join(b.root, 'gone.txt'));
+      b.land(['file.txt', 'gone.txt']);
+      a.write('mine.txt', 'mine changed\n');
+      writeFileSync(join(dir, 'late'), numbered.replace('line 25\n', 'line 25 late\n'));
+      const save = how === 'by rename' ? `mv '${dir}/late' '${a.root}/file.txt'` : `cat '${dir}/late' > '${a.root}/file.txt'`;
+      lateSave(t, dir, `${save}; echo late > '${a.root}/gone.txt'`);
+      if (moves === 'landing') a.land(['mine.txt']); else catchUp(a.root);
+      assert.equal(existsSync(join(dir, 'saved')), true);
+      assert.equal(a.read('file.txt'), numbered.replace('line 5\n', 'line 5 from b\n').replace('line 25\n', 'line 25 late\n'));
+      assert.equal(a.read('gone.txt'), 'late\n');
+      assert.throws(() => a.land(['gone.txt']), /also changed/u);
+    });
+  }
+}
+
+test('a file saved while its old version lies aside is not written over', t => {
+  const { a, b } = setup(t, { 'file.txt': numbered, 'twice.txt': 'x\n' });
+  const late = numbered.replace('line 25\n', 'line 25 late\n');
+  const landed = numbered.replace('line 5\n', 'line 5 from b\n');
+  b.write('file.txt', landed);
+  b.land(['file.txt']);
+  let done = interrupt(t, 'renameSync', aside('file.txt'), { after: () => a.write('file.txt', late) });
+  catchUp(a.root);
+  done();
+  assert.equal(a.read('file.txt'), landed.replace('line 25\n', 'line 25 late\n'));
+  // Saved before the move and again after it: both versions stay.
+  b.write('twice.txt', 'from b\n');
+  b.land(['twice.txt']);
+  done = interrupt(t, 'renameSync', aside('twice.txt'), { before: () => {
+    a.write('twice.txt', 'first\n');
+    mkdirSync(join(a.root, '.git/p03-swap/old'), { recursive: true });
+    renameSync(join(a.root, 'twice.txt'), join(a.root, '.git/p03-swap/old/twice.txt'));
+    a.write('twice.txt', 'second\n');
+  } });
+  catchUp(a.root);
+  done();
+  assert.equal(a.read('twice.txt'), 'second\n');
+  assert.equal(a.read('twice.txt.saved-1'), 'first\n');
+});
+
+test('an interruption loses no file: the next run puts it back and moves on', t => {
+  const { a, b } = setup(t, { 'one.txt': numbered, 'two.txt': 'two\n', 'gone.txt': 'gone\n' });
+  const landed = numbered.replace('line 5\n', 'line 5 from b\n');
+  b.write('one.txt', landed);
+  b.write('two.txt', 'two from b\n');
+  rmSync(join(b.root, 'gone.txt'));
+  b.land(['one.txt', 'two.txt', 'gone.txt']);
+  a.write('one.txt', `${numbered}open\n`);
+  for (const name of ['gone.txt', 'one.txt', 'two.txt']) {
+    const crash = () => { throw new Error('crash'); };
+    const done = interrupt(t, 'renameSync', aside(name), { after: crash });
+    assert.throws(() => catchUp(a.root), /crash/u);
+    done();
+    assert.equal(existsSync(join(a.root, name)), false);
+  }
+  catchUp(a.root);
+  assert.equal(a.read('one.txt'), `${landed}open\n`);
+  assert.equal(a.git('status', '--short'), ' M one.txt\n');
+  assert.equal(existsSync(join(a.root, '.git/p03-swap')), false);
+  assert.deepEqual(readdirSync(a.root).sort(), ['.git', 'one.txt', 'two.txt']);
+});
+
+test('a folder becomes a file, a file a folder, and a link a folder', t => {
+  const { a, b } = setup(t, { 'dir/deep/x.txt': 'x\n', 'plain': 'p\n', 'real/y.txt': 'y\n' });
+  fs.symlinkSync('real', join(b.root, 'link'));
+  b.land(['link']);
+  catchUp(a.root);
+  assert.equal(a.read('link/y.txt'), 'y\n');
+  rmSync(join(b.root, 'dir'), { recursive: true });
+  rmSync(join(b.root, 'plain'));
+  rmSync(join(b.root, 'link'));
+  b.write('dir', 'file now\n');
+  b.write('plain/z.txt', 'z\n');
+  b.write('link/y.txt', 'own y\n');
+  b.git('add', '-A');
+  b.git('diff', '--cached', '--no-renames', '--output=../moves.patch');
+  b.land([], { patchFile: join(b.root, '../moves.patch') });
+  // A folder with somebody's own file in it stays.
+  a.write('dir/mine.txt', 'mine\n');
+  catchUp(a.root);
+  assert.equal(a.read('dir/mine.txt'), 'mine\n');
+  assert.equal(a.read('plain/z.txt'), 'z\n');
+  assert.equal(a.read('link/y.txt'), 'own y\n');
+  assert.equal(a.read('real/y.txt'), 'y\n');
 });
 
 test('a patch lands part of a file and the rest stays open, also right beside it', t => {
