@@ -247,6 +247,22 @@ describe('normalizeLooseListContinuations', () => {
         expect(normalizeLooseListContinuations(lines.join('\n'))).toBe(lines.join('\n'));
     });
 
+    it('gives a streamed message at every length what the same text gives when read whole', () => {
+        const markdown = [
+            'Intro', '- wrapped item', '  carries on', '  # not a heading here', '- with code', '',
+            '  ```md', '# inside the item fence', '1. still code', '  ```', '  after the fence', '',
+            '## Outline', '', '1. **First**', '', 'Body of the first.', '- a bullet below it', '  that wraps', '',
+            '2. **Second**', '', 'Body of the second.', '', '---', '', '- last', '  wraps too', 'Closing words.',
+        ].join('\n');
+        for (let length = 1; length <= markdown.length; length += 1) {
+            const streamed = normalizeLooseListContinuations(markdown.slice(0, length));
+            // Another opening line shares no settled prefix, so this one is read whole.
+            const whole = normalizeLooseListContinuations(`${length}\n${markdown.slice(0, length)}`);
+            expect(streamed, `at ${length}`).toBe(whole.slice(whole.indexOf('\n') + 1));
+            normalizeLooseListContinuations(markdown.slice(0, length));
+        }
+    });
+
     it('leaves an indented line outside a list alone', () => {
         const markdown = ['A paragraph', '  indented but not in a list'].join('\n');
 

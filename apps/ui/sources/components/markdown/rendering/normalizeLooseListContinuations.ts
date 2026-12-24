@@ -33,6 +33,8 @@ type StreamingNormalizationCheckpoint = Readonly<{
 }>;
 
 let lastStreamingCheckpoint: StreamingNormalizationCheckpoint | null = null;
+/** The joiner's own settled prefix: it reads the outline's result, so its raw text is not the source text. */
+let lastJoinCheckpoint: StreamingNormalizationCheckpoint | null = null;
 
 function readLeadingSpaceCount(line: string): number {
     let count = 0;
@@ -194,6 +196,8 @@ function normalizeSegment(segment: string): Readonly<{
             continue;
         }
 
+        // A complete marker line closes the item above it for good, as a hard boundary does.
+        if (event.index > 0 && event.index + 1 < lineCount) lastSettledBoundaryLine = event.index;
         const marker = event.marker;
         if (!isOutlineStyleMarker(marker)) continue;
 
@@ -309,8 +313,17 @@ export function continuesListItem(previous: string, line: string): boolean {
  */
 function joinListItemSoftWraps(markdown: string): string {
     if (!wrappedContinuationCandidatePattern.test(markdown)) return markdown;
-    const lines = markdown.split('\n');
+    const checkpoint = lastJoinCheckpoint !== null && markdown.startsWith(lastJoinCheckpoint.rawPrefix) ? lastJoinCheckpoint : null;
+    const settledLength = checkpoint?.rawPrefix.length ?? 0;
+    const lines = (settledLength > 0 ? markdown.slice(settledLength) : markdown).split('\n');
     const out: string[] = [];
+    // An unindented line outside a fence reads nothing from the lines above it, so a streamed message
+    // can go on from there. Text below an open outline item can still be indented by the outline pass.
+    let outlineOpen = false;
+    let lineStart = 0;
+    let cutStart = 0;
+    let cutLines = 0;
+    let cutChanged = false;
     let inItem = false;
     let itemContentIndent = 0;
     let inIndentedCode = false;
@@ -318,6 +331,17 @@ function joinListItemSoftWraps(markdown: string): string {
     let changed = false;
     for (const line of lines) {
         const leadingSpaces = readLeadingSpaceCount(line);
+        if (!fence && leadingSpaces < 2 && !isBlankLine(line)) {
+            const ordered = parseOrderedListMarker(line, leadingSpaces) !== null;
+            if (isHardBlockBoundary(line, leadingSpaces)) outlineOpen = false;
+            if (ordered || !outlineOpen) {
+                cutStart = lineStart;
+                cutLines = out.length;
+                cutChanged = changed;
+            }
+            if (ordered) outlineOpen = true;
+        }
+        lineStart += line.length + 1;
         if (fence) {
             // The closing fence is measured from the opening one, which an item can indent by any amount.
             if (isClosingCodeFence(line.slice(Math.min(leadingSpaces, fence.indent)), fence)) fence = null;
@@ -349,7 +373,14 @@ function joinListItemSoftWraps(markdown: string): string {
         }
         out.push(line);
     }
-    return changed ? out.join('\n') : markdown;
+    const settledText = checkpoint?.normalizedPrefix ?? '';
+    if (cutStart > 0) {
+        const rawPrefix = markdown.slice(0, settledLength + cutStart);
+        const normalizedTail = cutChanged ? `${out.slice(0, cutLines).join('\n')}\n` : rawPrefix.slice(settledLength);
+        lastJoinCheckpoint = { rawPrefix, normalizedPrefix: settledText + normalizedTail };
+    }
+    if (!changed && (checkpoint === null || checkpoint.normalizedPrefix === checkpoint.rawPrefix)) return markdown;
+    return settledText + (changed ? out.join('\n') : markdown.slice(settledLength));
 }
 
 /**
