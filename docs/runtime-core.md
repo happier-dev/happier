@@ -320,7 +320,11 @@ Changes apply to newly started Sessions.
 In 0.3 development, manual `session.compact` Action requests and materialized
 composer `/compact` text converge at the host's compact queue insertion. The
 host checks manual support, isolates the item from ordinary input, and deduplicates
-queued or running compaction. The loop's existing compaction lifecycle tracks
+queued or running compaction. While a compaction between turns is the last
+transcript row, the composer offers Stop. It aborts the signal the host passed to
+the Agent's `compact`, and the Agent ends its native operation and reports it as
+cancelled. Pi supports that since 1.8.0; older versions finish the compaction.
+The loop's existing compaction lifecycle tracks
 running work; native execution and lifecycle projection remain plugin-owned.
 Action admission reports queueing rather than completion. Unlike composer Pending
 text, a queued Action request is held in host memory and can be retried after a

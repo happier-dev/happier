@@ -318,6 +318,7 @@ type PiRuntimeTurnOperations = Readonly<{
   readSessionIdentity(): PiOpenedSessionIdentity;
   updateSessionRuntimeConfig(update: AgentSessionConfigurationSnapshot): Promise<readonly string[]>;
   compactContext(request: AgentSessionCompactRequest): Promise<void>;
+  abortCompaction(): Promise<void>;
   publishRuntimeEvent(event: PiRuntimeEvent): void;
   resetOrDisposeRuntime(): Promise<void>;
 }>;
@@ -1385,6 +1386,12 @@ function createRuntimeOperations(params: Readonly<{
         throw error;
       }
     },
+    async abortCompaction(): Promise<void> {
+      // Pi ends a compaction on `abort` since 1.8.0. Older versions acknowledge it and go on.
+      await params.rpc.send({ type: 'abort' }, 30_000).catch(() => {
+        params.logger.warn('[PiRuntime] Could not stop the compaction');
+      });
+    },
     publishRuntimeEvent(event) {
       params.publishRuntimeEvent(event);
     },
@@ -1624,11 +1631,14 @@ function createPiConversationRuntime(params: Readonly<{
         return { status: 'rejected', diagnostic: diagnostic('pi_compaction_in_progress', 'Pi compaction is already running'), retryable: true };
       }
       activeCompaction = request;
+      options?.signal?.addEventListener('abort', () => {
+        if (activeCompaction === request) void params.operations.abortCompaction();
+      }, { once: true });
       try {
         await params.operations.compactContext(request);
         return { status: 'admitted' };
       } catch (error) {
-        settleActiveCompaction('failed');
+        settleActiveCompaction(options?.signal?.aborted ? 'cancelled' : 'failed');
         return {
           status: 'rejected',
           diagnostic: diagnostic('pi_compaction_failed', error instanceof Error ? error.message : String(error)),

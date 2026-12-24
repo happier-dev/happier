@@ -23,6 +23,16 @@ export function resolveTranscriptMessageItemId(message: Message): string {
     return lifecycleId === null ? `msg:${message.id}` : `context-compaction:${lifecycleId}`;
 }
 
+/** A compaction runs while its start is the newest row: its end, or any later work, comes after it. */
+export function isContextCompactionRunning(
+    messageIdsOldestFirst: readonly string[],
+    messagesById: Readonly<Record<string, Message | undefined>>,
+): boolean {
+    const newest = messagesById[messageIdsOldestFirst[messageIdsOldestFirst.length - 1] ?? ''];
+    return newest?.kind === 'agent-event' && newest.event.type === 'context-compaction'
+        && (newest.event.phase === 'started' || newest.event.phase === 'progress');
+}
+
 function collectContextCompactionLifecycleProjection(
     messageIdsOldestFirst: readonly string[],
     messagesById: Readonly<Record<string, Message>>,

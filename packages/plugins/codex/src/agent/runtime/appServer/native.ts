@@ -717,9 +717,12 @@ function createCodexNativeAppServerConversationRuntime(
   const nativeRuntime: NativeConversationRuntimeCore = {
     ...(realtimeConversation ? { realtimeConversation } : {}),
     ...(appServer.runtimeAuth ? { runtimeAuth: appServer.runtimeAuth } : {}),
-    async compact(request) {
+    async compact(request, options) {
       if (disposed) return { status: 'unavailable', retryable: false,
         diagnostic: diagnostic('codex_runtime_disposed', 'Codex runtime is disposed.') };
+      options?.signal?.addEventListener('abort', () => {
+        void Promise.resolve(appServer.cancel?.(request.compactionId)).catch(() => undefined);
+      }, { once: true });
       return await appServer.compact(request);
     },
     conversationRollback: {

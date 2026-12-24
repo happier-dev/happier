@@ -7664,7 +7664,28 @@ describe('native Agent session host adapter', () => {
             compactionId: expect.stringMatching(/^host-compact-/u),
             trigger: 'manual',
             instructions: 'retain X',
-        });
+        }, { signal: expect.any(AbortSignal) });
+    });
+
+    it('stops a running compaction, which has no turn, and reports no failure for it', async () => {
+        const running = createDeferred<Awaited<ReturnType<NonNullable<AgentSessionRuntime['compact']>>>>();
+        const cancel = vi.fn(async () => ({ status: 'notRunning' as const }));
+        const session: AgentSessionRuntime = {
+            send: vi.fn(async () => ({ status: 'admitted' as const })), cancel,
+            compact: vi.fn<NonNullable<AgentSessionRuntime['compact']>>(async (request, options) => {
+                if (request.compactionId === 'after-stop' && !options?.signal?.aborted) return { status: 'admitted' };
+                options?.signal?.addEventListener('abort', () => running.resolve({ status: 'rejected', retryable: true,
+                    diagnostic: { code: 'compaction_cancelled', severity: 'warning' } }), { once: true });
+                return await running.promise;
+            }),
+            watch: () => ({ dispose: () => undefined }),
+            dispose: vi.fn(),
+        };
+        const runtime = createNativeAgentSessionOperations(session, 'session-compact-stop');
+        const compacting = runtime.compactContext!('/compact');
+        await runtime.cancelTurn('user');
+        await expect(compacting).resolves.toBeUndefined();
+        await expect(runtime.compact!({ compactionId: 'after-stop', trigger: 'manual' })).resolves.toEqual({ status: 'admitted' });
     });
 
     it.each(['rejected', 'unavailable', 'unsupported'] as const)('retains a %s native mode override for retry and reports failure without private provider details', async (status) => {

@@ -586,6 +586,31 @@ describe('createPiRuntimeOperations', () => {
     expect(events.some(event => event.kind === 'turn-start' || event.kind === 'turn-complete')).toBe(false);
   });
 
+  it('stops a running compaction with the native abort and reports it as cancelled', async () => {
+    const capture: Capture = { specs: [], written: [] };
+    const runtime = await createRuntime(capture);
+    const events: AgentSessionRuntimeEvent[] = [];
+    runtime.watch(event => events.push(event));
+    const stop = new AbortController();
+    const compact = runtime.compact!({ compactionId: 'stopped', trigger: 'manual' }, { signal: stop.signal });
+    await waitForWrittenCount(capture, 1);
+    await emit(capture, { type: 'compaction_start', reason: 'manual' });
+    stop.abort();
+    await waitForWrittenCount(capture, 2);
+    expect(capture.written.map(command => isRecord(command) ? command.type : undefined)).toEqual(['compact', 'abort']);
+    // Pi 1.8 ends the compaction first, then refuses the command that asked for it.
+    await emit(capture, { type: 'compaction_end', reason: 'manual', aborted: true });
+    const command = capture.written[0];
+    await emit(capture, { type: 'response', id: isRecord(command) ? command.id : null, command: 'compact',
+      success: false, error: 'Compaction cancelled' });
+    await expect(compact).resolves.toMatchObject({ status: 'rejected' });
+    expect(events.filter(event => event.kind === 'context-compaction')).toMatchObject([
+      { compactionId: 'stopped', phase: 'started' }, { compactionId: 'stopped', phase: 'cancelled' },
+    ]);
+    await ackLastCommand(capture);
+    await runtime.dispose();
+  });
+
   it('host idle compaction settles native manual completion and accepts the next prompt', async () => {
     const capture: Capture = { specs: [], written: [] };
     const runtime = await createRuntime(capture);

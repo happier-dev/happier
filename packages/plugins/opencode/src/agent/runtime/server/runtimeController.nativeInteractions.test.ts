@@ -520,6 +520,23 @@ describe('OpenCode native interactions', () => {
     expect(historyRead).toHaveBeenCalledTimes(dialect === 'v2' ? 1 : 0);
     await runtime.resetOrDisposeRuntime();
   });
+  it.each(['v1', 'v2'] as const)('stops a running %s compaction with the native abort and reports it as cancelled', async (dialect) => {
+    const client = createClient();
+    const runtime = await createRuntime({ client, dialect, askQuestions: vi.fn() });
+    await runtime.updateSessionRuntimeConfig({ modelId: 'anthropic/sonnet' });
+    const events: Array<{ kind: string; phase?: string }> = [];
+    runtime.subscribeRuntimeEvents((event) => events.push(event));
+    const stop = new AbortController();
+    const abort = vi.spyOn(client, 'sessionAbort').mockClear();
+    vi.mocked(client.sessionSummarize).mockImplementationOnce(async () => { stop.abort(); });
+    await runtime.compactContext({ compactionId: 'stopped', trigger: 'manual' }, stop.signal);
+    if (dialect === 'v2') {
+      await runtime.handleProviderEvent({ type: 'session.next.compaction.ended', properties: { sessionID: 'provider-session-1' } });
+    }
+    expect(abort).toHaveBeenCalledWith({ sessionId: 'provider-session-1' });
+    expect(events.filter((event) => event.kind === 'context-compaction')).toMatchObject([{ phase: 'started' }, { phase: 'cancelled' }]);
+    await runtime.resetOrDisposeRuntime();
+  });
   it('settles admitted V2 idle compaction once when disposed', async () => {
     const runtime = await createRuntime({ client: createClient(), dialect: 'v2', askQuestions: vi.fn() });
     await runtime.updateSessionRuntimeConfig({ modelId: 'anthropic/sonnet' });

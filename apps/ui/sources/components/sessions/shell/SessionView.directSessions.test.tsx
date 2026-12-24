@@ -6750,6 +6750,19 @@ describe('SessionView (direct sessions)', () => {
     expect(text).not.toContain(t('session.pendingMessages.indicator', { count: 2 }));
   });
 
+  it.each([
+    { phase: 'started', active: true, offersStop: true },
+    { phase: 'completed', active: true, offersStop: false },
+    { phase: 'started', active: false, offersStop: false },
+  ])('offers Stop between turns while the context is compacting ($phase, running: $active)', async ({ phase, active, offersStop }) => {
+    storageState.sessions.s1 = { ...storageState.sessions.s1, active, presence: active ? 'online' : 1, thinking: false,
+      latestTurnId: 'turn-1', latestTurnStatus: 'completed', latestTurnStatusObservedAt: 2 };
+    sessionMessagesState.current = [{ kind: 'agent-event', id: 'compaction-row', localId: null, createdAt: 2,
+      event: { type: 'context-compaction', phase, trigger: 'manual', lifecycleId: 'compaction-1' } }];
+    const screen = await renderSessionViewAndSettle();
+    expect(findAgentInput(screen).props.showAbortButton).toBe(offersStop);
+  });
+
   it('names the current Provider in the Session route before the runner publishes its applied model', async () => {
     const connectionId = installBlockedProviderBindingFixture('failed');
     connectedAccountProjection = DaemonContributionRegistryProjectionDescribeResponseSchema.parse({

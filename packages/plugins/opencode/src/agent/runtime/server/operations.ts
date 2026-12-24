@@ -60,7 +60,7 @@ export type OpenCodeRuntimeTurnOperations = Readonly<{
   waitForTurnCompletion(): Promise<void>;
   subscribeRuntimeEvents(handler: (message: OpenCodeRuntimeEvent) => void): () => void;
   cancelTurn(): Promise<void>;
-  compactContext(request: Readonly<AgentSessionCompactRequest>): Promise<void>;
+  compactContext(request: Readonly<AgentSessionCompactRequest>, signal?: AbortSignal): Promise<void>;
   listSkills(input?: Readonly<{ directory?: string | null }>): Promise<unknown>;
   readSessionIdentity(): Readonly<{ sessionId: string | null }>;
   readModelCatalog(): OpenCodeModelCatalogSnapshot;

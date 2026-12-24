@@ -3280,7 +3280,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
       });
       return params.dialect === 'v2' ? 'applied' : 'deferred';
     },
-    async compactContext(request) {
+    async compactContext(request, signal) {
       const providerSessionId = state.providerSessionId;
       if (!providerSessionId) {
         throw new Error('OpenCode context compaction requires an open provider session');
@@ -3299,6 +3299,15 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
       });
       const compaction = { ...request, terminal: false };
       activeHostCompaction = compaction;
+      signal?.addEventListener('abort', () => {
+        if (activeHostCompaction !== compaction || compaction.terminal) return;
+        compaction.terminal = true;
+        publishRuntimeEvent({ kind: 'context-compaction', ...projectOpenCodeRuntimeScope(params.scope),
+          emittedAtMs: Date.now(), compactionId: request.compactionId, trigger: request.trigger, phase: 'cancelled' });
+        void client.sessionAbort({ sessionId: providerSessionId }).catch(() => {
+          params.ctx.logger.debug('[OpenCodeServer] session abort failed while stopping a compaction');
+        });
+      }, { once: true });
       try {
         await client.sessionSummarize({
           sessionId: providerSessionId,

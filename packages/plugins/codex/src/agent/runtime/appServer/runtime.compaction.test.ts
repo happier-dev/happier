@@ -227,13 +227,14 @@ describe('Codex native compaction control', () => {
     } finally { release?.(); await f.runtime.dispose(); }
   });
 
-  it('cancels the native operation through the existing interrupt path', async () => {
+  it.each(['its own identity', 'the signal it was started with'] as const)('cancels the native operation through the existing interrupt path, by %s', async by => {
     const f = fixture();
+    const stop = new AbortController();
     try {
       await startCodexAppServerRuntime(f.core);
-      await f.runtime.compact!({ compactionId: 'host-compact', trigger: 'idle' });
+      await f.runtime.compact!({ compactionId: 'host-compact', trigger: 'idle' }, { signal: stop.signal });
       await f.notify('turn/started', { threadId: 'main', turn: { id: 'compact-turn' } });
-      const cancelled = f.runtime.cancel!({ turnId: 'host-compact', reason: 'user' });
+      const cancelled = by === 'its own identity' ? f.runtime.cancel!({ turnId: 'host-compact', reason: 'user' }) : stop.abort();
       await vi.waitFor(() => expect(f.requests.some(request => request.method === 'turn/interrupt')).toBe(true));
       await f.notify('turn/completed', { threadId: 'main', turn: { id: 'compact-turn', status: 'interrupted' } });
       await cancelled;

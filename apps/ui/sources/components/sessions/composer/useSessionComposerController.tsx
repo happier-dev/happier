@@ -194,10 +194,12 @@ import { applyPermissionModeSelection } from "@/sync/domains/permissions/permiss
 import { t, tLoose } from "@/text";
 import { translateUsageLimitRecoveryPresentationKey } from "@/components/sessions/usageLimitRecovery/translateUsageLimitRecoveryPresentationKey";
 import { isSessionMachineAccessRemoved } from "@/components/sessions/access/sessionMachineAccessRemoved";
+import { isMachineStartedByWaitingInput } from '@/sync/domains/session/input/pendingActivationWakeDecision';
 import { trackMessageSent } from "@/track";
 import { randomUUID } from "@/platform/randomUUID";
 import { shouldShowAbortButtonForSessionState, useSessionStatus } from "@/utils/sessions/sessionUtils";
 import { useSessionTranscriptSource } from "@/components/sessions/transcript/source/SessionTranscriptSourceContext";
+import { isContextCompactionRunning } from "@/components/sessions/transcript/events/contextCompactionLifecycleProjection";
 import { isComposerTrayQuestion } from '@/components/tools/renderers/workflow/askUserQuestionCardState';
 import { fireAndForget } from "@/utils/system/fireAndForget";
 import type { ModelMode, PermissionMode } from "@/sync/domains/permissions/permissionTypes";
@@ -953,6 +955,14 @@ export function useSessionComposerController({
         subscribeToSession: false,
         subscribeToTranscript: false,
     });
+    // A compaction between turns has no turn to show as work, but Stop ends it all the same.
+    const contextCompactionRunning = useStorage(
+        React.useCallback((state: StorageState) => {
+            const messages = state.sessionMessages[sessionId];
+            return messages !== undefined && isContextCompactionRunning(messages.messageIdsOldestFirst, messages.messagesById);
+        }, [sessionId]),
+        React.useMemo<StorageSubscriptionScope>(() => ({ sessionMessages: [sessionId] }), [sessionId]),
+    );
     const sessionComposerAddress = React.useMemo(() => ({
         serverId: sessionRouteServerId,
         sessionId,
@@ -9300,7 +9310,8 @@ export function useSessionComposerController({
                 onAbort={handleAgentInputAbort}
                 showAbortButton={
                     (session.agentState?.capabilities?.explicitTurnCancellationSupported ?? !cloudSession)
-                    && shouldShowAbortButtonForSessionState(sessionStatus.state, sessionStatus.actionRequiredReason)
+                    && (shouldShowAbortButtonForSessionState(sessionStatus.state, sessionStatus.actionRequiredReason)
+                        || (session.active && contextCompactionRunning))
                 }
                 onFileViewerPress={openFileViewer}
                 // Autocomplete configuration

@@ -1592,13 +1592,17 @@ export function createNativeAgentSessionOperations(params: Readonly<{
         })
         : Object.freeze({});
     const compaction = directFacets?.compaction;
+    // Stop reaches a compaction through this signal: it runs without a turn to cancel.
+    let compactionStop = new AbortController();
     const compact: AgentSessionRuntime['compact'] = compaction?.compact
         ? async (request, options) => {
             if (disposeStarted || invariant.read().runtimeEnded) {
                 throw new Error('Native Agent runtime is ended, disposing, or disposed');
             }
             ensureSubscription();
-            return await compaction.compact!(request, options);
+            return await compaction.compact!(request, {
+                signal: options?.signal ? AbortSignal.any([options.signal, compactionStop.signal]) : compactionStop.signal,
+            });
         }
         : undefined;
     const manageHooks = session.managedSessionHooks && host.bindManagedSessionHooks?.({
@@ -2350,7 +2354,11 @@ export function createNativeAgentSessionOperations(params: Readonly<{
             if (disposeStarted || invariant.read().runtimeEnded) return;
             ensureSubscription();
             const turnId = invariant.read().activeTurnId ?? readPendingNewTurnId();
-            if (!turnId) return;
+            if (!turnId) {
+                compactionStop.abort();
+                compactionStop = new AbortController();
+                return;
+            }
             const pendingAdmission = [...inputCorrelations.values()]
                 .find((correlation) =>
                     correlation.deliveryKind === 'newTurn'
@@ -2389,12 +2397,14 @@ export function createNativeAgentSessionOperations(params: Readonly<{
                 async compactContext(command: string) {
                     const normalized = command.trim();
                     const instructions = normalized.replace(/^\/compact(?:\s+|$)/u, '').trim();
+                    const stop = compactionStop.signal;
                     const result = await compact({
                         compactionId: `host-compact-${randomUUID()}`,
                         trigger: 'manual',
                         ...(instructions ? { instructions } : {}),
                     });
-                    if (result.status !== 'admitted') {
+                    // The Agent reports a stopped compaction as cancelled; that is no failure of the command.
+                    if (result.status !== 'admitted' && !stop.aborted) {
                         throw new Error('diagnostic' in result
                             ? diagnosticMessage(result.diagnostic)
                             : 'Native Agent compaction is unavailable');

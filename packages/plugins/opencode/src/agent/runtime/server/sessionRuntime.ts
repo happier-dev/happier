@@ -656,7 +656,7 @@ export function createOpenCodeSessionRuntime(params: Readonly<{
         };
       }
     },
-    async compact(request) {
+    async compact(request, options) {
       if (request.instructions?.trim()) {
         return {
           status: 'unsupported',
@@ -669,7 +669,7 @@ export function createOpenCodeSessionRuntime(params: Readonly<{
         await params.operations.compactContext({
           compactionId: request.compactionId,
           trigger: request.trigger,
-        });
+        }, options?.signal);
         return { status: 'admitted' };
       } catch (error) {
         return {
