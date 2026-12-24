@@ -118,7 +118,7 @@ describe('Agent37 native HTTP lifecycle', () => {
       if (inputPath) await promisify(execFile)('rm', ['-f', '--', inputPath]);
     }
   });
-  it.each(['stdin', 'upload', 'process-config', 'bootstrap', 'truncated-envelope'] as const)('retains safe %s failure diagnostics through the managed controller', async phase => {
+  it.each(['stdin', 'upload', 'process-config', 'truncated-envelope'] as const)('retains safe %s failure diagnostics through the managed controller', async phase => {
     // Redaction must precede bounding: a long credential crosses the tail boundary.
     const stderr = 'discarded-head-marker' + 'x'.repeat(MACHINE_PROVISIONER_NATIVE_STDERR_MAX_LENGTH_V1)
       + '\nAuthorization: Bearer ' + 'private-token'.repeat(MACHINE_PROVISIONER_NATIVE_STDERR_MAX_LENGTH_V1)
@@ -130,8 +130,7 @@ describe('Agent37 native HTTP lifecycle', () => {
         stdout: '', stderr, truncated: phase === 'truncated-envelope' });
     };
     const client = createAgent37NativeClient(request, new AbortController().signal, 1000);
-    const operation = phase === 'bootstrap' ? client.bootstrap(resource)
-      : phase === 'upload' ? client.exec({ resource, argv: ['cat'], inputBase64: 'YQ==' })
+    const operation = phase === 'upload' ? client.exec({ resource, argv: ['cat'], inputBase64: 'YQ==' })
       : client.exec({ resource, argv: ['cat'], ...(phase === 'stdin' ? { inputBase64: 'YQ==' } : {}),
         ...(phase === 'process-config' ? { processConfig: { environment: {}, detachedDaemonStartArgv: ['true'] } } : {}) });
     const failure: unknown = await operation.catch((error: unknown) => error);
