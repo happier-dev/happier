@@ -9974,7 +9974,7 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
         pendingActivation: {
     held: { title: "Detenida", body: "Alguien detuvo esta sesión. Tu mensaje queda en cola hasta que alguien la reanude.", managerBody: "La sesión que gestiona esta la detuvo. Tu mensaje queda en cola hasta que esa sesión la reanude." },
     held_offline: { title: ({ machine }: { machine: string }) => `Detenida · reanúdala cuando ${machine} vuelva`, body: ({ machine }: { machine: string }) => `${machine} está sin conexión. Tu mensaje no se enviará solo.` },
-            waiting_offline: { title: ({ machine }: { machine: string }) => `Se enviará cuando ${machine} vuelva`, body: ({ machine }: { machine: string }) => `${machine} está sin conexión.` },
+            waiting_offline: { title: ({ machine }: { machine: string }) => `Continuará cuando ${machine} vuelva`, body: ({ machine }: { machine: string }) => `${machine} está sin conexión.` },
             waiting: { title: 'Esperando para reanudar', body: 'Tu mensaje está guardado en cola mientras el daemon reanuda esta sesión.' },
             failed: { title: 'No se pudo reanudar la sesión', body: 'Tu mensaje sigue guardado en cola. Vuelve a intentarlo cuando quieras.' },
             queued: { title: 'Mensaje en cola', body: "Se enviará cuando reanudes esta sesión." },

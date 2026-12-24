@@ -10622,7 +10622,7 @@ const enSession = {
       body: ({ machine }: { machine: string }) => `${machine} is offline. Your message won’t send by itself.`,
     },
     waiting_offline: {
-      title: ({ machine }: { machine: string }) => `Sends when ${machine} is back`,
+      title: ({ machine }: { machine: string }) => `Continues when ${machine} is back`,
       body: ({ machine }: { machine: string }) => `${machine} is offline.`,
     },
     waiting: {

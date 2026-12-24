@@ -10005,7 +10005,7 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
         pendingActivation: {
     held: { title: "Gestoppt", body: "Jemand hat diese Session gestoppt. Deine Nachricht bleibt in der Warteschlange, bis jemand sie fortsetzt.", managerBody: "Die verwaltende Session hat diese Session gestoppt. Deine Nachricht bleibt in der Warteschlange, bis jene Session sie fortsetzt." },
     held_offline: { title: ({ machine }: { machine: string }) => `Gestoppt · fortsetzen, sobald ${machine} wieder da ist`, body: ({ machine }: { machine: string }) => `${machine} ist offline. Deine Nachricht wird nicht von selbst gesendet.` },
-            waiting_offline: { title: ({ machine }: { machine: string }) => `Wird gesendet, sobald ${machine} wieder da ist`, body: ({ machine }: { machine: string }) => `${machine} ist offline.` },
+            waiting_offline: { title: ({ machine }: { machine: string }) => `Geht weiter, sobald ${machine} wieder da ist`, body: ({ machine }: { machine: string }) => `${machine} ist offline.` },
             waiting: { title: 'Warten auf Fortsetzung', body: 'Deine Nachricht ist sicher eingereiht, während der Daemon diese Session fortsetzt.' },
             failed: { title: 'Session konnte nicht fortgesetzt werden', body: 'Deine Nachricht ist weiterhin sicher eingereiht. Versuche es erneut, wenn du bereit bist.' },
             queued: { title: 'Nachricht eingereiht', body: "Sie wird gesendet, wenn du diese Session fortsetzt." },

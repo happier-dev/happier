@@ -10516,7 +10516,7 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
         pendingActivation: {
     held: { title: "Остановлено", body: "Кто-то остановил этот сеанс. Сообщение останется в очереди, пока кто-нибудь его не возобновит.", managerBody: "Управляющий сеанс остановил этот сеанс. Сообщение останется в очереди, пока тот сеанс его не возобновит." },
     held_offline: { title: ({ machine }: { machine: string }) => `Остановлено · возобновите, когда ${machine} вернётся`, body: ({ machine }: { machine: string }) => `${machine} не в сети. Сообщение не отправится само.` },
-            waiting_offline: { title: ({ machine }: { machine: string }) => `Отправится, когда ${machine} вернётся`, body: ({ machine }: { machine: string }) => `${machine} не в сети.` },
+            waiting_offline: { title: ({ machine }: { machine: string }) => `Продолжится, когда ${machine} вернётся`, body: ({ machine }: { machine: string }) => `${machine} не в сети.` },
             waiting: { title: 'Ожидание возобновления', body: 'Ваше сообщение сохранено в очереди, пока daemon возобновляет эту сессию.' },
             failed: { title: 'Не удалось возобновить сессию', body: 'Ваше сообщение по-прежнему сохранено в очереди. Повторите попытку, когда будете готовы.' },
             queued: { title: 'Сообщение в очереди', body: "Оно отправится, когда вы возобновите эту сессию." },

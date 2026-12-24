@@ -9818,7 +9818,7 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
         pendingActivation: {
     held: { title: "Arrêtée", body: "Quelqu’un a arrêté cette session. Votre message reste en attente jusqu’à ce qu’elle soit reprise.", managerBody: "La session qui gère celle-ci l’a arrêtée. Votre message reste en attente jusqu’à ce que cette session la reprenne." },
     held_offline: { title: ({ machine }: { machine: string }) => `Arrêtée · reprends-la au retour de ${machine}`, body: ({ machine }: { machine: string }) => `${machine} est hors ligne. Ton message ne partira pas tout seul.` },
-            waiting_offline: { title: ({ machine }: { machine: string }) => `Partira au retour de ${machine}`, body: ({ machine }: { machine: string }) => `${machine} est hors ligne.` },
+            waiting_offline: { title: ({ machine }: { machine: string }) => `Reprendra au retour de ${machine}`, body: ({ machine }: { machine: string }) => `${machine} est hors ligne.` },
             waiting: { title: 'Reprise en attente', body: 'Ton message est bien en attente pendant que le démon reprend cette session.' },
             failed: { title: 'Impossible de reprendre la session', body: 'Ton message est toujours bien en attente. Réessaie quand tu es prêt.' },
             queued: { title: 'Message en attente', body: "Il partira quand tu reprendras cette session." },
