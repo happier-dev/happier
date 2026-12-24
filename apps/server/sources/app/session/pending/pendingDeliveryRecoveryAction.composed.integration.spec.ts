@@ -1,5 +1,4 @@
 import { randomUUID } from 'node:crypto';
-import tweetnacl from 'tweetnacl';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createActionExecutor, getActionSpec, normalizeActionsSettingsV1,
     type ActionExecutorContext, type ActionExecutorDeps } from '@happier-dev/protocol';
@@ -9,9 +8,11 @@ import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { artifactsRoutes } from '@/app/api/routes/artifacts/artifactsRoutes';
 import { registerAccountEncryptionRoutes } from '@/app/api/routes/account/registerAccountEncryptionRoutes';
 import { sessionPendingRoutes } from '@/app/api/routes/session/pendingRoutes';
+import { registerSessionListingRoutes } from '@/app/api/routes/session/registerSessionListingRoutes';
+import { registerSessionLookupByTagsRoute } from '@/app/api/routes/session/registerSessionLookupByTagsRoute';
 import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
 import { db } from '@/storage/db';
-import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
+import { createEnrolledE2eeFixtureAccount } from '@/testkit/accountEncryption';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { blockPendingDelivery, enqueuePendingMessage } from './pendingMessageService';
 
@@ -61,6 +62,8 @@ describe('Pending recovery Actions through registered CLI wiring, HTTP and SQLit
             initAuth: true, initEncrypt: true, initFiles: true });
         app = createAuthenticatedTestApp({ authentication: 'real' });
         sessionPendingRoutes(app);
+        registerSessionLookupByTagsRoute(app);
+        registerSessionListingRoutes(app);
         registerAccountEncryptionRoutes(app);
         artifactsRoutes(app);
         origin = await app.listen({ host: '127.0.0.1', port: 0 });
@@ -72,10 +75,8 @@ describe('Pending recovery Actions through registered CLI wiring, HTTP and SQLit
 
     it('withdraws queued input from an archived Session through the CLI Action', async () => {
         harness.resetEnv();
-        const machineKey = new Uint8Array(32).fill(8);
-        const encryption = { type: 'dataKey' as const, machineKey,
-            publicKey: tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey };
-        const owner = await db.account.create({ data: createSignedAccountContentBinding(encryption.publicKey) });
+        const owner = await createEnrolledE2eeFixtureAccount();
+        const encryption = owner.cliEncryption;
         const token = await auth.createToken(owner.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const session = await db.session.create({ data: { accountId: owner.id, tag: randomUUID(), metadata: '{}' } });
         const localId = randomUUID();
@@ -86,7 +87,7 @@ describe('Pending recovery Actions through registered CLI wiring, HTTP and SQLit
 
         await runWithServerHttpBaseUrl(origin, async () => {
             const credentials = { token, encryption };
-            const store = createCliApprovalsArtifactStore({ credentials, serverId: origin });
+            const store = createCliApprovalsArtifactStore({ credentials, serverId: origin, serverIdentityId: owner.homeId });
             const deps = createCliActionDeps({ token, credentials, sessionId: session.id,
                 serverId: origin, serverHttpBaseUrl: origin });
             const executor = createActionExecutor({ ...deps, ...store });
@@ -102,10 +103,10 @@ describe('Pending recovery Actions through registered CLI wiring, HTTP and SQLit
                     argv: [...command.path, '--input-json', JSON.stringify(input), '--json'],
                     deps: { readCredentialsFn: async () => credentials,
                         createExecutorFn: (options: Readonly<Record<string, unknown>>) => createCliActionExecutorFromCredentials({ ...options,
-                            serverIdentityId: 'srv_pending_withdrawal', actionsSettingsProvider: createActionSettingsProvider(),
+                            serverIdentityId: owner.homeId, actionsSettingsProvider: createActionSettingsProvider(),
                         }) },
                 });
-                expect(output.json()).toMatchObject({ ok: true, data: { kind: 'approval_request_created' } });
+                expect(output.json(), JSON.stringify(output.json())).toMatchObject({ ok: true, data: { kind: 'approval_request_created' } });
             } finally { output.restore(); process.exitCode = previousExitCode; }
             expect(await db.sessionPendingMessage.count({ where: { sessionId: session.id, localId } })).toBe(1);
             const result = await executor.execute('session.pending.withdraw', input, { ...context,
@@ -122,10 +123,8 @@ describe('Pending recovery Actions through registered CLI wiring, HTTP and SQLit
 
     it.each(recoveryActions)('requires approval and preserves the owning recovery transition (%s)', async actionId => {
         harness.resetEnv();
-        const machineKey = new Uint8Array(32).fill(7);
-        const encryption = { type: 'dataKey' as const, machineKey,
-            publicKey: tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey };
-        const owner = await db.account.create({ data: createSignedAccountContentBinding(encryption.publicKey) });
+        const owner = await createEnrolledE2eeFixtureAccount();
+        const encryption = owner.cliEncryption;
         const token = await auth.createToken(owner.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const session = await db.session.create({ data: { accountId: owner.id, tag: randomUUID(), metadata: '{}' } });
         const localId = `historical-${randomUUID()}`;
@@ -159,7 +158,7 @@ describe('Pending recovery Actions through registered CLI wiring, HTTP and SQLit
 
         await runWithServerHttpBaseUrl(origin, async () => {
             const credentials = { token, encryption };
-            const store = createCliApprovalsArtifactStore({ credentials, serverId: origin });
+            const store = createCliApprovalsArtifactStore({ credentials, serverId: origin, serverIdentityId: owner.homeId });
             // The catalog/executor and every Pending HTTP adapter are production
             // implementations; only unused transports are left unbound.
             const deps = createCliActionDeps({ token, credentials, sessionId: session.id,

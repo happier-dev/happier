@@ -46,7 +46,7 @@ describe('owner open-attestation metadata tuple (SQLite)', () => {
             enqueueSessionTurnMutation: async mutation => {
                 expect(await applySessionTurnMutation({ actorUserId: owner.id, authentication, mutation })).toMatchObject({ ok: true });
             } } });
-        const issue = classifyPrimarySessionRuntimeIssue({ cause: 'session_error',
+        const issue = classifyPrimarySessionRuntimeIssue({ cause: 'session_error', startupPhase: 'client_start',
             error: { code: 'native_agent_privileged_effect_authority_unavailable' }, occurredAt: Date.now() - 1000 });
         await lifecycle.failTurn({ issue, allocateWhenIdle: true });
         const failed = await db.session.findUniqueOrThrow({ where: { id: session.id } });
@@ -73,7 +73,8 @@ describe('owner open-attestation metadata tuple (SQLite)', () => {
         // retained failure, attestation admission, turn persistence and notice stay real.
         expect(await recordTrackedRunnerAgentSessionOpenAttestation({ tracked, runner, retainedAgent: binding,
             phase: 'commit', request, providerSessionId: request.providerSessionId, updateMarker: async () => true })).not.toBeNull();
-        expect(await awaitTrackedRunnerAgentSessionOpen({ sessionId: session.id, getTrackedSessions: () => [tracked] }))
+        expect(await awaitTrackedRunnerAgentSessionOpen({ sessionId: session.id, getTrackedSessions: () => [tracked],
+            subscribeChanges: () => () => {} }))
             .toMatchObject({ status: 'opened' });
         await lifecycle.confirmSessionOpened();
         expect(await presence.closePublisher({ socket })).toMatchObject({ status: 'closed' });
@@ -91,7 +92,7 @@ describe('owner open-attestation metadata tuple (SQLite)', () => {
         const session = await db.session.create({ data: { accountId: owner.id, tag: randomUUID(), encryptionMode: 'plain', metadata: '{}' } });
         const authentication = createPresentUserSessionAccessAuthentication();
         const openedAt = Date.now();
-        const issue = classifyPrimarySessionRuntimeIssue({ cause: 'session_error', occurredAt: openedAt + (scenario === 'newer-startup' ? 1 : -1000),
+        const issue = classifyPrimarySessionRuntimeIssue({ cause: 'session_error', startupPhase: 'client_start', occurredAt: openedAt + (scenario === 'newer-startup' ? 1 : -1000),
             error: { code: scenario === 'newer-startup' ? 'native_agent_privileged_effect_authority_unavailable' : 'ordinary_runtime_error' } });
         const lifecycle = createSessionTurnLifecycle({ session: { sessionId: session.id, enqueueSessionTurnMutation: async mutation => {
             expect(await applySessionTurnMutation({ actorUserId: owner.id, authentication, mutation })).toMatchObject({ ok: true });
