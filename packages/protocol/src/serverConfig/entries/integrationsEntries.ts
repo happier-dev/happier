@@ -27,6 +27,24 @@ export const INTEGRATIONS_SERVER_CONFIG = defineServerConfigRegistry({
         description: 'Google Search Console confidential web OAuth client with clientId and clientSecret. The secret stays on Home.',
         docs: 'self-hosting/env#google-search-console-web-oauth-client',
     },
+    HAPPIER_COMPUTE_PROVIDERS: {
+        type: 'json', default: [], sensitivity: 'plain', apply: 'live', editable: 'home',
+        section: 'server', group: 'connectedServices',
+        description: 'Compute provider accounts this Home makes cloud computers with, in the order it tries them, with their state and limits.',
+        docs: 'self-hosting/env#cloud-computers',
+    },
+    HAPPIER_COMPUTE_PROVIDER_KEYS: {
+        type: 'json', sensitivity: 'secret', apply: 'live', editable: 'home',
+        section: 'server', group: 'connectedServices',
+        description: 'Key of each compute provider account, by the id of its entry in HAPPIER_COMPUTE_PROVIDERS. The keys stay on Home.',
+        docs: 'self-hosting/env#cloud-computers',
+    },
+    HAPPIER_COMPUTE_ACCESS: {
+        type: 'json', default: { who: 'everyone' }, sensitivity: 'plain', apply: 'live', editable: 'home',
+        section: 'server', group: 'connectedServices',
+        description: 'Who may start cloud computers on a Home without plans, with optional limits for each person. On a Home with plans, plans and their hours decide.',
+        docs: 'self-hosting/env#cloud-computers',
+    },
     HAPPIER_ICONIFY_API_URL: {
         type: 'string', sensitivity: 'plain', apply: 'live', editable: 'home',
         section: 'server', group: 'connectedServices',

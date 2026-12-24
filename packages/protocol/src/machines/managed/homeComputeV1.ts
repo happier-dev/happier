@@ -1,0 +1,45 @@
+import { lazyDefinition } from '../../lazyZodSchema.js';
+import * as z from '../../zodRuntimePolicy.js';
+import { HOSTED_COMPUTE_SIZES } from '../../plans/hostedComputeSizes.js';
+
+export type HomeComputeSizeV1 = keyof typeof HOSTED_COMPUTE_SIZES;
+export const HomeComputeSizeV1Schema = z.enum(Object.keys(HOSTED_COMPUTE_SIZES) as [HomeComputeSizeV1, ...HomeComputeSizeV1[]]);
+
+const count = () => z.int().check(z.positive());
+const amount = () => z.number().check(z.nonnegative());
+
+/**
+ * `draining` makes no new computers; the ones it has keep working and start again.
+ * `paused` also starts none of its stopped computers. Running ones finish in both.
+ */
+export const HomeComputeProviderStateV1Schema = z.enum(['active', 'draining', 'paused']);
+
+/** One provider account this Home makes computers with. Its key is never part of it. */
+export const HomeComputeProviderV1Schema = lazyDefinition(() => z.strictObject({
+  id: z.string().check(z.regex(/^[a-z0-9][a-z0-9-]{0,63}$/)),
+  provider: z.strictObject({ pluginId: z.string().check(z.minLength(1)), localId: z.string().check(z.minLength(1)) }),
+  state: HomeComputeProviderStateV1Schema,
+  /** Most computers that are on at the same time. */
+  machinesAtOnce: z.optional(count()),
+  /** Most this Home spends here in one UTC month. Needs a rate. */
+  monthlySpendUsd: z.optional(amount()),
+  /** What one standard hour (4 vCPU, 8 GB) costs this Home. Without it the cost is not tracked. */
+  standardHourUsd: z.optional(amount()),
+}).check(z.refine(entry => entry.monthlySpendUsd === undefined || entry.standardHourUsd !== undefined,
+  { message: 'A spending limit requires the rate of a standard hour.' })));
+export type HomeComputeProviderV1 = Readonly<z.infer<typeof HomeComputeProviderV1Schema>>;
+
+/** In start order. */
+export const HomeComputeProvidersV1Schema = lazyDefinition(() => z.array(HomeComputeProviderV1Schema).check(
+  z.refine(entries => new Set(entries.map(entry => entry.id)).size === entries.length, { message: 'Compute provider ids must be unique.' })));
+
+/** Entry id to its key: a token, or the provider's JSON credential. */
+export const HomeComputeProviderKeysV1Schema = lazyDefinition(() => z.record(z.string(), z.string().check(z.minLength(1))));
+
+/** For a Home without plans. With plans, the plan and its hours decide. */
+export const HomeComputeAccessV1Schema = lazyDefinition(() => z.strictObject({
+  who: z.enum(['everyone', 'nobody']),
+  machinesAtOncePerPerson: z.optional(count()),
+  standardHoursPerPersonPerMonth: z.optional(count()),
+}));
+export type HomeComputeAccessV1 = Readonly<z.infer<typeof HomeComputeAccessV1Schema>>;
