@@ -1,31 +1,18 @@
 import { describe, expect, it } from 'vitest';
 
-import { describeDirectDeliveryVisibility, presentDirectDeliveryDisclosure } from './directDeliveryDisclosure';
+import { presentDirectDeliveryDisclosure } from './directDeliveryDisclosure';
 
-const translate = (key: string) => key;
-const describe_ = (target: Parameters<typeof presentDirectDeliveryDisclosure>[0]) => {
-    const disclosure = presentDirectDeliveryDisclosure(target);
-    return describeDirectDeliveryVisibility(disclosure.visibility, translate, disclosure.placement).split('\n\n');
-};
-const k = 'teams.credentials.directUse';
-
-describe('Direct delivery says where agents run on the target now (MI-2)', () => {
-    it('separate users observed effective: their own user, and what was shared before may still be visible', () => {
-        expect(describe_({ platform: 'linux', isolationPolicy: { enabled: true, memberProvisioning: 'linuxUsersV1' },
-            isolation: { kind: 'effective', platform: 'linux', agentUser: 'happier-agent' } }))
-            .toEqual([`${k}.ownerVisibility`, `${k}.separatePlacement`, `${k}.sharedBeforeSeparation`]);
+describe('who can read a sign-in delivered to the selected computer', () => {
+    it('only its owner, once separate users are observed effective', () => {
+        expect(presentDirectDeliveryDisclosure({ platform: 'linux', isolationPolicy: { enabled: true, memberProvisioning: 'linuxUsersV1' },
+            isolation: { kind: 'effective', platform: 'linux', agentUser: 'happier-agent' } })).toBe('owner');
     });
 
-    it('a shared agent user: their agents run as you, with no separate-users warning', () => {
-        expect(describe_({ platform: 'linux', isolationPolicy: { enabled: true },
-            isolation: { kind: 'effective', platform: 'linux', agentUser: 'happier-agent' } }))
-            .toEqual([`${k}.ownerVisibility`, `${k}.sharedPlacement`]);
-    });
-
-    it('separate users asked for but not observed effective, or no target: both warnings stay', () => {
-        const both = [`${k}.ownerVisibility`, `${k}.sharedUserVisibility`];
-        expect(describe_({ platform: 'linux', isolationPolicy: { enabled: true, memberProvisioning: 'linuxUsersV1' },
-            isolation: { kind: 'applying', phase: 'account' } })).toEqual(both);
-        expect(describe_(null)).toEqual(both);
+    it('also the others who use it: one shared agent user, separate users not effective yet, or no known target', () => {
+        expect(presentDirectDeliveryDisclosure({ platform: 'linux', isolationPolicy: { enabled: true },
+            isolation: { kind: 'effective', platform: 'linux', agentUser: 'happier-agent' } })).toBe('owner_and_others');
+        expect(presentDirectDeliveryDisclosure({ platform: 'linux', isolationPolicy: { enabled: true, memberProvisioning: 'linuxUsersV1' },
+            isolation: { kind: 'applying', phase: 'account' } })).toBe('owner_and_others');
+        expect(presentDirectDeliveryDisclosure(null)).toBe('owner_and_others');
     });
 });

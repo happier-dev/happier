@@ -633,7 +633,7 @@ describe('buildCommandPaletteCommands', () => {
       replace: () => 0,
       readModelFavorites: () => [
         { key: 'opus', label: 'Opus 5.5', reasoningEffort: 'high', sourceLabel: null, current: true, apply: applyOpus },
-        { key: 'sonnet', label: 'Sonnet 5.5', reasoningEffort: 'medium', sourceLabel: 'OpenRouter — Work', current: false, requiresRestart: true, apply: applySonnet, invokeAction: invokeSonnet },
+        { key: 'sonnet', label: 'Sonnet 5.5', reasoningEffort: 'medium', sourceLabel: 'OpenRouter — Work', current: false, requiresRestart: true, consequence: 'Makes the session visible to the Team.', apply: applySonnet, invokeAction: invokeSonnet },
       ],
     });
     try {
@@ -650,11 +650,13 @@ describe('buildCommandPaletteCommands', () => {
       });
       const favorites = commands.filter((command) => command.id.startsWith('session.model.favorite:'));
       // Typed-search results only (lab: favourites by name), each governed by the model Action agents use.
-      expect(favorites.map(({ title, subtitle, actionSpecId, emptyQuerySuggested }) => ({ title, subtitle, actionSpecId, emptyQuerySuggested })))
+      expect(favorites.map(({ title, subtitle, subtitleLines, actionSpecId, emptyQuerySuggested }) => ({ title, subtitle, subtitleLines, actionSpecId, emptyQuerySuggested })))
         .toEqual([
-          { title: 'Use favorite model Opus 5.5', subtitle: 'High · current', actionSpecId: 'session.model.set', emptyQuerySuggested: undefined },
-          { title: 'Use favorite model Sonnet 5.5', subtitle: 'Medium · via OpenRouter — Work · Restart required', actionSpecId: 'session.model.set', emptyQuerySuggested: undefined },
+          { title: 'Use favorite model Opus 5.5', subtitle: 'High · current', subtitleLines: undefined, actionSpecId: 'session.model.set', emptyQuerySuggested: undefined },
+          { title: 'Use favorite model Sonnet 5.5', subtitle: 'Medium · via OpenRouter — Work · Restart required · Makes the session visible to the Team.', subtitleLines: 0, actionSpecId: 'session.model.set', emptyQuerySuggested: undefined },
         ]);
+      // What the choice means is shown whole: choosing here asks nothing.
+      expect(buildCommandPaletteSelectionListSections(favorites)[0]).toMatchObject({ options: [{}, { subtitleLines: 0 }] });
       await favorites[1]?.action();
       expect(applySonnet).toHaveBeenCalledTimes(1);
       expect(applyOpus).not.toHaveBeenCalled();
@@ -664,7 +666,7 @@ describe('buildCommandPaletteCommands', () => {
         await expect(executeCommandPaletteAction({ actionId: 'ui.command_palette.list', input: {}, context }))
           .resolves.toMatchObject({ ok: true, result: { commands: expect.arrayContaining([
             expect.objectContaining({ id: 'session.model.favorite:sonnet', title: 'Use favorite model Sonnet 5.5',
-              subtitle: 'Medium · via OpenRouter — Work · Restart required' }),
+              subtitle: 'Medium · via OpenRouter — Work · Restart required · Makes the session visible to the Team.' }),
           ]) } });
         await expect(executeCommandPaletteAction({
           actionId: 'ui.command_palette.invoke', input: { commandId: 'session.model.favorite:sonnet' }, context,

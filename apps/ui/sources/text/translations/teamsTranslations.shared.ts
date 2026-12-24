@@ -1306,12 +1306,11 @@ export const english = {
                 disabled: 'Disabled',
             },
             usePolicy: {
-                title: 'Share this session with the Team?',
                 label: 'Where members can use it',
                 personalAllowed: 'Any permitted session',
                 teamContextRequired: 'Sessions whose Team is this one',
                 teamVisibilityRequired: 'Sessions this Team can see',
-                visibilityNote: 'Choosing this credential can share a private session with the Team after the person confirms.',
+                visibilityNote: 'Using this account makes the session visible to the Team.',
             },
             selection: {
                 activeTransitionUnsupported: 'This session started running before the change was saved, so the model did not change. Try again.',
@@ -1390,13 +1389,8 @@ export const english = {
                 confirm: 'Allow vendor delivery',
             },
             directUse: {
-                title: 'Use this shared credential directly?',
-                body: 'Happier may provide credential material to local tools used by this Session. Continue only if you trust those tools with this credential.',
-                ownerVisibility: 'The Machine owner can inspect keys and selected credentials delivered here, even after members have separate users.',
-                sharedUserVisibility: 'On a shared Machine, members and the owner’s isolated Agent can read Direct-delivered keys while they share an Agent user. Enabled or pending setup does not prove member separation.',
-                separatePlacement: 'Their agents run as their own user on this Machine.',
-                sharedPlacement: 'Their agents run as you on this Machine.',
-                sharedBeforeSeparation: 'Anything shared before separate users were turned on may still be visible to them.',
+                ownerVisibility: 'The sign-in goes to the computer, where its owner can read it.',
+                sharedUserVisibility: 'The sign-in goes to the computer, where its owner can read it and others who use it may too.',
             },
             delete: {
                 action: 'Delete shared credential',

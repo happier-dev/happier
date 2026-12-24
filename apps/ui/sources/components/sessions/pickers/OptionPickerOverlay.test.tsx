@@ -128,7 +128,7 @@ describe('OptionPickerOverlay', () => {
     expect(screen.findByTestId('model-picker-overlay-option-selected-indicator:model-0')).toBeNull();
   });
 
-  it('shows the complete Direct disclosure in an unselected model card before repeat delivery', async () => {
+  it('shows in full what choosing a Team model means on its own unselected card', async () => {
     const { TeamCredentialResourceCatalogEntryV1Schema } = await import('@happier-dev/protocol/teams');
     const { teamCredentialDisplayNameFixture } = await import('@/dev/testkit/fixtures/teamFixtures');
     const { buildSessionModelPickerSections } = await import('../modelPicker/buildSessionModelPickerSections');
@@ -138,8 +138,8 @@ describe('OptionPickerOverlay', () => {
       id: 'resource-1', teamId: 'team-1', sourceOwnerDisplayName: 'Team member',
       displayName: teamCredentialDisplayNameFixture('Team model'), resourceRevision: 7,
       readiness: { kind: 'available' }, recoveryAction: null,
-      mayBroker: false, mayReceiveDirect: true, directMaterialState: 'current', directDeliveryRecorded: true,
-      sessionUsePolicy: 'personal_allowed', connectedServiceSelections: [],
+      mayBroker: false, mayReceiveDirect: true, directMaterialState: 'current',
+      sessionUsePolicy: 'team_visibility_required', connectedServiceSelections: [],
       sourcePresentation: { kind: 'provider', provider: {
         identity: { pluginId: 'provider.anthropic', localId: 'anthropic' }, definitionRevision: 1,
       } },
@@ -165,7 +165,7 @@ describe('OptionPickerOverlay', () => {
     />);
     const row = screen.findByTestId('model-picker-overlay-option:direct-model');
     expect(row).not.toBeNull();
-    expect(option.description).toContain('teams.credentials.directUse.ownerVisibility');
+    expect(option.description).toContain('teams.credentials.usePolicy.visibilityNote');
     expect(option.description).toContain('teams.credentials.directUse.sharedUserVisibility');
     const paintedDescriptions = row!.findAll(node => node.props.children === option.description);
     expect(paintedDescriptions.length).toBeGreaterThan(0);

@@ -5,7 +5,7 @@ import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { SectionContentRow } from '@/components/ui/lists/SectionContentRow';
 import { SectionButtonRow } from '@/components/ui/lists/SectionButtonRow';
 import { Text } from '@/components/ui/text/Text';
-import { describeDirectDeliveryVisibility, readDirectDeliveryVisibility } from '@/components/sessions/teamCredentials/directDeliveryDisclosure';
+import { describeDirectDeliveryVisibility } from '@/components/sessions/teamCredentials/directDeliveryDisclosure';
 import { t } from '@/text';
 import type { DaemonNpmRegistryProfileMutationResponseV1 } from '@happier-dev/protocol/rpc/npmRegistryProfiles';
 
@@ -64,7 +64,7 @@ export function RegistryCredentialEditor(props: Readonly<{
     const cancel = () => { cancelBrowser(); setSecret(''); props.onCancel(); };
     return <SectionContentRow>
         <Text variant="body" style={{ color: theme.colors.text.secondary }} testID="npm-registry:material-visibility">
-            {describeDirectDeliveryVisibility(readDirectDeliveryVisibility())}
+            {describeDirectDeliveryVisibility()}
         </Text>
         {browserLogin ? <>
             <Text variant="body">{t('connectedServicesSettings.deviceWaitingFor', { service: 'npm' })}</Text>

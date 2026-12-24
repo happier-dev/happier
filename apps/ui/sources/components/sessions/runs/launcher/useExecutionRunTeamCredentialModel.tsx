@@ -4,10 +4,9 @@ import * as React from 'react';
 
 import { SessionModelPicker, type SessionModelPickerProps } from '@/components/sessions/modelPicker/SessionModelPicker';
 import { resourceHasAvailableTeamCredentialProviderModel } from '@/components/sessions/teamCredentials/teamCredentialProviderModelCurrentness';
-import { useTeamCredentialSelectionCoordinator } from '@/components/sessions/teamCredentials/useTeamCredentialSelectionCoordinator';
+import { admitTeamCredentialSelection } from '@/components/sessions/teamCredentials/teamCredentialSelection';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { useHomeTeamCredentialModelCatalog } from '@/hooks/teams/useHomeTeamCredentialModelCatalog';
-import { Modal } from '@/modal';
 import { t } from '@/text';
 
 import type { ExecutionRunLauncherBackendChoice } from './resolveExecutionRunLauncherBackendChoices';
@@ -25,8 +24,8 @@ export type ExecutionRunTeamCredentialModel = Readonly<{
 
 /**
  * A Team credential model for a start: the Home's catalog of Team-provided models for the chosen
- * Agent, the consent a team-visible binding needs, and the currentness checks before and after the
- * person confirms. The action input is the one store of the choice (`teamCredentialModel`,
+ * Agent, the consent a team-visible binding needs (it follows from the choice; the picker says what the
+ * choice means), and the currentness check. The action input is the one store of the choice (`teamCredentialModel`,
  * `teamCredentialSessionBindingConsent`, `modelId`); this hook only reads and writes it.
  */
 export function useExecutionRunTeamCredentialModel(params: Readonly<{
@@ -61,7 +60,6 @@ export function useExecutionRunTeamCredentialModel(params: Readonly<{
     });
     const catalogRef = React.useRef(catalog);
     catalogRef.current = catalog;
-    const coordinate = useTeamCredentialSelectionCoordinator(serverId);
 
     const available = React.useMemo(() => {
         if (!selected) return true;
@@ -86,7 +84,7 @@ export function useExecutionRunTeamCredentialModel(params: Readonly<{
         });
     }, [params.hasBackendChoices, selected, selectedAgentTargetKey, setActionInput]);
 
-    const onSelectTeamCredentialModel = React.useCallback(async (selection: TeamCredentialProviderModelSelectionV1) => {
+    const onSelectTeamCredentialModel = React.useCallback((selection: TeamCredentialProviderModelSelectionV1) => {
         const resourceKey = `${selection.teamId}:${selection.resourceId}`;
         // The catalog owns picker eligibility separately from launch freshness.
         // An advisory reread must not discard an already offered model choice.
@@ -96,46 +94,33 @@ export function useExecutionRunTeamCredentialModel(params: Readonly<{
                 && resource.id === selection.resourceId
                 && resourceHasAvailableTeamCredentialProviderModel(resource, selection)
             ));
-        const selectedResource = catalog.resources.find((resource) => (
-            resource.teamId === selection.teamId
-            && resource.id === selection.resourceId
-            && resource.resourceRevision === selection.expectedResourceRevision
-        ));
-        if (!selectedResource
-            || !(catalog.resourceStatusByKey.get(resourceKey)?.kind === 'current')
-            || !resourceHasAvailableTeamCredentialProviderModel(selectedResource, selection)) return;
-        const outcome = await coordinate({
-            resource: selectedResource,
+        const admitted = admitTeamCredentialSelection({
+            resource: catalog.resources.find((resource) => (
+                resource.teamId === selection.teamId
+                && resource.id === selection.resourceId
+                && resource.resourceRevision === selection.expectedResourceRevision
+            )),
             deliveryMode: selection.deliveryMode,
             selection,
             isCurrent: isStillOffered,
         });
-        if (outcome.kind !== 'continue') return;
-        const teamVisible = outcome.consequence.visibilityRequirement === 'team_visibility_required';
-        if (teamVisible) {
-            const confirmed = await Modal.confirm(
-                t('teams.credentials.usePolicy.label'),
-                t('teams.credentials.usePolicy.visibilityNote'),
-                { confirmText: t('common.continue'), cancelText: t('common.cancel') },
-            );
-            if (!confirmed) return;
-        }
-        if (!isStillOffered()) return;
+        if (!admitted) return;
+        const teamVisible = admitted.consequence.visibilityRequirement === 'team_visibility_required';
         onSelectionChange?.();
         setActionInput((previous) => {
             const { sessionConfigOptionOverrides: _previousModelOptions, ...kept } = previous;
             const next: Record<string, unknown> = {
                 ...kept,
-                teamCredentialModel: outcome.selection,
-                modelId: outcome.selection.modelId,
+                teamCredentialModel: selection,
+                modelId: selection.modelId,
                 ...(teamVisible && sessionId
                     ? {
                         teamCredentialSessionBindingConsent: {
                             v: 1,
                             sessionId,
-                            teamId: outcome.selection.teamId,
-                            resourceId: outcome.selection.resourceId,
-                            expectedResourceRevision: outcome.selection.expectedResourceRevision,
+                            teamId: selection.teamId,
+                            resourceId: selection.resourceId,
+                            expectedResourceRevision: selection.expectedResourceRevision,
                         },
                     }
                     : {}),
@@ -144,7 +129,7 @@ export function useExecutionRunTeamCredentialModel(params: Readonly<{
             delete next.modelSelection;
             return next;
         });
-    }, [catalog.resourceStatusByKey, catalog.resources, coordinate, onSelectionChange, sessionId, setActionInput]);
+    }, [catalog.resources, onSelectionChange, sessionId, setActionInput]);
 
     const onSelectNonTeamModel = React.useCallback((selection: unknown) => {
         if (selection !== null) return;

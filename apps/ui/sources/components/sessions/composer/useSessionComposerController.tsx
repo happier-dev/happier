@@ -141,7 +141,7 @@ import { useEventCallback } from "@/hooks/ui/useEventCallback";
 import { Modal } from "@/modal";
 import { useSessionModelUnarm } from "@/providers/session/useSessionModelUnarm";
 import { resolveActionExecutionErrorMessage, resolveActionExecutionFailureMessage } from "@/sync/ops/actions/resolveActionExecutionFailureMessage";
-import { useTeamCredentialSelectionCoordinator } from "@/components/sessions/teamCredentials/useTeamCredentialSelectionCoordinator";
+import { admitTeamCredentialSelection } from "@/components/sessions/teamCredentials/teamCredentialSelection";
 import { resourceHasAvailableTeamCredentialProviderModel } from "@/components/sessions/teamCredentials/teamCredentialProviderModelCurrentness";
 import { useScmSessionAutoRefresh } from "@/scm/refresh/useScmSessionAutoRefresh";
 import { storage, useStorage, useLocalSetting, useMachine, useServerScopedMachine, useSetting, useSocketStatus, useWorkspaceReviewCommentsDrafts } from "@/sync/domains/state/storage";
@@ -1014,7 +1014,6 @@ export function useSessionComposerController({
             : providerDeclarationContext(machineId, declarationProjection),
         [declarationProjection, embedded, machineId, providerAgentTargetKey, teamCredentialCatalog.declarationContext, teamCredentialResourcesEnabled],
     );
-    const coordinateTeamCredentialSelection = useTeamCredentialSelectionCoordinator(sessionRouteServerId);
     const teamCredentialSelectionCatalogRef = React.useRef(teamCredentialCatalog);
     teamCredentialSelectionCatalogRef.current = teamCredentialCatalog;
     const teamCredentialConnectedServiceResources = React.useMemo(() => (
@@ -4449,8 +4448,8 @@ export function useSessionComposerController({
             Modal.alert(t('common.error'), t('settingsProviders.models.connectionUnavailable'));
             return false;
         }
-        const selectionOutcome = selectedResource
-            ? await coordinateTeamCredentialSelection({
+        const admitted = selectedResource
+            ? admitTeamCredentialSelection({
                 resource: selectedResource,
                 deliveryMode: teamCredentialModel.deliveryMode,
                 selection: teamCredentialModel,
@@ -4461,28 +4460,13 @@ export function useSessionComposerController({
                         && resourceHasAvailableTeamCredentialProviderModel(resource, teamCredentialModel)
                     ))),
             })
-            : { kind: 'continue' as const, selection: teamCredentialModel };
-        if (selectionOutcome.kind !== 'continue') return false;
-        if (selectedResource?.sessionUsePolicy === 'team_visibility_required') {
-            const confirmed = await Modal.confirm(
-                t('teams.credentials.usePolicy.label'),
-                t('teams.credentials.usePolicy.visibilityNote'),
-                { confirmText: t('common.continue'), cancelText: t('common.cancel') },
-            );
-            if (!confirmed) return false;
-        }
-        const stillCurrent = !teamCredentialResourcesEnabled || ((teamCredentialSelectionCatalogRef.current.resourceStatusByKey.get(resourceKey)?.kind === 'current')
-            && teamCredentialSelectionCatalogRef.current.resources.some((resource) => (
-                resource.id === teamCredentialModel.resourceId
-                && resource.teamId === teamCredentialModel.teamId
-                && resourceHasAvailableTeamCredentialProviderModel(resource, teamCredentialModel)
-            )));
-        if (!stillCurrent) return false;
+            : undefined;
+        if (admitted === null) return false;
         try {
             const result = await actionExecutor.execute('session.model.set', buildExistingSessionModelActionInput({
                 sessionId,
-                teamCredentialModel: selectionOutcome.selection,
-                ...(selectedResource?.sessionUsePolicy === 'team_visibility_required'
+                teamCredentialModel,
+                ...(admitted?.consequence.visibilityRequirement === 'team_visibility_required'
                     ? { teamVisibilityGrantConsent: { teamId: teamCredentialModel.teamId } }
                     : {}),
             }), {
@@ -4505,7 +4489,7 @@ export function useSessionComposerController({
                 // somebody's running session or being reported as a failure.
                 setModelTransitionActionRequired({
                     status: 'restart_required',
-                    requestedSelection: selectionOutcome.selection,
+                    requestedSelection: teamCredentialModel,
                     intentBaselineUpdatedAt,
                 });
                 return true;
@@ -4524,7 +4508,7 @@ export function useSessionComposerController({
             Modal.alert(t('common.error'), t('settingsProviders.models.connectionUnavailable'));
         }
         return false;
-    }, [actionExecutor, canSelectModel, coordinateTeamCredentialSelection, durableModelSelectionIntentUpdatedAt, sessionId, sessionRouteServerId, teamCredentialCatalog, teamCredentialResourcesEnabled]);
+    }, [actionExecutor, canSelectModel, durableModelSelectionIntentUpdatedAt, sessionId, sessionRouteServerId, teamCredentialCatalog, teamCredentialResourcesEnabled]);
 
     // Function to update a native model mode (only for agents that expose model selection in the UI).
     const updateModelMode = React.useCallback((mode: ModelMode) => {
@@ -5282,9 +5266,9 @@ export function useSessionComposerController({
             const selection = row?.value ?? null;
             const sourceLabel = row?.source?.label ?? t('teams.credentials.title');
             if (isTeamCredentialProviderModelPickerValue(selection) && row?.availability === 'available') {
-                return { sourceLabel, selection, reason: undefined };
+                return { sourceLabel, selection, reason: undefined, consequence: row.consequence };
             }
-            return { sourceLabel, selection: null, reason: row?.unavailableReason ?? retainedTeamModelUnavailableReason(ref, input) };
+            return { sourceLabel, selection: null, consequence: undefined, reason: row?.unavailableReason ?? retainedTeamModelUnavailableReason(ref, input) };
         };
     };
 
@@ -5333,6 +5317,7 @@ export function useSessionComposerController({
                     current,
                     requiresRestart: session.active === true && !current && Boolean(choice.selection),
                     unavailableReason: choice.reason,
+                    ...(choice.consequence && !current ? { consequence: choice.consequence } : {}),
                     apply: async () => {
                         const live = readLive();
                         if (!live?.selection) {
@@ -5342,6 +5327,11 @@ export function useSessionComposerController({
                         if (live.alreadyActive) {
                             Modal.alert(entry.label, t('commandPalette.commands.favoriteModelCurrent'));
                             return true;
+                        }
+                        // The row said something else when Search opened.
+                        if (live.consequence !== choice.consequence) {
+                            Modal.alert(t('common.error'), t('teams.credentials.edit.conflict'));
+                            return false;
                         }
                         return live.apply(live.selection);
                     },

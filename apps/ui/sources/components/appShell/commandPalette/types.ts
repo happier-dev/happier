@@ -22,6 +22,8 @@ export interface Command {
     emptyQuerySuggested?: boolean;
     title: string;
     subtitle?: string;
+    /** Lines the subtitle may take; 0 shows all of it. */
+    subtitleLines?: number;
     searchText?: string;
     icon?: IconName;
     /**

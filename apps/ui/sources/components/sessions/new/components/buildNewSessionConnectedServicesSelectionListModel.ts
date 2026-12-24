@@ -23,7 +23,8 @@ import { recoveryShortLabel, resourceShortUnavailableLabel } from '@/components/
 import { presentConnectedAccountSignedOut } from '@/components/settings/connectedServices/account/connectedAccountCredentialStatusLabel';
 import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import { foldUnavailableRows } from '@/components/sessions/pickers/foldUnavailableRows';
-import { describeDirectDeliveryVisibility, readDirectDeliveryVisibility, type DirectDeliveryDisclosure, type DirectDeliveryDisclosureTranslationKey } from '@/components/sessions/teamCredentials/directDeliveryDisclosure';
+import type { DirectDeliveryDisclosure } from '@/components/sessions/teamCredentials/directDeliveryDisclosure';
+import { describeTeamCredentialSelectionConsequence, projectTeamCredentialSelectionConsequence, type TeamCredentialSelectionConsequenceTranslationKey } from '@/components/sessions/teamCredentials/teamCredentialSelection';
 import type { TranslationParams } from '@/text';
 import { derivePoolUsage, projectPoolUsage, type PoolMemberUsageInput, type PoolQuotaSnapshot, type PoolUsage, type PoolUsageFreshness } from '@/components/settings/connectedServices/pools/derivePoolUsage';
 import { ACCOUNT_BLOCK_GAUGE_LABEL_FORMATTER } from '@/components/settings/connectedServices/account/accountBlockFormatters';
@@ -51,7 +52,7 @@ export type ConnectedServicesSelectionIconVariant = 'default' | 'warning';
 export type ConnectedServicesSelectionRowKind = 'native' | 'group' | 'account' | 'team';
 
 export type ConnectedServicesSelectionListTranslationKey =
-    | DirectDeliveryDisclosureTranslationKey
+    | TeamCredentialSelectionConsequenceTranslationKey
     | 'connectedServices.authModal.nativeAuthTitle'
     | 'connectedServices.authModal.nativeAuthSubtitle'
     | 'connectedServices.authModal.requesterAccountTitle'
@@ -400,21 +401,24 @@ export function buildNewSessionConnectedServicesSelectionListModel(
                 }) : {};
                 const teamName = params.teamNameById?.[resource.teamId]?.trim();
                 if (!selectable) markUnavailable(optionId, resourceShortUnavailableLabel(readiness, resourceStatus));
+                // What choosing this row means, said here because nothing asks again afterwards.
+                const consequence = selectable ? describeTeamCredentialSelectionConsequence(
+                    projectTeamCredentialSelectionConsequence(resource, selection.deliveryMode, params.directDelivery),
+                    params.translate,
+                ) : null;
                 // Unusable: a few words and the step this viewer can take; the row press opens that recovery.
                 const subtitle = [(selectable
                     ? joinHappierFacts(teamName, params.translate(selection.deliveryMode === 'brokered'
                         ? 'teams.credentials.delivery.brokered'
                         : 'teams.credentials.delivery.direct'))
                     : joinHappierFacts(teamName, resourceShortUnavailableLabel(readiness, resourceStatus),
-                        recovery === null ? null : recoveryShortLabel(recovery))), availability.subtitle,
-                selection.deliveryMode === 'direct'
-                    ? describeDirectDeliveryVisibility(params.directDelivery?.visibility ?? readDirectDeliveryVisibility(), params.translate, params.directDelivery?.placement) : null,
+                        recovery === null ? null : recoveryShortLabel(recovery))), availability.subtitle, consequence,
                 ].filter(Boolean).join('\n\n');
                 options.push({
                     id: optionId,
                     label: params.teamCredentialDisplayNames?.[resource.id] ?? params.translate('common.unavailable'),
                     subtitle,
-                    subtitleLines: selection.deliveryMode === 'direct' ? 0 : undefined,
+                    subtitleLines: consequence ? 0 : undefined,
                     accessibilityLabel: [params.teamCredentialDisplayNames?.[resource.id] ?? params.translate('common.unavailable'), subtitle].join(', '),
                     icon: params.renderRowIcon({ kind: 'team', variant: selectable && !availability.disabled ? 'default' : 'warning' }),
                     selected,
@@ -450,17 +454,13 @@ export function buildNewSessionConnectedServicesSelectionListModel(
             options.push({
                 id: optionId,
                 label: params.teamCredentialDisplayNames?.[binding.resourceId] ?? params.translate('common.unavailable'),
-                subtitle: [retainedReadiness
+                subtitle: retainedReadiness
                     ? joinHappierFacts(
                         retainedTeamName,
                         resourceShortUnavailableLabel(retainedReadiness, retainedStatus),
                         retainedRecovery === null ? null : recoveryShortLabel(retainedRecovery),
                     )
                     : params.translate('common.unavailable'),
-                    binding.deliveryMode === 'direct'
-                        ? describeDirectDeliveryVisibility(params.directDelivery?.visibility ?? readDirectDeliveryVisibility(), params.translate, params.directDelivery?.placement) : null,
-                ].filter(Boolean).join('\n\n'),
-                subtitleLines: binding.deliveryMode === 'direct' ? 0 : undefined,
                 icon: params.renderRowIcon({ kind: 'team', variant: 'warning' }),
                 selected: bindingsActive,
                 disabled: retainedResource === undefined

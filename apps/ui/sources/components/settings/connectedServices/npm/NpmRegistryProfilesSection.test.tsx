@@ -297,7 +297,6 @@ describe('NpmRegistryProfilesSection', () => {
         const screen = await renderScreen(<TestSection daemonOperationsAvailable />);
         await flush();
         await act(async () => { profileAction(screen.tree, 'registry_acme', 'login')?.onPress(); });
-        expect(screen.getTextContent()).toContain(t('teams.credentials.directUse.ownerVisibility'));
         expect(screen.getTextContent()).toContain(t('teams.credentials.directUse.sharedUserVisibility'));
         expect(mocks.mutate).not.toHaveBeenCalled();
     });

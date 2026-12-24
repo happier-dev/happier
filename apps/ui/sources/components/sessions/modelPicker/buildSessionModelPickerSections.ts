@@ -98,6 +98,8 @@ export type SessionModelPickerOption = OptionPickerOption<SessionModelPickerOpti
     /** Recovery can be clickable while the model remains unavailable for selection. */
     availability?: 'available' | 'unavailable';
     unavailableReason?: string | null;
+    /** What choosing a Team's shared account means, also part of `description`; for lists that word their own rows. */
+    consequence?: string;
 }>;
 export type SessionModelPickerSection = Omit<OptionPickerSection<SessionModelPickerOptionValue>, 'options'> & Readonly<{
     options: ReadonlyArray<SessionModelPickerOption>;

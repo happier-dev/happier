@@ -20853,12 +20853,11 @@ const german: TeamsTranslationRoot = {
                 disabled: 'Deaktiviert',
             },
             usePolicy: {
-                title: 'Diese Session mit dem Team teilen?',
                 label: 'Wo Mitglieder sie nutzen d\u00fcrfen',
                 personalAllowed: 'Jede erlaubte Session',
                 teamContextRequired: 'Sessions, deren Team dieses ist',
                 teamVisibilityRequired: 'Sessions, die dieses Team sehen kann',
-                visibilityNote: 'Diese Zugangsdaten zu w\u00e4hlen kann eine private Session mit dem Team teilen, nachdem die Person zugestimmt hat.',
+                visibilityNote: 'Mit diesem Konto kann das Team die Session sehen.',
             },
             selection: {
                 activeTransitionUnsupported: 'Diese Session lief bereits, bevor die Änderung gespeichert wurde, daher wurde das Modell nicht geändert. Versuche es erneut.',
@@ -20937,13 +20936,8 @@ const german: TeamsTranslationRoot = {
                 confirm: "Übermittlung an den Anbieter erlauben",
             },
             directUse: {
-                ownerVisibility: "Der Eigentümer des Rechners kann hier übermittelte Schlüssel und ausgewählte Zugangsdaten einsehen, auch wenn Mitglieder später getrennte Benutzer haben.",
-                sharedUserVisibility: "Auf einem geteilten Rechner können Mitglieder und der isolierte Agent des Eigentümers direkt übermittelte Schlüssel lesen, solange sie denselben Agent-Benutzer verwenden. Eine aktivierte oder ausstehende Einrichtung belegt keine Trennung der Mitglieder.",
-                separatePlacement: 'Ihre Agents laufen auf diesem Rechner als eigener Benutzer.',
-                sharedPlacement: 'Ihre Agents laufen auf diesem Rechner als du.',
-                sharedBeforeSeparation: 'Was vor dem Einschalten getrennter Benutzer geteilt wurde, kann für sie weiterhin sichtbar sein.',
-                title: 'Diese geteilten Zugangsdaten direkt verwenden?',
-                body: 'Happier kann Zugangsmaterial an lokale Werkzeuge dieser Session weitergeben. Fahre nur fort, wenn du diesen Werkzeugen mit den Zugangsdaten vertraust.',
+                ownerVisibility: 'Die Anmeldung geht an den Computer, wo sein Eigentümer sie lesen kann.',
+                sharedUserVisibility: 'Die Anmeldung geht an den Computer, wo sein Eigentümer sie lesen kann und andere, die ihn nutzen, möglicherweise auch.',
             },
             delete: {
                 action: 'Geteilte Zugangsdaten l\u00f6schen',

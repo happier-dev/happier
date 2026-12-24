@@ -51,7 +51,7 @@ import { useProjectedConnectedServicesRegistry } from '@/components/appShell/plu
 import { NewSessionConnectedServicesSelectionContent } from '@/components/sessions/new/components/NewSessionConnectedServicesSelectionContent';
 import { resolveUnavailableNativeSignInServiceIds } from '@/components/sessions/connectedServices/unavailableNativeSignInServiceIds';
 import type { SessionRouteSources } from '@/components/sessions/new/components/useSessionRouteSourceSections';
-import { useTeamCredentialSelectionCoordinator } from '@/components/sessions/teamCredentials/useTeamCredentialSelectionCoordinator';
+import { admitTeamCredentialSelection } from '@/components/sessions/teamCredentials/teamCredentialSelection';
 import { buildConnectedServicesBindingsPayload } from '@/components/sessions/new/modules/connectedServicesNewSessionBindings';
 import { buildNewSessionTempDataFromSessionConfiguration } from '@/components/sessions/authoring/draft/sessionConfigurationSeed';
 import type { ExistingSessionAuthoringSnapshotSession } from '@/components/sessions/authoring/draft/sessionAuthoringDraftAdapters';
@@ -162,8 +162,6 @@ const SWITCH_OPTIONS_FIELD = { path: 'routing', optionsSourceId: SESSION_CONNECT
 type SetBindingForServiceOptions = Readonly<{
     routing?: SwitchRouting;
     rematerializeServiceId?: ConnectedAccountServiceKey;
-    /** The user already confirmed this exact Retry/Revert action. */
-    skipConfirm?: boolean;
     /**
      * Re-apply even when the target equals the current optimistic binding — used
      * by the partial hot-apply Revert: the optimistic binding was already reset
@@ -598,7 +596,6 @@ export function useSessionConnectedServicesAuthSwitch(params: Readonly<{
         : params.serverId ? binding?.scope ?? null : undefined, selectConnectedMetadataLabels);
     const router = useRouter();
     const connectedServicesRegistry = useProjectedConnectedServicesRegistry();
-    const coordinateTeamCredentialSelection = useTeamCredentialSelectionCoordinator(params.serverId);
     const teamCredentialContextRef = React.useRef({
         serverId: params.serverId ?? null,
         resources: params.teamCredentialResources ?? [],
@@ -748,6 +745,8 @@ export function useSessionConnectedServicesAuthSwitch(params: Readonly<{
         const forceReapply = options?.forceReapply ?? false;
         if (!machineId) return;
         if (!forceReapply && !rematerializeServiceId && areServiceBindingsEqual(optimisticBindingsByServiceId[serviceId], binding)) return;
+        // What the picker said when the person chose; the computer's answer below may take a while.
+        const chosenFrom = teamCredentialContextRef.current;
         void (async () => {
             const readRouting = async (selection: ConnectedServicesServiceBinding) => {
                 try {
@@ -762,32 +761,34 @@ export function useSessionConnectedServicesAuthSwitch(params: Readonly<{
                     return null;
                 }
             };
-            let routing = options?.routing ?? await readRouting(binding);
+            const routing = options?.routing ?? await readRouting(binding);
             if (routing === null) return;
             if (!routing) {
                 Modal.alert(t('common.error'), t('common.unavailable'));
                 return;
             }
-            if (!options?.skipConfirm && binding.source === 'team_resource') {
+            if (binding.source === 'team_resource') {
                 const requestedTeamBinding = binding;
-                const startedServerId = teamCredentialContextRef.current.serverId;
-                const selectedResource = teamCredentialContextRef.current.resources.find((resource) => (
+                const selectedResource = chosenFrom.resources.find((resource) => (
                     resource.id === requestedTeamBinding.resourceId
                     && resource.connectedServiceSelections.some((selection) => (
                         selection.resourceId === requestedTeamBinding.resourceId
                         && teamResourceConnectedServiceSelectionKey(selection) === teamResourceConnectedServiceSelectionKey(requestedTeamBinding)
                     ))
                 ));
-                if (!selectedResource) return;
-                const outcome = await coordinateTeamCredentialSelection({
+                const teamVisibilityGrantConsent = routing.teamVisibilityGrantConsent;
+                const admitted = admitTeamCredentialSelection({
                     resource: selectedResource,
                     deliveryMode: requestedTeamBinding.deliveryMode,
                     selection: requestedTeamBinding,
-                    isCurrent: () => teamCredentialContextRef.current.serverId === startedServerId
+                    isCurrent: () => teamCredentialContextRef.current.serverId === chosenFrom.serverId
                         && (teamCredentialContextRef.current.resourceStatusByKey === undefined
-                            || (teamCredentialContextRef.current.resourceStatusByKey.get(`${selectedResource.teamId}:${requestedTeamBinding.resourceId}`)?.kind === 'current'))
+                            || (teamCredentialContextRef.current.resourceStatusByKey.get(`${selectedResource?.teamId}:${requestedTeamBinding.resourceId}`)?.kind === 'current'))
                         && teamCredentialContextRef.current.resources.some((resource) => (
                             resource.id === requestedTeamBinding.resourceId
+                            // A rule newer than the one the picker said is not agreed to by this choice.
+                            && resource.sessionUsePolicy === selectedResource?.sessionUsePolicy
+                            && (!teamVisibilityGrantConsent || resource.sessionUsePolicy === 'team_visibility_required')
                             && readTeamCredentialDeliveryReadinessV1(resource.readiness, requestedTeamBinding.deliveryMode).kind === 'available'
                             && resource.connectedServiceSelections.some((selection) => (
                                 selection.resourceId === requestedTeamBinding.resourceId
@@ -795,26 +796,7 @@ export function useSessionConnectedServicesAuthSwitch(params: Readonly<{
                             ))
                         )),
                 });
-                if (outcome.kind !== 'continue') return;
-                if (!areServiceBindingsEqual(binding, outcome.selection)) {
-                    routing = await readRouting(outcome.selection);
-                    if (!routing) return;
-                    binding = outcome.selection;
-                }
-                if (routing.teamVisibilityGrantConsent) {
-                    const confirmed = await Modal.confirm(
-                        t('teams.credentials.usePolicy.title'),
-                        t('teams.credentials.usePolicy.visibilityNote'),
-                        { confirmText: t('common.continue'), cancelText: t('common.cancel') },
-                    );
-                    if (!confirmed || (teamCredentialContextRef.current.resourceStatusByKey !== undefined
-                        && !(teamCredentialContextRef.current.resourceStatusByKey.get(`${selectedResource.teamId}:${selectedResource.id}`)?.kind === 'current'))
-                        || !teamCredentialContextRef.current.resources.some((resource) => (
-                        resource.id === selectedResource.id
-                        && resource.resourceRevision === selectedResource.resourceRevision
-                        && readTeamCredentialDeliveryReadinessV1(resource.readiness, requestedTeamBinding.deliveryMode).kind === 'available'
-                    ))) return;
-                }
+                if (!admitted) return;
             }
         const previousBindings = optimisticBindingsByServiceId;
         const nextBindings = {
@@ -994,7 +976,6 @@ export function useSessionConnectedServicesAuthSwitch(params: Readonly<{
         });
         })();
     }, [
-        coordinateTeamCredentialSelection,
         optimisticBindingsByServiceId,
         params.readRoutingOptions,
         params.applyBinding,
@@ -1033,11 +1014,11 @@ export function useSessionConnectedServicesAuthSwitch(params: Readonly<{
             [
                 ...(attemptedBinding ? [{
                     text: t('connectedServices.authSwitch.partialApply.retry'),
-                    onPress: () => setBindingForService(serviceId, attemptedBinding, { skipConfirm: true, forceReapply: true }),
+                    onPress: () => setBindingForService(serviceId, attemptedBinding, { forceReapply: true }),
                 }] : []),
                 {
                     text: t('connectedServices.authSwitch.partialApply.revert'),
-                    onPress: () => setBindingForService(serviceId, previousBinding, { skipConfirm: true, forceReapply: true }),
+                    onPress: () => setBindingForService(serviceId, previousBinding, { forceReapply: true }),
                 },
                 { text: t('common.cancel'), style: 'cancel' as const },
             ],

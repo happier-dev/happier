@@ -20982,12 +20982,11 @@ const spanish: TeamsTranslationRoot = {
                 disabled: 'Desactivado',
             },
             usePolicy: {
-                title: '¿Compartir esta sesión con el Equipo?',
                 label: 'D\u00f3nde pueden usarlo los miembros',
                 personalAllowed: 'Cualquier sesi\u00f3n permitida',
                 teamContextRequired: 'Sesiones cuyo equipo es este',
                 teamVisibilityRequired: 'Sesiones que este equipo puede ver',
-                visibilityNote: 'Elegir esta credencial puede compartir una sesi\u00f3n privada con el equipo despu\u00e9s de que la persona lo confirme.',
+                visibilityNote: 'Con esta cuenta, el equipo puede ver la sesión.',
             },
             selection: {
                 activeTransitionUnsupported: 'Esta sesión empezó a ejecutarse antes de guardar el cambio, así que el modelo no cambió. Inténtalo de nuevo.',
@@ -21066,13 +21065,8 @@ const spanish: TeamsTranslationRoot = {
                 confirm: "Permitir la entrega al proveedor",
             },
             directUse: {
-                ownerVisibility: "El propietario de la máquina puede inspeccionar las claves y las credenciales seleccionadas que se entreguen aquí, incluso cuando los miembros tengan usuarios separados.",
-                sharedUserVisibility: "En una máquina compartida, los miembros y el Agente aislado del propietario pueden leer las claves entregadas directamente mientras compartan un usuario de Agente. Una configuración activada o pendiente no demuestra que los miembros estén separados.",
-                separatePlacement: 'Sus agentes se ejecutan con su propio usuario en esta máquina.',
-                sharedPlacement: 'Sus agentes se ejecutan como tú en esta máquina.',
-                sharedBeforeSeparation: 'Lo que se compartió antes de activar los usuarios separados puede seguir siendo visible para ellos.',
-                title: '\u00bfUsar directamente esta credencial compartida?',
-                body: 'Happier puede proporcionar material de credencial a las herramientas locales que usa esta sesi\u00f3n. Contin\u00faa solo si conf\u00edas en esas herramientas con esta credencial.',
+                ownerVisibility: 'El inicio de sesión se envía al ordenador, donde su propietario puede leerlo.',
+                sharedUserVisibility: 'El inicio de sesión se envía al ordenador, donde su propietario puede leerlo y quizá también otras personas que lo usan.',
             },
             delete: {
                 action: 'Eliminar credencial compartida',

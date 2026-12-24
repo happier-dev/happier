@@ -21060,12 +21060,11 @@ const catalan: TeamsTranslationRoot = {
                 disabled: 'Desactivada',
             },
             usePolicy: {
-                title: 'Vols compartir aquesta sessió amb l’Equip?',
                 label: 'On la poden fer servir els membres',
                 personalAllowed: 'Qualsevol sessi\u00f3 permesa',
                 teamContextRequired: 'Sessions l\u2019equip de les quals \u00e9s aquest',
                 teamVisibilityRequired: 'Sessions que aquest equip pot veure',
-                visibilityNote: 'Triar aquesta credencial pot compartir una sessi\u00f3 privada amb l\u2019equip despr\u00e9s que la persona ho confirmi.',
+                visibilityNote: 'Amb aquest compte, l’equip pot veure la sessió.',
             },
             selection: {
                 activeTransitionUnsupported: 'Aquesta sessió s’ha iniciat abans que el canvi es desés, així que el model no ha canviat. Torna-ho a provar.',
@@ -21144,13 +21143,8 @@ const catalan: TeamsTranslationRoot = {
                 confirm: "Permet la tramesa al proveïdor",
             },
             directUse: {
-                ownerVisibility: "El propietari de la màquina pot inspeccionar les claus i les credencials seleccionades que s’hi lliuren, fins i tot quan els membres tinguin usuaris separats.",
-                sharedUserVisibility: "En una màquina compartida, els membres i l’Agent aïllat del propietari poden llegir les claus lliurades directament mentre comparteixin un usuari d’Agent. Una configuració activada o pendent no demostra que els membres estiguin separats.",
-                separatePlacement: 'Els seus agents s’executen amb el seu propi usuari en aquesta màquina.',
-                sharedPlacement: 'Els seus agents s’executen com tu en aquesta màquina.',
-                sharedBeforeSeparation: 'Tot el que s’hagi compartit abans d’activar els usuaris separats encara pot ser visible per a ells.',
-                title: 'Vols fer servir directament aquesta credencial compartida?',
-                body: 'Happier pot proporcionar material de la credencial a les eines locals que utilitza aquesta sessi\u00f3. Continua nom\u00e9s si confies aquestes credencials a les eines.',
+                ownerVisibility: 'L’inici de sessió s’envia a l’ordinador, on el seu propietari el pot llegir.',
+                sharedUserVisibility: 'L’inici de sessió s’envia a l’ordinador, on el seu propietari el pot llegir i potser també altres persones que l’utilitzen.',
             },
             delete: {
                 action: 'Elimina la credencial compartida',

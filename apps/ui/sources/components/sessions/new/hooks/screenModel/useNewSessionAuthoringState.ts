@@ -100,6 +100,8 @@ export function useNewSessionAuthoringState(params: Readonly<{
     permissionModeExplicit?: boolean;
     modelSelection: SessionModelSelection | null;
     modelSelectionForPersistence?: Readonly<{ value: SessionModelSelection | null | undefined }>;
+    /** The person's own sharing, when an inherited Team model adds to it for this start only. */
+    accessForPersistence?: Pick<SessionAuthoringDraft, 'access' | 'primaryTeamId'>;
     /** Mode and options come from the Preset or Crew row; the draft keeps following it. */
     engineOptionsInherited?: boolean;
     placementForPersistence?: NewSessionPlacementForPersistence;
@@ -326,6 +328,7 @@ export function useNewSessionAuthoringState(params: Readonly<{
                 initialTriggers: params.initialTriggers,
             };
         }
+        if (params.accessForPersistence) draft = { ...draft, ...params.accessForPersistence };
         if (params.engineOptionsInherited) draft = { ...draft, acpSessionModeId: null, sessionConfigOptionOverrides: null };
         if (params.modelSelectionForPersistence) {
             const selection = params.modelSelectionForPersistence.value;
@@ -404,6 +407,7 @@ export function useNewSessionAuthoringState(params: Readonly<{
         params.managedMachineSelection,
         params.getManagedMachineAcquisition,
         params.modelSelectionForPersistence,
+        params.accessForPersistence,
         params.engineOptionsInherited,
         params.permissionModeForPersistence,
         params.permissionModeExplicit,

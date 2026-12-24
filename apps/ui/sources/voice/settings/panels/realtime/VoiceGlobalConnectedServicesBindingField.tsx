@@ -27,7 +27,7 @@ import { t, tLoose } from '@/text';
 import { useNewSessionConnectedServiceOptions, type NewSessionConnectedServiceOptionsInput } from '@/components/sessions/new/modules/useNewSessionConnectedServiceOptions';
 import { NewSessionConnectedServicesSelectionContent, type NewSessionConnectedServicesSelectionContentProps } from '@/components/sessions/new/components/NewSessionConnectedServicesSelectionContent';
 import { useHomeTeamCredentialModelCatalog } from '@/hooks/teams/useHomeTeamCredentialModelCatalog';
-import { useTeamCredentialSelectionCoordinator } from '@/components/sessions/teamCredentials/useTeamCredentialSelectionCoordinator';
+import { admitTeamCredentialSelection } from '@/components/sessions/teamCredentials/teamCredentialSelection';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 import { useProjectedConnectedServicesRegistry } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { resolveQualifiedConnectedServiceRegistryDisplayName } from '@/components/settings/connectedServices/model/resolveConnectedServiceDisplayName';
@@ -47,7 +47,6 @@ function VoiceConnectedServicesSelectionContent(props: Readonly<{
   const router = useRouter();
   const catalog = useHomeTeamCredentialModelCatalog({ ...props.teamCatalogInput,
     serverId: props.teamCatalogInput?.serverId, enabled: props.teamCatalogInput !== undefined });
-  const coordinateSelection = useTeamCredentialSelectionCoordinator(props.teamCatalogInput?.serverId);
   const directDelivery = useDirectDeliveryDisclosure(props.teamCatalogInput?.machineId ?? null, props.teamCatalogInput?.serverId ?? null);
   const currentCatalog = React.useRef(catalog);
   currentCatalog.current = catalog;
@@ -60,14 +59,13 @@ function VoiceConnectedServicesSelectionContent(props: Readonly<{
     setBindingForService={(serviceId, binding) => {
       if (binding.source !== 'team_resource') return props.content.setBindingForService(serviceId, binding);
       const resource = catalog.resources.find(resource => resource.id === binding.resourceId);
-      if (!resource) return;
-      void coordinateSelection({ resource, deliveryMode: binding.deliveryMode, selection: binding,
-        isCurrent: () => currentCatalog.current.resourceStatusByKey.get(`${resource.teamId}:${resource.id}`)?.kind === 'current'
+      const admitted = admitTeamCredentialSelection({ resource, deliveryMode: binding.deliveryMode, selection: binding,
+        isCurrent: () => resource !== undefined
+          && currentCatalog.current.resourceStatusByKey.get(`${resource.teamId}:${resource.id}`)?.kind === 'current'
           && currentCatalog.current.resources.some(current => current.teamId === resource.teamId && current.id === resource.id
             && current.resourceRevision === resource.resourceRevision),
-      }).then(outcome => {
-        if (outcome.kind === 'continue') props.content.setBindingForService(serviceId, outcome.selection);
       });
+      if (admitted) props.content.setBindingForService(serviceId, binding);
     }}
   />;
 }

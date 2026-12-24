@@ -371,7 +371,8 @@ export function useNewSessionAgentAuthoringOptionsState(params: Readonly<{
         selection: teamCredentialModel,
         catalog: params.teamCredentialCatalog,
         restoredAccess: !modelIsManagedDefault && !modelAuthored && explicitTeamSelection ? params.teamCredentialAccess : undefined,
-        inheritedAccess: modelIsManagedDefault ? params.teamCredentialAccess : undefined,
+        inheritedAccess: modelIsManagedDefault || (!hasExplicitModel && inheritedStartModel !== undefined)
+            ? params.teamCredentialAccess : undefined,
     });
 
     const nextModelState = React.useCallback((next: React.SetStateAction<ModelMode>) =>

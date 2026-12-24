@@ -229,8 +229,7 @@ export function NewSessionComposerCard(input: Readonly<{
                     />
                     {outcome?.speaks && outcome.kind === 'approval' ? null : <NewSessionLaunchApprovalNotice approval={props.launchApproval} />}
                     <NewSessionRequesterFolderHint isolation={props.requesterIsolation} />
-                    <NewSessionCreationReviewLine summary={props.creationReviewSummary}
-                        onReviewCredentialVisibility={props.onReviewCredentialVisibility} />
+                    <NewSessionCreationReviewLine summary={props.creationReviewSummary} />
                     <PluginContextualResourceStoreProvider>
                         {props.composerDocument?.beforeComposer}
                         {composerHeader || props.composerTopContent || props.automationStatus ? (

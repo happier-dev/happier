@@ -82,6 +82,7 @@ type FavoriteModelOption = Readonly<{
     label: string;
     icon?: React.ReactNode;
     description: string;
+    descriptionLines?: number;
     accessibilityLabel?: string;
     disabled?: boolean;
 }>;
@@ -201,6 +202,7 @@ function areFavoriteModelSnapshotsEqual(a: FavoriteModelSnapshot, b: FavoriteMod
             left.value !== right.value
             || left.label !== right.label
             || left.description !== right.description
+            || left.descriptionLines !== right.descriptionLines
             || left.disabled !== right.disabled
             || left.accessibilityLabel !== right.accessibilityLabel
         ) {
@@ -464,6 +466,7 @@ function FavoriteBackendModelsCollector(props: Readonly<{
             options.set(value, {
                 value, label,
                 description: row?.description ?? reason ?? props.entry.title,
+                descriptionLines: row?.descriptionLines,
                 accessibilityLabel: row?.accessibilityLabel ?? [label, reason].filter(Boolean).join(', '),
                 disabled: !choices.has(value),
             });

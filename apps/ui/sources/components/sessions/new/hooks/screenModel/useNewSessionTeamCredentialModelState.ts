@@ -1,6 +1,6 @@
 import { readTeamCredentialProviderModelSelection } from '@/sync/domains/teams/teamCredentialProviderModelSelection';
 import { findCurrentTeamCredentialProviderModel, resourceHasAvailableTeamCredentialProviderModel } from '@/components/sessions/teamCredentials/teamCredentialProviderModelCurrentness';
-import { projectTeamCredentialSelectionConsequence } from '@/components/sessions/teamCredentials/useTeamCredentialSelectionCoordinator';
+import { describeTeamCredentialSelectionConsequence, projectTeamCredentialSelectionConsequence } from '@/components/sessions/teamCredentials/teamCredentialSelection';
 import { teamCredentialCatalogStatusLabel } from '@/components/settings/teams/credentials/catalogStatusPresentation';
 import { teamCredentialUnavailableReason } from '@/components/sessions/modelPicker/buildTeamCredentialModelPickerSections';
 import { teamsUnavailableHomeReason } from '@/components/settings/teams/teamsDirectoryViewState';
@@ -11,7 +11,7 @@ import type { AgentSessionStartBlockLine } from '@/components/machines/agents/ag
 import type { NewSessionCreateRequirement } from './newSessionCreateAdmission';
 import * as React from 'react';
 import type { SessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
-import type { SessionTeamCredentialBindingIntentListV1, TeamCredentialProviderModelSelectionV1, TeamCredentialResourceCatalogEntryV1 } from '@happier-dev/protocol/teams';
+import type { SessionTeamCredentialBindingIntentListV1, TeamCredentialProviderModelSelectionV1 } from '@happier-dev/protocol/teams';
 
 type TeamModelDraft = Readonly<{
     modelSelection?: SessionModelSelection | null;
@@ -22,10 +22,8 @@ export type NewSessionTeamModelCatalog = Pick<HomeTeamCredentialModelCatalog, 'r
 type TeamModelAccess = Readonly<{ primaryTeamId: string | null; access: SessionInitialAccessDraftV1 | null }>;
 export type NewSessionTeamModelRequirement = NewSessionCreateRequirement & Readonly<{
     providerErrorCode?: import('@happier-dev/protocol/providers/errors').ProviderErrorCodeV1;
-    visibilityConsent?: Readonly<{
-        resource: TeamCredentialResourceCatalogEntryV1;
-        selection: TeamCredentialProviderModelSelectionV1;
-    }>;
+    /** A default or Preset brought a model that makes the Session visible to its Team: the start carries it, the composer says it. */
+    inheritedTeamVisibility?: Readonly<{ teamId: string; notice: string | null }>;
 }>;
 
 /** Project only the still-entitled selection. The scoped draft retains the intent for recovery. */
@@ -67,11 +65,13 @@ export function resolveNewSessionTeamModelRequirement(input: Readonly<{
         const teamContextRequired = consequence.visibilityRequirement !== 'none' && access.primaryTeamId !== selection.teamId;
         const teamVisibilityRequired = consequence.visibilityRequirement === 'team_visibility_required'
             && !access.access?.grants.some(grant => grant.subject.kind === 'team' && grant.subject.teamId === selection.teamId);
-        if (restoredAccess && (consequence.directDisclosure === 'required' || teamContextRequired || teamVisibilityRequired)) {
+        if (restoredAccess && (teamContextRequired || teamVisibilityRequired)) {
             return { ready: false, reason: chooseTeamModel() };
         }
         if (inheritedAccess && teamVisibilityRequired) {
-            return { ready: true, reason: null, visibilityConsent: { resource, selection } };
+            return { ready: true, reason: null, inheritedTeamVisibility: {
+                teamId: selection.teamId, notice: describeTeamCredentialSelectionConsequence(consequence),
+            } };
         }
     }
     return { ready: true, reason: null };

@@ -51,6 +51,16 @@ function sameAccessDraft(
 }
 
 /**
+ * Lets a Team see the Session, as one of its shared accounts requires. That is not a level decision: a grant the
+ * creator (or the Team policy floor owned by the draft controller) already chose is kept as it is.
+ */
+export function withTeamVisibility(access: SessionInitialAccessDraftV1 | null, teamId: string): SessionInitialAccessDraftV1 {
+    const grants = access?.grants ?? [];
+    if (access && grants.some((grant) => grant.subject.kind === 'team' && grant.subject.teamId === teamId)) return access;
+    return { grants: [...grants, { subject: { kind: 'team', teamId }, accessLevel: 'view', canApprovePermissions: false }] };
+}
+
+/**
  * The New Session composer's access owner.
  *
  * It holds the creation draft, reconciles it when the target Home changes, and
@@ -182,22 +192,7 @@ export function useNewSessionAccessDraft(input: Readonly<{
     const applyTeamCredentialPolicy = React.useCallback((teamId: string, requireVisibility: boolean) => {
         updatePrimaryTeamId(teamId);
         if (!requireVisibility) return;
-        const current = accessRef.current?.grants ?? [];
-        // The credential requires only that this Team can see the Session. It is
-        // not a level decision, so an explicit grant the creator (or the Team
-        // policy floor owned by the draft controller) already chose is preserved
-        // rather than silently reduced to the safe default for a new Team.
-        if (current.some((grant) => grant.subject.kind === 'team' && grant.subject.teamId === teamId)) return;
-        updateAccess({
-            grants: [
-                ...current,
-                {
-                    subject: { kind: 'team', teamId },
-                    accessLevel: 'view',
-                    canApprovePermissions: false,
-                },
-            ],
-        });
+        updateAccess(withTeamVisibility(accessRef.current, teamId));
     }, [updateAccess, updatePrimaryTeamId]);
 
     const resolution = useServerCredentialAccountScopeResolution(serverId);

@@ -104,7 +104,7 @@ import type { NewSessionAutomationDraft } from '@/sync/domains/automations/autom
 import { readBackendNewSessionOptionStateByTargetKey, type BackendNewSessionOptionStateByTargetKey } from '@/utils/sessions/backendNewSessionOptionState';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { Modal } from '@/modal';
-import { useTeamCredentialSelectionCoordinator } from '@/components/sessions/teamCredentials/useTeamCredentialSelectionCoordinator';
+import { admitTeamCredentialSelection } from '@/components/sessions/teamCredentials/teamCredentialSelection';
 import {
     resourceHasAvailableTeamCredentialProviderModel,
 } from '@/components/sessions/teamCredentials/teamCredentialProviderModelCurrentness';
@@ -309,7 +309,7 @@ import type { PluginUiSessionPlacementCandidateV1 } from '@happier-dev/protocol/
 import { useSessionPlacementCandidateRows } from '@/components/sessions/new/useSessionPlacementCandidateRows';
 import { useNewSessionOrganizationPlacement } from '@/components/sessions/new/organization/useNewSessionOrganizationPlacement';
 import { prepareNewSessionSpaceMembership } from '@/components/sessions/new/organization/prepareNewSessionSpaceMembership';
-import { useNewSessionAccessDraft } from '@/components/sessions/access/useNewSessionAccessDraft';
+import { useNewSessionAccessDraft, withTeamVisibility } from '@/components/sessions/access/useNewSessionAccessDraft';
 import { resolveNewSessionDraftAttachmentFlowId } from '@/components/sessions/new/attachments/newSessionDraftAttachmentFlowId';
 import { randomUUID } from '@/platform/randomUUID';
 import { resolveNewSessionDraftRouteScope } from '@/components/sessions/new/navigation/newSessionDraftRouteIdentity';
@@ -2170,7 +2170,6 @@ export function useNewSessionScreenModel(input?: Readonly<{
         resources: teamCredentialCatalog.resources,
         resourceStatusByKey: teamCredentialCatalog.resourceStatusByKey,
     });
-    const coordinateTeamCredentialSelection = useTeamCredentialSelectionCoordinator(targetServerId);
     const teamCredentialProviderBinding = React.useMemo(() => modelSelectionForAuthoring?.v === 2
         && modelSelectionForAuthoring.ref.source === 'team_resource'
         ? sessionModelSelectionV2TeamBindingIntent(modelSelectionForAuthoring)
@@ -2357,26 +2356,12 @@ export function useNewSessionScreenModel(input?: Readonly<{
             onRefresh: refreshCliAvailability,
         };
     }, [cliAvailabilityProbePhase, refreshCliAvailability, selectedMachineId]);
-    const applyTeamCredentialPolicy = React.useCallback(async (
-        resource: TeamCredentialResourceCatalogEntryV1,
-        isCurrent: () => boolean,
-    ) => {
-        if (resource.sessionUsePolicy === 'team_visibility_required') {
-            const confirmed = await Modal.confirm(
-                t('teams.credentials.usePolicy.title'),
-                t('teams.credentials.usePolicy.visibilityNote'),
-                { confirmText: t('common.continue'), cancelText: t('common.cancel') },
-            );
-            if (!confirmed) return false;
-        }
-        if (!isCurrent()) return false;
-        if (resource.sessionUsePolicy !== 'personal_allowed') {
-            accessDraftState.applyTeamCredentialPolicy(
-                resource.teamId,
-                resource.sessionUsePolicy === 'team_visibility_required',
-            );
-        }
-        return true;
+    const applyTeamCredentialPolicy = React.useCallback((resource: TeamCredentialResourceCatalogEntryV1) => {
+        if (resource.sessionUsePolicy === 'personal_allowed') return;
+        accessDraftState.applyTeamCredentialPolicy(
+            resource.teamId,
+            resource.sessionUsePolicy === 'team_visibility_required',
+        );
     }, [accessDraftState]);
     const {
         setAgentOptionStateForCurrentAgent,
@@ -2607,9 +2592,6 @@ export function useNewSessionScreenModel(input?: Readonly<{
             && resource.resourceRevision === selection.expectedResourceRevision
         ));
         const resourceKey = `${selection.teamId}:${selection.resourceId}`;
-        if (!selectedResource
-            || !(teamCredentialSelectionContextRef.current.resourceStatusByKey.get(resourceKey)?.kind === 'current')
-            || !resourceHasAvailableTeamCredentialProviderModel(selectedResource, selection)) return false;
         const expectedServerId = teamCredentialSelectionContextRef.current.serverId;
         const stillCurrent = () => {
             const current = teamCredentialSelectionContextRef.current;
@@ -2621,24 +2603,24 @@ export function useNewSessionScreenModel(input?: Readonly<{
                 && resourceHasAvailableTeamCredentialProviderModel(resource, selection)
             ));
         };
-        const selectionOutcome = await coordinateTeamCredentialSelection({
+        const admitted = admitTeamCredentialSelection({
             resource: selectedResource,
             deliveryMode: selection.deliveryMode,
             selection,
             isCurrent: stillCurrent,
         });
-        if (selectionOutcome.kind !== 'continue') return false;
-        const model = selectedResource.providerModels.find(candidate => (
-            sessionModelSelectionKey(candidate.selection) === sessionModelSelectionKey(selectionOutcome.selection)
+        if (!admitted) return false;
+        const model = admitted.resource.providerModels.find(candidate => (
+            sessionModelSelectionKey(candidate.selection) === sessionModelSelectionKey(selection)
         ));
         if (!model) return false;
-        if (!await applyTeamCredentialPolicy(selectedResource, stillCurrent) || !stillCurrent()) return false;
-        setSelectedTeamCredentialModel(selectionOutcome.selection);
+        applyTeamCredentialPolicy(admitted.resource);
+        setSelectedTeamCredentialModel(selection);
         const previousOverrides = currentEngineSelectionRef.current.sessionConfigOptionOverrides;
         const sourceOverrides = sanitizeNewSessionConfigOverridesForModelSelection({
-            providerId: selectionOutcome.selection.agentTargetKey,
+            providerId: selection.agentTargetKey,
             configOptions: acpConfigOptions, modelOptions,
-            selectedModelId: selectionOutcome.selection.modelId,
+            selectedModelId: selection.modelId,
             selectedModelConfigOptions: model.descriptor.modelOptions ?? [],
             selectedConfigOverrides: Object.fromEntries(Object.entries(previousOverrides?.overrides ?? {})
                 .flatMap(([id, override]) => typeof override.value === 'string' ? [[id, override.value]] : [])),
@@ -2652,34 +2634,25 @@ export function useNewSessionScreenModel(input?: Readonly<{
             v: 1,
             updatedAt: Date.now(),
             ref: {
-                agentTargetKey: selectionOutcome.selection.agentTargetKey,
+                agentTargetKey: selection.agentTargetKey,
                 providerConnectionId: null,
-                modelId: selectionOutcome.selection.modelId,
+                modelId: selection.modelId,
             },
         });
         return true;
-    }, [applyTeamCredentialPolicy, acpConfigOptions, modelOptions, coordinateTeamCredentialSelection, currentEngineSelectionRef,
+    }, [applyTeamCredentialPolicy, acpConfigOptions, modelOptions, currentEngineSelectionRef,
         setModelSelection, setSelectedTeamCredentialModel, setSessionConfigOptionOverrides, teamCredentialSelectionContextRef]);
 
-    const pendingVisibility = teamCredentialModelRequirement.visibilityConsent;
-    const visibilityScope = targetAccountScopeResolution.kind === 'bound' ? targetAccountScopeResolution.scope : null;
-    const visibilityConsentKey = pendingVisibility && visibilityScope && collaborationAvailability === 'available'
-        ? JSON.stringify([visibilityScope.serverId, visibilityScope.accountId, draftId, sessionModelSelectionKey(pendingVisibility.selection)])
-        : null;
-    const visibilityConsentRef = useLatestRef(visibilityConsentKey);
-    const reviewCredentialVisibility = React.useCallback(async () => {
-        if (!pendingVisibility || !visibilityConsentKey) return;
-        const stillCurrent = () => visibilityConsentRef.current === visibilityConsentKey;
-        if (!stillCurrent()) return;
-        const { resource, selection } = pendingVisibility;
-        const outcome = await coordinateTeamCredentialSelection({
-            resource, deliveryMode: selection.deliveryMode, selection, isCurrent: stillCurrent,
-        });
-        if (outcome.kind === 'continue') await applyTeamCredentialPolicy(resource, stillCurrent);
-    }, [applyTeamCredentialPolicy, coordinateTeamCredentialSelection, pendingVisibility, visibilityConsentKey, visibilityConsentRef]);
-    const teamCredentialLaunchRequirement = pendingVisibility
-        ? { ready: false, reason: collaborationAvailability === 'unavailable' ? t('session.access.homeUnsupported') : null }
-        : teamCredentialModelRequirement;
+    // A default or Preset that needs Team visibility brings it to this start; the person's own sharing stays theirs.
+    const inheritedTeamVisibility = teamCredentialModelRequirement.inheritedTeamVisibility;
+    const inheritedVisibilityTeamId = inheritedTeamVisibility?.teamId ?? null;
+    const authoredPrimaryTeamId = managedSessionDefaults.read.context.primaryTeamId ?? accessDraftState.primaryTeamId;
+    const accessForPersistence = React.useMemo(() => ({ access: accessDraftState.access, primaryTeamId: authoredPrimaryTeamId }),
+        [accessDraftState.access, authoredPrimaryTeamId]);
+    const launchAccess = React.useMemo(() => inheritedVisibilityTeamId === null ? accessForPersistence : {
+        access: withTeamVisibility(accessForPersistence.access, inheritedVisibilityTeamId),
+        primaryTeamId: managedSessionDefaults.read.context.primaryTeamId ?? inheritedVisibilityTeamId,
+    }, [accessForPersistence, inheritedVisibilityTeamId, managedSessionDefaults.read.context.primaryTeamId]);
 
     const allProfilesRequirementNames = React.useMemo(() => {
         const names = new Set<string>();
@@ -3587,8 +3560,9 @@ export function useNewSessionScreenModel(input?: Readonly<{
             : hydratedPersistedAuthoringDraft?.temporaryComputerActivationRef,
         organizationPlacement: organizationPlacementState.placement,
         spaceMembership: organizationPlacementState.spaceMembership,
-        access: accessDraftState.access,
-        primaryTeamId: managedSessionDefaults.read.context.primaryTeamId ?? accessDraftState.primaryTeamId,
+        access: launchAccess.access,
+        primaryTeamId: launchAccess.primaryTeamId,
+        accessForPersistence,
         projectContext,
         teamCredentialBindings,
         selectedMachine,
@@ -5018,7 +4992,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         requireConnectedAccountDefaultsReady,
         onHomeCloudAccountRequired: cloudAccountMissing ? openCloudAccountPicker : undefined,
         onHomeCloudConsentRequired: showHomeCloudConsent,
-        teamCredentialModelReady: teamCredentialLaunchRequirement.ready,
+        teamCredentialModelReady: teamCredentialModelRequirement.ready,
         agentType: selectedUiAgentType,
         presentConnectedAccountPoolFailure,
         authoredConnectedServices,
@@ -5140,7 +5114,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
     const hasMachine = useHasMachineForGettingStartedGuidance();
     const createAdmission = resolveNewSessionCreateAdmission([
         { ready: !profileLaunchFailure, reason: profileLaunchFailure?.message ?? null },
-        teamCredentialLaunchRequirement,
+        teamCredentialModelRequirement,
         resolveNewSessionTargetRequirement({
             ready: canCreateFromAuthoring || cloudUsesHome,
             hasTarget: Boolean(selectedMachineId || managedMachineSelection),
@@ -5984,7 +5958,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
 
     return { ...buildNewSessionScreenVariantModel({
         creationReview: { draft: effectiveCurrentAuthoringDraft, serverId: targetServerId ?? null, teamCredentialPresentation,
-            onReviewCredentialVisibility: visibilityConsentKey ? reviewCredentialVisibility : undefined },
+            inheritedConsequence: inheritedTeamVisibility?.notice },
         spaceMembership: organizationPlacementState.spaceMembership,
         setSpaceMembership: organizationPlacementState.setSpaceMembership,
         sessionIsolation: { snapshot: isolationSnapshot, proposedOutcome: proposedIsolationOutcome,

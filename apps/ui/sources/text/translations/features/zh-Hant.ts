@@ -20943,12 +20943,11 @@ const traditionalChinese: TeamsTranslationRoot = {
                 disabled: '\u5df2\u505c\u7528',
             },
             usePolicy: {
-                title: '要與團隊共用這個工作階段嗎？',
                 label: '\u6210\u54e1\u53ef\u5728\u54ea\u88e1\u4f7f\u7528',
                 personalAllowed: '\u4efb\u4f55\u5141\u8a31\u7684\u5de5\u4f5c\u968e\u6bb5',
                 teamContextRequired: '\u96b8\u5c6c\u65bc\u6b64\u5718\u968a\u7684\u5de5\u4f5c\u968e\u6bb5',
                 teamVisibilityRequired: '\u6b64\u5718\u968a\u53ef\u898b\u7684\u5de5\u4f5c\u968e\u6bb5',
-                visibilityNote: '\u9078\u64c7\u6b64\u6191\u8b49\u53ef\u80fd\u5728\u672c\u4eba\u78ba\u8a8d\u5f8c\u5c07\u79c1\u5bc6\u5de5\u4f5c\u968e\u6bb5\u5206\u4eab\u7d66\u5718\u968a\u3002',
+                visibilityNote: '使用此帳戶後，團隊可以看到該工作階段。',
             },
             selection: {
                 activeTransitionUnsupported: '這個工作階段在變更儲存前就開始執行，因此模型沒有變更。請再試一次。',
@@ -21027,13 +21026,8 @@ const traditionalChinese: TeamsTranslationRoot = {
                 confirm: "允許向供應商傳遞金鑰",
             },
             directUse: {
-                ownerVisibility: "即使成員之後使用獨立使用者，機器擁有者仍可查看傳送到此處的金鑰和所選憑證。",
-                sharedUserVisibility: "在共用機器上，只要成員和擁有者的隔離代理程式仍共用同一個代理程式使用者，就能讀取直接傳送的金鑰。設定已啟用或待完成並不代表成員之間已隔離。",
-                separatePlacement: '他們的代理在這台機器上以各自的使用者執行。',
-                sharedPlacement: '他們的代理在這台機器上以你的身分執行。',
-                sharedBeforeSeparation: '在開啟獨立使用者之前共享的內容，他們可能仍然看得到。',
-                title: '\u76f4\u63a5\u4f7f\u7528\u6b64\u5171\u4eab\u6191\u8b49\uff1f',
-                body: 'Happier \u53ef\u80fd\u6703\u5411\u6b64\u5de5\u4f5c\u968e\u6bb5\u4f7f\u7528\u7684\u672c\u6a5f\u5de5\u5177\u63d0\u4f9b\u6191\u8b49\u8cc7\u6599\u3002\u53ea\u6709\u5728\u4f60\u4fe1\u4efb\u9019\u4e9b\u5de5\u5177\u8655\u7406\u6b64\u6191\u8b49\u6642\u624d\u7e7c\u7e8c\u3002',
+                ownerVisibility: '登入資訊會傳送到這台電腦，電腦的擁有者可以讀取。',
+                sharedUserVisibility: '登入資訊會傳送到這台電腦，電腦的擁有者可以讀取，其他使用這台電腦的人也可能讀取。',
             },
             delete: {
                 action: '\u522a\u9664\u5171\u7528\u6191\u8b49',

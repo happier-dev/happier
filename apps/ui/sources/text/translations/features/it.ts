@@ -21047,12 +21047,11 @@ const italian: TeamsTranslationRoot = {
                 disabled: 'Disattivata',
             },
             usePolicy: {
-                title: 'Condividere questa sessione con il Team?',
                 label: 'Dove i membri possono usarla',
                 personalAllowed: 'Qualsiasi sessione consentita',
                 teamContextRequired: 'Sessioni il cui team \u00e8 questo',
                 teamVisibilityRequired: 'Sessioni che questo team pu\u00f2 vedere',
-                visibilityNote: 'Scegliere questa credenziale pu\u00f2 condividere una sessione privata con il team dopo la conferma della persona.',
+                visibilityNote: 'Con questo account la sessione diventa visibile al team.',
             },
             selection: {
                 activeTransitionUnsupported: 'Questa sessione è partita prima che la modifica venisse salvata, quindi il modello non è cambiato. Riprova.',
@@ -21131,13 +21130,8 @@ const italian: TeamsTranslationRoot = {
                 confirm: "Consenti l’invio al fornitore",
             },
             directUse: {
-                ownerVisibility: "Il proprietario della macchina può esaminare le chiavi e le credenziali selezionate consegnate qui, anche quando i membri avranno utenti separati.",
-                sharedUserVisibility: "Su una macchina condivisa, i membri e l’Agente isolato del proprietario possono leggere le chiavi consegnate direttamente finché condividono un utente Agente. Una configurazione attivata o in attesa non dimostra la separazione tra i membri.",
-                separatePlacement: 'I loro agenti vengono eseguiti con il proprio utente su questa macchina.',
-                sharedPlacement: 'I loro agenti vengono eseguiti come te su questa macchina.',
-                sharedBeforeSeparation: 'Ciò che è stato condiviso prima di attivare gli utenti separati potrebbe essere ancora visibile a loro.',
-                title: 'Usare direttamente questa credenziale condivisa?',
-                body: 'Happier pu\u00f2 fornire il materiale della credenziale agli strumenti locali usati da questa sessione. Continua solo se ti fidi di questi strumenti con questa credenziale.',
+                ownerVisibility: 'L’accesso viene inviato al computer, dove il proprietario può leggerlo.',
+                sharedUserVisibility: 'L’accesso viene inviato al computer, dove il proprietario può leggerlo e forse anche altre persone che lo usano.',
             },
             delete: {
                 action: 'Elimina credenziale condivisa',

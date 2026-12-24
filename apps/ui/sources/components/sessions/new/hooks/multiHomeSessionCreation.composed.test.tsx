@@ -3102,7 +3102,7 @@ describe('multi-Home Session creation composition', () => {
             teamCredentialBindings: [{ teamId: 'runner-team', resourceId: 'runner-resource', expectedResourceRevision: 7 }],
         });
         const features = buildServerFeaturesResponse();
-        for (const id of ['sessions.ephemeralRunner', 'teams', 'teams.credentialResources'] as const) {
+        for (const id of ['sessions.ephemeralRunner', 'sharing.session', 'teams', 'teams.credentialResources'] as const) {
             expect(tryWriteServerEnabledBitInPlace(features, id, true)).toBe(true);
         }
         if (sourceCase) expect(tryWriteServerEnabledBitInPlace(features, 'providers', true)).toBe(true);
@@ -3113,7 +3113,8 @@ describe('multi-Home Session creation composition', () => {
                 defaultSessionHistoryAccess: 'from_membership', admissionMode: 'invite_only', authenticationPolicy: null } }], nextCursor: null });
         const entitled = TeamCredentialResourceEntitledPageV1Schema.parse({ resources: [{ id: 'runner-resource', teamId: 'runner-team',
             displayName: teamCredentialDisplayNameFixture('Runner model'), resourceRevision, readiness: { kind: 'available' }, recoveryAction: null,
-            mayBroker: true, mayReceiveDirect: false, directMaterialState: 'never_delivered', sessionUsePolicy: 'personal_allowed',
+            mayBroker: true, mayReceiveDirect: false, directMaterialState: 'never_delivered',
+            sessionUsePolicy: journey === 'launch' || journey === 'run-refresh-selection' ? 'team_visibility_required' : 'personal_allowed',
             providerModels: [{ selection: { kind: 'team_credential_provider_model', resourceId: 'runner-resource', teamId: 'runner-team',
                 expectedResourceRevision: resourceRevision, agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'gpt-5', deliveryMode: 'brokered' },
                 descriptor: { id: 'gpt-5', name: 'GPT-5', ...(sourceCase ? { modelOptions: [{ id: 'reasoning_effort', name: 'Thinking',
@@ -3248,6 +3249,7 @@ describe('multi-Home Session creation composition', () => {
                     currentProtocolVersion: CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION,
                     declarationTransport: 'http-header-and-socket-auth-v1' } } });
             if (`${parsed.pathname}${parsed.search}` === teamPath) return Response.json(teams);
+            if (parsed.pathname === '/v1/teams/get') return Response.json(teams.items[0]);
             if ([resourcesPath, TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1].includes(`${parsed.pathname}${parsed.search}`)) {
                 catalogReads++;
                 const discovery = parsed.pathname === TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1;
@@ -3496,11 +3498,11 @@ describe('multi-Home Session creation composition', () => {
                 const { useExecutionRunTeamCredentialModel } = await import('@/components/sessions/runs/launcher/useExecutionRunTeamCredentialModel');
                 const run = journey === 'run-refresh-selection' ? await renderHook(() => {
                     const [actionInput, setActionInput] = React.useState<Record<string, unknown>>({});
-                    return useExecutionRunTeamCredentialModel({ sessionId: null, serverId: homeBScopeId, machineId: 'machine-b',
+                    return { actionInput, ...useExecutionRunTeamCredentialModel({ sessionId: 'session-run', serverId: homeBScopeId, machineId: 'machine-b',
                         hasBackendChoices: true, selectedBackendChoice: {
                             backendTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
                             targetKey: 'agent:happier.agent.codex/codex', backendId: 'codex', agentId: 'codex', title: 'Codex', disabled: false,
-                        }, actionInput, setActionInput });
+                        }, actionInput, setActionInput }) };
                 }) : null;
                 try {
                     if (run) await vi.waitFor(() => expect((run.getCurrent().pickerProps.teamCredentialResourceStatusByKey?.get('runner-team:runner-resource')?.kind === 'current')).toBe(true));
@@ -3510,6 +3512,12 @@ describe('multi-Home Session creation composition', () => {
                             ?? model.wizardProps.agent.onSelectTeamCredentialModel)(entitled.resources[0]!.providerModels[0]!.selection));
                     });
                     await act(async () => { await selecting; });
+                    if (run) {
+                        // The choice alone brings the Home's required consent for this Session.
+                        expect(run.getCurrent().actionInput.teamCredentialSessionBindingConsent).toEqual({ v: 1, sessionId: 'session-run',
+                            teamId: 'runner-team', resourceId: 'runner-resource', expectedResourceRevision: 7 });
+                        expect(modalBoundary.confirm).not.toHaveBeenCalled();
+                    }
                     catalogRefreshGate = catalog.promise;
                     if (run) {
                         const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
@@ -3609,7 +3617,10 @@ describe('multi-Home Session creation composition', () => {
                     expect(sessionSpawnCalls()[0]).toMatchObject({ input: {
                         teamCredentialBindings: [{ resourceId: 'runner-resource', deliveryMode: 'brokered',
                             teamId: 'runner-team', expectedResourceRevision: 7, slot: { kind: 'provider_model' } }],
+                        ...(journey === 'launch' ? { primaryTeamId: 'runner-team', initialAccess: { grants: [{
+                            subject: { kind: 'team', teamId: 'runner-team' }, accessLevel: 'view', canApprovePermissions: false }] } } : {}),
                     } });
+                    expect(modalBoundary.confirm).not.toHaveBeenCalled();
                     return;
                 }
                 if (journey === 'remembered-control') {

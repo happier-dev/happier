@@ -2161,65 +2161,10 @@ describe('useNewSessionConnectedServices', () => {
         await hook.unmount();
     });
 
-    it('preserves the new-Session Connected Service draft when direct disclosure is cancelled', async () => {
+    it.each(['available', 'limit_reached'] as const)('applies a direct Team account at the press, with the Team visibility it requires (%s)', async (readinessKind) => {
         const { useNewSessionConnectedServices } = await import('./useNewSessionConnectedServices');
         const setAgentOptionStateForCurrentAgent = vi.fn();
-        const selection = {
-            source: 'team_resource' as const,
-            resourceId: 'resource-1',
-            deliveryMode: 'direct' as const,
-            disclosedMember: {
-                service: { pluginId: 'happier.agent.claude', localId: 'anthropic' },
-                accountId: 'shared-account',
-            },
-        };
-        const resource = {
-            id: 'resource-1', teamId: 'team-1', displayName: { content: { t: 'plain', v: 'Shared Claude' }, recipientEnvelope: null, legacyPlaintext: true } satisfies PrivateLabelReadV1, sourceOwnerDisplayName: null, resourceRevision: 4,
-            readiness: { kind: 'available' as const }, recoveryAction: null,
-            deliveryMode: 'direct' as const, mayBroker: false, mayReceiveDirect: true,
-            directMaterialState: 'never_delivered' as const,
-            sessionUsePolicy: 'personal_allowed' as const,
-            providerModels: [], connectedServiceSelections: [selection],
-            sourcePresentation: {
-                kind: 'connected_service' as const,
-                service: { pluginId: 'happier.agent.claude', localId: 'anthropic' },
-            },
-        };
-        const hook = await renderHook(() => useNewSessionConnectedServices({
-            agentCore: null,
-            defaultAuthAgentId: 'claude',
-                defaultAuthConsumer: { pluginId: 'happier.agent.claude', localId: 'claude' },
-                connectedAccounts: CLAUDE_CONNECTED_ACCOUNTS,
-            agentOptionState: null,
-            settings: {
-                                connectedServicesDefaultProfileByServiceId: {},
-            },
-            targetServerId: 'server-1',
-            teamCredentialResources: [resource],
-            teamNameById: { 'team-1': 'Acme' },
-            router: { push: vi.fn() },
-            setAgentOptionStateForCurrentAgent,
-        }));
-        const renderContent = requireCollapsedContentPopover(hook.getCurrent().connectedServicesAuthChip).renderContent;
-        if (typeof renderContent !== 'function') throw new Error('Expected connected services popover content renderer');
-        const popover = renderContent({ requestClose: vi.fn(), maxHeight: 420 }) as React.ReactElement<{
-            setBindingForService: (serviceId: string, binding: typeof selection) => Promise<void> | void;
-        }>;
-
-        await act(async () => {
-            await popover.props.setBindingForService(CLAUDE_SERVICE_KEY, selection);
-        });
-
-        expect(modalConfirmMock).toHaveBeenCalledOnce();
-        expect(setAgentOptionStateForCurrentAgent).not.toHaveBeenCalled();
-        expect(hook.getCurrent().connectedServicesBindingsPayload).toBeNull();
-        await hook.unmount();
-    });
-
-    it.each(['available', 'limit_reached'] as const)('commits the exact direct Connected Service selection once after disclosure continues (%s)', async (readinessKind) => {
-        modalConfirmMock.mockResolvedValue(true);
-        const { useNewSessionConnectedServices } = await import('./useNewSessionConnectedServices');
-        const setAgentOptionStateForCurrentAgent = vi.fn();
+        const applyTeamCredentialPolicy = vi.fn();
         const selection = {
             source: 'team_resource' as const,
             resourceId: 'resource-1',
@@ -2235,7 +2180,7 @@ describe('useNewSessionConnectedServices', () => {
                 : { kind: 'limit_reached' as const, metric: 'inference_requests' as const, resetsAtUtc: '2026-11-18T00:00:00Z' }, recoveryAction: null,
             deliveryMode: 'direct' as const, mayBroker: false, mayReceiveDirect: true,
             directMaterialState: 'current' as const,
-            sessionUsePolicy: 'personal_allowed' as const,
+            sessionUsePolicy: 'team_visibility_required' as const,
             providerModels: [], connectedServiceSelections: [selection],
             sourcePresentation: {
                 kind: 'connected_service' as const,
@@ -2255,7 +2200,7 @@ describe('useNewSessionConnectedServices', () => {
             teamCredentialResources: [resource],
             teamNameById: { 'team-1': 'Acme' },
             router: { push: vi.fn() },
-            setAgentOptionStateForCurrentAgent,
+            setAgentOptionStateForCurrentAgent, applyTeamCredentialPolicy,
         }));
         const renderContent = requireCollapsedContentPopover(hook.getCurrent().connectedServicesAuthChip).renderContent;
         if (typeof renderContent !== 'function') throw new Error('Expected connected services popover content renderer');
@@ -2267,7 +2212,8 @@ describe('useNewSessionConnectedServices', () => {
             await popover.props.setBindingForService(CLAUDE_SERVICE_KEY, selection);
         });
 
-        expect(modalConfirmMock).toHaveBeenCalledOnce();
+        expect(modalConfirmMock).not.toHaveBeenCalled();
+        expect(applyTeamCredentialPolicy).toHaveBeenCalledExactlyOnceWith(resource);
         expect(setAgentOptionStateForCurrentAgent).toHaveBeenCalledOnce();
         expect(setAgentOptionStateForCurrentAgent).toHaveBeenCalledWith(
             'connectedServicesBindingsByServiceId',

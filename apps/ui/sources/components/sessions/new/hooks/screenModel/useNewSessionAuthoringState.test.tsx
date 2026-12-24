@@ -91,6 +91,12 @@ describe('useNewSessionAuthoringState', () => {
             params = { ...params, modelSelectionForPersistence: { value: null } };
             await hook.rerender();
             expect(hook.getCurrent().buildCurrentPersistedDraft()).toMatchObject({ modelSelection: null, teamCredentialBindings: [serviceBinding] });
+            // Visibility a default Team model needs goes with this start; the draft keeps the person's own sharing.
+            const access = { grants: [{ subject: { kind: 'team' as const, teamId: 'team-a' }, accessLevel: 'view' as const, canApprovePermissions: false }] };
+            params = { ...params, access, primaryTeamId: 'team-a', accessForPersistence: { access: null, primaryTeamId: null } };
+            await hook.rerender();
+            expect(hook.getCurrent().currentAuthoringDraft).toMatchObject({ access, primaryTeamId: 'team-a' });
+            expect(hook.getCurrent().buildCurrentPersistedDraft()).toMatchObject({ access: null, primaryTeamId: null });
             // What the Preset brings isn't kept as the person's choice, so another Preset can bring its own.
             const options = { v: 1 as const, updatedAt: 1, overrides: { reasoning_effort: { value: 'low', updatedAt: 1 } } };
             for (const engineOptionsInherited of [false, true]) {

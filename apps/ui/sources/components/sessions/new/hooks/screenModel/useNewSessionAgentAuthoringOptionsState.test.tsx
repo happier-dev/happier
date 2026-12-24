@@ -112,7 +112,7 @@ describe('useNewSessionAgentAuthoringOptionsState', () => {
         } finally { await hook.unmount(); }
     });
 
-    it('keeps an inherited model selected while its required Team visibility awaits consent', async () => {
+    it.each(['Project default', 'Preset'] as const)('brings the Team visibility a %s model needs without asking', async origin => {
         const agentTarget = AgentExecutionTargetV1Schema.parse({
             kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' },
         });
@@ -134,20 +134,22 @@ describe('useNewSessionAgentAuthoringOptionsState', () => {
         const input: Parameters<typeof useNewSessionAgentAuthoringOptionsState>[0] = {
             agentType: 'codex', agentTarget, backendTargetKey: agentTargetKey,
             hydratedTempAuthoringDraft: null, hydratedPersistedAuthoringDraft: null,
-            managedDefaults: { projectDefaults: { modelByAgentTargetKey: { [agentTargetKey]: modelSelection } } },
-            teamCredentialAccess: { primaryTeamId: 'team-a', access: null },
+            ...(origin === 'Preset' ? { inheritedStartModel: modelSelection }
+                : { managedDefaults: { projectDefaults: { modelByAgentTargetKey: { [agentTargetKey]: modelSelection } } } }),
+            teamCredentialAccess: { primaryTeamId: null, access: null },
             teamCredentialCatalog: { condition: null, resources: [resource],
                 resourceStatusByKey: new Map([[`${ref.teamId}:${ref.resourceId}`, { kind: 'current' }]]) },
         };
         const hook = await renderHook(useNewSessionAgentAuthoringOptionsState, { initialProps: input });
         try {
             expect(hook.getCurrent().teamCredentialModel).toEqual(selection);
-            expect(hook.getCurrent().teamCredentialModelRequirement.visibilityConsent).toEqual({ resource, selection });
+            expect(hook.getCurrent().teamCredentialModelRequirement).toMatchObject({ ready: true, inheritedTeamVisibility: { teamId: 'team-a' } });
             const selectedModel = hook.getCurrent().teamCredentialModel;
             await hook.rerender({ ...input, teamCredentialAccess: { primaryTeamId: 'team-a', access: { grants: [{
                 subject: { kind: 'team', teamId: 'team-a' }, accessLevel: 'view', canApprovePermissions: false,
             }] } } });
-            expect(hook.getCurrent().teamCredentialModelRequirement.visibilityConsent).toBeUndefined();
+            expect(hook.getCurrent().teamCredentialModelRequirement).toMatchObject({ ready: true });
+            expect(hook.getCurrent().teamCredentialModelRequirement.inheritedTeamVisibility).toBeUndefined();
             expect(hook.getCurrent().modelSelectionForPersistence).toBeUndefined();
             expect(hook.getCurrent().teamCredentialModel).toBe(selectedModel);
         } finally { await hook.unmount(); }

@@ -40,7 +40,7 @@ import type { ManagedSessionDefaultsContext, TeamCredentialResourceCatalogEntryV
 import { NewSessionConnectedServicesSelectionContent } from '@/components/sessions/new/components/NewSessionConnectedServicesSelectionContent';
 import { useNewSessionConnectedServiceOptions } from './useNewSessionConnectedServiceOptions';
 import type { SessionRouteSources } from '@/components/sessions/new/components/useSessionRouteSourceSections';
-import { useTeamCredentialSelectionCoordinator } from '@/components/sessions/teamCredentials/useTeamCredentialSelectionCoordinator';
+import { admitTeamCredentialSelection } from '@/components/sessions/teamCredentials/teamCredentialSelection';
 import { teamCredentialDetailPath } from '@/components/settings/teams/teamsRoutes';
 import {
   resolveQualifiedConnectedServiceRegistryDisplayName,
@@ -175,10 +175,8 @@ export function useNewSessionConnectedServices(params: Readonly<{
   teamNameById?: Readonly<Record<string, string>>;
   router: { push: (path: any) => void };
   setAgentOptionStateForCurrentAgent: (key: string, value: unknown) => void;
-  applyTeamCredentialPolicy?: (
-    resource: TeamCredentialResourceCatalogEntryV1,
-    isCurrent: () => boolean,
-  ) => Promise<boolean>;
+  /** Gives the draft the Team context or visibility the chosen account requires. */
+  applyTeamCredentialPolicy?: (resource: TeamCredentialResourceCatalogEntryV1) => void;
 }>): NewSessionConnectedServicesResult {
   const { agentCore, connectedAccounts, agentOptionState, settings, targetServerId, router, setAgentOptionStateForCurrentAgent } = params;
   const activeScope = useActiveServerAccountScope();
@@ -298,7 +296,6 @@ export function useNewSessionConnectedServices(params: Readonly<{
     return { scopeKind: 'spawn', serverId: trimmedTargetServerId };
   }, [targetServerId]);
   const accountGroupsFeatureEnabled = useFeatureEnabled('connectedServices.accountGroups', connectedServicesFeatureScope);
-  const coordinateTeamCredentialSelection = useTeamCredentialSelectionCoordinator(targetServerId);
   const teamCredentialContextRef = React.useRef({
     serverId: targetServerId,
     resources: params.teamCredentialResources ?? [],
@@ -482,14 +479,13 @@ export function useNewSessionConnectedServices(params: Readonly<{
           && teamResourceConnectedServiceSelectionKey(selection) === teamResourceConnectedServiceSelectionKey(requestedTeamBinding)
         ))
       ));
-      if (!selectedResource) return;
-      const outcome = await coordinateTeamCredentialSelection({
+      const admitted = admitTeamCredentialSelection({
         resource: selectedResource,
         deliveryMode: requestedTeamBinding.deliveryMode,
         selection: requestedTeamBinding,
         isCurrent: () => teamCredentialContextRef.current.serverId === startedServerId
           && (teamCredentialContextRef.current.resourceStatusByKey === undefined
-            || (teamCredentialContextRef.current.resourceStatusByKey.get(`${selectedResource.teamId}:${requestedTeamBinding.resourceId}`)?.kind === 'current'))
+            || (teamCredentialContextRef.current.resourceStatusByKey.get(`${selectedResource?.teamId}:${requestedTeamBinding.resourceId}`)?.kind === 'current'))
           && teamCredentialContextRef.current.resources.some((resource) => (
             resource.id === requestedTeamBinding.resourceId
             && readTeamCredentialDeliveryReadinessV1(resource.readiness, requestedTeamBinding.deliveryMode).kind === 'available'
@@ -499,26 +495,15 @@ export function useNewSessionConnectedServices(params: Readonly<{
             ))
           )),
       });
-      if (outcome.kind !== 'continue') return;
-      binding = outcome.selection;
-      if (params.applyTeamCredentialPolicy
-          && !await params.applyTeamCredentialPolicy(selectedResource, () => (
-            teamCredentialContextRef.current.serverId === startedServerId
-          && (teamCredentialContextRef.current.resourceStatusByKey === undefined
-            || (teamCredentialContextRef.current.resourceStatusByKey.get(`${selectedResource.teamId}:${selectedResource.id}`)?.kind === 'current'))
-          && teamCredentialContextRef.current.resources.some((resource) => (
-            resource.id === selectedResource.id
-            && resource.resourceRevision === selectedResource.resourceRevision
-            && readTeamCredentialDeliveryReadinessV1(resource.readiness, requestedTeamBinding.deliveryMode).kind === 'available'
-          ))
-        ))) return;
+      if (!admitted) return;
+      params.applyTeamCredentialPolicy?.(admitted.resource);
     }
     const next = { ...bindingsForSelectionRef.current, [serviceId]: binding };
     bindingsForSelectionRef.current = next;
     setOptimisticAuthored({ contextKey: authoredContextKey, options: agentOptionState });
     setAgentOptionStateForCurrentAgent(CONNECTED_SERVICES_BINDINGS_KEY, next);
     setOptimisticBindings({ contextKey: authoredContextKey, bindings: next });
-  }, [agentOptionState, authoredContextKey, coordinateTeamCredentialSelection, onSelectSetupAccount, params.applyTeamCredentialPolicy, setAgentOptionStateForCurrentAgent]);
+  }, [agentOptionState, authoredContextKey, onSelectSetupAccount, params.applyTeamCredentialPolicy, setAgentOptionStateForCurrentAgent]);
 
   const presentConnectedAccountPoolFailure = React.useCallback((
     failure: Exclude<SessionSpawnNewResultV1, { type: 'success' }>,

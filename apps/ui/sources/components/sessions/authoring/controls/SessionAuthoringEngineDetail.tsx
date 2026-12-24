@@ -9,7 +9,7 @@ import type { WorkflowStepExecutionSelection } from '@happier-dev/protocol/workf
 import { buildSessionAgentPickerDetailContent, type SessionAgentPickerSelection } from '@/components/sessions/agentPicker/buildSessionAgentPickerDetailContent';
 import { findCurrentTeamCredentialProviderModel,
     resourceHasAvailableTeamCredentialProviderModel } from '@/components/sessions/teamCredentials/teamCredentialProviderModelCurrentness';
-import { useTeamCredentialSelectionCoordinator } from '@/components/sessions/teamCredentials/useTeamCredentialSelectionCoordinator';
+import { admitTeamCredentialSelection } from '@/components/sessions/teamCredentials/teamCredentialSelection';
 import { sanitizeNewSessionConfigOverridesForModelSelection } from '@/components/sessions/new/modules/newSessionConfigOptionOverrideSanitization';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { useHomeTeamCredentialModelCatalog } from '@/hooks/teams/useHomeTeamCredentialModelCatalog';
@@ -32,27 +32,25 @@ export function SessionAuthoringEngineDetail(props: Readonly<{
     const enabled = useFeatureEnabled('teams.credentialResources', { scopeKind: 'spawn', serverId });
     const catalog = useHomeTeamCredentialModelCatalog({ serverId, machineId, agentTargetKey,
         enabled: enabled && (Boolean(machineId) || presetAsleep) });
-    const coordinate = useTeamCredentialSelectionCoordinator(serverId);
     const current = React.useRef({ catalog, machineId, agentTargetKey, values });
     current.current = { catalog, machineId, agentTargetKey, values };
     const restored = readTeamCredentialProviderModelSelection(values);
     const selectedTeam = restored?.agentTargetKey === agentTargetKey ? restored : null;
     const selectedOtherModel = React.useRef(false);
 
-    const chooseTeamModel = async (selection: TeamCredentialProviderModelSelectionV1) => {
+    const chooseTeamModel = (selection: TeamCredentialProviderModelSelectionV1) => {
         const resourceKey = `${selection.teamId}:${selection.resourceId}`;
         const isCurrent = () => current.current.machineId === machineId
             && current.current.agentTargetKey === agentTargetKey
             && current.current.catalog.resourceStatusByKey.get(resourceKey)?.kind === 'current'
             && current.current.catalog.resources.some(resource => resourceHasAvailableTeamCredentialProviderModel(resource, selection));
         const resource = catalog.resources.find(candidate => candidate.teamId === selection.teamId && candidate.id === selection.resourceId);
-        if (!resource || !isCurrent()) return;
-        const outcome = await coordinate({ resource, selection, deliveryMode: selection.deliveryMode, isCurrent });
-        if (outcome.kind !== 'continue') return;
+        const admitted = admitTeamCredentialSelection({ resource, selection, deliveryMode: selection.deliveryMode, isCurrent });
+        if (!admitted) return;
         const currentResource = current.current.catalog.resources.find(candidate => candidate.teamId === selection.teamId && candidate.id === selection.resourceId);
-        const model = currentResource ? findCurrentTeamCredentialProviderModel(currentResource, outcome.selection) : null;
+        const model = currentResource ? findCurrentTeamCredentialProviderModel(currentResource, selection) : null;
         if (!model) return;
-        const { kind: _kind, ...ref } = outcome.selection;
+        const { kind: _kind, ...ref } = selection;
         // The computer and its application are named together or not at all; without one the start resolves them.
         const binding = sessionModelSelectionV2TeamBindingIntent({ v: 2, updatedAt: Date.now(), ref: { source: 'team_resource', ...ref } },
             machineId ? { application: model.application, executionMachineId: machineId } : undefined);
@@ -65,7 +63,7 @@ export function SessionAuthoringEngineDetail(props: Readonly<{
             }),
         }, { modelSelection: null,
             teamCredentialBindings: replaceProviderModelCredentialBinding(current.current.values.teamCredentialBindings, binding),
-            ...(outcome.consequence.visibilityRequirement === 'team_context_required' ? { primaryTeamId: selection.teamId } : {}),
+            ...(admitted.consequence.visibilityRequirement === 'team_context_required' ? { primaryTeamId: selection.teamId } : {}),
         });
     };
 

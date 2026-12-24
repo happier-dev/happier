@@ -141,7 +141,7 @@ const A2_BASE: SessionModelPickerProps = {
 };
 const A2_SONNET_KEY = JSON.stringify([CLAUDE, null, 'claude-sonnet-5-5']);
 
-/** The model pane's states: `?frame=normal|loading|refreshing|empty|pending|usage|failures|team|inherited|a2-one|a2-many|a2-favorite`. */
+/** The model pane's states: `?frame=normal|loading|refreshing|empty|pending|usage|failures|team|team-visible|inherited|a2-one|a2-many|a2-favorite`. */
 function frameProps(frame: string): SessionModelPickerProps {
     const none = { ...BASE, nativeModels: [], allowAutomatic: false, canEnterCustomNativeValue: false };
     switch (frame) {
@@ -158,6 +158,12 @@ function frameProps(frame: string): SessionModelPickerProps {
             selected: { agentTargetKey: BASE.agentTargetKey, providerConnectionId: ProviderConnectionIdSchema.parse('openrouter'), modelId: 'anthropic/claude-sonnet-5' },
             probe: { phase: 'idle', onRefresh: noop } };
         case 'team': return { ...BASE, ...TEAM_PROPS, nativeModels: MODELS, probe: { phase: 'idle', onRefresh: noop } };
+        // What a shared account means is said on its rows before one is chosen: the Team sees the Session; a direct one also hands over the sign-in.
+        case 'team-visible': return { ...BASE, ...TEAM_PROPS, nativeModels: MODELS, probe: { phase: 'idle', onRefresh: noop },
+            teamCredentialResources: TEAM_RESOURCES.slice(0, 2).map((resource, index) => ({ ...resource, readiness: { kind: 'available' as const },
+                recoveryAction: null, sessionUsePolicy: 'team_visibility_required' as const, mayReceiveDirect: index === 1,
+                providerModels: resource.providerModels.map(row => index === 1
+                    ? { ...row, selection: { ...row.selection, deliveryMode: 'direct' as const } } : row) })) };
         // Lab L11 nsPop: the selected model came from the project's Team default and says so on its row only.
         case 'inherited': return { ...BASE, ...TEAM_PROPS, nativeModels: MODELS, probe: { phase: 'idle', onRefresh: noop },
             selected: ProviderBoundModelRefSchema.parse({ agentTargetKey: BASE.agentTargetKey, modelId: 'opus-5-5' }),

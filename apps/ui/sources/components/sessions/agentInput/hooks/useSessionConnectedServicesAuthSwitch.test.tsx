@@ -410,6 +410,7 @@ function observePickerRpc() {
 const { useSessionConnectedServicesAuthSwitch: useAuthSwitch } = await import('./useSessionConnectedServicesAuthSwitch');
 type AuthSwitchParams = Parameters<typeof useAuthSwitch>[0];
 const routingReadFailure = vi.hoisted(() => ({ current: null as Error | null }));
+const routingReadGate = vi.hoisted(() => ({ current: null as Promise<void> | null }));
 type RoutingOption = Awaited<ReturnType<AuthSwitchParams['readRoutingOptions']>>[number];
 
 function useSessionConnectedServicesAuthSwitch(params: Omit<AuthSwitchParams, 'readRoutingOptions' | 'applyBinding'> & { applyBinding: typeof setSessionConnectedServiceAuthBindingMock }) {
@@ -418,6 +419,7 @@ function useSessionConnectedServicesAuthSwitch(params: Omit<AuthSwitchParams, 'r
         // The Home/daemon boundary supplies the switch operands. This fixture
         // exercises picker behavior with the same accounts used in the UI scenario.
         readRoutingOptions: async () => {
+            await routingReadGate.current;
             if (routingReadFailure.current) throw routingReadFailure.current;
             const agentId = params.agentId;
             if (!agentId) return [];
@@ -2857,7 +2859,7 @@ describe('useSessionConnectedServicesAuthSwitch', () => {
         }));
     });
 
-    it.each(['available', 'limit_reached'] as const)('passes current Team Connected Service witnesses through the existing-session picker and V2 switch payload (%s)', async (readinessKind) => {
+    it.each(['available', 'limit_reached', 'rule changed meanwhile'] as const)('applies a Team account at the press with its witnesses and the Team visibility it requires (%s)', async (readinessKind) => {
         const selection = {
             source: 'team_resource' as const,
             resourceId: 'resource-1',
@@ -2873,13 +2875,13 @@ describe('useSessionConnectedServicesAuthSwitch', () => {
             displayName: { content: { t: 'plain', v: 'Shared Claude' }, recipientEnvelope: null },
             sourceOwnerDisplayName: null,
             resourceRevision: 4,
-            readiness: readinessKind === 'available' ? { kind: 'available' as const }
+            readiness: readinessKind !== 'limit_reached' ? { kind: 'available' as const }
                 : { kind: 'limit_reached' as const, metric: 'inference_requests' as const, resetsAtUtc: '2026-11-18T00:00:00Z' },
             recoveryAction: null,
             mayBroker: false,
             mayReceiveDirect: true,
             directMaterialState: 'current' as const,
-            sessionUsePolicy: 'personal_allowed' as const,
+            sessionUsePolicy: 'team_visibility_required' as const,
             usageCapabilities: {
                 inferenceRequests: 'available' as const,
                 totalTokens: 'unavailable' as const,
@@ -2893,6 +2895,8 @@ describe('useSessionConnectedServicesAuthSwitch', () => {
                 service: { pluginId: 'happier.agent.claude', localId: 'anthropic' },
             },
         };
+        const catalog = { resources: [readinessKind === 'rule changed meanwhile'
+            ? { ...resource, sessionUsePolicy: 'personal_allowed' as const } : resource] };
         const hook = await renderHook(() => useSessionConnectedServicesAuthSwitch({
                 applyBinding: setSessionConnectedServiceAuthBindingMock,
             sessionId: 'session-1',
@@ -2906,7 +2910,7 @@ describe('useSessionConnectedServicesAuthSwitch', () => {
             machineId: 'machine-1',
             serverId: 'server-1',
             connectedAccounts: CLAUDE_CONNECTED_ACCOUNTS,
-            teamCredentialResources: [resource],
+            teamCredentialResources: catalog.resources,
             teamCredentialDisplayNames: { 'resource-1': 'Shared Claude' },
             teamNameById: { 'team-1': 'Acme' },
             sessionMetadata: {
@@ -2923,18 +2927,32 @@ describe('useSessionConnectedServicesAuthSwitch', () => {
         }));
 
         const props = renderChipPopover(hook);
-        expect(props.teamCredentialResources).toEqual([resource]);
+        expect(props.teamCredentialResources).toEqual(catalog.resources);
         expect(props.teamNameById).toEqual({ 'team-1': 'Acme' });
+        if (readinessKind === 'rule changed meanwhile') {
+            // The picker said nothing about the Team; the rule arrives while the computer is still being asked.
+            let answer = () => {};
+            routingReadGate.current = new Promise(resolve => { answer = resolve; });
+            props.setBindingForService(CLAUDE_SERVICE_KEY, selection);
+            catalog.resources = [resource];
+            await hook.rerender();
+            routingReadGate.current = null;
+            answer();
+            await vi.waitFor(() => expect(modalAlertMock).toHaveBeenCalledWith('common.error', 'teams.credentials.edit.conflict'));
+            expect(setSessionConnectedServiceAuthBindingMock).not.toHaveBeenCalled();
+            return;
+        }
         await act(async () => {
             props.setBindingForService(CLAUDE_SERVICE_KEY, selection);
             await Promise.resolve();
         });
-        expect(modalConfirmMock).toHaveBeenCalledOnce();
+        expect(modalConfirmMock).not.toHaveBeenCalled();
         await vi.waitFor(() => expect(setSessionConnectedServiceAuthBindingMock).toHaveBeenCalledOnce());
         // The canonical writer emits the full declared service set: the Team
         // selection under its qualified key, and native for the declared
         // service this edit did not touch.
         expect(setSessionConnectedServiceAuthBindingMock).toHaveBeenCalledWith(expect.objectContaining({
+            teamVisibilityGrantConsent: { teamId: 'team-1' },
             bindings: {
                 v: 2,
                 bindingsByServiceId: {

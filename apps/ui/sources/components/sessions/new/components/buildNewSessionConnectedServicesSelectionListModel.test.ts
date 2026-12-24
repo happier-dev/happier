@@ -496,7 +496,7 @@ describe('buildNewSessionConnectedServicesSelectionListModel', () => {
                 readiness: readinessKind === 'available' ? { kind: 'available' }
                     : { kind: 'limit_reached', metric: 'inference_requests', resetsAtUtc: '2026-11-18T00:00:00Z' }, recoveryAction: null,
                 mayBroker: false, mayReceiveDirect: true,
-                directMaterialState: 'current', directDeliveryRecorded: true, sessionUsePolicy: 'personal_allowed',
+                directMaterialState: 'current', sessionUsePolicy: 'team_visibility_required',
                 providerModels: [],
                 sourcePresentation: {
                     kind: 'connected_service',
@@ -511,15 +511,16 @@ describe('buildNewSessionConnectedServicesSelectionListModel', () => {
             candidate.id === createTeamResourceServiceOptionId(selection)
         ));
         expect(option).toMatchObject({ label: 'Shared mail' });
-        // Disclosure stays on the choice even when first delivery was already recorded.
-        expect(option?.subtitle).toContain('teams.credentials.directUse.ownerVisibility');
+        // The choice says, in full and before it is made, who sees the Session and the sign-in.
+        expect(option?.subtitle).toContain('teams.credentials.usePolicy.visibilityNote');
         expect(option?.subtitle).toContain('teams.credentials.directUse.sharedUserVisibility');
+        expect(option?.subtitleLines).toBe(0);
         expect(setBindingForService).not.toHaveBeenCalled();
         option?.onSelect?.();
         expect(setBindingForService).toHaveBeenCalledWith('service.plugin/mail', selection);
     });
 
-    it('says where agents run on the selected target now: their own user once separate users are effective', () => {
+    it('names only the owner of the computer once separate users are effective on the selected target', () => {
         const selection = { source: 'team_resource' as const, resourceId: 'resource-1', deliveryMode: 'direct' as const,
             disclosedMember: { service: { pluginId: 'service.plugin', localId: 'mail' }, accountId: 'shared-account' } };
         const model = buildModel({
@@ -529,7 +530,7 @@ describe('buildNewSessionConnectedServicesSelectionListModel', () => {
             teamCredentialResources: [{
                 id: 'resource-1', teamId: 'team-1', displayName: { content: { t: 'plain' as const, v: 'Shared mail' }, recipientEnvelope: null, legacyPlaintext: true } satisfies PrivateLabelReadV1, sourceOwnerDisplayName: null, resourceRevision: 7,
                 readiness: { kind: 'available' }, recoveryAction: null, mayBroker: false, mayReceiveDirect: true,
-                directMaterialState: 'current', directDeliveryRecorded: true, sessionUsePolicy: 'personal_allowed',
+                directMaterialState: 'current', sessionUsePolicy: 'personal_allowed',
                 providerModels: [], sourcePresentation: { kind: 'connected_service', service: selection.disclosedMember.service },
                 connectedServiceSelections: [selection],
             }],
@@ -539,8 +540,8 @@ describe('buildNewSessionConnectedServicesSelectionListModel', () => {
         });
         const subtitle = firstStaticSection(model).options.find((candidate) => (
             candidate.id === createTeamResourceServiceOptionId(selection)))?.subtitle;
-        expect(subtitle).toContain('teams.credentials.directUse.separatePlacement');
-        expect(subtitle).toContain('teams.credentials.directUse.sharedBeforeSeparation');
+        expect(subtitle).toContain('teams.credentials.directUse.ownerVisibility');
+        expect(subtitle).not.toContain('teams.credentials.usePolicy.visibilityNote');
         expect(subtitle).not.toContain('teams.credentials.directUse.sharedUserVisibility');
     });
 

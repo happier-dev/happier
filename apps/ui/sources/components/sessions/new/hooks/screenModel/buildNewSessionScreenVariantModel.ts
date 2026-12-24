@@ -36,7 +36,8 @@ export function buildNewSessionScreenVariantModel(params: Readonly<{
         draft: Parameters<typeof buildSessionAuthoringCredentialOperands>[0];
         serverId: string | null;
         teamCredentialPresentation?: ActionExecutorContext['teamCredentialPresentation'];
-        onReviewCredentialVisibility?: () => void;
+        /** What an inherited Team model does to the Session; a chosen one said it in the picker. */
+        inheritedConsequence?: string | null;
     }>;
     popoverBoundaryRef: React.RefObject<View>;
     /** A Session that continues another says what comes along. */
@@ -63,7 +64,8 @@ export function buildNewSessionScreenVariantModel(params: Readonly<{
     }) : [];
     // The signed Start review states its Team sources as typed notices (ApprovalPreviewCard); the inline review says the same words.
     const creationReviewSummary = [params.carriedOver, ...selectedSources.map(source => t('actionConfirmations.spawnTeamCredentialSource',
-        { team: source.teamName, account: source.accountName }))].filter(Boolean).join(' ') || null;
+        { team: source.teamName, account: source.accountName })), params.creationReview?.inheritedConsequence]
+        .filter(Boolean).join(' ') || null;
     // A created machine and a policy sandbox are different starts; at most one reports progress for this Send. A one-off
     // the draft creates stands above the composer (owner ruling 2026-12-05); a sandbox start keeps its composer badge.
     const managedRun = presentNewSessionManagedRun(params.managedMachineDraft);
@@ -73,7 +75,6 @@ export function buildNewSessionScreenVariantModel(params: Readonly<{
         const simpleProps: NewSessionSimpleScreenProps = {
             ...params.simplePanelProps,
             creationReviewSummary,
-            onReviewCredentialVisibility: params.creationReview?.onReviewCredentialVisibility,
             managedMachineDraft: params.managedMachineDraft,
             managedRun,
             ...(managedProgressBadge ? { statusBadges: [...(params.simplePanelProps.statusBadges ?? []), managedProgressBadge] } : {}),
@@ -124,7 +125,6 @@ export function buildNewSessionScreenVariantModel(params: Readonly<{
                 textOnlyReason: params.sessionIsolation?.agentEnvironment?.textOnlyReason,
                 hostedByHome: params.sessionIsolation?.hostedByHome,
                 creationReviewSummary,
-                onReviewCredentialVisibility: params.creationReview?.onReviewCredentialVisibility,
                 requesterIsolation: params.requesterIsolation,
                 managedRun,
                 ...(managedProgressBadge ? { statusBadges: [...(params.wizardFooterProps.statusBadges ?? []), managedProgressBadge] } : {}),

@@ -20923,12 +20923,11 @@ const simplifiedChinese: TeamsTranslationRoot = {
                 disabled: '\u5df2\u505c\u7528',
             },
             usePolicy: {
-                title: '与团队共享此会话？',
                 label: '\u6210\u5458\u53ef\u5728\u54ea\u91cc\u4f7f\u7528',
                 personalAllowed: '\u4efb\u4f55\u5141\u8bb8\u7684\u4f1a\u8bdd',
                 teamContextRequired: '\u5f52\u5c5e\u4e8e\u6b64\u56e2\u961f\u7684\u4f1a\u8bdd',
                 teamVisibilityRequired: '\u6b64\u56e2\u961f\u53ef\u89c1\u7684\u4f1a\u8bdd',
-                visibilityNote: '\u9009\u62e9\u6b64\u51ed\u636e\u53ef\u80fd\u5728\u672c\u4eba\u786e\u8ba4\u540e\u5c06\u79c1\u5bc6\u4f1a\u8bdd\u5171\u4eab\u7ed9\u56e2\u961f\u3002',
+                visibilityNote: '使用此账户后，团队可以看到该会话。',
             },
             selection: {
                 activeTransitionUnsupported: '这个会话在更改保存前就开始运行了，因此模型没有更改。请重试。',
@@ -21007,13 +21006,8 @@ const simplifiedChinese: TeamsTranslationRoot = {
                 confirm: "允许向供应商传递密钥",
             },
             directUse: {
-                ownerVisibility: "即使成员之后使用独立用户，机器所有者仍可查看传送到此处的密钥和所选凭据。",
-                sharedUserVisibility: "在共享机器上，只要成员和所有者的隔离智能体仍共用一个智能体用户，就能读取直接传送的密钥。设置已启用或待完成并不证明成员之间已隔离。",
-                separatePlacement: '他们的代理在这台机器上以各自的用户运行。',
-                sharedPlacement: '他们的代理在这台机器上以你的身份运行。',
-                sharedBeforeSeparation: '在开启独立用户之前共享的内容，他们可能仍然可以看到。',
-                title: '\u76f4\u63a5\u4f7f\u7528\u6b64\u5171\u4eab\u51ed\u636e\uff1f',
-                body: 'Happier \u53ef\u80fd\u4f1a\u5411\u6b64\u4f1a\u8bdd\u4f7f\u7528\u7684\u672c\u5730\u5de5\u5177\u63d0\u4f9b\u51ed\u636e\u6750\u6599\u3002\u4ec5\u5f53\u4f60\u4fe1\u4efb\u8fd9\u4e9b\u5de5\u5177\u5904\u7406\u6b64\u51ed\u636e\u65f6\u624d\u7ee7\u7eed\u3002',
+                ownerVisibility: '登录信息会发送到这台电脑，电脑的所有者可以读取。',
+                sharedUserVisibility: '登录信息会发送到这台电脑，电脑的所有者可以读取，其他使用这台电脑的人也可能读取。',
             },
             delete: {
                 action: '\u5220\u9664\u5171\u4eab\u51ed\u636e',

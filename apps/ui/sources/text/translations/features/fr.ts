@@ -21120,12 +21120,11 @@ const french: TeamsTranslationRoot = {
                 disabled: 'D\u00e9sactiv\u00e9',
             },
             usePolicy: {
-                title: 'Partager cette session avec l’Équipe ?',
                 label: 'O\u00f9 les membres peuvent l\u2019utiliser',
                 personalAllowed: 'Toute session autoris\u00e9e',
                 teamContextRequired: 'Sessions rattach\u00e9es \u00e0 cette \u00e9quipe',
                 teamVisibilityRequired: 'Sessions visibles par cette \u00e9quipe',
-                visibilityNote: 'Choisir cet identifiant peut partager une session priv\u00e9e avec l\u2019\u00e9quipe apr\u00e8s confirmation de la personne.',
+                visibilityNote: 'Avec ce compte, la session devient visible pour l’équipe.',
             },
             selection: {
                 activeTransitionUnsupported: 'Cette session a démarré avant l’enregistrement du changement, donc le modèle n’a pas changé. Réessaie.',
@@ -21204,13 +21203,8 @@ const french: TeamsTranslationRoot = {
                 confirm: "Autoriser la transmission au fournisseur",
             },
             directUse: {
-                ownerVisibility: "Le propriétaire de la machine peut consulter les clés et les identifiants sélectionnés qui y sont transmis, même lorsque les membres ont des utilisateurs distincts.",
-                sharedUserVisibility: "Sur une machine partagée, les membres et l’Agent isolé du propriétaire peuvent lire les clés transmises directement tant qu’ils partagent le même utilisateur d’Agent. Une configuration activée ou en attente ne prouve pas que les membres sont isolés les uns des autres.",
-                separatePlacement: 'Leurs agents s’exécutent sous leur propre utilisateur sur cette machine.',
-                sharedPlacement: 'Leurs agents s’exécutent sous votre utilisateur sur cette machine.',
-                sharedBeforeSeparation: 'Ce qui a été partagé avant l’activation des utilisateurs distincts peut encore leur être visible.',
-                title: 'Utiliser directement cet identifiant partag\u00e9\u00a0?',
-                body: 'Happier peut fournir le mat\u00e9riel d\u2019identification aux outils locaux utilis\u00e9s par cette session. Continue uniquement si tu confies cet identifiant \u00e0 ces outils.',
+                ownerVisibility: 'La connexion est transmise à l’ordinateur, où son propriétaire peut la lire.',
+                sharedUserVisibility: 'La connexion est transmise à l’ordinateur, où son propriétaire peut la lire, et peut-être aussi les autres personnes qui l’utilisent.',
             },
             delete: {
                 action: 'Supprimer l\u2019identifiant partag\u00e9',

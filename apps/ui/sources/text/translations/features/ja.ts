@@ -20983,12 +20983,11 @@ const japanese: TeamsTranslationRoot = {
                 disabled: '\u7121\u52b9',
             },
             usePolicy: {
-                title: 'このセッションをチームと共有しますか？',
                 label: '\u30e1\u30f3\u30d0\u30fc\u304c\u4f7f\u3048\u308b\u5834\u6240',
                 personalAllowed: '\u8a31\u53ef\u3055\u308c\u305f\u3059\u3079\u3066\u306e\u30bb\u30c3\u30b7\u30e7\u30f3',
                 teamContextRequired: '\u3053\u306e\u30c1\u30fc\u30e0\u306b\u5c5e\u3059\u308b\u30bb\u30c3\u30b7\u30e7\u30f3',
                 teamVisibilityRequired: '\u3053\u306e\u30c1\u30fc\u30e0\u304c\u898b\u3089\u308c\u308b\u30bb\u30c3\u30b7\u30e7\u30f3',
-                visibilityNote: '\u3053\u306e\u8a8d\u8a3c\u60c5\u5831\u3092\u9078\u3076\u3068\u3001\u672c\u4eba\u306e\u78ba\u8a8d\u5f8c\u306b\u30d7\u30e9\u30a4\u30d9\u30fc\u30c8\u306a\u30bb\u30c3\u30b7\u30e7\u30f3\u304c\u30c1\u30fc\u30e0\u3068\u5171\u6709\u3055\u308c\u308b\u3053\u3068\u304c\u3042\u308a\u307e\u3059\u3002',
+                visibilityNote: 'このアカウントを使うと、セッションがチームに表示されます。',
             },
             selection: {
                 activeTransitionUnsupported: 'この変更が保存される前にセッションが実行を開始したため、モデルは変更されていません。もう一度お試しください。',
@@ -21067,13 +21066,8 @@ const japanese: TeamsTranslationRoot = {
                 confirm: "ベンダーへの配信を許可",
             },
             directUse: {
-                ownerVisibility: "マシンの所有者は、メンバーごとにユーザーが分離された後も、ここに渡されたキーや選択された認証情報を確認できます。",
-                sharedUserVisibility: "共有マシンでは、メンバーと所有者の隔離されたエージェントが同じエージェント用ユーザーを共有している間、直接渡されたキーを読み取れます。設定が有効または保留中であることは、メンバー間の分離を証明しません。",
-                separatePlacement: 'このマシンでは、メンバーのエージェントはそれぞれのユーザーで動作します。',
-                sharedPlacement: 'このマシンでは、メンバーのエージェントはあなたとして動作します。',
-                sharedBeforeSeparation: '個別ユーザーをオンにする前に共有したものは、引き続き見える可能性があります。',
-                title: '\u3053\u306e\u5171\u6709\u8a8d\u8a3c\u60c5\u5831\u3092\u76f4\u63a5\u4f7f\u7528\u3057\u307e\u3059\u304b\uff1f',
-                body: 'Happier \u306f\u3001\u3053\u306e\u30bb\u30c3\u30b7\u30e7\u30f3\u3067\u4f7f\u7528\u3059\u308b\u30ed\u30fc\u30ab\u30eb\u30c4\u30fc\u30eb\u306b\u8a8d\u8a3c\u60c5\u5831\u3092\u63d0\u4f9b\u3059\u308b\u5834\u5408\u304c\u3042\u308a\u307e\u3059\u3002\u305d\u308c\u3089\u306e\u30c4\u30fc\u30eb\u3092\u4fe1\u983c\u3067\u304d\u308b\u5834\u5408\u306e\u307f\u7d9a\u884c\u3057\u3066\u304f\u3060\u3055\u3044\u3002',
+                ownerVisibility: 'サインイン情報はコンピューターに渡され、その所有者が読み取れます。',
+                sharedUserVisibility: 'サインイン情報はコンピューターに渡され、その所有者が読み取れます。同じコンピューターを使う他の人も読み取れる可能性があります。',
             },
             delete: {
                 action: '\u5171\u6709\u8a8d\u8a3c\u60c5\u5831\u3092\u524a\u9664',

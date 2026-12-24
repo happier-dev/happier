@@ -3372,6 +3372,8 @@ export type SessionComposerModelFavorite = Readonly<{
     current: boolean;
     requiresRestart?: boolean;
     unavailableReason?: string;
+    /** What choosing it means for the Session, in the model picker's words. */
+    consequence?: string;
     /** Switches the Session to this model through the composer's model selection (`session.model.set`). */
     apply: () => Promise<boolean>;
     invokeAction?: (context: ActionExecutorContext) => Promise<ActionExecuteResult>;

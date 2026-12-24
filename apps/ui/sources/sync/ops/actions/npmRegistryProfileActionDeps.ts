@@ -5,7 +5,7 @@ import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/
 import { DaemonNpmRegistryProfileMutationRequestV1Schema } from '@happier-dev/protocol/rpc/npmRegistryProfiles';
 import { Modal } from '@/modal';
 import { t } from '@/text';
-import { describeDirectDeliveryVisibility, readDirectDeliveryVisibility } from '@/components/sessions/teamCredentials/directDeliveryDisclosure';
+import { describeDirectDeliveryVisibility } from '@/components/sessions/teamCredentials/directDeliveryDisclosure';
 import { resolveFreshMachineAdministrationExecutionTarget,
     type FreshMachineAdministrationExecutionTargetV1 } from '@/sync/domains/machines/administration/useTargetSelection';
 import { sameMachineAdministrationExecutionTarget } from '@/sync/domains/machines/administration/operationCurrentness';
@@ -64,7 +64,7 @@ export function createUiNpmRegistryProfileAction(
             else if (delivery) credential = await delivery.acquireCredential(mutation.mutationId);
             else {
                 const secret = await Modal.prompt(t('settingsPlugins.registriesLoginTitle'),
-                    [t('settingsPlugins.registriesLoginBody'), describeDirectDeliveryVisibility(readDirectDeliveryVisibility())].join('\n\n'), {
+                    [t('settingsPlugins.registriesLoginBody'), describeDirectDeliveryVisibility()].join('\n\n'), {
                     inputType: 'secure-text', confirmText: t('settingsPlugins.registriesLogin'), cancelText: t('common.cancel'),
                 });
                 if (secret?.trim()) credential = { kind: 'bearer_token', secret: secret.trim() };

@@ -15,7 +15,7 @@ import { deliveryModeLabel as teamCredentialDeliveryLabel } from '@/sync/domains
 export { teamCredentialDeliveryLabel };
 import { resourceShortUnavailableLabel, resourceStateLabel } from '@/components/settings/teams/credentials/readinessPresentation';
 import { teamCredentialCatalogConfidenceLabel } from '@/components/settings/teams/credentials/catalogConfidencePresentation';
-import { describeDirectDeliveryVisibility, readDirectDeliveryVisibility } from '@/components/sessions/teamCredentials/directDeliveryDisclosure';
+import { describeTeamCredentialSelectionConsequence, projectTeamCredentialSelectionConsequence } from '@/components/sessions/teamCredentials/teamCredentialSelection';
 import { formatLimitResetUtc, limitMetricLabel, sourceKindLabel, teamCredentialRecoveryLabel, teamCredentialRecoveryPresentation } from '@/components/settings/teams/credentials/teamCredentialPresentation';
 import { StatusPill } from '@/components/ui/status/StatusPill';
 import { presentRunTeamCredentialRejection } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
@@ -146,8 +146,10 @@ export function buildTeamCredentialModelPickerSections(
             const confidence = teamCredentialCatalogConfidenceLabel(row);
             const experimental = row.compatibility?.result.status === 'experimental'
                 ? t('settingsProviders.models.experimental') : null;
-            const directDisclosure = row.selection.deliveryMode === 'direct'
-                ? describeDirectDeliveryVisibility(readDirectDeliveryVisibility()) : null;
+            // What choosing this row means, said here because nothing asks again afterwards.
+            const consequence = available ? describeTeamCredentialSelectionConsequence(
+                projectTeamCredentialSelectionConsequence(resource, row.selection.deliveryMode),
+            ) : null;
             const unavailableReason = policyReason ?? (current ? teamCredentialModelUnavailableReason(resource, row) : teamCredentialCatalogStatusLabel(status));
             // Recovery remains a description unless this consumer can open the resource.
             const recoveryPresentation = available || policyReason ? null : teamCredentialRecoveryPresentation(
@@ -164,9 +166,9 @@ export function buildTeamCredentialModelPickerSections(
                     variant: 'neutral', hideDot: true, label: experimental,
                 }) } : {}),
                 source: { label: displayName, native: false, inDescription: true },
-                description: [displayName, delivery, confidence, unavailableReason, recovery, directDisclosure]
+                description: [displayName, delivery, confidence, unavailableReason, recovery, consequence]
                     .filter((value): value is string => Boolean(value)).join(' · '),
-                ...(directDisclosure ? { descriptionLines: 0 } : {}),
+                ...(consequence ? { consequence, descriptionLines: 0 } : {}),
                 disabled: Boolean(policyReason) || (!available && !input.onRecoverTeamCredentialResource),
                 availability: available ? 'available' : 'unavailable',
                 unavailableReason: available ? null : policyReason
@@ -176,7 +178,7 @@ export function buildTeamCredentialModelPickerSections(
                     ? { onActivate: () => input.onRecoverTeamCredentialResource?.(resource) } : {}),
                 accessibilityLabel: [
                     input.teamNameById?.[resource.teamId] ?? t('teams.title'), input.homeNameByTeamId?.[resource.teamId],
-                    displayName, row.descriptor.name || row.selection.modelId, delivery, confidence, experimental, directDisclosure,
+                    displayName, row.descriptor.name || row.selection.modelId, delivery, confidence, experimental, consequence,
                     available ? undefined : unavailableReason, available ? undefined : recovery,
                 ].filter((value): value is string => Boolean(value)).join(', '),
             }];

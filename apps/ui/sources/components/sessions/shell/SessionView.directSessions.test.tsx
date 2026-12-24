@@ -1086,7 +1086,8 @@ describe('SessionView (direct sessions)', () => {
     await getServerFeaturesSnapshot({ serverId: canonicalDraftScope.serverId, force: true });
   }
 
-  async function installTeamModelSelectionHome(selection: TeamCredentialProviderModelSelectionV1) {
+  async function installTeamModelSelectionHome(selection: TeamCredentialProviderModelSelectionV1,
+    sessionUsePolicy: 'personal_allowed' | 'team_visibility_required' = 'personal_allowed') {
     featureEnabledState.providers = true;
     featureEnabledState['teams.credentialResources'] = true;
     settingsState.current = { ...settingsState.current,
@@ -1123,7 +1124,7 @@ describe('SessionView (direct sessions)', () => {
       id: selection.resourceId, teamId: selection.teamId, displayName: teamCredentialDisplayNameFixture('Shared provider'),
       resourceRevision: selection.expectedResourceRevision, readiness: { kind: 'available' }, recoveryAction: null,
       mayBroker: true, mayReceiveDirect: false, directMaterialState: 'never_delivered',
-      sessionUsePolicy: 'personal_allowed', providerModels: [model], connectedServiceSelections: [],
+      sessionUsePolicy, providerModels: [model], connectedServiceSelections: [],
       sourcePresentation: { kind: 'provider', provider: {
         identity: application.implementationIdentity, definitionRevision: 1,
       } },
@@ -1332,10 +1333,13 @@ describe('SessionView (direct sessions)', () => {
           status: 'delivering', deliveryStatus: { status: 'delivering' },
         }],
       } });
-      await act(async () => { await sync.fetchPendingMessages('s1'); });
-      expect(storage.getState().sessionPending.s1.messages).toEqual(expect.arrayContaining([
-        expect.objectContaining({ localId, source: 'server_pending' }),
-      ]));
+      // A read still running from the page's opening may carry the answer from before.
+      await vi.waitFor(async () => {
+        await act(async () => { await sync.fetchPendingMessages('s1'); });
+        expect(storage.getState().sessionPending.s1.messages).toEqual(expect.arrayContaining([
+          expect.objectContaining({ localId, source: 'server_pending' }),
+        ]));
+      });
       await settleDirectSessionView();
     }
 
@@ -6062,7 +6066,7 @@ describe('SessionView (direct sessions)', () => {
     expect(findAgentInput(screen)).toBeNull();
   });
 
-  it('routes an exact existing-session Team resource selection through session.model.set', async () => {
+  it.each(['personal_allowed', 'team_visibility_required'] as const)('applies a chosen Team model at once and sends the visibility it requires (%s)', async sessionUsePolicy => {
     const teamCredentialModel = {
       kind: 'team_credential_provider_model' as const,
       teamId: 'team-1',
@@ -6072,9 +6076,17 @@ describe('SessionView (direct sessions)', () => {
       agentTargetKey: 'agent:happier.agent.codex/codex',
       modelId: 'team-model',
     };
-    await installTeamModelSelectionHome(teamCredentialModel);
+    await installTeamModelSelectionHome(teamCredentialModel, sessionUsePolicy);
+    const { kind: _kind, ...savedRef } = teamCredentialModel;
+    settingsState.current = { ...settingsState.current, favoriteModelSelectionsV1: [
+      { selection: { v: 2, updatedAt: 1, ref: { source: 'team_resource', ...savedRef } }, modelLabel: 'Team favorite' },
+    ] };
     const screen = await renderSessionViewAndSettle({ routeServerId: 'server-route-1' });
     const modelContentOverride = await mountTeamModelPicker(screen, teamCredentialModel);
+    // Search applies the same favourite, so its row says the same before it is chosen.
+    const { readSessionComposerModelFavorites } = await import('@/components/sessions/presentation/sessionComposerPresentationTargets');
+    expect(readSessionComposerModelFavorites({ sessionId: 's1', serverId: 'server-route-1' })[0]?.consequence)
+      .toBe(sessionUsePolicy === 'team_visibility_required' ? 'teams.credentials.usePolicy.visibilityNote' : undefined);
 
     await act(async () => {
       const onSelect = modelContentOverride.props.onSelectTeamCredentialModel;
@@ -6086,9 +6098,11 @@ describe('SessionView (direct sessions)', () => {
 
     await waitForHomeGovernance(() => expect(actionExecuteSpy).toHaveBeenCalledWith(
       'session.model.set',
-      { sessionId: 's1', teamCredentialModel },
+      { sessionId: 's1', teamCredentialModel,
+        ...(sessionUsePolicy === 'team_visibility_required' ? { teamVisibilityGrantConsent: { teamId: 'team-1' } } : {}) },
       { surface: 'ui', defaultSessionId: 's1', serverId: 'server-route-1' },
     ));
+    expect(modalConfirmSpy).not.toHaveBeenCalled();
     expect(homes.requests.filter(({ input }) => SessionMetadataTuplePatchV1Schema.safeParse(input).success)).toEqual([]);
   });
 

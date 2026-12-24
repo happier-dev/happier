@@ -20,6 +20,8 @@ import {
 import {
     serializeModelVisibilityRefV1} from '@happier-dev/protocol/providers/selection/v1';
 import { FavoriteModelSelectionV1Schema, getV1FavoriteModelRefs } from '@/sync/domains/models/favoriteModelSelections';
+import { TeamCredentialResourceCatalogEntryV1Schema } from '@happier-dev/protocol/teams';
+import { teamCredentialDisplayNameFixture } from '@/dev/testkit/fixtures/teamFixtures';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, ProviderConnectionsCatalogV1Schema } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import { createProviderSettingsHarness, createProviderSettingsAccountHarness, installProviderSettingsRpcBoundary } from '@/dev/testkit/harness/providerSettingsHarness';
@@ -654,6 +656,44 @@ describe('NewSessionFavoriteModelsDetail', () => {
         expect(blocked?.description).toContain('settingsProviders.compatibility.incompatible');
         picker?.onSelect?.(exactValue);
         expect(onSelectFavoriteModel).not.toHaveBeenCalled();
+    });
+
+    it('shows in full what choosing a favorite Team model means', async () => {
+        const machine = await prepareFavoriteMachine();
+        await machine.load();
+        const agentTargetKey = 'agent:happier.agent.codex/codex';
+        const ref = { teamId: 'team-1', resourceId: 'resource-1', expectedResourceRevision: 7,
+            deliveryMode: 'brokered' as const, agentTargetKey, modelId: 'team-model' };
+        const resource = TeamCredentialResourceCatalogEntryV1Schema.parse({
+            id: ref.resourceId, teamId: ref.teamId, displayName: teamCredentialDisplayNameFixture('Team model'), resourceRevision: 7,
+            readiness: { kind: 'available' }, recoveryAction: null, mayBroker: true, mayReceiveDirect: false,
+            directMaterialState: 'never_delivered', sessionUsePolicy: 'team_visibility_required', connectedServiceSelections: [],
+            sourcePresentation: { kind: 'provider', provider: { identity: { pluginId: 'happier.provider.openai', localId: 'openai' }, definitionRevision: 1 } },
+            providerModels: [{ selection: { kind: 'team_credential_provider_model', ...ref }, descriptor: { id: ref.modelId, name: 'Team model' },
+                application: { agentTargetKey, implementationIdentity: { pluginId: 'happier.provider.openai', localId: 'openai' },
+                    endpointTemplateId: 'responses', protocol: 'openai-responses' },
+                sourceRevision: 'source-1', availability: 'available' }],
+        });
+        const { NewSessionFavoriteModelsDetail } = await import('./NewSessionFavoriteModelsDetail');
+        await renderScreen(<NewSessionFavoriteModelsDetail
+            favoriteModelSelections={[FavoriteModelSelectionV1Schema.parse({
+                selection: { v: 2, updatedAt: 1, ref: { source: 'team_resource', ...ref } }, modelLabel: 'Team model',
+                backendLabel: 'Codex', catalogAgentId: 'codex', builtInAgentId: 'codex' })]}
+            resolvedBackendEntries={[{ ...createBuiltInEntry('codex', 'Codex'), backendTargetKey: agentTargetKey }]}
+            selectedBackendTargetKey={agentTargetKey}
+            selectedModelId="default"
+            selectedMachineId="machine-1"
+            capabilityServerId={machine.serverId}
+            projectionCurrent
+            settings={settings}
+            teamModels={{ teamCredentialResources: [resource], onSelectTeamCredentialModel: vi.fn(), onSelectOtherModel: vi.fn() }}
+            onSelectFavoriteModel={vi.fn()}
+            onToggleFavoriteModel={vi.fn()}
+        />);
+        await vi.waitFor(() => expect(optionPickerOverlayProps.at(-1)?.options[0]).toMatchObject({
+            disabled: false, descriptionLines: 0,
+            description: expect.stringContaining('teams.credentials.usePolicy.visibilityNote'),
+        }));
     });
 
     it('keeps duplicate Provider favorite names collision-safe for assistive technology', async () => {

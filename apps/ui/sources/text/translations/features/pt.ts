@@ -21032,12 +21032,11 @@ const portuguese: TeamsTranslationRoot = {
                 disabled: 'Desativada',
             },
             usePolicy: {
-                title: 'Compartilhar esta sessão com a Equipa?',
                 label: 'Onde os membros a podem usar',
                 personalAllowed: 'Qualquer sess\u00e3o permitida',
                 teamContextRequired: 'Sess\u00f5es cuja equipa \u00e9 esta',
                 teamVisibilityRequired: 'Sess\u00f5es que esta equipa pode ver',
-                visibilityNote: 'Escolher esta credencial pode partilhar uma sess\u00e3o privada com a equipa depois de a pessoa confirmar.',
+                visibilityNote: 'Com esta conta, a sessão fica visível para a equipa.',
             },
             selection: {
                 activeTransitionUnsupported: 'Esta sessão começou a ser executada antes de a alteração ser guardada, por isso o modelo não mudou. Tente novamente.',
@@ -21116,13 +21115,8 @@ const portuguese: TeamsTranslationRoot = {
                 confirm: "Permitir o envio ao fornecedor",
             },
             directUse: {
-                ownerVisibility: "O proprietário da máquina pode inspecionar as chaves e as credenciais selecionadas entregues aqui, mesmo quando os membros tiverem utilizadores separados.",
-                sharedUserVisibility: "Numa máquina partilhada, os membros e o Agente isolado do proprietário podem ler as chaves entregues diretamente enquanto partilharem um utilizador de Agente. Uma configuração ativada ou pendente não comprova a separação entre membros.",
-                separatePlacement: 'Os agentes deles são executados com o próprio utilizador nesta máquina.',
-                sharedPlacement: 'Os agentes deles são executados como tu nesta máquina.',
-                sharedBeforeSeparation: 'O que foi partilhado antes de ativar os utilizadores separados pode continuar visível para eles.',
-                title: 'Usar diretamente esta credencial partilhada?',
-                body: 'O Happier pode fornecer material da credencial \u00e0s ferramentas locais usadas por esta sess\u00e3o. Continue apenas se confiar nessas ferramentas com esta credencial.',
+                ownerVisibility: 'O início de sessão é enviado para o computador, onde o proprietário o pode ler.',
+                sharedUserVisibility: 'O início de sessão é enviado para o computador, onde o proprietário o pode ler e talvez também outras pessoas que o usam.',
             },
             delete: {
                 action: 'Eliminar credencial partilhada',

@@ -21075,12 +21075,11 @@ const polish: TeamsTranslationRoot = {
                 disabled: 'Wy\u0142\u0105czone',
             },
             usePolicy: {
-                title: 'Udostępnić tę sesję Zespołowi?',
                 label: 'Gdzie cz\u0142onkowie mog\u0105 ich u\u017cywa\u0107',
                 personalAllowed: 'Dowolna dozwolona sesja',
                 teamContextRequired: 'Sesje nale\u017c\u0105ce do tego zespo\u0142u',
                 teamVisibilityRequired: 'Sesje widoczne dla tego zespo\u0142u',
-                visibilityNote: 'Wybranie tych po\u015bwiadcze\u0144 mo\u017ce udost\u0119pni\u0107 prywatn\u0105 sesj\u0119 zespo\u0142owi po potwierdzeniu przez u\u017cytkownika.',
+                visibilityNote: 'Po wybraniu tego konta zespół będzie widzieć sesję.',
             },
             selection: {
                 activeTransitionUnsupported: 'Ta sesja zaczęła działać, zanim zmiana została zapisana, więc model się nie zmienił. Spróbuj ponownie.',
@@ -21159,13 +21158,8 @@ const polish: TeamsTranslationRoot = {
                 confirm: "Zezwól na przekazanie dostawcy",
             },
             directUse: {
-                ownerVisibility: "Właściciel maszyny może przeglądać dostarczone tu klucze i wybrane poświadczenia, nawet gdy członkowie będą już mieli osobnych użytkowników.",
-                sharedUserVisibility: "Na udostępnionej maszynie członkowie i izolowany Agent właściciela mogą odczytywać klucze dostarczone bezpośrednio, dopóki korzystają z tego samego użytkownika Agenta. Włączona lub oczekująca konfiguracja nie dowodzi rozdzielenia członków.",
-                separatePlacement: 'Ich agenci działają na tej maszynie jako ich własny użytkownik.',
-                sharedPlacement: 'Ich agenci działają na tej maszynie jako ty.',
-                sharedBeforeSeparation: 'To, co udostępniono przed włączeniem osobnych użytkowników, może nadal być dla nich widoczne.',
-                title: 'U\u017cy\u0107 bezpo\u015brednio tych udost\u0119pnionych po\u015bwiadcze\u0144?',
-                body: 'Happier mo\u017ce przekaza\u0107 po\u015bwiadczenia lokalnym narz\u0119dziom u\u017cywanym przez t\u0119 sesj\u0119. Kontynuuj tylko wtedy, gdy ufasz tym narz\u0119dziom w zakresie tych po\u015bwiadcze\u0144.',
+                ownerVisibility: 'Dane logowania trafiają na komputer, gdzie może je odczytać jego właściciel.',
+                sharedUserVisibility: 'Dane logowania trafiają na komputer, gdzie może je odczytać jego właściciel, a być może także inne osoby, które z niego korzystają.',
             },
             delete: {
                 action: 'Usu\u0144 wsp\u00f3\u0142dzielone po\u015bwiadczenia',
