@@ -342,6 +342,18 @@ it.each([390, 1440])('holds the header to one line while the page reads at %i', 
   } finally { readHeld = null; release(); }
 });
 
+it('opens no place for Projections while the page reads when no plan is connected', async () => {
+  let release = () => {};
+  const promise = new Promise<Response>(resolve => { release = () => resolve(Response.json({ error: 'unavailable' }, { status: 503 })); });
+  readHeld = { promise, release };
+  try {
+    const phone = await renderUsagePage('overview');
+    await waitForHomeGovernance(() => expect(phone.getTextContent()).toContain(t('usage.widgets.usage_capacity')));
+    // It stood there until the answer came, then left, and every card below it moved up.
+    expect(phone.getTextContent()).not.toContain(t('usage.widgets.usage_projections'));
+  } finally { readHeld = null; release(); }
+});
+
 it.each([390, 1440])('holds the Cost facts lead during the first read and announces one named loading indicator at %i', async (width) => {
   Object.assign(viewport, { width, height: 900 });
   if (width === 1440) vi.stubGlobal('navigator', { userAgent: 'Mozilla/5.0 (Macintosh)', maxTouchPoints: 0 });

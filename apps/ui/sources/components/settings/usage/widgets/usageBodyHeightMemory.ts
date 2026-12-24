@@ -32,7 +32,7 @@ function useLayoutClass(): string {
  * The plan accounts connected when the room was drawn. "No plans connected" is taller than the meters of two plans, so
  * the room of one set held for another pushed the cards below it (Overview 117 px, 1223). The Profile already names them.
  */
-function useConnectedPlanAccounts(): number {
+export function useConnectedPlanAccounts(): number {
   return useProfile((profile) => profile.connectedAccountsV4.length
     || profile.connectedServicesV2.reduce((count, service) => count + (service.profiles?.length ?? 0), 0),
   ['connectedAccountsV4', 'connectedServicesV2']);
