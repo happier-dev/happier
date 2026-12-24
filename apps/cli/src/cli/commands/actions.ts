@@ -305,7 +305,7 @@ async function execute(args: string[], deps: ActionsDeps, signal?: AbortSignal, 
     if (!credentials) throwActionFailure({ ok: false, errorCode: 'not_authenticated', error: 'Sign in before generating a deployment step.' });
     const { createConnectedServiceCredentialApi } = await import('@/api/client/connectedServiceCredentialApi');
     const mode = await runWithServerHttpBaseUrl(fixedServer.serverApiUrl, () =>
-      createConnectedServiceCredentialApi(credentials).getAccountEncryptionMode({ usage: 'fresh-authority', signal }));
+      createConnectedServiceCredentialApi(credentials).getAccountEncryptionMode({ usage: 'fresh-authority', signal, throwOnTransportError: true }));
     // The emitted step runs this binary's in-process SDK, which seals an
     // encryption-capable HAPPIER_TOKEN for an end-to-end encrypted Account.
     if (mode !== 'plain' && mode !== 'e2ee') throwActionFailure({ ok: false, errorCode: 'client_required',

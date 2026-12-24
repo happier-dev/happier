@@ -184,6 +184,23 @@ describe('emitted deployment CI step through the Actions command', () => {
       } finally { output.restore(); }
     });
   });
+  it('says the Home is out of reach instead of doubting its encryption mode', async () => {
+    await withTempDir('happier-deployment-ci-offline-', async homeDir => {
+      envScope.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_TOKEN: undefined, HAPPIER_ACTIVE_SERVER_ID: undefined,
+        HAPPIER_SERVER_URL: undefined, HAPPIER_LOCAL_SERVER_URL: undefined,
+        HAPPIER_PUBLIC_SERVER_URL: undefined, HAPPIER_WEBAPP_URL: undefined });
+      reloadConfiguration();
+      await seedTestServerProfile({ id: 'ci-profile', homeId, serverUrl: 'https://ci.example.test',
+        localServerUrl: 'http://127.0.0.1:1' });
+      await writeCredentialsTokenOnlyForServerId('ci-profile', { token: 'interactive' });
+      const output = captureConsoleLogAndMuteStdout();
+      try {
+        await handleActionsCommand(['get', 'deployments.deploy', '--github-actions', '--environment', environmentId,
+          '--server-id', 'ci-profile', '--json'], generationDeps());
+        expect(JSON.parse(output.logs.join('\n'))).toMatchObject({ ok: false, error: { code: 'server_unreachable' } });
+      } finally { output.restore(); }
+    });
+  });
   it.each([
     ['succeeded', 0, undefined], ['running_unverified', 0, undefined],
     ['failed', 1, 'deployment_failed'], ['waitingApproval', 3, 'approval_waiting'],
@@ -197,12 +214,12 @@ describe('emitted deployment CI step through the Actions command', () => {
         HAPPIER_PUBLIC_SERVER_URL: undefined, HAPPIER_WEBAPP_URL: undefined });
       reloadConfiguration();
       await seedTestServerProfile({ id: 'ci-profile', homeId, serverUrl: 'https://ci.example.test',
-        localServerUrl: 'http://127.0.0.1:1' });
+        localServerUrl: 'https://127.0.0.1:1' });
       await writeCredentialsTokenOnlyForServerId('ci-profile', { token: 'interactive' });
       const output = captureConsoleLogAndMuteStdout();
       try {
         await handleActionsCommand(['get', 'deployments.deploy', '--github-actions', '--environment', environmentId,
-          '--server-id', 'ci-profile'], generationDeps('repository', true, 'plain', 'http://127.0.0.1:1'));
+          '--server-id', 'ci-profile'], generationDeps('repository', true, 'plain', 'https://127.0.0.1:1'));
         const emitted = output.logs.join('\n');
         expect(emitted, 'Actions discovery must emit the requested runnable CI step').toContain('${{ github.sha }}');
         const [step] = StepSchema.parse(parse(emitted));
