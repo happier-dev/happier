@@ -66,6 +66,7 @@ import { createOpenCodeManagedCustodyFixture } from './testkit/openCodeManagedCu
 import { observeWorkflowDetachedExecutionRunInput } from '@/daemon/workflows/stepExecution';
 import { observeWorkflowDetachedRunRecovery } from '@/daemon/workflows/detachedRunRecovery';
 import { createWorkflowInvocationRecoveryFactWriter } from '@/daemon/workflows/recovery';
+import { readAgentExecutionRunConversationFactory } from '@happier-dev/plugin-sdk/agents/runtime';
 import { createOpenCodeAgentRuntime } from '../../../../../../../packages/plugins/opencode/src/agent/runtime/nativeRuntime';
 import { createOpenCodeServerRuntimeAssembly } from '../../../../../../../packages/plugins/opencode/src/agent/runtime/server/assembly';
 import { createContextFixture as createOpenCodeContextFixture } from '../../../../../../../packages/plugins/opencode/src/agent/runtime/server/assembly.managedServices.testkit';
@@ -311,7 +312,7 @@ function createRetainedOpenCodeBackend(provider: Awaited<ReturnType<typeof creat
         const runtime = await createOpenCodeAgentRuntime({ plugin: { id: 'happier.agent.opencode', version: '0.0.0' },
             agent: { id: 'opencode' }, signal: provider.signal });
         return createNativeAgentExecutionRunHostRuntime({
-            runtime, executionRunContextV1: runtime.sessions?.executionRunContextV1, retainedConversation: true,
+            runtime, executionRunContextV1: readAgentExecutionRunConversationFactory(runtime.sessions), retainedConversation: true,
             lease: { pluginId: 'happier.agent.opencode', pluginVersion: '0.0.0', agentId: 'opencode',
                 localAgentId: 'opencode', occurrenceId: 'opencode-custody-exit', isCurrent: () => !provider.signal.aborted },
             generationSignal: provider.signal, supportsResume: true, services: Promise.resolve(provider.services),

@@ -1,3 +1,4 @@
+import { readAgentConversationOpener } from '@happier-dev/plugin-sdk/agents/runtime';
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -119,9 +120,10 @@ describe('OpenCode selected native accounts', () => {
         } } };
         const opened = scenario === 'session_open_failure'
           ? runtime.sessions!.open({ ...configuration, kind: 'create', cwd: tmpdir(), sessionId: 'cleanup-failure' }, native as unknown as AgentRuntimeContext)
-          : runtime.sessions!.executionRunContextV1!.openConversation({ ...configuration, kind: 'create', cwd: tmpdir(),
+          : readAgentConversationOpener(runtime.sessions)!({ ...configuration, kind: 'create', cwd: tmpdir(),
             runId: 'cleanup-failure', profile: { pluginId: 'happier.agent.opencode', localId: 'opencode' }, input: { text: 'Work.' } },
-          native as unknown as AgentExecutionRunRuntimeContextV1);
+          { ...native, scope: { kind: 'execution_run', executionRunId: 'cleanup-failure' },
+            executionRun: { id: 'cleanup-failure', services: {} } } as unknown as AgentExecutionRunRuntimeContextV1);
         await expect(opened).rejects.toBe(primary);
       } else {
         const preparation = prepareOpenCodeQualifiedConnectedAccounts(launch, context);

@@ -4,7 +4,12 @@ import type {
   AgentSessionInputFilesService,
   AgentSessionSendRequest,
 } from '@happier-dev/plugin-sdk/agents/runtime';
-import { AgentInputImageUnavailableError } from '@happier-dev/plugin-sdk/agents/runtime';
+import {
+  AgentInputImageUnavailableError,
+  createAgentSessionPreAdmissionBuffer,
+  createAgentSessionPreAdmissionOutput,
+  publishAgentSessionInputCustody,
+} from '@happier-dev/plugin-sdk/agents/runtime';
 
 import type { OpenCodeRuntimeTurnOperations } from './operations.js';
 import { asRecord, readNonBlankOpaqueIdentifier } from './openCodeParsing.js';
@@ -35,10 +40,26 @@ export function createOpenCodeExecutionRunConversation(params: Readonly<{
   let providerIdentity: Extract<AgentExecutionRunConversationEventV1, { kind: 'provider-session-id' }> | null = null;
   let disposed = false;
 
+  let pending: {
+    request: AgentSessionSendRequest;
+    output: ReturnType<typeof createAgentSessionPreAdmissionBuffer<AgentExecutionRunConversationEventV1>>;
+  } | null = null;
   const publish = (event: AgentExecutionRunConversationEventV1): void => {
     if (disposed) return;
     const published = Object.freeze(event);
     for (const listener of Array.from(listeners)) listener(published);
+  };
+  const { emit, prepareReplay } = createAgentSessionPreAdmissionOutput(
+    (event, emittedAtMs) => publish({ ...event, emittedAtMs }),
+  );
+  const publishTurnEvent = (event: AgentExecutionRunConversationEventV1): void => {
+    const attempt = pending;
+    const terminal = event.kind === 'turn-complete' || event.kind === 'turn-failed' || event.kind === 'turn-cancelled';
+    if (attempt && (attempt.request.delivery.kind !== 'steer' || terminal)) {
+      attempt.output.admit(event);
+    } else {
+      emit(event, event.emittedAtMs);
+    }
   };
   const publishProviderIdentity = (emittedAtMs = Date.now()): void => {
     const next = params.operations.readSessionIdentity().sessionId;
@@ -52,11 +73,15 @@ export function createOpenCodeExecutionRunConversation(params: Readonly<{
     publishProviderIdentity(event.emittedAtMs);
     if (event.kind === 'turn-start') {
       activeTurnId = event.turnId;
-      publish({ kind: 'turn-progress', turnId: event.turnId, emittedAtMs: event.emittedAtMs });
+      publishTurnEvent({
+        kind: 'turn-start', turnId: event.turnId, startedBy: 'host',
+        ...(pending?.request.inputIds[0] ? { startingInputId: pending.request.inputIds[0] } : {}),
+        emittedAtMs: event.emittedAtMs,
+      });
       return;
     }
     if (event.kind === 'turn-progress') {
-      publish({ kind: 'turn-progress', turnId: event.turnId, emittedAtMs: event.emittedAtMs,
+      publishTurnEvent({ kind: 'turn-progress', turnId: event.turnId, emittedAtMs: event.emittedAtMs,
         ...(event.retry ? { retry: event.retry } : {}) });
       return;
     }
@@ -65,7 +90,7 @@ export function createOpenCodeExecutionRunConversation(params: Readonly<{
       const text = typeof body?.message === 'string' ? body.message : '';
       const sidechainId = readNonBlankOpaqueIdentifier(body?.sidechainId);
       if (text && (body?.type === 'message' || body?.type === 'thinking')) {
-        publish({
+        publishTurnEvent({
           kind: 'transcript-message-committed',
           ...(event.turnId ? { turnId: event.turnId } : {}),
           ...(sidechainId ? { sidechainId } : {}),
@@ -79,7 +104,7 @@ export function createOpenCodeExecutionRunConversation(params: Readonly<{
     }
     if (event.kind === 'turn-complete') {
       activeTurnId = null;
-      publish({ kind: 'turn-complete', turnId: event.turnId, emittedAtMs: event.emittedAtMs, ...readOutputLimitFailure(event) });
+      publishTurnEvent({ kind: 'turn-complete', turnId: event.turnId, emittedAtMs: event.emittedAtMs, ...readOutputLimitFailure(event) });
       return;
     }
     if (event.kind === 'turn-failed') {
@@ -91,7 +116,7 @@ export function createOpenCodeExecutionRunConversation(params: Readonly<{
         publish({ kind: 'input-custody-unknown', inputIds: event.unresolvedInputIds, emittedAtMs: event.emittedAtMs,
           issue: diagnostic('opencode_input_custody_unknown', event.issue.sanitizedPreview, event.issue) });
       }
-      publish({
+      publishTurnEvent({
         kind: 'turn-failed',
         turnId: event.turnId,
         emittedAtMs: event.emittedAtMs,
@@ -101,7 +126,7 @@ export function createOpenCodeExecutionRunConversation(params: Readonly<{
     }
     if (event.kind === 'turn-cancelled') {
       activeTurnId = null;
-      publish({
+      publishTurnEvent({
         kind: 'turn-cancelled',
         turnId: event.turnId,
         cause: projectOpenCodeTurnCancellationCause(event.reason),
@@ -114,7 +139,13 @@ export function createOpenCodeExecutionRunConversation(params: Readonly<{
   return {
     async send(request: AgentSessionSendRequest, options) {
       if (disposed) return { status: 'unavailable' };
-      if (activeTurnId) {
+      const { turnId } = request.delivery;
+      const steer = request.delivery.kind === 'steer';
+      const steerInFlightTurn = params.operations.steerInFlightTurn;
+      if (steer && (!steerInFlightTurn || activeTurnId !== turnId)) {
+        return { status: 'unsupported', diagnostic: diagnostic('steering_unavailable'), retryable: false };
+      }
+      if (!steer && activeTurnId) {
         return { status: 'unavailable', diagnostic: diagnostic('opencode_execution_run_busy') };
       }
       if (!request.input.text.trim() && request.input.structuredInput === undefined) {
@@ -124,6 +155,7 @@ export function createOpenCodeExecutionRunConversation(params: Readonly<{
         const refusal = params.operations.readPermissionIntentChangeRefusal(options.permissionIntent);
         if (refusal) return { status: 'unsupported', diagnostic: refusal, retryable: false };
       }
+      let owned: NonNullable<typeof pending> | undefined;
       try {
         const promptProjection = buildOpenCodePromptParts({
           text: request.input.text,
@@ -134,17 +166,39 @@ export function createOpenCodeExecutionRunConversation(params: Readonly<{
         const promptParts = Array.isArray(promptProjection)
           ? promptProjection
           : await promptProjection;
-        activeTurnId = request.delivery.turnId;
-        params.operations.beginTurnLifecycle(request.delivery.turnId);
-        await params.operations.sendTurnPrompt(request.input.text, {
+        const meta = {
           localInputId: options?.localInputId ?? request.inputIds[0],
           localInputIds: request.inputIds,
           promptParts,
-        });
+        };
+        if (disposed || options?.signal?.aborted) return { status: 'unavailable' };
+        if (steer && activeTurnId !== turnId) {
+            return { status: 'unsupported', diagnostic: diagnostic('steering_unavailable'), retryable: false };
+        }
+        owned = {
+          request,
+          output: createAgentSessionPreAdmissionBuffer({ turnId, readEvent: event => event }),
+        };
+        pending = owned;
+        if (steer && steerInFlightTurn) {
+          await steerInFlightTurn(request.input.text, meta);
+        } else {
+          activeTurnId = turnId;
+          params.operations.beginTurnLifecycle(turnId);
+          await params.operations.sendTurnPrompt(request.input.text, meta);
+        }
         publishProviderIdentity();
+        const replay = prepareReplay(owned.output, event => emit(event, event.emittedAtMs));
+        pending = null;
+        publishAgentSessionInputCustody(request, { kind: 'accepted' }, publish, replay);
         return { status: 'admitted' };
       } catch (error) {
-        if (activeTurnId === request.delivery.turnId) activeTurnId = null;
+        if (owned && pending === owned) {
+          pending = null;
+          if (steer) prepareReplay(owned.output, event => emit(event, event.emittedAtMs))();
+          else owned.output.dispose();
+        }
+        if (!steer && activeTurnId === turnId) activeTurnId = null;
         if (error instanceof AgentInputImageUnavailableError) {
           return error.toSendResult();
         }
@@ -192,6 +246,8 @@ export function createOpenCodeExecutionRunConversation(params: Readonly<{
       disposed = true;
       unsubscribe();
       listeners.clear();
+      pending?.output.dispose();
+      pending = null;
       await params.disposeOperations();
     },
   };

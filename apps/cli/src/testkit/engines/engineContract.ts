@@ -39,7 +39,7 @@ const ADDS = ['adds a message', 'never stops the work for a message sent without
 const OPEN_FAULTS: Readonly<Record<string, string>> = {
   ...Object.fromEntries(['Session', 'background Run'].map(surface => [`OpenCode, ${surface}: says why the vendor refused`,
     'A6: OpenCode refuses in the turn, not at the start; the person reads that the provider refused, not its own words'])),
-  ...Object.fromEntries(['OpenCode', 'Muse'].flatMap(agent => ADDS.map(scenario =>
+  ...Object.fromEntries(['Muse'].flatMap(agent => ADDS.map(scenario =>
     [`${agent}, background Run: ${scenario}`, 'A11: the message waits although this Agent can take it now, because the conversation adapter of a detached Run only opens a new turn']))),
   ...Object.fromEntries(['Session', 'background Run'].flatMap(surface => ADDS.map(scenario =>
     [`Custom ACP, ${surface}: ${scenario}`, 'a configured Agent declares steering, but its ACP definition has none, so the message waits for the end of the turn']))),

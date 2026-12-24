@@ -1,3 +1,4 @@
+import { readAgentConversationOpener } from '@happier-dev/plugin-sdk/agents/runtime';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -6,6 +7,7 @@ import { ProviderConnectionIdSchema } from '@happier-dev/protocol';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import type {
   AgentExecutionRunConversationRuntimeV1,
+  AgentExecutionRunOpenRequest,
   AgentExecutionRunRuntimeContextV1,
   AgentSessionOpenRequest,
   AgentSessionRuntime,
@@ -24,12 +26,10 @@ const { openOpenCodeServerExecutionRunConversation } = vi.hoisted(() => ({
   openOpenCodeServerExecutionRunConversation: vi.fn(),
 }));
 
-vi.mock('./server/nativeSession.js', () => ({
-  openOpenCodeServerSession,
-}));
-
-vi.mock('./server/nativeExecutionRun.js', () => ({
-  openOpenCodeServerExecutionRunConversation,
+vi.mock('./server/nativeConversation.js', () => ({
+  openOpenCodeServerConversation: (request: AgentSessionOpenRequest | AgentExecutionRunOpenRequest, ...rest: unknown[]) =>
+    'runId' in request ? openOpenCodeServerExecutionRunConversation(request, ...rest)
+      : openOpenCodeServerSession(request, ...rest),
 }));
 
 import { createOpenCodeAgentRuntime } from './nativeRuntime.js';
@@ -173,7 +173,7 @@ describe('createOpenCodeAgentRuntime server dispatch', () => {
     } as unknown as AgentExecutionRunRuntimeContextV1;
 
     expect(context).not.toHaveProperty('session');
-    await expect(runtime.sessions.executionRunContextV1?.openConversation(request, context))
+    await expect(readAgentConversationOpener(runtime.sessions)!(request, context))
       .resolves.toMatchObject({
         send: execution.send,
         cancel: execution.cancel,
@@ -185,7 +185,6 @@ describe('createOpenCodeAgentRuntime server dispatch', () => {
     );
     expect(openOpenCodeServerSession).not.toHaveBeenCalledWith(
       expect.objectContaining({ sessionId: request.runId }),
-      expect.anything(),
       expect.anything(),
       expect.anything(),
       undefined,
@@ -605,7 +604,6 @@ describe('createOpenCodeAgentRuntime server dispatch', () => {
         }),
       }),
       expect.any(Object),
-      expect.anything(),
       expect.any(Function),
       'account_unverified',
     );
@@ -718,7 +716,6 @@ describe('createOpenCodeAgentRuntime server dispatch', () => {
         }),
       }),
       expect.any(Object),
-      expect.anything(),
       expect.any(Function),
       'account_unverified',
     );
@@ -875,7 +872,7 @@ describe('createOpenCodeAgentRuntime server dispatch', () => {
       enabled: true,
     }]);
     openOpenCodeServerSession.mockImplementationOnce(async (...args: unknown[]) => {
-      const bindActiveSkillsReader = args[3] as
+      const bindActiveSkillsReader = args[2] as
         | ((
           sessionId: string,
           reader: (options?: Readonly<{ signal?: AbortSignal }>) => Promise<unknown>,
@@ -1028,7 +1025,6 @@ describe('createOpenCodeAgentRuntime server dispatch', () => {
       expect(openOpenCodeServerSession).toHaveBeenCalledWith(
         expect.objectContaining(request),
         context,
-        context.workState,
         expect.any(Function),
         undefined,
       );
@@ -1077,7 +1073,6 @@ describe('createOpenCodeAgentRuntime server dispatch', () => {
     expect(openOpenCodeServerSession).toHaveBeenCalledWith(
       expect.objectContaining({ configuration, providerBinding }),
       context,
-      undefined,
       expect.any(Function),
       undefined,
     );

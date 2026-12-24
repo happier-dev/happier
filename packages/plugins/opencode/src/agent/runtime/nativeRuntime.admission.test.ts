@@ -1,3 +1,4 @@
+import { readAgentConversationOpener } from '@happier-dev/plugin-sdk/agents/runtime';
 import { describe, expect, it, vi } from 'vitest';
 import type { AgentExecutionRunRuntimeContextV1 } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { ConnectedAccountBindingEvent } from '@happier-dev/plugin-sdk/connected-accounts';
@@ -14,7 +15,9 @@ describe('OpenCode finite-run admission lifetime', () => {
       watch: () => ({ dispose() {} }), dispose };
     // Host account transport and native ACP process are the only substituted boundaries.
     const open = vi.fn(async () => { notify(); return native; });
-    const context = { signal: new AbortController().signal, services: { connectedAccounts: {
+    const context = { signal: new AbortController().signal,
+      scope: { kind: 'execution_run', executionRunId: 'admitted-run' },
+      executionRun: { id: 'admitted-run', services: {} }, services: { connectedAccounts: {
       async getBinding() { if (invalidateBeforeOpen) notify(); return null; },
       async materialize() { throw new Error('No selected account'); },
       watch(_purpose: string, listener: (event: ConnectedAccountBindingEvent) => unknown) {
@@ -28,12 +31,12 @@ describe('OpenCode finite-run admission lifetime', () => {
     const request = { kind: 'create' as const, runId: 'admitted-run', cwd: '/workspace',
       profile: { pluginId: 'happier.agent.opencode', localId: 'default' }, input: { text: 'Work.' },
       runtimeDescriptorV1: { v: 1 as const, agentId: 'opencode', agent: { backendMode: 'acp' } } };
-    const run = await runtime.sessions!.executionRunContextV1!.openConversation(request, context);
+    const run = await readAgentConversationOpener(runtime.sessions)!(request, context);
     try {
       expect(dispose).not.toHaveBeenCalled();
       await expect(run.send({ text: 'Continue.' })).resolves.toMatchObject({ status: 'admitted' });
       invalidateBeforeOpen = true;
-      await expect(runtime.sessions!.executionRunContextV1!.openConversation({ ...request, runId: 'next-run' }, context))
+      await expect(readAgentConversationOpener(runtime.sessions)!({ ...request, runId: 'next-run' }, context))
         .rejects.toThrow('invalidated before opening');
       expect(open).toHaveBeenCalledOnce();
     } finally { await run.dispose(); }

@@ -1,3 +1,4 @@
+import { readAgentConversationOpener } from '@happier-dev/plugin-sdk/agents/runtime';
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -352,13 +353,13 @@ describe('activate', () => {
 
     expect(context).not.toHaveProperty('session');
     if (workspaceWrites === 'deny') {
-      await expect(runtime.sessions.executionRunContextV1?.openConversation(request, context))
+      await expect(readAgentConversationOpener(runtime.sessions)!(request, context))
         .rejects.toMatchObject({ code: 'role_policy_unenforceable' });
       expect(openExecutionRunConversationV1).not.toHaveBeenCalled();
       await activation.dispose();
       return;
     }
-    const opened = await runtime.sessions.executionRunContextV1?.openConversation(request, context);
+    const opened = await readAgentConversationOpener(runtime.sessions)!(request, context);
 
     expect(opened).toMatchObject({
       send: execution.send,

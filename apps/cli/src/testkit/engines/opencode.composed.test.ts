@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
-import type { AgentSessionSendRequest } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { AgentSessionRuntime, AgentSessionRuntimeEvent, AgentSessionSendRequest } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { PluginServices } from '@happier-dev/plugin-sdk';
 import { createReducer, reducer } from '@happier-dev/session-core/reducer';
 import { describe, expect, it, vi } from 'vitest';
@@ -27,14 +27,14 @@ async function withPicture(engine: SimulatedEngine, text: string, recordRejectio
   const attach = <T extends AgentSessionSendRequest>(request: T): T => request.input.text.includes(text)
     ? { ...request, input: { ...request.input, structuredInput: { v: 1, imageInputs: [image] } } } : request;
   const sessions = engine.runtime.sessions!;
-  const runs = sessions.executionRunContextV1!;
-  return { ...engine, runtime: { ...engine.runtime, sessions: { ...sessions,
-    open: async (...input) => {
-      const session = await sessions.open(...input);
+  const open = new Proxy(sessions.open, {
+    async apply(target, _receiver, input) {
+      const runtime = await Reflect.apply(target, sessions, input);
+      if ('runId' in input[0]) return { ...runtime, send: (request: AgentSessionSendRequest, options: unknown) => runtime.send(attach(request), options) };
       return {
-        ...session,
-        send: (request, options) => session.send(attach(request), options),
-        watch: (listener) => session.watch(event => {
+        ...runtime,
+        send: (request: AgentSessionSendRequest, options: unknown) => runtime.send(attach(request), options),
+        watch: (listener: Parameters<AgentSessionRuntime['watch']>[0]) => runtime.watch((event: AgentSessionRuntimeEvent) => {
           if (event.kind === 'input-rejected') {
             recordRejection(event.diagnostic?.message);
             if (resultOnly) return;
@@ -43,11 +43,8 @@ async function withPicture(engine: SimulatedEngine, text: string, recordRejectio
         }),
       };
     },
-    executionRunContextV1: { ...runs, openConversation: async (...input) => {
-      const run = await runs.openConversation(...input);
-      return { ...run, send: (request, options) => run.send(attach(request), options) };
-    } },
-  } } };
+  });
+  return { ...engine, runtime: { ...engine.runtime, sessions: { ...sessions, open } } };
 }
 
 describe.each([['Session', openSession], ['background Run', startRun]] as const)('OpenCode as a %s', (surface, start) => {

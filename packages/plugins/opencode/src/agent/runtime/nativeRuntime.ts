@@ -1,12 +1,12 @@
-import { requireAcpExecutionRunConversation } from '@happier-dev/plugin-sdk/agents/runtime';
+import { createAcpConversationOpener } from '@happier-dev/plugin-sdk/agents/runtime';
 import {
   type AgentAcpRuntimeDefinition,
+  type AgentConversationOpener,
   type AgentAcpRuntimeOptions,
   type AgentExecutionRunOpenRequest,
   type AgentExecutionRunConversationRuntimeV1,
   type AgentExecutionRunRuntimeContextV1,
   type AgentRuntimeFactory,
-  type AgentRuntimeContext,
   type AgentSessionOpenRequest,
   type AgentSessionRuntime,
   type AgentSessionRuntimeContext,
@@ -22,10 +22,9 @@ import {
 import {
   resolveOpenCodeSystemToolId,
 } from '../systemTool.js';
-import { openOpenCodeServerSession } from './server/nativeSession.js';
+import { openOpenCodeServerConversation } from './server/nativeConversation.js';
 import { AGENT_DEFINITION } from '../definition.js';
 import { openCodeTranscriptIdentityCodec } from './server/transcript/committedIdentities.js';
-import { openOpenCodeServerExecutionRunConversation } from './server/nativeExecutionRun.js';
 import {
   createOpenCodeNativeSessionControls,
   type OpenCodeActiveSkillsReaderRegistrar,
@@ -134,47 +133,6 @@ function withOpenCodeConfigLaunchEnvironment<
   };
 }
 
-async function openOpenCodeAcpExecutionRunConversation(
-  request: AgentExecutionRunOpenRequest,
-  context: AgentExecutionRunRuntimeContextV1,
-  catalogConfidence?: AgentSessionModelsSnapshot['catalogConfidence'],
-): Promise<AgentExecutionRunConversationRuntimeV1> {
-  const open = requireAcpExecutionRunConversation(context.protocols.acp);
-  const providerConfig = readOpenCodeProviderConfigPart(request.providerBinding, request.launchEnvironment?.values);
-  const launchRequest = withOpenCodeConfigLaunchEnvironment(request, providerConfig);
-  return await open(launchRequest, openCodeAcpOptions(request, catalogConfidence));
-}
-
-async function openOpenCodeExecutionRunConversation(
-  request: AgentExecutionRunOpenRequest,
-  context: AgentExecutionRunRuntimeContextV1,
-): Promise<AgentExecutionRunConversationRuntimeV1> {
-  const prepared = await prepareOpenCodeQualifiedConnectedAccounts(request, context);
-  try {
-    if (prepared.isInvalidated()) {
-      throw new Error('OpenCode qualified Connected Account launch was invalidated before opening the runtime.');
-    }
-    const runtime = readOpenCodeNativeMode(prepared.request) === 'acp'
-      ? await openOpenCodeAcpExecutionRunConversation(prepared.request, context, prepared.catalogConfidence)
-      : await openOpenCodeServerExecutionRunConversation(prepared.request, context);
-    return prepared.bindExecutionRun(runtime);
-  } catch (error) {
-    await prepared.disposeAfterFailure();
-    throw error;
-  }
-}
-
-async function openOpenCodeAcpSession(
-  request: AgentSessionOpenRequest,
-  context: AgentRuntimeContext,
-  catalogConfidence?: AgentSessionModelsSnapshot['catalogConfidence'],
-) {
-  const providerConfig = readOpenCodeProviderConfigPart(request.providerBinding, request.launchEnvironment?.values);
-  const launchRequest = withOpenCodeConfigLaunchEnvironment(request, providerConfig);
-  const runtime = await context.protocols.acp.open(launchRequest, openCodeAcpOptions(request, catalogConfidence));
-  return withOpenCodeProviderRequestBodySupport(runtime, providerConfig, false);
-}
-
 function openCodeAcpOptions(
   request: AgentSessionOpenRequest | AgentExecutionRunOpenRequest,
   catalogConfidence?: AgentSessionModelsSnapshot['catalogConfidence'],
@@ -200,27 +158,45 @@ function openCodeAcpOptions(
   };
 }
 
-async function openOpenCodeSession(
+function openOpenCodeConversation(
+  request: AgentExecutionRunOpenRequest,
+  context: AgentExecutionRunRuntimeContextV1,
+  bindActiveSkillsReader?: OpenCodeActiveSkillsReaderRegistrar,
+): Promise<AgentExecutionRunConversationRuntimeV1>;
+function openOpenCodeConversation(
   request: AgentSessionOpenRequest,
-  context: AgentRuntimeContext,
-  bindActiveSkillsReader: OpenCodeActiveSkillsReaderRegistrar,
-): Promise<AgentSessionRuntime> {
+  context: AgentSessionRuntimeContext,
+  bindActiveSkillsReader?: OpenCodeActiveSkillsReaderRegistrar,
+): Promise<AgentSessionRuntime>;
+async function openOpenCodeConversation(
+  request: AgentSessionOpenRequest | AgentExecutionRunOpenRequest,
+  context: AgentSessionRuntimeContext | AgentExecutionRunRuntimeContextV1,
+  bindActiveSkillsReader?: OpenCodeActiveSkillsReaderRegistrar,
+): Promise<AgentSessionRuntime | AgentExecutionRunConversationRuntimeV1> {
   const prepared = await prepareOpenCodeQualifiedConnectedAccounts(request, context);
   try {
     if (prepared.isInvalidated()) {
       throw new Error('OpenCode qualified Connected Account launch was invalidated before opening the runtime.');
     }
-    const mode = readOpenCodeNativeMode(prepared.request);
-    const session = mode === 'acp'
-      ? await openOpenCodeAcpSession(prepared.request, context, prepared.catalogConfidence)
-      : await openOpenCodeServerSession(
-          prepared.request,
-          context,
-          (context as Partial<AgentSessionRuntimeContext>).workState,
-          bindActiveSkillsReader,
-          prepared.catalogConfidence,
-        );
-    const boundSession = prepared.bindSession(session);
+    const launch = prepared.request;
+    const mode = readOpenCodeNativeMode(launch);
+    const providerConfig = mode === 'acp'
+      ? readOpenCodeProviderConfigPart(launch.providerBinding, launch.launchEnvironment?.values) : undefined;
+    const openAcp = mode === 'acp' ? createAcpConversationOpener((request) => ({
+      options: openCodeAcpOptions(request, prepared.catalogConfidence),
+      request: withOpenCodeConfigLaunchEnvironment(request, providerConfig),
+    })) : null;
+    if ('runId' in launch && 'executionRun' in context) {
+      const runtime = openAcp ? await openAcp(launch, context) : await openOpenCodeServerConversation(launch, context);
+      return prepared.bindExecutionRun(runtime);
+    }
+    if (!('sessionId' in launch) || 'executionRun' in context) {
+      throw new Error('OpenCode conversation request must match the admitted host scope');
+    }
+    const runtime = openAcp
+      ? withOpenCodeProviderRequestBodySupport(await openAcp(launch, context), providerConfig, false)
+      : await openOpenCodeServerConversation(launch, context, bindActiveSkillsReader, prepared.catalogConfidence);
+    const boundSession = prepared.bindSession(runtime);
     return {
       ...boundSession,
       ...(mode === 'acp' && typeof boundSession.compact !== 'function'
@@ -266,6 +242,14 @@ async function openOpenCodeSession(
 
 export const createOpenCodeAgentRuntime: AgentRuntimeFactory = () => {
   const controlsOwner = createOpenCodeNativeSessionControls();
+  function open(request: AgentExecutionRunOpenRequest, host: AgentExecutionRunRuntimeContextV1): Promise<AgentExecutionRunConversationRuntimeV1>;
+  function open(request: AgentSessionOpenRequest, host: AgentSessionRuntimeContext): Promise<AgentSessionRuntime>;
+  function open(request: AgentSessionOpenRequest | AgentExecutionRunOpenRequest, host: AgentSessionRuntimeContext | AgentExecutionRunRuntimeContextV1) {
+    if ('runId' in request && 'executionRun' in host) return openOpenCodeConversation(request, host);
+    if ('sessionId' in request && !('executionRun' in host)) return openOpenCodeConversation(request, host, controlsOwner.bindActiveSkillsReader);
+    throw new Error('OpenCode conversation request must match the admitted host scope');
+  }
+  const opener: AgentConversationOpener = Object.assign(open, { acceptsExecutionRunContextV1: true as const });
   return {
     toolExecution: { capability: 'observable' },
     sessions: {
@@ -298,14 +282,7 @@ export const createOpenCodeAgentRuntime: AgentRuntimeFactory = () => {
           environmentOverlay: { HAPPIER_OPENCODE_BACKEND_MODE: backendMode },
         };
       },
-      open: (request, context) => openOpenCodeSession(
-        request,
-        context,
-        controlsOwner.bindActiveSkillsReader,
-      ),
-      executionRunContextV1: {
-        openConversation: (request, context) => openOpenCodeExecutionRunConversation(request, context),
-      },
+      open: opener,
     },
     surfaces: {
       handoff: openCodeHandoffSurface,

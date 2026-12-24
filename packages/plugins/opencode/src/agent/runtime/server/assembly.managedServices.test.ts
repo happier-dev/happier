@@ -15,7 +15,7 @@ import type { AgentSessionModesSnapshot, AgentSessionModesSource } from '@happie
 import type { ManagedServiceSnapshot } from '@happier-dev/plugin-sdk/managed-services';
 
 import { createOpenCodeServerRuntimeAssembly } from './assembly.js';
-import { openOpenCodeServerExecutionRunConversation } from './nativeExecutionRun.js';
+import { openOpenCodeServerConversation } from './nativeConversation.js';
 import { readOpenCodeSessionRuntimeHandleFromMetadata } from '../../identity/runtimeDescriptor.js';
 import { createOpenCodeAgentRuntime } from '../nativeRuntime.js';
 import { readOpenCodeServerEndpoint } from './endpoint.js';
@@ -326,7 +326,7 @@ describe('OpenCode server managed-service assembly', () => {
       services: { exec: ctx.exec, logger: ctx.logger, interactions: ctx.ui,
         managedServices: ctx.managedServices, storage: ctx.storage },
     } as unknown as AgentExecutionRunRuntimeContextV1;
-    const conversation = await openOpenCodeServerExecutionRunConversation({
+    const conversation = await openOpenCodeServerConversation({
       kind: 'create', runId, cwd: '/repo', profile: { pluginId: 'happier.agent.opencode', localId: 'opencode' },
       input: { text: 'Compare the two rendered frames' },
     }, context);
