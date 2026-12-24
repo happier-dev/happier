@@ -1957,6 +1957,58 @@ describe('automationWorker', () => {
     } finally { heartbeatBoundary.stalled = false; worker.stop(); vi.useRealTimers(); }
   });
 
+  it('keeps a claimed Run when the reconnect replays its queued row from before the claim', async () => {
+    vi.useFakeTimers();
+    process.env.HAPPIER_SERVER_URL = 'https://api.example.test';
+    process.env.HAPPIER_WEBAPP_URL = 'https://app.example.test';
+    process.env.HAPPIER_HOME_DIR = join(os.tmpdir(), `happier-replayed-wake-${Math.random().toString(16).slice(2)}`);
+    reloadCapacityConfiguration();
+    const runId = '00000000-0000-4000-8000-000000000062';
+    let claims = 0;
+    mockGet.mockImplementation(async (url: string) => {
+      if (!url.endsWith('/worker/assignments')) throw createAxios404(url);
+      return { data: { assignments: [], settings: DEFAULT_WORKER_SETTINGS } };
+    });
+    mockPost.mockImplementation(async (url: string) => {
+      if (!url.endsWith('/v3/automations/runs/claim')) return { data: { ok: true } };
+      if (claims > 0) return { data: { run: null, automation: null, accountCurrentness: null } };
+      claims += 1;
+      return { data: { run: { id: runId, automationId: null, leaseExpiresAt: Date.now() + 30_000, attempt: 1, revision: 1,
+        recipeKind: 'workflow-v2', origin: { kind: 'direct' }, workflowAcceptedSnapshotEnvelope: '{}', triggerId: null, triggerRetired: false },
+        automation: null, accountCurrentness: V3_CLAIM_CURRENTNESS } };
+    });
+    const signals: Array<AbortSignal | undefined> = [];
+    const worker = startCapacityAutomationWorker({ token: 'token-1', credentials: { token: 'token-1', encryption: null },
+      machineId: 'machine-1', recoverWorkflowRuns: async () => {},
+      coordinateWorkflowRun: async claim => {
+        signals.push(claim.signal);
+        return await new Promise((_, reject) => claim.signal?.addEventListener('abort', () => reject(claim.signal?.reason), { once: true }));
+      } });
+    const wake = (body: Readonly<{ state: 'queued' | 'claimed'; machineId: string | null; attempt: number }>) => ({
+      id: 'reconnect-replay', seq: 1, createdAt: Date.now(), body: { t: 'automation-run-updated', runId, automationId: null,
+        scheduledAt: Date.now(), startedAt: null, finishedAt: null, updatedAt: Date.now(), targetMachineId: 'machine-1', ...body },
+    } satisfies Update);
+    // The Home reads the queued row when each connection opens and delivers it after its other reads.
+    const replayed = wake({ state: 'queued', machineId: null, attempt: 0 });
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      worker.pause();
+      const firstConnection = worker.resume();
+      worker.handleServerUpdate(replayed);
+      await vi.waitFor(() => expect(signals).toHaveLength(1));
+      await firstConnection;
+      worker.pause();
+      const secondConnection = worker.resume();
+      worker.handleServerUpdate(replayed);
+      await secondConnection;
+      await vi.advanceTimersByTimeAsync(0);
+      expect(signals.map(signal => signal?.aborted)).toEqual([false]);
+      // Another computer that took the Run over still ends this attempt.
+      worker.handleServerUpdate(wake({ state: 'claimed', machineId: 'machine-2', attempt: 2 }));
+      expect(signals.map(signal => signal?.aborted)).toEqual([true]);
+    } finally { worker.stop(); vi.useRealTimers(); }
+  });
+
   it('coalesces assignment reads while preserving newer queued demand and its authoritative snapshot', async () => {
     vi.useFakeTimers();
     let worker: ReturnType<typeof startAutomationWorker> | undefined;

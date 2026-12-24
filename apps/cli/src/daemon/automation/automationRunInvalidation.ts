@@ -69,6 +69,10 @@ export function getAutomationRunInvalidationAction(params: Readonly<{
       : 'none';
   }
 
+  // Every claim raises the attempt, so a lower one was read before this claim. A Home that replays its
+  // waiting Runs on reconnect can deliver such a row after the claim it led to.
+  if (invalidation.attempt !== undefined && invalidation.attempt < params.active.attempt) return 'none';
+
   const stateIsCurrent = invalidation.state === 'claimed' || invalidation.state === 'running';
   const machineIsCurrent = invalidation.machineId === params.machineId;
   // Older Run updates and the bounded lifecycle Host Event omit the attempt.
