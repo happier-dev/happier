@@ -50,9 +50,6 @@ type StagePaint = Readonly<{
     finish: () => void;
 }>;
 type OpeningBuildGlyphs = Pick<StagePaint, 'animation' | 'duration' | 'scene' | 'finish'>;
-type OpeningInput = Readonly<{
-    native: (event: GestureResponderEvent) => boolean;
-}>;
 type HomeGlyphArrival = Readonly<{
     settleEpoch: number;
     building: boolean;
@@ -113,7 +110,9 @@ function createStepMotionStage(
         layer: string;
         animation?: StepAnimation;
         endpoints?: StepEndpoints;
-        openingInput?: OpeningInput;
+        interactiveOpening?: boolean;
+        /** Native: this touch lands on part of a build that is not shown yet, so it ends the build and presses nothing. */
+        coversTouch?: (event: GestureResponderEvent) => boolean;
         retargetOpening?: (layer: StepMotionLayerHandle) => void;
         stop: () => void;
     } | null = null;
@@ -292,8 +291,6 @@ function createStepMotionStage(
             return effect;
         };
         const building = animation.grammar === 'home' || animation.grammar === 'opening';
-        const openingFront = () => visualAt('opening', readStepProgress(animation, (performance.now() - animation.epoch) / 1000)).arriveFront;
-        const revealed = (front: number, at: number) => front === 1 || front > at;
         const paintIncomingWeb = (element: HTMLElement, region: StepAnchor['rect'], leafNodes: readonly StepWebLeaf[],
             focal?: HTMLElement, live = false) => {
             const origin = !building && sourceRect
@@ -444,19 +441,20 @@ function createStepMotionStage(
             complete?.(outcome);
         };
         const skip = () => finish('skipped');
-        const openingInput: OpeningInput | undefined = input.interactiveOpening ? {
-            native(event) {
-                const view = layer.nativeElement();
-                if (!view) return false;
-                const { pageX, pageY } = event.nativeEvent;
-                if (pageX < incoming.x || pageX > incoming.x + incoming.width
-                    || pageY < incoming.y || pageY > incoming.y + incoming.height) return false;
-                const { testID, rect } = readNativeStepAnchor(event, view);
-                return testID !== undefined && revealed(openingFront(), (incoming.y + incoming.height - rect.y - rect.height / 2) / incoming.height);
-            },
-        } : undefined;
-        active = { layer: layer.key, animation, endpoints, openingInput, stop: skip,
-            retargetOpening: openingInput ? (destination) => {
+        const shown = (y: number) => {
+            const { arriveFront } = visualAt(animation.grammar, readStepProgress(animation, (performance.now() - animation.epoch) / 1000));
+            return arriveFront === 1 || arriveFront > (incoming.y + incoming.height - y) / incoming.height;
+        };
+        const inside = ({ nativeEvent: { pageX, pageY } }: GestureResponderEvent) => pageX >= incoming.x && pageX <= incoming.x + incoming.width
+            && pageY >= incoming.y && pageY <= incoming.y + incoming.height;
+        const coversTouch = input.interactiveOpening ? (event: GestureResponderEvent) => {
+            const view = layer.nativeElement();
+            if (!view || !inside(event)) return true;
+            const { testID, rect } = readNativeStepAnchor(event, view);
+            return testID === undefined || !shown(rect.y + rect.height / 2);
+        } : animation.grammar === 'home' ? (event: GestureResponderEvent) => inside(event) && !shown(event.nativeEvent.pageY) : undefined;
+        active = { layer: layer.key, animation, endpoints, interactiveOpening: input.interactiveOpening, coversTouch, stop: skip,
+            retargetOpening: input.interactiveOpening ? (destination) => {
                 if (destination === layer) return;
                 finish();
                 showAnimated({ ...input, layer: destination });
@@ -551,7 +549,7 @@ function createStepMotionStage(
         if (typeof document === 'undefined') return unwatchHost;
         const pointer = (event: PointerEvent) => {
             const build = active;
-            const opening = build?.openingInput;
+            const opening = build?.interactiveOpening;
             if (opening) {
                 const control = findInteractiveWebStepTarget(event.target);
                 if (!control || layerFor(control, 'shell')?.key !== build.layer) {
@@ -586,7 +584,7 @@ function createStepMotionStage(
             event.stopImmediatePropagation();
         };
         const key = (event: KeyboardEvent) => {
-            if (event.key === 'Escape' || (event.key === 'Tab' && active?.openingInput)) return;
+            if (event.key === 'Escape' || (event.key === 'Tab' && active?.interactiveOpening)) return;
             if (event.key === 'Enter' || event.key === ' ') webInput(document.activeElement);
             else { supersede(); pressed = null; }
         };
@@ -698,11 +696,12 @@ function createStepMotionStage(
             laidOutLayers.add(layer);
             if (layers.has(layer) && pending?.layoutReady) enter(layer);
         },
-        claimNativeOpeningTouch(event: GestureResponderEvent) {
+        claimCoveredTouch(event: GestureResponderEvent) {
             const build = active;
-            if (!build?.openingInput || build.openingInput.native(event)) return false;
+            if (!build?.coversTouch?.(event)) return false;
             handledNativeTouches.add(event.nativeEvent);
-            skip(build.layer);
+            // Home keeps its own default focus.
+            skip(build.interactiveOpening ? build.layer : undefined);
             return true;
         },
         nativeTouch(event: NativePressEvent, layer?: View) {
@@ -712,7 +711,7 @@ function createStepMotionStage(
             handledNativeTouches.add(event.nativeEvent);
             const anchor = readNativeStepAnchor(event, layer ?? event.currentTarget);
             if (isBackControl(anchor.testID)) return;
-            if (!active?.openingInput) supersede();
+            if (!active?.interactiveOpening) supersede();
             pressed = layer ? anchor : null;
         },
         nativeTyping() {
@@ -897,7 +896,7 @@ export function StepMotionStage({ children }: React.PropsWithChildren) {
     const opening = paints?.animation.grammar === 'opening' ? paints : null;
     return <StageContext.Provider value={stage}>
         <View style={{ flex: 1 }} onTouchStart={Platform.OS === 'web' ? undefined : stage.nativeTouch}
-            onStartShouldSetResponderCapture={Platform.OS !== 'web' && opening ? stage.claimNativeOpeningTouch : undefined}>
+            onStartShouldSetResponderCapture={Platform.OS !== 'web' && paints ? stage.claimCoveredTouch : undefined}>
             <OpeningBuildGlyphsContext.Provider value={opening}>
                 <HomeGlyphArrivalContext.Provider value={homeArrival}>{children}</HomeGlyphArrivalContext.Provider>
             </OpeningBuildGlyphsContext.Provider>

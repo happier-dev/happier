@@ -13,6 +13,7 @@ import { readNativeStepAnchor } from './capturePressedElement.native';
 import { StepFreezeImage } from './StepFreezeImage.native';
 import { StepMotionLayer } from './StepMotionLayer';
 import { runStepMove, StepMotionStage, useStepMotionStage } from './StepMotionStage';
+import { stepMotionTiming } from './stepMotionTiming';
 import type { StepMotionLayerHandle } from './stepMotionTypes';
 
 const capture = vi.hoisted(() => ({ makeImageFromView: vi.fn() }));
@@ -201,7 +202,7 @@ async function renderNativeStage() {
         current.stage = useStepMotionStage();
         return null;
     }
-    await renderScreen(<StepMotionStage><StageProbe /></StepMotionStage>);
+    const screen = await renderScreen(<StepMotionStage><StageProbe /></StepMotionStage>);
     const { stage } = current;
     if (!stage) throw new Error('The root must mount its motion stage');
     const view = { getBoundingClientRect: () => ({ x: 0, y: 0, width: 390, height: 800 }) } as unknown as View;
@@ -212,7 +213,7 @@ async function renderNativeStage() {
     const touch = (pageY: number, id?: string) => ({
         target: { id }, currentTarget: view, nativeEvent: { pageX: 100, pageY },
     }) as unknown as GestureResponderEvent;
-    return { stage, layer, touch };
+    return { screen, stage, layer, touch };
 }
 
 it.each([
@@ -265,6 +266,46 @@ it.each([
     } finally {
         standardCleanup();
         listen.mockRestore();
+        setReducedMotionPreferenceOverride(null);
+    }
+});
+
+it.each([
+    { place: 'covered', pageY: 40, claimed: true },
+    { place: 'revealed', pageY: 790, claimed: false },
+])('a touch on the $place part of an arriving Home finishes the arrival (claimed: $claimed)', async ({ pageY, claimed }) => {
+    setReducedMotionPreferenceOverride(false);
+    const clock = vi.spyOn(performance, 'now').mockReturnValue(1000);
+    capture.makeImageFromView.mockReset().mockResolvedValue({ dispose() {} });
+    try {
+        const { screen, stage, layer, touch } = await renderNativeStage();
+        const settled = vi.fn();
+        const focus = vi.fn();
+        const signIn = layer('workflow');
+        const home = layer('home', focus);
+        await act(async () => {
+            stage.attach(signIn);
+            await vi.dynamicImportSettled();
+        });
+        await act(async () => {
+            stage.glyphReadiness('ready');
+            runStepMove({ kind: 'home', layer: 'workflow', onSettled: settled, commit: () => { stage.attach(home); stage.commit(home); } });
+        });
+        await act(async () => stage.laidOut(home));
+        // Half-way up: the lower part of Home stands, the upper part is still under its cover.
+        clock.mockReturnValue(1000 + stepMotionTiming.homeS * 500);
+        const app = screen.findAll(node => typeof node.props.onTouchStart === 'function')[0];
+        const press = touch(pageY, 'open-session');
+        const claim = app?.props.onStartShouldSetResponderCapture?.(press) ?? false;
+        expect(claim).toBe(claimed);
+        expect(settled).toHaveBeenCalledTimes(claimed ? 1 : 0);
+        await act(async () => app?.props.onTouchStart(press));
+        expect(settled).toHaveBeenCalledExactlyOnceWith('skipped');
+        // Home keeps its own default focus.
+        expect(focus).not.toHaveBeenCalled();
+    } finally {
+        standardCleanup();
+        clock.mockRestore();
         setReducedMotionPreferenceOverride(null);
     }
 });
