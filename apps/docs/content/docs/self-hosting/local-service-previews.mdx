@@ -425,29 +425,28 @@ ignored if it appears in the list.
 A share lasts while it runs by default: the Home's maximum link lifetime, ending sooner when
 sharing stops or the dev server does. The share dialog always asks who may open the link and for
 how long, and offers shorter limits.
-When the Home sets no maximum, a tailnet share lasts up to 24 hours.
+A tailnet share follows the same maximum.
 
 Revoking or expiry ends a people share at the viewer's next request. To change who can open
 it, revoke it and share again.
 
-If you enable it, the relay still refuses to mint links until six further prerequisites
-are all satisfied, and the app names whichever ones are missing on the service row:
+Once the server relay is on, that one switch is enough. The rest has defaults you can change:
 
-- an allowed exposure mode,
-- a maximum link lifetime,
-- each exposure is served from its own origin, so there is no path-mode fallback here. With a
-  host origin base domain and an `https:` canonical server URL, that origin is under your
-  domain. Without them, the Home opens a Cloudflare quick tunnel for each share (see below),
-- a durable audit sink,
-- a rate limit profile,
-- a working rate limiter behind that profile.
+- Both modes are allowed.
+- A link lasts at most 24 hours.
+- Each share is served from its own origin. With a host origin base domain and an `https:`
+  canonical server URL, that origin is under your domain. Without them, the Home opens a
+  Cloudflare quick tunnel for each share (see below).
+- Each share, each time a guest opens it, and its end are recorded in `public-preview-audit.jsonl` in the Home's data
+  folder. `HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__AUDIT_LOG_PATH` names another file.
+- One visitor can make 6,000 requests a minute to a share. A development server sends each
+  module of a page as its own request, so a low limit breaks pages.
+  `HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__RATE_LIMIT_MAX_REQUESTS` and
+  `HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__RATE_LIMIT_WINDOW_MS` change it.
 
-The last one used to be advisory and is now required, because abuse control on an
-unauthenticated public URL is not an optional extra. There is no switch to turn the audit
-requirement off.
-
-Satisfying those prerequisites allows the configured development admission; it is not a
-release certification. The default stays off regardless.
+There is no switch to turn the audit file or the limiter off. If a setting names something
+the Home doesn't have, sharing stays off and the app says which one on the service row. A number
+the Home can't read falls back to its default.
 
 In unreleased 0.3 builds, a secret link can be opened by multiple recipients until it
 expires or is revoked. Opening it yourself and copying it again does not consume or
@@ -457,8 +456,13 @@ is removed from the address before the request reaches the service.
 Revocation, expiry, and removal of the underlying preview close existing connections
 and remove the exposure from the live list. The Home's audit log keeps the withdrawal
 history. If the audit write fails, the Home still closes the link and logs the error.
-An explicit revoke also returns the audit failure. New access still requires working
+Under your own domain, a guest who opens an ended link sees a page saying it is no longer
+available, the same page as for a link that never existed. A quick tunnel closes with its
+share, so its guest sees Cloudflare's own error page. An explicit revoke also returns the audit failure. New access still requires working
 audit storage.
+
+The Home's data folder must be writable and must survive an update. In a container without a
+volume for it, set `HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__AUDIT_LOG_PATH` to a file on one.
 
 ### Sharing from a Home without a public address in 0.3 development
 
@@ -506,10 +510,8 @@ Before creating these links, the Home operator must provide:
   that domain is unavailable, the Home owner can enable **Allow public links on
   this hostname** in **Home administration → Reach** to use the configured HTTPS
   public server address instead.
-- `HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__RATE_LIMIT_CHECKER=fixed_window`,
-  with positive `HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__RATE_LIMIT_MAX_REQUESTS`
-  and `HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__RATE_LIMIT_WINDOW_MS` values
-  chosen for the deployment's traffic policy.
+
+The public rate limiter above applies to these links too, with the same defaults.
 
 The hostname option is off by default and applies live. An explicit deployment
 value for `HAPPIER_PUBLIC_SHARES_ALLOW_SUBPATH` overrides the saved Home setting;
@@ -520,11 +522,9 @@ configuration. An isolated domain stays preferred when configured.
 For example, a development Home already served over HTTPS by
 [Tailscale Serve](https://tailscale.com/docs/features/tailscale-serve) can set
 `HAPPIER_PUBLIC_SERVER_URL=https://your-machine.your-tailnet.ts.net:8443` to its
-actual Serve address, configure the fixed-window checker above, then enable
-**Allow public links on this hostname**. An example policy allows 120 requests per
-60,000 ms window; choose values for your deployment rather than treating these
-as defaults. Serve remains reachable only within its permitted tailnet audience;
-a Happier public link does not make the endpoint internet-accessible.
+actual Serve address, then enable **Allow public links on this hostname**. Serve
+remains reachable only within its permitted tailnet audience; a Happier public link
+does not make the endpoint internet-accessible.
 
 Links on the Home's own hostname use the same restricted HTML sandbox. PDFs are
 download-only there; isolated share hosts retain inline PDF preview. Turning the

@@ -37,7 +37,6 @@ type PublicAccessFailureReason =
     | "admission_required"
     | "public_token_missing"
     | "public_token_mismatch"
-    | "audit_sink_unavailable"
     | "rate_limit_checker_unavailable";
 
 export type LocalServicePublicRuntimeCreateResult =
@@ -583,19 +582,6 @@ export function createLocalServicePublicRuntime(
         return true;
     }
 
-    function denyAccess(
-        entry: ExposureEntry,
-        reasonCode: PublicAccessFailureReason,
-    ): LocalServicePublicRuntimeAccessResult {
-        const auditResult = appendAuditEventToEntry(entry, {
-            exposureId: entry.exposure.exposureId,
-            action: "access_denied",
-            reasonCode,
-        });
-        if (!auditResult.ok) return auditResult;
-        return { ok: false, reasonCode };
-    }
-
     function resolveCurrentPreviewForAccess(
         entry: ExposureEntry,
     ): Readonly<{ ok: true; preview: LocalServicePreviewResourceV1 } | { ok: false; reasonCode: "preview_not_found" | "preview_mismatch" }> {
@@ -635,28 +621,28 @@ export function createLocalServicePublicRuntime(
             const tokenSecret = nonEmptyString(input.tokenSecret);
             if (!validateInput.rawToken || !tokenSecret
                 || !entry.viewerTokenHashes.has(hashToken(tokenSecret, validateInput.rawToken))) {
-                return denyAccess(entry, "admission_required");
+                return { ok: false, reasonCode: "admission_required" };
             }
         }
 
         if (entry.exposure.mode === "secret_link") {
             const tokenSecret = nonEmptyString(input.tokenSecret);
             if (!validateInput.rawToken || !tokenSecret || !entry.secretTokenHash) {
-                return denyAccess(entry, "public_token_missing");
+                return { ok: false, reasonCode: "public_token_missing" };
             }
             if (!hashesMatch(entry.secretTokenHash, hashToken(tokenSecret, validateInput.rawToken))) {
-                return denyAccess(entry, "public_token_mismatch");
+                return { ok: false, reasonCode: "public_token_mismatch" };
             }
         }
 
         const currentPreview = resolveCurrentPreviewForAccess(entry);
         if (!currentPreview.ok) {
-            return denyAccess(entry, currentPreview.reasonCode);
+            return currentPreview;
         }
 
         // S-5 / INV-1: no checker means no abuse control, so access fails closed rather than open.
         if (!input.checkRateLimit) {
-            return denyAccess(entry, "rate_limit_checker_unavailable");
+            return { ok: false, reasonCode: "rate_limit_checker_unavailable" };
         }
 
         let rateLimitAllowed = false;
@@ -667,27 +653,17 @@ export function createLocalServicePublicRuntime(
                 nowMs: accessNowMs,
             });
         } catch {
-            return denyAccess(entry, "rate_limit_checker_unavailable");
+            return { ok: false, reasonCode: "rate_limit_checker_unavailable" };
         }
 
         if (!rateLimitAllowed) {
             // S-5: rate limiting is a property of THIS request, not of the exposure. Persisting
             // `state:'rate_limited'` made `isLocalServicePublicExposureAccessible` treat the link
-            // as permanently dead, so one visitor bricked it for everyone. Audit and deny; the
-            // next request in the next window succeeds.
-            const rateLimitAuditResult = appendAuditEventToEntry(entry, {
-                exposureId: entry.exposure.exposureId,
-                action: "rate_limit",
-            });
-            if (!rateLimitAuditResult.ok) return rateLimitAuditResult;
-            return denyAccess(rateLimitAuditResult.entry, "rate_limited");
+            // as permanently dead, so one visitor bricked it for everyone. The next request in
+            // the next window succeeds.
+            return { ok: false, reasonCode: "rate_limited" };
         }
 
-        const auditResult = appendAuditEventToEntry(entry, {
-            exposureId: entry.exposure.exposureId,
-            action: "access",
-        });
-        if (!auditResult.ok) return auditResult;
         return { ok: true, preview: currentPreview.preview };
     }
 
@@ -724,6 +700,13 @@ export function createLocalServicePublicRuntime(
         if (!currentPreview.ok) {
             return { ok: false, reasonCode: currentPreview.reasonCode };
         }
+
+        // The opening is what the audit keeps: one page load is hundreds of requests.
+        const auditResult = appendAuditEventToEntry(entry, {
+            exposureId: entry.exposure.exposureId,
+            action: "access",
+        });
+        if (!auditResult.ok) return auditResult;
 
         // The public URL is sharing authority until expiry/revocation. The HTTP ingress
         // moves it into its isolated cookie and strips it from application requests.

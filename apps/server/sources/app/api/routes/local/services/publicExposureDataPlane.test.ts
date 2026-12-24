@@ -160,6 +160,22 @@ async function createExposure(app: Awaited<ReturnType<typeof buildPublicPreviewA
 }
 
 describe("public local-service exposure data plane (composed Fastify)", () => {
+    it('tells a guest who reloads a page on the share\'s own address that the share has ended', async () => {
+        const app = await buildPublicPreviewApp({ writes: [] });
+        try {
+            const created = (await createExposure(app)).json();
+            const url = new URL(created.exposure.publicUrl);
+            const reload = (accept: string) => app.inject({ method: 'GET', url: '/dashboard', headers: { host: url.host, accept } });
+            expect((await app.inject({ method: 'DELETE', url: `/v1/local-services/public/${created.exposure.exposureId}`,
+                payload: { machineId: preview.machineId, sessionId: preview.sessionId, previewId: preview.previewId, exposureId: created.exposure.exposureId } })).statusCode).toBe(200);
+            const page = await reload('text/html,*/*;q=0.8');
+            expect(page.statusCode).toBe(404);
+            expect(page.headers['content-type']).toContain('text/html');
+            expect(page.headers['cache-control']).toBe('no-store');
+            expect((await reload('application/json')).json()).toMatchObject({ error: 'preview_not_found' });
+        } finally { await app.close(); }
+    });
+
     it('returns a typed disabled refusal for status while keeping the public data plane concealed', async () => {
         const recorder = { writes: [] as string[] };
         const app = await buildPublicPreviewApp(recorder, { HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ENABLED: '0' });

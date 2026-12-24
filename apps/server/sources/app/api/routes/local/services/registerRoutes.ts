@@ -179,7 +179,8 @@ export function createLocalServiceRouteRuntimes(env: NodeJS.ProcessEnv): LocalSe
         // S-3: public exposures are minted on their own isolated origin under this domain.
         hostOriginBaseDomain: featureEnv.previewHostOriginBaseDomain,
         tokenSecret: resolvePublicTokenSecret(env),
-        policy: featureEnv.publicPolicy,
+        // Every sharing route asks the live Home setting first; the switch read at start decides nothing here.
+        policy: { ...featureEnv.publicPolicy, enabled: true },
         onExposureChanged: change => {
             void publishLocalServicePublicPreviewChange(change).catch(() => {
                 log({ module: 'local-service-public-preview', level: 'warn' }, 'Exposure change delivery failed');

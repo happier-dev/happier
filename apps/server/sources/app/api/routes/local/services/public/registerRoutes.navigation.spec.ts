@@ -97,6 +97,7 @@ async function createRecipientServer() {
     });
   return {
     app,
+    publicRuntime,
     issuedUrl,
     exposureId: created.exposure.exposureId,
     forwardedPaths,
@@ -163,6 +164,30 @@ describe('public preview recipient navigation', () => {
         ).statusCode,
       ).toBe(200);
       expect(forwardedPaths).toEqual(['/docs/page.html']);
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('tells a guest with a browser that the link has ended, and says the same for a link that never was', async () => {
+    const { app, publicRuntime, issuedUrl, exposureId } = await createRecipientServer();
+    try {
+      const open = (url: string, accept: string) => app.inject({ method: 'GET', url, headers: { host: issuedUrl.host, accept } });
+      const browser = 'text/html,application/xhtml+xml,*/*;q=0.8';
+      const withoutLink = await open(issuedUrl.pathname, browser);
+      expect(withoutLink.statusCode).toBe(403);
+      expect(withoutLink.headers['content-type']).toContain('text/html');
+
+      expect(publicRuntime.revokeExposure(exposureId, { actorId: 'creator' }).ok).toBe(true);
+      const ended = await open(issuedUrl.pathname + issuedUrl.search, browser);
+      expect(ended.statusCode).toBe(404);
+      expect(ended.headers['content-type']).toContain('text/html');
+      expect(ended.headers['cache-control']).toBe('no-store');
+      expect(ended.body).not.toContain(exposureId);
+      const never = await open('/v1/local-services/public/never-existed/', browser);
+      expect([never.statusCode, never.body]).toEqual([404, ended.body]);
+      // A page's own request keeps its machine-readable answer.
+      expect((await open(issuedUrl.pathname, 'application/json')).json()).toEqual({ error: 'not_found' });
     } finally {
       await app.close();
     }

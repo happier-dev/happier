@@ -672,12 +672,6 @@ describe("local service public exposure runtime", () => {
         expect(runtime.exchangeAccessToken({
             exposureId: "public_preview_1",
             rawToken: "secret_token_1",
-        }).ok).toBe(true);
-
-        expect(runtime.validateAccess({
-            exposureId: "public_preview_1",
-            rawToken: "secret_token_1",
-            clientKey: "client_a",
         })).toEqual({ ok: false, reasonCode: "audit_sink_unavailable" });
         expect(runtime.resolveExposure("public_preview_1")).toEqual(expect.objectContaining({
             auditEventIds: ["audit_create_1"],
@@ -792,7 +786,7 @@ describe("local service public exposure runtime", () => {
 
         const auditEvents: unknown[] = [];
         let rateLimitChecks = 0;
-        const auditIds = ["audit_create_1", "audit_denied_1", "audit_rate_limit_1", "audit_denied_2"];
+        const auditIds = ["audit_create_1", "audit_access_1"];
         const runtime = mod.createLocalServicePublicRuntime({
             publicBaseUrl: "https://preview.happier.test",
             hostOriginBaseDomain: "preview.other.test",
@@ -853,17 +847,7 @@ describe("local service public exposure runtime", () => {
         }));
         expect(auditEvents).toEqual([
             expect.objectContaining({ eventId: "audit_create_1", action: "create" }),
-            expect.objectContaining({
-                eventId: "audit_denied_1",
-                action: "access_denied",
-                reasonCode: "public_token_mismatch",
-            }),
-            expect.objectContaining({ eventId: "audit_rate_limit_1", action: "rate_limit" }),
-            expect.objectContaining({
-                eventId: "audit_denied_2",
-                action: "access_denied",
-                reasonCode: "rate_limited",
-            }),
+            expect.objectContaining({ eventId: "audit_access_1", action: "access" }),
         ]);
     });
 
@@ -1098,13 +1082,13 @@ describe("local service public exposure runtime", () => {
         expect(runtime.resolveExposure("public_preview_1")).toBeNull();
     });
 
-    it("records successful and denied access audit events without storing raw public tokens", async () => {
+    it("records who opened the share once, not each request of the page, and stores no raw public tokens", async () => {
         const mod = await loadPublicRuntimeModule();
         expect(mod?.createLocalServicePublicRuntime).toBeTypeOf("function");
         if (!mod?.createLocalServicePublicRuntime) return;
 
         const auditEvents: unknown[] = [];
-        const auditIds = ["audit_create_1", "audit_access_1", "audit_denied_1"];
+        const auditIds = ["audit_create_1", "audit_access_1"];
         const runtime = mod.createLocalServicePublicRuntime({
             publicBaseUrl: "https://preview.happier.test",
             hostOriginBaseDomain: "preview.other.test",
@@ -1153,14 +1137,9 @@ describe("local service public exposure runtime", () => {
         expect(auditEvents).toEqual([
             expect.objectContaining({ eventId: "audit_create_1", action: "create" }),
             expect.objectContaining({ eventId: "audit_access_1", action: "access" }),
-            expect.objectContaining({
-                eventId: "audit_denied_1",
-                action: "access_denied",
-                reasonCode: "public_token_mismatch",
-            }),
         ]);
         expect(runtime.resolveExposure("public_preview_1")).toEqual(expect.objectContaining({
-            auditEventIds: ["audit_create_1", "audit_access_1", "audit_denied_1"],
+            auditEventIds: ["audit_create_1", "audit_access_1"],
         }));
         expect(JSON.stringify(auditEvents)).not.toContain("secret_token_1");
         expect(JSON.stringify(auditEvents)).not.toContain("wrong_token");
@@ -1171,8 +1150,6 @@ describe("local service public exposure runtime", () => {
         expect(mod?.createLocalServicePublicRuntime).toBeTypeOf("function");
         if (!mod?.createLocalServicePublicRuntime) return;
 
-        const auditEvents: unknown[] = [];
-        const auditIds = ["audit_create_1", "audit_denied_1", "audit_denied_2"];
         let resolvedPreview: LocalServicePreviewResourceV1 | null = preview;
         const runtime = mod.createLocalServicePublicRuntime({
             publicBaseUrl: "https://preview.happier.test",
@@ -1188,9 +1165,8 @@ describe("local service public exposure runtime", () => {
             nowMs: () => 1_000,
             generateExposureId: () => "public_preview_1",
             generateSecretToken: () => "secret_token_1",
-            generateAuditEventId: () => auditIds.shift() ?? "audit_extra",
             allowTestDevAuditSink: true,
-            recordAuditEvent: (event) => auditEvents.push(event),
+            recordAuditEvent: () => undefined,
             resolvePreview: () => resolvedPreview,
             checkRateLimit: () => true,
         });
@@ -1225,20 +1201,6 @@ describe("local service public exposure runtime", () => {
             rawToken: "secret_token_1",
             clientKey: "client_a",
         })).toEqual({ ok: false, reasonCode: "preview_mismatch" });
-
-        expect(auditEvents).toEqual([
-            expect.objectContaining({ eventId: "audit_create_1", action: "create" }),
-            expect.objectContaining({
-                eventId: "audit_denied_1",
-                action: "access_denied",
-                reasonCode: "preview_not_found",
-            }),
-            expect.objectContaining({
-                eventId: "audit_denied_2",
-                action: "access_denied",
-                reasonCode: "preview_mismatch",
-            }),
-        ]);
     });
 
     it("records expiry once when access reaches the deadline before the timer", async () => {
@@ -1359,10 +1321,7 @@ describe("local service public exposure runtime", () => {
             clientKey: "client_a",
         })).toEqual({ ok: false, reasonCode: "rate_limited" });
 
-        // S-5: every refusal is audited...
-        expect(auditEvents.filter((event) => (event as { action?: string }).action === "rate_limit")).toHaveLength(2);
-        expect(auditEvents.filter((event) => (event as { reasonCode?: string }).reasonCode === "rate_limited")).toHaveLength(2);
-        // ...but the exposure itself stays ACTIVE. Persisting `state:'rate_limited'` made
+        // S-5: a refusal belongs to its request; the exposure itself stays ACTIVE. Persisting `state:'rate_limited'` made
         // `isLocalServicePublicExposureAccessible` treat the link as permanently dead, so a single
         // visitor exceeding the window bricked it for everyone holding it.
         expect(runtime.resolveExposure("public_preview_1")).toEqual(expect.objectContaining({
@@ -1416,15 +1375,10 @@ describe("local service public exposure runtime", () => {
             dnsTlsValid: true,
             rateLimitProfileId: "default",
         }).ok).toBe(true);
-        expect(runtime.exchangeAccessToken({
-            exposureId: "public_preview_1",
-            rawToken: "secret_token_1",
-        }).ok).toBe(true);
         for (let index = 0; index < 3; index += 1) {
-            expect(runtime.validateAccess({
+            expect(runtime.exchangeAccessToken({
                 exposureId: "public_preview_1",
                 rawToken: "secret_token_1",
-                clientKey: "client_a",
             }).ok).toBe(true);
         }
 

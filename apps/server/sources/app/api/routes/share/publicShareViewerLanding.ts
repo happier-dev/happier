@@ -10,3 +10,15 @@ const reviewStyle = `/* Guest comments: a 360px column beside the viewer, a shee
 export function renderPublicShareViewerLandingHtml(input: Readonly<{ entryUrl: string; delivery: string; appUrl?: string }>): string {
     return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Shared content · Happier</title><style>${style}${viewerStyle}${reviewStyle}</style></head><body><main id="public-share-viewer" data-public-share-delivery="${input.delivery}"${input.appUrl === undefined ? '' : ` data-public-share-app="${input.appUrl}"`} aria-live="polite"><h1>Shared content</h1><p>Opening shared content…</p></main><script type="module" src="${input.entryUrl}"></script></body></html>`;
 }
+
+export const LINK_ENDED_NOTICE = { title: 'This link is no longer available', body: 'Sharing may have ended, or the address may be incomplete. Ask the person who shared it for a new link.' } as const;
+
+/** A person's browser opening a page, as opposed to a request the page itself makes. */
+export function wantsLinkNotice(request: Readonly<{ method?: string; headers?: Readonly<Record<string, unknown>> }>): boolean {
+    return request.method === 'GET' && String(request.headers?.accept ?? '').includes('text/html');
+}
+
+/** A public link that shows no content: what happened and what the reader can do. Both texts are ours, never a visitor's. */
+export function renderPublicLinkNoticeHtml(input: Readonly<{ title: string; body: string }>): string {
+    return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${input.title} · Happier</title><style>${style}</style></head><body><main><h1>${input.title}</h1><p>${input.body}</p></main></body></html>`;
+}

@@ -1,3 +1,4 @@
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -443,6 +444,16 @@ describe('readLocalServicesFeatureEnv', () => {
     expect(res.publicPolicy.enabled).toBe(false);
   });
 
+  it('records and limits shares without further settings', async () => {
+    const mod = await loadFeatureEnvModule();
+
+    const res = mod.readLocalServicesFeatureEnv({ NODE_ENV: 'production', HAPPIER_SERVER_LIGHT_DATA_DIR: '/srv/happier' });
+
+    expect(res.publicAuditDependency).toEqual({ kind: 'jsonl_file', path: join('/srv/happier', 'public-preview-audit.jsonl') });
+    expect(res.publicRateLimitDependency).toMatchObject({ kind: 'fixed_window' });
+    expect(res.publicPolicy.rateLimitProfileIds).toEqual(['default']);
+  });
+
   it('allows an explicit env opt-out of the private-preview product', async () => {
     const mod = await loadFeatureEnvModule();
 
@@ -463,7 +474,7 @@ describe('readLocalServicesFeatureEnv', () => {
       HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__TOKEN_TTL_MS: '120000',
       HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN: 'preview.example.test',
       HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ENABLED: '1',
-      HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ALLOWED_MODES: 'people,public,tailnet,secret_link,authenticated',
+      HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ALLOWED_MODES: 'people,public tailnet secret_link,authenticated',
       HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__MAX_TTL_MS: '600000',
       HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__DNS_TLS_REQUIRED: '0',
       HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__RATE_LIMIT_PROFILE_IDS: 'default,strict',

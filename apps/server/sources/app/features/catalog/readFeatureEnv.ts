@@ -1,3 +1,5 @@
+import { join } from 'node:path';
+
 import { parseBooleanEnv } from '../../../config/env';
 import { MACHINE_TRANSFER_SERVER_ROUTED_MAX_BYTES_ENV_KEY, normalizeMachineTransferServerRoutedMaxBytes } from '@happier-dev/protocol/features/payload/capabilities/machineTransferCapabilities';
 import { MachineLiveStreamRelayCapsV1Schema, type MachineLiveStreamRelayCaps } from '@happier-dev/protocol/machines/peer/mediation/stream/v1';
@@ -10,6 +12,7 @@ import { normalizeMachineTunnelAllowedPorts, normalizeMachineTunnelPreferredEnco
 import { type PeerTcpTunnelEncoding } from '@happier-dev/protocol/machines/peer/mediation/tunnel/encoding';
 import { resolvePeerMediationGrantSigningConfig } from '@/app/machines/peer/mediation/mintDirectRouteGrantV1';
 import { resolveEffectiveWebappBaseUrl } from '../../serverUrls/effectiveServerUrls';
+import { resolveLightDataDir } from '@/flavors/light/env';
 import { chargePluginWebhookWorkingBytesV1 } from '@/app/plugins/webhooks/admission';
 import { FEATURE_ENV_KEYS, type FeatureEnvKey } from './featureEnvSchema';
 import { FEATURE_READER_DEFAULTS, type FeatureEnvProperty } from './featureReaderDefaults';
@@ -368,9 +371,9 @@ function parsePortList(raw: string | undefined): readonly number[] {
   return normalizeMachineTunnelAllowedPorts(rawPorts);
 }
 
-function parseLocalServicePublicExposureModes(raw: string | undefined): LocalServiceHomeExposureModeV1[] {
+function parseLocalServicePublicExposureModes(configured: readonly string[]): LocalServiceHomeExposureModeV1[] {
   const modes: LocalServiceHomeExposureModeV1[] = [];
-  for (const item of parseCsvList(raw)) {
+  for (const item of configured.flatMap(parseCsvList)) {
     const parsed = LocalServiceHomeExposureModeV1Schema.safeParse(item);
     if (parsed.success && !modes.includes(parsed.data)) {
       modes.push(parsed.data);
@@ -387,39 +390,40 @@ function readLocalServicePublicAuditDependency(
   env: NodeJS.ProcessEnv,
   allowTestDevDependency: boolean,
 ): LocalServicePublicAuditDependencyEnv {
-  const sink = readTrimmedOptional(env[FEATURE_ENV_KEYS.localServicesPublicPreviewAuditSink])?.toLowerCase() ?? '';
-  if (sink === 'jsonl_file') {
-    const path = readTrimmedOptional(env[FEATURE_ENV_KEYS.localServicesPublicPreviewAuditLogPath]);
-    return path ? { kind: 'jsonl_file', path } : { kind: 'none' };
-  }
+  const sink = readTrimmedOptional(env[FEATURE_ENV_KEYS.localServicesPublicPreviewAuditSink])?.toLowerCase();
   if (
-    allowTestDevDependency
+    !sink
+    && allowTestDevDependency
     && readFeatureConfig(env, 'localServicesPublicPreviewAllowTestAuditSink')
   ) {
     return { kind: 'test_dev' };
   }
-  return { kind: 'none' };
+  if (sink && sink !== 'jsonl_file') return { kind: 'none' };
+  return {
+    kind: 'jsonl_file',
+    path: readTrimmedOptional(env[FEATURE_ENV_KEYS.localServicesPublicPreviewAuditLogPath])
+      ?? join(resolveLightDataDir(env), 'public-preview-audit.jsonl'),
+  };
 }
 
 function readLocalServicePublicRateLimitDependency(
   env: NodeJS.ProcessEnv,
   allowTestDevDependency: boolean,
 ): LocalServicePublicRateLimitDependencyEnv {
-  const checker = readTrimmedOptional(env[FEATURE_ENV_KEYS.localServicesPublicPreviewRateLimitChecker])?.toLowerCase() ?? '';
-  if (checker === 'fixed_window') {
-    const maxRequests = readFeatureConfig(env, 'localServicesPublicPreviewRateLimitMaxRequests');
-    const windowMs = readFeatureConfig(env, 'localServicesPublicPreviewRateLimitWindowMs');
-    return maxRequests && windowMs
-      ? { kind: 'fixed_window', maxRequests, windowMs }
-      : { kind: 'none' };
-  }
+  const checker = readTrimmedOptional(env[FEATURE_ENV_KEYS.localServicesPublicPreviewRateLimitChecker])?.toLowerCase();
   if (
-    allowTestDevDependency
+    !checker
+    && allowTestDevDependency
     && readFeatureConfig(env, 'localServicesPublicPreviewAllowTestRateLimitChecker')
   ) {
     return { kind: 'test_dev' };
   }
-  return { kind: 'none' };
+  if (checker && checker !== 'fixed_window') return { kind: 'none' };
+  return {
+    kind: 'fixed_window',
+    maxRequests: readFeatureConfig(env, 'localServicesPublicPreviewRateLimitMaxRequests'),
+    windowMs: readFeatureConfig(env, 'localServicesPublicPreviewRateLimitWindowMs'),
+  };
 }
 
 function normalizeIssuerDnLower(raw: string): string {
@@ -680,7 +684,7 @@ export function readLocalServicesFeatureEnv(env: NodeJS.ProcessEnv): LocalServic
     publicPreviewEnabled,
     publicPolicy: {
       enabled: publicPreviewEnabled,
-      allowedModes: parseLocalServicePublicExposureModes(env[FEATURE_ENV_KEYS.localServicesPublicPreviewAllowedModes]),
+      allowedModes: parseLocalServicePublicExposureModes(readFeatureConfig(env, 'localServicesPublicPreviewAllowedModes')),
       maxTtlMs: readFeatureConfig(env, 'localServicesPublicPreviewMaxTtlMs'),
       maxConcurrentExposures: readFeatureConfig(env, 'localServicesPublicPreviewMaxConcurrentExposures'),
       dnsTlsRequired: readFeatureConfig(env, 'localServicesPublicPreviewDnsTlsRequired'),
@@ -688,7 +692,7 @@ export function readLocalServicesFeatureEnv(env: NodeJS.ProcessEnv): LocalServic
       // `audit_required_disabled` DISABLED reason, so the knob could only ever be set to its
       // default. A public exposure always requires a durable audit sink.
       auditRequired: true,
-      rateLimitProfileIds: parseCsvList(env[FEATURE_ENV_KEYS.localServicesPublicPreviewRateLimitProfileIds]),
+      rateLimitProfileIds: readFeatureConfig(env, 'localServicesPublicPreviewRateLimitProfileIds').flatMap(parseCsvList),
     },
     publicAuditDependency,
     publicAuditTestSinkAllowed: publicAuditDependency.kind === 'test_dev',

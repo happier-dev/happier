@@ -1,6 +1,7 @@
 import { DEFAULT_LOCAL_SERVICE_PREVIEW_TOKEN_TTL_MS } from '@happier-dev/protocol/features/payload/capabilities/localServiceCapabilities';
 import { DEFAULT_MACHINE_TRANSFER_SERVER_ROUTED_MAX_BYTES, MACHINE_TRANSFER_SERVER_ROUTED_MAX_BYTES_HARD_MAX } from '@happier-dev/protocol/features/payload/capabilities/machineTransferCapabilities';
 import { DEFAULT_MACHINE_TUNNEL_SERVER_ROUTED_MAX_BINARY_HEADER_BYTES, DEFAULT_MACHINE_TUNNEL_SERVER_ROUTED_MAX_FRAME_BYTES, DEFAULT_MACHINE_TUNNEL_SERVER_ROUTED_MAX_FRAMED_MESSAGE_BYTES, DEFAULT_MACHINE_TUNNEL_SERVER_ROUTED_MAX_RAW_PAYLOAD_BYTES, MACHINE_TUNNEL_SERVER_ROUTED_MAX_FRAME_BYTES_HARD_MAX } from '@happier-dev/protocol/features/payload/capabilities/machineTunnelCapabilities';
+import { DEFAULT_LOCAL_SERVICE_TAILNET_SHARE_MAX_TTL_MS_V1 } from '@happier-dev/protocol/local/services/public/v1';
 import { PET_PACKAGE_LIMITS_V1 } from '@happier-dev/protocol/pets/constants';
 import { PLUGIN_COLLECTION_DEFAULT_DEPLOYMENT_LIMITS_V1, PLUGIN_COLLECTION_LIMITS_V1 } from '@happier-dev/protocol/plugins/data/collectionLimitsV1';
 import { type FeatureId } from '@happier-dev/protocol/features/catalog';
@@ -312,16 +313,18 @@ export const FEATURE_READER_DEFAULTS = {
     localServicesPublicPreviewEnabled: { ...OFF, ...HOME },
     localServicesPublicPreviewAllowedModes: {
         type: 'list',
+        default: ['people', 'secret_link'],
         ...AT_STARTUP,
         featureId: 'localServices.publicPreview',
         description: 'Public exposure modes the server allows (comma or space separated).',
     },
     localServicesPublicPreviewMaxTtlMs: {
         type: 'int',
+        default: DEFAULT_LOCAL_SERVICE_TAILNET_SHARE_MAX_TTL_MS_V1,
         bounds: { min: 1 },
         ...AT_STARTUP,
         featureId: 'localServices.publicPreview',
-        description: 'Longest a public preview stays exposed, in milliseconds. Temporary previews default to a 24-hour maximum when unset.',
+        description: 'Longest a public preview stays exposed, in milliseconds.',
     },
     localServicesPublicPreviewMaxConcurrentExposures: {
         type: 'int',
@@ -340,13 +343,13 @@ export const FEATURE_READER_DEFAULTS = {
         type: 'string',
         ...AT_STARTUP,
         featureId: 'localServices.publicPreview',
-        description: 'Durable audit sink for public previews: `jsonl_file`. Public previews need one.',
+        description: 'Durable audit sink for public previews: `jsonl_file`, also when unset. Any other value turns public previews off.',
     },
     localServicesPublicPreviewAuditLogPath: {
         type: 'string',
         ...AT_STARTUP,
         featureId: 'localServices.publicPreview',
-        description: 'File the `jsonl_file` audit sink appends to.',
+        description: 'File the `jsonl_file` audit sink appends to. Unset uses `public-preview-audit.jsonl` in the Home data folder.',
     },
     localServicesPublicPreviewAllowTestAuditSink: {
         ...OFF,
@@ -356,6 +359,7 @@ export const FEATURE_READER_DEFAULTS = {
     },
     localServicesPublicPreviewRateLimitProfileIds: {
         type: 'list',
+        default: ['default'],
         ...AT_STARTUP,
         featureId: 'localServices.publicPreview',
         description: 'Rate-limit profiles public previews may use (comma or space separated).',
@@ -364,17 +368,21 @@ export const FEATURE_READER_DEFAULTS = {
         type: 'string',
         ...AT_STARTUP,
         featureId: 'localServices.publicPreview',
-        description: 'Rate-limit checker for public previews: `fixed_window`. Public previews need one.',
+        description: 'Rate-limit checker for public previews: `fixed_window`, also when unset. Any other value turns public previews off.',
     },
+    // Per visitor and share. A development server sends each module of a page as its own request, so one
+    // page view can take a thousand; the limit only has to stop one visitor from occupying the Home's relay.
     localServicesPublicPreviewRateLimitMaxRequests: {
         type: 'int',
+        default: 6_000,
         bounds: { min: 1 },
         ...AT_STARTUP,
         featureId: 'localServices.publicPreview',
-        description: 'Requests the `fixed_window` checker allows per window.',
+        description: 'Requests the `fixed_window` checker allows each visitor of a share per window.',
     },
     localServicesPublicPreviewRateLimitWindowMs: {
         type: 'int',
+        default: 60_000,
         bounds: { min: 1 },
         ...AT_STARTUP,
         featureId: 'localServices.publicPreview',

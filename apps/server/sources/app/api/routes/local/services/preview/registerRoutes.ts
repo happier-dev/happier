@@ -32,6 +32,7 @@ import {
     writeLocalServicePreviewUpgradeError,
 } from "@/app/local/services/preview/upgradeClient";
 import { sendLocalServicePreviewHttpResponse, type LocalServicePreviewHttpReply } from '../httpResponse';
+import { LINK_ENDED_NOTICE, renderPublicLinkNoticeHtml, wantsLinkNotice } from '@/app/api/routes/share/publicShareViewerLanding';
 import { readLocalServiceRequestPath } from "@/app/local/services/preview/requestTarget";
 import { scopedLocalServiceViewerTokenCookie } from '@/app/local/services/viewerCookie';
 import { LOCAL_SERVICE_APPLICATION_HTTP_METHODS, registerLocalServiceHostRoutes } from '../hostRoutes';
@@ -414,6 +415,12 @@ function sendPreviewRefusal(request: RouteRequest, reply: RouteReply, statusCode
     let response = reply.code?.(statusCode);
     for (const [name, value] of Object.entries(cooperativeProbeRefusalHeaders(serializeQuery(request.query), request.headers ?? {}) ?? {})) {
         response = response?.header?.(name, value);
+    }
+    if (statusCode === 404 && wantsLinkNotice(request)) {
+        // An ended share's address belongs to nobody, so its guest arrives here.
+        response?.header?.('Content-Type', 'text/html; charset=utf-8')?.header?.('Cache-Control', 'no-store')
+            ?.send?.(renderPublicLinkNoticeHtml(LINK_ENDED_NOTICE));
+        return;
     }
     response?.send?.({ error, reasonCode });
 }

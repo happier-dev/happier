@@ -1182,7 +1182,7 @@ describe("stored-content public share owner (real SQLite)", () => {
             });
         });
 
-        it('requires a configured limiter and preserves its buckets across fresh settings snapshots', async () => {
+        it('requires a limiter this Home has and preserves its buckets across fresh settings snapshots', async () => {
             const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
             const artifact = await db.artifact.create({ data: { id: crypto.randomUUID(), accountId: owner.id, headerVersion: 1, bodyVersion: 1,
                 header: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ title: 'Limited' })),
@@ -1193,7 +1193,7 @@ describe("stored-content public share owner (real SQLite)", () => {
             const previousMaxRequests = process.env.HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__RATE_LIMIT_MAX_REQUESTS;
             const previousWindow = process.env.HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__RATE_LIMIT_WINDOW_MS;
             const previousUrl = process.env.HAPPIER_PUBLIC_SERVER_URL;
-            delete process.env.HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__RATE_LIMIT_CHECKER;
+            process.env.HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__RATE_LIMIT_CHECKER = 'unknown';
             delete process.env.HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ALLOW_TEST_RATE_LIMIT_CHECKER;
             const lookupId = crypto.randomUUID();
             try {

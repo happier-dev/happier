@@ -42,9 +42,7 @@ export function resolveLocalServicesFeature(env: NodeJS.ProcessEnv): FeaturesPay
         hostOriginBaseDomain: featureConfig.previewHostOriginBaseDomain,
     }).ok;
     const publicAllowedModesConfigured = featureConfig.publicPolicy.allowedModes.length > 0;
-    const publicMaxTtlConfigured = typeof featureConfig.publicPolicy.maxTtlMs === "number";
     const publicAuditSinkAvailable = featureConfig.publicAuditDependency.kind !== "none";
-    const publicRateLimitProfileConfigured = featureConfig.publicPolicy.rateLimitProfileIds.length > 0;
     // OE-4: the former `hasProductionReadyPublicRateLimitChecker` helper computed exactly this.
     // Its NODE_ENV and `fixed_window` branches sat behind an unconditional `publicPreviewOptIn`
     // short-circuit that the single call site always satisfied when the gate could observe it.
@@ -61,19 +59,9 @@ export function resolveLocalServicesFeature(env: NodeJS.ProcessEnv): FeaturesPay
                     : ["mode_unconfigured"]
             ),
             ...(
-                publicMaxTtlConfigured
-                    ? []
-                    : ["max_ttl_unconfigured"]
-            ),
-            ...(
                 publicAuditSinkAvailable
                     ? []
                     : ["audit_sink_unavailable"]
-            ),
-            ...(
-                publicRateLimitProfileConfigured
-                    ? []
-                    : ["rate_limit_profile_unconfigured"]
             ),
             ...(
                 // S-5 / INV-1: abuse control is the one dependency that used to fail open. A
@@ -144,7 +132,7 @@ export function resolveLocalServicesFeature(env: NodeJS.ProcessEnv): FeaturesPay
                     dnsTlsHostModeAvailable: publicDnsTlsHostModeAvailable,
                     webSocketSupport: publicRuntimeReady && pmsPreviewReady,
                     auditEnabled: publicAuditSinkAvailable,
-                    abuseControlsEnabled: publicRateLimitProfileConfigured && publicRateLimitCheckerAvailable,
+                    abuseControlsEnabled: publicRateLimitCheckerAvailable,
                     rateLimitProfileIds: featureConfig.publicPolicy.rateLimitProfileIds,
                     disabledReasons: publicDisabledReasons,
                 },

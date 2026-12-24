@@ -2936,23 +2936,16 @@ of physical-record invalidation. Addressed record Account wakes
 do not refresh private Account catalogs; mixed Artifact or Saved Secret changes
 retain their ordinary Profile-catalog relevance.
 
-In 0.3 development, the same list route accepts the exclusive query
-`owner=host&namespace=surface&kind=item.v1&projection=count` and returns strict
-`{count}` after the ordinary current-Session read authorization. One aggregate
-counts stored item records, including retained or unavailable items; layout rows
-and dangling placements do not contribute. It reads no item bodies and runs no
-widget producers. Ordinary queries without `projection` keep their paged result.
-
-`session.board.get` exposes that scalar as the exclusive input
-`{sessionId?,projection:'count'}` and strict result
-`{v:1,serverId,sessionId,count}`; `itemIds`, cursor and limit are excluded. The
-Session rail first reuses a complete authorized held record inventory, otherwise
-its existing System Record repository makes at most one scalar read per mounted
-Session address. Existing invalidations may make that fact unknown; they do not
-trigger another count read, polling or a detail subscription. Unsupported,
-malformed or denied count replies stay unknown rather than becoming zero or
-falling back to a full inventory. An independently opened Board can establish the
-count again from its complete inventory.
+In 0.3 development, `session.board.get` answers only the number of widgets on
+the Board for the exclusive input `{sessionId?,projection:'count'}`, with strict
+result `{v:1,serverId,sessionId,count}`; `itemIds`, cursor and limit are excluded.
+The number is the distinct item ids placed in the one shared layout record
+(`surface/layout.v1/layout`); no layout record means zero. Views that stay in the
+conversation are stored item records too, and the Home cannot tell them apart
+because their destination is inside the sealed item, so the Home offers no count.
+The Session rail reads and observes that same layout record through the System
+Record repository: one read however many readers, a new number when the layout
+changes, and no number while it is unknown, locked or not permitted.
 
 Current development System Record CRUD diagnostics report unexpected exceptions
 and internal stored-record failures after their owning transaction settles. The
@@ -3610,9 +3603,9 @@ restriction returns `outcome_unknown` rather than claiming a safe link.
 
 Fragment publication also requires an HTTPS `HAPPIER_PUBLIC_SERVER_URL`,
 `HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN` with wildcard DNS/TLS
-and ingress to this server, and a usable
-`HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__RATE_LIMIT_CHECKER=fixed_window`
-with positive `...__RATE_LIMIT_MAX_REQUESTS` and `...__RATE_LIMIT_WINDOW_MS`.
+and ingress to this server, and the public rate limiter, which works unless
+`HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__RATE_LIMIT_CHECKER` names something else than
+`fixed_window`.
 `storedContentPublicShare.ts` enforces these through the shared isolated-origin
 and rate-limit owners before writing. An unavailable origin or limiter returns
 503 `public_share_isolation_unavailable`; enabling `sharing.public` alone does

@@ -1439,11 +1439,13 @@ unmet prerequisites into reason codes, carried on
 | `disabled_by_server_policy` | `publicPreview` | `…LOCAL_SERVICES_PUBLIC_PREVIEW__ENABLED` is false — the default, and short-circuits the rest |
 | `pms_server_relay_disabled` | both | `…MACHINES_TUNNEL_SERVER_ROUTED__ENABLED` is false |
 | `peer_mediation_grant_signing_unavailable` | both | route-grant signing does not resolve (§2.1), so the relay tunnel opener would throw on every request |
-| `mode_unconfigured` | `publicPreview` | no allowed exposure mode configured |
-| `max_ttl_unconfigured` | `publicPreview` | no maximum link lifetime configured |
-| `audit_sink_unavailable` | `publicPreview` | no durable audit sink resolved |
-| `rate_limit_profile_unconfigured` | `publicPreview` | no rate-limit profile ids configured |
-| `rate_limit_checker_unavailable` | `publicPreview` | no rate-limit checker resolved |
+| `mode_unconfigured` | `publicPreview` | the configured mode list names no mode this Home serves |
+| `audit_sink_unavailable` | `publicPreview` | the configured audit sink is not one this Home has |
+| `rate_limit_checker_unavailable` | `publicPreview` | the configured rate-limit checker is not one this Home has |
+
+Unset, each of these has a working default (`featureReaderDefaults.ts`, `readFeatureEnv.ts`): both modes, a
+24-hour maximum, an audit file in the Home data folder and a fixed-window limiter. Turning
+`publicPreview` on is therefore the only decision an operator has to make once the relay is on.
 
 `publicPreview.enabled` is `publicPreviewEnabled && publicDisabledReasons.length === 0`, so **every**
 public prerequisite is hard. Two of them became hard in the 2026-08-23 hardening pass and are worth

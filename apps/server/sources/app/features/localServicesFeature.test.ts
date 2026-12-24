@@ -228,55 +228,25 @@ describe("local services server feature resolver", () => {
         });
     });
 
-    it("does not enable public exposure without configured deployment dependencies", () => {
+    it("needs one switch to share a service once this Home's relay is on", () => {
         const payload = resolveServerFeaturePayload({
-            HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__ENABLED: "1",
-            HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN: "preview.other.test",
-            HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ENABLED: "1",
-            HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ALLOWED_MODES: "secret_link",
-            HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__MAX_TTL_MS: "300000",
-            HAPPIER_PUBLIC_SERVER_URL: "http://app.example.test",
-        } as NodeJS.ProcessEnv, serverFeatureRegistry);
-
-        expect(readServerEnabledBit(payload, "localServices.publicPreview")).toBe(false);
-        expect(payload.capabilities.localServices.publicPreview).toMatchObject({
-            enabled: false,
-            dnsTlsHostModeAvailable: false,
-            auditEnabled: false,
-        });
-        expect(payload.capabilities.localServices.publicPreview.disabledReasons).toEqual(expect.arrayContaining([
-            "audit_sink_unavailable",
-        ]));
-    });
-
-    it("does not treat local test public audit and rate overrides as production readiness", () => {
-        const payload = resolveServerFeaturePayload({
+            ...grantSigningEnv(),
             NODE_ENV: "production",
-            HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__ENABLED: "1",
             HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ENABLED: "1",
-            HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ALLOWED_MODES: "secret_link",
-            HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__MAX_TTL_MS: "300000",
-            HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__DNS_TLS_REQUIRED: "0",
-            HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ALLOW_TEST_AUDIT_SINK: "1",
-            HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__RATE_LIMIT_PROFILE_IDS: "default",
-            HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ALLOW_TEST_RATE_LIMIT_CHECKER: "1",
             HAPPIER_FEATURE_MACHINES_TUNNEL_SERVER_ROUTED__ENABLED: "1",
-            HAPPIER_FEATURE_MACHINES_TUNNEL_ALLOWED_PORTS: "5173",
         } as NodeJS.ProcessEnv, serverFeatureRegistry);
 
-        expect(readServerEnabledBit(payload, "localServices.publicPreview")).toBe(false);
+        expect(readServerEnabledBit(payload, "localServices.publicPreview")).toBe(true);
         expect(payload.capabilities.localServices.publicPreview).toMatchObject({
-            enabled: false,
-            auditEnabled: false,
-            abuseControlsEnabled: false,
+            allowedModes: ["people", "secret_link"],
+            maxTtlMs: 24 * 60 * 60 * 1_000,
+            auditEnabled: true,
+            abuseControlsEnabled: true,
+            disabledReasons: [],
         });
-        expect(payload.capabilities.localServices.publicPreview.disabledReasons).toEqual(expect.arrayContaining([
-            "audit_sink_unavailable",
-            "rate_limit_checker_unavailable",
-        ]));
     });
 
-    it("does not enable production public exposure without real audit and rate dependencies", () => {
+    it("does not enable production public exposure when its audit sink and rate checker name nothing real", () => {
         const payload = resolveServerFeaturePayload({
             NODE_ENV: "production",
             HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__ENABLED: "1",
@@ -284,7 +254,8 @@ describe("local services server feature resolver", () => {
             HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ENABLED: "1",
             HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ALLOWED_MODES: "secret_link",
             HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__MAX_TTL_MS: "300000",
-            HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__RATE_LIMIT_PROFILE_IDS: "default",
+            HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__AUDIT_SINK: "unknown",
+            HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__RATE_LIMIT_CHECKER: "unknown",
             HAPPIER_FEATURE_MACHINES_TUNNEL_SERVER_ROUTED__ENABLED: "1",
             HAPPIER_FEATURE_MACHINES_TUNNEL_ALLOWED_PORTS: "5173",
             HAPPIER_PUBLIC_SERVER_URL: "https://app.example.test",
@@ -352,37 +323,19 @@ describe("local services server feature resolver", () => {
         {
             // OE-4: `…__AUDIT_REQUIRED` is gone; a durable audit sink is unconditional, so the
             // observable dependency is the sink itself.
-            name: "audit sink missing",
-            env: {
-                HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__RATE_LIMIT_PROFILE_IDS: "default",
-                HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ALLOW_TEST_RATE_LIMIT_CHECKER: "1",
-            },
+            name: "an unknown audit sink",
+            env: { HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__AUDIT_SINK: "unknown" },
             reason: "audit_sink_unavailable",
         },
         {
-            name: "maximum TTL missing",
-            env: {
-                HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ALLOW_TEST_AUDIT_SINK: "1",
-                HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__RATE_LIMIT_PROFILE_IDS: "default",
-                HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ALLOW_TEST_RATE_LIMIT_CHECKER: "1",
-                HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__MAX_TTL_MS: undefined,
-            },
-            reason: "max_ttl_unconfigured",
-        },
-        {
-            name: "rate limit profile missing",
-            env: {
-                HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ALLOW_TEST_AUDIT_SINK: "1",
-            },
-            reason: "rate_limit_profile_unconfigured",
-        },
-        {
-            name: "rate limit checker missing",
-            env: {
-                HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ALLOW_TEST_AUDIT_SINK: "1",
-                HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__RATE_LIMIT_PROFILE_IDS: "default",
-            },
+            name: "an unknown rate limit checker",
+            env: { HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__RATE_LIMIT_CHECKER: "unknown" },
             reason: "rate_limit_checker_unavailable",
+        },
+        {
+            name: "a list without a mode this Home serves",
+            env: { HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ALLOWED_MODES: "public" },
+            reason: "mode_unconfigured",
         },
     ])("does not enable public exposure when the public readiness dependency is $name", ({ env, reason }) => {
         const payload = resolveServerFeaturePayload({
@@ -447,27 +400,6 @@ describe("local services server feature resolver", () => {
         expect(disabledPayload.capabilities.localServices.publicPreview.disabledReasons).toEqual([
             "disabled_by_server_policy",
         ]);
-    });
-
-    it("keeps production self-hosted public exposure fail-closed when the audit sink is absent", () => {
-        const payload = resolveServerFeaturePayload({
-            NODE_ENV: "production",
-            HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__ENABLED: "1",
-            HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN: "preview.other.test",
-            HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ENABLED: "1",
-            HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ALLOWED_MODES: "secret_link",
-            HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__MAX_TTL_MS: "300000",
-            HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__RATE_LIMIT_PROFILE_IDS: "default",
-            HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__RATE_LIMIT_CHECKER: "fixed_window",
-            HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__RATE_LIMIT_MAX_REQUESTS: "120",
-            HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__RATE_LIMIT_WINDOW_MS: "60000",
-            HAPPIER_FEATURE_MACHINES_TUNNEL_SERVER_ROUTED__ENABLED: "1",
-            HAPPIER_FEATURE_MACHINES_TUNNEL_ALLOWED_PORTS: "5173",
-            HAPPIER_PUBLIC_SERVER_URL: "https://app.example.test",
-        } as NodeJS.ProcessEnv, serverFeatureRegistry);
-
-        expect(readServerEnabledBit(payload, "localServices.publicPreview")).toBe(false);
-        expect(payload.capabilities.localServices.publicPreview.disabledReasons).toContain("audit_sink_unavailable");
     });
 
     it("reports public WebSocket exposure support only when public preview and PMS relay are ready", () => {

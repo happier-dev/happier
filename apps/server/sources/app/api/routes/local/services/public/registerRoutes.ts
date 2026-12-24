@@ -11,6 +11,7 @@ import {
     SESSION_RUNTIME_PUBLIC_AUTH_FORBIDDEN_ERROR,
 } from "@/app/api/utils/apiTokenRouteAdmission";
 import { readOptionalPublicAuthDisposition } from "@/app/api/utils/optionalPublicAuth";
+import { LINK_ENDED_NOTICE, renderPublicLinkNoticeHtml, wantsLinkNotice } from "@/app/api/routes/share/publicShareViewerLanding";
 import type { Fastify } from "@/app/api/types";
 import {
     proxyLocalServicePreviewHttpRequest,
@@ -302,6 +303,32 @@ function sendError(reply: RouteReply, statusCode: number, error: string, reasonC
 function sendNotFound(reply: RouteReply): void {
     applyPublicResponsePrivacyHeaders(reply);
     reply.code?.(404).send?.({ error: "not_found" });
+}
+
+const GUEST_NOTICES = {
+    ended: LINK_ENDED_NOTICE,
+    notOpened: { title: "Open this page from its link", body: "This page only opens from the link you were sent. Open that link again, or ask for a new one." },
+    limited: { title: "Too many requests", body: "Wait a minute, then load the page again." },
+    unavailable: { title: "This page can't open right now", body: "Try again later. If it still doesn't open, tell the person who shared it." },
+} as const;
+
+/** What the guest can repair by opening their link again. */
+const REOPEN_LINK_REASONS: readonly string[] = ["admission_required", "public_token_missing", "public_token_mismatch",
+    "missing_exposure_id", "exposure_binding_mismatch"];
+
+/** A guest's browser gets a readable page; every other request keeps the machine-readable refusal. */
+function refuseGuest(request: RouteRequest, reply: RouteReply, statusCode: 400 | 403 | 404, reasonCode: string): void {
+    if (wantsLinkNotice(request)) {
+        applyPublicResponsePrivacyHeaders(reply);
+        reply.header?.("Content-Type", "text/html; charset=utf-8");
+        reply.header?.("Cache-Control", "no-store");
+        const notice = statusCode === 404 ? "ended" : reasonCode === "rate_limited" ? "limited"
+            : REOPEN_LINK_REASONS.includes(reasonCode) ? "notOpened" : "unavailable";
+        reply.code?.(statusCode).send?.(renderPublicLinkNoticeHtml(GUEST_NOTICES[notice]));
+        return;
+    }
+    if (statusCode === 404) sendNotFound(reply);
+    else sendError(reply, statusCode, statusCode === 400 ? "invalid_public_preview_request" : "public_preview_access_denied", reasonCode);
 }
 
 function sendFeatureDisabled(reply: RouteReply): void {
@@ -662,7 +689,7 @@ export async function handleLocalServicePublicHttpRequest(
     const request = requestInput as RouteRequest;
     const reply = replyInput as RouteReply;
     if (!await isPublicPreviewFeatureEnabled(options, request)) {
-        sendNotFound(reply);
+        refuseGuest(request, reply, 404, "not_found");
         return undefined;
     }
     const hostname = readLocalServiceRequestHostname(request.headers);
@@ -670,17 +697,17 @@ export async function handleLocalServicePublicHttpRequest(
     const pathExposureId = readExposureId(request);
     const exposureId = pathExposureId ?? hostExposure?.exposureId;
     if (!exposureId) {
-        sendError(reply, 400, "invalid_public_preview_request", "missing_exposure_id");
+        refuseGuest(request, reply, 400, "missing_exposure_id");
         return undefined;
     }
     if (options.resolveExposureByHost && pathExposureId) {
         const failure = resolveLocalServicePublicHostBindingFailure(pathExposureId, hostExposure, options.resolveExposure);
         if (failure === 'exposure_not_found') {
-            sendNotFound(reply);
+            refuseGuest(request, reply, 404, failure);
             return undefined;
         }
         if (failure) {
-            sendError(reply, 403, 'public_preview_access_denied', failure);
+            refuseGuest(request, reply, 403, failure);
             return undefined;
         }
     }
@@ -697,8 +724,7 @@ export async function handleLocalServicePublicHttpRequest(
             rawToken: queryToken,
         }) ?? { ok: false as const, reasonCode: "public_token_exchange_unavailable" };
         if (!exchanged.ok) {
-            if (exchanged.reasonCode === "exposure_not_found") sendNotFound(reply);
-            else sendError(reply, 403, "public_preview_access_denied", exchanged.reasonCode);
+            refuseGuest(request, reply, exchanged.reasonCode === "exposure_not_found" ? 404 : 403, exchanged.reasonCode);
             return undefined;
         }
         redirectPublicTokenExchange(request, reply, {
@@ -721,8 +747,7 @@ export async function handleLocalServicePublicHttpRequest(
         clientKey: readLocalServicePublicClientKey([request.ip, request.socket?.remoteAddress]),
     });
     if (!access.ok) {
-        if (access.reasonCode === "exposure_not_found") sendNotFound(reply);
-        else sendError(reply, 403, "public_preview_access_denied", access.reasonCode);
+        refuseGuest(request, reply, access.reasonCode === "exposure_not_found" ? 404 : 403, access.reasonCode);
         return undefined;
     }
 

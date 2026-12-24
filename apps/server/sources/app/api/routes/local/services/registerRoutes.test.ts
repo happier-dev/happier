@@ -267,6 +267,20 @@ describe("local service API route composition", () => {
         });
     });
 
+    it('shares on a Home whose owner turned sharing on in the Home settings, after the server had started', async () => {
+        const { createLocalServiceRouteRuntimes } = await import('./registerRoutes');
+        // The environment names no switch: the request's Home setting is the only thing that turned it on.
+        const runtimes = createLocalServiceRouteRuntimes({
+            HAPPIER_PUBLIC_SERVER_URL: 'https://app.happier.test',
+            HANDY_MASTER_SECRET: 'master-secret',
+            [FEATURE_ENV_KEYS.localServicesPreviewHostOriginDomain]: 'preview.other.test',
+            [FEATURE_ENV_KEYS.localServicesPublicPreviewAllowTestAuditSink]: '1',
+            [FEATURE_ENV_KEYS.localServicesPublicPreviewAllowTestRateLimitChecker]: '1',
+        });
+        expect(runtimes.public.createExposure({ preview, requestedMode: 'secret_link', requestedTtlMs: 60_000,
+            actorId: 'user_1', sessionAuthorized: true, dnsTlsValid: true, rateLimitProfileId: 'default' })).toMatchObject({ ok: true });
+    });
+
     it('keeps raw local-service public and private links isolated despite stored-content subpath opt-in', async () => {
         const mod = await loadLocalServiceRoutesModule();
         if (!mod) throw new Error('Local-service route owner unavailable');
@@ -757,7 +771,7 @@ describe("local service API route composition", () => {
         }));
     });
 
-    it("keeps composed public exposure fail-closed in production when only local test audit and rate overrides are configured", async () => {
+    it("keeps composed public exposure fail-closed in production when its audit sink and rate checker name nothing real", async () => {
         const mod = await loadLocalServiceRoutesModule();
         expect(mod?.registerLocalServiceRoutes).toBeTypeOf("function");
         if (!mod?.registerLocalServiceRoutes) return;
@@ -774,8 +788,8 @@ describe("local service API route composition", () => {
                 HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__MAX_TTL_MS: "60000",
                 HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__DNS_TLS_REQUIRED: "0",
                 HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__RATE_LIMIT_PROFILE_IDS: "default",
-                [FEATURE_ENV_KEYS.localServicesPublicPreviewAllowTestAuditSink]: "1",
-                [FEATURE_ENV_KEYS.localServicesPublicPreviewAllowTestRateLimitChecker]: "1",
+                [FEATURE_ENV_KEYS.localServicesPublicPreviewAuditSink]: "unknown",
+                [FEATURE_ENV_KEYS.localServicesPublicPreviewRateLimitChecker]: "unknown",
                 [FEATURE_ENV_KEYS.machinesTunnelServerRoutedEnabled]: "1",
                 [FEATURE_ENV_KEYS.machinesTunnelAllowedPorts]: "5173",
                 HAPPIER_PUBLIC_SERVER_URL: "https://app.happier.test",
@@ -948,15 +962,6 @@ describe("local service API route composition", () => {
                 expect.objectContaining({
                     action: "access",
                     exposureId,
-                }),
-                expect.objectContaining({
-                    action: "rate_limit",
-                    exposureId,
-                }),
-                expect.objectContaining({
-                    action: "access_denied",
-                    exposureId,
-                    reasonCode: "rate_limited",
                 }),
             ]);
         } finally {
