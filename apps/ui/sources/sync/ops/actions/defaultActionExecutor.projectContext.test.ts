@@ -32,7 +32,8 @@ describe('Project context through the default Account Action host', () => {
         let row: ProjectAccountRowV1 = { key, revision: 4, content: { t: 'plain', v: { key, value: {
             hidden: true, pinned: true, promptStack: [{ id: 'entry', enabled: true, placement: 'system_append', ref: { kind: 'doc', artifactId: 'doc' } }],
         } } } };
-        homes.answer(serverId, `POST ${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`, { select: () => ({ body: { status: 'listed', coverage: 'complete', rows: [row] } }) });
+        // One Project's change reads only that Project's row.
+        homes.answer(serverId, `POST ${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/read`, { select: () => ({ body: { status: 'present', row } }) });
         homes.answer(serverId, `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/mutate`, { select: input => {
             const mutation = ProjectAccountRowMutationRequestV1Schema.parse(input).mutations[0]!;
             expect(mutation.key).toEqual(key);
@@ -251,9 +252,9 @@ describe('Project context through the default Account Action host', () => {
         let row: ProjectAccountRowV1 = { key, revision: 4, content: { t: 'plain', v: { key, value: {
             hidden: true, pinned: true, promptStack: [{ id: 'entry', enabled: true, placement: 'system_append', ref: { kind: 'doc', artifactId: 'doc' } }],
         } } } };
-        const listPath = `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`;
+        const readPath = `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/read`;
         const mutatePath = `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/mutate`;
-        homes.answer(serverId, `POST ${listPath}`, { select: () => ({ body: { status: 'listed', coverage: 'complete', rows: [row] } }) });
+        homes.answer(serverId, `POST ${readPath}`, { select: () => ({ body: { status: 'present', row } }) });
         homes.answer(serverId, mutatePath, { select: input => {
             const mutation = ProjectAccountRowMutationRequestV1Schema.parse(input).mutations[0]!;
             expect(mutation.key).toEqual(key);

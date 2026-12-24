@@ -90,7 +90,7 @@ describe('MessageView native Agent sign-in requirement row', () => {
     const navigate = vi.fn();
     const screen = await renderRow(projectFailure('auth_error'), { machineKnown: true, navigate });
     const text = screen.getTextContent();
-    expect(text).toContain('session.agentAuthRequired.message');
+    expect(text).toContain('session.agentAuthRequired.title');
     expect(text).not.toContain('Saved Secret');
     await act(async () => { screen.pressByTestId(RECOVERY); });
     expect(navigate).toHaveBeenCalledExactlyOnceWith(
@@ -100,7 +100,8 @@ describe('MessageView native Agent sign-in requirement row', () => {
 
   it('keeps a Provider endpoint credential row on its own text with no sign-in action', async () => {
     const screen = await renderRow(projectFailure('agent_session_error'), { machineKnown: true, navigate: vi.fn() });
-    expect(screen.getTextContent()).toContain('Saved Secret');
+    expect(screen.getTextContent()).toContain('session.providerEndpointFailure.authRequired');
+    expect(screen.getTextContent()).not.toContain('session.agentAuthRequired');
     expect(screen.findByTestId(RECOVERY)).toBeNull();
   });
 
@@ -111,7 +112,7 @@ describe('MessageView native Agent sign-in requirement row', () => {
         code: 'codex_refresh_free_auth_unsupported',
         failureCause: { phase: 'authentication', failureReason: 'authentication_required', reason },
       }), { machineKnown: true, navigate });
-      expect(screen.getTextContent()).toContain('session.agentAuthRequired.message');
+      expect(screen.getTextContent()).toContain('session.agentAuthRequired.title');
       expect(screen.getTextContent()).not.toContain('Saved Secret');
       await act(async () => { screen.pressByTestId(RECOVERY); });
       expect(navigate).toHaveBeenCalledExactlyOnceWith(

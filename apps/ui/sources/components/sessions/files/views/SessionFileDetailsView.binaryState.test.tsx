@@ -45,7 +45,7 @@ describe('SessionFileDetailsView (binary)', () => {
         const { FilePageHeader } = await import('@/components/workspaces/files/file/FilePageHeader');
         const screen = await fixture.render(<SessionFileDetailsView serverId={fixture.home.id} sessionId="s1" scopeId="session:s1" filePath={filePath} />);
         await vi.waitFor(() => expect(screen.findByTestId('file-action-toolbar')).not.toBeNull());
-        expect(screen.tree.root.findAllByType(FilePageHeader)).toHaveLength(1);
+        expect(screen.findAllByType(FilePageHeader)).toHaveLength(1);
         expect(fileMenu(screen)?.props.items.map((item: { id: string }) => item.id)).toContain('download');
     });
 
@@ -55,15 +55,15 @@ describe('SessionFileDetailsView (binary)', () => {
         const { FileViewerBody } = await import('@/components/workspaces/files/file/FileViewerBody');
         const screen = await fixture.render(<SessionFileDetailsView serverId={fixture.home.id} sessionId="s1" scopeId="session:s1" filePath={filePath} />);
         await vi.waitFor(() => expect(screen.findByTestId('file-action-toolbar')).not.toBeNull());
-        const toolbar = screen.tree.root.findAllByType(FilePageHeader);
+        const toolbar = screen.findAllByType(FilePageHeader);
         expect(toolbar).toHaveLength(1);
         const items = fileMenu(screen)?.props.items.map((item: { id: string }) => item.id) ?? [];
         // A binary file has no wrap; Download stays on the page's one menu. (Discard is P5's comparison arm: it
         // appears once the Session's comparison is captured, which this fixture does not serve.)
         expect(items).not.toContain('wrap');
         expect(items).toContain('download');
-        expect(screen.tree.root.findAllByType(FileViewerBody)).toHaveLength(1);
-        expect(screen.tree.root.findByType(FileViewerBody).props.viewer.kind).toBe('binary');
+        expect(screen.findAllByType(FileViewerBody)).toHaveLength(1);
+        expect(screen.findByType(FileViewerBody).props.viewer.kind).toBe('binary');
         await act(async () => { await fileMenu(screen)?.props.onSelect('download'); });
         expect(fixture.requests).toEqual(expect.arrayContaining([expect.objectContaining({
             targetId: 'm1',

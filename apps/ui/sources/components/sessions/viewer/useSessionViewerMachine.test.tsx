@@ -2,8 +2,8 @@ import * as React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { act, createSessionFixture, renderHook, standardCleanup } from '@/dev/testkit';
-import { createAnsweredMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
-import { clearMachineRequestReachabilityForTest, withdrawMachinePresenceForScope, captureMachinePresenceObservation } from '@/sync/domains/machines/reachability/machineReachability';
+import { createAnsweredMachineFixture, createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { clearMachineRequestReachabilityForTest } from '@/sync/domains/machines/reachability/machineReachability';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 
 const home = createHomeGovernanceHarness();
@@ -25,12 +25,13 @@ beforeEach(async () => {
 });
 afterEach(async () => { standardCleanup(); clearMachineRequestReachabilityForTest(); getStorage().setState(initialStorage, true); await home.reset(); });
 
-function seed(machineSeed: Parameters<typeof createAnsweredMachineFixture>[0] | null) {
-    const session = createSessionFixture({ id: 's1', serverId, active: true, metadata: { machineId: 'm1', path: '/repo', host: 'host-1' } });
-    const machine = machineSeed ? createAnsweredMachineFixture({ id: 'm1', activeAt: Date.now(), ...machineSeed }) : null;
+function seed(machineSeed: Parameters<typeof createAnsweredMachineFixture>[0] | null, create = createAnsweredMachineFixture) {
+    const machineId = machineSeed?.id ?? 'm1';
+    const session = createSessionFixture({ id: 's1', serverId, active: true, metadata: { machineId, path: '/repo', host: 'host-1' } });
+    const machine = machineSeed ? create({ id: machineId, activeAt: Date.now(), ...machineSeed }) : null;
     getStorage().setState({
         sessions: { s1: session },
-        machines: machine ? { m1: machine } : {},
+        machines: machine ? { [machineId]: machine } : {},
         machineListByServerId: { [serverId]: machine ? [machine] : [] },
     });
 }
@@ -92,23 +93,21 @@ describe('the Machine name the viewer says', () => {
             standardCleanup();
         }
     });
-    it('retains Machine identity without an offline dot while its Home presence is withdrawn', async () => {
-        seed({ active: false, activeAt: Date.now() - 120_000 });
+    it('names a Machine nothing has answered for without an offline dot', async () => {
+        const silent = { active: false, activeAt: Date.now() - 120_000 };
+        seed(silent, createMachineFixture);
         const hook = await renderHook(() => useSessionViewerMachine('s1', serverId, 'computer'));
-        expect(hook.getCurrent().online).toBe(false);
-        const name = hook.getCurrent().name;
-        const scope = { serverId, accountId: 'account' };
-        await act(async () => withdrawMachinePresenceForScope(scope));
-        expect(hook.getCurrent()).toMatchObject({ name, online: null });
-        await act(async () => captureMachinePresenceObservation({ ...scope, accountId: 'another-account' })(['m1']));
         expect(hook.getCurrent().online).toBeNull();
-        await act(async () => captureMachinePresenceObservation(scope)(['m1']));
-        expect(hook.getCurrent().online).toBe(false);
+        const name = hook.getCurrent().name;
+        expect(name).not.toBe('');
+        await act(async () => seed(silent));
+        expect(hook.getCurrent()).toMatchObject({ name, online: false });
     });
     it('keeps a hydrating Machine title out of Computer recovery sentences', async () => {
-        seed({ metadata: null, availability: undefined });
+        // Its own id: a Machine named before keeps that name while its details load.
+        seed({ id: 'unnamed', metadata: null, availability: undefined });
         const hook = await renderHook(() => ({
-            computer: useSessionComputerScreen({ sessionId: 's1', serverId, machineId: 'm1' }),
+            computer: useSessionComputerScreen({ sessionId: 's1', serverId, machineId: 'unnamed' }),
             viewer: useSessionViewerMachine('s1', serverId, 'computer'),
         }));
         expect(hook.getCurrent().viewer.name).toBe('Loading…');

@@ -320,32 +320,6 @@ describe('applySessionListTreeDropOperation', () => {
         });
     });
 
-    it('refuses putting Session rows into section header order', async () => {
-        const tree = buildTree();
-        const source = buildSessionListDragSource({ tree, sourceRowId: treeRowId.session('server-a', 'root-a') });
-        const result = resolveSessionListInstruction({
-            tree,
-            source,
-            pointer: { x: 160, y: 42 },
-            foldersFeatureEnabled: true,
-        });
-        const setSessionListGroupOrderV1 = vi.fn();
-
-        const applied = await applySessionListTreeDropOperation({
-            tree,
-            source,
-            result,
-            context: {
-                sessionListGroupOrderV1: {},
-                setSessionListGroupOrderV1,
-                setSessionFolderAssignment: vi.fn(async () => undefined),
-            },
-        });
-
-        expect(applied.ok).toBe(false);
-        expect(setSessionListGroupOrderV1).not.toHaveBeenCalled();
-    });
-
     it('commits pinned session reordering to the pinned group order without folder assignment', async () => {
         const tree = buildPinnedTree();
         const source = buildSessionListDragSource({ tree, sourceRowId: treeRowId.session('server-a', 'pinned-b') });

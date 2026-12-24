@@ -91,9 +91,9 @@ describe('home governance mutations', () => {
             harness.answer(home, '/v1/home/accounts/disable', {
                 body: homeAccountRowFixture('acc_target', { status: 'suspended' }),
             });
-            harness.answer(home, '/v1/home/accounts/delete', {
-                body: { status: operation === 'incomplete_delete' ? 'disabled_pending_completion' : 'deleted' },
-            });
+            const erasure = operation === 'incomplete_delete' ? { status: 'disabled_pending_completion' as const }
+                : { status: 'deleted' as const, unconfirmedExternalSteps: [] };
+            harness.answer(home, '/v1/home/accounts/delete', { body: erasure });
             const owner = await operations();
             const params = { scope: { serverId: home, accountId: 'account-admin' }, accountId: 'acc_target' };
             const receipt = operation === 'disable' ? owner.disableHomeAccount(params) : owner.deleteHomeAccount(params);
@@ -102,6 +102,7 @@ describe('home governance mutations', () => {
             try {
                 await vi.waitFor(() => expect(settled).toEqual({
                     kind: operation === 'incomplete_delete' ? 'incomplete' : 'succeeded',
+                    ...(operation === 'disable' ? {} : { erasure }),
                 }));
                 expect(harness.requestsFor(GOVERNANCE_PATH).length).toBeGreaterThan(0);
                 expect(snapshots.getHomeGovernanceSnapshot({ serverId: home, accountId: 'account-admin' })?.stale).toBe(true);
@@ -122,7 +123,8 @@ describe('home governance mutations', () => {
             expectedRecovery: resource.recovery, responsibility: 'manual' }] as const;
         const { deleteHomeAccount } = await operations();
         await expect(deleteHomeAccount({ scope: { serverId: home, accountId: 'account-admin' }, accountId: 'ada',
-            managedResourceDispositions })).resolves.toEqual({ kind: 'succeeded' });
+            managedResourceDispositions })).resolves.toEqual({ kind: 'succeeded',
+            erasure: { status: 'deleted', unconfirmedExternalSteps: [] } });
         expect(harness.requestsFor('/v1/home/accounts/delete')[0]).toMatchObject({ serverId: home,
             input: { accountId: 'ada', managedResourceDispositions } });
     });
@@ -229,6 +231,8 @@ describe('home governance mutations', () => {
                 code: 'home_governance_forbidden',
                 details: { error: 'home_governance_forbidden' },
                 httpStatus: 403,
+                effectAttempted: false,
+                requestId: expect.any(String),
             },
         });
         expect(harness.requestsFor(GOVERNANCE_PATH)).toHaveLength(0);
@@ -465,7 +469,7 @@ describe('home settings, mail delivery and audit', () => {
         primeServerFeaturesSnapshot({ serverId: home, snapshot: { status: 'ready', features: features('Acme') } });
         primeServerFeaturesSnapshot({ serverId: other, snapshot: { status: 'ready', features: features('Other') } });
         harness.answer(home, '/v1/home/settings/set', { body: homeSettingsProjectionFixture({ revision: 4 }) });
-        harness.answer(home, '/v1/features', { body: features('Studio') });
+        for (const path of ['/v1/features', '/v1/features/authenticated']) harness.answer(home, path, { body: features('Studio') });
         const { setHomeSettings } = await operations();
         const outcome = await setHomeSettings({ scope: { serverId: home, accountId: 'account-admin' }, expectedRevision: 3,
             values: { HAPPIER_HOME_DISPLAY_NAME: 'Studio' } });

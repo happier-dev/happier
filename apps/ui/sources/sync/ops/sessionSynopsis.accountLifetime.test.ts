@@ -79,7 +79,8 @@ describe('Recap synopsis Account lifetime', () => {
         });
         if (transition === 'same_credential_refresh') {
             expect(beforeLifetime?.isCurrent()).toBe(true);
-            expect(hook.getCurrent()).toMatchObject({ source: 'worker_update', text: workerHeadline });
+            expect(hook.getCurrent()).toMatchObject(hasSynopsis
+                ? { source: 'synopsis', text: synopsis.synopsis } : { source: 'worker_update', text: workerHeadline });
             return;
         }
         expect(beforeLifetime?.isCurrent()).toBe(false);

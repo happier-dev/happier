@@ -11,7 +11,7 @@ import { resolveSessionComposerSend } from './resolveSessionComposerSend';
 
 describe('composer start command → Action admission', () => {
   it.each([
-    { command: '/h.voice', intent: 'voice_agent', permissionMode: 'read_only' },
+    { command: '/h.voice', intent: 'voice_agent', permissionMode: 'default' },
     { command: '/h.plan', intent: 'plan', permissionMode: 'read_only' },
     { command: '/h.delegate', intent: 'delegate', permissionMode: 'workspace_write' },
   ] as const)('starts a valid $intent run from $command', async ({ command, intent, permissionMode }) => {

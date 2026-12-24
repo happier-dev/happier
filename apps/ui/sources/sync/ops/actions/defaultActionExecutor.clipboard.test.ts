@@ -3,6 +3,7 @@ import { act } from 'react-test-renderer';
 import { renderHook, renderScreen, flushHookEffects } from '@/dev/testkit';
 
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { holdNativeConfirmation } from '@/dev/testkit/harness/nativeConfirmation';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { installSignedOutAuthForTest } from '@/dev/testkit/fixtures/signedOutAuth';
 import { buildFileShareClipboardRequest, resolveFileShareActionScope } from '@/components/workspaces/files/file/fileShareClipboard';
@@ -32,7 +33,6 @@ describe('UI clipboard Action', () => {
     const { useClipboardWrite } = await import('@/hooks/ui/useClipboardWrite');
     const { transferRemoteViewerClipboard, createRemoteViewerClipboardShortcut } = await import('@/components/stream/remoteViewerClipboard');
     const { waitForHomeGovernance } = await import('@/dev/testkit/harness/homeGovernanceHarness');
-    const { decideApprovalAsInbox } = await import('@/dev/testkit/harness/approvalInbox');
     const { useServerCredentialAccountScopeBinding } = await import('@/sync/domains/scope/useServerCredentialAccountScopes');
     const writer = await renderHook(() => ({ write: useClipboardWrite(serverId),
       resolution: useServerCredentialAccountScopeBinding(serverId).resolution }));
@@ -49,16 +49,13 @@ describe('UI clipboard Action', () => {
       const shortcut = createRemoteViewerClipboardShortcut(transport, writer.getCurrent().write);
       for (const decision of ['reject', 'approve'] as const) {
         let copied!: ReturnType<typeof shortcut>;
-        const previousArtifacts = new Set(homes.artifacts(serverId).list().map(artifact => artifact.id));
+        const confirmation = holdNativeConfirmation();
         await act(async () => { copied = shortcut(action); });
-        const artifact = await waitForHomeGovernance(() => {
-          const pending = homes.artifacts(serverId).list().find(candidate => !previousArtifacts.has(candidate.id));
-          expect(pending).toBeDefined();
-          return pending!;
-        });
-        expect(homes.artifacts(serverId).readPlainBody(artifact.id)).not.toContain('private remote');
+        await waitForHomeGovernance(() => expect(confirmation.presented).toHaveLength(1));
+        // The person's own copy is confirmed in place, so nothing about it is ever stored on the Home.
+        expect(homes.artifacts(serverId).list()).toEqual([]);
         expect(clipboard).not.toHaveBeenCalled();
-        expect(await decideApprovalAsInbox(serverId, artifact.id, decision)).toMatchObject({ ok: true });
+        confirmation.settle(decision === 'approve');
         await act(async () => { expect(await copied).toMatchObject({ ok: decision === 'approve' }); });
       }
       expect(clipboard.mock.calls).toEqual([[text]]);
@@ -286,18 +283,17 @@ describe('UI clipboard Action', () => {
     clipboard.mockResolvedValue(true);
     const { useClipboardWrite } = await import('@/hooks/ui/useClipboardWrite');
     const { waitForHomeGovernance } = await import('@/dev/testkit/harness/homeGovernanceHarness');
-    const { decideApprovalAsInbox } = await import('@/dev/testkit/harness/approvalInbox');
+    const confirmation = holdNativeConfirmation();
     const writer = await renderHook(({ open }: { open: boolean }) => useClipboardWrite(serverId, { enabled: open }),
       { initialProps: { open: true } });
     let copied!: Promise<boolean>;
     await act(async () => { copied = writer.getCurrent()('approved Session ID'); });
-    await waitForHomeGovernance(() => expect(homes.artifacts(serverId).list()).toHaveLength(1));
-    const artifactId = homes.artifacts(serverId).list()[0]!.id;
+    await waitForHomeGovernance(() => expect(confirmation.presented).toHaveLength(1));
     expect(clipboard).not.toHaveBeenCalled();
 
     await writer.rerender({ open: false });
     expect(clipboard).not.toHaveBeenCalled();
-    await expect(decideApprovalAsInbox(serverId, artifactId, 'approve')).resolves.toMatchObject({ ok: true });
+    confirmation.settle(true);
     await act(async () => { expect(await copied).toBe(true); });
     expect(clipboard).toHaveBeenCalledWith('approved Session ID');
   });
@@ -334,15 +330,14 @@ describe('UI clipboard Action', () => {
     clipboard.mockResolvedValue(true);
     const { useClipboardWrite } = await import('@/hooks/ui/useClipboardWrite');
     const { waitForHomeGovernance } = await import('@/dev/testkit/harness/homeGovernanceHarness');
-    const { decideApprovalAsInbox } = await import('@/dev/testkit/harness/approvalInbox');
+    const confirmation = holdNativeConfirmation();
     const writer = await renderHook(() => useClipboardWrite(serverId));
     const source = new AbortController();
     let copied!: Promise<boolean>;
     await act(async () => { copied = writer.getCurrent()('retired secret', { signal: source.signal }); });
-    await waitForHomeGovernance(() => expect(homes.artifacts(serverId).list()).toHaveLength(1));
-    const artifactId = homes.artifacts(serverId).list()[0]!.id;
+    await waitForHomeGovernance(() => expect(confirmation.presented).toHaveLength(1));
     await act(async () => { source.abort(); expect(await copied).toBe(false); });
-    await decideApprovalAsInbox(serverId, artifactId, 'approve');
+    confirmation.settle(true);
     await flushHookEffects();
     expect(clipboard).not.toHaveBeenCalled();
   });

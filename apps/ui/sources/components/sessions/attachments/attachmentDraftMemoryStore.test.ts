@@ -17,7 +17,7 @@ describe('shared attachment source custody', () => {
     it('persists the latest queued intake once and still saves a later order change', async () => {
         vi.stubGlobal('__TAURI_INTERNALS__', { invoke: createDesktopSecureStorageBoundary().invoke });
         const records = await import('@/sync/domains/state/browserRecordStorage');
-        const writeRecord = vi.spyOn(records, 'writeBrowserRecord');
+        const update = vi.spyOn(records, 'updateBrowserRecords');
         const persistence = await import('./attachmentDraftPersistence');
         const key = 'queued-intake';
         const scope = { serverId: 'queue-home', accountId: 'queue-member' };
@@ -32,14 +32,14 @@ describe('shared attachment source custody', () => {
             writeAttachmentDraftsForKey(key, files);
             await flushAttachmentDraftsForKey(key);
 
-            const manifestWrites = () => writeRecord.mock.calls.filter(([recordKey]) => recordKey.endsWith(`:${key}`));
-            expect(manifestWrites()).toHaveLength(1);
-            expect(writeRecord).toHaveBeenCalledTimes(3);
+            // The order and every new file land in one transaction, so a reopen never sees half an intake.
+            const savedKeys = () => update.mock.calls.map(([, write]) => [...write(new Map()).values.keys()]);
+            expect(savedKeys()).toEqual([expect.arrayContaining([expect.stringMatching(new RegExp(`:${key}$`))])]);
+            expect(savedKeys()[0]).toHaveLength(3);
 
             writeAttachmentDraftsForKey(key, [...files].reverse());
             await flushAttachmentDraftsForKey(key);
-            expect(manifestWrites()).toHaveLength(2);
-            expect(writeRecord).toHaveBeenCalledTimes(4);
+            expect(savedKeys().slice(1)).toEqual([[expect.stringMatching(new RegExp(`:${key}$`))]]);
             expect((await persistence.readAttachmentDraftRecord(key, scope)).map(draft => draft.source))
                 .toEqual([files[1]!.source, first.source]);
         } finally { release(); }
@@ -48,7 +48,7 @@ describe('shared attachment source custody', () => {
     it('reports a failed local save with its typed cause while preserving the picked source', async () => {
         vi.stubGlobal('__TAURI_INTERNALS__', { invoke: createDesktopSecureStorageBoundary().invoke });
         const records = await import('@/sync/domains/state/browserRecordStorage');
-        const writeRecord = vi.spyOn(records, 'writeBrowserRecord')
+        const update = vi.spyOn(records, 'updateBrowserRecords')
             .mockRejectedValue(new DOMException('private storage detail', 'QuotaExceededError'));
         const key = 'failed-source-save';
         const selected: AttachmentDraft = { id: 'chosen', status: 'pending', source: {
@@ -57,7 +57,7 @@ describe('shared attachment source custody', () => {
         bindAttachmentDraftPersistence(key, { serverId: 'save-home', accountId: 'save-member' });
         writeAttachmentDraftsForKey(key, [selected]);
         const failure = await flushAttachmentDraftsForKey(key).catch(error => error);
-        expect(writeRecord).toHaveBeenCalledTimes(1);
+        expect(update).toHaveBeenCalledTimes(1);
         expect(failure).toMatchObject({
             code: 'attachment_persistence_failed',
             failureCause: { phase: 'attachment.draft.persist', errorCode: 'QuotaExceededError' },

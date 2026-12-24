@@ -1372,9 +1372,8 @@ describe('Profile catalog captured Account transport', () => {
         });
         const conversionScope = { serverId: account.serverId, accountId };
         try {
-            await vi.waitFor(() => expect(apiSocket.getAccountEncryptionObservationBinding(account.credentials)).not.toBeNull());
-            const initialBinding = apiSocket.getAccountEncryptionObservationBinding(account.credentials);
-            expect(await initialBinding?.read()).toMatchObject({ mode: 'e2ee' });
+            const initialBinding = await connectedAccountObservation(activeCredentials);
+            expect(await initialBinding.read()).toMatchObject({ mode: 'e2ee' });
             const applySettingsForScope = vi.fn();
             const getLocalSettings = vi.fn(() => ({ analyticsOptOut: false }));
             const log = vi.fn();

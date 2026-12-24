@@ -37,14 +37,15 @@ beforeEach(async () => {
 afterEach(async () => { await homes.reset(); });
 
 describe('Project Trust through the canonical UI Action policy', () => {
-    it.each(['decline', 'approve', 'waived', 'required', 'confirmed', 'unrelatedConfirmation'] as const)(
-        'uses the configurable declared-danger default through the real UI front door (%s)', async mode => {
-            vi.mocked(Modal.confirm).mockResolvedValue(mode === 'approve');
+    it.each(['press', 'waived', 'required and declined', 'required and approved', 'confirmed', 'unrelatedConfirmation'] as const)(
+        'takes the person\'s own press as the answer and asks in place only where their settings require it (%s)', async mode => {
+            const required = mode === 'required and declined' || mode === 'required and approved';
+            vi.mocked(Modal.confirm).mockResolvedValue(mode === 'required and approved');
             if (mode === 'waived') homes.answer(serverId, '/v2/account/settings', { body: {
                 version: 1, content: { t: 'plain', v: { actionsSettingsV1: { v: 1,
                     approvalWaivedSurfaces: { 'projects.trust.revoke': ['ui'] } } } },
             } });
-            if (mode === 'required') {
+            if (required) {
                 await homes.requireUiApproval(serverId, 'projects.trust.revoke');
                 homes.answer(serverId, '/v2/account/settings', { body: { version: 2, content: { t: 'plain', v: {
                     actionsSettingsV1: { v: 1, actions: { 'projects.trust.revoke': { approvalRequiredSurfaces: ['ui'] } },
@@ -58,13 +59,10 @@ describe('Project Trust through the canonical UI Action policy', () => {
             const result = await createFrontDoorActionExecute()(actionId, {
                 project, expectedRevision: 4, expectedEffectDigest: value.reviewedEffectDigest,
             }, { serverId, expectedAccountId: 'approver', surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
-                ...(mode === 'confirmed' || mode === 'required' ? { presentUserConfirmation: { actionId } }
+                ...(mode === 'confirmed' || required ? { presentUserConfirmation: { actionId } }
                     : mode === 'unrelatedConfirmation' ? { presentUserConfirmation: { actionId: 'projects.prepare' as const } } : {}),
             });
-            if (mode === 'required') {
-                expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { kind: 'approval_request_created', actionId } });
-                expect(homes.requestsFor(mutatePath)).toEqual([]);
-            } else if (mode === 'decline' || mode === 'unrelatedConfirmation') {
+            if (mode === 'required and declined') {
                 expect(result).toMatchObject({ ok: false, errorCode: 'approval_canceled' });
                 expect(homes.requestsFor(mutatePath)).toEqual([]);
             } else {
@@ -73,7 +71,7 @@ describe('Project Trust through the canonical UI Action policy', () => {
                 if (result.ok) expect(spec.outputSchema.parse(result.result)).toEqual(result.result);
                 expect(homes.requestsFor(mutatePath)).toHaveLength(1);
             }
-            expect(Modal.confirm).toHaveBeenCalledTimes(['decline', 'approve', 'unrelatedConfirmation'].includes(mode) ? 1 : 0);
+            expect(Modal.confirm).toHaveBeenCalledTimes(required ? 1 : 0);
         },
     );
     it('lists the requester Account at its explicit Home, never the qualified Project custodian or focused Account', async () => {
@@ -86,10 +84,10 @@ describe('Project Trust through the canonical UI Action policy', () => {
     it('honors configurable Ask first and exact reviewed revision/digest before Forget', async () => {
         const input = { project, expectedRevision: 4, expectedEffectDigest: value.reviewedEffectDigest };
         await homes.requireUiApproval(serverId, 'projects.trust.revoke');
-        const pending = await createDefaultActionExecutor().execute('projects.trust.revoke', input, {
+        const declined = await createDefaultActionExecutor().execute('projects.trust.revoke', input, {
             serverId, expectedAccountId: 'approver', surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
         });
-        expect(pending).toMatchObject({ ok: true, result: { kind: 'approval_request_created', actionId: 'projects.trust.revoke' } });
+        expect(declined).toMatchObject({ ok: false, errorCode: 'approval_canceled' });
         expect(homes.requestsFor(mutatePath)).toEqual([]);
     });
     it('does not revoke a reapproved effect and removes only the exact current row when admitted', async () => {

@@ -366,8 +366,8 @@ describe('rapid Account settings intents', () => {
         try {
             await syncSettings({ credentials: { token: createAccountTokenForTests('owner', { currentAccount: true }) },
                 encryption: null, settingsScope: scope, pendingSettings: {}, clearPendingSettings: () => {} });
-            // Incoming Account normalization and persistence admission; local-only fields use their own parser.
-            expect(parse).toHaveBeenCalledTimes(2);
+            // Local-only fields use their own parser.
+            expect(parse).toHaveBeenCalledTimes(1);
             expect(storage.getState().settings.analyticsOptOut).toBe(true);
             expect(storage.getState().settingsVersion).toBe(2);
         } finally {

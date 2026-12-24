@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { createNavigatorFactory, StackRouter, useNavigationBuilder } from 'expo-router/build/react-navigation/core/index';

@@ -13,11 +13,11 @@ const rawPolicy = { v: 1, actions: {
 
 // Observe the real projection through the strict JSON walker’s reflection boundary; never replace its decision.
 async function countPolicyProjections(run: () => void | Promise<void>): Promise<number> {
-    const descriptors = Object.getOwnPropertyDescriptors;
+    const ownKeys = Reflect.ownKeys;
     let count = 0;
-    const observer = vi.spyOn(Object, 'getOwnPropertyDescriptors').mockImplementation(value => {
+    const observer = vi.spyOn(Reflect, 'ownKeys').mockImplementation(value => {
         if (typeof value === 'object' && value !== null && Object.hasOwn(value, 'pluginId') && Object.hasOwn(value, 'localId')) count++;
-        return descriptors(value);
+        return ownKeys(value);
     });
     try { await run(); } finally { observer.mockRestore(); }
     return count;
