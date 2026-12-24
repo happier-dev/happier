@@ -120,7 +120,8 @@ export function registerMachinePoolRoutes(
                 ...(repository ? { repositoryLookup: { repository, forwardRpcForUser: app.forwardRpcForUser } } : {}) });
             return await reply.send(result.value);
         }
-        const result = await resolveMachinePool({ accountId: request.userId, input: request.body, io: deps.io });
+        const result = await resolveMachinePool({ accountId: request.userId, input: request.body, io: deps.io,
+            authentication: readTeamOperationAuthenticationFromRequest(request) });
         return result.ok ? await reply.send(result.value) : await reply.code(statusForError(result.error.code)).send(result.error);
     });
 }

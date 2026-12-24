@@ -790,7 +790,7 @@ describe('useMachineSelectionListModel', () => {
             const section = rendered.getCurrent().rootStep.sections.find(section => section.id === 'managed-machines');
             if (section?.kind !== 'static') throw new Error('expected preset choices');
             section.options.find(option => option.id === rendered.getCurrent().selectedOptionId)?.onSelect?.();
-            expect(configure).toHaveBeenCalledWith(preset);
+            expect(configure).toHaveBeenCalledWith(preset, undefined);
             await rendered.rerender('home-b');
             expect(rendered.getCurrent().selectedOptionId).toBe('managed-machine:home-b:preset:recipe:2');
         } finally { await rendered.unmount(); }
@@ -1475,6 +1475,50 @@ describe('useMachineSelectionListModel', () => {
         poolOption = firstPoolOption(rendered.getCurrent());
         expect(poolOption.subtitle).toBe('machinePools.resolveNoAvailable');
         expect(poolOption.disabled).toBe(false);
+        await rendered.unmount();
+    });
+
+    it('opens the review of the preset a Pool wants to start, once, and says when it cannot', async () => {
+        const fixture = createFixture();
+        const poolId = '3a948f0c-bc30-491c-b764-37f0e6744d1f';
+        const preset = createPlainManagedMachinePresetFixture({ id: 'recipe', homeId: 'home-a', revision: 2, name: 'Guest',
+            owner: { kind: 'account', accountId: 'account-a' },
+            launch: { provider: { pluginId: 'custom.compute', localId: 'vm' }, schemaVersion: 1, name: 'Guest', choices: {} } }).opened;
+        const configure = vi.fn();
+        const onDismissPoolSelection = vi.fn();
+        const offers = buildManagedMachineSelectionOffers({ homeId: 'home-a', presets: [preset], oneOffTitle: 'One-off', onConfigure: configure });
+        const base: BuildMachineSelectionListModelParams = {
+            ...buildParams(fixture, makeHandlers()), onDismissPoolSelection, onSelectPool: vi.fn(),
+            poolGroups: [{ serverId: 'server-a', accountId: 'account-a', serverName: 'Server A', pools: [{
+                pool: { id: poolId, name: 'Development', description: null, revision: 1, createdAt: 1, updatedAt: 1, members: [
+                    { presetId: 'recipe', priorityTier: 0, enabled: true, sessionsPerMachine: 4, maximumMachines: 2, machines: [] },
+                ] },
+                availability: { state: 'known' as const, connectedCount: 0, enabledCount: 0 },
+            }] }],
+        };
+        const start = { kind: 'start_preset' as const, serverId: 'server-a', accountId: 'account-a', poolId, presetId: 'recipe' };
+        const rendered = await renderHook(
+            (props: BuildMachineSelectionListModelParams) => useMachineSelectionListModel(props),
+            { initialProps: { ...base, managedMachines: offers } },
+        );
+        // The setup is named like any other member, though no computer runs yet.
+        expect(firstPoolOption(rendered.getCurrent()).subtitle).toContain('Guest');
+        await rendered.rerender({ ...base, managedMachines: offers, poolSelectionStatus: start });
+        await rendered.rerender({ ...base, managedMachines: [...offers], poolSelectionStatus: start });
+        expect(configure.mock.calls.map(([opened, options]) => [opened.id, options])).toEqual([['recipe', { poolId }]]);
+        expect(onDismissPoolSelection).toHaveBeenCalledOnce();
+
+        await rendered.rerender({ ...base, poolSelectionStatus: { ...start },
+            managedMachines: offers.map(offer => ({ ...offer, disabled: true, unavailableText: 'Mac Studio is offline' })) });
+        expect(configure).toHaveBeenCalledOnce();
+        expect(firstPoolOption(rendered.getCurrent())).toMatchObject({ subtitle: 'Mac Studio is offline', disabled: false });
+
+        await rendered.rerender({ ...base, managedMachines: offers,
+            poolSelectionStatus: { kind: 'unavailable', serverId: 'server-a', accountId: 'account-a', poolId, reason: 'maximum_reached' } });
+        expect(firstPoolOption(rendered.getCurrent()).subtitle).toBe('machinePools.resolveMaximumReached');
+        await rendered.rerender({ ...base, managedMachines: offers, poolSelectionStatus: { kind: 'unavailable', serverId: 'server-a',
+            accountId: 'account-a', poolId, reason: 'no_available_machine', code: 'controller_unavailable' } });
+        expect(firstPoolOption(rendered.getCurrent()).subtitle).toBe('managedMachines.controller.requiredUnnamed');
         await rendered.unmount();
     });
 

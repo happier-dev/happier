@@ -4,7 +4,7 @@ import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js';
 import { sameScmHostingRepositoryIdentity, type ScmHostingRepositoryIdentityV1 } from '../../scm/hostingRepositoryIdentity.js';
 import type { WorkspaceRefV1 } from '../../workspaces/workspaceRefV1.js';
 
-import type { MachinePoolPlacementPurposeV1 } from './v1.js';
+import { isMachinePoolPresetMemberV1, type MachinePoolMemberStateV1, type MachinePoolMemberV1, type MachinePoolPlacementPurposeV1, type MachinePoolRoutingV1 } from './v1.js';
 
 /** Derive advisory locality from already opened workspace entries; admission remains server-owned. */
 export function deriveLocalRepositoryMachineIdsForRepositoryV1(
@@ -25,6 +25,8 @@ export interface MachinePoolSelectableMemberV1 {
     machineId: string;
     priorityTier: number;
     enabled: boolean;
+    /** Set for a computer the Pool started from a saved setup. */
+    presetId?: string;
 }
 
 export interface MachinePoolSelectionV1 {
@@ -32,12 +34,23 @@ export interface MachinePoolSelectionV1 {
     priorityTier: number;
 }
 
+/** Every computer a Pool has now: its own Machines and those it started from saved setups. */
+export function machinePoolComputersV1(members: readonly MachinePoolMemberV1[]):
+    Array<MachinePoolSelectableMemberV1 & Readonly<{ state: MachinePoolMemberStateV1 }>> {
+    return members.flatMap((member) => isMachinePoolPresetMemberV1(member)
+        ? member.machines.map(({ machineId, state }) => ({ machineId, state,
+            priorityTier: member.priorityTier, enabled: member.enabled, presetId: member.presetId }))
+        : [member]);
+}
+
+/** Tiers in order; inside a tier the person's own Machines come before computers started from a setup. */
 export function machinePoolMembersByTier<T extends MachinePoolSelectableMemberV1>(members: readonly T[]): T[][] {
     const tiers = new Map<number, T[]>();
     for (const member of members) {
-        const tier = tiers.get(member.priorityTier);
+        const order = member.priorityTier * 2 + (member.presetId === undefined ? 0 : 1);
+        const tier = tiers.get(order);
         if (tier) tier.push(member);
-        else tiers.set(member.priorityTier, [member]);
+        else tiers.set(order, [member]);
     }
     return [...tiers].sort(([left], [right]) => left - right).map(([, tier]) => tier);
 }
@@ -78,9 +91,10 @@ function memoryHeadroomBuckets(memory: Readonly<{ totalBytes: number; availableB
 }
 
 /**
- * One pure placement owner. The smallest eligible tier always wins. Sessions keep their original
- * SHA-256 ordering of the JSON tuple [requestKey, machineId]. Worker placement prefers confirmed
- * immediate admission, then lowest known total depth (running + queued), then coarse memory
+ * One pure placement owner. The smallest eligible tier always wins. Sessions prefer a computer that
+ * already has the repository, then the least or (fill_first) most Sessions, then the SHA-256 order of
+ * the JSON tuple [requestKey, machineId]. Worker placement prefers confirmed immediate admission,
+ * then lowest known total depth (running + queued; highest among the ready ones for fill_first), then coarse memory
  * headroom buckets when all tied candidates report memory, then deterministic SHA-256 tiebreak.
  * Unknown load remains eligible only when no known-load candidate exists in that tier. No
  * admission, wake, reservation or persisted decision happens here; the exact target revalidates.
@@ -92,7 +106,11 @@ export function selectMachinePoolCandidate(input: Readonly<{
     purpose: MachinePoolPlacementPurposeV1;
     observations?: ReadonlyMap<string, MachinePoolWorkerObservationV1>;
     repositoryPresentMachineIds?: ReadonlySet<string>;
+    /** Active Sessions per Machine; a Machine without an entry has none. */
+    sessionCounts?: ReadonlyMap<string, number>;
+    routing?: MachinePoolRoutingV1;
 }>): MachinePoolSelectionV1 | null {
+    const fillFirst = input.routing === 'fill_first';
     const eligible = input.members.filter((member) => member.enabled
         && input.availableMachineIds.has(member.machineId)
         && (input.purpose === 'session' || input.observations?.get(member.machineId)?.eligible === true));
@@ -102,6 +120,12 @@ export function selectMachinePoolCandidate(input: Readonly<{
     if (input.purpose === 'session') {
         const present = candidates.filter((member) => input.repositoryPresentMachineIds?.has(member.machineId));
         if (present.length > 0) candidates = present;
+        const counts = input.sessionCounts;
+        if (counts) {
+            const values = candidates.map((member) => counts.get(member.machineId) ?? 0);
+            const target = values.reduce((best, value) => fillFirst ? Math.max(best, value) : Math.min(best, value));
+            candidates = candidates.filter((_, index) => values[index] === target);
+        }
     } else {
         const ready = candidates.filter((member) => input.observations?.get(member.machineId)?.canStartNow === true);
         if (ready.length > 0) candidates = ready;
@@ -118,8 +142,9 @@ export function selectMachinePoolCandidate(input: Readonly<{
             return [{ member, depth, observedMemory }];
         });
         if (known.length > 0) {
-            const lowestDepth = known.reduce((lowest, candidate) => Math.min(lowest, candidate.depth), known[0]!.depth);
-            let ranked = known.filter((candidate) => candidate.depth === lowestDepth);
+            const pick = fillFirst && ready.length > 0 ? Math.max : Math.min;
+            const targetDepth = known.reduce((best, candidate) => pick(best, candidate.depth), known[0]!.depth);
+            let ranked = known.filter((candidate) => candidate.depth === targetDepth);
             if (ranked.length > 1 && ranked.every((candidate) => candidate.observedMemory !== undefined)) {
                 let bestBytes = -1;
                 let bestRatio = -1;

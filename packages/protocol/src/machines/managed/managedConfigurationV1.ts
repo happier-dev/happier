@@ -31,6 +31,8 @@ const id = () => z.string().check(z.trim(), z.minLength(1));
 const revision = () => z.number().check(z.int(), z.nonnegative());
 export const ManagedPresetSelectionV1Schema = lazyZodSchema(() => z.strictObject({
   kind: z.literal('preset'), homeId: id(), id: id(), revision: revision(),
+  /** The requester's Machine Pool this start belongs to; admission applies that Pool's maximum. */
+  poolId: z.optional(id()),
 }));
 
 export function createManagedOneOffSelectionV1Schema<Choices extends z.core.$ZodType>(choices: Choices) {

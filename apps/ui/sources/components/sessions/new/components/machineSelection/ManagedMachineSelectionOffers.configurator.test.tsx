@@ -7,6 +7,7 @@ import { storage } from '@/sync/domains/state/storage';
 import { createMachineMetadataFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { Modal } from '@/modal';
 import type { ServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
+import { hasOpenedManagedMachinePresetCreationV1 } from '@/sync/ops/machines/machinePresetCollectionClient';
 import { createPlainManagedMachinePresetFixture } from '@/dev/testkit/fixtures/machineProvisionerFixtures';
 import { CurrentUiContextSnapshotV1Schema } from '@happier-dev/protocol/plugins/ui/currentUiContext';
 import { CurrentUiContextCommandsProvider, useCurrentUiContextComposedCommands, useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
@@ -135,6 +136,29 @@ describe('useManagedMachineConfigurator', () => {
       await hook.unmount();
     },
   );
+
+  it('names the Pool only in a draft made from the setup the Pool asked for', async () => {
+    const host = recordModalHost();
+    const { useManagedMachineConfigurator } = await import('./ManagedMachineSelectionOffers');
+    const onUse = vi.fn();
+    const hook = await renderHook(() =>
+      useManagedMachineConfigurator({ serverId: 'server-a', binding: binding(), onUse }));
+    const preset = createPlainManagedMachinePresetFixture({
+      id: 'preset-a', homeId: 'home-a', revision: 1, name: 'Build box',
+      owner: { kind: 'account', accountId: 'account-a' },
+      launch: { provider: { pluginId: 'acme.compute', localId: 'acme' }, schemaVersion: 1, name: 'Guest', choices: {} },
+    }).opened;
+    if (!hasOpenedManagedMachinePresetCreationV1(preset)) throw new Error('fixture preset must be startable');
+    hook.getCurrent()(preset, { poolId: 'pool-a' });
+    hook.getCurrent()(preset);
+    const use = (shown: number, id: string) => (host.shown[shown]!.props.onUse as (draft: unknown) => void)({
+      selection: { kind: 'preset', homeId: 'home-a', id, revision: 1 } });
+    use(0, 'preset-a');
+    use(0, 'preset-b');
+    use(1, 'preset-a');
+    expect(onUse.mock.calls.map(([draft]) => draft.selection.poolId)).toEqual(['pool-a', undefined, undefined]);
+    await hook.unmount();
+  });
 
   it('opens nothing and leaves the picker alone for an Account that is no longer current', async () => {
     const host = recordModalHost();

@@ -931,11 +931,11 @@ Member state can be `connected`, `offline`, `revoked`, `replaced`, `temporary`, 
 `unknown`; an unavailable observation is not rewritten as offline. Pool-level
 availability is the separate `{ state: 'known', connectedCount, enabledCount }` or
 `{ state: 'unknown' }` union, so a Home that could not read its Machine sockets
-reports unknown rather than a false zero. Resolution selects the lowest numeric
-tier holding an enabled, connected member and orders equal-tier candidates by a
-deterministic hash of `[requestKey, machineId]` with the Machine ID as the final
-total-order tie-break; it returns only a Home-local Machine ID and tier (or the
-typed `empty` / `no_available_machine` / `presence_unavailable` result). The
+reports unknown rather than a false zero. A member names a Machine or a saved
+Machine preset; [the API reference](api.md#machine-pools-03-development) owns the
+Session order and limits. Resolution returns only a Home-local Machine ID and tier,
+a `start_preset` answer naming the preset to start, or the typed `empty` /
+`no_available_machine` / `maximum_reached` / `presence_unavailable` result. The
 consuming client combines it with its captured `serverId` and uses the existing exact
 `SessionExecutionTargetV1` contract. Supporting current components may also carry
 the strict informational origin `{ kind: 'machine_pool', poolId }` through the

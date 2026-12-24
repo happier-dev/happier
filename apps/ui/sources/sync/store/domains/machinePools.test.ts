@@ -62,7 +62,7 @@ describe('machine pool store domain', () => {
         unsubscribe();
         expect(notifications).toBe(1);
         expect(get().machinePoolListStatusByServerId['home-a']).toBe('idle');
-        expect(get().machinePoolListByServerId['home-a']?.[0]?.pool.members[0]?.state).toBe('offline');
+        expect(get().machinePoolListByServerId['home-a']?.[0]?.pool.members[0]).toMatchObject({ state: 'offline' });
         expect(get().machinePoolListByServerId['home-a']?.[1]).toBe(before.machinePoolListByServerId['home-a']?.[1]);
     });
 
@@ -126,7 +126,7 @@ describe('machine pool store domain', () => {
         domain.replaceMachinePools([viewWithMemberState('connected')], scope('home-a'));
         domain.replaceMachinePools([viewWithMemberState('offline')], scope('home-a'));
 
-        expect(get().machinePoolListByServerId['home-a']?.[0]?.pool.members[0]?.state).toBe('offline');
+        expect(get().machinePoolListByServerId['home-a']?.[0]?.pool.members[0]).toMatchObject({ state: 'offline' });
     });
 
     it('does not let a list response started before a local update replace the newer revision', () => {

@@ -3031,7 +3031,7 @@ describe('authenticated finite Project Action owner', () => {
         h.get.mockImplementation(async url => ({ status: 200, data: String(url).endsWith('/v1/account/encryption/currentness')
             ? { mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 }
             : { mode: 'plain', updatedAt: 1 } }));
-        let members: MachinePoolPrivateViewV1['pool']['members'] = [
+        let members: Array<Extract<MachinePoolPrivateViewV1['pool']['members'][number], { machineId: string }>> = [
             ...(scenario === 'workspace' ? [] : [{ machineId: 'another-machine', priorityTier: 0, enabled: true, state: 'connected' as const }]),
             { machineId: 'machine', priorityTier: 1, enabled: true, state: 'connected' },
         ];

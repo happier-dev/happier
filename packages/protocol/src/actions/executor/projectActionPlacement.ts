@@ -3,6 +3,7 @@ import { PROJECT_ACTION_INPUT_SCHEMAS_V1, ProjectWorkerNoAcceptanceFailureDetail
 import { ProjectDefinitionInspectOutputSchema } from '../projectDefinitionActionFamily.js';
 import { ProjectWorkerActionOutputSchemasV1 } from '../specs/projectWorkers.js';
 import { isProjectExecutionPrimaryOnlyRefusalV1, resolveProjectExecutionChoiceV1 } from '../../workspaces/projectWorkerPreferencesV1.js';
+import { machinePoolComputersV1 } from '../../machines/pools/machinePoolPlacement.js';
 import { MachinePoolResolveResultV1Schema, MachinePoolViewV1Schema } from '../../machines/pools/v1.js';
 import { resolveProjectMemoryDemandV1 } from '../../workspaces/projectSetup/projectMemoryDemandV1.js';
 import type { ActionExecuteFailure, ActionExecuteResult } from '../actionExecutionResult.js';
@@ -177,7 +178,7 @@ export async function resolveProjectActionMachineV1(args: Readonly<{
         const view = MachinePoolViewV1Schema.safeParse(poolResult.result);
         acceptedMachineMatchesInvocationPool = view.success
           && view.data.pool.id === invocationPoolId
-          && view.data.pool.members.some(member =>
+          && machinePoolComputersV1(view.data.pool.members).some(member =>
             member.machineId === context.executionRunTargetMachineId
             && member.enabled
             && member.state === 'connected');
@@ -205,6 +206,7 @@ export async function resolveProjectActionMachineV1(args: Readonly<{
         if (!selection.ok) return selection;
         const candidate = MachinePoolResolveResultV1Schema.safeParse(selection.result);
         if (!candidate.success) return failure('invalid_action_output');
+        if (candidate.data.kind === 'start_preset') return failure('invalid_action_output');
         if (candidate.data.kind !== 'resolved') return workerRefusal(candidate.data.reason);
         machineId = candidate.data.machineId;
       } else {

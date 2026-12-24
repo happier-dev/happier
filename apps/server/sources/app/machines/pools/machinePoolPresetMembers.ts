@@ -1,0 +1,82 @@
+import type { ManagedMachinePresetV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
+import type { MachinePoolPresetMemberInputV1 } from '@happier-dev/protocol/machines/pools/v1';
+
+import { ManagedMachineError } from '@/app/machines/managed/managedRows';
+import { readManagedPresetPoolCandidatesInTx } from '@/app/machines/managed/machinePresetPool';
+import { getMachinePresetInTx, resolveMachinePresetForAcquireInTx } from '@/app/machines/managed/machinePresetService';
+import { withManagedWakeAvailabilityInTx } from '@/app/machines/managed/managedWakeAvailability';
+import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
+import type { Tx } from '@/storage/inTx';
+import type { MachinePoolActor } from './machinePoolAccess';
+
+/** A saved setup this person can see and that isn't archived: their own, or one of a Team they have a seat in. */
+export async function readMachinePoolPresetInTx(tx: Tx, actor: MachinePoolActor, presetId: string): Promise<ManagedMachinePresetV1 | undefined> {
+    const homeId = await readCurrentServerIdentityId(process.env, tx);
+    if (!homeId) return undefined;
+    const read = await getMachinePresetInTx(tx, { accountId: actor.accountId, authentication: actor.authentication,
+        input: { homeId, id: presetId }, includeLastUsedAt: false });
+    return read.kind === 'found' && read.preset.archivedAt === undefined ? read.preset : undefined;
+}
+
+/** New or re-enabled setups need access now. A saved one keeps its place, so an unrelated edit never drops it. */
+export async function validateMachinePoolPresetMembersInTx(tx: Tx, params: MachinePoolActor & Readonly<{
+    members: readonly MachinePoolPresetMemberInputV1[];
+    current?: readonly Readonly<{ presetId: string; enabled: boolean }>[];
+}>): Promise<readonly string[]> {
+    const savedEnabled = new Map(params.current?.map(member => [member.presetId, member.enabled]));
+    const admitted = params.members.filter(({ presetId, enabled }) => {
+        const saved = savedEnabled.get(presetId);
+        return saved === undefined || enabled && !saved;
+    });
+    const refused: string[] = [];
+    for (const { presetId } of admitted) {
+        if (!await readMachinePoolPresetInTx(tx, params, presetId)) refused.push(presetId);
+    }
+    return refused;
+}
+
+export async function countMachinePoolPresetMachinesInTx(tx: Tx, poolId: string, presetId: string): Promise<number> {
+    return await tx.managedMachine.count({ where: { machinePoolId: poolId, presetId, archivedAt: null, allocation: { not: 'confirmed-absent' } } });
+}
+
+/** The setup when a new computer can start from it now, else the refusal of the owner that decided against it. */
+export async function resolveMachinePoolPresetStartInTx(tx: Tx, actor: MachinePoolActor, member: Readonly<{
+    poolId: string; presetId: string; maximumMachines: number;
+}>): Promise<ManagedMachinePresetV1 | ManagedMachineError['code']> {
+    const preset = await readMachinePoolPresetInTx(tx, actor, member.presetId);
+    if (!preset) return 'preset_not_found';
+    if (await countMachinePoolPresetMachinesInTx(tx, member.poolId, preset.id) >= member.maximumMachines) return 'preset_limit_reached';
+    try {
+        const controllers = preset.controllerPoolId
+            ? (await readManagedPresetPoolCandidatesInTx(tx, actor, preset)).candidates.map(({ controller }) => controller)
+            : preset.controller ? [preset.controller] : [];
+        const boundController = (await withManagedWakeAvailabilityInTx(tx, controllers.map(controller => ({ controller, managedResource: {
+            id: preset.id, homeId: preset.homeId, controllerMachineId: controller.machineId, controllerInstallationId: controller.installationId,
+        } })))).find(({ managedWakeAvailability }) => managedWakeAvailability.kind === 'available')?.controller;
+        if (controllers.length > 0 && !boundController) return 'controller_unavailable';
+        const start = await resolveMachinePresetForAcquireInTx(tx, { accountId: actor.accountId, authentication: actor.authentication,
+            homeId: preset.homeId, id: preset.id, boundController });
+        if (start.kind === 'ready') return start.preset;
+        return start.kind === 'refused' ? start.code : 'request_conflict';
+    } catch (error) {
+        if (error instanceof ManagedMachineError) return error.code;
+        throw error;
+    }
+}
+
+/**
+ * Runs inside acquisition's admission transaction, whose requester lock settles two starts for the last place.
+ * The Pool must be the requester's own and hold this setup; its maximum counts only the computers it started.
+ */
+export async function requireMachinePoolPresetPlaceInTx(tx: Tx, input: Readonly<{
+    accountId: string; poolId: string; presetId: string;
+}>): Promise<void> {
+    const member = await tx.machinePoolPresetMember.findFirst({
+        where: { poolId: input.poolId, presetId: input.presetId, enabled: true, pool: { accountId: input.accountId } },
+        select: { maximumMachines: true },
+    });
+    if (!member) throw new ManagedMachineError('preset_not_found');
+    if (await countMachinePoolPresetMachinesInTx(tx, input.poolId, input.presetId) >= member.maximumMachines) {
+        throw new ManagedMachineError('preset_limit_reached');
+    }
+}

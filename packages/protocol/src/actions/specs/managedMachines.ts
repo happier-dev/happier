@@ -357,7 +357,7 @@ export const MACHINE_POOL_ACTION_SPECS: ActionSpecArrayConcat<readonly [
       'machines.pools.create': ['Create Machine Pool', 'Create a Machine Pool on this Home.'],
       'machines.pools.update': ['Update Machine Pool', 'Change the configuration of an existing Machine Pool.'],
       'machines.pools.delete': ['Delete Machine Pool', 'Delete the selected Machine Pool.'],
-      'machines.pools.resolve': ['Resolve Machine Pool target', 'See which Machine a pool would select for the requested work.'],
+      'machines.pools.resolve': ['Resolve Machine Pool target', 'See which Machine a pool would select for the requested work. A start_preset answer names a saved preset to start: create the Session with that preset and this pool’s poolId in its placement.'],
     } as const satisfies Record<MachinePoolActionIdV1, readonly [title: string, description: string]>;
     return {
       id: actionId, executionPlacement: 'account', approval: isRead ? { result: 'required' } : { result: 'optional', flow: 'deferred' },

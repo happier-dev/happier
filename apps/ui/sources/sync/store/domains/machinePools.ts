@@ -1,3 +1,4 @@
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { MachinePoolViewV1 } from '@happier-dev/protocol/machines/pools/v1';
 import { markChangedStorageKeys } from '@/sync/domains/state/storageSubscriptions';
 import type { StoreGet, StoreSet } from './_shared';
@@ -30,15 +31,7 @@ const normalizeAccountId = (value: string) => value.trim();
 const samePoolView = (a: MachinePoolViewV1, b: MachinePoolViewV1) => (
     a.pool.id === b.pool.id
     && a.pool.revision === b.pool.revision
-    && a.pool.members.length === b.pool.members.length
-    && a.pool.members.every((member, index) => {
-        const next = b.pool.members[index];
-        return next !== undefined
-            && member.machineId === next.machineId
-            && member.priorityTier === next.priorityTier
-            && member.enabled === next.enabled
-            && member.state === next.state;
-    })
+    && sameStrictJsonValue(a.pool.members, b.pool.members)
     && a.availability.state === b.availability.state
     && (a.availability.state !== 'known' || (
         b.availability.state === 'known'

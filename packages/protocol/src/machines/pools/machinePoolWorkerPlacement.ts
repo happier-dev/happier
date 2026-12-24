@@ -1,6 +1,6 @@
 import { ProjectWorkerStatusResultV1Schema, type ProjectWorkerStatusInputV1 } from '../../actions/specs/projectWorkers.js';
 import type { ActionExecuteResult } from '../../actions/actionExecutionResult.js';
-import { machinePoolMembersByTier, selectMachinePoolCandidate, type MachinePoolWorkerObservationV1 } from './machinePoolPlacement.js';
+import { machinePoolComputersV1, machinePoolMembersByTier, selectMachinePoolCandidate, type MachinePoolWorkerObservationV1 } from './machinePoolPlacement.js';
 import type { MachinePoolResolveInputV1, MachinePoolResolveResultV1, MachinePoolRoutingViewV1 } from './v1.js';
 import { ProjectWorkerNoAcceptanceReasonV1Schema } from '../../workspaces/projectWorkerExecutionV1.js';
 
@@ -13,7 +13,7 @@ export async function resolveMachinePoolWorkerCandidateV1(input: Readonly<{
 }>): Promise<MachinePoolResolveResultV1> {
   const { request, pool } = input;
   input.signal?.throwIfAborted();
-  const members = pool.pool.members.filter((member) => member.enabled && member.state === 'connected');
+  const members = machinePoolComputersV1(pool.pool.members).filter((member) => member.enabled && member.state === 'connected');
   let eligibilityUnknown = false;
   for (const tier of machinePoolMembersByTier(members)) {
     const observations = new Map<string, MachinePoolWorkerObservationV1>();
@@ -49,6 +49,7 @@ export async function resolveMachinePoolWorkerCandidateV1(input: Readonly<{
       availableMachineIds: new Set(tier.map((member) => member.machineId)),
       requestKey: request.requestKey,
       purpose: request.purpose,
+      routing: pool.pool.routing,
       observations,
     });
     if (candidate) return { kind: 'resolved', poolId: request.poolId, ...candidate };

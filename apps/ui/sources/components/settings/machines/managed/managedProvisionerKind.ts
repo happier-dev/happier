@@ -35,6 +35,12 @@ export function classifyManagedProvisionerKind(provider: PluginContributionIdent
     return descriptor.billing.location === 'cloud' ? 'cloud' : null;
 }
 
+/** A sandbox on the person's own computer holds one Session; other machines can share several. */
+export function isLocalSandboxProvisioner(provider: PluginContributionIdentityV1): boolean {
+    const descriptor = BUNDLED_MACHINE_PROVISIONER_DECLARATIONS[buildQualifiedPluginContributionKey(provider)]?.descriptor;
+    return descriptor?.enrollmentRole === 'sandbox' && descriptor.billing.location === 'local';
+}
+
 /** Whether a personal preset of this provider can name the Home itself as its "Managed from"; the Home reads only plain content. */
 export function canHomeManageProvider(provider: PluginContributionIdentityV1, encryptionMode: 'plain' | 'e2ee' | null): boolean {
     return encryptionMode === 'plain' && BUNDLED_MACHINE_PROVISIONER_DECLARATIONS[buildQualifiedPluginContributionKey(provider)]?.runsOnHome === true;

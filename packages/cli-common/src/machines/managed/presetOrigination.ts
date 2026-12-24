@@ -44,6 +44,7 @@ export async function bindManagedPresetAcquireOriginV1(params: Readonly<{
         if (!projected.success || projected.data.poolId !== preset.controllerPoolId) return refused('managed_response_invalid');
         const placement = projected.data;
         if (placement.kind === 'unavailable') return refused(placement.code ?? placement.reason);
+        if (placement.kind !== 'resolved') return refused('managed_response_invalid');
         const bound = placement.managedPreset;
         if (!bound || bound.controller.machineId !== placement.machineId) return refused('managed_response_invalid');
         return { kind: 'bound', controllerAccess: bound.controllerAccess,

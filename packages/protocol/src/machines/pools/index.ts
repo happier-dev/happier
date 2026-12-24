@@ -11,6 +11,8 @@ export {
     MachinePoolPrivateLabelProjectionV1Schema,
     MachinePoolPriorityTierV1Schema,
     MachinePoolMemberInputV1Schema,
+    MachinePoolRoutingV1Schema,
+    isMachinePoolPresetMemberV1,
     MachinePoolMemberStateV1Schema,
     MachinePoolMemberV1Schema,
     MachinePoolSummaryV1Schema,
@@ -35,6 +37,11 @@ export {
     type MachinePoolPrivateLabelStoredV1,
     type MachinePoolPrivateLabelProjectionV1,
     type MachinePoolMemberInputV1,
+    type MachinePoolMachineMemberInputV1,
+    type MachinePoolPresetMemberInputV1,
+    type MachinePoolMachineMemberV1,
+    type MachinePoolPresetMemberV1,
+    type MachinePoolRoutingV1,
     type MachinePoolMemberStateV1,
     type MachinePoolMemberV1,
     type MachinePoolSummaryV1,
@@ -57,6 +64,7 @@ export {
 } from './v1.js';
 export {
     selectMachinePoolCandidate,
+    machinePoolComputersV1,
     deriveLocalRepositoryMachineIdsForRepositoryV1,
     type MachinePoolSelectableMemberV1,
     type MachinePoolSelectionV1,

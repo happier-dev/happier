@@ -187,4 +187,42 @@ describe('purpose-qualified Machine Pool placement', () => {
         expect(selectMachinePoolCandidate({ members, availableMachineIds, requestKey: 'one', purpose: 'finite', observations: withNegativeLoad }))
             .toEqual({ machineId: 'fallback-a', priorityTier: 3 });
     });
+
+    describe('Sessions across own Machines and computers started from a setup', () => {
+        const computers = [
+            { machineId: 'own', priorityTier: 0, enabled: true },
+            { machineId: 'started-a', priorityTier: 0, enabled: true, presetId: 'setup' },
+            { machineId: 'started-b', priorityTier: 0, enabled: true, presetId: 'setup' },
+        ];
+        const input = { members: computers, requestKey: 'one', purpose: 'session' as const,
+            availableMachineIds: new Set(computers.map((member) => member.machineId)),
+            sessionCounts: new Map([['own', 9], ['started-a', 2], ['started-b', 1]]) };
+
+        it('takes the own Machine first, however busy it is', () => {
+            expect(selectMachinePoolCandidate(input)).toEqual({ machineId: 'own', priorityTier: 0 });
+        });
+
+        it('spreads Sessions by default and fills one computer first when asked', () => {
+            const started = { ...input, members: computers.slice(1) };
+            expect(selectMachinePoolCandidate(started)).toEqual({ machineId: 'started-b', priorityTier: 0 });
+            expect(selectMachinePoolCandidate({ ...started, routing: 'fill_first' })).toEqual({ machineId: 'started-a', priorityTier: 0 });
+        });
+
+        it('keeps the computer that already has the repository ahead of the quieter one', () => {
+            expect(selectMachinePoolCandidate({ ...input, members: computers.slice(1),
+                repositoryPresentMachineIds: new Set(['started-a']) })).toEqual({ machineId: 'started-a', priorityTier: 0 });
+        });
+    });
+
+    it('fills the busiest worker that can still start a job now, and never queues to fill one', () => {
+        const observations = new Map<string, MachinePoolWorkerObservationV1>([
+            ['fallback-a', { eligible: true, canStartNow: true, load: { state: 'known', running: 2 } }],
+            ['fallback-b', { eligible: true, canStartNow: true, load: { state: 'known', running: 0 } }],
+        ]);
+        const input = { members: members.slice(1), availableMachineIds, requestKey: 'one', purpose: 'finite' as const, observations, routing: 'fill_first' as const };
+        expect(selectMachinePoolCandidate(input)).toEqual({ machineId: 'fallback-a', priorityTier: 3 });
+        observations.set('fallback-a', { eligible: true, canStartNow: false, load: { state: 'known', running: 2 } });
+        observations.set('fallback-b', { eligible: true, canStartNow: false, load: { state: 'known', running: 0 } });
+        expect(selectMachinePoolCandidate(input)).toEqual({ machineId: 'fallback-b', priorityTier: 3 });
+    });
 });

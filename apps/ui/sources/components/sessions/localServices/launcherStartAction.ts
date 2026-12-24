@@ -177,7 +177,7 @@ export function useLocalServiceLauncherStartAction(
                     purpose: 'service-start', workspace, requestKey: randomUUID() }, context.expectedAccountId ? { expectedAccountId: context.expectedAccountId } : undefined);
                 if (resolved.kind !== 'resolved') {
                     if (placement.placement.unavailable === 'primary') return { kind: 'primary' };
-                    throw new Error(resolved.reason);
+                    throw new Error(resolved.kind === 'unavailable' ? resolved.reason : 'no_available_machine');
                 }
                 return { kind: 'workers', destination: { kind: 'machine', machineId: resolved.machineId } };
             };

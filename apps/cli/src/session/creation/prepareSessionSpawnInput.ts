@@ -10,6 +10,7 @@ import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/
 import { buildManagedSessionDefaultsContext } from '@happier-dev/protocol/teams/managedDefaults';
 import { projectDefaultSubagentsListV1 } from '@happier-dev/protocol/sessions/crews/openCrewStartDocumentsV1';
 import { prepareSessionSpawnStartV1, readSessionStartSetupConnectedAccountsV1 } from '@happier-dev/protocol/sessions/creation/projectSessionSpawnStartV1';
+import type { SessionSpawnPresetPlacementV1 } from '@happier-dev/protocol/sessions/creation/sessionPlacementSelectionV1';
 import { SessionSpawnNewMachineActionInputV2Schema, admitSessionSpawnNewActionInputV2, type SessionSpawnNewActionAuthoringInputV2,
   captureSessionSpawnMultiProviderPoolV1, couldUseMultiProviderPoolOnSessionSpawnV2, projectSessionSpawnNewActionInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { resolveCatalogAgentConnectedAccountServiceIds } from '@/agent/catalog/registry';
@@ -128,13 +129,14 @@ export function createPrepareSessionSpawnInput(params: CliActionDepsParams, home
     let managedPresetControllerAccess: ManagedControllerAccessV1 | undefined;
     if (selected.placement.value?.kind === 'machine') executionTarget = selected.placement.value.target;
     else if (selected.placement.value?.kind === 'preset') {
-      const placement = selected.placement.value;
+      const placement: SessionSpawnPresetPlacementV1 = selected.placement.value;
       // Preset acquisition still requires the original requester's private custody.
       // Public defaults reads alone never lend the custodian's bearer to this write.
       const presetCustody = resolveRequesterSavedSecretActionCustody({ credentials: params.credentials,
         authorization: context.externalActionExecutionAuthorization, operationContext: params.savedSecretOperationContext });
       const bound = await prepareOriginalAccountManagedPresetAcquire({ input: { selection: {
-        kind: 'preset', homeId: placement.homeId, id: placement.presetId } },
+        kind: 'preset', homeId: placement.homeId, id: placement.presetId,
+        ...(placement.poolId ? { poolId: placement.poolId } : {}) } },
         requestId: context.actionRequestId ?? input.creationKey ?? '', credentials: presetCustody.credentials,
         serverHttpBaseUrl: requesterServerHttpBaseUrl, ...(context.signal ? { signal: context.signal } : {}) });
       if (!bound || bound.kind === 'refused') return unavailable(bound?.code ?? 'controller_unavailable');

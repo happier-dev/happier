@@ -80,7 +80,7 @@ import type { ActionsSettingsV1 } from '../../actions/actionSettings.js';
 import type { ActionExecuteFailure } from '../../actions/actionExecutionResult.js';
 import { readHostReviewedParentV1, readHostReviewedChildPresentUserApprovalV1 } from '../../actions/executor/deploymentRoleChild.js';
 import { ManagedSessionDefaultsContextV1Schema } from '../../teams/managedDefaults.js';
-import { SessionPlacementSelectionV1Schema } from './sessionPlacementSelectionV1.js';
+import { SessionSpawnPlacementV1Schema } from './sessionPlacementSelectionV1.js';
 import { ManagedControllerAccessV1Schema } from '../../machines/managed/managedMachineV1.js';
 export { SessionRequesterInstallationSealedBootstrapV1Schema } from './sessionRequesterBootstrapSchemasV1.js';
 
@@ -186,7 +186,7 @@ type ExternalActionRequesterInvocationV1Shape = {
     authoredChoices: z.ZodMiniObject<{
       executionTarget: z.ZodMiniOptional<typeof SessionSpawnNewInputV2Schema.shape.executionTarget>;
       agentTarget: z.ZodMiniOptional<typeof SessionSpawnNewInputV2Schema.shape.agentTarget>;
-      sessionPlacement: z.ZodMiniOptional<typeof SessionPlacementSelectionV1Schema>;
+      sessionPlacement: z.ZodMiniOptional<typeof SessionSpawnPlacementV1Schema>;
     }, z.core.$strict>;
   }, z.core.$strict>>;
   requesterPolicy: z.ZodMiniOptional<z.ZodMiniObject<{
@@ -251,7 +251,7 @@ export const ExternalActionRequesterInvocationV1Schema: ReturnType<typeof z.exte
     authoredChoices: z.strictObject({
       executionTarget: z.optional(SessionSpawnNewInputV2Schema.shape.executionTarget),
       agentTarget: z.optional(SessionSpawnNewInputV2Schema.shape.agentTarget),
-      sessionPlacement: z.optional(SessionPlacementSelectionV1Schema),
+      sessionPlacement: z.optional(SessionSpawnPlacementV1Schema),
     }),
   })),
   /** Only the requester Account's decision for this signed root travels. */

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { t } from '@/text';
 import type { MachinePoolViewV1 } from '@happier-dev/protocol/machines/pools/v1';
+import { machinePoolComputersV1 } from '@happier-dev/protocol/machines/pools/machinePoolPlacement';
 
 import {
     buildMachinePoolRowPresentations,
@@ -36,7 +37,7 @@ const MACHINES = [
     { id: 'machine-b', metadata: { displayName: null, host: 'linux-box' } },
 ];
 
-const preview = (view: MachinePoolViewV1) => view.pool.members
+const preview = (view: MachinePoolViewV1) => machinePoolComputersV1(view.pool.members)
     .map((member) => resolveMachinePoolMemberLabel(member, MACHINES))
     .join(', ');
 
@@ -117,7 +118,7 @@ describe('machine pool row presentation', () => {
     });
 
     it('names a member no longer in this Home by the state the pool reports, never as locked', () => {
-        const member = (machineId: string, state: MachinePoolViewV1['pool']['members'][number]['state']) => ({ machineId, state });
+        const member = (machineId: string, state: ReturnType<typeof machinePoolComputersV1>[number]['state']) => ({ machineId, state });
         expect(resolveMachinePoolMemberLabel(member('machine-gone-1', 'revoked'), MACHINES)).toBe(t('machine.removedMachine'));
         expect(resolveMachinePoolMemberLabel(member('machine-gone-2', 'replaced'), MACHINES)).toBe(t('machine.replacedMachine'));
         expect(resolveMachinePoolMemberLabel(member('machine-gone-3', 'temporary'), MACHINES)).toBe(t('newSession.temporaryComputer.title'));

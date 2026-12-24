@@ -18,8 +18,11 @@ const wake = { path: 'wakeOnAcceptedMessage', title: 'Wake on accepted message',
 const owner = { path: 'owner', title: 'Owner', widget: 'json' } as const;
 const contribution = { path: 'contribution', title: 'Provisioner', widget: 'json', required: true } as const;
 const credentials = { path: 'credentials', title: 'Credential selections', widget: 'json' } as const;
-const members = { path: 'members', title: 'Machine members and priority tiers', widget: 'json', required: true } as const;
+const members = { path: 'members', title: 'Machine and preset members with priority tiers', widget: 'json', required: true } as const;
 const description = { path: 'description', title: 'Description', widget: 'textarea' } as const;
+const poolRouting = { path: 'routing', title: 'Choose a Machine', widget: 'select', options: [
+    { value: 'least_busy', label: 'Least busy' }, { value: 'fill_first', label: 'Fill one first' },
+] } as const satisfies ActionInputFieldHint;
 const poolAudience = { path: 'audience', title: 'Pool audience', widget: 'json' } as const;
 const oneOffMachineSelection = { op: 'eq', path: 'selection.kind', value: 'one-off' } as const;
 // Revision is required only for immediate effects; the strict domain union
@@ -83,8 +86,8 @@ export const MACHINE_PRESET_INPUT_FIELDS = {
 export const MACHINE_POOL_INPUT_FIELDS = {
   'machines.pools.list': [{ path: 'memberMachineIds', title: 'Machines to check for pool membership', widget: 'json' }],
   'machines.pools.get': [pool],
-  'machines.pools.create': [pool, name, description, poolAudience, members],
-  'machines.pools.update': [pool, revision, name, description, poolAudience, members],
+  'machines.pools.create': [pool, name, description, poolAudience, poolRouting, members],
+  'machines.pools.update': [pool, revision, name, description, poolAudience, poolRouting, members],
   'machines.pools.delete': [pool, revision],
   'machines.pools.resolve': [pool,
     { path: 'requestKey', title: 'Selection request key', widget: 'text', required: true },

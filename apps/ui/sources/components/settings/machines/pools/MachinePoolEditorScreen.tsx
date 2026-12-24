@@ -5,7 +5,7 @@ import { useNavigation, useRouter } from '@/components/appShell/workspace/destin
 import { useIsFocused } from '@/components/appShell/workspace/destinationRoute';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
-import type { MachinePoolAudienceV1, MachinePoolMemberEligibilityV1, MachinePoolMemberInputV1, MachinePoolViewV1 } from '@happier-dev/protocol/machines/pools/v1';
+import { isMachinePoolPresetMemberV1, type MachinePoolAudienceV1, type MachinePoolMemberEligibilityV1, type MachinePoolMemberInputV1, type MachinePoolMemberStateV1, type MachinePoolMemberV1, type MachinePoolPresetMemberInputV1, type MachinePoolRoutingV1, type MachinePoolViewV1 } from '@happier-dev/protocol/machines/pools/v1';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { Item } from '@/components/ui/lists/Item';
@@ -38,7 +38,7 @@ import { randomUUID } from '@/platform/randomUUID';
 import { safeRouterBack } from '@/utils/navigation/safeRouterBack';
 import { invalidateMachinePoolProjection } from '@/sync/engine/machines/machinePoolProjection';
 import { describeMachinePoolAvailability, resolveMachinePoolMemberLabels } from '@/components/machines/pools/machinePoolRowPresentation';
-import { createMachinePoolEditorTierState, isMachinePoolHomeOffline, isMachinePoolRefreshFailed, moveMachinePoolEditorTier, normalizeMachinePoolEditorMembers, normalizeMachinePoolEditorTierState } from './machinePoolEditorModel';
+import { createMachinePoolEditorTierState, machinePoolMemberId, machinePoolMemberInput, isMachinePoolHomeOffline, isMachinePoolRefreshFailed, moveMachinePoolEditorTier, normalizeMachinePoolEditorMembers, normalizeMachinePoolEditorTierState } from './machinePoolEditorModel';
 import { useApprovalArtifact } from '@/components/approvals/useApprovalArtifact';
 import { useMachinesSettingsGroups } from '../machinesSettingsViewModel';
 import { useServerProfilesGeneration } from '@/hooks/server/useServerProfilesGeneration';
@@ -53,11 +53,18 @@ import { useCollectionDraftTitle } from '@/components/ui/lists/collection/Collec
 import { isApprovalRequestV2InFlightStatus } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { useTeamsDirectory } from '@/hooks/teams/useTeamsDirectory';
 import { ManagedFieldRow } from '../managed/MachinePresetDetail';
+import { useMachinePresets } from '../managed/useMachinePresets';
+import { ManagedPresetMark, MANAGED_PROVISIONER_MARK_SIZE } from '../managed/useManagedProvisionerPresentation';
+import { describeManagedPresetOffer, describeManagedPresetSize } from '../managed/managedConfigurationPresentation';
+import { isLocalSandboxProvisioner } from '../managed/managedProvisionerKind';
+import { hasOpenedManagedMachinePresetCreationV1, isOpenedManagedMachinePresetV1 } from '@/sync/ops/machines/machinePresetCollectionClient';
+import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
+import { MachinePoolPresetMemberSheet } from './MachinePoolPresetMemberSheet';
 
-type Draft = Readonly<{ name: string; description: string; audience: MachinePoolAudienceV1; members: readonly MachinePoolMemberInputV1[]; tierCount: number }>;
+type Draft = Readonly<{ name: string; description: string; audience: MachinePoolAudienceV1; routing: MachinePoolRoutingV1; members: readonly MachinePoolMemberInputV1[]; tierCount: number }>;
 const draftFromView = (view: MachinePoolViewV1 | null): Draft => {
-    const tierState = createMachinePoolEditorTierState(view?.pool.members.map(({ machineId, priorityTier, enabled }) => ({ machineId, priorityTier, enabled })) ?? []);
-    return { name: view?.pool.name ?? '', description: view?.pool.description ?? '', audience: view?.pool.audience ?? { kind: 'private' }, ...tierState };
+    const tierState = createMachinePoolEditorTierState(view?.pool.members.map(machinePoolMemberInput) ?? []);
+    return { name: view?.pool.name ?? '', description: view?.pool.description ?? '', audience: view?.pool.audience ?? { kind: 'private' }, routing: view?.pool.routing ?? 'least_busy', ...tierState };
 };
 const single = (value: string | string[] | undefined) => Array.isArray(value) ? value[0] ?? '' : value ?? '';
 const NO_MACHINES: readonly Machine[] = [];
@@ -87,7 +94,7 @@ function MachinePoolSelectionListModalContent(props: Readonly<{
     />;
 }
 
-function memberStatusPresentation(state: MachinePoolViewV1['pool']['members'][number]['state']): Readonly<{
+function memberStatusPresentation(state: MachinePoolMemberStateV1): Readonly<{
     label: string;
     variant: StatusPillVariant;
 }> {
@@ -273,27 +280,55 @@ function MachinePoolEditorContent(props: MachinePoolEditorContentProps) {
         || existingMissing
         || existing?.access?.canManage === false;
     const availableMachines = React.useMemo(() => {
-        const memberIds = new Set(draft.members.map(member => member.machineId));
-        return machines.filter(machine => !memberIds.has(machine.id));
-    }, [draft.members, machines]);
+        const memberIds = new Set(draft.members.map(machinePoolMemberId));
+        // A machine this pool started comes and goes with its preset, so it isn't offered as one of your own.
+        const started = new Set(existing?.pool.members.flatMap(member => isMachinePoolPresetMemberV1(member)
+            ? member.machines.map(machine => machine.machineId) : []));
+        return machines.filter(machine => !memberIds.has(machine.id) && !started.has(machine.id));
+    }, [draft.members, existing, machines]);
+    const presetServerIds = React.useMemo(() => poolProjection?.featureEnabled ? [props.serverId] : [], [poolProjection?.featureEnabled, props.serverId]);
+    const presetRead = useMachinePresets(presetServerIds);
+    const presets = React.useMemo(() => new Map((presetRead.presetsByServerId[props.serverId] ?? []).flatMap(preset =>
+        isOpenedManagedMachinePresetV1(preset) && hasOpenedManagedMachinePresetCreationV1(preset) && preset.archivedAt === undefined
+            ? [[preset.id, preset] as const] : [])), [presetRead.presetsByServerId, props.serverId]);
+    const availablePresets = React.useMemo(() => {
+        const memberIds = new Set(draft.members.map(machinePoolMemberId));
+        return [...presets.values()].filter(preset => !memberIds.has(preset.id));
+    }, [draft.members, presets]);
     const [memberEligibility, setMemberEligibility] = React.useState<readonly MachinePoolMemberEligibilityV1[]>([]);
     // Saved members carry the state the server reports, which names a member this Home no longer lists.
     const orderedMembers = React.useMemo(() => {
-        const labels = resolveMachinePoolMemberLabels(draft.members.map((member) => ({
-            machineId: member.machineId,
-            state: existing?.pool.members.find((saved) => saved.machineId === member.machineId)?.state,
-        })), machines);
+        const savedById = new Map(existing?.pool.members.map((saved) => [machinePoolMemberId(saved), saved] as const));
+        const startedBy = (saved: MachinePoolMemberV1 | undefined) => saved && isMachinePoolPresetMemberV1(saved) ? saved.machines : [];
+        const labels = resolveMachinePoolMemberLabels(draft.members.flatMap((member) => {
+            const saved = savedById.get(machinePoolMemberId(member));
+            if (isMachinePoolPresetMemberV1(member)) return [...startedBy(saved)];
+            return [{ machineId: member.machineId, state: saved && !isMachinePoolPresetMemberV1(saved) ? saved.state : undefined }];
+        }), machines);
         return draft.members
-            .map((member) => ({ member, label: labels.get(member.machineId) ?? member.machineId }))
+            .map((member) => {
+                const id = machinePoolMemberId(member);
+                const saved = savedById.get(id);
+                return {
+                    member, id,
+                    label: isMachinePoolPresetMemberV1(member)
+                        ? presets.get(id)?.name ?? t('machinePools.presetMember') : labels.get(id) ?? id,
+                    savedState: saved && !isMachinePoolPresetMemberV1(saved) ? saved.state : undefined,
+                    started: startedBy(saved).map((machine) => ({ ...machine, label: labels.get(machine.machineId) ?? machine.machineId })),
+                };
+            })
+            // The machines you own are used before machines started from a preset, so they are listed first.
             .sort((a, b) => a.member.priorityTier - b.member.priorityTier
+                || Number(isMachinePoolPresetMemberV1(a.member)) - Number(isMachinePoolPresetMemberV1(b.member))
                 || a.label.localeCompare(b.label)
-                || a.member.machineId.localeCompare(b.member.machineId));
-    }, [draft.members, existing, machines]);
+                || a.id.localeCompare(b.id));
+    }, [draft.members, existing, machines, presets]);
     React.useEffect(() => {
-        const firstInvalid = orderedMembers.find(({ member }) => invalidMemberIds.has(member.machineId));
+        const firstInvalid = orderedMembers.find(({ id }) => invalidMemberIds.has(id));
         if (!firstInvalid) return;
-        restoreFocusToBestTarget(getMemberRowRef(firstInvalid.member.machineId));
+        restoreFocusToBestTarget(getMemberRowRef(firstInvalid.id));
     }, [getMemberRowRef, invalidMemberIds, orderedMembers]);
+    const openPresetSheetRef = React.useRef<(member: MachinePoolPresetMemberInputV1) => void>(() => {});
     const buildMemberPickerStep = React.useCallback((eligibility: readonly MachinePoolMemberEligibilityV1[]): SelectionListStep => {
         const eligibilityById = new Map(eligibility.map(decision => [decision.machineId, decision]));
         const labels = resolveMachinePoolMemberLabels(availableMachines.map(machine => ({ machineId: machine.id })), machines);
@@ -301,9 +336,10 @@ function MachinePoolEditorContent(props: MachinePoolEditorContentProps) {
             id: 'machine-pool-members',
             inputPlaceholder: t('settingsMachines.searchPlaceholder'),
             emptyStateLabel: t('machinePools.noMachines'),
-            sections: [{
-                kind: 'static',
+            sections: [...(availableMachines.length === 0 ? [] : [{
+                kind: 'static' as const,
                 id: 'machines',
+                ...(availablePresets.length > 0 ? { title: t('machinePools.machinesSection') } : {}),
                 options: availableMachines.map((machine) => {
                     const label = labels.get(machine.id) ?? machine.id;
                     const presence = resolveMachinePickerPresence(machine, presenceNowMs, binding?.isCurrent() ? binding.scope : null);
@@ -322,9 +358,20 @@ function MachinePoolEditorContent(props: MachinePoolEditorContentProps) {
                         disabled: decision?.eligible !== true,
                     };
                 }),
-            }],
+            }]), ...(availablePresets.length === 0 ? [] : [{
+                kind: 'static' as const,
+                id: 'presets',
+                title: t('machinePresets.short'),
+                options: availablePresets.map((preset) => ({
+                    id: preset.id,
+                    testID: `settings.machinePools.editor.memberPicker.${preset.id}`,
+                    label: preset.name,
+                    subtitle: describeManagedPresetOffer(preset),
+                    icon: <ManagedPresetMark serverId={props.serverId} accountScope={binding?.scope} preset={preset} size={MANAGED_PROVISIONER_MARK_SIZE.rail} />,
+                })),
+            }])],
         };
-    }, [availableMachines, machines, binding, presenceNowMs, reachabilityRevision]);
+    }, [availableMachines, availablePresets, machines, binding, presenceNowMs, props.serverId, reachabilityRevision]);
     const memberPickerStep = React.useMemo(() => buildMemberPickerStep(memberEligibility), [buildMemberPickerStep, memberEligibility]);
     const closeMemberPicker = React.useCallback(() => {
         if (!memberPickerModalIdRef.current) return;
@@ -333,7 +380,7 @@ function MachinePoolEditorContent(props: MachinePoolEditorContentProps) {
     }, []);
     const eligibilityCacheRef = React.useRef<Readonly<{ key: string; eligibility: readonly MachinePoolMemberEligibilityV1[] }> | null>(null);
     const openMemberPicker = React.useCallback(async (priorityTier: number) => {
-        if (formDisabled || availableMachines.length === 0) return;
+        if (formDisabled || availableMachines.length + availablePresets.length === 0) return;
         closeMemberPicker();
         const machineIds = availableMachines.map(machine => machine.id);
         const cacheKey = `${props.serverId}\u0000${machineIds.join('\u0000')}`;
@@ -345,13 +392,21 @@ function MachinePoolEditorContent(props: MachinePoolEditorContentProps) {
                     testID: 'settings.machinePools.editor.memberPicker',
                     listAccessibilityLabel: t('machinePools.addMachines'),
                     rootStep: buildMemberPickerStep(eligibility),
-                    onSelect: (machineId: string) => setDraft((current) => current.members.some((member) => member.machineId === machineId) ? current : ({
-                        ...current,
-                        ...normalizeMachinePoolEditorTierState(
-                            [...current.members, { machineId, priorityTier, enabled: true }],
-                            current.tierCount,
-                        ),
-                    })),
+                    onSelect: (id: string) => {
+                        const preset = presets.get(id);
+                        const member: MachinePoolMemberInputV1 = preset ? {
+                            presetId: id, priorityTier, enabled: true, maximumMachines: 1,
+                            // About one Session per core, when the preset says its size.
+                            sessionsPerMachine: isLocalSandboxProvisioner(preset.launch.provider) ? 1
+                                : Math.max(1, Math.floor(describeManagedPresetSize(preset)?.cpuCores ?? 2)),
+                        } : { machineId: id, priorityTier, enabled: true };
+                        setDraft((current) => current.members.some((item) => machinePoolMemberId(item) === id) ? current : ({
+                            ...current,
+                            ...normalizeMachinePoolEditorTierState([...current.members, member], current.tierCount),
+                        }));
+                        // How many it may start is the one thing to decide about a preset, so its limits follow at once.
+                        if (isMachinePoolPresetMemberV1(member)) openPresetSheetRef.current(member);
+                    },
                 },
                 chrome: {
                     kind: 'card',
@@ -362,6 +417,7 @@ function MachinePoolEditorContent(props: MachinePoolEditorContentProps) {
                 closeOnBackdrop: true,
             });
         };
+        if (machineIds.length === 0) { showModal([]); return; }
         if (eligibilityCacheRef.current?.key === cacheKey) {
             setError(null);
             showModal(eligibilityCacheRef.current.eligibility);
@@ -379,22 +435,27 @@ function MachinePoolEditorContent(props: MachinePoolEditorContentProps) {
         } finally {
             if (lifetimeCurrentRef.current) setLoadingEligibility(false);
         }
-    }, [availableMachines, buildMemberPickerStep, closeMemberPicker, formDisabled, props.serverId]);
+    }, [availableMachines, availablePresets, buildMemberPickerStep, closeMemberPicker, formDisabled, presets, props.serverId]);
     React.useEffect(() => {
         if (memberPickerModalIdRef.current) Modal.update(memberPickerModalIdRef.current, { rootStep: memberPickerStep });
     }, [memberPickerStep]);
     React.useEffect(() => closeMemberPicker, [closeMemberPicker]);
-    const updateMember = React.useCallback((machineId: string, patch: Partial<MachinePoolMemberInputV1>) => setDraft((current) => ({ ...current, members: current.members.map((member) => member.machineId === machineId ? { ...member, ...patch } : member) })), []);
+    const updateMember = React.useCallback((id: string, change: (member: MachinePoolMemberInputV1) => MachinePoolMemberInputV1) =>
+        setDraft((current) => ({ ...current, members: current.members.map((member) => machinePoolMemberId(member) === id ? change(member) : member) })), []);
     /**
      * Moving the last member out of an intermediate tier renumbers the remaining tiers right away,
      * so the visible structure is always the one Save will persist.
      */
-    const moveMember = React.useCallback((machineId: string, priorityTier: number) => setDraft((current) => ({
+    const moveMember = React.useCallback((id: string, priorityTier: number) => setDraft((current) => ({
         ...current,
         ...normalizeMachinePoolEditorTierState(
-            current.members.map((member) => member.machineId === machineId ? { ...member, priorityTier } : member),
+            current.members.map((member) => machinePoolMemberId(member) === id ? { ...member, priorityTier } : member),
             current.tierCount,
         ),
+    })), []);
+    const removeMember = React.useCallback((id: string) => setDraft((current) => ({
+        ...current,
+        ...normalizeMachinePoolEditorTierState(current.members.filter((item) => machinePoolMemberId(item) !== id), current.tierCount),
     })), []);
     const memberActionsModalIdRef = React.useRef<string | null>(null);
     const closeMemberActions = React.useCallback(() => {
@@ -410,6 +471,7 @@ function MachinePoolEditorContent(props: MachinePoolEditorContentProps) {
      */
     const openMemberActions = React.useCallback((member: MachinePoolMemberInputV1, machineLabel: string) => {
         if (formDisabled) return;
+        if (isMachinePoolPresetMemberV1(member)) { openPresetSheetRef.current(member); return; }
         closeMemberActions();
         const otherTiers = Array.from({ length: draft.tierCount }, (_, tier) => tier)
             .filter((tier) => tier !== member.priorityTier);
@@ -452,17 +514,11 @@ function MachinePoolEditorContent(props: MachinePoolEditorContentProps) {
                 rootStep,
                 onSelect: (optionId: string) => {
                     if (optionId === 'pause' || optionId === 'resume') {
-                        updateMember(member.machineId, { enabled: optionId === 'resume' });
+                        updateMember(member.machineId, (item) => ({ ...item, enabled: optionId === 'resume' }));
                         return;
                     }
                     if (optionId === 'remove') {
-                        setDraft((current) => ({
-                            ...current,
-                            ...normalizeMachinePoolEditorTierState(
-                                current.members.filter((item) => item.machineId !== member.machineId),
-                                current.tierCount,
-                            ),
-                        }));
+                        removeMember(member.machineId);
                         return;
                     }
                     const tier = Number.parseInt(optionId.slice('tier:'.length), 10);
@@ -477,7 +533,32 @@ function MachinePoolEditorContent(props: MachinePoolEditorContentProps) {
             },
             closeOnBackdrop: true,
         });
-    }, [closeMemberActions, draft.tierCount, formDisabled, moveMember, updateMember]);
+    }, [closeMemberActions, draft.tierCount, formDisabled, moveMember, removeMember, updateMember]);
+    const openPresetSheet = (member: MachinePoolPresetMemberInputV1) => {
+        closeMemberActions();
+        const preset = presets.get(member.presetId);
+        const label = preset?.name ?? t('machinePools.presetMember');
+        memberActionsModalIdRef.current = Modal.show({
+            component: MachinePoolPresetMemberSheet,
+            props: {
+                member,
+                oneSession: preset !== undefined && isLocalSandboxProvisioner(preset.launch.provider),
+                tiers: Array.from({ length: draft.tierCount }, (_, tier) => ({ tier, label: tierLabel(tier) }))
+                    .filter(({ tier }) => tier !== member.priorityTier),
+                onChange: (next: MachinePoolPresetMemberInputV1) => updateMember(member.presetId, (item) => ({ ...next, priorityTier: item.priorityTier })),
+                onMove: (tier: number) => moveMember(member.presetId, tier),
+                onRemove: () => removeMember(member.presetId),
+            },
+            chrome: {
+                kind: 'card',
+                title: label,
+                testID: 'settings.machinePools.editor.presetSheet.modal',
+                ...SELECTION_LIST_MODAL_CARD_SCROLL,
+            },
+            closeOnBackdrop: true,
+        });
+    };
+    openPresetSheetRef.current = openPresetSheet;
     const save = React.useCallback(async () => {
         if (formDisabled) return;
         if (!draft.name.trim()) {
@@ -491,8 +572,8 @@ function MachinePoolEditorContent(props: MachinePoolEditorContentProps) {
         setSaving(true); setError(null); setApprovalId(null); setInvalidMemberIds(new Set()); setConflict(undefined);
         try {
             const members = normalizeMachinePoolEditorMembers(draft.members);
-            if (isNew) await createMachinePool(props.serverId, { poolId: createIdRef.current, name: draft.name, description: draft.description || null, audience: draft.audience, members });
-            else await updateMachinePool(props.serverId, { poolId: props.poolId!, expectedRevision: loadedRevisionRef.current ?? existing?.pool.revision ?? 0, name: draft.name, description: draft.description || null, audience: draft.audience, members });
+            if (isNew) await createMachinePool(props.serverId, { poolId: createIdRef.current, name: draft.name, description: draft.description || null, audience: draft.audience, routing: draft.routing, members });
+            else await updateMachinePool(props.serverId, { poolId: props.poolId!, expectedRevision: loadedRevisionRef.current ?? existing?.pool.revision ?? 0, name: draft.name, description: draft.description || null, audience: draft.audience, routing: draft.routing, members });
             if (!lifetimeCurrentRef.current) return;
             safeRouterBack({ router, navigation, fallbackHref: '/settings/machines' });
         } catch (cause) {
@@ -502,6 +583,9 @@ function MachinePoolEditorContent(props: MachinePoolEditorContentProps) {
             else if (cause instanceof MachinePoolActionError && cause.detail?.code === 'member_machine_not_eligible') {
                 setInvalidMemberIds(new Set(cause.detail.machineIds));
                 setError(t('machinePools.memberNotEligible'));
+            } else if (cause instanceof MachinePoolActionError && cause.detail?.code === 'member_preset_not_eligible') {
+                setInvalidMemberIds(new Set(cause.detail.presetIds));
+                setError(t('machinePools.presetNotEligible'));
             } else if (cause instanceof MachinePoolActionError && cause.detail?.code === 'pool_not_found') setError(cause.detail);
             else setError(t('machinePools.saveFailed'));
         } finally { if (lifetimeCurrentRef.current) setSaving(false); }
@@ -544,7 +628,7 @@ function MachinePoolEditorContent(props: MachinePoolEditorContentProps) {
     const waitingForRows = waitingForFeature || waitingForExisting;
     // Nothing to add is its own state only while the form is otherwise usable; a disabled form keeps
     // its disabled Add row, and the banner above says why.
-    const nothingToAdd = !formDisabled && availableMachines.length === 0;
+    const nothingToAdd = !formDisabled && availableMachines.length + availablePresets.length === 0;
     const homeProfile = getServerProfileById(props.serverId);
     const homeName = homeProfile ? resolveHomeDisplayLabel(homeProfile, props.serverId) : null;
     const pageTitle = draft.name.trim() || (isNew ? t('machinePools.newPoolTitle') : existing?.pool.name ?? t('machinePools.title'));
@@ -574,7 +658,7 @@ function MachinePoolEditorContent(props: MachinePoolEditorContentProps) {
             key: 'availability',
             text: homeOffline || refreshFailed
                 ? t('machinePools.unavailable')
-                : describeMachinePoolAvailability(existing.availability),
+                : describeMachinePoolAvailability(existing.availability, existing.pool.members),
         }] : []),
     ];
     const cancelAction: PageHeaderPrimaryAction | null = isNew
@@ -715,7 +799,6 @@ function MachinePoolEditorContent(props: MachinePoolEditorContentProps) {
             {existing?.access?.canViewMembers !== false ? <><ItemGroup
                 title={t('machinePools.machinesSection')}
                 description={t('machinePools.placementChangeNotice')}
-                surface="none"
                 action={<SectionActionButton
                     testID="settings.machinePools.editor.addFallback"
                     title={t('machinePools.addFallback')}
@@ -724,7 +807,18 @@ function MachinePoolEditorContent(props: MachinePoolEditorContentProps) {
                     disabled={formDisabled}
                 />}
             >
-                {null}
+                <SegmentedChoiceItem<MachinePoolRoutingV1>
+                    testID="settings.machinePools.editor.routing"
+                    testIDPrefix="settings.machinePools.editor.routing"
+                    title={t('machinePools.routing')}
+                    options={[
+                        { id: 'least_busy', label: t('machinePools.routingLeastBusy'), description: t('machinePools.routingLeastBusyHelp') },
+                        { id: 'fill_first', label: t('machinePools.routingFillFirst'), description: t('machinePools.routingFillFirstHelp') },
+                    ]}
+                    value={draft.routing}
+                    onChange={(routing) => setDraft((current) => ({ ...current, routing }))}
+                    disabled={formDisabled}
+                />
             </ItemGroup>
             {Array.from({ length: draft.tierCount }, (_, tier) => <ItemGroup
                 key={tier}
@@ -737,14 +831,55 @@ function MachinePoolEditorContent(props: MachinePoolEditorContentProps) {
             >
                 {orderedMembers
                     .filter(({ member }) => member.priorityTier === tier)
-                    .map(({ member, label }) => {
+                    .map(({ member, id, label, savedState, started }) => {
+                        const ineligible = invalidMemberIds.has(id);
+                        if (isMachinePoolPresetMemberV1(member)) {
+                            const preset = presets.get(id);
+                            const summary = [
+                                t('machinePools.presetMemberSummary', { started: started.length, maximum: member.maximumMachines, sessions: member.sessionsPerMachine }),
+                                member.enabled ? null : t('machinePools.pausedState'),
+                            ].filter(Boolean).join(' · ');
+                            return <React.Fragment key={id}>
+                                <Item
+                                    testID={`settings.machinePools.editor.member.${id}`}
+                                    pressableRef={getMemberRowRef(id)}
+                                    title={label}
+                                    titleAccessory={<Text style={styles.optionalMarker}>{t('machinePools.presetTag')}</Text>}
+                                    subtitle={ineligible ? t('machinePools.presetNotEligibleDetail') : summary}
+                                    icon={preset ? <ManagedPresetMark serverId={props.serverId} accountScope={binding?.scope} preset={preset} size={18} />
+                                        : <Icon name="desktop" size={18} color={theme.colors.text.secondary} />}
+                                    accessibilityLabel={[label, t('machinePools.presetTag'), tierLabel(tier), ineligible ? t('machinePools.presetNotEligibleDetail') : summary].join('. ')}
+                                    treeHasChildren={started.length > 0}
+                                    rightElementOutsidePressable
+                                    rightElement={<IconButton
+                                        testID={`settings.machinePools.editor.member.${id}.menu`}
+                                        iconName="dots-three"
+                                        accessibilityLabel={`${t('machinePools.memberMenu')}. ${label}`}
+                                        variant="plain"
+                                        disabled={formDisabled}
+                                        onPress={() => openMemberActions(member, label)}
+                                    />}
+                                    showChevron={false}
+                                    disabled={formDisabled}
+                                    onPress={() => openMemberActions(member, label)}
+                                />
+                                {started.map((machine, index) => <Item
+                                    key={machine.machineId}
+                                    testID={`settings.machinePools.editor.started.${machine.machineId}`}
+                                    title={machine.label}
+                                    subtitle={memberStatusPresentation(machine.state).label}
+                                    icon={<Icon name="desktop" size={18} color={theme.colors.text.secondary} />}
+                                    treeGuide={{ continues: [], last: index === started.length - 1 }}
+                                    mode="info"
+                                    showChevron={false}
+                                />)}
+                            </React.Fragment>;
+                        }
                         const machine = machines.find((item) => item.id === member.machineId);
-                        const savedMember = existing?.pool.members.find((item) => item.machineId === member.machineId);
-                        const presence = !savedMember && machine ? resolveMachinePickerPresence(machine, presenceNowMs, binding?.isCurrent() ? binding.scope : null) : null;
-                        const memberStatus = savedMember
-                            ? memberStatusPresentation(savedMember.state)
+                        const presence = !savedState && machine ? resolveMachinePickerPresence(machine, presenceNowMs, binding?.isCurrent() ? binding.scope : null) : null;
+                        const memberStatus = savedState
+                            ? memberStatusPresentation(savedState)
                             : memberStatusPresentation(presence?.status === 'online' ? 'connected' : presence?.status === 'offline' ? 'offline' : 'unknown');
-                        const ineligible = invalidMemberIds.has(member.machineId);
                         const statusLine = [
                             memberStatus.label,
                             member.enabled ? null : t('machinePools.pausedState'),

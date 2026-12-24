@@ -79,7 +79,7 @@ export type ManagedMachineSelectionOffer = Readonly<{
     disabled?: boolean;
     unavailableText?: string;
     /** Opens shared configuration for an offer which has not yet been reviewed. */
-    onSelect?: () => void;
+    onSelect?: (options?: Readonly<{ poolId?: string }>) => void;
 }>;
 
 export type ManagedMachineDestinationProjection = Readonly<{
@@ -152,7 +152,7 @@ export function buildManagedMachineSelectionOffers(params: Readonly<{
     lineFor?: (preset: OpenedManagedMachinePresetV1 & OpenedManagedMachinePresetCreationV1, extra?: string) => ReactNode;
     /** The composer picker's parts for a preset row: its kind beside the name, its line and its size columns. */
     pickerPartsFor?: (preset: OpenedManagedMachinePresetV1 & OpenedManagedMachinePresetCreationV1) => Pick<ManagedMachineSelectionOffer, 'kindTag' | 'columnsLine' | 'columns' | 'provisionerKind'>;
-    onConfigure: (preset: (OpenedManagedMachinePresetV1 & OpenedManagedMachinePresetCreationV1) | null) => void;
+    onConfigure: (preset: (OpenedManagedMachinePresetV1 & OpenedManagedMachinePresetCreationV1) | null, options?: Readonly<{ poolId?: string }>) => void;
 }>): readonly ManagedMachineSelectionOffer[] {
     return [...params.presets.flatMap((entry): ManagedMachineSelectionOffer[] => {
         if (entry.homeId !== params.homeId || entry.archivedAt !== undefined) return [];
@@ -178,7 +178,7 @@ export function buildManagedMachineSelectionOffers(params: Readonly<{
             ...(params.markFor ? { mark: params.markFor(preset) } : {}),
             ...(params.lineFor ? { subtitleLine: (extra?: string) => params.lineFor!(preset, extra) } : {}),
             ...(params.pickerPartsFor ? params.pickerPartsFor(preset) : {}),
-            onSelect: () => params.onConfigure(preset),
+            onSelect: options => params.onConfigure(preset, options),
         }];
     }), {
         id: `managed-machine:${params.homeId}:one-off`, homeId: params.homeId, kind: 'one-off' as const,

@@ -14,6 +14,7 @@ import type { ActiveSelectionMachineGroup } from '../hooks/useActiveSelectionMac
 import { invalidateMachinePoolProjection } from '@/sync/engine/machines/machinePoolProjection';
 import { isMachinePoolHomeOffline, isMachinePoolRefreshFailed } from '../pools/machinePoolEditorModel';
 import { buildMachinePoolRowPresentations, describeMachinePoolAvailability, resolveMachinePoolEnabledMemberLabels } from '@/components/machines/pools/machinePoolRowPresentation';
+import { useMachinePoolPresetNames } from '@/components/machines/pools/useMachinePoolPresetNames';
 import { useNavigationFocusReturn } from '@/utils/navigation/useNavigationFocusReturn';
 import { CollectionListGroupLabel, collectionListStyles } from '@/components/ui/lists/collection/CollectionList';
 import { machinePoolCollectionHref, matchesMachineCollectionQuery, normalizeMachineCollectionQuery } from '../collection/machineCollectionModel';
@@ -47,9 +48,9 @@ export function resolveMachinePoolDeleteFocusTargetTestId(
         : machinePoolSettingsAddTestId(serverId);
 }
 
-function memberPreview(view: MachinePoolViewV1, machines: ReadonlyArray<Machine>): string {
+function memberPreview(view: MachinePoolViewV1, machines: ReadonlyArray<Machine>, presetNames: ReadonlyMap<string, string>): string {
     if (view.access?.canViewMembers === false) return t('machinePools.membersPrivate');
-    return resolveMachinePoolEnabledMemberLabels(view, machines, { limit: MEMBER_PREVIEW_LIMIT }).join(', ');
+    return resolveMachinePoolEnabledMemberLabels(view, machines, { limit: MEMBER_PREVIEW_LIMIT, presetNames }).join(', ');
 }
 
 export function machinePoolCollectionKey(serverId: string, poolId: string): string {
@@ -91,6 +92,8 @@ export const MachinePoolsSection = React.memo(function MachinePoolsSection(props
         && (projection.status !== 'loading' || projection.pools.length > 0),
     ));
     const navigateWithFocusReturn = useNavigationFocusReturn({ ready: focusReturnReady });
+    const presetNames = useMachinePoolPresetNames(props.groups.map((group, index) => ({
+        serverId: group.serverId, pools: projections[index]?.pools ?? EMPTY_POOLS })));
     const rowsByServerId = React.useMemo(() => {
         const map = new Map<string, ReturnType<typeof buildMachinePoolRowPresentations>>();
         for (let index = 0; index < props.groups.length; index++) {
@@ -98,7 +101,7 @@ export const MachinePoolsSection = React.memo(function MachinePoolsSection(props
             const projection = projections[index];
             const rows = buildMachinePoolRowPresentations(
                 projection?.pools ?? EMPTY_POOLS,
-                (view) => memberPreview(view, group.machines),
+                (view) => memberPreview(view, group.machines, presetNames),
             );
             map.set(
                 group.serverId,
@@ -106,7 +109,7 @@ export const MachinePoolsSection = React.memo(function MachinePoolsSection(props
             );
         }
         return map;
-    }, [projections, props.groups, query]);
+    }, [presetNames, projections, props.groups, query]);
 
     return <>
         {props.groups.map((group, index) => {
@@ -170,7 +173,7 @@ export const MachinePoolsSection = React.memo(function MachinePoolsSection(props
                 /> : null}
             </>;
             const poolRows = rows.map(({ view, memberPreview: preview, identityDetail, accessibilityName }) => {
-                const availability = describeMachinePoolAvailability(view.availability);
+                const availability = describeMachinePoolAvailability(view.availability, view.pool.members);
                 const rowTestId = machinePoolSettingsRowTestId(group.serverId, view.pool.id);
                 // A Home that is signed out or failed to refresh keeps its last known rows;
                 // the row says so instead of presenting a stale connection count as current.

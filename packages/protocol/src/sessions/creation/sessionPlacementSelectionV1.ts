@@ -39,14 +39,33 @@ export const SessionConfiguredSandboxSelectionV1Schema = lazyZodSchema(() => z.e
   MachineIsolationSandboxWorkChoiceV1Schema, MachineIsolationConfiguredSandboxV1Schema.shape,
 ));
 
+const SessionMachinePlacementSelectionV1Schema = lazyZodSchema(() => z.extend(
+  SessionMachinePlacementV1Schema, { configuredSandbox: z.optional(SessionConfiguredSandboxSelectionV1Schema) },
+));
+
 /** Shared by Session authoring and admitted Workflow host placement; absent means Machine policy. */
 export const SessionPlacementSelectionV1Schema = lazyZodSchema(() => z.union([
-  z.extend(SessionMachinePlacementV1Schema, { configuredSandbox: z.optional(SessionConfiguredSandboxSelectionV1Schema) }),
+  SessionMachinePlacementSelectionV1Schema,
   SessionPresetPlacementV1Schema,
   SessionManagedPlacementV1Schema,
   SessionInPlaceWorkspaceSelectionV1Schema,
 ]));
 export type SessionPlacementSelectionV1 = z.infer<typeof SessionPlacementSelectionV1Schema>;
+
+/** From a Machine Pool's `start_preset` result, so the new computer counts toward that Pool. Saved placements never carry it. */
+const SessionSpawnPresetPlacementV1Schema = lazyZodSchema(() => z.extend(
+  SessionPresetPlacementV1Schema, { poolId: z.optional(z.string().check(z.minLength(1))) },
+));
+export type SessionSpawnPresetPlacementV1 = z.infer<typeof SessionSpawnPresetPlacementV1Schema>;
+
+/** The placement of one Session's start. */
+export const SessionSpawnPlacementV1Schema = lazyZodSchema(() => z.union([
+  SessionMachinePlacementSelectionV1Schema,
+  SessionSpawnPresetPlacementV1Schema,
+  SessionManagedPlacementV1Schema,
+  SessionInPlaceWorkspaceSelectionV1Schema,
+]));
+export type SessionSpawnPlacementV1 = z.infer<typeof SessionSpawnPlacementV1Schema>;
 
 /** An in-place Session has no transfer, including one inherited from birth defaults. */
 export function readSessionPlacementProjectFilesV1(placement?: SessionPlacementSelectionV1, inherited?: SessionProjectFilesV1) {

@@ -1,9 +1,10 @@
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ProjectExecutionChoiceV1 } from '@happier-dev/protocol/workspaces/projectWorkerPreferencesV1';
+import { machinePoolComputersV1 } from '@happier-dev/protocol/machines/pools/machinePoolPlacement';
 import { MachinePoolViewV1Schema, type MachinePoolViewV1 } from '@happier-dev/protocol/machines/pools/v1';
 
 export function isMachineEligibleInPoolView(view: MachinePoolViewV1, poolId: string, machineId: string): boolean {
-    return view.pool.id === poolId && view.pool.members.some(member =>
+    return view.pool.id === poolId && machinePoolComputersV1(view.pool.members).some(member =>
         member.machineId === machineId && member.enabled && member.state === 'connected');
 }
 

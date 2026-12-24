@@ -144,7 +144,9 @@ async function resolveWorkflowRunNowPlacement(request: WorkflowRunNowRequest & R
         { poolId: project.pool.poolId, requestKey: request.runId, purpose: 'session' },
         { expectedAccountId: lifetime.scope.accountId });
     if (resolved.kind !== 'resolved') {
-        throw new WorkflowActionError({ message: 'target_unavailable', rawCode: 'target_unavailable', rawDetails: { reason: resolved.reason } });
+        throw new WorkflowActionError({ message: 'target_unavailable', rawCode: 'target_unavailable', rawDetails: {
+            // A Run needs its Project folder, which a computer started now doesn't have.
+            reason: resolved.kind === 'start_preset' ? 'no_available_machine' : resolved.reason } });
     }
     return { ...request, project: { machineId: resolved.machineId, directory: project.directory } };
 }

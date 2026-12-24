@@ -193,7 +193,7 @@ export async function readMachineReferenceCensusV1(input: Readonly<{
     const references: MachineReferenceV1[] = [];
     try {
       const { pools } = await ports.readPools();
-      for (const { pool } of pools) if (pool.members.some(member => member.machineId === input.machineId)) {
+      for (const { pool } of pools) if (pool.members.some(member => 'machineId' in member && member.machineId === input.machineId)) {
         references.push({ kind: 'machine_pool', id: pool.id, name: pool.name });
       }
     } catch { unavailable.add('pools'); }

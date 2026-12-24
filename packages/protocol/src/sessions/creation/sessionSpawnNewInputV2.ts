@@ -38,7 +38,7 @@ import { PluginUiNewSessionSeedOriginV1Schema } from '../../plugins/ui/newSessio
 import { SideChatCurrentUiRouteV1Schema } from '../../plugins/ui/currentUiContextRoute.js';
 import { MachineSetupPlanInputV1Schema } from '../../machines/managed/actionsV1.js';
 import { AgentInstallJobConsentSchema } from '../../daemon/agentInstallJobs.js';
-import { SessionPlacementSelectionV1Schema, SessionProjectFilesSourceV1Schema } from './sessionPlacementSelectionV1.js';
+import { SessionSpawnPlacementV1Schema, SessionProjectFilesSourceV1Schema } from './sessionPlacementSelectionV1.js';
 import { WorkspaceAddressV1Schema } from '../../workspaces/workspaceRefV1.js';
 import type { SessionExecutionTargetV1 } from './sessionExecutionTargetV1.js';
 import { QualifiedConnectedAccountPurposeV1Schema } from '../../connect/connectedAccountPurposeIdentity.js';
@@ -117,7 +117,7 @@ export const SessionSpawnNewInputV2BaseSchema = lazyZodSchema(() => z.strictObje
   /** One Session only; receiving admission requires interactive Manage intent. */
   isolationOverride: z.optional(z.literal('directly')),
   /** Explicit placement and Project files intent; absent follows the selected Machine's policy. */
-  sessionPlacement: z.optional(SessionPlacementSelectionV1Schema),
+  sessionPlacement: z.optional(SessionSpawnPlacementV1Schema),
   /** Create's consent for the chosen Agent's existing reviewed install Action. */
   agentInstallConsent: z.optional(AgentInstallJobConsentSchema),
   /** Transport observer preference; send only after negotiating Session-spawn epoch three. */
@@ -172,7 +172,7 @@ function refineDiscussionParticipantSpawn(input: {
 
 function refineSessionPlacementSpawn(input: {
   executionTarget?: SessionExecutionTargetV1;
-  sessionPlacement?: z.infer<typeof SessionPlacementSelectionV1Schema>;
+  sessionPlacement?: z.infer<typeof SessionSpawnPlacementV1Schema>;
   managedCreation?: unknown;
   managedTargetPlacement?: unknown;
 }, context: z.core.$RefinementCtx): void {

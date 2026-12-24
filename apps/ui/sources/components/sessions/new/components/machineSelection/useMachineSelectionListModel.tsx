@@ -16,6 +16,7 @@ import type {
     SelectionListStep,
 } from '@/components/ui/selectionList';
 import { t } from '@/text';
+import { describeManagedAcquisitionRefusal } from '@/sync/ops/actions/managedAcquisitionFailureCopy';
 import { usePreferredLanguage } from '@/text/usePreferredLanguage';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import type { ManagedSessionPlacementV1 } from '@happier-dev/protocol/teams/managedDefaults';
@@ -390,14 +391,14 @@ function buildPoolActionTestID(
 function poolMemberSummary(
     pool: MachinePoolViewV1,
     machines: ReadonlyArray<MachineDisplayRenderable> | null,
-    options?: Readonly<{ includeAvailability?: boolean }>,
+    options: Readonly<{ includeAvailability?: boolean; presetNames: ReadonlyMap<string, string> }>,
 ): string {
     // An unanswered Home census cannot establish that a member is absent.
     if (machines === null) return '';
-    const memberLabels = resolveMachinePoolEnabledMemberLabels(pool, machines);
+    const memberLabels = resolveMachinePoolEnabledMemberLabels(pool, machines, { presetNames: options.presetNames });
     const members = memberLabels.join(', ');
-    if (options?.includeAvailability === false) return members;
-    const availability = describeMachinePoolAvailability(pool.availability);
+    if (options.includeAvailability === false) return members;
+    const availability = describeMachinePoolAvailability(pool.availability, pool.pool.members);
     return members ? `${members} · ${availability}` : availability;
 }
 
@@ -436,11 +437,12 @@ function poolSelectionFeedback(
         || status.accountId !== accountId
         || status.poolId !== poolId
     ) return null;
-    if (status.kind === 'resolving') return t('machinePools.resolvingTarget');
+    if (status.kind === 'resolving' || status.kind === 'start_preset') return t('machinePools.resolvingTarget');
     if (status.kind === 'error') return t('machinePools.resolveFailed');
     switch (status.reason) {
         case 'empty': return t('machinePools.resolveEmpty');
-        case 'no_available_machine': return t('machinePools.resolveNoAvailable');
+        case 'no_available_machine': return (status.code ? describeManagedAcquisitionRefusal(status.code) : null) ?? t('machinePools.resolveNoAvailable');
+        case 'maximum_reached': return t('machinePools.resolveMaximumReached');
         // A worker whose status cannot be read leaves the pool's availability just as unknown as presence does.
         case 'presence_unavailable':
         case 'worker_status_unavailable': return t('machinePools.resolvePresenceUnavailable');
@@ -677,6 +679,19 @@ export function useMachineSelectionListModel<TMachine extends MachineDisplayRend
     const dismissPoolSelection = React.useCallback(() => {
         handlersRef.current.onDismissPoolSelection?.();
     }, []);
+    // The Pool asked for a new machine: open that preset's own review once its offer is here. The review closes the picker.
+    const poolStart = params.poolSelectionStatus?.kind === 'start_preset' ? params.poolSelectionStatus : null;
+    const poolStartOffer = poolStart ? params.managedMachines?.find(offer => offer.presetId === poolStart.presetId) : undefined;
+    // The preset can't be used here right now: its row's own reason, else the Pool's plain failure.
+    const poolStartBlocked = poolStart && params.managedMachines && (!poolStartOffer || poolStartOffer.disabled)
+        ? poolStartOffer?.unavailableText ?? t('machinePools.resolveFailed') : null;
+    const openedPoolStartRef = React.useRef<typeof poolStart>(null);
+    React.useEffect(() => {
+        if (!poolStart || !poolStartOffer?.onSelect || poolStartOffer.disabled || openedPoolStartRef.current === poolStart) return;
+        openedPoolStartRef.current = poolStart;
+        poolStartOffer.onSelect({ poolId: poolStart.poolId });
+        dismissPoolSelection();
+    }, [dismissPoolSelection, poolStart, poolStartOffer]);
     const openManagedPresets = React.useCallback(() => {
         handlersRef.current.onOpenManagedPresets?.();
     }, []);
@@ -808,6 +823,7 @@ export function useMachineSelectionListModel<TMachine extends MachineDisplayRend
             // exact-Machine picker and contradict the sibling surface.
             if (poolGroup.featureStatus === 'disabled') return [];
             const unavailableReason = resolveMachinePoolRowUnavailableReason({ group, poolGroup });
+            const presetNames = new Map((params.managedMachines ?? []).flatMap(offer => offer.presetId ? [[offer.presetId, offer.title] as const] : []));
             const memberMachines = group.loading || group.signedOut || group.error ? null : group.machines;
             // Feedback belongs to exactly one activated row on one Home; every other row keeps its
             // own state, so a pending or failed selection never repaints an unrelated Home.
@@ -820,16 +836,16 @@ export function useMachineSelectionListModel<TMachine extends MachineDisplayRend
                 : null;
             const options: SelectionListOption[] = buildMachinePoolRowPresentations(
                 poolGroup.pools,
-                (pool) => poolMemberSummary(pool, memberMachines),
+                (pool) => poolMemberSummary(pool, memberMachines, { presetNames }),
             ).map(({ view: pool, identityDetail, accessibilityName }) => {
-                const resolving = status?.kind === 'resolving' && status.poolId === pool.pool.id;
+                const resolving = (status?.kind === 'resolving' || status?.kind === 'start_preset' && !poolStartBlocked) && status.poolId === pool.pool.id;
                 // A non-current Home reports why, instead of repeating a retained connection count
                 // as though it were observed just now.
                 const summary = unavailableReason === null
-                    ? poolMemberSummary(pool, memberMachines)
-                    : [poolMemberSummary(pool, memberMachines, { includeAvailability: false }), poolRowUnavailableText(unavailableReason)]
+                    ? poolMemberSummary(pool, memberMachines, { presetNames })
+                    : [poolMemberSummary(pool, memberMachines, { includeAvailability: false, presetNames }), poolRowUnavailableText(unavailableReason)]
                         .filter(Boolean).join(' · ');
-                const feedback = poolSelectionFeedback(
+                const feedback = status?.kind === 'start_preset' && status.poolId === pool.pool.id && poolStartBlocked ? poolStartBlocked : poolSelectionFeedback(
                     status ?? undefined,
                     poolGroup.serverId,
                     poolGroup.accountId,
@@ -911,7 +927,7 @@ export function useMachineSelectionListModel<TMachine extends MachineDisplayRend
             }
             if (hasDismissPoolSelection
                 && status?.kind === 'unavailable'
-                && status.reason === 'no_available_machine') {
+                && (status.reason === 'no_available_machine' || status.reason === 'maximum_reached')) {
                 options.push({
                     id: `pool-pick-machine:${poolGroup.serverId}`,
                     testID: buildPoolActionTestID(params.testIdPrefix, poolGroup.serverId, 'pick-machine'),
@@ -1601,6 +1617,7 @@ export function useMachineSelectionListModel<TMachine extends MachineDisplayRend
         params.groups,
         params.poolGroups,
         params.poolSelectionStatus,
+        poolStartBlocked,
         favoriteToggle,
         hasDismissPoolSelection,
         hasOpenPoolSettings,

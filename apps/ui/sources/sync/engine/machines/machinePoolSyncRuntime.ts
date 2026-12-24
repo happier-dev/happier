@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { machinePoolComputersV1 } from '@happier-dev/protocol/machines/pools/machinePoolPlacement';
 
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { createOrderedPresenceProjection, type PresenceInventoryReplacement } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
@@ -62,7 +63,7 @@ function createMachinePoolLifecycleReader(serverId: string) {
             const state = storage.getState();
             const pools = state.machinePoolListByServerId[serverId];
             memberIds = Array.isArray(pools)
-                ? new Set(pools.flatMap(view => view.pool.members.map(member => member.machineId))) : null;
+                ? new Set(pools.flatMap(view => machinePoolComputersV1(view.pool.members).map(member => member.machineId))) : null;
             settled = state.machinePoolListStatusByServerId[serverId] === 'idle' ? memberIds : null;
         }
         const rows = readRows(...args);

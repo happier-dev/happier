@@ -3411,6 +3411,9 @@ model ManagedMachine {
     bootstrapCredentialRef Json?
     enrolledMachineId String? @unique
     enrolledMachine Machine? @relation(fields: [enrolledMachineId], references: [id], onDelete: SetNull)
+    /// The Machine Pool that started this computer. Only these computers count toward the Pool's own maximum.
+    machinePoolId String?
+    machinePool MachinePool? @relation(fields: [machinePoolId], references: [id], onDelete: SetNull)
     desired String @default("start")
     desiredWhen String @default("now")
     desiredAfterMs Float?
@@ -3426,6 +3429,7 @@ model ManagedMachine {
     @@unique([homeId, admittedActionRequestId])
     @@index([homeId, custodianAccountId, archivedAt, createdAt], map: "ManagedMachine_home_custodian_archived_idx")
     @@index([homeId, presetId, lastSessionStartedAt], map: "ManagedMachine_preset_usage_idx")
+    @@index([machinePoolId, presetId])
     @@index([controllerMachineId, controllerInstallationId])
 }
 
@@ -3451,6 +3455,7 @@ model ManagedMachinePreset {
     archivedAt DateTime?
     createdAt DateTime @default(now())
     updatedAt DateTime @updatedAt
+    machinePoolMembers MachinePoolPresetMember[]
 
     @@index([homeId, custodianAccountId])
     @@index([homeId, teamId])
@@ -3543,7 +3548,11 @@ model MachinePool {
     createdAt   DateTime @default(now())
     updatedAt   DateTime @updatedAt
     account     Account  @relation(fields: [accountId], references: [id], onDelete: Cascade)
+    /// How equally suitable computers share Sessions: least_busy or fill_first.
+    routing     String   @default("least_busy")
     members     MachinePoolMember[]
+    presetMembers MachinePoolPresetMember[]
+    startedMachines ManagedMachine[]
     credentialResources TeamCredentialResource[]
 
     @@index([accountId, id])
@@ -3561,6 +3570,21 @@ model MachinePoolMember {
 
     @@id([poolId, machineId])
     @@index([machineId])
+}
+
+/// A saved computer setup the Pool may start computers from.
+model MachinePoolPresetMember {
+    poolId             String
+    presetId           String
+    priorityTier       Int
+    enabled            Boolean @default(true)
+    sessionsPerMachine Int
+    maximumMachines    Int
+    pool               MachinePool @relation(fields: [poolId], references: [id], onDelete: Cascade)
+    preset             ManagedMachinePreset @relation(fields: [presetId], references: [id], onDelete: Cascade)
+
+    @@id([poolId, presetId])
+    @@index([presetId])
 }
 
 enum AutomationScheduleKind {

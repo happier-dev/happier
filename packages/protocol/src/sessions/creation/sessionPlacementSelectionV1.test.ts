@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { SessionPlacementSelectionV1Schema } from './sessionPlacementSelectionV1.js';
+import { SessionPlacementSelectionV1Schema, SessionSpawnPlacementV1Schema } from './sessionPlacementSelectionV1.js';
 import { SessionSpawnNewInputV2Schema } from './sessionSpawnNewInputV2.js';
 import { sessionProjectFilesOpenChildrenV1 } from './sessionProjectFilesOpenV1.js';
 import { computeWorkspaceSyncPolicyDigest } from '../control/handoff/workspaceSyncSchemas.js';
@@ -25,6 +25,12 @@ describe('Session Project files placement transport', () => {
     expect(SessionSpawnNewInputV2Schema.safeParse({ ...input, executionTarget: { ...input.executionTarget, machineId: 'other' } }).success).toBe(false);
     expect(SessionSpawnNewInputV2Schema.safeParse({ ...input,
       sessionPlacement: { ...sessionPlacement, projectFiles: { kind: 'copy_once' } } }).success).toBe(false);
+  });
+
+  it('takes a Pool only for a Session that starts now, never in a saved placement', () => {
+    const selection = { kind: 'preset', homeId: 'home', presetId: 'preset', poolId: 'pool' };
+    expect(SessionSpawnPlacementV1Schema.parse(selection)).toEqual(selection);
+    expect(SessionPlacementSelectionV1Schema.safeParse(selection).success).toBe(false);
   });
 
   it('retains a qualified Git Account without storing credentials', () => {

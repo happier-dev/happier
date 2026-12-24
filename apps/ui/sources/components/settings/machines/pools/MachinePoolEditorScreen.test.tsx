@@ -3,9 +3,11 @@ import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ActionsSettingsV1Schema, setActionApprovalOverride } from '@happier-dev/protocol/actions/actionSettings';
 import { CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION} from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
+import type { ManagedMachinePresetV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 import type { MachinePoolMemberEligibilityV1, MachinePoolPrivateViewV1, MachinePoolViewV1 } from '@happier-dev/protocol/machines/pools/v1';
 
 import { createMachineFixture, createPlainMachineRowFixture, renderScreen } from '@/dev/testkit';
+import { createPlainManagedMachinePresetFixture } from '@/dev/testkit/fixtures/machineProvisionerFixtures';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { createAccountSettingsHttpBoundary } from '@/dev/testkit/harness/actionHomesHttpHarness';
@@ -55,6 +57,7 @@ const boundaries = vi.hoisted(() => ({
     serverId: '',
     pools: null as MachinePoolViewV1[] | null,
     machines: [] as Machine[],
+    presets: [] as ManagedMachinePresetV1[],
     memberEligibility: null as null | readonly MachinePoolMemberEligibilityV1[],
     memberEligibilityUnavailable: false,
     machineStatus: 'idle' as 'idle' | 'loading' | 'signedOut' | 'error',
@@ -280,6 +283,7 @@ async function actionResponse(url: string, init?: RequestInit): Promise<Response
     if (pathname === '/v1/account/private-labels/recipient-census') {
         return Response.json({ contentEncryptionMode: 'plain', recipients: [] });
     }
+    if (pathname === '/v1/machines/presets/list') return Response.json({ kind: 'listed', presets: boundaries.presets });
     const action = pathname.split('/').at(-1) ?? '';
     try {
         if (action === 'list') return Response.json({ pools: (boundaries.pools ?? []).map(poolWire),
@@ -349,6 +353,7 @@ describe('MachinePoolEditorScreen', () => {
         });
         boundaries.pools = [];
         boundaries.machines = [];
+        boundaries.presets = [];
         boundaries.memberEligibility = null;
         boundaries.memberEligibilityUnavailable = false;
         boundaries.machineStatus = 'idle';
@@ -577,6 +582,50 @@ describe('MachinePoolEditorScreen', () => {
         expect(boundaries.update.mock.calls[0]?.[1].members).toEqual(expect.arrayContaining([
             { machineId: 'machine-c', priorityTier: 1, enabled: true },
         ]));
+    });
+
+    it('adds a saved preset with its limits, saves the routing choice, and marks a preset the Home refuses', async () => {
+        const homeId = 'srv_pools_editor_presets';
+        await setServerProfileIdentityForUrl('https://machine-pools-editor.test', homeId);
+        boundaries.serverId = homeId;
+        await getServerFeaturesSnapshot({ serverId: homeId, force: true });
+        boundaries.pools = [twoTierPool(1)];
+        boundaries.machines = [createMachineFixture({ id: 'machine-a', metadata: machineMetadata('Mac Studio') })];
+        boundaries.presets = [createPlainManagedMachinePresetFixture({
+            id: 'preset-a', homeId, revision: 1, name: 'Build box', owner: { kind: 'account', accountId: 'account-a' },
+            launch: { provider: { pluginId: 'acme.compute', localId: 'acme' }, schemaVersion: 1, name: 'Guest', choices: {} },
+        })];
+        await publishBoundaryState();
+        const { MachinePoolActionError } = await import('@/sync/api/machines/machinePoolActions');
+        boundaries.update.mockRejectedValue(new MachinePoolActionError(409, { code: 'member_preset_not_eligible', presetIds: ['preset-a'] }));
+        const { MachinePoolEditorScreen } = await import('./MachinePoolEditorScreen');
+        const screen = await renderScreen(<MachinePoolEditorScreen serverId={boundaries.serverId} poolId={twoTierPool(1).pool.id} />);
+        const sheet = () => vi.mocked(Modal.show).mock.calls.at(-1)?.[0]?.props as
+            { member?: { maximumMachines: number }; onChange?: (member: unknown) => void } | undefined;
+        const pick = async () => {
+            await screen.pressByTestIdAsync('settings.machinePools.editor.addMachines');
+            return vi.mocked(Modal.show).mock.calls.at(-1)?.[0]?.props as { onSelect: (id: string) => void; rootStep?: unknown };
+        };
+        await vi.waitFor(() => expect(boundaries.request.mock.calls.some(([url]) => String(url).endsWith('/v1/machines/presets/list'))).toBe(true));
+        await act(async () => {});
+        const picker = await pick();
+        await act(async () => picker.onSelect('preset-a'));
+        expect(sheet()?.member?.maximumMachines).toBe(1);
+        await act(async () => sheet()!.onChange!({ ...sheet()!.member, maximumMachines: 3, sessionsPerMachine: 4 }));
+        expect(screen.findByTestId('settings.machinePools.editor.member.preset-a')).not.toBeNull();
+        const routing = screen.root.findAll(node => node.props?.testID === 'settings.machinePools.editor.routing'
+            && typeof node.props?.onChange === 'function')[0]!;
+        await act(async () => routing.props.onChange('fill_first'));
+        await screen.pressByTestIdAsync('settings.machinePools.editor.save');
+
+        await vi.waitFor(() => expect(boundaries.update).toHaveBeenCalledOnce());
+        expect(boundaries.update.mock.calls[0]?.[1]).toMatchObject({ routing: 'fill_first', members: [
+            { machineId: 'machine-a', priorityTier: 0, enabled: true },
+            { machineId: 'machine-b', priorityTier: 1, enabled: true },
+            { presetId: 'preset-a', priorityTier: 0, enabled: true, maximumMachines: 3, sessionsPerMachine: 4 },
+        ] });
+        await vi.waitFor(() => expect(screen.findAllByTestId('settings.machinePools.editor.member.preset-a')
+            .some(node => node.props.subtitle === t('machinePools.presetNotEligibleDetail'))).toBe(true));
     });
 
     it('pauses a member for new sessions from its row menu', async () => {

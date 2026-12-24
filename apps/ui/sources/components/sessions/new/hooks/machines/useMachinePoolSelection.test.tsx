@@ -148,6 +148,24 @@ describe('useMachinePoolSelection', () => {
         await hook.unmount();
     });
 
+    it.each([[false, 'start_preset'], [true, 'idle']] as const)(
+        'asks for a new computer only for a Pool the person pressed (automatic: %s)', async (automatic, kind) => {
+        const selection = poolSelection();
+        const onResolved = vi.fn();
+        const poolId = selection.pool.pool.id;
+        boundary.responders.push(async () => Response.json({ kind: 'start_preset', poolId, priorityTier: 0,
+            preset: { homeId: 'home-a', id: 'preset-a', revision: 3 } }));
+        const { useMachinePoolSelection } = await import('./useMachinePoolSelection');
+        const hook = await renderHook(() => useMachinePoolSelection({ requestKey: 'draft-7', onResolved }));
+
+        await act(async () => { expect(await hook.getCurrent().selectPool(selection, { automatic })).toBe(false); });
+
+        expect(onResolved).not.toHaveBeenCalled();
+        expect(hook.getCurrent().status).toEqual(kind === 'idle' ? { kind }
+            : { kind, serverId: boundary.serverId, accountId: 'account-a', poolId, presetId: 'preset-a' });
+        await hook.unmount();
+    });
+
     it('passes locality once through the placement popover when a Pool is selected', async () => {
         const selection = poolSelection();
         const repository = { kind: 'github' as const, deployment: 'https://github.com', repository: 'acme/repo' };

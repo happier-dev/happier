@@ -9,7 +9,7 @@ import type { AgentExecutionTargetV1 } from '../agents/executionTargetV1.js';
 import { buildBackendTargetKeyV2 } from '../backends/targets/backendTargetRefV2.js';
 import { ProjectSessionDefaultsV1Schema, type ProjectSessionDefaultsV1 } from '../projects/projectSessionDefaultsV1.js';
 import type { MachineIsolationPolicyV1, MachineIsolationV1 } from '../machines/machineIsolationV1.js';
-import type { SessionPlacementSelectionV1 } from '../sessions/creation/sessionPlacementSelectionV1.js';
+import type { SessionPlacementSelectionV1, SessionSpawnPresetPlacementV1 } from '../sessions/creation/sessionPlacementSelectionV1.js';
 import { ManagedConnectedServiceDefaultV1Schema, ManagedSessionDefaultsV1Schema,
   type ManagedConnectedServiceDefaultV1, type ManagedSessionDefaultsV1, type ManagedSessionPlacementV1,
 } from './managedSessionDefaultsV1.js';
@@ -24,7 +24,7 @@ export {
 } from './managedSessionDefaultsV1.js';
 
 type ManagedSessionRequestPlacementV1 =
-  ManagedSessionPlacementV1 | Extract<SessionPlacementSelectionV1, { kind: 'in_place' }>;
+  ManagedSessionPlacementV1 | SessionSpawnPresetPlacementV1 | Extract<SessionPlacementSelectionV1, { kind: 'in_place' }>;
 
 /** Request-only choices can retain the exact checkout or the Agent's Automatic model. */
 export type ManagedSessionExplicitChoicesV1<Placement extends ManagedSessionRequestPlacementV1 = ManagedSessionPlacementV1> =

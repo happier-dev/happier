@@ -4237,7 +4237,8 @@ function deferActionPort<T>(create: () => T): () => T {
       },
       bindPreset: async (placement, context) => {
         const bound = await prepareUiManagedPresetAcquire({ account: accountContext,
-          selection: { kind: 'preset', homeId: placement.homeId, id: placement.presetId },
+          selection: { kind: 'preset', homeId: placement.homeId, id: placement.presetId,
+            ...(placement.poolId ? { poolId: placement.poolId } : {}) },
           requestId: context.actionRequestId ?? randomUUID(), signal: context.signal,
           resolvePool: async input => {
             const result = await executor.execute('machines.pools.resolve', input, context);

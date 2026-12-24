@@ -9,6 +9,7 @@ import { getStorage, useMachineDisplayNamesById } from '@/sync/domains/state/sto
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { useMachinePresenceSnapshot } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 import { resolveManagedWakeAvailability } from '@/sync/domains/pending/managedWakeProjection';
+import type { ManagedMachineSelectionDraft } from '@/sync/domains/state/newSessionManagedMachineDraft';
 import { describeMachinePresenceLine } from '@/utils/sessions/machinePresenceLine';
 import { useManagedMachineCreationPreference } from '@/components/settings/machines/managed/useManagedMachineAccountSettings';
 import { useMachinePresets } from '@/components/settings/machines/managed/useMachinePresets';
@@ -68,6 +69,8 @@ type OffersProps = Readonly<{
     allowPrewarm?: boolean;
 }>;
 
+type ManagedMachineConfigureOptions = Readonly<{ creationScope?: 'session' | 'task'; poolId?: string }>;
+
 /**
  * Opens the "New machine" configurator for a preset or a one-off. The modal owns its own lifetime:
  * it closes on use, on its own close button, or when the Account binding retires, never because the
@@ -83,7 +86,7 @@ export function useManagedMachineConfigurator(input: Readonly<{
     allowPrewarm?: boolean;
     presentConfiguration?: PresentManagedMachineConfiguration;
 }>): (preset: (OpenedManagedMachinePresetV1 & OpenedManagedMachinePresetCreationV1) | null,
-    options?: Readonly<{ creationScope?: 'session' | 'task' }>) => void {
+    options?: ManagedMachineConfigureOptions) => void {
     const { binding, serverId, initialConfiguration } = input;
     const hostScope = React.useContext(ManagedMachineCreationScopeContext);
     // Host handlers are per render; only the Account binding and target identify the configurator.
@@ -93,14 +96,18 @@ export function useManagedMachineConfigurator(input: Readonly<{
     const hostPresents = input.presentConfiguration !== undefined;
     const presentInHost = useEventCallback((request: ManagedMachineConfigurationRequest) => input.presentConfiguration?.(request));
     return React.useCallback((preset: (OpenedManagedMachinePresetV1 & OpenedManagedMachinePresetCreationV1) | null,
-        options?: Readonly<{ creationScope?: 'session' | 'task' }>) => {
+        options?: ManagedMachineConfigureOptions) => {
         if (!binding?.isCurrent() || preset && !hasOpenedManagedMachinePresetCreationV1(preset)) return;
         onConfigure();
         // The opener's binding belongs to the picker and dies with it; the review keeps its own (below),
         // for the same Account.
         // Whether a prompt is drafted is read once, as it opens: the review never subscribes to the composer's text.
+        const poolId = options?.poolId;
         const request: ManagedMachineConfigurationRequest = {
-            serverId, preset, initialConfiguration, accountId: binding.accountId, onUse, startsSession: startsSession() === true, allowPrewarm: input.allowPrewarm,
+            serverId, preset, initialConfiguration, accountId: binding.accountId,
+            // The Pool chose this setup, so its creation says so and counts towards the Pool's own maximum.
+            onUse: !poolId ? onUse : (draft, useOptions) => onUse(draft.selection.kind === 'preset' && draft.selection.id === preset?.id
+                ? { ...draft, selection: { ...draft.selection, poolId } } as ManagedMachineSelectionDraft : draft, useOptions), startsSession: startsSession() === true, allowPrewarm: input.allowPrewarm,
             creationScope: options?.creationScope ?? hostScope,
         };
         if (hostPresents) presentInHost(request);
@@ -126,7 +133,7 @@ export function useManagedMachineSelectionOffers(input: Readonly<{
     binding: ServerCredentialAccountScopeBinding | null;
     serverId: string;
     presets: readonly ManagedMachinePresetListEntryV1[] | undefined;
-    configure: (preset: (OpenedManagedMachinePresetV1 & OpenedManagedMachinePresetCreationV1) | null) => void;
+    configure: (preset: (OpenedManagedMachinePresetV1 & OpenedManagedMachinePresetCreationV1) | null, options?: Readonly<{ poolId?: string }>) => void;
 }>): readonly ManagedMachineSelectionOffer[] {
     const { homeId, binding, serverId, presets, configure } = input;
     const phone = useDeviceType() === 'phone';

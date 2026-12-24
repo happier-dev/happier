@@ -20,7 +20,11 @@ type UnavailableReason = Exclude<Extract<MachinePoolResolveResultV1, { kind: 'un
 export type MachinePoolSelectionStatus =
     | Readonly<{ kind: 'idle' }>
     | Readonly<{ kind: 'resolving'; serverId: string; accountId: string; poolId: string }>
-    | Readonly<{ kind: 'unavailable'; serverId: string; accountId: string; poolId: string; reason: UnavailableReason }>
+    | Readonly<{ kind: 'unavailable'; serverId: string; accountId: string; poolId: string; reason: UnavailableReason;
+        /** Why the Pool's first setup can't start a computer. */
+        code?: string }>
+    /** Nothing in the Pool has room, so a computer is started from this setup through its ordinary review. */
+    | Readonly<{ kind: 'start_preset'; serverId: string; accountId: string; poolId: string; presetId: string }>
     | Readonly<{ kind: 'error'; serverId: string; accountId: string; poolId: string }>;
 
 type PoolSelectionPurpose = Readonly<{ purpose?: 'session'; repository?: ScmHostingRepositoryIdentityV1 | null }> | Readonly<Pick<
@@ -87,7 +91,9 @@ export function useMachinePoolSelection(params: Readonly<{
         generationRef.current += 1;
     }, []);
 
-    const selectPool = React.useCallback(async (selection: ServerScopedMachinePoolSelection): Promise<boolean> => {
+    /** `automatic`: nobody pressed the Pool just now, so the chosen Machine stays rather than opening a review. */
+    const selectPool = React.useCallback(async (selection: ServerScopedMachinePoolSelection,
+        options?: Readonly<{ automatic?: boolean }>): Promise<boolean> => {
         const generation = generationRef.current + 1;
         const capturedRequestContextKey = latestRequestContextKeyRef.current;
         generationRef.current = generation;
@@ -140,10 +146,17 @@ export function useMachinePoolSelection(params: Readonly<{
                         return;
                     }
                     if (settlement.result.kind === 'unavailable') {
-                        const { reason } = settlement.result;
+                        const { reason, code } = settlement.result;
                         setStatus(reason === 'managed_preset_unavailable'
                             ? { kind: 'error', serverId, accountId, poolId }
-                            : { kind: 'unavailable', serverId, accountId, poolId, reason });
+                            : { kind: 'unavailable', serverId, accountId, poolId, reason, ...(code ? { code } : {}) });
+                        return;
+                    }
+
+                    if (settlement.result.kind === 'start_preset') {
+                        activeAttemptRef.current = null;
+                        setStatus(options?.automatic ? { kind: 'idle' }
+                            : { kind: 'start_preset', serverId, accountId, poolId, presetId: settlement.result.preset.id });
                         return;
                     }
 

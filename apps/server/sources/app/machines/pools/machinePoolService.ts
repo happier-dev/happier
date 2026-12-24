@@ -2,7 +2,7 @@ import type { Prisma } from "@prisma/client";
 import { isPersistentMachine } from '@happier-dev/protocol/machines/machineKind';
 import { readMachineIrohEndpointAuthorityV1 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
 import { serializePrivateLabelStoredV1 } from '@happier-dev/protocol/crypto/privateLabelV1';
-import type { MachinePoolCreateInputV1, MachinePoolDeleteInputV1, MachinePoolDeleteOutputV1, MachinePoolDeleteReviewV1, MachinePoolErrorV1, MachinePoolPrivateLabelStoredV1, MachinePoolPrivateViewV1, MachinePoolResolveInputV1, MachinePoolResolveResultV1, MachinePoolUpdateInputV1 } from '@happier-dev/protocol/machines/pools/v1';
+import type { MachinePoolCreateInputV1, MachinePoolDeleteInputV1, MachinePoolDeleteOutputV1, MachinePoolDeleteReviewV1, MachinePoolErrorV1, MachinePoolPrivateViewV1, MachinePoolResolveInputV1, MachinePoolResolveResultV1, MachinePoolUpdateInputV1 } from '@happier-dev/protocol/machines/pools/v1';
 
 import { acquireAccountChangePublicationLocksInTx, markAccountsChanged } from "@/app/changes/markAccountChanged";
 import { classifyMachineAvailabilityState } from "@/app/machines/machineStateGuards";
@@ -19,14 +19,17 @@ import {
 } from "../machineDaemonPresence";
 import { listProjectAccountRowsInTx } from '@/app/projects/projectAccountRowService';
 import { initializeServerIdentityCache } from '@/app/serverIdentity/serverIdentity';
+import { isMachinePoolPresetMemberV1, MachinePoolRoutingV1Schema, type MachinePoolMemberInputV1, type MachinePoolPresetMemberInputV1 } from '@happier-dev/protocol/machines/pools/v1';
 import { deriveLocalRepositoryMachineIdsForRepositoryV1 } from '@happier-dev/protocol/machines/pools/machinePoolPlacement';
-import { selectMachinePoolCandidate } from "@happier-dev/protocol/machines/pools";
+import { machinePoolComputersV1 } from "@happier-dev/protocol/machines/pools";
 import { acquireTeamCredentialBrokerPoolAdmissionInTx, clearTeamCredentialBrokerPoolReferencesInTx, readTeamCredentialBrokerPoolReferenceSummaryInTx } from "@/app/teams/credentials/resourceBrokerPoolLifecycle";
 import { acquireMachinePoolMutationFenceInTx } from "./machinePoolMutationFence";
 import { validateMachinePoolMembersInTx } from './machinePoolMemberAdmission';
+import { validateMachinePoolPresetMembersInTx } from './machinePoolPresetMembers';
+import { selectMachinePoolSessionComputerInTx } from './machinePoolSessionPlacement';
 import { canReadMachinePoolTeamInTx, canSetMachinePoolAudienceInTx, CUSTODIAN_POOL_ACCESS, TEAM_POOL_ACCESS, machinePoolAudience, readableMachinePoolTeamsInTx,
     readMachinePoolPublicationAudienceInTx, resolveMachinePoolAccessInTx, readScopedMachinePoolRelationInTx, type MachinePoolActor, type MachinePoolIdentity } from './machinePoolAccess';
-import type { MachinePoolAccessV1, MachinePoolAudienceV1, MachinePoolListOutputV1 } from '@happier-dev/protocol/machines/pools/v1';
+import type { MachinePoolAccessV1, MachinePoolListOutputV1 } from '@happier-dev/protocol/machines/pools/v1';
 import { prepareMachinePoolPrivateLabelsForWriteInTx, projectMachinePoolPrivateLabelForRecipient } from './privateLabels';
 
 const poolAggregate = {
@@ -41,6 +44,14 @@ const poolAggregate = {
                         replacedByMachineId: true,
                     },
                 },
+            },
+        },
+        presetMembers: true,
+        startedMachines: {
+            where: { archivedAt: null, allocation: { not: 'confirmed-absent' }, enrolledMachineId: { not: null } },
+            select: {
+                presetId: true, desired: true, desiredWhen: true,
+                enrolledMachine: { select: { id: true, accountId: true, kind: true, revokedAt: true, replacedByMachineId: true } },
             },
         },
     },
@@ -64,7 +75,8 @@ const poolCandidateAggregate = {
 } as const satisfies Prisma.MachinePoolDefaultArgs;
 type StoredCandidatePool = Prisma.MachinePoolGetPayload<typeof poolCandidateAggregate>;
 type PoolResult<T> = Readonly<{ ok: true; value: T }> | Readonly<{ ok: false; error: MachinePoolErrorV1 }>;
-type StoredPoolMember = StoredPool["members"][number];
+type PoolMachine = Readonly<{ machineId: string; machine: StoredPool["members"][number]["machine"]; deleting?: boolean }>;
+type PoolDefinitionInput = Pick<MachinePoolUpdateInputV1, 'name' | 'description' | 'audience' | 'routing' | 'members'>;
 
 class MachinePoolDeleteCasLost extends Error {}
 
@@ -84,6 +96,26 @@ type MachinePoolCandidateSnapshotInput = Readonly<{
     presence: MachineDaemonPresenceInventory;
 }>;
 
+/** The wire keeps one member list; own Machines and saved setups are stored beside each other. */
+function splitMembers(members: readonly MachinePoolMemberInputV1[]) {
+    const presets = members.filter(isMachinePoolPresetMemberV1);
+    const machines = members.flatMap(member => isMachinePoolPresetMemberV1(member) ? [] : [member]);
+    return { machines, presets };
+}
+
+function normalizedPresets(members: readonly MachinePoolPresetMemberInputV1[]) {
+    return members.map(({ presetId, priorityTier, enabled, sessionsPerMachine, maximumMachines }) =>
+        ({ presetId, priorityTier, enabled, sessionsPerMachine, maximumMachines }))
+        .sort((left, right) => left.presetId.localeCompare(right.presetId));
+}
+
+/** The computers this Pool started from one of its saved setups and that belong to its owner. */
+function startedPoolMachines(stored: Pick<StoredPool, 'accountId' | 'startedMachines'>, presetId: string): PoolMachine[] {
+    return stored.startedMachines.flatMap(({ presetId: startedFrom, enrolledMachine, desired, desiredWhen }) =>
+        startedFrom === presetId && enrolledMachine?.accountId === stored.accountId
+            ? [{ machineId: enrolledMachine.id, machine: enrolledMachine, deleting: desired === 'delete' && desiredWhen === 'now' }] : []);
+}
+
 function normalizedMembers(members: readonly Readonly<{ machineId: string; priorityTier: number; enabled: boolean }>[]) {
     return [...members]
         .map((member) => ({
@@ -96,21 +128,26 @@ function normalizedMembers(members: readonly Readonly<{ machineId: string; prior
 
 function sameDefinition(
     stored: StoredPool,
-    input: Readonly<{ name: MachinePoolPrivateLabelStoredV1; description?: MachinePoolPrivateLabelStoredV1 | null; audience?: MachinePoolAudienceV1; members: readonly Readonly<{ machineId: string; priorityTier: number; enabled: boolean }>[] }>,
+    input: PoolDefinitionInput,
 ): boolean {
+    const { machines, presets } = splitMembers(input.members);
     return stored.name === serializePrivateLabelStoredV1(input.name)
         && stored.description === (input.description === undefined || input.description === null
             ? null
             : serializePrivateLabelStoredV1(input.description))
         && (input.audience === undefined || stored.teamId === (input.audience.kind === 'team' ? input.audience.teamId : null))
-        && JSON.stringify(normalizedMembers(stored.members)) === JSON.stringify(normalizedMembers(input.members));
+        && (input.routing === undefined || stored.routing === input.routing)
+        && JSON.stringify(normalizedPresets(stored.presetMembers)) === JSON.stringify(normalizedPresets(presets))
+        && JSON.stringify(normalizedMembers(stored.members)) === JSON.stringify(normalizedMembers(machines));
 }
 
-function classifyPoolMemberState(member: StoredPoolMember, inventory: MachineDaemonPresenceInventory) {
+function classifyPoolMemberState(member: PoolMachine, inventory: MachineDaemonPresenceInventory) {
     const lifecycle = classifyMachineAvailabilityState(member.machine);
     if (lifecycle === "revoked") return "revoked" as const;
     if (lifecycle === "replaced") return "replaced" as const;
     if (!isPersistentMachine(member.machine)) return "temporary" as const;
+    // It still answers while it is being deleted, but takes no work.
+    if (member.deleting) return 'offline' as const;
     const presence = classifyMachineDaemonPresence(inventory, member.machineId);
     return presence === 'disconnected' ? 'offline' as const : presence;
 }
@@ -125,12 +162,19 @@ function projectPool(stored: StoredPool, inventory: MachineDaemonPresenceInvento
             enabled: member.enabled,
             state: classifyPoolMemberState(member, inventory),
         }));
+    const presets = [...stored.presetMembers]
+        .sort((left, right) => left.priorityTier - right.priorityTier || left.presetId.localeCompare(right.presetId))
+        .map(({ poolId: _poolId, ...member }) => ({ ...member,
+            machines: startedPoolMachines(stored, member.presetId).map(machine => ({
+                machineId: machine.machineId, state: classifyPoolMemberState(machine, inventory),
+            })) }));
+    const enabledComputers = machinePoolComputersV1([...members, ...presets]).filter(member => member.enabled);
     const availability = inventory.state !== "known"
         ? { state: "unknown" as const }
         : {
             state: "known" as const,
-            enabledCount: members.filter((member) => member.enabled).length,
-            connectedCount: members.filter((member) => member.enabled && member.state === "connected").length,
+            enabledCount: enabledComputers.length,
+            connectedCount: enabledComputers.filter((member) => member.state === "connected").length,
         };
     return {
         pool: {
@@ -147,7 +191,8 @@ function projectPool(stored: StoredPool, inventory: MachineDaemonPresenceInvento
             createdAt: stored.createdAt.getTime(),
             updatedAt: stored.updatedAt.getTime(),
             audience: machinePoolAudience(stored),
-            members: access.canViewMembers ? members : [],
+            routing: MachinePoolRoutingV1Schema.parse(stored.routing),
+            members: access.canViewMembers ? [...members, ...presets] : [],
         },
         availability,
         access,
@@ -163,7 +208,8 @@ async function readOwnedPool(client: Tx | typeof db, accountId: string, poolId: 
 
 async function inventoryFor(accountId: string, io: MachineDaemonPresenceSocketServer, pools: readonly StoredPool[]) {
     return await getMachineDaemonPresenceInventory({ accountId, io,
-        machineIds: pools.flatMap(pool => pool.members.map(member => member.machineId)) });
+        machineIds: pools.flatMap(pool => [...pool.members.map(member => member.machineId),
+            ...pool.presetMembers.flatMap(member => startedPoolMachines(pool, member.presetId).map(machine => machine.machineId))]) });
 }
 
 async function publishMachinePoolChangedInTx(
@@ -302,8 +348,12 @@ export async function createMachinePool(params: Readonly<{
                 description: params.input.description,
             });
             if (labels.kind !== 'ready') return { kind: 'invalid_labels' as const, labels };
-            const invalid = await validateMachinePoolMembersInTx({ tx, accountId: params.accountId, members: params.input.members });
+            const { machines, presets } = splitMembers(params.input.members);
+            const invalid = await validateMachinePoolMembersInTx({ tx, accountId: params.accountId, members: machines });
             if (invalid.length > 0) return { kind: "invalid" as const, machineIds: invalid };
+            const invalidPresets = await validateMachinePoolPresetMembersInTx(tx, { accountId: params.accountId,
+                authentication: params.authentication, members: presets });
+            if (invalidPresets.length > 0) return { kind: 'invalid_presets' as const, presetIds: invalidPresets };
             await tx.machinePool.create({
                 data: {
                     id: params.input.poolId,
@@ -311,14 +361,20 @@ export async function createMachinePool(params: Readonly<{
                     teamId: params.input.audience?.kind === 'team' ? params.input.audience.teamId : null,
                     name: labels.name,
                     description: labels.description,
+                    ...(params.input.routing ? { routing: params.input.routing } : {}),
                 },
             });
-            if (params.input.members.length > 0) {
+            if (presets.length > 0) {
+                await tx.machinePoolPresetMember.createMany({
+                    data: normalizedPresets(presets).map(member => ({ poolId: params.input.poolId, ...member })),
+                });
+            }
+            if (machines.length > 0) {
                 // Use the provider's bulk-write path instead of issuing one nested write per
                 // member. The enclosing transaction still makes the Pool, members and
                 // AccountChange atomic.
                 await tx.machinePoolMember.createMany({
-                    data: normalizedMembers(params.input.members).map((member) => ({
+                    data: normalizedMembers(machines).map((member) => ({
                         poolId: params.input.poolId,
                         ...member,
                     })),
@@ -339,6 +395,7 @@ export async function createMachinePool(params: Readonly<{
         if (result.kind === "invalid") {
             return { ok: false, error: { code: "member_machine_not_eligible", machineIds: [...result.machineIds] } };
         }
+        if (result.kind === 'invalid_presets') return { ok: false, error: { code: 'member_preset_not_eligible', presetIds: [...result.presetIds] } };
         stored = result.stored;
     } catch (error) {
         if (!isPrismaUniqueConstraintError(error)) throw error;
@@ -380,27 +437,38 @@ export async function updateMachinePool(params: Readonly<{
         if (labels.kind !== 'ready') return { kind: 'invalid_labels' as const, labels };
         if (sameDefinition(current, params.input)) return { kind: "settled" as const, stored: current };
         if (current.revision !== params.input.expectedRevision) return { kind: "conflict" as const, stored: current };
+        const { machines, presets } = splitMembers(params.input.members);
         const invalid = await validateMachinePoolMembersInTx({
             tx,
             accountId: params.accountId,
-            members: params.input.members,
+            members: machines,
             current,
         });
         if (invalid.length > 0) return { kind: "invalid" as const, machineIds: invalid };
+        const invalidPresets = await validateMachinePoolPresetMembersInTx(tx, { accountId: params.accountId,
+            authentication: params.authentication, members: presets, current: current.presetMembers });
+        if (invalidPresets.length > 0) return { kind: 'invalid_presets' as const, presetIds: invalidPresets };
         const updated = await tx.machinePool.updateMany({
             where: { id: current.id, accountId: params.accountId, revision: params.input.expectedRevision },
             data: {
                 name: labels.name,
                 description: labels.description,
+                ...(params.input.routing ? { routing: params.input.routing } : {}),
                 ...(params.input.audience === undefined ? {} : { teamId: params.input.audience.kind === 'team' ? params.input.audience.teamId : null }),
                 revision: { increment: 1 },
             },
         });
         if (updated.count !== 1) return { kind: "cas_lost" as const };
+        await tx.machinePoolPresetMember.deleteMany({ where: { poolId: current.id } });
+        if (presets.length > 0) {
+            await tx.machinePoolPresetMember.createMany({
+                data: normalizedPresets(presets).map(member => ({ poolId: current.id, ...member })),
+            });
+        }
         await tx.machinePoolMember.deleteMany({ where: { poolId: current.id } });
-        if (params.input.members.length > 0) {
+        if (machines.length > 0) {
             await tx.machinePoolMember.createMany({
-                data: normalizedMembers(params.input.members).map((member) => ({ poolId: current.id, ...member })),
+                data: normalizedMembers(machines).map((member) => ({ poolId: current.id, ...member })),
             });
         }
         const stored = await readOwnedPool(tx, params.accountId, current.id);
@@ -415,6 +483,7 @@ export async function updateMachinePool(params: Readonly<{
             : 'Machine Pool label recipients are not current.' } };
     }
     if (result.kind === "invalid") return { ok: false, error: { code: "member_machine_not_eligible", machineIds: [...result.machineIds] } };
+    if (result.kind === 'invalid_presets') return { ok: false, error: { code: 'member_preset_not_eligible', presetIds: [...result.presetIds] } };
     if (result.kind === "cas_lost") {
         const current = await getMachinePool({ accountId: params.accountId, poolId: params.input.poolId, io: params.io });
         return current.ok
@@ -680,6 +749,7 @@ export async function getMachinePoolCandidateSnapshot(params: Readonly<{
 
 export async function resolveMachinePool(params: Readonly<{
     accountId: string;
+    authentication?: MachinePoolActor['authentication'];
     input: MachinePoolResolveInputV1;
     io: MachineDaemonPresenceSocketServer;
 }>): Promise<PoolResult<MachinePoolResolveResultV1>> {
@@ -687,21 +757,26 @@ export async function resolveMachinePool(params: Readonly<{
     if (params.input.purpose === "finite" || params.input.purpose === "service-start" || params.input.purpose === 'managed-preset') {
         return { ok: false, error: { code: "invalid_request", message: "Worker placement requires the Action resolver." } };
     }
-    const snapshot = await getMachinePoolCandidateSnapshot({
-        accountId: params.accountId,
-        poolId: params.input.poolId,
-        io: params.io,
-    });
-    if (!snapshot.ok) return snapshot;
-    const stored = snapshot.value;
-    if (!stored.members.some((member) => member.enabled)) {
-        return { ok: true, value: { kind: "unavailable", poolId: stored.poolId, reason: "empty" } };
+    const stored = await readOwnedPool(db, params.accountId, params.input.poolId);
+    if (!stored) return { ok: false, error: { code: "pool_not_found" } };
+    const poolId = stored.id;
+    const presets = stored.presetMembers.filter(member => member.enabled);
+    const machines = stored.members.filter(member => member.enabled);
+    if (machines.length === 0 && presets.length === 0) {
+        return { ok: true, value: { kind: "unavailable", poolId, reason: "empty" } };
     }
-    if (stored.presenceState !== 'known' && stored.availableMachineIds.size === 0) {
-        return { ok: true, value: { kind: "unavailable", poolId: stored.poolId, reason: "presence_unavailable" } };
-    }
-    if (stored.availableMachineIds.size === 0) {
-        return { ok: true, value: { kind: "unavailable", poolId: stored.poolId, reason: "no_available_machine" } };
+    const computers = [
+        ...machines.map(({ machineId, priorityTier, enabled, machine }) => ({ machineId, priorityTier, enabled, machine, presetId: undefined })),
+        ...presets.flatMap(({ presetId, priorityTier, enabled }) => startedPoolMachines(stored, presetId)
+            .map(started => ({ ...started, presetId, priorityTier, enabled }))),
+    ];
+    const inventory: MachineDaemonPresenceInventory = computers.length === 0 ? { state: 'known', machineIds: new Set() }
+        : await getMachineDaemonPresenceInventory({ accountId: params.accountId, io: params.io,
+            machineIds: computers.map(member => member.machineId) });
+    const availableMachineIds = new Set(computers.flatMap(member =>
+        classifyPoolMemberState(member, inventory) === 'connected' ? [member.machineId] : []));
+    if (inventory.state !== 'known' && availableMachineIds.size === 0) {
+        return { ok: true, value: { kind: "unavailable", poolId, reason: "presence_unavailable" } };
     }
     let locality = params.input.localRepositoryMachineIds;
     if (locality === undefined && params.input.repository) {
@@ -716,24 +791,15 @@ export async function resolveMachinePool(params: Readonly<{
         }
     }
     const localRepositoryMachineIds = locality === undefined ? undefined
-        : new Set(locality.filter(machineId => stored.availableMachineIds.has(machineId)));
-    const selected = selectMachinePoolCandidate({
-        purpose: "session",
-        members: stored.members,
-        availableMachineIds: stored.availableMachineIds,
-        requestKey: params.input.requestKey,
-        repositoryPresentMachineIds: localRepositoryMachineIds,
-    });
-    if (selected) return { ok: true, value: { kind: "resolved", poolId: stored.poolId, ...selected,
+        : new Set(locality);
+    const selected = await inReadSnapshot(tx => selectMachinePoolSessionComputerInTx(tx, {
+        accountId: params.accountId, authentication: params.authentication,
+        poolId, requestKey: params.input.requestKey, routing: MachinePoolRoutingV1Schema.parse(stored.routing),
+        computers, availableMachineIds, presets, repositoryPresentMachineIds: localRepositoryMachineIds,
+    }));
+    if (selected.kind !== 'resolved') return { ok: true, value: selected };
+    return { ok: true, value: { ...selected,
         ...(localRepositoryMachineIds !== undefined
             ? { repositoryLocality: localRepositoryMachineIds.has(selected.machineId) ? 'matched' as const : 'none' as const }
             : params.input.repository ? { repositoryLocality: 'unavailable' as const } : {}) } };
-    return {
-        ok: true,
-        value: {
-            kind: "unavailable",
-            poolId: stored.poolId,
-            reason: "no_available_machine",
-        },
-    };
 }

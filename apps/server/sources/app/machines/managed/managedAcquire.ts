@@ -33,6 +33,7 @@ import {
     acquireManagedMachinePublicationAccountsInTx,
     readManagedProjectionFactsInTx,
 } from "./managedRows";
+import { requireMachinePoolPresetPlaceInTx } from '../pools/machinePoolPresetMembers';
 import { hasMachinePresetAcquireCapacityInTx, requireCapturedMachinePresetAccessInTx, resolveMachinePresetForAcquireInTx, validateManagedLaunchInTx } from "./machinePresetService";
 import { sealHostedTeardownCopyDataKey } from './hostedMachineCleanup';
 import { jsonPathEquals } from '@/storage/jsonPathFilter';
@@ -364,6 +365,9 @@ Promise<ManagedAcquireAdmissionResult> {
                         throw new ManagedMachineError('preset_limit_reached');
                     }
                 }
+                const machinePoolId = params.hostedPreset ? undefined : (request.input.selection as PresetAcquireInput['selection']).poolId;
+                if (machinePoolId) await requireMachinePoolPresetPlaceInTx(tx, { accountId: params.requesterAccountId,
+                    poolId: machinePoolId, presetId: preset.id });
                 if (params.hostedPreset) {
                     const account = await tx.account.findUnique({ where: { id: params.requesterAccountId }, select: { status: true } });
                     if (account?.status !== 'active') throw new ManagedMachineError('permission_denied');
@@ -385,6 +389,7 @@ Promise<ManagedAcquireAdmissionResult> {
                     admittedActionRequestId: request.requestId, admittedInput,
                     presetId: preset.id, presetRevision: preset.revision, presetConfigurationRevision: preset.configurationRevision,
                     presetSetupRevision: preset.setupRevision,
+                    ...(machinePoolId ? { machinePoolId } : {}),
                     // The historical column is non-null; its value is an
                     // opaque envelope, never a launch snapshot.
                     launch: storeOpaquePresetLaunch({

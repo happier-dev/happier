@@ -1193,7 +1193,7 @@ export type ActionExecutorContext = Readonly<{
     authoredChoices: Readonly<{
       executionTarget?: SessionSpawnNewInputV2['executionTarget'];
       agentTarget?: SessionSpawnNewInputV2['agentTarget'];
-      sessionPlacement?: import('../../sessions/creation/sessionPlacementSelectionV1.js').SessionPlacementSelectionV1;
+      sessionPlacement?: import('../../sessions/creation/sessionPlacementSelectionV1.js').SessionSpawnPlacementV1;
     }>;
   }>;
 

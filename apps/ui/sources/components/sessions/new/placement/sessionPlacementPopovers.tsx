@@ -490,7 +490,7 @@ export function useSessionMachineChoicePopover(
     if (lastRepositoryRequestRef.current === repositoryRequestKey) return;
     lastRepositoryRequestRef.current = repositoryRequestKey;
     void machinePoolSelection.selectPool({ serverId: selectedPoolGroup.serverId,
-      accountId: selectedPoolGroup.accountId, pool: selectedPool });
+      accountId: selectedPoolGroup.accountId, pool: selectedPool }, { automatic: true });
   }, [repositoryRequestKey, selectedPoolGroup?.serverId, selectedPoolGroup?.accountId, selectedPool,
     machinePoolSelection.selectPool]);
   const nextRenderParams: MachinePopoverRenderParams = {

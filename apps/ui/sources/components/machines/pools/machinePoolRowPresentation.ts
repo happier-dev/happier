@@ -1,9 +1,15 @@
-import type { MachinePoolMemberStateV1, MachinePoolViewV1 } from '@happier-dev/protocol/machines/pools/v1';
+import { isMachinePoolPresetMemberV1, type MachinePoolMemberStateV1, type MachinePoolViewV1 } from '@happier-dev/protocol/machines/pools/v1';
 import { getMachineDisplayName, resolveMachineDisplayNames, type MachineAbsence } from '@/utils/sessions/machineDisplayNames';
 import { t } from '@/text';
 
 /** Present the availability already decided by the Pool owner, without reading its private roster. */
-export function describeMachinePoolAvailability(availability: MachinePoolViewV1['availability']): string {
+export function describeMachinePoolAvailability(
+    availability: MachinePoolViewV1['availability'],
+    members: MachinePoolViewV1['pool']['members'],
+): string {
+    // Nothing online is no problem while the Pool can start a machine.
+    if (availability.state === 'known' && availability.connectedCount === 0
+        && members.some((member) => member.enabled && isMachinePoolPresetMemberV1(member))) return t('machinePools.startsWhenNeeded');
     return availability.state === 'known'
         ? t('machinePools.availabilityKnown', { connected: availability.connectedCount, enabled: availability.enabledCount })
         : t('machinePools.availabilityUnknown');
@@ -78,15 +84,17 @@ export function resolveMachinePoolMemberLabel(
 export function resolveMachinePoolEnabledMemberLabels(
     view: MachinePoolViewV1,
     machines: ReadonlyArray<MachinePoolRowMachine>,
-    options?: Readonly<{ limit?: number }>,
+    options?: Readonly<{ limit?: number; presetNames?: ReadonlyMap<string, string> }>,
 ): readonly string[] {
     const enabledMembers = view.pool.members.filter((member) => member.enabled);
     const visibleMembers = options?.limit === undefined
         ? enabledMembers
         : enabledMembers.slice(0, options.limit);
     // Named among the members the row shows, so a short id appears only when those would collide.
-    const labels = resolveMachinePoolMemberLabels(enabledMembers, machines);
-    return visibleMembers.map((member) => labels.get(member.machineId) ?? resolveMachinePoolMemberLabel(member, machines));
+    const labels = resolveMachinePoolMemberLabels(enabledMembers.flatMap((member) => isMachinePoolPresetMemberV1(member) ? [] : [member]), machines);
+    return visibleMembers.map((member) => isMachinePoolPresetMemberV1(member)
+        ? options?.presetNames?.get(member.presetId) ?? t('machinePools.presetMember')
+        : labels.get(member.machineId) ?? resolveMachinePoolMemberLabel(member, machines));
 }
 
 export type MachinePoolRowPresentation = Readonly<{

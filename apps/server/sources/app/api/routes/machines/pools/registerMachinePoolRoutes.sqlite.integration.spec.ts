@@ -423,6 +423,7 @@ describe("Machine Pool HTTP routes (SQLite integration)", () => {
                     name: readLabel("HTTP pool"),
                     description: null,
                     audience: { kind: 'private' },
+                    routing: 'least_busy',
                     revision: 0,
                     createdAt: expect.any(Number),
                     updatedAt: expect.any(Number),

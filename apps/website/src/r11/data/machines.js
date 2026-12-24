@@ -8,7 +8,7 @@ import { computeTopologyHTML, mountComputeTopology, bindComputeTopologyLinks } f
 import { pickerOrbitHTML, pickerFigure, providerOrbitHTML } from '../engines/machine-picker.js';
 import { PROVIDERS, PROVIDER_COUNT, providerNames, listNames } from '../engines/machine-providers.js';
 import { RUNNER_HTML } from '../shared/happierRunner.js';
-import { head, you, say, tools, composer, mark, icon, spin, seg, state, row as auiRow, group as auiGroup, toggle as auiToggle, choices as auiChoices, meter as auiMeter, notice as auiNotice, event as auiEvent, digest as auiDigest } from '../engines/aui.js';
+import { head, you, say, tools, composer, mark, icon, spin, seg, state, row as auiRow, group as auiGroup, toggle as auiToggle, choices as auiChoices, notice as auiNotice, event as auiEvent, digest as auiDigest } from '../engines/aui.js';
 import { reserveHTML } from '../engines/reserve.js';
 
 // Verified 2x lab assets already in r11/assets/lab/
@@ -727,17 +727,17 @@ function mountSecurity(sec) {
 /* ── Machine Pools (#pools), Dev Container start (#dev-container) and re-pair (tab beside Vitals and Guard), drawn on the
    shared .aui sheet: rows grouped by the pool's priority tiers, live load as the shared meter, choice rows for the
    environment, and an event line for the ready result. Pool anatomy follows design-lab machine-pools-1206 (C1, C3). ── */
-const poolHTML = `<div class="aui aui--sheet" role="img" aria-label="The team-builds pool: Least busy placement; build-01 at 41% CPU and vps-1 at 22% are used first; then a Happier Cloud preset with one machine kept ready, and cloud-7f2 running three of four sessions.">
+const poolHTML = `<div class="aui aui--sheet" role="img" aria-label="The team-builds pool: Least busy placement; build-01 and vps-1 are used first; then a Happier Cloud preset, and cloud-7f2 running three of four sessions.">
   <div class="aui-body">
     <div class="aui-sheet__h"><b>team-builds</b><small>Pool · 2 machines · 1 Happier Cloud preset</small></div>
     ${auiGroup({ rows: [auiRow({ title: 'Choose a machine', right: seg(['Least busy', 'Fill one first'], 0) })] })}
     ${auiGroup({ title: 'First', rows: [
-      auiRow({ g: 'server', title: 'build-01', sub: '3 of 6 sessions', right: auiMeter(0.41, '41% CPU') }),
-      auiRow({ g: 'server', title: 'vps-1', sub: '1 of 3 sessions', right: auiMeter(0.22, '22% CPU') }),
+      auiRow({ g: 'server', title: 'build-01', sub: 'Your machine', meta: '3 sessions' }),
+      auiRow({ g: 'server', title: 'vps-1', sub: 'Your machine', meta: '1 session' }),
     ] })}
     ${auiGroup({ title: 'Then', rows: [
-      auiRow({ g: 'box', title: 'Standard preset', sub: 'Happier Cloud · keep 1 ready', meta: '2 of 3' }),
-      auiRow({ g: 'box', title: 'cloud-7f2', sub: '3 of 4 sessions', right: auiMeter(0.38, '38% CPU') }),
+      auiRow({ g: 'box', title: 'Standard preset', sub: 'Happier Cloud', meta: '1 of 3' }),
+      auiRow({ g: 'box', title: 'cloud-7f2', sub: 'Started by this pool', meta: '3 of 4 sessions' }),
     ] })}
   </div>
 </div>`;
@@ -892,9 +892,8 @@ export default {
           title: 'A pool picks the machine with&nbsp;room',
           text: 'Mix enrolled machines with presets from Happier Cloud, a Team or your own cloud key. Each new session goes to the first group with room; when all are full, the pool starts one.',
           points: [
-            '<b>Least busy or Fill one first.</b> Spread work out, or fill one machine so machines the pool started go quiet and stop.',
-            '<b>Live load.</b> Busy machines are skipped for new sessions; you can still pick them yourself.',
-            '<b>Keep ready.</b> Hold machines running with the code cloned, so a session starts at once. It starts at 0 and uses machine hours when raised.',
+            '<b>Least busy or Fill one first.</b> Spread sessions out, or fill one machine before using the next.',
+            '<b>Your limits.</b> Set how many machines the pool may start, and how many sessions each one takes.',
           ],
           pic: { html: poolHTML, ar: 1.05, w: 480 },
           cap: 'One pool: two enrolled machines first, then a Happier Cloud preset.',
@@ -1153,7 +1152,7 @@ export default {
             ['Keep awake', 'Keep your machine awake while working'],
             ['Phone push', 'Choose phone push for machine vitals, Memory Guard and service health in Settings → Notifications'],
             ['Simulator picker', 'Local and pooled devices from installed providers'],
-            ['Machine pools', 'Enrolled machines & presets · Least busy or Fill one first · Keep ready (starts at 0)'],
+            ['Machine pools', 'Enrolled machines & presets · Least busy or Fill one first'],
           ],
           pic: { ...MACHINES_HEALTH, alt: 'The Machines table and the Machine health card with CPU, memory, disk and Guard.' },
           cap: 'Every machine at a glance, with health for the one you pick.',

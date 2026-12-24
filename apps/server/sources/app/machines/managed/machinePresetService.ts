@@ -1439,12 +1439,12 @@ function requirePresetCustodianRecipient(preset: Pick<ManagedMachinePresetV1, 'c
     }
 }
 
-/** Capacity is consumed only when admission needs a new allocation. */
+/** Capacity is consumed only when admission needs a new allocation. A computer its owner took over by hand no longer counts. */
 export async function hasMachinePresetAcquireCapacityInTx(tx: Tx, input: Readonly<{
     homeId: string; id: string; maximum: number | null;
 }>): Promise<boolean> {
     return input.maximum === null || await tx.managedMachine.count({ where: {
-        homeId: input.homeId, presetId: input.id, allocation: { not: 'confirmed-absent' },
+        homeId: input.homeId, presetId: input.id, archivedAt: null, allocation: { not: 'confirmed-absent' },
     } }) < input.maximum;
 }
 

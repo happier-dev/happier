@@ -42,6 +42,18 @@ describe('Machine Pool V1 schemas', () => {
     expect(MachinePoolCreateInputV1Schema.safeParse({ ...input, name: 'Private Pool' }).success).toBe(false);
   });
 
+  it('takes a saved setup next to a Machine, once, with both of its limits', () => {
+    const setup = { presetId: 'setup', priorityTier: 0, enabled: true, sessionsPerMachine: 4, maximumMachines: 2 };
+    const input = {
+      poolId: '11111111-1111-4111-8111-111111111111',
+      name: { content: { t: 'plain' as const, v: 'Private Pool' }, recipients: [] },
+      members: [{ machineId: 'setup', priorityTier: 0, enabled: true }, setup],
+    };
+    expect(MachinePoolCreateInputV1Schema.parse(input)).toEqual(input);
+    expect(MachinePoolCreateInputV1Schema.safeParse({ ...input, members: [setup, setup] }).success).toBe(false);
+    expect(MachinePoolCreateInputV1Schema.safeParse({ ...input, members: [{ ...setup, maximumMachines: 0 }] }).success).toBe(false);
+  });
+
   it('derives routing facts from an opaque private view without retaining labels', () => {
     const view = {
       pool: {

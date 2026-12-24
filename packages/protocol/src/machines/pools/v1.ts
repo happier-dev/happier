@@ -85,26 +85,56 @@ export type MachinePoolPrivateLabelProjectionV1 = z.infer<typeof MachinePoolPriv
  */
 export const MachinePoolPriorityTierV1Schema = lazyZodSchema(() => z.number().check(z.int(), z.nonnegative(), z.maximum(2_147_483_647)));
 
-/** One saved member. Duplicate Machine IDs are invalid, never silently deduplicated. */
-export const MachinePoolMemberInputV1Schema = lazyZodSchema(() => z.strictObject({
+/** How computers in one tier share Sessions once repository locality has been considered. */
+export const MachinePoolRoutingV1Schema = lazyZodSchema(() => z.enum(['least_busy', 'fill_first']));
+export type MachinePoolRoutingV1 = z.infer<typeof MachinePoolRoutingV1Schema>;
+
+const MachinePoolCountV1Schema = lazyZodSchema(() => z.number().check(z.int(), z.positive(), z.maximum(2_147_483_647)));
+
+export const MachinePoolMachineMemberInputV1Schema = lazyZodSchema(() => z.strictObject({
   machineId: z.string().check(z.minLength(1)),
   priorityTier: MachinePoolPriorityTierV1Schema,
   enabled: z.boolean(),
 }));
+export type MachinePoolMachineMemberInputV1 = z.infer<typeof MachinePoolMachineMemberInputV1Schema>;
+
+/** A saved computer setup (Machine preset) the Pool may start computers from. */
+export const MachinePoolPresetMemberInputV1Schema = lazyZodSchema(() => z.strictObject({
+  presetId: z.string().check(z.minLength(1)),
+  priorityTier: MachinePoolPriorityTierV1Schema,
+  enabled: z.boolean(),
+  /** Sessions one started computer takes before the Pool uses another. */
+  sessionsPerMachine: MachinePoolCountV1Schema,
+  /** Computers this Pool may have started from the setup at the same time. The setup's own limit still applies. */
+  maximumMachines: MachinePoolCountV1Schema,
+}));
+export type MachinePoolPresetMemberInputV1 = z.infer<typeof MachinePoolPresetMemberInputV1Schema>;
+
+/** One saved member: an own Machine or a saved setup. A duplicate is invalid, never silently deduplicated. */
+export const MachinePoolMemberInputV1Schema = lazyZodSchema(() => z.union([
+  MachinePoolMachineMemberInputV1Schema, MachinePoolPresetMemberInputV1Schema,
+]));
 export type MachinePoolMemberInputV1 = z.infer<typeof MachinePoolMemberInputV1Schema>;
+
+/** The identifying field is the discriminator; every member reader narrows through this. */
+export function isMachinePoolPresetMemberV1<T extends object>(member: T): member is Extract<T, { presetId: string }> {
+  return 'presetId' in member;
+}
 
 const MachinePoolMembersInputV1Schema = lazyZodSchema(() => z.array(MachinePoolMemberInputV1Schema).check(z.superRefine((members, context) => {
   const seen = new Set<string>();
   members.forEach((member, index) => {
-    if (seen.has(member.machineId)) {
+    const preset = isMachinePoolPresetMemberV1(member);
+    const key = preset ? `preset:${member.presetId}` : `machine:${member.machineId}`;
+    if (seen.has(key)) {
       context.addIssue({
         code: "custom",
-        path: [index, 'machineId'],
-        message: 'A Machine can appear only once in a pool.',
+        path: [index, preset ? 'presetId' : 'machineId'],
+        message: preset ? 'A Machine preset can appear only once in a pool.' : 'A Machine can appear only once in a pool.',
       });
       return;
     }
-    seen.add(member.machineId);
+    seen.add(key);
   });
 })));
 
@@ -124,12 +154,25 @@ export const MachinePoolMemberStateV1Schema = lazyZodSchema(() => z.enum([
 export type MachinePoolMemberStateV1 = z.infer<typeof MachinePoolMemberStateV1Schema>;
 
 /** A member projection: saved definition plus its safe current state. No Machine metadata leaks. */
-export const MachinePoolMemberV1Schema = lazyZodSchema(() => z.strictObject({
-  machineId: z.string().check(z.minLength(1)),
-  priorityTier: MachinePoolPriorityTierV1Schema,
-  enabled: z.boolean(),
+export const MachinePoolMachineMemberV1Schema = lazyZodSchema(() => z.strictObject({
+  ...MachinePoolMachineMemberInputV1Schema.shape,
   state: MachinePoolMemberStateV1Schema,
 }));
+export type MachinePoolMachineMemberV1 = z.infer<typeof MachinePoolMachineMemberV1Schema>;
+
+/** A saved setup with the computers this Pool currently has from it. */
+export const MachinePoolPresetMemberV1Schema = lazyZodSchema(() => z.strictObject({
+  ...MachinePoolPresetMemberInputV1Schema.shape,
+  machines: z.array(z.strictObject({
+    machineId: z.string().check(z.minLength(1)),
+    state: MachinePoolMemberStateV1Schema,
+  })),
+}));
+export type MachinePoolPresetMemberV1 = z.infer<typeof MachinePoolPresetMemberV1Schema>;
+
+export const MachinePoolMemberV1Schema = lazyZodSchema(() => z.union([
+  MachinePoolMachineMemberV1Schema, MachinePoolPresetMemberV1Schema,
+]));
 export type MachinePoolMemberV1 = z.infer<typeof MachinePoolMemberV1Schema>;
 
 /** The locally opened definition a client renders after its recipient projection is decrypted. */
@@ -141,6 +184,8 @@ export const MachinePoolSummaryV1Schema = lazyZodSchema(() => z.strictObject({
   createdAt: z.number().check(z.int(), z.nonnegative()),
   updatedAt: z.number().check(z.int(), z.nonnegative()),
   audience: z.optional(MachinePoolAudienceV1Schema),
+  /** Omitted: least busy. */
+  routing: z.optional(MachinePoolRoutingV1Schema),
   members: z.array(MachinePoolMemberV1Schema),
 }));
 export type MachinePoolSummaryV1 = z.infer<typeof MachinePoolSummaryV1Schema>;
@@ -154,13 +199,15 @@ export const MachinePoolPrivateSummaryV1Schema = lazyZodSchema(() => z.strictObj
   createdAt: z.number().check(z.int(), z.nonnegative()),
   updatedAt: z.number().check(z.int(), z.nonnegative()),
   audience: z.optional(MachinePoolAudienceV1Schema),
+  /** Omitted: least busy. */
+  routing: z.optional(MachinePoolRoutingV1Schema),
   members: z.array(MachinePoolMemberV1Schema),
 }));
 export type MachinePoolPrivateSummaryV1 = z.infer<typeof MachinePoolPrivateSummaryV1Schema>;
 
 /**
  * Reachability is an observation, not stored state. `connectedCount` counts enabled, current,
- * generically eligible members with an exact live socket; it never promises Agent, provider, path
+ * generically eligible own Machines and started computers with an exact live socket; it never promises Agent, provider, path
  * or broker readiness, and no `full`, `busy` or `draining` count is synthesized.
  */
 export const MachinePoolAvailabilityV1Schema = lazyZodSchema(() => z.discriminatedUnion('state', [
@@ -196,7 +243,7 @@ export type MachinePoolPrivateViewV1 = z.infer<typeof MachinePoolPrivateViewV1Sc
  * from the private wire owner and strip labels so routing never reads, retains, or validates them.
  */
 export const MachinePoolRoutingViewV1Schema = lazyZodSchema(() => z.object({
-  pool: z.object(z.pick(MachinePoolPrivateSummaryV1Schema, { id: true, members: true }).shape),
+  pool: z.object(z.pick(MachinePoolPrivateSummaryV1Schema, { id: true, routing: true, members: true }).shape),
   availability: MachinePoolAvailabilityV1Schema,
 }));
 export type MachinePoolRoutingViewV1 = z.infer<typeof MachinePoolRoutingViewV1Schema>;
@@ -231,11 +278,27 @@ export const MachinePoolResolveResultV1Schema = lazyZodSchema(() => z.discrimina
     priorityTier: MachinePoolPriorityTierV1Schema,
     managedPreset: z.optional(MachinePoolManagedPresetProjectionV1Schema),
     repositoryLocality: z.optional(z.enum(['matched', 'none', 'not_found', 'unavailable'])),
+    /** Every computer had its full number of Sessions and no other could start, so this is the least busy one. */
+    overfull: z.optional(z.literal(true)),
+  }),
+  /**
+   * No computer has room, so the caller starts one from this setup through ordinary preset acquisition,
+   * naming the Pool in that request. Acquisition enforces both maximums.
+   */
+  z.strictObject({
+    kind: z.literal('start_preset'),
+    poolId: MachinePoolIdV1Schema,
+    priorityTier: MachinePoolPriorityTierV1Schema,
+    preset: z.strictObject({
+      homeId: z.string().check(z.minLength(1)),
+      id: z.string().check(z.minLength(1)),
+      revision: z.number().check(z.int(), z.nonnegative()),
+    }),
   }),
   z.strictObject({
     kind: z.literal('unavailable'),
     poolId: MachinePoolIdV1Schema,
-    reason: z.enum(['empty', 'no_available_machine', 'presence_unavailable', 'worker_status_unavailable', 'managed_preset_unavailable']),
+    reason: z.enum(['empty', 'no_available_machine', 'maximum_reached', 'presence_unavailable', 'worker_status_unavailable', 'managed_preset_unavailable']),
     code: z.optional(ManagedRefusalCodeV1Schema),
   }),
 ]));
@@ -243,8 +306,8 @@ export type MachinePoolResolveResultV1 = z.infer<typeof MachinePoolResolveResult
 
 /**
  * Stable domain errors. `pool_not_found` is deliberately non-disclosing: a nonexistent pool and
- * another Account's pool are indistinguishable. `member_machine_not_eligible` echoes only Machine
- * IDs the authorized owner already supplied, never hidden foreign Machine metadata.
+ * another Account's pool are indistinguishable. The two `not_eligible` codes echo only IDs the
+ * authorized owner already supplied, never hidden foreign metadata.
  */
 export const MachinePoolErrorV1Schema = lazyZodSchema(() => z.discriminatedUnion('code', [
   z.strictObject({ code: z.literal('invalid_request'), message: z.string().check(z.minLength(1)) }),
@@ -254,6 +317,10 @@ export const MachinePoolErrorV1Schema = lazyZodSchema(() => z.discriminatedUnion
   z.strictObject({
     code: z.literal('member_machine_not_eligible'),
     machineIds: z.array(z.string().check(z.minLength(1))).check(z.minLength(1)),
+  }),
+  z.strictObject({
+    code: z.literal('member_preset_not_eligible'),
+    presetIds: z.array(z.string().check(z.minLength(1))).check(z.minLength(1)),
   }),
 ]));
 export type MachinePoolErrorV1 = z.infer<typeof MachinePoolErrorV1Schema>;
@@ -315,6 +382,8 @@ export const MachinePoolCreateInputV1Schema = lazyZodSchema(() => z.strictObject
   name: MachinePoolPrivateLabelStoredV1Schema,
   description: z.optional(z.nullable(MachinePoolPrivateLabelStoredV1Schema)),
   audience: z.optional(MachinePoolAudienceV1Schema),
+  /** Omitted: least busy. */
+  routing: z.optional(MachinePoolRoutingV1Schema),
   members: MachinePoolMembersInputV1Schema,
 }));
 export type MachinePoolCreateInputV1 = z.infer<typeof MachinePoolCreateInputV1Schema>;
@@ -326,6 +395,8 @@ export const MachinePoolUpdateInputV1Schema = lazyZodSchema(() => z.strictObject
   name: MachinePoolPrivateLabelStoredV1Schema,
   description: z.optional(z.nullable(MachinePoolPrivateLabelStoredV1Schema)),
   audience: z.optional(MachinePoolAudienceV1Schema),
+  /** Omitted: keep the saved choice. */
+  routing: z.optional(MachinePoolRoutingV1Schema),
   members: MachinePoolMembersInputV1Schema,
 }));
 export type MachinePoolUpdateInputV1 = z.infer<typeof MachinePoolUpdateInputV1Schema>;

@@ -25,7 +25,7 @@ import type { TranscriptToolCalls } from '../metadata/transcriptToolCalls.js';
 import { resolveSessionSetupConnectedServicesV1, type SessionStartConnectedServiceFactsV1, type SessionStartConnectedServiceOverridesV1 } from './sessionStartConnectedServicesV1.js';
 import type { SessionSetupBodyV1, SessionPresetStartsAsV1Schema } from './sessionSetupBodyV1.js';
 import type { SessionDirectoryIntentV1 } from './sessionDirectoryIntentV1.js';
-import type { SessionPlacementSelectionV1 } from './sessionPlacementSelectionV1.js';
+import type { SessionPlacementSelectionV1, SessionSpawnPresetPlacementV1 } from './sessionPlacementSelectionV1.js';
 import type { SessionExecutionTargetV1 } from './sessionExecutionTargetV1.js';
 import type { z } from '../../zodRuntimePolicy.js';
 
@@ -85,7 +85,7 @@ type StartChoicesV1 = Readonly<{
   transcriptStorage?: 'persisted' | 'direct';
   executionTarget?: SessionExecutionTargetV1;
   directory?: SessionDirectoryIntentV1;
-  placement?: ManagedSessionPlacementV1 | Extract<SessionPlacementSelectionV1, { kind: 'in_place' }>;
+  placement?: ManagedSessionPlacementV1 | SessionSpawnPresetPlacementV1 | Extract<SessionPlacementSelectionV1, { kind: 'in_place' }>;
   connectedServices?: readonly ManagedConnectedServiceDefaultV1[];
 }>;
 

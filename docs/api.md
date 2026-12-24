@@ -3084,7 +3084,13 @@ discloses that a foreign Pool exists.
 Pool names need not be unique. Empty, offline-only, and all-disabled Pools remain
 valid saved configurations.
 
-Members carry a Machine ID, nonnegative priority tier, and enabled bit. Membership
+A member is one of the custodian's Machines (`machineId`) or one of their saved
+Machine presets (`presetId`), with a nonnegative priority tier and an enabled bit. A
+preset member also carries `maximumMachines`, the computers this Pool may have
+started from it at once, and `sessionsPerMachine`. Its view lists the computers the
+Pool started from it that still exist. Those limits count only what this Pool
+started; the preset's own `simultaneousLimit` still covers everything started from
+that preset. The optional `routing` is `least_busy` (default) or `fill_first`. Membership
 does not grant Machine, Session, credential, or cross-Account authority. Foreign,
 temporary, revoked, and replaced Machines cannot become newly eligible members;
 get and not-found responses do not disclose another Account's Pool.
@@ -3092,14 +3098,28 @@ An existing unavailable member can be reordered, disabled, or removed while the
 Pool is edited. Adding or re-enabling a member requires current eligibility;
 changing its priority never makes an unavailable Machine selectable.
 
-Resolve accepts `{ poolId, requestKey }`. It selects from enabled, current,
-generically available members in the lowest numeric tier, then uses a deterministic
-hash of `[requestKey, machineId]` within that tier. Success returns the exact
+Resolve accepts `{ poolId, requestKey }`. For a Session it goes tier by tier: an own
+Machine that is available, then a computer started from a preset that has room, then
+a stopped one that can wake, then a new one. Among equals it prefers the repository
+(below), then the fewest active Sessions, or the most with `fill_first`, then a
+deterministic hash of `[requestKey, machineId]`. Own Machines have no Session limit.
+A Session that is placed but not active yet isn't counted.
+
+When a new computer is needed the result is `{ kind: 'start_preset', preset:
+{ homeId, id, revision } }`. Resolve starts nothing: the caller creates the Session
+with that preset and sets `poolId` in its placement or acquire selection. Managed
+acquisition then checks once, under the requester's existing lock, that the person
+owns the Pool, that the preset is an enabled member, and that `maximumMachines` isn't
+reached. Schedules, Triggers, Workflows and project jobs don't start a computer from
+a Pool. When every computer is full and no other may start, Resolve returns the least
+busy one with `overfull: true`; with none running it returns `maximum_reached`.
+
+Success returns the exact
 `machineId` and selected tier. The caller binds the captured Home `serverId` to
 form the existing `SessionExecutionTargetV1`; the server does not invent that
 client-side Home identity. An unavailable result distinguishes no enabled members
-(including an empty or all-disabled Pool), no available Machine, and unavailable
-presence observation.
+(including an empty or all-disabled Pool), no available Machine, a reached maximum,
+and unavailable presence observation.
 
 For `purpose: 'finite'` or `'service-start'`, the resolver reads
 `projects.worker.status` for connected members in one priority tier at a time.
@@ -3155,13 +3175,14 @@ creation through the existing cancellation owner and releases its preset slot.
 Submitted or acknowledgement-unknown work retains its slot and recovery state.
 
 A successfully observed unavailable resolution is still HTTP 200 carrying the
-discriminated result, not a transport failure. Failures use four stable domain
+discriminated result, not a transport failure. Failures use five stable domain
 codes with a fixed status mapping:
 
 | Code | Status | Meaning |
 | --- | --- | --- |
 | `invalid_request` | 400 | The body failed the strict schema for that endpoint |
 | `member_machine_not_eligible` | 400 | Named Machine IDs cannot be added or re-enabled; only IDs the caller already supplied are echoed |
+| `member_preset_not_eligible` | 400 | Named preset IDs cannot be added or re-enabled: archived, not found, or not one the custodian may start |
 | `pool_not_found` | 404 | Non-disclosing: a nonexistent Pool and another Account's Pool are indistinguishable |
 | `pool_changed` | 409 | Optimistic-concurrency conflict, with the caller's own current view when ownership is established |
 
@@ -3169,7 +3190,7 @@ The feature gate refuses before any of that: when `machines.pools` is off the si
 routes answer `404 { "error": "not_found" }`, which is deliberately
 indistinguishable from an unknown route.
 
-This is deterministic spread, not a capacity, fairness, least-load, retry, or
+This is a choice at the start of a Session, not a reservation, retry, or
 failover promise. There is no pool-shaped daemon target: after resolution, session
 creation uses the ordinary exact Machine path. These endpoints are guarded by the
 `machines.pools` server feature and are current 0.3 development source rather than

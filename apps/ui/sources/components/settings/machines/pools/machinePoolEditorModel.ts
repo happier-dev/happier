@@ -1,4 +1,19 @@
-import type { MachinePoolMemberInputV1 } from '@happier-dev/protocol/machines/pools/v1';
+import { isMachinePoolPresetMemberV1, type MachinePoolMemberInputV1, type MachinePoolMemberV1 } from '@happier-dev/protocol/machines/pools/v1';
+
+/** The Machine or preset a member stands for; one Pool never holds the same one twice. */
+export function machinePoolMemberId(member: MachinePoolMemberInputV1 | MachinePoolMemberV1): string {
+    return isMachinePoolPresetMemberV1(member) ? member.presetId : member.machineId;
+}
+
+/** What Save sends for a saved member: its settings, without the states the server reports. */
+export function machinePoolMemberInput(member: MachinePoolMemberV1): MachinePoolMemberInputV1 {
+    if (isMachinePoolPresetMemberV1(member)) {
+        const { machines: _machines, ...input } = member;
+        return input;
+    }
+    const { state: _state, ...input } = member;
+    return input;
+}
 
 export type MachinePoolHomeStatus = 'idle' | 'loading' | 'signedOut' | 'error';
 
