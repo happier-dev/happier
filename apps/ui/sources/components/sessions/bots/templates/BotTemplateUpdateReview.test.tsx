@@ -119,6 +119,12 @@ describe('template update review', () => {
         const unchanged = await renderScreen(<BotTemplateUpdateForm review={unchangedReview} ready update={update} />);
         expect(unchanged.getTextContent()).not.toContain('botTemplates.firstTask');
         await unchanged.unmount();
+        // A Preset only its owner changed (a second copy gets its own name) has nothing to take.
+        const renamed = await renderScreen(<BotTemplateUpdateForm review={{ ...unchangedReview, startsAs: { ...unchangedReview.startsAs,
+            preset: { ...unchangedReview.startsAs.preset, name: 'Garden (2)', fields: [{ field: 'name', choice: 'mine' }] } } }} ready update={update} />);
+        expect(renamed.findByTestId('bot-template-update:preset:theirs')).toBeNull();
+        expect(renamed.getTextContent()).not.toContain('Garden (2)');
+        await renamed.unmount();
         const removed = await renderScreen(<BotTemplateUpdateForm
             review={{ ...fixture, acceptedSuggestions }} ready update={update} />);
         expect(removed.getTextContent()).toContain('Sort the harvest');

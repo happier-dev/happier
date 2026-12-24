@@ -222,7 +222,7 @@ export function BotTemplateUpdateForm({ review, update, ready, setup, isCurrent 
                     <SectionContentRow><EditedPreview source={preview} edited={edited} control={editor} disabled={busy} /></SectionContentRow>
                 </Disclosure>
             </ItemGroup>
-            {preset.fields.length > 0 ? <ItemGroup title={preset.name}>
+            {preset.fields.some(field => field.choice === 'offered') ? <ItemGroup title={preset.name}>
                 <StartFieldChanges fields={preset.fields} />
                 <SegmentedChoiceItem title={t('common.update')} value={takePreset ? 'theirs' : 'mine'}
                     options={textOptions(false)} disabled={busy} testIDPrefix="bot-template-update:preset"
