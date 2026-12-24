@@ -183,7 +183,8 @@ describe("Home-written seals after Account recovery key rotation", () => {
         await expect(resolveVerifiedResourceRecipientV1(input)).resolves.toEqual(currentRecipient.recipient);
         await expect(resolveVerifiedResourceRecipientV1({ ...input, recipientEd25519Pk: admitted.get(owner.accountId)!.recipientEd25519Pk }))
             .resolves.toBeNull();
-        const fanout = { recipients: [census], purpose: "artifact" as const, homeId, dataKey, randomBytes: tweetnacl.randomBytes, admits: () => true };
+        const fanout = { recipients: [census], purpose: "artifact" as const, homeId, dataKey, randomBytes: tweetnacl.randomBytes, admits: () => true,
+            actor: { accountId: owner.accountId } };
         const [envelope] = await sealResourceRecipientKeyEnvelopesV1(fanout);
         if (!envelope) throw new Error("Expected the shared sealer to fill the missing receipt");
         await expect(sealResourceRecipientKeyEnvelopesV1({ ...fanout, recipients: [{ ...census, recipientEd25519Pk: undefined }] }))

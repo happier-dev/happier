@@ -84,6 +84,7 @@ export async function buildAccountEncryptionTodosDirective(input: Readonly<{
                     dataKey: targetDataKey, randomBytes: getRandomBytes }));
                 recipientKeyEnvelopes.push(...await sealResourceRecipientKeyEnvelopesV1({ purpose: 'task', dataKey: targetDataKey,
                     recipients, randomBytes: getRandomBytes, replaceExisting: true, admits: HOME_READABLE_ITEM_RECIPIENTS_V1,
+                    actor: { accountId: input.scope.scope.accountId },
                     homeId: resolvePortableServerIdentityForRoutingId(input.scope.scope.serverId) ?? undefined }));
                 input.reportSharedRecipients?.(recipients);
             }

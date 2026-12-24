@@ -577,7 +577,7 @@ describe("account encryption migration .7 SQLite matrix", () => {
                 const readers = source.recipients.recipients.filter(row => row.recipientAccountId !== owner.id);
                 const recipientKeyEnvelopes = toMode === 'e2ee' ? await sealResourceRecipientKeyEnvelopesV1({
                     purpose: 'discussion', homeId: owner.enrollment.binding.homeId, dataKey: contentKey,
-                    recipients: readers, randomBytes: owner.randomBytes, replaceExisting: true, admits: () => true,
+                    recipients: readers, randomBytes: owner.randomBytes, replaceExisting: true, actor: { accountId: owner.id }, admits: () => true,
                 }) : [];
                 if (toMode === 'e2ee') {
                     expect(recipientKeyEnvelopes.map(envelope => envelope.recipientAccountId)).toEqual([recipient.id]);
@@ -703,7 +703,7 @@ describe("account encryption migration .7 SQLite matrix", () => {
                     const envelopes = await sealResourceRecipientKeyEnvelopesV1({
                         purpose: 'discussion', homeId: owner.enrollment.binding.homeId, dataKey: contentKey,
                         recipients: refreshed.value.recipients.filter(reader => reader.recipientAccountId === pending.id),
-                        randomBytes: owner.randomBytes, admits: () => true,
+                        randomBytes: owner.randomBytes, actor: { accountId: owner.id }, admits: () => true,
                     });
                     expect(await commitDiscussionRecipientKeyEnvelopes({ ...actor, request: {
                         expectedDataEncryptionKey: refreshed.value.dataEncryptionKey, recipientKeyEnvelopes: envelopes,

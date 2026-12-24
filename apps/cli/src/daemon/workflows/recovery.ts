@@ -1080,7 +1080,7 @@ export function createWorkflowRunRecoveryReader(params: Readonly<{
     if (resolved.kind !== 'available' || census.ownerAccountId !== params.accountId) return;
     const encryption = resolved.encryption;
     let cachedCensus: WorkflowRunRecipientCensusResponseV1 | undefined = census;
-    await runWorkflowRecipientKeyPreparationV1({ runId: run.id, runCrypto: encryption.runCrypto,
+    await runWorkflowRecipientKeyPreparationV1({ runId: run.id, runCrypto: encryption.runCrypto, readActor: () => ({ accountId: params.accountId }),
       openedDataEncryptionKey: census.callerDataEncryptionKey, homeId: params.serverIdentityId, randomBytes: getRandomBytes,
       readCensus: async () => {
         if (cachedCensus) {

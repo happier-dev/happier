@@ -114,6 +114,22 @@ export async function requireOwnAccountSealRecipientV1(input: Readonly<{
   return { kind: 'other', recipient: projectVerifiedOtherResourceRecipientV1(verified.binding) };
 }
 
+/** The Account that seals. Its own copy needs the key this device derives; without a reader its own copy is refused. */
+export type OwnAccountSealActorV1 = Readonly<{
+  accountId: string;
+  readXWingPublicKey?: () => Promise<Uint8Array | null | undefined>;
+}>;
+
+/** One recipient's verified key: the actor's own from local custody, anybody else's from their signed proof. */
+export async function resolveResourceSealRecipientV1(input: Readonly<Partial<ResourceCurrentAccountRecipientV1>
+  & { homeId: string; accountId: string; actor: OwnAccountSealActorV1 | null }>): Promise<VerifiedOtherResourceRecipientV1 | null> {
+  const { actor, ...row } = input;
+  if (actor?.accountId !== row.accountId) return resolveVerifiedResourceRecipientV1(row);
+  const xWingPublicKey = await actor.readXWingPublicKey?.();
+  return (await requireOwnAccountSealRecipientV1({ signedXWingRecipient: row.signedXWingRecipient, homeId: row.homeId,
+    own: xWingPublicKey ? { accountId: row.accountId, xWingPublicKey } : null })).recipient;
+}
+
 /** Only explicitly admitted recipients can produce a protected resource tuple. */
 export function prepareVerifiedOtherResourceRecipientEnvelopeV1(params: Readonly<{
   recipient: VerifiedOtherResourceRecipientV1;
@@ -299,10 +315,11 @@ export function prepareResourceRecipientKeyEnvelopesV1(params: Readonly<{
 
 /**
  * Seal the missing or replacement key channel for the recipients that `admits` allows. The census only says who is owed
- * a key; anybody the owner didn't choose is left out and keeps waiting.
+ * a key; anybody the owner didn't choose is left out and keeps waiting. The actor's own copy only goes to its own key.
  */
 export async function sealResourceRecipientKeyEnvelopesV1(params: Readonly<{
   dataKey: Uint8Array;
+  actor: OwnAccountSealActorV1;
   admits: ItemRecipientAdmissionV1;
   recipients: readonly ResourceRecipientCensusRowV1[];
   purpose: ResourceDataKeyPurpose;
@@ -319,7 +336,7 @@ export async function sealResourceRecipientKeyEnvelopesV1(params: Readonly<{
     if (!row.signedXWingRecipient || !row.recipientEd25519Pk || !params.homeId) {
       throw new AccountRecipientKeyUnavailableError('encryption_setup_required');
     }
-    const recipient = await resolveVerifiedResourceRecipientV1({ ...row, homeId: params.homeId, accountId: row.recipientAccountId });
+    const recipient = await resolveResourceSealRecipientV1({ ...row, homeId: params.homeId, accountId: row.recipientAccountId, actor: params.actor });
     if (!recipient || recipient.bindingFingerprint !== row.contentPublicKeyFingerprint) {
       throw new AccountRecipientKeyUnavailableError('encryption_inconsistent');
     }
@@ -380,9 +397,9 @@ export async function runResourceRecipientKeyPreparationV1<Census extends Omit<R
   commit: (input: ResourceRecipientKeyEnvelopeCommitInputV1, census: Census) => Promise<ResourceRecipientKeyEnvelopeCommitResponseV1>;
   signal?: AbortSignal;
 } & (
-  | { admits: ItemRecipientAdmissionV1; prepare?: undefined }
+  | { actor: OwnAccountSealActorV1; admits: ItemRecipientAdmissionV1; prepare?: undefined }
   /** A resource with its own sealer decides there who is admitted. */
-  | { admits?: undefined; prepare: (input: Readonly<{ dataKey: Uint8Array; recipients: readonly ResourceRecipientCensusRowV1[] }>, census: Census) =>
+  | { actor?: undefined; admits?: undefined; prepare: (input: Readonly<{ dataKey: Uint8Array; recipients: readonly ResourceRecipientCensusRowV1[] }>, census: Census) =>
     ResourceRecipientKeyEnvelopeInputV1[] | Promise<ResourceRecipientKeyEnvelopeInputV1[]> }
 )>): Promise<ResourceRecipientKeyEnvelopeCommitResponseV1> {
   params.signal?.throwIfAborted();
@@ -402,7 +419,7 @@ export async function runResourceRecipientKeyPreparationV1<Census extends Omit<R
   }
   const input = { dataKey: params.dataKey, recipients: census.recipients.filter(recipient => recipient.recipientAccountId !== census.ownerAccountId) };
   const recipientKeyEnvelopes = params.prepare ? await params.prepare(input, census)
-    : await sealResourceRecipientKeyEnvelopesV1({ ...input, admits: params.admits, purpose: params.purpose, randomBytes: params.randomBytes, homeId: params.homeId });
+    : await sealResourceRecipientKeyEnvelopesV1({ ...input, actor: params.actor, admits: params.admits, purpose: params.purpose, randomBytes: params.randomBytes, homeId: params.homeId });
   if (!recipientKeyEnvelopes.length) return empty;
   params.signal?.throwIfAborted();
   return params.commit({ expectedDataEncryptionKey: census.dataEncryptionKey, recipientKeyEnvelopes }, census);

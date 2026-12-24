@@ -151,6 +151,7 @@ export async function buildAccountEncryptionDiscussionsDirective(input: Readonly
         const recipientKeyEnvelopes = targetKey.mode === 'e2ee' && recipients ? await sealResourceRecipientKeyEnvelopesV1({
             purpose: 'discussion', homeId: resolvePortableServerIdentityForRoutingId(input.scope.scope.serverId) ?? undefined,
             dataKey: targetKey.dataKey, recipients: sharedRecipients, randomBytes: getRandomBytes, replaceExisting: true, admits: UNRECORDED_ITEM_RECIPIENTS_V1,
+            actor: { accountId: input.scope.scope.accountId },
         }) : [];
         if (targetKey.mode === 'e2ee') input.reportSharedRecipients?.(sharedRecipients);
         items.push({ discussionId: row.discussionId, expectedDataEncryptionKey: row.dataEncryptionKey,

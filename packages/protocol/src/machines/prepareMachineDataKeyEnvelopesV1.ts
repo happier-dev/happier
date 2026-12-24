@@ -2,6 +2,7 @@ import type { MachineAccessRecipientCensusResponseV1, MachineKeyPreparationResul
 import { isMachinePublishedContentSafeV1 } from './machinePublishedContentV1.js';
 import { isMachineReplaced } from './identity/canonicalMachineId.js';
 import { ENCRYPTED_DATA_KEY_V1_BYTES } from '../crypto/encryptedDataKeyEnvelopeFormatV1.js';
+import { deriveAccountXWingDraft11PublicKey } from '../crypto/xWingDraft11.js';
 import { runSessionDataKeyPreparationPass } from '../sessions/encryption/sessionDataKeyPreparationPass.js';
 import { AccountRecipientKeyUnavailableError, sealResourceRecipientKeyEnvelopesV1 } from '../teams/resourceRecipientKeyPreparationV1.js';
 import { MachinePublishedRowV1Schema } from './machineContentKeyTransitionV1.js';
@@ -154,6 +155,7 @@ async function prepareForRecord(params: Parameters<typeof prepareMachineDataKeyE
         try {
           const [entry] = await sealResourceRecipientKeyEnvelopesV1({
             purpose: 'machine', dataKey: key, recipients: [item], admits: () => admits(item), homeId: params.homeId, randomBytes: params.randomBytes,
+            actor: { accountId: shareOwner.accountId, readXWingPublicKey: () => deriveAccountXWingDraft11PublicKey(shareOwner.contentRoot) },
           });
           if (entry) entries.push(entry);
           else failedItemKeys.push(item.recipientAccountId);

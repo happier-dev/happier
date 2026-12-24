@@ -263,6 +263,9 @@ async function resourceKey(options: AdapterOptions, row: Pick<DiscussionSummaryV
         return null;
     }
 }
+/** This device's Account and its own key, for the copy it seals to itself. */
+const discussionSealActor = (options: AdapterOptions) => ({ accountId: options.scope.accountId,
+    readXWingPublicKey: async () => await (await options.resolveEncryption?.() ?? options.encryption)?.readOwnAccountXWingPublicKey?.() });
 async function prepareDiscussionRecipients(options: AdapterOptions, row: DiscussionSummaryV1, signal?: AbortSignal,
     openedKey?: ResourceDataKey | null) {
     if (row.encryptionMode === 'plain') return;
@@ -270,6 +273,7 @@ async function prepareDiscussionRecipients(options: AdapterOptions, row: Discuss
     const path = (template: string) => template.replace(':discussionId', encodeURIComponent(row.id));
     await runResourceRecipientKeyPreparationV1({ purpose: 'discussion', dataKey: key?.dataKey ?? null, openedDataEncryptionKey: key?.dataEncryptionKey ?? null,
         randomBytes: getRandomBytes, signal, homeId: options.serverIdentityId, admits: UNRECORDED_ITEM_RECIPIENTS_V1,
+        actor: discussionSealActor(options),
         readCensus: async () => DiscussionAccessRecipientCensusResponseV1Schema.parse(await readTransportJson(options,
             path(DISCUSSION_HTTP_PATHS_V1.recipientCensus), 'GET', undefined, signal)),
         validateIdentity: census => { if (census.discussionId !== row.id) throw refusal('discussion_not_found'); },
@@ -516,7 +520,7 @@ export function createDiscussionActionAdapter(options: AdapterOptions): Discussi
                     sourceRecipientKeyEnvelopes = await sealResourceRecipientKeyEnvelopesV1({
                         purpose: 'discussion', dataKey: key.dataKey, homeId: options.serverIdentityId, randomBytes: getRandomBytes,
                         recipients: census.recipients.filter(row => row.recipientAccountId !== options.scope.accountId),
-                        replaceExisting: true, admits: UNRECORDED_ITEM_RECIPIENTS_V1,
+                        replaceExisting: true, admits: UNRECORDED_ITEM_RECIPIENTS_V1, actor: discussionSealActor(options),
                     });
                     assertCurrent();
                 }

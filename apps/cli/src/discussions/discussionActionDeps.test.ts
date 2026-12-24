@@ -95,8 +95,8 @@ import { resetServerFeaturesClientForTests } from '@/features/serverFeaturesClie
 import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from '@happier-dev/protocol/tasks/entryRefV1';
 import { createTodoItemV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
 
-const credentials = { token: 'token-1', encryption: { type: 'legacy' as const, secret: new Uint8Array(32).fill(7) } };
-const keyless = { token: 'token-1', encryption: null };
+const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: 'account-1' })).toString('base64url')}.signature`, encryption: { type: 'legacy' as const, secret: new Uint8Array(32).fill(7) } };
+const keyless = { token: credentials.token, encryption: null };
 const context = { serverId: 'server-1', surface: 'cli' as const, authority: 'present_user' as const };
 const plain = { mode: 'plain' as const, ctx: null };
 const features = { status: 'ready' as const, features: FeaturesResponseSchema.parse({

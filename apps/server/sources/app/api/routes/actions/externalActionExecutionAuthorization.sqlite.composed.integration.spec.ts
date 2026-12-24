@@ -4278,7 +4278,7 @@ describe("external Action execution authorization", () => {
             }
             const { machineOwnerEnvelopeFingerprint, callerDataEncryptionKey } = census;
             const recipientKeyEnvelopes = await sealResourceRecipientKeyEnvelopesV1({
-                purpose: 'machine', dataKey: machineKey.encryptionKey, homeId, randomBytes, admits: () => true,
+                purpose: 'machine', dataKey: machineKey.encryptionKey, homeId, randomBytes, actor: { accountId: custodian.accountId }, admits: () => true,
                 recipients: census.recipients.filter(recipient => recipient.recipientAccountId === requester.id),
             });
             expect(await inTx(tx => commitMachineRecipientKeyEnvelopesInTx(tx, {
@@ -4525,7 +4525,7 @@ describe("external Action execution authorization", () => {
                 }
                 const { machineOwnerEnvelopeFingerprint, callerDataEncryptionKey } = census;
                 const recipientKeyEnvelopes = await sealResourceRecipientKeyEnvelopesV1({ purpose: 'machine',
-                    dataKey: machineKey.encryptionKey, homeId, randomBytes, admits: () => true,
+                    dataKey: machineKey.encryptionKey, homeId, randomBytes, actor: { accountId: fixture.account.id }, admits: () => true,
                     recipients: census.recipients.filter(recipient => recipient.recipientAccountId === requester.accountId) });
                 expect(await inTx(tx => commitMachineRecipientKeyEnvelopesInTx(tx, { actorAccountId: fixture.account.id, machineId,
                     expectedMachineOwnerEnvelopeFingerprint: machineOwnerEnvelopeFingerprint,

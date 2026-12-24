@@ -3176,6 +3176,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
     // reclaim begins a new claim and reads a fresh census automatically.
     const prepareRecipients = async (signal?: AbortSignal, census?: WorkflowRunRecipientCensusResponseV1) => await runWorkflowRecipientKeyPreparationV1({
       runId: claim.runId, runCrypto: encryption.runCrypto, openedDataEncryptionKey: initial.keyCensus.callerDataEncryptionKey,
+      readActor: () => ({ accountId: params.accountId }),
       homeId: params.execution.serverIdentityId, randomBytes: getRandomBytes,
       readCensus: async () => census ?? WorkflowRunRecipientCensusResponseV1Schema.parse(await storage.execute({ operation: 'run-key.census', runId: claim.runId }, signal ? { signal } : {})),
       commit: async input => WorkflowRunRecipientKeyEnvelopeCommitResponseV1Schema.parse(await storage.execute({ operation: 'run-key.commit', ...input }, signal ? { signal } : {})),

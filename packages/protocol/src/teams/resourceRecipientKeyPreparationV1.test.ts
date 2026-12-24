@@ -71,7 +71,7 @@ describe('shared resource key-holder preparation', () => {
       encryptedDataKey: ownerEnvelope, recipientContentPublicKeyFingerprint: peer.contentPublicKeyFingerprint }));
     const run = async (recipients: typeof census.recipients) => {
       const committed: string[] = [];
-      await runResourceRecipientKeyPreparationV1({ purpose: 'discussion', dataKey, openedDataEncryptionKey: ownerEnvelope, homeId, randomBytes, admits: () => true,
+      await runResourceRecipientKeyPreparationV1({ purpose: 'discussion', dataKey, openedDataEncryptionKey: ownerEnvelope, homeId, randomBytes, actor: { accountId: 'owner' }, admits: () => true,
         readCensus: async () => ({ ...census, recipients }), validateIdentity: () => {},
         commit: async input => {
           committed.push(...input.recipientKeyEnvelopes.map(row => row.recipientAccountId));
@@ -90,7 +90,7 @@ describe('shared resource key-holder preparation', () => {
     const listed = { ...peer, recipientAccountId: 'listed' };
     const committed: string[] = [];
     const run = (admits: (accountId: string) => boolean) => runResourceRecipientKeyPreparationV1({ purpose: 'discussion', dataKey,
-      openedDataEncryptionKey: ownerEnvelope, homeId, randomBytes, admits, readCensus: async () => ({ ...census, recipients: [listed, peer] }), validateIdentity: () => {},
+      openedDataEncryptionKey: ownerEnvelope, homeId, randomBytes, actor: { accountId: 'owner' }, admits, readCensus: async () => ({ ...census, recipients: [listed, peer] }), validateIdentity: () => {},
       commit: async input => {
         committed.push(...input.recipientKeyEnvelopes.map(row => row.recipientAccountId));
         return { appliedRecipientAccountIds: committed, skippedRecipientAccountIds: [] };
@@ -101,13 +101,31 @@ describe('shared resource key-holder preparation', () => {
     expect(committed).toEqual(['peer']);
   });
 
+  it("seals the caller's own copy only to the key this device holds", async () => {
+    const { dataKey, ownerEnvelope, census, peerRecipient } = await fixture();
+    const other = await enrolled('peer');
+    const committed: string[] = [];
+    const run = (peer: (typeof census.recipients)[number]) => runResourceRecipientKeyPreparationV1({ purpose: 'discussion', dataKey,
+      openedDataEncryptionKey: ownerEnvelope, homeId, randomBytes, admits: () => true,
+      actor: { accountId: 'peer', readXWingPublicKey: async () => peerRecipient.publicKey },
+      readCensus: async () => ({ ...census, recipients: [peer] }), validateIdentity: () => {},
+      commit: async input => {
+        committed.push(...input.recipientKeyEnvelopes.map(row => row.recipientAccountId));
+        return { appliedRecipientAccountIds: committed, skippedRecipientAccountIds: [] };
+      } });
+    await expect(run(other.row)).rejects.toMatchObject({ code: 'recipient_key_unavailable', reason: 'encryption_inconsistent' });
+    expect(committed).toEqual([]);
+    await run(census.recipients.find(row => row.recipientAccountId === 'peer')!);
+    expect(committed).toEqual(['peer']);
+  });
+
   it('never seals to a recipient key whose binding does not verify', async () => {
     const { dataKey, ownerEnvelope, census } = await fixture();
     const peer = census.recipients.find(recipient => recipient.recipientAccountId === 'peer')!;
     const proof = peer.signedXWingRecipient!;
     const forged = { ...peer, signedXWingRecipient: { ...proof,
       possessionSignature: encodeBase64(new Uint8Array(decodeBase64(proof.possessionSignature, 'base64url').length), 'base64url') } };
-    await expect(runResourceRecipientKeyPreparationV1({ purpose: 'discussion', dataKey, openedDataEncryptionKey: ownerEnvelope, homeId, randomBytes, admits: () => true,
+    await expect(runResourceRecipientKeyPreparationV1({ purpose: 'discussion', dataKey, openedDataEncryptionKey: ownerEnvelope, homeId, randomBytes, actor: { accountId: 'owner' }, admits: () => true,
       readCensus: async () => ({ ...census, recipients: [forged] }), validateIdentity: () => {},
       commit: async () => { throw new Error('A forged binding must not commit'); },
     })).rejects.toMatchObject({ code: 'recipient_key_unavailable', reason: 'encryption_inconsistent' });
@@ -133,7 +151,7 @@ describe('shared resource key-holder preparation', () => {
   it('seals the exact Discussion key for verified grantees and commits the captured owner-key fence', async () => {
     const { dataKey, peerRecipient, ownerEnvelope, census } = await fixture();
     const kem = await loadXWingDraft11();
-    const result = await runResourceRecipientKeyPreparationV1({ purpose: 'discussion', dataKey, openedDataEncryptionKey: ownerEnvelope, homeId, randomBytes, admits: () => true,
+    const result = await runResourceRecipientKeyPreparationV1({ purpose: 'discussion', dataKey, openedDataEncryptionKey: ownerEnvelope, homeId, randomBytes, actor: { accountId: 'owner' }, admits: () => true,
       readCensus: async () => census,
       validateIdentity: current => { expect(current.discussionId).toBe('discussion'); },
       commit: async input => {
@@ -151,7 +169,7 @@ describe('shared resource key-holder preparation', () => {
   it('refuses stale caller custody and cancellation before any commit', async () => {
     const { dataKey, ownerEnvelope, census } = await fixture();
     let committed = false;
-    const params = { purpose: 'discussion' as const, dataKey, openedDataEncryptionKey: ownerEnvelope, homeId, randomBytes, admits: () => true,
+    const params = { purpose: 'discussion' as const, dataKey, openedDataEncryptionKey: ownerEnvelope, homeId, randomBytes, actor: { accountId: 'owner' }, admits: () => true,
       readCensus: async () => census, validateIdentity: () => {},
       commit: async () => { committed = true; return { appliedRecipientAccountIds: [], skippedRecipientAccountIds: [] }; } };
     await expect(runResourceRecipientKeyPreparationV1({ ...params, openedDataEncryptionKey: 'previous-envelope' }))

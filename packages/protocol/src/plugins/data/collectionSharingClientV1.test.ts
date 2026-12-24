@@ -64,9 +64,12 @@ async function enrolledRecipient(homeId: string, accountId: string, recoverySecr
 }
 
 describe('Collection sharing client through authenticated transport', () => {
-  it('refuses to promote an encrypted Collection row without a current owner recipient after writer activation', async () => {
-    const owner = recipient('owner');
-    const peer = recipient('peer');
+  it.each(['no current key', 'a key this device does not hold'] as const)('refuses to promote an encrypted Collection row when the Home names %s for the owner', async named => {
+    const homeId = 'srv_12345678901234567890123456789012';
+    const ownerSecret = randomBytes(32);
+    const owner = named === 'no current key' ? recipient('owner') : await enrolledRecipient(homeId, 'owner', randomBytes(32));
+    const peer = named === 'no current key' ? recipient('peer') : await enrolledRecipient(homeId, 'peer', randomBytes(32));
+    const own = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(deriveAccountContentRootV2(ownerSecret)));
     const material = { type: 'legacy' as const, secret: randomBytes(32) };
     const value = { id: 'document', title: 'Visible title', note: 'Private note' };
     const encoded = encodePluginCollectionLogicalValueV1({
@@ -79,7 +82,8 @@ describe('Collection sharing client through authenticated transport', () => {
     const client = createPluginCollectionSharingClientV1<Document>({
       accountId: 'owner', contract, isValidLogicalValue: valid,
       parseStoredLogicalValue: input => valid(input) ? input : null,
-      requireCurrent: () => {}, crypto: { accountMaterial: material, readWritePolicy: async () => historicalWritePolicy, randomBytes, openKey: async () => null },
+      readHomeId: () => homeId, requireCurrent: () => {}, crypto: { accountMaterial: material, readWritePolicy: async () => historicalWritePolicy, randomBytes,
+        openKey: async () => null, readOwnXWingPublicKey: async () => own.publicKey },
       request: async (path, body) => {
         if (path.endsWith('/census')) return { status: 200, body: {
           ...address, dataEncryptionKey: null, callerDataEncryptionKey: null, recipients: [owner.row, peer.row],
@@ -173,6 +177,7 @@ describe('Collection sharing client through authenticated transport', () => {
             ? { predecessorContentRoots: [Uint8Array.from(predecessor)], legacyContentKey: randomBytes(32) }
             : null;
         },
+        readOwnXWingPublicKey: async () => recipients.find(({ row }) => row.recipientAccountId === accountId)?.key.publicKey,
         openKey: async (envelope: string) => {
           const recipient = recipients.find(({ row }) => row.recipientAccountId === accountId);
           const key = recipient ? openEncryptedDataKeyEnvelopeV1({ envelope: decodeBase64(envelope),

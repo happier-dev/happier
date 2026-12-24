@@ -22,9 +22,9 @@ import { decodeBase64, encodeBase64 } from '../../crypto/base64.js';
 import { sealEncryptedDataKeyEnvelopeV1 } from '../../crypto/encryptedDataKeyEnvelopeV1.js';
 import {
   AccountRecipientKeyUnavailableError,
-  requireOwnAccountSealRecipientV1,
-  resolveVerifiedResourceRecipientV1,
+  resolveResourceSealRecipientV1,
   sealAccountRecipientDataKey,
+  type OwnAccountSealActorV1,
 } from '../../teams/resourceRecipientKeyPreparationV1.js';
 import type { ItemRecipientAdmissionV1 } from '../../teams/itemShareRecordV1.js';
 import { computeContentPublicKeyFingerprint } from '../../machines/identity/contentPublicKeyFingerprint.js';
@@ -120,9 +120,7 @@ export function prepareSavedSecretResourceRecipientEnvelopesV1(params: Readonly<
 }
 
 /** Client custody identifies the actor even when it cannot supply a current key. */
-export type AccountResourceSealActorV1 = Readonly<{
-  accountId: string;
-  readXWingPublicKey?: () => Promise<Uint8Array | null | undefined>;
+export type AccountResourceSealActorV1 = OwnAccountSealActorV1 & Readonly<{
   sealOwnDataKey?: (dataKey: Uint8Array) => Promise<string | undefined>;
 }>;
 
@@ -153,13 +151,7 @@ export async function sealSavedSecretResourceRecipientEnvelopesV1(params: Readon
       throw new AccountRecipientKeyUnavailableError(!row.signedXWingRecipient && row.readiness.status === 'unavailable'
         ? row.readiness.reason : 'encryption_setup_required');
     }
-    const xWingPublicKey = isOwnAccount ? await params.actor?.readXWingPublicKey?.() : null;
-    const recipient = isOwnAccount
-      ? (await requireOwnAccountSealRecipientV1({
-        signedXWingRecipient: row.signedXWingRecipient, homeId: params.homeId,
-        own: xWingPublicKey ? { accountId, xWingPublicKey } : null,
-      })).recipient
-      : await resolveVerifiedResourceRecipientV1({ ...row, homeId: params.homeId, accountId });
+    const recipient = await resolveResourceSealRecipientV1({ ...row, homeId: params.homeId, accountId, actor: params.actor });
     if (!recipient) throw new AccountRecipientKeyUnavailableError('encryption_inconsistent');
     const ownEnvelope = isOwnAccount && params.freshKey && params.purpose === 'machine-preset'
       ? await params.actor?.sealOwnDataKey?.(params.resourceDataKey) : undefined;

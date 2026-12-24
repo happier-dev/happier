@@ -399,8 +399,11 @@ async function prepareArtifactProvenanceWrite(params: Readonly<{
             throw Object.assign(new Error('Artifact data key changed'), { code: 'artifact_data_key_changed' });
         const recipients = census.recipients.filter(recipient => recipient.recipientAccountId === census.ownerAccountId);
         const homeId = resolvePortableServerIdentityForRoutingId(params.serverId ?? getActiveServerSnapshot().serverId) ?? undefined;
+        const accountId = readTokenAccountId(params.credentials);
+        if (!accountId) throw new AccountRecipientKeyUnavailableError('encryption_inconsistent');
         const protectedOwner = (await sealResourceRecipientKeyEnvelopesV1({ dataKey, recipients, admits: accountId => accountId === census.ownerAccountId, purpose: 'artifact-provenance',
-                randomBytes: getRandomBytes, replaceExisting: true, homeId }))[0];
+                randomBytes: getRandomBytes, replaceExisting: true, homeId,
+                actor: { accountId, readXWingPublicKey: async () => await params.encryption?.readOwnAccountXWingPublicKey() } }))[0];
         const prepared = protectedOwner?.encryptedDataKey;
         if (!prepared)
             throw Object.assign(new Error('Artifact owner key is unavailable'), { code: 'artifact_content_unavailable' });

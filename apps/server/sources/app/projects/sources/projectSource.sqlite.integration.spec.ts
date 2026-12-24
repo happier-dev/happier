@@ -1068,7 +1068,7 @@ describe('Source catalog real SQLite owner', () => {
             .toMatchObject({ ok: true, value: { recipients: expect.arrayContaining([expect.objectContaining({ recipientAccountId: laterId })]) } });
         if (!reader?.contentPublicKeyFingerprint) throw new Error('Missing recipient binding');
         const recipientKeyEnvelopes = await sealResourceRecipientKeyEnvelopesV1({
-            recipients: [reader], admits: () => true, dataKey, purpose: 'artifact', homeId: await getOrCreateServerIdentityId(),
+            recipients: [reader], actor: { accountId: publisher.id }, admits: () => true, dataKey, purpose: 'artifact', homeId: await getOrCreateServerIdentityId(),
             randomBytes: tweetnacl.randomBytes,
         });
         expect(recipientKeyEnvelopes).toMatchObject([{
@@ -1131,7 +1131,7 @@ describe('Source catalog real SQLite owner', () => {
         if (!census.ok) throw new Error(census.error);
         const reader = census.value.recipients.find(recipient => recipient.recipientAccountId === requester)!;
         const recipientKeyEnvelopes = await sealResourceRecipientKeyEnvelopesV1({
-            recipients: [reader], admits: () => true, dataKey, purpose: 'artifact', homeId: await getOrCreateServerIdentityId(),
+            recipients: [reader], actor: { accountId: granter.id }, admits: () => true, dataKey, purpose: 'artifact', homeId: await getOrCreateServerIdentityId(),
             randomBytes: tweetnacl.randomBytes,
         });
         expect(await inTx(tx => commitArtifactRecipientKeyEnvelopesInTx(tx, { ...preparation,

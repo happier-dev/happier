@@ -1299,7 +1299,7 @@ describe('signed Account Discussion HTTP admission', () => {
             const census = await f.app.inject({ method: 'GET', url: censusPath, headers: headers('GET', censusPath) });
             expect(census.statusCode, census.body).toBe(200);
             const { recipients } = DiscussionAccessRecipientCensusResponseV1Schema.parse(census.json());
-            const recipientKeyEnvelopes = await sealResourceRecipientKeyEnvelopesV1({ dataKey,
+            const recipientKeyEnvelopes = await sealResourceRecipientKeyEnvelopesV1({ dataKey, actor: { accountId: owner.accountId },
                 recipients: recipients.filter(row => row.recipientAccountId === recipient.accountId),
                 purpose: 'discussion', homeId: serverId, randomBytes: tweetnacl.randomBytes, admits: () => true });
             expect(recipientKeyEnvelopes.map(row => row.recipientAccountId)).toEqual([recipient.accountId]);

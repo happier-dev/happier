@@ -442,9 +442,12 @@ export function createDiscussionActionDeps(options: Readonly<{
     }
     async function prepareRecipients(discussion: DiscussionSummaryV1, key: ResourceDataKey | null) {
       if (discussion.encryptionMode === 'plain') return;
+      const accountId = signedBinding?.accountId ?? readAccountIdFromToken(options.credentials.token);
+      if (!accountId) throw new DiscussionRequestError('not_authenticated');
       const path = (template: string) => template.replace(':discussionId', encodeURIComponent(discussion.id));
       await runResourceRecipientKeyPreparationV1({
         purpose: 'discussion', admits: UNRECORDED_ITEM_RECIPIENTS_V1,
+        actor: { accountId, readXWingPublicKey: () => readOwnAccountXWingPublicKey(options.credentials) },
         homeId: options.serverIdentityId ?? await resolveServerProfileHomeIdentityId(serverId) ?? undefined,
         dataKey: key?.dataKey ?? null, openedDataEncryptionKey: key?.dataEncryptionKey ?? null, randomBytes: getRandomBytes, signal,
         readCensus: async () => DiscussionAccessRecipientCensusResponseV1Schema.parse(await request({

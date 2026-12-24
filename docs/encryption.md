@@ -332,6 +332,9 @@ one for a key it chose. A writer that seals to its own Account therefore goes
 through `requireOwnAccountSealRecipientV1`: it seals only when the proof names the
 X-Wing key derived from the device's local content root, and refuses otherwise.
 The Home-supplied locator plays no part in that decision.
+`sealResourceRecipientKeyEnvelopesV1` and the Saved Secret seal step take the sealing
+Account as `actor` and apply this rule to its row themselves, also when an item is
+shared for the first time.
 
 A Machine acting for another person's Account holds none of that Account's private
 keys, neither the content root nor an older content key. So the requester's own

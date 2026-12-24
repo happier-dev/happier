@@ -58,6 +58,7 @@ import type { MachineSetupApplyInputV1, MachineSetupUpdatesRolloutInputV1 } from
 import { BACKUP_RECEIVER_SETUP_CHILDREN_V1 } from '../../machines/managed/actionIdsV1.js';
 import { formatWorkflowDefinitionRefV1 } from '../../workflows/workflowDefinitionRefV1.js';
 import { AccountRecipientKeyUnavailableError } from '../../teams/resourceRecipientKeyPreparationV1.js';
+import { deriveAccountXWingDraft11PublicKey } from '../../crypto/xWingDraft11.js';
 import { resolveWorkflowDefinitionRefV1, type WorkflowResolvedRepositoryDefinitionV1 } from '../../workflows/workflowDefinitionResolverV1.js';
 import { WorkflowRunAdmissionPreparationResultV1Schema, WorkflowRunRecipientCensusResponseV1Schema, WorkflowRunRecipientKeyEnvelopeCommitResponseV1Schema, type WorkflowRunRecipientCensusResponseV1, type WorkflowRunExecutionAdmissionV1 } from '../../workflows/workflowRunKeyV1.js';
 import { prepareWorkflowRunDataKeyV1, resolveWorkflowRunDataKeyV1, runWorkflowRecipientKeyPreparationV1, withWorkflowRunOwnerKeyOpenerV1, type WorkflowRunAccountEncryptionV1, type WorkflowRunEncryptionV1, type WorkflowRunReadEncryptionV1 } from '../../workflows/workflowRunDataKeyV1.js';
@@ -1156,6 +1157,11 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     readSubjectServerId?: () => Promise<string | undefined>,
   ) =>
     await runWorkflowRecipientKeyPreparationV1({ runId, runCrypto: enc.runCrypto,
+      readActor: async () => ({ accountId: await deps.resolveAccountId(signal), readXWingPublicKey: async () => {
+        const current = await readEncryption(signal);
+        const contentRoot = 'material' in current ? current.material?.material.contentRoot : undefined;
+        return contentRoot ? await deriveAccountXWingDraft11PublicKey(contentRoot) : null;
+      } }),
       openedDataEncryptionKey: census.callerDataEncryptionKey, randomBytes: deps.randomBytes,
       homeId: await resolveCensusHome(census, signal, readSubjectServerId),
       // The authorized snapshot/page already carries this census. Re-reading it

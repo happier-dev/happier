@@ -58,7 +58,8 @@ function fixture(mode: 'plain' | 'e2ee', enrollment: 'current' | 'predecessor' =
     content: mode === 'plain' ? { t: 'plain', v: todo } : { t: 'encrypted', c: await seal(todo, accountKey) },
     access: 'owner', encryptionMode: mode, encryptedDataKey: null }); })();
   const options = (accountId: 'owner' | 'peer'): TaskResourceClientOptionsV1 => ({ accountId, readHomeId: () => homeId, requireCurrent: () => {},
-    crypto: { randomBytes, seal, open, openAccount: async ciphertext => ({ value: await open(ciphertext, accountKey) }), sealAccount: value => seal(value, accountKey),
+    crypto: { randomBytes, seal, open, readOwnXWingPublicKey: async () => (await accounts!)[accountId === 'owner' ? 0 : 1].recipient.publicKey,
+      openAccount: async ciphertext => ({ value: await open(ciphertext, accountKey) }), sealAccount: value => seal(value, accountKey),
       openKey: async envelope => openEncryptedDataKeyEnvelopeV1({ envelope: decodeBase64(envelope), purpose: 'task', kem: await loadXWingDraft11(),
         recipient: (await accounts!)[accountId === 'owner' ? 0 : 1].recipient }) },
     request: async request => {
@@ -164,6 +165,21 @@ describe('resource-aware task operations', () => {
     const { promotion } = await owner.preparePromotion(await owner.read({ ownerAccountId: 'owner', taskId: 'task' }));
     expect(promotion.ownerKeyEnvelope.recipientAccountId).toBe('owner');
     expect(promotion.recipientKeyEnvelopes).toEqual([]);
+  });
+
+  it('seals and sends nothing when the Home names a key for the owner that this device does not hold', async () => {
+    const state = fixture('e2ee'), options = state.options('owner'), other = await recipient('owner');
+    const client = createTaskResourceClientV1({ ...options, request: async request => {
+      const response = await options.request(request);
+      if (!request.path.endsWith('/recipients/census')) return response;
+      const census = TaskAccessRecipientCensusResponseV1Schema.parse(response.body);
+      return { ...response, body: { ...census, recipients: census.recipients.map(row => row.recipientAccountId === 'owner' ? other.row : row) } };
+    } });
+    const address = { ownerAccountId: 'owner', taskId: 'task' };
+    await expect(client.share(address, { kind: 'account', accountId: 'peer' }, 'view', chosen()))
+      .rejects.toMatchObject({ code: 'recipient_key_unavailable', outcome: 'refused' });
+    expect(state.writes).toEqual([]);
+    await expect(client.preparePromotion(await client.read(address))).rejects.toMatchObject({ code: 'recipient_key_unavailable' });
   });
 
   it('refuses Task promotion when the owner census only has a predecessor recipient', async () => {

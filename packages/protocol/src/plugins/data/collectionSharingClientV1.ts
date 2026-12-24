@@ -176,6 +176,7 @@ export function createPluginCollectionSharingClientV1<TValue extends PluginColle
     const homeId = await options.readHomeId?.();
     try {
       return await sealResourceRecipientKeyEnvelopesV1({ ...input, admits: UNRECORDED_ITEM_RECIPIENTS_V1, homeId: homeId ?? undefined,
+        actor: { accountId: options.accountId, readXWingPublicKey: options.crypto.readOwnXWingPublicKey },
         purpose: 'collection', randomBytes: options.crypto.randomBytes });
     } catch (cause) {
       if (cause instanceof AccountRecipientKeyUnavailableError) throw error(cause.code);

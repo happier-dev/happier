@@ -165,6 +165,7 @@ export function createTaskResourceClientV1(options: TaskResourceClientOptionsV1)
     const homeId = await options.readHomeId?.();
     try {
       return await sealResourceRecipientKeyEnvelopesV1({ ...input, homeId: homeId ?? undefined,
+        actor: { accountId: options.accountId, readXWingPublicKey: options.crypto.readOwnXWingPublicKey },
         purpose: 'task', randomBytes: options.crypto.randomBytes });
     } catch (error) {
       if (error instanceof AccountRecipientKeyUnavailableError) fail(error.code);

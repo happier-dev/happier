@@ -1,6 +1,6 @@
 import tweetnacl from 'tweetnacl';
 import { createActionExecuteFailureError } from '../actions/actionExecutionResult.js';
-import { AccountRecipientKeyUnavailableError, sealResourceRecipientKeyEnvelopesV1, sealAccountRecipientDataKey, type VerifiedOtherResourceRecipientV1 } from '../teams/resourceRecipientKeyPreparationV1.js';
+import { AccountRecipientKeyUnavailableError, listOwedResourceRecipientsV1, sealResourceRecipientKeyEnvelopesV1, sealAccountRecipientDataKey, type OwnAccountSealActorV1, type VerifiedOtherResourceRecipientV1 } from '../teams/resourceRecipientKeyPreparationV1.js';
 import { UNRECORDED_ITEM_RECIPIENTS_V1 } from '../teams/itemShareRecordV1.js';
 import { isAvailableE2eeAutomationAccountEncryptionV1, type AvailableAutomationAccountEncryptionV1,
   type AvailableE2eeAutomationAccountEncryptionV1, type AutomationAccountCurrentnessWitnessV1, type ValidatedAutomationAccountEncryptionV1 } from '../automations/automationAccountCurrentnessV1.js';
@@ -277,7 +277,7 @@ export async function prepareWorkflowRunDataKeyV1(params: Readonly<{
         census: params.census, dataKey: runDataKey, randomBytes: params.randomBytes });
   if (heldRun) return { runCrypto: { mode: 'e2ee', runDataKey, ownerOnly: true }, recipientKeyEnvelopes: [owner] };
   const recipients = await sealResourceRecipientKeyEnvelopesV1({ purpose: 'workflow-run', dataKey: runDataKey, admits: UNRECORDED_ITEM_RECIPIENTS_V1,
-    homeId: params.homeId, randomBytes: params.randomBytes, replaceExisting: true,
+    actor: { accountId: params.accountId }, homeId: params.homeId, randomBytes: params.randomBytes, replaceExisting: true,
     recipients: (params.census?.recipients ?? []).filter(item => item.recipientAccountId !== params.accountId) });
   return { runCrypto: { mode: 'e2ee', runDataKey }, recipientKeyEnvelopes: [owner, ...recipients] };
 }
@@ -324,6 +324,8 @@ export async function resolveWorkflowRunDataKeyV1(params: Readonly<{
 /** Current key holders opportunistically fill the authorized audience through fenced commit. */
 export async function runWorkflowRecipientKeyPreparationV1(params: Readonly<{
   runId: string;
+  /** Read only when somebody is owed the key. */
+  readActor: () => OwnAccountSealActorV1 | Promise<OwnAccountSealActorV1>;
   runCrypto: WorkflowRunDataKeyV1;
   openedDataEncryptionKey: string | null;
   randomBytes: (length: number) => Uint8Array;
@@ -344,9 +346,10 @@ export async function runWorkflowRecipientKeyPreparationV1(params: Readonly<{
     || !census.callerDataEncryptionKey || census.callerDataEncryptionKey !== params.openedDataEncryptionKey) {
     throw Object.assign(new Error('workflow_run_key_changed'), { code: 'currentness_conflict' });
   }
+  const recipients = listOwedResourceRecipientsV1(census);
+  if (!recipients.length) return empty;
   const recipientKeyEnvelopes = await sealResourceRecipientKeyEnvelopesV1({ purpose: 'workflow-run', dataKey: params.runCrypto.runDataKey, admits: UNRECORDED_ITEM_RECIPIENTS_V1,
-    recipients: census.recipients.filter(item => item.recipientAccountId !== census.ownerAccountId),
-    homeId: params.homeId, randomBytes: params.randomBytes });
+    recipients, actor: await params.readActor(), homeId: params.homeId, randomBytes: params.randomBytes });
   if (!recipientKeyEnvelopes.length) return empty;
   params.signal?.throwIfAborted();
   return params.commit({ runId: params.runId, expectedDataEncryptionKey: census.dataEncryptionKey, recipientKeyEnvelopes });

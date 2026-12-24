@@ -12,7 +12,7 @@ import { randomBytes } from 'node:crypto';
 import { x25519 } from '@noble/curves/ed25519';
 import { createFirstAccountPqEnrollmentFromRecoverySecretV1 } from '../../crypto/accountPqEnrollment.js';
 import { deriveAccountContentRootV2 } from '../../crypto/keyDerivation.js';
-import { projectVerifiedOtherResourceRecipientV1 } from '../../teams/resourceRecipientKeyPreparationV1.js';
+import { projectVerifiedOtherResourceRecipientV1, sealAccountRecipientDataKey } from '../../teams/resourceRecipientKeyPreparationV1.js';
 import * as base64 from '../../crypto/base64.js';
 import { createAccountScopedCryptoMaterialSnapshotV1, resolveAccountContentSecretKey, type AccountScopedCryptoMaterial } from '../../crypto/accountScopedCipher.js';
 import { sealEncryptedDataKeyEnvelopeV1 } from '../../crypto/encryptedDataKeyEnvelopeV1.js';
@@ -1387,6 +1387,45 @@ definition:
     if (cancel) { await expect(execution).rejects.toMatchObject({ name: 'AbortError' }); expect(writes).toEqual([]); }
     else { await expect(execution).resolves.toMatchObject({ ok: true, result: { admission: 'existing' } });
       expect(writes).toEqual(['run-key.commit']); }
+  });
+
+  it.each([true, false])("refreshes a member's own Run copy only to the key this device holds (named by the Home=%s)", async held => {
+    const snapshot = runSnapshot(), recoverySecret = randomBytes(32);
+    const { census } = await currentE2eeRunAccountFixture();
+    const encryption = runFixtureEncryption({ type: 'legacy', secret: recoverySecret, contentRoot: deriveAccountContentRootV2(recoverySecret) });
+    const enroll = (secret: Uint8Array) => createFirstAccountPqEnrollmentFromRecoverySecretV1({ homeId: runFixtureHomeId, accountId: 'member',
+      recoverySecret: secret, randomBytes });
+    const own = await enroll(recoverySecret), named = held ? own : await enroll(randomBytes(32));
+    const runDataKey = randomBytes(32);
+    const copy = await sealAccountRecipientDataKey({ purpose: 'workflow-run', dataKey: runDataKey, randomBytes,
+      recipient: { kind: 'other', recipient: projectVerifiedOtherResourceRecipientV1(own.binding) } });
+    snapshot.keyCensus = WorkflowRunRecipientCensusResponseV1Schema.parse({ ...census, access: 'view',
+      dataEncryptionKey: retainedRunKeyFixture(encryption).encryptedDataKey, callerDataEncryptionKey: copy.encryptedDataKey,
+      recipients: [{ recipientAccountId: 'member', contentKey: { status: 'unavailable', reason: 'encryption_setup_required' },
+        signedXWingRecipient: named, recipientEd25519Pk: named.binding.ed25519Pk,
+        contentPublicKeyFingerprint: projectVerifiedOtherResourceRecipientV1(named.binding).bindingFingerprint,
+        encryptedDataKey: null, recipientContentPublicKeyFingerprint: null }],
+    });
+    if (!acceptedSnapshotResult.ok) throw new Error('snapshot_fixture_failed');
+    snapshot.acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+      mode: 'e2ee', runDataKey, randomBytes, binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'account-1', runId },
+      acceptedSnapshot: acceptedSnapshotResult.snapshot,
+    }));
+    const sent: string[] = [];
+    const owner = createWorkflowAccountRunActionOwner({ ...ownerDeps({ execute: async operation => {
+      if (operation.operation === 'get') return snapshot;
+      if (operation.operation === 'invocations.list') return { invocations: [] };
+      if (operation.operation === 'run-key.commit') {
+        sent.push(...operation.recipientKeyEnvelopes.map(envelope => envelope.recipientAccountId));
+        return { appliedRecipientAccountIds: ['member'], skippedRecipientAccountIds: [] };
+      }
+      throw new Error(`unexpected_storage_operation:${operation.operation}`);
+    } }), resolveAccountId: async () => 'member', resolveEncryption: async () => encryption,
+      resolveSubjectServerId: async () => runFixtureHomeId, randomBytes });
+    const read = owner.execute({ actionId: 'workflow.run.get', input: { runId }, context: {} });
+    if (held) await expect(read).resolves.toMatchObject({ run: { id: runId } });
+    else await expect(read).rejects.toMatchObject({ code: 'recipient_key_unavailable' });
+    expect(sent).toEqual(held ? ['member'] : []);
   });
 
   it('reads and cancels a retained combined Publish Run without executing its retired parent', async () => {
