@@ -646,11 +646,8 @@ export function ProjectDesignPage({
           ...(page.cursor ? { cursor: page.cursor } : {}),
         }));
       } catch (error) {
-        setWorks((current) => ({
-          ...current,
-          state: 'failed',
-          message: errorText(error, say('plugins.design.ui.designWorkCouldNotBeListed', 'Design work could not be listed.')),
-        }));
+        const message = await errorText(hostApi, error, say('plugins.design.ui.designWorkCouldNotBeListed', 'Design work could not be listed.'));
+        setWorks((current) => ({ ...current, state: 'failed', message }));
       }
     },
     [execute, project.projectKey],
@@ -695,11 +692,9 @@ export function ProjectDesignPage({
         });
       } catch (error) {
         if (sourceReady) await sourceReady;
+        const message = await errorText(hostApi, error, say('plugins.design.ui.theDesignSystemCouldNot', 'The design system could not be opened.'), request.signal);
         if (request.signal.aborted) return;
-        setSystem({
-          state: 'failed',
-          message: errorText(error, say('plugins.design.ui.theDesignSystemCouldNot', 'The design system could not be opened.')),
-        });
+        setSystem({ state: 'failed', message });
       }
     },
     [execute, project.name, project.checkout],
@@ -792,7 +787,7 @@ export function ProjectDesignPage({
       setBreakpointUndo(undo ? undefined : source.designBreakpoints ?? null);
     } catch (error) {
       setBreakpointMessage(
-        errorText(error, say('plugins.design.ui.theBreakpointsCouldNotBe', 'The breakpoints could not be saved.')),
+        await errorText(hostApi, error, say('plugins.design.ui.theBreakpointsCouldNotBe', 'The breakpoints could not be saved.')),
       );
     } finally {
       setSavingBreakpoints(false);
@@ -814,15 +809,15 @@ export function ProjectDesignPage({
     } catch (error) {
       setPreferences(previous);
       setBreakpointMessage(
-        errorText(error, say('plugins.design.ui.yourDesignPreferencesCouldNot', 'Your Design preferences could not be saved.')),
+        await errorText(hostApi, error, say('plugins.design.ui.yourDesignPreferencesCouldNot', 'Your Design preferences could not be saved.')),
       );
     }
   };
 
   const go = useCallback((subPath: string, launchOverride: DesignStudioLaunch = launch) => {
     setNotice(undefined);
-    void openDesignStudio(hostApi, subPath, launchOverride).catch((error) =>
-      setNotice(errorText(error, say('plugins.design.ui.designCouldNotBeOpened', 'Design could not be opened.'))),
+    void openDesignStudio(hostApi, subPath, launchOverride).catch(async (error) =>
+      setNotice(await errorText(hostApi, error, say('plugins.design.ui.designCouldNotBeOpened', 'Design could not be opened.'))),
     );
   }, [hostApi, launch]);
   const openRepoWork = useCallback((ref: Parameters<typeof designStudioRepoWorkPath>[0]) => {
@@ -853,7 +848,7 @@ export function ProjectDesignPage({
           : launch,
       );
     } catch (error) {
-      setRefresh({ state: 'failed', message: errorText(error, say('plugins.design.ui.theRepoCouldNotBe', 'The repo could not be read.')) });
+      setRefresh({ state: 'failed', message: await errorText(hostApi, error, say('plugins.design.ui.theRepoCouldNotBe', 'The repo could not be read.')) });
     }
   };
   const createWork = async (options: DesignCreateWorkOptions) => {
@@ -865,7 +860,7 @@ export function ProjectDesignPage({
       if (created.kind === 'approval')
         setNotice(say('plugins.design.ui.approveTheRequestToFinishCreating', 'Approve the request to finish creating your design.'));
     } catch (error) {
-      setNotice(errorText(error, say('plugins.design.ui.designWorkCouldNotBeCreated', 'Design work could not be created.')));
+      setNotice(await errorText(hostApi, error, say('plugins.design.ui.designWorkCouldNotBeCreated', 'Design work could not be created.')));
     } finally {
       setBusy(false);
     }

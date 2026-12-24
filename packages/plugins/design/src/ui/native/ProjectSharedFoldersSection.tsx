@@ -42,9 +42,9 @@ export function ProjectSharedFoldersSection({ hostApi, projectKey, onOpenWork }:
       .then(result => {
         if (!request.signal.aborted) setFolders({ folders: result.folders, pending: false });
       })
-      .catch((error: unknown) => {
-        if (!request.signal.aborted) setFolders({ folders: [], pending: false,
-          issue: errorText(error, say('plugins.design.ui.sharedFoldersCouldNotBe', 'Shared folders could not be listed.')) });
+      .catch(async (error: unknown) => {
+        const issue = await errorText(hostApi, error, say('plugins.design.ui.sharedFoldersCouldNotBe', 'Shared folders could not be listed.'), request.signal);
+        if (!request.signal.aborted) setFolders({ folders: [], pending: false, issue });
       });
     return () => request.abort();
   }, [active, attempt, hostApi, projectKey]);
@@ -58,9 +58,9 @@ export function ProjectSharedFoldersSection({ hostApi, projectKey, onOpenWork }:
       .then(page => {
         if (!request.signal.aborted) setArtifacts({ folderId: selected, page, pending: false });
       })
-      .catch((error: unknown) => {
-        if (!request.signal.aborted) setArtifacts({ folderId: selected, pending: false,
-          issue: errorText(error, say('plugins.design.ui.theFoldersArtifactsCouldNot', 'The folder’s Artifacts could not be listed.')) });
+      .catch(async (error: unknown) => {
+        const issue = await errorText(hostApi, error, say('plugins.design.ui.theFoldersArtifactsCouldNot', 'The folder’s Artifacts could not be listed.'), request.signal);
+        if (!request.signal.aborted) setArtifacts({ folderId: selected, pending: false, issue });
       });
     return () => request.abort();
   }, [active, artifactAttempt, hostApi, selected]);
@@ -83,14 +83,14 @@ export function ProjectSharedFoldersSection({ hostApi, projectKey, onOpenWork }:
       setArtifacts(previous => previous?.folderId === folderId ? { folderId, pending: false,
         page: { ...page, items: [...(previous.page?.items ?? []), ...page.items] } } : previous);
     } catch (error) {
+      const issue = await errorText(hostApi, error, say('plugins.design.ui.theFoldersArtifactsCouldNot', 'The folder’s Artifacts could not be listed.'), signal);
       if (signal.aborted) return;
-      setArtifacts(previous => previous?.folderId === folderId ? { ...previous, pending: false,
-        issue: errorText(error, say('plugins.design.ui.theFoldersArtifactsCouldNot', 'The folder’s Artifacts could not be listed.')) } : previous);
+      setArtifacts(previous => previous?.folderId === folderId ? { ...previous, pending: false, issue } : previous);
     }
   };
   const openResource = useCallback((resource: Parameters<PluginUiHostApi['openResource']>[0]) => {
     setIssue(undefined);
-    void hostApi.openResource(resource).catch((error: unknown) => setIssue(errorText(error, say('plugins.design.ui.theItemCouldNotBe', 'The item could not be opened.'))));
+    void hostApi.openResource(resource).catch(async (error: unknown) => setIssue(await errorText(hostApi, error, say('plugins.design.ui.theItemCouldNotBe', 'The item could not be opened.'))));
   }, [hostApi]);
   const renderFolder = useCallback((folder: Folder) => {
     const audience = folder.summary?.audience.map(row => row.principal.kind === 'group'

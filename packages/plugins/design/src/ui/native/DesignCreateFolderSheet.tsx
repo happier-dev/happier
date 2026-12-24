@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Button, FlowSheet, ModalCardFooterActions, TextField } from '@happier-dev/plugin-ui';
+import { Button, FlowSheet, ModalCardFooterActions, TextField, usePluginHostApi } from '@happier-dev/plugin-ui';
 
 import { errorText } from './designNativeActions.js';
 import { say } from '../designText.js';
@@ -8,6 +8,7 @@ export function DesignCreateFolderSheet({ onClose, onCreate }: Readonly<{
   onClose(): void;
   onCreate(name: string): Promise<void>;
 }>) {
+  const hostApi = usePluginHostApi();
   const [name, setName] = useState('');
   const [issue, setIssue] = useState<string>();
   const [saving, setSaving] = useState(false);
@@ -20,7 +21,7 @@ export function DesignCreateFolderSheet({ onClose, onCreate }: Readonly<{
       await onCreate(title);
       onClose();
     } catch (error) {
-      setIssue(errorText(error, say('plugins.design.ui.theFolderCouldNotBe', 'The folder could not be created.')));
+      setIssue(await errorText(hostApi, error, say('plugins.design.ui.theFolderCouldNotBe', 'The folder could not be created.')));
       setSaving(false);
     }
   };

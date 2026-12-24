@@ -82,9 +82,9 @@ export function DesignSettingsPage({
         setRedesignSessionId(preferences.redesignSessionId ?? null);
         setRead({ kind: 'ready' });
       } catch (error) {
-        if (signal?.aborted) return;
         // The title already says the read failed; the description adds only a reason a person can read.
-        const reason = errorText(error, '');
+        const reason = await errorText(hostApi, error, '', signal);
+        if (signal?.aborted) return;
         setRead(reason ? { kind: 'failed', reason } : { kind: 'failed' });
       }
     },
@@ -106,16 +106,16 @@ export function DesignSettingsPage({
     setWidthsError(undefined);
     const shown = breakpoints?.join(', ') ?? '';
     setWidths(shown);
-    hostApi.executeAction(DESIGN_ACTION_IDS.updateSettings, { breakpoints }).catch((error: unknown) =>
-      setWidthsError(errorText(error, text('plugins.design.settings.saveFailed', 'Design preferences could not be saved.'))));
+    hostApi.executeAction(DESIGN_ACTION_IDS.updateSettings, { breakpoints }).catch(async (error: unknown) =>
+      setWidthsError(await errorText(hostApi, error, text('plugins.design.settings.saveFailed', 'Design preferences could not be saved.'))));
     return shown;
   };
   const saveInclude = (next: boolean) => {
     setInclude(next);
     setIncludeError(undefined);
-    hostApi.executeAction(DESIGN_ACTION_IDS.updateSettings, { alwaysIncludePersonalBreakpoints: next }).catch((error: unknown) => {
+    hostApi.executeAction(DESIGN_ACTION_IDS.updateSettings, { alwaysIncludePersonalBreakpoints: next }).catch(async (error: unknown) => {
       setInclude(!next);
-      setIncludeError(errorText(error, text('plugins.design.settings.saveFailed', 'Design preferences could not be saved.')));
+      setIncludeError(await errorText(hostApi, error, text('plugins.design.settings.saveFailed', 'Design preferences could not be saved.')));
     });
   };
   const listSessions = async (cursor?: string) => {
@@ -129,7 +129,7 @@ export function DesignSettingsPage({
       setSessions(previous => cursor && previous ? [...previous, ...page] : page);
       setNextCursor(result.nextCursor ?? null);
     } catch (error) {
-      setSessionError(errorText(error, text('plugins.design.settings.sessionsFailed', 'Sessions could not be listed.')));
+      setSessionError(await errorText(hostApi, error, text('plugins.design.settings.sessionsFailed', 'Sessions could not be listed.')));
     } finally { setSessionBusy(false); }
   };
   const saveRedesignSession = async (id: string | null) => {
@@ -139,7 +139,7 @@ export function DesignSettingsPage({
       await hostApi.executeAction(DESIGN_ACTION_IDS.updateSettings, { redesignSessionId: id });
       setRedesignSessionId(id);
     } catch (error) {
-      setSessionError(errorText(error, text('plugins.design.settings.sessionSaveFailed', 'The redesign Session could not be saved.')));
+      setSessionError(await errorText(hostApi, error, text('plugins.design.settings.sessionSaveFailed', 'The redesign Session could not be saved.')));
     } finally { setSessionBusy(false); }
   };
 

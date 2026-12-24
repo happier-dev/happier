@@ -53,7 +53,8 @@ export function DesignCreateWorkSheet({ hostApi, folder: openFolder, onClose, on
         if (selected !== null && name && !request.signal.aborted) setFolder({ id: selected, name });
       }
     } catch (error) {
-      if (!request.signal.aborted) setErrorText(errorText(error, target === 'owner' ? say('plugins.design.ui.theOwnerPickerCouldNot', 'The owner picker could not open.') : say('plugins.design.ui.theFolderPickerCouldNot', 'The folder picker could not open.')));
+      const message = await errorText(hostApi, error, target === 'owner' ? say('plugins.design.ui.theOwnerPickerCouldNot', 'The owner picker could not open.') : say('plugins.design.ui.theFolderPickerCouldNot', 'The folder picker could not open.'), request.signal);
+      if (!request.signal.aborted) setErrorText(message);
     } finally {
       choosing.current = null;
     }

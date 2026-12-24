@@ -322,6 +322,22 @@ describe('Design Settings (native)', () => {
     expect(toggle?.state?.checked).toBe(false);
   });
 
+  it('says a refused read, save and listing in the host’s words, on every page of its own', async () => {
+    const present = ({ failure }: { failure: { errorCode: string } }) => ({
+      reason: `Host words for ${failure.errorCode}.`, nextStep: null, technicalDetails: [],
+    });
+    const refuse = () => { throw new PluginError({ code: 'home_unreachable', message: 'Your Home is offline.' }); };
+    const settings = await mount(renderSettings, (id) => id === DESIGN_ACTION_IDS.settings ? { preferences: {} } : refuse(),
+      {}, undefined, undefined, present);
+    await settings.pressStarting('Always include my default breakpoints', 'switch');
+    expect(settings.text()).toContain('Host words for home_unreachable.');
+    for (const surface of [renderSettings, renderHome]) {
+      const view = await mount(surface, refuse, {}, undefined, undefined, present);
+      expect(view.text()).toContain('Host words for home_unreachable.');
+      expect(view.text()).not.toContain('Your Home is offline.');
+    }
+  });
+
   it('offers Retry when the preference cannot be read', async () => {
     let reads = 0;
     const view = await mount(renderSettings, (id) => {

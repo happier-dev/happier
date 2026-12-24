@@ -17,7 +17,7 @@ import type { DesignArtifactExecute } from '../designArtifactReads.js';
 import { fileDesignArtifact } from '../designArtifactFolder.js';
 import type { DesignTeamOwner } from '../designArtifactWrites.js';
 import { designHandoffDefaults } from '../designWorkIntents.js';
-import { readDesignHandoff, readableDesignMessage, type DesignHandoff } from '../designMessages.js';
+import { designActionFailureWords, readDesignHandoff, readableDesignMessage, type DesignHandoff } from '../designMessages.js';
 import {
   designStudioWorkPath,
   openDesignStudio,
@@ -27,7 +27,10 @@ import { designViewports } from '../editor/designWorkProjection.js';
 import { untitledDesign } from './designCatalog.js';
 import { say } from '../designText.js';
 
-export function errorText(error: unknown, fallback: string) {
+/** Why something failed: the host's words for a refused Action, else its own sentence or the screen's. */
+export async function errorText(hostApi: Partial<PluginUiHostApi>, error: unknown, fallback: string, signal = new AbortController().signal) {
+  const words = isPluginError(error) ? await designActionFailureWords(hostApi, error, signal).catch(() => undefined) : undefined;
+  if (words) return words;
   const message = isPluginError(error)
     ? error.data.message
     : error instanceof Error

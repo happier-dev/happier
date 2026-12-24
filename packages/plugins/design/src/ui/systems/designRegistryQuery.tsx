@@ -7,6 +7,7 @@ import { REGISTRY_ITEMS_LIST_ACTION_ID_V1 } from '@happier-dev/plugin-sdk/action
 import { DesignIcon } from '../editor/designIcons.js';
 import { DesignForm } from '../DesignForm.js';
 import type { ExecuteDesignAction } from './DesignSystemCreate.js';
+import { refusalText } from '../designMessages.js';
 import { say } from '../designText.js';
 
 export type DesignRegistryItem = Readonly<Pick<RegistryItemSummaryV1, 'sourceId' | 'itemId' | 'title' | 'description' | 'version'> & { pick?: boolean }>;
@@ -44,7 +45,7 @@ function projectPage({ sourceId, total, status, nextCursor, items }: RegistryLis
     };
 }
 
-const readError = (error: unknown) => error instanceof Error && error.message ? error.message : say('plugins.design.ui.designSystemsCouldNotBe', 'Design systems could not be listed.');
+const readError = (error: unknown) => refusalText(error, say('plugins.design.ui.designSystemsCouldNotBe', 'Design systems could not be listed.'));
 
 async function listPages(execute: ExecuteDesignAction, signal: AbortSignal, query: string, sourceId?: string, cursor?: string) {
     const response = await execute(REGISTRY_ITEMS_LIST_ACTION_ID_V1, {
@@ -87,8 +88,9 @@ export function useDesignRegistryQuery({ executeAction, signal, enabled = true, 
         searchCycle.current = { controller, signal: active };
         void listPages(executeAction, active, request.query, request.sourceId).then(pages => {
             if (!active.aborted) setResult({ state: 'ready', pages });
-        }, error => {
-            if (!active.aborted) setResult({ state: 'failed', message: readError(error) });
+        }, async error => {
+            const message = await readError(error);
+            if (!active.aborted) setResult({ state: 'failed', message });
         });
         return () => controller.abort();
     }, [enabled, executeAction, signal, request]);
@@ -110,11 +112,12 @@ export function useDesignRegistryQuery({ executeAction, signal, enabled = true, 
         setResult({ ...result, loadingMore: true, pageError: undefined });
         const reads = await Promise.allSettled(continuations.map(({ sourceId, cursor }) =>
             listPages(executeAction, active, request.query, sourceId, cursor)));
+        const failure = reads.find(read => read.status === 'rejected');
+        const pageError = failure && await readError(failure.reason);
         if (active.aborted) return;
         const bySource = new Map(continuations.map(({ sourceId }, index) => [sourceId, reads[index]]));
-        const failure = reads.find(read => read.status === 'rejected');
         setResult({
-            state: 'ready', pageError: failure && readError(failure.reason),
+            state: 'ready', pageError,
             pages: result.pages.map(previous => {
                 const read = bySource.get(previous.sourceId);
                 if (read?.status !== 'fulfilled') return previous;

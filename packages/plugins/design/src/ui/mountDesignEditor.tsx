@@ -108,7 +108,7 @@ import { prepareDesignRepoDraftCopy } from '../artifacts/designWorkCreation.js';
 import { createHostedDesignWork, duplicateDesignArtifact } from './designArtifactWrites.js';
 import { CopyToRepoForm, mergeCheckoutDraft, readRepoDesignEditor, RepoDesignEditorNotice, type CopyRepoCheckout, type DesignRepoEditorFailure, type DesignRepoEditorOpened } from './repoDesignEditor.js';
 import { importDesignFigmaFile } from './designFigmaImport.js';
-import { errorMessage, failureText, presentDesignActionFailure, presentDesignMarkupFailure, presentDesignHandoff, readDesignHandoff, readDesignMarkupApproval, type DesignHandoff } from './designMessages.js';
+import { errorMessage, failureText, refusalText, presentDesignActionFailure, presentDesignMarkupFailure, presentDesignHandoff, readDesignHandoff, readDesignMarkupApproval, type DesignHandoff } from './designMessages.js';
 import { designCanvasNodeRef, postDesignComment, prepareDesignComment, tellDesignAgent } from './designFeedback.js';
 import { DesignBulkRowOutcomesSchema, settleDesignBulkWriteFailure } from '../actions/designBulkApplyResult.js';
 import {
@@ -637,7 +637,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         discussion.throughSeq = Math.max(discussion.throughSeq ?? 0, throughSeq ?? 0);
         if (messages.length) { projectDiscussion(discussion); render(); }
       } catch (error) {
-        if (active()) input.onStatus(error instanceof Error ? error.message : say('plugins.design.ui.thisDiscussionCouldNotBe', 'This discussion could not be opened.'));
+        const message = await refusalText(error, say('plugins.design.ui.thisDiscussionCouldNotBe', 'This discussion could not be opened.'));
+        if (active()) input.onStatus(message);
       } finally {
         reading = false;
         if (invalidated) { invalidated = false; void refresh(); }
@@ -645,8 +646,9 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     };
 
     const finish = (subscription: { dispose(): void | Promise<void> }) => {
-      void Promise.resolve().then(() => subscription.dispose()).catch(error => {
-        if (root && !input.signal.aborted) input.onStatus(error instanceof Error ? error.message : say('plugins.design.ui.thisDiscussionObservationCouldNot', 'This discussion observation could not be closed.'));
+      void Promise.resolve().then(() => subscription.dispose()).catch(async error => {
+        const message = await refusalText(error, say('plugins.design.ui.thisDiscussionObservationCouldNot', 'This discussion observation could not be closed.'));
+        if (root && !input.signal.aborted) input.onStatus(message);
       });
     };
     if (input.watchDiscussion) {
@@ -658,8 +660,9 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       }, { signal }).then(subscription => {
         if (active()) dispose = () => finish(subscription);
         else finish(subscription);
-      }).catch(error => {
-        if (active()) input.onStatus(error instanceof Error ? error.message : say('plugins.design.ui.thisDiscussionCouldNotBeWatched', 'This discussion could not be watched.'));
+      }).catch(async error => {
+        const message = await refusalText(error, say('plugins.design.ui.thisDiscussionCouldNotBeWatched', 'This discussion could not be watched.'));
+        if (active()) input.onStatus(message);
       }).then(() => refresh());
     } else {
       void refresh();
@@ -921,9 +924,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         : nextEntries;
       previousLinkReviewNextByArtifact = nextCursors;
     } catch (error) {
-      if (root && !input.signal.aborted) {
-        previousLinkReviewError = error instanceof Error ? error.message : say('plugins.design.ui.previousLinkReviewsCouldNot', 'Previous link reviews could not be read.');
-      }
+      const message = await refusalText(error, say('plugins.design.ui.previousLinkReviewsCouldNot', 'Previous link reviews could not be read.'));
+      if (root && !input.signal.aborted) previousLinkReviewError = message;
     } finally {
       previousLinkReviewLoading = false;
       if (root && !input.signal.aborted) render();
@@ -956,8 +958,9 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       if (previewArtifactIds.length > 0 && input.fetchPublicReviewDiscussions) {
         void loadPreviousLinkReviewsPage(false);
       }
-    }).catch((error: unknown) => {
-      if (root && !input.signal.aborted) input.onStatus(error instanceof Error ? error.message : say('plugins.design.ui.commentsOnThePreviewLinkCould', 'Comments on the preview link could not be read.'));
+    }).catch(async (error: unknown) => {
+      const message = await refusalText(error, say('plugins.design.ui.commentsOnThePreviewLinkCould', 'Comments on the preview link could not be read.'));
+      if (root && !input.signal.aborted) input.onStatus(message);
     }).finally(() => {
       linkReviewReading = false;
       if (linkReviewInvalidated) { linkReviewInvalidated = false; openLinkReview(); }
@@ -1012,8 +1015,9 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       change === 'delete' ? target : { ...target, hidden: change === 'hide' }, options).then(result => {
       if (isPluginActionApprovalRequestCreated(result) || !root || input.signal.aborted) return;
       refreshChangedLinkReview(parent);
-    }).catch((error: unknown) => {
-      if (root && !input.signal.aborted) input.onStatus(error instanceof Error ? error.message : say('plugins.design.ui.theCommentCouldNotBe', 'The comment could not be changed.'));
+    }).catch(async (error: unknown) => {
+      const message = await refusalText(error, say('plugins.design.ui.theCommentCouldNotBe', 'The comment could not be changed.'));
+      if (root && !input.signal.aborted) input.onStatus(message);
     });
   }
   async function restoreDiscussion(discussionId: string, discussion: Discussion,
@@ -1091,8 +1095,9 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       const dispose = () => ('dispose' in subscription ? subscription.dispose() : (subscription as Disposable)[Symbol.dispose]());
       if (!root) dispose();
       else disposePresence = dispose;
-    }, (error: unknown) => {
-      if (root && !observationSignal.aborted) input.onStatus(error instanceof Error ? error.message : say('plugins.design.ui.whoIsHereCouldNot', 'Who is here could not be shown.'));
+    }, async (error: unknown) => {
+      const message = await refusalText(error, say('plugins.design.ui.whoIsHereCouldNot', 'Who is here could not be shown.'));
+      if (root && !observationSignal.aborted) input.onStatus(message);
     });
   }
 
@@ -1301,8 +1306,9 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       const disposition = await applyDecision(refuse);
       if (disposition?.state === 'accepted') await adoptMutation({ revision: disposition.acceptedRevision }, 'proposal');
     });
-    else void applyDecision().then(disposition => { if (disposition) render(); }).catch(error => {
-      if (root && !input.signal.aborted) input.onStatus(error instanceof Error ? error.message : say('plugins.design.ui.theProposalCouldNotBe', 'The proposal could not be decided.'));
+    else void applyDecision().then(disposition => { if (disposition) render(); }).catch(async error => {
+      const message = await refusalText(error, say('plugins.design.ui.theProposalCouldNotBe', 'The proposal could not be decided.'));
+      if (root && !input.signal.aborted) input.onStatus(message);
     });
   }
 
@@ -2932,7 +2938,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         }, () => {});
       }
     }).catch(error => {
-      if (root && !input.signal.aborted) input.onStatus(error instanceof Error ? error.message : say('plugins.design.ui.theWorkCouldNotBe', 'The work could not be reopened.'));
+      void refusalText(error, say('plugins.design.ui.theWorkCouldNotBe', 'The work could not be reopened.')).then(message => { if (root && !input.signal.aborted) input.onStatus(message); });
     }).finally(() => {
       writes--;
       if (writes > 0) return;
@@ -2978,7 +2984,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     } catch (error) {
       if (isPluginError(error) && error.code === PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE) {
         refuse(error);
-        input.onStatus(error.message);
+        void refusalText(error, error.message).then(message => { if (root && !input.signal.aborted) input.onStatus(message); });
         return false;
       }
       if (!repo) layerHistory.invalidate(entry => 'frameId' in entry && entry.frameId === frameId);
@@ -3112,7 +3118,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       try {
         local = editLinkedDesignLayers(draftBasis, repoTokenModes, frameId, operations, draftVersion);
       } catch (error) {
-        input.onStatus(error instanceof Error ? error.message : say('plugins.design.ui.theEditIsInvalid', 'The edit is invalid.'));
+        input.onStatus(errorMessage(error, say('plugins.design.ui.theEditIsInvalid', 'The edit is invalid.')));
         return;
       }
     }
@@ -3355,7 +3361,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       const pickedFile = repo && input.hostApi?.version?.().actionFileUploads ? file : undefined;
       return await insertMediaSourceItem({ mime, bytes, label: file.name, svgMode: importOptions?.svgMode ?? 'editable' }, target, { pickedFile });
     } catch (error) {
-      if (root && !input.signal.aborted) input.onStatus(error instanceof Error ? error.message : say('plugins.design.ui.theImageCouldNotBe', 'The image could not be inserted.'));
+      const message = await refusalText(error, say('plugins.design.ui.theImageCouldNotBe', 'The image could not be inserted.'));
+      if (root && !input.signal.aborted) input.onStatus(message);
     }
   }
 
@@ -3370,7 +3377,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       const prepared = createDesignMediaLayers(target?.replace && item.mime === 'image/svg+xml' ? { ...item, svgMode: 'keep-original' } : item);
       return await insertPreparedMedia(prepared, target, { pickedFile, workAssetId });
     } catch (error) {
-      if (root && !input.signal.aborted) input.onStatus(error instanceof Error ? error.message : say('plugins.design.ui.theAssetCouldNotBe', 'The asset could not be inserted.'));
+      const message = await refusalText(error, say('plugins.design.ui.theAssetCouldNotBe', 'The asset could not be inserted.'));
+      if (root && !input.signal.aborted) input.onStatus(message);
     }
   }
 

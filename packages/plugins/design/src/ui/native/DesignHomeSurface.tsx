@@ -51,6 +51,7 @@ import {
   type MenuGroup,
   type PluginActionExecution,
   type TreeItem,
+  usePluginHostApi,
 } from '@happier-dev/plugin-ui';
 import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
 import {
@@ -180,11 +181,12 @@ function useCatalog(hostApi: PluginUiHostApi, kind: DesignCatalogKind) {
         if (signal?.aborted) return;
         setCatalog({ rows, pending: false });
       } catch (error) {
+        const message = await errorText(hostApi, error, listFailure(kind), signal);
         if (!signal?.aborted)
           setCatalog((current) => ({
             ...current,
             pending: false,
-            error: errorText(error, listFailure(kind)),
+            error: message,
           }));
       }
     },
@@ -276,7 +278,8 @@ function useDesignFolders(
       } catch (error) {
         // Asked again on Try again, or with the designs a listing read again brings.
         for (const id of ids) asked.current.delete(id);
-        setIndex((current) => ({ ...current, error: errorText(error, foldersFailure()) }));
+        const message = await errorText(hostApi, error, foldersFailure());
+        setIndex((current) => ({ ...current, error: message }));
       }
     },
     [hostApi],
@@ -639,6 +642,7 @@ function RedesignFlowSheet({
   onRedesign(source: RedesignSource): Promise<RedesignHandoff>;
   onOpenSession(session: NonNullable<RedesignHandoff['session']>): Promise<void>;
 }>) {
+  const hostApi = usePluginHostApi();
   const [kind, setKind] = useState<RedesignSource['kind']>('url');
   const [draft, setDraft] = useState('');
   const [sending, setSending] = useState(false);
@@ -658,8 +662,8 @@ function RedesignFlowSheet({
           if (source.kind === 'url') setDraft('');
           onOpenChange(false);
         } else setHandoff(answer);
-      }, (error) =>
-        setHandoff({ delivered: false, outcome: errorText(error, say('plugins.design.ui.theRequestCouldNotBe', 'The request could not be sent.')) }),
+      }, async (error) =>
+        setHandoff({ delivered: false, outcome: await errorText(hostApi, error, say('plugins.design.ui.theRequestCouldNotBe', 'The request could not be sent.')) }),
       )
       .finally(() => setSending(false));
   };
@@ -685,9 +689,10 @@ function RedesignFlowSheet({
               onPress={() =>
                 onOpenSession(session).then(
                   () => onOpenChange(false),
-                  (error) => setHandoff(current => current && current === handoff
-                    ? { ...current, outcome: errorText(error, say('plugins.design.ui.theSessionCouldNotBe', 'The Session could not be opened.')) }
-                    : current),
+                  async (error) => {
+                    const message = await errorText(hostApi, error, say('plugins.design.ui.theSessionCouldNotBe', 'The Session could not be opened.'));
+                    setHandoff(current => current && current === handoff ? { ...current, outcome: message } : current);
+                  },
                 )
               }
               testID="design.home.redesign.open"

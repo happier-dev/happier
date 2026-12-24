@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import type { PluginError } from '@happier-dev/plugin-sdk';
 import type { ArtifactRevisionV1 } from '@happier-dev/plugin-sdk/resources';
 import { DesignFramePreview, type DesignPanelPreview } from '../designPanelCard.js';
+import { refusalText } from '../designMessages.js';
 import { say, sayCount } from '../designText.js';
 
 type RetainedDesignWork = Readonly<{ title: string; preview: DesignPanelPreview }>;
@@ -36,8 +37,9 @@ export function DesignWorkHistory({ actions, frameId, modeId, previewHost, onRes
         const request = new AbortController();
         void actions.list(request.signal).then(result => {
             if (!request.signal.aborted) setHistory(result);
-        }, error => {
-            if (!request.signal.aborted) setFailure(error instanceof Error ? error.message : say('plugins.design.ui.historyCouldNotBeOpened', 'History could not be opened.'));
+        }, async error => {
+            const message = await refusalText(error, say('plugins.design.ui.historyCouldNotBeOpened', 'History could not be opened.'));
+            if (!request.signal.aborted) setFailure(message);
         });
         return () => request.abort();
     }, [actions]);
@@ -52,7 +54,7 @@ export function DesignWorkHistory({ actions, frameId, modeId, previewHost, onRes
             const snapshot = await actions.read({ ...history.current, bodyVersion: version });
             setSelected({ version, ...snapshot });
         } catch (error) {
-            setFailure(error instanceof Error ? error.message : say('plugins.design.ui.thisVersionCouldNotBe', 'This version could not be opened.'));
+            setFailure(await refusalText(error, say('plugins.design.ui.thisVersionCouldNotBe', 'This version could not be opened.')));
         } finally {
             setBusy(false);
         }
@@ -71,15 +73,15 @@ export function DesignWorkHistory({ actions, frameId, modeId, previewHost, onRes
             if (result.kind === 'conflict' && result.current) {
                 setHistory({ ...history, current: result.current });
             }
+            if (result.kind === 'refused' || result.kind === 'conflict') {
+                setFailure(await refusalText(result.error, say('plugins.design.ui.thisVersionCouldNotBeRestored', 'This version could not be restored.')));
+            }
             setRestoreResult(result);
         } finally {
             setBusy(false);
         }
     }
 
-    const restoreRefusal = restoreResult?.kind === 'refused' || restoreResult?.kind === 'conflict'
-        ? restoreResult.error instanceof Error ? restoreResult.error.message : say('plugins.design.ui.thisVersionCouldNotBeRestored', 'This version could not be restored.')
-        : undefined;
     const showRetry = restoreResult?.kind === 'conflict' && restoreResult.current !== undefined;
     const retainedFrames = selected ? Object.keys(selected.preview.work.frames) : [];
     const retainedFrameId = frameId && retainedFrames.includes(frameId) ? frameId : retainedFrames[0];
@@ -87,7 +89,6 @@ export function DesignWorkHistory({ actions, frameId, modeId, previewHost, onRes
     return <section className="dce-history" aria-busy={busy}>
         <strong>{say('plugins.design.ui.versionHistory', 'Version history')}</strong>
         {failure ? <p role="alert">{failure}</p> : null}
-        {restoreRefusal ? <p role="alert">{restoreRefusal}</p> : null}
         {restoreResult?.kind === 'approval' ? <p role="status">{say('plugins.design.ui.approveTheRequestToRestore', 'Approve the request to restore this version.')}</p> : null}
         {!history && !failure ? <p role="status">{say('plugins.design.ui.loadingVersions', 'Loading versions…')}</p> : null}
         {history && !history.versions.length ? <p>{say('plugins.design.ui.noEarlierVersionsAreAvailable', 'No earlier versions are available.')}</p> : null}
