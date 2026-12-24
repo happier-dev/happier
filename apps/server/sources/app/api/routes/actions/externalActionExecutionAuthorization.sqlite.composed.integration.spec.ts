@@ -25190,7 +25190,8 @@ describe("external Action execution authorization", () => {
                 });
                 return client;
             };
-            return { app, fixture, guest, sessionId, sibling, ownersSession, installedBearer, runtimeProof, connectGuestSocket };
+            const detailProof = (id: string) => signed('GET', `/v2/sessions/${id}`);
+            return { app, fixture, guest, guestBearer, sessionId, sibling, ownersSession, installedBearer, runtimeProof, detailProof, connectGuestSocket };
         }
 
         it('declares every read accepted for a guest\'s own Session', async () => {
@@ -25326,6 +25327,53 @@ describe("external Action execution authorization", () => {
                 expect(told.statusCode, told.body).toBe(200);
                 expect(told.json()).toEqual({ ok: true, didFail: true });
                 expect(guest.id).toBeTruthy();
+            } finally { await app.close(); }
+        });
+
+        it('tells the guest\'s computer, when it comes back, which request waits for their Session, and nobody else', async () => {
+            const { app, fixture, guest, guestBearer, sessionId, sibling, installedBearer, detailProof } = await startGuestSession();
+            const machineId = fixture.machine.id;
+            const installationId = fixture.machine.installationId!;
+            // The computer is off: the Session has ended and no live notice can reach it.
+            await db.machine.update({ where: { id: machineId }, data: { active: false, operationProtocolCapabilitiesRevision: 1,
+                operationProtocolCapabilities: { requesterExecutionIsolation: { protocolVersions: [1] }, sessionInputAdmission: { protocolVersions: [1, 2] } } } });
+            await db.session.update({ where: { id: sessionId }, data: { active: false } });
+            const read = (id: string, headers: Record<string, string>, bearer = installedBearer) => app.inject({ method: 'GET', url: `/v2/sessions/${id}`,
+                headers: { authorization: `Bearer ${bearer}`, ...currentAccountStoredContentCompatibilityHeaders, ...headers } });
+            try {
+                const before = await read(sessionId, detailProof(sessionId));
+                expect(before.statusCode, before.body).toBe(200);
+                expect(before.json().session).not.toHaveProperty('pendingActivationAuthorization');
+
+                const localId = crypto.randomUUID();
+                const written = await app.inject({ method: 'POST', url: `/v2/sessions/${sessionId}/pending`,
+                    headers: { authorization: `Bearer ${guestBearer}`, ...currentAccountStoredContentCompatibilityHeaders },
+                    payload: { localId, resumeWhenAvailable: true, content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'while it was off' } } } } });
+                expect(written.statusCode, written.body).toBe(200);
+                const { pendingActivationRequestedAt } = await db.session.findUniqueOrThrow({ where: { id: sessionId }, select: { pendingActivationRequestedAt: true } });
+
+                const back = await read(sessionId, detailProof(sessionId));
+                expect(back.statusCode, back.body).toBe(200);
+                expect(back.json().session.pendingActivationAuthorization).toEqual({ status: 'waiting', requestId: localId,
+                    requestedAt: pendingActivationRequestedAt!.getTime(),
+                    admittedTarget: { homeId: await getOrCreateServerIdentityId(), accountId: guest.id, sessionId, machineId, installationId } });
+                // Without the Session's own signed start this same computer learns nothing about it, and neither does another one.
+                const second = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: fixture.account.id, installationId: crypto.randomUUID(),
+                    installationPublicKey: fixture.machine.installationPublicKey, metadata: fixture.machine.metadata,
+                    dataEncryptionKey: fixture.machine.dataEncryptionKey, accessClass: 'restricted', active: true } });
+                const secondBearer = await auth.createToken(fixture.account.id, { restrictedMachine: { v: 1, homeId: await getOrCreateServerIdentityId(),
+                    machineId: second.id, installationId: second.installationId! } }, { kind: 'restricted_machine', authority: 'account_automation',
+                    signIn: { existing: (await db.machine.findUniqueOrThrow({ where: { id: machineId } })).signInId! } });
+                for (const [who, other] of [
+                    ['no signed start', await read(sessionId, {})],
+                    ['the signed start of another Session', await read(sessionId, detailProof(sibling.id))],
+                    ['another computer', await read(sessionId, {}, secondBearer)],
+                    ['another computer with this signed start', await read(sessionId, detailProof(sessionId), secondBearer)],
+                ] as const) expect(other.body, who).not.toContain(localId);
+
+                expect(await inTx(tx => removeMachineAccessGrantInTx(tx, { actorAccountId: fixture.account.id, machineId,
+                    principal: { kind: 'team', teamId: fixture.team.id } }))).toMatchObject({ kind: 'removed' });
+                expect((await read(sessionId, detailProof(sessionId))).body).not.toContain(localId);
             } finally { await app.close(); }
         });
 

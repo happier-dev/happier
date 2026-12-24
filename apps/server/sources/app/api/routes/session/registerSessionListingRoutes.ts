@@ -91,6 +91,7 @@ import { createSessionDataKeyEnvelopeViewerSelect, projectViewerSessionDataKey }
 import { readSessionAccessAuthenticationFromRequest, type SessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication";
 import { listQueuedExecutionRunPendingTargetsForSessions } from "@/app/session/pending/pendingMessageService";
 import { loadPendingActivationPublicationsInTx } from '@/app/session/pending/publishPendingMutation';
+import { readPendingActivationTargetInTx } from '@/app/session/pending/pendingActivationAuthorization';
 import { PRESENT_USER_REQUIRED_ERROR, resolveRestrictedMachineSessionDetailAdmissionInTx } from "@/app/api/utils/apiTokenRouteAdmission";
 import { projectSessionManagerForRowsInTx, readSessionFinishedTurnsInTx, SESSION_FINISHED_TURN_SELECT } from "@/app/session/awareness/sessionManagerProjection";
 import { projectSessionTurnWaitingCompatibility } from '@/app/clientCompatibility/sessionTurnWaitingCompatibility';
@@ -1848,8 +1849,12 @@ export function registerSessionListingRoutes(app: Fastify) {
                 // Only this admitted Session uses its owner's stored runtime projection.
                 const detail = await readSessionDetail({ ...input, userId: admission.accountId, runtimeSnapshot: true }, tx);
                 if (detail.status !== 200) return detail;
+                // A computer that was away missed the live notice; the Session's signed start reads the same request here.
+                const waiting = admission.signedRuntime ? await readPendingActivationTargetInTx(tx, input.sessionId) : undefined;
                 return { status: 200, body: parseProjectedSessionByIdResponse({
-                    session: { ...detail.body.session, dataEncryptionKey: null },
+                    session: { ...detail.body.session, dataEncryptionKey: null, ...(waiting?.machinePublication ? { pendingActivationAuthorization: {
+                        status: 'waiting', requestId: waiting.requestId, requestedAt: waiting.machinePublication.requestedAt,
+                        admittedTarget: waiting.machinePublication.target } } : {}) },
                     accessKey: { machineEnvelope: admission.machineEnvelope },
                     ...(admission.signedRuntime ? { restrictedRuntimeAdmission: { v: 1 } } : {}),
                 }) } as const;
