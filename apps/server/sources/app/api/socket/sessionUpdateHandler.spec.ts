@@ -1146,6 +1146,7 @@ describe("sessionUpdateHandler", () => {
             pendingVersion: 8,
             changedByAccountId: "user-1",
             pendingActivationAuthorization: null,
+            pendingActivationFailureDetails: null,
             pendingFromOthersCount: 0,
         }, 12, expect.any(String));
         expect(emitUpdate).toHaveBeenCalledTimes(2);

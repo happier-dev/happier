@@ -130,7 +130,7 @@ import { reconcileDiscussionCreationIdentityRace } from '@/app/discussions/creat
 import type { createSessionPublisherPresence, CurrentSessionPublisherAuthority, SessionPublisherBinding } from "@/app/presence/sessionPublisherPresence";
 import type { TeamCredentialExecutionRunCurrentnessResolver } from "@/app/teams/credentials/providerBrokerAdmission";
 import { publishSessionPublisherClose } from "@/app/presence/publishSessionPublisherClose";
-import { publishSessionPublisherReachability } from "@/app/presence/publishSessionPublisherReachability";
+import { publishSessionOnline, publishSessionPublisherReachability } from "@/app/presence/publishSessionPublisherReachability";
 import {
     loadSessionTranscriptPublicationRecipientProjection,
     projectSessionTranscriptPublicationRealtimeProjection,
@@ -907,6 +907,9 @@ export function sessionUpdateHandler(
                     skipSenderConnection: accountId === userId ? connection : undefined,
                 });
             }));
+            if (registrationActiveAt !== null) {
+                publishSessionOnline({ sessionId: sid, accountId: session?.accountId ?? userId, activeAt: registrationActiveAt });
+            }
         }
         if (result.status === "applied" && result.becameIdle === true) {
             const pendingState = await readSessionPendingState({

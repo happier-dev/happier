@@ -3,6 +3,7 @@ import { join } from "node:path";
 
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { Expo } from "expo-server-sdk";
+import tweetnacl from "tweetnacl";
 
 import {
     SESSION_AGENT_TRANSITION_DIVIDER_LOCAL_ID_PREFIX,
@@ -15,7 +16,9 @@ import { resolvePresenceTimeoutConfig, runPresenceTimeoutTick } from "@/app/pres
 import { sessionUpdateHandler } from "@/app/api/socket/sessionUpdateHandler";
 import { dispatchSocketPacket } from "@/app/api/socket/dispatchSocketPacket";
 import { eventRouter, type ClientConnection } from "@/app/events/eventRouter";
+import { SESSION_RUNTIME_ACTIVITY_SNAPSHOT_EVENT } from "@happier-dev/protocol/sessions/runtime/activity/transport";
 import { UpdateContainerSchema } from "@happier-dev/protocol/updates";
+import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from "@happier-dev/protocol/machines/machineStoredContent";
 import {
     createAuthenticatedFakeSocket,
     createFakeSocket,
@@ -28,6 +31,8 @@ import { encodeSessionSystemRecordRevision } from "@/app/session/systemRecords/s
 import { createDiscussion } from "@/app/discussions/mutations";
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
+import { setEligibleMachineAccessGrantInTx } from "@/testkit/machineAccessGrant.testkit";
+import { createTrustedMachineInstallation } from "@/testkit/pluginInstallationPublisherTestkit";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { setHomeSettings } from '@/app/home/settings/homeSettings';
 import { logger } from '@/utils/logging/log';
@@ -1226,13 +1231,24 @@ describe("session update handler on SQLite", () => {
     async function createReleasedAliveSession(
         now: () => number,
         presence = createSessionPublisherPresence({ now: () => new Date(now()) }),
+        onAnotherPersonsMachine = false,
     ) {
         const owner = await db.account.create({
             data: { publicKey: `pk-${randomUUID()}`, encryptionMode: "plain" },
             select: { id: true },
         });
         const machineId = `machine-${randomUUID()}`;
-        await db.machine.create({ data: { id: machineId, accountId: owner.id, metadata: "{}" } });
+        // The runtime on another person's Machine signs in as that Machine's Account.
+        const publisherAccountId = onAnotherPersonsMachine ? (await db.account.create({
+            data: { publicKey: `pk-${randomUUID()}`, encryptionMode: "plain" }, select: { id: true } })).id : owner.id;
+        if (onAnotherPersonsMachine) {
+            await createTrustedMachineInstallation({ accountId: publisherAccountId, machineId, installationId: randomUUID(), keyPair: tweetnacl.sign.keyPair() });
+            await db.machine.update({ where: { id: machineId }, data: {
+                metadata: encodePlainMachineStoredContent({ host: "shared", platform: "linux", happyCliVersion: "test", homeDir: "/home/custodian", happyHomeDir: "/home/custodian/.happier" }),
+                dataEncryptionKey: new Uint8Array(Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, "base64")) } });
+            expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: publisherAccountId, machineId,
+                principal: { kind: "account", accountId: owner.id }, level: "admin" }))).toMatchObject({ kind: "saved" });
+        } else await db.machine.create({ data: { id: machineId, accountId: publisherAccountId, metadata: "{}" } });
         const session = await db.session.create({
             data: {
                 accountId: owner.id,
@@ -1252,9 +1268,9 @@ describe("session update handler on SQLite", () => {
         const socket = createAuthenticatedFakeSocket();
         const binding = { accountId: owner.id, machineId, sessionId: session.id };
         sessionUpdateHandler(
-            owner.id,
+            publisherAccountId,
             socket as never,
-            { connectionType: "session-scoped", socket, userId: owner.id, sessionId: session.id } as never,
+            { connectionType: "session-scoped", socket, userId: publisherAccountId, sessionId: session.id } as never,
             {
                 presence,
                 binding,
@@ -1323,6 +1339,26 @@ describe("session update handler on SQLite", () => {
             now.mockRestore();
             vi.useRealTimers();
         }
+    });
+
+    it.each([
+        ["session-alive", "their own Machine"],
+        ["session-alive", "another person's Machine"],
+        [SESSION_RUNTIME_ACTIVITY_SNAPSHOT_EVENT, "their own Machine"],
+        [SESSION_RUNTIME_ACTIVITY_SNAPSHOT_EVENT, "another person's Machine"],
+    ] as const)("tells the Session's person once that its runtime is there, by %s on %s", async (event, where) => {
+        const { sessionId, heartbeat, socket, binding } = await createReleasedAliveSession(Date.now, undefined, where === "another person's Machine");
+        const ephemerals = vi.spyOn(eventRouter, "emitEphemeral").mockImplementation(() => undefined);
+        try {
+            if (event !== "session-alive") {
+                await getSocketHandler(socket, event)({ sessionId, mutationId: randomUUID(), snapshot: { state: "idle", activeCount: 0 } });
+            }
+            await heartbeat();
+            await expect(db.session.findUniqueOrThrow({ where: { id: sessionId }, select: { active: true } })).resolves.toEqual({ active: true });
+            expect(ephemerals.mock.calls.map(([emitted]) => emitted).filter(emitted => emitted.payload.type === "activity")
+                .map(emitted => [emitted.userId, emitted.payload]))
+                .toEqual([[binding.accountId, expect.objectContaining({ id: sessionId, active: true })]]);
+        } finally { ephemerals.mockRestore(); }
     });
 
     it("persists an active released heartbeat as the liveness deadline only: no fan-out to the owner or shared audience", async () => {
