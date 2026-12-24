@@ -1,0 +1,153 @@
+import { randomUUID } from 'node:crypto';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import * as privacyKit from 'privacy-kit';
+import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
+import { markAccountChanged } from '@/app/changes/markAccountChanged';
+import { artifactsRoutes } from '@/app/api/routes/artifacts/artifactsRoutes';
+import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
+import { db } from '@/storage/db';
+import { inTx } from '@/storage/inTx';
+import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
+import { createArtifact, createArtifactTx, deleteArtifact, updateArtifact } from './artifactWriteService';
+
+const plain = (value: unknown) => new Uint8Array(privacyKit.decodeBase64(encodePlainArtifactStoredContent(value)));
+const plainKey = new Uint8Array(privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER));
+const opaque = Uint8Array.of(2, 0, 9);
+
+describe('Artifact writer (SQLite)', () => {
+    let harness: LightSqliteHarness | undefined;
+    let actorUserId: string;
+    beforeAll(async () => {
+        harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-artifact-writer-', initAuth: false, initEncrypt: true,
+            env: { HAPPIER_FEATURE_ENCRYPTION__PLAIN_ACCOUNT_ARTIFACTS_AT_REST: 'none' } });
+    }, 120_000);
+    afterAll(async () => { await harness?.close(); });
+    beforeEach(async () => { actorUserId = (await db.account.create({ data: { encryptionMode: 'plain' } })).id; });
+
+    const content = () => ({ actorUserId, artifactId: randomUUID(), header: plain({ title: 'Title' }), body: plain({ body: 'Body' }), dataEncryptionKey: plainKey });
+    const changes = () => db.accountChange.findMany({ where: { accountId: actorUserId }, select: { kind: true, entityId: true } });
+    const read = (id: string) => db.artifact.findUniqueOrThrow({ where: { id } });
+
+    it('lets a qualified transaction owner publish its one domain change instead of a generic Artifact change', async () => {
+        expect(await inTx(tx => createArtifactTx(tx, { ...content(),
+            markChanged: () => markAccountChanged(tx, { accountId: actorUserId, kind: 'account', entityId: 'qualified-fixture' }) })))
+            .toMatchObject({ ok: true, didWrite: true });
+        expect(await changes()).toEqual([{ kind: 'account', entityId: 'qualified-fixture' }]);
+    });
+
+    it('answers a repeated create without writing and refuses the id to another Account', async () => {
+        const input = content();
+        expect(await createArtifact(input)).toMatchObject({ ok: true, didWrite: true });
+        const before = await db.account.findUniqueOrThrow({ where: { id: actorUserId }, select: { seq: true } });
+        expect(await createArtifact(input)).toMatchObject({ ok: true, didWrite: false, artifact: { id: input.artifactId } });
+        expect(await db.account.findUniqueOrThrow({ where: { id: actorUserId }, select: { seq: true } })).toEqual(before);
+
+        const other = await db.account.create({ data: { encryptionMode: 'plain' } });
+        expect(await createArtifact({ ...input, actorUserId: other.id })).toEqual({ ok: false, error: 'conflict' });
+    });
+
+    it('accepts only the representation matching the Account mode', async () => {
+        const omittedValue = new TextEncoder().encode(JSON.stringify({ t: 'plain' }));
+        for (const invalid of [{ header: opaque, body: opaque, dataEncryptionKey: opaque }, { header: omittedValue }]) {
+            const input = { ...content(), ...invalid };
+            expect(await createArtifact(input)).toEqual({ ok: false, error: 'invalid-params' });
+            expect(await db.artifact.findUnique({ where: { id: input.artifactId } })).toBeNull();
+        }
+        const input = content();
+        await createArtifact(input);
+        const stored = await read(input.artifactId);
+        for (const bytes of [opaque, omittedValue]) {
+            expect(await updateArtifact({ actorUserId, artifactId: input.artifactId, header: { bytes, expectedVersion: 1 } }))
+                .toEqual({ ok: false, error: 'invalid-params' });
+        }
+        expect(await read(input.artifactId)).toEqual(stored);
+        // A plain row left in an E2EE Account is refused, not reinterpreted.
+        await db.account.update({ where: { id: actorUserId }, data: { encryptionMode: 'e2ee' } });
+        expect((await updateArtifact({ actorUserId, artifactId: input.artifactId, header: { bytes: plain({ title: 'New' }), expectedVersion: 1 } })).ok).toBe(false);
+        expect((await deleteArtifact({ actorUserId, artifactId: input.artifactId })).ok).toBe(false);
+        expect(await read(input.artifactId)).toEqual(stored);
+    });
+
+    it('updates under the expected versions and returns the current bytes to the write that lost', async () => {
+        const input = content();
+        await createArtifact(input);
+        const write = (title: string) => updateArtifact({ actorUserId, artifactId: input.artifactId, header: { bytes: plain({ title }), expectedVersion: 1 } });
+        const results = await Promise.all([write('First'), write('Second')]);
+        expect(results.filter(result => result.ok)).toHaveLength(1);
+        const winner = await read(input.artifactId);
+        expect(winner).toMatchObject({ headerVersion: 2, bodyVersion: 1 });
+        const lost = results.find(result => !result.ok);
+        expect(lost).toMatchObject({ ok: false, error: 'version-mismatch', current: { headerVersion: 2, header: winner.header } });
+    });
+
+    it('deletes once', async () => {
+        const input = content();
+        await createArtifact(input);
+        expect(await deleteArtifact({ actorUserId, artifactId: input.artifactId })).toMatchObject({ ok: true });
+        expect(await db.artifact.findUnique({ where: { id: input.artifactId } })).toBeNull();
+        expect(await changes()).toEqual([{ kind: 'artifact', entityId: input.artifactId }]);
+        expect(await deleteArtifact({ actorUserId, artifactId: input.artifactId })).toEqual({ ok: false, error: 'not-found' });
+    });
+
+    it.each(['ui', 'package-asset'] as const)('keeps a plugin %s archive out of the generic writer', async archive => {
+        const input = content();
+        await createArtifact(input);
+        const release = await db.accountPluginRelease.create({ data: { accountId: actorUserId, pluginId: 'com.acme.assets', version: '1.0.0',
+            archiveDigestSha256: '0'.repeat(64), normalizedManifest: {}, collectionContracts: {}, uiSlots: [],
+            ...(archive === 'package-asset' ? { packageAssetArtifactId: input.artifactId } : {}) } });
+        if (archive === 'ui') await db.accountPluginUiArtifact.create({ data: { releaseId: release.id, contributionId: 'panel', tier: 'web',
+            platform: 'any', artifactId: input.artifactId, artifactDigest: '0'.repeat(64), compatibility: {} } });
+        const stored = await read(input.artifactId);
+        expect(await createArtifact(input)).toEqual({ ok: false, error: 'conflict' });
+        expect(await updateArtifact({ actorUserId, artifactId: input.artifactId, header: { bytes: plain({ title: 'New' }), expectedVersion: 1 } }))
+            .toEqual({ ok: false, error: 'not-found' });
+        expect(await deleteArtifact({ actorUserId, artifactId: input.artifactId })).toEqual({ ok: false, error: 'not-found' });
+        expect(await read(input.artifactId)).toEqual(stored);
+    });
+
+    describe('Account transition inventory over HTTP', () => {
+        const inventory = async (accountId: string, query = '') => {
+            const app = createAuthenticatedTestApp();
+            artifactsRoutes(app);
+            try {
+                return await app.inject({ method: 'GET', url: `/v1/account/encryption/artifacts${query}`, headers: { 'x-test-user-id': accountId } });
+            } finally { await app.close(); }
+        };
+
+        it('pages every Account-owned row with its complete retained history', async () => {
+            const ids: string[] = [];
+            for (let index = 0; index < 3; index += 1) {
+                const input = content();
+                await createArtifact(input);
+                await db.artifactRevision.create({ data: { artifactId: input.artifactId, bodyVersion: 0, body: plain({ body: 'Retained' }) } });
+                ids.push(input.artifactId);
+            }
+            const first = await inventory(actorUserId, '?limit=2');
+            expect(first.statusCode, first.body).toBe(200);
+            expect(first.json().items).toHaveLength(2);
+            expect(first.json().items[0]).toMatchObject({ ownership: { kind: 'ordinary' },
+                revisions: [{ bodyVersion: 0, body: encodePlainArtifactStoredContent({ body: 'Retained' }) }] });
+            const next = await inventory(actorUserId, `?limit=2&afterId=${first.json().nextCursor}`);
+            expect(next.json()).toMatchObject({ nextCursor: null });
+            expect([...first.json().items, ...next.json().items].map((item: { id: string }) => item.id)).toEqual([...ids].sort());
+            const other = await db.account.create({ data: { encryptionMode: 'plain' } });
+            expect((await inventory(other.id)).json()).toMatchObject({ ownerAccountId: other.id, items: [] });
+        });
+
+        it.each(['head', 'history', 'mode', 'foreign-plugin'] as const)('refuses %s inconsistency without disclosing an inventory', async mismatch => {
+            const input = content();
+            await createArtifact(input);
+            if (mismatch === 'head') await db.artifact.update({ where: { id: input.artifactId }, data: { header: opaque } });
+            if (mismatch === 'history') await db.artifactRevision.create({ data: { artifactId: input.artifactId, bodyVersion: 0, body: opaque } });
+            if (mismatch === 'mode') await db.account.update({ where: { id: actorUserId }, data: { encryptionMode: 'e2ee' } });
+            if (mismatch === 'foreign-plugin') {
+                const other = await db.account.create({ data: { encryptionMode: 'plain' } });
+                await db.accountPluginRelease.create({ data: { accountId: other.id, pluginId: 'com.acme.archive', version: '1.0.0',
+                    archiveDigestSha256: '0'.repeat(64), normalizedManifest: {}, collectionContracts: {}, uiSlots: [], packageAssetArtifactId: input.artifactId } });
+            }
+            const response = await inventory(actorUserId);
+            expect(response.statusCode).toBe(503);
+            expect(response.json()).toEqual({ error: 'artifact_content_unavailable' });
+        });
+    });
+});

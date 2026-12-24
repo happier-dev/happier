@@ -8,13 +8,19 @@ import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { UserKvMutationConflictError } from '@/app/kv/kvMutate';
 import { buildAuthoringMemoryPhysicalKey, buildPluginAccountStoragePhysicalKey, buildPluginDeclarativeSettingsPhysicalKey } from '@/app/kv/accountScopedKv';
 
-const database = vi.hoisted(() => ({ transaction: vi.fn(), findUnique: vi.fn() }));
+const database = vi.hoisted(() => ({ transaction: vi.fn(), findUnique: vi.fn(), queryRaw: vi.fn() }));
 
 // Only the database boundary fails; transaction classification and route projection stay real.
 vi.mock('@/storage/db', async (importOriginal) => ({
     ...await importOriginal<typeof import('@/storage/db')>(),
-    db: { $transaction: database.transaction, userKVStore: { findUnique: database.findUnique } },
+    db: { $transaction: database.transaction, $queryRaw: database.queryRaw, userKVStore: { findUnique: database.findUnique } },
 }));
+
+// No database client is opened here, so the statement builder comes from the default client.
+vi.mock('@/storage/prisma', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@/storage/prisma')>();
+    return { ...actual, getActivePrismaRuntime: () => actual.prismaRuntime };
+});
 
 import { kvRoutes } from './kvRoutes';
 import { registerAuthoringMemoryRoutes } from '../account/registerAuthoringMemoryRoutes';
@@ -82,16 +88,21 @@ describe.each([
 });
 
 describe.each(routes)('$method $path transaction recovery', (route) => {
-    afterEach(() => { vi.unstubAllEnvs(); database.transaction.mockReset(); });
+    afterEach(() => { vi.unstubAllEnvs(); database.transaction.mockReset(); database.queryRaw.mockReset(); });
 
     it.each([
         { failure: new TransactionDeadlineExceededError(null, 'kv'), status: 503 },
-        { failure: Object.assign(new Error('Transaction rolled back'), { code: 'P2034' }), status: 503 },
+        { failure: Object.assign(new Error('Transaction rolled back'), { code: 'P2034' }), status: 503,
+            // One statement has no transaction to lose; the database cancels it on its lock limit instead.
+            statement: Object.assign(new Error('Private driver query and input'), { code: 'P2010', meta: { driverAdapterError: { cause: {
+                kind: 'postgres', originalCode: '55P03', originalMessage: 'canceling statement due to lock timeout' } } } }) },
         { failure: new Error('Private driver query and input'), status: 500 },
-    ])('preserves the storage outcome ($status)', async ({ failure, status }) => {
+    ])('preserves the storage outcome ($status)', async ({ failure, status, statement = failure }) => {
         vi.stubEnv('HAPPIER_DB_PROVIDER', 'postgres');
         vi.stubEnv('HAPPIER_DB_TX_MAX_RETRIES', '0');
+        // Reading one row is one statement without a transaction, so either database port may carry the failure.
         database.transaction.mockRejectedValue(failure);
+        database.queryRaw.mockRejectedValue(statement);
         if (route.path === '/v1/kv' && 'body' in route) {
             const app = createAuthenticatedTestApp();
             kvRoutes(app);
@@ -115,7 +126,7 @@ describe.each(routes)('$method $path transaction recovery', (route) => {
         });
         const request = builder.createAuthenticatedRequest({
             userId: 'account', headers: currentAccountStoredContentCompatibilityHeaders,
-            params: { pluginId: 'example', key: 'example' },
+            params: { pluginId: 'example.tasks', key: 'recentMachinePaths' },
             body: 'body' in route ? route.body : {},
         });
         captureAccountStoredContentCompatibilityForHttpRequest(request as unknown as Parameters<typeof captureAccountStoredContentCompatibilityForHttpRequest>[0]);
@@ -123,7 +134,7 @@ describe.each(routes)('$method $path transaction recovery', (route) => {
         const response = await builder.handler(request, reply);
         expect(reply.statusCode).toBe(status);
         expect(response).toEqual(status === 503 ? route.unavailable : route.internal);
-        // The request consumes the transaction owner's outcome without starting another attempt.
-        expect(database.transaction).toHaveBeenCalledTimes(1);
+        // The request consumes the storage owner's outcome without starting another attempt.
+        expect(database.transaction.mock.calls.length + database.queryRaw.mock.calls.length).toBe(1);
     });
 });

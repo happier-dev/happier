@@ -134,6 +134,7 @@ vi.mock("@/app/events/eventRouter", () => ({
     eventRouter: {
         emitEphemeral,
         emitUpdate,
+        announceSessionInputReplyChange: vi.fn(),
     },
     buildMessageUpdatedUpdate: vi.fn(),
     buildNewMessageUpdate: vi.fn(),
@@ -1145,6 +1146,7 @@ describe("sessionUpdateHandler", () => {
             pendingVersion: 8,
             changedByAccountId: "user-1",
             pendingActivationAuthorization: null,
+            pendingFromOthersCount: 0,
         }, 12, expect.any(String));
         expect(emitUpdate).toHaveBeenCalledTimes(2);
     });

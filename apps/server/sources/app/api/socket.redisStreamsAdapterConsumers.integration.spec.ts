@@ -19,14 +19,10 @@ import {
 import { machineTransferHandler } from "./socket/machineTransferHandler";
 import { buildRpcMethodRoom } from "./socket/rpc/rpcMethodRoom";
 
-const machineFindFirst = vi.hoisted(() => vi.fn(async () => ({
-    revokedAt: null,
-    replacedByMachineId: null,
-    dataEncryptionKey: null,
-})));
-
+// Every Machine of this composition is enrolled and current.
 vi.mock("@/storage/db", () => ({
-    db: { machine: { findFirst: machineFindFirst } },
+    db: { machine: { findFirst: async () => ({ revokedAt: null, replacedByMachineId: null, dataEncryptionKey: null }), findMany: async ({ where }: { where: { id: { in: string[] } } }) =>
+        where.id.in.map(id => ({ id, revokedAt: null, replacedByMachineId: null })) } },
 }));
 
 type ProductCluster = Awaited<ReturnType<typeof startRedisAdapterRecoveryCluster>>;
@@ -83,12 +79,6 @@ async function startCluster(): Promise<ProductCluster> {
 afterEach(async () => {
     while (openClients.length > 0) openClients.pop()?.disconnect();
     while (openClusters.length > 0) await openClusters.pop()?.close();
-    machineFindFirst.mockReset();
-    machineFindFirst.mockResolvedValue({
-        revokedAt: null,
-        replacedByMachineId: null,
-        dataEncryptionKey: null,
-    });
 });
 
 describe("Redis Streams adapter current consumer composition", () => {
@@ -106,9 +96,8 @@ describe("Redis Streams adapter current consumer composition", () => {
             await connectClient(cluster.nodes[1].port),
             await connectClient(cluster.nodes[1].port),
         ].sort((left, right) => left.id!.localeCompare(right.id!));
-        // Deliberately make the first target selected by the generic RPC
-        // chooser the decoy. The test therefore fails if the dispatcher's
-        // exact-Machine guard stops filtering the adapter-projected data.
+        // The decoy is another Machine of the same Account that offers the same method.
+        // A socket registers methods only for its own Machine.
         const [decoyTarget, exactTarget] = candidates;
         if (!exactTarget || !decoyTarget) {
             throw new Error("Expected two external Action target candidates");
@@ -124,16 +113,18 @@ describe("Redis Streams adapter current consumer composition", () => {
             machineId,
             verifiedMachineInstallationId: installationId,
         });
+        const decoyMachineId = "machine:external-action:decoy";
         Object.assign(decoyServerSocket.data, {
             clientType: "machine-scoped",
             userId: accountId,
-            machineId: "machine:external-action:decoy",
+            machineId: decoyMachineId,
             verifiedMachineInstallationId: "installation:external-action:decoy",
         });
-        await Promise.all([exactServerSocket.join(methodRoom), decoyServerSocket.join(methodRoom)]);
+        await Promise.all([exactServerSocket.join(methodRoom), decoyServerSocket.join(
+            buildRpcMethodRoom({ userId: accountId, method: `${decoyMachineId}:${EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1}` }))]);
         await waitFor(
-            async () => (await cluster.nodes[0].io.in(methodRoom).fetchSockets()).length === 2,
-            "both remote candidate projections",
+            async () => (await cluster.nodes[0].io.in(methodRoom).fetchSockets()).length === 1,
+            "the exact remote Machine's registration",
         );
 
         let decoyRequestCount = 0;

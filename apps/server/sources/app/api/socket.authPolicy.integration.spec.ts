@@ -7,7 +7,9 @@ import { startSocket } from "./socket";
 import { getAccountRevocationSocketRoom } from "./socketRooms";
 import type { Fastify as AppFastify } from "./types";
 import { auth } from "@/app/auth/auth";
-import { db, withSqliteReadSnapshot } from "@/storage/db";
+import { db } from "@/storage/db";
+import { pauseSqliteRequest, selectsField } from "@/testkit/observeSqliteRequests";
+import { deleteAccountFixtures } from "@/testkit/deleteAccountFixtures";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { stopLocalMachinePresenceTimeout } from '@/app/presence/timeout';
 import tweetnacl from 'tweetnacl';
@@ -24,6 +26,7 @@ import { ACCOUNT_SESSIONS_SIGN_OUT_EVERYWHERE_HTTP_PATH_V1 } from '@happier-dev/
 import { eventRouter } from '@/app/events/eventRouter';
 import type { EphemeralUpdate } from '@happier-dev/protocol/updates';
 import { buildAccountStoredContentCompatibilitySocketAuthV1, CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
+import { createMachineSocketToken, enrollMachineForSocket } from './testkit/machineSocketCredential.testkit';
 import { preparePlainAccountApiTokenLabel } from "@/testkit/privateLabelFixture";
 
 type ProviderRequiredErrorPayload = {
@@ -209,47 +212,13 @@ async function pausePostConnectAccountCurrentnessRead(
     server: Server,
     accountId: string,
 ): Promise<PausedAdmissionBoundary> {
-    const reached = deferred();
-    const release = deferred();
-    const accountReaders = new Set([db.account, await withSqliteReadSnapshot(async reader => reader.account)]);
-    const restorers: Array<() => void> = [];
-    let paused = false;
-    // Intercept only the persistence boundary once the real socket has joined
-    // the revocation room. Auth's signed-epoch lookup uses the ordinary reader;
-    // full token verification uses its read snapshot. Neither owner is mocked.
-    for (const accountReader of accountReaders) {
-        const originalFindUnique = accountReader.findUnique;
-        const findUniqueSpy = vi.spyOn(accountReader, "findUnique").mockImplementation((...args) => {
-            const query = originalFindUnique(...args);
-            if (
-                paused
-                || args[0].where.id !== accountId
-                || args[0].select?.tokenEpoch !== true
-                || !server.sockets.adapter.rooms.has(getAccountRevocationSocketRoom(accountId))
-            ) return query;
-            paused = true;
-            return new Proxy(query, {
-                get(target, property, receiver) {
-                    if (property !== "then") return Reflect.get(target, property, receiver);
-                    return (...callbacks: unknown[]) => {
-                        const result = Promise.resolve(target).then(async (value) => {
-                            // Preserve the database's real result, including the old
-                            // epoch, while a lifecycle mutation commits concurrently.
-                            reached.resolve();
-                            await release.promise;
-                            return value;
-                        });
-                        return Reflect.apply(result.then, result, callbacks);
-                    };
-                },
-            });
-        });
-        restorers.push(() => {
-            findUniqueSpy.mockRestore();
-            Reflect.set(accountReader, "findUnique", originalFindUnique);
-        });
-    }
-    return { reached: reached.promise, release: release.resolve, restore: () => { for (const restore of restorers) restore(); } };
+    // Hold only the persistence boundary once the real socket has joined the revocation room.
+    // The rows, including the old epoch, are read before a lifecycle mutation commits concurrently.
+    // A signed-in credential reads its sign-in joined with the Account in one statement, others read the Account row.
+    return pauseSqliteRequest(request => server.sockets.adapter.rooms.has(getAccountRevocationSocketRoom(accountId))
+        && (request.rawSql?.includes('"AccountSignIn"') === true && request.rawSql.includes('"tokenEpoch"')
+            || request.model === "Account" && selectsField(request, "tokenEpoch")
+                && (request.args as Readonly<{ where?: Readonly<{ id?: unknown }> }> | undefined)?.where?.id === accountId), "after");
 }
 
 describe("startSocket (auth policy enforcement)", () => {
@@ -278,7 +247,7 @@ describe("startSocket (auth policy enforcement)", () => {
         await db.accessKey.deleteMany();
         await db.session.deleteMany();
         await db.machine.deleteMany();
-        await db.account.deleteMany();
+        await deleteAccountFixtures();
     });
 
     it.each(['installation-id', 'public-key'])('refuses a displaced %s on its next authenticated connection', async (change) => {
@@ -292,7 +261,7 @@ describe("startSocket (auth policy enforcement)", () => {
             metadata: encodePlainMachineStoredContent({ host: 'rebound' }),
             dataEncryptionKey: new Uint8Array(decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER)),
         } });
-        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
+        const token = await createMachineSocketToken(machine.id);
         const app = Fastify({ logger: false }) as unknown as AppFastify;
         startSocket(app);
         await app.listen({ port: 0, host: '127.0.0.1' });
@@ -352,7 +321,7 @@ describe("startSocket (auth policy enforcement)", () => {
         }));
         expect(await admission(member.id)).toMatchObject(retainedRequesterProtection
             ? { kind: 'admitted' } : { kind: 'denied', code: 'daemon_upgrade_required' });
-        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
+        const token = await createMachineSocketToken(machine.id);
         const app = Fastify({ logger: false }) as unknown as AppFastify;
         startSocket(app);
         await app.listen({ port: 0, host: '127.0.0.1' });
@@ -438,13 +407,14 @@ describe("startSocket (auth policy enforcement)", () => {
         }
     }, 60_000);
 
-    it('admits connect only when ready and keeps superseded and ordinary disconnects out of presence transitions', async () => {
+    it('admits connect only when ready, keeps a superseded disconnect silent and tells a clean stop', async () => {
         const account = await db.account.create({ data: { publicKey: `presence-socket-${Date.now()}` } });
         const lastSeen = new Date(Date.now() - 70_000);
         const contentAt = new Date('2025-01-01T00:00:00.000Z');
         const machine = await db.machine.create({ data: { id: `presence-socket-${account.id}`, accountId: account.id,
             metadata: 'metadata', active: false, lastActiveAt: lastSeen, updatedAt: contentAt } });
         const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
+        const machineAuth = await enrollMachineForSocket(machine.id);
         const app = Fastify({ logger: false }) as unknown as AppFastify;
         startSocket(app);
         await app.listen({ port: 0, host: '127.0.0.1' });
@@ -454,7 +424,7 @@ describe("startSocket (auth policy enforcement)", () => {
         const connect = (extra: Record<string, unknown>) => ioClient(url, { path: '/v1/updates', transports: ['websocket'],
             reconnection: false, autoConnect: false, auth: { token, ...extra } });
         const viewer = connect({ clientType: 'user-scoped' });
-        const publisher = () => connect({ clientType: 'machine-scoped', machineId: machine.id,
+        const publisher = () => connect({ ...machineAuth,
             runtimeId: 'same-runtime-reconnect', startupSource: 'manual', serviceManaged: false });
         const first = publisher();
         const replacement = publisher();
@@ -487,9 +457,11 @@ describe("startSocket (auth policy enforcement)", () => {
                 select: { active: true, lastActiveAt: true, updatedAt: true } });
             replacement.close();
             await viewer.timeout(10_000).emitWithAck('ping');
-            expect(activities).toEqual([]);
+            // A clean stop of the current publisher is told at once and changes no content (f55ea716f6e).
+            await expect.poll(() => activities).toEqual([{ type: 'machine-activity', id: machine.id, active: false,
+                activeAt: beforeDisconnect.lastActiveAt.getTime() }]);
             expect(await db.machine.findUniqueOrThrow({ where: { id: machine.id },
-                select: { active: true, lastActiveAt: true, updatedAt: true } })).toEqual(beforeDisconnect);
+                select: { active: true, lastActiveAt: true, updatedAt: true } })).toEqual({ ...beforeDisconnect, active: false });
         } finally {
             first.close(); replacement.close(); viewer.close(); await app.close();
         }
@@ -691,7 +663,7 @@ describe("startSocket (auth policy enforcement)", () => {
         const admissions = [
             {
                 name: "user",
-                configure: async (_accountId: string): Promise<Readonly<Record<string, string>>> => ({}),
+                configure: async (_accountId: string): Promise<Readonly<Record<string, unknown>>> => ({}),
                 // User admission has no separate entity lookup after token verification.
                 // Pause its existing final currentness read, not the removed duplicate
                 // eligibility lookup. Session and Machine retain their earlier lookups.
@@ -699,7 +671,7 @@ describe("startSocket (auth policy enforcement)", () => {
             },
             {
                 name: "session",
-                configure: async (accountId: string): Promise<Readonly<Record<string, string>>> => {
+                configure: async (accountId: string): Promise<Readonly<Record<string, unknown>>> => {
                     const sessionId = `s-epoch-race-${Date.now()}`;
                     await db.session.create({
                         data: {
@@ -732,11 +704,11 @@ describe("startSocket (auth policy enforcement)", () => {
             },
             {
                 name: "machine",
-                configure: async (accountId: string): Promise<Readonly<Record<string, string>>> => {
+                configure: async (accountId: string) => {
                     const machineId = `m-epoch-race-${Date.now()}`;
                     await db.machine.create({ data: { id: machineId, accountId, metadata: "metadata",
                         metadataVersion: 1, daemonState: null, daemonStateVersion: 0, active: false } });
-                    return { clientType: "machine-scoped", machineId };
+                    return await enrollMachineForSocket(machineId);
                 },
                 pauseAdmission: (): PausedAdmissionBoundary => {
                     const admissionReached = deferred();
@@ -809,11 +781,11 @@ describe("startSocket (auth policy enforcement)", () => {
         const admissions = [
             {
                 name: "user",
-                configure: async (_accountId: string): Promise<Readonly<Record<string, string>>> => ({}),
+                configure: async (_accountId: string): Promise<Readonly<Record<string, unknown>>> => ({}),
             },
             {
                 name: "session",
-                configure: async (accountId: string): Promise<Readonly<Record<string, string>>> => {
+                configure: async (accountId: string): Promise<Readonly<Record<string, unknown>>> => {
                     const sessionId = `s-post-connect-epoch-${Date.now()}`;
                     await db.session.create({
                         data: {
@@ -829,11 +801,11 @@ describe("startSocket (auth policy enforcement)", () => {
             },
             {
                 name: "machine",
-                configure: async (accountId: string): Promise<Readonly<Record<string, string>>> => {
+                configure: async (accountId: string) => {
                     const machineId = `m-post-connect-epoch-${Date.now()}`;
                     await db.machine.create({ data: { id: machineId, accountId, metadata: "metadata",
                         metadataVersion: 1, daemonState: null, daemonStateVersion: 0, active: false } });
-                    return { clientType: "machine-scoped", machineId };
+                    return await enrollMachineForSocket(machineId);
                 },
             },
         ] as const;
@@ -894,7 +866,7 @@ describe("startSocket (auth policy enforcement)", () => {
             {
                 name: "user",
                 configure: async (accountId: string) => ({
-                    socketAuth: {} as Readonly<Record<string, string>>,
+                    socketAuth: {} as Readonly<Record<string, unknown>>,
                     protectedRoom: `user-scoped:${accountId}`,
                 }),
             },
@@ -923,7 +895,7 @@ describe("startSocket (auth policy enforcement)", () => {
                     const machineId = `m-room-currentness-${crypto.randomUUID()}`;
                     await db.machine.create({ data: { id: machineId, accountId, metadata: "metadata",
                         metadataVersion: 1, daemonState: null, daemonStateVersion: 0, active: false } });
-                    return { socketAuth: { clientType: "machine-scoped", machineId },
+                    return { socketAuth: await enrollMachineForSocket(machineId),
                         protectedRoom: `machine:${machineId}:${accountId}` };
                 },
             },
@@ -1265,10 +1237,7 @@ describe("startSocket (auth policy enforcement)", () => {
             select: { id: true },
         });
 
-        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" },
-            kind: "account",
-            authority: "present_user",
-        });
+        const machineAuth = await enrollMachineForSocket("m-test");
 
         const app = Fastify({ logger: false }) as unknown as AppFastify;
         startSocket(app);
@@ -1286,9 +1255,7 @@ describe("startSocket (auth policy enforcement)", () => {
             reconnection: false,
             autoConnect: false,
             auth: {
-                token,
-                clientType: "machine-scoped",
-                machineId: "m-test",
+                ...machineAuth,
                 runtimeId: "runtime-stable",
                 cliVersion: "0.2.0",
                 publicReleaseChannel: "stable",
@@ -1304,9 +1271,7 @@ describe("startSocket (auth policy enforcement)", () => {
             reconnection: false,
             autoConnect: false,
             auth: {
-                token,
-                clientType: "machine-scoped",
-                machineId: "m-test",
+                ...machineAuth,
                 runtimeId: "runtime-dev",
                 cliVersion: "0.2.4-dev",
                 publicReleaseChannel: "dev",
@@ -1362,10 +1327,7 @@ describe("startSocket (auth policy enforcement)", () => {
             select: { id: true },
         });
 
-        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" },
-            kind: "account",
-            authority: "present_user",
-        });
+        const machineAuth = await enrollMachineForSocket("m-sparse");
 
         const app = Fastify({ logger: false }) as unknown as AppFastify;
         startSocket(app);
@@ -1383,9 +1345,7 @@ describe("startSocket (auth policy enforcement)", () => {
             reconnection: false,
             autoConnect: false,
             auth: {
-                token,
-                clientType: "machine-scoped",
-                machineId: "m-sparse",
+                ...machineAuth,
                 runtimeId: "runtime-sparse",
                 cliVersion: "0.2.0",
                 startupSource: "invalid",
@@ -1422,10 +1382,7 @@ describe("startSocket (auth policy enforcement)", () => {
             select: { id: true },
         });
 
-        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" },
-            kind: "account",
-            authority: "present_user",
-        });
+        const machineAuth = await enrollMachineForSocket("m-test");
 
         const app = Fastify({ logger: false }) as unknown as AppFastify;
         startSocket(app);
@@ -1442,9 +1399,7 @@ describe("startSocket (auth policy enforcement)", () => {
             transports: ["websocket"],
             reconnection: false,
             auth: {
-                token,
-                clientType: "machine-scoped",
-                machineId: "m-test",
+                ...machineAuth,
                 runtimeId: "runtime-stable",
                 cliVersion: "0.2.0",
                 publicReleaseChannel: "stable",
@@ -1460,9 +1415,7 @@ describe("startSocket (auth policy enforcement)", () => {
             reconnection: false,
             autoConnect: false,
             auth: {
-                token,
-                clientType: "machine-scoped",
-                machineId: "m-test",
+                ...machineAuth,
                 runtimeId: "runtime-dev",
                 cliVersion: "0.2.4-dev",
                 publicReleaseChannel: "dev",
@@ -1520,10 +1473,7 @@ describe("startSocket (auth policy enforcement)", () => {
             select: { id: true },
         });
 
-        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" },
-            kind: "account",
-            authority: "present_user",
-        });
+        const machineAuth = await enrollMachineForSocket("m-test-manual");
 
         const app = Fastify({ logger: false }) as unknown as AppFastify;
         startSocket(app);
@@ -1540,9 +1490,7 @@ describe("startSocket (auth policy enforcement)", () => {
             transports: ["websocket"],
             reconnection: false,
             auth: {
-                token,
-                clientType: "machine-scoped",
-                machineId: "m-test-manual",
+                ...machineAuth,
                 runtimeId: "runtime-manual",
                 cliVersion: "0.2.0",
                 publicReleaseChannel: "stable",
@@ -1557,9 +1505,7 @@ describe("startSocket (auth policy enforcement)", () => {
             reconnection: false,
             autoConnect: false,
             auth: {
-                token,
-                clientType: "machine-scoped",
-                machineId: "m-test-manual",
+                ...machineAuth,
                 runtimeId: "runtime-dev",
                 cliVersion: "0.2.4-dev",
                 publicReleaseChannel: "dev",
@@ -1607,6 +1553,7 @@ describe("startSocket (auth policy enforcement)", () => {
             dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
         } });
         const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
+        const machineToken = await createMachineSocketToken(machine.id);
         const app = createAuthenticatedTestApp({ authentication: 'real' }) as AppFastify;
         startSocket(app);
         await app.listen({ port: 0, host: '127.0.0.1' });
@@ -1614,7 +1561,7 @@ describe("startSocket (auth policy enforcement)", () => {
         if (!address || typeof address === 'string') { await app.close(); throw new Error('Missing socket listener'); }
         const connect = (runtimeId: string) => ioClient(`http://127.0.0.1:${address.port}`, {
             path: '/v1/updates', transports: ['websocket'], reconnection: false, autoConnect: false,
-            auth: { token, clientType: 'machine-scoped', machineId: machine.id, runtimeId,
+            auth: { token: machineToken, clientType: 'machine-scoped', machineId: machine.id, runtimeId,
                 startupSource: 'manual', serviceManaged: false, installationId,
                 installationPublicKey: encodeProtocolBase64(installation.publicKey, 'base64url'),
                 installationProof: signMachineInstallationProof({ payload: { version: 1, installationId,
@@ -1653,12 +1600,11 @@ describe("startSocket (auth policy enforcement)", () => {
             expect(online.active).toBe(true);
             await expect.poll(() => currentActivity.length).toBe(1);
             publisher.emit('machine-alive', { machineId: machine.id, time: Date.now() });
-            await expect.poll(() => activity.length).toBe(2);
+            await expect.poll(async () => (await readPresence()).lastActiveAt.getTime()).toBeGreaterThan(online.lastActiveAt.getTime());
             online = await readPresence();
-            expect(activity[1]).toEqual({ type: 'machine-activity', id: machine.id, active: true,
-                activeAt: online.lastActiveAt.getTime() });
+            // An ordinary beat only renews reachability; nobody is told about it.
+            expect(activity).toHaveLength(1);
             expect(currentActivity).toHaveLength(1);
-            activity.pop(); // Keep the transition assertions independent of the legacy observation.
             publisher.disconnect();
             await expect.poll(async () => (await readPresence()).active).toBe(false);
             expect((await readPresence()).lastActiveAt).toEqual(online.lastActiveAt);
@@ -1669,14 +1615,14 @@ describe("startSocket (auth policy enforcement)", () => {
             await replacement.timeout(7_500).emitWithAck('ping');
             expect((await readPresence()).active).toBe(true);
             await expect.poll(() => activity.map(event => event.active)).toEqual([true, false, true]);
-            // An unexpected transport loss retains the existing missed-beat grace.
+            // A lost transport of the current publisher is told at once as well (f55ea716f6e).
             const serverSocket = [...eventRouter.getConnections(account.id) ?? []]
                 .find(connection => connection.socket.id === replacement.id)?.socket;
             if (!serverSocket) throw new Error('Missing admitted replacement socket');
             const transportClosed = new Promise<void>(resolve => serverSocket.once('disconnect', () => { setImmediate(resolve); }));
             replacement.io.engine.close();
             await transportClosed;
-            expect((await inTx(tx => tx.machine.findUniqueOrThrow({ where: { id: machine.id } }))).active).toBe(true);
+            await expect.poll(async () => (await readPresence()).active).toBe(false);
         } finally {
             publisher.close(); replacement.close(); viewer.close(); currentViewer.close(); await app.close();
         }
@@ -1695,7 +1641,8 @@ describe("startSocket (auth policy enforcement)", () => {
             dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
             active: false, lastActiveAt: lastSeen,
         } });
-        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
+        const token = await auth.createToken(account.id, undefined, { signIn: "new", kind: 'account', authority: 'present_user' });
+        const machineToken = await createMachineSocketToken(machine.id);
         const app = createAuthenticatedTestApp({ authentication: 'real' }) as AppFastify;
         startSocket(app);
         registerAccountSessionsSignOutEverywhereRoute(app);
@@ -1703,7 +1650,7 @@ describe("startSocket (auth policy enforcement)", () => {
         const address = app.server.address();
         if (!address || typeof address === 'string') { await app.close(); throw new Error('Missing socket listener'); }
         const publisherAuth = {
-            token, clientType: 'machine-scoped', machineId: machine.id,
+            token: machineToken, clientType: 'machine-scoped', machineId: machine.id,
             runtimeId: 'installed-machine-publisher', startupSource: 'manual', serviceManaged: false,
             installationId, installationPublicKey: encodeProtocolBase64(installation.publicKey, 'base64url'),
             installationProof: signMachineInstallationProof({ payload: { version: 1, installationId,

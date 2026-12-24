@@ -5,13 +5,16 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest
 
 import {
     MACHINE_UPDATE_OPERATION_PROTOCOL_CAPABILITIES_EVENT_V1,
-    computeContentPublicKeyFingerprint,
     sealEncryptedDataKeyEnvelopeV1,
     openEncryptedDataKeyEnvelopeV1,
     encodePlainMachineStoredContent,
     MACHINE_PLAIN_DATA_KEY_MARKER,
 } from "@happier-dev/protocol";
 import tweetnacl from "tweetnacl";
+import { loadXWingDraft11 } from "@happier-dev/protocol/crypto/xWingDraft11";
+import { sealAccountRecipientDataKey } from "@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1";
+import { readCurrentAccountResourceRecipientsInTx } from "@/app/encryption/accountContentKeyAdmission";
+import { createReadyMachineContentRootSlot, createRotatedE2eeAccount } from "@/testkit/rotatedAccount";
 import { auth } from "@/app/auth/auth";
 import { eventRouter } from "@/app/events/connectionEventRouter";
 import type { ClientConnection } from "@/app/events/eventPayloadTypes";
@@ -127,22 +130,24 @@ async function createSharedMetadataFixture() {
         actorAccountId: owner.accountId, machineId: owner.machineId,
     }));
     if ("kind" in census) throw new Error(census.code);
-    const recipientEnvelope = encodeBase64(sealEncryptedDataKeyEnvelopeV1({
-        purpose: 'machine',
-        suite: 'legacy',
-        dataKey, recipientPublicKey: manager.content.publicKey, randomBytes: tweetnacl.randomBytes,
-    }));
+    // A key for another person is accepted only when it is sealed to that person's current signed key.
+    const { currentRecipient } = await createRotatedE2eeAccount({ existingAccountId: manager.accountId });
+    const signed = (await inTx(tx => readCurrentAccountResourceRecipientsInTx(tx, [manager.accountId]))).get(manager.accountId);
+    if (!signed) throw new Error("Expected the manager's signed current recipient");
+    const recipientKeyEnvelope = await sealAccountRecipientDataKey({
+        purpose: 'machine', dataKey, recipient: { kind: 'other', recipient: signed.recipient }, randomBytes: tweetnacl.randomBytes,
+    });
+    const recipientEnvelope = recipientKeyEnvelope.encryptedDataKey;
     expect(await inTx(tx => machineAccess.commitMachineRecipientKeyEnvelopesInTx(tx, {
         actorAccountId: owner.accountId, machineId: owner.machineId,
         expectedMachineOwnerEnvelopeFingerprint: census.machineOwnerEnvelopeFingerprint!,
         expectedCallerDataEncryptionKey: census.callerDataEncryptionKey!,
         expectedMetadataVersion: census.content.metadataVersion,
         expectedDaemonStateVersion: census.content.daemonStateVersion,
-        recipientKeyEnvelopes: [{ recipientAccountId: manager.accountId, encryptedDataKey: recipientEnvelope,
-            recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(manager.content.publicKey) }],
+        recipientKeyEnvelopes: [recipientKeyEnvelope],
     }))).toMatchObject({ appliedRecipientAccountIds: [manager.accountId] });
     const openedKey = openEncryptedDataKeyEnvelopeV1({
-        envelope: decodeBase64(recipientEnvelope), recipientSecretKeyOrSeed: manager.content.secretKey,
+        envelope: decodeBase64(recipientEnvelope), purpose: 'machine', recipient: currentRecipient, kem: await loadXWingDraft11(),
     });
     expect(openedKey).toEqual(dataKey);
     manager.socket.data!.clientType = "user-scoped";
@@ -552,7 +557,7 @@ describe("Machine authority mutations on an established socket", () => {
             machineId: subject.machineId, metadata: "legacy-updated", expectedVersion: 0, expectedDataEncryptionKey: null,
         })).toHaveBeenCalledWith({ result: "success", version: 1 });
         expect(await machineAccess.resolveMachineAdmission({ actorAccountId: subject.accountId, machineId: subject.machineId }))
-            .toEqual({ kind: "denied", code: "machine_unavailable" });
+            .toMatchObject({ kind: "denied", code: "machine_unavailable" });
         expect(await db.machine.findUniqueOrThrow({ where: { id: subject.machineId } })).toMatchObject({ installationId: null, metadata: "legacy-updated", metadataVersion: 1 });
     });
 
@@ -572,7 +577,7 @@ describe("Machine authority mutations on an established socket", () => {
         const published = vi.spyOn(eventRouter, "emitUpdate");
         expect(await emit(f.manager, "machine-update-metadata", f.request))
             .toHaveBeenCalledWith({ result: "success", version: 1 });
-        const stored = await db.machine.findUniqueOrThrow({ where: { id: f.owner.machineId } });
+        const stored = await db.machine.findUniqueOrThrow({ where: { id: f.owner.machineId } }).then(decodeMachineStoredContent);
         expect(await openSessionDataKeyBundleV0(decodeBase64(stored.metadata), f.dataKey))
             .toEqual({ status: "authenticated", value: { finitePolicyV1: { accepting: true, runAtMost: null } } });
         expect(stored.metadataVersion).toBe(1);
@@ -615,13 +620,18 @@ describe("Machine authority mutations on an established socket", () => {
         const machine = await db.machine.findUniqueOrThrow({ where: { id: subject.machineId } });
         const account = await db.account.findUniqueOrThrow({ where: { id: subject.accountId } });
         expect(machine).toMatchObject({ active: true, daemonState: "daemon-state-1", daemonStateVersion: 1 });
+        // Coming online is its own Account change after this one, so each update carries its own cursor.
         expect(published).toHaveBeenCalledWith(expect.objectContaining({
             userId: subject.accountId,
-            payload: expect.objectContaining({ seq: account.seq, body: expect.objectContaining({
+            payload: expect.objectContaining({ seq: account.seq - 1, body: expect.objectContaining({
                 t: "update-machine", machineId: subject.machineId,
                 keyBasis: { dataEncryptionKey: null, metadataVersion: 0, daemonStateVersion: 1 },
                 daemonState: { value: "daemon-state-1", version: 1 },
             }) }),
+        }));
+        expect(published).toHaveBeenCalledWith(expect.objectContaining({
+            userId: subject.accountId,
+            payload: expect.objectContaining({ seq: account.seq, body: expect.objectContaining({ t: "account-change", entityIds: [subject.machineId] }) }),
         }));
         expect(presence).toHaveBeenCalledWith(expect.objectContaining({ userId: subject.accountId,
             payload: { type: 'machine-activity', id: subject.machineId, active: true, activeAt: machine.lastActiveAt.getTime() },
@@ -720,14 +730,28 @@ describe("Machine authority mutations on an established socket", () => {
         const f = await createSharedMetadataFixture();
         const beforeCursor = (await db.account.findUniqueOrThrow({ where: { id: f.manager.accountId } })).seq;
         const nextKey = tweetnacl.randomBytes(32);
+        // Only a key sealed to the owner's current signed key, on an installation that acknowledged it, is committed.
+        const { currentRecipient } = await createRotatedE2eeAccount({ existingAccountId: f.owner.accountId });
+        const ownerRecipient = (await inTx(tx => readCurrentAccountResourceRecipientsInTx(tx, [f.owner.accountId]))).get(f.owner.accountId);
+        if (!ownerRecipient) throw new Error("Expected the owner's signed current recipient");
+        const nextEnvelope = await sealAccountRecipientDataKey({ purpose: 'machine', dataKey: nextKey,
+            recipient: { kind: 'other', recipient: ownerRecipient.recipient }, randomBytes: tweetnacl.randomBytes });
+        const installation = tweetnacl.sign.keyPair();
+        const { installationId } = await db.machine.findUniqueOrThrow({ where: { id: f.owner.machineId } });
+        await db.machine.update({ where: { id: f.owner.machineId }, data: {
+            installationPublicKey: new Uint8Array(installation.publicKey),
+            contentRootUpgradeV1: await createReadyMachineContentRootSlot({ accountId: f.owner.accountId,
+                machineId: f.owner.machineId, installationId: installationId!, installation, currentRecipient }),
+        } });
         const next = {
-            dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: nextKey, recipientPublicKey: f.owner.content.publicKey, randomBytes: tweetnacl.randomBytes })),
+            dataEncryptionKey: nextEnvelope.encryptedDataKey,
             metadata: encodeBase64(await sealSessionDataKeyBundleV0({ finitePolicyV1: { accepting: false, runAtMost: null } }, nextKey)),
             daemonState: encodeBase64(await sealSessionDataKeyBundleV0({ status: "offline" }, nextKey)),
         };
         await withAuthenticatedTestApp(machinesRoutes, async app => {
             const result = await app.inject({ method: "POST", url: `/v1/machines/${f.owner.machineId}/content-key/transition`, headers: { "x-test-user-id": f.owner.accountId }, payload: {
                 machineId: f.owner.machineId, expected: { dataEncryptionKey: f.request.expectedDataEncryptionKey, metadataVersion: 0, daemonStateVersion: 0 }, next,
+                recipientContentPublicKeyFingerprint: nextEnvelope.recipientContentPublicKeyFingerprint,
             } });
             expect(result.statusCode).toBe(200);
             expect(result.json().kind).toBe("committed");
@@ -737,7 +761,7 @@ describe("Machine authority mutations on an established socket", () => {
             .toMatchObject({ accessState: "key_pending" });
         expect(await emit(f.manager, "machine-update-metadata", { ...f.request, expectedVersion: 1 }))
             .toHaveBeenCalledWith({ result: "error", message: "Forbidden" });
-        expect(await db.machine.findUniqueOrThrow({ where: { id: f.owner.machineId } })).toMatchObject({ ...next, dataEncryptionKey: new Uint8Array(decodeBase64(next.dataEncryptionKey)), metadataVersion: 1, daemonStateVersion: 1 });
+        expect(await db.machine.findUniqueOrThrow({ where: { id: f.owner.machineId } }).then(decodeMachineStoredContent)).toMatchObject({ ...next, dataEncryptionKey: new Uint8Array(decodeBase64(next.dataEncryptionKey)), metadataVersion: 1, daemonStateVersion: 1 });
     });
 
     it.each(["metadata", "state"] as const)("rejects unsafe whole Plain %s before shared publication", async (field) => {

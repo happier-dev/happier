@@ -21,18 +21,29 @@ const { findSession, transactionBoundary } = vi.hoisted(() => ({
     },
 }));
 
-vi.mock("@/storage/db", async () => {
+vi.mock("@/storage/db", async importOriginal => {
     const { inTxPostgresControlStatementMock } = await import("@/app/api/testkit/dbMocks");
+    // One stored Session, read by id or as a batch of ids.
+    const session = {
+        findUnique: findSession,
+        findFirst: async () => null,
+        findMany: async (query: { where: { id: string | { in: string[] } } }) => {
+            const ids = typeof query.where.id === "string" ? [query.where.id] : query.where.id.in;
+            const rows = await Promise.all(ids.map(id => findSession({ ...query, where: { id } })));
+            return rows.filter(row => row !== null);
+        },
+    };
     return {
+        ...await importOriginal<typeof import("@/storage/db")>(),
         // Persistence is the boundary; inTx and credential authorization remain real.
         db: {
-            session: { findUnique: findSession },
+            session,
             $transaction: async (read: (tx: object) => Promise<unknown>) => {
                 transactionBoundary.committed = false;
                 const firstRead = findSession.mock.calls.length;
                 const result = await read({
                     ...inTxPostgresControlStatementMock,
-                    session: { findUnique: findSession, findFirst: async () => null },
+                    session,
                     teamMembership: { findFirst: async () => null },
                     account: { findUnique: async () => null },
                     ephemeralRunnerActivation: { findFirst: async () => null },
@@ -105,7 +116,7 @@ describe("eventRouter (rooms)", () => {
             id: "session", primaryTeamId: null, accountId: "owner", account: { status: "active" }, seq: 1,
             currentStorageState: "hosted", acceptedThroughServerSeq: null, materializationPublicationId: null,
             materializedThroughSourceAt: null, publishedThroughServerSeq: null,
-            shares: [], teamGrants: [], groupGrants: [],
+            grants: [],
         } satisfies SessionAccessProjectionRow;
         findSession.mockImplementation(async ({ where }) => where.id === "session" ? row : null);
         let replace!: (input: unknown, acknowledge: unknown) => void;
@@ -158,8 +169,9 @@ describe("eventRouter (rooms)", () => {
             id: "session", primaryTeamId: null, accountId: "owner", account: { status: "active" }, seq: 1,
             currentStorageState: "hosted", acceptedThroughServerSeq: null, materializationPublicationId: null,
             materializedThroughSourceAt: null, publishedThroughServerSeq: null,
-            shares: [{ id: "share", sharedWithUserId: "recipient", accessLevel: "view", canApprovePermissions: false }],
-            teamGrants: [], groupGrants: [],
+            grants: [{ id: "grant", principalKind: "account", accountId: "recipient", teamId: null, teamGroupId: null,
+                effectiveAt: null, accessLevel: "view", canApprovePermissions: false, requiredByTeamPolicy: false,
+                account: { status: "active" }, team: null, teamGroup: null }],
         } satisfies SessionAccessProjectionRow & { metadataLayoutVersion: number });
         const received = new Map<string, unknown[]>();
         const sockets = ["hidden", "live", "durable", "concurrent", "scoped-rpc", "runtime"].map(id => ({
@@ -313,7 +325,7 @@ describe("eventRouter (rooms)", () => {
                 id: "session", primaryTeamId: null, accountId: "owner", account: { status: "active" }, seq: 0,
                 currentStorageState: "hosted", acceptedThroughServerSeq: null, materializationPublicationId: null,
                 materializedThroughSourceAt: null, publishedThroughServerSeq: null,
-                shares: [], teamGrants: [], groupGrants: [],
+                grants: [],
             } satisfies SessionAccessProjectionRow;
             findSession.mockReset();
             findSession.mockResolvedValue(row);
@@ -422,7 +434,7 @@ describe("eventRouter (rooms)", () => {
             id: "session", primaryTeamId: null, accountId: "owner", account: { status: "active" }, seq: 0,
             currentStorageState: "hosted", acceptedThroughServerSeq: null, materializationPublicationId: null,
             materializedThroughSourceAt: null, publishedThroughServerSeq: null,
-            shares: [], teamGrants: [], groupGrants: [],
+            grants: [],
         } satisfies SessionAccessProjectionRow;
         findSession.mockReset();
         findSession.mockResolvedValue(row);
@@ -456,7 +468,7 @@ describe("eventRouter (rooms)", () => {
             id: "session", primaryTeamId: null, accountId: "owner", account: { status: "active" }, seq: 0,
             currentStorageState: "hosted", acceptedThroughServerSeq: null, materializationPublicationId: null,
             materializedThroughSourceAt: null, publishedThroughServerSeq: null,
-            shares: [], teamGrants: [], groupGrants: [],
+            grants: [],
         } satisfies SessionAccessProjectionRow;
         findSession.mockReset();
         findSession.mockResolvedValue(row);
@@ -497,7 +509,7 @@ describe("eventRouter (rooms)", () => {
             id: "session", primaryTeamId: null, accountId: "owner", account: { status: "active" }, seq: 0,
             currentStorageState: "hosted", acceptedThroughServerSeq: null, materializationPublicationId: null,
             materializedThroughSourceAt: null, publishedThroughServerSeq: null,
-            shares: [], teamGrants: [], groupGrants: [],
+            grants: [],
         } satisfies SessionAccessProjectionRow;
         findSession.mockReset();
         findSession.mockResolvedValue(row);

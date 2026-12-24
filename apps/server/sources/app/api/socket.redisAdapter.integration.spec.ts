@@ -1,3 +1,4 @@
+import { EventEmitter } from "node:events";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createEnvReset } from "./testkit/env";
 import type { Fastify as AppFastify } from "./types";
@@ -39,7 +40,8 @@ const adapterRedisClient = {
 };
 const getAdapterRedisClient = vi.fn(() => adapterRedisClient);
 const createRelayAdmissionRedisClient = vi.fn(() => relayAdmissionRedis);
-vi.mock("@/storage/redis/redis", () => ({
+vi.mock("@/storage/redis/redis", async (importOriginal) => ({
+    ...await importOriginal<typeof import("@/storage/redis/redis")>(),
     closeRedisSocketClusterClient,
     createRedisSocketClusterRelayAdmissionClient: () => createRelayAdmissionRedisClient(),
     getRedisSocketClusterAdapterClient: () => getAdapterRedisClient(),
@@ -55,7 +57,7 @@ const FIXED_ADAPTER_OPTIONS = {
 } as const;
 
 function createFastifyLikeApp(): AppFastify {
-    return { server: {} } as unknown as AppFastify;
+    return { server: new EventEmitter() } as unknown as AppFastify;
 }
 
 describe("startSocket redis adapter config", () => {
@@ -67,6 +69,7 @@ describe("startSocket redis adapter config", () => {
         // Avoid vi.resetModules(): it would re-evaluate modules that register global prom-client metrics.
         vi.clearAllMocks();
         serverCtor.mockReturnValue({
+            sockets: { adapter: { on: vi.fn(), off: vi.fn() } },
             on: vi.fn(),
             off: vi.fn(),
             close: vi.fn(),

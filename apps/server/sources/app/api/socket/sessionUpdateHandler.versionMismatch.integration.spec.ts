@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { UpdateMetadataAckResponseSchema, UpdateStateAckResponseSchema } from "@happier-dev/protocol/updates";
-import { createFakeSocket, getSocketHandler } from "../testkit/socketHarness";
+import { createAuthenticatedFakeSocket, getSocketHandler } from "../testkit/socketHarness";
 
 const updateSessionMetadata = vi.fn();
 const updateSessionAgentState = vi.fn();
@@ -41,7 +41,7 @@ describe("sessionUpdateHandler version-mismatch responses", () => {
         });
 
         const { sessionUpdateHandler } = await import("./sessionUpdateHandler");
-        const socket = createFakeSocket();
+        const socket = createAuthenticatedFakeSocket();
         sessionUpdateHandler("u1", socket as any, { connectionType: "session-scoped", socket: socket as any, userId: "u1", sessionId: "s1" } as any);
 
         const handler = getSocketHandler(socket, "update-metadata");
@@ -60,7 +60,7 @@ describe("sessionUpdateHandler version-mismatch responses", () => {
         });
 
         const { sessionUpdateHandler } = await import("./sessionUpdateHandler");
-        const socket = createFakeSocket();
+        const socket = createAuthenticatedFakeSocket();
         sessionUpdateHandler("u1", socket as any, { connectionType: "session-scoped", socket: socket as any, userId: "u1", sessionId: "s1" } as any);
 
         const handler = getSocketHandler(socket, "update-state");
@@ -79,7 +79,7 @@ describe("sessionUpdateHandler version-mismatch responses", () => {
         });
 
         const { sessionUpdateHandler } = await import("./sessionUpdateHandler");
-        const socket = createFakeSocket();
+        const socket = createAuthenticatedFakeSocket();
         sessionUpdateHandler("u1", socket as any, { connectionType: "session-scoped", socket: socket as any, userId: "u1", sessionId: "s1" } as any);
 
         const handler = getSocketHandler(socket, "update-metadata");
@@ -107,7 +107,7 @@ describe("sessionUpdateHandler version-mismatch responses", () => {
         });
 
         const { sessionUpdateHandler } = await import("./sessionUpdateHandler");
-        const socket = createFakeSocket();
+        const socket = createAuthenticatedFakeSocket();
         sessionUpdateHandler("u1", socket as any, { connectionType: "session-scoped", socket: socket as any, userId: "u1", sessionId: "s1" } as any);
 
         const handler = getSocketHandler(socket, event);
