@@ -7,10 +7,12 @@ import { useMachineAgentSignInSessions } from '@/agents/machineAgents/signIn/use
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { canManageMachine } from '@/sync/domains/machines/canManageMachine';
 import { useServerScopedMachine } from '@/sync/store/hooks';
+import { readOtherMachineOwner } from '@/components/machines/setup/machineSignInScope';
 
 import { AgentSetupForm } from './AgentSetupForm';
 import { MachineAgentMark } from './MachineAgentMark';
 import { MachineAgentsSectionView } from './MachineAgentsSectionView';
+import { projectMachineAgentForSetup } from './machineAgentPresentation';
 import { useMachineAgentRowActions } from './useMachineAgentRowActions';
 
 /**
@@ -32,9 +34,11 @@ export const MachineAgentsSection = React.memo(function MachineAgentsSection(pro
     onStartSession?: (agent: MachineAgent) => void;
 }>) {
     const inventory = useMachineAgents({ serverId: props.serverId, machineId: props.machineId });
+    const othersMachine = useServerScopedMachine(props.serverId, props.machineId, readOtherMachineOwner) !== null;
+    const agents = React.useMemo(() => inventory.agents.map(agent => projectMachineAgentForSetup(agent, othersMachine)), [inventory.agents, othersMachine]);
     const canManage = useServerScopedMachine(props.serverId, props.machineId, canManageMachine);
     // Each row reads the sign-in its form drives, so an open terminal reads as waiting, not as a second Sign in.
-    const signIns = useMachineAgentSignInSessions({ serverId: props.serverId, machineId: props.machineId, agents: inventory.agents });
+    const signIns = useMachineAgentSignInSessions({ serverId: props.serverId, machineId: props.machineId, agents });
     const sessionFor = React.useCallback((agent: MachineAgent) => signIns.get(buildMachineAgentInventoryKey(agent)) ?? null, [signIns]);
     const [expanded, setExpanded] = React.useState<ReadonlySet<string>>(() => new Set(props.openAgentId ? [buildMachineAgentInventoryKey({ agentId: props.openAgentId })] : []));
     const setAgentExpanded = React.useCallback((agentId: string, open: boolean) => {
@@ -51,7 +55,7 @@ export const MachineAgentsSection = React.memo(function MachineAgentsSection(pro
     return (
         <MachineAgentsSectionView
             testID="machine-agents"
-            agents={inventory.agents}
+            agents={agents}
             status={inventory.status}
             lastCheckedAt={inventory.lastCheckedAt}
             failure={inventory.failure}

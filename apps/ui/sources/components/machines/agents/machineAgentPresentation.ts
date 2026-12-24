@@ -68,10 +68,10 @@ export function offersMachineAgentNativeSignIn(agent: MachineAgent, canManage: b
 }
 
 /**
- * The Agent as its setup form shows it. On somebody else's Machine the sign-in the Machine reports is its owner's, which
- * this person's Sessions never use: until they have picked an account of their own, the form asks for one.
+ * The Agent as its row and setup form show it. On somebody else's Machine the sign-in the Machine reports is its owner's, which
+ * this person's Sessions never use: until they have picked an account of their own, they ask for one.
  */
-export function projectMachineAgentForSetup(agent: MachineAgent | null, othersMachine: boolean): MachineAgent | null {
+export function projectMachineAgentForSetup<T extends MachineAgent | null>(agent: T, othersMachine: boolean): T | MachineAgent {
     if (!agent || !othersMachine || agent.install.executionScope === 'member' || agent.signIn.via?.kind !== 'native'
         || !isMachineAgentReady(agent)) return agent;
     return { ...agent, state: 'needsSignIn', signIn: { ...agent.signIn, status: 'signedOut', via: null } };
