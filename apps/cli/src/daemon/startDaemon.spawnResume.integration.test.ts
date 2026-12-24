@@ -7807,9 +7807,9 @@ describe('startDaemon spawn resume wiring (integration)', () => {
       dataEncryptionKey: null,
     }));
 
+    const { startDaemon } = await import('./startDaemon');
+    const run = startDaemon();
     try {
-      const { startDaemon } = await import('./startDaemon');
-      const run = startDaemon();
       await new Promise((resolve) => setTimeout(resolve, 0));
       const spawnSession = await waitForSpawnSessionRegistration();
       setConfiguredAcpCatalogForTest(supportsLoadSession);
@@ -7832,10 +7832,9 @@ describe('startDaemon spawn resume wiring (integration)', () => {
         expect(result).toMatchObject({ type: 'error' });
         expect(spawnHappyCLI).not.toHaveBeenCalled();
       }
-
+    } finally {
       harness.requestShutdown('happier-cli');
       await run;
-    } finally {
       spawnHappyCLI.mockClear();
       if (refreshEnvOriginal === undefined) delete process.env.HAPPIER_CONNECTED_SERVICES_REFRESH_ENABLED;
       else process.env.HAPPIER_CONNECTED_SERVICES_REFRESH_ENABLED = refreshEnvOriginal;
