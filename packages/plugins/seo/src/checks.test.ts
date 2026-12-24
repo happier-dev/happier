@@ -24,3 +24,23 @@ it('keeps the typed DOM observation with an internal link finding', () => {
             domPath: 'html:nth-of-type(1) > body:nth-of-type(1) > nav:nth-of-type(1) > a:nth-of-type(1)', origin: 'raw' },
     ] }));
 });
+
+it('follows observed redirects before it calls a language return link missing', () => {
+    const root = 'https://docs.example/';
+    const observed = (path: string, alternates: string[], redirect?: string) => {
+        const url = new URL(path, root).href;
+        const { links: _links, ...page } = parsePage('<html><head>' + alternates.map((href, index) =>
+            `<link rel="alternate" hreflang="${['en', 'es', 'fr'][index]}" href="${href}">`).join('') +
+            '</head><body>' + path + '</body></html>', url);
+        return { ...page, url, statusCode: redirect ? 307 : 200, fetchError: null,
+            redirectUrl: redirect ? new URL(redirect, root).href : null, inSitemap: false,
+            canonicalStatus: null, ttfbMs: null, fetchedAt: 0, ...(redirect ? { analysis: undefined } : {}) };
+    };
+    const { findings } = checkCrawlGraph({ pages: [
+        observed('/', ['/', '/es', '/fr']), observed('/es', [], '/es/'), observed('/fr', [], '/fr/'),
+        observed('/es/', ['/', '/es', '/fr']), observed('/fr/', []),
+    ], links: [], root, complete: true, sitemapComplete: false });
+    expect(findings.filter(({ code }) => code === 'hreflang_not_reciprocal').map(({ urls }) => urls)).toEqual([
+        [root, new URL('/fr/', root).href], [new URL('/es/', root).href, new URL('/fr/', root).href],
+    ]);
+});

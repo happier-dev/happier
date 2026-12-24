@@ -610,7 +610,7 @@ export function SeoSiteSurface(
             setAuditMode('diff');
             setTab('audit');
           }}
-          onFixCritical={() => openAgent(fixCriticalIntent(header, critical))}
+          onFixCritical={() => openAgent(fixCriticalIntent({ id: siteId, name: header.name }, critical))}
           onRecrawl={crawlNow}
         />
         </Stack>
@@ -664,12 +664,12 @@ export function SeoSiteSurface(
             };
           }}
           onFix={(issue, pages) =>
-            openAgent(fixIssueIntent(header, issue, pages))
+            openAgent(fixIssueIntent({ id: siteId, name: header.name }, issue, pages))
           }
           onPageAction={(kind, url) => {
             if (kind === 'fix') {
               const issue = issues.find((entry) => entry.id === openIssueId);
-              if (issue) openAgent(fixIssueIntent(header, issue, [url]));
+              if (issue) openAgent(fixIssueIntent({ id: siteId, name: header.name }, issue, [url]));
             } else void hostApi.openExternalLink(url);
           }}
           diff={{
@@ -688,7 +688,7 @@ export function SeoSiteSurface(
             provenance: diff
               ? `Crawl ${diff.crawlId}`
               : `${counts.critical} critical, ${counts.warning} warnings`,
-            onInvestigate: () => openAgent(fixCriticalIntent(header, critical)),
+            onInvestigate: () => openAgent(fixCriticalIntent({ id: siteId, name: header.name }, critical)),
             onRecrawl: crawlNow,
           }}
         />

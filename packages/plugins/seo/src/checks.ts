@@ -51,17 +51,27 @@ export function checkCrawlGraph(input: {
         }
     }
 
-    const redirects = new Map<string, string>();
+    const redirects = new Map(pages.flatMap(page => page.redirectUrl ? [[page.url, page.redirectUrl] as const] : []));
+    /** The page an address was seen to end at; an address in a redirect loop stays as it is. */
+    const landing = (address: string) => {
+        const seen = new Set<string>();
+        let url = address;
+        for (let next = redirects.get(url); next; next = redirects.get(url)) {
+            if (seen.has(url)) return address;
+            seen.add(url);
+            url = next;
+        }
+        return url;
+    };
     const canonicals = new Map<string, string>();
     const alternates = new Map(pages.filter(page => page.analysis).map(page => [
-        page.url, new Set(page.analysis!.hreflang.map(link => link.url)),
+        page.url, new Set(page.analysis!.hreflang.map(link => landing(link.url))),
     ]));
     const duplicates = new Map<string, string[]>();
     const fingerprints = new Map<number, { url: string; digest: string }>();
     const nearDuplicates: { url: string; digest: string; fingerprint: number }[] = [];
     for (const page of pages) {
-        const { url, analysis, redirectUrl, canonicalUrl } = page;
-        if (redirectUrl) redirects.set(url, redirectUrl);
+        const { url, analysis, canonicalUrl } = page;
         if (canonicalUrl && canonicalUrl !== url) canonicals.set(url, canonicalUrl);
         if (!analysis) continue;
         if (links && complete && sitemapComplete && page.inSitemap && url !== root && !targetsWithInbound.has(url)) {
@@ -72,11 +82,12 @@ export function checkCrawlGraph(input: {
         }
         const checkedAlternates = new Set<string>();
         for (const alternate of analysis.hreflang) {
-            if (checkedAlternates.has(alternate.url) || alternate.url === url) continue;
-            checkedAlternates.add(alternate.url);
-            const returnLinks = alternates.get(alternate.url);
+            const alternateUrl = landing(alternate.url);
+            if (checkedAlternates.has(alternateUrl) || alternateUrl === url) continue;
+            checkedAlternates.add(alternateUrl);
+            const returnLinks = alternates.get(alternateUrl);
             if (returnLinks && !returnLinks.has(url)) {
-                report('hreflang_not_reciprocal', 'The observed language alternate has no return link.', [url, alternate.url]);
+                report('hreflang_not_reciprocal', 'The observed language alternate has no return link.', [url, alternateUrl]);
             }
         }
         if (analysis.emptyShell) report('csr_empty_shell', 'Initial HTML has scripts but no visible text or media.', [url]);

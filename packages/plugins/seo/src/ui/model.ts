@@ -781,8 +781,16 @@ export type SeoAgentIntent = Readonly<{
   prompt: string;
 }>;
 
+type SeoIntentSite = Readonly<{ id: string; name: string }>;
+
+/** What is wrong and what to change, in the check's own words; a contributed check has only its title. */
+const issueAdvice = (issue: SeoIssue): string[] => {
+  const check = seoCheck(issue.code);
+  return check ? [`${check.why} ${check.fix}`] : [];
+};
+
 export function fixIssueIntent(
-  site: Readonly<{ name: string }>,
+  site: SeoIntentSite,
   issue: SeoIssue,
   pages: readonly string[] = issue.pages,
 ): SeoAgentIntent {
@@ -790,7 +798,8 @@ export function fixIssueIntent(
     skill: 'seo-growth',
     title: `Fix ${issue.title.toLowerCase()} on ${site.name}`,
     prompt: [
-      `Use the seo-growth skill to fix "${issue.title}" on ${site.name} (${issue.severity}, check ${issue.code}).`,
+      `Use the seo-growth skill to fix "${issue.title}" on ${site.name} (site ${site.id}, ${issue.severity}, check ${issue.code}).`,
+      ...issueAdvice(issue),
       `Pages: ${pages.join(', ')}.`,
       ...(issue.code === 'missing_og_card' ? [
         "Discover the happier.design Actions and use the project's DESIGN.md with the shared 1200×630 Open Graph preset. Render a Happier Artifact for review, or use a project file or uploaded Artifact if Design is unavailable.",
@@ -803,15 +812,15 @@ export function fixIssueIntent(
 }
 
 export function fixCriticalIntent(
-  site: Readonly<{ name: string }>,
+  site: SeoIntentSite,
   issues: readonly SeoIssue[],
 ): SeoAgentIntent {
   return {
     skill: 'seo-regressions',
     title: `Fix ${issues.length} critical on ${site.name}`,
     prompt: [
-      `Use the seo-regressions skill to fix the critical search issues on ${site.name}:`,
-      ...issues.map((issue) => `- ${issue.title}: ${issue.pages.join(', ')}`),
+      `Use the seo-regressions skill to fix the critical search issues on ${site.name} (site ${site.id}):`,
+      ...issues.map((issue) => [`- ${issue.title}: ${issue.pages.join(', ')}.`, ...issueAdvice(issue)].join(' ')),
       'Open one draft pull request with the fixes.',
     ].join('\n'),
   };
