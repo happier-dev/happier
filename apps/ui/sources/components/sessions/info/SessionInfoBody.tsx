@@ -66,6 +66,7 @@ import { useServerFeaturesSnapshotForServerId } from '@/sync/domains/features/fe
 import { useSessionReachableMachineTarget } from '@/components/sessions/model/useSessionMachineReachability';
 import { useSessionMachineDisplayIdentity } from '@/components/sessions/model/useSessionMachineTarget';
 import { useSessionActionNavigation } from '@/hooks/session/useSessionActionNavigation';
+import { confirmSessionArchive } from '@/components/sessions/actions/confirmSessionArchive';
 import { confirmSessionDelete } from '@/components/sessions/actions/confirmSessionDelete';
 import { selectSessionViewShellSessionForRouteState, useSessionViewShellSession } from '@/components/sessions/shell/sessionViewStableSession';
 import { useSessionRuntimeStatusSource } from '@/components/sessions/shell/useSessionRuntimeStatusSource';
@@ -816,14 +817,14 @@ function SessionInfoContent({
     handleStopAndMaybeArchive,
   );
 
-  const handleArchive = React.useCallback(async () => {
+  const [archivingSession, performArchive] = useHappyAction(async (alsoArchiveReports: boolean) => {
     await executeSessionAction({
       actionId: SESSION_ACTION_ARCHIVE_ID,
       target: sessionActionTarget,
+      input: { alsoArchiveReports },
       context: { hideInactiveSessions },
     });
-  }, [hideInactiveSessions, sessionActionTarget]);
-  const [archivingSession, performArchive] = useHappyAction(handleArchive);
+  });
 
   const handleUnarchive = React.useCallback(async (invocation?: CurrentUiContextCommandInvocation) => {
     await executeSessionAction({
@@ -917,18 +918,10 @@ function SessionInfoContent({
     useHappyAction(handleHandoffAction);
 
   const handleArchiveSession = React.useCallback(async () => {
-    const confirmed = await Modal.confirm(
-      t('sessionInfo.archiveSession'),
-      t('sessionInfo.archiveSessionConfirm'),
-      {
-        cancelText: t('common.cancel'),
-        confirmText: t('sessionInfo.archiveSession'),
-        destructive: true,
-      },
-    );
-    if (!confirmed) return;
-    await performArchive();
-  }, [performArchive]);
+    const confirmation = await confirmSessionArchive({ leadSessionId: sessionActionTarget.sessionId, serverId: sessionActionTarget.serverId ?? null });
+    if (!confirmation.confirmed) return;
+    await performArchive(confirmation.alsoArchiveReports);
+  }, [performArchive, sessionActionTarget.serverId, sessionActionTarget.sessionId]);
 
   const [deletingSession, performDelete] = useHappyAction(async (target: typeof sessionActionTarget) => {
     const result = await executeSessionAction({

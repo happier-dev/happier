@@ -553,10 +553,10 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
         });
     }, [pendingInputInterruptAndRun, runPendingDeliveryAction]);
 
-    const handlePendingSend = React.useCallback(async (message: PendingMessage, deliveryIntent: 'steer_now' | 'interrupt_and_send', primaryModifier = false) => {
+    const handlePendingSend = React.useCallback(async (message: PendingMessage, deliveryIntent: 'steer_now' | 'interrupt_and_send') => {
         if (!accountActorViewerScope) return;
         await runPendingDeliveryAction(message, () => sendPendingMessageWithIntent({
-            sessionId: props.sessionId, serverId: exactPendingQueueOwner?.serverId, session, message, deliveryIntent, primaryModifier,
+            sessionId: props.sessionId, serverId: exactPendingQueueOwner?.serverId, session, message, deliveryIntent,
             executor: pendingRecoveryExecutor, expectedAccountId: accountActorViewerScope.accountId,
         }));
     }, [props.sessionId, exactPendingQueueOwner, session, runPendingDeliveryAction, pendingRecoveryExecutor, accountActorViewerScope]);
@@ -572,7 +572,7 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
             }
         });
     }, [exactSessionAddress?.serverId, props.sessionId, runPendingDeliveryAction]);
-    const handleSendNow = React.useCallback((message: PendingMessage, primaryModifier = false) => handlePendingSend(message, 'interrupt_and_send', primaryModifier), [handlePendingSend]);
+    const handleSendNow = React.useCallback((message: PendingMessage) => handlePendingSend(message, 'interrupt_and_send'), [handlePendingSend]);
 
     const handleRequeueDiscarded = React.useCallback(async (pendingId: string) => {
         try {
@@ -876,7 +876,7 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
                 await handleInterruptAndRun(message, transientAction);
             }
             if (itemId === 'steerNow') await handleSteerNow(message);
-            if (itemId === 'sendNow') await handleSendNow(message, primaryModifier);
+            if (itemId === 'sendNow') await handleSendNow(message);
             if (itemId === 'deliverAndResume') await handleDeliverAndResume(message);
         };
 

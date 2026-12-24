@@ -103,7 +103,7 @@ describe('Inbox row for a failed managed wake', () => {
         await vi.waitFor(() => expect(screen.findHostByTestId('inbox.session.s1.wake_retry')).toBeTruthy());
         expect(screen.getTextContent().length).toBeGreaterThan(0);
     });
-    it('shows a cold blocked input cause and retries that exact retained input through the existing send confirmation', async () => {
+    it('shows a cold blocked input cause and retries that exact retained input without a question', async () => {
         const screen = await renderRow(null, false, true);
         expect(hasInboxSessionRecovery(storage.getState().sessions.s1!)).toBe(true);
         expect(screen.getTextContent()).toContain('Not sent: the agent conversation isn’t available. If the session has stopped, resume it.');
@@ -111,11 +111,9 @@ describe('Inbox row for a failed managed wake', () => {
             && typeof node.props.action === 'function')[0]!;
         expect(button).toBeTruthy();
         const { Modal } = await import('@/modal');
-        vi.mocked(Modal.confirm).mockResolvedValueOnce(false);
+        vi.mocked(Modal.confirm).mockClear();
         await act(async () => { await button.props.action(); });
-        expect(execute.mock.calls.filter(([actionId]) => actionId === 'session.pending.sendNow')).toHaveLength(0);
-        vi.mocked(Modal.confirm).mockResolvedValueOnce(true);
-        await act(async () => { await button.props.action(); });
+        expect(Modal.confirm).not.toHaveBeenCalled();
         const sends = execute.mock.calls.filter(([actionId]) => actionId === 'session.pending.sendNow');
         expect(sends).toHaveLength(1);
         expect(sends[0]![1]).toEqual({ sessionId: 's1', serverId: 'home-a', localId: 'wake-message', deliveryIntent: 'interrupt_and_send' });

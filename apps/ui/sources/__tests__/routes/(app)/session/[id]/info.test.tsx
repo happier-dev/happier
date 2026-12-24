@@ -2769,7 +2769,7 @@ describe('/session/[id]/info', () => {
         await act(async () => { await vi.waitFor(() => expect(requestsFor('/v2/sessions/session-1/archive')).toHaveLength(2)); });
 
         expect(modalAlertSpy).not.toHaveBeenCalled();
-        expect(modalConfirmSpy).toHaveBeenCalledTimes(1);
+        expect(modalConfirmSpy).not.toHaveBeenCalled();
         expect(requestsFor('/v2/sessions/session-1/archive')).toHaveLength(2);
         expectSessionStoppedAt('server-b');
         expect(safeRouterBackSpy).not.toHaveBeenCalled();
@@ -2928,15 +2928,8 @@ describe('/session/[id]/info', () => {
         await screen.pressByTestIdAsync('sessionInfo.archiveSession');
         await act(async () => { await vi.waitFor(() => expect(requestsFor('/v2/sessions/session-1/archive')).toHaveLength(1)); });
 
-        expect(modalConfirmSpy).toHaveBeenCalledWith(
-            'sessionInfo.archiveSession',
-            'sessionInfo.archiveSessionConfirm',
-            {
-                cancelText: 'common.cancel',
-                confirmText: 'sessionInfo.archiveSession',
-                destructive: true,
-            },
-        );
+        // Archiving can be undone, so the press is enough, as in the Session list and the header menu.
+        expect(modalConfirmSpy).not.toHaveBeenCalled();
         expect(modalAlertSpy).not.toHaveBeenCalled();
 
         expect(requestsFor('/v2/sessions/session-1/archive')).toEqual([
@@ -2944,6 +2937,28 @@ describe('/session/[id]/info', () => {
         ]);
         expect(routerBackSpy).not.toHaveBeenCalled();
         expect(safeRouterBackSpy).not.toHaveBeenCalled();
+    });
+
+    it('offers to archive the sub-sessions of a Session that leads others and passes the choice on', async () => {
+        mockServerId = 'server-b';
+        mockSession = createSessionFixture({ id: 'session-1', serverId: 'server-b', active: false, metadata: { path: '/workspace', host: 'test' } });
+        const screen = await renderInfoScreen();
+        const { getStorage } = await import('@/sync/domains/state/storageStore');
+        await act(async () => {
+            getStorage().setState(state => ({ sessions: { ...state.sessions,
+                report: createSessionFixture({ id: 'report', serverId: 'server-b', manager: { sessionId: 'session-1' } }) } }));
+        });
+
+        await screen.pressByTestIdAsync('sessionInfo.archiveSession');
+        await act(async () => { await vi.waitFor(() => expect(modalShowSpy).toHaveBeenCalledOnce()); });
+        expect(requestsFor('/v2/sessions/session-1/archive')).toEqual([]);
+        const choice = modalShowSpy.mock.calls[0]![0] as unknown as { props: { reportCount: number;
+            onResolve: (choice: { confirmed: boolean; alsoArchiveReports: boolean }) => void } };
+        expect(choice.props.reportCount).toBe(1);
+        await act(async () => { choice.props.onResolve({ confirmed: true, alsoArchiveReports: true }); });
+
+        await act(async () => { await vi.waitFor(() => expect(executeSessionActionSpy).toHaveBeenCalledWith(expect.objectContaining({
+            actionId: 'ui.session.archive', input: { alsoArchiveReports: true } }))); });
     });
 
     it('deletes a session and exits via the safe back helper', async () => {

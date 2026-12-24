@@ -11705,16 +11705,6 @@ const enSession = {
       title: 'Steer now?',
       body: 'This will add this message to the current turn without stopping it.',
     },
-    sendConfirm: {
-      title: 'Send now?',
-      interruptTitle: 'Send now (interrupt)?',
-      backgroundTitle: 'Send to agent now?',
-      body: 'This will stop the current turn and send this message immediately.',
-      backgroundBody:
-        'The agent will receive this now. Background work will continue.',
-      resumeBody:
-        'This will resume the session and send this message immediately.',
-    },
     markHandledConfirm: {
       title: 'Mark this message as handled?',
       body: 'It leaves the queue and won’t be sent again. The agent may already have received it.',

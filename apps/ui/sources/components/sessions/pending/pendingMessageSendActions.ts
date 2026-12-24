@@ -17,7 +17,6 @@ import { storage } from '@/sync/domains/state/storage';
 import { admitInternalRouteHref } from '@/utils/path/routeUtils';
 import { getMachineSentenceName } from '@/utils/sessions/machineDisplayNames';
 import { Modal } from '@/modal';
-import { confirmPrimaryModifierConfirmationBypass } from '@/components/ui/interaction/primaryModifierConfirmationBypass';
 import { t } from '@/text';
 import { canUseDirectPendingDeliveryActions, type PendingMessagesPresentation } from './pendingMessageVisualState';
 
@@ -28,17 +27,11 @@ export function getPendingMaterializingKey(message: Pick<PendingMessage, 'id' | 
 export function getPendingMessageSendPresentation(session: Session | null) {
     const canSteerNow = canSteerUserMessageNow({ session });
     const { backgroundActive, working } = derivePendingMessagesRuntimePresentation(session);
-    const running = session !== null && isSessionRuntimeRunning(session);
+    // The button is the whole warning, so it names an ended turn whether or not the Agent could take the message mid-turn.
+    const endsRunningTurn = canSteerNow || (working && session !== null && isSessionRuntimeRunning(session));
     return {
-        sendNowActionLabel: canSteerNow ? t('session.pendingMessages.actions.sendNowInterrupt')
+        sendNowActionLabel: endsRunningTurn ? t('session.pendingMessages.actions.sendNowInterrupt')
             : backgroundActive ? t('session.pendingMessages.actions.sendToAgentNow') : t('session.pendingMessages.actions.sendNow'),
-        sendNowConfirmationTitle: canSteerNow ? t('session.pendingMessages.sendConfirm.interruptTitle')
-            : backgroundActive ? t('session.pendingMessages.sendConfirm.backgroundTitle') : t('session.pendingMessages.sendConfirm.title'),
-        // A confirmation names what the send changes: a resume, background work, or the running turn. A running
-        // Session with no turn and no background work loses nothing, so it sends without asking (`null`).
-        sendNowConfirmationBody: !running ? t('session.pendingMessages.sendConfirm.resumeBody')
-            : backgroundActive ? t('session.pendingMessages.sendConfirm.backgroundBody')
-                : working ? t('session.pendingMessages.sendConfirm.body') : null,
     };
 }
 
@@ -80,22 +73,10 @@ export async function sendPendingMessageWithIntent(opts: {
     session: Session | null;
     message: PendingMessage;
     deliveryIntent: 'steer_now' | 'interrupt_and_send';
-    primaryModifier?: boolean;
 }): Promise<void> {
     const { message } = opts;
     if (opts.isCurrent?.() === false) return;
     if (!canUseDirectPendingDeliveryActions(message, undefined, opts.session)) return;
-    if (opts.deliveryIntent === 'interrupt_and_send') {
-        const presentation = getPendingMessageSendPresentation(opts.session);
-        if (presentation.sendNowConfirmationBody !== null) {
-            const confirmed = opts.primaryModifier
-                ? await confirmPrimaryModifierConfirmationBypass()
-                : await Modal.confirm(presentation.sendNowConfirmationTitle, presentation.sendNowConfirmationBody,
-                    { confirmText: presentation.sendNowActionLabel });
-            if (!confirmed) return;
-        }
-    }
-    if (opts.isCurrent?.() === false) return;
     try {
         const result = await opts.executor.execute('session.pending.sendNow', {
             sessionId: opts.sessionId, localId: getPendingMaterializingKey(message), serverId: opts.serverId,

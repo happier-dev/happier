@@ -662,9 +662,8 @@ describe('PendingMessagesTranscriptBlock', () => {
         expect(pendingWrites.filter(request => request.method === 'DELETE')).toEqual([]);
     });
 
-    it('describes resuming an inactive session without claiming that a turn will be stopped', async () => {
+    it('sends from a stopped session without a question: nothing is interrupted', async () => {
         const PendingMessagesTranscriptBlock = await loadPendingMessagesTranscriptBlock();
-        modalConfirm.mockResolvedValueOnce(false);
         sessionValue = {
             active: false,
             presence: 'offline',
@@ -680,15 +679,11 @@ describe('PendingMessagesTranscriptBlock', () => {
         await hoverPendingMessageRow(screen, 'p1');
         await screen.pressByTestIdAsync('pendingMessages.sendNow:p1');
 
-        expect(modalConfirm).toHaveBeenCalledWith(
-            t('session.pendingMessages.sendConfirm.title'),
-            t('session.pendingMessages.sendConfirm.resumeBody'),
-            { confirmText: t('session.pendingMessages.actions.sendNow') },
-        );
-        expect(pendingWrites.filter(request => request.method === 'POST' && request.path.endsWith('/pending'))).toEqual([]);
+        expect(modalConfirm).not.toHaveBeenCalled();
+        await expectSendNowAction({ localId: 'p1', deliveryIntent: 'interrupt_and_send' });
     });
 
-    it('warns once before modified Remove or Send Now, without writing Settings, and still confirms a keyboard activation', async () => {
+    it('warns once before a modified Remove without writing Settings', async () => {
         const device = getPersistenceStorage();
         const previousSettings = device.getString(LOCAL_SETTINGS_STORAGE_KEY);
         onTestFinished(async () => {
@@ -699,8 +694,7 @@ describe('PendingMessagesTranscriptBlock', () => {
             ...JSON.parse(previousSettings ?? '{}'), primaryModifierConfirmationBypassAcknowledged: false,
         }));
         const PendingMessagesTranscriptBlock = await loadPendingMessagesTranscriptBlock();
-        sessionValue = { active: false, presence: 'offline', thinking: false };
-        modalConfirm.mockResolvedValueOnce(false).mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+        modalConfirm.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
         const screen = await renderScreen(React.createElement(PendingMessagesTranscriptBlock, {
             sessionId: 's1',
             pendingMessages: [queuedMessage('p1', 1), queuedMessage('p2', 2)],
@@ -726,12 +720,7 @@ describe('PendingMessagesTranscriptBlock', () => {
         } finally {
             writes.mockRestore();
         }
-        await press('pendingMessages.sendNow:p2', 0);
-        expect(modalConfirm).toHaveBeenLastCalledWith(t('session.pendingMessages.sendConfirm.title'),
-            t('session.pendingMessages.sendConfirm.resumeBody'), expect.anything());
-        await press('pendingMessages.sendNow:p2', 1);
-        await expectSendNowAction({ localId: 'p2', deliveryIntent: 'interrupt_and_send' });
-        expect(modalConfirm).toHaveBeenCalledTimes(3);
+        expect(modalConfirm).toHaveBeenCalledTimes(2);
     });
 
     it('sends at once, without a turn warning, when the running session has no turn to stop', async () => {
@@ -940,10 +929,13 @@ describe('PendingMessagesTranscriptBlock', () => {
         });
     });
 
-    it('keeps the interruption warning for send-now during an active turn', async () => {
+    it.each([
+        ['can take a message mid-turn', true],
+        ['cannot take a message mid-turn', false],
+    ] as const)('says on the button that the press interrupts, and asks nothing, when the Agent %s', async (_name, inFlightSteer) => {
         const PendingMessagesTranscriptBlock = await loadPendingMessagesTranscriptBlock();
-        modalConfirm.mockResolvedValueOnce(false);
-        sessionValue = createFreshSteerCapableSession();
+        sessionValue = inFlightSteer ? createFreshSteerCapableSession()
+            : { ...createFreshSteerCapableSession(), agentState: { controlledByUser: false, capabilities: { inFlightSteer: false } } };
 
         const screen = await renderScreen(React.createElement(PendingMessagesTranscriptBlock, {
             sessionId: 's1',
@@ -952,19 +944,16 @@ describe('PendingMessagesTranscriptBlock', () => {
         }));
 
         await hoverPendingMessageRow(screen, 'p1');
+        expect(screen.findByTestId('pendingMessages.sendNow:p1')?.props.accessibilityLabel)
+            .toBe(t('session.pendingMessages.actions.sendNowInterrupt'));
         await screen.pressByTestIdAsync('pendingMessages.sendNow:p1');
 
-        expect(modalConfirm).toHaveBeenCalledWith(
-            t('session.pendingMessages.sendConfirm.interruptTitle'),
-            t('session.pendingMessages.sendConfirm.body'),
-            { confirmText: t('session.pendingMessages.actions.sendNowInterrupt') },
-        );
-        expect(pendingWrites.filter(request => request.method === 'POST' && request.path.endsWith('/pending'))).toEqual([]);
+        expect(modalConfirm).not.toHaveBeenCalled();
+        await expectSendNowAction({ localId: 'p1', deliveryIntent: 'interrupt_and_send' });
     });
 
-    it('explains that background work continues when sending to the foreground agent now', async () => {
+    it('sends to the foreground agent beside background work without a question', async () => {
         const PendingMessagesTranscriptBlock = await loadPendingMessagesTranscriptBlock();
-        modalConfirm.mockResolvedValueOnce(false);
         sessionValue = {
             active: true,
             presence: 'online',
@@ -988,12 +977,8 @@ describe('PendingMessagesTranscriptBlock', () => {
 
         await screen.pressByTestIdAsync('pendingMessages.sendNow:p1');
 
-        expect(modalConfirm).toHaveBeenCalledWith(
-            t('session.pendingMessages.sendConfirm.backgroundTitle'),
-            t('session.pendingMessages.sendConfirm.backgroundBody'),
-            { confirmText: t('session.pendingMessages.actions.sendToAgentNow') },
-        );
-        expect(pendingWrites.filter(request => request.method === 'POST' && request.path.endsWith('/pending'))).toEqual([]);
+        expect(modalConfirm).not.toHaveBeenCalled();
+        await expectSendNowAction({ localId: 'p1', deliveryIntent: 'interrupt_and_send' });
     });
 
     // Provider-acceptance-pending, transcript-only and retry outcomes keep the row at the Action owner:

@@ -10596,14 +10596,6 @@ export const zhHans: TranslationStructure = {
           title: "立即插入？",
           body: "这会在不停止当前轮次的情况下，将此消息加入当前轮次。",
         },
-        sendConfirm: {
-          title: "立即发送？",
-          interruptTitle: "立即发送（中断）？",
-          backgroundTitle: "立即发送给智能体？",
-          body: "这会停止当前轮次并立即发送此消息。",
-          backgroundBody: "智能体将立即收到此消息。后台工作将继续。",
-          resumeBody: "这将恢复会话并立即发送此消息。",
-        },
         markHandledConfirm: {
           title: "将待发送消息标记为已处理？",
           body: "它会离开队列，不会再次发送。智能体可能已经收到了它。",
