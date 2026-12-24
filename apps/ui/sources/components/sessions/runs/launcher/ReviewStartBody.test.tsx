@@ -15,6 +15,8 @@ import { getDefaultDynamicSectionCache } from '@/components/ui/selectionList/sel
 import { t } from '@/text';
 import { createCommittedFiberRenderCounter, readTestRendererRoot } from '@/dev/testkit/performance/committedFiberCounts';
 import { resolveExecutionRunLauncherBackendChoices } from './resolveExecutionRunLauncherBackendChoices';
+import { createSessionAccessFixture, createSessionFixture, createSessionOwnerViewerFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createPlainSessionWithDisplayRecordFixture } from '@/dev/testkit/fixtures/sessionDisplayFixtures';
 import { AIBackendProfileSchema } from '@happier-dev/protocol/profiles/backendProfileSchema';
 import { applyProfileCatalogSnapshot, resetProfileCatalogSnapshotsForTests } from '@/sync/store/settings/profileCatalogSnapshot';
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
@@ -88,6 +90,37 @@ it('authors the selected Preset with the Review project placement', async () => 
         await reopened.unmount();
         await scope.unmount();
     } finally { resetProfileCatalogSnapshotsForTests(); await standardCleanup(); await boundary.dispose(); }
+});
+
+it('does not offer the Session whose work is reviewed among the first picks', async () => {
+    const boundary = await createSessionListQuerySourceHarness();
+    try {
+        const home = boundary.serverIds[1]!;
+        const scope = await renderHook(() => useServerCredentialAccountScopeBindings([home]));
+        await vi.waitFor(() => expect(scope.getCurrent().get(home)?.isCurrent()).toBe(true));
+        const accountLifetime = scope.getCurrent().get(home)!;
+        const ids = ['authored', 'other-1', 'other-2', 'other-3', 'other-4', 'other-5', 'other-6'];
+        boundary.setRows(home, ids);
+        boundary.http.answer(home, '/v2/sessions/query', { body: { sessions: ids.map(id => {
+            const session = createSessionFixture({ id, serverId: home, encryptionMode: 'plain', access: createSessionAccessFixture('owner'),
+                metadata: { machineId: 'host', path: '/work', host: 'laptop', flavor: 'codex', summary: { text: `Display ${id}`, updatedAt: 1 } } });
+            return { ...createPlainSessionWithDisplayRecordFixture({ id, metadata: session.metadata, metadataVersion: session.metadataVersion }),
+                viewer: createSessionOwnerViewerFixture(session) };
+        }), nextCursor: null, hasNext: false, attentionNextCursor: null, attentionHasNext: false } });
+        boundary.http.answer(home, '/v1/user/profiles', { body: { users: [] } });
+        const screen = await renderScreen(<ReviewStartBody input={{ reviewers: [] }} onChange={() => undefined} consumerSessionId="authored"
+            source={{ enabled: true, sections: [], selectedIds: new Set(),
+                where: { accountLifetime, target: null, machineName: null, testIDPrefix: 'review-start' } }}
+            choices={[]} transcriptAvailable={false} walkthrough={false} disabled={false} />);
+        const offered = () => [...new Set(screen.root.findAll(node => String(node.props.testID ?? '').startsWith('second-opinion.reviewer:'))
+            .map(node => String(node.props.testID).split(':')[1]))];
+        await vi.waitFor(() => expect(offered().length).toBeGreaterThan(0));
+        expect(offered()).toEqual(['other-1', 'other-2', 'other-3', 'other-4']);
+        await screen.pressByTestIdAsync('second-opinion.reviewers-more');
+        await vi.waitFor(() => expect(screen.findByTestId('second-opinion.reviewer:authored')).not.toBeNull());
+        await screen.unmount();
+        await scope.unmount();
+    } finally { await standardCleanup(); await boundary.dispose(); }
 });
 
 it('shares participant discovery when another step opens while retaining that step selections', async () => {

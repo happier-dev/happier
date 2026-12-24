@@ -358,13 +358,18 @@ const NO_PROJECT_CHANGE = () => undefined;
 
 /**
  * One list of Roles: the ones that review, then the saved ones that lead a Session. Neither a Session role nor a Preset
- * says it reviews, so both stay chosen from Show all or their own chip, never among the first picks.
+ * says it reviews, so both stay chosen from Show all or their own chip, never among the first picks; nor does the
+ * Session whose work this is.
  */
-function joinReviewSections(saved: ContextualStartSource['sections'], own: ContextualStartSource['sections']): ContextualStartSource['sections'] {
+function joinReviewSections(saved: ContextualStartSource['sections'], own: ContextualStartSource['sections'],
+    sessionId: string | null | undefined): ContextualStartSource['sections'] {
     const roles = own.find(entry => entry.category === 'role')?.section;
     const later = saved.map(entry => (entry.category === 'role' || entry.category === 'preset') && entry.section.kind === 'static'
         ? { ...entry, section: { ...entry.section, options: [...(entry.category === 'role' && roles?.kind === 'static' ? roles.options : []),
-            ...entry.section.options.map(option => ({ ...option, pick: false }))] } } : entry);
+            ...entry.section.options.map(option => ({ ...option, pick: false }))] } }
+        : entry.category === 'session' && entry.section.kind === 'static' && sessionId
+            ? { ...entry, section: { ...entry.section, options: entry.section.options.map(option => option.id === `session:${sessionId}`
+                ? { ...option, pick: false } : option) } } : entry);
     return [...later, ...own.filter(entry => entry.category !== 'role' || !later.some(other => other.category === 'role'))];
 }
 
@@ -421,7 +426,7 @@ function ParticipantStepWho(props: Props & Readonly<{
     // A Review step asks for Focus, not a question: the shared participant source's question field stays out.
     const { question: _question, ...participantFields } = participantSource;
     const source: ContextualStartSource = { ...participantFields, loading: props.source.loading,
-        sections: joinReviewSections(participantSource.sections, props.source.sections),
+        sections: joinReviewSections(participantSource.sections, props.source.sections, props.consumerSessionId),
         selectedIds: new Set([...participantSource.selectedIds, ...props.source.selectedIds]),
     };
     const model = useContextualStartComposer(source, ADMISSIBLE);
