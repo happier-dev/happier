@@ -102,6 +102,9 @@ export async function acquireGitHubAppCloneToken(input: Readonly<{
     const result = await readGitHubAppCloneCredential({ serverHttpBaseUrl: resolveServerHttpBaseUrl(),
         custodyToken: custody.token, installation, selection: input.selection,
         targetMachineId: installation.machineId, requesterOperation, signal: input.signal });
-    if (!result.ok) throw Object.assign(new Error('GitHub App clone credential unavailable'), { code: result.code });
+    if (!result.ok) throw Object.assign(new Error(result.code === 'github_account_access_required'
+        ? 'Connect a GitHub account that can read this repository.'
+        : result.code === 'github_credential_unavailable' ? 'GitHub did not answer. Try again.'
+            : 'GitHub App clone credential unavailable'), { code: result.code });
     return result.credential.token;
 }

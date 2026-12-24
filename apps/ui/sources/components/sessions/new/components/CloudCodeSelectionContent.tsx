@@ -256,7 +256,9 @@ function CloudCodeSelectionBody(props: PickerRenderProps & Readonly<{ activeScop
             return { options: parsed.data.nextPage ? [...options, { id: `app-more:${installation.id}:${parsed.data.nextPage}`,
                 label: t('common.more'), openStep: { id: `app-page:${installation.id}:${parsed.data.nextPage}`,
                     title: installation.githubOrganizationLogin, disableInputFilter: true,
-                    sections: [appRepositoriesSection(installation, parsed.data.nextPage!, query)] } }] : options };
+                    sections: [appRepositoriesSection(installation, parsed.data.nextPage!, query)] } }] : options,
+                ...(options.length ? {} : { emptyHint: query.includes('/')
+                    ? t('projects.open.githubAccountNeeded') : t('projects.open.githubPrivateByName') }) };
         },
     });
     const appInstallationsSection: SelectionListSectionDescriptor = {

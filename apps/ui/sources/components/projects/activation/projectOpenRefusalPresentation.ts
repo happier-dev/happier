@@ -29,6 +29,9 @@ export function projectOpenRefusalPresentation(code: string, gitRef: string | nu
     if (code === 'REMOTE_AUTH_REQUIRED') return shown(
         repository ? t('projects.open.gitDenied', { repository }) : t('errors.authenticationFailed'),
         remediation?.label ?? t('projects.open.gitDeniedHint'));
+    if (code === 'github_account_access_required') return shown(
+        repository ? t('projects.open.gitDenied', { repository }) : t('errors.authenticationFailed'),
+        t('projects.open.githubAccountNeeded'));
     if (code === 'REMOTE_RATE_LIMITED') return shown(t('projects.open.githubRateLimited'),
         remediation?.action === 'connect_github' ? t('projects.open.githubConnectHint') : undefined);
     if (code === 'FEATURE_UNSUPPORTED') return shown(t('projects.open.cloneUnsupported'), t('projects.open.cloneUnsupportedHint'));

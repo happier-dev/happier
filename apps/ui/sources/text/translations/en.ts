@@ -23523,6 +23523,8 @@ const enProjects = {
       cloneUnsupported: "This machine cannot clone repositories.",
       hostingProviderUnavailable: "This Source’s hosting provider is unavailable on this machine.",
       gitDeniedHint: "Connect a Git account that can read it, then open again.",
+      githubAccountNeeded: "Connect a GitHub account that can read this repository.",
+      githubPrivateByName: "Type a private repository’s full name to find it, like owner/name.",
       cloneUnsupportedHint: "Choose another machine, or open a checkout that’s already on this one.",
       hostingProviderUnavailableHint: "Choose another machine, or add this provider’s plugin on this one.",
       accessDenied: "You don’t have access to open projects on this machine.",

@@ -184,7 +184,7 @@ type RepositoryInstallationClient = PurposeNarrowedGitHubInstallationClient & Re
 }>;
 
 export const CHANNELS_REPOSITORY_PERMISSIONS = { issues: "write", pull_requests: "write", metadata: "read" } as const;
-const CLONE_REPOSITORY_PERMISSIONS = { contents: "read" } as const;
+const CLONE_REPOSITORY_PERMISSIONS = { contents: "read", metadata: "read" } as const;
 const GITHUB_INSTALLATION_TOKEN_LIFETIME_MS = 60 * 60 * 1_000;
 
 export function createPurposeNarrowedGitHubInstallationOctokit(
@@ -301,6 +301,30 @@ export async function verifyGitHubOrganizationMember(
     } finally {
         await client.close();
     }
+}
+
+/**
+ * Whether one of these GitHub users can read a repository, answered by GitHub itself. Asks by the
+ * immutable user id, because a login can change hands. Throws when GitHub gives no answer.
+ */
+export async function canGitHubUserReadRepository(params: Readonly<{
+    octokit: Octokit; githubUserIds: readonly number[]; nameWithOwner: string; signal: AbortSignal;
+}>): Promise<boolean> {
+    const [owner, repo] = params.nameWithOwner.split("/");
+    if (!owner || !repo) return false;
+    const request = { headers: GITHUB_REQUEST_HEADERS, request: { signal: params.signal } };
+    for (const githubUserId of params.githubUserIds) {
+        try {
+            const user = await params.octokit.request("GET /user/{account_id}", { account_id: githubUserId, ...request });
+            const { data } = await params.octokit.request("GET /repos/{owner}/{repo}/collaborators/{username}/permission", {
+                owner, repo, username: user.data.login, ...request,
+            });
+            if (data.user?.id === githubUserId && ["admin", "write", "read"].includes(data.permission)) return true;
+        } catch (error) {
+            if (readGitHubHttpStatus(error) !== 404) throw error;
+        }
+    }
+    return false;
 }
 
 export type GitHubTeamMembershipObservation =

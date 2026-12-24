@@ -20681,6 +20681,8 @@ settingsSession: {
         cloneUnsupported: "此机器无法克隆仓库。",
         hostingProviderUnavailable: "此 Source 的代码托管服务在此机器上不可用。",
         gitDeniedHint: "连接一个可以读取它的 Git 账户，然后重新打开。",
+        githubAccountNeeded: "连接一个可以读取此仓库的 GitHub 账户。",
+        githubPrivateByName: "输入私有仓库的完整名称即可找到它，例如 owner/name。",
         cloneUnsupportedHint: "选择另一台机器，或打开这台机器上已有的检出。",
         hostingProviderUnavailableHint: "选择另一台机器，或在这台机器上添加该提供方的插件。",
         accessDenied: "你无权在这台机器上打开项目。",

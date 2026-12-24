@@ -21059,6 +21059,8 @@ settingsSession: {
         cloneUnsupported: "Questa macchina non può clonare repository.",
         hostingProviderUnavailable: "Il servizio di hosting di questa Source non è disponibile su questa macchina.",
         gitDeniedHint: "Collega un account Git che possa leggerlo, poi apri di nuovo.",
+        githubAccountNeeded: "Collega un account GitHub che possa leggere questo repository.",
+        githubPrivateByName: "Digita il nome completo di un repository privato per trovarlo, ad esempio proprietario/nome.",
         cloneUnsupportedHint: "Scegli un’altra macchina o apri una copia già presente su questa.",
         hostingProviderUnavailableHint: "Scegli un’altra macchina o aggiungi il plugin di questo provider su questa.",
         accessDenied: "Non hai accesso per aprire progetti su questa macchina.",

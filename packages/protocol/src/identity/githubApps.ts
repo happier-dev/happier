@@ -94,7 +94,7 @@ export type GitHubAppCloneCredentialRequestV1 = z.infer<typeof GitHubAppCloneCre
 export const GitHubAppCloneCredentialRefusalV1Schema = lazyZodSchema(() => z.enum([
   'invalid_request', 'requester_unavailable', 'target_unavailable', 'github_installation_unavailable',
   'github_installation_suspended', 'team_seat_required', 'github_repository_unavailable',
-  'github_credential_unavailable',
+  'github_account_access_required', 'github_credential_unavailable',
 ]));
 export type GitHubAppCloneCredentialRefusalV1 = z.infer<typeof GitHubAppCloneCredentialRefusalV1Schema>;
 export const GitHubAppCloneCredentialResponseV1Schema = lazyZodSchema(() => z.discriminatedUnion('ok', [

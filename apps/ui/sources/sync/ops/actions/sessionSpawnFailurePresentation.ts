@@ -282,6 +282,7 @@ function presentSessionCreationRefusal(code: string): string | null {
         case 'connected_account_not_lendable':
         case 'access_only_expired':
         case 'access_only_expiry_unavailable':
+        case 'github_account_access_required':
             return presentSessionStartupFailureCause(code);
         case 'session_access_authentication_required':
         case 'session_access_authentication_unavailable':

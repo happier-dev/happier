@@ -16541,6 +16541,8 @@ settingsSession: {
             cloneUnsupported: "此機器無法複製儲存庫。",
             hostingProviderUnavailable: "此 Source 的程式碼託管服務在此機器上無法使用。",
             gitDeniedHint: "連接一個可以讀取它的 Git 帳戶，然後重新開啟。",
+            githubAccountNeeded: "連接一個可以讀取此儲存庫的 GitHub 帳戶。",
+            githubPrivateByName: "輸入私有儲存庫的完整名稱即可找到它，例如 owner/name。",
             cloneUnsupportedHint: "選擇另一台機器，或開啟這台機器上已有的檢出。",
             hostingProviderUnavailableHint: "選擇另一台機器，或在這台機器上新增該提供者的外掛。",
             accessDenied: "你無權在這台機器上開啟專案。",

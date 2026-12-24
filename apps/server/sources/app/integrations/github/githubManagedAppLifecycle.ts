@@ -2,6 +2,7 @@ import { z } from "zod/mini";
 import type { HomeAdministrationEventDetailV1 } from '@happier-dev/protocol/home/governance';
 import type { GitHubAppCloneCredentialRefusalV1, GitHubChannelRepositoryCredentialRefusalV1, GitHubChannelRepositoryCredentialV1, ManagedGitHubAppTeamConsumerV1, ManagedGitHubAppCloneSourcesInputV1 } from '@happier-dev/protocol/identity/githubApps';
 import { randomUUID } from "node:crypto";
+import type { Octokit } from "octokit";
 
 import {
     readHomeGovernanceAccountInTx,
@@ -40,6 +41,7 @@ import {
     type GitHubAppSecretHealthV1,
 } from "./githubManagedApp";
 import {
+    canGitHubUserReadRepository,
     createPurposeNarrowedGitHubInstallationOctokit,
     readGitHubAppInstallationEvidence,
     readGitHubHttpStatus,
@@ -51,6 +53,7 @@ import {
     managedGitHubAppUserAuthorizationCallbackUrl,
 } from "./githubManagedUserOAuth";
 import type { OAuthFlowProvider } from "@/app/oauth/providers/types";
+import { resolveGitHubApiUserEndpoint } from "@/app/auth/providers/github/endpoints";
 import { createExternalAuthorizeAttempt } from "@/app/api/routes/connect/oauthExternal/createExternalAuthorizeUrl";
 import { resolveConfiguredPublicServerUrl } from "@/app/serverUrls/effectiveServerUrls";
 import { isManagedGitHubHostApprovedByHome } from "./githubAppInstallationEligibility";
@@ -286,6 +289,7 @@ export type GitHubAppManagementAuthorization = Readonly<{
 export async function authorizeGitHubAppManagementInTx(
     tx: Tx,
     input: GitHubAppManagementAuthorizationInput,
+    operation?: "view" | "mutate",
 ): Promise<GitHubAppManagementAuthorization> {
     if (input.owner.kind === "home") {
         return {
@@ -301,7 +305,7 @@ export async function authorizeGitHubAppManagementInTx(
         authenticationEvidence: input.authenticationEvidence,
         authenticationAuthority: input.authenticationAuthority,
         legacyHomeCredential: input.legacyHomeCredential,
-    });
+    }, operation);
     if (authority.ok) return { status: "authorized" };
     return {
         status: authority.error === "team_authentication_required"
@@ -726,9 +730,42 @@ async function admitGitHubAppInstallationInTx(tx: Tx, params: Readonly<{
         botLogin: `${registration.githubAppSlug}[bot]` } as const;
 }
 
-/** Requester-visible Code directory; installation authority is the credential owner's admission. */
+/** The github.com users this Account proved to be when it linked them; another GitHub host has its own ids. */
+async function readLinkedGitHubUserIdsInTx(tx: Tx, accountId: string): Promise<readonly number[]> {
+    const identities = await tx.accountIdentity.findMany({ where: { accountId }, select: { provider: true, providerUserId: true } });
+    const managed = await tx.identityProviderInstance.findMany({
+        where: { id: { in: identities.map(identity => identity.provider) }, kind: 'github_app_identity',
+            githubAppInstallation: { registration: { githubHost: 'https://github.com' } } },
+        select: { id: true },
+    });
+    const providers = new Set(managed.map(provider => provider.id));
+    if (!resolveGitHubApiUserEndpoint(process.env).operatorConfigured) providers.add('github');
+    return [...new Set(identities.filter(identity => providers.has(identity.provider))
+        .map(identity => Number(identity.providerUserId)).filter(id => Number.isSafeInteger(id) && id > 0))];
+}
+
+/**
+ * The one answer to whether a person may have a repository the App covers, for its name and for its
+ * token alike: it is public, or a GitHub account they linked can read it. The App's own access never
+ * stands in for theirs. Throws when GitHub gives no answer.
+ */
+async function mayRequesterReadGitHubRepository(params: Readonly<{
+    octokit: Octokit; githubUserIds: readonly number[];
+    repository: Readonly<{ full_name: string; private: boolean }>; signal: AbortSignal;
+}>): Promise<boolean> {
+    return !params.repository.private || await canGitHubUserReadRepository({
+        octokit: params.octokit, githubUserIds: params.githubUserIds,
+        nameWithOwner: params.repository.full_name, signal: params.signal });
+}
+
+/**
+ * Requester-visible Code directory; installation authority is the credential owner's admission. Whoever
+ * manages the App sees every repository it covers. Everybody else sees the public ones, and a private one
+ * when they look it up by its full name: GitHub has no single question for "all this person can read".
+ */
 export async function listGitHubAppCloneSources(params: Readonly<{
-    requesterAccountId: string; input: ManagedGitHubAppCloneSourcesInputV1; signal: AbortSignal;
+    requesterAccountId: string; authentication: Partial<TeamOperationAuthenticationContext>;
+    input: ManagedGitHubAppCloneSourcesInputV1; signal: AbortSignal;
 }>) {
     params.signal.throwIfAborted();
     if (params.input.kind === 'installations') {
@@ -776,9 +813,18 @@ export async function listGitHubAppCloneSources(params: Readonly<{
             }) };
         });
     }
-    const admission = await inReadSnapshot(tx => admitGitHubAppInstallationInTx(tx, {
-        requesterAccountId: params.requesterAccountId, installationId: params.input.installationId, purpose: 'clone',
-    }));
+    const { installationId } = params.input;
+    const admission = await inReadSnapshot(async tx => {
+        const admitted = await admitGitHubAppInstallationInTx(tx, {
+            requesterAccountId: params.requesterAccountId, installationId, purpose: 'clone',
+        });
+        if (!admitted.ok) return admitted;
+        const management = await authorizeGitHubAppManagementInTx(tx, { ...params.authentication,
+            actorAccountId: params.requesterAccountId,
+            owner: admitted.teamId ? { kind: 'team', teamId: admitted.teamId } : { kind: 'home' } }, 'view');
+        return { ...admitted, managesApp: management.status === 'authorized',
+            githubUserIds: await readLinkedGitHubUserIdsInTx(tx, params.requesterAccountId) };
+    });
     if (!admission.ok) return admission;
     let client;
     try {
@@ -797,7 +843,8 @@ export async function listGitHubAppCloneSources(params: Readonly<{
         const requestedPage = params.input.page ?? 1;
         const search = params.input.search?.toLocaleLowerCase();
         const repositories: Array<{ id: number; nameWithOwner: string; defaultBranch: string | null; private: boolean }> = [];
-        let githubPage = search ? 1 : requestedPage;
+        const filtered = !!search || !admission.managesApp;
+        let githubPage = filtered ? 1 : requestedPage;
         for (;;) {
             params.signal.throwIfAborted();
             const response = await client.octokit.request('GET /installation/repositories', {
@@ -811,12 +858,16 @@ export async function listGitHubAppCloneSources(params: Readonly<{
                     || typeof repository.full_name !== 'string' || typeof repository.private !== 'boolean') {
                     return { ok: false as const, code: 'github_credential_unavailable' as const };
                 }
-                if (search && !repository.full_name.toLocaleLowerCase().includes(search)) continue;
+                const name = repository.full_name.toLocaleLowerCase();
+                if (search && !name.includes(search)) continue;
+                if (!admission.managesApp && repository.private && (name !== search
+                    || !await mayRequesterReadGitHubRepository({ octokit: client.octokit,
+                        githubUserIds: admission.githubUserIds, repository, signal: params.signal }))) continue;
                 repositories.push({ id: repository.id, nameWithOwner: repository.full_name,
                     defaultBranch: typeof repository.default_branch === 'string' ? repository.default_branch : null,
                     private: repository.private });
             }
-            if (!search) return { kind: 'repositories' as const, repositories,
+            if (!filtered) return { kind: 'repositories' as const, repositories,
                 nextPage: data.repositories.length === pageSize ? requestedPage + 1 : null };
             if (data.repositories.length < pageSize) break;
             githubPage += 1;
@@ -832,20 +883,27 @@ export async function listGitHubAppCloneSources(params: Readonly<{
     }
 }
 
+type GitHubRepositoryCredentialResult<Refusal> = Readonly<{ ok: true; credential: GitHubChannelRepositoryCredentialV1 }>
+    | Readonly<{ ok: false; code: Refusal }>;
+
 /** Decides requester and installation access once at repository-token issuance. */
-async function issueGitHubRepositoryCredential(params: Readonly<{
+async function issueGitHubRepositoryCredential<Purpose extends 'channels' | 'clone'>(params: Readonly<{
     requesterAccountId: string;
     machineId: string;
     installationId: string;
     repositoryId: bigint | number;
-    purpose: 'channels' | 'clone';
+    purpose: Purpose;
     signal: AbortSignal;
-}>): Promise<Readonly<{ ok: true; credential: GitHubChannelRepositoryCredentialV1 }>
-    | Readonly<{ ok: false; code: GitHubChannelRepositoryCredentialRefusalV1 & GitHubAppCloneCredentialRefusalV1 }>> {
+}>): Promise<GitHubRepositoryCredentialResult<GitHubChannelRepositoryCredentialRefusalV1 & GitHubAppCloneCredentialRefusalV1
+    | (Purpose extends 'clone' ? 'github_account_access_required' : never)>> {
     params.signal.throwIfAborted();
-    const admission = await inReadSnapshot(tx => admitGitHubAppInstallationInTx(tx, params));
+    const admission = await inReadSnapshot(async tx => {
+        const admitted = await admitGitHubAppInstallationInTx(tx, params);
+        return admitted.ok ? { ...admitted, githubUserIds: params.purpose === 'clone'
+            ? await readLinkedGitHubUserIdsInTx(tx, params.requesterAccountId) : [] } : admitted;
+    });
     if (!admission.ok) return admission;
-    const { installation, registration, teamId, privateKey, policy, botLogin } = admission;
+    const { installation, registration, teamId, privateKey, policy, botLogin, githubUserIds } = admission;
     params.signal.throwIfAborted();
     let client;
     try {
@@ -862,6 +920,20 @@ async function issueGitHubRepositoryCredential(params: Readonly<{
     }
     if (!client) return { ok: false, code: 'github_credential_unavailable' };
     try {
+        if (params.purpose === 'clone') {
+            try {
+                const { data } = await client.octokit.request('GET /installation/repositories', {
+                    per_page: 1, page: 1, headers: { accept: 'application/vnd.github+json' }, request: { signal: params.signal } });
+                const repository = data.repositories.find(row => row.id === Number(params.repositoryId));
+                if (!repository) return { ok: false, code: 'github_repository_unavailable' };
+                if (!await mayRequesterReadGitHubRepository({ octokit: client.octokit, githubUserIds, repository, signal: params.signal })) {
+                    return { ok: false, code: 'github_account_access_required' };
+                }
+            } catch {
+                params.signal.throwIfAborted();
+                return { ok: false, code: 'github_credential_unavailable' };
+            }
+        }
         await inTx(tx => recordHomeAdministrationEventInTx(tx, {
             actor: { kind: 'account', accountId: params.requesterAccountId },
             target: { kind: 'github_app', id: registration.id },
@@ -883,7 +955,7 @@ async function issueGitHubRepositoryCredential(params: Readonly<{
 export function issueGitHubChannelRepositoryCredential(params: Readonly<{
     requesterAccountId: string; machineId: string; installationId: string;
     repositoryId: bigint | number; signal: AbortSignal;
-}>): ReturnType<typeof issueGitHubRepositoryCredential> {
+}>) {
     return issueGitHubRepositoryCredential({ ...params, purpose: 'channels' });
 }
 
@@ -891,7 +963,7 @@ export function issueGitHubChannelRepositoryCredential(params: Readonly<{
 export function issueGitHubAppCloneCredential(params: Readonly<{
     requesterAccountId: string; machineId: string; installationId: string;
     repositoryId: bigint | number; signal: AbortSignal;
-}>): ReturnType<typeof issueGitHubRepositoryCredential> {
+}>) {
     return issueGitHubRepositoryCredential({ ...params, purpose: 'clone' });
 }
 

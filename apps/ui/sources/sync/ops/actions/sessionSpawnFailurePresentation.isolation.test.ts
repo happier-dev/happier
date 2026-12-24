@@ -36,6 +36,17 @@ describe('isolation refusal on a member’s session start (UI-LOGIC-R8, B-LAUNCH
     // A step this app doesn't know keeps the start's own sentence.
     expect(refused({ ...failureCause, nativeErrorReason: 'a_newer_reason' })).toBe(t('newSession.failedToStart'));
   });
+  it('says what helps when the person has no account that can read the repository', async () => {
+    await preloadTranslations('en');
+    const code = 'github_account_access_required';
+    const sentence = t('projects.open.githubAccountNeeded');
+    expect(resolveSessionSpawnNewOperationFailureMessage({ error: { errorCode: code, error: code } })).toBe(sentence);
+    const launch = { type: 'error', code: 'spawn_failed', retryable: false,
+      launchError: { kind: 'launch_error', code, message: 'The computer said so',
+        failureCause: { phase: 'client_start', failureReason: 'unknown' } },
+    } satisfies SessionSpawnNewResultV1;
+    expect(resolveSessionSpawnNewResultFailureMessage(launch)).toContain(sentence);
+  });
   it('retains the typed sandbox placement reason for direct and operation failures', async () => {
     await preloadTranslations('en');
     const failureCause = { phase: 'session.spawn_new', errorClass: 'Error', errorCode: 'target_unavailable',

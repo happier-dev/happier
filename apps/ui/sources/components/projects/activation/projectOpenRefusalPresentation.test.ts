@@ -19,6 +19,12 @@ describe('Project Open refusal presentation', () => {
             description: 'Sign in on the selected machine.',
         });
     });
+    it('tells a person without access to the repository which account helps, for an App\'s refusal too', () => {
+        expect(projectOpenRefusalPresentation('github_account_access_required', null, undefined, 'github.com/acme/app')).toMatchObject({
+            title: t('projects.open.gitDenied', { repository: 'github.com/acme/app' }),
+            description: t('projects.open.githubAccountNeeded'),
+        });
+    });
     it('distinguishes missing clone support from an unavailable Source hosting provider', () => {
         expect(projectOpenRefusalPresentation('FEATURE_UNSUPPORTED', null).title).toBe(t('projects.open.cloneUnsupported'));
         expect(projectOpenRefusalPresentation('BACKEND_UNAVAILABLE', null).title).toBe(t('projects.open.hostingProviderUnavailable'));

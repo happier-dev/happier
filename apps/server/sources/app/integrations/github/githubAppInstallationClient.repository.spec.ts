@@ -34,7 +34,7 @@ describe("repository GitHub App installation credentials", () => {
         try {
             const [, init] = transport.fetch.mock.calls[0]!;
             expect(JSON.parse(String(init?.body))).toEqual({
-                repository_ids: [456], permissions: { contents: "read" },
+                repository_ids: [456], permissions: { contents: "read", metadata: "read" },
             });
             expect(lease).toMatchObject({ token: "test-clone-token" });
         } finally {

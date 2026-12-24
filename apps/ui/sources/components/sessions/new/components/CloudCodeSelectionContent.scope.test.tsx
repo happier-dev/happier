@@ -87,3 +87,24 @@ it('copies a non-repository Project folder from a selected background Home throu
         await screen.unmount();
     } finally { await homes.dispose(); }
 });
+
+it('says how to reach a private repository of a GitHub App when the Home lists none', async () => {
+    const homes = await serveAccountHomes({ homes: [{ key: 'home', serverUrl: 'https://app-home.test', accountId: 'person' }],
+        route: request => request.path === '/v1/identity/github-apps/clone-sources/list'
+            ? Response.json(JSON.stringify(request.body ?? '').includes('installations')
+                ? { kind: 'installations', installations: [{ id: 'acme', owner: { kind: 'home' }, githubOrganizationLogin: 'Acme', githubAppSlug: 'acme' }] }
+                : { kind: 'repositories', repositories: [], nextPage: null }) : undefined });
+    try {
+        const scope = { serverId: homes.homes.home!.id, accountId: 'person' };
+        const screen = await renderScreen(<CloudCodeSelectionContent scope={scope} projects={[]} selected={null}
+            onSelectRepository={() => {}} onChangeBranch={() => {}} maxHeight={480} onRequestClose={() => {}} />);
+        const picker = screen.findAllByType(SelectionList).find(node => node.props.testID === 'cloud-code-picker')!;
+        const signal = new AbortController().signal;
+        const apps = picker.props.rootStep.sections.find((section: { id: string }) => section.id === 'github-app-installations');
+        const installation = (await apps.resolve('', signal)).options[0].openStep.sections[0];
+        expect(await installation.resolve('', signal)).toEqual({ options: [], emptyHint: 'projects.open.githubPrivateByName' });
+        expect(await installation.resolve('secr', signal)).toEqual({ options: [], emptyHint: 'projects.open.githubPrivateByName' });
+        expect(await installation.resolve('Acme/secret', signal)).toEqual({ options: [], emptyHint: 'projects.open.githubAccountNeeded' });
+        await screen.unmount();
+    } finally { await homes.dispose(); }
+});

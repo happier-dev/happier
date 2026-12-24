@@ -20970,6 +20970,8 @@ settingsSession: {
         cloneUnsupported: "このマシンではリポジトリをクローンできません。",
         hostingProviderUnavailable: "このSourceのホスティングプロバイダーは、このマシンでは利用できません。",
         gitDeniedHint: "読み取れる Git アカウントを接続してから、もう一度開いてください。",
+        githubAccountNeeded: "このリポジトリを読み取れる GitHub アカウントを接続してください。",
+        githubPrivateByName: "非公開リポジトリは、owner/name のように完全な名前を入力すると見つかります。",
         cloneUnsupportedHint: "別のマシンを選ぶか、このマシンにすでにあるチェックアウトを開いてください。",
         hostingProviderUnavailableHint: "別のマシンを選ぶか、このマシンにこのプロバイダーのプラグインを追加してください。",
         accessDenied: "このマシンでプロジェクトを開くアクセス権がありません。",

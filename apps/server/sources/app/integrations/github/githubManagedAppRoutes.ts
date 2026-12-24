@@ -61,7 +61,7 @@ export function registerGitHubAppCloneSourcesRoute(app: Fastify): void {
         reply.raw.once('close', cancel);
         try {
             const result = await listGitHubAppCloneSources({ requesterAccountId: request.userId, input: request.body,
-                signal: abort.signal });
+                authentication: readTeamOperationAuthenticationFromRequest(request), signal: abort.signal });
             if ('ok' in result && !result.ok) return reply.code(result.code === 'github_credential_unavailable' ? 503 : 403)
                 .send({ error: result.code });
             return reply.send(result);

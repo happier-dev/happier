@@ -27,7 +27,7 @@ Happier keeps them apart and so should your rollout plan:
 | --- | --- | --- |
 | **Identity** | Someone proved who they are through your IdP | An ordinary Happier Account and a linked identity. Nothing else. |
 | **Directory** | Happier holds a copy of your IdP's people and groups | Membership and group placement in one Team, reconciled on a schedule |
-| **Repository** | A GitHub App can also reach code | Nothing here — that is [connected services](/accounts/connected-services), and it is not available for managed Apps yet |
+| **Repository** | A GitHub App can also reach code | A read-only copy of a repository the App covers, and only for people who can already read it on GitHub |
 
 Your IdP attests; Happier authorizes. A WorkOS role, an OIDC `groups` claim, a GitHub org
 membership and an email domain are all evidence, never grants. In particular, no external
@@ -333,9 +333,12 @@ device-local alias or transport endpoint. This is intentional security behavior,
 
 ## Limits worth knowing before you plan a rollout
 
-- **Managed GitHub Apps do not grant repository access.** Verifying an installation for
-  identity or directory use does not make repository access available; that consumer fails
-  closed rather than treating an installation ID as authorization.
+- **Managed GitHub Apps do not widen repository access.** When a clone uses the App, Happier
+  asks GitHub whether the person's own linked GitHub account can read that repository; the
+  App's access never stands in for theirs. Public repositories are open to everyone who may
+  use the App. Whoever manages the App sees the names of all repositories it covers. Everyone
+  else sees the public ones, and finds a private one by typing its full name. Without a linked
+  GitHub account that can read it, the person connects one that can.
 - **External PAT-driven autonomous Action propagation still needs loaded integration.** The
   generated identity test and Admin Portal Actions, exact-invocation authorization and trusted
   daemon Machine proof exist in development source. Focused tests do not replace the open

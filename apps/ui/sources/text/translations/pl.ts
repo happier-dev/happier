@@ -20880,6 +20880,8 @@ settingsSession: {
         cloneUnsupported: "Ta maszyna nie może klonować repozytoriów.",
         hostingProviderUnavailable: "Dostawca hostingu tej Source jest niedostępny na tej maszynie.",
         gitDeniedHint: "Połącz konto Git, które może go odczytać, i otwórz ponownie.",
+        githubAccountNeeded: "Połącz konto GitHub, które może odczytać to repozytorium.",
+        githubPrivateByName: "Wpisz pełną nazwę prywatnego repozytorium, aby je znaleźć, np. właściciel/nazwa.",
         cloneUnsupportedHint: "Wybierz inną maszynę lub otwórz kopię, która już jest na tej.",
         hostingProviderUnavailableHint: "Wybierz inną maszynę lub dodaj na tej wtyczkę tego dostawcy.",
         accessDenied: "Nie masz dostępu do otwierania projektów na tej maszynie.",

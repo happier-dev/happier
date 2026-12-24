@@ -66,13 +66,16 @@ capabilities. Happier keeps them apart, and the UI labels them apart:
   `AccountIdentity` row and an ordinary Home credential. Nothing else.
 - **Directory** — Happier holds a projection of your IdP's people and Groups, and reconciles
   native membership and Group contributions from it on a schedule.
-- **Repository** — a GitHub App may also grant repository access. That is the Connected
-  Service owner's contract, not identity's.
+- **Repository** — a GitHub App may also carry a clone. `githubManagedAppLifecycle.ts` decides
+  once, for a repository's name and its token alike: it is public, or a github.com account the
+  person linked (`AccountIdentity`, compared by GitHub's user id) can read it. GitHub answers
+  that question with the App's Metadata permission; no answer means "try again", never "no
+  access". App administrators see all covered names, others find a private one by full name.
+  The Channels bot token is a separate purpose and does not follow this rule yet.
 
 One GitHub App registration can serve all three consumers, but each consumer is bound
 explicitly and receives only its purpose-scoped operation. An installation being verified for
-identity does not make repository access available, and today it cannot: see
-[Open completion gates](#open-completion-gates).
+identity gives nobody a repository.
 
 ## The provider catalog
 
@@ -720,10 +723,6 @@ remain open.
 - **WorkOS return continuity is partial.** Portal and test returns reach the mounted screens,
   but the initiating connection row does not yet own the full checking/completion/expiry state,
   focus restoration, and scroll continuity required by the interaction contract.
-- **Managed GitHub repository access is absent.** The registration and installation owner is
-  ready to be consumed by reference, but the Connected Service grant producer has not landed.
-  The public consumer fails closed rather than treating an internal installation id as
-  authorization.
 - **External-PAT Action propagation still needs its loaded integration gate.** The five public
   Action specs, generated SDK/plugin projection, exact-invocation authorization, trusted-daemon
   Machine proof, explicit domain routes, and mounted UI return paths are present in development
