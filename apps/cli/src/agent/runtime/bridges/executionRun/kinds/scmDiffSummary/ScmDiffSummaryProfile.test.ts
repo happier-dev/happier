@@ -30,6 +30,7 @@ import { createCapabilitiesService } from '@/capabilities/service';
 import { executionRunsCapability } from '@/capabilities/registry/toolExecutionRuns';
 import { CHECKLIST_IDS } from '@/capabilities/checklistIds';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
+import { decideExecutionRunRolePolicy } from '../../rolePolicy';
 
 // The loose request's extension index must not erase its named public fields.
 expectTypeOf<ExecutionRunProfilePrepareStartParams['request']['instructions']>().toEqualTypeOf<string | undefined>();
@@ -459,6 +460,10 @@ describe('ScmDiffSummaryProfile', () => {
         const disabled = await ScmDiffSummaryProfile.prepareStartParams!({ cwd, sessionId: null, request: { ...request,
           intentInput: { ...request.intentInput, investigateSurroundingFiles: false } } });
         expect(disabled?.permissionMode).toBe('no_tools');
+        // The host refuses every tool here, so an Agent that can't promise a write denial can still summarize.
+        expect(decideExecutionRunRolePolicy({ scope: 'detached', hasParentSessionCustody: false, agentExposesSessionRuntime: true,
+          executionRunCapabilities: null, sessionCapabilities: { open: ['create'], delivery: ['newTurn'], cancel: true },
+          workspaceWrites: disabled?.workspaceWrites })).toMatchObject({ status: 'enforceable' });
         const savedInput = ExecutionRunScmDiffSummaryInputV1Schema.parse(prepared!.intentInput);
         const savedScope = { cwd, resultId: savedInput.resultId! };
         expect(await scmDiffSummaryResultStore.prepareInvestigation(savedScope)).toEqual({

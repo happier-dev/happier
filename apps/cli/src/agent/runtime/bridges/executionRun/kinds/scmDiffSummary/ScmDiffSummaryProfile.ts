@@ -204,8 +204,10 @@ export const ScmDiffSummaryProfile: ExecutionRunIntentProfile = bindScmExecution
       || Object.values(saved.output.outputs ?? {}).some((output) => output?.value !== undefined)));
     const investigation = input.investigateSurroundingFiles === true
       ? await scmDiffSummaryResultStore.prepareInvestigation({ ...scope, resultId: saved.resultId }) : null;
-    const executionPolicy = { permissionMode: investigation ? 'read_only' : 'no_tools', workspaceWrites: 'deny' as const,
-      ...(investigation ? { cwd: investigation.afterDirectory } : {}) };
+    // The host refuses every tool of a `no_tools` Run, and many Agents can't promise a write denial. A Role's own denial stays in the request.
+    const executionPolicy = investigation
+      ? { permissionMode: 'read_only', workspaceWrites: 'deny' as const, cwd: investigation.afterDirectory }
+      : { permissionMode: 'no_tools' };
     const investigationInstructions = investigation ? [
       'Surrounding-file investigation is enabled for this captured comparison.',
       `Read-only before endpoint directory: ${JSON.stringify(investigation.beforeDirectory)}.`,
