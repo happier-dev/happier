@@ -144,6 +144,11 @@ function ComposerSheet(
   const clean = saved !== null && !dirty;
   const repair = failure ? props.signInAction(failure.class) : null;
   const signInExpired = failure?.class === 'authentication';
+  const repairButton = failure?.class === 'permission' && repair ? (
+    <Stack gap="none" align="flex-start" style={{ flexShrink: 0 }}>
+      <Button variant="plain" size="small" title={repair.label} onPress={repair.onPress} />
+    </Stack>
+  ) : null;
   // A refused sign-in never blocks the next try: the person may have signed in or chosen another account since.
   const writeBlocked = unknown || busy !== null;
   const savedAt = saved
@@ -895,12 +900,9 @@ function ComposerSheet(
           <Stack gap="none" style={{ flexShrink: 1, minWidth: 0 }}>
             <Text variant="meta" tone={footNote.tone} value={footNote.text} />
           </Stack>
-          {failure?.class === 'permission' && repair ? (
-            <Stack gap="none" style={{ flexShrink: 0 }}>
-              <Button variant="plain" size="small" title={repair.label} onPress={repair.onPress} />
-            </Stack>
-          ) : null}
+          {props.phone ? null : repairButton}
         </Row>
+        {props.phone ? repairButton : null}
         {props.phone ? null : (
           <>
             <Stack grow gap="none" />
