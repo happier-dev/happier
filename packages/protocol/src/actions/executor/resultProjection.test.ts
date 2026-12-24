@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it } from 'vitest';
 import { z } from '../../zodRuntimePolicy.js';
 import { FILESYSTEM_ACTION_IDS } from '../filesystemActionIdsV1.js';
 import { CODE_INTELLIGENCE_ACTION_IDS } from '../codeIntelligenceActionIdsV1.js';
@@ -6,6 +6,9 @@ import { RpcError } from '../../rpc/errors.js';
 import { AccountRecipientKeyUnavailableError } from '../../teams/resourceRecipientKeyPreparationV1.js';
 import { createActionExecuteFailureError } from '../actionExecutionResult.js';
 import { completeActionResult, completeSpawnActionResult, normalizeActionExecutorThrownError, settleActionOutput } from './resultProjection.js';
+
+// The first settlement loads the whole Action catalog; that isn't one case's own time.
+beforeAll(() => { settleActionOutput('session.capabilities.get', completeActionResult({ ok: false, code: 'preview_timeout' })); }, 60_000);
 
 describe('Session spawn Action settlement', () => {
   it.each([undefined, false, true])('settles a typed spawn refusal as failure and retains producer effect evidence (%s)', effectAttempted => {

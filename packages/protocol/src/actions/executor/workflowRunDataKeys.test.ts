@@ -73,7 +73,7 @@ describe('Workflow per-run key admission', () => {
     const waitDefinition = { ...definition, blocks: [{ kind: 'wait' as const, id: 'wait-1',
       document: { text: 'Approve the value', references: [], attachments: [] }, result: { kind: 'text' as const } }] };
     let admitted: Readonly<Record<string, unknown>> | undefined;
-    const run = { sourceArtifactId: null, visibleTeamId: null, id: runId, ownerAccountId: 'owner',
+    const run = { sourceArtifactId: 'def-1', visibleTeamId: 'team-a', id: runId, ownerAccountId: 'owner',
       attentionRequired: false, failureUnseen: false, invocationAttentionRequired: false, attentionSeenFailureAt: null, finishedAt: null,
       origin: { kind: 'direct' }, state: 'queued', revision: 0, machineId: 'machine',
       workflowCustodyState: 'pending', originDeliveryAckRevision: null,
@@ -89,19 +89,21 @@ describe('Workflow per-run key admission', () => {
         if (operation.operation === 'get') return { run: null, keyCensus: { runId, ownerAccountId: 'owner', access: 'owner',
           ownerAccountCurrentness: { mode: 'e2ee', version: 1,
             contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(owner.material.contentPublicKeyFingerprint) },
-          encryptionMode: 'e2ee', visibleTeamId: null, dataEncryptionKey: null, callerDataEncryptionKey: null,
+          encryptionMode: 'e2ee', visibleTeamId: 'team-a', dataEncryptionKey: null, callerDataEncryptionKey: null,
           ownerWriteRecipient: owner.writeRecipient,
           recipients: [owner.census, viewer.census] } };
         if (operation.operation === 'admit') { admitted = operation; return { kind: 'created', run }; }
         throw new Error(`Unexpected operation ${String(operation.operation)}`);
       } },
-      definitions: { get: async () => { throw new Error('inline source'); } },
+      definitions: { get: async () => ({ definitionId: 'def-1', revision: { headerVersion: 1, bodyVersion: 1 },
+        definition: waitDefinition, metadata: { title: 'Work' } }) },
       normalizeAbsolutePath: (path) => path,
       resolveMaterializationContext: async () => ({ effects: { resolveTargetAvailability: async () => true } }),
       prepareWorkspace: async () => ({ ok: true, workspaceTarget: { project: { machineId: 'machine',
         directory: '/repo', checkoutRootPath: '/repo' } } }), randomBytes,
     });
-    await actionOwner.execute({ actionId: 'workflow.run.start', input: { runId, source: { kind: 'inline', definition: waitDefinition } },
+    await actionOwner.execute({ actionId: 'workflow.run.start', input: { runId,
+      source: { kind: 'inline', definition: waitDefinition, sourceArtifactId: 'def-1', visibleTeamId: 'team-a' } },
       context: { surface: 'ui', authority: 'present_user', callerPermissionMode: 'default', externalActionTarget: { kind: 'machine', machineId: 'machine',
         project: { machineId: 'machine', directory: '/repo' } } } });
     expect(admitted?.recipientKeyEnvelopes).toEqual(expect.arrayContaining([
@@ -140,7 +142,7 @@ describe('Workflow per-run key admission', () => {
     }));
     const ownerEnvelope = envelopes.find(entry => entry.recipientAccountId === 'owner')!.encryptedDataKey;
     const viewerEnvelope = envelopes.find(entry => entry.recipientAccountId === 'viewer')!.encryptedDataKey;
-    const census = { runId, ownerAccountId: 'owner', access: 'view', encryptionMode: 'e2ee', visibleTeamId: null,
+    const census = { runId, ownerAccountId: 'owner', access: 'view', encryptionMode: 'e2ee', visibleTeamId: 'team-a',
       ownerAccountCurrentness: { mode: 'e2ee', version: 1, contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(owner.material.contentPublicKeyFingerprint) },
       dataEncryptionKey: ownerEnvelope, callerDataEncryptionKey: viewerEnvelope,
       recipients: [owner.census, viewer.census].map(item => ({ ...item,
