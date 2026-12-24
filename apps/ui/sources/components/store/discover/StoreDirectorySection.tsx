@@ -17,7 +17,8 @@ import { storeKindWord } from '../catalog/storeKindCopy';
 import { directoryKeyOf } from '../StoreKindPage';
 import { useStoreListingSelection } from '../StoreListing';
 import { StoreItemMark, storeMarkFactsOfReference } from '../catalog/StoreItemMark';
-import { useMcpAdded, useSkillAdded, useAgentAdded, useAssetPackAdded, useProviderAdded } from '../catalog/storeAdded';
+import { isStoreCopyKind } from '../catalog/storeKinds';
+import { useMcpAdded, useSkillAdded, useAgentAdded, useAssetPackAdded, useCopyAdded, useProviderAdded } from '../catalog/storeAdded';
 import type { StoreDiscoverItem, StoreDiscoverKind } from './storeDiscoverModel';
 
 /** The catalog row's mark box draws a bare logo at this size inside it (S10 catalogRow; the kind pages' size). */
@@ -103,6 +104,7 @@ export const StoreDirectory = React.memo(function StoreDirectory(props: Readonly
     const skillAdded = useSkillAdded(presented, skillReferences);
     const agentAdded = useAgentAdded(presented && sections.some(section => section.items.some(item => item.reference.type === 'registryItem' && item.kind === 'agent')));
     const assetAdded = useAssetPackAdded(presented && held('asset'));
+    const copyAdded = useCopyAdded(presented && sections.some(section => section.items.some(item => item.reference.type === 'registryItem' && isStoreCopyKind(item.kind))));
     const providerAdded = useProviderAdded(presented && held('provider'));
     const isAdded = React.useCallback((item: StoreDiscoverItem) => {
         const ref = item.reference;
@@ -114,9 +116,9 @@ export const StoreDirectory = React.memo(function StoreDirectory(props: Readonly
             case 'skill': return skillAdded(summary);
             case 'agent': return agentAdded(summary);
             case 'asset': return assetAdded(summary);
-            default: return false;
+            default: return isStoreCopyKind(summary.kind) && copyAdded(summary);
         }
-    }, [mcpAdded, skillAdded, agentAdded, assetAdded, providerAdded]);
+    }, [mcpAdded, skillAdded, agentAdded, assetAdded, copyAdded, providerAdded]);
     const rows = useDirectoryRows(sections, isAdded);
     const titled = sections.some(section => section.title !== null);
     // The page rebuilds its section inputs (and their callbacks) on every render: what the Collection reads is retained.

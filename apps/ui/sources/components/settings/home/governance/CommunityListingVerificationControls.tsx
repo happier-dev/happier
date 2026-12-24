@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { confirmForCapturedAccount } from '@/components/settings/apiTokens/confirmForCapturedAccount';
-import { announceAccessibilityMessage } from '@/components/ui/accessibility/announceAccessibilityMessage';
+import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SectionButtonRow } from '@/components/ui/lists/SectionButtonRow';
@@ -36,7 +36,7 @@ export function CommunityListingVerificationControls({ context }: Readonly<{ con
             if (!target) return;
             const outcome = await moderateCommunityIndex({ scope: target.scope, decision: { operation, slug, reason } });
             if (outcome.kind === 'succeeded') {
-                announceAccessibilityMessage(`${label}. ${t('common.success')}`);
+                publishPresentationNotice({ key: `community-verification:${slug}`, severity: 'info', message: `${label}: ${slug}` });
                 return;
             }
             if (outcome.kind === 'approval_pending') {

@@ -335,6 +335,9 @@ describe('HomeAdministrationCommunityReportsScreen', () => {
     await waitForHomeGovernance(() => expect(harness.requestsFor(path)).toHaveLength(1));
     expect(harness.requestsFor(path)[0]?.serverId).toBe(home);
     expect(harness.requestsFor(path)[0]?.input).toEqual({ reason: 'Publisher checked by operator' });
+    // The badge is not on this page, so the page itself says that it worked.
+    const { readPresentationNotices } = await import('@/components/sessions/presentation/presentationNotices');
+    await waitForHomeGovernance(() => expect(readPresentationNotices().at(-1)?.message).toContain('independent-kit'));
   });
 
   it('does not send a verification change when its audited reason is cancelled', async () => {

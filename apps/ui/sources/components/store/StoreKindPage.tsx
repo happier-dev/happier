@@ -39,7 +39,7 @@ import type { RegistryCatalogItemSummary } from '@/registries/registryBrandMark'
 import { useRegistrySources } from '@/registries/useRegistrySources';
 import { registrySourceFailureLine, type RegistryFailureStatus } from '@/registries/describeRegistrySourceStatus';
 import { useStoreDirectoryState } from '@/components/settings/plugins/model/usePluginsOpenItem';
-import { useMcpAdded, useSkillAdded, useAgentAdded, useAssetPackAdded, useProviderAdded } from './catalog/storeAdded';
+import { useMcpAdded, useSkillAdded, useAgentAdded, useAssetPackAdded, useCopyAdded, useProviderAdded } from './catalog/storeAdded';
 import { useStoreOpenReference, useOpenStoreCategory } from './catalog/useStoreOpenReference';
 import { StoreItemMark } from './catalog/StoreItemMark';
 import { hydrateStoreRegistryIdentity, StoreRegistryIdentityProvider } from './catalog/StoreRegistryIdentity';
@@ -48,6 +48,7 @@ import { StoreBrowserExtensionLinkResult } from './StoreBrowserExtensionLinkResu
 import { readWebStoreExtensionId } from './catalog/storeBrowserExtensions';
 import type { StoreListingReference } from '@/components/settings/plugins/model/pluginsSurfaceRoutes';
 import {
+  isStoreCopyKind,
   isStoreLibraryKind,
   storeKinds,
   type StoreAgentItem,
@@ -246,7 +247,7 @@ function KindResults(props: Readonly<{ kind: StoreDirectoryKind; presented: bool
     case 'designSystem':
     case 'workflow': {
       const list = { designTemplate, designSystem, workflow }[props.kind];
-      if (list) return frame(<RegistryDirectory kind={props.kind} mostUsed={mostUsed} list={list} catalog={state.catalog} query={state.query} browsing={browsing} onSeeSource={setSourceId} />);
+      if (list) return frame(<CopyDirectory kind={props.kind} mostUsed={mostUsed} list={list} catalog={state.catalog} query={state.query} presented={props.presented} browsing={browsing} onSeeSource={setSourceId} />);
       break;
     }
     case 'asset':
@@ -280,7 +281,7 @@ function KindResults(props: Readonly<{ kind: StoreDirectoryKind; presented: bool
       if (provider) return frame(<ProviderDirectory list={provider} query={state.query} presented={props.presented} />);
       break;
     default:
-      if (library) return frame(<RegistryDirectory kind={props.kind} mostUsed={mostUsed} list={library} catalog={state.catalog} query={state.query} browsing={browsing} onSeeSource={setSourceId} />);
+      if (library) return frame(<CopyDirectory kind={props.kind} mostUsed={mostUsed} list={library} catalog={state.catalog} query={state.query} presented={props.presented} browsing={browsing} onSeeSource={setSourceId} />);
   }
   return frame(<Directory kind={props.kind} rows={[]} groups={[]} list={{ loading: false, hasNextPage: false }} query={state.query} sourceTitle={sourceTitle} />);
 }
@@ -830,8 +831,7 @@ function RegistryDirectory(
     ...(props.browsing ? { curatedKind: props.kind } : {}) }), [props.list.items, props.list.curation, sources, props.browsing, props.kind]);
   const { rows, groups } = useRegistryRows(curated, open, sourceTitle, props.isAdded,
     // What people make opens its listing to be used there; only installable kinds take a + here.
-    props.kind === 'designTemplate' || props.kind === 'designSystem' || props.kind === 'workflow' || props.kind === 'asset'
-      || isStoreLibraryKind(props.kind) ? undefined : add);
+    props.kind === 'asset' || isStoreCopyKind(props.kind) ? undefined : add);
   const preview = useSourceSectionPreview(rows, groups, props.list, props.browsing && !props.mostUsed ? props.onSeeSource : undefined);
   const groupAction = React.useCallback((groupKey: string): CollectionGroupAction | null => {
     const category = !props.query.trim() ? groups.find(group => group.key === groupKey)?.category : undefined;
@@ -958,6 +958,10 @@ function useSourceSectionPreview<List extends Readonly<{ pages: readonly Readonl
 function McpDirectory(props: Readonly<{ list: RegistryList; catalog: SourceCatalog; query: string; presented: boolean; browsing: boolean; onSeeSource: (sourceId: string) => void }>): React.ReactNode {
   const isAdded = useMcpAdded(props.presented);
   return <RegistryDirectory kind="mcpServer" list={props.list} catalog={props.catalog} query={props.query} browsing={props.browsing} isAdded={isAdded} onSeeSource={props.onSeeSource} />;
+}
+
+function CopyDirectory({ presented, ...props }: Omit<React.ComponentProps<typeof RegistryDirectory>, 'isAdded'> & Readonly<{ presented: boolean }>): React.ReactNode {
+  return <RegistryDirectory {...props} isAdded={useCopyAdded(presented)} />;
 }
 
 function AssetPackDirectory(props: Readonly<{ mostUsed: boolean; list: RegistryList; catalog: SourceCatalog; query: string; presented: boolean; browsing: boolean; onSeeSource: (sourceId: string) => void }>): React.ReactNode {

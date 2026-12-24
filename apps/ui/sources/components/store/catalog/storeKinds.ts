@@ -211,6 +211,10 @@ export const STORE_LIBRARY_KINDS: readonly StoreLibraryKind[] =
 export function isStoreLibraryKind(kind: string): kind is StoreLibraryKind {
     return STORE_LIBRARY_KINDS.some(candidate => candidate === kind);
 }
+/** Kinds whose Use gives the person a copy of their own; an asset pack is installed instead. */
+export function isStoreCopyKind(kind: string): boolean {
+    return kind === 'designTemplate' || kind === 'designSystem' || kind === 'workflow' || isStoreLibraryKind(kind);
+}
 /** These kinds differ only in the Registry kind they list, so they share one list hook and one listing. */
 function libraryKind(kind: StoreLibraryKind, group: StoreKindGroup) {
     return { group, summary: registrySummary, useInstalled: undefined,

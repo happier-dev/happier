@@ -459,6 +459,16 @@ it('updates the copy a person already has from its listing, and asks before losi
     expect(router.push).toHaveBeenLastCalledWith(`/artifacts/${first!.id}`);
     expect(await readBack()).toHaveLength(1);
 
+    // Its row says so too, and offers no second one.
+    const { StoreDirectory } = await import('./discover/StoreDirectorySection');
+    const row = (id: string) => ({ id, key: id, sourceId, kind: 'prompt' as const, title: 'Release review', description: null,
+        reference: { type: 'registryItem' as const, kind: 'prompt' as const, sourceId, itemId: id } });
+    const rows = await renderScreen(<StoreDirectory testID="prompts" accessibilityLabel="Prompts" showKind={false}
+        sections={[{ key: 'prompts', title: 'Prompts', items: [row(itemId), row('another')] }]} onOpen={() => {}} onAdd={() => {}} />);
+    expect(rows.findAllByTestId(`prompts.${itemId}.add.added`).length).toBeGreaterThan(0);
+    expect(rows.findAllByTestId('prompts.another.add.added')).toHaveLength(0);
+    await rows.unmount();
+
     // The Updates page finds the newer version of that copy and leads to its listing.
     answer(`/v1/community-index/listings/${itemId}`, { body: { status: 'live',
         summary: { sourceId, kind: 'prompt', itemId, version: '2', title: 'Release review' },

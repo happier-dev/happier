@@ -3,17 +3,25 @@ import { registrySkillReferenceKeyV1, type RegistrySkillReferenceV1 } from '@hap
 import { canonicalizeProviderContributionKeyV1 } from '@happier-dev/protocol/providers/contribution-identity';
 import type { ProviderConnectionsCatalogV1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import { makeRegistryPublishedAssetPackIdV1 } from '@happier-dev/protocol/registries';
+import { STORE_COPY_UPDATE_ARTIFACT_KINDS_V1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
+import { useShallow } from 'zustand/react/shallow';
 
+import { useArtifactInventoryRead } from '@/components/artifacts/useArtifactInventoryRead';
 import { useMcpServerCatalogForServer } from '@/components/settings/mcpServers/useMcpServersSettings';
 import type { RegistryCatalogItemSummary } from '@/registries/registryBrandMark';
+import { readArtifactAccessCapabilities } from '@/sync/domains/artifacts/artifactAccessCapabilities';
+import { isArtifactInventoryReady } from '@/sync/domains/artifacts/artifactInventory';
 import { useSkillRegistryMembership } from '@/sync/domains/skills/useSkillsLibrary';
+import { useStorage } from '@/sync/domains/state/storageStore';
 import { useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
 import { useAcpCatalogData } from '@/sync/store/useAcpCatalog';
 import { useProviderCatalogSelection } from '@/sync/store/useProviderCatalog';
 import type { ProviderCatalogSnapshot } from '@/sync/store/settings/providerCatalogSnapshot';
 
+import { heldCopyScope, noSubscription, readStoreCopySource } from '../community/useHeldStoreCopy';
 import { matchInstalledAssetCopy, useInstalledAssetCopies } from './storeAssetsInstalled';
 
+const NO_COPIES: readonly string[] = Object.freeze([]);
 const EMPTY_SERVERS = Object.freeze([]);
 const EMPTY_DEFINITIONS = Object.freeze([]);
 const EMPTY_CONNECTIONS: ProviderConnectionsCatalogV1['connections'] = [];
@@ -67,6 +75,19 @@ export function useAssetPackAdded(presented: boolean): (item: RegistryCatalogIte
     const copies = useInstalledAssetCopies(presented);
     return React.useCallback(item => copies.length > 0
         && matchInstalledAssetCopy(copies, makeRegistryPublishedAssetPackIdV1(item), item.version).exact, [copies]);
+}
+
+/** A Prompt, Role, design and the like is Added while the Account holds its own copy of it, whichever version that is. */
+export function useCopyAdded(presented: boolean): (item: RegistryCatalogItemSummary) => boolean {
+    const loaded = useStorage(state => presented && isArtifactInventoryReady(state, STORE_COPY_UPDATE_ARTIFACT_KINDS_V1),
+        presented ? heldCopyScope : noSubscription);
+    useArtifactInventoryRead(presented && !loaded, STORE_COPY_UPDATE_ARTIFACT_KINDS_V1);
+    const copies = useStorage(useShallow(state => !presented ? NO_COPIES : Object.values(state.artifacts).flatMap(artifact => {
+        const source = STORE_COPY_UPDATE_ARTIFACT_KINDS_V1.includes(String(artifact.rawHeader?.kind)) && readArtifactAccessCapabilities(artifact).isOwner
+            ? readStoreCopySource(artifact) : null;
+        return source ? [registryItemKey(source.sourceId, source.itemId)] : [];
+    })), presented ? heldCopyScope : noSubscription);
+    return React.useCallback(item => copies.includes(registryItemKey(item.sourceId, item.itemId)), [copies]);
 }
 
 export function useProviderAdded(presented: boolean): (contributionKey: string) => boolean {
