@@ -4184,6 +4184,8 @@ Loaded-daemon validation remains a separate check.
 Prompt preparation failures during construction use the same canonical turn
 lifecycle before Session cleanup releases durable delivery. The issue classifier
 preserves `preparation_pending` or `attachment_unavailable` as `dependency_failure`.
+A final refusal that isn't about a file keeps its own code instead, for example
+`session_input_rejected`.
 Typed attachment refusals retain their code-only preparation cause through the
 daemon boundary, loop diagnostic and Session failure presentation. A definitive
 Plugin refusal retains its retryability instead of becoming a transient failure.

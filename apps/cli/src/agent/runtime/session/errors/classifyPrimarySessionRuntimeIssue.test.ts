@@ -14,7 +14,10 @@ import { createProviderErrorV1, ProviderErrorCodeV1Schema } from '@happier-dev/p
 import { projectProviderSessionFailureCause, readSessionStartupFailurePreview } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/pairingProvisioning';
-import { StructuredInputComposerAttachmentResolutionError, StructuredInputComposerAttachmentUnavailableError } from '@/agent/runtime/turns/resolveStructuredInputProviderContext';
+import { SessionInputDispatchAdmissionError } from '@/api/session/sessionInputDispatchAdmissionError';
+import { StructuredInputComposerAttachmentResolutionError, StructuredInputComposerAttachmentUnavailableError,
+  StructuredInputComposerReferenceUnavailableError, StructuredInputMentionResolutionError,
+  StructuredInputSessionMediaProjectionError } from '@/agent/runtime/turns/resolveStructuredInputProviderContext';
 
 describe('classifyPrimarySessionRuntimeIssue', () => {
   it('retains the validated native diagnostic code for agent status errors', () => {
@@ -181,6 +184,18 @@ describe('classifyPrimarySessionRuntimeIssue', () => {
       error: new StructuredInputComposerAttachmentResolutionError('composer_attachment_resolution_invalid', false, 'PRIVATE_INPUT') });
     expect(issue).toMatchObject({ code: 'attachment_unavailable', source: 'dependency_failure' });
     expect(JSON.stringify(issue)).not.toContain('PRIVATE_INPUT');
+  });
+  it.each([
+    ['session_input_rejected', new SessionInputDispatchAdmissionError('rejected')],
+    ['composer_reference_unavailable', new StructuredInputComposerReferenceUnavailableError(false)],
+    ['mention_reference_unresolved', new StructuredInputMentionResolutionError(['PRIVATE_REFERENCE'])],
+    ['attachment_unavailable', new StructuredInputSessionMediaProjectionError('session_media_reference_invalid', false, 'PRIVATE_FILE')],
+  ] as const)('names a final refusal by its own cause, and a file only when one is involved (%s)', (code, error) => {
+    const base = { cause: 'session_error' as const, provider: 'codex', occurredAt: 100 };
+    const issue = classifyPrimarySessionRuntimeIssue({ ...base, error, preparingPrompt: true });
+    expect(issue).toMatchObject({ code, source: 'dependency_failure' });
+    expect(JSON.stringify(issue)).not.toContain('PRIVATE_');
+    expect(classifyPrimarySessionRuntimeIssue({ ...base, error: { code: issue.code, details: { v: 1, source: issue.source } } })).toEqual(issue);
   });
   it('retains the safe attachment subcause through runtime diagnostic publication', () => {
     const preparationCause = { code: 'triage_account_storage_unavailable', stage: 'dispatch' as const };

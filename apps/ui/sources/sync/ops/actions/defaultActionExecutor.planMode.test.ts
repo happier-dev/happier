@@ -759,6 +759,73 @@ describe('default Action executor mode and catalog contracts', () => {
     expect(homes.requests.filter(request => request.path.startsWith('/v1/actions/')).map(request => request.path)).toEqual([]);
     expect(outgoing.filter(request => request.method.startsWith('machine-a:'))).toEqual([]);
   });
+  it.each([
+    ['the app knows it', 'uploaded', []],
+    ['only the Home knows it', 'uploaded', ['action.spec.get']],
+    ['only the Home knows it, once the message is sent', 'uploaded', ['action.spec.get', 'session.message.send']],
+    ['the app knows it', 'attached', []],
+    ['only the Home knows it', 'attached', ['action.spec.get']],
+    ['only the Home knows it, once the message is sent', 'attached', ['action.spec.get', 'session.message.send']],
+  ] as const)('lets the owner\'s message with a file wait while their Machine is offline (%s, file %s)', async (_who, file, asked) => {
+    const sessionId = `own-offline-file-${file}-${asked.length}`;
+    installSession(sessionId, { path: '/repo', host: 'tester.local', machineId: 'machine-a', flavor: 'claude' });
+    // The message goes out through the Home's own copy of the Session, so it doesn't depend on a mounted one.
+    storage.setState({ sessions: {} });
+    await answerSessionSendInputSchema();
+    await publishMachineInventoryForTest({ serverId, accountId: 'alice' }, [createHydratedPlainMachineFixture({ id: 'machine-a', accountId: 'alice',
+      machine: { active: asked.length > 0, activeAt: Date.now(), presenceProtocolVersion: 1 } })]);
+    if (asked.length > 1) await answerExternalActionAccountForHome(homes, serverId, { machineId: 'machine-a', actionId: 'session.message.send', tokenEpoch: 0,
+      execute: () => { throw new Error('An offline Machine cannot take a message'); } });
+    homes.answer(serverId, `POST /v1/actions/${asked.at(-1) ?? 'action.spec.get'}`, { status: 409, body: { error: 'invalid_request',
+      code: 'target_unavailable', diagnostic: { reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine' } } });
+    const baseline = createRootLayoutFeaturesResponse();
+    const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+    primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features: createRootLayoutFeaturesResponse({ capabilities: {
+      ...baseline.capabilities, session: { ...baseline.capabilities.session, pendingInput: { protocolVersion: 3 } } } }) } });
+    const waitingInputs: unknown[] = [];
+    homes.answer(serverId, `POST /v2/sessions/${sessionId}/pending`, { select: input => {
+      waitingInputs.push(input);
+      return { body: { requestedAction: { v: 1, kind: 'enqueue' }, pending: { localId: 'own-file' } } };
+    } });
+    // The Session itself still runs: it holds the uploaded file and says what the message shows of it.
+    const handle = { v: 1 as const, sessionId, id: 'issued-note' };
+    const previousAnswer = daemonAnswer;
+    const { createTransferRecipientKeyPair } = await import('@/sync/domains/transfers/runtime/transferRuntime/plumbing/transferChunkEncryption');
+    const recipient = createTransferRecipientKeyPair();
+    let uploads = 0;
+    daemonAnswer = ({ method, params }) => {
+      const call = method.startsWith(`${sessionId}:`) ? method.slice(sessionId.length + 1) : method;
+      if (call === RPC_METHODS.DAEMON_TRANSFER_UPLOAD_INIT) return { success: true, uploadId: 'upload', chunkSizeBytes: 64,
+        recipientPublicKeyBase64: recipient.recipientPublicKeyBase64, expiresAt: Date.now() + 60_000 };
+      if (call === RPC_METHODS.DAEMON_TRANSFER_UPLOAD_CHUNK) return { success: true };
+      if (call === RPC_METHODS.DAEMON_TRANSFER_UPLOAD_FINALIZE) {
+        uploads += 1;
+        return { success: true, path: '/repo/.happier/uploads/note.txt', sizeBytes: 2, sha256: 'a'.repeat(64), attachmentHandle: handle };
+      }
+      if (call !== SESSION_RPC_METHODS.SESSION_PENDING_MESSAGE_COMPOSER_ADMISSION_PREPARE_V1) throw new Error(`Unexpected call: ${method}`);
+      expect(params).toMatchObject({ localId: 'own-file', structuredInput: { sessionAttachments: [handle] } });
+      return { ok: true, text: 'Go on', structuredInput: { v: 1 }, stagedMediaHandles: [], sessionAttachmentMetadata: { key: 'happier',
+        envelope: { kind: 'attachments.v1', payload: { attachments: [{ name: 'note.txt', path: '.happier/uploads/note.txt', sizeBytes: 2 }] } } } };
+    };
+    const { createFrontDoorActionExecute } = await import('./frontDoorRuntimeActionExecutor');
+    // The message box uploads its files first; a picture held in a Voice call comes with the message.
+    const execute = createFrontDoorActionExecute(undefined, file === 'uploaded' ? {} : { sessionMessageComposerSubmission: {
+      sourceComposerRef: { kind: 'session', sessionId }, isCurrent: () => true,
+      legacyAttachments: { drafts: [{ id: 'note', status: 'pending', source: { kind: 'memory', name: 'note.txt', bytes: new Uint8Array(2) } }],
+        config: { uploadLocation: 'workspace', workspaceRelativeDir: '.happier/uploads', vcsIgnoreStrategy: 'none', vcsIgnoreWritesEnabled: false, maxFileBytes: 1_000 },
+        originalMessage: 'Go on', onUploadedDraftCheckpoint: () => {}, onUploadedDraftCheckpointStale: () => {} } } });
+    const result = await execute('session.message.send', { sessionId, message: 'Go on', localId: 'own-file',
+      requestedAction: { v: 1, kind: 'enqueue' }, reply: 'none', structuredInput: { v: 1, sessionAttachments: file === 'uploaded' ? [handle] : [] } }, context());
+    daemonAnswer = previousAnswer;
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
+    expect(uploads).toBe(file === 'attached' ? 1 : 0);
+    expect(waitingInputs).toHaveLength(1);
+    expect(waitingInputs[0]).toMatchObject({ content: { t: 'plain', v: { meta: { happier: { payload: { attachments: [{ name: 'note.txt' }] } } } } } });
+    // Each question goes out once; its permission handshake isn't one.
+    expect(homes.requests.filter(request => request.path.startsWith('/v1/actions/') && !request.path.endsWith('/execution-authorization'))
+      .map(request => request.path.slice('/v1/actions/'.length))).toEqual(asked);
+  });
+
   it.each(['message', 'message without a start', 'resume', 'Home that can\'t say'] as const)('seals the sign-ins of a stopped Session on another person\'s Machine again before it starts (%s)', async kind => {
     const sessionId = 'encrypted-session-elsewhere';
     const metadata = { path: '/repo', host: 'bob.local', machineId: 'machine-a', flavor: 'claude' } as const;

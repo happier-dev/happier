@@ -2,7 +2,7 @@ import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/pro
 import { SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1 } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 import type { SessionAttachmentHandleV1 } from '@happier-dev/protocol/transfers/sessions/sessionAttachmentHandleV1';
-import { ActionExecuteFailureSchema, projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionExecuteFailureSchema, projectActionFailureCauseV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { supportsMachineOperationProtocolCapabilityV1 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
 import { supportsSessionMessageInputJsonSchema } from '@happier-dev/protocol/actions/actionInputJsonSchemaValidation';
 import { withSessionMessageModelSelectionV1 } from '@happier-dev/protocol/providers/model-selection';
@@ -168,12 +168,13 @@ export function createSessionMessageDelivery(params: Readonly<{
           || machine?.managedInputRuntime?.wakeState === 'asleep')
         && args.requestedAction?.kind !== 'reset_start';
       const reachability = machine ? resolveMachineReachability(account.accountLifetime.scope, machine) : 'unknown';
-      const pendingWhileOffline = args.requestedAction?.kind === 'enqueue' && machine?.managedMachineRef === null
-        && reachability === 'unreachable';
+      // An ordinary message waits for a Machine that is away, unless the Home itself starts that Machine.
+      const mayWaitForMachine = args.requestedAction?.kind === 'enqueue' && machine?.managedMachineRef === null;
+      const pendingWhileOffline = mayWaitForMachine && reachability === 'unreachable';
       // That Machine runs the Session without the person's sign-in, and the Action below would carry it there.
       const pendingWithoutSignIn = isMachineStartedByWaitingInput(machine) && args.requestedAction?.kind !== 'reset_start';
-      // While it runs there, it takes its person's files itself and names them in the message before that waits.
-      const takesFiles = pendingWithoutSignIn && !target.stopped;
+      // While the Session runs, it takes its person's files itself and names them in the message before that waits.
+      const takesFiles = (pendingWithoutSignIn || mayWaitForMachine) && !target.stopped;
       // The Home may have stopped showing that Machine to the person since the Session stopped. An exact miss can't say
       // why, so a message that may wait goes to the Home's own input admission, which can.
       const authoredByPerson = params.authoredInApp === true && args.context.surface === 'ui';
@@ -250,9 +251,9 @@ export function createSessionMessageDelivery(params: Readonly<{
         });
       };
       // The running Session takes the files first, so the waiting message no longer depends on their upload.
-      const waitWithFiles = async (executionMachineId: string, resumeWhenAvailable?: true) => {
+      const waitWithFiles = async (executionMachineId: string, resumeWhenAvailable?: true, taken?: Awaited<ReturnType<typeof uploadFiles>>) => {
         const structuredInput = args.authoredInput && 'message' in args.authoredInput ? args.authoredInput.structuredInput : undefined;
-        const files = await uploadFiles(executionMachineId, structuredInput);
+        const files = taken ?? await uploadFiles(executionMachineId, structuredInput);
         if (files && !('message' in files)) return files;
         const waiting = await waitAtHome(resumeWhenAvailable, files ? { message: files.message,
           messageMeta: { ...args.messageMeta, [HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1]: files.structuredInput } } : undefined);
@@ -262,9 +263,9 @@ export function createSessionMessageDelivery(params: Readonly<{
         return waiting;
       };
       // The Machine runs the Session without the person's sign-in, so this device brings what they lent it up to date first.
-      const waitForLentStart = async (resumeWhenAvailable?: true) => {
+      const waitForLentStart = async (resumeWhenAvailable?: true, files?: Awaited<ReturnType<typeof uploadFiles>>) => {
         if (target.stopped && asksForStart) await renewLentConnectedAccountsInContext(account, target, signal);
-        return await waitAtHome(resumeWhenAvailable);
+        return machineId && files ? await waitWithFiles(machineId, resumeWhenAvailable, files) : await waitAtHome(resumeWhenAvailable);
       };
       const queueApprovalResult = async () => {
         const queued = await waitAtHome();
@@ -285,6 +286,10 @@ export function createSessionMessageDelivery(params: Readonly<{
         if (pendingWithoutSignIn) return await waitForLentStart(asksForStart ? true : undefined);
         return await waitAtHome((pendingForManagedStart || pendingWhileOffline) && asksForStart ? true : undefined);
       }
+      // The Home knew before the app that this Machine is away. It handed the message to nobody, so it waits there.
+      const waitsAfterRefusal = (refusal: Pick<ActionExecuteFailure, 'errorCode' | 'details'>) => !isApprovalResult && canWaitAtHome && mayWaitForMachine
+        && refusal.errorCode === 'target_unavailable'
+        && MachineAvailabilityDiagnosticV1Schema.safeParse(refusal.details).data?.reason === 'machine_offline';
       if (!isApprovalResult && isSessionMachineNotSharedV1({ role: isRecipient ? 'recipient' : 'owner', machineId })) return refuseSessionMachineNotSharedV1();
       if (!machineId || hiddenByHome) return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
       // The Home didn't take it, and the transport would refuse it. Say so before anything is read or uploaded there.
@@ -339,8 +344,10 @@ export function createSessionMessageDelivery(params: Readonly<{
         } catch (error) {
           throwIfAborted(signal);
           account.assertCurrent();
-          const queued = isApprovalResult ? await queueIfAway(normalizeActionExecutorThrownError(error).errorCode) : null;
+          const refusal = normalizeActionExecutorThrownError(error);
+          const queued = isApprovalResult ? await queueIfAway(refusal.errorCode) : null;
           if (queued) return queued;
+          if (waitsAfterRefusal(refusal)) return await waitWithFiles(machineId, asksForStart ? true : undefined);
           const failureCause = projectActionFailureCauseV1(error, 'session.message.input_schema');
           return { ok: false, errorCode: 'session_input_target_unavailable', error: 'session_input_target_unavailable', failureCause };
         }
@@ -356,8 +363,9 @@ export function createSessionMessageDelivery(params: Readonly<{
           { ...context, ...(signal ? { signal } : {}) });
         if (refused) return refused;
       }
+      let files: Awaited<ReturnType<typeof uploadFiles>> = null;
       if ('message' in input) {
-        const files = await uploadFiles(machineId, input.structuredInput);
+        files = await uploadFiles(machineId, input.structuredInput);
         if (files && !('message' in files)) return files;
         if (files) input = { ...input, ...files };
       }
@@ -399,16 +407,11 @@ export function createSessionMessageDelivery(params: Readonly<{
       const failure = ActionExecuteFailureSchema.safeParse(result);
       const queued = failure.success ? await queueIfAway(failure.data.errorCode) : null;
       if (queued) return queued;
-      // The Home knew before the app that this computer is away. It handed the message to nobody, so it waits there.
-      const refusedAway = failure.success && failure.data.errorCode === 'target_unavailable'
-        && MachineAvailabilityDiagnosticV1Schema.safeParse(failure.data.details).data?.reason === 'machine_offline';
-      if (refusedAway && !isApprovalResult && canWaitAtHome && args.requestedAction?.kind === 'enqueue' && machine?.managedMachineRef === null) {
-        return await waitAtHome(asksForStart ? true : undefined);
-      }
+      if (failure.success && waitsAfterRefusal(failure.data)) return await waitWithFiles(machineId, asksForStart ? true : undefined, files);
       // The app's Machine list didn't say yet that this Machine runs the Session without the person's sign-in. Nothing was sent.
       if (failure.success && isActionRefusedWithoutRequesterSignInV1(failure.data)) {
         if (!isApprovalResult && canWaitAtHome && args.requestedAction?.kind !== 'reset_start') {
-          return await waitForLentStart(asksForStart ? true : undefined);
+          return await waitForLentStart(asksForStart ? true : undefined, files);
         }
       }
       if (failure.success && failure.data.errorCode === STALE_SESSION_ATTACHMENTS

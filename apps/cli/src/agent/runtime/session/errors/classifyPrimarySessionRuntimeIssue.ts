@@ -131,12 +131,17 @@ export function readSessionPreparationFailureDiagnostic(error: unknown): Readonl
   };
 }
 
+/** Final refusals of a message that aren't about a file; every other one is. */
+const finalInputRefusalCodes: ReadonlySet<string> = new Set([
+  'session_input_rejected', 'composer_reference_unavailable', 'mention_reference_unresolved',
+]);
 const providerDiagnosticCodes: () => ReadonlySet<string> = memoizeActionSpecValue(() => new Set(ProviderErrorCodeV1Schema.options));
 const preparationDiagnosticCodes = memoizeActionSpecValue(() => new Set([
   ...Object.keys(SESSION_PREPARATION_FAILURE_PREVIEWS),
   ...Object.keys(AGENT_STARTUP_FAILURE_PREVIEWS),
   ...providerDiagnosticCodes(),
   ...ProviderBrokerAdmissionFailureCodeV1Schema.options,
+  ...finalInputRefusalCodes,
   'account_role_overrides_unavailable',
   'context_source_unavailable', 'role_overrides_unavailable', 'role_source_incomplete',
   'role_target_unavailable', 'role_policy_unenforceable', 'preparation_pending', 'attachment_unavailable',
@@ -687,7 +692,8 @@ export function classifyPrimarySessionRuntimeIssue(
   // Host turn publication reclassifies its typed diagnostic, not the original Error instance.
   const promptPreparationCode = teamCredentialDenial ? null
     : homeHttpFailure ? 'preparation_pending'
-    : structuredInputFailure ? structuredInputFailure.retryable ? 'preparation_pending' : 'attachment_unavailable'
+    : structuredInputFailure ? structuredInputFailure.retryable ? 'preparation_pending'
+      : finalInputRefusalCodes.has(structuredInputFailure.code) ? structuredInputFailure.code : 'attachment_unavailable'
     : input.error instanceof PromptStackPreparationError
       ? input.error.cause instanceof HomeTargetResolutionError ? input.error.cause.code : input.error.code
     : input.cause === 'session_error' && errorCode.kind === 'string'
@@ -697,6 +703,7 @@ export function classifyPrimarySessionRuntimeIssue(
         || errorCode.value === 'project_requester_credentials_unavailable') ? 'preparation_pending'
     : declaredSource === 'dependency_failure' && errorCode.kind === 'string'
       && (errorCode.value === 'preparation_pending' || errorCode.value === 'attachment_unavailable'
+        || finalInputRefusalCodes.has(errorCode.value)
         || errorCode.value === 'profile_missing' || errorCode.value === 'invalid_target'
         || errorCode.value === 'identity_unobserved' || errorCode.value === 'identity_mismatch')
     ? errorCode.value
