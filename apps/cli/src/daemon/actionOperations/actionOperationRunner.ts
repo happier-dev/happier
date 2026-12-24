@@ -402,6 +402,7 @@ export function createActionOperationRunner(deps: Readonly<{
               setupRestartJournalAccess = journalAccess;
             } } : {}),
             operationAcceptance: { operationId, actionId: action.actionId,
+              ...(request.actor !== undefined ? { actor: request.actor } : {}),
               originRunId: deps.store.get(request.scope, operationId)?.originRunId,
               ...(action.actionId === 'session.spawn_new' ? {
                 observeSessionBirth: (read: () => Promise<import('@happier-dev/protocol').SessionSpawnNewResultV1 | null>) => sessionBirth.retain(operationId, read),

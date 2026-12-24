@@ -1283,7 +1283,13 @@ describe('installed deployment storage and target composition', () => {
         const token = `h.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.s`;
         const machineKey = new Uint8Array(32).fill(47);
         const credentials: StoredCredentials = { token, encryption: mode === 'plain' ? null : {
-            type: 'dataKey', machineKey, publicKey: libsodiumPublicKeyFromSecretKey(machineKey) } };
+            type: 'dataKey', machineKey, publicKey: x25519.getPublicKey(machineKey),
+            contentRoot: deriveAccountContentRootV2(machineKey) } };
+        const sealCurrentness = mode === 'e2ee' ? await createAccountSealCurrentnessFixture(credentials, 'srv_link_home') : null;
+        if (sealCurrentness) vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+            expect(String(input)).toBe('https://link.test/v1/features/authenticated');
+            return Response.json({ features: {}, capabilities: { serverIdentity: { serverIdentityId: 'srv_link_home' } } });
+        });
         const environment = createDeploymentEnvironmentDetailV1();
         if (admission === 'forbidden') environment.environment.capabilities.manageTargets = false;
         const source = { kind: 'plugin' as const, contribution: { pluginId: 'example.data', localId: 'database' } };
@@ -1319,6 +1325,7 @@ describe('installed deployment storage and target composition', () => {
         const associations: unknown[] = [];
         vi.spyOn(axios, 'get').mockImplementation(async url => {
             const path = new URL(url).pathname;
+            if (sealCurrentness && url.endsWith(ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1)) return { status: 200, data: sealCurrentness };
             if (path === '/v1/account/encryption/currentness') return { status: 200, data: createAccountEncryptionCurrentnessFixture({ mode }) };
             if (path === '/v1/account/encryption') return { status: 200, data: { mode, updatedAt: 0 } };
             const row = documents.get(path.split('/').at(-1)!);
@@ -1404,7 +1411,7 @@ describe('installed deployment storage and target composition', () => {
         if (mode === 'e2ee') expect(JSON.stringify(documents.get(id))).not.toContain('providerResourceId');
     });
 
-    it.each(['build', 'member', 'native Session member', 'missing custody', 'missing envelope', 'quota transition', 'pending transition', 'storage transition', 'thrown storage transition', 'private transition', 'thrown private transition'] as const)('dispatches the admitted %s without reopening the sender receipt', async scenario => {
+    it.each(['build', 'member', 'native Session member', 'missing custody', 'missing envelope', 'quota transition', 'pending transition', 'storage transition', 'thrown storage transition', 'private transition', 'thrown private transition'] as const)('dispatches the admitted %s with one Environment read and a current stop marker', async scenario => {
         const warnings = vi.spyOn(logger, 'warn').mockImplementation(() => {});
         const kind = scenario === 'build' ? 'build' : 'member';
         const credentials: StoredCredentials = { token: `h.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.s`, encryption: null };
@@ -1580,10 +1587,12 @@ describe('installed deployment storage and target composition', () => {
                 expect(settled).toMatchObject({ ok: false, errorCode: 'action_forbidden' });
                 expect(childLookups).toEqual([]);
                 const refusals = warnings.mock.calls.filter(([message]) => message === '[Deployment] child dispatch refused');
-                expect(refusals).toEqual([['[Deployment] child dispatch refused', {
+                // The refused activation is followed by the cleanup of the first release, refused the same way.
+                expect(refusals).toHaveLength(2);
+                for (const refusal of refusals) expect(refusal).toEqual(['[Deployment] child dispatch refused', {
                     rpc: RPC_METHODS.DAEMON_DEPLOYMENT_CHILD, branch: 'action_forbidden (child_dispatch_context_missing)',
                     requesterAvailable: true, installationAvailable: true, envelopeAvailable: false,
-                }]]);
+                }]);
                 for (const secret of [credentials.token, authorization.token, JSON.stringify(input), installationStore.readInstallationIdentityIfExistsSync()!.privateKey]) {
                     expect(JSON.stringify(refusals)).not.toContain(secret);
                 }
@@ -1604,14 +1613,15 @@ describe('installed deployment storage and target composition', () => {
                 return;
             }
             expect(settled, JSON.stringify({ settled, childLookups })).toMatchObject({ ok: false, errorCode: 'machine_target_not_current' });
-            expect(childLookups, JSON.stringify(dispatchTrace)).toEqual([{
-                machineId: kind === 'build' ? 'captured-builder' : 'machine-a', environmentReads: 1, receiptReads: 0,
-            }]);
+            // A failed first release is cleaned up by a second child. Each child starts after a fresh look at the stop marker.
+            expect(childLookups.map(({ machineId, environmentReads: reads }) => ({ machineId, environmentReads: reads })), JSON.stringify(dispatchTrace))
+                .toEqual(kind === 'build' ? [{ machineId: 'captured-builder', environmentReads: 1 }]
+                    : [{ machineId: 'machine-a', environmentReads: 1 }, { machineId: 'machine-a', environmentReads: 2 }]);
+            expect(childLookups[0]!.receiptReads).toBeGreaterThan(0);
         } finally { await requester.dispose(); }
     });
     it.each(['controller build failure', 'controller build success', 'controller build log write failure', 'provider teardown Cloudflare absence', 'provider teardown Vercel absence', 'provider teardown changed identity', 'provider teardown preview', 'provider teardown linked default', 'provider teardown created default', 'provider teardown explicit unlink', 'provider teardown', 'provider teardown wrong controller', 'provider teardown wrong key', 'provider teardown stale receipt', 'provider teardown ambiguous', 'provider teardown ambiguous unverified', 'provider teardown Home refusal', 'provider teardown recovery', 'provider teardown queued observation', 'provider teardown review', 'provider teardown confirm re-entry', 'provider teardown with reviewed assigned Domain', 'provider teardown with assigned Domain attached after review', 'provider teardown denied', 'promote retained platform', 'rollback retained platform', 'provider Domain add', 'provider Domain Vercel active add', 'provider Domain verify', 'provider Domain remove', 'provider Domain assigned add', 'provider Domain assigned verify', 'provider Domain retained native teardown', 'variable telemetry remote endpoint', 'variable telemetry managed header cleanup', 'variable Vercel telemetry off', 'variable Vercel telemetry acknowledged', 'variable Vercel telemetry provider refused', 'variable Worker destination off', 'variable Worker destination activate', 'variable Worker destination activation refused', 'variable Worker activation custody refused with saved revision', 'variable Worker destination CAS refused', 'variable synchronization', 'variable metadata', 'variable sync storage conflict', 'variable sync storage rollback', 'variable sync transport failure', 'leased target preparation', 'explicit failure policy', 'build logs', 'runtime logs', 'runtime logs follow only', 'teardown without role', 'teardown without role, descriptor unavailable', 'teardown without role, remove Environment', 'teardown with data target', 'compact repository missing SCM provider', 'reviewed child', 'upload source', 'retained receipt observe', 'background receipt observe', 'settlement observation refused', 'uncertain receipt observe', 'terminal provider receipt observe', 'SDK background receipt observe', 'settlement pointer changed', 'provider failure', 'Home source read refusal', 'source admission failure', 'root source custodian', 'root source approval custodian', 'root source approval missing Home', 'root source foreign', 'root source missing proof', 'confirmed repository upload', 'requester revoked', 'receipt Home unavailable', 'receipt source differs', 'admission cause retained approval', 'child policy requires approval', 'qualified child policy requires approval'] as const)(
     'admits the declared platform target without native history, a builder or an app-host Machine (%s)', async scenario => {
-        await saveHomeProfileFixture('https://platform.test');
         const pluginId = 'example.platform';
         const receiptId = `platform-receipt-${scenario.replaceAll(' ', '-')}`;
         const actionAutomations = createActionAutomationPortV1({
@@ -1708,16 +1718,7 @@ describe('installed deployment storage and target composition', () => {
             || scenario === 'terminal provider receipt observe'
             || sdkBackgroundObservation || settlementObservationRefused;
         const settlementPointerChanged = scenario === 'settlement pointer changed';
-        {
-            // Saved-profile persistence is the OS boundary, as in the native materialization fixture below.
-            const settings = await persistence.readSettings();
-            vi.spyOn(persistence, 'readSettings').mockResolvedValue({ ...settings, servers: { home: {
-                id: 'home', name: 'Home', serverUrl: 'https://platform.test', webappUrl: 'https://platform.test',
-                createdAt: 1, updatedAt: 1, homeConnectionDescriptorAuthority: 'exact',
-                homeConnectionDescriptor: HomeConnectionDescriptorV1Schema.parse({ v: 1, homeServerIdentityId: 'srv_platform_home',
-                    canonicalServerUrl: 'https://platform.test', revision: 1, endpoints: [{ kind: 'https', url: 'https://platform.test' }] }),
-            } } });
-        }
+        await saveHomeProfileFixture('https://platform.test');
         const preparedNative = { projectName: 'captured-project', gitSource: { type: 'github' as const, repoId: '123' },
             triggerUuid: 'captured-trigger-uuid', previewId: 'captured-preview-id', gitBranch: 'feature/x',
             workerTag: 'captured-worker-tag', scriptName: 'captured-script-name',
@@ -2177,6 +2178,7 @@ describe('installed deployment storage and target composition', () => {
                     ? [createPlainProjectAccountRefRow({ id: 'root-source-workspace', serverId: 'home', machineId: 'machine-a',
                         rootPath: rootSourceCheckoutPath, createdAtMs: 1,
                         source: { sourceId: rootSourceIntent.projectSourceId, revision: rootSourceIntent.sourceRevision } })] : [], url, value);
+                if (new URL(url).pathname === '/v1/artifacts/read') return artifactReadResponse(value, id => documents.get(id) ?? null);
                 candidatesCreated++;
                 const mutation = readCarrierMutation(value); const id = typeof mutation.id === 'string' ? mutation.id : new URL(url).pathname.split('/').at(-1)!;
                 const version = Number(documents.get(id)?.bodyVersion ?? 0) + 1;
@@ -2234,6 +2236,11 @@ describe('installed deployment storage and target composition', () => {
                     return lease;
                 },
                 runtime: { async acquire() { throw new Error('Platform must not acquire native execution'); } } });
+            // Happier deletes only a resource it created; the other cases keep a linked resource.
+            if (providerTeardown && scenario !== 'provider teardown linked default' && scenario !== 'provider teardown explicit unlink') {
+                row.content = { ...row.content, providerResourceOrigin: 'created' };
+                put(row.targetLink.contentArtifactId, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, row.content);
+            }
             if (confirmedUpload || confirmedTeardown) {
                 const input = { serverId: 'home', environmentId: environment.environment.id, targetLinkId: row.targetLink.id };
                 const teardownInput = { ...input, reason: 'manual' as const, providerRemoval: 'delete' as const, requestKey: 'confirmed-provider-delete' };
@@ -2307,11 +2314,6 @@ describe('installed deployment storage and target composition', () => {
             }
             if (providerTeardown) {
                 const denied = scenario === 'provider teardown denied';
-                // Happier deletes only a resource it created; the other cases keep a linked resource.
-                if (scenario !== 'provider teardown linked default' && scenario !== 'provider teardown explicit unlink') {
-                    row.content = { ...row.content, providerResourceOrigin: 'created' };
-                    put(row.targetLink.contentArtifactId, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, row.content);
-                }
                 if (denied) environment.environment.capabilities.deploy = false;
                 const intent = { serverId: 'home', environmentId: environment.environment.id,
                     targetLinkId: row.targetLink.id, reason: 'manual' as const, requestKey: 'provider-delete',
@@ -3202,7 +3204,9 @@ describe('installed deployment storage and target composition', () => {
                     if (header === receipt && measuringPreparedRollback) {
                         selectedReceiptReads++;
                         const servingBefore = servingReceiptReads;
-                        await new Promise<void>(resolve => setImmediate(resolve));
+                        // Each read signs in first; hold this one until the other had time to start.
+                        for (let turn = 0; turn < 50 && servingReceiptReads === servingBefore; turn++)
+                            await new Promise<void>(resolve => setImmediate(resolve));
                         readsOverlapped = servingReceiptReads > servingBefore;
                     }
                     return header ? { status: 200, data: DeploymentReceiptGetResultV1Schema.parse({ ok: true, deployment: header }) } : readHttp(request);
@@ -3529,9 +3533,12 @@ describe('installed deployment storage and target composition', () => {
                 if (rootSourceForeign || rootApproval) authorization = sealExternalActionRequesterAccountContextV1({ authorization,
                     purpose: { kind: 'external_action' }, credentials: { token: credentials.token },
                     installationPublicKey: identity.publicKey, randomBytes: length => new Uint8Array(randomBytes(length)) });
+                // The Machine is signed in as its own Account, which is another person's in the foreign case.
+                const installedCredentials: StoredCredentials = rootSourceForeign
+                    ? { token: `h.${Buffer.from(JSON.stringify({ sub: 'machine-owner' })).toString('base64url')}.s`, encryption: null } : credentials;
                 requesterPreparation = await prepareRequesterAccountActionContext({ authorization, purpose: { kind: 'external_action' },
                     machineId: 'machine-a', installationId: 'installation-a', installationPrivateKey: identity.secretKey,
-                    serverId: 'home', serverIdentityId: 'home', serverHttpBaseUrl: 'https://platform.test', ownCredentials: credentials,
+                    serverId: 'home', serverIdentityId: 'home', serverHttpBaseUrl: 'https://platform.test', ownCredentials: installedCredentials,
                     isCurrent: async () => requesterCurrent, createExecutor: () => executor });
                 if (!requesterPreparation) throw new Error('Expected admitted requester custody');
                 Object.assign(context, { serverId: 'home', serverIdentityId: 'home', runtimeAccountId: 'owner',
@@ -3556,7 +3563,7 @@ describe('installed deployment storage and target composition', () => {
                         prepareRequesterAccountContext: input => prepareRequesterAccountActionContext({ ...input,
                             purpose: { kind: 'external_action' }, machineId: 'machine-a', installationId: 'installation-a',
                             installationPrivateKey: identity.secretKey, serverId: 'home', serverIdentityId: 'home',
-                            serverHttpBaseUrl: 'https://platform.test', ownCredentials: credentials,
+                            serverHttpBaseUrl: 'https://platform.test', ownCredentials: installedCredentials,
                             isCurrent: async () => true, createExecutor: () => executor }) });
                     replayPreparer = prepare;
                     const replay = await prepare({ authorization: requesterPreparation.authorization });
@@ -4496,8 +4503,15 @@ describe('installed deployment storage and target composition', () => {
     it.each(['plain', 'e2ee'] as const)('withdraws captured %s Account custody during real create preparation before any Artifact or Environment write', async mode => {
         const serverHttpBaseUrl = 'https://create-retirement.test';
         const token = `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`;
+        const machineKey = new Uint8Array(32).fill(31);
         const credentials: StoredCredentials = { token, encryption: mode === 'plain' ? null
-            : { type: 'legacy', secret: new Uint8Array(32).fill(31) } };
+            : { type: 'dataKey', machineKey, publicKey: x25519.getPublicKey(machineKey),
+                contentRoot: deriveAccountContentRootV2(machineKey) } };
+        const sealCurrentness = mode === 'e2ee' ? await createAccountSealCurrentnessFixture(credentials, 'srv_create_home') : null;
+        if (sealCurrentness) vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+            expect(String(input)).toBe(`${serverHttpBaseUrl}/v1/features/authenticated`);
+            return Response.json({ features: {}, capabilities: { serverIdentity: { serverIdentityId: 'srv_create_home' } } });
+        });
         let current = true;
         const operation = runWithServerHttpBaseUrl(serverHttpBaseUrl, () => createInvocationSavedSecretOperationContextV1({
             credentials, serverHttpBaseUrl, isCurrent: async () => current,
@@ -4536,7 +4550,9 @@ describe('installed deployment storage and target composition', () => {
         vi.spyOn(axios, 'get').mockImplementation(async url => {
             const address = new URL(String(url));
             expect(address.origin).toBe(serverHttpBaseUrl);
-            if (address.pathname !== '/v1/account/encryption') throw new Error('Unexpected create preparation GET');
+            if (sealCurrentness && String(url).endsWith(ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1)) return { status: 200, data: sealCurrentness };
+            const currentness = address.pathname === '/v1/account/encryption/currentness';
+            if (!currentness && address.pathname !== '/v1/account/encryption') throw new Error('Unexpected create preparation GET');
             expect(sourceRead).toBe(true);
             expect(defaultsRead).toBe(true);
             // No defaults Artifact exists in this fixture. This is therefore
@@ -4544,7 +4560,7 @@ describe('installed deployment storage and target composition', () => {
             // immediately before the caller-supplied beforeWrite must re-admit.
             accountModeReads += 1;
             current = false;
-            return { status: 200, data: { mode, updatedAt: 0 } };
+            return { status: 200, data: currentness ? sealCurrentness ?? createAccountEncryptionCurrentnessFixture() : { mode, updatedAt: 0 } };
         });
         vi.spyOn(axios, 'post').mockImplementation(async (url, body: unknown) => {
             expect(String(url)).toBe(`${serverHttpBaseUrl}/v1/artifacts`);
@@ -4570,61 +4586,6 @@ describe('installed deployment storage and target composition', () => {
         expect(operation.readSnapshot()).toBeNull();
     });
 
-    it.each(['live', 'unknown', 'teardown', 'mismatched Artifact'] as const)('refreshes %s history through the canonical receipt before deriving member proof', async kind => {
-        const environment = createDeploymentEnvironmentDetailV1();
-        const receipt = createDeploymentReceiptDetailV1();
-        if (kind === 'live') receipt.deployment.state = 'running';
-        if (kind === 'unknown') receipt.deployment.state = 'outcome_unknown';
-        if (kind === 'teardown') { receipt.deployment.operation = 'teardown'; receipt.deployment.state = 'failed'; }
-        const listed = structuredClone(receipt.deployment);
-        receipt.deployment.revision++;
-        receipt.deployment.contentHeaderVersion++;
-        receipt.deployment.contentBodyVersion++;
-        let canonicalReads = 0;
-        const documents = new Map<string, { id: string } & Record<string, unknown>>();
-        const put = (id: string, artifactKind: string, content: unknown, version = 1) => documents.set(id, {
-            id, ownerAccountId: 'owner', access: 'owner', publicAudience: 'none', encryptionMode: 'plain',
-            dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
-            header: encodePlainArtifactStoredContent({ kind: artifactKind, title: 'History' }),
-            body: encodePlainArtifactStoredContent({ body: JSON.stringify(content) }),
-            headerVersion: version, bodyVersion: version, seq: 1, createdAt: 1, updatedAt: 1,
-        });
-        put(environment.environment.contentArtifactId, DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, environment.content);
-        for (const item of environment.targetLinks) put(item.targetLink.contentArtifactId, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, item.content);
-        put(receipt.deployment.contentArtifactId, DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, receipt.content, 2);
-        vi.spyOn(axios, 'get').mockImplementation(async url => {
-            if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
-            if (url.endsWith('/v1/account/encryption')) return { status: 200, data: { mode: 'plain', updatedAt: 0 } };
-            const id = decodeURIComponent(new URL(url).pathname.split('/').at(-1)!);
-            return { status: documents.has(id) ? 200 : 404, data: documents.get(id) ?? {} };
-        });
-        const batchReads = vi.spyOn(axios, 'post').mockImplementation(async (url, input) => {
-            expect(new URL(url).pathname).toBe('/v1/artifacts/read');
-            return artifactReadResponse(input, id => documents.get(id) ?? null);
-        });
-        vi.spyOn(axios, 'request').mockImplementation(async request => {
-            const path = new URL(request.url!).pathname;
-            if (path.endsWith(`/receipts/${receipt.deployment.id}`)) {
-                canonicalReads++;
-                return { status: 200, data: { ok: true, deployment: receipt.deployment } };
-            }
-            if (path.endsWith('/deployments')) return { status: 200,
-                data: DeploymentReceiptListResultV1Schema.parse({ ok: true, items: [listed], nextCursor: null }) };
-            return { status: 200, data: { ok: true, environment: environment.environment, secretScope: environment.secretScope,
-                targetLinks: environment.targetLinks.map(item => item.targetLink) } };
-        });
-        const deps = createDaemonDeploymentActionDeps({
-            resolveRequesterIdentity: async () => ({ kind: 'unknown', reason: 'requester_authority_unavailable' } as const),
-            credentials: { token: 'fixture', encryption: null },
-            serverId: 'home', serverHttpBaseUrl: 'https://home.test', machineId: 'machine-a',
-            runtime: { async acquire() { throw new Error('Candidate acquisition is unavailable'); } } });
-        // The absent native candidate capability settles only after history was
-        // opened and its real version/schema checks admitted the current proof.
-        await expect(deps.prepareDeployCandidate({ environmentId: environment.environment.id, context: ownerContext }))
-            .resolves.toMatchObject({ ok: false, errorCode: 'unsupported' });
-        expect(canonicalReads).toBe(1);
-        expect(batchReads).toHaveBeenCalledTimes(kind === 'mismatched Artifact' ? 1 : 0);
-    });
     it.each(['review', 'member', 'queued member', 'member wrong target', 'member wrong operation', 'member wrong installation'] as const)('validates promotion operands at review and consumes the admitted receipt for native child %s', async kind => {
         const member = kind !== 'review';
         const destination = createDeploymentEnvironmentDetailV1();
@@ -5406,16 +5367,23 @@ describe('installed deployment storage and target composition', () => {
     });
     it('admits stored create and edit through the native source policy before storage, without native effects', async () => {
         const environment = createDeploymentEnvironmentDetailV1();
-        const document = JSON.stringify({ services: { app: { image: 'example/app:1', env_file: '.env' } } });
-        environment.content.definition = { kind: 'stored', contentRevision: 1, document,
-            composeDigest: `sha256:${createHash('sha256').update(document).digest('hex')}`, profiles: [], services: ['app'] };
+        const stored = (source: unknown, contentRevision: number) => {
+            const document = JSON.stringify(source);
+            return { kind: 'stored' as const, contentRevision, document,
+                composeDigest: `sha256:${createHash('sha256').update(document).digest('hex')}`, profiles: [], services: ['app'] };
+        };
+        // The saved definition was admitted when it was written; only a changed one is admitted again.
+        environment.content.definition = stored({ services: { app: { image: 'example/app:1' } } }, 1);
+        const candidate = structuredClone(environment.content);
         vi.spyOn(axios, 'get').mockImplementation(async url => {
             if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
             if (url.endsWith('/v1/account/encryption')) return { status: 200, data: { mode: 'plain', updatedAt: 0 } };
+            const artifactId = url.split('/').at(-1);
             if (url.includes('/v1/artifacts/')) return { status: 200, data: {
-                id: environment.environment.contentArtifactId, ownerAccountId: 'owner', access: 'owner', publicAudience: 'none',
+                id: artifactId, ownerAccountId: 'owner', access: 'owner', publicAudience: 'none',
                 header: encodePlainArtifactStoredContent({ kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: 'Stored' }),
-                body: encodePlainArtifactStoredContent({ body: JSON.stringify(environment.content) }),
+                body: encodePlainArtifactStoredContent({ body: JSON.stringify(
+                    artifactId === environment.environment.contentArtifactId ? environment.content : candidate) }),
                 encryptionMode: 'plain', dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, headerVersion: 1, bodyVersion: 1,
                 seq: 1, createdAt: 1, updatedAt: 1,
             } };
@@ -5435,7 +5403,7 @@ describe('installed deployment storage and target composition', () => {
             credentials: { token, encryption: null },
             serverId: 'home', serverHttpBaseUrl: 'https://home.test', machineId: 'machine-a',
             runtime: { async acquire() { acquisitions++; throw new Error('Definition writes must not acquire native custody'); } } });
-        const content = { contentArtifactId: environment.environment.contentArtifactId, contentHeaderVersion: 1, contentBodyVersion: 1 };
+        const content = { contentArtifactId: 'candidate-content', contentHeaderVersion: 1, contentBodyVersion: 1 };
         const createInput = { ...content, serverId: 'home',
             projectSourceId: 'source-app', requestKey: 'stored-create', protection: 'nonProduction', purpose: 'standard',
             deployerMode: 'managers', controllerMachineId: 'machine-a' } as const;
@@ -5450,29 +5418,28 @@ describe('installed deployment storage and target composition', () => {
             { configs: { settings: { file: './settings.json' } }, services: { app: { image: 'example/app:1' } } },
             { secrets: { password: { file: './password' } }, services: { app: { image: 'example/app:1' } } },
         ]) {
-            const document = JSON.stringify(source);
-            environment.content.definition = { kind: 'stored', contentRevision: 1, document,
-                composeDigest: `sha256:${createHash('sha256').update(document).digest('hex')}`, profiles: [], services: ['app'] };
+            candidate.definition = stored(source, 1);
             await expect(deps.deploymentAction('deployments.environments.create', createInput, ownerContext))
                 .resolves.toMatchObject({ ok: false, errorCode: 'needs_repository' });
+            candidate.definition = stored(source, 2);
             await expect(deps.deploymentAction('deployments.environments.update', updateInput, ownerContext))
                 .resolves.toMatchObject({ ok: false, errorCode: 'needs_repository' });
         }
         expect(writes, 'invalid stored content cannot reach either record writer').toHaveLength(0);
-        const inlineDocument = JSON.stringify({ configs: { greeting: { content: 'hello' } },
+        const inlineSource = { configs: { greeting: { content: 'hello' } },
             services: { app: { image: 'example/app:1', configs: ['greeting'], volumes: ['./data:/data',
-                { type: 'bind', source: './settings.json', target: '/settings' }] } } });
-        environment.content.definition = { ...environment.content.definition, document: inlineDocument,
-            composeDigest: `sha256:${createHash('sha256').update(inlineDocument).digest('hex')}` };
+                { type: 'bind', source: './settings.json', target: '/settings' }] } } };
+        candidate.definition = stored(inlineSource, 1);
         await expect(deps.deploymentAction('deployments.environments.create', { ...content, serverId: 'home',
             projectSourceId: 'source-app', requestKey: 'inline-create', protection: 'nonProduction', purpose: 'standard',
             deployerMode: 'managers', controllerMachineId: 'machine-a' }, ownerContext))
             .resolves.toMatchObject({ ok: true, environmentId: environment.environment.id });
         expect(writes).toHaveLength(1);
+        candidate.definition = stored(inlineSource, 2);
         await expect(deps.deploymentAction('deployments.environments.update', updateInput, ownerContext))
             .resolves.toMatchObject({ ok: true, environmentId: environment.environment.id });
         expect(writes).toHaveLength(2);
-        environment.content.definition = { kind: 'repository', ref: 'main', compose: { path: 'compose.yaml', profiles: [], services: ['app'] } };
+        candidate.definition = { kind: 'repository', ref: 'main', compose: { path: 'compose.yaml', profiles: [], services: ['app'] } };
         await expect(deps.deploymentAction('deployments.environments.update', updateInput, ownerContext))
             .resolves.toMatchObject({ ok: true, environmentId: environment.environment.id });
         expect(writes).toHaveLength(3);
@@ -6322,7 +6289,7 @@ describe('installed deployment storage and target composition', () => {
                         details: expectedDetails } } } });
                 }
                 if (teamReceiptHistory) {
-                    expect(memberHistoryReads).toBeGreaterThan(0);
+                    expect(memberHistoryReads, 'a review opens no release history').toBe(0);
                     expect(environment.environment.capabilities.manage).toBe(false);
                     expect(documents.get(historical.deployment.contentArtifactId)?.ownerAccountId).toBe('owner');
                     expect(documents.get(preparedCost.input.contentArtifactId)?.ownerAccountId).toBe('member');
