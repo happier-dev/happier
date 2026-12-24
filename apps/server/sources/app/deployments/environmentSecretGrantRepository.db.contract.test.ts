@@ -3,8 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import nacl from 'tweetnacl';
 import * as privacyKit from 'privacy-kit';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent,
-    sealEncryptedDataKeyEnvelopeV1, sealSavedSecretResourceStoredContentV1,
-    verifyAccountContentKeyBindingV1, computeContentPublicKeyFingerprint, sealSessionDataKeyBundleV0 } from '@happier-dev/protocol';
+    sealSavedSecretResourceStoredContentV1, sealSessionDataKeyBundleV0 } from '@happier-dev/protocol';
 import { DeploymentEnvironmentContentV1Schema } from '@happier-dev/deployments/contracts/v1';
 import { captureDeploymentBindingSavedSecretRevisionsV1 } from '@happier-dev/protocol/deployments/deploymentBindingPatchV1';
 import { encodeEnvironmentMachineSecretGrantEnvelope, type MachineSecretGrantV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
@@ -17,7 +16,6 @@ import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import type { Tx } from '@/storage/inTx';
 import { createDatabaseIntegrationHarness } from '@/testkit/databaseIntegrationHarness';
-import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { initEncrypt } from '@/modules/encrypt';
 import { createProjectSourceInTx } from '@/app/projects/sources/projectSourceService';
 import { createSavedSecretResourceInTx, repairSavedSecretResourceKeyEnvelopesInTx, setSavedSecretResourceGrantsInTx,
@@ -33,6 +31,7 @@ import { readDeploymentEnvironmentInTx } from './deploymentReadService';
 import { createDeploymentAcceptedExecution, deploymentAcceptedExecutionColumns } from './deploymentAcceptedExecution';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 
+import { artifactKeyFields, createEncryptionFixtureAccount, savedSecretKeyEnvelopes, sealEnrolledRecipientKey } from './deploymentAccountRecipient.testkit';
 import { syncEnvironmentSecretGrantsInTx } from './environmentSecretGrantRepository';
 
 const publishedMachine = { metadata: encodePlainMachineStoredContent({ host: 'Binding custody', platform: 'linux',
@@ -229,14 +228,8 @@ describe('Environment installation grants and complete resource captures', () =>
 
     async function roundtrip(variant: 'plain' | 'e2ee' | 'team' | 'operational' | 'rotation' | 'isolation' | 'backupBeforePlacement') {
         const mode = variant === 'e2ee' || variant === 'rotation' || variant === 'isolation' ? 'e2ee' : 'plain';
-        const recipientKeys = nacl.box.keyPair();
-        const recipientBinding = createSignedAccountContentBinding(recipientKeys.publicKey);
-        const owner = await db.account.create({ data: mode === 'plain' ? { encryptionMode: mode }
-            : { encryptionMode: mode, ...recipientBinding } });
-        const donorKeys = nacl.box.keyPair();
-        const donorBinding = createSignedAccountContentBinding(donorKeys.publicKey);
-        const donor = await db.account.create({ data: mode === 'plain' ? { encryptionMode: mode }
-            : { encryptionMode: mode, ...donorBinding } });
+        const owner = await createEncryptionFixtureAccount(mode);
+        const donor = await createEncryptionFixtureAccount(mode);
         const team = variant === 'team' ? await db.team.create({ data: { name: 'Binding principal' } }) : null;
         if (team) await db.teamMembership.createMany({ data: [
             { teamId: team.id, accountId: owner.id, role: 'owner' },
@@ -264,17 +257,7 @@ describe('Environment installation grants and complete resource captures', () =>
         const secret = { v: 1 as const, name: 'Capture secret', kind: 'token' as const, value: 'capture-contract-private-value',
             createdByPlugin: { pluginId: 'acme.database', secretId: 'connection' } };
         const dataKey = nacl.randomBytes(32);
-        const envelopes = mode === 'plain' ? [] : [
-            { accountId: owner.id, binding: recipientBinding, publicKey: recipientKeys.publicKey },
-            { accountId: donor.id, binding: donorBinding, publicKey: donorKeys.publicKey },
-        ].map(recipient => {
-            const verified = verifyAccountContentKeyBindingV1({ accountSigningPublicKey: privacyKit.decodeHex(recipient.binding.publicKey),
-                contentPublicKey: recipient.binding.contentPublicKey, signature: recipient.binding.contentPublicKeySig });
-            if (!verified) throw new Error('Expected a verified fixture recipient');
-            return { recipientAccountId: recipient.accountId,
-                recipientContentPublicKeyFingerprint: verified.contentPublicKeyFingerprint,
-                encryptedDataKey: sealEncryptedDataKeyEnvelopeV1({ purpose: 'saved-secret', suite: 'legacy', dataKey, recipientPublicKey: recipient.publicKey, randomBytes: nacl.randomBytes }) };
-        });
+        const envelopes = mode === 'plain' ? [] : await savedSecretKeyEnvelopes([owner.id, donor.id], dataKey);
         const createdSecret = await inTx(tx => createSavedSecretResourceInTx(tx, {
             accountId: donor.id, resourceId, displayName: secret.name, kind: secret.kind, encryptionMode: mode,
             storedContent: sealSavedSecretResourceStoredContentV1(mode === 'plain' ? { resourceId, mode, content: secret }
@@ -351,8 +334,7 @@ describe('Environment installation grants and complete resource captures', () =>
             const created = await createArtifact({ actorUserId: actorAccountId, artifactId: crypto.randomUUID(), kind: deriveArtifactStoredKindV1({ kind }),
                 header: mode === 'plain' ? privacyKit.decodeBase64(encodePlainArtifactStoredContent({ kind, title: 'Capture contract' })) : encrypt({ kind }),
                 body: mode === 'plain' ? privacyKit.decodeBase64(encodePlainArtifactStoredContent({ body: JSON.stringify(value) })) : encrypt({ body: JSON.stringify(value) }),
-                dataEncryptionKey: mode === 'plain' ? privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER)
-                    : sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey, recipientPublicKey: recipientKeys.publicKey, randomBytes: nacl.randomBytes }),
+                ...await artifactKeyFields(mode, actorAccountId, dataKey),
             });
             if (!created.ok) throw new Error(created.error);
             if (team) await db.artifactGrant.create({ data: { ...teamResourceGrantFixture({ teamId: team.id, accessLevel: 'admin', createdByAccountId: actorAccountId }), artifactId: created.artifact.id } });
@@ -639,9 +621,7 @@ describe('Environment installation grants and complete resource captures', () =>
     it('refuses operational purposes without a current destination, Domain or data/native owner', () => roundtrip('operational'));
 
     it.each(['plain', 'e2ee'] as const)('seals a live %s managed data role only to the Environment controller', async mode => {
-        const recipientKeys = nacl.box.keyPair();
-        const owner = await db.account.create({ data: { encryptionMode: mode,
-            ...(mode === 'e2ee' ? createSignedAccountContentBinding(recipientKeys.publicKey) : {}) } });
+        const owner = await createEncryptionFixtureAccount(mode);
         const controller = { machineId: crypto.randomUUID(), installationId: crypto.randomUUID() };
         const target = { machineId: crypto.randomUUID(), installationId: crypto.randomUUID() };
         const installationKeys = [nacl.sign.keyPair(), nacl.sign.keyPair()];
@@ -653,8 +633,7 @@ describe('Environment installation grants and complete resource captures', () =>
                 accountId: owner.id, ...(mode === 'plain' ? publishedMachine : {
                     metadata: privacyKit.encodeBase64(new Uint8Array(await sealSessionDataKeyBundleV0({ host: 'Binding custody', platform: 'linux',
                         happyCliVersion: 'test', homeDir: '/home/test', happyHomeDir: '/home/test/.happier' }, machineKey))),
-                    dataEncryptionKey: sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: machineKey,
-                        recipientPublicKey: recipientKeys.publicKey, randomBytes: nacl.randomBytes }),
+                    dataEncryptionKey: privacyKit.decodeBase64((await sealEnrolledRecipientKey(owner.id, machineKey, 'machine')).encryptedDataKey),
                 }) };
         })) });
         const source = await inTx(tx => createProjectSourceInTx(tx, owner.id, { serverId,
@@ -663,14 +642,12 @@ describe('Environment installation grants and complete resource captures', () =>
         const resourceId = crypto.randomUUID();
         const resourceKey = nacl.randomBytes(32);
         const secret = { v: 1 as const, name: 'Managed readonly password', kind: 'token' as const, value: 'private-password' };
+        const keyEnvelopes = mode === 'plain' ? [] : await savedSecretKeyEnvelopes([owner.id], resourceKey);
         const resource = await inTx(tx => createSavedSecretResourceInTx(tx, { accountId: owner.id, resourceId,
             displayName: secret.name, kind: secret.kind, encryptionMode: mode, accountGrants: [], teamGrants: [],
             storedContent: sealSavedSecretResourceStoredContentV1(mode === 'plain' ? { resourceId, mode, content: secret }
                 : { resourceId, mode, resourceDataKey: resourceKey, content: secret, randomBytes: nacl.randomBytes }),
-            keyEnvelopes: mode === 'plain' ? [] : [{ recipientAccountId: owner.id,
-                recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(recipientKeys.publicKey),
-                encryptedDataKey: sealEncryptedDataKeyEnvelopeV1({ purpose: 'saved-secret', suite: 'legacy', dataKey: resourceKey,
-                    recipientPublicKey: recipientKeys.publicKey, randomBytes: nacl.randomBytes }) }] }));
+            keyEnvelopes }));
         if (!resource.ok) throw new Error(resource.error);
         const dataKey = nacl.randomBytes(32);
         const seal = async (content: unknown) => mode === 'plain'
@@ -681,8 +658,7 @@ describe('Environment installation grants and complete resource captures', () =>
                 kind: deriveArtifactStoredKindV1({ kind }),
                 header: await seal({ kind, title: 'Managed data role controller' }),
                 body: await seal({ body: JSON.stringify(body) }),
-                dataEncryptionKey: mode === 'plain' ? privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER)
-                    : sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey, recipientPublicKey: recipientKeys.publicKey, randomBytes: nacl.randomBytes }) });
+                ...await artifactKeyFields(mode, owner.id, dataKey) });
             if (!created.ok) throw new Error(created.error);
             return { contentArtifactId: created.artifact.id, contentHeaderVersion: 1, contentBodyVersion: 1 };
         };

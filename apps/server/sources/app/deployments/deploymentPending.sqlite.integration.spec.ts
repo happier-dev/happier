@@ -8,7 +8,7 @@ import * as privacyKit from 'privacy-kit';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent, DeploymentPendingDeployV1Schema,
     DeploymentReceiptResultV1Schema, DeploymentEnvironmentGetResultV1Schema, sealSessionDataKeyBundleV0,
     sealEncryptedDataKeyEnvelopeV1, openSessionDataKeyBundleV0, computeDeploymentTransitionRequestDigestV1,
-    computeContentPublicKeyFingerprint, type DeploymentTransitionInputV1, type DeploymentDeployAdmissionInputV1 } from '@happier-dev/protocol';
+    type DeploymentTransitionInputV1, type DeploymentDeployAdmissionInputV1 } from '@happier-dev/protocol';
 import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from '@happier-dev/protocol/machines/machineStoredContent';
 import { computeMachineOwnerEnvelopeFingerprintV1 } from '@happier-dev/protocol/machines/machineOwnerEnvelopeFingerprintV1';
 import { sealExternalActionRequestV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
@@ -32,10 +32,11 @@ import { registerExternalActionRoutes } from '@/app/api/routes/actions/registerE
 import { auth } from '@/app/auth/auth';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
-import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
+import { createEnrolledE2eeFixtureAccount, createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { commitMachineRecipientKeyEnvelopesInTx, resolveMachineAdmission } from '@/app/machines/machineAccess';
 import { normalizeGithubWebhookDelivery } from '../../../../../packages/plugins/scm-github/src/observations/githubWebhookNormalization';
 import { normalizeGitlabWebhookDelivery } from '../../../../../packages/plugins/scm-gitlab/src/events';
+import { sealEnrolledRecipientKey } from './deploymentAccountRecipient.testkit';
 import { createDeploymentInTx } from './deploymentService';
 
 // Hop-local server admission test; the sole cross-component composed journey stays with S0.
@@ -58,9 +59,8 @@ describe('protected deployment pending storage', () => {
             ...(mode === 'e2ee' ? createSignedAccountContentBinding(accountKey.publicKey) : {}) } });
         const team = shared ? await db.team.create({ data: { name: 'Pending Team' } }) : null;
         const receiptOwner = team ? await db.account.create({ data: { encryptionMode: 'plain' } }) : owner;
-        const replayKey = nacl.box.keyPair();
-        const replayActor = team ? await db.account.create({ data: { encryptionMode: 'e2ee',
-            ...createSignedAccountContentBinding(replayKey.publicKey) } }) : null;
+        const replayAccount = team ? await createEnrolledE2eeFixtureAccount() : null;
+        const replayActor = replayAccount && await db.account.findUniqueOrThrow({ where: { id: replayAccount.id } });
         if (team) {
             await db.teamMembership.create({ data: { teamId: team.id, accountId: owner.id, role: 'owner' } });
             await db.teamMembership.create({ data: { teamId: team.id, accountId: receiptOwner.id, role: 'member' } });
@@ -92,15 +92,13 @@ describe('protected deployment pending storage', () => {
             if (!ownerEnvelope) throw new Error('Expected encrypted Machine owner envelope');
             // Team View already grants Use. Deliver the distinct Machine key
             // through its real owner; Artifact envelopes do not admit this root.
+            const replayMachineKey = await sealEnrolledRecipientKey(replayActor.id, machineContentKey, 'machine');
             const delivered = await inTx(tx => commitMachineRecipientKeyEnvelopesInTx(tx, {
                 actorAccountId: owner.id, machineId,
                 expectedMachineOwnerEnvelopeFingerprint: computeMachineOwnerEnvelopeFingerprintV1(ownerEnvelope),
                 expectedMetadataVersion: machine.metadataVersion, expectedDaemonStateVersion: machine.daemonStateVersion,
                 expectedCallerDataEncryptionKey: privacyKit.encodeBase64(ownerEnvelope),
-                recipientKeyEnvelopes: [{ recipientAccountId: replayActor.id,
-                    recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(replayKey.publicKey),
-                    encryptedDataKey: privacyKit.encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: machineContentKey,
-                        recipientPublicKey: replayKey.publicKey, randomBytes: nacl.randomBytes })) }],
+                recipientKeyEnvelopes: [replayMachineKey],
             }));
             expect(delivered).toEqual({ appliedRecipientAccountIds: [replayActor.id], skippedRecipientAccountIds: [] });
             expect(await resolveMachineAdmission({ actorAccountId: replayActor.id, machineId, requiredRole: 'use' }))
@@ -115,10 +113,12 @@ describe('protected deployment pending storage', () => {
                     dataEncryptionKey: new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey: contentKey,
                         recipientPublicKey: accountKey.publicKey, randomBytes: nacl.randomBytes })) } });
                 if (team) await db.artifactGrant.create({ data: { ...teamResourceGrantFixture({ teamId: team.id, accessLevel: 'admin', createdByAccountId: owner.id }), artifactId: artifact.id } });
-                if (replayActor) await db.artifactKeyEnvelope.create({ data: { artifactId: artifact.id,
-                    recipientAccountId: replayActor.id, recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(replayKey.publicKey),
-                    encryptedDataKey: new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey: contentKey,
-                        recipientPublicKey: replayKey.publicKey, randomBytes: nacl.randomBytes })) } });
+                if (replayActor) {
+                    const replayArtifactKey = await sealEnrolledRecipientKey(replayActor.id, contentKey, 'artifact');
+                    await db.artifactKeyEnvelope.create({ data: { artifactId: artifact.id, recipientAccountId: replayActor.id,
+                        recipientContentPublicKeyFingerprint: replayArtifactKey.recipientContentPublicKeyFingerprint,
+                        encryptedDataKey: privacyKit.decodeBase64(replayArtifactKey.encryptedDataKey) } });
+                }
                 return { contentArtifactId: artifact.id, contentHeaderVersion: 1, contentBodyVersion: 1 };
             }
             const created = await createArtifact({ actorUserId: team ? receiptOwner.id : owner.id, artifactId: crypto.randomUUID(),
@@ -309,7 +309,7 @@ describe('protected deployment pending storage', () => {
                 if (replayActor) {
                     const replayToken = await auth.createToken(replayActor.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
                     const sharedReplay = await signedDeploy(next, { accountId: replayActor.id,
-                        tokenEpoch: replayActor.tokenEpoch, token: replayToken, machineKey: replayKey.secretKey });
+                        tokenEpoch: replayActor.tokenEpoch, token: replayToken, machineKey: replayAccount!.content.secretKey });
                     expect(sharedReplay.statusCode, sharedReplay.body).toBe(403);
                     expect(sharedReplay.json()).toEqual({ ok: false, error: 'deployment_access_denied' });
                     expect(await read()).toMatchObject({ pendingAdmission: admission, pendingDeploy: next.pendingDeploy });
@@ -392,7 +392,7 @@ describe('protected deployment pending storage', () => {
             if (replayActor) {
                 const replayToken = await auth.createToken(replayActor.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
                 const foreignColdCancel = await signedColdCancel(latest.actionOperationId, { accountId: replayActor.id,
-                    tokenEpoch: replayActor.tokenEpoch, token: replayToken, machineKey: replayKey.secretKey });
+                    tokenEpoch: replayActor.tokenEpoch, token: replayToken, machineKey: replayAccount!.content.secretKey });
                 expect(foreignColdCancel.statusCode, foreignColdCancel.body).toBe(200);
                 expect(foreignColdCancel.json()).toEqual({ kind: 'not_found' });
                 expect(await read()).toMatchObject({ pendingAdmission: { requesterAccountId: owner.id }, pendingDeploy: latest.pendingDeploy });

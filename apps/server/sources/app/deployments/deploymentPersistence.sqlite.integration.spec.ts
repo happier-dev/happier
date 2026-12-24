@@ -40,6 +40,7 @@ import { createActionExecutor, createDeploymentApprovalScopeResolverV1,
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { bindHomeDomainHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
+import { artifactKeyFields, createEncryptionFixtureAccount, savedSecretKeyEnvelopes } from './deploymentAccountRecipient.testkit';
 import { auth } from '@/app/auth/auth';
 import { computeExternalActionRequestEnvelopeDigestV1, encodeExternalActionResolvedTargetV1,
     signExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
@@ -64,10 +65,7 @@ describe('deployment storage real SQLite boundary', () => {
     it.each((['plain', 'e2ee'] as const).flatMap(mode => [false, true].map(existing => ({ mode, existing }))))(
         'retains incomplete template bindings until the binding writer completes ($mode; existing=$existing)', async ({ mode, existing }) => {
         const { sealSavedSecretResourceStoredContentV1 } = await import('@happier-dev/protocol/account/settings/savedSecretResourceContentV1');
-        const { computeContentPublicKeyFingerprint } = await import('@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint');
-        const keys = nacl.box.keyPair();
-        const owner = await db.account.create({ data: { encryptionMode: mode,
-            ...(mode === 'e2ee' ? createSignedAccountContentBinding(keys.publicKey) : {}) } });
+        const owner = await createEncryptionFixtureAccount(mode);
         const source = await inTx(tx => createProjectSourceInTx(tx, owner.id, { serverId,
             requestKey: crypto.randomUUID(), name: 'Template binding preparation', audience: [] }));
         if (!source.ok) throw new Error(source.error);
@@ -81,8 +79,7 @@ describe('deployment storage real SQLite boundary', () => {
                 : new Uint8Array(await sealSessionDataKeyBundleV0(value, key));
             const created = await createArtifact({ actorUserId: owner.id, artifactId: crypto.randomUUID(), kind: `v1:other:${kind}`,
                 header: await seal({ kind, title: 'Template binding preparation' }), body: await seal({ body: JSON.stringify(body) }),
-                dataEncryptionKey: mode === 'plain' ? privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER)
-                    : sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey: key, recipientPublicKey: keys.publicKey, randomBytes: nacl.randomBytes }) });
+                ...await artifactKeyFields(mode, owner.id, key) });
             if (!created.ok) throw new Error(created.error);
             return { contentArtifactId: created.artifact.id, contentHeaderVersion: 1, contentBodyVersion: 1 };
         };
@@ -90,14 +87,12 @@ describe('deployment storage real SQLite boundary', () => {
             definition: { kind: 'repository', ref: 'main', compose: { path: 'compose.yaml', profiles: [], services: [] } }, bindings: [] });
         const resourceId = crypto.randomUUID();
         const secret = { v: 1 as const, name: 'Template password', kind: 'password' as const, value: 'private-boundary-value' };
+        const keyEnvelopes = mode === 'plain' ? [] : await savedSecretKeyEnvelopes([owner.id], key);
         const resource = await inTx(tx => createSavedSecretResourceInTx(tx, { accountId: owner.id, resourceId,
             displayName: secret.name, kind: secret.kind, encryptionMode: mode,
             storedContent: sealSavedSecretResourceStoredContentV1(mode === 'plain' ? { resourceId, mode, content: secret }
                 : { resourceId, mode, content: secret, resourceDataKey: key, randomBytes: nacl.randomBytes }),
-            ...(mode === 'e2ee' ? { keyEnvelopes: [{ recipientAccountId: owner.id,
-                encryptedDataKey: sealEncryptedDataKeyEnvelopeV1({ purpose: 'saved-secret', suite: 'legacy', dataKey: key,
-                    recipientPublicKey: keys.publicKey, randomBytes: nacl.randomBytes }),
-                recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(keys.publicKey) }] } : {}) }));
+            keyEnvelopes }));
         if (!resource.ok) throw new Error(resource.error);
         const unrelated = await db.account.create({ data: { encryptionMode: 'plain' } });
         const unrelatedResourceId = crypto.randomUUID();
@@ -1330,12 +1325,12 @@ describe('deployment storage real SQLite boundary', () => {
             } });
             let sourceReads = 0;
             const stopSources = observeSqliteRequests({ before: request => {
-                if (request.model === 'ProjectSource' && request.action === 'findUnique') sourceReads += 1;
+                if (request.model === 'ProjectSource') sourceReads += 1;
             } });
             try {
                 const grouped = await app.inject({ method: 'GET', url, headers: { 'x-test-user-id': owner.id } });
                 expect(grouped.json().references.map((reference: { id: string }) => reference.id).sort()).toEqual([environment.id, sibling.id].sort());
-                expect(sourceReads, 'one current admission per matching Source, independent of its Environment count').toBe(2);
+                expect(sourceReads, 'one batched admission of the matching Sources, independent of their Environment count').toBe(1);
             } finally { stopSources(); }
         });
         const members = await db.deploymentTargetLinkMachine.findMany({ where: { targetLinkId: target.id }, orderBy: { position: 'asc' } });
@@ -1967,7 +1962,7 @@ describe('deployment storage real SQLite boundary', () => {
             expect(staleRead.statusCode, staleRead.body).toBe(409);
             expect(staleRead.json()).toEqual({ ok: false, error: 'deployment_conflict' });
             const changes = await db.accountChange.findMany({ where: { accountId: owner.id, kind: 'account' } });
-            expect(changes.map(change => readDeploymentAccountChangeV1(change)).filter(Boolean)).toContainEqual({ projectSourceId: source.source.id, environmentId, deploymentId: firstId });
+            expect(changes.map(change => readDeploymentAccountChangeV1(change)).filter(Boolean)).toContainEqual({ projectSourceId: source.source.id, environmentId, deploymentId: firstId, revision: 4 });
             expect(JSON.stringify(changes)).not.toContain('immutable-A');
         }, { authentication: 'real' });
     });

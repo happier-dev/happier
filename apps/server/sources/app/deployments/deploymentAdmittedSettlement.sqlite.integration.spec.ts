@@ -423,7 +423,8 @@ describe('admitted deployment settlement', () => {
                 const changes = await db.accountChange.findMany({ where: { accountId: f.requester.id, kind: 'account',
                     cursor: { gt: observedCursor } } });
                 const facts = changes.map(change => readDeploymentAccountChangeV1(change)).filter(Boolean);
-                if (environmentChanged) expect(facts).toContainEqual({ projectSourceId: f.source.id, environmentId: f.environment.id });
+                if (environmentChanged) expect(facts).toContainEqual({ projectSourceId: f.source.id, environmentId: f.environment.id,
+                    activityChanged: true });
                 expect(facts).toContainEqual({ projectSourceId: f.source.id, environmentId: f.environment.id,
                     deploymentId: admitted.deploymentId, revision });
                 observedCursor = (await db.account.findUniqueOrThrow({ where: { id: f.requester.id } })).seq;

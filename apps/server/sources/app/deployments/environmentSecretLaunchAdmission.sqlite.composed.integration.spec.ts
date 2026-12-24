@@ -16,7 +16,7 @@ import { createMachineSetupEffectPlan } from '@happier-dev/cli-common/machineSet
 import { getActionSpec } from '@happier-dev/protocol';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
-import { computeContentPublicKeyFingerprint, sealEncryptedDataKeyEnvelopeV1, sealSessionDataKeyBundleV0 } from '@happier-dev/protocol';
+import { sealSessionDataKeyBundleV0 } from '@happier-dev/protocol';
 import { DeploymentEnvironmentContentV1Schema } from '@happier-dev/deployments/contracts/v1';
 import { captureDeploymentBindingSavedSecretRevisionsV1 } from '@happier-dev/protocol/deployments/deploymentBindingPatchV1';
 import { DeploymentEnvironmentGetResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
@@ -31,7 +31,7 @@ import { inReadSnapshot, inTx } from '@/storage/inTx';
 import { createDatabaseIntegrationHarness } from '@/testkit/databaseIntegrationHarness';
 import { initEncrypt } from '@/modules/encrypt';
 import { observePrismaRequests } from '@/testkit/observeSqliteRequests';
-import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
+import { artifactKeyFields, createEncryptionFixtureAccount, savedSecretKeyEnvelopes, sealEnrolledRecipientKey } from './deploymentAccountRecipient.testkit';
 import { observeDeploymentDomainNativeForTest } from '@/testkit/observedDeploymentDomain.testkit';
 import { createAuthenticatedTestApp, withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { accountRoutes } from '@/app/api/routes/account/accountRoutes';
@@ -119,11 +119,8 @@ describe('private installed Environment secret launch transport', () => {
     async function admittedTeamDelivery(mode: 'plain' | 'e2ee' = 'plain', distinctController = false, roleService?: string,
         runtimePlacement: 'host' | 'plugin' = 'host', secretValue = 'launch-trims-private-sentinel',
         installedIdentity?: ReturnType<typeof readOrCreateInstallationIdentitySync>) {
-        const ownerKey = nacl.box.keyPair(), requesterKey = nacl.box.keyPair();
-        const owner = await db.account.create({ data: { encryptionMode: mode,
-            ...(mode === 'e2ee' ? createSignedAccountContentBinding(ownerKey.publicKey) : {}) } });
-        const requester = await db.account.create({ data: { encryptionMode: mode,
-            ...(mode === 'e2ee' ? createSignedAccountContentBinding(requesterKey.publicKey) : {}) } });
+        const owner = await createEncryptionFixtureAccount(mode);
+        const requester = await createEncryptionFixtureAccount(mode);
         const custodian = await db.account.create({ data: { encryptionMode: 'plain' } });
         const team = await db.team.create({ data: { name: 'Admitted delivery principal' } });
         await db.teamMembership.createMany({ data: [
@@ -175,14 +172,15 @@ describe('private installed Environment secret launch transport', () => {
                     : new Uint8Array(await sealSessionDataKeyBundleV0({ kind, title: 'Admitted delivery' }, dataKey)),
                 body: mode === 'plain' ? privacyKit.decodeBase64(encodePlainArtifactStoredContent({ body: JSON.stringify(content) }))
                     : new Uint8Array(await sealSessionDataKeyBundleV0({ body: JSON.stringify(content) }, dataKey)),
-                dataEncryptionKey: mode === 'plain' ? privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER)
-                    : new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey, recipientPublicKey: ownerKey.publicKey, randomBytes: nacl.randomBytes })) });
+                ...await artifactKeyFields(mode, owner.id, dataKey) });
             if (!created.ok) throw new Error(created.error);
             await db.artifactGrant.create({ data: { ...teamResourceGrantFixture({ teamId: team.id, accessLevel: 'admin', createdByAccountId: owner.id }), artifactId: created.artifact.id } });
-            if (mode === 'e2ee') await db.artifactKeyEnvelope.create({ data: { artifactId: created.artifact.id,
-                recipientAccountId: requester.id, encryptedDataKey: new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey,
-                    recipientPublicKey: requesterKey.publicKey, randomBytes: nacl.randomBytes })),
-                recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(requesterKey.publicKey) } });
+            if (mode === 'e2ee') {
+                const envelope = await sealEnrolledRecipientKey(requester.id, dataKey, 'artifact');
+                await db.artifactKeyEnvelope.create({ data: { artifactId: created.artifact.id, recipientAccountId: requester.id,
+                    encryptedDataKey: privacyKit.decodeBase64(envelope.encryptedDataKey),
+                    recipientContentPublicKeyFingerprint: envelope.recipientContentPublicKeyFingerprint } });
+            }
             return { contentArtifactId: created.artifact.id, contentHeaderVersion: 1, contentBodyVersion: 1 };
         }
         const content = DeploymentEnvironmentContentV1Schema.parse({ name: 'Delivery', retainPreviousDeployments: 1,
@@ -203,17 +201,16 @@ describe('private installed Environment secret launch transport', () => {
             role: 'runtime', requestKey: crypto.randomUUID(), ...targetContent }));
         if (!linked.ok) throw new Error(linked.error);
         const resourceContent = { v: 1 as const, name: 'Delivery credential', kind: 'token' as const, value: secretValue };
-        const envelopes = (dataKey: Uint8Array, recipients: readonly Readonly<{ id: string; publicKey: Uint8Array }>[]) =>
-            mode === 'plain' ? [] : recipients.map(recipient => ({ recipientAccountId: recipient.id,
-                encryptedDataKey: new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'saved-secret', suite: 'legacy', dataKey, recipientPublicKey: recipient.publicKey,
-                    randomBytes: nacl.randomBytes })), recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(recipient.publicKey) }));
-        const recipients = [{ id: owner.id, publicKey: ownerKey.publicKey }, { id: requester.id, publicKey: requesterKey.publicKey }];
+        const envelopes = async (dataKey: Uint8Array, accountIds: readonly string[]) =>
+            mode === 'plain' ? [] : await savedSecretKeyEnvelopes(accountIds, dataKey);
+        const recipients = [owner.id, requester.id];
         async function createCredential() {
             const resourceId = crypto.randomUUID();
             const resourceKey = nacl.randomBytes(32);
+            const keyEnvelopes = await envelopes(resourceKey, recipients);
             const resource = await inTx(tx => createSavedSecretResourceInTx(tx, { accountId: owner.id, resourceId,
                 displayName: 'Delivery credential', kind: 'token', encryptionMode: mode, teamGrants: [team.id], accountGrants: [],
-                keyEnvelopes: envelopes(resourceKey, recipients), storedContent: sealSavedSecretResourceStoredContentV1(mode === 'plain'
+                keyEnvelopes, storedContent: sealSavedSecretResourceStoredContentV1(mode === 'plain'
                     ? { resourceId, mode, content: resourceContent }
                     : { resourceId, mode, resourceDataKey: resourceKey, content: resourceContent, randomBytes: nacl.randomBytes }) }));
             if (!resource.ok) throw new Error(resource.error);
@@ -501,7 +498,8 @@ describe('private installed Environment secret launch transport', () => {
         expect(await inScope(db, binding, operand, undefined, undefined, 'projects.sources.read')).toBe(true);
         await db.projectSource.update({ where: { id: source.id }, data: { revision: { increment: 1 } } });
         expect(await inScope(db, binding, operand, undefined, undefined, 'projects.sources.read')).toBe(false);
-        const setup = { ...binding, actionId: 'machines.setup.apply', deploymentPreparationAdmission:
+        // A signed setup root names no Environment of its own.
+        const setup = { ...binding, actionId: 'machines.setup.apply', environmentId: undefined, deploymentPreparationAdmission:
             DeploymentPreparationAdmissionV1Schema.parse({ operation: 'setup', deployments: [],
                 catalogSources: [{ machineId: f.payload.machineId, source: { id: source.id } }] }) };
         expect(await inScope(db, setup, operand, undefined, undefined, 'projects.sources.read', f.payload.machineId)).toBe(true);
@@ -1554,8 +1552,9 @@ describe('private installed Environment secret launch transport', () => {
             expect(foreign.statusCode, foreign.body).not.toBe(200);
             expect(foreign.statusCode, foreign.body).not.toBe(401);
             await db.machine.update({ where: { id: f.controller.machineId }, data: { accountId: machine.accountId } });
-            const custodian = await app.inject(await read(f.owner.id, f.owner.tokenEpoch, 'deployments.environments.get'));
-            expect(custodian.statusCode, custodian.body).toBe(401);
+            // Another person's computer gets no Run root until the requester confirms the disclosure.
+            await expect(read(f.owner.id, f.owner.tokenEpoch, 'deployments.environments.get'))
+                .rejects.toMatchObject({ code: 'workflow_requester_confirmation_required' });
         }, { authentication: 'real' });
     });
 
@@ -1598,8 +1597,8 @@ describe('private installed Environment secret launch transport', () => {
             expect(JSON.stringify(foreign.json())).not.toContain('"read":true');
             // A foreign custodian Machine gains no requester read under the requester's Run root.
             await db.machine.update({ where: { id: f.controller.machineId }, data: { accountId: machine.accountId } });
-            const custodian = await app.inject(await access(f.owner.id, f.owner.tokenEpoch));
-            expect(custodian.statusCode, custodian.body).toBe(401);
+            await expect(access(f.owner.id, f.owner.tokenEpoch))
+                .rejects.toMatchObject({ code: 'workflow_requester_confirmation_required' });
         }, { authentication: 'real' });
     });
 
@@ -1805,9 +1804,7 @@ describe('private installed Environment secret launch transport', () => {
         });
 
     it.each(['plain', 'e2ee'] as const)('admits a %s manager binding save before a runtime target is linked', async mode => {
-        const accountKeys = nacl.box.keyPair();
-        const manager = await db.account.create({ data: { encryptionMode: mode,
-            ...(mode === 'e2ee' ? createSignedAccountContentBinding(accountKeys.publicKey) : {}) } });
+        const manager = await createEncryptionFixtureAccount(mode);
         const keys = nacl.sign.keyPair(), machineId = crypto.randomUUID(), installationId = crypto.randomUUID();
         const metadata = MachinePublishedMetadataV1Schema.parse({ host: 'pre-link-manager', platform: 'linux',
             happyCliVersion: '0.0.0-test', homeDir: '/home/happier', happyHomeDir: '/home/happier/.happier' });
@@ -1816,8 +1813,7 @@ describe('private installed Environment secret launch transport', () => {
             metadata: mode === 'plain' ? encodePlainMachineStoredContent(metadata)
                 : encodeBase64(new Uint8Array(await sealSessionDataKeyBundleV0(metadata, machineDataKey))),
             dataEncryptionKey: mode === 'plain' ? privacyKit.decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER)
-                : new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: machineDataKey,
-                    recipientPublicKey: accountKeys.publicKey, randomBytes: nacl.randomBytes })),
+                : privacyKit.decodeBase64((await sealEnrolledRecipientKey(manager.id, machineDataKey, 'machine')).encryptedDataKey),
             installationId, installationPublicKey: new Uint8Array(keys.publicKey),
             installationXWingPublicKey: await xWingPublicKeyFor(keys.secretKey) } });
         const source = await inTx(tx => createProjectSourceInTx(tx, manager.id, { serverId, requestKey: crypto.randomUUID(),
@@ -1834,8 +1830,7 @@ describe('private installed Environment secret launch transport', () => {
                     : new Uint8Array(await sealSessionDataKeyBundleV0({ kind, title: content.name }, dataKey)),
                 body: mode === 'plain' ? privacyKit.decodeBase64(encodePlainArtifactStoredContent({ body: JSON.stringify(value) }))
                     : new Uint8Array(await sealSessionDataKeyBundleV0({ body: JSON.stringify(value) }, dataKey)),
-                dataEncryptionKey: mode === 'plain' ? privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER)
-                    : new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey, recipientPublicKey: accountKeys.publicKey, randomBytes: nacl.randomBytes })) });
+                ...await artifactKeyFields(mode, manager.id, dataKey) });
             if (!created.ok) throw new Error(created.error);
             return { contentArtifactId: created.artifact.id, contentHeaderVersion: 1, contentBodyVersion: 1 };
         }
@@ -1869,12 +1864,10 @@ describe('private installed Environment secret launch transport', () => {
         });
         const resourceId = crypto.randomUUID(), resourceKey = nacl.randomBytes(32);
         const resourceContent = { v: 1 as const, name: 'Pre-link credential', kind: 'token' as const, value: 'pre-link-test-value' };
+        const keyEnvelopes = mode === 'plain' ? [] : await savedSecretKeyEnvelopes([manager.id], resourceKey);
         const resource = await inTx(tx => createSavedSecretResourceInTx(tx, { accountId: manager.id, resourceId,
             displayName: resourceContent.name, kind: 'token', encryptionMode: mode, teamGrants: [], accountGrants: [],
-            keyEnvelopes: mode === 'plain' ? [] : [{ recipientAccountId: manager.id,
-                encryptedDataKey: new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'saved-secret', suite: 'legacy', dataKey: resourceKey,
-                    recipientPublicKey: accountKeys.publicKey, randomBytes: nacl.randomBytes })),
-                recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(accountKeys.publicKey) }],
+            keyEnvelopes,
             storedContent: sealSavedSecretResourceStoredContentV1(mode === 'plain'
                 ? { resourceId, mode, content: resourceContent }
                 : { resourceId, mode, resourceDataKey: resourceKey, content: resourceContent, randomBytes: nacl.randomBytes }) }));
@@ -2038,9 +2031,7 @@ describe('private installed Environment secret launch transport', () => {
 
     it.each(['plain', 'e2ee'] as const)('PL-19 requires the %s foreign owner consent even beside an owned link and prunes delivery after withdrawal', async mode => {
         const f = await admittedTeamDelivery(mode);
-        const foreignKey = nacl.box.keyPair();
-        const foreign = await db.account.create({ data: { encryptionMode: mode,
-            ...(mode === 'e2ee' ? createSignedAccountContentBinding(foreignKey.publicKey) : {}) } });
+        const foreign = await createEncryptionFixtureAccount(mode);
         await db.userRelationship.createMany({ data: [
             { fromUserId: foreign.id, toUserId: f.owner.id, status: 'friend' },
             { fromUserId: f.owner.id, toUserId: foreign.id, status: 'friend' },
@@ -2049,12 +2040,14 @@ describe('private installed Environment secret launch transport', () => {
         await db.teamMembership.create({ data: { teamId: f.team.id, accountId: foreign.id, role: 'admin' } });
         const resourceId = crypto.randomUUID(), dataKey = nacl.randomBytes(32);
         const content = { v: 1 as const, name: 'Foreign credential', kind: 'token' as const, value: 'foreign-owner-private-sentinel' };
-        const foreignRecipient = { id: foreign.id, publicKey: foreignKey.publicKey };
+        const createdFor = await f.envelopes(dataKey, [foreign.id, f.recipients[0]!]);
+        const sharedWith = await f.envelopes(dataKey, [foreign.id, ...f.recipients]);
+        const foreignOnly = await f.envelopes(dataKey, [foreign.id]);
         // The configuring Account can use this resource, but that is not the
         // resource owner's consent to its use by the Source Team.
         const resource = await inTx(tx => createSavedSecretResourceInTx(tx, { accountId: foreign.id, resourceId,
             displayName: content.name, kind: content.kind, encryptionMode: mode, accountGrants: [f.owner.id], teamGrants: [],
-            keyEnvelopes: f.envelopes(dataKey, [foreignRecipient, f.recipients[0]!]),
+            keyEnvelopes: createdFor,
             storedContent: sealSavedSecretResourceStoredContentV1(mode === 'plain' ? { resourceId, mode, content }
                 : { resourceId, mode, content, resourceDataKey: dataKey, randomBytes: nacl.randomBytes }) }));
         if (!resource.ok) throw new Error(resource.error);
@@ -2078,7 +2071,7 @@ describe('private installed Environment secret launch transport', () => {
         expect(await db.machineSecretGrant.count({ where: { environmentId: f.payload.environmentId, resourceId } })).toBe(0);
         const shared = await inTx(tx => setSavedSecretResourceGrantsInTx(tx, { accountId: foreign.id, resourceId,
             expectedRevision: resource.value.revision, accountGrants: [f.owner.id], teamGrants: [f.team.id], groupGrants: [],
-            keyEnvelopes: f.envelopes(dataKey, [foreignRecipient, ...f.recipients]) }));
+            keyEnvelopes: sharedWith }));
         if (!shared.ok) throw new Error(shared.error);
         const consented = await bind(shared.value.revision);
         expect(consented.result).toMatchObject({ ok: true });
@@ -2091,7 +2084,7 @@ describe('private installed Environment secret launch transport', () => {
             expect(allowed.json().grants).toHaveLength(2);
             const withdrawn = await inTx(tx => setSavedSecretResourceGrantsInTx(tx, { accountId: foreign.id, resourceId,
                 expectedRevision: shared.value.revision, accountGrants: [], teamGrants: [], groupGrants: [],
-                keyEnvelopes: f.envelopes(dataKey, [foreignRecipient]) }));
+                keyEnvelopes: foreignOnly }));
             expect(withdrawn).toMatchObject({ ok: true, value: { revision: shared.value.revision + 1 } });
             expect(await db.machineSecretGrant.count({ where: { environmentId: f.payload.environmentId, resourceId } })).toBe(0);
             const denied = await read();

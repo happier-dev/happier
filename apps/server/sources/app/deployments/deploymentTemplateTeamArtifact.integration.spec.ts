@@ -9,11 +9,9 @@ import {
     DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1,
     DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1,
     MACHINE_PLAIN_DATA_KEY_MARKER,
-    computeContentPublicKeyFingerprint,
     computeMachineOwnerEnvelopeFingerprintV1,
     encodePlainArtifactStoredContent,
     encodePlainMachineStoredContent,
-    sealEncryptedDataKeyEnvelopeV1,
 } from '@happier-dev/protocol';
 import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
@@ -44,9 +42,9 @@ import { createDeploymentEnvironmentInTx } from '@/app/deployments/deploymentEnv
 import { createProjectSourceInTx } from '@/app/projects/sources/projectSourceService';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
-import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { createDatabaseIntegrationHarness } from '@/testkit/databaseIntegrationHarness';
 import { teamResourceGrantFixture } from '@/testkit/resourceGrant.testkit';
+import { createEncryptionFixtureAccount, sealEnrolledRecipientKey } from './deploymentAccountRecipient.testkit';
 
 describe('signed deployment preparation for a Team Project Source', () => {
     const serverId = `srv_${'b'.repeat(32)}`;
@@ -60,9 +58,8 @@ describe('signed deployment preparation for a Team Project Source', () => {
 
     describe.each([DEPLOYMENT_TEMPLATE_INSTANTIATE_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1])('%s', actionId => {
         it.each(['plain', 'e2ee'] as const)('shares only this invocation’s %s Artifacts through a foreign Team Machine', async encryptionMode => {
-            const account = await db.account.create({ data: { encryptionMode,
-                ...(encryptionMode === 'e2ee' ? createSignedAccountContentBinding() : {}) } });
-            const custodian = await db.account.create({ data: { encryptionMode, ...createSignedAccountContentBinding() } });
+            const account = await createEncryptionFixtureAccount(encryptionMode);
+            const custodian = await createEncryptionFixtureAccount(encryptionMode);
             const sourceTeam = await db.team.create({ data: { name: 'Project Source Team' } });
             const otherTeam = await db.team.create({ data: { name: 'Other Team' } });
             const teamOwner = { kind: 'team' as const, teamId: sourceTeam.id };
@@ -85,22 +82,22 @@ describe('signed deployment preparation for a Team Project Source', () => {
                 name: 'Team destination', owner: teamOwner }));
             if (!source.ok) throw new Error(source.error);
 
-            const wrapKey = (dataKey: Uint8Array, recipientPublicKey: Uint8Array) => privacyKit.encodeBase64(
-                sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey, recipientPublicKey, randomBytes: nacl.randomBytes }));
-            const publication = (id: string, kind = DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1 as string) => {
+            const publication = async (id: string, kind = DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1 as string) => {
                 const dataKey = nacl.randomBytes(32);
+                const ownerKey = encryptionMode === 'plain' ? null : await sealEnrolledRecipientKey(account.id, dataKey, 'artifact');
                 const body = ArtifactJsonCreateHttpInputV1Schema.parse({
                     id, kind,
                     header: encryptionMode === 'plain' ? encodePlainArtifactStoredContent({ kind: kind.slice('v1:other:'.length), title: '' })
                         : privacyKit.encodeBase64(nacl.randomBytes(48)),
                     body: encryptionMode === 'plain' ? encodePlainArtifactStoredContent({ body: '{}' }) : privacyKit.encodeBase64(nacl.randomBytes(48)),
-                    dataEncryptionKey: encryptionMode === 'plain' ? ARTIFACT_PLAIN_DATA_KEY_MARKER : wrapKey(dataKey, account.contentPublicKey!),
+                    dataEncryptionKey: ownerKey?.encryptedDataKey ?? ARTIFACT_PLAIN_DATA_KEY_MARKER,
+                    ...(ownerKey ? { expectedOwnerContentPublicKeyFingerprint: ownerKey.recipientContentPublicKeyFingerprint } : {}),
                 });
                 const storedBytes = { header: privacyKit.decodeBase64(body.header), body: privacyKit.decodeBase64(body.body),
                     dataEncryptionKey: privacyKit.decodeBase64(body.dataEncryptionKey) };
                 return { body, dataKey, storedBytes };
             };
-            const unrelated = publication(randomUUID());
+            const unrelated = await publication(randomUUID());
             await db.artifact.create({ data: { ...unrelated.storedBytes, id: unrelated.body.id, accountId: account.id } });
 
             const slots: DeploymentPreparationContentSlotV1[] = ['environment', 'runtimeLink'];
@@ -169,11 +166,9 @@ describe('signed deployment preparation for a Team Project Source', () => {
                 const accessPath = (id: string, step: string) => `/v1/artifacts/${id}/access/${step}`;
                 const grant = async (artifactId: string, authorization = apply, principal = teamOwner, accessLevel = 'admin') =>
                     request('PUT', accessPath(artifactId, 'grants'), { artifactId, principal, accessLevel }, authorization);
-                const envelope = (artifactId: string, created: ReturnType<typeof publication>, authorization = apply) => request(
+                const envelope = async (artifactId: string, created: Awaited<ReturnType<typeof publication>>, authorization = apply) => request(
                     'POST', accessPath(artifactId, 'key-envelopes'), { artifactId, expectedDataEncryptionKey: created.body.dataEncryptionKey,
-                        recipientKeyEnvelopes: [{ recipientAccountId: custodian.id,
-                            encryptedDataKey: wrapKey(created.dataKey, custodian.contentPublicKey!),
-                            recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(custodian.contentPublicKey!) }] },
+                        recipientKeyEnvelopes: [await sealEnrolledRecipientKey(custodian.id, created.dataKey, 'artifact')] },
                     authorization);
 
                 expect((await grant(unrelated.body.id)).statusCode, 'unrelated requester-owned unkinded Artifact').toBe(401);
@@ -187,9 +182,9 @@ describe('signed deployment preparation for a Team Project Source', () => {
                     expect(publishedIds.has(artifactId)).toBe(false);
                     publishedIds.add(artifactId);
                     const kind = slot === 'environment' ? DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1 : DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1;
-                    const created = publication(artifactId, kind);
+                    const created = await publication(artifactId, kind);
                     expect((await request('POST', '/v1/artifacts', created.body)).statusCode, 'create this invocation’s Artifact').toBe(200);
-                    expect((await request('POST', '/v1/artifacts', publication(artifactId, kind).body, replay)).statusCode, 'retry create').toBe(200);
+                    expect((await request('POST', '/v1/artifacts', (await publication(artifactId, kind)).body, replay)).statusCode, 'retry create').toBe(200);
                     expect((await grant(artifactId, replay)).statusCode, 'grant on this invocation’s Artifact').toBe(200);
                     expect((await grant(artifactId, another)).statusCode).toBe(401);
                     expect((await grant(artifactId, apply, { kind: 'team', teamId: otherTeam.id })).statusCode).toBe(401);
@@ -212,7 +207,7 @@ describe('signed deployment preparation for a Team Project Source', () => {
                 }
 
                 const control = createDeploymentPreparationContentArtifactIdV1(another.binding, 'environment');
-                const bytes = publication(control).storedBytes;
+                const bytes = (await publication(control)).storedBytes;
                 await db.artifact.create({ data: { ...bytes, id: control, accountId: custodian.id, kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1 } });
                 expect((await grant(control, another)).statusCode, 'another Account’s Artifact even at the exact ID').toBe(401);
                 await db.artifact.update({ where: { id: control }, data: { accountId: account.id, kind: 'v1:other:note.v1' } });
@@ -223,9 +218,8 @@ describe('signed deployment preparation for a Team Project Source', () => {
 
     it.each(['plain', 'e2ee'] as const)('shares the %s Template bindings candidate of this invocation under its root', async encryptionMode => {
         const actionId = DEPLOYMENT_TEMPLATE_INSTANTIATE_ACTION_ID_V1;
-        const account = await db.account.create({ data: { encryptionMode,
-            ...(encryptionMode === 'e2ee' ? createSignedAccountContentBinding() : {}) } });
-        const custodian = await db.account.create({ data: { encryptionMode, ...createSignedAccountContentBinding() } });
+        const account = await createEncryptionFixtureAccount(encryptionMode);
+        const custodian = await createEncryptionFixtureAccount(encryptionMode);
         const team = await db.team.create({ data: { name: 'Bindings Team' } });
         const teamOwner = { kind: 'team' as const, teamId: team.id };
         await db.teamMembership.createMany({ data: [
@@ -244,25 +238,25 @@ describe('signed deployment preparation for a Team Project Source', () => {
         const source = await inTx(tx => createProjectSourceInTx(tx, account.id, { serverId, requestKey: randomUUID(),
             name: 'Team bindings destination', owner: teamOwner }));
         if (!source.ok) throw new Error(source.error);
-        const wrapKey = (dataKey: Uint8Array, recipientPublicKey: Uint8Array) => privacyKit.encodeBase64(
-            sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey, recipientPublicKey, randomBytes: nacl.randomBytes }));
-        const publication = (id: string) => {
+        const publication = async (id: string) => {
             const dataKey = nacl.randomBytes(32);
+            const ownerKey = encryptionMode === 'plain' ? null : await sealEnrolledRecipientKey(account.id, dataKey, 'artifact');
             const body = ArtifactJsonCreateHttpInputV1Schema.parse({ id, kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1,
                 header: encryptionMode === 'plain' ? encodePlainArtifactStoredContent({ kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1.slice('v1:other:'.length), title: '' })
                     : privacyKit.encodeBase64(nacl.randomBytes(48)),
                 body: encryptionMode === 'plain' ? encodePlainArtifactStoredContent({ body: '{}' }) : privacyKit.encodeBase64(nacl.randomBytes(48)),
-                dataEncryptionKey: encryptionMode === 'plain' ? ARTIFACT_PLAIN_DATA_KEY_MARKER : wrapKey(dataKey, account.contentPublicKey!) });
+                dataEncryptionKey: ownerKey?.encryptedDataKey ?? ARTIFACT_PLAIN_DATA_KEY_MARKER,
+                    ...(ownerKey ? { expectedOwnerContentPublicKeyFingerprint: ownerKey.recipientContentPublicKeyFingerprint } : {}) });
             return { body, dataKey, storedBytes: { header: privacyKit.decodeBase64(body.header), body: privacyKit.decodeBase64(body.body),
                 dataEncryptionKey: privacyKit.decodeBase64(body.dataEncryptionKey) } };
         };
-        const current = publication(randomUUID());
+        const current = await publication(randomUUID());
         const content = await db.artifact.create({ data: { ...current.storedBytes, id: current.body.id, accountId: account.id,
             kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1 } });
         const environment = await db.deploymentEnvironment.create({ data: { projectSourceId: source.source.id, createdByAccountId: account.id,
             protection: 'nonProduction', purpose: 'standard', deployerMode: 'managers', controllerMachineId: machineId,
             contentArtifactId: content.id, contentHeaderVersion: 1, contentBodyVersion: 1 } });
-        const unrelated = publication(randomUUID());
+        const unrelated = await publication(randomUUID());
         await db.artifact.create({ data: { ...unrelated.storedBytes, id: unrelated.body.id, accountId: account.id } });
         const target = { kind: 'machine' as const, machineId };
         const mint = async () => {
@@ -300,7 +294,7 @@ describe('signed deployment preparation for a Team Project Source', () => {
                 { artifactId, principal: teamOwner, accessLevel: 'admin' }, authorization);
             expect((await grant(unrelated.body.id)).statusCode, 'unrelated requester-owned unkinded Artifact').toBe(401);
             const artifactId = bindingsId(apply);
-            const created = publication(artifactId);
+            const created = await publication(artifactId);
             expect((await request('POST', '/v1/artifacts', created.body)).statusCode).toBe(200);
             expect((await grant(artifactId)).statusCode, 'grant on this invocation’s bindings candidate').toBe(200);
             expect((await grant(artifactId, another)).statusCode, 'another invocation').toBe(401);
@@ -311,9 +305,7 @@ describe('signed deployment preparation for a Team Project Source', () => {
                 expect(ArtifactAccessRecipientCensusResponseV1Schema.parse(census.json()).recipients)
                     .toContainEqual(expect.objectContaining({ recipientAccountId: custodian.id }));
                 const envelope = await request('POST', `/v1/artifacts/${artifactId}/access/key-envelopes`, { artifactId,
-                    expectedDataEncryptionKey: created.body.dataEncryptionKey, recipientKeyEnvelopes: [{ recipientAccountId: custodian.id,
-                        encryptedDataKey: wrapKey(created.dataKey, custodian.contentPublicKey!),
-                        recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(custodian.contentPublicKey!) }] });
+                    expectedDataEncryptionKey: created.body.dataEncryptionKey, recipientKeyEnvelopes: [await sealEnrolledRecipientKey(custodian.id, created.dataKey, 'artifact')] });
                 expect(envelope.statusCode, 'key envelope on this invocation’s bindings candidate').toBe(200);
                 expect((await request('GET', `/v1/artifacts/${unrelated.body.id}/access/recipients`)).statusCode).toBe(401);
             }
@@ -322,23 +314,20 @@ describe('signed deployment preparation for a Team Project Source', () => {
 
     it.each(['plain', 'e2ee'] as const)('shares %s catalogApp Environment Create artifacts and post-commit bindings candidate under its root', async encryptionMode => {
         const actionId = DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1;
-        const account = await db.account.create({ data: { encryptionMode,
-            ...(encryptionMode === 'e2ee' ? createSignedAccountContentBinding() : {}) } });
-        const custodian = await db.account.create({ data: { encryptionMode, ...createSignedAccountContentBinding() } });
+        const account = await createEncryptionFixtureAccount(encryptionMode);
+        const custodian = await createEncryptionFixtureAccount(encryptionMode);
         const team = await db.team.create({ data: { name: 'Catalog Create Team' } });
         const teamOwner = { kind: 'team' as const, teamId: team.id };
         await db.teamMembership.createMany({ data: [
             { teamId: team.id, accountId: account.id, role: 'owner' }, { teamId: team.id, accountId: custodian.id, role: 'member' },
         ] });
-        const wrapKey = (dataKey: Uint8Array, recipientPublicKey: Uint8Array) => privacyKit.encodeBase64(
-            sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey, recipientPublicKey, randomBytes: nacl.randomBytes }));
         const installationKey = nacl.sign.keyPair();
         const machineId = randomUUID();
         const installationId = randomUUID();
         const machineDataKey = nacl.randomBytes(32);
         const machineOwnerDek = encryptionMode === 'plain'
             ? privacyKit.decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER)
-            : sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: machineDataKey, recipientPublicKey: custodian.contentPublicKey!, randomBytes: nacl.randomBytes });
+            : privacyKit.decodeBase64((await sealEnrolledRecipientKey(custodian.id, machineDataKey, 'machine')).encryptedDataKey);
         await db.machine.create({ data: { id: machineId, accountId: custodian.id, installationId,
             installationPublicKey: new Uint8Array(installationKey.publicKey),
             metadata: encryptionMode === 'plain'
@@ -349,18 +338,20 @@ describe('signed deployment preparation for a Team Project Source', () => {
         await db.machineGrant.create({ data: { ...teamResourceGrantFixture({ teamId: team.id, accessLevel: 'admin',
             createdByAccountId: custodian.id }), accessLevel: 'admin', machineId } });
         if (encryptionMode === 'e2ee') {
+            const requesterKey = await sealEnrolledRecipientKey(account.id, machineDataKey, 'machine');
             await db.machineKeyEnvelope.create({ data: {
                 machineId, recipientAccountId: account.id,
-                encryptedDataKey: sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: machineDataKey, recipientPublicKey: account.contentPublicKey!, randomBytes: nacl.randomBytes }),
+                encryptedDataKey: privacyKit.decodeBase64(requesterKey.encryptedDataKey),
                 machineOwnerEnvelopeFingerprint: computeMachineOwnerEnvelopeFingerprintV1(machineOwnerDek),
-                recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(account.contentPublicKey!),
+                recipientContentPublicKeyFingerprint: requesterKey.recipientContentPublicKeyFingerprint,
             } });
         }
         const source = await inTx(tx => createProjectSourceInTx(tx, account.id, { serverId, requestKey: randomUUID(),
             name: 'Team catalog create destination', owner: teamOwner }));
         if (!source.ok) throw new Error(source.error);
-        const publication = (id: string, kind = DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1 as string) => {
+        const publication = async (id: string, kind = DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1 as string) => {
             const dataKey = nacl.randomBytes(32);
+            const ownerKey = encryptionMode === 'plain' ? null : await sealEnrolledRecipientKey(account.id, dataKey, 'artifact');
             const body = ArtifactJsonCreateHttpInputV1Schema.parse({ id, kind,
                 header: encryptionMode === 'plain' ? encodePlainArtifactStoredContent({ kind: kind.slice('v1:other:'.length), title: '' })
                     : privacyKit.encodeBase64(nacl.randomBytes(48)),
@@ -371,7 +362,8 @@ describe('signed deployment preparation for a Team Project Source', () => {
                             : '{}',
                     })
                     : privacyKit.encodeBase64(nacl.randomBytes(48)),
-                dataEncryptionKey: encryptionMode === 'plain' ? ARTIFACT_PLAIN_DATA_KEY_MARKER : wrapKey(dataKey, account.contentPublicKey!) });
+                dataEncryptionKey: ownerKey?.encryptedDataKey ?? ARTIFACT_PLAIN_DATA_KEY_MARKER,
+                    ...(ownerKey ? { expectedOwnerContentPublicKeyFingerprint: ownerKey.recipientContentPublicKeyFingerprint } : {}) });
             return { body, dataKey, storedBytes: { header: privacyKit.decodeBase64(body.header), body: privacyKit.decodeBase64(body.body),
                 dataEncryptionKey: privacyKit.decodeBase64(body.dataEncryptionKey) } };
         };
@@ -401,7 +393,7 @@ describe('signed deployment preparation for a Team Project Source', () => {
         const otherBindingsArtifactId = createDeploymentPreparationContentArtifactIdV1(another.binding, 'bindings');
         expect(otherBindingsArtifactId).not.toBe(bindingsArtifactId);
 
-        const otherBindings = publication(otherBindingsArtifactId);
+        const otherBindings = await publication(otherBindingsArtifactId);
         await db.artifact.create({ data: { ...otherBindings.storedBytes, id: otherBindingsArtifactId, accountId: account.id,
             kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1 } });
 
@@ -431,11 +423,9 @@ describe('signed deployment preparation for a Team Project Source', () => {
             const grant = (artifactId: string, options: RequestOptions = {}) =>
                 request('PUT', `/v1/artifacts/${artifactId}/access/grants`,
                     { artifactId, principal: teamOwner, accessLevel: 'admin' }, options);
-            const envelope = (artifactId: string, created: ReturnType<typeof publication>, options: RequestOptions = {}) =>
+            const envelope = async (artifactId: string, created: Awaited<ReturnType<typeof publication>>, options: RequestOptions = {}) =>
                 request('POST', `/v1/artifacts/${artifactId}/access/key-envelopes`, { artifactId,
-                    expectedDataEncryptionKey: created.body.dataEncryptionKey, recipientKeyEnvelopes: [{ recipientAccountId: custodian.id,
-                        encryptedDataKey: wrapKey(created.dataKey, custodian.contentPublicKey!),
-                        recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(custodian.contentPublicKey!) }] }, options);
+                    expectedDataEncryptionKey: created.body.dataEncryptionKey, recipientKeyEnvelopes: [await sealEnrolledRecipientKey(custodian.id, created.dataKey, 'artifact')] }, options);
 
             // Before the Environment row exists, root access to the bindings candidate must be refused.
             expect((await request('GET', `/v1/artifacts/${bindingsArtifactId}`)).statusCode,
@@ -445,7 +435,7 @@ describe('signed deployment preparation for a Team Project Source', () => {
                 [environmentArtifactId, DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1],
                 [runtimeLinkArtifactId, DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1],
             ] as const) {
-                const created = publication(artifactId, kind);
+                const created = await publication(artifactId, kind);
                 expect((await request('POST', '/v1/artifacts', created.body)).statusCode).toBe(200);
                 expect((await grant(artifactId)).statusCode).toBe(200);
                 if (encryptionMode === 'e2ee') {
@@ -468,7 +458,7 @@ describe('signed deployment preparation for a Team Project Source', () => {
             }));
             if (!createdEnvironment.ok) throw new Error(createdEnvironment.error);
 
-            const bindingsCreated = publication(bindingsArtifactId);
+            const bindingsCreated = await publication(bindingsArtifactId);
             const reviewedChild = {
                 actionId: DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1, role: 'template.bindings',
                 inputDigest: computeActionInputApprovalDigestV1(DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1, {
@@ -509,8 +499,7 @@ describe('signed deployment preparation for a Team Project Source', () => {
                 expect(response.json(), label).toEqual(preparationRefusal);
             };
             const otherTeam = await db.team.create({ data: { name: 'Catalog Create other Team' } });
-            const [member, guest, otherManager] = await Promise.all([0, 1, 2].map(() => db.account.create({ data: { encryptionMode,
-                ...(encryptionMode === 'e2ee' ? createSignedAccountContentBinding() : {}) } })));
+            const [member, guest, otherManager] = await Promise.all([0, 1, 2].map(() => createEncryptionFixtureAccount(encryptionMode)));
             const readers = [member!, guest!, otherManager!];
             try {
                 await db.teamMembership.createMany({ data: [
@@ -556,7 +545,7 @@ describe('signed deployment preparation for a Team Project Source', () => {
                     // derived candidate: the committed Environment belongs to the original requester's request key.
                     const root = await mintFor(otherManager, kind);
                     const ownCandidate = createDeploymentPreparationContentArtifactIdV1(root.binding, 'bindings');
-                    await db.artifact.create({ data: { ...publication(ownCandidate).storedBytes, id: ownCandidate,
+                    await db.artifact.create({ data: { ...(await publication(ownCandidate)).storedBytes, id: ownCandidate,
                         accountId: otherManager!.id, kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1 } });
                     refused(`other manager ${kind}: own derived candidate`, await request('GET', `/v1/artifacts/${ownCandidate}`,
                         undefined, { authorization: root }));
