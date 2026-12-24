@@ -11,5 +11,7 @@
   "plugins.machine.e2b.actions.prepare-inspect": "Inspect E2B prepared template",
   "plugins.machine.e2b.actions.prepare-destroy": "Delete E2B prepared template",
   "plugins.machine.e2b.actions.exec": "Execute E2B guest command",
-  "plugins.machine.e2b.actions.put-file": "Write E2B guest file"
+  "plugins.machine.e2b.actions.put-file": "Write E2B guest file",
+  "plugin.machineE2b.name": "E2B Machines",
+  "plugin.machineE2b.description": "Linux sandboxes"
 }

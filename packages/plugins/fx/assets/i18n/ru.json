@@ -2,5 +2,6 @@
   "agentInput.agent.fx": "FX",
   "profiles.aiBackend.fxSubtitleExperimental": "Кодинг-агент FX (экспериментально)",
   "sessionInfo.fxSessionId": "Идентификатор сессии FX",
-  "sessionInfo.fxSessionIdCopied": "Идентификатор сессии FX скопирован"
+  "sessionInfo.fxSessionIdCopied": "Идентификатор сессии FX скопирован",
+  "plugin.fx.description": "Агент для программирования FX."
 }

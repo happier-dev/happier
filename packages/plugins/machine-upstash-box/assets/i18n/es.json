@@ -12,5 +12,7 @@
   "plugins.machine.upstash-box.actions.prepare-inspect": "Inspeccionar instantánea preparada de Upstash Box",
   "plugins.machine.upstash-box.actions.prepare-destroy": "Eliminar instantánea preparada de Upstash Box",
   "plugins.machine.upstash-box.actions.exec": "Ejecutar en la instancia invitada de Upstash Box",
-  "plugins.machine.upstash-box.actions.put-file": "Escribir un archivo en la instancia invitada de Upstash Box"
+  "plugins.machine.upstash-box.actions.put-file": "Escribir un archivo en la instancia invitada de Upstash Box",
+  "plugin.machineUpstashBox.name": "Máquinas de Upstash Box",
+  "plugin.machineUpstashBox.description": "Crea y gestiona entornos aislados de Upstash Box como máquinas normales de Happier."
 }

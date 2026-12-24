@@ -20,5 +20,7 @@
   "plugins.machine.hetzner.actions.bootstrap": "Geschützten Hetzner-Bootstrap ermitteln",
   "plugins.machine.hetzner.actions.inspect": "Bestimmte Hetzner-Ressource prüfen",
   "plugins.machine.hetzner.actions.power": "Betriebszustand der Hetzner-Ressource ändern",
-  "plugins.machine.hetzner.actions.destroy": "Bestimmte Hetzner-Ressource löschen"
+  "plugins.machine.hetzner.actions.destroy": "Bestimmte Hetzner-Ressource löschen",
+  "plugin.machineHetzner.name": "Hetzner-Rechner",
+  "plugin.machineHetzner.description": "Geprüfte Hetzner-Ressourcen mit deinen Cloud-Zugangsdaten verwalten."
 }

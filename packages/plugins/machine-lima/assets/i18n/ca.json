@@ -24,5 +24,7 @@
   "plugins.machine.lima.actions.destroy": "Suprimeix la instància convidada concreta de Lima",
   "plugins.machine.lima.actions.exec": "Executa l'E/S privada d'arrencada de Lima",
   "plugins.machine.lima.actions.stream": "Obre un canal privat amb la instància convidada de Lima",
-  "plugins.machine.lima.actions.put-file": "Escriu el fitxer privat d'arrencada de Lima"
+  "plugins.machine.lima.actions.put-file": "Escriu el fitxer privat d'arrencada de Lima",
+  "plugin.machineLima.name": "Màquines Lima",
+  "plugin.machineLima.description": "Màquines virtuals Lima locals, gestionades i configurades en privat."
 }

@@ -21,5 +21,7 @@
   "plugins.machine.modal.actions.prepare-inspect": "Inspeccionar imagen preparada de Modal",
   "plugins.machine.modal.actions.prepare-destroy": "Eliminar imagen preparada de Modal",
   "plugins.machine.modal.actions.exec": "Ejecutar E/S privada de arranque de Modal",
-  "plugins.machine.modal.actions.put-file": "Escribir el archivo privado de arranque de Modal"
+  "plugins.machine.modal.actions.put-file": "Escribir el archivo privado de arranque de Modal",
+  "plugin.machineModal.name": "Máquinas de Modal",
+  "plugin.machineModal.description": "Entornos aislados de Modal con duración limitada, configurados en privado."
 }

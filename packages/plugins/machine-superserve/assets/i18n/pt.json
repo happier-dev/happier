@@ -11,5 +11,7 @@
   "plugins.machine.superserve.actions.prepare-inspect": "Inspecionar snapshot pré-configurado do Superserve",
   "plugins.machine.superserve.actions.prepare-destroy": "Excluir snapshot pré-configurado do Superserve",
   "plugins.machine.superserve.actions.exec": "Executar no sistema convidado do Superserve",
-  "plugins.machine.superserve.actions.put-file": "Gravar arquivo no sistema convidado do Superserve"
+  "plugins.machine.superserve.actions.put-file": "Gravar arquivo no sistema convidado do Superserve",
+  "plugin.machineSuperserve.name": "Máquinas Superserve",
+  "plugin.machineSuperserve.description": "Crie e gerencie sandboxes Superserve como máquinas normais do Happier."
 }

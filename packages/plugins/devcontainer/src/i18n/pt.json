@@ -17,5 +17,7 @@
   "plugins.devcontainer.actions.reconcile": "Acompanhar substituição do Devcontainer",
   "plugins.devcontainer.actions.exec": "Executar I/O de inicialização privada da instância filha",
   "plugins.devcontainer.actions.stream": "Abrir canal privado da instância filha",
-  "plugins.devcontainer.actions.put-file": "Gravar dados de inicialização privada da instância filha"
+  "plugins.devcontainer.actions.put-file": "Gravar dados de inicialização privada da instância filha",
+  "plugin.devcontainer.name": "Máquinas em contentores Docker",
+  "plugin.devcontainer.description": "Máquinas em contentores, na máquina que executa o Docker."
 }

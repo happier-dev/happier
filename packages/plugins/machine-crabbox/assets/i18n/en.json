@@ -25,5 +25,7 @@
   "machineCrabbox.presentation.unavailable": "Account unavailable",
   "machineCrabbox.presentation.provider_unavailable": "Crabbox unavailable on this computer",
   "machineCrabbox.presentation.coordinatorDescription": "Servers from your coordinator",
-  "plugins.machine.crabbox.actions.install": "Install Crabbox"
+  "plugins.machine.crabbox.actions.install": "Install Crabbox",
+  "plugin.machineCrabbox.name": "Crabbox Machines",
+  "plugin.machineCrabbox.description": "Native Crabbox leases with exact resource custody and host-owned SSH enrollment."
 }

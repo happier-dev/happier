@@ -277,5 +277,6 @@
   "plugins.posthog.ui.assignment.failed": "无法加载可分配的人员",
   "plugins.posthog.ui.assignment.retry": "重试",
   "plugins.posthog.ui.assignment.empty": "{project} 中没有可分配的人员",
-  "plugins.posthog.ui.assignment.currentUnavailable": "无法获取当前负责人"
+  "plugins.posthog.ui.assignment.currentUnavailable": "无法获取当前负责人",
+  "plugin.posthog.description": "将 PostHog 错误带入“PR 和议题”，并提供专属详情。"
 }

@@ -6,7 +6,7 @@ export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
   id: 'happier.provider.minimax',
   version: '0.0.0',
   displayName: 'MiniMax',
-  description: 'Use MiniMax models through compatible agents on the global or China endpoint.',
+  description: { key: 'bundledPlugins.minimax.description', fallback: 'Use MiniMax models through compatible agents on the global or China endpoint.' },
   brand: { iconResourceId: 'brand-icon', monochrome: true },
   resources: {
     'brand-icon': { kind: 'asset', path: 'assets/brand.png', contentType: 'image/png' },

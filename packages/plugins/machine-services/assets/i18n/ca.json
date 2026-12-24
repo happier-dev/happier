@@ -126,5 +126,7 @@
   "plugins.machine.services.actions.health.dns": "Executa la comprovació DNS desada",
   "plugins.machine.services.actions.health.heartbeat": "Executa la comprovació de senyal d'activitat desada",
   "plugins.machine.services.actions.saved-check.run": "Executa ara la comprovació d'estat desada",
-  "plugins.machine.services.actions.health.heartbeat.manage": "Gestiona l'adreça del senyal d'activitat"
+  "plugins.machine.services.actions.health.heartbeat.manage": "Gestiona l'adreça del senyal d'activitat",
+  "plugin.machineServices.name": "Serveis de la màquina",
+  "plugin.machineServices.description": "Observa i controla els serveis del sistema de la màquina seleccionada."
 }

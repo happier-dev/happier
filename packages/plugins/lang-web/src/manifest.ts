@@ -3,8 +3,8 @@ import { definePlugin } from '@happier-dev/plugin-sdk';
 // Each bin is selected from the installed package's own metadata. The host installs
 // its dependency graph explicitly and launches it through the managed JS runtime.
 export const LANG_WEB_PLUGIN = definePlugin({
-  id: 'happier.language.web', version: '0.0.0', displayName: 'Web languages',
-  description: 'JSON, CSS, SCSS, Less and HTML language intelligence on the workspace Machine.',
+  id: 'happier.language.web', version: '0.0.0', displayName: { key: 'bundledPlugins.langWeb.name', fallback: 'Web languages' },
+  description: { key: 'bundledPlugins.langWeb.description', fallback: 'JSON, CSS, SCSS, Less and HTML language intelligence on the workspace Machine.' },
   managedDependencies: {
     'json-executable': { title: 'JSON language server', executable: 'vscode-json-language-server',
       platforms: ['linux', 'macos', 'windows'], architectures: ['x64', 'arm64'],

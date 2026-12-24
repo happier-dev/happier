@@ -24,5 +24,7 @@
   "plugins.machine.lima.actions.destroy": "Usuń wskazany system gościa Lima",
   "plugins.machine.lima.actions.exec": "Wykonaj operacje wejścia i wyjścia prywatnej inicjalizacji Lima",
   "plugins.machine.lima.actions.stream": "Otwórz prywatny kanał do systemu gościa Lima",
-  "plugins.machine.lima.actions.put-file": "Zapisz plik prywatnej inicjalizacji Lima"
+  "plugins.machine.lima.actions.put-file": "Zapisz plik prywatnej inicjalizacji Lima",
+  "plugin.machineLima.name": "Maszyny Lima",
+  "plugin.machineLima.description": "Lokalne maszyny wirtualne Lima, zarządzane i konfigurowane prywatnie."
 }

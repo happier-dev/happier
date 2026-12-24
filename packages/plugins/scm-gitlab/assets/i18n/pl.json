@@ -413,5 +413,7 @@
   "plugins.gitlab.actions.listPipelines": "Odczytaj stronę potoków GitLab",
   "plugins.gitlab.actions.listChangedFiles": "Odczytaj stronę zmienionych plików GitLab",
   "plugins.gitlab.actions.readRawDiff": "Odczytaj surowe różnice GitLab",
-  "plugins.gitlab.actions.prepareReviewWorkspace": "Przygotuj przestrzeń roboczą do sprawdzenia żądania scalenia GitLab"
+  "plugins.gitlab.actions.prepareReviewWorkspace": "Przygotuj przestrzeń roboczą do sprawdzenia żądania scalenia GitLab",
+  "plugin.scmGitlab.description": "Wykrywa zdalne repozytoria GitLab i obsługuje je.",
+  "plugin.scmGitlab.hosting": "Repozytoria GitLab.com i samodzielnie zarządzanego GitLab."
 }

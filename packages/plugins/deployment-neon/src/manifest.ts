@@ -13,7 +13,7 @@ const resource = (actionId: string) => ({ source: 'dynamic' as const, kind: 'con
 export const plugin = definePlugin({
   id: 'happier.deploy.neon',
   version: '0.0.0',
-  displayName: 'Neon deployments',
+  displayName: { key: 'bundledPlugins.deploymentNeon.name', fallback: 'Neon deployments' },
   entrypoints: { daemon: './.happier-plugin-build/daemon.js' },
   activation: { events: [] },
   hostAccess: { required: [

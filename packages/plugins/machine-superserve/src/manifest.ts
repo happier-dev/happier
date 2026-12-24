@@ -66,8 +66,8 @@ export const PLUGIN = definePlugin({
     'i18n-zh-hans': { kind: 'asset', path: 'assets/i18n/zh-Hans.json', contentType: 'application/json' },
     'i18n-zh-hant': { kind: 'asset', path: 'assets/i18n/zh-Hant.json', contentType: 'application/json' },
   },
-  id: CONTRIBUTION.pluginId, version: '0.0.0', displayName: 'Superserve Machines' satisfies PluginLocalizedStringV2,
-  description: 'Create and manage Superserve sandboxes as ordinary Happier Machines.',
+  id: CONTRIBUTION.pluginId, version: '0.0.0', displayName: { key: 'plugin.machineSuperserve.name', fallback: 'Superserve Machines' } satisfies PluginLocalizedStringV2,
+  description: { key: 'plugin.machineSuperserve.description', fallback: 'Create and manage Superserve sandboxes as ordinary Happier Machines.' },
   entrypoints: { daemon: './.happier-plugin-build/daemon.js' },
   hostAccess: { required: [
     { id: 'native-api', capability: 'network', reason: 'Manage the selected Superserve sandbox.',

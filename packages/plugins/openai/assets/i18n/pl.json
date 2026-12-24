@@ -1,3 +1,4 @@
 {
-  "settingsVoice.realtimeProviders.openai.description": "Korzysta z Twojego konta OpenAI lub klucza API"
+  "settingsVoice.realtimeProviders.openai.description": "Korzysta z Twojego konta OpenAI lub klucza API",
+  "plugin.openai.name": "Głos OpenAI Realtime"
 }

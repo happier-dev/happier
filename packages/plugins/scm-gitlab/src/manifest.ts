@@ -45,7 +45,7 @@ export const GITLAB_PLUGIN = definePlugin({
   id: GITLAB_PLUGIN_ID,
   version: '0.0.0',
   displayName: 'GitLab',
-  description: 'Detects GitLab remotes and provides GitLab repository operations.',
+  description: { key: 'plugin.scmGitlab.description', fallback: 'Detects GitLab remotes and provides GitLab repository operations.' },
   brand: { iconResourceId: 'brand-icon', monochrome: true },
   resources: {
     'brand-icon': { kind: 'asset', path: 'assets/brand.png', contentType: 'image/png' },
@@ -108,7 +108,7 @@ export const GITLAB_PLUGIN = definePlugin({
     [GITLAB_SCM_HOSTING_PROVIDER_LOCAL_ID]: {
       declaration: {
         title: 'GitLab',
-        description: 'GitLab.com and self-managed GitLab repositories.',
+        description: { key: 'plugin.scmGitlab.hosting', fallback: 'GitLab.com and self-managed GitLab repositories.' },
         kind: 'gitlab',
         authService: GITLAB_CONNECTED_ACCOUNT_ID,
         operationActions: GITLAB_HOSTING_OPERATION_ACTION_IDS_V1,

@@ -22,20 +22,20 @@ const secureWebHostSetup = recipeSetup([
 
 export const securityPresets: Readonly<Record<string, SecurityPreset>> = {
   'secure-web-host-v1': {
-    revision: '1', title: 'Secure web host',
-    description: 'Security updates, key-only SSH with bans, audit and bounded logs, Docker, Caddy, and a firewall open for SSH and the web.',
+    revision: '1', title: { key: 'bundledPlugins.machineRecipes.recipes.secureWebHostV1.title', fallback: 'Secure web host' },
+    description: { key: 'bundledPlugins.machineRecipes.recipes.secureWebHostV1.description', fallback: 'Security updates, key-only SSH with bans, audit and bounded logs, Docker, Caddy, and a firewall open for SSH and the web.' },
     setup: secureWebHostSetup,
   },
   'private-box-v1': {
-    revision: '1', title: 'Private box',
-    description: 'Security updates, key-only SSH, bounded logs, Tailscale with a saved key you choose, and a firewall open only for SSH.',
+    revision: '1', title: { key: 'bundledPlugins.machineRecipes.recipes.privateBoxV1.title', fallback: 'Private box' },
+    description: { key: 'bundledPlugins.machineRecipes.recipes.privateBoxV1.description', fallback: 'Security updates, key-only SSH, bounded logs, Tailscale with a saved key you choose, and a firewall open only for SSH.' },
     setup: recipeSetup(['automatic-security-updates', 'ssh-hardening', 'bounded-journal', 'tailscale-server', 'firewall'],
       { firewall: { open: { tcp: ['22'] } } }),
   },
 };
 
 export const productionWebServerPreset = {
-  revision: '1', title: 'Production web server',
-  description: 'Set up Docker and Caddy on a secure web host. Add Uptime Kuma from the app catalog if you want to run your own monitors.',
+  revision: '1', title: { key: 'bundledPlugins.machineRecipes.recipes.productionWebServerV1.title', fallback: 'Production web server' },
+  description: { key: 'bundledPlugins.machineRecipes.recipes.productionWebServerV1.description', fallback: 'Set up Docker and Caddy on a secure web host. Add Uptime Kuma from the app catalog if you want to run your own monitors.' },
   setup: secureWebHostSetup,
 } satisfies SecurityPreset;

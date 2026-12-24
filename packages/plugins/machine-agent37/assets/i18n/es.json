@@ -11,5 +11,7 @@
   "plugins.machine.agent37.actions.prepare-inspect": "Inspeccionar plantilla preparada de Agent37",
   "plugins.machine.agent37.actions.prepare-destroy": "Eliminar plantilla preparada de Agent37",
   "plugins.machine.agent37.actions.exec": "Ejecutar un comando en la instancia invitada de Agent37",
-  "plugins.machine.agent37.actions.put-file": "Escribir un archivo en la instancia invitada de Agent37"
+  "plugins.machine.agent37.actions.put-file": "Escribir un archivo en la instancia invitada de Agent37",
+  "plugin.machineAgent37.name": "Máquinas de Agent37",
+  "plugin.machineAgent37.description": "Máquinas Linux persistentes"
 }

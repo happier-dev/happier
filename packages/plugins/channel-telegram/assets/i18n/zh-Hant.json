@@ -26,5 +26,7 @@
   "plugins.channel.telegram.actions.telegram.prepare-bot": "設定 Telegram 通道",
   "plugins.channel.telegram.actions.telegram.remove-webhook": "移除 Telegram Webhook",
   "plugins.channel.telegram.actions.telegram.inspect-connection": "測試 Telegram 通道連線",
-  "plugins.channel.telegram.actions.telegram.choose-chat": "尋找 Telegram 聊天目標"
+  "plugins.channel.telegram.actions.telegram.choose-chat": "尋找 Telegram 聊天目標",
+  "plugin.channelTelegram.name": "Telegram 頻道",
+  "plugin.channelTelegram.description": "將 Telegram 機器人對話連接到 Happier 頻道。"
 }

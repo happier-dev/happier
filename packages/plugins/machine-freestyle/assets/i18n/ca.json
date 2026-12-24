@@ -11,5 +11,7 @@
   "plugins.machine.freestyle.actions.prepare-inspect": "Inspecciona la instantània preparada de Freestyle",
   "plugins.machine.freestyle.actions.prepare-destroy": "Suprimeix la instantània preparada de Freestyle",
   "plugins.machine.freestyle.actions.exec": "Executa a la instància convidada de Freestyle",
-  "plugins.machine.freestyle.actions.put-file": "Escriu un fitxer a la instància convidada de Freestyle"
+  "plugins.machine.freestyle.actions.put-file": "Escriu un fitxer a la instància convidada de Freestyle",
+  "plugin.machineFreestyle.name": "Màquines Freestyle",
+  "plugin.machineFreestyle.description": "Crea i gestiona màquines virtuals de Freestyle com a màquines normals de Happier."
 }

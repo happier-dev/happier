@@ -3,5 +3,7 @@
   "machineBoat.presentation.description": "In der EU gehostete Sandboxes",
   "machineBoat.presentation.ready": "Konto verbunden",
   "machineBoat.presentation.unavailable": "Konto nicht verfügbar",
-  "machineBoat.presentation.compute": "Laufende Rechenleistung"
+  "machineBoat.presentation.compute": "Laufende Rechenleistung",
+  "plugin.machineBoat.name": "Boat-Rechner",
+  "plugin.machineBoat.description": "Boat-Sandboxes als normale Happier-Rechner anlegen und verwalten."
 }

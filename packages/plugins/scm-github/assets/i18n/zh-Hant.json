@@ -1226,5 +1226,10 @@
   "plugins.scm.forge.github.actions.wait.pull-request-checks-v1": "等待 GitHub 提取要求檢查完成",
   "plugins.scm.forge.github.actions.github.inspect-connection": "測試 GitHub 通道連線",
   "plugins.scm.forge.github.actions.github.choose-thread": "尋找 GitHub 議題或提取要求",
-  "plugins.scm.forge.github.actions.github.inspect-principal": "尋找 GitHub 使用者身分"
+  "plugins.scm.forge.github.actions.github.inspect-principal": "尋找 GitHub 使用者身分",
+  "plugin.scmGithub.name": "GitHub 程式碼託管",
+  "plugin.scmGithub.description": "偵測 GitHub 遠端並提供 GitHub 儲存庫操作。",
+  "plugin.scmGithub.workflows.previewStatus.title": "發布預覽狀態",
+  "plugin.scmGithub.workflows.previewStatus.description": "讀取預覽部署的結果並發布其狀態，無需重新部署。",
+  "plugin.scmGithub.hosting": "GitHub Cloud 和已設定的 GitHub Enterprise 儲存庫。"
 }

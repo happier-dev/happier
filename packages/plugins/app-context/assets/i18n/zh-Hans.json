@@ -4,5 +4,7 @@
   "plugins.appContext.annotation.save": "保存备注",
   "plugins.appContext.annotation.saved": "备注已保存",
   "plugins.appContext.annotation.refused": "暂时无法保存此备注，内容仍保留在这里。如果你正在编辑待发送的消息，请先完成编辑。",
-  "plugins.appContext.annotation.unavailable": "此批注不可用。"
+  "plugins.appContext.annotation.unavailable": "此批注不可用。",
+  "plugin.appContext.name": "应用上下文",
+  "plugin.appContext.description": "把捕获的应用上下文和对话记录批注附加到发给智能体的消息中。"
 }

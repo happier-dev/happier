@@ -12,5 +12,7 @@
   "plugins.machine.upstash-box.actions.prepare-inspect": "Inspecter un instantané préconfiguré Upstash Box",
   "plugins.machine.upstash-box.actions.prepare-destroy": "Supprimer un instantané préconfiguré Upstash Box",
   "plugins.machine.upstash-box.actions.exec": "Exécuter une commande dans l’instance invitée Upstash Box",
-  "plugins.machine.upstash-box.actions.put-file": "Écrire un fichier dans l’instance invitée Upstash Box"
+  "plugins.machine.upstash-box.actions.put-file": "Écrire un fichier dans l’instance invitée Upstash Box",
+  "plugin.machineUpstashBox.name": "Machines Upstash Box",
+  "plugin.machineUpstashBox.description": "Créer et gérer des bacs à sable Upstash Box comme des machines Happier ordinaires."
 }

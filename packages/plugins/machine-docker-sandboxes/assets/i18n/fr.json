@@ -33,5 +33,9 @@
   "plugins.machine.docker-sandboxes.actions.destroy": "Supprimer le Docker Sandbox ciblé",
   "plugins.machine.docker-sandboxes.actions.exec": "Exécuter l’initialisation privée de Docker Sandbox",
   "plugins.machine.docker-sandboxes.actions.stream": "Ouvrir un canal privé vers Docker Sandbox",
-  "plugins.machine.docker-sandboxes.actions.put-file": "Écrire un fichier d’initialisation privé de Docker Sandbox"
+  "plugins.machine.docker-sandboxes.actions.put-file": "Écrire un fichier d’initialisation privé de Docker Sandbox",
+  "plugin.machineDockerSandboxes.name": "Machines Docker Sandbox",
+  "plugin.machineDockerSandboxes.description": "Bacs à sable Docker locaux et distants, conservés et configurés en privé.",
+  "plugin.machineDockerSandboxes.recipes.dockerSandboxesInstall.title": "Docker Sandboxes",
+  "plugin.machineDockerSandboxes.recipes.dockerSandboxesInstall.description": "Installe la CLI Docker Sandboxes sur cet ordinateur."
 }

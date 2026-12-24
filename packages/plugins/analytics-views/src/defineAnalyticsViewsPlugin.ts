@@ -21,8 +21,8 @@ export function defineAnalyticsViewsPlugin(queryReadAction: PluginContributionRe
     return definePlugin({
         id: ANALYTICS_VIEWS_PLUGIN_ID,
         version: '0.0.0',
-        displayName: 'Analytics Views',
-        description: 'Read saved queries and place results on existing work boards.',
+        displayName: { key: 'plugin.analyticsViews.name', fallback: 'Analytics Views' },
+        description: { key: 'plugin.analyticsViews.description', fallback: 'Read saved queries and place results on existing work boards.' },
         entrypoints: { daemon: './.happier-plugin-build/daemon.js' },
         actions: { ...createAnalyticsViewActions(queryReadAction, connectionReadAction),
             [ANALYTICS_VIEW_OPEN_ACTION_ID]: openAnalyticsViewAction },
@@ -53,7 +53,7 @@ export function defineAnalyticsViewsPlugin(queryReadAction: PluginContributionRe
             }],
             views: [{
                 id: ANALYTICS_VIEW_WIDGET_ID, container: 'widget', target: { kind: 'app' },
-                title: 'Analytics view', renderer,
+                title: { key: 'plugin.analyticsViews.widget', fallback: 'Analytics view' }, renderer,
                 description: { key: 'plugins.analytics-views.widget.description', fallback: 'The results of a saved query, for the period you choose.' },
                 home: { default: 'available' },
                 sizeDeclaration: { sizes: ['wide'], defaultSize: 'wide' },
@@ -64,7 +64,7 @@ export function defineAnalyticsViewsPlugin(queryReadAction: PluginContributionRe
                 inputSchema: widgetInputSchema,
             }, {
                 id: ANALYTICS_VIEW_DETAIL_ID, container: 'appPage', target: { kind: 'app' },
-                title: 'Saved view', renderer: ANALYTICS_VIEW_DETAIL_RENDERER_ID,
+                title: { key: 'plugin.analyticsViews.savedView', fallback: 'Saved view' }, renderer: ANALYTICS_VIEW_DETAIL_RENDERER_ID,
             }],
         },
         resources: {

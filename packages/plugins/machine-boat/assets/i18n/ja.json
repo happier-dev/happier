@@ -3,5 +3,7 @@
   "machineBoat.presentation.description": "EUでホストされるサンドボックス",
   "machineBoat.presentation.ready": "アカウント接続済み",
   "machineBoat.presentation.unavailable": "アカウント利用不可",
-  "machineBoat.presentation.compute": "実行中のコンピューティング"
+  "machineBoat.presentation.compute": "実行中のコンピューティング",
+  "plugin.machineBoat.name": "Boat マシン",
+  "plugin.machineBoat.description": "Boat のサンドボックスを通常の Happier マシンとして作成・管理します。"
 }

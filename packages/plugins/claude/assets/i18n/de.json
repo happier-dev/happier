@@ -56,5 +56,6 @@
   "settingsAgents.plugins.claude.sessionRetention.error": "Aufbewahrung konnte nicht angewendet werden",
   "settingsAgents.plugins.claude.sessionRetention.managed": "Von deiner Organisation verwaltet",
   "settingsAgents.plugins.claude.sessionRetention.offline": "Offline · zuletzt bestätigter Status",
-  "settingsAgents.plugins.claude.sessionRetention.confirmAction": "Aufbewahrung anwenden"
+  "settingsAgents.plugins.claude.sessionRetention.confirmAction": "Aufbewahrung anwenden",
+  "plugin.claude.description": "Coding-Agent Claude Code."
 }

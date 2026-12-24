@@ -1107,5 +1107,7 @@
   "plugins.triage.preview.badge.removed": "Vista previa eliminada",
   "plugins.triage.preview.badge.outdated": "Vista previa atrasada",
   "plugins.triage.preview.badge.unavailable": "Vista previa no disponible",
-  "plugins.triage.surface.detail.taskDeleted": "Esta tarea se eliminó."
+  "plugins.triage.surface.detail.taskDeleted": "Esta tarea se eliminó.",
+  "plugin.triage.name": "PR e incidencias",
+  "plugin.triage.description": "Reúne en un solo lugar pull requests, incidencias y grupos de errores de las fuentes configuradas."
 }

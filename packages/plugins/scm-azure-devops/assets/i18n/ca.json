@@ -334,5 +334,8 @@
   "plugins.azureDevops.ui.files.deleted": "Suprimit",
   "plugins.azureDevops.ui.files.renamed": "Canviat de nom",
   "plugins.azureDevops.ui.files.folder": "Carpeta",
-  "plugins.scm.forge.azure-devops.actions.triage-prepare-review-workspace": "Prepara l'espai de treball de revisió d'Azure DevOps"
+  "plugins.scm.forge.azure-devops.actions.triage-prepare-review-workspace": "Prepara l'espai de treball de revisió d'Azure DevOps",
+  "plugin.scmAzureDevops.name": "Allotjament de codi a Azure DevOps",
+  "plugin.scmAzureDevops.description": "Detecta remots d’Azure DevOps, gestiona Azure Repos i en porta les pull requests a «PR i incidències».",
+  "plugin.scmAzureDevops.hosting": "Repositoris d’Azure Repos allotjats a Azure DevOps."
 }

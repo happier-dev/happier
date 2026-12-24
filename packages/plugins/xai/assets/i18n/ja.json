@@ -1,3 +1,4 @@
 {
-  "settingsVoice.realtimeProviders.xai.description": "xAIのAPIキーを使用します"
+  "settingsVoice.realtimeProviders.xai.description": "xAIのAPIキーを使用します",
+  "plugin.xai.name": "xAI Grok 音声"
 }

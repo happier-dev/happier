@@ -2,7 +2,7 @@ import type { MachineRecipeV1 } from '@happier-dev/plugin-sdk';
 
 export const coder: Omit<MachineRecipeV1, 'id'> = {
   revision: '2', title: 'Coder', software: true, icon: 'desktop',
-  description: 'Host a Coder server for your development workspaces.',
+  description: { key: 'bundledPlugins.machineRecipes.recipes.coder.description', fallback: 'Host a Coder server for your development workspaces.' },
   inputSchema: { type: 'object', properties: {
     accessUrl: { type: 'string', pattern: '^https://[A-Za-z0-9.-]+(:[0-9]+)?/?$' },
   }, required: ['accessUrl'], additionalProperties: false },

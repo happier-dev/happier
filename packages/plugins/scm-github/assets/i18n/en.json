@@ -1226,5 +1226,10 @@
   "plugins.scm.forge.github.actions.wait.pull-request-checks-v1": "Wait for GitHub pull request checks",
   "plugins.scm.forge.github.actions.github.inspect-connection": "Test GitHub Channel connection",
   "plugins.scm.forge.github.actions.github.choose-thread": "Resolve GitHub issue or pull request",
-  "plugins.scm.forge.github.actions.github.inspect-principal": "Resolve GitHub principal"
+  "plugins.scm.forge.github.actions.github.inspect-principal": "Resolve GitHub principal",
+  "plugin.scmGithub.name": "GitHub SCM hosting provider",
+  "plugin.scmGithub.description": "Detects GitHub remotes and provides GitHub repository operations.",
+  "plugin.scmGithub.workflows.previewStatus.title": "Publish preview status",
+  "plugin.scmGithub.workflows.previewStatus.description": "Read a preview deployment receipt and publish its status without deploying again.",
+  "plugin.scmGithub.hosting": "GitHub Cloud and configured GitHub Enterprise repositories."
 }

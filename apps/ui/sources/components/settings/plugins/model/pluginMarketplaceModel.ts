@@ -39,6 +39,7 @@ import {
 import type { PluginMarketplaceCatalogEntry } from '../readPluginMarketplaceCatalog';
 import type { PluginAccountInstalledPluginsAdmission, PluginAccountInstalledPluginInstallation } from '@/sync/domains/plugins/availability/reader';
 import { resolvePluginLocalizedText } from '@/sync/domains/plugins/ui/i18n';
+import { resolveInstalledPluginText } from '@/sync/domains/plugins/ui/installedPluginText';
 import { BUNDLED_FIRST_PARTY_PLUGIN_PRESENTATION } from '@/agents/registry/generatedBundledPluginEntries';
 
 export const MARKETPLACE_CAPABILITY_ID = 'tool.plugins' as CapabilityId;
@@ -659,7 +660,10 @@ export function readInstalledPlugins(
     if (!Array.isArray(installedPlugins)) return [];
     return installedPlugins.flatMap((entry: unknown) => {
         const parsed = InstalledPluginCapabilityEntryV1Schema.safeParse(entry);
-        return parsed.success ? [parsed.data] : [];
+        if (!parsed.success) return [];
+        const { pluginId, title, description } = parsed.data;
+        return [{ ...parsed.data, title: resolveInstalledPluginText(pluginId, 'displayName', title),
+            description: resolveInstalledPluginText(pluginId, 'description', description) }];
     });
 }
 

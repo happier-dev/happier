@@ -11,5 +11,7 @@
   "plugins.machine.freestyle.actions.prepare-inspect": "检查 Freestyle 预置快照",
   "plugins.machine.freestyle.actions.prepare-destroy": "删除 Freestyle 预置快照",
   "plugins.machine.freestyle.actions.exec": "在 Freestyle 客户机中运行",
-  "plugins.machine.freestyle.actions.put-file": "写入 Freestyle 客户机文件"
+  "plugins.machine.freestyle.actions.put-file": "写入 Freestyle 客户机文件",
+  "plugin.machineFreestyle.name": "Freestyle 机器",
+  "plugin.machineFreestyle.description": "将 Freestyle 虚拟机作为普通 Happier 机器创建和管理。"
 }

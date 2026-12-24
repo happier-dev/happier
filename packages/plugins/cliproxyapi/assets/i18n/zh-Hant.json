@@ -7,5 +7,6 @@
   "managedPurpose.kimi.title": "Kimi Code 帳戶或帳戶集區",
   "managedPurpose.xai.title": "xAI 帳戶或帳戶集區",
   "managedPurpose.devin.title": "Devin 帳戶或帳戶集區",
-  "managedPurpose.unavailable.sdkRegistration": "閘道暫時無法使用這些帳號。請改用它們自己的代理。"
+  "managedPurpose.unavailable.sdkRegistration": "閘道暫時無法使用這些帳號。請改用它們自己的代理。",
+  "plugin.cliproxyapi.description": "使用外部或在本機偵測到的 CLIProxyAPI 閘道所提供的模型。"
 }

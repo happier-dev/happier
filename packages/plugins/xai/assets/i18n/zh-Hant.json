@@ -1,3 +1,4 @@
 {
-  "settingsVoice.realtimeProviders.xai.description": "使用你的 xAI API 金鑰"
+  "settingsVoice.realtimeProviders.xai.description": "使用你的 xAI API 金鑰",
+  "plugin.xai.name": "xAI Grok 語音"
 }

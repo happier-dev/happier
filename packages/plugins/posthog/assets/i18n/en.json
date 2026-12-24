@@ -277,5 +277,6 @@
   "plugins.posthog.ui.assignment.failed": "Could not load assignable people",
   "plugins.posthog.ui.assignment.retry": "Retry",
   "plugins.posthog.ui.assignment.empty": "No one to assign in {project}",
-  "plugins.posthog.ui.assignment.currentUnavailable": "Current assignee is unavailable"
+  "plugins.posthog.ui.assignment.currentUnavailable": "Current assignee is unavailable",
+  "plugin.posthog.description": "Brings PostHog error issues into PRs & Issues with their own detail body."
 }

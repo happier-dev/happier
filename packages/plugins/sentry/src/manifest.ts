@@ -157,7 +157,7 @@ export const SENTRY_PLUGIN = definePlugin({
   id: SENTRY_PLUGIN_ID,
   version: '0.0.0',
   displayName: 'Sentry',
-  description: 'Brings Sentry error issues into PRs & Issues with their own detail body.',
+  description: { key: 'plugin.sentry.description', fallback: 'Brings Sentry error issues into PRs & Issues with their own detail body.' },
   brand: { iconResourceId: 'brand-icon', monochrome: true },
   inputTypes: SENTRY_WATCH_OPTIONS.inputTypes,
   resources: {

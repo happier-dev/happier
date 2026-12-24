@@ -15,5 +15,7 @@
   "plugins.channel.discord.actions.discord.prepare-bot": "Configura i canali Discord",
   "plugins.channel.discord.actions.discord.inspect-connection": "Verifica la connessione a Discord",
   "plugins.channel.discord.actions.discord.choose-channel": "Individua una destinazione Discord",
-  "plugins.channel.discord.actions.discord.resolve-user": "Individua un membro di Discord"
+  "plugins.channel.discord.actions.discord.resolve-user": "Individua un membro di Discord",
+  "plugin.channelDiscord.name": "Canali Discord",
+  "plugin.channelDiscord.description": "Collega le conversazioni di Discord ai canali di Happier."
 }

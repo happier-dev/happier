@@ -61,7 +61,7 @@ export const MACHINE_PROVISIONER = {
 } satisfies MachineProvisionerAuthorDefinitionV1;
 
 export const createHetznerPlugin = (resolveSshBootstrap?: typeof resolveMachineProvisionerSshBootstrap) => definePlugin({
-  id: PLUGIN_ID, version: '0.0.0', displayName: 'Hetzner Machines',
+  id: PLUGIN_ID, version: '0.0.0', displayName: { key: 'plugin.machineHetzner.name', fallback: 'Hetzner Machines' },
   // The provider's own mark beside its name in Machines: Hetzner's mark from Simple Icons 13.21.0 (CC0-1.0), brand red #D50C2D with the white H.
   brand: { iconResourceId: 'brand-icon' },
   resources: { 'brand-icon': { kind: 'asset', path: 'assets/brand.png', contentType: 'image/png' },
@@ -78,7 +78,7 @@ export const createHetznerPlugin = (resolveSshBootstrap?: typeof resolveMachineP
     "i18n-zh-hant": { kind: 'asset', path: "assets/i18n/zh-Hant.json", contentType: 'application/json' },
     "i18n-ja": { kind: 'asset', path: "assets/i18n/ja.json", contentType: 'application/json' },
   },
-  description: 'Manage exact reviewed Hetzner resources through captured cloud credentials.', entrypoints: { daemon: './.happier-plugin-build/daemon.js' },
+  description: { key: 'plugin.machineHetzner.description', fallback: 'Manage exact reviewed Hetzner resources through captured cloud credentials.' }, entrypoints: { daemon: './.happier-plugin-build/daemon.js' },
   hostAccess: { required: [
     { id: 'native-api', capability: 'network', reason: 'Operate the exact reviewed Hetzner resource.',
       scope: { targets: [{ kind: 'fixedOrigin', origin: 'https://api.hetzner.cloud' }], methods: ['GET', 'POST', 'DELETE'] } },

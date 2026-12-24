@@ -4,5 +4,7 @@
   "plugins.appContext.annotation.save": "Notiz speichern",
   "plugins.appContext.annotation.saved": "Notiz gespeichert",
   "plugins.appContext.annotation.refused": "Die Notiz kann gerade nicht gespeichert werden – sie bleibt hier erhalten. Wenn du eine wartende Nachricht bearbeitest, schließ das zuerst ab.",
-  "plugins.appContext.annotation.unavailable": "Diese Anmerkung ist nicht verfügbar."
+  "plugins.appContext.annotation.unavailable": "Diese Anmerkung ist nicht verfügbar.",
+  "plugin.appContext.name": "App-Kontext",
+  "plugin.appContext.description": "Hängt erfassten App-Kontext und Anmerkungen aus dem Transkript an eine Nachricht für einen Agenten."
 }

@@ -20,5 +20,7 @@
   "plugins.machine.maritime.actions.power": "Mettre en veille ou réveiller une machine Maritime",
   "plugins.machine.maritime.actions.destroy": "Supprimer une machine Maritime",
   "plugins.machine.maritime.actions.exec": "Exécuter une commande dans l’instance invitée Maritime",
-  "plugins.machine.maritime.actions.put-file": "Écrire un fichier dans l’instance invitée Maritime"
+  "plugins.machine.maritime.actions.put-file": "Écrire un fichier dans l’instance invitée Maritime",
+  "plugin.machineMaritime.name": "Machines Maritime",
+  "plugin.machineMaritime.description": "Machines Linux persistantes"
 }

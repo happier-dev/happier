@@ -26,5 +26,7 @@
   "plugins.channel.telegram.actions.telegram.prepare-bot": "Configurar canais do Telegram",
   "plugins.channel.telegram.actions.telegram.remove-webhook": "Remover webhook do Telegram",
   "plugins.channel.telegram.actions.telegram.inspect-connection": "Testar conexão do canal do Telegram",
-  "plugins.channel.telegram.actions.telegram.choose-chat": "Identificar chat de destino no Telegram"
+  "plugins.channel.telegram.actions.telegram.choose-chat": "Identificar chat de destino no Telegram",
+  "plugin.channelTelegram.name": "Canais do Telegram",
+  "plugin.channelTelegram.description": "Liga conversas de bots do Telegram aos canais do Happier."
 }

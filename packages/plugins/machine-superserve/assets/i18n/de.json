@@ -11,5 +11,7 @@
   "plugins.machine.superserve.actions.prepare-inspect": "Vorbereiteten Superserve-Snapshot prüfen",
   "plugins.machine.superserve.actions.prepare-destroy": "Vorbereiteten Superserve-Snapshot löschen",
   "plugins.machine.superserve.actions.exec": "Im Superserve-Gast ausführen",
-  "plugins.machine.superserve.actions.put-file": "Datei im Superserve-Gast schreiben"
+  "plugins.machine.superserve.actions.put-file": "Datei im Superserve-Gast schreiben",
+  "plugin.machineSuperserve.name": "Superserve-Rechner",
+  "plugin.machineSuperserve.description": "Superserve-Sandboxes als normale Happier-Rechner anlegen und verwalten."
 }

@@ -65,8 +65,8 @@ function createTelegramPluginDefinition() {
   setup: () => () => poller.dispose(),
   id: TELEGRAM_CHANNEL_PLUGIN_ID,
   version: '0.0.0',
-  displayName: 'Telegram Channels',
-  description: 'Connects Telegram bot conversations to Happier Channels.',
+  displayName: { key: 'plugin.channelTelegram.name', fallback: 'Telegram Channels' },
+  description: { key: 'plugin.channelTelegram.description', fallback: 'Connects Telegram bot conversations to Happier Channels.' },
   entrypoints: { daemon: './.happier-plugin-build/daemon.js' },
   brand: { iconResourceId: TELEGRAM_BRAND_RESOURCE_ID },
   hostAccess: {

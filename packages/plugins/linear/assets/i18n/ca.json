@@ -165,5 +165,6 @@
   "plugins.linear.activity.empty.description": "Aquí apareixen els comentaris d’aquesta incidència a Linear.",
   "plugins.linear.activity.more": "Mostra més comentaris",
   "plugins.linear.activity.refresh": "Torna a llegir els comentaris de Linear",
-  "plugins.linear.actions.linear.list-issue-subjects": "Llista els títols de les incidències de Linear"
+  "plugins.linear.actions.linear.list-issue-subjects": "Llista els títols de les incidències de Linear",
+  "plugin.linear.description": "Incidències en directe dels teus equips de Linear a «PR, incidències i tasques»."
 }

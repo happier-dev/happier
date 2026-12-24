@@ -12,7 +12,7 @@ const sources = TriageSourcesContributionProtocolV1;
 
 export const JIRA_PLUGIN = definePlugin({
     id: JIRA_PLUGIN_ID, version: '0.0.0', displayName: 'Jira',
-    description: 'Jira Cloud issues, native workflows and linked work in PRs, Issues & Tasks.',
+    description: { key: 'plugin.jira.description', fallback: 'Jira Cloud issues, native workflows and linked work in PRs, Issues & Tasks.' },
     brand: { iconResourceId: 'brand-icon', monochrome: true },
     entrypoints: { daemon: './.happier-plugin-build/daemon.js' },
     hostAccess: { required: [

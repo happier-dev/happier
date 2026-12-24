@@ -43,5 +43,7 @@
   "plugins.machine.lume.actions.bootstrap": "Lume の保護された SSH 初期化方法を特定",
   "plugins.machine.lume.actions.inspect": "指定の Lume ゲスト環境を確認",
   "plugins.machine.lume.actions.power": "Lume のゲスト環境の稼働状態を変更",
-  "plugins.machine.lume.actions.destroy": "指定の Lume ゲスト環境を削除"
+  "plugins.machine.lume.actions.destroy": "指定の Lume ゲスト環境を削除",
+  "plugin.machineLume.name": "Lume マシン",
+  "plugin.machineLume.description": "選んだ Apple シリコン搭載 Mac 上の、管理された Lume VM。"
 }

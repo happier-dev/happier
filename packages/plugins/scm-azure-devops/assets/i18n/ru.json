@@ -334,5 +334,8 @@
   "plugins.azureDevops.ui.files.deleted": "Удалён",
   "plugins.azureDevops.ui.files.renamed": "Переименован",
   "plugins.azureDevops.ui.files.folder": "Папка",
-  "plugins.scm.forge.azure-devops.actions.triage-prepare-review-workspace": "Подготовить рабочую область для проверки в Azure DevOps"
+  "plugins.scm.forge.azure-devops.actions.triage-prepare-review-workspace": "Подготовить рабочую область для проверки в Azure DevOps",
+  "plugin.scmAzureDevops.name": "Хостинг кода Azure DevOps",
+  "plugin.scmAzureDevops.description": "Находит удалённые репозитории Azure DevOps, работает с Azure Repos и приносит их пул-реквесты в «PR и задачи».",
+  "plugin.scmAzureDevops.hosting": "Репозитории Azure Repos в Azure DevOps."
 }

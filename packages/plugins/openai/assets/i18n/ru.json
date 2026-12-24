@@ -1,3 +1,4 @@
 {
-  "settingsVoice.realtimeProviders.openai.description": "Использует ваш аккаунт OpenAI или API-ключ"
+  "settingsVoice.realtimeProviders.openai.description": "Использует ваш аккаунт OpenAI или API-ключ",
+  "plugin.openai.name": "Голос OpenAI Realtime"
 }

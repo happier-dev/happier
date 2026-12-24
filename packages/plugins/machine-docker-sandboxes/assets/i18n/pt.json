@@ -33,5 +33,9 @@
   "plugins.machine.docker-sandboxes.actions.destroy": "Excluir instância específica do Docker Sandbox",
   "plugins.machine.docker-sandboxes.actions.exec": "Executar inicialização privada do Docker Sandbox",
   "plugins.machine.docker-sandboxes.actions.stream": "Abrir canal privado do Docker Sandbox",
-  "plugins.machine.docker-sandboxes.actions.put-file": "Gravar arquivo de inicialização privada do Docker Sandbox"
+  "plugins.machine.docker-sandboxes.actions.put-file": "Gravar arquivo de inicialização privada do Docker Sandbox",
+  "plugin.machineDockerSandboxes.name": "Máquinas Docker Sandbox",
+  "plugin.machineDockerSandboxes.description": "Sandboxes Docker locais e remotas, mantidas e configuradas em privado.",
+  "plugin.machineDockerSandboxes.recipes.dockerSandboxesInstall.title": "Docker Sandboxes",
+  "plugin.machineDockerSandboxes.recipes.dockerSandboxesInstall.description": "Instala a CLI do Docker Sandboxes neste computador."
 }

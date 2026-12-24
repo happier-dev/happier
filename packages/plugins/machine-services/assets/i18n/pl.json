@@ -126,5 +126,7 @@
   "plugins.machine.services.actions.health.dns": "Wykonaj zapisaną kontrolę DNS",
   "plugins.machine.services.actions.health.heartbeat": "Sprawdź zapisany sygnał aktywności",
   "plugins.machine.services.actions.saved-check.run": "Uruchom teraz zapisaną kontrolę stanu",
-  "plugins.machine.services.actions.health.heartbeat.manage": "Zarządzaj adresem do przesyłania sygnałów aktywności"
+  "plugins.machine.services.actions.health.heartbeat.manage": "Zarządzaj adresem do przesyłania sygnałów aktywności",
+  "plugin.machineServices.name": "Usługi maszyny",
+  "plugin.machineServices.description": "Obserwuj istniejące usługi systemowe wybranej maszyny i steruj nimi."
 }

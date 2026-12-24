@@ -1,3 +1,4 @@
+import { resolveInstalledPluginText } from '@/sync/domains/plugins/ui/installedPluginText';
 import { PluginRoleDeclarationV1Schema } from '@happier-dev/protocol/plugins/contributions/roles';
 import { loadDaemonMergedProjectionCacheEntry } from '@/agents/backendCatalog/loadDaemonMergedProjectionInputs';
 import { resolveUiAccountActionFallbackMachineId } from '@/sync/ops/actions/accountActionDeps';
@@ -21,6 +22,6 @@ export async function readUiPluginRoleSources(account: LazyActionAccountContext,
     const installed = projection?.installedPackagesById[source.pluginId];
     if (!installed?.occurrenceId) return [];
     const { id: localId, ...role } = PluginRoleDeclarationV1Schema.parse(source.definition);
-    return [{ pluginId: source.pluginId, pluginDisplayName: installed.displayName, localId, role }];
+    return [{ pluginId: source.pluginId, pluginDisplayName: resolveInstalledPluginText(source.pluginId, 'displayName', installed.displayName), localId, role }];
   });
 }

@@ -7,5 +7,6 @@
   "managedPurpose.kimi.title": "Kimi Code-Konto oder Pool",
   "managedPurpose.xai.title": "xAI-Konto oder Pool",
   "managedPurpose.devin.title": "Devin-Konto oder Pool",
-  "managedPurpose.unavailable.sdkRegistration": "Das Gateway kann diese Konten noch nicht nutzen. Nutze sie stattdessen mit ihrem eigenen Agenten."
+  "managedPurpose.unavailable.sdkRegistration": "Das Gateway kann diese Konten noch nicht nutzen. Nutze sie stattdessen mit ihrem eigenen Agenten.",
+  "plugin.cliproxyapi.description": "Nutzt Modelle aus einem externen oder lokal gefundenen CLIProxyAPI-Gateway."
 }

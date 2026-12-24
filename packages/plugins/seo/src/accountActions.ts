@@ -202,8 +202,8 @@ export const gscConnectedAccountAccess = {
 } as const;
 
 export const accountDefinition = {
-    id: SEO_PLUGIN_ID, version: '0.0.0', displayName: 'SEO & Growth',
-    description: 'Crawl sites, audit technical SEO and measure Search Console performance.',
+    id: SEO_PLUGIN_ID, version: '0.0.0', displayName: { key: 'bundledPlugins.seo.name', fallback: 'SEO & Growth' },
+    description: { key: 'bundledPlugins.seo.description', fallback: 'Crawl sites, audit technical SEO and measure Search Console performance.' },
     entrypoints: { daemon: './.happier-plugin-build/daemon.js' },
     activation: { events: [] },
     accountCollections: { sites, 'keyword-lists': keywordLists },

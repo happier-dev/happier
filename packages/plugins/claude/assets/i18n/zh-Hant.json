@@ -56,5 +56,6 @@
   "settingsAgents.plugins.claude.sessionRetention.error": "無法套用保留期限",
   "settingsAgents.plugins.claude.sessionRetention.managed": "由你的組織管理",
   "settingsAgents.plugins.claude.sessionRetention.offline": "離線 · 上次確認的狀態",
-  "settingsAgents.plugins.claude.sessionRetention.confirmAction": "套用保留期限"
+  "settingsAgents.plugins.claude.sessionRetention.confirmAction": "套用保留期限",
+  "plugin.claude.description": "Claude Code 程式設計代理。"
 }

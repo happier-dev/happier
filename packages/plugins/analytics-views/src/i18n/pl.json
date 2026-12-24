@@ -7,5 +7,9 @@
   "plugins.analytics-views.actions.update": "Zaktualizuj widok analityczny",
   "plugins.analytics-views.actions.hosted-consent": "Zezwól na hostowanie widoku analitycznego",
   "plugins.analytics-views.actions.board-place": "Dodaj widok analityczny do tablicy roboczej",
-  "plugins.analytics-views.actions.open-view": "Otwórz zapisany widok"
+  "plugins.analytics-views.actions.open-view": "Otwórz zapisany widok",
+  "plugin.analyticsViews.name": "Widoki analityczne",
+  "plugin.analyticsViews.description": "Odczytuje zapisane zapytania i umieszcza wyniki na Twoich tablicach.",
+  "plugin.analyticsViews.savedView": "Zapisany widok",
+  "plugin.analyticsViews.widget": "Widok analityczny"
 }

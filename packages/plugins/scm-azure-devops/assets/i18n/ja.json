@@ -334,5 +334,8 @@
   "plugins.azureDevops.ui.files.deleted": "削除",
   "plugins.azureDevops.ui.files.renamed": "名前変更",
   "plugins.azureDevops.ui.files.folder": "フォルダー",
-  "plugins.scm.forge.azure-devops.actions.triage-prepare-review-workspace": "Azure DevOps のレビュー用ワークスペースを準備"
+  "plugins.scm.forge.azure-devops.actions.triage-prepare-review-workspace": "Azure DevOps のレビュー用ワークスペースを準備",
+  "plugin.scmAzureDevops.name": "Azure DevOps コードホスティング",
+  "plugin.scmAzureDevops.description": "Azure DevOps のリモートを検出し、Azure Repos を操作して、プルリクエストを「PR と Issue」に取り込みます。",
+  "plugin.scmAzureDevops.hosting": "Azure DevOps 上の Azure Repos リポジトリ。"
 }

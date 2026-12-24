@@ -33,5 +33,9 @@
   "plugins.machine.docker-sandboxes.actions.destroy": "Удалить указанную песочницу Docker Sandbox",
   "plugins.machine.docker-sandboxes.actions.exec": "Выполнить закрытую настройку Docker Sandbox",
   "plugins.machine.docker-sandboxes.actions.stream": "Открыть закрытый канал к Docker Sandbox",
-  "plugins.machine.docker-sandboxes.actions.put-file": "Записать файл закрытой настройки Docker Sandbox"
+  "plugins.machine.docker-sandboxes.actions.put-file": "Записать файл закрытой настройки Docker Sandbox",
+  "plugin.machineDockerSandboxes.name": "Машины Docker Sandbox",
+  "plugin.machineDockerSandboxes.description": "Локальные и удалённые песочницы Docker, которые сохраняются и настраиваются закрыто.",
+  "plugin.machineDockerSandboxes.recipes.dockerSandboxesInstall.title": "Docker Sandboxes",
+  "plugin.machineDockerSandboxes.recipes.dockerSandboxesInstall.description": "Устанавливает CLI Docker Sandboxes на этот компьютер."
 }

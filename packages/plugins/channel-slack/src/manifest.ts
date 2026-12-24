@@ -76,8 +76,8 @@ function createSlackPlugin() {
       { locale: 'zh-Hans', resourceId: 'i18n-zh-hans' },
       { locale: 'zh-Hant', resourceId: 'i18n-zh-hant' },
     ] },
-    id: SLACK_PLUGIN_ID, version: '0.0.0', displayName: 'Slack Channels',
-    description: 'Connects Slack conversations to Happier Channels.',
+    id: SLACK_PLUGIN_ID, version: '0.0.0', displayName: { key: 'plugin.channelSlack.name', fallback: 'Slack Channels' },
+    description: { key: 'plugin.channelSlack.description', fallback: 'Connects Slack conversations to Happier Channels.' },
     entrypoints: { daemon: './.happier-plugin-build/daemon.js' },
     brand: { iconResourceId: SLACK_BRAND_RESOURCE_ID },
     resources: {

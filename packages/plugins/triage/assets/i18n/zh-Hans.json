@@ -1107,5 +1107,7 @@
   "plugins.triage.preview.badge.removed": "预览已移除",
   "plugins.triage.preview.badge.outdated": "预览已落后",
   "plugins.triage.preview.badge.unavailable": "预览不可用",
-  "plugins.triage.surface.detail.taskDeleted": "此任务已删除。"
+  "plugins.triage.surface.detail.taskDeleted": "此任务已删除。",
+  "plugin.triage.name": "PR 和议题",
+  "plugin.triage.description": "将已配置来源的拉取请求、议题和错误组汇集到一处。"
 }

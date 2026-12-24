@@ -26,7 +26,7 @@ const errorCode = (error: unknown) => error instanceof Error && error.message ==
 
 export const MACHINE_PROVISIONER = {
   title: 'E2B', icon: 'cloud', resourceKind: 'e2b-sandbox', schemaVersion: 1, enrollmentRole: 'sandbox',
-  kindTitle: 'Sandbox', description: 'Linux sandboxes',
+  kindTitle: 'Sandbox', description: { key: 'plugin.machineE2b.description', fallback: 'Linux sandboxes' },
   launchSchema: E2bLaunchSchema.jsonSchema, resourceSchema: E2bResourceSchema.jsonSchema,
   resourceIdPath: 'sandboxId', resourceIdentityPath: 'sandboxId', platforms: ['darwin', 'linux', 'win32'], prerequisites: [], browserReachable: true,
   billing: BILLING, retention: RETENTION, nativeDurationInput: { path: 'timeoutSeconds', unit: 'seconds' },
@@ -53,7 +53,7 @@ export const PLUGIN = definePlugin({
     { locale: 'zh-Hans', resourceId: 'i18n-zh-hans' },
     { locale: 'zh-Hant', resourceId: 'i18n-zh-hant' },
   ] },
-  id: CONTRIBUTION.pluginId, version: '0.0.0', displayName: 'E2B Machines' satisfies PluginLocalizedStringV2, description: MACHINE_PROVISIONER.description,
+  id: CONTRIBUTION.pluginId, version: '0.0.0', displayName: { key: 'plugin.machineE2b.name', fallback: 'E2B Machines' } satisfies PluginLocalizedStringV2, description: MACHINE_PROVISIONER.description,
   brand: { iconResourceId: 'brand-icon', monochrome: true },
   resources: {
     'i18n-en': { kind: 'asset', path: 'assets/i18n/en.json', contentType: 'application/json' },

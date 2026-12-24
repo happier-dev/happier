@@ -1,3 +1,4 @@
+import { resolveInstalledPluginText } from '@/sync/domains/plugins/ui/installedPluginText';
 import * as React from 'react';
 import type { WidgetDefinitionSummaryV1 } from '@happier-dev/protocol/widgets';
 
@@ -16,7 +17,7 @@ type Account = Readonly<{ serverId: string; accountId: string }>;
 export function describeYourWidgetSource(candidate: WidgetCandidate, projection: PluginUiProjectionModel | null | undefined): string {
     const names = new Set<string>();
     for (const resource of candidate.resources ?? []) {
-        const name = projection?.installedPackagesById[resource.pluginId]?.displayName;
+        const name = resolveInstalledPluginText(resource.pluginId, 'displayName', projection?.installedPackagesById[resource.pluginId]?.displayName);
         if (name) names.add(name);
     }
     return names.size > 0 ? [...names].join(', ') : t('widgetDefinition.yourWidget');

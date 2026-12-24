@@ -4,7 +4,7 @@ import type { HttpService } from '@happier-dev/plugin-sdk/http';
 import { createMachineProvisionerFetch } from '@happier-dev/plugin-sdk/machine-provisioners';
 import { RAILWAY_ORIGIN, createRailwayGraphqlClient, RailwayNativeError } from '@happier-dev/railway-api';
 
-export const railwayIdentity = { id: 'happier.deploy.railway', version: '0.0.0', displayName: 'Railway deployments' } as const;
+export const railwayIdentity = { id: 'happier.deploy.railway', version: '0.0.0', displayName: { key: 'plugin.deployRailway.name', fallback: 'Railway deployments' } } as const;
 const access = 'railway-api';
 export const ACCOUNT_PURPOSE = 'cloud-api';
 export const railwayHostAccess = { required: [

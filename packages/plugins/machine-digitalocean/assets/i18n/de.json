@@ -17,5 +17,7 @@
   "plugins.machine.digitalocean.actions.bootstrap": "Geschützten DigitalOcean-Bootstrap ermitteln",
   "plugins.machine.digitalocean.actions.inspect": "Bestimmte DigitalOcean-Ressource prüfen",
   "plugins.machine.digitalocean.actions.power": "Betriebszustand der DigitalOcean-Ressource ändern",
-  "plugins.machine.digitalocean.actions.destroy": "Bestimmte DigitalOcean-Ressource löschen"
+  "plugins.machine.digitalocean.actions.destroy": "Bestimmte DigitalOcean-Ressource löschen",
+  "plugin.machineDigitalocean.name": "DigitalOcean-Rechner",
+  "plugin.machineDigitalocean.description": "Geprüfte DigitalOcean-Ressourcen mit deinen Cloud-Zugangsdaten verwalten."
 }

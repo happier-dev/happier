@@ -1,0 +1,16 @@
+import { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugins/contributions/public-types';
+import { BUNDLED_FIRST_PARTY_PLUGIN_PRESENTATION } from '@/agents/registry/generatedBundledPluginEntries';
+
+import { resolvePluginLocalizedText } from './i18n';
+
+/**
+ * An installed plugin's name or description in the App's language. A Machine reports the authored text only;
+ * the App translates it while it is the text this App ships for that plugin, so any other words stay as sent.
+ */
+export function resolveInstalledPluginText<T extends string | null | undefined>(
+    pluginId: string, field: 'displayName' | 'description', text: T,
+): T | string {
+    const bundled = BUNDLED_FIRST_PARTY_PLUGIN_PRESENTATION[pluginId]?.[field];
+    return text && bundled !== undefined && resolvePluginLocalizedStringV2Text(bundled) === text
+        ? resolvePluginLocalizedText({ projection: null, pluginId, value: bundled }) : text;
+}

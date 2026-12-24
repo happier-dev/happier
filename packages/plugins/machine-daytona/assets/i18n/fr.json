@@ -13,5 +13,7 @@
   "plugins.machine.daytona.actions.prepare-inspect": "Inspecter un instantané préconfiguré Daytona",
   "plugins.machine.daytona.actions.prepare-destroy": "Supprimer un instantané préconfiguré Daytona",
   "plugins.machine.daytona.actions.exec": "Exécuter une commande dans l’instance invitée Daytona",
-  "plugins.machine.daytona.actions.put-file": "Écrire un fichier dans l’instance invitée Daytona"
+  "plugins.machine.daytona.actions.put-file": "Écrire un fichier dans l’instance invitée Daytona",
+  "plugin.machineDaytona.name": "Machines Daytona",
+  "plugin.machineDaytona.description": "Créer et gérer des bacs à sable Daytona comme des machines Happier ordinaires."
 }

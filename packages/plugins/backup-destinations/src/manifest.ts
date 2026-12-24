@@ -33,7 +33,7 @@ const inputSchema = defineProtocolObject({
 export const plugin = definePlugin({
   id: pluginId,
   version: '0.0.0',
-  displayName: 'Backup destinations',
+  displayName: { key: 'bundledPlugins.backupDestinations.name', fallback: 'Backup destinations' },
   entrypoints: { daemon: './.happier-plugin-build/daemon.js' },
   activation: { events: [] },
   hostAccess: { required: [], optional: [] },

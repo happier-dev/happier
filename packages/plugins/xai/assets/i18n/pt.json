@@ -1,3 +1,4 @@
 {
-  "settingsVoice.realtimeProviders.xai.description": "Usa sua chave de API xAI"
+  "settingsVoice.realtimeProviders.xai.description": "Usa sua chave de API xAI",
+  "plugin.xai.name": "Voz xAI Grok"
 }

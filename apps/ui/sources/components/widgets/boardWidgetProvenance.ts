@@ -1,3 +1,4 @@
+import { resolveInstalledPluginText } from '@/sync/domains/plugins/ui/installedPluginText';
 import type { SessionSurfaceItemV1 } from '@happier-dev/protocol/sessions/board';
 
 import type { PluginUiProjectionModel } from '@/sync/domains/plugins/ui/projection';
@@ -72,7 +73,7 @@ export function resolveBoardWidgetProvenance(
 
     const surface = source.instance.definition.surface;
     const installed = projection?.installedPackagesById[surface.pluginId] ?? null;
-    const pluginName = installed?.displayName.trim();
+    const pluginName = resolveInstalledPluginText(surface.pluginId, 'displayName', installed?.displayName.trim());
     if (!pluginName) {
         // The plugin is not installed on this device (or not yet projected).
         // Naming its id is more useful than "a plugin", and it is exactly what

@@ -20,5 +20,7 @@
   "plugins.machine.hetzner.actions.bootstrap": "Определить параметры защищённой настройки Hetzner",
   "plugins.machine.hetzner.actions.inspect": "Посмотреть сведения об указанном ресурсе Hetzner",
   "plugins.machine.hetzner.actions.power": "Изменить состояние питания ресурса Hetzner",
-  "plugins.machine.hetzner.actions.destroy": "Удалить указанный ресурс Hetzner"
+  "plugins.machine.hetzner.actions.destroy": "Удалить указанный ресурс Hetzner",
+  "plugin.machineHetzner.name": "Машины Hetzner",
+  "plugin.machineHetzner.description": "Управляйте проверенными ресурсами Hetzner с вашими облачными учётными данными."
 }

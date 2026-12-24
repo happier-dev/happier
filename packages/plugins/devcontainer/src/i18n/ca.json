@@ -17,5 +17,7 @@
   "plugins.devcontainer.actions.reconcile": "Segueix la substitució del contenidor de desenvolupament",
   "plugins.devcontainer.actions.exec": "Executa l'E/S privada d'arrencada de la instància secundària",
   "plugins.devcontainer.actions.stream": "Obre un canal privat amb la instància secundària",
-  "plugins.devcontainer.actions.put-file": "Escriu les dades d'arrencada privades de la instància secundària"
+  "plugins.devcontainer.actions.put-file": "Escriu les dades d'arrencada privades de la instància secundària",
+  "plugin.devcontainer.name": "Màquines en contenidors Docker",
+  "plugin.devcontainer.description": "Màquines en contenidors, a la màquina que executa Docker."
 }

@@ -42,5 +42,7 @@
   "plugins.machine.cua.actions.local-power": "變更 Cua 本機機器的電源狀態",
   "plugins.machine.cua.actions.local-destroy": "刪除已建立的指定 Cua 本機機器",
   "plugins.machine.cua.actions.local-exec": "執行 Cua 的私有初始化 I/O",
-  "plugins.machine.cua.actions.local-put-file": "寫入 Cua 的私有初始化檔案"
+  "plugins.machine.cua.actions.local-put-file": "寫入 Cua 的私有初始化檔案",
+  "plugin.machineCua.name": "Cua 機器",
+  "plugin.machineCua.description": "本機或你自己雲端上的 Cua 機器，私密設定。"
 }

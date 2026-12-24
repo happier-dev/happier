@@ -53,8 +53,8 @@ export const PLUGIN = definePlugin({
     { locale: 'zh-Hans', resourceId: 'i18n-zh-hans' },
     { locale: 'zh-Hant', resourceId: 'i18n-zh-hant' },
   ] },
-  id: CONTRIBUTION.pluginId, version: '0.0.0', displayName: 'Daytona Machines' satisfies PluginLocalizedStringV2,
-  description: 'Create and manage Daytona sandboxes as ordinary Happier Machines.',
+  id: CONTRIBUTION.pluginId, version: '0.0.0', displayName: { key: 'plugin.machineDaytona.name', fallback: 'Daytona Machines' } satisfies PluginLocalizedStringV2,
+  description: { key: 'plugin.machineDaytona.description', fallback: 'Create and manage Daytona sandboxes as ordinary Happier Machines.' },
   brand: { iconResourceId: 'brand-icon', monochrome: true },
   resources: {
     'i18n-en': { kind: 'asset', path: 'assets/i18n/en.json', contentType: 'application/json' },

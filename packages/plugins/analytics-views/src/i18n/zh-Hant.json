@@ -7,5 +7,9 @@
   "plugins.analytics-views.actions.update": "更新分析檢視",
   "plugins.analytics-views.actions.hosted-consent": "同意代管分析檢視",
   "plugins.analytics-views.actions.board-place": "將分析檢視加入工作看板",
-  "plugins.analytics-views.actions.open-view": "開啟已儲存的檢視"
+  "plugins.analytics-views.actions.open-view": "開啟已儲存的檢視",
+  "plugin.analyticsViews.name": "分析檢視",
+  "plugin.analyticsViews.description": "讀取已儲存的查詢，並把結果放到你的看板上。",
+  "plugin.analyticsViews.savedView": "已儲存的檢視",
+  "plugin.analyticsViews.widget": "分析檢視"
 }

@@ -61,7 +61,7 @@ export const MACHINE_PROVISIONER = {
 } satisfies MachineProvisionerAuthorDefinitionV1;
 
 export const PLUGIN = definePlugin({
-  id: PLUGIN_ID, version: '0.0.0', displayName: 'DigitalOcean Machines',
+  id: PLUGIN_ID, version: '0.0.0', displayName: { key: 'plugin.machineDigitalocean.name', fallback: 'DigitalOcean Machines' },
   // The provider's own mark beside its name in Machines: DigitalOcean's mark from Simple Icons 13.21.0 (CC0-1.0), brand blue #0080FF.
   brand: { iconResourceId: 'brand-icon' },
   resources: { 'brand-icon': { kind: 'asset', path: 'assets/brand.png', contentType: 'image/png' },
@@ -78,7 +78,7 @@ export const PLUGIN = definePlugin({
     "i18n-zh-hant": { kind: 'asset', path: "assets/i18n/zh-Hant.json", contentType: 'application/json' },
     "i18n-ja": { kind: 'asset', path: "assets/i18n/ja.json", contentType: 'application/json' },
   },
-  description: 'Manage exact reviewed DigitalOcean resources through captured cloud credentials.', entrypoints: { daemon: './.happier-plugin-build/daemon.js' },
+  description: { key: 'plugin.machineDigitalocean.description', fallback: 'Manage exact reviewed DigitalOcean resources through captured cloud credentials.' }, entrypoints: { daemon: './.happier-plugin-build/daemon.js' },
   hostAccess: { required: [
     { id: 'native-api', capability: 'network', reason: 'Operate the exact reviewed DigitalOcean resource.',
       scope: { targets: [{ kind: 'fixedOrigin', origin: 'https://api.digitalocean.com' }], methods: ['GET', 'POST', 'DELETE'] } },

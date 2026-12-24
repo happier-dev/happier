@@ -413,5 +413,7 @@
   "plugins.gitlab.actions.listPipelines": "GitLab のパイプラインを 1 ページ取得",
   "plugins.gitlab.actions.listChangedFiles": "GitLab の変更ファイルを 1 ページ取得",
   "plugins.gitlab.actions.readRawDiff": "GitLab の未加工の差分を取得",
-  "plugins.gitlab.actions.prepareReviewWorkspace": "GitLab マージリクエストのレビューワークスペースを準備"
+  "plugins.gitlab.actions.prepareReviewWorkspace": "GitLab マージリクエストのレビューワークスペースを準備",
+  "plugin.scmGitlab.description": "GitLab のリモートを検出し、GitLab リポジトリを操作します。",
+  "plugin.scmGitlab.hosting": "GitLab.com と自己管理の GitLab のリポジトリ。"
 }

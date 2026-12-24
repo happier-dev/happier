@@ -12,5 +12,7 @@
   "plugins.machine.upstash-box.actions.prepare-inspect": "Inspect Upstash Box prepared snapshot",
   "plugins.machine.upstash-box.actions.prepare-destroy": "Delete Upstash Box prepared snapshot",
   "plugins.machine.upstash-box.actions.exec": "Run in Upstash Box guest",
-  "plugins.machine.upstash-box.actions.put-file": "Write Upstash Box guest file"
+  "plugins.machine.upstash-box.actions.put-file": "Write Upstash Box guest file",
+  "plugin.machineUpstashBox.name": "Upstash Box Machines",
+  "plugin.machineUpstashBox.description": "Create and manage Upstash Box sandboxes as ordinary Happier Machines."
 }

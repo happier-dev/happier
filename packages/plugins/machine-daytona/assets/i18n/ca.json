@@ -13,5 +13,7 @@
   "plugins.machine.daytona.actions.prepare-inspect": "Inspecciona la instantània preparada de Daytona",
   "plugins.machine.daytona.actions.prepare-destroy": "Suprimeix la instantània preparada de Daytona",
   "plugins.machine.daytona.actions.exec": "Executa a la instància convidada de Daytona",
-  "plugins.machine.daytona.actions.put-file": "Escriu un fitxer a la instància convidada de Daytona"
+  "plugins.machine.daytona.actions.put-file": "Escriu un fitxer a la instància convidada de Daytona",
+  "plugin.machineDaytona.name": "Màquines Daytona",
+  "plugin.machineDaytona.description": "Crea i gestiona entorns aïllats de Daytona com a màquines normals de Happier."
 }

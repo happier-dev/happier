@@ -239,7 +239,7 @@ type TriagePlugin = DefinedPlugin<
 function createTriagePlugin(): TriagePlugin {
   const plugin = definePlugin({
     ...TRIAGE_ACCOUNT_DEFINITION,
-    description: 'Aggregates pull requests, issues and error groups from configured sources into one reviewable surface.',
+    description: { key: 'plugin.triage.description', fallback: 'Aggregates pull requests, issues and error groups from configured sources into one reviewable surface.' },
     brand: { iconResourceId: 'brand-icon', monochrome: true },
     resources: {
       ...TRIAGE_ACCOUNT_RESOURCES,

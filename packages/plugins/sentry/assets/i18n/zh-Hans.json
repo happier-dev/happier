@@ -304,5 +304,6 @@
   "plugins.sentry.ui.tagDistributionTotal": "{count} 个事件",
   "plugins.sentry.ui.frameContextLabel": "{file} 的源代码上下文",
   "plugins.sentry.ui.showFrameContext": "显示代码",
-  "plugins.sentry.ui.hideFrameContext": "隐藏代码"
+  "plugins.sentry.ui.hideFrameContext": "隐藏代码",
+  "plugin.sentry.description": "将 Sentry 错误带入“PR 和议题”，并提供专属详情。"
 }

@@ -51,8 +51,8 @@ export const PLUGIN = definePlugin({
     { locale: 'zh-Hans', resourceId: 'i18n-zh-hans' },
     { locale: 'zh-Hant', resourceId: 'i18n-zh-hant' },
   ] },
-  id: CONTRIBUTION.pluginId, version: '0.0.0', displayName: 'Upstash Box Machines' satisfies PluginLocalizedStringV2,
-  description: 'Create and manage Upstash Box sandboxes as ordinary Happier Machines.',
+  id: CONTRIBUTION.pluginId, version: '0.0.0', displayName: { key: 'plugin.machineUpstashBox.name', fallback: 'Upstash Box Machines' } satisfies PluginLocalizedStringV2,
+  description: { key: 'plugin.machineUpstashBox.description', fallback: 'Create and manage Upstash Box sandboxes as ordinary Happier Machines.' },
   entrypoints: { daemon: './.happier-plugin-build/daemon.js' },
   // The provider's own mark beside its name in Machines: Upstash's mark from Simple Icons 13.21.0 (CC0-1.0), monochrome so the host draws it in ink.
   brand: { iconResourceId: 'brand-icon', monochrome: true },

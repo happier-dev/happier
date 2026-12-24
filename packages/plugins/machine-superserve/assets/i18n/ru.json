@@ -11,5 +11,7 @@
   "plugins.machine.superserve.actions.prepare-inspect": "Проверить подготовленный снимок Superserve",
   "plugins.machine.superserve.actions.prepare-destroy": "Удалить подготовленный снимок Superserve",
   "plugins.machine.superserve.actions.exec": "Выполнить команду в гостевой системе Superserve",
-  "plugins.machine.superserve.actions.put-file": "Записать файл в гостевую систему Superserve"
+  "plugins.machine.superserve.actions.put-file": "Записать файл в гостевую систему Superserve",
+  "plugin.machineSuperserve.name": "Машины Superserve",
+  "plugin.machineSuperserve.description": "Создавайте песочницы Superserve и управляйте ими как обычными машинами Happier."
 }

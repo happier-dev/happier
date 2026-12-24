@@ -39,8 +39,8 @@ const healthKinds = {
 const locales = ['en', 'de', 'ru', 'pl', 'es', 'fr', 'it', 'pt', 'ca', 'zh-Hans', 'zh-Hant', 'ja'] as const;
 
 export const plugin = definePlugin({
-    id: MACHINE_SERVICES_PLUGIN_ID, version: '0.0.0', displayName: 'Machine services',
-    description: 'Observe and control existing native services on the selected Machine.',
+    id: MACHINE_SERVICES_PLUGIN_ID, version: '0.0.0', displayName: { key: 'plugin.machineServices.name', fallback: 'Machine services' },
+    description: { key: 'plugin.machineServices.description', fallback: 'Observe and control existing native services on the selected Machine.' },
     resources: Object.fromEntries(locales.map(locale => [`i18n-${locale.toLowerCase()}`,
         { kind: 'asset' as const, path: `assets/i18n/${locale}.json`, contentType: 'application/json' }])),
     ui: { renderers: [{ id: 'health-setup', kind: 'reactNative', artifact: 'health-setup',

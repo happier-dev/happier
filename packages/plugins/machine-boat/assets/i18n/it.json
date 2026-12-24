@@ -3,5 +3,7 @@
   "machineBoat.presentation.description": "Sandbox ospitate nell’UE",
   "machineBoat.presentation.ready": "Account collegato",
   "machineBoat.presentation.unavailable": "Account non disponibile",
-  "machineBoat.presentation.compute": "Calcolo in esecuzione"
+  "machineBoat.presentation.compute": "Calcolo in esecuzione",
+  "plugin.machineBoat.name": "Macchine Boat",
+  "plugin.machineBoat.description": "Crea e gestisci sandbox Boat come normali macchine Happier."
 }

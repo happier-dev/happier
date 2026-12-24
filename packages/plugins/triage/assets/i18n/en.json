@@ -1107,5 +1107,7 @@
   "plugins.triage.preview.badge.removed": "Preview removed",
   "plugins.triage.preview.badge.outdated": "Preview behind",
   "plugins.triage.preview.badge.unavailable": "Preview unavailable",
-  "plugins.triage.surface.detail.taskDeleted": "This task was deleted."
+  "plugins.triage.surface.detail.taskDeleted": "This task was deleted.",
+  "plugin.triage.name": "PRs & Issues",
+  "plugin.triage.description": "Aggregates pull requests, issues and error groups from configured sources into one reviewable surface."
 }

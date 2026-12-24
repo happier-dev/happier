@@ -12,5 +12,7 @@
   "plugins.machine.railway.actions.prepare-inspect": "Inspect Railway prepared checkpoint",
   "plugins.machine.railway.actions.prepare-destroy": "Delete Railway prepared checkpoint",
   "plugins.machine.railway.actions.exec": "Run in Railway guest",
-  "plugins.machine.railway.actions.put-file": "Write Railway guest file"
+  "plugins.machine.railway.actions.put-file": "Write Railway guest file",
+  "plugin.machineRailway.name": "Railway Machines",
+  "plugin.machineRailway.description": "Create and manage Railway sandboxes as ordinary Happier Machines."
 }

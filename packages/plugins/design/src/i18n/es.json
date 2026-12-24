@@ -59,5 +59,9 @@
   "plugins.design.actions.work.insert-image": "Insertar una imagen de un sistema de diseño",
   "plugins.design.actions.work.refresh-block": "Actualizar un bloque de diseño reutilizable",
   "plugins.design.actions.panel.start": "Iniciar un panel de diseño",
-  "plugins.design.actions.guide": "Consultar la guía de diseño"
+  "plugins.design.actions.guide": "Consultar la guía de diseño",
+  "plugin.design.name": "Diseño",
+  "plugin.design.description": "Crea diseños y genera React a partir de tus capas.",
+  "plugin.design.workflows.panel.title": "Panel de diseño",
+  "plugin.design.workflows.panelImprove.title": "Seguir mejorando"
 }

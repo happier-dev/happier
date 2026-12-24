@@ -24,5 +24,7 @@
   "plugins.machine.lima.actions.destroy": "Elimina l’istanza guest Lima specifica",
   "plugins.machine.lima.actions.exec": "Esegui l’I/O di bootstrap privato di Lima",
   "plugins.machine.lima.actions.stream": "Apri un canale privato verso l’istanza guest Lima",
-  "plugins.machine.lima.actions.put-file": "Scrivi un file di bootstrap privato di Lima"
+  "plugins.machine.lima.actions.put-file": "Scrivi un file di bootstrap privato di Lima",
+  "plugin.machineLima.name": "Macchine Lima",
+  "plugin.machineLima.description": "VM Lima locali, gestite e configurate in privato."
 }

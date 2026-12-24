@@ -11,5 +11,7 @@
   "plugins.machine.agent37.actions.prepare-inspect": "Inspect Agent37 prepared template",
   "plugins.machine.agent37.actions.prepare-destroy": "Delete Agent37 prepared template",
   "plugins.machine.agent37.actions.exec": "Execute Agent37 guest command",
-  "plugins.machine.agent37.actions.put-file": "Write Agent37 guest file"
+  "plugins.machine.agent37.actions.put-file": "Write Agent37 guest file",
+  "plugin.machineAgent37.name": "Agent37 Machines",
+  "plugin.machineAgent37.description": "Persistent Linux machines"
 }

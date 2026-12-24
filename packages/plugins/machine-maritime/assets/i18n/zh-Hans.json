@@ -20,5 +20,7 @@
   "plugins.machine.maritime.actions.power": "休眠或唤醒 Maritime 机器",
   "plugins.machine.maritime.actions.destroy": "删除 Maritime 机器",
   "plugins.machine.maritime.actions.exec": "在 Maritime 客户机中执行命令",
-  "plugins.machine.maritime.actions.put-file": "写入 Maritime 客户机文件"
+  "plugins.machine.maritime.actions.put-file": "写入 Maritime 客户机文件",
+  "plugin.machineMaritime.name": "Maritime 机器",
+  "plugin.machineMaritime.description": "持久的 Linux 机器"
 }

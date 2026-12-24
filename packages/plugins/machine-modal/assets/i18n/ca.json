@@ -21,5 +21,7 @@
   "plugins.machine.modal.actions.prepare-inspect": "Inspecciona la imatge preparada de Modal",
   "plugins.machine.modal.actions.prepare-destroy": "Suprimeix la imatge preparada de Modal",
   "plugins.machine.modal.actions.exec": "Executa l'E/S privada d'arrencada de Modal",
-  "plugins.machine.modal.actions.put-file": "Escriu el fitxer privat d'arrencada de Modal"
+  "plugins.machine.modal.actions.put-file": "Escriu el fitxer privat d'arrencada de Modal",
+  "plugin.machineModal.name": "Màquines Modal",
+  "plugin.machineModal.description": "Entorns aïllats de Modal de durada limitada, configurats en privat."
 }

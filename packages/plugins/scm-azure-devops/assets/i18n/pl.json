@@ -334,5 +334,8 @@
   "plugins.azureDevops.ui.files.deleted": "Usunięty",
   "plugins.azureDevops.ui.files.renamed": "Zmieniono nazwę",
   "plugins.azureDevops.ui.files.folder": "Folder",
-  "plugins.scm.forge.azure-devops.actions.triage-prepare-review-workspace": "Przygotuj obszar roboczy do przeglądu w Azure DevOps"
+  "plugins.scm.forge.azure-devops.actions.triage-prepare-review-workspace": "Przygotuj obszar roboczy do przeglądu w Azure DevOps",
+  "plugin.scmAzureDevops.name": "Hosting kodu Azure DevOps",
+  "plugin.scmAzureDevops.description": "Wykrywa zdalne repozytoria Azure DevOps, obsługuje Azure Repos i przenosi pull requesty do „PR-y i zgłoszenia”.",
+  "plugin.scmAzureDevops.hosting": "Repozytoria Azure Repos w Azure DevOps."
 }

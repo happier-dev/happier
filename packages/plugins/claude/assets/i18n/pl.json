@@ -56,5 +56,6 @@
   "settingsAgents.plugins.claude.sessionRetention.error": "Nie udało się zastosować przechowywania",
   "settingsAgents.plugins.claude.sessionRetention.managed": "Zarządzane przez Twoją organizację",
   "settingsAgents.plugins.claude.sessionRetention.offline": "Offline · ostatni potwierdzony stan",
-  "settingsAgents.plugins.claude.sessionRetention.confirmAction": "Zastosuj przechowywanie"
+  "settingsAgents.plugins.claude.sessionRetention.confirmAction": "Zastosuj przechowywanie",
+  "plugin.claude.description": "Agent programistyczny Claude Code."
 }

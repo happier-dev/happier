@@ -17,5 +17,7 @@
   "plugins.machine.digitalocean.actions.bootstrap": "确定 DigitalOcean 的受保护初始化方式",
   "plugins.machine.digitalocean.actions.inspect": "检查指定的 DigitalOcean 资源",
   "plugins.machine.digitalocean.actions.power": "更改 DigitalOcean 电源状态",
-  "plugins.machine.digitalocean.actions.destroy": "删除指定的 DigitalOcean 资源"
+  "plugins.machine.digitalocean.actions.destroy": "删除指定的 DigitalOcean 资源",
+  "plugin.machineDigitalocean.name": "DigitalOcean 机器",
+  "plugin.machineDigitalocean.description": "使用你的云凭据管理已核对的 DigitalOcean 资源。"
 }

@@ -7,5 +7,9 @@
   "plugins.analytics-views.actions.update": "分析ビューを更新",
   "plugins.analytics-views.actions.hosted-consent": "分析ビューのホスティングに同意",
   "plugins.analytics-views.actions.board-place": "作業ボードに分析ビューを追加",
-  "plugins.analytics-views.actions.open-view": "保存済みビューを開く"
+  "plugins.analytics-views.actions.open-view": "保存済みビューを開く",
+  "plugin.analyticsViews.name": "分析ビュー",
+  "plugin.analyticsViews.description": "保存したクエリを読み取り、結果をボードに配置します。",
+  "plugin.analyticsViews.savedView": "保存したビュー",
+  "plugin.analyticsViews.widget": "分析ビュー"
 }

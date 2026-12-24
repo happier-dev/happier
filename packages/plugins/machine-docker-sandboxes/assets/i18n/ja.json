@@ -33,5 +33,9 @@
   "plugins.machine.docker-sandboxes.actions.destroy": "指定の Docker Sandbox を削除",
   "plugins.machine.docker-sandboxes.actions.exec": "Docker Sandbox の非公開の初期化処理を実行",
   "plugins.machine.docker-sandboxes.actions.stream": "Docker Sandbox への非公開チャンネルを開く",
-  "plugins.machine.docker-sandboxes.actions.put-file": "Docker Sandbox の非公開の初期化ファイルを書き込む"
+  "plugins.machine.docker-sandboxes.actions.put-file": "Docker Sandbox の非公開の初期化ファイルを書き込む",
+  "plugin.machineDockerSandboxes.name": "Docker Sandbox マシン",
+  "plugin.machineDockerSandboxes.description": "ローカルとリモートの Docker サンドボックス。保持され、非公開で設定されます。",
+  "plugin.machineDockerSandboxes.recipes.dockerSandboxesInstall.title": "Docker Sandboxes",
+  "plugin.machineDockerSandboxes.recipes.dockerSandboxesInstall.description": "このコンピューターに Docker Sandboxes の CLI をインストールします。"
 }

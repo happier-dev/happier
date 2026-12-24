@@ -7,5 +7,6 @@
   "managedPurpose.kimi.title": "Compte ou groupe Kimi Code",
   "managedPurpose.xai.title": "Compte ou groupe xAI",
   "managedPurpose.devin.title": "Compte ou groupe Devin",
-  "managedPurpose.unavailable.sdkRegistration": "La passerelle ne peut pas encore utiliser ces comptes. Utilise-les plutôt avec leur propre agent."
+  "managedPurpose.unavailable.sdkRegistration": "La passerelle ne peut pas encore utiliser ces comptes. Utilise-les plutôt avec leur propre agent.",
+  "plugin.cliproxyapi.description": "Utilise les modèles d’une passerelle CLIProxyAPI externe ou détectée localement."
 }

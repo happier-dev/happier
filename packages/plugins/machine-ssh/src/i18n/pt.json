@@ -1,4 +1,6 @@
 {
   "machineSsh.remoteHost.title": "Host remoto",
-  "machineSsh.remoteHost.description": "O ID de uma ligação SSH guardada em Definições → Hosts remotos."
+  "machineSsh.remoteHost.description": "O ID de uma ligação SSH guardada em Definições → Hosts remotos.",
+  "plugin.machineSsh.name": "Espaços de trabalho SSH",
+  "plugin.machineSsh.description": "Pastas num anfitrião SSH existente"
 }

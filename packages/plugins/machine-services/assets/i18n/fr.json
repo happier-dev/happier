@@ -126,5 +126,7 @@
   "plugins.machine.services.actions.health.dns": "Lancer le contrôle DNS enregistré",
   "plugins.machine.services.actions.health.heartbeat": "Lancer le contrôle de signal de vie enregistré",
   "plugins.machine.services.actions.saved-check.run": "Lancer le contrôle d’état enregistré maintenant",
-  "plugins.machine.services.actions.health.heartbeat.manage": "Gérer l’adresse du signal de vie"
+  "plugins.machine.services.actions.health.heartbeat.manage": "Gérer l’adresse du signal de vie",
+  "plugin.machineServices.name": "Services de la machine",
+  "plugin.machineServices.description": "Observer et piloter les services système existants de la machine sélectionnée."
 }

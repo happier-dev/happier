@@ -14,7 +14,7 @@ const OPENAI_API_KEY_CREDENTIAL_SLOT_ID = VoiceCredentialSlotIdSchema.parse('api
 export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
   id: OPENAI_CONNECTED_ACCOUNT_SERVICE.pluginId,
   version: '0.0.0',
-  displayName: 'OpenAI Realtime Voice',
+  displayName: { key: 'plugin.openai.name', fallback: 'OpenAI Realtime Voice' },
   brand: { iconResourceId: 'brand-icon', monochrome: true },
   resources: {
     'service-mark': { kind: 'asset', path: 'assets/service-mark.svg', contentType: 'image/svg+xml' },

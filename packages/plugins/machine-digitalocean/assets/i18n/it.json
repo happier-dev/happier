@@ -17,5 +17,7 @@
   "plugins.machine.digitalocean.actions.bootstrap": "Individua i parametri di bootstrap protetto di DigitalOcean",
   "plugins.machine.digitalocean.actions.inspect": "Ispeziona la risorsa DigitalOcean specifica",
   "plugins.machine.digitalocean.actions.power": "Gestisci l’alimentazione di una risorsa DigitalOcean",
-  "plugins.machine.digitalocean.actions.destroy": "Elimina la risorsa DigitalOcean specifica"
+  "plugins.machine.digitalocean.actions.destroy": "Elimina la risorsa DigitalOcean specifica",
+  "plugin.machineDigitalocean.name": "Macchine DigitalOcean",
+  "plugin.machineDigitalocean.description": "Gestisci risorse DigitalOcean verificate con le tue credenziali cloud."
 }

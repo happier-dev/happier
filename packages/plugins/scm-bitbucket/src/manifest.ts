@@ -84,8 +84,8 @@ export {
 export const BITBUCKET_PLUGIN = definePlugin({
   id: BITBUCKET_PLUGIN_ID,
   version: '0.0.0',
-  displayName: 'Bitbucket SCM hosting provider',
-  description: 'Detects Bitbucket Cloud remotes, provides repository operations, and brings its pull requests into PRs & Issues.',
+  displayName: { key: 'plugin.scmBitbucket.name', fallback: 'Bitbucket SCM hosting provider' },
+  description: { key: 'plugin.scmBitbucket.description', fallback: 'Detects Bitbucket Cloud remotes, provides repository operations, and brings its pull requests into PRs & Issues.' },
   brand: { iconResourceId: 'brand-icon', monochrome: true },
   resources: {
     'brand-icon': { kind: 'asset', path: 'assets/brand.png', contentType: 'image/png' },
@@ -275,7 +275,7 @@ export const BITBUCKET_PLUGIN = definePlugin({
     [BITBUCKET_SCM_HOSTING_PROVIDER_LOCAL_ID]: {
       declaration: {
         title: 'Bitbucket',
-        description: 'Bitbucket Cloud repositories.',
+        description: { key: 'plugin.scmBitbucket.hosting', fallback: 'Bitbucket Cloud repositories.' },
         kind: 'bitbucket',
         capabilities: ['detect', 'clone', 'fetch', 'push', 'pullRequest'],
         authService: BITBUCKET_CONNECTED_ACCOUNT_SERVICE_ID,

@@ -20,7 +20,7 @@ const failure = <const T>(error: unknown, fallback: T) => projectMachineProvisio
 
 export const MACHINE_PROVISIONER = {
   title: 'Coder', icon: 'terminal', resourceKind: 'coder-workspace', schemaVersion: 1, enrollmentRole: 'personal',
-  kindTitle: 'Workspace', description: 'Workspaces on your Coder deployment',
+  kindTitle: 'Workspace', description: { key: 'plugin.machineCoder.description', fallback: 'Workspaces on your Coder deployment' },
   launchSchema: CoderLaunchSchema.jsonSchema, resourceSchema: CoderResourceSchema.jsonSchema, resourceIdPath: 'workspaceId',
   sessionPlacement: { kind: 'controller-local', when: { op: 'eq', path: 'workspaceHost', value: 'controller-local' },
     // Template placement does not qualify guest kernel or nested sandbox capabilities.
@@ -49,7 +49,7 @@ export const PLUGIN = definePlugin({
     { locale: 'zh-Hans', resourceId: 'i18n-zh-hans' },
     { locale: 'zh-Hant', resourceId: 'i18n-zh-hant' },
   ] },
-  id: CONTRIBUTION.pluginId, version: '0.0.0', displayName: 'Coder Machines', description: MACHINE_PROVISIONER.description,
+  id: CONTRIBUTION.pluginId, version: '0.0.0', displayName: { key: 'plugin.machineCoder.name', fallback: 'Coder Machines' }, description: MACHINE_PROVISIONER.description,
   entrypoints: { daemon: './.happier-plugin-build/daemon.js' },
   // The provider's own mark beside its name in Machines: Coder's mark from Simple Icons 13.21.0 (CC0-1.0), monochrome so the host draws it in ink.
   brand: { iconResourceId: 'brand-icon', monochrome: true },

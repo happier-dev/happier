@@ -13,7 +13,7 @@ export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
   id: CLIPROXYAPI_PLUGIN_ID,
   version: '0.0.0',
   displayName: 'CLIProxyAPI',
-  description: 'Use models served by an external or locally detected CLIProxyAPI gateway.',
+  description: { key: 'plugin.cliproxyapi.description', fallback: 'Use models served by an external or locally detected CLIProxyAPI gateway.' },
   brand: { iconResourceId: 'brand-icon', monochrome: true },
   resources: {
     'brand-icon': { kind: 'asset', path: 'assets/brand.png', contentType: 'image/png' },

@@ -358,5 +358,11 @@
   "plugins.social.settings.posts.row": "Queue, published posts and replies",
   "plugins.social.settings.posts.row.detail": "In Growth, beside your sites",
   "plugins.social.settings.posts.needsYou": "{count} need you",
-  "plugins.social.loadingAccounts": "Reading connected accounts"
+  "plugins.social.loadingAccounts": "Reading connected accounts",
+  "plugin.social.description": "Publish and schedule social posts. Read and answer replies where the connected account supports it.",
+  "plugin.social.workflows.publishScheduled.title": "Publish scheduled social post",
+  "plugin.social.workflows.socialTimedAutoPlug.title": "Schedule a timed follow-up reply",
+  "plugin.social.workflows.socialEvergreen.title": "Review and republish an evergreen draft",
+  "plugin.social.workflows.socialWeeklyLearning.title": "Write weekly Social takeaways",
+  "plugin.social.skills.socialPosting": "Draft, publish, and schedule posts or replies for a connected social account. Use for launch announcements, release updates, and social inbox work."
 }

@@ -59,5 +59,6 @@
   "plugins.inspector.surface.showActionsContext": "Kontextaktionen des Inspektors öffnen",
   "plugins.inspector.surface.selfCheck": "Selbsttest des Inspektors ausführen",
   "plugins.inspector.surface.executeSelfCheck": "Selbsttest des Inspektors ausführen",
-  "plugins.inspector.surface.selfCheckDescription": "Aktionsbrücke des Inspektors überprüfen."
+  "plugins.inspector.surface.selfCheckDescription": "Aktionsbrücke des Inspektors überprüfen.",
+  "plugin.inspector.description": "Zeigt den Zustand installierter Plugins und Diagnosen beim Neuladen."
 }

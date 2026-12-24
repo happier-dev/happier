@@ -4,7 +4,7 @@ import { accountParsers, catalogParsers, usageParsers } from './accountProviderP
 
 export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
   id: VERCEL_GATEWAY_PROVIDER_IDENTITY.pluginId, version: '0.0.0', displayName: 'Vercel AI Gateway',
-  description: 'Use Vercel AI Gateway models through one provider connection.',
+  description: { key: 'bundledPlugins.vercelAiGateway.description', fallback: 'Use Vercel AI Gateway models through one provider connection.' },
   brand: { iconResourceId: 'brand-icon', monochrome: true },
   resources: { 'brand-icon': { kind: 'asset', path: 'assets/brand.png', contentType: 'image/png' } },
   entrypoints: { daemon: './.happier-plugin-build/daemon.js' },

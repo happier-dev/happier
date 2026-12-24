@@ -11,5 +11,7 @@
   "plugins.machine.superserve.actions.prepare-inspect": "Inspecter un instantané préconfiguré Superserve",
   "plugins.machine.superserve.actions.prepare-destroy": "Supprimer un instantané préconfiguré Superserve",
   "plugins.machine.superserve.actions.exec": "Exécuter une commande dans l’instance invitée Superserve",
-  "plugins.machine.superserve.actions.put-file": "Écrire un fichier dans l’instance invitée Superserve"
+  "plugins.machine.superserve.actions.put-file": "Écrire un fichier dans l’instance invitée Superserve",
+  "plugin.machineSuperserve.name": "Machines Superserve",
+  "plugin.machineSuperserve.description": "Créer et gérer des bacs à sable Superserve comme des machines Happier ordinaires."
 }

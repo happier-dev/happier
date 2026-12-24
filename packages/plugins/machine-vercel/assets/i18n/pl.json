@@ -30,5 +30,6 @@
   "machineVercel.projectRequired": "Wybierz projekt Vercel dla piaskownic",
   "plugins.machine.vercel.actions.prepare-build": "Utwórz migawkę Vercel",
   "plugins.machine.vercel.actions.prepare-inspect": "Sprawdź przygotowaną migawkę Vercel",
-  "plugins.machine.vercel.actions.prepare-destroy": "Usuń przygotowaną migawkę Vercel"
+  "plugins.machine.vercel.actions.prepare-destroy": "Usuń przygotowaną migawkę Vercel",
+  "plugin.machineVercel.name": "Maszyny Vercel"
 }

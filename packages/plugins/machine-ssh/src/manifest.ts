@@ -21,7 +21,7 @@ const transport = { ...defaults, hostAccess: [processAccess], dangerLevel: 'writ
 
 export const binding = {
     title: 'SSH', icon: 'terminal', resourceKind: 'ssh-remote-host', schemaVersion: 1, enrollmentRole: 'server',
-    kindTitle: 'Remote Host', description: 'Folders on an existing SSH host',
+    kindTitle: 'Remote Host', description: { key: 'plugin.machineSsh.description', fallback: 'Folders on an existing SSH host' },
     launchSchema: identity.jsonSchema, resourceSchema: identity.jsonSchema, resourceIdPath: 'remoteHostId',
     platforms: ['darwin', 'linux', 'win32'], browserReachable: false,
     prerequisites: [{ kind: 'systemTool', id: SSH_CLIENT_TOOL_ID }, { kind: 'systemTool', id: 'scp' }],
@@ -47,7 +47,7 @@ export const PLUGIN: DefinedPlugin<
     Readonly<Record<string, ActionContract>>,
     Readonly<Record<string, readonly unknown[]>>
 > = definePlugin({
-    id: REMOTE_HOST_SSH_PROVISIONER.pluginId, version: '0.0.0', displayName: 'SSH workspaces', description: binding.description,
+    id: REMOTE_HOST_SSH_PROVISIONER.pluginId, version: '0.0.0', displayName: { key: 'plugin.machineSsh.name', fallback: 'SSH workspaces' }, description: binding.description,
     entrypoints: { daemon: './.happier-plugin-build/daemon.js' },
     resources: Object.fromEntries(locales.map(locale => [`i18n-${locale.toLowerCase()}`,
         { kind: 'asset' as const, path: `src/i18n/${locale}.json`, contentType: 'application/json' }])),

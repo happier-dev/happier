@@ -74,8 +74,8 @@ const transcriptAnnotation = defineComposerAttachment({
 export const APP_CONTEXT_PLUGIN = definePlugin({
   id: CURRENT_UI_CONTEXT_ATTACHMENT_IDENTITY_V1.pluginId,
   version: '0.0.0',
-  displayName: 'App context',
-  description: 'Attach captured app context and transcript annotations to an Agent message.',
+  displayName: { key: 'plugin.appContext.name', fallback: 'App context' },
+  description: { key: 'plugin.appContext.description', fallback: 'Attach captured app context and transcript annotations to an Agent message.' },
   entrypoints: { daemon: './.happier-plugin-build/daemon.js' },
   hostAccess: { required: [], optional: [] },
   resources: Object.fromEntries(annotationLocales.map(locale => [`i18n-${locale.toLowerCase()}`, {

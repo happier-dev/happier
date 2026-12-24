@@ -413,5 +413,7 @@
   "plugins.gitlab.actions.listPipelines": "Прочитать страницу конвейеров GitLab",
   "plugins.gitlab.actions.listChangedFiles": "Прочитать страницу изменённых файлов GitLab",
   "plugins.gitlab.actions.readRawDiff": "Прочитать необработанный diff GitLab",
-  "plugins.gitlab.actions.prepareReviewWorkspace": "Подготовить рабочее пространство для проверки запроса на слияние GitLab"
+  "plugins.gitlab.actions.prepareReviewWorkspace": "Подготовить рабочее пространство для проверки запроса на слияние GitLab",
+  "plugin.scmGitlab.description": "Находит удалённые репозитории GitLab и работает с ними.",
+  "plugin.scmGitlab.hosting": "Репозитории GitLab.com и собственных серверов GitLab."
 }

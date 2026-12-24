@@ -11,5 +11,7 @@
   "plugins.machine.superserve.actions.prepare-inspect": "Ispeziona uno snapshot preconfigurato Superserve",
   "plugins.machine.superserve.actions.prepare-destroy": "Elimina uno snapshot preconfigurato Superserve",
   "plugins.machine.superserve.actions.exec": "Esegui un comando nell’istanza guest Superserve",
-  "plugins.machine.superserve.actions.put-file": "Scrivi un file nell’istanza guest Superserve"
+  "plugins.machine.superserve.actions.put-file": "Scrivi un file nell’istanza guest Superserve",
+  "plugin.machineSuperserve.name": "Macchine Superserve",
+  "plugin.machineSuperserve.description": "Crea e gestisci sandbox Superserve come normali macchine Happier."
 }

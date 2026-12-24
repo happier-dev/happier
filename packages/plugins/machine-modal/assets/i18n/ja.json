@@ -21,5 +21,7 @@
   "plugins.machine.modal.actions.prepare-inspect": "Modal の準備済みイメージを確認",
   "plugins.machine.modal.actions.prepare-destroy": "Modal の準備済みイメージを削除",
   "plugins.machine.modal.actions.exec": "Modal の非公開の初期化 I/O を実行",
-  "plugins.machine.modal.actions.put-file": "Modal の非公開の初期化ファイルを書き込む"
+  "plugins.machine.modal.actions.put-file": "Modal の非公開の初期化ファイルを書き込む",
+  "plugin.machineModal.name": "Modal マシン",
+  "plugin.machineModal.description": "期限付きの Modal サンドボックスを非公開で設定します。"
 }

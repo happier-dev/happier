@@ -42,5 +42,7 @@
   "plugins.machine.cua.actions.local-power": "Gérer l’alimentation d’une machine Cua locale",
   "plugins.machine.cua.actions.local-destroy": "Supprimer la machine Cua locale créée",
   "plugins.machine.cua.actions.local-exec": "Exécuter les E/S d’initialisation privées de Cua",
-  "plugins.machine.cua.actions.local-put-file": "Écrire un fichier d’initialisation privé de Cua"
+  "plugins.machine.cua.actions.local-put-file": "Écrire un fichier d’initialisation privé de Cua",
+  "plugin.machineCua.name": "Machines Cua",
+  "plugin.machineCua.description": "Des machines Cua locales ou dans votre propre cloud, configurées en privé."
 }

@@ -17,5 +17,7 @@
   "plugins.machine.digitalocean.actions.bootstrap": "Ustal parametry zabezpieczonej inicjalizacji DigitalOcean",
   "plugins.machine.digitalocean.actions.inspect": "Sprawdź wskazany zasób DigitalOcean",
   "plugins.machine.digitalocean.actions.power": "Zmień stan zasilania zasobu DigitalOcean",
-  "plugins.machine.digitalocean.actions.destroy": "Usuń wskazany zasób DigitalOcean"
+  "plugins.machine.digitalocean.actions.destroy": "Usuń wskazany zasób DigitalOcean",
+  "plugin.machineDigitalocean.name": "Maszyny DigitalOcean",
+  "plugin.machineDigitalocean.description": "Zarządzaj sprawdzonymi zasobami DigitalOcean przy użyciu swoich danych logowania do chmury."
 }

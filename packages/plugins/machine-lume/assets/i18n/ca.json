@@ -43,5 +43,7 @@
   "plugins.machine.lume.actions.bootstrap": "Resol l'arrencada protegida per SSH de Lume",
   "plugins.machine.lume.actions.inspect": "Inspecciona la instància convidada concreta de Lume",
   "plugins.machine.lume.actions.power": "Canvia l'estat d'engegada de la instància convidada de Lume",
-  "plugins.machine.lume.actions.destroy": "Suprimeix la instància convidada concreta de Lume"
+  "plugins.machine.lume.actions.destroy": "Suprimeix la instància convidada concreta de Lume",
+  "plugin.machineLume.name": "Màquines Lume",
+  "plugin.machineLume.description": "Màquines virtuals Lume gestionades al Mac amb Apple silicon seleccionat."
 }

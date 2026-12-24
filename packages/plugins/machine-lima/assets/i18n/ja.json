@@ -24,5 +24,7 @@
   "plugins.machine.lima.actions.destroy": "指定の Lima ゲスト環境を削除",
   "plugins.machine.lima.actions.exec": "Lima の非公開の初期化 I/O を実行",
   "plugins.machine.lima.actions.stream": "Lima のゲスト環境への非公開チャンネルを開く",
-  "plugins.machine.lima.actions.put-file": "Lima の非公開の初期化ファイルを書き込む"
+  "plugins.machine.lima.actions.put-file": "Lima の非公開の初期化ファイルを書き込む",
+  "plugin.machineLima.name": "Lima マシン",
+  "plugin.machineLima.description": "管理されたローカルの Lima VM を非公開で設定します。"
 }

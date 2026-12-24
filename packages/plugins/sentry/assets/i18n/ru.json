@@ -304,5 +304,6 @@
   "plugins.sentry.ui.tagDistributionTotal": "{count} событий",
   "plugins.sentry.ui.frameContextLabel": "Контекст кода для {file}",
   "plugins.sentry.ui.showFrameContext": "Показать код",
-  "plugins.sentry.ui.hideFrameContext": "Скрыть код"
+  "plugins.sentry.ui.hideFrameContext": "Скрыть код",
+  "plugin.sentry.description": "Приносит ошибки Sentry в «PR и задачи» с отдельной страницей подробностей."
 }

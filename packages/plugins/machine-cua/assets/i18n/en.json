@@ -42,5 +42,7 @@
   "plugins.machine.cua.actions.local-power": "Change Cua local machine power",
   "plugins.machine.cua.actions.local-destroy": "Delete exact created Cua local machine",
   "plugins.machine.cua.actions.local-exec": "Execute private Cua bootstrap IO",
-  "plugins.machine.cua.actions.local-put-file": "Write private Cua bootstrap file"
+  "plugins.machine.cua.actions.local-put-file": "Write private Cua bootstrap file",
+  "plugin.machineCua.name": "Cua Machines",
+  "plugin.machineCua.description": "Exact Cua local and BYOC resources with private native bootstrap IO."
 }

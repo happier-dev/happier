@@ -1,3 +1,4 @@
+import { resolveInstalledPluginText } from '@/sync/domains/plugins/ui/installedPluginText';
 import { findActionSpec, isWorkflowStepActionSpecV1, listActionSpecs, type ActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import type { ActionDiscoveryDefinitionSummaryV1 } from '@happier-dev/protocol/actions/actionDefinitionV1';
 import { WORKFLOW_STEP_PROMOTED_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIds';
@@ -140,7 +141,7 @@ export function listWorkflowStepActionSpecs(projection?: PluginProjectionV2 | nu
             ...(declaration?.approvalScope === undefined ? {} : { approvalScope: declaration.approvalScope }),
             ...(subjectKind === undefined ? {} : { subjectKind }),
             ...(operand === undefined ? {} : { operand }),
-            plugin: { id: action.pluginId, title: projection?.installedPackagesById?.[action.pluginId]?.displayName ?? t('workflows.plugins.fromPlugins'),
+            plugin: { id: action.pluginId, title: resolveInstalledPluginText(action.pluginId, 'displayName', projection?.installedPackagesById?.[action.pluginId]?.displayName) ?? t('workflows.plugins.fromPlugins'),
                 ...(action.icon === undefined ? {} : { icon: action.icon }) },
             ...(resolved.description === null ? {} : { description: resolved.description }),
             ...(resolved.inputHints === null ? {} : { inputHints: resolved.inputHints }) });

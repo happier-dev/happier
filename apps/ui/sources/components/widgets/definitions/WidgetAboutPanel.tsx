@@ -1,3 +1,4 @@
+import { resolveInstalledPluginText } from '@/sync/domains/plugins/ui/installedPluginText';
 import * as React from 'react';
 import { View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
@@ -71,7 +72,7 @@ export function readWidgetAboutSources(input: Readonly<{
         return {
             key: `${resource.pluginId}/${resource.localId}`,
             identity: `${resource.pluginId}/${resource.localId}`,
-            plugin: projection?.installedPackagesById[resource.pluginId]?.displayName ?? installed?.pluginName ?? resource.pluginId,
+            plugin: resolveInstalledPluginText(resource.pluginId, 'displayName', projection?.installedPackagesById[resource.pluginId]?.displayName) ?? installed?.pluginName ?? resource.pluginId,
             machine: getMachineDisplayName(machine),
             usesViewerConnection: (declaration?.connectedAccountPurposes?.length ?? 0) > 0,
             // The declaration carries no title, so the id is said as words ("count" -> "Count").

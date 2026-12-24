@@ -164,5 +164,6 @@
   "plugins.jira.actions.issues.create": "Criar item de trabalho no Jira",
   "plugins.jira.actions.issues.edit": "Editar item de trabalho no Jira",
   "plugins.jira.actions.issues.transition": "Mudar status de item de trabalho no Jira",
-  "plugins.jira.actions.issues.comment": "Comentar em item de trabalho no Jira"
+  "plugins.jira.actions.issues.comment": "Comentar em item de trabalho no Jira",
+  "plugin.jira.description": "Issues do Jira Cloud, os seus fluxos e o trabalho associado em «PRs, issues e tarefas»."
 }

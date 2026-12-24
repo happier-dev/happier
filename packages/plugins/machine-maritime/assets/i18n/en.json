@@ -20,5 +20,7 @@
   "plugins.machine.maritime.actions.power": "Sleep or wake Maritime machine",
   "plugins.machine.maritime.actions.destroy": "Delete Maritime machine",
   "plugins.machine.maritime.actions.exec": "Execute Maritime guest command",
-  "plugins.machine.maritime.actions.put-file": "Write Maritime guest file"
+  "plugins.machine.maritime.actions.put-file": "Write Maritime guest file",
+  "plugin.machineMaritime.name": "Maritime Machines",
+  "plugin.machineMaritime.description": "Persistent Linux machines"
 }

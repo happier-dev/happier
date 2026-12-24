@@ -59,5 +59,9 @@
   "plugins.design.actions.work.insert-image": "Wstaw obraz z systemu projektowego",
   "plugins.design.actions.work.refresh-block": "Odśwież blok projektu wielokrotnego użytku",
   "plugins.design.actions.panel.start": "Uruchom panel projektowy",
-  "plugins.design.actions.guide": "Przeczytaj przewodnik po projektowaniu"
+  "plugins.design.actions.guide": "Przeczytaj przewodnik po projektowaniu",
+  "plugin.design.name": "Projektowanie",
+  "plugin.design.description": "Tworzy projekty i generuje React z Twoich warstw.",
+  "plugin.design.workflows.panel.title": "Panel projektowy",
+  "plugin.design.workflows.panelImprove.title": "Ulepszaj dalej"
 }

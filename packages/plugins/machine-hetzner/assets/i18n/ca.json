@@ -20,5 +20,7 @@
   "plugins.machine.hetzner.actions.bootstrap": "Resol l'arrencada protegida de Hetzner",
   "plugins.machine.hetzner.actions.inspect": "Inspecciona el recurs concret de Hetzner",
   "plugins.machine.hetzner.actions.power": "Canvia l'estat d'engegada a Hetzner",
-  "plugins.machine.hetzner.actions.destroy": "Suprimeix el recurs concret de Hetzner"
+  "plugins.machine.hetzner.actions.destroy": "Suprimeix el recurs concret de Hetzner",
+  "plugin.machineHetzner.name": "Màquines Hetzner",
+  "plugin.machineHetzner.description": "Gestiona recursos revisats de Hetzner amb les teves credencials del núvol."
 }

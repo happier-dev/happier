@@ -15,7 +15,7 @@ const resource = (actionId: string) => ({ source: 'dynamic' as const, kind: 'con
 export const plugin = definePlugin({
   id: 'happier.deploy.supabase',
   version: '0.0.0',
-  displayName: 'Supabase deployments',
+  displayName: { key: 'bundledPlugins.deploymentSupabase.name', fallback: 'Supabase deployments' },
   entrypoints: { daemon: './.happier-plugin-build/daemon.js' },
   activation: { events: [] },
   hostAccess: { required: [{ id: 'supabase-api', capability: 'network', reason: 'Read the selected Supabase resources and manage approved projects and preview branches.',

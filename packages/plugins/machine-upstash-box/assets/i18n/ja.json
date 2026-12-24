@@ -12,5 +12,7 @@
   "plugins.machine.upstash-box.actions.prepare-inspect": "Upstash Box の準備済みスナップショットを確認",
   "plugins.machine.upstash-box.actions.prepare-destroy": "Upstash Box の準備済みスナップショットを削除",
   "plugins.machine.upstash-box.actions.exec": "Upstash Box のゲスト環境で実行",
-  "plugins.machine.upstash-box.actions.put-file": "Upstash Box のゲスト環境にファイルを書き込む"
+  "plugins.machine.upstash-box.actions.put-file": "Upstash Box のゲスト環境にファイルを書き込む",
+  "plugin.machineUpstashBox.name": "Upstash Box マシン",
+  "plugin.machineUpstashBox.description": "Upstash Box のサンドボックスを通常の Happier マシンとして作成・管理します。"
 }

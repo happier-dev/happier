@@ -9,7 +9,7 @@ const XAI_API_KEY_CREDENTIAL_SLOT_ID = VoiceCredentialSlotIdSchema.parse('api_ke
 export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
   id: 'happier.voice.xai',
   version: '0.0.0',
-  displayName: 'xAI Grok Voice',
+  displayName: { key: 'plugin.xai.name', fallback: 'xAI Grok Voice' },
   brand: { iconResourceId: 'brand-icon', monochrome: true },
   resources: {
     'brand-icon': { kind: 'asset', path: 'assets/brand.png', contentType: 'image/png' },

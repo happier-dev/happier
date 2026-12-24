@@ -52,8 +52,8 @@ export const PLUGIN = definePlugin({
     { locale: 'zh-Hans', resourceId: 'i18n-zh-hans' },
     { locale: 'zh-Hant', resourceId: 'i18n-zh-hant' },
   ] },
-  id: CONTRIBUTION.pluginId, version: '0.0.0', displayName: 'Railway Machines' satisfies PluginLocalizedStringV2,
-  description: 'Create and manage Railway sandboxes as ordinary Happier Machines.',
+  id: CONTRIBUTION.pluginId, version: '0.0.0', displayName: { key: 'plugin.machineRailway.name', fallback: 'Railway Machines' } satisfies PluginLocalizedStringV2,
+  description: { key: 'plugin.machineRailway.description', fallback: 'Create and manage Railway sandboxes as ordinary Happier Machines.' },
   entrypoints: { daemon: './.happier-plugin-build/daemon.js' },
   // The provider's own mark beside its name in Machines: Railway's mark from Simple Icons 13.21.0 (CC0-1.0), monochrome so the host draws it in ink.
   brand: { iconResourceId: 'brand-icon', monochrome: true },

@@ -358,8 +358,8 @@ function createGithubPlugin(): GithubPlugin {
   const plugin = definePlugin({
   id: GITHUB_PLUGIN_ID,
   version: '0.0.0',
-  displayName: 'GitHub SCM hosting provider',
-  description: 'Detects GitHub remotes and provides GitHub repository operations.',
+  displayName: { key: 'plugin.scmGithub.name', fallback: 'GitHub SCM hosting provider' },
+  description: { key: 'plugin.scmGithub.description', fallback: 'Detects GitHub remotes and provides GitHub repository operations.' },
   brand: { iconResourceId: GITHUB_BRAND_RESOURCE_ID, monochrome: true },
   entrypoints: { daemon: './.happier-plugin-build/daemon.js' },
   activation: { events: [], configuration: { automationEventSources: true } },
@@ -994,7 +994,7 @@ function createGithubPlugin(): GithubPlugin {
     [GITHUB_SCM_HOSTING_PROVIDER_LOCAL_ID]: {
       declaration: {
         title: 'GitHub',
-        description: 'GitHub Cloud and configured GitHub Enterprise repositories.',
+        description: { key: 'plugin.scmGithub.hosting', fallback: 'GitHub Cloud and configured GitHub Enterprise repositories.' },
         kind: 'github',
         capabilities: ['detect', 'clone', 'fetch', 'push', 'pullRequest'],
         authService: GITHUB_CONNECTED_ACCOUNT_ID,

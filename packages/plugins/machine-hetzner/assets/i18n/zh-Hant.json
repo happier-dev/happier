@@ -20,5 +20,7 @@
   "plugins.machine.hetzner.actions.bootstrap": "判定 Hetzner 的受保護初始化方式",
   "plugins.machine.hetzner.actions.inspect": "檢查指定的 Hetzner 資源",
   "plugins.machine.hetzner.actions.power": "變更 Hetzner 電源狀態",
-  "plugins.machine.hetzner.actions.destroy": "刪除指定的 Hetzner 資源"
+  "plugins.machine.hetzner.actions.destroy": "刪除指定的 Hetzner 資源",
+  "plugin.machineHetzner.name": "Hetzner 機器",
+  "plugin.machineHetzner.description": "使用你的雲端憑證管理已核對的 Hetzner 資源。"
 }

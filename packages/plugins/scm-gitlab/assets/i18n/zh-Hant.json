@@ -413,5 +413,7 @@
   "plugins.gitlab.actions.listPipelines": "讀取一頁 GitLab 管線",
   "plugins.gitlab.actions.listChangedFiles": "讀取一頁 GitLab 已變更檔案",
   "plugins.gitlab.actions.readRawDiff": "讀取 GitLab 原始差異",
-  "plugins.gitlab.actions.prepareReviewWorkspace": "準備 GitLab 合併請求的審查工作區"
+  "plugins.gitlab.actions.prepareReviewWorkspace": "準備 GitLab 合併請求的審查工作區",
+  "plugin.scmGitlab.description": "偵測 GitLab 遠端並提供 GitLab 儲存庫操作。",
+  "plugin.scmGitlab.hosting": "GitLab.com 和自行管理的 GitLab 儲存庫。"
 }

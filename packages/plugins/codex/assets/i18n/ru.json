@@ -1,5 +1,6 @@
 {
   "agentInput.connectedServiceLabel.codex": "OpenAI Codex",
   "settingsVoice.mode.codexRealtime": "Codex Live",
-  "settingsVoice.mode.codexRealtimeSubtitle": "Говорите напрямую с активной сессией агента Codex."
+  "settingsVoice.mode.codexRealtimeSubtitle": "Говорите напрямую с активной сессией агента Codex.",
+  "plugin.codex.description": "Агент для программирования OpenAI Codex."
 }

@@ -33,17 +33,18 @@ export const learningInput = defineProtocolObject({
     feedbackHours: defineProtocolNumber({ integer: true, minimum: 48, maximum: 72 }).optional(),
 }, closed);
 
-function actionWorkflow(title: string, action: Parameters<typeof socialActionId>[0],
-    inputs: PluginWorkflowContributionV1['definition']['inputs'], output = false): Omit<PluginWorkflowContributionV1, 'id'> {
-    return { title, definition: { version: 1, defaults: {}, inputs, blocks: [{
-        kind: 'action', id: 'run', name: title, actionId: socialActionId(action),
+function actionWorkflow(name: string, action: Parameters<typeof socialActionId>[0],
+    inputs: PluginWorkflowContributionV1['definition']['inputs'], output = false, titleKey?: string): Omit<PluginWorkflowContributionV1, 'id'> {
+    return { title: titleKey ? { key: titleKey, fallback: name } : name, definition: { version: 1, defaults: {}, inputs, blocks: [{
+        kind: 'action', id: 'run', name, actionId: socialActionId(action),
         input: Object.fromEntries(inputs.map(({ name }) => [name, input(name)])),
     }], ...(output ? { finalOutput: { kind: 'result' as const, producer: { blockId: 'run', scope: { kind: 'current' as const } }, path: [] } } : {}) } };
 }
 const required = (name: string, valueType: 'string' | 'json') => ({ name, valueType, required: true });
 
+const plugReplyTitle = 'Reply to the published post';
 function plugReply(accountInput: 'account' | 'contributedAccount') {
-    return actionWorkflow('Reply to the published post', SOCIAL_ACTIONS.reply, [
+    return actionWorkflow(plugReplyTitle, SOCIAL_ACTIONS.reply, [
         required(accountInput, 'json'), required('postId', 'string'), required('part', 'json'),
     ]);
 }
@@ -58,9 +59,9 @@ export const creatorWorkflows: Record<
 > = {
     'social-timed-auto-plug': actionWorkflow('Schedule a timed follow-up reply', SOCIAL_ACTIONS.autoPlug, [
         required('scheduledPostId', 'string'), required('part', 'json'), required('project', 'json'),
-    ]),
+    ], false, 'plugin.social.workflows.socialTimedAutoPlug.title'),
     'social-evergreen': {
-        title: evergreenTitle,
+        title: { key: 'plugin.social.workflows.socialEvergreen.title', fallback: evergreenTitle },
         definition: {
             version: 1,
             defaults: {},
@@ -76,7 +77,7 @@ export const creatorWorkflows: Record<
             }],
         },
     },
-    [SOCIAL_WEEKLY_LEARNING]: actionWorkflow('Write weekly Social takeaways', SOCIAL_ACTIONS.weeklyLearning, [], true),
+    [SOCIAL_WEEKLY_LEARNING]: actionWorkflow('Write weekly Social takeaways', SOCIAL_ACTIONS.weeklyLearning, [], true, 'plugin.social.workflows.socialWeeklyLearning.title'),
 };
 
 export async function scheduleAutoPlug(request: ReturnType<typeof autoPlugInput.parse>, context: PluginInvocationContext) {
@@ -93,7 +94,7 @@ export async function scheduleAutoPlug(request: ReturnType<typeof autoPlugInput.
     const workflow = plugReply(accountInput);
     const added = await services.actions.execute('workflow.trigger.add', {
         target: { kind: 'inline', definition: workflow.definition },
-        display: { name: workflow.title, description: 'Send a follow-up reply through the usual Social approval policy.' },
+        display: { name: plugReplyTitle, description: 'Send a follow-up reply through the usual Social approval policy.' },
         project: request.project, inputs: { [accountInput]: value.account, postId: post.id, part: request.part },
         trigger: { kind: 'schedule', enabled: true, schedule: { kind: 'once', scheduledAt } },
     }, { signal });

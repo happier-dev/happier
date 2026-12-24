@@ -43,5 +43,7 @@
   "plugins.machine.lume.actions.bootstrap": "Geschützten Lume-SSH-Bootstrap ermitteln",
   "plugins.machine.lume.actions.inspect": "Bestimmten Lume-Gast prüfen",
   "plugins.machine.lume.actions.power": "Betriebszustand des Lume-Gasts ändern",
-  "plugins.machine.lume.actions.destroy": "Bestimmten Lume-Gast löschen"
+  "plugins.machine.lume.actions.destroy": "Bestimmten Lume-Gast löschen",
+  "plugin.machineLume.name": "Lume-Rechner",
+  "plugin.machineLume.description": "Verwaltete Lume-VMs auf dem ausgewählten Mac mit Apple-Chip."
 }

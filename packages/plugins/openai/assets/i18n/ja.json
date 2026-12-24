@@ -1,3 +1,4 @@
 {
-  "settingsVoice.realtimeProviders.openai.description": "OpenAIアカウントまたはAPIキーを使用"
+  "settingsVoice.realtimeProviders.openai.description": "OpenAIアカウントまたはAPIキーを使用",
+  "plugin.openai.name": "OpenAI Realtime 音声"
 }

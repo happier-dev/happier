@@ -11,5 +11,7 @@
   "plugins.machine.e2b.actions.prepare-inspect": "Vorbereitete E2B-Vorlage prüfen",
   "plugins.machine.e2b.actions.prepare-destroy": "Vorbereitete E2B-Vorlage löschen",
   "plugins.machine.e2b.actions.exec": "Befehl im E2B-Gast ausführen",
-  "plugins.machine.e2b.actions.put-file": "Datei im E2B-Gast schreiben"
+  "plugins.machine.e2b.actions.put-file": "Datei im E2B-Gast schreiben",
+  "plugin.machineE2b.name": "E2B-Rechner",
+  "plugin.machineE2b.description": "Linux-Sandboxes"
 }

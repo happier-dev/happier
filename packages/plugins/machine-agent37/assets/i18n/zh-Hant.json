@@ -11,5 +11,7 @@
   "plugins.machine.agent37.actions.prepare-inspect": "檢查 Agent37 預備範本",
   "plugins.machine.agent37.actions.prepare-destroy": "刪除 Agent37 預備範本",
   "plugins.machine.agent37.actions.exec": "在 Agent37 客體系統中執行指令",
-  "plugins.machine.agent37.actions.put-file": "寫入 Agent37 客體系統檔案"
+  "plugins.machine.agent37.actions.put-file": "寫入 Agent37 客體系統檔案",
+  "plugin.machineAgent37.name": "Agent37 機器",
+  "plugin.machineAgent37.description": "持久的 Linux 機器"
 }

@@ -42,5 +42,7 @@
   "plugins.machine.cua.actions.local-power": "Cambiar el estado de encendido de la máquina local de Cua",
   "plugins.machine.cua.actions.local-destroy": "Eliminar la máquina local específica creada en Cua",
   "plugins.machine.cua.actions.local-exec": "Ejecutar E/S privada de arranque de Cua",
-  "plugins.machine.cua.actions.local-put-file": "Escribir el archivo privado de arranque de Cua"
+  "plugins.machine.cua.actions.local-put-file": "Escribir el archivo privado de arranque de Cua",
+  "plugin.machineCua.name": "Máquinas de Cua",
+  "plugin.machineCua.description": "Máquinas de Cua locales o en tu propia nube, configuradas en privado."
 }

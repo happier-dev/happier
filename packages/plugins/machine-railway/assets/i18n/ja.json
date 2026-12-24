@@ -12,5 +12,7 @@
   "plugins.machine.railway.actions.prepare-inspect": "Railway の準備済みチェックポイントを確認",
   "plugins.machine.railway.actions.prepare-destroy": "Railway の準備済みチェックポイントを削除",
   "plugins.machine.railway.actions.exec": "Railway のゲスト環境で実行",
-  "plugins.machine.railway.actions.put-file": "Railway のゲスト環境にファイルを書き込む"
+  "plugins.machine.railway.actions.put-file": "Railway のゲスト環境にファイルを書き込む",
+  "plugin.machineRailway.name": "Railway マシン",
+  "plugin.machineRailway.description": "Railway のサンドボックスを通常の Happier マシンとして作成・管理します。"
 }

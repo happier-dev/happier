@@ -164,5 +164,6 @@
   "plugins.jira.actions.issues.create": "Создать задачу в Jira",
   "plugins.jira.actions.issues.edit": "Изменить задачу в Jira",
   "plugins.jira.actions.issues.transition": "Изменить статус задачи в Jira",
-  "plugins.jira.actions.issues.comment": "Оставить комментарий к задаче в Jira"
+  "plugins.jira.actions.issues.comment": "Оставить комментарий к задаче в Jira",
+  "plugin.jira.description": "Задачи Jira Cloud, их процессы и связанная работа в «PR и задачах»."
 }

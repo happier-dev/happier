@@ -20,5 +20,7 @@
   "plugins.machine.hetzner.actions.bootstrap": "Resolve protected Hetzner bootstrap",
   "plugins.machine.hetzner.actions.inspect": "Inspect exact Hetzner resource",
   "plugins.machine.hetzner.actions.power": "Change Hetzner power",
-  "plugins.machine.hetzner.actions.destroy": "Delete exact Hetzner resource"
+  "plugins.machine.hetzner.actions.destroy": "Delete exact Hetzner resource",
+  "plugin.machineHetzner.name": "Hetzner Machines",
+  "plugin.machineHetzner.description": "Manage exact reviewed Hetzner resources through captured cloud credentials."
 }

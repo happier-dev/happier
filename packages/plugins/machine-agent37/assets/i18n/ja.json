@@ -11,5 +11,7 @@
   "plugins.machine.agent37.actions.prepare-inspect": "Agent37 の準備済みテンプレートを確認",
   "plugins.machine.agent37.actions.prepare-destroy": "Agent37 の準備済みテンプレートを削除",
   "plugins.machine.agent37.actions.exec": "Agent37 のゲスト環境でコマンドを実行",
-  "plugins.machine.agent37.actions.put-file": "Agent37 のゲスト環境にファイルを書き込む"
+  "plugins.machine.agent37.actions.put-file": "Agent37 のゲスト環境にファイルを書き込む",
+  "plugin.machineAgent37.name": "Agent37 マシン",
+  "plugin.machineAgent37.description": "永続的な Linux マシン"
 }

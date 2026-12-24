@@ -14,7 +14,7 @@ const forEngines = <T>(build: (engine: Engine) => readonly (readonly [string, T]
   Object.fromEntries(engineIds.flatMap(build));
 
 export const plugin = definePlugin({
-  id: pluginId, version: '0.0.0', displayName: 'Railway databases',
+  id: pluginId, version: '0.0.0', displayName: { key: 'bundledPlugins.deploymentRailway.name', fallback: 'Railway databases' },
   entrypoints: { daemon: './.happier-plugin-build/daemon.js' },
   activation: { events: [] },
   hostAccess: { required: [

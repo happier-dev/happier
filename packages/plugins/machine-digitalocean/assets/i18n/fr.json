@@ -17,5 +17,7 @@
   "plugins.machine.digitalocean.actions.bootstrap": "Déterminer les paramètres d’initialisation protégée de DigitalOcean",
   "plugins.machine.digitalocean.actions.inspect": "Inspecter la ressource DigitalOcean ciblée",
   "plugins.machine.digitalocean.actions.power": "Gérer l’alimentation d’une ressource DigitalOcean",
-  "plugins.machine.digitalocean.actions.destroy": "Supprimer la ressource DigitalOcean ciblée"
+  "plugins.machine.digitalocean.actions.destroy": "Supprimer la ressource DigitalOcean ciblée",
+  "plugin.machineDigitalocean.name": "Machines DigitalOcean",
+  "plugin.machineDigitalocean.description": "Gérer des ressources DigitalOcean vérifiées avec vos identifiants cloud."
 }

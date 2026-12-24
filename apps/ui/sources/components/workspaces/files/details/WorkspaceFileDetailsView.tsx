@@ -1,3 +1,4 @@
+import { resolveInstalledPluginText } from '@/sync/domains/plugins/ui/installedPluginText';
 import { DEFAULT_CODE_EDITOR_CHANGE_DEBOUNCE_MS } from '@/components/ui/code/editor/codeEditorTypes';
 import { FILE_PREVIEW_MAX_BYTES } from '@/components/ui/media/imagePreviewCache';
 import * as React from 'react';
@@ -318,7 +319,8 @@ function createWorkspaceFileViewerChoiceChromeModel(input: Readonly<{
                     input.localizePluginText,
                 );
                 const detail = resolveViewerPluginDetail(label,
-                    input.projection?.installedPackagesById[choice.candidate.identity.pluginId]?.displayName);
+                    resolveInstalledPluginText(choice.candidate.identity.pluginId, 'displayName',
+                        input.projection?.installedPackagesById[choice.candidate.identity.pluginId]?.displayName));
                 return Object.freeze({
                     id: choice.candidate.candidate.entry.id,
                     label,

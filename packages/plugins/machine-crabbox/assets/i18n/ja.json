@@ -25,5 +25,7 @@
   "machineCrabbox.presentation.unavailable": "アカウント利用不可",
   "machineCrabbox.presentation.provider_unavailable": "このコンピューターでは Crabbox を利用できません",
   "machineCrabbox.presentation.coordinatorDescription": "コーディネーター経由のサーバー",
-  "plugins.machine.crabbox.actions.install": "Crabbox をインストール"
+  "plugins.machine.crabbox.actions.install": "Crabbox をインストール",
+  "plugin.machineCrabbox.name": "Crabbox マシン",
+  "plugin.machineCrabbox.description": "Happier が SSH で設定する、貸し出し型の Crabbox マシン。"
 }

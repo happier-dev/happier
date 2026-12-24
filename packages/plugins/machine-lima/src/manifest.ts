@@ -75,8 +75,8 @@ export const LIMA_MACHINE_PROVISIONER = {
 } satisfies MachineProvisionerAuthorDefinitionV1;
 
 export const LIMA_PLUGIN = definePlugin({
-  id: LIMA_PLUGIN_ID, version: '0.0.0', displayName: 'Lima Machines',
-  description: 'Managed local Lima guests using native, private bootstrap IO.',
+  id: LIMA_PLUGIN_ID, version: '0.0.0', displayName: { key: 'plugin.machineLima.name', fallback: 'Lima Machines' },
+  description: { key: 'plugin.machineLima.description', fallback: 'Managed local Lima guests using native, private bootstrap IO.' },
   brand: { iconResourceId: 'brand-icon', monochrome: true },
   resources: {
     'brand-icon': { kind: 'asset', path: 'assets/brand.png', contentType: 'image/png' },

@@ -304,5 +304,6 @@
   "plugins.sentry.ui.tagDistributionTotal": "{count} événement(s)",
   "plugins.sentry.ui.frameContextLabel": "Contexte source pour {file}",
   "plugins.sentry.ui.showFrameContext": "Afficher le code",
-  "plugins.sentry.ui.hideFrameContext": "Masquer le code"
+  "plugins.sentry.ui.hideFrameContext": "Masquer le code",
+  "plugin.sentry.description": "Apporte les erreurs Sentry dans « PR et tickets », avec leur propre page de détail."
 }

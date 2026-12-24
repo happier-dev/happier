@@ -164,5 +164,6 @@
   "plugins.jira.actions.issues.create": "Utwórz zgłoszenie w Jirze",
   "plugins.jira.actions.issues.edit": "Edytuj zgłoszenie w Jirze",
   "plugins.jira.actions.issues.transition": "Zmień status zgłoszenia w Jirze",
-  "plugins.jira.actions.issues.comment": "Skomentuj zgłoszenie w Jirze"
+  "plugins.jira.actions.issues.comment": "Skomentuj zgłoszenie w Jirze",
+  "plugin.jira.description": "Zgłoszenia Jira Cloud, ich przepływy i powiązana praca w „PR-y, zgłoszenia i zadania”."
 }

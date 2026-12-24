@@ -3,5 +3,7 @@
   "plugins.channel.slack.actions.slack.prepare-bot": "Configurar canais do Slack",
   "plugins.channel.slack.actions.slack.inspect-connection": "Testar conexão com o Slack",
   "plugins.channel.slack.actions.slack.choose-channel": "Identificar conversa no Slack",
-  "plugins.channel.slack.actions.slack.resolve-user": "Identificar usuário do Slack"
+  "plugins.channel.slack.actions.slack.resolve-user": "Identificar usuário do Slack",
+  "plugin.channelSlack.name": "Canais do Slack",
+  "plugin.channelSlack.description": "Liga conversas do Slack aos canais do Happier."
 }

@@ -28,8 +28,8 @@ const settleIncidents = (comparison: 'clean' | 'regression', comparisonScope: nu
 /** Save once and arm the Environment's deployment-succeeded trigger. The trigger
  * set retains authored inputs; the once schedule adds no inputs or continuation. */
 export const TELEMETRY_REGRESSION_WORKFLOW_V1: Omit<PluginWorkflowContributionV1, 'id'> = {
-    title: 'Check a deployment for regressions',
-    description: 'After the observation window, compare retained telemetry, report a regression through the alert settings of the Environment and start the configured diagnosis Session when the authored condition matches.',
+    title: { key: 'plugin.telemetry.workflows.regressionCheck.title', fallback: 'Check a deployment for regressions' },
+    description: { key: 'plugin.telemetry.workflows.regressionCheck.description', fallback: 'After the observation window, compare retained telemetry, report a regression through the alert settings of the Environment and start the configured diagnosis Session when the authored condition matches.' },
     definition: {
         version: 1, defaults: {},
         inputs: [{ name: 'configuration', valueType: 'json', required: true,

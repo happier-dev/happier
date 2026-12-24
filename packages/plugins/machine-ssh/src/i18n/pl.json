@@ -1,4 +1,6 @@
 {
   "machineSsh.remoteHost.title": "Zdalny host",
-  "machineSsh.remoteHost.description": "Identyfikator zapisanego połączenia SSH w Ustawienia → Hosty zdalne."
+  "machineSsh.remoteHost.description": "Identyfikator zapisanego połączenia SSH w Ustawienia → Hosty zdalne.",
+  "plugin.machineSsh.name": "Obszary robocze SSH",
+  "plugin.machineSsh.description": "Foldery na istniejącym hoście SSH"
 }

@@ -11,7 +11,7 @@ const packages = packageSelection({
 /** Bot-owned Chrome. Happier Browser retains its own managed Chromium. */
 export const googleChrome: Omit<MachineRecipeV1, 'id'> = {
   revision: '1', title: 'Google Chrome', software: true, icon: 'browser',
-  description: 'The browser, for agents that test sites and take screenshots.',
+  description: { key: 'bundledPlugins.machineRecipes.recipes.googleChrome.description', fallback: 'The browser, for agents that test sites and take screenshots.' },
   inputSchema: { type: 'object', properties: {}, additionalProperties: false },
   ...packages,
   // Google publishes Chrome outside the distribution repositories. Share the

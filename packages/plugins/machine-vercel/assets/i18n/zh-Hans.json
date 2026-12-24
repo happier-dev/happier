@@ -30,5 +30,6 @@
   "machineVercel.projectRequired": "为沙盒选择一个 Vercel 项目",
   "plugins.machine.vercel.actions.prepare-build": "构建 Vercel 预置快照",
   "plugins.machine.vercel.actions.prepare-inspect": "检查 Vercel 预置快照",
-  "plugins.machine.vercel.actions.prepare-destroy": "删除 Vercel 预置快照"
+  "plugins.machine.vercel.actions.prepare-destroy": "删除 Vercel 预置快照",
+  "plugin.machineVercel.name": "Vercel 机器"
 }

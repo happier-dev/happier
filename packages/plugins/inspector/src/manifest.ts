@@ -117,8 +117,8 @@ export const INSPECTOR_UI = {
 export const INSPECTOR_PLUGIN = definePlugin({
   id: INSPECTOR_PLUGIN_ID,
   version: '0.0.0',
-  displayName: 'Plugin Inspector',
-  description: 'First-party Plugin SDK inspector for installed plugin state and reload diagnostics.',
+  displayName: { key: 'plugins.inspector.title', fallback: 'Plugin Inspector' },
+  description: { key: 'plugin.inspector.description', fallback: 'First-party Plugin SDK inspector for installed plugin state and reload diagnostics.' },
   brand: { iconResourceId: INSPECTOR_BRAND_RESOURCE_ID },
   entrypoints: { daemon: './.happier-plugin-build/daemon.js' },
   hostAccess: {

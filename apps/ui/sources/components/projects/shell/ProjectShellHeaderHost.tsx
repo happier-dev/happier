@@ -1,3 +1,4 @@
+import { resolveInstalledPluginText } from '@/sync/domains/plugins/ui/installedPluginText';
 import { selectScmChangedFileCount } from '@/scm/scmStatusFiles';
 import { useMountedScopeActionCommand } from '@/components/approvals/useMountedScopeActionCommand';
 import * as React from 'react';
@@ -433,7 +434,7 @@ function ProjectShellHeaderContent(props: ProjectShellHeaderHostProps) {
       ? catalog.pages.filter(page => page.kind === 'plugin' || props.pages?.includes(page.selection.kind === 'builtin' ? page.selection.page : 'overview'))
       : catalog.pages, [catalog.pages, props.pages]);
     const placementItems = React.useMemo(() => pages.map(page => {
-      const source = page.pluginPage ? catalog.projection?.installedPackagesById[page.pluginPage.pluginId]?.displayName : undefined;
+      const source = page.pluginPage ? resolveInstalledPluginText(page.pluginPage.pluginId, 'displayName', catalog.projection?.installedPackagesById[page.pluginPage.pluginId]?.displayName) : undefined;
       return source ? { ...page, menuTitle: t('navigationPlacement.tabMenuTitle', { title: page.title, source }) } : page;
     }), [pages, catalog.projection?.installedPackagesById]);
     const placements = React.useMemo(() => resolveNavigationPlacements(pages, preferences), [pages, preferences]);

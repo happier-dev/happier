@@ -1,5 +1,6 @@
 import { assertTriageSourceContributionV1 } from '@happier-dev/triage-protocol/testing/v1';
 import { ingestPluginManifestV2 } from '@happier-dev/protocol';
+import { resolvePluginLocalizedStringV2Text } from '@happier-dev/plugin-sdk/manifest';
 import { describe, expect, it } from 'vitest';
 
 import { PLUGIN_MANIFEST } from './manifest.js';
@@ -104,10 +105,9 @@ describe('GitLab plugin manifest', () => {
     expect(PLUGIN_MANIFEST.contributes.scmHostingProviders.map(({ id }) => id)).toEqual(['gitlab']);
     expect(PLUGIN_MANIFEST.contributes.scmHostingProviders[0])
       .toMatchObject({ authService: GITLAB_CONNECTED_ACCOUNT_ID });
-    expect(PLUGIN_MANIFEST.contributes.scmHostingProviders[0]?.description)
-      .toContain('GitLab.com');
-    expect(PLUGIN_MANIFEST.contributes.scmHostingProviders[0]?.description.toLowerCase())
-      .toContain('self-managed');
+    const hostingDescription = resolvePluginLocalizedStringV2Text(PLUGIN_MANIFEST.contributes.scmHostingProviders[0]!.description);
+    expect(hostingDescription).toContain('GitLab.com');
+    expect(hostingDescription.toLowerCase()).toContain('self-managed');
   });
 
   it('authorizes exact account materialization and never a caller-chosen selection', () => {

@@ -11,5 +11,7 @@
   "plugins.machine.agent37.actions.prepare-inspect": "Inspecciona la plantilla preparada d'Agent37",
   "plugins.machine.agent37.actions.prepare-destroy": "Suprimeix la plantilla preparada d'Agent37",
   "plugins.machine.agent37.actions.exec": "Executa una ordre a la instància convidada d'Agent37",
-  "plugins.machine.agent37.actions.put-file": "Escriu un fitxer a la instància convidada d'Agent37"
+  "plugins.machine.agent37.actions.put-file": "Escriu un fitxer a la instància convidada d'Agent37",
+  "plugin.machineAgent37.name": "Màquines Agent37",
+  "plugin.machineAgent37.description": "Màquines Linux persistents"
 }

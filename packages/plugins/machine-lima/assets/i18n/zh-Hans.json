@@ -24,5 +24,7 @@
   "plugins.machine.lima.actions.destroy": "删除指定的 Lima 客户机",
   "plugins.machine.lima.actions.exec": "执行 Lima 的私有初始化 I/O",
   "plugins.machine.lima.actions.stream": "打开 Lima 客户机的私有通道",
-  "plugins.machine.lima.actions.put-file": "写入 Lima 的私有初始化文件"
+  "plugins.machine.lima.actions.put-file": "写入 Lima 的私有初始化文件",
+  "plugin.machineLima.name": "Lima 机器",
+  "plugin.machineLima.description": "受管理的本地 Lima 虚拟机，私密设置。"
 }

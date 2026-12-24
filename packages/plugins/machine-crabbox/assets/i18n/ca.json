@@ -25,5 +25,7 @@
   "machineCrabbox.presentation.unavailable": "Compte no disponible",
   "machineCrabbox.presentation.provider_unavailable": "Crabbox no està disponible en aquest ordinador",
   "machineCrabbox.presentation.coordinatorDescription": "Servidors del teu coordinador",
-  "plugins.machine.crabbox.actions.install": "Instal·la Crabbox"
+  "plugins.machine.crabbox.actions.install": "Instal·la Crabbox",
+  "plugin.machineCrabbox.name": "Màquines Crabbox",
+  "plugin.machineCrabbox.description": "Màquines de Crabbox llogades, configurades per Happier amb SSH."
 }

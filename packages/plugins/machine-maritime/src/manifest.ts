@@ -28,7 +28,7 @@ const errorCode = (error: unknown) => error instanceof Error && error.message ==
 
 export const MACHINE_PROVISIONER = {
   title: 'Maritime', icon: 'cloud', resourceKind: 'maritime-machine', schemaVersion: 1, enrollmentRole: 'server',
-  kindTitle: 'Machine', description: 'Persistent Linux machines',
+  kindTitle: 'Machine', description: { key: 'plugin.machineMaritime.description', fallback: 'Persistent Linux machines' },
   launchSchema: MaritimeLaunchSchema.jsonSchema, resourceSchema: MaritimeResourceSchema.jsonSchema,
   resourceIdPath: 'machineId', platforms: ['darwin', 'linux', 'win32'], prerequisites: [], browserReachable: false,
   billing: BILLING, retention: BOX_RETENTION,
@@ -68,7 +68,7 @@ export const PLUGIN = definePlugin({
     { locale: 'zh-Hans', resourceId: 'i18n-zh-hans' },
     { locale: 'zh-Hant', resourceId: 'i18n-zh-hant' },
   ] },
-  id: CONTRIBUTION.pluginId, version: '0.0.0', displayName: 'Maritime Machines' satisfies PluginLocalizedStringV2, description: MACHINE_PROVISIONER.description,
+  id: CONTRIBUTION.pluginId, version: '0.0.0', displayName: { key: 'plugin.machineMaritime.name', fallback: 'Maritime Machines' } satisfies PluginLocalizedStringV2, description: MACHINE_PROVISIONER.description,
   brand: { iconResourceId: 'brand-icon', monochrome: true },
   resources: {
     'i18n-en': { kind: 'asset', path: 'assets/i18n/en.json', contentType: 'application/json' },

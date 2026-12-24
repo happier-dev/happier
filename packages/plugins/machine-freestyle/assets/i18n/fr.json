@@ -11,5 +11,7 @@
   "plugins.machine.freestyle.actions.prepare-inspect": "Inspecter un instantané préconfiguré Freestyle",
   "plugins.machine.freestyle.actions.prepare-destroy": "Supprimer un instantané préconfiguré Freestyle",
   "plugins.machine.freestyle.actions.exec": "Exécuter une commande dans l’instance invitée Freestyle",
-  "plugins.machine.freestyle.actions.put-file": "Écrire un fichier dans l’instance invitée Freestyle"
+  "plugins.machine.freestyle.actions.put-file": "Écrire un fichier dans l’instance invitée Freestyle",
+  "plugin.machineFreestyle.name": "Machines Freestyle",
+  "plugin.machineFreestyle.description": "Créer et gérer des VM Freestyle comme des machines Happier ordinaires."
 }

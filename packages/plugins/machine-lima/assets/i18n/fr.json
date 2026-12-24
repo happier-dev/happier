@@ -24,5 +24,7 @@
   "plugins.machine.lima.actions.destroy": "Supprimer l’instance invitée Lima ciblée",
   "plugins.machine.lima.actions.exec": "Exécuter les E/S d’initialisation privées de Lima",
   "plugins.machine.lima.actions.stream": "Ouvrir un canal privé vers l’instance invitée Lima",
-  "plugins.machine.lima.actions.put-file": "Écrire un fichier d’initialisation privé de Lima"
+  "plugins.machine.lima.actions.put-file": "Écrire un fichier d’initialisation privé de Lima",
+  "plugin.machineLima.name": "Machines Lima",
+  "plugin.machineLima.description": "VM Lima locales, gérées et configurées en privé."
 }

@@ -43,5 +43,7 @@
   "plugins.machine.lume.actions.bootstrap": "确定 Lume 的受保护 SSH 初始化方式",
   "plugins.machine.lume.actions.inspect": "检查指定的 Lume 客户机",
   "plugins.machine.lume.actions.power": "更改 Lume 客户机的电源状态",
-  "plugins.machine.lume.actions.destroy": "删除指定的 Lume 客户机"
+  "plugins.machine.lume.actions.destroy": "删除指定的 Lume 客户机",
+  "plugin.machineLume.name": "Lume 机器",
+  "plugin.machineLume.description": "在所选 Apple 芯片 Mac 上受管理的 Lume 虚拟机。"
 }

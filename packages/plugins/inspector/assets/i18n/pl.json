@@ -59,5 +59,6 @@
   "plugins.inspector.surface.showActionsContext": "Otwórz akcje kontekstowe Inspektora",
   "plugins.inspector.surface.selfCheck": "Uruchom samokontrolę programu Inspector",
   "plugins.inspector.surface.executeSelfCheck": "Wykonaj samokontrolę Inspektora",
-  "plugins.inspector.surface.selfCheckDescription": "Sprawdź mostek akcji Inspektora."
+  "plugins.inspector.surface.selfCheckDescription": "Sprawdź mostek akcji Inspektora.",
+  "plugin.inspector.description": "Pokazuje stan zainstalowanych wtyczek i diagnostykę przeładowania."
 }

@@ -12,5 +12,7 @@
   "plugins.machine.railway.actions.prepare-inspect": "Inspecter un point de contrôle préconfiguré Railway",
   "plugins.machine.railway.actions.prepare-destroy": "Supprimer un point de contrôle préconfiguré Railway",
   "plugins.machine.railway.actions.exec": "Exécuter une commande dans l’instance invitée Railway",
-  "plugins.machine.railway.actions.put-file": "Écrire un fichier dans l’instance invitée Railway"
+  "plugins.machine.railway.actions.put-file": "Écrire un fichier dans l’instance invitée Railway",
+  "plugin.machineRailway.name": "Machines Railway",
+  "plugin.machineRailway.description": "Créer et gérer des bacs à sable Railway comme des machines Happier ordinaires."
 }

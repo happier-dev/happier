@@ -277,5 +277,6 @@
   "plugins.posthog.ui.assignment.failed": "Zuweisbare Personen konnten nicht geladen werden",
   "plugins.posthog.ui.assignment.retry": "Erneut versuchen",
   "plugins.posthog.ui.assignment.empty": "Niemand in {project} verfügbar",
-  "plugins.posthog.ui.assignment.currentUnavailable": "Die aktuelle Zuweisung ist nicht verfügbar"
+  "plugins.posthog.ui.assignment.currentUnavailable": "Die aktuelle Zuweisung ist nicht verfügbar",
+  "plugin.posthog.description": "Bringt PostHog-Fehler mit eigener Detailansicht in „PRs & Issues“."
 }

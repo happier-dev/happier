@@ -43,5 +43,7 @@
   "plugins.machine.lume.actions.bootstrap": "Resolve protected Lume SSH bootstrap",
   "plugins.machine.lume.actions.inspect": "Inspect exact Lume guest",
   "plugins.machine.lume.actions.power": "Change Lume guest power",
-  "plugins.machine.lume.actions.destroy": "Delete exact Lume guest"
+  "plugins.machine.lume.actions.destroy": "Delete exact Lume guest",
+  "plugin.machineLume.name": "Lume Machines",
+  "plugin.machineLume.description": "Managed Lume guests on the selected Apple silicon Mac."
 }

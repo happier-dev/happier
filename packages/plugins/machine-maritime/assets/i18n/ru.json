@@ -20,5 +20,7 @@
   "plugins.machine.maritime.actions.power": "Перевести машину Maritime в спящий режим или разбудить её",
   "plugins.machine.maritime.actions.destroy": "Удалить машину Maritime",
   "plugins.machine.maritime.actions.exec": "Выполнить команду в гостевой системе Maritime",
-  "plugins.machine.maritime.actions.put-file": "Записать файл в гостевую систему Maritime"
+  "plugins.machine.maritime.actions.put-file": "Записать файл в гостевую систему Maritime",
+  "plugin.machineMaritime.name": "Машины Maritime",
+  "plugin.machineMaritime.description": "Постоянные машины Linux"
 }

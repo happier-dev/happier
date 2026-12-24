@@ -2,5 +2,6 @@
   "agentInput.agent.fx": "FX",
   "profiles.aiBackend.fxSubtitleExperimental": "FX コーディングエージェント（実験的）",
   "sessionInfo.fxSessionId": "FX セッション ID",
-  "sessionInfo.fxSessionIdCopied": "FX セッション ID をコピーしました"
+  "sessionInfo.fxSessionIdCopied": "FX セッション ID をコピーしました",
+  "plugin.fx.description": "コーディングエージェント FX。"
 }

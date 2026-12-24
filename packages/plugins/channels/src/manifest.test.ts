@@ -271,7 +271,7 @@ describe('Channels core manifest', () => {
     }).toEqual({
       id: 'happier.channels',
       version: '0.0.0',
-      displayName: 'Channels',
+      displayName: { key: 'plugins.channels.title', fallback: 'Channels' },
       entrypoints: { daemon: './.happier-plugin-build/daemon.js' },
     });
     expect(Object.keys(CHANNELS_PLUGIN.manifest.contributes).sort()).toEqual([

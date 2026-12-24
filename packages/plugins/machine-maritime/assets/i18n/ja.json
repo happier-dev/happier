@@ -20,5 +20,7 @@
   "plugins.machine.maritime.actions.power": "Maritime のマシンをスリープまたは復帰",
   "plugins.machine.maritime.actions.destroy": "Maritime のマシンを削除",
   "plugins.machine.maritime.actions.exec": "Maritime のゲスト環境でコマンドを実行",
-  "plugins.machine.maritime.actions.put-file": "Maritime のゲスト環境にファイルを書き込む"
+  "plugins.machine.maritime.actions.put-file": "Maritime のゲスト環境にファイルを書き込む",
+  "plugin.machineMaritime.name": "Maritime マシン",
+  "plugin.machineMaritime.description": "永続的な Linux マシン"
 }

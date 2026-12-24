@@ -304,5 +304,6 @@
   "plugins.sentry.ui.tagDistributionTotal": "{count} Ereignis(se)",
   "plugins.sentry.ui.frameContextLabel": "Quellkontext für {file}",
   "plugins.sentry.ui.showFrameContext": "Code anzeigen",
-  "plugins.sentry.ui.hideFrameContext": "Code ausblenden"
+  "plugins.sentry.ui.hideFrameContext": "Code ausblenden",
+  "plugin.sentry.description": "Bringt Sentry-Fehler mit eigener Detailansicht in „PRs & Issues“."
 }

@@ -13,5 +13,7 @@
   "plugins.machine.daytona.actions.prepare-inspect": "Sprawdź przygotowaną migawkę Daytona",
   "plugins.machine.daytona.actions.prepare-destroy": "Usuń przygotowaną migawkę Daytona",
   "plugins.machine.daytona.actions.exec": "Wykonaj polecenie w systemie gościa Daytona",
-  "plugins.machine.daytona.actions.put-file": "Zapisz plik w systemie gościa Daytona"
+  "plugins.machine.daytona.actions.put-file": "Zapisz plik w systemie gościa Daytona",
+  "plugin.machineDaytona.name": "Maszyny Daytona",
+  "plugin.machineDaytona.description": "Twórz piaskownice Daytona i zarządzaj nimi jak zwykłymi maszynami Happier."
 }

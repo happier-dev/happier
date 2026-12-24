@@ -140,8 +140,8 @@ export function createBoatPlugin(resolveSshBootstrap?: typeof resolveMachineProv
   const plugin = definePlugin({
   id: PLUGIN_ID,
   version: '0.0.0',
-  displayName: 'Boat Machines',
-  description: 'Create and manage Boat sandboxes as ordinary Happier Machines.',
+  displayName: { key: 'plugin.machineBoat.name', fallback: 'Boat Machines' },
+  description: { key: 'plugin.machineBoat.description', fallback: 'Create and manage Boat sandboxes as ordinary Happier Machines.' },
   entrypoints: { daemon: './.happier-plugin-build/daemon.js' },
   // The provider's own mark beside its name: Boat's site icon (boat.dev/icon.svg), monochrome so the host draws it in ink.
   brand: { iconResourceId: 'brand-icon', monochrome: true },

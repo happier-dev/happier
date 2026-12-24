@@ -17,5 +17,7 @@
   "plugins.devcontainer.actions.reconcile": "Seguir la sustitución del contenedor de desarrollo",
   "plugins.devcontainer.actions.exec": "Ejecutar E/S privada de arranque de la instancia secundaria",
   "plugins.devcontainer.actions.stream": "Abrir un canal privado con la instancia secundaria",
-  "plugins.devcontainer.actions.put-file": "Escribir datos de arranque privados de la instancia secundaria"
+  "plugins.devcontainer.actions.put-file": "Escribir datos de arranque privados de la instancia secundaria",
+  "plugin.devcontainer.name": "Máquinas en contenedores Docker",
+  "plugin.devcontainer.description": "Máquinas en contenedores, en la máquina que ejecuta Docker."
 }

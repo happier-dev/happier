@@ -30,8 +30,8 @@ export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
     id: 'happier.document-previews',
     version: '0.0.0',
     engines: { happier: '>=0.3.0-0' },
-    displayName: 'Document previews',
-    description: 'Preview Word documents, workbooks, presentations, ZIP archives, and EPUB books in Files.',
+    displayName: { key: 'plugin.documentPreviews.name', fallback: 'Document previews' },
+    description: { key: 'plugin.documentPreviews.description', fallback: 'Preview Word documents, workbooks, presentations, ZIP archives, and EPUB books in Files.' },
     resources: Object.fromEntries(translations.map(({ locale, resourceId }) => [resourceId, {
         kind: 'asset' as const, path: `src/i18n/${locale}.json`, contentType: 'application/json',
     }])),

@@ -20,5 +20,7 @@
   "plugins.machine.hetzner.actions.bootstrap": "确定 Hetzner 的受保护初始化方式",
   "plugins.machine.hetzner.actions.inspect": "检查指定的 Hetzner 资源",
   "plugins.machine.hetzner.actions.power": "更改 Hetzner 电源状态",
-  "plugins.machine.hetzner.actions.destroy": "删除指定的 Hetzner 资源"
+  "plugins.machine.hetzner.actions.destroy": "删除指定的 Hetzner 资源",
+  "plugin.machineHetzner.name": "Hetzner 机器",
+  "plugin.machineHetzner.description": "使用你的云凭据管理已核对的 Hetzner 资源。"
 }

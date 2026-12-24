@@ -59,5 +59,6 @@
   "plugins.inspector.surface.showActionsContext": "Apri le azioni contestuali di Inspector",
   "plugins.inspector.surface.selfCheck": "Esegui l'autocontrollo dell'ispettore",
   "plugins.inspector.surface.executeSelfCheck": "Esegui l’autocontrollo dell’ispettore",
-  "plugins.inspector.surface.selfCheckDescription": "Verificare il ponte di azione dell'ispettore."
+  "plugins.inspector.surface.selfCheckDescription": "Verificare il ponte di azione dell'ispettore.",
+  "plugin.inspector.description": "Mostra lo stato dei plugin installati e la diagnostica di ricaricamento."
 }

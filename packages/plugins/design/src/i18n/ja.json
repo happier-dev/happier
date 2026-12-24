@@ -59,5 +59,9 @@
   "plugins.design.actions.work.insert-image": "デザインシステムから画像を挿入",
   "plugins.design.actions.work.refresh-block": "再利用可能な Design ブロックを更新",
   "plugins.design.actions.panel.start": "Design パネルを開始",
-  "plugins.design.actions.guide": "Design ガイドを表示"
+  "plugins.design.actions.guide": "Design ガイドを表示",
+  "plugin.design.name": "デザイン",
+  "plugin.design.description": "デザインを作成し、レイヤーから React を生成します。",
+  "plugin.design.workflows.panel.title": "デザインパネル",
+  "plugin.design.workflows.panelImprove.title": "改善を続ける"
 }

@@ -1,3 +1,4 @@
+import { resolveInstalledPluginText } from '@/sync/domains/plugins/ui/installedPluginText';
 import * as React from 'react';
 import { usePluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
 import { useIsFocused } from '@/components/appShell/workspace/destinationRoute';
@@ -98,7 +99,7 @@ export const PluginSettingsPageScreen = React.memo(function PluginSettingsPageSc
     [needsMachineExecution, pagePicker, pageExecution.selection, phoneTitleChrome, props.pluginId]);
     // The page's name before its destination resolves is still its plugin's, never another page's.
     const identityTitle = destination?.title
-        ?? (props.pluginId ? appShell.pluginUiProjection?.installedPackagesById[props.pluginId]?.displayName : undefined)
+        ?? (props.pluginId ? resolveInstalledPluginText(props.pluginId, 'displayName', appShell.pluginUiProjection?.installedPackagesById[props.pluginId]?.displayName) : undefined)
         ?? null;
     // On a phone the bar names the parent and the page names itself, as on every settings page: Back, a title and the
     // Machine chip do not fit one bar.

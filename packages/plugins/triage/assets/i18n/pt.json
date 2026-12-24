@@ -1107,5 +1107,7 @@
   "plugins.triage.preview.badge.removed": "Pré-visualização removida",
   "plugins.triage.preview.badge.outdated": "Pré-visualização desatualizada",
   "plugins.triage.preview.badge.unavailable": "Pré-visualização indisponível",
-  "plugins.triage.surface.detail.taskDeleted": "Esta tarefa foi excluída."
+  "plugins.triage.surface.detail.taskDeleted": "Esta tarefa foi excluída.",
+  "plugin.triage.name": "PRs e issues",
+  "plugin.triage.description": "Reúne num só lugar pull requests, issues e grupos de erros das fontes configuradas."
 }

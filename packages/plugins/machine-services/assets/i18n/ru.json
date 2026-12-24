@@ -126,5 +126,7 @@
   "plugins.machine.services.actions.health.dns": "Выполнить сохранённую проверку DNS",
   "plugins.machine.services.actions.health.heartbeat": "Проверить сохранённый сигнал активности",
   "plugins.machine.services.actions.saved-check.run": "Запустить сохранённую проверку работоспособности сейчас",
-  "plugins.machine.services.actions.health.heartbeat.manage": "Управлять адресом для сигналов активности"
+  "plugins.machine.services.actions.health.heartbeat.manage": "Управлять адресом для сигналов активности",
+  "plugin.machineServices.name": "Службы машины",
+  "plugin.machineServices.description": "Следите за системными службами выбранной машины и управляйте ими."
 }

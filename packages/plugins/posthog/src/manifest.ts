@@ -144,7 +144,7 @@ export const POSTHOG_PLUGIN = definePlugin({
     id: POSTHOG_PLUGIN_ID,
     version: '0.0.0',
     displayName: 'PostHog',
-    description: 'Brings PostHog error issues into PRs & Issues with their own detail body.',
+    description: { key: 'plugin.posthog.description', fallback: 'Brings PostHog error issues into PRs & Issues with their own detail body.' },
     brand: { iconResourceId: 'brand-icon', monochrome: true },
     inputTypes: POSTHOG_WATCH_OPTIONS.inputTypes,
     resources: {

@@ -12,5 +12,7 @@
   "plugins.machine.upstash-box.actions.prepare-inspect": "檢查 Upstash Box 預備快照",
   "plugins.machine.upstash-box.actions.prepare-destroy": "刪除 Upstash Box 預備快照",
   "plugins.machine.upstash-box.actions.exec": "在 Upstash Box 客體系統中執行",
-  "plugins.machine.upstash-box.actions.put-file": "寫入 Upstash Box 客體系統檔案"
+  "plugins.machine.upstash-box.actions.put-file": "寫入 Upstash Box 客體系統檔案",
+  "plugin.machineUpstashBox.name": "Upstash Box 機器",
+  "plugin.machineUpstashBox.description": "將 Upstash Box 沙盒當作一般 Happier 機器建立和管理。"
 }

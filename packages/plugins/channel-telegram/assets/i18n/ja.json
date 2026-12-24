@@ -26,5 +26,7 @@
   "plugins.channel.telegram.actions.telegram.prepare-bot": "Telegram Channels を設定",
   "plugins.channel.telegram.actions.telegram.remove-webhook": "Telegram の Webhook を削除",
   "plugins.channel.telegram.actions.telegram.inspect-connection": "Telegram チャンネルへの接続をテスト",
-  "plugins.channel.telegram.actions.telegram.choose-chat": "Telegram のチャット送信先を特定"
+  "plugins.channel.telegram.actions.telegram.choose-chat": "Telegram のチャット送信先を特定",
+  "plugin.channelTelegram.name": "Telegram チャンネル",
+  "plugin.channelTelegram.description": "Telegram ボットの会話を Happier のチャンネルにつなぎます。"
 }

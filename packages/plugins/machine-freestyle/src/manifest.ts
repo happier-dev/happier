@@ -52,8 +52,8 @@ export const PLUGIN = definePlugin({
     { locale: 'zh-Hans', resourceId: 'i18n-zh-hans' },
     { locale: 'zh-Hant', resourceId: 'i18n-zh-hant' },
   ] },
-  id: CONTRIBUTION.pluginId, version: '0.0.0', displayName: 'Freestyle Machines' satisfies PluginLocalizedStringV2,
-  description: 'Create and manage Freestyle VMs as ordinary Happier Machines.',
+  id: CONTRIBUTION.pluginId, version: '0.0.0', displayName: { key: 'plugin.machineFreestyle.name', fallback: 'Freestyle Machines' } satisfies PluginLocalizedStringV2,
+  description: { key: 'plugin.machineFreestyle.description', fallback: 'Create and manage Freestyle VMs as ordinary Happier Machines.' },
   brand: { iconResourceId: 'brand-icon', monochrome: true },
   resources: {
     'i18n-en': { kind: 'asset', path: 'assets/i18n/en.json', contentType: 'application/json' },

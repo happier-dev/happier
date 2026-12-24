@@ -32,5 +32,7 @@
   "plugins.documentPreviews.document": "Документ",
   "plugins.documentPreviews.sheet": "Лист {number}",
   "plugins.documentPreviews.slide": "Слайд {number}",
-  "plugins.documentPreviews.chapter": "Глава {number}"
+  "plugins.documentPreviews.chapter": "Глава {number}",
+  "plugin.documentPreviews.name": "Просмотр документов",
+  "plugin.documentPreviews.description": "Показывает документы Word, таблицы, презентации, архивы ZIP и книги EPUB в «Файлах»."
 }

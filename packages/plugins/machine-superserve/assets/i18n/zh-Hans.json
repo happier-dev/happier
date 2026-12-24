@@ -11,5 +11,7 @@
   "plugins.machine.superserve.actions.prepare-inspect": "检查 Superserve 预置快照",
   "plugins.machine.superserve.actions.prepare-destroy": "删除 Superserve 预置快照",
   "plugins.machine.superserve.actions.exec": "在 Superserve 客户机中运行",
-  "plugins.machine.superserve.actions.put-file": "写入 Superserve 客户机文件"
+  "plugins.machine.superserve.actions.put-file": "写入 Superserve 客户机文件",
+  "plugin.machineSuperserve.name": "Superserve 机器",
+  "plugin.machineSuperserve.description": "将 Superserve 沙盒作为普通 Happier 机器创建和管理。"
 }

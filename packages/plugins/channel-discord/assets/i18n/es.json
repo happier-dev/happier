@@ -15,5 +15,7 @@
   "plugins.channel.discord.actions.discord.prepare-bot": "Configurar canales de Discord",
   "plugins.channel.discord.actions.discord.inspect-connection": "Probar conexión con Discord",
   "plugins.channel.discord.actions.discord.choose-channel": "Resolver destino de Discord",
-  "plugins.channel.discord.actions.discord.resolve-user": "Identificar miembro de Discord"
+  "plugins.channel.discord.actions.discord.resolve-user": "Identificar miembro de Discord",
+  "plugin.channelDiscord.name": "Canales de Discord",
+  "plugin.channelDiscord.description": "Conecta conversaciones de Discord con los canales de Happier."
 }

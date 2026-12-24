@@ -2,5 +2,6 @@
   "agentInput.agent.fx": "FX",
   "profiles.aiBackend.fxSubtitleExperimental": "FX-Coding-Agent (experimentell)",
   "sessionInfo.fxSessionId": "FX-Session-ID",
-  "sessionInfo.fxSessionIdCopied": "FX-Session-ID kopiert"
+  "sessionInfo.fxSessionIdCopied": "FX-Session-ID kopiert",
+  "plugin.fx.description": "Coding-Agent FX."
 }

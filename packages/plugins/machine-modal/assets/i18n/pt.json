@@ -21,5 +21,7 @@
   "plugins.machine.modal.actions.prepare-inspect": "Inspecionar imagem preparada do Modal",
   "plugins.machine.modal.actions.prepare-destroy": "Excluir imagem preparada do Modal",
   "plugins.machine.modal.actions.exec": "Executar I/O de inicialização privada do Modal",
-  "plugins.machine.modal.actions.put-file": "Gravar arquivo de inicialização privada do Modal"
+  "plugins.machine.modal.actions.put-file": "Gravar arquivo de inicialização privada do Modal",
+  "plugin.machineModal.name": "Máquinas Modal",
+  "plugin.machineModal.description": "Sandboxes Modal de duração limitada, configuradas em privado."
 }

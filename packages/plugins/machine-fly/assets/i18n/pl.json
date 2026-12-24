@@ -41,5 +41,7 @@
   "plugins.machine.fly.actions.destroy": "Usuń wskazaną maszynę Fly i należące do niej zasoby",
   "plugins.machine.fly.actions.observe-cleanup": "Monitoruj wskazane oczekujące czyszczenie zasobów Fly",
   "plugins.machine.fly.actions.exec": "Wykonaj operacje wejścia i wyjścia prywatnej inicjalizacji Fly",
-  "plugins.machine.fly.actions.put-file": "Zapisz plik prywatnej inicjalizacji Fly"
+  "plugins.machine.fly.actions.put-file": "Zapisz plik prywatnej inicjalizacji Fly",
+  "plugin.machineFly.name": "Maszyny Fly",
+  "plugin.machineFly.description": "Steruje bezpośrednio Fly Machines i konfiguruje je prywatnie."
 }

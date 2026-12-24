@@ -164,5 +164,6 @@
   "plugins.jira.actions.issues.create": "Crea una incidència de Jira",
   "plugins.jira.actions.issues.edit": "Edita una incidència de Jira",
   "plugins.jira.actions.issues.transition": "Canvia l'estat d'una incidència de Jira",
-  "plugins.jira.actions.issues.comment": "Comenta una incidència de Jira"
+  "plugins.jira.actions.issues.comment": "Comenta una incidència de Jira",
+  "plugin.jira.description": "Incidències de Jira Cloud, els seus fluxos i la feina vinculada a «PR, incidències i tasques»."
 }

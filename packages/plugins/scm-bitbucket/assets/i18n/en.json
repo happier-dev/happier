@@ -294,5 +294,8 @@
   "plugins.bitbucket.ui.noFiles.description": "Bitbucket reports that this pull request changes no files.",
   "plugins.bitbucket.ui.fileDiffNone": "Bitbucket has no diff for this file.",
   "plugins.bitbucket.ui.fileDiffShortened": "This diff is too long to show here. The rest is on Bitbucket.",
-  "plugins.scm.forge.bitbucket.actions.triage-prepare-review-workspace": "Prepare a Bitbucket Cloud pull-request review workspace"
+  "plugins.scm.forge.bitbucket.actions.triage-prepare-review-workspace": "Prepare a Bitbucket Cloud pull-request review workspace",
+  "plugin.scmBitbucket.name": "Bitbucket SCM hosting provider",
+  "plugin.scmBitbucket.description": "Detects Bitbucket Cloud remotes, provides repository operations, and brings its pull requests into PRs & Issues.",
+  "plugin.scmBitbucket.hosting": "Bitbucket Cloud repositories."
 }

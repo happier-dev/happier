@@ -164,5 +164,6 @@
   "plugins.jira.actions.issues.create": "Crear una incidencia de Jira",
   "plugins.jira.actions.issues.edit": "Editar una incidencia de Jira",
   "plugins.jira.actions.issues.transition": "Cambiar el estado de una incidencia de Jira",
-  "plugins.jira.actions.issues.comment": "Comentar una incidencia de Jira"
+  "plugins.jira.actions.issues.comment": "Comentar una incidencia de Jira",
+  "plugin.jira.description": "Incidencias de Jira Cloud, sus flujos y el trabajo vinculado en «PR, incidencias y tareas»."
 }

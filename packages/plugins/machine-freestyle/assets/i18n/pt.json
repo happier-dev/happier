@@ -11,5 +11,7 @@
   "plugins.machine.freestyle.actions.prepare-inspect": "Inspecionar snapshot pré-configurado do Freestyle",
   "plugins.machine.freestyle.actions.prepare-destroy": "Excluir snapshot pré-configurado do Freestyle",
   "plugins.machine.freestyle.actions.exec": "Executar no sistema convidado do Freestyle",
-  "plugins.machine.freestyle.actions.put-file": "Gravar arquivo no sistema convidado do Freestyle"
+  "plugins.machine.freestyle.actions.put-file": "Gravar arquivo no sistema convidado do Freestyle",
+  "plugin.machineFreestyle.name": "Máquinas Freestyle",
+  "plugin.machineFreestyle.description": "Crie e gerencie VMs Freestyle como máquinas normais do Happier."
 }

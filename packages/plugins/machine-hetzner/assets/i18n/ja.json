@@ -20,5 +20,7 @@
   "plugins.machine.hetzner.actions.bootstrap": "Hetzner の保護された初期化方法を特定",
   "plugins.machine.hetzner.actions.inspect": "指定の Hetzner リソースを確認",
   "plugins.machine.hetzner.actions.power": "Hetzner リソースの稼働状態を変更",
-  "plugins.machine.hetzner.actions.destroy": "指定の Hetzner リソースを削除"
+  "plugins.machine.hetzner.actions.destroy": "指定の Hetzner リソースを削除",
+  "plugin.machineHetzner.name": "Hetzner マシン",
+  "plugin.machineHetzner.description": "確認済みの Hetzner リソースを、あなたのクラウド認証情報で管理します。"
 }

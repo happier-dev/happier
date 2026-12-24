@@ -13,5 +13,7 @@
   "plugins.machine.daytona.actions.prepare-inspect": "检查 Daytona 预置快照",
   "plugins.machine.daytona.actions.prepare-destroy": "删除 Daytona 预置快照",
   "plugins.machine.daytona.actions.exec": "在 Daytona 客户机中运行",
-  "plugins.machine.daytona.actions.put-file": "写入 Daytona 客户机文件"
+  "plugins.machine.daytona.actions.put-file": "写入 Daytona 客户机文件",
+  "plugin.machineDaytona.name": "Daytona 机器",
+  "plugin.machineDaytona.description": "将 Daytona 沙盒作为普通 Happier 机器创建和管理。"
 }

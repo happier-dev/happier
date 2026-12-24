@@ -15,5 +15,7 @@
   "plugins.channel.discord.actions.discord.prepare-bot": "Discord-Kanäle einrichten",
   "plugins.channel.discord.actions.discord.inspect-connection": "Discord-Verbindung testen",
   "plugins.channel.discord.actions.discord.choose-channel": "Discord-Ziel ermitteln",
-  "plugins.channel.discord.actions.discord.resolve-user": "Discord-Mitglied ermitteln"
+  "plugins.channel.discord.actions.discord.resolve-user": "Discord-Mitglied ermitteln",
+  "plugin.channelDiscord.name": "Discord-Kanäle",
+  "plugin.channelDiscord.description": "Verbindet Discord-Unterhaltungen mit Happier-Kanälen."
 }

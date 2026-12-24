@@ -20,5 +20,7 @@
   "plugins.machine.hetzner.actions.bootstrap": "Resolver el arranque protegido de Hetzner",
   "plugins.machine.hetzner.actions.inspect": "Inspeccionar el recurso específico de Hetzner",
   "plugins.machine.hetzner.actions.power": "Cambiar estado de encendido en Hetzner",
-  "plugins.machine.hetzner.actions.destroy": "Eliminar el recurso específico de Hetzner"
+  "plugins.machine.hetzner.actions.destroy": "Eliminar el recurso específico de Hetzner",
+  "plugin.machineHetzner.name": "Máquinas de Hetzner",
+  "plugin.machineHetzner.description": "Gestiona recursos revisados de Hetzner con tus credenciales de la nube."
 }

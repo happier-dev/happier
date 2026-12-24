@@ -10,8 +10,8 @@ const service = { id: 'journal-service', kind: 'serviceUnit' as const, unit: 'sy
 
 /** Capacity comes from the reviewed selection, never a bundled default. */
 export const boundedJournal: Omit<MachineRecipeV1, 'id'> = {
-  revision: '1', title: 'Bounded journal',
-  description: 'Keep persistent system logs within the capacity you choose.',
+  revision: '1', title: { key: 'bundledPlugins.machineRecipes.recipes.boundedJournal.title', fallback: 'Bounded journal' },
+  description: { key: 'bundledPlugins.machineRecipes.recipes.boundedJournal.description', fallback: 'Keep persistent system logs within the capacity you choose.' },
   inputSchema: { type: 'object', properties: {
     maximumUse: { type: 'string', pattern: '^[1-9][0-9]*[KMGTPE]?$(?![\\s\\S])' },
   }, required: ['maximumUse'], additionalProperties: false },

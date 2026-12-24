@@ -42,7 +42,7 @@ const plugin = definePlugin({
     id: 'happier.klipy',
     version: '0.0.0',
     displayName: 'KLIPY',
-    description: 'Find and share linked GIFs from KLIPY.',
+    description: { key: 'bundledPlugins.klipy.description', fallback: 'Find and share linked GIFs from KLIPY.' },
     entrypoints: { daemon: './.happier-plugin-build/daemon.js' },
     mediaSource: {
         klipy: { kinds: ['gif'], search: KLIPY_ACTION_IDS.search, acquire: KLIPY_ACTION_IDS.acquire },

@@ -334,5 +334,8 @@
   "plugins.azureDevops.ui.files.deleted": "已删除",
   "plugins.azureDevops.ui.files.renamed": "已重命名",
   "plugins.azureDevops.ui.files.folder": "文件夹",
-  "plugins.scm.forge.azure-devops.actions.triage-prepare-review-workspace": "准备 Azure DevOps 审查工作区"
+  "plugins.scm.forge.azure-devops.actions.triage-prepare-review-workspace": "准备 Azure DevOps 审查工作区",
+  "plugin.scmAzureDevops.name": "Azure DevOps 代码托管",
+  "plugin.scmAzureDevops.description": "检测 Azure DevOps 远程仓库，提供 Azure Repos 操作，并将其拉取请求带入“PR 和议题”。",
+  "plugin.scmAzureDevops.hosting": "托管在 Azure DevOps 上的 Azure Repos 仓库。"
 }

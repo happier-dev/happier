@@ -11,5 +11,7 @@
   "plugins.machine.e2b.actions.prepare-inspect": "检查 E2B 预置模板",
   "plugins.machine.e2b.actions.prepare-destroy": "删除 E2B 预置模板",
   "plugins.machine.e2b.actions.exec": "在 E2B 客户机中执行命令",
-  "plugins.machine.e2b.actions.put-file": "写入 E2B 客户机文件"
+  "plugins.machine.e2b.actions.put-file": "写入 E2B 客户机文件",
+  "plugin.machineE2b.name": "E2B 机器",
+  "plugin.machineE2b.description": "Linux 沙盒"
 }

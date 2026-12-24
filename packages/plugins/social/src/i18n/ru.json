@@ -358,5 +358,11 @@
   "plugins.social.compose.designChecks.safeZone": "Безопасная зона",
   "plugins.social.compose.keywordListPicker": "Списки ключевых слов",
   "plugins.social.compose.retryKeywordLists": "Повторить загрузку списков ключевых слов",
-  "plugins.social.loadingAccounts": "Читаем данные подключённых аккаунтов"
+  "plugins.social.loadingAccounts": "Читаем данные подключённых аккаунтов",
+  "plugin.social.description": "Публикуйте и планируйте посты. Читайте ответы и отвечайте, если подключённый аккаунт это позволяет.",
+  "plugin.social.workflows.publishScheduled.title": "Опубликовать запланированный пост",
+  "plugin.social.workflows.socialTimedAutoPlug.title": "Запланировать последующий ответ",
+  "plugin.social.workflows.socialEvergreen.title": "Проверить и снова опубликовать вечнозелёный черновик",
+  "plugin.social.workflows.socialWeeklyLearning.title": "Написать итоги недели в соцсетях",
+  "plugin.social.skills.socialPosting": "Пишет, публикует и планирует посты и ответы для подключённого аккаунта соцсети. Для анонсов, новостей о выпусках и входящих из соцсетей."
 }

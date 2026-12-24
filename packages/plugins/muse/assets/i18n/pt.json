@@ -1,4 +1,5 @@
 {
   "agentInput.agent.muse": "Muse",
-  "profiles.aiBackend.museSubtitle": "Agente de programação da Meta"
+  "profiles.aiBackend.museSubtitle": "Agente de programação da Meta",
+  "plugin.muse.description": "Agente de programação Muse."
 }

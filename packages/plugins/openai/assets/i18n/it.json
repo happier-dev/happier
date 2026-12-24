@@ -1,3 +1,4 @@
 {
-  "settingsVoice.realtimeProviders.openai.description": "Usa il tuo account OpenAI o la tua chiave API"
+  "settingsVoice.realtimeProviders.openai.description": "Usa il tuo account OpenAI o la tua chiave API",
+  "plugin.openai.name": "Voce OpenAI Realtime"
 }

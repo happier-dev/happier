@@ -294,5 +294,8 @@
   "plugins.bitbucket.ui.noFiles.description": "Bitbucket сообщает, что этот запрос на слияние не изменяет никаких файлов.",
   "plugins.bitbucket.ui.fileDiffNone": "У Bitbucket нет diff для этого файла.",
   "plugins.bitbucket.ui.fileDiffShortened": "Этот diff слишком длинный, чтобы показать его здесь. Остальное — на Bitbucket.",
-  "plugins.scm.forge.bitbucket.actions.triage-prepare-review-workspace": "Подготовить рабочую область для проверки пул-реквеста в Bitbucket Cloud"
+  "plugins.scm.forge.bitbucket.actions.triage-prepare-review-workspace": "Подготовить рабочую область для проверки пул-реквеста в Bitbucket Cloud",
+  "plugin.scmBitbucket.name": "Хостинг кода Bitbucket",
+  "plugin.scmBitbucket.description": "Находит удалённые репозитории Bitbucket Cloud, работает с ними и приносит их пул-реквесты в «PR и задачи».",
+  "plugin.scmBitbucket.hosting": "Репозитории Bitbucket Cloud."
 }

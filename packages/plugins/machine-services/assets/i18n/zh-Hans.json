@@ -126,5 +126,7 @@
   "plugins.machine.services.actions.health.dns": "运行已保存的 DNS 检查",
   "plugins.machine.services.actions.health.heartbeat": "查看已保存的心跳检查状态",
   "plugins.machine.services.actions.saved-check.run": "立即运行已保存的健康检查",
-  "plugins.machine.services.actions.health.heartbeat.manage": "管理心跳地址"
+  "plugins.machine.services.actions.health.heartbeat.manage": "管理心跳地址",
+  "plugin.machineServices.name": "机器服务",
+  "plugin.machineServices.description": "查看和控制所选机器上现有的系统服务。"
 }

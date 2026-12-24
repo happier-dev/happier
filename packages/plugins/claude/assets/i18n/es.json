@@ -56,5 +56,6 @@
   "settingsAgents.plugins.claude.sessionRetention.error": "No se pudo aplicar la conservación",
   "settingsAgents.plugins.claude.sessionRetention.managed": "Gestionado por tu organización",
   "settingsAgents.plugins.claude.sessionRetention.offline": "Sin conexión · último estado confirmado",
-  "settingsAgents.plugins.claude.sessionRetention.confirmAction": "Aplicar conservación"
+  "settingsAgents.plugins.claude.sessionRetention.confirmAction": "Aplicar conservación",
+  "plugin.claude.description": "Agente de programación Claude Code."
 }

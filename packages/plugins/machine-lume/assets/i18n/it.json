@@ -43,5 +43,7 @@
   "plugins.machine.lume.actions.bootstrap": "Individua i parametri di bootstrap SSH protetto di Lume",
   "plugins.machine.lume.actions.inspect": "Ispeziona l’istanza guest Lume specifica",
   "plugins.machine.lume.actions.power": "Gestisci l’alimentazione di un’istanza guest Lume",
-  "plugins.machine.lume.actions.destroy": "Elimina l’istanza guest Lume specifica"
+  "plugins.machine.lume.actions.destroy": "Elimina l’istanza guest Lume specifica",
+  "plugin.machineLume.name": "Macchine Lume",
+  "plugin.machineLume.description": "VM Lume gestite sul Mac Apple silicon selezionato."
 }

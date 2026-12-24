@@ -14,7 +14,7 @@ const languageSettings = {
 // Digests and layout were measured against the 7.1.0-beta npm platform archives.
 export const LANG_TYPESCRIPT_PLUGIN = definePlugin({
   id: 'happier.language.typescript', version: '0.0.0', displayName: 'TypeScript',
-  description: 'TypeScript and JavaScript language intelligence on the workspace Machine.',
+  description: { key: 'bundledPlugins.langTypescript.description', fallback: 'TypeScript and JavaScript language intelligence on the workspace Machine.' },
   languageServers: {
     typescript: {
       title: 'TypeScript',

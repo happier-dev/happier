@@ -7,5 +7,9 @@
   "plugins.analytics-views.actions.update": "Analyseansicht aktualisieren",
   "plugins.analytics-views.actions.hosted-consent": "Hosting der Analyseansicht erlauben",
   "plugins.analytics-views.actions.board-place": "Analyseansicht zum Arbeitsboard hinzufügen",
-  "plugins.analytics-views.actions.open-view": "Gespeicherte Ansicht öffnen"
+  "plugins.analytics-views.actions.open-view": "Gespeicherte Ansicht öffnen",
+  "plugin.analyticsViews.name": "Analyseansichten",
+  "plugin.analyticsViews.description": "Liest gespeicherte Abfragen und legt Ergebnisse auf vorhandene Boards.",
+  "plugin.analyticsViews.savedView": "Gespeicherte Ansicht",
+  "plugin.analyticsViews.widget": "Analyse-Ansicht"
 }

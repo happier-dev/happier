@@ -30,5 +30,6 @@
   "machineVercel.projectRequired": "Elige un proyecto de Vercel para los sandboxes",
   "plugins.machine.vercel.actions.prepare-build": "Generar instantánea preparada de Vercel",
   "plugins.machine.vercel.actions.prepare-inspect": "Inspeccionar instantánea preparada de Vercel",
-  "plugins.machine.vercel.actions.prepare-destroy": "Eliminar instantánea preparada de Vercel"
+  "plugins.machine.vercel.actions.prepare-destroy": "Eliminar instantánea preparada de Vercel",
+  "plugin.machineVercel.name": "Máquinas de Vercel"
 }

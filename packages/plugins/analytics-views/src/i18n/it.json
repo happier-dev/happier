@@ -7,5 +7,9 @@
   "plugins.analytics-views.actions.update": "Aggiorna una vista di analisi",
   "plugins.analytics-views.actions.hosted-consent": "Autorizza l’hosting di una vista di analisi",
   "plugins.analytics-views.actions.board-place": "Aggiungi una vista di analisi alla bacheca di lavoro",
-  "plugins.analytics-views.actions.open-view": "Apri una vista salvata"
+  "plugins.analytics-views.actions.open-view": "Apri una vista salvata",
+  "plugin.analyticsViews.name": "Viste di analisi",
+  "plugin.analyticsViews.description": "Legge le query salvate e mette i risultati sulle tue bacheche.",
+  "plugin.analyticsViews.savedView": "Vista salvata",
+  "plugin.analyticsViews.widget": "Vista di analisi"
 }

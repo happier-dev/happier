@@ -15,5 +15,7 @@
   "plugins.channel.discord.actions.discord.prepare-bot": "Настроить каналы Discord",
   "plugins.channel.discord.actions.discord.inspect-connection": "Проверить подключение к Discord",
   "plugins.channel.discord.actions.discord.choose-channel": "Определить место доставки в Discord",
-  "plugins.channel.discord.actions.discord.resolve-user": "Найти участника Discord"
+  "plugins.channel.discord.actions.discord.resolve-user": "Найти участника Discord",
+  "plugin.channelDiscord.name": "Каналы Discord",
+  "plugin.channelDiscord.description": "Связывает беседы Discord с каналами Happier."
 }

@@ -30,5 +30,7 @@
   "plugins.channel.email.actions.channel.setup-v1": "Configurer les canaux e-mail",
   "plugins.channel.email.actions.channel.connection-test-v1": "Tester la connexion e-mail",
   "plugins.channel.email.actions.channel.endpoint-resolve-v1": "Rechercher la boîte mail de destination",
-  "plugins.channel.email.actions.channel.principal-resolve-v1": "Identifier un compte e-mail"
+  "plugins.channel.email.actions.channel.principal-resolve-v1": "Identifier un compte e-mail",
+  "plugin.channelEmail.name": "Canaux e-mail",
+  "plugin.channelEmail.description": "Relie les boîtes e-mail authentifiées aux canaux Happier."
 }

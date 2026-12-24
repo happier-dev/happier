@@ -43,5 +43,7 @@
   "plugins.machine.lume.actions.bootstrap": "Ustal parametry zabezpieczonej inicjalizacji Lume przez SSH",
   "plugins.machine.lume.actions.inspect": "Sprawdź wskazany system gościa Lume",
   "plugins.machine.lume.actions.power": "Zmień stan zasilania systemu gościa Lume",
-  "plugins.machine.lume.actions.destroy": "Usuń wskazany system gościa Lume"
+  "plugins.machine.lume.actions.destroy": "Usuń wskazany system gościa Lume",
+  "plugin.machineLume.name": "Maszyny Lume",
+  "plugin.machineLume.description": "Zarządzane maszyny wirtualne Lume na wybranym Macu z Apple silicon."
 }

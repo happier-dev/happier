@@ -33,5 +33,9 @@
   "plugins.machine.docker-sandboxes.actions.destroy": "Suprimeix el Docker Sandbox concret",
   "plugins.machine.docker-sandboxes.actions.exec": "Executa l'arrencada privada de Docker Sandbox",
   "plugins.machine.docker-sandboxes.actions.stream": "Obre un canal privat amb el Docker Sandbox",
-  "plugins.machine.docker-sandboxes.actions.put-file": "Escriu el fitxer privat d'arrencada de Docker Sandbox"
+  "plugins.machine.docker-sandboxes.actions.put-file": "Escriu el fitxer privat d'arrencada de Docker Sandbox",
+  "plugin.machineDockerSandboxes.name": "Màquines Docker Sandbox",
+  "plugin.machineDockerSandboxes.description": "Entorns aïllats de Docker locals i remots, que es conserven i es configuren en privat.",
+  "plugin.machineDockerSandboxes.recipes.dockerSandboxesInstall.title": "Docker Sandboxes",
+  "plugin.machineDockerSandboxes.recipes.dockerSandboxesInstall.description": "Instal·la la CLI de Docker Sandboxes en aquest ordinador."
 }

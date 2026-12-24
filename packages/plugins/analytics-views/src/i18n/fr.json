@@ -7,5 +7,9 @@
   "plugins.analytics-views.actions.update": "Mettre à jour une vue d’analyse",
   "plugins.analytics-views.actions.hosted-consent": "Autoriser l’hébergement d’une vue d’analyse",
   "plugins.analytics-views.actions.board-place": "Ajouter une vue d’analyse au tableau de travail",
-  "plugins.analytics-views.actions.open-view": "Ouvrir une vue enregistrée"
+  "plugins.analytics-views.actions.open-view": "Ouvrir une vue enregistrée",
+  "plugin.analyticsViews.name": "Vues d’analyse",
+  "plugin.analyticsViews.description": "Lit les requêtes enregistrées et place les résultats sur vos tableaux.",
+  "plugin.analyticsViews.savedView": "Vue enregistrée",
+  "plugin.analyticsViews.widget": "Vue d’analyse"
 }

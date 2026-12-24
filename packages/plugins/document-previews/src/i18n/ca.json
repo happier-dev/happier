@@ -32,5 +32,7 @@
   "plugins.documentPreviews.document": "Document",
   "plugins.documentPreviews.sheet": "Full {number}",
   "plugins.documentPreviews.slide": "Diapositiva {number}",
-  "plugins.documentPreviews.chapter": "Capítol {number}"
+  "plugins.documentPreviews.chapter": "Capítol {number}",
+  "plugin.documentPreviews.name": "Previsualització de documents",
+  "plugin.documentPreviews.description": "Mostra documents de Word, fulls de càlcul, presentacions, arxius ZIP i llibres EPUB a Fitxers."
 }

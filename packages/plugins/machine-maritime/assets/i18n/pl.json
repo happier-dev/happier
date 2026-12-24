@@ -20,5 +20,7 @@
   "plugins.machine.maritime.actions.power": "Uśpij lub wybudź maszynę Maritime",
   "plugins.machine.maritime.actions.destroy": "Usuń maszynę Maritime",
   "plugins.machine.maritime.actions.exec": "Wykonaj polecenie w systemie gościa Maritime",
-  "plugins.machine.maritime.actions.put-file": "Zapisz plik w systemie gościa Maritime"
+  "plugins.machine.maritime.actions.put-file": "Zapisz plik w systemie gościa Maritime",
+  "plugin.machineMaritime.name": "Maszyny Maritime",
+  "plugin.machineMaritime.description": "Trwałe maszyny z Linuksem"
 }

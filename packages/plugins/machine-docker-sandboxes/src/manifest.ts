@@ -74,7 +74,7 @@ export const DOCKER_SANDBOXES_MACHINE_PROVISIONER = {
 } satisfies MachineProvisionerAuthorDefinitionV1;
 
 export const DOCKER_SANDBOXES_PLUGIN = definePlugin({
-  id: DOCKER_SANDBOXES_PLUGIN_ID, version: '0.0.0', displayName: 'Docker Sandbox Machines',
+  id: DOCKER_SANDBOXES_PLUGIN_ID, version: '0.0.0', displayName: { key: 'plugin.machineDockerSandboxes.name', fallback: 'Docker Sandbox Machines' },
   // The provider's own mark beside its name in Machines: Docker's mark from Simple Icons 13.21.0 (CC0-1.0), brand blue #2496ED.
   brand: { iconResourceId: 'brand-icon' },
   resources: { 'brand-icon': { kind: 'asset', path: 'assets/brand.png', contentType: 'image/png' },
@@ -91,7 +91,7 @@ export const DOCKER_SANDBOXES_PLUGIN = definePlugin({
     "i18n-zh-hant": { kind: 'asset', path: "assets/i18n/zh-Hant.json", contentType: 'application/json' },
     "i18n-ja": { kind: 'asset', path: "assets/i18n/ja.json", contentType: 'application/json' },
   },
-  description: 'Local and remote Docker sandboxes with retained identities and private bootstrap IO.', entrypoints: { daemon: './.happier-plugin-build/daemon.js' },
+  description: { key: 'plugin.machineDockerSandboxes.description', fallback: 'Local and remote Docker sandboxes with retained identities and private bootstrap IO.' }, entrypoints: { daemon: './.happier-plugin-build/daemon.js' },
   hostAccess: { required: [{ id: processAccess, capability: 'process', reason: 'Operate the exact reviewed Docker Sandbox.',
     scope: { executables: [{ kind: 'managedDependency', id: DOCKER_SANDBOXES_DEPENDENCY_ID }] },
   }, { id: DOCKER_ACCOUNT_PURPOSE, capability: 'connectedAccounts', reason: 'Use the selected Docker account for native sign-in and Docker cloud.',

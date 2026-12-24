@@ -1,4 +1,6 @@
 {
   "machineSsh.remoteHost.title": "Host remoto",
-  "machineSsh.remoteHost.description": "L’ID di una connessione SSH salvata in Impostazioni → Host remoti."
+  "machineSsh.remoteHost.description": "L’ID di una connessione SSH salvata in Impostazioni → Host remoti.",
+  "plugin.machineSsh.name": "Spazi di lavoro SSH",
+  "plugin.machineSsh.description": "Cartelle su un host SSH esistente"
 }

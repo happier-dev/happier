@@ -89,7 +89,7 @@ export const CODEX_PLUGIN = definePlugin({
   id: OPENAI_CODEX_CONNECTED_ACCOUNT_SERVICE.pluginId,
   version: '0.0.0',
   displayName: 'Codex',
-  description: 'OpenAI Codex coding agent.',
+  description: { key: 'plugin.codex.description', fallback: 'OpenAI Codex coding agent.' },
   entrypoints: { daemon: './.happier-plugin-build/daemon.js' },
   hostAccess: {
     required: [{

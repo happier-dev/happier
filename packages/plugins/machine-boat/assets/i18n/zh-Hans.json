@@ -3,5 +3,7 @@
   "machineBoat.presentation.description": "托管在欧盟的沙盒",
   "machineBoat.presentation.ready": "账户已连接",
   "machineBoat.presentation.unavailable": "账户不可用",
-  "machineBoat.presentation.compute": "运行中的计算"
+  "machineBoat.presentation.compute": "运行中的计算",
+  "plugin.machineBoat.name": "Boat 机器",
+  "plugin.machineBoat.description": "将 Boat 沙盒作为普通 Happier 机器创建和管理。"
 }

@@ -33,5 +33,9 @@
   "plugins.machine.docker-sandboxes.actions.destroy": "Usuń wskazaną piaskownicę Docker Sandbox",
   "plugins.machine.docker-sandboxes.actions.exec": "Przeprowadź prywatną inicjalizację Docker Sandbox",
   "plugins.machine.docker-sandboxes.actions.stream": "Otwórz prywatny kanał do Docker Sandbox",
-  "plugins.machine.docker-sandboxes.actions.put-file": "Zapisz plik prywatnej inicjalizacji Docker Sandbox"
+  "plugins.machine.docker-sandboxes.actions.put-file": "Zapisz plik prywatnej inicjalizacji Docker Sandbox",
+  "plugin.machineDockerSandboxes.name": "Maszyny Docker Sandbox",
+  "plugin.machineDockerSandboxes.description": "Lokalne i zdalne piaskownice Docker, zachowywane i konfigurowane prywatnie.",
+  "plugin.machineDockerSandboxes.recipes.dockerSandboxesInstall.title": "Docker Sandboxes",
+  "plugin.machineDockerSandboxes.recipes.dockerSandboxesInstall.description": "Instaluje CLI Docker Sandboxes na tym komputerze."
 }

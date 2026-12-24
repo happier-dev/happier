@@ -1226,5 +1226,10 @@
   "plugins.scm.forge.github.actions.wait.pull-request-checks-v1": "GitHub のプルリクエストチェックの完了を待つ",
   "plugins.scm.forge.github.actions.github.inspect-connection": "GitHub チャンネルへの接続をテスト",
   "plugins.scm.forge.github.actions.github.choose-thread": "GitHub の Issue またはプルリクエストを特定",
-  "plugins.scm.forge.github.actions.github.inspect-principal": "GitHub の認証主体を特定"
+  "plugins.scm.forge.github.actions.github.inspect-principal": "GitHub の認証主体を特定",
+  "plugin.scmGithub.name": "GitHub コードホスティング",
+  "plugin.scmGithub.description": "GitHub のリモートを検出し、GitHub リポジトリを操作します。",
+  "plugin.scmGithub.workflows.previewStatus.title": "プレビューの状態を公開",
+  "plugin.scmGithub.workflows.previewStatus.description": "プレビューデプロイの結果を読み取り、再デプロイせずに状態を公開します。",
+  "plugin.scmGithub.hosting": "GitHub Cloud と設定済みの GitHub Enterprise のリポジトリ。"
 }

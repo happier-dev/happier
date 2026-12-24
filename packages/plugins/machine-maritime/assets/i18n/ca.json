@@ -20,5 +20,7 @@
   "plugins.machine.maritime.actions.power": "Suspèn o reactiva la màquina de Maritime",
   "plugins.machine.maritime.actions.destroy": "Suprimeix la màquina de Maritime",
   "plugins.machine.maritime.actions.exec": "Executa una ordre a la instància convidada de Maritime",
-  "plugins.machine.maritime.actions.put-file": "Escriu un fitxer a la instància convidada de Maritime"
+  "plugins.machine.maritime.actions.put-file": "Escriu un fitxer a la instància convidada de Maritime",
+  "plugin.machineMaritime.name": "Màquines Maritime",
+  "plugin.machineMaritime.description": "Màquines Linux persistents"
 }

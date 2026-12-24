@@ -10,8 +10,8 @@ const file = { id: 'audit-policy', kind: 'file' as const, path: '/etc/audit/rule
   owner: 'root', group: 'root', mode: 0o600, requiredFacts: [{ kind: 'init' as const, system: 'systemd' as const }] };
 
 export const auditLogging: Omit<MachineRecipeV1, 'id'> = {
-  revision: '1', title: 'Audit logging',
-  description: 'Audit changes to host accounts, SSH and sudo policy. Existing audit rules remain in place.',
+  revision: '1', title: { key: 'bundledPlugins.machineRecipes.recipes.auditLogging.title', fallback: 'Audit logging' },
+  description: { key: 'bundledPlugins.machineRecipes.recipes.auditLogging.description', fallback: 'Audit changes to host accounts, SSH and sudo policy. Existing audit rules remain in place.' },
   inputSchema: { type: 'object', properties: {
     profile: { type: 'string', enum: ['host-security'] },
   }, required: ['profile'], additionalProperties: false },

@@ -1,6 +1,6 @@
 import { VERCEL_DEPLOYMENT_PLUGIN_ID_V1 } from '@happier-dev/plugin-sdk/deployment-targets';
 
-export const pluginIdentity = { id: VERCEL_DEPLOYMENT_PLUGIN_ID_V1, version: '0.0.0', displayName: 'Vercel deployments' } as const;
+export const pluginIdentity = { id: VERCEL_DEPLOYMENT_PLUGIN_ID_V1, version: '0.0.0', displayName: { key: 'plugin.deployVercel.name', fallback: 'Vercel deployments' } } as const;
 export const runtimeTargetId = 'runtime';
 
 // https://github.com/vercel/vercel/blob/main/packages/client/src/utils/get-polling-delay.ts

@@ -43,5 +43,7 @@
   "plugins.machine.lume.actions.bootstrap": "Identificar inicialização protegida por SSH do Lume",
   "plugins.machine.lume.actions.inspect": "Inspecionar sistema convidado específico do Lume",
   "plugins.machine.lume.actions.power": "Alterar estado de energia do sistema convidado do Lume",
-  "plugins.machine.lume.actions.destroy": "Excluir sistema convidado específico do Lume"
+  "plugins.machine.lume.actions.destroy": "Excluir sistema convidado específico do Lume",
+  "plugin.machineLume.name": "Máquinas Lume",
+  "plugin.machineLume.description": "VMs Lume geridas no Mac com Apple silicon selecionado."
 }

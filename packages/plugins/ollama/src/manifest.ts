@@ -8,7 +8,7 @@ export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
   id: 'happier.provider.ollama',
   version: '0.0.0',
   displayName: 'Ollama',
-  description: 'Connect to local Ollama and Ollama Cloud models.',
+  description: { key: 'bundledPlugins.ollama.description', fallback: 'Connect to local Ollama and Ollama Cloud models.' },
   brand: { iconResourceId: 'brand-icon', monochrome: true },
   resources: {
     'brand-icon': { kind: 'asset', path: 'assets/brand.png', contentType: 'image/png' },

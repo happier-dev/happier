@@ -17,5 +17,7 @@
   "plugins.machine.digitalocean.actions.bootstrap": "Identificar inicialização protegida da DigitalOcean",
   "plugins.machine.digitalocean.actions.inspect": "Inspecionar recurso específico da DigitalOcean",
   "plugins.machine.digitalocean.actions.power": "Alterar estado de energia do recurso da DigitalOcean",
-  "plugins.machine.digitalocean.actions.destroy": "Excluir recurso específico da DigitalOcean"
+  "plugins.machine.digitalocean.actions.destroy": "Excluir recurso específico da DigitalOcean",
+  "plugin.machineDigitalocean.name": "Máquinas DigitalOcean",
+  "plugin.machineDigitalocean.description": "Gerencie recursos DigitalOcean revistos com as suas credenciais de nuvem."
 }

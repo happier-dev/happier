@@ -1,4 +1,6 @@
 {
   "machineSsh.remoteHost.title": "Hôte distant",
-  "machineSsh.remoteHost.description": "L’identifiant d’une connexion SSH enregistrée dans Réglages → Hôtes distants."
+  "machineSsh.remoteHost.description": "L’identifiant d’une connexion SSH enregistrée dans Réglages → Hôtes distants.",
+  "plugin.machineSsh.name": "Espaces de travail SSH",
+  "plugin.machineSsh.description": "Dossiers sur un hôte SSH existant"
 }

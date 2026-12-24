@@ -20,5 +20,7 @@
   "plugins.machine.maritime.actions.power": "Suspender ou reativar máquina do Maritime",
   "plugins.machine.maritime.actions.destroy": "Excluir máquina do Maritime",
   "plugins.machine.maritime.actions.exec": "Executar comando no sistema convidado do Maritime",
-  "plugins.machine.maritime.actions.put-file": "Gravar arquivo no sistema convidado do Maritime"
+  "plugins.machine.maritime.actions.put-file": "Gravar arquivo no sistema convidado do Maritime",
+  "plugin.machineMaritime.name": "Máquinas Maritime",
+  "plugin.machineMaritime.description": "Máquinas Linux persistentes"
 }

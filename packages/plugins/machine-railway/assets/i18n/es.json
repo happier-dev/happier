@@ -12,5 +12,7 @@
   "plugins.machine.railway.actions.prepare-inspect": "Inspeccionar punto de restauración preparado de Railway",
   "plugins.machine.railway.actions.prepare-destroy": "Eliminar punto de restauración preparado de Railway",
   "plugins.machine.railway.actions.exec": "Ejecutar en la instancia invitada de Railway",
-  "plugins.machine.railway.actions.put-file": "Escribir un archivo en la instancia invitada de Railway"
+  "plugins.machine.railway.actions.put-file": "Escribir un archivo en la instancia invitada de Railway",
+  "plugin.machineRailway.name": "Máquinas de Railway",
+  "plugin.machineRailway.description": "Crea y gestiona entornos aislados de Railway como máquinas normales de Happier."
 }

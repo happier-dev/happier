@@ -21,5 +21,7 @@
   "plugins.machine.modal.actions.prepare-inspect": "检查已准备的 Modal 镜像",
   "plugins.machine.modal.actions.prepare-destroy": "删除已准备的 Modal 镜像",
   "plugins.machine.modal.actions.exec": "执行 Modal 的私有初始化 I/O",
-  "plugins.machine.modal.actions.put-file": "写入 Modal 的私有初始化文件"
+  "plugins.machine.modal.actions.put-file": "写入 Modal 的私有初始化文件",
+  "plugin.machineModal.name": "Modal 机器",
+  "plugin.machineModal.description": "有时限的 Modal 沙盒，私密设置。"
 }

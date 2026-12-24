@@ -6,5 +6,6 @@
   "vercel.environment.status": "项目状态",
   "vercel.environment.unavailable": "Vercel 项目详情不可用",
   "vercel.environment.unknown": "未知",
-  "vercel.environment.unlinked": "未关联 Vercel 项目"
+  "vercel.environment.unlinked": "未关联 Vercel 项目",
+  "plugin.deployVercel.name": "Vercel 部署"
 }

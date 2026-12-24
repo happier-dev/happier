@@ -59,5 +59,9 @@
   "plugins.design.actions.work.insert-image": "從設計系統插入圖片",
   "plugins.design.actions.work.refresh-block": "重新整理可重複使用的 Design 區塊",
   "plugins.design.actions.panel.start": "啟動 Design 評審",
-  "plugins.design.actions.guide": "查看 Design 指南"
+  "plugins.design.actions.guide": "查看 Design 指南",
+  "plugin.design.name": "設計",
+  "plugin.design.description": "建立設計，並從你的設計圖層產生 React。",
+  "plugin.design.workflows.panel.title": "設計小組",
+  "plugin.design.workflows.panelImprove.title": "繼續改進"
 }

@@ -32,5 +32,7 @@
   "plugins.documentPreviews.document": "Document",
   "plugins.documentPreviews.sheet": "Feuille {number}",
   "plugins.documentPreviews.slide": "Diapositive {number}",
-  "plugins.documentPreviews.chapter": "Chapitre {number}"
+  "plugins.documentPreviews.chapter": "Chapitre {number}",
+  "plugin.documentPreviews.name": "Aperçu des documents",
+  "plugin.documentPreviews.description": "Affiche documents Word, classeurs, présentations, archives ZIP et livres EPUB dans Fichiers."
 }

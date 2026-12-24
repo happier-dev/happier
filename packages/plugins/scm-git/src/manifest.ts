@@ -7,7 +7,7 @@ import { GIT_INSTALLABLE_DEP_ID, GIT_INSTALLABLE_DESCRIPTOR } from './installabl
 export const GIT_SCM_BACKEND_CONTRIBUTION = Object.freeze({
   id: 'git',
   title: 'Git',
-  description: 'Local Git repository backend.',
+  description: { key: 'bundledPlugins.scmGit.backend', fallback: 'Local Git repository backend.' },
   kind: 'git',
   capabilities: ['detect', 'clone', 'fetch', 'status', 'diff', 'commit', 'push', 'pullRequest'],
 } satisfies ScmBackendContribution);
@@ -17,8 +17,8 @@ const gitScmBackendRegistration = createGitScmBackendRuntimeRegistration();
 export const GIT_PLUGIN = definePlugin({
   id: 'happier.scm.backend.git',
   version: '0.0.0',
-  displayName: 'Git SCM backend',
-  description: 'First-party local Git SCM backend.',
+  displayName: { key: 'bundledPlugins.scmGit.name', fallback: 'Git SCM backend' },
+  description: { key: 'bundledPlugins.scmGit.description', fallback: 'First-party local Git SCM backend.' },
   brand: { iconResourceId: 'brand-icon', monochrome: true },
   resources: {
     'brand-icon': { kind: 'asset', path: 'assets/brand.png', contentType: 'image/png' },

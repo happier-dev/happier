@@ -358,5 +358,11 @@
   "plugins.social.compose.designChecks.safeZone": "Bezpieczny obszar",
   "plugins.social.compose.keywordListPicker": "Listy słów kluczowych",
   "plugins.social.compose.retryKeywordLists": "Spróbuj ponownie wczytać listy słów kluczowych",
-  "plugins.social.loadingAccounts": "Odczytywanie połączonych kont"
+  "plugins.social.loadingAccounts": "Odczytywanie połączonych kont",
+  "plugin.social.description": "Publikuj i planuj posty. Czytaj odpowiedzi i reaguj na nie, jeśli pozwala na to połączone konto.",
+  "plugin.social.workflows.publishScheduled.title": "Opublikuj zaplanowany post",
+  "plugin.social.workflows.socialTimedAutoPlug.title": "Zaplanuj późniejszą odpowiedź",
+  "plugin.social.workflows.socialEvergreen.title": "Sprawdź i opublikuj ponownie ponadczasowy szkic",
+  "plugin.social.workflows.socialWeeklyLearning.title": "Napisz tygodniowe wnioski z mediów społecznościowych",
+  "plugin.social.skills.socialPosting": "Pisze, publikuje i planuje posty lub odpowiedzi dla połączonego konta społecznościowego. Do ogłoszeń, nowości i skrzynki społecznościowej."
 }

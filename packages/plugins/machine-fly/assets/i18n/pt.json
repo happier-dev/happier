@@ -41,5 +41,7 @@
   "plugins.machine.fly.actions.destroy": "Excluir Fly Machine específica e seus próprios recursos vinculados",
   "plugins.machine.fly.actions.observe-cleanup": "Acompanhar limpeza pendente específica da Fly",
   "plugins.machine.fly.actions.exec": "Executar I/O de inicialização privada da Fly",
-  "plugins.machine.fly.actions.put-file": "Gravar arquivo de inicialização privada da Fly"
+  "plugins.machine.fly.actions.put-file": "Gravar arquivo de inicialização privada da Fly",
+  "plugin.machineFly.name": "Máquinas Fly",
+  "plugin.machineFly.description": "Controla as Fly Machines diretamente e configura-as em privado."
 }

@@ -126,5 +126,7 @@
   "plugins.machine.services.actions.health.dns": "Gespeicherte DNS-Prüfung ausführen",
   "plugins.machine.services.actions.health.heartbeat": "Gespeicherte Heartbeat-Prüfung ausführen",
   "plugins.machine.services.actions.saved-check.run": "Gespeicherte Zustandsprüfung jetzt ausführen",
-  "plugins.machine.services.actions.health.heartbeat.manage": "Heartbeat-Adresse verwalten"
+  "plugins.machine.services.actions.health.heartbeat.manage": "Heartbeat-Adresse verwalten",
+  "plugin.machineServices.name": "Dienste auf Rechnern",
+  "plugin.machineServices.description": "Vorhandene Systemdienste auf dem ausgewählten Rechner beobachten und steuern."
 }

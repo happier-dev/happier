@@ -56,5 +56,6 @@
   "settingsAgents.plugins.claude.sessionRetention.error": "保持期間を適用できませんでした",
   "settingsAgents.plugins.claude.sessionRetention.managed": "組織によって管理されています",
   "settingsAgents.plugins.claude.sessionRetention.offline": "オフライン・最後に確認した状態",
-  "settingsAgents.plugins.claude.sessionRetention.confirmAction": "保持期間を適用"
+  "settingsAgents.plugins.claude.sessionRetention.confirmAction": "保持期間を適用",
+  "plugin.claude.description": "コーディングエージェント Claude Code。"
 }

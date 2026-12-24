@@ -7,7 +7,7 @@ export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
   id: 'happier.provider.zai',
   version: '0.0.0',
   displayName: 'Z.AI',
-  description: 'Use Z.AI Coding Plan models through compatible agents.',
+  description: { key: 'bundledPlugins.zai.description', fallback: 'Use Z.AI Coding Plan models through compatible agents.' },
   entrypoints: { daemon: './.happier-plugin-build/daemon.js' },
   brand: { iconResourceId: 'brand-icon', monochrome: true },
   resources: {

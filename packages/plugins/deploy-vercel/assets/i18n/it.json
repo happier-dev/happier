@@ -6,5 +6,6 @@
   "vercel.environment.status": "Stato del progetto",
   "vercel.environment.unavailable": "I dettagli del progetto Vercel non sono disponibili",
   "vercel.environment.unknown": "Sconosciuto",
-  "vercel.environment.unlinked": "Nessun progetto Vercel collegato"
+  "vercel.environment.unlinked": "Nessun progetto Vercel collegato",
+  "plugin.deployVercel.name": "Distribuzioni Vercel"
 }

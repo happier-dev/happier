@@ -42,5 +42,7 @@
   "plugins.machine.cua.actions.local-power": "Изменить состояние питания локальной машины Cua",
   "plugins.machine.cua.actions.local-destroy": "Удалить указанную созданную локальную машину Cua",
   "plugins.machine.cua.actions.local-exec": "Выполнить операции ввода-вывода для закрытой настройки Cua",
-  "plugins.machine.cua.actions.local-put-file": "Записать файл закрытой настройки Cua"
+  "plugins.machine.cua.actions.local-put-file": "Записать файл закрытой настройки Cua",
+  "plugin.machineCua.name": "Машины Cua",
+  "plugin.machineCua.description": "Машины Cua локально или в вашем облаке, с закрытой настройкой."
 }

@@ -1,3 +1,4 @@
 {
-  "settingsVoice.realtimeProviders.openai.description": "使用你的 OpenAI 账户或 API 密钥"
+  "settingsVoice.realtimeProviders.openai.description": "使用你的 OpenAI 账户或 API 密钥",
+  "plugin.openai.name": "OpenAI Realtime 语音"
 }

@@ -42,5 +42,7 @@
   "plugins.machine.cua.actions.local-power": "Canvia l'estat d'engegada de la màquina local de Cua",
   "plugins.machine.cua.actions.local-destroy": "Suprimeix la màquina local concreta creada a Cua",
   "plugins.machine.cua.actions.local-exec": "Executa l'E/S privada d'arrencada de Cua",
-  "plugins.machine.cua.actions.local-put-file": "Escriu el fitxer privat d'arrencada de Cua"
+  "plugins.machine.cua.actions.local-put-file": "Escriu el fitxer privat d'arrencada de Cua",
+  "plugin.machineCua.name": "Màquines Cua",
+  "plugin.machineCua.description": "Màquines de Cua locals o al teu propi núvol, configurades en privat."
 }

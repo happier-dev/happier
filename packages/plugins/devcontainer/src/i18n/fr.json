@@ -17,5 +17,7 @@
   "plugins.devcontainer.actions.reconcile": "Suivre le remplacement du Devcontainer",
   "plugins.devcontainer.actions.exec": "Exécuter les E/S d’initialisation privées de l’instance enfant",
   "plugins.devcontainer.actions.stream": "Ouvrir un canal privé vers l’instance enfant",
-  "plugins.devcontainer.actions.put-file": "Écrire les données d’initialisation privées de l’instance enfant"
+  "plugins.devcontainer.actions.put-file": "Écrire les données d’initialisation privées de l’instance enfant",
+  "plugin.devcontainer.name": "Machines en conteneur Docker",
+  "plugin.devcontainer.description": "Des machines en conteneur, sur la machine qui exécute Docker."
 }

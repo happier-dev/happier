@@ -3,5 +3,6 @@
   "settingsAgents.plugins.ohmypi.fields.ohMyPiAgentDir.title": "Agent directory",
   "settingsAgents.plugins.ohmypi.fields.ohMyPiAgentDir.subtitle": "Optional Oh My Pi data root. Leave empty to use ~/.omp/agent.",
   "settingsAgents.plugins.ohmypi.sections.storage.title": "Storage",
-  "settingsAgents.plugins.ohmypi.sections.storage.footer": "This directory is used only for Oh My Pi sessions started or discovered by Happier."
+  "settingsAgents.plugins.ohmypi.sections.storage.footer": "This directory is used only for Oh My Pi sessions started or discovered by Happier.",
+  "plugin.ohmypi.description": "Oh My Pi coding agent."
 }

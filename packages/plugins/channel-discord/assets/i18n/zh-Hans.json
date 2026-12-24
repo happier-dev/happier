@@ -15,5 +15,7 @@
   "plugins.channel.discord.actions.discord.prepare-bot": "设置 Discord 通道",
   "plugins.channel.discord.actions.discord.inspect-connection": "测试 Discord 连接",
   "plugins.channel.discord.actions.discord.choose-channel": "查找 Discord 目标",
-  "plugins.channel.discord.actions.discord.resolve-user": "查找 Discord 成员"
+  "plugins.channel.discord.actions.discord.resolve-user": "查找 Discord 成员",
+  "plugin.channelDiscord.name": "Discord 频道",
+  "plugin.channelDiscord.description": "将 Discord 对话连接到 Happier 频道。"
 }

@@ -1226,5 +1226,10 @@
   "plugins.scm.forge.github.actions.wait.pull-request-checks-v1": "Дождаться проверок пул-реквеста на GitHub",
   "plugins.scm.forge.github.actions.github.inspect-connection": "Проверить подключение канала GitHub",
   "plugins.scm.forge.github.actions.github.choose-thread": "Найти задачу или пул-реквест на GitHub",
-  "plugins.scm.forge.github.actions.github.inspect-principal": "Определить учётную запись GitHub"
+  "plugins.scm.forge.github.actions.github.inspect-principal": "Определить учётную запись GitHub",
+  "plugin.scmGithub.name": "Хостинг кода GitHub",
+  "plugin.scmGithub.description": "Находит удалённые репозитории GitHub и работает с ними.",
+  "plugin.scmGithub.workflows.previewStatus.title": "Опубликовать состояние предпросмотра",
+  "plugin.scmGithub.workflows.previewStatus.description": "Читает результат развёртывания предпросмотра и публикует его состояние, не развёртывая заново.",
+  "plugin.scmGithub.hosting": "Репозитории GitHub Cloud и настроенного GitHub Enterprise."
 }

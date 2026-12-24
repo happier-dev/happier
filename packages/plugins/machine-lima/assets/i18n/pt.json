@@ -24,5 +24,7 @@
   "plugins.machine.lima.actions.destroy": "Excluir sistema convidado específico do Lima",
   "plugins.machine.lima.actions.exec": "Executar I/O de inicialização privada do Lima",
   "plugins.machine.lima.actions.stream": "Abrir canal privado do sistema convidado do Lima",
-  "plugins.machine.lima.actions.put-file": "Gravar arquivo de inicialização privada do Lima"
+  "plugins.machine.lima.actions.put-file": "Gravar arquivo de inicialização privada do Lima",
+  "plugin.machineLima.name": "Máquinas Lima",
+  "plugin.machineLima.description": "VMs Lima locais, geridas e configuradas em privado."
 }

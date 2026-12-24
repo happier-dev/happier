@@ -87,7 +87,7 @@ export const actions = {
         ] },
     },
     [ids.weeklyLearning]: {
-        ...global, dangerLevel: 'writesRemote' as const, hostAccess: [storage], title: 'Write weekly Social takeaways',
+        ...global, dangerLevel: 'writesRemote' as const, hostAccess: [storage], title: { key: 'plugin.social.workflows.socialWeeklyLearning.title', fallback: 'Write weekly Social takeaways' },
         inputSchema: learningInput, run: weeklyLearning,
         confirmation: { title: 'Write weekly Social takeaways?' },
     },
@@ -193,8 +193,8 @@ const translationLocales = ['ca', 'de', 'en', 'es', 'fr', 'it', 'ja', 'pl', 'pt'
 const translations = translationLocales.map(locale => ({ locale, resourceId: `i18n-${locale.toLowerCase()}` }));
 
 export const plugin = definePlugin({
-    id: SOCIAL_PLUGIN_ID, version: '0.0.0', displayName: 'Social',
-    description: 'Publish and schedule social posts. Read and answer replies where the connected account supports it.',
+    id: SOCIAL_PLUGIN_ID, version: '0.0.0', displayName: { key: 'plugins.social.title', fallback: 'Social' },
+    description: { key: 'plugin.social.description', fallback: 'Publish and schedule social posts. Read and answer replies where the connected account supports it.' },
     entrypoints: { daemon: './.happier-plugin-build/daemon.js' },
     hostAccess: { required: [
         { id: storage, capability: 'storage.account', reason: 'Store scheduled posts and publication outcomes with their Account.', scope: { enabled: true } },
@@ -223,7 +223,8 @@ export const plugin = definePlugin({
         contentType: 'application/json',
     }])),
     workflows: { [PUBLISH_SCHEDULED]: publishScheduled, ...creatorWorkflows },
-    skills: { 'social-posting': { directory: 'skills/social-posting' } },
+    skills: { 'social-posting': { directory: 'skills/social-posting',
+            description: { key: 'plugin.social.skills.socialPosting', fallback: 'Draft, publish, and schedule posts or replies for a connected social account. Use for launch announcements, release updates, and social inbox work.' } } },
     ui: {
         translations,
         views: [{ id: SOCIAL_POSTS_PAGE, container: 'appPage', target: { kind: 'app' },

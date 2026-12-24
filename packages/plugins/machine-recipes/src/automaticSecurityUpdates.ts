@@ -4,8 +4,8 @@ const manager = { kind: 'targetFact' as const, fact: 'os.packageManager' as cons
 const aptManager = { executable: 'test', args: [manager, '=', 'apt'], unsatisfiedExitCodes: [1] };
 
 export const automaticSecurityUpdates: Omit<MachineRecipeV1, 'id'> = {
-    revision: '1', title: 'Automatic security updates',
-    description: 'Apply native security updates without automatic reboots, using the distribution’s timer.',
+    revision: '1', title: { key: 'bundledPlugins.machineRecipes.recipes.automaticSecurityUpdates.title', fallback: 'Automatic security updates' },
+    description: { key: 'bundledPlugins.machineRecipes.recipes.automaticSecurityUpdates.description', fallback: 'Apply native security updates without automatic reboots, using the distribution’s timer.' },
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
     checks: [{ id: 'apt-manager', kind: 'command', executable: aptManager.executable, args: aptManager.args, check: aptManager }],
     steps: [

@@ -43,5 +43,7 @@
   "plugins.machine.lume.actions.bootstrap": "Déterminer les paramètres d’initialisation SSH protégée de Lume",
   "plugins.machine.lume.actions.inspect": "Inspecter l’instance invitée Lume ciblée",
   "plugins.machine.lume.actions.power": "Gérer l’alimentation d’une instance invitée Lume",
-  "plugins.machine.lume.actions.destroy": "Supprimer l’instance invitée Lume ciblée"
+  "plugins.machine.lume.actions.destroy": "Supprimer l’instance invitée Lume ciblée",
+  "plugin.machineLume.name": "Machines Lume",
+  "plugin.machineLume.description": "VM Lume gérées sur le Mac Apple silicon sélectionné."
 }

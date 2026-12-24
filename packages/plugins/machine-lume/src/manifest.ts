@@ -101,8 +101,8 @@ export const LUME_MACHINE_PROVISIONER = {
 } satisfies MachineProvisionerAuthorDefinitionV1;
 
 export const LUME_PLUGIN = definePlugin({
-  id: LUME_PLUGIN_ID, version: '0.0.0', displayName: 'Lume Machines',
-  description: 'Managed Lume guests on the selected Apple silicon Mac.',
+  id: LUME_PLUGIN_ID, version: '0.0.0', displayName: { key: 'plugin.machineLume.name', fallback: 'Lume Machines' },
+  description: { key: 'plugin.machineLume.description', fallback: 'Managed Lume guests on the selected Apple silicon Mac.' },
   brand: { iconResourceId: 'brand-icon', monochrome: true },
   resources: {
     'brand-icon': { kind: 'asset', path: 'assets/brand.png', contentType: 'image/png' },

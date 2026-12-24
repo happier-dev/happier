@@ -3,7 +3,7 @@ import { DOKPLOY_INSTALL_SCRIPT } from './dokployInstallScript.js';
 
 export const dokploy: Omit<MachineRecipeV1, 'id'> = {
   revision: '1', title: 'Dokploy', software: true, icon: 'desktop',
-  description: 'Deploy and manage your apps from your own server.',
+  description: { key: 'bundledPlugins.machineRecipes.recipes.dokploy.description', fallback: 'Deploy and manage your apps from your own server.' },
   inputSchema: { type: 'object', properties: {}, additionalProperties: false },
   steps: [
     { id: 'data', kind: 'directory', path: '/etc/dokploy', owner: 'root', group: 'root', mode: 0o777 },

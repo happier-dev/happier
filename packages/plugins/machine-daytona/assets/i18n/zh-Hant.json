@@ -13,5 +13,7 @@
   "plugins.machine.daytona.actions.prepare-inspect": "檢查 Daytona 預備快照",
   "plugins.machine.daytona.actions.prepare-destroy": "刪除 Daytona 預備快照",
   "plugins.machine.daytona.actions.exec": "在 Daytona 客體系統中執行",
-  "plugins.machine.daytona.actions.put-file": "寫入 Daytona 客體系統檔案"
+  "plugins.machine.daytona.actions.put-file": "寫入 Daytona 客體系統檔案",
+  "plugin.machineDaytona.name": "Daytona 機器",
+  "plugin.machineDaytona.description": "將 Daytona 沙盒當作一般 Happier 機器建立和管理。"
 }

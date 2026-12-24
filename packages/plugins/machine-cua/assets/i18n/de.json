@@ -42,5 +42,7 @@
   "plugins.machine.cua.actions.local-power": "Betriebszustand des lokalen Cua-Rechners ändern",
   "plugins.machine.cua.actions.local-destroy": "Bestimmte erstellte lokale Cua-Rechner löschen",
   "plugins.machine.cua.actions.local-exec": "Private Cua-Bootstrap-E/A ausführen",
-  "plugins.machine.cua.actions.local-put-file": "Private Cua-Bootstrap-Datei schreiben"
+  "plugins.machine.cua.actions.local-put-file": "Private Cua-Bootstrap-Datei schreiben",
+  "plugin.machineCua.name": "Cua-Rechner",
+  "plugin.machineCua.description": "Lokale und eigene Cua-Cloud-Rechner, privat eingerichtet."
 }

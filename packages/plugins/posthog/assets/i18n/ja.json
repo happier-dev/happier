@@ -277,5 +277,6 @@
   "plugins.posthog.ui.assignment.failed": "割り当て可能なユーザーを読み込めませんでした",
   "plugins.posthog.ui.assignment.retry": "再試行",
   "plugins.posthog.ui.assignment.empty": "{project} には割り当て可能な担当者がいません",
-  "plugins.posthog.ui.assignment.currentUnavailable": "現在の担当者を取得できません"
+  "plugins.posthog.ui.assignment.currentUnavailable": "現在の担当者を取得できません",
+  "plugin.posthog.description": "PostHog のエラーを専用の詳細表示つきで「PR と Issue」に取り込みます。"
 }

@@ -32,5 +32,7 @@
   "plugins.documentPreviews.document": "Dokument",
   "plugins.documentPreviews.sheet": "Tabellenblatt {number}",
   "plugins.documentPreviews.slide": "Folie {number}",
-  "plugins.documentPreviews.chapter": "Kapitel {number}"
+  "plugins.documentPreviews.chapter": "Kapitel {number}",
+  "plugin.documentPreviews.name": "Dokumentvorschau",
+  "plugin.documentPreviews.description": "Zeigt Word-Dokumente, Tabellen, Präsentationen, ZIP-Archive und EPUB-Bücher in „Dateien“ an."
 }

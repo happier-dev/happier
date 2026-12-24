@@ -23,8 +23,8 @@ const codeRabbitRegionField = { id: 'region', title: 'Region', schema: { type: '
 export const CODERABBIT_PLUGIN = definePlugin({
   id: 'happier.review.coderabbit',
   version: '0.0.0',
-  displayName: 'CodeRabbit review engine',
-  description: 'Runs CodeRabbit as a review-only execution engine.',
+  displayName: { key: 'bundledPlugins.reviewCoderabbit.name', fallback: 'CodeRabbit review engine' },
+  description: { key: 'bundledPlugins.reviewCoderabbit.description', fallback: 'Runs CodeRabbit as a review-only execution engine.' },
   entrypoints: { daemon: './.happier-plugin-build/daemon.js' },
   hostAccess: {
     required: [{

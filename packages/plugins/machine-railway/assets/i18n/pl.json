@@ -12,5 +12,7 @@
   "plugins.machine.railway.actions.prepare-inspect": "Sprawdź przygotowany punkt kontrolny Railway",
   "plugins.machine.railway.actions.prepare-destroy": "Usuń przygotowany punkt kontrolny Railway",
   "plugins.machine.railway.actions.exec": "Wykonaj polecenie w systemie gościa Railway",
-  "plugins.machine.railway.actions.put-file": "Zapisz plik w systemie gościa Railway"
+  "plugins.machine.railway.actions.put-file": "Zapisz plik w systemie gościa Railway",
+  "plugin.machineRailway.name": "Maszyny Railway",
+  "plugin.machineRailway.description": "Twórz piaskownice Railway i zarządzaj nimi jak zwykłymi maszynami Happier."
 }

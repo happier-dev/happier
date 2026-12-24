@@ -52,9 +52,9 @@ export const machineRecipes: Readonly<Record<MachineRecipeName, Omit<MachineReci
   'google-chrome': googleChrome,
   fonts: {
     revision: '1',
-    title: 'Fonts',
+    title: { key: 'bundledPlugins.machineRecipes.recipes.fonts.title', fallback: 'Fonts' },
     icon: 'file',
-    description: 'Fonts so screenshots and rendered pages read properly.',
+    description: { key: 'bundledPlugins.machineRecipes.recipes.fonts.description', fallback: 'Fonts so screenshots and rendered pages read properly.' },
     software: true,
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
     steps: [{ id: 'fonts', kind: 'package', manager: 'apt', packages: [{ name: 'fonts-dejavu-core' }] }],
@@ -64,7 +64,7 @@ export const machineRecipes: Readonly<Record<MachineRecipeName, Omit<MachineReci
     revision: '1',
     title: 'FFmpeg',
     icon: 'asset',
-    description: 'Record, convert and cut audio and video.',
+    description: { key: 'bundledPlugins.machineRecipes.recipes.ffmpeg.description', fallback: 'Record, convert and cut audio and video.' },
     software: true,
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
     steps: [{ id: 'ffmpeg', kind: 'package', manager: 'apt', packages: [{ name: 'ffmpeg' }] }],
@@ -72,9 +72,9 @@ export const machineRecipes: Readonly<Record<MachineRecipeName, Omit<MachineReci
   },
   'virtual-display': {
     revision: '1',
-    title: 'Virtual display',
+    title: { key: 'bundledPlugins.machineRecipes.recipes.virtualDisplay.title', fallback: 'Virtual display' },
     icon: 'desktop',
-    description: 'A desktop for bots that need a screen. It starts only when one asks for it.',
+    description: { key: 'bundledPlugins.machineRecipes.recipes.virtualDisplay.description', fallback: 'A desktop for bots that need a screen. It starts only when one asks for it.' },
     software: true,
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
     steps: [{ id: 'display-packages', kind: 'package', manager: 'apt', packages: [

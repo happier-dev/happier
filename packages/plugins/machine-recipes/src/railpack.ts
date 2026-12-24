@@ -4,7 +4,7 @@ export const railpack: Omit<MachineRecipeV1, 'id'> = {
     revision: RAILPACK_RECIPE_REF_V1.revision,
     title: 'Railpack',
     icon: 'desktop',
-    description: 'Prepare builds from repositories on a Linux Docker builder.',
+    description: { key: 'bundledPlugins.machineRecipes.recipes.railpack.description', fallback: 'Prepare builds from repositories on a Linux Docker builder.' },
     software: true,
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
     steps: [{

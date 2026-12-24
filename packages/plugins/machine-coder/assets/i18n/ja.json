@@ -1,3 +1,5 @@
 {
-  "plugins.machine.coder.actions.install-cli": "Coder CLI をインストール"
+  "plugins.machine.coder.actions.install-cli": "Coder CLI をインストール",
+  "plugin.machineCoder.name": "Coder マシン",
+  "plugin.machineCoder.description": "自分の Coder 環境のワークスペース"
 }

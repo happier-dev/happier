@@ -59,5 +59,6 @@
   "plugins.inspector.surface.showActionsContext": "Accions de context Open Inspector",
   "plugins.inspector.surface.selfCheck": "Executeu l'autocomprovació de l'inspector",
   "plugins.inspector.surface.executeSelfCheck": "Executa l’autocomprovació de l’inspector",
-  "plugins.inspector.surface.selfCheckDescription": "Verifiqueu el pont d'acció de l'inspector."
+  "plugins.inspector.surface.selfCheckDescription": "Verifiqueu el pont d'acció de l'inspector.",
+  "plugin.inspector.description": "Mostra l’estat dels plugins instal·lats i els diagnòstics de recàrrega."
 }

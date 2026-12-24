@@ -17,5 +17,7 @@
   "plugins.machine.digitalocean.actions.bootstrap": "Resol l'arrencada protegida de DigitalOcean",
   "plugins.machine.digitalocean.actions.inspect": "Inspecciona el recurs concret de DigitalOcean",
   "plugins.machine.digitalocean.actions.power": "Canvia l'estat d'engegada a DigitalOcean",
-  "plugins.machine.digitalocean.actions.destroy": "Suprimeix el recurs concret de DigitalOcean"
+  "plugins.machine.digitalocean.actions.destroy": "Suprimeix el recurs concret de DigitalOcean",
+  "plugin.machineDigitalocean.name": "Màquines DigitalOcean",
+  "plugin.machineDigitalocean.description": "Gestiona recursos revisats de DigitalOcean amb les teves credencials del núvol."
 }

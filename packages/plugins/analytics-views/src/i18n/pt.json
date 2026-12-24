@@ -7,5 +7,9 @@
   "plugins.analytics-views.actions.update": "Atualizar visualização de análise",
   "plugins.analytics-views.actions.hosted-consent": "Autorizar hospedagem da visualização de análise",
   "plugins.analytics-views.actions.board-place": "Adicionar visualização de análise ao quadro de trabalho",
-  "plugins.analytics-views.actions.open-view": "Abrir visualização salva"
+  "plugins.analytics-views.actions.open-view": "Abrir visualização salva",
+  "plugin.analyticsViews.name": "Vistas de análise",
+  "plugin.analyticsViews.description": "Lê consultas guardadas e coloca os resultados nos seus quadros.",
+  "plugin.analyticsViews.savedView": "Vista salva",
+  "plugin.analyticsViews.widget": "Vista de análise"
 }

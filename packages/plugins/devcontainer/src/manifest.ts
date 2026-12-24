@@ -122,8 +122,8 @@ export const DEVCONTAINER_PLUGIN = definePlugin({
     'i18n-zh-hans': { kind: 'asset', path: 'src/i18n/zh-Hans.json', contentType: 'application/json' },
     'i18n-zh-hant': { kind: 'asset', path: 'src/i18n/zh-Hant.json', contentType: 'application/json' },
   },
-  id: DEVCONTAINER_PLUGIN_ID, version: '0.0.0', displayName: 'Docker container Machines' satisfies PluginLocalizedStringV2,
-  description: 'Ordinary managed children on their physical Docker controller.', entrypoints: { daemon: './.happier-plugin-build/daemon.js' },
+  id: DEVCONTAINER_PLUGIN_ID, version: '0.0.0', displayName: { key: 'plugin.devcontainer.name', fallback: 'Docker container Machines' } satisfies PluginLocalizedStringV2,
+  description: { key: 'plugin.devcontainer.description', fallback: 'Ordinary managed children on their physical Docker controller.' }, entrypoints: { daemon: './.happier-plugin-build/daemon.js' },
   hostAccess: { required: [{ id: processAccess, capability: 'process', reason: 'Realize and manage the reviewed Devcontainer on this controller.',
     scope: { executables: [{ kind: 'managedDependency', id: 'docker' }, { kind: 'managedDependency', id: 'podman' }, { kind: 'managedDependency', id: devcontainerDependencyId }] } }], optional: [] },
   managedDependencies: {

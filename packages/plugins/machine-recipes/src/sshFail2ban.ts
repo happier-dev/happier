@@ -37,8 +37,8 @@ const service = { id: 'fail2ban-service', kind: 'serviceUnit' as const, unit: 'f
 const positiveInteger = { type: 'integer' as const, minimum: 1, maximum: Number.MAX_SAFE_INTEGER };
 
 export const sshFail2ban: Omit<MachineRecipeV1, 'id'> = {
-  revision: '1', title: 'SSH bans',
-  description: 'Watch failed SSH logins and repeated bans while public SSH remains open. Review every retry and time window.',
+  revision: '1', title: { key: 'bundledPlugins.machineRecipes.recipes.sshFail2ban.title', fallback: 'SSH bans' },
+  description: { key: 'bundledPlugins.machineRecipes.recipes.sshFail2ban.description', fallback: 'Watch failed SSH logins and repeated bans while public SSH remains open. Review every retry and time window.' },
   appliesWhen: { posture: 'publicSshOpen' },
   inputSchema: { type: 'object', properties: {
     port: { type: 'integer', minimum: 1, maximum: 65535 }, maxRetry: positiveInteger, findTime: positiveInteger, banTime: positiveInteger,

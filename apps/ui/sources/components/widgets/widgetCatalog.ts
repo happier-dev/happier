@@ -1,3 +1,4 @@
+import { resolveInstalledPluginText } from '@/sync/domains/plugins/ui/installedPluginText';
 import type { ConnectedAccountUiProjectionEntryV1} from '@happier-dev/protocol/connect/connectedAccountUiProjectionV1';
 import type { PluginContributionIdentityV1} from '@happier-dev/protocol/plugins/contribution-identity';
 import type { PluginJsonSchemaV2} from '@happier-dev/protocol/plugins/contributions/jsonSchema';
@@ -259,7 +260,8 @@ export function resolveWidgetInstanceTitle(instance: NamedWidgetInstance | null 
     if (name !== undefined) return name;
     if (context?.fallbackTitle !== undefined) return context.fallbackTitle;
     if (definition?.kind === 'installed') {
-        const pluginName = context?.pluginUiProjection?.installedPackagesById[definition.surface.pluginId]?.displayName.trim();
+        const pluginName = resolveInstalledPluginText(definition.surface.pluginId, 'displayName',
+            context?.pluginUiProjection?.installedPackagesById[definition.surface.pluginId]?.displayName.trim());
         if (pluginName) return pluginName;
     }
     if (definition?.kind === 'artifact' && context?.definitionState === 'loading') return null;
@@ -327,7 +329,7 @@ function describeWidgetPlacements(
     const localize = localizedText ?? createPluginLocalizedTextResolver({ projection });
     const displayNameCounts = new Map<string, number>();
     for (const installed of Object.values(projection.installedPackagesById)) {
-        const name = installed.displayName.trim();
+        const name = resolveInstalledPluginText(installed.id, 'displayName', installed.displayName.trim());
         displayNameCounts.set(name, (displayNameCounts.get(name) ?? 0) + 1);
     }
 
@@ -339,7 +341,7 @@ function describeWidgetPlacements(
         // A projected contribution whose package row is absent has no truthful
         // provenance to show; the person cannot tell what they are adding.
         if (!installed) continue;
-        const pluginName = installed.displayName.trim();
+        const pluginName = resolveInstalledPluginText(surface.pluginId, 'displayName', installed.displayName.trim());
         const inputs = InputHintsSchema.safeParse(placement.inputs);
         const localizedInputs = inputs.success ? { ...inputs.data, fields: inputs.data.fields.map(field => ({
             ...field,

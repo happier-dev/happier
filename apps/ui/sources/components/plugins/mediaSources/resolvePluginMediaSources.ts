@@ -1,3 +1,4 @@
+import { resolveInstalledPluginText } from '@/sync/domains/plugins/ui/installedPluginText';
 import type { PostedGifResolution } from '@happier-dev/plugin-ui/data';
 import {
     PluginMediaSourceAcquireInputV1Schema,
@@ -137,7 +138,7 @@ export function resolvePluginMediaSources({ kind, providerId, readProjection, re
             id: source.id,
             pluginId: source.pluginId,
             title: searchAction.title,
-            providerName: projection.installedPackagesById[source.pluginId]?.displayName ?? source.pluginId,
+            providerName: resolveInstalledPluginText(source.pluginId, 'displayName', projection.installedPackagesById[source.pluginId]?.displayName) ?? source.pluginId,
             async search(request, signal) {
                 const parsed = PluginMediaSourceSearchInputV1Schema.safeParse({ ...request, kind });
                 return parsed.success

@@ -26,7 +26,7 @@ const errorCode = (error: unknown) => error instanceof Error && error.message ==
 
 export const MACHINE_PROVISIONER = {
   title: 'Agent37', icon: 'cloud', resourceKind: 'agent37-instance', schemaVersion: 1, enrollmentRole: 'sandbox',
-  kindTitle: 'Linux machine', description: 'Persistent Linux machines',
+  kindTitle: 'Linux machine', description: { key: 'plugin.machineAgent37.description', fallback: 'Persistent Linux machines' },
   launchSchema: Agent37LaunchSchema.jsonSchema, resourceSchema: Agent37ResourceSchema.jsonSchema,
   resourceIdPath: 'instanceId', platforms: ['darwin', 'linux', 'win32'], prerequisites: [], browserReachable: false,
   billing: BILLING, retention: RETENTION,
@@ -53,7 +53,7 @@ export const PLUGIN = definePlugin({
     { locale: 'zh-Hans', resourceId: 'i18n-zh-hans' },
     { locale: 'zh-Hant', resourceId: 'i18n-zh-hant' },
   ] },
-  id: CONTRIBUTION.pluginId, version: '0.0.0', displayName: 'Agent37 Machines' satisfies PluginLocalizedStringV2, description: MACHINE_PROVISIONER.description,
+  id: CONTRIBUTION.pluginId, version: '0.0.0', displayName: { key: 'plugin.machineAgent37.name', fallback: 'Agent37 Machines' } satisfies PluginLocalizedStringV2, description: MACHINE_PROVISIONER.description,
   brand: { iconResourceId: 'brand-icon', monochrome: true },
   resources: {
     'i18n-en': { kind: 'asset', path: 'assets/i18n/en.json', contentType: 'application/json' },

@@ -1,3 +1,4 @@
+import { resolveInstalledPluginText } from '@/sync/domains/plugins/ui/installedPluginText';
 import type { DaemonContributionRegistryProjectionAutomationEligibleEventV1 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 
 import type { DaemonMergedProjectionInputs } from '@/agents/backendCatalog/loadDaemonMergedProjectionInputs';
@@ -32,6 +33,6 @@ export function readEligibleEventPluginName(
     // A plugin is named by its display name; without one it goes unnamed, never by its raw id (#184 F3).
     const displayName = installed?.displayName;
     const title = inputs?.pluginProjectionById[pluginId]?.title;
-    if (displayName && displayName !== pluginId) return displayName;
+    if (displayName && displayName !== pluginId) return resolveInstalledPluginText(pluginId, 'displayName', displayName);
     return title && title !== pluginId ? title : null;
 }

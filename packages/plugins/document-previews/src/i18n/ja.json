@@ -32,5 +32,7 @@
   "plugins.documentPreviews.document": "文書",
   "plugins.documentPreviews.sheet": "シート {number}",
   "plugins.documentPreviews.slide": "スライド {number}",
-  "plugins.documentPreviews.chapter": "章 {number}"
+  "plugins.documentPreviews.chapter": "章 {number}",
+  "plugin.documentPreviews.name": "ドキュメントのプレビュー",
+  "plugin.documentPreviews.description": "Word 文書、表計算、プレゼンテーション、ZIP アーカイブ、EPUB の本を「ファイル」で表示します。"
 }

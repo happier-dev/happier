@@ -41,5 +41,7 @@
   "plugins.machine.fly.actions.destroy": "Suprimeix la Fly Machine concreta i els seus adjunts propis",
   "plugins.machine.fly.actions.observe-cleanup": "Segueix la neteja pendent concreta de Fly",
   "plugins.machine.fly.actions.exec": "Executa l'E/S privada d'arrencada de Fly",
-  "plugins.machine.fly.actions.put-file": "Escriu el fitxer privat d'arrencada de Fly"
+  "plugins.machine.fly.actions.put-file": "Escriu el fitxer privat d'arrencada de Fly",
+  "plugin.machineFly.name": "Màquines Fly",
+  "plugin.machineFly.description": "Controla Fly Machines directament i les configura en privat."
 }

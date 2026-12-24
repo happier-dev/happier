@@ -126,5 +126,7 @@
   "plugins.machine.services.actions.health.dns": "Executar verificação DNS salva",
   "plugins.machine.services.actions.health.heartbeat": "Executar verificação de heartbeat salva",
   "plugins.machine.services.actions.saved-check.run": "Executar verificação de integridade salva agora",
-  "plugins.machine.services.actions.health.heartbeat.manage": "Gerenciar endereço de heartbeat"
+  "plugins.machine.services.actions.health.heartbeat.manage": "Gerenciar endereço de heartbeat",
+  "plugin.machineServices.name": "Serviços da máquina",
+  "plugin.machineServices.description": "Observe e controle os serviços do sistema da máquina selecionada."
 }

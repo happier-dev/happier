@@ -164,5 +164,6 @@
   "plugins.jira.actions.issues.create": "Crea un ticket Jira",
   "plugins.jira.actions.issues.edit": "Modifica un ticket Jira",
   "plugins.jira.actions.issues.transition": "Cambia lo stato di un ticket Jira",
-  "plugins.jira.actions.issues.comment": "Commenta un ticket Jira"
+  "plugins.jira.actions.issues.comment": "Commenta un ticket Jira",
+  "plugin.jira.description": "Ticket di Jira Cloud, i loro flussi e il lavoro collegato in «PR, issue e attività»."
 }

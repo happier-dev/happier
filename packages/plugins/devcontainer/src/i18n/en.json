@@ -17,5 +17,7 @@
   "plugins.devcontainer.actions.reconcile": "Observe Devcontainer replacement",
   "plugins.devcontainer.actions.exec": "Execute private child bootstrap IO",
   "plugins.devcontainer.actions.stream": "Open a private child channel",
-  "plugins.devcontainer.actions.put-file": "Write private child bootstrap payload"
+  "plugins.devcontainer.actions.put-file": "Write private child bootstrap payload",
+  "plugin.devcontainer.name": "Docker container Machines",
+  "plugin.devcontainer.description": "Ordinary managed children on their physical Docker controller."
 }

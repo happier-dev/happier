@@ -56,5 +56,6 @@
   "settingsAgents.plugins.claude.sessionRetention.error": "No s’ha pogut aplicar la conservació",
   "settingsAgents.plugins.claude.sessionRetention.managed": "Administrat per la teva organització",
   "settingsAgents.plugins.claude.sessionRetention.offline": "Sense connexió · últim estat confirmat",
-  "settingsAgents.plugins.claude.sessionRetention.confirmAction": "Aplica la conservació"
+  "settingsAgents.plugins.claude.sessionRetention.confirmAction": "Aplica la conservació",
+  "plugin.claude.description": "Agent de programació Claude Code."
 }

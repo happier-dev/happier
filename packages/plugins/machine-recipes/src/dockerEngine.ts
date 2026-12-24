@@ -16,7 +16,7 @@ function distroPackages(family: 'ubuntu' | 'debian') {
 /** Both access modes share this recipe; shared engine data has no safe automatic inverse. */
 export const dockerEngine: Omit<MachineRecipeV1, 'id'> = {
   revision: DOCKER_ENGINE_RECIPE_REF_V1.revision, title: 'Docker Engine', software: true, icon: 'desktop',
-  description: 'Rootless Docker is recommended for sandboxes. Docker group access is compatible but close to administrator power.',
+  description: { key: 'bundledPlugins.machineRecipes.recipes.dockerEngine.description', fallback: 'Rootless Docker is recommended for sandboxes. Docker group access is compatible but close to administrator power.' },
   inputSchema: { oneOf: [{ type: 'object', properties: {
     mode: { ...dockerEngineAccessModeInputSchema, enum: [dockerEngineAccessModeInputSchema.enum[0]] },
     daemonConfig: { type: 'object', properties: {}, additionalProperties: false },

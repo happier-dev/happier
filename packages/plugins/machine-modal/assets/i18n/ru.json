@@ -21,5 +21,7 @@
   "plugins.machine.modal.actions.prepare-inspect": "Проверить подготовленный образ Modal",
   "plugins.machine.modal.actions.prepare-destroy": "Удалить подготовленный образ Modal",
   "plugins.machine.modal.actions.exec": "Выполнить операции ввода-вывода для закрытой настройки Modal",
-  "plugins.machine.modal.actions.put-file": "Записать файл закрытой настройки Modal"
+  "plugins.machine.modal.actions.put-file": "Записать файл закрытой настройки Modal",
+  "plugin.machineModal.name": "Машины Modal",
+  "plugin.machineModal.description": "Песочницы Modal с ограниченным сроком и закрытой настройкой."
 }

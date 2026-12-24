@@ -3,7 +3,7 @@ import { definePlugin } from '@happier-dev/plugin-sdk';
 export const plugin = definePlugin({
   id: 'happier.deployment.templates',
   version: '0.0.0',
-  displayName: 'Deployment templates',
+  displayName: { key: 'bundledPlugins.deploymentTemplates.name', fallback: 'Deployment templates' },
   entrypoints: { daemon: './.happier-plugin-build/daemon.js' },
   activation: { events: [] },
   hostAccess: { required: [], optional: [] },

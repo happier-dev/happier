@@ -118,7 +118,7 @@ const captureSelection: Parameters<typeof createCaptureResourceRuntime>[0] = {
 
 export const DATABASE_CAPTURE_PLUGIN = definePlugin({
  ...TELEMETRY_ACCOUNT_DEFINITION,
- description: 'Machine-local database observations and application telemetry.',
+ description: { key: 'plugin.telemetry.description', fallback: 'Machine-local database observations and application telemetry.' },
  brand: { iconResourceId: 'brand-icon', monochrome: true },
  entrypoints: { daemon: './.happier-plugin-build/daemon.js' },
  machineRoles: {

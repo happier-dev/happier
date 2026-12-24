@@ -42,5 +42,7 @@
   "plugins.machine.cua.actions.local-power": "Cua のローカルマシンの稼働状態を変更",
   "plugins.machine.cua.actions.local-destroy": "指定の作成済み Cua ローカルマシンを削除",
   "plugins.machine.cua.actions.local-exec": "Cua の非公開の初期化 I/O を実行",
-  "plugins.machine.cua.actions.local-put-file": "Cua の非公開の初期化ファイルを書き込む"
+  "plugins.machine.cua.actions.local-put-file": "Cua の非公開の初期化ファイルを書き込む",
+  "plugin.machineCua.name": "Cua マシン",
+  "plugin.machineCua.description": "ローカルまたは自分のクラウドの Cua マシンを非公開で設定します。"
 }

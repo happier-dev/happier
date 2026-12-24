@@ -12,5 +12,7 @@
   "plugins.machine.upstash-box.actions.prepare-inspect": "Ispeziona uno snapshot preconfigurato Upstash Box",
   "plugins.machine.upstash-box.actions.prepare-destroy": "Elimina uno snapshot preconfigurato Upstash Box",
   "plugins.machine.upstash-box.actions.exec": "Esegui un comando nell’istanza guest Upstash Box",
-  "plugins.machine.upstash-box.actions.put-file": "Scrivi un file nell’istanza guest Upstash Box"
+  "plugins.machine.upstash-box.actions.put-file": "Scrivi un file nell’istanza guest Upstash Box",
+  "plugin.machineUpstashBox.name": "Macchine Upstash Box",
+  "plugin.machineUpstashBox.description": "Crea e gestisci sandbox Upstash Box come normali macchine Happier."
 }

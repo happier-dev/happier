@@ -17,5 +17,7 @@
   "plugins.devcontainer.actions.reconcile": "追蹤開發容器替換進度",
   "plugins.devcontainer.actions.exec": "執行子容器的私有初始化 I/O",
   "plugins.devcontainer.actions.stream": "開啟子容器的私有通道",
-  "plugins.devcontainer.actions.put-file": "寫入子容器的私有初始化資料"
+  "plugins.devcontainer.actions.put-file": "寫入子容器的私有初始化資料",
+  "plugin.devcontainer.name": "Docker 容器機器",
+  "plugin.devcontainer.description": "在執行 Docker 的機器上運作的容器機器。"
 }

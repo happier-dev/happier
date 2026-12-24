@@ -277,5 +277,6 @@
   "plugins.posthog.ui.assignment.failed": "無法載入可指派的人員",
   "plugins.posthog.ui.assignment.retry": "重試",
   "plugins.posthog.ui.assignment.empty": "{project} 中沒有可指派的人員",
-  "plugins.posthog.ui.assignment.currentUnavailable": "無法取得目前的負責人"
+  "plugins.posthog.ui.assignment.currentUnavailable": "無法取得目前的負責人",
+  "plugin.posthog.description": "將 PostHog 錯誤帶入「PR 和議題」，並提供專屬詳情。"
 }

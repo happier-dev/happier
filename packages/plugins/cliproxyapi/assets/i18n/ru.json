@@ -7,5 +7,6 @@
   "managedPurpose.kimi.title": "Учётная запись или пул Kimi Code",
   "managedPurpose.xai.title": "Учётная запись или пул xAI",
   "managedPurpose.devin.title": "Учётная запись или пул Devin",
-  "managedPurpose.unavailable.sdkRegistration": "Шлюз пока не может использовать эти аккаунты. Используйте их в их собственном агенте."
+  "managedPurpose.unavailable.sdkRegistration": "Шлюз пока не может использовать эти аккаунты. Используйте их в их собственном агенте.",
+  "plugin.cliproxyapi.description": "Использует модели внешнего или локально найденного шлюза CLIProxyAPI."
 }

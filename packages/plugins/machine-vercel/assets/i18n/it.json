@@ -30,5 +30,6 @@
   "machineVercel.projectRequired": "Scegli un progetto Vercel per le sandbox",
   "plugins.machine.vercel.actions.prepare-build": "Crea uno snapshot preconfigurato Vercel",
   "plugins.machine.vercel.actions.prepare-inspect": "Ispeziona uno snapshot preconfigurato Vercel",
-  "plugins.machine.vercel.actions.prepare-destroy": "Elimina uno snapshot preconfigurato Vercel"
+  "plugins.machine.vercel.actions.prepare-destroy": "Elimina uno snapshot preconfigurato Vercel",
+  "plugin.machineVercel.name": "Macchine Vercel"
 }

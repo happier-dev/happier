@@ -126,5 +126,7 @@
   "plugins.machine.services.actions.health.dns": "保存済みの DNS チェックを実行",
   "plugins.machine.services.actions.health.heartbeat": "保存済みのハートビートを確認",
   "plugins.machine.services.actions.saved-check.run": "保存済みヘルスチェックを今すぐ実行",
-  "plugins.machine.services.actions.health.heartbeat.manage": "ハートビートのアドレスを管理"
+  "plugins.machine.services.actions.health.heartbeat.manage": "ハートビートのアドレスを管理",
+  "plugin.machineServices.name": "マシンのサービス",
+  "plugin.machineServices.description": "選んだマシンの既存のシステムサービスを確認・操作します。"
 }

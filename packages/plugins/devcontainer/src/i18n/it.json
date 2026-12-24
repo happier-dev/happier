@@ -17,5 +17,7 @@
   "plugins.devcontainer.actions.reconcile": "Monitora la sostituzione del Devcontainer",
   "plugins.devcontainer.actions.exec": "Esegui l’I/O di bootstrap privato dell’istanza figlia",
   "plugins.devcontainer.actions.stream": "Apri un canale privato verso l’istanza figlia",
-  "plugins.devcontainer.actions.put-file": "Scrivi i dati di bootstrap privati dell’istanza figlia"
+  "plugins.devcontainer.actions.put-file": "Scrivi i dati di bootstrap privati dell’istanza figlia",
+  "plugin.devcontainer.name": "Macchine in container Docker",
+  "plugin.devcontainer.description": "Macchine in container, sulla macchina che esegue Docker."
 }

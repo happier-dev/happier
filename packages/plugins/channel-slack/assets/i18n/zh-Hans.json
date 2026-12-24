@@ -3,5 +3,7 @@
   "plugins.channel.slack.actions.slack.prepare-bot": "设置 Slack 通道",
   "plugins.channel.slack.actions.slack.inspect-connection": "测试 Slack 连接",
   "plugins.channel.slack.actions.slack.choose-channel": "查找 Slack 对话",
-  "plugins.channel.slack.actions.slack.resolve-user": "查找 Slack 用户"
+  "plugins.channel.slack.actions.slack.resolve-user": "查找 Slack 用户",
+  "plugin.channelSlack.name": "Slack 频道",
+  "plugin.channelSlack.description": "将 Slack 对话连接到 Happier 频道。"
 }

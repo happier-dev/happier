@@ -7,8 +7,8 @@ const targets = [{ architecture: 'amd64', format: 'x86_64' }, { architecture: 'a
 
 /** Cold data. Native package availability and exact requested execution decide support. */
 export const binfmtQemu: Omit<MachineRecipeV1, 'id'> = {
-    revision: '1', title: 'Build emulation',
-    description: 'Build for other Linux architectures on this Machine. Emulated builds are slower.',
+    revision: '1', title: { key: 'bundledPlugins.machineRecipes.recipes.binfmtQemu.title', fallback: 'Build emulation' },
+    description: { key: 'bundledPlugins.machineRecipes.recipes.binfmtQemu.description', fallback: 'Build for other Linux architectures on this Machine. Emulated builds are slower.' },
     inputSchema: { type: 'object', properties: {
         manager: { type: 'string', enum: ['apt', 'dnf'] },
         architectures: { type: 'array', minItems: 1, uniqueItems: true, items: { type: 'string', pattern: '^[a-z0-9][a-z0-9_.-]*(/[a-z0-9][a-z0-9_.-]*)?$' } },

@@ -41,5 +41,7 @@
   "plugins.machine.fly.actions.destroy": "删除指定的 Fly Machine 及其自有附件",
   "plugins.machine.fly.actions.observe-cleanup": "监控指定 Fly 资源的待处理清理操作",
   "plugins.machine.fly.actions.exec": "执行 Fly 的私有初始化 I/O",
-  "plugins.machine.fly.actions.put-file": "写入 Fly 的私有初始化文件"
+  "plugins.machine.fly.actions.put-file": "写入 Fly 的私有初始化文件",
+  "plugin.machineFly.name": "Fly 机器",
+  "plugin.machineFly.description": "直接控制 Fly Machines，并私密设置。"
 }

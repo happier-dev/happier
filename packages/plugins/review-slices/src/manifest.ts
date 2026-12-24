@@ -9,7 +9,7 @@ const createRuntime: AgentRuntimeFactory = () => Object.freeze({ executionRuns: 
 
 export const CLAWPATCH_PLUGIN = definePlugin({
   id: 'happier.review.clawpatch', version: '0.0.0', displayName: 'clawpatch',
-  description: 'Review repository slices with native evidence and resumable engine state.',
+  description: { key: 'bundledPlugins.reviewSlices.description', fallback: 'Review repository slices with native evidence and resumable engine state.' },
   entrypoints: { daemon: './.happier-plugin-build/daemon.js' },
   hostAccess: { required: [
     { id: 'clawpatch-workspace', capability: 'filesystem', reason: 'Read the admitted repository with clawpatch.',

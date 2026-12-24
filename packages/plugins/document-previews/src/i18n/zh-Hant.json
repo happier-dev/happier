@@ -32,5 +32,7 @@
   "plugins.documentPreviews.document": "文件",
   "plugins.documentPreviews.sheet": "工作表 {number}",
   "plugins.documentPreviews.slide": "投影片 {number}",
-  "plugins.documentPreviews.chapter": "章節 {number}"
+  "plugins.documentPreviews.chapter": "章節 {number}",
+  "plugin.documentPreviews.name": "文件預覽",
+  "plugin.documentPreviews.description": "在「檔案」中預覽 Word 文件、活頁簿、簡報、ZIP 壓縮檔和 EPUB 書籍。"
 }

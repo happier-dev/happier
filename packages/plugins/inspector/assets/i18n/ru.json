@@ -59,5 +59,6 @@
   "plugins.inspector.surface.showActionsContext": "Действия контекста открытия инспектора",
   "plugins.inspector.surface.selfCheck": "Запустите самопроверку инспектора",
   "plugins.inspector.surface.executeSelfCheck": "Выполнить самопроверку инспектора",
-  "plugins.inspector.surface.selfCheckDescription": "Проверьте мост действий инспектора."
+  "plugins.inspector.surface.selfCheckDescription": "Проверьте мост действий инспектора.",
+  "plugin.inspector.description": "Показывает состояние установленных плагинов и диагностику перезагрузки."
 }

@@ -10,8 +10,8 @@ const aptWhen: NonNullable<MachineRecipeV1['steps'][number]['when']> = [{ checkI
 /** Official SBX-only installation commands, verified 2026-11-16 against
  * https://docs.docker.com/ai/sandboxes/install/ . Engine/Desktop are optional. */
 export const DOCKER_SANDBOXES_INSTALL_RECIPE: Omit<MachineRecipeV1, 'id'> = {
-  revision: '1', title: 'Docker Sandboxes', software: true,
-  description: 'Install the Docker Sandboxes CLI on this computer.',
+  revision: '1', title: { key: 'plugin.machineDockerSandboxes.recipes.dockerSandboxesInstall.title', fallback: 'Docker Sandboxes' }, software: true,
+  description: { key: 'plugin.machineDockerSandboxes.recipes.dockerSandboxesInstall.description', fallback: 'Install the Docker Sandboxes CLI on this computer.' },
   inputSchema: { type: 'object', properties: {}, additionalProperties: false },
   checks: [
     { id: 'manager-apt', kind: 'package', manager: 'apt', state: 'absent', packages: apt },

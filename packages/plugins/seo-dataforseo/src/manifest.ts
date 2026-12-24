@@ -11,7 +11,7 @@ export const plugin = definePlugin({
     id: DATAFORSEO_PLUGIN_ID,
     version: '0.0.0',
     displayName: 'DataForSEO',
-    description: 'Read keyword metrics, search results and backlinks with your DataForSEO credentials.',
+    description: { key: 'bundledPlugins.seoDataforseo.description', fallback: 'Read keyword metrics, search results and backlinks with your DataForSEO credentials.' },
     entrypoints: { daemon: './.happier-plugin-build/daemon.js' },
     activation: { events: [] },
     hostAccess: { required: [
@@ -62,7 +62,8 @@ export const plugin = definePlugin({
             accountRuntime: { authentication: dataForSeoAccountRuntime.authentication, materialize: dataForSeoAccountRuntime.materialize },
         },
     },
-    skills: { 'keyword-research': { directory: 'skills/keyword-research' } },
+    skills: { 'keyword-research': { directory: 'skills/keyword-research',
+            description: { key: 'bundledPlugins.seoDataforseo.skills.keywordResearch', fallback: 'Use Search Console and DataForSEO to prioritize search opportunities for a product.' } } },
 });
 
 export const PLUGIN_MANIFEST = plugin.manifest;

@@ -43,5 +43,7 @@
   "plugins.machine.lume.actions.bootstrap": "Resolver el arranque protegido por SSH de Lume",
   "plugins.machine.lume.actions.inspect": "Inspeccionar la instancia invitada específica de Lume",
   "plugins.machine.lume.actions.power": "Cambiar estado de encendido de la instancia invitada de Lume",
-  "plugins.machine.lume.actions.destroy": "Eliminar la instancia invitada específica de Lume"
+  "plugins.machine.lume.actions.destroy": "Eliminar la instancia invitada específica de Lume",
+  "plugin.machineLume.name": "Máquinas de Lume",
+  "plugin.machineLume.description": "Máquinas virtuales Lume gestionadas en el Mac con Apple silicon seleccionado."
 }

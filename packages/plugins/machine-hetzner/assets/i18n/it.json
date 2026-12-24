@@ -20,5 +20,7 @@
   "plugins.machine.hetzner.actions.bootstrap": "Individua i parametri di bootstrap protetto di Hetzner",
   "plugins.machine.hetzner.actions.inspect": "Ispeziona la risorsa Hetzner specifica",
   "plugins.machine.hetzner.actions.power": "Gestisci l’alimentazione di un server Hetzner",
-  "plugins.machine.hetzner.actions.destroy": "Elimina la risorsa Hetzner specifica"
+  "plugins.machine.hetzner.actions.destroy": "Elimina la risorsa Hetzner specifica",
+  "plugin.machineHetzner.name": "Macchine Hetzner",
+  "plugin.machineHetzner.description": "Gestisci risorse Hetzner verificate con le tue credenziali cloud."
 }

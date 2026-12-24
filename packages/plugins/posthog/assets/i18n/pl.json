@@ -277,5 +277,6 @@
   "plugins.posthog.ui.assignment.failed": "Nie udało się wczytać dostępnych osób",
   "plugins.posthog.ui.assignment.retry": "Spróbuj ponownie",
   "plugins.posthog.ui.assignment.empty": "Brak osób do przypisania w {project}",
-  "plugins.posthog.ui.assignment.currentUnavailable": "Obecnie przypisana osoba jest niedostępna"
+  "plugins.posthog.ui.assignment.currentUnavailable": "Obecnie przypisana osoba jest niedostępna",
+  "plugin.posthog.description": "Przenosi błędy PostHog do „PR-y i zgłoszenia” z własnym widokiem szczegółów."
 }

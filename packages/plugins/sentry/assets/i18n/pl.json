@@ -304,5 +304,6 @@
   "plugins.sentry.ui.tagDistributionTotal": "{count} zdarzeń",
   "plugins.sentry.ui.frameContextLabel": "Kontekst kodu dla {file}",
   "plugins.sentry.ui.showFrameContext": "Pokaż kod",
-  "plugins.sentry.ui.hideFrameContext": "Ukryj kod"
+  "plugins.sentry.ui.hideFrameContext": "Ukryj kod",
+  "plugin.sentry.description": "Przenosi błędy Sentry do „PR-y i zgłoszenia” z własnym widokiem szczegółów."
 }

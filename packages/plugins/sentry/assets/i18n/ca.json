@@ -304,5 +304,6 @@
   "plugins.sentry.ui.tagDistributionTotal": "{count} esdeveniment(s)",
   "plugins.sentry.ui.frameContextLabel": "Context de codi per a {file}",
   "plugins.sentry.ui.showFrameContext": "Mostra el codi",
-  "plugins.sentry.ui.hideFrameContext": "Amaga el codi"
+  "plugins.sentry.ui.hideFrameContext": "Amaga el codi",
+  "plugin.sentry.description": "Porta els errors de Sentry a «PR i incidències», amb la seva pròpia vista de detall."
 }

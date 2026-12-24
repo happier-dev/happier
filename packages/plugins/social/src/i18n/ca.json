@@ -358,5 +358,11 @@
   "plugins.social.compose.designChecks.safeZone": "Zona segura",
   "plugins.social.compose.keywordListPicker": "Llistes de paraules clau",
   "plugins.social.compose.retryKeywordLists": "Torna a provar de carregar les llistes de paraules clau",
-  "plugins.social.loadingAccounts": "S’estan llegint els comptes connectats"
+  "plugins.social.loadingAccounts": "S’estan llegint els comptes connectats",
+  "plugin.social.description": "Publica i programa publicacions. Llegeix i contesta respostes si el compte connectat ho permet.",
+  "plugin.social.workflows.publishScheduled.title": "Publica una publicació programada",
+  "plugin.social.workflows.socialTimedAutoPlug.title": "Programa una resposta de seguiment",
+  "plugin.social.workflows.socialEvergreen.title": "Revisa i torna a publicar un esborrany atemporal",
+  "plugin.social.workflows.socialWeeklyLearning.title": "Escriu el resum social de la setmana",
+  "plugin.social.skills.socialPosting": "Redacta, publica i programa publicacions o respostes per a un compte social connectat. Per a anuncis, novetats i la safata social."
 }

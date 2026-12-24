@@ -42,5 +42,7 @@
   "plugins.machine.cua.actions.local-power": "Zmień stan zasilania lokalnej maszyny Cua",
   "plugins.machine.cua.actions.local-destroy": "Usuń wskazaną utworzoną maszynę lokalną Cua",
   "plugins.machine.cua.actions.local-exec": "Wykonaj operacje wejścia i wyjścia prywatnej inicjalizacji Cua",
-  "plugins.machine.cua.actions.local-put-file": "Zapisz plik prywatnej inicjalizacji Cua"
+  "plugins.machine.cua.actions.local-put-file": "Zapisz plik prywatnej inicjalizacji Cua",
+  "plugin.machineCua.name": "Maszyny Cua",
+  "plugin.machineCua.description": "Maszyny Cua lokalne lub we własnej chmurze, konfigurowane prywatnie."
 }

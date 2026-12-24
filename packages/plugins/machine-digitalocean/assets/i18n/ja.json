@@ -17,5 +17,7 @@
   "plugins.machine.digitalocean.actions.bootstrap": "DigitalOcean の保護された初期化方法を特定",
   "plugins.machine.digitalocean.actions.inspect": "指定の DigitalOcean リソースを確認",
   "plugins.machine.digitalocean.actions.power": "DigitalOcean リソースの稼働状態を変更",
-  "plugins.machine.digitalocean.actions.destroy": "指定の DigitalOcean リソースを削除"
+  "plugins.machine.digitalocean.actions.destroy": "指定の DigitalOcean リソースを削除",
+  "plugin.machineDigitalocean.name": "DigitalOcean マシン",
+  "plugin.machineDigitalocean.description": "確認済みの DigitalOcean リソースを、あなたのクラウド認証情報で管理します。"
 }

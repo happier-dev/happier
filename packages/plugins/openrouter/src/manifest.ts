@@ -12,7 +12,7 @@ export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
   id: 'happier.provider.openrouter',
   version: '0.0.0',
   displayName: 'OpenRouter',
-  description: 'Use OpenRouter models with a Provider connection or a managed gateway.',
+  description: { key: 'bundledPlugins.openrouter.description', fallback: 'Use OpenRouter models with a Provider connection or a managed gateway.' },
   brand: { iconResourceId: 'brand-icon', monochrome: true },
   resources: {
     'brand-icon': { kind: 'asset', path: 'assets/brand.png', contentType: 'image/png' },

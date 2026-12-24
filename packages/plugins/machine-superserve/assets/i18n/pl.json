@@ -11,5 +11,7 @@
   "plugins.machine.superserve.actions.prepare-inspect": "Sprawdź przygotowaną migawkę Superserve",
   "plugins.machine.superserve.actions.prepare-destroy": "Usuń przygotowaną migawkę Superserve",
   "plugins.machine.superserve.actions.exec": "Wykonaj polecenie w systemie gościa Superserve",
-  "plugins.machine.superserve.actions.put-file": "Zapisz plik w systemie gościa Superserve"
+  "plugins.machine.superserve.actions.put-file": "Zapisz plik w systemie gościa Superserve",
+  "plugin.machineSuperserve.name": "Maszyny Superserve",
+  "plugin.machineSuperserve.description": "Twórz piaskownice Superserve i zarządzaj nimi jak zwykłymi maszynami Happier."
 }

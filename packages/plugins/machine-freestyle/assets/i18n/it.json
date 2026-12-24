@@ -11,5 +11,7 @@
   "plugins.machine.freestyle.actions.prepare-inspect": "Ispeziona uno snapshot preconfigurato Freestyle",
   "plugins.machine.freestyle.actions.prepare-destroy": "Elimina uno snapshot preconfigurato Freestyle",
   "plugins.machine.freestyle.actions.exec": "Esegui un comando nell’istanza guest Freestyle",
-  "plugins.machine.freestyle.actions.put-file": "Scrivi un file nell’istanza guest Freestyle"
+  "plugins.machine.freestyle.actions.put-file": "Scrivi un file nell’istanza guest Freestyle",
+  "plugin.machineFreestyle.name": "Macchine Freestyle",
+  "plugin.machineFreestyle.description": "Crea e gestisci VM Freestyle come normali macchine Happier."
 }

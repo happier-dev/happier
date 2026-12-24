@@ -137,7 +137,7 @@ export const CLAUDE_PLUGIN = definePlugin({
   id: CLAUDE_CONNECTED_ACCOUNT_SERVICE.pluginId,
   version: '0.0.0',
   displayName: 'Claude',
-  description: 'Claude Code coding agent.',
+  description: { key: 'plugin.claude.description', fallback: 'Claude Code coding agent.' },
   entrypoints: { daemon: './.happier-plugin-build/daemon.js' },
   hostAccess: {
     required: [

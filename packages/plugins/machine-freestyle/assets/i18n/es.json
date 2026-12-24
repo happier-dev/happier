@@ -11,5 +11,7 @@
   "plugins.machine.freestyle.actions.prepare-inspect": "Inspeccionar instantánea preparada de Freestyle",
   "plugins.machine.freestyle.actions.prepare-destroy": "Eliminar instantánea preparada de Freestyle",
   "plugins.machine.freestyle.actions.exec": "Ejecutar en la instancia invitada de Freestyle",
-  "plugins.machine.freestyle.actions.put-file": "Escribir un archivo en la instancia invitada de Freestyle"
+  "plugins.machine.freestyle.actions.put-file": "Escribir un archivo en la instancia invitada de Freestyle",
+  "plugin.machineFreestyle.name": "Máquinas de Freestyle",
+  "plugin.machineFreestyle.description": "Crea y gestiona máquinas virtuales de Freestyle como máquinas normales de Happier."
 }

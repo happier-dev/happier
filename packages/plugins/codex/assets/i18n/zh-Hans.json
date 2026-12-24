@@ -1,5 +1,6 @@
 {
   "agentInput.connectedServiceLabel.codex": "OpenAI Codex",
   "settingsVoice.mode.codexRealtime": "Codex Live",
-  "settingsVoice.mode.codexRealtimeSubtitle": "直接与当前 Codex 智能体会话交谈。"
+  "settingsVoice.mode.codexRealtimeSubtitle": "直接与当前 Codex 智能体会话交谈。",
+  "plugin.codex.description": "OpenAI Codex 编程智能体。"
 }

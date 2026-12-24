@@ -11,5 +11,7 @@
   "plugins.machine.agent37.actions.prepare-inspect": "Ispeziona un modello preconfigurato Agent37",
   "plugins.machine.agent37.actions.prepare-destroy": "Elimina un modello preconfigurato Agent37",
   "plugins.machine.agent37.actions.exec": "Esegui un comando nell’istanza guest Agent37",
-  "plugins.machine.agent37.actions.put-file": "Scrivi un file nell’istanza guest Agent37"
+  "plugins.machine.agent37.actions.put-file": "Scrivi un file nell’istanza guest Agent37",
+  "plugin.machineAgent37.name": "Macchine Agent37",
+  "plugin.machineAgent37.description": "Macchine Linux persistenti"
 }

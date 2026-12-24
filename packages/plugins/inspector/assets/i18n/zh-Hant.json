@@ -59,5 +59,6 @@
   "plugins.inspector.surface.showActionsContext": "開啟檢查器上下文操作",
   "plugins.inspector.surface.selfCheck": "運行 Inspector 自檢",
   "plugins.inspector.surface.executeSelfCheck": "執行 Inspector 自我檢查",
-  "plugins.inspector.surface.selfCheckDescription": "驗證 Inspector 操作橋。"
+  "plugins.inspector.surface.selfCheckDescription": "驗證 Inspector 操作橋。",
+  "plugin.inspector.description": "顯示已安裝外掛的狀態和重新載入診斷。"
 }

@@ -1,4 +1,6 @@
 {
   "machineSsh.remoteHost.title": "Remote-Host",
-  "machineSsh.remoteHost.description": "Die ID einer gespeicherten SSH-Verbindung unter Einstellungen → Remote-Hosts."
+  "machineSsh.remoteHost.description": "Die ID einer gespeicherten SSH-Verbindung unter Einstellungen → Remote-Hosts.",
+  "plugin.machineSsh.name": "SSH-Arbeitsbereiche",
+  "plugin.machineSsh.description": "Ordner auf einem vorhandenen SSH-Host"
 }

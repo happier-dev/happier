@@ -12,5 +12,7 @@
   "plugins.machine.upstash-box.actions.prepare-inspect": "Sprawdź przygotowaną migawkę Upstash Box",
   "plugins.machine.upstash-box.actions.prepare-destroy": "Usuń przygotowaną migawkę Upstash Box",
   "plugins.machine.upstash-box.actions.exec": "Wykonaj polecenie w systemie gościa Upstash Box",
-  "plugins.machine.upstash-box.actions.put-file": "Zapisz plik w systemie gościa Upstash Box"
+  "plugins.machine.upstash-box.actions.put-file": "Zapisz plik w systemie gościa Upstash Box",
+  "plugin.machineUpstashBox.name": "Maszyny Upstash Box",
+  "plugin.machineUpstashBox.description": "Twórz piaskownice Upstash Box i zarządzaj nimi jak zwykłymi maszynami Happier."
 }

@@ -32,5 +32,7 @@
   "plugins.documentPreviews.document": "Dokument",
   "plugins.documentPreviews.sheet": "Arkusz {number}",
   "plugins.documentPreviews.slide": "Slajd {number}",
-  "plugins.documentPreviews.chapter": "Rozdział {number}"
+  "plugins.documentPreviews.chapter": "Rozdział {number}",
+  "plugin.documentPreviews.name": "Podgląd dokumentów",
+  "plugin.documentPreviews.description": "Pokazuje dokumenty Word, arkusze, prezentacje, archiwa ZIP i książki EPUB w Plikach."
 }

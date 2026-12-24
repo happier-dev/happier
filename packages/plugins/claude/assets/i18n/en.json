@@ -56,5 +56,6 @@
   "settingsAgents.plugins.claude.sessionRetention.error": "Could not apply retention",
   "settingsAgents.plugins.claude.sessionRetention.managed": "Managed by your organization",
   "settingsAgents.plugins.claude.sessionRetention.offline": "Offline · last confirmed status",
-  "settingsAgents.plugins.claude.sessionRetention.confirmAction": "Apply retention"
+  "settingsAgents.plugins.claude.sessionRetention.confirmAction": "Apply retention",
+  "plugin.claude.description": "Claude Code coding agent."
 }

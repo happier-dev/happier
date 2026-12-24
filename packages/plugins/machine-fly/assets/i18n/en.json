@@ -41,5 +41,7 @@
   "plugins.machine.fly.actions.destroy": "Delete exact Fly Machine and owned attachments",
   "plugins.machine.fly.actions.observe-cleanup": "Observe exact pending Fly cleanup",
   "plugins.machine.fly.actions.exec": "Execute private Fly bootstrap IO",
-  "plugins.machine.fly.actions.put-file": "Write private Fly bootstrap file"
+  "plugins.machine.fly.actions.put-file": "Write private Fly bootstrap file",
+  "plugin.machineFly.name": "Fly Machines",
+  "plugin.machineFly.description": "Native Fly Machine control and private buffered bootstrap IO."
 }

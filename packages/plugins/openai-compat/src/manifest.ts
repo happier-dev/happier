@@ -18,8 +18,8 @@ const OPENAI_COMPAT_API_KEY_CREDENTIAL_SLOT_ID = VoiceCredentialSlotIdSchema.par
 export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
   id: 'happier.voice.openai-compat',
   version: '0.0.0',
-  displayName: 'OpenAI-compatible Speech',
-  description: 'Batch speech-to-text and text-to-speech through a selected-machine OpenAI-compatible endpoint.',
+  displayName: { key: 'plugin.openaiCompat.name', fallback: 'OpenAI-compatible Speech' },
+  description: { key: 'plugin.openaiCompat.description', fallback: 'Batch speech-to-text and text-to-speech through a selected-machine OpenAI-compatible endpoint.' },
   brand: { iconResourceId: 'brand-icon', monochrome: true },
   resources: {
     'brand-icon': { kind: 'asset', path: 'assets/brand.png', contentType: 'image/png' },

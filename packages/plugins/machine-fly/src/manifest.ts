@@ -88,7 +88,7 @@ export const MACHINE_PROVISIONER = {
 } satisfies MachineProvisionerAuthorDefinitionV1;
 
 export const PLUGIN = definePlugin({
-  id: PLUGIN_ID, version: '0.0.0', displayName: 'Fly Machines',
+  id: PLUGIN_ID, version: '0.0.0', displayName: { key: 'plugin.machineFly.name', fallback: 'Fly Machines' },
   // The provider's own mark beside its name in Machines: Fly.io's mark from Simple Icons 13.21.0 (CC0-1.0), monochrome so the host draws it in ink.
   brand: { iconResourceId: 'brand-icon', monochrome: true },
   resources: { 'brand-icon': { kind: 'asset', path: 'assets/brand.png', contentType: 'image/png' },
@@ -105,7 +105,7 @@ export const PLUGIN = definePlugin({
     "i18n-zh-hant": { kind: 'asset', path: "assets/i18n/zh-Hant.json", contentType: 'application/json' },
     "i18n-ja": { kind: 'asset', path: "assets/i18n/ja.json", contentType: 'application/json' },
   },
-  description: 'Native Fly Machine control and private buffered bootstrap IO.', entrypoints: { daemon: './.happier-plugin-build/daemon.js' },
+  description: { key: 'plugin.machineFly.description', fallback: 'Native Fly Machine control and private buffered bootstrap IO.' }, entrypoints: { daemon: './.happier-plugin-build/daemon.js' },
   hostAccess: { required: [
     { id: 'native-api', capability: 'network', reason: 'Operate exact reviewed Fly resources.',
       scope: { targets: [{ kind: 'fixedOrigin', origin: 'https://api.machines.dev' }, { kind: 'fixedOrigin', origin: 'https://api.fly.io' },

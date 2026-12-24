@@ -41,5 +41,7 @@
   "plugins.machine.fly.actions.destroy": "指定の Fly Machine と所有する付属リソースを削除",
   "plugins.machine.fly.actions.observe-cleanup": "指定の Fly リソースの削除待ち状況を確認",
   "plugins.machine.fly.actions.exec": "Fly の非公開の初期化 I/O を実行",
-  "plugins.machine.fly.actions.put-file": "Fly の非公開の初期化ファイルを書き込む"
+  "plugins.machine.fly.actions.put-file": "Fly の非公開の初期化ファイルを書き込む",
+  "plugin.machineFly.name": "Fly マシン",
+  "plugin.machineFly.description": "Fly Machines を直接操作し、非公開で設定します。"
 }

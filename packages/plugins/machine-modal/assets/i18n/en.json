@@ -21,5 +21,7 @@
   "plugins.machine.modal.actions.prepare-inspect": "Inspect prepared Modal image",
   "plugins.machine.modal.actions.prepare-destroy": "Delete prepared Modal image",
   "plugins.machine.modal.actions.exec": "Execute private Modal bootstrap IO",
-  "plugins.machine.modal.actions.put-file": "Write private Modal bootstrap file"
+  "plugins.machine.modal.actions.put-file": "Write private Modal bootstrap file",
+  "plugin.machineModal.name": "Modal Machines",
+  "plugin.machineModal.description": "Finite Modal Sandboxes with private native bootstrap IO."
 }

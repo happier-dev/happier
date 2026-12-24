@@ -1226,5 +1226,10 @@
   "plugins.scm.forge.github.actions.wait.pull-request-checks-v1": "等待 GitHub 拉取请求检查完成",
   "plugins.scm.forge.github.actions.github.inspect-connection": "测试 GitHub 通道连接",
   "plugins.scm.forge.github.actions.github.choose-thread": "查找 GitHub 议题或拉取请求",
-  "plugins.scm.forge.github.actions.github.inspect-principal": "查找 GitHub 用户身份"
+  "plugins.scm.forge.github.actions.github.inspect-principal": "查找 GitHub 用户身份",
+  "plugin.scmGithub.name": "GitHub 代码托管",
+  "plugin.scmGithub.description": "检测 GitHub 远程仓库并提供 GitHub 仓库操作。",
+  "plugin.scmGithub.workflows.previewStatus.title": "发布预览状态",
+  "plugin.scmGithub.workflows.previewStatus.description": "读取预览部署的结果并发布其状态，无需重新部署。",
+  "plugin.scmGithub.hosting": "GitHub Cloud 和已配置的 GitHub Enterprise 仓库。"
 }

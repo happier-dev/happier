@@ -1,3 +1,4 @@
+import { resolveInstalledPluginText } from '@/sync/domains/plugins/ui/installedPluginText';
 import * as React from 'react';
 import type { CollectionField } from '@happier-dev/plugin-ui';
 import { admitPluginListFilterFieldV1, admitPluginListFilterFieldValueV1, type AdmittedPluginListFilterFieldV1 } from '@happier-dev/protocol/collections/filter/pluginListFilterFieldV1';
@@ -78,7 +79,7 @@ export function useCollectionListExtensions<Row>(
                         title: localize(pluginId, column.title ?? field.title),
                         ...(column.qualifier ? { subtitle: localize(pluginId, column.qualifier) } : {}),
                         description: localize(pluginId, field.title),
-                        source: projection.installedPackagesById[pluginId]?.displayName ?? pluginId,
+                        source: resolveInstalledPluginText(pluginId, 'displayName', projection.installedPackagesById[pluginId]?.displayName) ?? pluginId,
                         ...resolveCollectionExtensionColumnLayout(column),
                         align: column.align,
                         defaultHidden: column.defaultHidden ?? true,

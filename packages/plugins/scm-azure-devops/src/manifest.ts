@@ -143,9 +143,8 @@ const TOKEN_FIELD = {
 export const AZURE_DEVOPS_PLUGIN = definePlugin({
   id: AZURE_DEVOPS_PLUGIN_ID,
   version: '0.0.0',
-  displayName: 'Azure DevOps SCM hosting provider',
-  description: 'Detects Azure DevOps remotes, provides Azure Repos operations,'
-    + ' and brings its pull requests into PRs & Issues.',
+  displayName: { key: 'plugin.scmAzureDevops.name', fallback: 'Azure DevOps SCM hosting provider' },
+  description: { key: 'plugin.scmAzureDevops.description', fallback: 'Detects Azure DevOps remotes, provides Azure Repos operations, and brings its pull requests into PRs & Issues.' },
   brand: { iconResourceId: 'brand-icon', monochrome: true },
   resources: {
     'brand-icon': { kind: 'asset', path: 'assets/brand.png', contentType: 'image/png' },
@@ -395,7 +394,7 @@ export const AZURE_DEVOPS_PLUGIN = definePlugin({
     [AZURE_DEVOPS_SCM_HOSTING_PROVIDER_LOCAL_ID]: {
       declaration: {
         title: 'Azure DevOps',
-        description: 'Azure Repos repositories hosted by Azure DevOps.',
+        description: { key: 'plugin.scmAzureDevops.hosting', fallback: 'Azure Repos repositories hosted by Azure DevOps.' },
         kind: 'azure-devops',
         capabilities: ['detect', 'clone', 'fetch', 'push', 'pullRequest'],
         authService: AZURE_DEVOPS_CONNECTED_ACCOUNT_ID,

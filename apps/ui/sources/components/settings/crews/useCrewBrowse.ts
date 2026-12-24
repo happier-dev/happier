@@ -1,3 +1,4 @@
+import { resolveInstalledPluginText } from '@/sync/domains/plugins/ui/installedPluginText';
 import * as React from 'react';
 import { BOT_TEMPLATES_BUNDLE_ID, bundledCrewContributions } from '@happier-dev/plugins-bot-templates/catalog';
 import type { PortableCrewV1 } from '@happier-dev/protocol/artifacts/portableCrewV1';
@@ -62,7 +63,7 @@ export function useCrewBrowse(input: Readonly<{
     const plugins = React.useMemo(() => family ? Object.values(family.entriesById)
         .filter(entry => entry.pluginId !== BOT_TEMPLATES_BUNDLE_ID)
         .map(entry => ({ id: entry.id, copy: entry.definition.copy, pluginId: entry.pluginId,
-            pluginName: packages?.[entry.pluginId]?.installedPackage?.displayName })) : NO_PLUGIN_CREWS, [family, packages]);
+            pluginName: resolveInstalledPluginText(entry.pluginId, 'displayName', packages?.[entry.pluginId]?.installedPackage?.displayName) })) : NO_PLUGIN_CREWS, [family, packages]);
     const listings = React.useMemo(() => {
         const copiesByItem = new Map<string, CrewSummary[]>();
         for (const entry of saved) {

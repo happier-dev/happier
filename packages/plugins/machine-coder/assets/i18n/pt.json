@@ -1,3 +1,5 @@
 {
-  "plugins.machine.coder.actions.install-cli": "Instalar CLI do Coder"
+  "plugins.machine.coder.actions.install-cli": "Instalar CLI do Coder",
+  "plugin.machineCoder.name": "Máquinas Coder",
+  "plugin.machineCoder.description": "Espaços de trabalho da sua instalação Coder"
 }

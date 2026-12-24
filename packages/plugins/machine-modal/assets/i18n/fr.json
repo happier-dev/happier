@@ -21,5 +21,7 @@
   "plugins.machine.modal.actions.prepare-inspect": "Inspecter l’image Modal préparée",
   "plugins.machine.modal.actions.prepare-destroy": "Supprimer l’image Modal préparée",
   "plugins.machine.modal.actions.exec": "Exécuter les E/S d’initialisation privées de Modal",
-  "plugins.machine.modal.actions.put-file": "Écrire un fichier d’initialisation privé de Modal"
+  "plugins.machine.modal.actions.put-file": "Écrire un fichier d’initialisation privé de Modal",
+  "plugin.machineModal.name": "Machines Modal",
+  "plugin.machineModal.description": "Bacs à sable Modal à durée limitée, configurés en privé."
 }

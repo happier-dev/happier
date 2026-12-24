@@ -13,5 +13,7 @@
   "plugins.machine.daytona.actions.prepare-inspect": "Проверить подготовленный снимок Daytona",
   "plugins.machine.daytona.actions.prepare-destroy": "Удалить подготовленный снимок Daytona",
   "plugins.machine.daytona.actions.exec": "Выполнить команду в гостевой системе Daytona",
-  "plugins.machine.daytona.actions.put-file": "Записать файл в гостевую систему Daytona"
+  "plugins.machine.daytona.actions.put-file": "Записать файл в гостевую систему Daytona",
+  "plugin.machineDaytona.name": "Машины Daytona",
+  "plugin.machineDaytona.description": "Создавайте песочницы Daytona и управляйте ими как обычными машинами Happier."
 }

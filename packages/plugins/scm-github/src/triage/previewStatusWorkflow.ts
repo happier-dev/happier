@@ -9,8 +9,8 @@ export const GITHUB_PREVIEW_STATUS_WORKFLOW_ID_V1 = 'preview-status';
 /** Observe the current receipt on the selected controller, then publish or
  * retry its status. Forge alone validates the requested status and provenance. */
 export const GITHUB_PREVIEW_STATUS_WORKFLOW_V1: Omit<PluginWorkflowContributionV1, 'id'> = {
-  title: 'Publish preview status',
-  description: 'Read a preview deployment receipt and publish its status without deploying again.',
+  title: { key: 'plugin.scmGithub.workflows.previewStatus.title', fallback: 'Publish preview status' },
+  description: { key: 'plugin.scmGithub.workflows.previewStatus.description', fallback: 'Read a preview deployment receipt and publish its status without deploying again.' },
   definition: {
     version: 1,
     inputs: [{ name: 'publication', valueType: 'json', required: true,

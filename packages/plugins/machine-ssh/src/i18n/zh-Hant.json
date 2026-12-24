@@ -1,4 +1,6 @@
 {
   "machineSsh.remoteHost.title": "遠端主機",
-  "machineSsh.remoteHost.description": "「設定 → 遠端主機」中已儲存的 SSH 連線的 ID。"
+  "machineSsh.remoteHost.description": "「設定 → 遠端主機」中已儲存的 SSH 連線的 ID。",
+  "plugin.machineSsh.name": "SSH 工作區",
+  "plugin.machineSsh.description": "現有 SSH 主機上的資料夾"
 }

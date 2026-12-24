@@ -126,5 +126,7 @@
   "plugins.machine.services.actions.health.dns": "Ejecutar comprobación DNS guardada",
   "plugins.machine.services.actions.health.heartbeat": "Ejecutar comprobación de señal de actividad guardada",
   "plugins.machine.services.actions.saved-check.run": "Ejecutar ahora la comprobación de estado guardada",
-  "plugins.machine.services.actions.health.heartbeat.manage": "Gestionar dirección de la señal de actividad"
+  "plugins.machine.services.actions.health.heartbeat.manage": "Gestionar dirección de la señal de actividad",
+  "plugin.machineServices.name": "Servicios de la máquina",
+  "plugin.machineServices.description": "Observa y controla los servicios del sistema de la máquina seleccionada."
 }

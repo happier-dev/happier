@@ -358,5 +358,11 @@
   "plugins.social.compose.designChecks.safeZone": "Zona sicura",
   "plugins.social.compose.keywordListPicker": "Elenchi di parole chiave",
   "plugins.social.compose.retryKeywordLists": "Riprova a caricare gli elenchi di parole chiave",
-  "plugins.social.loadingAccounts": "Lettura degli account collegati"
+  "plugins.social.loadingAccounts": "Lettura degli account collegati",
+  "plugin.social.description": "Pubblica e programma post. Leggi le risposte e rispondi se l’account collegato lo consente.",
+  "plugin.social.workflows.publishScheduled.title": "Pubblica un post programmato",
+  "plugin.social.workflows.socialTimedAutoPlug.title": "Programma una risposta successiva",
+  "plugin.social.workflows.socialEvergreen.title": "Rivedi e ripubblica una bozza sempre valida",
+  "plugin.social.workflows.socialWeeklyLearning.title": "Scrivi il riepilogo social della settimana",
+  "plugin.social.skills.socialPosting": "Scrive, pubblica e programma post o risposte per un account social collegato. Per annunci, novità e posta social."
 }

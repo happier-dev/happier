@@ -42,5 +42,7 @@
   "plugins.machine.cua.actions.local-power": "Alterar estado de energia da máquina local do Cua",
   "plugins.machine.cua.actions.local-destroy": "Excluir máquina local específica criada no Cua",
   "plugins.machine.cua.actions.local-exec": "Executar I/O de inicialização privada do Cua",
-  "plugins.machine.cua.actions.local-put-file": "Gravar arquivo de inicialização privada do Cua"
+  "plugins.machine.cua.actions.local-put-file": "Gravar arquivo de inicialização privada do Cua",
+  "plugin.machineCua.name": "Máquinas Cua",
+  "plugin.machineCua.description": "Máquinas Cua locais ou na sua própria nuvem, configuradas em privado."
 }

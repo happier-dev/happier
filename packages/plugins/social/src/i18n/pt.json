@@ -358,5 +358,11 @@
   "plugins.social.compose.designChecks.safeZone": "Área segura",
   "plugins.social.compose.keywordListPicker": "Listas de palavras-chave",
   "plugins.social.compose.retryKeywordLists": "Tentar carregar as listas de palavras-chave novamente",
-  "plugins.social.loadingAccounts": "Lendo contas conectadas"
+  "plugins.social.loadingAccounts": "Lendo contas conectadas",
+  "plugin.social.description": "Publique e agende publicações. Leia e responda a respostas quando a conta ligada o permitir.",
+  "plugin.social.workflows.publishScheduled.title": "Publicar uma publicação agendada",
+  "plugin.social.workflows.socialTimedAutoPlug.title": "Agendar uma resposta de seguimento",
+  "plugin.social.workflows.socialEvergreen.title": "Rever e republicar um rascunho intemporal",
+  "plugin.social.workflows.socialWeeklyLearning.title": "Escrever o resumo social da semana",
+  "plugin.social.skills.socialPosting": "Escreve, publica e agenda publicações ou respostas para uma conta social ligada. Para anúncios, novidades e a caixa de entrada social."
 }

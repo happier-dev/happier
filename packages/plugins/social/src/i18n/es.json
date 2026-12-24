@@ -358,5 +358,11 @@
   "plugins.social.compose.designChecks.safeZone": "Zona segura",
   "plugins.social.compose.keywordListPicker": "Listas de palabras clave",
   "plugins.social.compose.retryKeywordLists": "Volver a cargar las listas de palabras clave",
-  "plugins.social.loadingAccounts": "Leyendo cuentas conectadas"
+  "plugins.social.loadingAccounts": "Leyendo cuentas conectadas",
+  "plugin.social.description": "Publica y programa publicaciones. Lee y responde respuestas si la cuenta conectada lo permite.",
+  "plugin.social.workflows.publishScheduled.title": "Publicar una publicación programada",
+  "plugin.social.workflows.socialTimedAutoPlug.title": "Programar una respuesta de seguimiento",
+  "plugin.social.workflows.socialEvergreen.title": "Revisar y volver a publicar un borrador atemporal",
+  "plugin.social.workflows.socialWeeklyLearning.title": "Escribir el resumen social de la semana",
+  "plugin.social.skills.socialPosting": "Redacta, publica y programa publicaciones o respuestas para una cuenta social conectada. Para anuncios, novedades y la bandeja social."
 }

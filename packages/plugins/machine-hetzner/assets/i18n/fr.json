@@ -20,5 +20,7 @@
   "plugins.machine.hetzner.actions.bootstrap": "Déterminer les paramètres d’initialisation protégée de Hetzner",
   "plugins.machine.hetzner.actions.inspect": "Inspecter la ressource Hetzner ciblée",
   "plugins.machine.hetzner.actions.power": "Gérer l’alimentation d’un serveur Hetzner",
-  "plugins.machine.hetzner.actions.destroy": "Supprimer la ressource Hetzner ciblée"
+  "plugins.machine.hetzner.actions.destroy": "Supprimer la ressource Hetzner ciblée",
+  "plugin.machineHetzner.name": "Machines Hetzner",
+  "plugin.machineHetzner.description": "Gérer des ressources Hetzner vérifiées avec vos identifiants cloud."
 }

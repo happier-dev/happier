@@ -12,5 +12,7 @@
   "plugins.machine.railway.actions.prepare-inspect": "检查 Railway 预置检查点",
   "plugins.machine.railway.actions.prepare-destroy": "删除 Railway 预置检查点",
   "plugins.machine.railway.actions.exec": "在 Railway 客户机中运行",
-  "plugins.machine.railway.actions.put-file": "写入 Railway 客户机文件"
+  "plugins.machine.railway.actions.put-file": "写入 Railway 客户机文件",
+  "plugin.machineRailway.name": "Railway 机器",
+  "plugin.machineRailway.description": "将 Railway 沙盒作为普通 Happier 机器创建和管理。"
 }

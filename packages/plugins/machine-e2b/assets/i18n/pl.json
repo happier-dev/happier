@@ -11,5 +11,7 @@
   "plugins.machine.e2b.actions.prepare-inspect": "Sprawdź przygotowany szablon E2B",
   "plugins.machine.e2b.actions.prepare-destroy": "Usuń przygotowany szablon E2B",
   "plugins.machine.e2b.actions.exec": "Wykonaj polecenie w systemie gościa E2B",
-  "plugins.machine.e2b.actions.put-file": "Zapisz plik w systemie gościa E2B"
+  "plugins.machine.e2b.actions.put-file": "Zapisz plik w systemie gościa E2B",
+  "plugin.machineE2b.name": "Maszyny E2B",
+  "plugin.machineE2b.description": "Piaskownice z Linuksem"
 }

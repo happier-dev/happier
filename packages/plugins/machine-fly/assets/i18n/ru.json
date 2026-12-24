@@ -41,5 +41,7 @@
   "plugins.machine.fly.actions.destroy": "Удалить указанную машину Fly и её ресурсы",
   "plugins.machine.fly.actions.observe-cleanup": "Отслеживать указанную очистку ресурсов Fly",
   "plugins.machine.fly.actions.exec": "Выполнить операции ввода-вывода для закрытой настройки Fly",
-  "plugins.machine.fly.actions.put-file": "Записать файл закрытой настройки Fly"
+  "plugins.machine.fly.actions.put-file": "Записать файл закрытой настройки Fly",
+  "plugin.machineFly.name": "Машины Fly",
+  "plugin.machineFly.description": "Напрямую управляет Fly Machines и настраивает их закрыто."
 }

@@ -56,5 +56,6 @@
   "settingsAgents.plugins.claude.sessionRetention.error": "Не удалось применить срок хранения",
   "settingsAgents.plugins.claude.sessionRetention.managed": "Управляется вашей организацией",
   "settingsAgents.plugins.claude.sessionRetention.offline": "Не в сети · последнее подтверждённое состояние",
-  "settingsAgents.plugins.claude.sessionRetention.confirmAction": "Применить срок"
+  "settingsAgents.plugins.claude.sessionRetention.confirmAction": "Применить срок",
+  "plugin.claude.description": "Агент для программирования Claude Code."
 }

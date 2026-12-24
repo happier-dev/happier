@@ -32,5 +32,7 @@
   "plugins.documentPreviews.document": "文档",
   "plugins.documentPreviews.sheet": "工作表 {number}",
   "plugins.documentPreviews.slide": "幻灯片 {number}",
-  "plugins.documentPreviews.chapter": "章节 {number}"
+  "plugins.documentPreviews.chapter": "章节 {number}",
+  "plugin.documentPreviews.name": "文档预览",
+  "plugin.documentPreviews.description": "在“文件”中预览 Word 文档、工作簿、演示文稿、ZIP 压缩包和 EPUB 图书。"
 }

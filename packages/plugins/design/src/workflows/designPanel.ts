@@ -94,7 +94,7 @@ export function designPanelDirection(mode: DesignExplorationMode, index: number)
 
 export const DESIGN_PANEL_WORKFLOW: PluginWorkflowContributionV1 = {
     id: 'panel',
-    title: 'Design panel',
+    title: { key: 'plugin.design.workflows.panel.title', fallback: 'Design panel' },
     definition: {
         version: 1,
         defaults: {},
@@ -237,7 +237,7 @@ const captureFields = (scope?: typeof outer) => ({
 
 export const DESIGN_PANEL_IMPROVE_WORKFLOW: PluginWorkflowContributionV1 = {
     id: 'panel-improve',
-    title: 'Keep improving',
+    title: { key: 'plugin.design.workflows.panelImprove.title', fallback: 'Keep improving' },
     definition: {
         version: 1,
         defaults: {},

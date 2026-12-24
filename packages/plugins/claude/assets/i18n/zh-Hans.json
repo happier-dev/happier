@@ -56,5 +56,6 @@
   "settingsAgents.plugins.claude.sessionRetention.error": "无法应用保留期限",
   "settingsAgents.plugins.claude.sessionRetention.managed": "由你的组织管理",
   "settingsAgents.plugins.claude.sessionRetention.offline": "离线 · 上次确认的状态",
-  "settingsAgents.plugins.claude.sessionRetention.confirmAction": "应用保留期限"
+  "settingsAgents.plugins.claude.sessionRetention.confirmAction": "应用保留期限",
+  "plugin.claude.description": "Claude Code 编程智能体。"
 }

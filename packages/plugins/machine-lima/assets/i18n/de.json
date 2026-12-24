@@ -24,5 +24,7 @@
   "plugins.machine.lima.actions.destroy": "Bestimmten Lima-Gast löschen",
   "plugins.machine.lima.actions.exec": "Private Lima-Bootstrap-E/A ausführen",
   "plugins.machine.lima.actions.stream": "Privaten Kanal zum Lima-Gast öffnen",
-  "plugins.machine.lima.actions.put-file": "Private Lima-Bootstrap-Datei schreiben"
+  "plugins.machine.lima.actions.put-file": "Private Lima-Bootstrap-Datei schreiben",
+  "plugin.machineLima.name": "Lima-Rechner",
+  "plugin.machineLima.description": "Lokale Lima-VMs, verwaltet und privat eingerichtet."
 }

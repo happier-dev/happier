@@ -3,5 +3,7 @@
   "machineBoat.presentation.description": "Piaskownice hostowane w UE",
   "machineBoat.presentation.ready": "Konto połączone",
   "machineBoat.presentation.unavailable": "Konto niedostępne",
-  "machineBoat.presentation.compute": "Działająca moc obliczeniowa"
+  "machineBoat.presentation.compute": "Działająca moc obliczeniowa",
+  "plugin.machineBoat.name": "Maszyny Boat",
+  "plugin.machineBoat.description": "Twórz piaskownice Boat i zarządzaj nimi jak zwykłymi maszynami Happier."
 }

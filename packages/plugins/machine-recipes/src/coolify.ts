@@ -4,7 +4,7 @@ import { COOLIFY_INSTALL_SCRIPT } from './coolifyInstallScript.js';
 /** Vendor-owned resources only; shared Docker, images and networks are retained. */
 export const coolify: Omit<MachineRecipeV1, 'id'> = {
   revision: '1', title: 'Coolify', software: true, icon: 'desktop',
-  description: 'Deploy and manage your apps from your own server.',
+  description: { key: 'bundledPlugins.machineRecipes.recipes.coolify.description', fallback: 'Deploy and manage your apps from your own server.' },
   inputSchema: { type: 'object', properties: {}, additionalProperties: false },
   steps: [
     { id: 'data-parent', kind: 'script', shell: 'sh', body: 'mkdir -p -- /data\n', affects: 'none' },

@@ -277,5 +277,6 @@
   "plugins.posthog.ui.assignment.failed": "Impossibile caricare le persone disponibili",
   "plugins.posthog.ui.assignment.retry": "Riprova",
   "plugins.posthog.ui.assignment.empty": "Nessuno a cui assegnare in {project}",
-  "plugins.posthog.ui.assignment.currentUnavailable": "L’assegnatario attuale non è disponibile"
+  "plugins.posthog.ui.assignment.currentUnavailable": "L’assegnatario attuale non è disponibile",
+  "plugin.posthog.description": "Porta gli errori di PostHog in «PR e issue», con una propria pagina di dettaglio."
 }

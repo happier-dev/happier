@@ -32,5 +32,7 @@
   "plugins.documentPreviews.document": "Documento",
   "plugins.documentPreviews.sheet": "Planilha {number}",
   "plugins.documentPreviews.slide": "Slide {number}",
-  "plugins.documentPreviews.chapter": "Capítulo {number}"
+  "plugins.documentPreviews.chapter": "Capítulo {number}",
+  "plugin.documentPreviews.name": "Pré-visualização de documentos",
+  "plugin.documentPreviews.description": "Mostra documentos Word, folhas de cálculo, apresentações, arquivos ZIP e livros EPUB em Ficheiros."
 }

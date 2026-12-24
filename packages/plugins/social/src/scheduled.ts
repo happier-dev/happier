@@ -82,7 +82,8 @@ export function scheduledWorkflow(accountInput: 'account' | 'contributedAccount'
         }],
     };
 }
-export const publishScheduled = { title: 'Publish scheduled social post', definition: scheduledWorkflow('account') };
+const publishScheduledTitle = 'Publish scheduled social post';
+export const publishScheduled = { title: { key: 'plugin.social.workflows.publishScheduled.title', fallback: publishScheduledTitle }, definition: scheduledWorkflow('account') };
 function scheduledComposeWorkflow(): PluginWorkflowContributionV1['definition'] {
     return {
         version: 1, defaults: {},
@@ -221,7 +222,7 @@ async function activateSchedule({ saved, mediaHandoffs, scheduledAt, project, si
     const result = await services.actions.execute('workflow.trigger.add', {
         // A catalog target shares its input across triggers. Each post freezes its own copy of this definition.
         target: { kind: 'inline', definition: grouped ? scheduledComposeWorkflow() : scheduledWorkflow(inputName) },
-        display: { name: publishScheduled.title, description: 'Publish an approved post from the Social queue.' },
+        display: { name: publishScheduledTitle, description: 'Publish an approved post from the Social queue.' },
         project, inputs: grouped ? { targets: scheduledTargets } : { scheduledPostId, [inputName]: account },
         ...(siteId === undefined ? {} : { cloudGrowth: { siteId, teamId, jobKind: 'social_publish' as const, scheduledPostId, mediaHandoffs,
             ...(additionalScheduledPostIds.length ? { additionalScheduledPostIds } : {}) } }),

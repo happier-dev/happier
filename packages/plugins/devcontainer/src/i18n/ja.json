@@ -17,5 +17,7 @@
   "plugins.devcontainer.actions.reconcile": "Devcontainer の置き換え状況を確認",
   "plugins.devcontainer.actions.exec": "非公開の子環境の初期化 I/O を実行",
   "plugins.devcontainer.actions.stream": "非公開の子環境チャンネルを開く",
-  "plugins.devcontainer.actions.put-file": "非公開の子環境の初期化データを書き込む"
+  "plugins.devcontainer.actions.put-file": "非公開の子環境の初期化データを書き込む",
+  "plugin.devcontainer.name": "Docker コンテナのマシン",
+  "plugin.devcontainer.description": "Docker を動かすマシン上の、コンテナのマシンです。"
 }

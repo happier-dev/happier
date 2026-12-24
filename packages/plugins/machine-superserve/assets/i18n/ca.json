@@ -11,5 +11,7 @@
   "plugins.machine.superserve.actions.prepare-inspect": "Inspecciona la instantània preparada de Superserve",
   "plugins.machine.superserve.actions.prepare-destroy": "Suprimeix la instantània preparada de Superserve",
   "plugins.machine.superserve.actions.exec": "Executa a la instància convidada de Superserve",
-  "plugins.machine.superserve.actions.put-file": "Escriu un fitxer a la instància convidada de Superserve"
+  "plugins.machine.superserve.actions.put-file": "Escriu un fitxer a la instància convidada de Superserve",
+  "plugin.machineSuperserve.name": "Màquines Superserve",
+  "plugin.machineSuperserve.description": "Crea i gestiona entorns aïllats de Superserve com a màquines normals de Happier."
 }

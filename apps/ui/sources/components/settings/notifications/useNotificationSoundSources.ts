@@ -1,3 +1,4 @@
+import { resolveInstalledPluginText } from '@/sync/domains/plugins/ui/installedPluginText';
 import * as React from 'react';
 import { useAppShellPluginUiProjection } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import type { AppShellPluginUiProjectionValue } from '@/components/appShell/plugins/AppShellPluginUiProjection';
@@ -34,7 +35,7 @@ export function useNotificationSoundSources(): NotificationSoundSources &
         label: entry.definition.label,
         pluginId: entry.pluginId,
         pluginName:
-          packagesById?.[entry.pluginId]?.displayName ?? entry.pluginId,
+          resolveInstalledPluginText(entry.pluginId, 'displayName', packagesById?.[entry.pluginId]?.displayName) ?? entry.pluginId,
       })),
     [packagesById, soundsById],
   );

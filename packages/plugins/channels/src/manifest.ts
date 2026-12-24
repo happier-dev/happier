@@ -504,8 +504,8 @@ function createChannelsPlugin(): ChannelsPlugin {
   const plugin = definePlugin({
     id: CHANNELS_PLUGIN_ID,
     version: '0.0.0',
-    displayName: 'Channels',
-    description: 'Connects external conversations to Happier sessions and workflows.',
+    displayName: { key: 'plugins.channels.title', fallback: 'Channels' },
+    description: { key: 'plugin.channels.description', fallback: 'Connects external conversations to Happier sessions and workflows.' },
     notifications: {
       // `external-conversations` is the existing published Session-info section.
       [INBOUND_CONVERSATION_NOTIFICATION_CATEGORY_ID]: { kind: 'activity', title: 'External conversations', eventIds: [] },

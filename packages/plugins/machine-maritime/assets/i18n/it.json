@@ -20,5 +20,7 @@
   "plugins.machine.maritime.actions.power": "Sospendi o riattiva una macchina Maritime",
   "plugins.machine.maritime.actions.destroy": "Elimina una macchina Maritime",
   "plugins.machine.maritime.actions.exec": "Esegui un comando nell’istanza guest Maritime",
-  "plugins.machine.maritime.actions.put-file": "Scrivi un file nell’istanza guest Maritime"
+  "plugins.machine.maritime.actions.put-file": "Scrivi un file nell’istanza guest Maritime",
+  "plugin.machineMaritime.name": "Macchine Maritime",
+  "plugin.machineMaritime.description": "Macchine Linux persistenti"
 }

@@ -59,7 +59,7 @@ export const TELEMETRY_SERVICE_ISSUE_RESOURCES = {
 } as const;
 
 export const TELEMETRY_ACCOUNT_DEFINITION = {
-    id: 'happier.telemetry', version: '0.0.0', displayName: 'Telemetry',
+    id: 'happier.telemetry', version: '0.0.0', displayName: { key: 'plugin.telemetry.name', fallback: 'Telemetry' },
     hostAccess: { required: [{ id: 'account-storage', capability: 'storage.account', reason: 'Read the Project capture preference and keep native exception issues.', scope: { enabled: true } }], optional: [] },
     actions: { ...TELEMETRY_EXCEPTION_SOURCE_ACTIONS, ...telemetryAccountRegressionActions },
     resources: TELEMETRY_SERVICE_ISSUE_RESOURCES,

@@ -1226,5 +1226,10 @@
   "plugins.scm.forge.github.actions.wait.pull-request-checks-v1": "Esperar las comprobaciones de una solicitud de incorporación de GitHub",
   "plugins.scm.forge.github.actions.github.inspect-connection": "Probar conexión del canal de GitHub",
   "plugins.scm.forge.github.actions.github.choose-thread": "Identificar incidencia o solicitud de incorporación de GitHub",
-  "plugins.scm.forge.github.actions.github.inspect-principal": "Identificar cuenta de GitHub"
+  "plugins.scm.forge.github.actions.github.inspect-principal": "Identificar cuenta de GitHub",
+  "plugin.scmGithub.name": "Alojamiento de código en GitHub",
+  "plugin.scmGithub.description": "Detecta remotos de GitHub y gestiona repositorios de GitHub.",
+  "plugin.scmGithub.workflows.previewStatus.title": "Publicar el estado de la vista previa",
+  "plugin.scmGithub.workflows.previewStatus.description": "Lee el resultado de un despliegue de vista previa y publica su estado sin volver a desplegar.",
+  "plugin.scmGithub.hosting": "Repositorios de GitHub Cloud y de GitHub Enterprise configurado."
 }

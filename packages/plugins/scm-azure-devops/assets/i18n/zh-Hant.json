@@ -334,5 +334,8 @@
   "plugins.azureDevops.ui.files.deleted": "已刪除",
   "plugins.azureDevops.ui.files.renamed": "已重新命名",
   "plugins.azureDevops.ui.files.folder": "資料夾",
-  "plugins.scm.forge.azure-devops.actions.triage-prepare-review-workspace": "準備 Azure DevOps 審查工作區"
+  "plugins.scm.forge.azure-devops.actions.triage-prepare-review-workspace": "準備 Azure DevOps 審查工作區",
+  "plugin.scmAzureDevops.name": "Azure DevOps 程式碼託管",
+  "plugin.scmAzureDevops.description": "偵測 Azure DevOps 遠端，提供 Azure Repos 操作，並將其拉取請求帶入「PR 和議題」。",
+  "plugin.scmAzureDevops.hosting": "託管在 Azure DevOps 上的 Azure Repos 儲存庫。"
 }

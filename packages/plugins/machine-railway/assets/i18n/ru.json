@@ -12,5 +12,7 @@
   "plugins.machine.railway.actions.prepare-inspect": "Проверить подготовленную контрольную точку Railway",
   "plugins.machine.railway.actions.prepare-destroy": "Удалить подготовленную контрольную точку Railway",
   "plugins.machine.railway.actions.exec": "Выполнить команду в гостевой системе Railway",
-  "plugins.machine.railway.actions.put-file": "Записать файл в гостевую систему Railway"
+  "plugins.machine.railway.actions.put-file": "Записать файл в гостевую систему Railway",
+  "plugin.machineRailway.name": "Машины Railway",
+  "plugin.machineRailway.description": "Создавайте песочницы Railway и управляйте ими как обычными машинами Happier."
 }

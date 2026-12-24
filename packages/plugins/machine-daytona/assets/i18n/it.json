@@ -13,5 +13,7 @@
   "plugins.machine.daytona.actions.prepare-inspect": "Ispeziona uno snapshot preconfigurato Daytona",
   "plugins.machine.daytona.actions.prepare-destroy": "Elimina uno snapshot preconfigurato Daytona",
   "plugins.machine.daytona.actions.exec": "Esegui un comando nell’istanza guest Daytona",
-  "plugins.machine.daytona.actions.put-file": "Scrivi un file nell’istanza guest Daytona"
+  "plugins.machine.daytona.actions.put-file": "Scrivi un file nell’istanza guest Daytona",
+  "plugin.machineDaytona.name": "Macchine Daytona",
+  "plugin.machineDaytona.description": "Crea e gestisci sandbox Daytona come normali macchine Happier."
 }

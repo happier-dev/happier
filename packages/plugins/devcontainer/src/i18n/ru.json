@@ -17,5 +17,7 @@
   "plugins.devcontainer.actions.reconcile": "Отслеживать замену Devcontainer",
   "plugins.devcontainer.actions.exec": "Выполнить операции ввода-вывода для закрытой настройки дочерней среды",
   "plugins.devcontainer.actions.stream": "Открыть закрытый канал к дочерней среде",
-  "plugins.devcontainer.actions.put-file": "Записать данные закрытой настройки дочерней среды"
+  "plugins.devcontainer.actions.put-file": "Записать данные закрытой настройки дочерней среды",
+  "plugin.devcontainer.name": "Машины в контейнерах Docker",
+  "plugin.devcontainer.description": "Машины в контейнерах на машине, где работает Docker."
 }

@@ -164,5 +164,6 @@
   "plugins.jira.actions.issues.create": "建立 Jira 議題",
   "plugins.jira.actions.issues.edit": "編輯 Jira 議題",
   "plugins.jira.actions.issues.transition": "變更 Jira 議題狀態",
-  "plugins.jira.actions.issues.comment": "在 Jira 議題中留言"
+  "plugins.jira.actions.issues.comment": "在 Jira 議題中留言",
+  "plugin.jira.description": "在「PR、議題和任務」中查看 Jira Cloud 事項、其工作流程和相關工作。"
 }

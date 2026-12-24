@@ -294,5 +294,8 @@
   "plugins.bitbucket.ui.noFiles.description": "Bitbucket はこの pull request がファイルを変更していないと報告しています。",
   "plugins.bitbucket.ui.fileDiffNone": "Bitbucket にこのファイルの差分はありません。",
   "plugins.bitbucket.ui.fileDiffShortened": "この差分は長すぎるため、ここには表示できません。残りは Bitbucket にあります。",
-  "plugins.scm.forge.bitbucket.actions.triage-prepare-review-workspace": "Bitbucket Cloud のプルリクエストレビュー用ワークスペースを準備"
+  "plugins.scm.forge.bitbucket.actions.triage-prepare-review-workspace": "Bitbucket Cloud のプルリクエストレビュー用ワークスペースを準備",
+  "plugin.scmBitbucket.name": "Bitbucket コードホスティング",
+  "plugin.scmBitbucket.description": "Bitbucket Cloud のリモートを検出し、リポジトリを操作して、プルリクエストを「PR と Issue」に取り込みます。",
+  "plugin.scmBitbucket.hosting": "Bitbucket Cloud のリポジトリ。"
 }

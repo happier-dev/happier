@@ -47,8 +47,8 @@ const sources = distributions.flatMap(({ id, os, release }) => {
 });
 
 export const tailscaleServer: Omit<MachineRecipeV1, 'id'> = {
-  revision: '2', title: 'Tailscale server',
-  description: 'Install the signed vendor package, disconnect the current profile and authenticate with the selected saved key. No exit node or advertised routes.',
+  revision: '2', title: { key: 'bundledPlugins.machineRecipes.recipes.tailscaleServer.title', fallback: 'Tailscale server' },
+  description: { key: 'bundledPlugins.machineRecipes.recipes.tailscaleServer.description', fallback: 'Install the signed vendor package, disconnect the current profile and authenticate with the selected saved key. No exit node or advertised routes.' },
   inputSchema: { type: 'object', properties: {
     distribution: { type: 'string', enum: distributions.map(distribution => distribution.id) },
     joinCredential: SharedSavedSecretReferenceSelectionV1Schema.jsonSchema,

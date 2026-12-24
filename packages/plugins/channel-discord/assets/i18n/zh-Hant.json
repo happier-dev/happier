@@ -15,5 +15,7 @@
   "plugins.channel.discord.actions.discord.prepare-bot": "設定 Discord 通道",
   "plugins.channel.discord.actions.discord.inspect-connection": "測試 Discord 連線",
   "plugins.channel.discord.actions.discord.choose-channel": "尋找 Discord 目標",
-  "plugins.channel.discord.actions.discord.resolve-user": "尋找 Discord 成員"
+  "plugins.channel.discord.actions.discord.resolve-user": "尋找 Discord 成員",
+  "plugin.channelDiscord.name": "Discord 頻道",
+  "plugin.channelDiscord.description": "將 Discord 對話連接到 Happier 頻道。"
 }

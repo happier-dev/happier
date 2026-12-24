@@ -17,5 +17,7 @@
   "plugins.machine.digitalocean.actions.bootstrap": "Определить параметры защищённой настройки DigitalOcean",
   "plugins.machine.digitalocean.actions.inspect": "Посмотреть сведения об указанном ресурсе DigitalOcean",
   "plugins.machine.digitalocean.actions.power": "Изменить состояние питания ресурса DigitalOcean",
-  "plugins.machine.digitalocean.actions.destroy": "Удалить указанный ресурс DigitalOcean"
+  "plugins.machine.digitalocean.actions.destroy": "Удалить указанный ресурс DigitalOcean",
+  "plugin.machineDigitalocean.name": "Машины DigitalOcean",
+  "plugin.machineDigitalocean.description": "Управляйте проверенными ресурсами DigitalOcean с вашими облачными учётными данными."
 }

@@ -12,5 +12,7 @@
   "plugins.machine.upstash-box.actions.prepare-inspect": "Vorbereiteten Upstash-Box-Snapshot prüfen",
   "plugins.machine.upstash-box.actions.prepare-destroy": "Vorbereiteten Upstash-Box-Snapshot löschen",
   "plugins.machine.upstash-box.actions.exec": "Im Upstash-Box-Gast ausführen",
-  "plugins.machine.upstash-box.actions.put-file": "Datei im Upstash-Box-Gast schreiben"
+  "plugins.machine.upstash-box.actions.put-file": "Datei im Upstash-Box-Gast schreiben",
+  "plugin.machineUpstashBox.name": "Upstash Box-Rechner",
+  "plugin.machineUpstashBox.description": "Upstash Box-Sandboxes als normale Happier-Rechner anlegen und verwalten."
 }

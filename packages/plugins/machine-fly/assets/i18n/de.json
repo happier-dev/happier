@@ -41,5 +41,7 @@
   "plugins.machine.fly.actions.destroy": "Bestimmte Fly-Rechner samt eigenen Ressourcen löschen",
   "plugins.machine.fly.actions.observe-cleanup": "Bestimmte ausstehende Fly-Bereinigung beobachten",
   "plugins.machine.fly.actions.exec": "Private Fly-Bootstrap-E/A ausführen",
-  "plugins.machine.fly.actions.put-file": "Private Fly-Bootstrap-Datei schreiben"
+  "plugins.machine.fly.actions.put-file": "Private Fly-Bootstrap-Datei schreiben",
+  "plugin.machineFly.name": "Fly-Rechner",
+  "plugin.machineFly.description": "Steuert Fly Machines direkt und richtet sie privat ein."
 }

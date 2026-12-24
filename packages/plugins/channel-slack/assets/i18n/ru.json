@@ -3,5 +3,7 @@
   "plugins.channel.slack.actions.slack.prepare-bot": "Настроить каналы Slack",
   "plugins.channel.slack.actions.slack.inspect-connection": "Проверить подключение к Slack",
   "plugins.channel.slack.actions.slack.choose-channel": "Найти беседу в Slack",
-  "plugins.channel.slack.actions.slack.resolve-user": "Найти пользователя Slack"
+  "plugins.channel.slack.actions.slack.resolve-user": "Найти пользователя Slack",
+  "plugin.channelSlack.name": "Каналы Slack",
+  "plugin.channelSlack.description": "Связывает беседы Slack с каналами Happier."
 }

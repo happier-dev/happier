@@ -4,7 +4,7 @@ const mac = { assetName: 'marksman-macos', kind: 'executable' as const, executab
 
 export const LANG_MARKDOWN_PLUGIN = definePlugin({
   id: 'happier.language.markdown', version: '0.0.0', displayName: 'Markdown',
-  description: 'Markdown links, headings, references and diagnostics on the workspace Machine.',
+  description: { key: 'bundledPlugins.langMarkdown.description', fallback: 'Markdown links, headings, references and diagnostics on the workspace Machine.' },
   languageServers: { markdown: { title: 'Markdown', languageIds: { markdown: 'markdown' }, filePatterns: ['*.md', '*.markdown', '*.mdown'],
     rootMarkers: ['.marksman.toml', '.git'], executable: { kind: 'managedDependency', id: 'marksman' }, args: ['server'] } },
   managedDependencies: { marksman: { title: 'Marksman', executable: 'marksman',

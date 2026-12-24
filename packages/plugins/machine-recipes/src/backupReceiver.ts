@@ -50,8 +50,8 @@ const configFile = { kind: 'file' as const, path: configPath, owner: 'root', gro
 
 /** Opt-in data only. Unsupported native SSH probes never imply receiver readiness. */
 export const BACKUP_RECEIVER_RECIPE: Omit<MachineRecipeV1, 'id'> & Required<Pick<MachineRecipeV1, 'removeSteps'>> = {
-  revision: '1', title: 'Backup receiver',
-  description: 'A private login that another Machine sends its backups to. Removing it keeps every backup.',
+  revision: '1', title: { key: 'bundledPlugins.machineRecipes.recipes.backupReceiver.title', fallback: 'Backup receiver' },
+  description: { key: 'bundledPlugins.machineRecipes.recipes.backupReceiver.description', fallback: 'A private login that another Machine sends its backups to. Removing it keeps every backup.' },
   inputSchema: { type: 'object', properties: {
     username: { type: 'string', pattern: '^(?!(?:root|happier|happier-agent|nobody|daemon|bin|sys|sync|games|man|lp|mail|news|uucp|proxy|www-data|backup|list|irc|gnats|sshd|_sshd|messagebus|polkitd|sudo|docker|adm|wheel|shadow|disk|staff|users|nogroup)$)(?!systemd-)[a-z_][a-z0-9_-]*$(?![\\s\\S])' },
     chrootPath: path, repositoryPath: path, senderPublicKey: publicKey, previousSenderPublicKey: publicKey,

@@ -2,8 +2,8 @@ import { getMachineFirewallOpenPortsInputSchemaV1, type MachineRecipeV1 } from '
 
 /** A person opens ports; the one firewall renderer lowers them to the owned table the native owner stages and restores. */
 export const firewall: Omit<MachineRecipeV1, 'id'> = {
-  revision: '1', title: 'Firewall', software: true, icon: 'shield',
-  description: 'Blocks incoming connections on ports you leave closed.',
+  revision: '1', title: { key: 'bundledPlugins.machineRecipes.recipes.firewall.title', fallback: 'Firewall' }, software: true, icon: 'shield',
+  description: { key: 'bundledPlugins.machineRecipes.recipes.firewall.description', fallback: 'Blocks incoming connections on ports you leave closed.' },
   inputSchema: { type: 'object', properties: { open: getMachineFirewallOpenPortsInputSchemaV1() },
     required: ['open'], additionalProperties: false },
   inputHints: { fields: [

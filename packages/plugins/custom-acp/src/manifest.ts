@@ -7,7 +7,7 @@ import { createCustomAcpAgentRuntime } from './agent/runtime/factory.js';
 export const CUSTOM_ACP_PLUGIN = definePlugin({
   id: 'happier.agent.custom-acp',
   version: '0.0.0',
-  displayName: 'Custom ACP Agent',
+  displayName: { key: 'bundledPlugins.customAcp.name', fallback: 'Custom ACP Agent' },
   brand: { iconResourceId: 'brand-icon', monochrome: true },
   resources: {
     'brand-icon': { kind: 'asset', path: 'assets/brand.png', contentType: 'image/png' },

@@ -20,5 +20,7 @@
   "plugins.machine.maritime.actions.power": "Maritime-Rechner in den Ruhezustand versetzen oder aufwecken",
   "plugins.machine.maritime.actions.destroy": "Maritime-Rechner löschen",
   "plugins.machine.maritime.actions.exec": "Befehl im Maritime-Gast ausführen",
-  "plugins.machine.maritime.actions.put-file": "Datei im Maritime-Gast schreiben"
+  "plugins.machine.maritime.actions.put-file": "Datei im Maritime-Gast schreiben",
+  "plugin.machineMaritime.name": "Maritime-Rechner",
+  "plugin.machineMaritime.description": "Dauerhafte Linux-Rechner"
 }

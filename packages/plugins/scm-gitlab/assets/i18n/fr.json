@@ -413,5 +413,7 @@
   "plugins.gitlab.actions.listPipelines": "Consulter une page de pipelines GitLab",
   "plugins.gitlab.actions.listChangedFiles": "Consulter une page de fichiers modifiés dans GitLab",
   "plugins.gitlab.actions.readRawDiff": "Consulter un diff GitLab brut",
-  "plugins.gitlab.actions.prepareReviewWorkspace": "Préparer un espace de travail pour relire une demande de fusion GitLab"
+  "plugins.gitlab.actions.prepareReviewWorkspace": "Préparer un espace de travail pour relire une demande de fusion GitLab",
+  "plugin.scmGitlab.description": "Détecte les dépôts distants GitLab et gère les dépôts GitLab.",
+  "plugin.scmGitlab.hosting": "Dépôts GitLab.com et GitLab autogérés."
 }

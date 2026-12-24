@@ -1,3 +1,4 @@
+import { resolveInstalledPluginText } from '@/sync/domains/plugins/ui/installedPluginText';
 import { t } from '@/text';
 import { admitPluginListFilterFieldV1, type AdmittedPluginListFilterFieldV1 } from '@happier-dev/plugin-sdk/ui';
 import { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugins/contributions/public-types';
@@ -49,7 +50,7 @@ export function deploymentEnvironmentFields(hereMachine: boolean, projection?: P
     : (extension.listExtension.filterFields ?? []).flatMap(field => {
       const admitted = admitPluginListFilterFieldV1({ pluginId: extension.pluginId, field, factKeys: NO_FACT_KEYS });
       if (admitted.kind !== 'admitted') return [];
-      const source = projection?.installedPackagesById[extension.pluginId]?.displayName ?? extension.pluginId;
+      const source = resolveInstalledPluginText(extension.pluginId, 'displayName', projection?.installedPackagesById[extension.pluginId]?.displayName) ?? extension.pluginId;
       if (admitted.field.declaration.byline) {
         byline.push({ title: localize(extension.pluginId, field.title), source, pluginId: extension.pluginId, field: admitted.field });
       }

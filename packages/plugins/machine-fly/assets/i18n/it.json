@@ -41,5 +41,7 @@
   "plugins.machine.fly.actions.destroy": "Elimina la Fly Machine specifica e le risorse collegate di sua proprietà",
   "plugins.machine.fly.actions.observe-cleanup": "Monitora l’operazione di pulizia Fly in sospeso indicata",
   "plugins.machine.fly.actions.exec": "Esegui l’I/O di bootstrap privato di Fly",
-  "plugins.machine.fly.actions.put-file": "Scrivi un file di bootstrap privato di Fly"
+  "plugins.machine.fly.actions.put-file": "Scrivi un file di bootstrap privato di Fly",
+  "plugin.machineFly.name": "Macchine Fly",
+  "plugin.machineFly.description": "Controlla direttamente le Fly Machines e le configura in privato."
 }

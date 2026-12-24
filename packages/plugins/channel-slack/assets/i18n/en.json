@@ -3,5 +3,7 @@
   "plugins.channel.slack.actions.slack.prepare-bot": "Set up Slack Channels",
   "plugins.channel.slack.actions.slack.inspect-connection": "Test Slack connection",
   "plugins.channel.slack.actions.slack.choose-channel": "Resolve Slack conversation",
-  "plugins.channel.slack.actions.slack.resolve-user": "Resolve Slack user"
+  "plugins.channel.slack.actions.slack.resolve-user": "Resolve Slack user",
+  "plugin.channelSlack.name": "Slack Channels",
+  "plugin.channelSlack.description": "Connects Slack conversations to Happier Channels."
 }

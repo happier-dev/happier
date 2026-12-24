@@ -164,5 +164,6 @@
   "plugins.jira.actions.issues.create": "Create a Jira issue",
   "plugins.jira.actions.issues.edit": "Edit a Jira issue",
   "plugins.jira.actions.issues.transition": "Transition a Jira issue",
-  "plugins.jira.actions.issues.comment": "Comment on a Jira issue"
+  "plugins.jira.actions.issues.comment": "Comment on a Jira issue",
+  "plugin.jira.description": "Jira Cloud issues, native workflows and linked work in PRs, Issues & Tasks."
 }

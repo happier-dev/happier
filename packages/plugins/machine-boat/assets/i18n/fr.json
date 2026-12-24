@@ -3,5 +3,7 @@
   "machineBoat.presentation.description": "Bacs à sable hébergés dans l’UE",
   "machineBoat.presentation.ready": "Compte connecté",
   "machineBoat.presentation.unavailable": "Compte indisponible",
-  "machineBoat.presentation.compute": "Calcul en cours"
+  "machineBoat.presentation.compute": "Calcul en cours",
+  "plugin.machineBoat.name": "Machines Boat",
+  "plugin.machineBoat.description": "Créer et gérer des bacs à sable Boat comme des machines Happier ordinaires."
 }

@@ -11,5 +11,7 @@
   "plugins.machine.agent37.actions.prepare-inspect": "Vorbereitete Agent37-Vorlage prüfen",
   "plugins.machine.agent37.actions.prepare-destroy": "Vorbereitete Agent37-Vorlage löschen",
   "plugins.machine.agent37.actions.exec": "Befehl im Agent37-Gast ausführen",
-  "plugins.machine.agent37.actions.put-file": "Datei im Agent37-Gast schreiben"
+  "plugins.machine.agent37.actions.put-file": "Datei im Agent37-Gast schreiben",
+  "plugin.machineAgent37.name": "Agent37-Rechner",
+  "plugin.machineAgent37.description": "Dauerhafte Linux-Rechner"
 }

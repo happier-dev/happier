@@ -17,7 +17,7 @@ const sources = TriageSourcesContributionProtocolV1;
 
 export const LINEAR_PLUGIN = definePlugin({
   id: LINEAR_PLUGIN_ID, version: '0.0.0', displayName: 'Linear',
-  description: 'Live Linear team issues in PRs, Issues & Tasks.',
+  description: { key: 'plugin.linear.description', fallback: 'Live Linear team issues in PRs, Issues & Tasks.' },
   brand: { iconResourceId: 'brand-icon', monochrome: true },
   entrypoints: { daemon: './.happier-plugin-build/daemon.js' },
   activation: { events: [], configuration: { automationEventSources: true } },

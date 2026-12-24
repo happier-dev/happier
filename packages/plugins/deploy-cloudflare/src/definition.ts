@@ -197,7 +197,7 @@ export const definition: Pick<DefinePluginInput<typeof actions>,
 }> = {
   id: 'happier.deploy.cloudflare',
   version: '0.0.0',
-  displayName: 'Cloudflare deployments',
+  displayName: { key: 'bundledPlugins.deployCloudflare.name', fallback: 'Cloudflare deployments' },
   entrypoints: { daemon: './.happier-plugin-build/daemon.js' },
   activation: { events: [] },
   hostAccess: { required: [{ id: 'cloudflare-api', capability: 'network',

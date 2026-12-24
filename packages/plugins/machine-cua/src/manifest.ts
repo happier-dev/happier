@@ -199,7 +199,7 @@ function provisioner(id: CuaLocalProvisionerId): MachineProvisionerAuthorDefinit
         bootstrapTransport: { kind: 'native', exec: `${prefix}-exec`, putFile: `${prefix}-put-file`, stream: `${prefix}-stream` } };
 }
 export const CUA_PLUGIN = definePlugin({
-    id: pluginId, version: '0.0.0', displayName: 'Cua Machines',
+    id: pluginId, version: '0.0.0', displayName: { key: 'plugin.machineCua.name', fallback: 'Cua Machines' },
     // The provider's own mark beside its name in Machines: Cua's mark from github.com/trycua/cua img/logo_black.svg (MIT, Copyright (c) 2025 Cua AI, Inc.), monochrome.
     brand: { iconResourceId: 'brand-icon', monochrome: true },
     resources: { 'brand-icon': { kind: 'asset', path: 'assets/brand.png', contentType: 'image/png' },
@@ -216,7 +216,7 @@ export const CUA_PLUGIN = definePlugin({
       "i18n-zh-hant": { kind: 'asset', path: "assets/i18n/zh-Hant.json", contentType: 'application/json' },
       "i18n-ja": { kind: 'asset', path: "assets/i18n/ja.json", contentType: 'application/json' },
     },
-    description: 'Exact Cua local and BYOC resources with private native bootstrap IO.', entrypoints: { daemon: './.happier-plugin-build/daemon.js' },
+    description: { key: 'plugin.machineCua.description', fallback: 'Exact Cua local and BYOC resources with private native bootstrap IO.' }, entrypoints: { daemon: './.happier-plugin-build/daemon.js' },
     hostAccess: { required: [{ id: processAccess, capability: 'process', reason: 'Operate only the reviewed native Cua resource.',
         scope: { executables: [{ kind: 'managedDependency', id: dependencyId }], envKeys: ['HOME'] } },
         { id: 'cloud-account', capability: 'connectedAccounts', reason: 'Use only the captured native cloud setup.',

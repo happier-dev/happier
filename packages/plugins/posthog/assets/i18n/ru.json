@@ -277,5 +277,6 @@
   "plugins.posthog.ui.assignment.failed": "Не удалось загрузить доступных исполнителей",
   "plugins.posthog.ui.assignment.retry": "Повторить",
   "plugins.posthog.ui.assignment.empty": "В {project} нет доступных исполнителей",
-  "plugins.posthog.ui.assignment.currentUnavailable": "Текущий исполнитель недоступен"
+  "plugins.posthog.ui.assignment.currentUnavailable": "Текущий исполнитель недоступен",
+  "plugin.posthog.description": "Приносит ошибки PostHog в «PR и задачи» с отдельной страницей подробностей."
 }

@@ -237,9 +237,12 @@ export const plugin = definePlugin({
     },
     notifications: { [CRITICAL_NOTIFICATION]: { kind: 'plugin', title: 'Critical search regressions', eventIds: [] } },
     skills: {
-        'seo-growth': { directory: 'skills/seo-growth' },
-        'seo-regressions': { directory: 'skills/seo-regressions' },
-        'product-marketing': { directory: 'skills/product-marketing' },
+        'seo-growth': { directory: 'skills/seo-growth',
+            description: { key: 'bundledPlugins.seo.skills.seoGrowth', fallback: 'Audit a site and prioritize SEO improvements using crawl evidence and Search Console data in Happier.' } },
+        'seo-regressions': { directory: 'skills/seo-regressions',
+            description: { key: 'bundledPlugins.seo.skills.seoRegressions', fallback: 'Trace a post-deploy search regression and prepare a verified draft fix.' } },
+        'product-marketing': { directory: 'skills/product-marketing',
+            description: { key: 'bundledPlugins.seo.skills.productMarketing', fallback: 'Bootstrap and maintain a repository\'s shared product marketing context.' } },
     },
     registrySources: {
         'marketing-playbooks': { title: 'Marketing playbooks', format: 'git', kinds: ['skill'], url: 'https://github.com/coreyhaines31/marketingskills', path: 'skills' },

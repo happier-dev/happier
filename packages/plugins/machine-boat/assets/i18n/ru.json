@@ -3,5 +3,7 @@
   "machineBoat.presentation.description": "Песочницы с размещением в ЕС",
   "machineBoat.presentation.ready": "Аккаунт подключён",
   "machineBoat.presentation.unavailable": "Аккаунт недоступен",
-  "machineBoat.presentation.compute": "Работающие вычисления"
+  "machineBoat.presentation.compute": "Работающие вычисления",
+  "plugin.machineBoat.name": "Машины Boat",
+  "plugin.machineBoat.description": "Создавайте песочницы Boat и управляйте ими как обычными машинами Happier."
 }

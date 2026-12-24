@@ -11,5 +11,7 @@
   "plugins.machine.agent37.actions.prepare-inspect": "Inspecionar modelo pré-configurado do Agent37",
   "plugins.machine.agent37.actions.prepare-destroy": "Excluir modelo pré-configurado do Agent37",
   "plugins.machine.agent37.actions.exec": "Executar comando no sistema convidado do Agent37",
-  "plugins.machine.agent37.actions.put-file": "Gravar arquivo no sistema convidado do Agent37"
+  "plugins.machine.agent37.actions.put-file": "Gravar arquivo no sistema convidado do Agent37",
+  "plugin.machineAgent37.name": "Máquinas Agent37",
+  "plugin.machineAgent37.description": "Máquinas Linux persistentes"
 }

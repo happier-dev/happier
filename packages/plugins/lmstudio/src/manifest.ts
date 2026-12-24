@@ -6,7 +6,7 @@ export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
   id: 'happier.provider.lmstudio',
   version: '0.0.0',
   displayName: 'LM Studio',
-  description: 'Use models served locally by LM Studio 0.4.1 or newer.',
+  description: { key: 'bundledPlugins.lmstudio.description', fallback: 'Use models served locally by LM Studio 0.4.1 or newer.' },
   entrypoints: { daemon: './.happier-plugin-build/daemon.js' },
   brand: { iconResourceId: 'brand-icon', monochrome: true },
   resources: {

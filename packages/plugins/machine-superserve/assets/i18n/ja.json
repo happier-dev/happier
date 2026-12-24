@@ -11,5 +11,7 @@
   "plugins.machine.superserve.actions.prepare-inspect": "Superserve の準備済みスナップショットを確認",
   "plugins.machine.superserve.actions.prepare-destroy": "Superserve の準備済みスナップショットを削除",
   "plugins.machine.superserve.actions.exec": "Superserve のゲスト環境で実行",
-  "plugins.machine.superserve.actions.put-file": "Superserve のゲスト環境にファイルを書き込む"
+  "plugins.machine.superserve.actions.put-file": "Superserve のゲスト環境にファイルを書き込む",
+  "plugin.machineSuperserve.name": "Superserve マシン",
+  "plugin.machineSuperserve.description": "Superserve のサンドボックスを通常の Happier マシンとして作成・管理します。"
 }

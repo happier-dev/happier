@@ -1,3 +1,4 @@
+import { resolveInstalledPluginText } from '@/sync/domains/plugins/ui/installedPluginText';
 import { ACCOUNT_MODE_DOWNGRADE_UNVERIFIED } from '@happier-dev/protocol/account/encryptionMode';
 import * as React from 'react';
 import { randomUUID } from '@/platform/randomUUID';
@@ -2914,7 +2915,7 @@ function PluginSurfaceHostMount(props: Readonly<(
             machineId,
             machineDisplayName,
             ...(needsMachineExecution ? { homeMachineAvailability, homeMachineOutage } : {}),
-            pluginDisplayName: installedPackagesById?.[mountedPluginId]?.displayName ?? null,
+            pluginDisplayName: resolveInstalledPluginText(mountedPluginId, 'displayName', installedPackagesById?.[mountedPluginId]?.displayName) ?? null,
             serverId,
             occurrenceId: accountExecutionOrigin?.custodyId ?? mountedTarget?.occurrenceId ?? null,
             daemonOccurrenceId: accountUnionMount

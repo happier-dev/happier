@@ -11,7 +11,7 @@ export const ROBOREV_PLUGIN = definePlugin({
   id: 'happier.review.roborev',
   version: '0.0.0',
   displayName: 'roborev',
-  description: 'Native single and panel code reviews on the selected Machine.',
+  description: { key: 'bundledPlugins.reviewPanels.description', fallback: 'Native single and panel code reviews on the selected Machine.' },
   entrypoints: { daemon: './.happier-plugin-build/daemon.js' },
   hostAccess: { required: [{ id: 'roborev-workspace', capability: 'filesystem',
     reason: 'Review the admitted workspace with the native reviewer.', scope: { locations: [{ root: 'workspace' }], access: ['read'] } },

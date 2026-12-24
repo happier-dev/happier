@@ -36,8 +36,8 @@ const explicitPackages = (state: 'present' | 'absent'): MachineRecipeV1['steps']
 
 /** Exact reviewed native identities only; no search, manager installation or shell. */
 export const installPackage: Omit<MachineRecipeV1, 'id'> = {
-  revision: '1', title: 'Install a package by name', software: true, icon: 'download',
-  description: 'Anything else, by its exact name from apt, dnf, Homebrew or WinGet.',
+  revision: '1', title: { key: 'bundledPlugins.machineRecipes.recipes.installPackage.title', fallback: 'Install a package by name' }, software: true, icon: 'download',
+  description: { key: 'bundledPlugins.machineRecipes.recipes.installPackage.description', fallback: 'Anything else, by its exact name from apt, dnf, Homebrew or WinGet.' },
   inputSchema: {
     type: 'object', properties: {
       apt: packages(nativeIdentities.apt, ['name']),

@@ -12,5 +12,7 @@
   "plugins.machine.railway.actions.prepare-inspect": "Ispeziona un checkpoint preconfigurato Railway",
   "plugins.machine.railway.actions.prepare-destroy": "Elimina un checkpoint preconfigurato Railway",
   "plugins.machine.railway.actions.exec": "Esegui un comando nell’istanza guest Railway",
-  "plugins.machine.railway.actions.put-file": "Scrivi un file nell’istanza guest Railway"
+  "plugins.machine.railway.actions.put-file": "Scrivi un file nell’istanza guest Railway",
+  "plugin.machineRailway.name": "Macchine Railway",
+  "plugin.machineRailway.description": "Crea e gestisci sandbox Railway come normali macchine Happier."
 }

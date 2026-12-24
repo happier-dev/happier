@@ -11,5 +11,7 @@
   "plugins.machine.agent37.actions.prepare-inspect": "Проверить подготовленный шаблон Agent37",
   "plugins.machine.agent37.actions.prepare-destroy": "Удалить подготовленный шаблон Agent37",
   "plugins.machine.agent37.actions.exec": "Выполнить команду в гостевой системе Agent37",
-  "plugins.machine.agent37.actions.put-file": "Записать файл в гостевую систему Agent37"
+  "plugins.machine.agent37.actions.put-file": "Записать файл в гостевую систему Agent37",
+  "plugin.machineAgent37.name": "Машины Agent37",
+  "plugin.machineAgent37.description": "Постоянные машины Linux"
 }

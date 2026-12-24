@@ -3,5 +3,7 @@
   "machineBoat.presentation.description": "Entorns aïllats allotjats a la UE",
   "machineBoat.presentation.ready": "Compte connectat",
   "machineBoat.presentation.unavailable": "Compte no disponible",
-  "machineBoat.presentation.compute": "Càlcul en execució"
+  "machineBoat.presentation.compute": "Càlcul en execució",
+  "plugin.machineBoat.name": "Màquines Boat",
+  "plugin.machineBoat.description": "Crea i gestiona entorns aïllats de Boat com a màquines normals de Happier."
 }

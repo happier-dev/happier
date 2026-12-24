@@ -413,5 +413,7 @@
   "plugins.gitlab.actions.listPipelines": "Read a GitLab pipeline page",
   "plugins.gitlab.actions.listChangedFiles": "Read a GitLab changed-file page",
   "plugins.gitlab.actions.readRawDiff": "Read a GitLab raw diff",
-  "plugins.gitlab.actions.prepareReviewWorkspace": "Prepare a GitLab merge-request review workspace"
+  "plugins.gitlab.actions.prepareReviewWorkspace": "Prepare a GitLab merge-request review workspace",
+  "plugin.scmGitlab.description": "Detects GitLab remotes and provides GitLab repository operations.",
+  "plugin.scmGitlab.hosting": "GitLab.com and self-managed GitLab repositories."
 }

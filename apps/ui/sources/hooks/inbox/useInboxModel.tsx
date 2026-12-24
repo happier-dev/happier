@@ -1,3 +1,4 @@
+import { resolveInstalledPluginText } from '@/sync/domains/plugins/ui/installedPluginText';
 import * as React from 'react';
 import { createAccountNoticeInvestigation } from './accountNoticeInvestigation';
 import { AccountNoticeInvestigationBoundary, useAccountNoticeInvestigation } from './AccountNoticeInvestigationProvider';
@@ -359,7 +360,7 @@ function useCreateInboxModel(
         && (appPlugins.phase === 'current' || appPlugins.phase === 'retainedOffline')
         ? appPlugins.installedPackagesById : null;
     const pluginDisplayNames = React.useMemo(() => new Map(Object.values(pluginPackages ?? {})
-        .map(plugin => [plugin.id, plugin.displayName] as const)), [pluginPackages]);
+        .map(plugin => [plugin.id, resolveInstalledPluginText(plugin.id, 'displayName', plugin.displayName)] as const)), [pluginPackages]);
     const discussionAttention = useInboxDiscussionSource(profileScope?.serverId ?? null);
     const friendsLoaded = useFriendsLoaded();
     const actionOperationEntries = useInboxActionOperations();

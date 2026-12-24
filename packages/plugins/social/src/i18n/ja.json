@@ -358,5 +358,11 @@
   "plugins.social.compose.designChecks.safeZone": "セーフゾーン",
   "plugins.social.compose.keywordListPicker": "キーワードリスト",
   "plugins.social.compose.retryKeywordLists": "キーワードリストの読み込みを再試行",
-  "plugins.social.loadingAccounts": "接続済みのアカウントを読み込み中"
+  "plugins.social.loadingAccounts": "接続済みのアカウントを読み込み中",
+  "plugin.social.description": "投稿の公開と予約。接続したアカウントが対応していれば、返信を読んで答えられます。",
+  "plugin.social.workflows.publishScheduled.title": "予約した投稿を公開",
+  "plugin.social.workflows.socialTimedAutoPlug.title": "後追いの返信を予約",
+  "plugin.social.workflows.socialEvergreen.title": "定番の下書きを見直して再公開",
+  "plugin.social.workflows.socialWeeklyLearning.title": "1 週間の SNS のまとめを書く",
+  "plugin.social.skills.socialPosting": "接続した SNS アカウントの投稿や返信を作成、公開、予約します。告知、リリースのお知らせ、SNS の受信対応に。"
 }

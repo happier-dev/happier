@@ -17,5 +17,7 @@
   "plugins.machine.digitalocean.actions.bootstrap": "Resolve protected DigitalOcean bootstrap",
   "plugins.machine.digitalocean.actions.inspect": "Inspect exact DigitalOcean resource",
   "plugins.machine.digitalocean.actions.power": "Change DigitalOcean power",
-  "plugins.machine.digitalocean.actions.destroy": "Delete exact DigitalOcean resource"
+  "plugins.machine.digitalocean.actions.destroy": "Delete exact DigitalOcean resource",
+  "plugin.machineDigitalocean.name": "DigitalOcean Machines",
+  "plugin.machineDigitalocean.description": "Manage exact reviewed DigitalOcean resources through captured cloud credentials."
 }

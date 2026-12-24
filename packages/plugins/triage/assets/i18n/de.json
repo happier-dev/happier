@@ -1107,5 +1107,7 @@
   "plugins.triage.preview.badge.removed": "Vorschau entfernt",
   "plugins.triage.preview.badge.outdated": "Vorschau veraltet",
   "plugins.triage.preview.badge.unavailable": "Vorschau nicht verfügbar",
-  "plugins.triage.surface.detail.taskDeleted": "Diese Aufgabe wurde gelöscht."
+  "plugins.triage.surface.detail.taskDeleted": "Diese Aufgabe wurde gelöscht.",
+  "plugin.triage.name": "PRs & Issues",
+  "plugin.triage.description": "Sammelt Pull Requests, Issues und Fehlergruppen aus den eingerichteten Quellen an einem Ort."
 }

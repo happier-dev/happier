@@ -24,5 +24,7 @@
   "plugins.machine.lima.actions.destroy": "Удалить указанную гостевую систему Lima",
   "plugins.machine.lima.actions.exec": "Выполнить операции ввода-вывода для закрытой настройки Lima",
   "plugins.machine.lima.actions.stream": "Открыть закрытый канал к гостевой системе Lima",
-  "plugins.machine.lima.actions.put-file": "Записать файл закрытой настройки Lima"
+  "plugins.machine.lima.actions.put-file": "Записать файл закрытой настройки Lima",
+  "plugin.machineLima.name": "Машины Lima",
+  "plugin.machineLima.description": "Локальные виртуальные машины Lima с управлением и закрытой настройкой."
 }

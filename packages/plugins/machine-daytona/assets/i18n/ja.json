@@ -13,5 +13,7 @@
   "plugins.machine.daytona.actions.prepare-inspect": "Daytona の準備済みスナップショットを確認",
   "plugins.machine.daytona.actions.prepare-destroy": "Daytona の準備済みスナップショットを削除",
   "plugins.machine.daytona.actions.exec": "Daytona のゲスト環境で実行",
-  "plugins.machine.daytona.actions.put-file": "Daytona のゲスト環境にファイルを書き込む"
+  "plugins.machine.daytona.actions.put-file": "Daytona のゲスト環境にファイルを書き込む",
+  "plugin.machineDaytona.name": "Daytona マシン",
+  "plugin.machineDaytona.description": "Daytona のサンドボックスを通常の Happier マシンとして作成・管理します。"
 }

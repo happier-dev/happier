@@ -20,5 +20,7 @@
   "plugins.machine.hetzner.actions.bootstrap": "Ustal parametry zabezpieczonej inicjalizacji Hetzner",
   "plugins.machine.hetzner.actions.inspect": "Sprawdź wskazany zasób Hetzner",
   "plugins.machine.hetzner.actions.power": "Zmień stan zasilania zasobu Hetzner",
-  "plugins.machine.hetzner.actions.destroy": "Usuń wskazany zasób Hetzner"
+  "plugins.machine.hetzner.actions.destroy": "Usuń wskazany zasób Hetzner",
+  "plugin.machineHetzner.name": "Maszyny Hetzner",
+  "plugin.machineHetzner.description": "Zarządzaj sprawdzonymi zasobami Hetzner przy użyciu swoich danych logowania do chmury."
 }

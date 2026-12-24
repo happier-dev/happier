@@ -3,5 +3,7 @@
   "plugins.channel.slack.actions.slack.prepare-bot": "Slack Channels を設定",
   "plugins.channel.slack.actions.slack.inspect-connection": "Slack への接続をテスト",
   "plugins.channel.slack.actions.slack.choose-channel": "Slack の会話を特定",
-  "plugins.channel.slack.actions.slack.resolve-user": "Slack のユーザーを特定"
+  "plugins.channel.slack.actions.slack.resolve-user": "Slack のユーザーを特定",
+  "plugin.channelSlack.name": "Slack チャンネル",
+  "plugin.channelSlack.description": "Slack の会話を Happier のチャンネルにつなぎます。"
 }

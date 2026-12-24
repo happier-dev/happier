@@ -30,8 +30,8 @@ const service = { id: 'ssh-service', kind: 'serviceUnit' as const, unit: input('
 
 /** The native owner proves Include ordering, candidate validity and effective policy. */
 export const sshHardening: Omit<MachineRecipeV1, 'id'> = {
-  revision: SSH_HARDENING_RECIPE_REF_V1.revision, title: 'SSH hardening',
-  description: 'Key-only administrator access, no root login or forwarding. Keep the current SSH port and the platform PAM policy.',
+  revision: SSH_HARDENING_RECIPE_REF_V1.revision, title: { key: 'bundledPlugins.machineRecipes.recipes.sshHardening.title', fallback: 'SSH hardening' },
+  description: { key: 'bundledPlugins.machineRecipes.recipes.sshHardening.description', fallback: 'Key-only administrator access, no root login or forwarding. Keep the current SSH port and the platform PAM policy.' },
   inputSchema: { type: 'object', properties: {
     administrator: { type: 'object', properties: {
       username: { type: 'string', pattern: '^(?!root$)[a-zA-Z_][a-zA-Z0-9_.-]*[$]?$(?![\\s\\S])' },

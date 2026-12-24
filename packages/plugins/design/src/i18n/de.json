@@ -59,5 +59,9 @@
   "plugins.design.actions.work.insert-image": "Bild aus einem Designsystem einfügen",
   "plugins.design.actions.work.refresh-block": "Wiederverwendbaren Designblock aktualisieren",
   "plugins.design.actions.panel.start": "Designpanel starten",
-  "plugins.design.actions.guide": "Designleitfaden abrufen"
+  "plugins.design.actions.guide": "Designleitfaden abrufen",
+  "plugin.design.name": "Design",
+  "plugin.design.description": "Erstellt Designs und erzeugt React aus deinen Design-Ebenen.",
+  "plugin.design.workflows.panel.title": "Design-Gremium",
+  "plugin.design.workflows.panelImprove.title": "Weiter verbessern"
 }

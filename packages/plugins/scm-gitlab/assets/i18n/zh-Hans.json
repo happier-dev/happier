@@ -413,5 +413,7 @@
   "plugins.gitlab.actions.listPipelines": "读取一页 GitLab 流水线",
   "plugins.gitlab.actions.listChangedFiles": "读取一页 GitLab 已更改文件",
   "plugins.gitlab.actions.readRawDiff": "读取 GitLab 原始差异",
-  "plugins.gitlab.actions.prepareReviewWorkspace": "准备 GitLab 合并请求的评审工作区"
+  "plugins.gitlab.actions.prepareReviewWorkspace": "准备 GitLab 合并请求的评审工作区",
+  "plugin.scmGitlab.description": "检测 GitLab 远程仓库并提供 GitLab 仓库操作。",
+  "plugin.scmGitlab.hosting": "GitLab.com 和自行管理的 GitLab 仓库。"
 }

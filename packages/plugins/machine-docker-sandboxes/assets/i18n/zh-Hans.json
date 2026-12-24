@@ -33,5 +33,9 @@
   "plugins.machine.docker-sandboxes.actions.destroy": "删除指定的 Docker Sandbox",
   "plugins.machine.docker-sandboxes.actions.exec": "执行 Docker Sandbox 的私有初始化",
   "plugins.machine.docker-sandboxes.actions.stream": "打开 Docker Sandbox 的私有通道",
-  "plugins.machine.docker-sandboxes.actions.put-file": "写入 Docker Sandbox 的私有初始化文件"
+  "plugins.machine.docker-sandboxes.actions.put-file": "写入 Docker Sandbox 的私有初始化文件",
+  "plugin.machineDockerSandboxes.name": "Docker Sandbox 机器",
+  "plugin.machineDockerSandboxes.description": "本地和远程 Docker 沙盒，会保留并私密设置。",
+  "plugin.machineDockerSandboxes.recipes.dockerSandboxesInstall.title": "Docker Sandboxes",
+  "plugin.machineDockerSandboxes.recipes.dockerSandboxesInstall.description": "在这台电脑上安装 Docker Sandboxes CLI。"
 }

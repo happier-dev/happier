@@ -41,5 +41,7 @@
   "plugins.machine.fly.actions.destroy": "Supprimer la Fly Machine ciblée et les ressources rattachées dont elle est propriétaire",
   "plugins.machine.fly.actions.observe-cleanup": "Suivre le nettoyage Fly ciblé en attente",
   "plugins.machine.fly.actions.exec": "Exécuter les E/S d’initialisation privées de Fly",
-  "plugins.machine.fly.actions.put-file": "Écrire un fichier d’initialisation privé de Fly"
+  "plugins.machine.fly.actions.put-file": "Écrire un fichier d’initialisation privé de Fly",
+  "plugin.machineFly.name": "Machines Fly",
+  "plugin.machineFly.description": "Pilote directement les Fly Machines et les configure en privé."
 }

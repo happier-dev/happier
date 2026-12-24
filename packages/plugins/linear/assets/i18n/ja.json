@@ -165,5 +165,6 @@
   "plugins.linear.activity.empty.description": "Linear のこの issue へのコメントがここに表示されます。",
   "plugins.linear.activity.more": "さらにコメントを表示",
   "plugins.linear.activity.refresh": "Linear からコメントを再読み込み",
-  "plugins.linear.actions.linear.list-issue-subjects": "Linear の課題一覧を表示"
+  "plugins.linear.actions.linear.list-issue-subjects": "Linear の課題一覧を表示",
+  "plugin.linear.description": "Linear チームの最新の課題を「PR・Issue・タスク」に表示します。"
 }

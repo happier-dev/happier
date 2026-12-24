@@ -165,5 +165,6 @@
   "plugins.linear.activity.empty.description": "此議題在 Linear 中的留言會顯示在這裡。",
   "plugins.linear.activity.more": "顯示更多留言",
   "plugins.linear.activity.refresh": "從 Linear 重新讀取留言",
-  "plugins.linear.actions.linear.list-issue-subjects": "列出 Linear 議題標題"
+  "plugins.linear.actions.linear.list-issue-subjects": "列出 Linear 議題標題",
+  "plugin.linear.description": "在「PR、議題和任務」中即時查看 Linear 團隊事項。"
 }

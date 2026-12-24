@@ -11,7 +11,7 @@ const ELEVENLABS_PROCESSING_DISCLOSURE_FALLBACK = 'Audio and conversation conten
 export const ELEVENLABS_PLUGIN = definePlugin({
   id: 'happier.voice.elevenlabs',
   version: '0.0.0',
-  displayName: 'ElevenLabs Voice',
+  displayName: { key: 'plugin.elevenlabs.name', fallback: 'ElevenLabs Voice' },
   brand: { iconResourceId: 'brand-icon', monochrome: true },
   resources: {
     'brand-icon': { kind: 'asset', path: 'assets/brand.png', contentType: 'image/png' },

@@ -126,5 +126,7 @@
   "plugins.machine.services.actions.health.dns": "Check saved DNS",
   "plugins.machine.services.actions.health.heartbeat": "Check saved heartbeat",
   "plugins.machine.services.actions.saved-check.run": "Run saved health check now",
-  "plugins.machine.services.actions.health.heartbeat.manage": "Manage heartbeat address"
+  "plugins.machine.services.actions.health.heartbeat.manage": "Manage heartbeat address",
+  "plugin.machineServices.name": "Machine services",
+  "plugin.machineServices.description": "Observe and control existing native services on the selected Machine."
 }

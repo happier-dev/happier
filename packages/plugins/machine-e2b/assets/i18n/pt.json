@@ -11,5 +11,7 @@
   "plugins.machine.e2b.actions.prepare-inspect": "Inspecionar modelo pré-configurado do E2B",
   "plugins.machine.e2b.actions.prepare-destroy": "Excluir modelo pré-configurado do E2B",
   "plugins.machine.e2b.actions.exec": "Executar comando no sistema convidado do E2B",
-  "plugins.machine.e2b.actions.put-file": "Gravar arquivo no sistema convidado do E2B"
+  "plugins.machine.e2b.actions.put-file": "Gravar arquivo no sistema convidado do E2B",
+  "plugin.machineE2b.name": "Máquinas E2B",
+  "plugin.machineE2b.description": "Sandboxes Linux"
 }

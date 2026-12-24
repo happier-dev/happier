@@ -1,3 +1,4 @@
+import { resolveInstalledPluginText } from '@/sync/domains/plugins/ui/installedPluginText';
 import * as React from 'react';
 import { DefaultBackButton } from '@/components/navigation/Header';
 import { ownChromeHeaderLeft, ownChromeHeaderRight } from '@/components/navigation/ownChromeHeaderItems';
@@ -442,7 +443,7 @@ export function PluginPageContent(props: Readonly<{
         && (catalogState === 'pending' || (accountLifetime === null && props.accountScopeRestoring === true));
     // Until a declaration names a plugin, its package's display name is its id.
     const packageName = projection.pluginUiProjection?.installedPackagesById[props.pluginId]?.displayName;
-    const pluginName = packageName === props.pluginId ? undefined : packageName;
+    const pluginName = packageName === props.pluginId ? undefined : resolveInstalledPluginText(props.pluginId, 'displayName', packageName);
     const headerTitle = chromeTitle ?? pluginName ?? '';
 
     const pageHeaderActions = React.useMemo(

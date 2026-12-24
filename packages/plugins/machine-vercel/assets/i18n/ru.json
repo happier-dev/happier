@@ -30,5 +30,6 @@
   "machineVercel.projectRequired": "Выберите проект Vercel для песочниц",
   "plugins.machine.vercel.actions.prepare-build": "Создать снимок Vercel",
   "plugins.machine.vercel.actions.prepare-inspect": "Проверить подготовленный снимок Vercel",
-  "plugins.machine.vercel.actions.prepare-destroy": "Удалить подготовленный снимок Vercel"
+  "plugins.machine.vercel.actions.prepare-destroy": "Удалить подготовленный снимок Vercel",
+  "plugin.machineVercel.name": "Машины Vercel"
 }

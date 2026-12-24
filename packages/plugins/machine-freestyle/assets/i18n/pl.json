@@ -11,5 +11,7 @@
   "plugins.machine.freestyle.actions.prepare-inspect": "Sprawdź przygotowaną migawkę Freestyle",
   "plugins.machine.freestyle.actions.prepare-destroy": "Usuń przygotowaną migawkę Freestyle",
   "plugins.machine.freestyle.actions.exec": "Wykonaj polecenie w systemie gościa Freestyle",
-  "plugins.machine.freestyle.actions.put-file": "Zapisz plik w systemie gościa Freestyle"
+  "plugins.machine.freestyle.actions.put-file": "Zapisz plik w systemie gościa Freestyle",
+  "plugin.machineFreestyle.name": "Maszyny Freestyle",
+  "plugin.machineFreestyle.description": "Twórz maszyny wirtualne Freestyle i zarządzaj nimi jak zwykłymi maszynami Happier."
 }

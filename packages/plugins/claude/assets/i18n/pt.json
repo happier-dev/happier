@@ -56,5 +56,6 @@
   "settingsAgents.plugins.claude.sessionRetention.error": "Não foi possível aplicar a retenção",
   "settingsAgents.plugins.claude.sessionRetention.managed": "Gerido pela sua organização",
   "settingsAgents.plugins.claude.sessionRetention.offline": "Offline · último estado confirmado",
-  "settingsAgents.plugins.claude.sessionRetention.confirmAction": "Aplicar retenção"
+  "settingsAgents.plugins.claude.sessionRetention.confirmAction": "Aplicar retenção",
+  "plugin.claude.description": "Agente de programação Claude Code."
 }

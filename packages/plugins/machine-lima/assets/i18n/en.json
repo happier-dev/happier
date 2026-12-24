@@ -24,5 +24,7 @@
   "plugins.machine.lima.actions.destroy": "Delete exact Lima guest",
   "plugins.machine.lima.actions.exec": "Execute private Lima bootstrap IO",
   "plugins.machine.lima.actions.stream": "Open a private Lima guest channel",
-  "plugins.machine.lima.actions.put-file": "Write private Lima bootstrap file"
+  "plugins.machine.lima.actions.put-file": "Write private Lima bootstrap file",
+  "plugin.machineLima.name": "Lima Machines",
+  "plugin.machineLima.description": "Managed local Lima guests using native, private bootstrap IO."
 }

@@ -1,3 +1,4 @@
 {
-  "settingsVoice.realtimeProviders.openai.description": "Fa servir el teu compte d’OpenAI o la teva clau API"
+  "settingsVoice.realtimeProviders.openai.description": "Fa servir el teu compte d’OpenAI o la teva clau API",
+  "plugin.openai.name": "Veu OpenAI Realtime"
 }

@@ -164,5 +164,6 @@
   "plugins.jira.actions.issues.create": "Jira-Vorgang erstellen",
   "plugins.jira.actions.issues.edit": "Jira-Vorgang bearbeiten",
   "plugins.jira.actions.issues.transition": "Status eines Jira-Vorgangs ändern",
-  "plugins.jira.actions.issues.comment": "Jira-Vorgang kommentieren"
+  "plugins.jira.actions.issues.comment": "Jira-Vorgang kommentieren",
+  "plugin.jira.description": "Jira-Cloud-Vorgänge, ihre eigenen Abläufe und verknüpfte Arbeit in „PRs, Issues & Aufgaben“."
 }

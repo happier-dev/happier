@@ -1,3 +1,4 @@
 {
-  "settingsVoice.realtimeProviders.xai.description": "Fa servir la teva clau API d’xAI"
+  "settingsVoice.realtimeProviders.xai.description": "Fa servir la teva clau API d’xAI",
+  "plugin.xai.name": "Veu xAI Grok"
 }

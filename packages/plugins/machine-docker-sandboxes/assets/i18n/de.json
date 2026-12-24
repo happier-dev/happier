@@ -33,5 +33,9 @@
   "plugins.machine.docker-sandboxes.actions.destroy": "Bestimmte Docker-Sandbox löschen",
   "plugins.machine.docker-sandboxes.actions.exec": "Privaten Docker-Sandbox-Bootstrap ausführen",
   "plugins.machine.docker-sandboxes.actions.stream": "Privaten Kanal zur Docker-Sandbox öffnen",
-  "plugins.machine.docker-sandboxes.actions.put-file": "Private Docker-Sandbox-Bootstrap-Datei schreiben"
+  "plugins.machine.docker-sandboxes.actions.put-file": "Private Docker-Sandbox-Bootstrap-Datei schreiben",
+  "plugin.machineDockerSandboxes.name": "Docker Sandbox-Rechner",
+  "plugin.machineDockerSandboxes.description": "Lokale und entfernte Docker-Sandboxes, die erhalten bleiben und privat eingerichtet werden.",
+  "plugin.machineDockerSandboxes.recipes.dockerSandboxesInstall.title": "Docker Sandboxes",
+  "plugin.machineDockerSandboxes.recipes.dockerSandboxesInstall.description": "Installiert die Docker-Sandboxes-CLI auf diesem Computer."
 }

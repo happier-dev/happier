@@ -164,8 +164,8 @@ function createDiscordPlugin() {
   return definePlugin({
   id: DISCORD_PLUGIN_ID,
   version: '0.0.0',
-  displayName: 'Discord Channels',
-  description: 'Connects Discord conversations to Happier Channels.',
+  displayName: { key: 'plugin.channelDiscord.name', fallback: 'Discord Channels' },
+  description: { key: 'plugin.channelDiscord.description', fallback: 'Connects Discord conversations to Happier Channels.' },
   activation: { events: [], configuration: { accountCollections: [{ pluginId: 'happier.channels', collectionId: 'channel-state' }] } },
   entrypoints: { daemon: './.happier-plugin-build/daemon.js' },
   brand: { iconResourceId: DISCORD_BRAND_RESOURCE_ID },

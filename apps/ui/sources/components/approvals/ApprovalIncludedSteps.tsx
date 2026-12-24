@@ -1,3 +1,4 @@
+import { resolveInstalledPluginText } from '@/sync/domains/plugins/ui/installedPluginText';
 import * as React from 'react';
 import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
 import { PluginContributionIdentityV1Schema, type PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
@@ -136,7 +137,7 @@ const IncludedStepFields = React.memo(function IncludedStepFields(props: Readonl
       if (actionTitle !== undefined) return localize(action.pluginId, actionTitle);
       const step = props.managedAcquire ? presentManagedAcquireStep(role) : null;
       if (step) return typeof getTranslationValue(step.labelKey) === 'string' ? tLoose(step.labelKey) : step.label;
-      const plugin = projection?.installedPackagesById[action.pluginId]?.displayName;
+      const plugin = resolveInstalledPluginText(action.pluginId, 'displayName', projection?.installedPackagesById[action.pluginId]?.displayName);
       return plugin ? t('approvals.includedStepFromPlugin', { plugin }) : t('approvals.includedStepUnnamed');
     });
   }, [props.steps, props.managedAcquire, projection, localize]);

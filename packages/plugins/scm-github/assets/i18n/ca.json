@@ -1226,5 +1226,10 @@
   "plugins.scm.forge.github.actions.wait.pull-request-checks-v1": "Espera les comprovacions d'una sol·licitud de fusió de GitHub",
   "plugins.scm.forge.github.actions.github.inspect-connection": "Prova la connexió del canal de GitHub",
   "plugins.scm.forge.github.actions.github.choose-thread": "Identifica una incidència o una sol·licitud de fusió de GitHub",
-  "plugins.scm.forge.github.actions.github.inspect-principal": "Identifica el compte de GitHub"
+  "plugins.scm.forge.github.actions.github.inspect-principal": "Identifica el compte de GitHub",
+  "plugin.scmGithub.name": "Allotjament de codi a GitHub",
+  "plugin.scmGithub.description": "Detecta remots de GitHub i gestiona repositoris de GitHub.",
+  "plugin.scmGithub.workflows.previewStatus.title": "Publica l’estat de la previsualització",
+  "plugin.scmGithub.workflows.previewStatus.description": "Llegeix el resultat d’un desplegament de previsualització i en publica l’estat sense tornar a desplegar.",
+  "plugin.scmGithub.hosting": "Repositoris de GitHub Cloud i de GitHub Enterprise configurat."
 }

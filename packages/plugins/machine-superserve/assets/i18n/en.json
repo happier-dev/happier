@@ -11,5 +11,7 @@
   "plugins.machine.superserve.actions.prepare-inspect": "Inspect Superserve prepared snapshot",
   "plugins.machine.superserve.actions.prepare-destroy": "Delete Superserve prepared snapshot",
   "plugins.machine.superserve.actions.exec": "Run in Superserve guest",
-  "plugins.machine.superserve.actions.put-file": "Write Superserve guest file"
+  "plugins.machine.superserve.actions.put-file": "Write Superserve guest file",
+  "plugin.machineSuperserve.name": "Superserve Machines",
+  "plugin.machineSuperserve.description": "Create and manage Superserve sandboxes as ordinary Happier Machines."
 }

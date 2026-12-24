@@ -164,5 +164,6 @@
   "plugins.jira.actions.issues.create": "Jira の課題を作成",
   "plugins.jira.actions.issues.edit": "Jira の課題を編集",
   "plugins.jira.actions.issues.transition": "Jira の課題のステータスを変更",
-  "plugins.jira.actions.issues.comment": "Jira の課題にコメント"
+  "plugins.jira.actions.issues.comment": "Jira の課題にコメント",
+  "plugin.jira.description": "Jira Cloud の課題とそのワークフロー、関連する作業を「PR・Issue・タスク」に表示します。"
 }

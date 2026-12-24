@@ -21,5 +21,7 @@
   "plugins.machine.modal.actions.prepare-inspect": "Ispeziona l’immagine Modal preparata",
   "plugins.machine.modal.actions.prepare-destroy": "Elimina l’immagine Modal preparata",
   "plugins.machine.modal.actions.exec": "Esegui l’I/O di bootstrap privato di Modal",
-  "plugins.machine.modal.actions.put-file": "Scrivi un file di bootstrap privato di Modal"
+  "plugins.machine.modal.actions.put-file": "Scrivi un file di bootstrap privato di Modal",
+  "plugin.machineModal.name": "Macchine Modal",
+  "plugin.machineModal.description": "Sandbox Modal a durata limitata, configurate in privato."
 }

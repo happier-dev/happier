@@ -21,5 +21,7 @@
   "plugins.machine.modal.actions.prepare-inspect": "Sprawdź przygotowany obraz Modal",
   "plugins.machine.modal.actions.prepare-destroy": "Usuń przygotowany obraz Modal",
   "plugins.machine.modal.actions.exec": "Wykonaj operacje wejścia i wyjścia prywatnej inicjalizacji Modal",
-  "plugins.machine.modal.actions.put-file": "Zapisz plik prywatnej inicjalizacji Modal"
+  "plugins.machine.modal.actions.put-file": "Zapisz plik prywatnej inicjalizacji Modal",
+  "plugin.machineModal.name": "Maszyny Modal",
+  "plugin.machineModal.description": "Piaskownice Modal o ograniczonym czasie działania, konfigurowane prywatnie."
 }

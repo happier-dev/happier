@@ -304,5 +304,6 @@
   "plugins.sentry.ui.tagDistributionTotal": "{count} 個事件",
   "plugins.sentry.ui.frameContextLabel": "{file} 的原始碼內容",
   "plugins.sentry.ui.showFrameContext": "顯示程式碼",
-  "plugins.sentry.ui.hideFrameContext": "隱藏程式碼"
+  "plugins.sentry.ui.hideFrameContext": "隱藏程式碼",
+  "plugin.sentry.description": "將 Sentry 錯誤帶入「PR 和議題」，並提供專屬詳情。"
 }

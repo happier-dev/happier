@@ -358,5 +358,11 @@
   "plugins.social.compose.designChecks.safeZone": "Sicherer Bereich",
   "plugins.social.compose.keywordListPicker": "Schlüsselwortlisten",
   "plugins.social.compose.retryKeywordLists": "Schlüsselwortlisten erneut laden",
-  "plugins.social.loadingAccounts": "Verbundene Konten werden gelesen"
+  "plugins.social.loadingAccounts": "Verbundene Konten werden gelesen",
+  "plugin.social.description": "Beiträge veröffentlichen und planen. Antworten lesen und beantworten, wenn das verbundene Konto es unterstützt.",
+  "plugin.social.workflows.publishScheduled.title": "Geplanten Beitrag veröffentlichen",
+  "plugin.social.workflows.socialTimedAutoPlug.title": "Zeitversetzte Folgeantwort planen",
+  "plugin.social.workflows.socialEvergreen.title": "Zeitlosen Entwurf prüfen und erneut veröffentlichen",
+  "plugin.social.workflows.socialWeeklyLearning.title": "Wöchentliche Social-Erkenntnisse schreiben",
+  "plugin.social.skills.socialPosting": "Beiträge und Antworten für ein verbundenes Social-Konto entwerfen, veröffentlichen und planen. Für Ankündigungen, Release-Neuigkeiten und den Social-Posteingang."
 }

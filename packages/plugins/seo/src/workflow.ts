@@ -7,8 +7,8 @@ const event = (field: string) => ({ kind: 'trigger_event' as const, event: DEPLO
 const input = (name: string) => ({ kind: 'input' as const, name });
 const literal = (value: string | number | boolean) => ({ kind: 'literal' as const, value });
 export const crawlAfterDeploy: Omit<PluginWorkflowContributionV1, 'id'> = {
-    title: 'Crawl a site after a deploy',
-    description: 'Compare the site with the previous successful crawl and notify on critical regressions.',
+    title: { key: 'bundledPlugins.seo.workflows.crawlAfterDeploy.title', fallback: 'Crawl a site after a deploy' },
+    description: { key: 'bundledPlugins.seo.workflows.crawlAfterDeploy.description', fallback: 'Compare the site with the previous successful crawl and notify on critical regressions.' },
     definition: {
         version: 1, defaults: {},
         inputs: [
@@ -42,8 +42,8 @@ export const crawlAfterDeploy: Omit<PluginWorkflowContributionV1, 'id'> = {
 
 export const SEO_DEPLOY_IMPACT_LEARNING = 'seo-deploy-impact-learning';
 export const deployImpactLearning: Omit<PluginWorkflowContributionV1, 'id'> = {
-    title: 'Learn from recent SEO deployments',
-    description: 'Review changed pages 14 to 28 days after deployment and save editable takeaways.',
+    title: { key: 'bundledPlugins.seo.workflows.seoDeployImpactLearning.title', fallback: 'Learn from recent SEO deployments' },
+    description: { key: 'bundledPlugins.seo.workflows.seoDeployImpactLearning.description', fallback: 'Review changed pages 14 to 28 days after deployment and save editable takeaways.' },
     definition: {
         version: 1, defaults: {}, inputs: [
             { name: 'siteId', valueType: 'string', required: true },

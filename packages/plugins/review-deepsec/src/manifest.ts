@@ -16,8 +16,8 @@ const createDeepSecRuntime: AgentRuntimeFactory = () => Object.freeze({
 export const DEEPSEC_PLUGIN = definePlugin({
   id: 'happier.review.deepsec',
   version: '0.0.0',
-  displayName: 'DeepSec review engine',
-  description: 'Runs DeepSec as a review and security-review execution engine.',
+  displayName: { key: 'bundledPlugins.reviewDeepsec.name', fallback: 'DeepSec review engine' },
+  description: { key: 'bundledPlugins.reviewDeepsec.description', fallback: 'Runs DeepSec as a review and security-review execution engine.' },
   entrypoints: { daemon: './.happier-plugin-build/daemon.js' },
   hostAccess: {
     required: [{

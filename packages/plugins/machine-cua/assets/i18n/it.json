@@ -42,5 +42,7 @@
   "plugins.machine.cua.actions.local-power": "Gestisci l’alimentazione di una macchina Cua locale",
   "plugins.machine.cua.actions.local-destroy": "Elimina la macchina Cua locale creata",
   "plugins.machine.cua.actions.local-exec": "Esegui l’I/O di bootstrap privato di Cua",
-  "plugins.machine.cua.actions.local-put-file": "Scrivi un file di bootstrap privato di Cua"
+  "plugins.machine.cua.actions.local-put-file": "Scrivi un file di bootstrap privato di Cua",
+  "plugin.machineCua.name": "Macchine Cua",
+  "plugin.machineCua.description": "Macchine Cua locali o nel tuo cloud, configurate in privato."
 }

@@ -26,5 +26,7 @@
   "plugins.channel.telegram.actions.telegram.prepare-bot": "Настроить каналы Telegram",
   "plugins.channel.telegram.actions.telegram.remove-webhook": "Удалить вебхук Telegram",
   "plugins.channel.telegram.actions.telegram.inspect-connection": "Проверить подключение канала Telegram",
-  "plugins.channel.telegram.actions.telegram.choose-chat": "Определить чат получателя в Telegram"
+  "plugins.channel.telegram.actions.telegram.choose-chat": "Определить чат получателя в Telegram",
+  "plugin.channelTelegram.name": "Каналы Telegram",
+  "plugin.channelTelegram.description": "Связывает беседы ботов Telegram с каналами Happier."
 }

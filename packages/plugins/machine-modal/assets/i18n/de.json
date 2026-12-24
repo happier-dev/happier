@@ -21,5 +21,7 @@
   "plugins.machine.modal.actions.prepare-inspect": "Vorbereitetes Modal-Image prüfen",
   "plugins.machine.modal.actions.prepare-destroy": "Vorbereitetes Modal-Image löschen",
   "plugins.machine.modal.actions.exec": "Private Modal-Bootstrap-E/A ausführen",
-  "plugins.machine.modal.actions.put-file": "Private Modal-Bootstrap-Datei schreiben"
+  "plugins.machine.modal.actions.put-file": "Private Modal-Bootstrap-Datei schreiben",
+  "plugin.machineModal.name": "Modal-Rechner",
+  "plugin.machineModal.description": "Zeitlich begrenzte Modal-Sandboxes, privat eingerichtet."
 }

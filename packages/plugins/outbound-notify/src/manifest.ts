@@ -2,8 +2,8 @@ import { definePlugin } from '@happier-dev/plugin-sdk';
 import { senders } from './send.js';
 
 export const outboundNotifyPlugin = definePlugin({
-  id: 'happier.outbound-notify', version: '0.0.0', displayName: 'Outbound notifications',
-  description: 'Send notifications to ntfy, Teams Workflows, Mattermost, Gotify and Pushover.',
+  id: 'happier.outbound-notify', version: '0.0.0', displayName: { key: 'bundledPlugins.outboundNotify.name', fallback: 'Outbound notifications' },
+  description: { key: 'bundledPlugins.outboundNotify.description', fallback: 'Send notifications to ntfy, Teams Workflows, Mattermost, Gotify and Pushover.' },
   entrypoints: { daemon: './.happier-plugin-build/daemon.js' },
   hostAccess: { required: [], optional: [] },
   settings: {

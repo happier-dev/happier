@@ -1,4 +1,5 @@
 {
   "agentInput.agent.muse": "Muse",
-  "profiles.aiBackend.museSubtitle": "Meta 程式設計代理"
+  "profiles.aiBackend.museSubtitle": "Meta 程式設計代理",
+  "plugin.muse.description": "Muse 程式設計代理。"
 }

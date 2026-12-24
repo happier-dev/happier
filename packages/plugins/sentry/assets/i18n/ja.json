@@ -304,5 +304,6 @@
   "plugins.sentry.ui.tagDistributionTotal": "{count} 件のイベント",
   "plugins.sentry.ui.frameContextLabel": "{file} のソースコンテキスト",
   "plugins.sentry.ui.showFrameContext": "コードを表示",
-  "plugins.sentry.ui.hideFrameContext": "コードを非表示"
+  "plugins.sentry.ui.hideFrameContext": "コードを非表示",
+  "plugin.sentry.description": "Sentry のエラーを専用の詳細表示つきで「PR と Issue」に取り込みます。"
 }

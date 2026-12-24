@@ -7,5 +7,9 @@
   "plugins.analytics-views.actions.update": "Обновить аналитическое представление",
   "plugins.analytics-views.actions.hosted-consent": "Разрешить размещение аналитического представления",
   "plugins.analytics-views.actions.board-place": "Добавить аналитическое представление на рабочую доску",
-  "plugins.analytics-views.actions.open-view": "Открыть сохранённое представление"
+  "plugins.analytics-views.actions.open-view": "Открыть сохранённое представление",
+  "plugin.analyticsViews.name": "Аналитические представления",
+  "plugin.analyticsViews.description": "Читает сохранённые запросы и размещает результаты на ваших досках.",
+  "plugin.analyticsViews.savedView": "Сохранённое представление",
+  "plugin.analyticsViews.widget": "Представление аналитики"
 }

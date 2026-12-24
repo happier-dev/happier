@@ -277,5 +277,6 @@
   "plugins.posthog.ui.assignment.failed": "No se pudieron cargar las personas disponibles",
   "plugins.posthog.ui.assignment.retry": "Reintentar",
   "plugins.posthog.ui.assignment.empty": "No hay nadie a quien asignar en {project}",
-  "plugins.posthog.ui.assignment.currentUnavailable": "El responsable actual no está disponible"
+  "plugins.posthog.ui.assignment.currentUnavailable": "El responsable actual no está disponible",
+  "plugin.posthog.description": "Lleva los errores de PostHog a «PR e incidencias», con su propia vista de detalle."
 }
