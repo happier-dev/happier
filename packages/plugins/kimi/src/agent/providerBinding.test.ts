@@ -81,6 +81,8 @@ describe('registered Kimi Provider binding', () => {
       expect(config).toContain('custom_headers');
       expect(config).not.toContain('selected-secret');
       expect(Object.fromEntries(materialized.env.map(row => [row.name, row.value]))).toMatchObject({ HAPPIER_KIMI_PROVIDER_API_KEY: 'selected-secret' });
+      // The key stands in no other variable: one the program also signs in to its own service with would take it there.
+      expect(materialized.env.filter(row => row.value?.includes('selected-secret')).map(row => row.name)).toEqual(['HAPPIER_KIMI_PROVIDER_API_KEY']);
     } finally { await activation.dispose(); }
   });
 

@@ -53,6 +53,8 @@ describe('registered FX Provider binding', () => {
         FX_PROVIDER: 'happier', FX_MODEL: base.binding.selection.model.id, AI_GATEWAY_API_KEY: null,
         HAPPIER_FX_PROVIDER_API_KEY: kind === 'none' ? null : 'selected-fixture-key',
       });
+      // The key stands in no other variable: one the program also signs in to its own service with would take it there.
+      expect(result.env.filter(row => row.value?.includes('selected-fixture-key')).map(row => row.name)).toEqual(kind === 'none' ? [] : ['HAPPIER_FX_PROVIDER_API_KEY']);
     } finally { await activation.dispose(); }
   });
   it('carries the selected model Provider effort levels into FX settings so FX offers its native effort control', async () => {

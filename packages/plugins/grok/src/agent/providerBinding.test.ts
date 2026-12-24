@@ -46,6 +46,8 @@ describe('registered Grok Provider binding', () => {
       expect(buildGrokAcpRuntimeDefinition({}, binding).auth?.selectMethod?.(initialized))
         .toEqual({ methodId: 'xai.api_key', metadata: { headless: true } });
       expect(config && config.utf8).not.toContain('fixture-secret');
+      // The key stands in no other variable: one the program also signs in to its own service with would take it there.
+      expect(result.env.filter(row => row.value?.includes('fixture-secret')).map(row => row.name)).toEqual(['HAPPIER_GROK_PROVIDER_API_KEY']);
       expect(env.XAI_API_KEY).toBeNull();
       expect(env.GROK_CODE_XAI_API_KEY).toBeNull();
       expect(env.GROK_CONFIG).toBeNull();

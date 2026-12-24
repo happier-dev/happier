@@ -34,6 +34,8 @@ describe('Gemini Provider binding', () => {
         GOOGLE_GENAI_USE_VERTEXAI: null, GOOGLE_GENAI_USE_GCA: null, GOOGLE_APPLICATION_CREDENTIALS: null,
         GEMINI_CLI_CUSTOM_HEADERS: 'x-team: coding', GEMINI_API_KEY_AUTH_MECHANISM: null,
         GEMINI_CLI_AUTH_OVERRIDE: null });
+      // Gemini has no separate key variable for another address: it stands here alone, beside the chosen address.
+      expect(output.env.filter(row => row.value?.includes('fixture-private-key')).map(row => row.name)).toEqual(['GEMINI_API_KEY']);
       expect(output.env.map(row => row.name).sort()).toEqual(
         [...PLUGIN_MANIFEST.contributes.agents[0]!.providerRequirements!.authIsolation.ownedEnvKeys].sort());
       const commaHeader = await adapter.materialize({ ...input, binding: { ...input.binding, endpoint: {

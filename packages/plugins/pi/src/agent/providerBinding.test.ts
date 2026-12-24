@@ -55,6 +55,8 @@ describe('Pi selected Provider binding', () => {
         ...(imageInput ? { input: ['text', 'image'] } : {}) }],
     } } });
     expect(materialized.env).toContainEqual({ name: 'HAPPIER_PI_PROVIDER_API_KEY', value: 'fake-downstream-only', source: 'provider' });
+    // The key stands in no other variable: one the program also signs in to its own service with would take it there.
+    expect(materialized.env.filter(row => row.value?.includes('fake-downstream-only')).map(row => row.name)).toEqual(['HAPPIER_PI_PROVIDER_API_KEY']);
     expect(materialized.env).toContainEqual({ name: 'META_API_KEY', value: null, source: 'provider' });
     const nativeConfig = JSON.parse(modelsJson) as { providers: Record<string, { apiKey: string; headers: Record<string, string> }> };
     const provider = nativeConfig.providers['happier-provider']!;

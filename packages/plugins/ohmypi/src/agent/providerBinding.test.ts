@@ -63,6 +63,8 @@ describe('Oh My Pi selected Provider binding', () => {
       models: [{ id: 'selected-model', name: 'Selected model', reasoning: true }],
     }]]);
     expect(materialized.env).toContainEqual({ name: 'HAPPIER_OH_MY_PI_PROVIDER_API_KEY', value: 'fake-downstream-only', source: 'provider' });
+    // The key stands in no other variable: one the program also signs in to its own service with would take it there.
+    expect(materialized.env.filter(row => row.value?.includes('fake-downstream-only')).map(row => row.name)).toEqual(['HAPPIER_OH_MY_PI_PROVIDER_API_KEY']);
   });
   it('refuses admitted empty public headers that native string configuration cannot preserve', async () => {
     const fixture = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate } });
