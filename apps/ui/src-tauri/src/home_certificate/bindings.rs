@@ -1,0 +1,183 @@
+//! Which of the person's own certificates each Home address uses on this computer.
+//!
+//! Only the reference and what names the certificate to its owner are kept. The key and the
+//! certificate stay with the operating system, or in the person's own files.
+
+use std::collections::HashMap;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::{fs, io};
+
+use happier_iroh_native::home_https::HomeIdentity;
+use serde::{Deserialize, Serialize};
+
+const FILE_NAME: &str = "home-client-certificates.json";
+
+/// One choice. The id is the attempt that made it, so a tried connection continues once it is saved.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct Binding {
+    pub(super) id: String,
+    #[serde(flatten)]
+    pub(super) identity: HomeIdentity,
+}
+
+struct Trial {
+    origin: String,
+    identity: HomeIdentity,
+}
+
+#[derive(Default)]
+pub(super) struct Bindings {
+    path: Option<PathBuf>,
+    saved: HashMap<String, Binding>,
+    trials: HashMap<String, Trial>,
+}
+
+impl Bindings {
+    pub(super) fn load(folder: Option<&Path>) -> Self {
+        let path = folder.map(|folder| folder.join(FILE_NAME));
+        let saved = path.as_deref().map_or_else(|| Ok(HashMap::new()), read).unwrap_or_else(|error| {
+            // The addresses then ask for a certificate again, which is also how a person repairs this.
+            log::warn!("Could not read the saved Home certificate choices: {error}");
+            HashMap::new()
+        });
+        Self { path, saved, trials: HashMap::new() }
+    }
+
+    pub(super) fn find(&self, origin: &str, attempt: Option<&str>) -> Option<Binding> {
+        let Some(attempt) = attempt else {
+            return self.saved.get(origin).cloned();
+        };
+        let trial = self.trials.get(attempt).filter(|trial| trial.origin == origin)?;
+        Some(Binding { id: attempt.to_owned(), identity: trial.identity.clone() })
+    }
+
+    /// The reference behind an id this address may use now: its saved choice, or one being tried.
+    pub(super) fn reference(&self, origin: &str, id: &str) -> Option<String> {
+        self.find(origin, None)
+            .filter(|binding| binding.id == id)
+            .or_else(|| self.find(origin, Some(id)))
+            .map(|binding| binding.identity.reference)
+    }
+
+    pub(super) fn stage(&mut self, origin: &str, attempt: &str, identity: HomeIdentity) {
+        self.trials.insert(attempt.to_owned(), Trial { origin: origin.to_owned(), identity });
+    }
+
+    pub(super) fn cancel(&mut self, origin: &str, attempt: &str) {
+        if self.trials.get(attempt).is_some_and(|trial| trial.origin == origin) {
+            self.trials.remove(attempt);
+        }
+    }
+
+    /// Saves a tried choice and returns the one it replaced. A failed save changes nothing.
+    pub(super) fn commit(&mut self, origin: &str, attempt: &str) -> io::Result<Option<Binding>> {
+        let binding = self.find(origin, Some(attempt)).ok_or(io::ErrorKind::NotFound)?;
+        let mut next = self.saved.clone();
+        let previous = next.insert(origin.to_owned(), binding);
+        self.save(next)?;
+        self.trials.remove(attempt);
+        Ok(previous)
+    }
+
+    pub(super) fn remove(&mut self, origin: &str) -> io::Result<Option<Binding>> {
+        let mut next = self.saved.clone();
+        let previous = next.remove(origin);
+        if previous.is_some() {
+            self.save(next)?;
+        }
+        Ok(previous)
+    }
+
+    fn save(&mut self, next: HashMap<String, Binding>) -> io::Result<()> {
+        let path = self.path.as_deref().ok_or(io::ErrorKind::NotFound)?;
+        let folder = path.parent().ok_or(io::ErrorKind::NotFound)?;
+        fs::create_dir_all(folder)?;
+        let mut file = tempfile::NamedTempFile::new_in(folder)?;
+        file.write_all(&serde_json::to_vec(&next)?)?;
+        file.as_file().sync_all()?;
+        file.persist(path)?;
+        self.saved = next;
+        Ok(())
+    }
+}
+
+fn read(path: &Path) -> io::Result<HashMap<String, Binding>> {
+    match fs::read(path) {
+        Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(HashMap::new()),
+        Err(error) => Err(error),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const HOME: &str = "https://home.example.test:8443";
+    const OTHER: &str = "https://other.example.test";
+
+    fn identity(name: &str) -> HomeIdentity {
+        HomeIdentity {
+            reference: format!("reference-{name}"),
+            label: name.to_owned(),
+            issuer: Some("Fixture authority".to_owned()),
+            expires_at_ms: 1,
+        }
+    }
+
+    #[test]
+    fn keeps_the_old_choice_until_the_new_one_is_saved_and_survives_a_restart() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut bindings = Bindings::load(Some(folder.path()));
+        bindings.stage(HOME, "first", identity("ana"));
+        assert_eq!(bindings.find(HOME, None), None);
+        assert_eq!(bindings.commit(HOME, "first").unwrap(), None);
+
+        bindings.stage(HOME, "second", identity("ben"));
+        assert_eq!(bindings.reference(HOME, "first").as_deref(), Some("reference-ana"));
+        assert_eq!(bindings.reference(HOME, "second").as_deref(), Some("reference-ben"));
+        bindings.cancel(HOME, "second");
+        assert_eq!(bindings.reference(HOME, "second"), None);
+        assert!(bindings.commit(HOME, "second").is_err());
+
+        let mut restarted = Bindings::load(Some(folder.path()));
+        assert_eq!(restarted.find(HOME, None).unwrap().identity, identity("ana"));
+        restarted.stage(HOME, "third", identity("ben"));
+        assert_eq!(restarted.commit(HOME, "third").unwrap().unwrap().id, "first");
+        assert_eq!(restarted.reference(HOME, "first"), None);
+
+        assert_eq!(restarted.remove(HOME).unwrap().unwrap().id, "third");
+        assert_eq!(Bindings::load(Some(folder.path())).find(HOME, None), None);
+    }
+
+    #[test]
+    fn a_choice_belongs_to_one_exact_address() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut bindings = Bindings::load(Some(folder.path()));
+        bindings.stage(HOME, "attempt", identity("ana"));
+        assert_eq!(bindings.reference(OTHER, "attempt"), None);
+        bindings.cancel(OTHER, "attempt");
+        assert!(bindings.commit(OTHER, "attempt").is_err());
+        bindings.commit(HOME, "attempt").unwrap();
+        assert_eq!(bindings.reference(OTHER, "attempt"), None);
+        assert_eq!(bindings.remove(OTHER).unwrap(), None);
+        assert!(bindings.find(HOME, None).is_some());
+    }
+
+    #[test]
+    fn a_failed_save_leaves_the_previous_choice() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut bindings = Bindings::load(Some(folder.path()));
+        bindings.stage(HOME, "first", identity("ana"));
+        bindings.commit(HOME, "first").unwrap();
+        // A folder in the file's place refuses the save on every system.
+        fs::remove_file(folder.path().join(FILE_NAME)).unwrap();
+        fs::create_dir(folder.path().join(FILE_NAME)).unwrap();
+        bindings.stage(HOME, "second", identity("ben"));
+        assert!(bindings.commit(HOME, "second").is_err());
+        assert!(bindings.remove(HOME).is_err());
+        assert_eq!(bindings.find(HOME, None).unwrap().id, "first");
+        assert!(bindings.find(HOME, Some("second")).is_some());
+    }
+}

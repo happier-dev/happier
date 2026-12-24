@@ -7,7 +7,7 @@ import { subscribeToHomeCertificatePolicy } from '@/sync/domains/organizationPol
 import { resolveRetainedHomeAddresses } from '@/sync/domains/server/homeAddressSelection';
 import { listServerProfiles } from '@/sync/domains/server/serverProfiles';
 import { resolveHomeClientCertificateOrigin } from '@/sync/domains/server/url/serverUrlCanonical';
-import { isManagedHomeClientCertificateLocked, readHomeClientCertificateBinding, resolveHomeClientCertificateControlNative, supportsHomeClientCertificateChoice } from '@/sync/runtime/homeClientCertificates/runtime';
+import { isManagedHomeClientCertificateLocked, readHomeClientCertificateBinding, resolveHomeClientCertificateControlNative } from '@/sync/runtime/homeClientCertificates/runtime';
 import {
     createHomeClientCertificateSelection,
     EMPTY_HOME_CERTIFICATE_SELECTION,
@@ -69,8 +69,7 @@ export function useHomeClientCertificate(input: Readonly<{
 }>): HomeClientCertificateControl {
     const origin = resolveHomeClientCertificateOrigin(input.address);
     const { mode, enabled, observeBinding = true } = input;
-    const native = resolveHomeClientCertificateControlNative(input.address);
-    const chooser = supportsHomeClientCertificateChoice;
+    const native = resolveHomeClientCertificateControlNative();
     const savedSelections = useContext(SavedHomeCertificateSelections);
     const selection = useMemo(() => {
         if (!origin || !native) return null;
@@ -106,20 +105,20 @@ export function useHomeClientCertificate(input: Readonly<{
         if (!keepSavedVerification) selection?.discard();
     }, [mode, selection]);
     const choose = useCallback(() => {
-        if (!chooser || !selection || !enabled || selection.getSnapshot().phase !== 'idle') return chooseUnavailable();
+        if (!selection || !enabled || selection.getSnapshot().phase !== 'idle') return chooseUnavailable();
         interaction.current = selection;
         return selection.choose(async (attempt, signal) => {
             const { executeSavedHomeCertificateChange } = await import('@/sync/ops/home/executeSavedHomeCertificateChange');
             return await executeSavedHomeCertificateChange({ address: input.address, operation: 'replace', attempt }, signal);
         });
-    }, [chooser, selection, enabled, input.address]);
+    }, [selection, enabled, input.address]);
     const remove = useCallback(async () => {
-        if (!chooser || !selection || !enabled) return;
+        if (!selection || !enabled) return;
         await selection.remove(async () => {
             const { executeSavedHomeCertificateChange } = await import('@/sync/ops/home/executeSavedHomeCertificateChange');
             return await executeSavedHomeCertificateChange({ address: input.address, operation: 'remove' });
         });
-    }, [chooser, selection, enabled, input.address]);
+    }, [selection, enabled, input.address]);
 
     const state = useSyncExternalStore(
         enabled ? selection?.subscribe ?? subscribeEmpty : subscribeEmpty,
@@ -137,7 +136,7 @@ export function useHomeClientCertificate(input: Readonly<{
             return address ? [{ label: profile.name, address }] : [];
         });
     }, [enabled, observeBinding, mode, origin, selection]);
-    const availability = !origin ? 'unavailable' : native?.managedOnly ? 'managed' : native ? 'native'
+    const availability = !origin ? 'unavailable' : native ? 'native'
         : Platform.OS === 'web' ? 'browser' : 'unavailable';
     const locked = state.binding?.locked === true || state.policyLocked
         || (origin !== null && isManagedHomeClientCertificateLocked(origin));

@@ -253,6 +253,7 @@ pub fn run() {
             {
                 use tauri::Manager;
                 system_tasks::set_desktop_context(app.handle())?;
+                app.state::<home_certificate::HomeCertificates>().restore(app.handle());
                 app_icon::register(app);
                 menu_bar::prepare_launch(app.handle());
                 let platform = tray::model::MenuPlatform::current();

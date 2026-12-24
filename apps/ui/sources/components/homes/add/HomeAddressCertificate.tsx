@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { View } from 'react-native';
+import { Platform, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HappierFieldTextBox, resolveHappierFieldTextInputMetrics } from '@happier-dev/plugin-ui/presentation';
 
@@ -31,7 +31,7 @@ import { describeHomeCertificateFailure } from './homeClientCertificatePresentat
 /** "Use a client certificate": offered where this device can add one and none is chosen or being chosen. */
 export function canChooseHomeAddressCertificate(certificate: HomeClientCertificateControl): boolean {
     return certificate.availability === 'native' && certificate.phase === 'idle' && !certificate.candidate
-        && !certificate.failure && !certificate.locked;
+        && !certificate.binding?.managed && !certificate.failure && !certificate.locked;
 }
 
 export function HomeAddressCertificateLink(props: Readonly<{ onPress: () => void; testID: string }>) {
@@ -58,7 +58,7 @@ export function HomeAddressCertificatePanel(props: Readonly<{
     if (certificate.phase === 'password_required') {
         return <CertificatePassword certificate={certificate} onChoose={onChoose} testID={`${testID}.password`} />;
     }
-    const shown = certificate.candidate ?? (onRemove || certificate.availability === 'managed' ? certificate.binding : null);
+    const shown = certificate.candidate ?? (onRemove || certificate.binding?.managed ? certificate.binding : null);
     const card = shown ? (
         <SavedOrChosenCertificateCard
             certificate={certificate}
@@ -75,7 +75,7 @@ export function HomeAddressCertificatePanel(props: Readonly<{
     const notice = copy ? (
         <HomeCertificateNotice {...copy} testID={`${testID}.failure`}
             action={certificate.availability === 'native' && !certificate.locked
-                ? { testID: `${testID}.choose-another`, label: t('homesJourneys.certificate.chooseAnother'), onPress: onChoose } : undefined} />
+                ? { testID: `${testID}.choose-another`, label: t(Platform.OS === 'ios' ? 'homesJourneys.certificate.chooseAnother' : 'homesJourneys.certificate.chooseOtherCertificate'), onPress: onChoose } : undefined} />
     ) : null;
     // A chosen certificate on the address step stands alone; a saved one keeps its card above why a change failed.
     if (card && (!notice || !onRemove)) return card;
@@ -145,7 +145,7 @@ function SavedOrChosenCertificateCard(props: Readonly<{
                     title={t('common.cancel')}
                     onPress={props.onCancelCheck}
                 />
-            ) : null) : locked || props.certificate.availability === 'managed' ? null : (
+            ) : null) : locked ? null : (
                 <ItemRowActions
                     title={label}
                     actions={actions}

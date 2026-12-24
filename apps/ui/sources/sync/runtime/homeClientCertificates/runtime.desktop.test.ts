@@ -42,7 +42,7 @@ function installDesktop(organizationPolicyJson = policy, http?: (url: string, me
     });
     vi.stubGlobal('__TAURI_INTERNALS__', host.internals);
     const rendererConfig = { __TAURI_INTERNALS__: host.internals,
-        __HAPPIER_WEB_RUNTIME_CONFIG__: { organizationPolicyJson, desktopManagedHomeCertificates: true } };
+        __HAPPIER_WEB_RUNTIME_CONFIG__: { organizationPolicyJson, homeClientCertificates: true } };
     if (browserWindow) Object.assign(browserWindow, rendererConfig);
     else {
         vi.stubGlobal('document', {});
@@ -65,7 +65,7 @@ describe('Tauri managed Home certificate transport', () => {
         const { resolveSocketIoDial } = await import('@/sync/runtime/socketIoTransports');
         const prepared = await prepareHomeClientCertificateEndpoint(endpoint, null);
         try {
-            expect(canPickHomeCertificateForRepair({ code: 'client_certificate_required' })).toBe(false);
+            expect(canPickHomeCertificateForRepair({ address: endpoint, failure: { code: 'client_certificate_required' } })).toBe(false);
             expect(prepared).not.toBeNull();
             if (!prepared) throw new Error('The managed policy did not admit its Home');
             const protectedFetch = createHomeTransportFetch(null, undefined, (headers) => {

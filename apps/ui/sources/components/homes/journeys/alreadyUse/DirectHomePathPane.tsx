@@ -203,7 +203,7 @@ export function DirectHomePathPane(props: Readonly<{
     const onChooseCertificate = React.useCallback(() => chooseCertificateRef.current(), []);
     const certificatePrimary = certificateProblem?.action
         ? t(certificateProblem.action === 'replace' ? 'homesJourneys.certificate.replace'
-            : Platform.OS === 'android' ? 'homesJourneys.certificate.use' : 'homesJourneys.certificate.importCertificate')
+            : Platform.OS === 'ios' ? 'homesJourneys.certificate.importCertificate' : 'homesJourneys.certificate.use')
         : null;
     const onPrimary = certificatePrimary ? onChooseCertificate : submitAddress;
     // A named problem has its own way out; an unclear answer keeps the phrase without claiming it is the cause.

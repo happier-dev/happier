@@ -11353,6 +11353,7 @@ const ca: HomesJourneysTranslation = {
         unreadableBody: 'Tria el fitxer de certificat proporcionat per a aquest Home.',
         noKeyTitle: 'Aquest fitxer no té clau privada',
         noKeyBody: 'Demana el fitxer que inclou la clau.',
+        noKeyFileBody: 'Demana el fitxer que inclou la clau. El fitxer de la clau no pot tenir contrasenya.',
         wrongPasswordTitle: 'Aquesta contrasenya no l’ha obert',
         wrongPasswordBody: 'Fes servir la contrasenya que venia amb aquest fitxer.',
         proxyTitle: 'Hi ha un proxy pel mig',

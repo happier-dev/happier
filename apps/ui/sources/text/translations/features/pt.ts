@@ -11347,6 +11347,7 @@ const pt: HomesJourneysTranslation = {
         unreadableBody: 'Escolha o arquivo de certificado fornecido para este Home.',
         noKeyTitle: 'Este arquivo não tem chave privada',
         noKeyBody: 'Peça o arquivo que inclui a chave.',
+        noKeyFileBody: 'Peça o arquivo que inclui a chave. O arquivo da chave não pode ter senha.',
         wrongPasswordTitle: 'Essa senha não o abriu',
         wrongPasswordBody: 'Use a senha que veio com este arquivo.',
         proxyTitle: 'Há um proxy no caminho',

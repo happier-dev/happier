@@ -104,6 +104,27 @@ IT to restore your access. The unattended daemon needs a certificate it can use
 under its own service account. An interactive certificate selection belongs to
 the signed-in person.
 
+### Choose a certificate in the desktop app (0.3 development)
+
+People without a managed certificate can choose their own when the desktop app says
+the Home needs one, or with **Choose a certificate** under the Home's address.
+
+| System | What the app offers |
+|---|---|
+| macOS | Certificates with a private key in the login keychain. |
+| Windows | Certificates with a private key in the signed-in user's **Personal** store. |
+| Linux | Certificates on a PKCS#11 token known to p11-kit, or PEM files with the certificate and its private key. |
+
+The app checks the certificate with the Home before it keeps the choice. The choice
+applies to that exact address, and the key stays in the system store or in the
+person's files. To change it later, open the Home's settings and use **Replace
+certificate** or **Remove certificate**. If the organization locks the certificate,
+only the organization can change it.
+
+On Linux, the key file can't have a password, and the app can't open `.p12` or
+`.pfx` files. Keep the files where they are: Happier reads them each time it
+connects. A token that asks for its PIN in the app isn't listed.
+
 ### Show a helpful page when a certificate is missing
 
 A gateway that requires a certificate on every connection answers before Happier

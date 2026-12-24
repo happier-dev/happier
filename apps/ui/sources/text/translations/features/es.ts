@@ -11248,6 +11248,7 @@ const es: HomesJourneysTranslation = {
         unreadableBody: 'Elige el archivo de certificado proporcionado para este Home.',
         noKeyTitle: 'Este archivo no tiene clave privada',
         noKeyBody: 'Pide el archivo que incluye su clave.',
+        noKeyFileBody: 'Pide el archivo que incluye su clave. El archivo de la clave no puede tener contraseña.',
         wrongPasswordTitle: 'Esa contraseña no lo ha abierto',
         wrongPasswordBody: 'Usa la contraseña que venía con este archivo.',
         proxyTitle: 'Hay un proxy en medio',

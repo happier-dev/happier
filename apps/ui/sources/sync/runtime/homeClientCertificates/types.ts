@@ -89,8 +89,12 @@ export type HomeCertificateBindingResolution =
     | Readonly<{ status: 'unbound' }>
     | Readonly<{ status: 'ready'; bindingId: string }>;
 
+/** One of the person's identities on this computer. The reference means something only to the desktop host. */
+export type DesktopCertificateIdentity = Readonly<{ reference: string; label: string; issuer: string | null; expiresAt: number }>;
+
 export type HomeClientCertificateNative = Partial<Omit<HomeCertificateEndpointAdapter, 'startEndpoint'>> & Readonly<{
-    managedOnly?: true;
+    /** The desktop host reads the installed policy itself, so a managed certificate carries no policy text. */
+    hostReadsPolicy?: true;
     startEndpoint?(...args: Parameters<HomeCertificateEndpointAdapter['startEndpoint']>): Promise<
         Awaited<ReturnType<HomeCertificateEndpointAdapter['startEndpoint']>> | NativeCertificateFailure
     >;

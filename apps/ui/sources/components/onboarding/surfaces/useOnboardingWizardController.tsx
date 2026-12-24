@@ -321,7 +321,7 @@ export function useOnboardingWizardController(props: OnboardingWizardSurfaceProp
             signal.throwIfAborted();
             const origin = resolveHomeClientCertificateOrigin(serverUrl);
             if (origin && result.kind === 'unreachable' && result.certificateFailure
-                && canPickHomeCertificateForRepair(result.certificateFailure)) {
+                && canPickHomeCertificateForRepair({ address: serverUrl, failure: result.certificateFailure })) {
                 const { presentHomeCertificateChoice } = await import('@/components/homes/add/HomeAddressDecisionQuestion');
                 const candidate = await presentHomeCertificateChoice({ address: serverUrl, failure: result.certificateFailure, signal });
                 if (!candidate) return null;

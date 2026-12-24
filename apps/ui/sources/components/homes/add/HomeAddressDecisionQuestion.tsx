@@ -10,19 +10,19 @@ import type { CustomModalInjectedProps } from '@/modal/types';
 import { toServerUrlDisplay } from '@/sync/domains/server/url/serverUrlDisplay';
 import type { CanonicalAddressChoice, HomeAddressCertificateDecision, HomeCertificateReuseChoice } from '@/sync/ops/home/connectHomeAtAddress';
 import type { HomeCertificateAttempt } from '@/sync/runtime/homeClientCertificates/selection';
-import type { HomeClientCertificateFailure } from '@/sync/runtime/homeClientCertificates/types';
+import type { DesktopCertificateIdentity, HomeClientCertificateFailure } from '@/sync/runtime/homeClientCertificates/types';
 import { t } from '@/text';
+import { formatCalendarDate } from '@/utils/datetime/cachedIntlFormatters';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import { canChooseHomeAddressCertificate, HomeAddressCertificateLink, HomeAddressCertificatePanel } from './HomeAddressCertificate';
 import { describeHomeCertificateFailure } from './homeClientCertificatePresentation';
 
-type Choice = 'entered' | 'suggested' | 'reuse' | 'choose';
 type FinishDecision<T> = (readValue: () => T | null) => void;
 type ChoiceQuestionProps = CustomModalInjectedProps & Readonly<{
-    options: SelectionTile<Choice>[];
-    initial: Choice | null;
-    finish: FinishDecision<Choice>;
+    options: SelectionTile<string>[];
+    initial: string | null;
+    finish: FinishDecision<string>;
 }>;
 
 function ChoiceQuestion({ options, initial, finish, setChrome }: ChoiceQuestionProps) {
@@ -31,12 +31,12 @@ function ChoiceQuestion({ options, initial, finish, setChrome }: ChoiceQuestionP
         setChrome?.({
             kind: 'card',
             footer: <ModalCardFooterActions cancel={{ testID: 'home-address-decision.cancel', onPress: () => finish(() => null) }}>
-                <RoundButton testID="home-address-decision.continue" title={t('common.continue')}
-                    onPress={() => finish(() => choice)} disabled={!choice} />
+                {options.length > 0 ? <RoundButton testID="home-address-decision.continue" title={t('common.continue')}
+                    onPress={() => finish(() => choice)} disabled={!choice} /> : null}
             </ModalCardFooterActions>,
         });
-    }, [choice, finish, setChrome]);
-    return <SectionContentRow showDivider={false}>
+    }, [choice, finish, options, setChrome]);
+    return options.length === 0 ? null : <SectionContentRow showDivider={false}>
         <SelectionTiles options={options} value={choice} onChange={setChoice} maximumColumns={1} testIdPrefix="home-address-decision" />
     </SectionContentRow>;
 }
@@ -70,14 +70,15 @@ function awaitDecision<T>(
 
 function presentChoices(
     title: string,
-    options: SelectionTile<Choice>[],
-    initial: Choice | null,
+    options: SelectionTile<string>[],
+    initial: string | null,
     signal?: AbortSignal,
-): Promise<Choice | null> {
-    return awaitDecision<Choice>(signal, (finish, dismiss) => Modal.show({
+    subtitle?: string,
+): Promise<string | null> {
+    return awaitDecision<string>(signal, (finish, dismiss) => Modal.show({
         component: ChoiceQuestion,
         props: { options, initial, finish },
-        chrome: { kind: 'card', title, header: 'question', dimensions: { size: 'dialog' }, phonePresentation: 'sheet' },
+        chrome: { kind: 'card', title, subtitle, header: 'question', dimensions: { size: 'dialog' }, phonePresentation: 'sheet' },
         onRequestClose: dismiss,
         onHostUnmount: dismiss,
     }));
@@ -98,6 +99,32 @@ async function confirmCertificateReuse({ sourceOrigin, targetOrigin, signal }: H
         { id: 'choose', title: t('homesJourneys.certificate.chooseOtherCertificate'), icon: 'key' },
     ], null, signal);
     return answer === 'reuse' || answer === 'choose' ? answer : 'keep';
+}
+
+/**
+ * A desktop App's own list of the person's identities, where a phone shows the system's. `reference: null` asks for
+ * files instead; `null` means nothing was chosen.
+ */
+export async function chooseDesktopCertificateIdentity({ origin, identities, files, signal }: Readonly<{
+    origin: string;
+    identities: readonly DesktopCertificateIdentity[];
+    files: boolean;
+    signal?: AbortSignal;
+}>): Promise<Readonly<{ reference: string | null }> | null> {
+    const now = Date.now();
+    const options = identities.map(({ label, issuer, expiresAt }, index): SelectionTile<string> => {
+        const date = formatCalendarDate(expiresAt);
+        const validity = expiresAt <= now ? t('homesJourneys.certificate.expiredOn', { date })
+            : t('homesJourneys.certificate.validUntil', { date });
+        return { id: String(index), title: label || t('homesJourneys.certificate.unnamed'),
+            subtitle: issuer ? `${issuer} · ${validity}` : validity, icon: 'seal-check' };
+    });
+    if (files) options.push({ id: 'file', title: t('homesJourneys.certificate.chooseAnother'), icon: 'file' });
+    const answer = await presentChoices(t('homesJourneys.certificate.use'), options, null, signal,
+        options.length > 0 ? t('homesJourneys.certificate.forAddress', { address: toServerUrlDisplay(origin) })
+            : t('homesJourneys.certificate.installBody'));
+    if (answer === null) return null;
+    return { reference: answer === 'file' ? null : identities[Number(answer)].reference };
 }
 
 type CertificateQuestionProps = CustomModalInjectedProps & Readonly<{

@@ -11308,6 +11308,7 @@ const ja: HomesJourneysTranslation = {
         unreadableBody: 'この Home 用に渡された証明書ファイルを選んでください。',
         noKeyTitle: 'このファイルには秘密鍵がありません',
         noKeyBody: '鍵を含むファイルを依頼してください。',
+        noKeyFileBody: '鍵を含むファイルを依頼してください。パスワード付きの鍵ファイルは使えません。',
         wrongPasswordTitle: 'このパスワードでは開けませんでした',
         wrongPasswordBody: 'このファイルと一緒に受け取ったパスワードを使ってください。',
         proxyTitle: 'プロキシが通信を妨げています',

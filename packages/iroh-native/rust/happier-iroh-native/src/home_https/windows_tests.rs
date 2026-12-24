@@ -23,6 +23,19 @@ fn windows_user_store_signs_with_the_selected_cng_keys() {
         Err(IdentityError::Unavailable)
     ));
 
+    // The person's list offers each usable identity by the reference that signs with it.
+    let listed = identities().unwrap_or_else(|error| panic!("could not list identities: {error}"));
+    let is_listed = |reference: &str| listed.iter().any(|identity| identity.reference.eq_ignore_ascii_case(reference));
+    for variable in [
+        "HAPPIER_M11_WINDOWS_RSA_REF",
+        "HAPPIER_M11_WINDOWS_SOFTWARE_RSA_REF",
+        "HAPPIER_M11_WINDOWS_ECDSA_REF",
+    ] {
+        assert!(is_listed(&env::var(variable).unwrap()), "{variable} is not listed");
+    }
+    assert!(!is_listed(&wrong_usage));
+    assert!(listed.iter().all(|identity| !identity.label.is_empty() && identity.expires_at_ms > 0));
+
     let message = b"Happier Windows client certificate test transcript";
     assert!(rsa
         .schemes

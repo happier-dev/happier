@@ -11362,6 +11362,7 @@ const de: HomesJourneysTranslation = {
         unreadableBody: 'Wähle die Zertifikatsdatei, die du für dieses Home bekommen hast.',
         noKeyTitle: 'Diese Datei hat keinen privaten Schlüssel',
         noKeyBody: 'Bitte um die Datei mit dem Schlüssel.',
+        noKeyFileBody: 'Bitte um die Datei mit dem Schlüssel. Die Schlüsseldatei darf kein Passwort haben.',
         wrongPasswordTitle: 'Dieses Passwort hat sie nicht geöffnet',
         wrongPasswordBody: 'Nutze das Passwort, das zu dieser Datei gehört.',
         proxyTitle: 'Ein Proxy steht im Weg',

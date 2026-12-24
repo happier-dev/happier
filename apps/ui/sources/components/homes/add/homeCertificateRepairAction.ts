@@ -1,11 +1,11 @@
 import { resolveHomeCertificateRemedy } from '@/components/serverReachability/remediation/providers/homeCertificateReachabilityRemediation';
-import { supportsHomeClientCertificateChoice } from '@/sync/runtime/homeClientCertificates/runtime';
+import { isManagedHomeClientCertificateLocked, resolveHomeClientCertificateControlNative } from '@/sync/runtime/homeClientCertificates/runtime';
 import type { HomeCertificateAttempt } from '@/sync/runtime/homeClientCertificates/selection';
 import type { HomeClientCertificateRepair } from '@/sync/runtime/homeClientCertificates/types';
 import { t } from '@/text';
 
-export function canPickHomeCertificateForRepair(failure: HomeClientCertificateRepair['failure']): boolean {
-    if (!supportsHomeClientCertificateChoice) return false;
+export function canPickHomeCertificateForRepair({ address, failure }: HomeClientCertificateRepair): boolean {
+    if (!resolveHomeClientCertificateControlNative() || isManagedHomeClientCertificateLocked(address)) return false;
     const remedy = resolveHomeCertificateRemedy(failure, 'native');
     return remedy?.action === 'choose_certificate' || remedy?.action === 'replace_certificate';
 }
@@ -17,7 +17,7 @@ export function createHomeCertificateRepairAction(
     }>) | null | undefined,
     testID: string,
 ) {
-    if (!repair || !canPickHomeCertificateForRepair(repair.failure)) return undefined;
+    if (!repair || !canPickHomeCertificateForRepair(repair)) return undefined;
     return {
         testID,
         label: resolveHomeCertificateRemedy(repair.failure, 'native')?.action === 'replace_certificate'

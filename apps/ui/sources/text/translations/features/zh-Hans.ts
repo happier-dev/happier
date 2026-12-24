@@ -11248,6 +11248,7 @@ const zhHans: HomesJourneysTranslation = {
         unreadableBody: '选择为此 Home 提供的证书文件。',
         noKeyTitle: '此文件没有私钥',
         noKeyBody: '请索取包含密钥的文件。',
+        noKeyFileBody: '请索取包含密钥的文件。密钥文件不能设有密码。',
         wrongPasswordTitle: '该密码无法打开它',
         wrongPasswordBody: '使用随此文件提供的密码。',
         proxyTitle: '有代理阻挡',

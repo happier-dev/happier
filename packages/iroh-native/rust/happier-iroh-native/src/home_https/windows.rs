@@ -4,16 +4,17 @@ use rustls::SignatureScheme;
 use windows_sys::{
     core::{w, PCWSTR},
     Win32::Security::Cryptography::{
-        szOID_PKIX_KP_CLIENT_AUTH, BCryptHash, CertCloseStore, CertFindCertificateInStore,
+        szOID_PKIX_KP_CLIENT_AUTH, BCryptHash, CertCloseStore, CertDuplicateCertificateContext,
+        CertFindCertificateInStore,
         CertFreeCertificateChain, CertFreeCertificateContext, CertGetCertificateChain,
-        CertOpenStore, CertVerifyTimeValidity, CryptAcquireCertificatePrivateKey,
+        CertGetCertificateContextProperty, CertOpenStore, CertVerifyTimeValidity, CryptAcquireCertificatePrivateKey,
         CryptEncodeObject, NCryptFreeObject, NCryptGetProperty, NCryptSignHash,
         BCRYPT_PKCS1_PADDING_INFO, BCRYPT_PSS_PADDING_INFO, BCRYPT_SHA256_ALGORITHM,
         BCRYPT_SHA256_ALG_HANDLE, BCRYPT_SHA384_ALGORITHM, BCRYPT_SHA384_ALG_HANDLE,
         BCRYPT_SHA512_ALGORITHM, BCRYPT_SHA512_ALG_HANDLE, CERT_CHAIN_CACHE_ONLY_URL_RETRIEVAL,
         CERT_CHAIN_CONTEXT, CERT_CHAIN_DISABLE_AIA, CERT_CHAIN_DISABLE_AUTH_ROOT_AUTO_UPDATE,
-        CERT_CHAIN_PARA, CERT_CONTEXT, CERT_ECC_SIGNATURE, CERT_FIND_SHA1_HASH,
-        CERT_NCRYPT_KEY_SPEC, CERT_STORE_OPEN_EXISTING_FLAG, CERT_STORE_PROV_SYSTEM_W,
+        CERT_CHAIN_PARA, CERT_CONTEXT, CERT_ECC_SIGNATURE, CERT_FIND_HAS_PRIVATE_KEY,
+        CERT_FIND_SHA1_HASH, CERT_NCRYPT_KEY_SPEC, CERT_SHA1_HASH_PROP_ID, CERT_STORE_OPEN_EXISTING_FLAG, CERT_STORE_PROV_SYSTEM_W,
         CERT_STORE_READONLY_FLAG, CERT_SYSTEM_STORE_CURRENT_USER,
         CERT_TRUST_IS_NOT_VALID_FOR_USAGE, CERT_TRUST_IS_SELF_SIGNED,
         CRYPT_ACQUIRE_COMPARE_KEY_FLAG, CRYPT_ACQUIRE_NO_HEALING,
@@ -26,7 +27,7 @@ use windows_sys::{
     },
 };
 
-use super::{IdentityError, PlatformIdentity};
+use super::{HomeIdentity, IdentityError, PlatformIdentity};
 
 pub(super) fn acquire(reference: &str) -> Result<PlatformIdentity, IdentityError> {
     let mut thumbprint = decode_thumbprint(reference).ok_or(IdentityError::Unavailable)?;
@@ -48,6 +49,37 @@ pub(super) fn acquire(reference: &str) -> Result<PlatformIdentity, IdentityError
             key.sign(scheme, message)
         }),
     })
+}
+
+/// The certificates in the signed-in user's own store that have a key and may identify a client.
+pub(super) fn identities() -> Result<Vec<HomeIdentity>, IdentityError> {
+    let store = open_user_store()?;
+    let mut found = Vec::new();
+    let mut current = ptr::null_mut();
+    loop {
+        // Each call releases the context it continues from, also at the end of the store.
+        current = unsafe {
+            CertFindCertificateInStore(
+                store.0,
+                X509_ASN_ENCODING | PKCS_7_ASN_ENCODING,
+                0,
+                CERT_FIND_HAS_PRIVATE_KEY,
+                ptr::null(),
+                current,
+            )
+        };
+        if current.is_null() {
+            return Ok(found);
+        }
+        let certificate = Certificate(unsafe { CertDuplicateCertificateContext(current) });
+        if certificate.client_chain(&store).is_err() {
+            continue;
+        }
+        let Some(thumbprint) = certificate.thumbprint() else {
+            continue;
+        };
+        found.extend(HomeIdentity::offer(thumbprint, certificate.der()));
+    }
 }
 
 fn decode_thumbprint(reference: &str) -> Option<[u8; 20]> {
@@ -134,6 +166,25 @@ impl Drop for Chain {
 }
 
 impl Certificate {
+    fn der(&self) -> &[u8] {
+        let context = unsafe { &*self.0 };
+        unsafe { slice::from_raw_parts(context.pbCertEncoded, context.cbCertEncoded as usize) }
+    }
+
+    fn thumbprint(&self) -> Option<String> {
+        let mut hash = [0u8; 20];
+        let mut size = hash.len() as u32;
+        let read = unsafe {
+            CertGetCertificateContextProperty(
+                self.0,
+                CERT_SHA1_HASH_PROP_ID,
+                hash.as_mut_ptr().cast(),
+                &mut size,
+            )
+        };
+        (read != 0).then(|| hash.iter().map(|byte| format!("{byte:02x}")).collect())
+    }
+
     fn expiry(&self) -> Result<u64, IdentityError> {
         const UNIX_EPOCH_FILETIME: u64 = 116_444_736_000_000_000;
         let info = unsafe { &*(*self.0).pCertInfo };

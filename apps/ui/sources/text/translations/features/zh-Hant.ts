@@ -11268,6 +11268,7 @@ const zhHant: HomesJourneysTranslation = {
         unreadableBody: '選擇為此 Home 提供的憑證檔案。',
         noKeyTitle: '此檔案沒有私密金鑰',
         noKeyBody: '請索取包含金鑰的檔案。',
+        noKeyFileBody: '請索取包含金鑰的檔案。金鑰檔案不能設有密碼。',
         wrongPasswordTitle: '該密碼無法開啟它',
         wrongPasswordBody: '使用隨此檔案提供的密碼。',
         proxyTitle: '有代理伺服器阻擋',

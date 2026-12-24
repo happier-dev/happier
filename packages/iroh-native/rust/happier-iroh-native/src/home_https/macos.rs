@@ -5,6 +5,7 @@ use std::path::Path;
 use std::ptr;
 use std::sync::Arc;
 
+use aws_lc_rs::digest::{digest, SHA256};
 use core_foundation::array::CFArray;
 use core_foundation::base::{CFType, TCFType};
 use core_foundation::boolean::CFBoolean;
@@ -14,7 +15,7 @@ use core_foundation::string::{CFString, CFStringRef};
 use rustls::SignatureScheme;
 use security_framework::certificate::SecCertificate;
 use security_framework::identity::SecIdentity;
-use security_framework::item::{ItemClass, ItemSearchOptions, Reference, SearchResult};
+use security_framework::item::{ItemClass, ItemSearchOptions, Limit, Reference, SearchResult};
 use security_framework::key::{Algorithm, SecKey};
 use security_framework::os::macos::identity::SecIdentityExt;
 use security_framework::os::macos::keychain::SecKeychain;
@@ -32,13 +33,66 @@ use x509_parser::oid_registry::{
 use x509_parser::time::ASN1Time;
 use x509_parser::x509::AlgorithmIdentifier;
 
-use super::{IdentityError, PlatformIdentity};
+use super::{HomeIdentity, IdentityError, PlatformIdentity};
 
 extern "C" {
     static kSecAttrSubject: CFStringRef;
 }
 
-pub(super) fn acquire(reference: &str) -> Result<PlatformIdentity, IdentityError> {
+/// A person's own choice names one exact certificate, because labels repeat when it is renewed.
+const OWN_CERTIFICATE: &str = "login-keychain-sha256:";
+
+/// The identities in the signed-in person's login keychain.
+pub(super) fn identities() -> Result<Vec<HomeIdentity>, IdentityError> {
+    let certificates = identity_certificates(&login_keychain()?)?;
+    Ok(certificates
+        .iter()
+        .map(SecCertificate::to_der)
+        .filter_map(|leaf| HomeIdentity::offer(own_reference(&leaf), &leaf))
+        .collect())
+}
+
+fn login_keychain() -> Result<SecKeychain, IdentityError> {
+    SecKeychain::default().map_err(|_| IdentityError::Unavailable)
+}
+
+fn own_reference(leaf: &[u8]) -> String {
+    let fingerprint = digest(&SHA256, leaf);
+    let hex: String = fingerprint.as_ref().iter().map(|byte| format!("{byte:02x}")).collect();
+    format!("{OWN_CERTIFICATE}{hex}")
+}
+
+fn identity_certificates(keychain: &SecKeychain) -> Result<Vec<SecCertificate>, IdentityError> {
+    let found = match ItemSearchOptions::new()
+        .keychains(std::slice::from_ref(keychain))
+        .class(ItemClass::identity())
+        .load_refs(true)
+        .limit(Limit::All)
+        .search()
+    {
+        Ok(found) => found,
+        Err(error) if error.code() == ERR_SEC_ITEM_NOT_FOUND => Vec::new(),
+        Err(_) => return Err(IdentityError::Unavailable),
+    };
+    found
+        .into_iter()
+        .filter_map(|item| match item {
+            SearchResult::Ref(Reference::Identity(identity)) => Some(identity.certificate()),
+            _ => None,
+        })
+        .collect::<Result<_, _>>()
+        .map_err(|_| IdentityError::Unavailable)
+}
+
+fn find_certificate(reference: &str) -> Result<(SecKeychain, SecCertificate), IdentityError> {
+    if reference.starts_with(OWN_CERTIFICATE) {
+        let keychain = login_keychain()?;
+        let certificate = identity_certificates(&keychain)?
+            .into_iter()
+            .find(|certificate| own_reference(&certificate.to_der()) == reference)
+            .ok_or(IdentityError::Unavailable)?;
+        return Ok((keychain, certificate));
+    }
     let (path, label) = reference
         .strip_prefix("keychain:")
         .and_then(|value| value.rsplit_once('#'))
@@ -48,9 +102,8 @@ pub(super) fn acquire(reference: &str) -> Result<PlatformIdentity, IdentityError
     }
 
     let keychain = SecKeychain::open(path).map_err(|_| IdentityError::Unavailable)?;
-    let keychains = std::slice::from_ref(&keychain);
     let matches = ItemSearchOptions::new()
-        .keychains(keychains)
+        .keychains(std::slice::from_ref(&keychain))
         .class(ItemClass::certificate())
         .label(label)
         .load_refs(true)
@@ -60,7 +113,13 @@ pub(super) fn acquire(reference: &str) -> Result<PlatformIdentity, IdentityError
     let [SearchResult::Ref(Reference::Certificate(certificate))] = matches.as_slice() else {
         return Err(IdentityError::Unavailable);
     };
+    let certificate = certificate.clone();
+    Ok((keychain, certificate))
+}
 
+pub(super) fn acquire(reference: &str) -> Result<PlatformIdentity, IdentityError> {
+    let (keychain, certificate) = find_certificate(reference)?;
+    let keychains = std::slice::from_ref(&keychain);
     let leaf = certificate.to_der();
     let (_, parsed) =
         x509_parser::parse_x509_certificate(&leaf).map_err(|_| IdentityError::Unavailable)?;
@@ -77,7 +136,7 @@ pub(super) fn acquire(reference: &str) -> Result<PlatformIdentity, IdentityError
         .and_then(|seconds| seconds.checked_mul(1_000))
         .ok_or(IdentityError::Unavailable)?;
 
-    let identity = SecIdentity::with_certificate(keychains, certificate)
+    let identity = SecIdentity::with_certificate(keychains, &certificate)
         .map_err(|_| IdentityError::Unavailable)?;
     let key = identity
         .private_key()

@@ -189,6 +189,8 @@ export type HomesJourneysTranslation = Readonly<{
         unreadableBody: string;
         noKeyTitle: string;
         noKeyBody: string;
+        /** Where the person picks key files on a computer. */
+        noKeyFileBody: string;
         wrongPasswordTitle: string;
         wrongPasswordBody: string;
         proxyTitle: string;
@@ -380,6 +382,7 @@ export const en: HomesJourneysTranslation = {
         unreadableBody: 'Choose the certificate file provided for this Home.',
         noKeyTitle: 'This file has no private key',
         noKeyBody: 'Ask for the file that includes its key.',
+        noKeyFileBody: 'Ask for the file that includes its key. The key file can’t have a password.',
         wrongPasswordTitle: 'That password didn’t open it',
         wrongPasswordBody: 'Use the password that came with this file.',
         proxyTitle: 'A proxy is in the way',

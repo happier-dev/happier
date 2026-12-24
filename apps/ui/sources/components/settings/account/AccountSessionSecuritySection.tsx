@@ -29,7 +29,6 @@ import { Text } from '@/components/ui/text/Text';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { useServerProfilesGeneration } from '@/hooks/server/useServerProfilesGeneration';
 import { getLinkedProvider, type Profile } from '@/sync/domains/profiles/profile';
-import { resolveHomeConnectionAddress } from '@/sync/domains/server/homeAddressSelection';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { resolveHomeClientCertificateControlNative } from '@/sync/runtime/homeClientCertificates/runtime';
 
@@ -73,7 +72,7 @@ const AccountLostDeviceNote = React.memo(function AccountLostDeviceNote() {
     useServerProfilesGeneration();
     const home = getServerProfileById(homeId);
     const homeName = useHomeDisplayLabel(home);
-    if (resolveHomeClientCertificateControlNative(home ? resolveHomeConnectionAddress(home) : null) === null) return null;
+    if (resolveHomeClientCertificateControlNative() === null) return null;
     return (
         <SectionContentRow showDivider={false} continuesRow inset="text" testID="settings-account-lost-device">
             <Text variant="meta" emphasis="semiBold" style={styles.lostTitle}>{t('settingsAccount.lostDeviceTitle')}</Text>

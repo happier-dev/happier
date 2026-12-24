@@ -18,7 +18,7 @@ use happier_iroh_core::home_https_forwarder::identity::{client_config, SignWithP
 use happier_iroh_core::home_https_forwarder::{HomeHttpsForwarder, HomeHttpsProxy, HomeHttpsUpstreamPool};
 use http::{HeaderValue, Uri};
 use rustls::pki_types::CertificateDer;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tokio::runtime::{Builder, Runtime};
 use tokio::sync::{oneshot, watch};
 use tokio::task::JoinHandle;
@@ -54,6 +54,10 @@ pub enum IdentityError {
     Unsupported,
     Expired,
     ProxyRequired,
+    /// A chosen file is not a readable certificate or key.
+    FileInvalid,
+    /// The chosen files hold a certificate without its private key.
+    FileWithoutKey,
 }
 
 impl IdentityError {
@@ -63,6 +67,8 @@ impl IdentityError {
             Self::Unsupported => "client_certificate_unsupported",
             Self::Expired => "client_certificate_expired",
             Self::ProxyRequired => "client_certificate_proxy_required",
+            Self::FileInvalid => "client_certificate_import_invalid",
+            Self::FileWithoutKey => "client_certificate_import_no_identity",
         }
     }
 }
@@ -74,6 +80,8 @@ impl std::fmt::Display for IdentityError {
             Self::Unsupported => "Contact your IT administrator to configure a supported certificate provider.",
             Self::Expired => "Renew the operating system certificate or contact your IT administrator.",
             Self::ProxyRequired => "Contact your IT administrator to configure a supported proxy route for this address.",
+            Self::FileInvalid => "Choose an unencrypted PEM certificate chain and its private key.",
+            Self::FileWithoutKey => "Choose the certificate together with its private key.",
         })
     }
 }
@@ -113,13 +121,61 @@ fn runtime() -> &'static Runtime {
     })
 }
 
+/// How a person recognizes one of their identities. The reference names it and grants nothing.
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-pub fn inspect_managed_home_identity(reference: &str) -> Result<u64, IdentityError> {
-    let expires_at_ms = acquire_identity(reference)?.expires_at_ms;
-    if binding_expired(expires_at_ms) {
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HomeIdentity {
+    pub reference: String,
+    pub label: String,
+    pub issuer: Option<String>,
+    #[serde(rename = "expiresAt")]
+    pub expires_at_ms: u64,
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+impl HomeIdentity {
+    /// An identity to offer: `None` when its certificate is for another purpose, such as signing code.
+    fn offer(reference: String, leaf: &[u8]) -> Option<Self> {
+        let (_, certificate) = x509_parser::parse_x509_certificate(leaf).ok()?;
+        let usage = certificate.extended_key_usage().ok()?;
+        if usage.is_some_and(|usage| !usage.value.any && !usage.value.client_auth) {
+            return None;
+        }
+        Self::describe(reference, leaf)
+    }
+
+    fn describe(reference: String, leaf: &[u8]) -> Option<Self> {
+        let (_, certificate) = x509_parser::parse_x509_certificate(leaf).ok()?;
+        Some(Self {
+            reference,
+            label: readable_name(certificate.subject()).unwrap_or_default(),
+            issuer: readable_name(certificate.issuer()),
+            expires_at_ms: u64::try_from(certificate.validity().not_after.timestamp()).ok()?.checked_mul(1_000)?,
+        })
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+fn readable_name(name: &x509_parser::x509::X509Name<'_>) -> Option<String> {
+    let common = name.iter_common_name().next().and_then(|value| value.as_str().ok()).map(str::to_owned);
+    common.or_else(|| Some(name.to_string())).filter(|value| !value.trim().is_empty())
+}
+
+/// The signed-in person's own identities, expired ones included, without asking for access to any key.
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+pub fn list_home_identities() -> Result<Vec<HomeIdentity>, IdentityError> {
+    list_identities()
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+pub fn inspect_managed_home_identity(reference: &str) -> Result<HomeIdentity, IdentityError> {
+    let identity = acquire_identity(reference)?;
+    if binding_expired(identity.expires_at_ms) {
         return Err(IdentityError::Expired);
     }
-    Ok(expires_at_ms)
+    let leaf = identity.chain.first().ok_or(IdentityError::Unavailable)?;
+    HomeIdentity::describe(reference.to_owned(), leaf).ok_or(IdentityError::Unavailable)
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
@@ -192,11 +248,13 @@ fn resolve_proxy(proxy: ManagedHomeProxy<'_>) -> Result<HomeHttpsProxy, Identity
 }
 
 #[cfg(target_os = "macos")]
-use macos::acquire as acquire_identity;
+use macos::{acquire as acquire_identity, identities as list_identities};
 #[cfg(target_os = "windows")]
-use windows::acquire as acquire_identity;
+use windows::{acquire as acquire_identity, identities as list_identities};
 #[cfg(target_os = "linux")]
-use linux::acquire as acquire_identity;
+use linux::{acquire as acquire_identity, identities as list_identities};
+#[cfg(target_os = "linux")]
+pub use linux::files_reference;
 
 #[cfg(target_os = "ios")]
 pub(crate) fn start(
@@ -301,7 +359,6 @@ pub fn stop(handle: &str) -> Result<(), &'static str> {
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 mod node_operations {
     use super::*;
-    use serde::Deserialize;
     use serde_json::{json, Value};
     use std::os::raw::c_char;
 

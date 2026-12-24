@@ -13,15 +13,17 @@ it('shows only this Home’s managed desktop certificate without local replaceme
         if (command === 'desktop_home_certificate_read' && args.reference === 'installed-grant') {
             return { expiresAt: Date.UTC(2050, 0, 1) };
         }
+        if (command === 'desktop_home_certificate_saved') return null;
+        if (command.startsWith('plugin:event|')) return 1;
         throw new Error(`Unexpected desktop IPC: ${command}`);
     });
     Object.assign(browser.window, {
-        __TAURI_INTERNALS__: host.internals,
+        __TAURI_INTERNALS__: host.internals, __TAURI_EVENT_PLUGIN_INTERNALS__: { unregisterListener() {} },
         __HAPPIER_WEB_RUNTIME_CONFIG__: {
-            desktopManagedHomeCertificates: true,
+            homeClientCertificates: true,
             organizationPolicyJson: JSON.stringify({
                 schemaVersion: 4, organization: 'Managed Home',
-                home: { url: home.serverUrl, locked: false, clientCertificate: { reference: 'installed-grant', locked: false } },
+                home: { url: home.serverUrl, locked: true, clientCertificate: { reference: 'installed-grant', locked: true } },
             }),
         },
     });
@@ -43,6 +45,7 @@ it('shows only this Home’s managed desktop certificate without local replaceme
         expect(screen.findByTestId('managed-certificate.card.options')).toBeNull();
         expect(screen.findByTestId('address-certificate.card.options')).toBeNull();
         expect(screen.findByTestId('sibling-certificate.card')).toBeNull();
+        await screen.unmount();
     } finally {
         browser.restore();
     }

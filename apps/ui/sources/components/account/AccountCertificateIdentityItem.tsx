@@ -16,8 +16,6 @@ import { Icon } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemRowActions } from '@/components/ui/lists/ItemRowActions';
 import type { ItemAction } from '@/components/ui/lists/itemActions';
-import { resolveHomeConnectionAddress } from '@/sync/domains/server/homeAddressSelection';
-import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { resolveHomeClientCertificateControlNative } from '@/sync/runtime/homeClientCertificates/runtime';
 import { t } from '@/text';
 import {
@@ -122,8 +120,7 @@ export function AccountCertificateIdentityItem(props: AccountCertificateIdentity
         );
     }
     const blockedReason = certificateDisconnectBlockedReason(props.management, state.disconnectReason);
-    const home = homeId ? getServerProfileById(homeId) : null;
-    const canOpenDeviceCertificate = resolveHomeClientCertificateControlNative(home ? resolveHomeConnectionAddress(home) : null) !== null;
+    const canOpenDeviceCertificate = resolveHomeClientCertificateControlNative() !== null;
     const certificateMenu: ItemAction[] = [
         {
             id: 'replace',

@@ -11383,6 +11383,7 @@ const pl: HomesJourneysTranslation = {
         unreadableBody: 'Wybierz plik certyfikatu przekazany dla tego Home.',
         noKeyTitle: 'Ten plik nie ma klucza prywatnego',
         noKeyBody: 'Poproś o plik zawierający klucz.',
+        noKeyFileBody: 'Poproś o plik zawierający klucz. Plik klucza nie może mieć hasła.',
         wrongPasswordTitle: 'To hasło go nie otworzyło',
         wrongPasswordBody: 'Użyj hasła, które przyszło z tym plikiem.',
         proxyTitle: 'Na drodze stoi proxy',

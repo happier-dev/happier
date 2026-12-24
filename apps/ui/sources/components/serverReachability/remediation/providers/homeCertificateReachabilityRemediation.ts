@@ -1,6 +1,6 @@
 import type { HomeClientCertificateFailure, HomeClientCertificateFailureCode } from '@/sync/runtime/homeClientCertificates/types';
 
-export type HomeCertificateAvailability = 'native' | 'managed' | 'browser' | 'unavailable';
+export type HomeCertificateAvailability = 'native' | 'browser' | 'unavailable';
 type CertificateRemedyAction = 'choose_certificate' | 'replace_certificate' | 'retry_password'
     | 'server_trust_guidance' | 'network_guidance' | 'certificate_guidance';
 

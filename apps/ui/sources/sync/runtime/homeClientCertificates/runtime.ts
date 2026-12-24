@@ -7,7 +7,7 @@ import { throwIfAborted } from '@/utils/runtime/abortSignals';
 
 import { assertHomeCertificateDispatchActive, createHomeCertificateEndpointSupervisor, type HomeCertificateEndpoint } from './endpoint';
 import { homeClientCertificateNative } from './native';
-import { resolveDesktopManagedCertificateNative } from './desktop';
+import { resolveDesktopCertificateNative } from './desktop';
 import { createHomeCertificateAttempt, readHomeCertificateAttempt, type HomeCertificateAttempt } from './selection';
 import { HomeClientCertificateTransportError, type HomeClientCertificateFailure } from './types';
 import type { NativeLoopbackTunnelRuntimeActivity } from '@/sync/runtime/nativeLoopbackTunnels/runtime';
@@ -18,7 +18,7 @@ export type PreparedHomeCertificateEndpoint = Readonly<{
     endpoint: HomeCertificateEndpoint;
 }>;
 
-const native = homeClientCertificateNative ?? resolveDesktopManagedCertificateNative();
+const native = homeClientCertificateNative ?? resolveDesktopCertificateNative();
 const startEndpoint = native?.startEndpoint?.bind(native);
 const supervisor = startEndpoint && native?.stopEndpoint && native.isEndpointListening
     ? createHomeCertificateEndpointSupervisor({
@@ -35,13 +35,10 @@ const supervisor = startEndpoint && native?.stopEndpoint && native.isEndpointLis
     }) : null;
 
 export const supportsHomeClientCertificateTransport = supervisor !== null;
-export const supportsHomeClientCertificateChoice = supportsHomeClientCertificateTransport && !native?.managedOnly;
 export const supportsHomeClientCertificateReuse = supervisor !== null && typeof native?.stageReuse === 'function';
 
-export function resolveHomeClientCertificateControlNative(address: string | null) {
-    if (!supportsHomeClientCertificateTransport || !native) return null;
-    if (!native.managedOnly) return native;
-    return address && readOrganizationCertificate(address, 'home') ? native : null;
+export function resolveHomeClientCertificateControlNative() {
+    return supportsHomeClientCertificateTransport ? native : null;
 }
 
 type EndpointChange = 'recover' | 'removed';
@@ -141,14 +138,18 @@ export async function prepareHomeClientCertificateEndpoint(
     if (observation.status === 'invalid') assertOrganizationPolicyEndpointAllowed(observation, scope, address);
     if (!origin) return null;
     const managed = readOrganizationCertificate(address, scope);
-    if (managed?.locked && attemptId) throw new HomeClientCertificateTransportError('client_certificate_locked');
+    // The Home's lock covers its whole address, also when a sign-in service answers there.
+    const locked = managed?.locked === true || isManagedHomeClientCertificateLocked(address);
+    if (locked && attemptId) throw new HomeClientCertificateTransportError('client_certificate_locked');
     if (!native) {
         if (managed || attemptId) throw new HomeClientCertificateTransportError('client_certificate_unsupported');
         return null;
     }
-    const personal = managed?.locked ? null
+    const personal = locked ? null
         : await awaitCertificatePreparation(native.prepareBinding(origin, attemptId), signal);
-    const binding = managed && (managed.policy != null || native.managedOnly) && !attemptId && (!personal || personal.status === 'unbound')
+    const usesManaged = managed !== undefined && (managed.policy != null || native.hostReadsPolicy === true)
+        && !attemptId && (!personal || personal.status === 'unbound');
+    const binding = usesManaged
         ? await awaitCertificatePreparation(
             native.prepareManagedBinding?.(origin, managed.reference, managed.locked, managed.policy, scope)
                 ?? Promise.resolve({ status: 'failed', code: 'client_certificate_unavailable' } as const),
@@ -164,7 +165,7 @@ export async function prepareHomeClientCertificateEndpoint(
     if (binding.status === 'failed') throw new HomeClientCertificateTransportError(binding.code);
     if (!supervisor) throw new HomeClientCertificateTransportError('client_certificate_unsupported');
     assertHomeCertificateDispatchActive();
-    const desktopGrant = native.managedOnly && managed ? { address: managed.address, reference: managed.reference } : undefined;
+    const desktopGrant = native.hostReadsPolicy && usesManaged ? { address: managed.address, reference: managed.reference } : undefined;
     const endpoint = await awaitCertificatePreparation(
         supervisor.acquire({ origin, bindingId: binding.bindingId, desktopGrant }), signal, abandoned => abandoned.release(),
     );
@@ -195,7 +196,7 @@ export async function readHomeClientCertificateBinding(origin: string) {
     const managed = readOrganizationCertificate(origin, 'home');
     if (!native) return managed ? { status: 'failed', code: 'client_certificate_unsupported' } as const : null;
     const personal = managed?.locked ? null : await native.readBinding(origin);
-    if (personal || !managed || (managed.policy == null && !native.managedOnly)) return personal;
+    if (personal || !managed || (managed.policy == null && !native.hostReadsPolicy)) return personal;
     return native.readManagedBinding?.(origin, managed.reference, managed.locked, managed.policy, 'home')
         ?? { status: 'failed', code: 'client_certificate_unavailable' } as const;
 }

@@ -3,6 +3,7 @@ import { Platform } from 'react-native';
 import type { HomeCertificateRemedy } from '@/components/serverReachability/remediation/providers/homeCertificateReachabilityRemediation';
 import type { HomeClientCertificateFailureCode } from '@/sync/runtime/homeClientCertificates/types';
 import { t } from '@/text';
+import { isDesktopHost } from '@/utils/platform/desktopHost';
 
 type CertificateCopy = Readonly<{ title: string; body: string }>;
 
@@ -33,7 +34,7 @@ export function describeHomeCertificateFailure(code: HomeClientCertificateFailur
         case 'client_certificate_import_invalid':
             return { title: t('homesJourneys.certificate.unreadableTitle'), body: t('homesJourneys.certificate.unreadableBody') };
         case 'client_certificate_import_no_identity':
-            return { title: t('homesJourneys.certificate.noKeyTitle'), body: t('homesJourneys.certificate.noKeyBody') };
+            return { title: t('homesJourneys.certificate.noKeyTitle'), body: t(isDesktopHost() ? 'homesJourneys.certificate.noKeyFileBody' : 'homesJourneys.certificate.noKeyBody') };
         case 'client_certificate_import_authentication':
             return { title: t('homesJourneys.certificate.wrongPasswordTitle'), body: t('homesJourneys.certificate.wrongPasswordBody') };
         case 'client_certificate_proxy_required':

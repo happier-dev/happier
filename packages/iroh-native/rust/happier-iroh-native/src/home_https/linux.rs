@@ -17,14 +17,17 @@ use cryptoki::slot::TokenInfo;
 use cryptoki::types::RawAuthPin;
 use der::asn1::{AnyRef, UintRef};
 use der::{Encode, Tag};
-use percent_encoding::percent_decode_str;
+use percent_encoding::{percent_decode_str, percent_encode, NON_ALPHANUMERIC};
 use rustls::SignatureScheme;
 use x509_parser::oid_registry::{OID_EC_P256, OID_NIST_EC_P384, OID_NIST_EC_P521};
 use x509_parser::prelude::{parse_x509_certificate, ASN1Time, X509Certificate};
 use x509_parser::public_key::PublicKey;
 use zeroize::Zeroizing;
 
-use super::{IdentityError, PlatformIdentity};
+use super::{HomeIdentity, IdentityError, PlatformIdentity};
+
+mod files;
+pub use files::reference as files_reference;
 
 #[cfg(test)]
 #[path = "linux_tests.rs"]
@@ -121,7 +124,76 @@ fn decode(value: &str) -> Option<Vec<u8>> {
     Some(percent_decode_str(value).collect())
 }
 
+/// The identities on tokens this provider can use: without a PIN, or with one entered on the token itself.
+pub(super) fn identities() -> Result<Vec<HomeIdentity>, IdentityError> {
+    let provider = match provider() {
+        Ok(provider) => provider,
+        Err(IdentityError::Unsupported) => return Ok(Vec::new()), // No p11-kit on this computer.
+        Err(error) => return Err(error),
+    };
+    let mut found = Vec::new();
+    for slot in provider.get_slots_with_token().map_err(unavailable)? {
+        // A token that cannot be read has nothing to offer. The others still do.
+        let Ok(info) = provider.get_token_info(slot) else { continue };
+        if info.login_required() && !info.protected_authentication_path() {
+            continue;
+        }
+        let Ok(session) = provider.open_ro_session(slot) else { continue };
+        found.extend(token_identities(&session, &info).unwrap_or_default());
+    }
+    Ok(found)
+}
+
+fn token_identities(session: &Session, info: &TokenInfo) -> Result<Vec<HomeIdentity>, IdentityError> {
+    let certificates = session
+        .find_objects(&[
+            Attribute::Class(ObjectClass::CERTIFICATE),
+            Attribute::CertificateType(CertificateType::X_509),
+            Attribute::Token(true),
+        ])
+        .map_err(unavailable)?;
+    let mut found = Vec::new();
+    for certificate in certificates {
+        let attributes = session.get_attributes(certificate, &[AttributeType::Id]).map_err(unavailable)?;
+        let id = match attributes.into_iter().next() {
+            Some(Attribute::Id(id)) if !id.is_empty() => id,
+            _ => continue,
+        };
+        // Private objects stay hidden until login, so only an open token can show that the key is absent.
+        if !info.login_required() && only_object(session, &signing_key(id.clone())).is_err() {
+            continue;
+        }
+        let leaf = read_certificate(session, certificate)?;
+        found.extend(HomeIdentity::offer(token_reference(info, &id), &leaf));
+    }
+    Ok(found)
+}
+
+fn signing_key(id: Vec<u8>) -> [Attribute; 4] {
+    [
+        Attribute::Class(ObjectClass::PRIVATE_KEY),
+        Attribute::Token(true),
+        Attribute::Sign(true),
+        Attribute::Id(id),
+    ]
+}
+
+fn token_reference(info: &TokenInfo, id: &[u8]) -> String {
+    let encode = |value: &str| percent_encode(value.as_bytes(), NON_ALPHANUMERIC).to_string();
+    format!(
+        "pkcs11:token={};serial={};manufacturer={};model={};id={}",
+        encode(info.label()),
+        encode(info.serial_number()),
+        encode(info.manufacturer_id()),
+        encode(info.model()),
+        percent_encode(id, NON_ALPHANUMERIC),
+    )
+}
+
 pub(super) fn acquire(reference: &str) -> Result<PlatformIdentity, IdentityError> {
+    if let Some(paths) = files::paths(reference) {
+        return files::acquire(&paths);
+    }
     let selector = Selector::parse(reference).ok_or(IdentityError::Unsupported)?;
     let provider = provider()?;
     let slots = provider.get_slots_with_token().map_err(unavailable)?;
@@ -149,15 +221,7 @@ pub(super) fn acquire(reference: &str) -> Result<PlatformIdentity, IdentityError
             ],
         )?,
     )?;
-    let key = only_object(
-        &session,
-        &[
-            Attribute::Class(ObjectClass::PRIVATE_KEY),
-            Attribute::Token(true),
-            Attribute::Sign(true),
-            Attribute::Id(selector.id),
-        ],
-    )?;
+    let key = only_object(&session, &signing_key(selector.id))?;
     let mut allowed_mechanisms = Vec::new();
     for attribute in session
         .get_attributes(
@@ -314,25 +378,29 @@ fn parse_certificate(der: &[u8]) -> Result<X509Certificate<'_>, IdentityError> {
     }
 }
 
+/// When a certificate that is valid now stops being valid.
+fn validity(certificate: &X509Certificate<'_>) -> Result<u64, IdentityError> {
+    let now = ASN1Time::now();
+    if certificate.validity().not_after <= now {
+        return Err(IdentityError::Expired);
+    }
+    if certificate.validity().not_before > now {
+        return Err(IdentityError::Unavailable);
+    }
+    u64::try_from(certificate.validity().not_after.timestamp())
+        .map(|seconds| seconds * 1000)
+        .map_err(|_| IdentityError::Expired)
+}
+
 fn certificate_chain(
     session: &Session,
     leaf: Vec<u8>,
 ) -> Result<(Vec<Vec<u8>>, u64), IdentityError> {
     let mut chain = vec![leaf];
-    let now = ASN1Time::now();
     let mut expires_after = u64::MAX;
     loop {
         let current = parse_certificate(chain.last().ok_or(IdentityError::Unavailable)?)?;
-        if current.validity().not_after <= now {
-            return Err(IdentityError::Expired);
-        }
-        if current.validity().not_before > now {
-            return Err(IdentityError::Unavailable);
-        }
-        let expires_at = u64::try_from(current.validity().not_after.timestamp())
-            .map_err(|_| IdentityError::Expired)?
-            * 1000;
-        expires_after = expires_after.min(expires_at);
+        expires_after = expires_after.min(validity(&current)?);
         if current.issuer() == current.subject() {
             break;
         }
