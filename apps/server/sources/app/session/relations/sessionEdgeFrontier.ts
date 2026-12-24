@@ -44,8 +44,10 @@ export function readStoredSessionFollowFrontier(row: SessionFollowDeliveredColum
 }
 
 export function readCurrentSourceSessionFollowFrontier(row: SessionFollowSourceFrontierRow): SessionFollowFrontierV1 {
-    if (hasSessionTranscriptPublicationLiveFacts(row)) return projectSessionFollowFrontierFromSourceV1(row);
     const published = applySessionTranscriptPublicationCeilingToProjection(row, row);
+    // Positions are the published ones even while the Session runs: a reader is refused any later one.
+    if (hasSessionTranscriptPublicationLiveFacts(row)) return projectSessionFollowFrontierFromSourceV1({ ...row,
+        seq: published.seq, latestReadyEventSeq: published.latestReadyEventSeq ?? null });
     return normalizeSessionFollowFrontierV1({ transcriptSeq: published.seq, readyEventSeq: published.latestReadyEventSeq,
         agentStateVersion: 0, turn: null });
 }

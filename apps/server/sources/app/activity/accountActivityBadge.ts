@@ -16,7 +16,7 @@ import { readLiveNativeRequestCounts } from "@/app/session/personal/pendingReque
 import { parseStoredSessionRuntimeIssue } from "@/app/session/turns/parseSessionTurnState";
 import {
     applySessionTranscriptPublicationCeilingToProjection,
-    resolveSessionTranscriptPublicationCeiling,
+    hasSessionTranscriptPublicationLiveFacts,
     type SessionTranscriptPublicationFields,
 } from "@/app/session/sessionTranscriptPublicationPolicy";
 
@@ -85,7 +85,7 @@ export function resolveSessionViewerActivityAttention(
     if (session.archivedAt !== null && session.archivedAt !== undefined) {
         return QUIET_SESSION_PERSONAL_ATTENTION_V1;
     }
-    const hasLiveFacts = resolveSessionTranscriptPublicationCeiling(session) === null;
+    const hasLiveFacts = hasSessionTranscriptPublicationLiveFacts(session);
     const nativeRequests = readLiveNativeRequestCounts(session, hasLiveFacts);
     const projection = applySessionTranscriptPublicationCeilingToProjection({
         seq: typeof session.seq === "number" ? session.seq : 0,
@@ -131,7 +131,7 @@ export function didSessionActivityBadgeSignalChange(
     after: SessionActivityBadgeInputs,
 ): boolean {
     const signal = (session: SessionActivityBadgeInputs) => {
-        const hasLiveFacts = resolveSessionTranscriptPublicationCeiling(session) === null;
+        const hasLiveFacts = hasSessionTranscriptPublicationLiveFacts(session);
         const nativeRequests = readLiveNativeRequestCounts(session, hasLiveFacts);
         const projection = applySessionTranscriptPublicationCeilingToProjection({
             seq: typeof session.seq === "number" ? session.seq : 0,

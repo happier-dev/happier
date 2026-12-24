@@ -1,3 +1,4 @@
+import { isSessionTranscriptKeptOutsideHomeV1 } from '@happier-dev/protocol/sessions/external/operationV1';
 import type { SessionRuntimeScheduledWake } from '@happier-dev/protocol/sessions/runtime/activity/sessionRuntimeActivity';
 import type { HomeSessionLifecycleReason } from '@happier-dev/protocol/sessions/metadata/sessionDisplaySchemasV1';
 import { decodeSessionStoredContent, withSessionContentSelect } from '@/storage/sessionMachineStoredContent';
@@ -267,12 +268,14 @@ export function createSessionTranscriptShareableWhere(): Prisma.SessionWhereInpu
 }
 
 /**
- * A finite publication ceiling suppresses every live-work projection. Keep
- * this deciding predicate beside the ceiling so active-list membership cannot
- * depend on raw post-publication activity columns.
+ * A copy of an outside conversation, partial or finished, suppresses every
+ * live-work projection. A Session that runs with its conversation kept outside
+ * the Home publishes them like a hosted one; no reader but its owner is
+ * admitted to it. Keep this deciding predicate beside the ceiling so
+ * active-list membership cannot depend on raw post-publication activity columns.
  */
 export function createSessionTranscriptPublicationLiveFactsWhere(): Prisma.SessionWhereInput {
-    return { currentStorageState: "hosted" };
+    return { currentStorageState: { in: ["hosted", "machine_only"] } };
 }
 
 /**
@@ -282,7 +285,9 @@ export function createSessionTranscriptPublicationLiveFactsWhere(): Prisma.Sessi
  * liveness, so neither reads the raw stored column on its own.
  */
 export function hasSessionTranscriptPublicationLiveFacts(publication: object): boolean {
-    return resolveSessionTranscriptPublicationCeiling(publication) === null;
+    const { currentStorageState } = publication as SessionTranscriptPublicationFields;
+    return resolveSessionTranscriptPublicationCeiling(publication) === null
+        || typeof currentStorageState === "string" && isSessionTranscriptKeptOutsideHomeV1(currentStorageState);
 }
 
 /**
@@ -782,7 +787,7 @@ export function projectSessionTranscriptPublicationPreview(params: Readonly<{
             createdAt: params.createdAt,
             liveRecencyAt: params.meaningfulActivityAt,
         }, publication),
-        activeAt: resolveSessionTranscriptPublicationRecencyMs({
+        activeAt: hasLiveFacts ? params.lastActiveAt.getTime() : resolveSessionTranscriptPublicationRecencyMs({
             createdAt: params.createdAt,
             liveRecencyAt: params.lastActiveAt,
         }, publication),

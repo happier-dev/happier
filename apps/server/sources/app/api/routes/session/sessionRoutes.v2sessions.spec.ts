@@ -807,7 +807,8 @@ describe("sessionRoutes v2 sessions snapshot", () => {
             ceiling: 0,
             recency: 1_000,
             rollbackStarts: [],
-            retainsLiveFacts: false,
+            // Its owner sees it run; nobody else is admitted to it.
+            retainsLiveFacts: true,
         },
         {
             name: "initial partial",
@@ -902,7 +903,7 @@ describe("sessionRoutes v2 sessions snapshot", () => {
                 lastViewedSessionSeq: Math.min(8, ceiling),
                 updatedAt: recency,
                 meaningfulActivityAt: recency,
-                activeAt: recency,
+                activeAt: retainsLiveFacts ? 9_000 : recency,
                 rollbackEligibleTurnStarts: rollbackStarts,
                 acceptedThroughServerSeq: publication.acceptedThroughServerSeq === null
                     ? null

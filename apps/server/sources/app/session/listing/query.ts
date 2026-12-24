@@ -160,7 +160,7 @@ export function createFilteredSessionListWhere(params: Readonly<{
         params.folderWhere ?? createSessionListFolderWhereBranches(params.accountId, query)[0],
         query.attention === "needs_my_attention" ? params.attentionWhere : undefined,
         // "Hide inactive" must select the same liveness the row projection
-        // publishes: a Session whose transcript is not hosted publishes
+        // publishes: a copy of an outside conversation publishes
         // `active: false`, so it is only admitted through attention.
         query.includeInactive
             ? undefined

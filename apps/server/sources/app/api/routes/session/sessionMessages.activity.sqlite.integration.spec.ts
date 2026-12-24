@@ -36,7 +36,7 @@ describe('Session message activity snapshot (SQLite integration)', () => {
     });
 
     it.each(['server_partial', 'snapshot_complete', 'machine_only'] as const)(
-        'withholds live activity and custody from a %s publication without reading the queue', async currentStorageState => {
+        'publishes live activity of a %s Session only where the Session itself can run', async currentStorageState => {
             const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
             const session = await db.session.create({ data: { accountId: owner.id, tag: randomUUID(), metadata: '{}',
                 encryptionMode: 'plain', seq: 2, currentStorageState, acceptedThroughServerSeq: 1,
@@ -68,10 +68,12 @@ describe('Session message activity snapshot (SQLite integration)', () => {
                         url: `/v1/sessions/${session.id}/messages?projection=activity&scope=main`, headers });
                     expect(response.statusCode, response.body).toBe(200);
                     const page = response.json();
-                    expect(page).not.toHaveProperty('activity');
-                    expect(page.messages).toHaveLength(currentStorageState === 'machine_only' ? 0 : 1);
+                    // Its conversation stays outside the Home; what waits and runs doesn't.
+                    const runs = currentStorageState === 'machine_only';
+                    expect(page.activity?.pendingCount).toBe(runs ? 3 : undefined);
+                    expect(page.messages).toHaveLength(runs ? 0 : 1);
                     for (const message of page.messages) expect(message).not.toHaveProperty('pendingOwnsTranscript');
-                    expect(privateActivityReads).toBe(0);
+                    if (!runs) expect(privateActivityReads).toBe(0);
                 } finally { stop(); }
             }, { authentication: 'real' });
         },

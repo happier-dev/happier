@@ -867,7 +867,7 @@ describe("Session listing predicate composition (SQLite)", () => {
         expect(page.sessions.some(session => session.id === inactiveRead.id)).toBe(false);
     });
 
-    it("treats a stored-active row whose transcript is not hosted as inactive for includeInactive:false", async () => {
+    it("treats a stored-active row as active for includeInactive:false only where the Session itself can run", async () => {
         const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
         const create = (currentStorageState: string, activityAt: number) => db.session.create({ data: {
             accountId: owner.id,
@@ -881,9 +881,11 @@ describe("Session listing predicate composition (SQLite)", () => {
         } });
         const hosted = await create("hosted", 3_000);
         const machineOnly = await create("machine_only", 2_000);
+        const partialImport = await create("server_partial", 1_000);
         await db.accountSessionReadState.createMany({ data: [
             { accountId: owner.id, sessionId: hosted.id, lastViewedSessionSeq: 5 },
             { accountId: owner.id, sessionId: machineOnly.id, lastViewedSessionSeq: 5 },
+            { accountId: owner.id, sessionId: partialImport.id, lastViewedSessionSeq: 5 },
         ] });
 
         const page = await listSessionsForAccount({
@@ -908,7 +910,8 @@ describe("Session listing predicate composition (SQLite)", () => {
         }
         // Selection and projection must state one liveness: a row this page would
         // render `active: false` must not be admitted by "Hide inactive".
-        expect(page.sessions.map(session => session.id)).toEqual([hosted.id]);
+        expect(new Set(page.sessions.map(session => session.id))).toEqual(new Set([hosted.id, machineOnly.id]));
+        expect(page.sessions.every(session => session.active)).toBe(true);
     });
 
     it("keeps Session attention tracked and counts unread Discussions independently without duplicating counted anchors", async () => {

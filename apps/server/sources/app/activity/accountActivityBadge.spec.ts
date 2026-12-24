@@ -126,6 +126,13 @@ describe("computeSessionContributesToActivityBadge", () => {
         }))).toBe(false);
     });
 
+    it("counts a blocked message where the conversation is kept outside the Home, not in a finished copy of one", () => {
+        const blocked = badgeInputs({ pendingBlockedCount: 1, currentStorageState: "machine_only" });
+        expect(computeSessionContributesToActivityBadge(blocked)).toBe(true);
+        expect(didSessionActivityBadgeSignalChange({ ...blocked, pendingBlockedCount: 0 }, blocked)).toBe(true);
+        expect(computeSessionContributesToActivityBadge({ ...blocked, currentStorageState: "snapshot_complete" })).toBe(false);
+    });
+
     it("stays quiet for an archived Session", () => {
         expect(computeSessionContributesToActivityBadge(badgeInputs({
             archivedAt: new Date(),

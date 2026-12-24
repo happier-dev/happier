@@ -2193,6 +2193,36 @@ describe('SessionFollowEdge service', () => {
         expect(await readEdge(destination.id, source.id)).toMatchObject({ deliveredTranscriptSeq: 9 });
     });
 
+    it('reports the finished turn of a Session kept outside the Home once, without any text', async () => {
+        const owner = await createAccount();
+        // It had messages before the Home stopped keeping them, so its own counter isn't zero.
+        const source = await createSession(owner.id, { ...SEEDED_SOURCE, currentStorageState: 'machine_only' });
+        const destination = await createSession(owner.id);
+        const principal = runtimePrincipal(owner.id);
+        await setSessionFollowSource({ accountId: owner.id, sourceSessionId: source.id, destinationSessionId: destination.id });
+        const observe = () => inTx(tx => observePendingSessionFollowForDestinationInTx(tx, { principal, destinationSessionId: destination.id }));
+        expect(await observe()).toEqual([]);
+
+        await db.session.update({ where: { id: source.id }, data: { latestTurnId: 'turn-b' } });
+        const [reported, ...others] = await observe();
+        expect(others).toEqual([]);
+        if (!reported || !('relation' in reported)) throw new Error('Expected the finished turn to be reported');
+        expect(reported.observed).toMatchObject({ transcriptSeq: 0, readyEventSeq: 0, turn: { id: 'turn-b', status: 'completed' } });
+        expect(await inTx(tx => projectSessionFollowSourceForRunnerInTx(tx, { principal, destinationSessionId: destination.id,
+            request: { v: 1, sourceSessionId: source.id, relation: 'follower', limit: 1,
+                afterTranscriptSeq: reported.delivered.transcriptSeq, observedTranscriptSeq: reported.observed.transcriptSeq },
+        }))).toMatchObject({ source: { latestTurnId: 'turn-b', latestTurnStatus: 'completed' }, messages: [] });
+
+        await db.sessionMessage.create({ data: { sessionId: destination.id, seq: 1, localId: 'accepted-report', messageRole: 'user',
+            content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'The followed Session finished' } } },
+            inputAdmissionReceipt: { v: 1, issuer: 'authenticatedAccount', actorAccountId: owner.id, sessionRelationship: 'owner' } } });
+        expect(await inTx(tx => acknowledgeSessionFollowFrontierInTx(tx, { policy: reported.policy, principal,
+            destinationSessionId: destination.id, sourceSessionId: source.id, expectedPublisherGeneration: destination.publisherGeneration,
+            acceptance: { kind: 'admitted_input', localInputId: 'accepted-report', userMessageSeq: 1 },
+            expected: reported.delivered, observed: reported.observed, consumed: reported.observed }))).toMatchObject({ ok: true });
+        expect(await observe()).toEqual([]);
+    });
+
     it('ACKs a represented source prefix while retaining a pending current terminal turn', async () => {
         const owner = await createAccount();
         const source = await createSession(owner.id, SEEDED_SOURCE);

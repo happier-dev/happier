@@ -186,7 +186,7 @@ describe("sessionRoutes v2 active sessions listing", () => {
         );
         expect(flattenSessionWhereConjuncts(firstQuery?.where)).toEqual(expect.arrayContaining([
             { archivedAt: null },
-            { currentStorageState: "hosted" },
+            { currentStorageState: { in: ["hosted", "machine_only"] } },
             { active: true, lastActiveAt: { gt: expect.any(Date) } },
             { accountId: "u1" },
         ]));

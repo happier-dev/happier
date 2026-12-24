@@ -1,0 +1,149 @@
+import { mkdir, readFile, readdir } from 'node:fs/promises';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { afterEach, describe, expect, it } from 'vitest';
+import { readFakeCodexAppServerRequestLog, writeFakeCodexAppServerScript } from '../../src/testkit/codexAppServerRemoteHarness';
+import { startProjectDaemonFixture, type ProjectDaemonFixture } from '../../src/testkit/daemon/projectDaemon';
+import { fetchJson } from '../../src/testkit/http';
+import { createRunDirs } from '../../src/testkit/runDir';
+import { createUserScopedSocketCollector } from '../../src/testkit/socketClient';
+import { waitFor } from '../../src/testkit/timing';
+import { runCliJson } from '../../src/testkit/uiE2e/cliJson';
+
+const run = createRunDirs({ runLabel: 'session-kept-outside-home' });
+
+/**
+ * A Session whose conversation only its computer keeps goes on like any other: messages are delivered, turns
+ * finish, replies are seen live, it stops, wakes and survives a restart. The Home gets no message row.
+ */
+describe('a Session whose conversation is kept outside the Home', () => {
+  let home: ProjectDaemonFixture | undefined;
+  afterEach(async () => { await home?.stop(); home = undefined; });
+
+  // The Home decides the kind of a new Account, so each kind has its own.
+  it.each(['plain', 'encrypted'] as const)('works on a Home with %s Accounts, and stores no message', async encryptionMode => {
+    const testDir = run.testDir(encryptionMode);
+    const fixture = await startProjectDaemonFixture({ testDir, dbProvider: 'sqlite',
+      // An encrypted Account's computer gets the keys to start a Session only by being paired.
+      ...(encryptionMode === 'plain' ? { daemonAuthentication: 'existing-terminal' as const } : {}), serverEnv: {
+      HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional', HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: encryptionMode === 'plain' ? 'plain' : 'e2ee' } });
+    home = fixture;
+    const { server, sourceOptions } = fixture;
+    const database = join(server.dataDir, (await readdir(server.dataDir, { recursive: true })).map(String).find(name => name.endsWith('.sqlite'))!);
+    const read = <T>(use: (db: DatabaseSync) => T): T => {
+      const db = new DatabaseSync(database, { readOnly: true });
+      try { return use(db); } finally { db.close(); }
+    };
+
+    const say = (label: string, value: unknown) => console.log(`[kept-outside] ${encryptionMode} ${label}: ${JSON.stringify(value)}`);
+    const requestLogPath = join(testDir, `requests-${encryptionMode}.jsonl`);
+    await mkdir(join(testDir, encryptionMode), { recursive: true });
+    const script = await writeFakeCodexAppServerScript({ dir: join(testDir, encryptionMode), requestLogPath });
+    const account = await fixture.createAccount(encryptionMode, encryptionMode === 'plain' ? { encryptionMode } : {});
+    const machine = await fixture.enrollDaemon(account, { env: {
+      HAPPIER_CODEX_APP_SERVER_BIN: script, HAPPIER_CODEX_PATH: script, HAPPIER_CODEX_APP_SERVER_RPC_TIMEOUT_MS: '60000' } });
+    const cli = (label: string, args: string[]) => runCliJson({ testDir, cliHomeDir: machine.homeDir, serverUrl: server.baseUrl,
+      webappUrl: server.baseUrl, label: `${encryptionMode}-${label}`, env: { ...process.env, NODE_OPTIONS: sourceOptions },
+      launchOptions: { preferSourceEntrypoint: true, skipSharedDepsBuild: true }, acceptedExitCodes: [1], args, timeoutMs: 900_000 });
+    const delivered = async (text: string) => (await readFakeCodexAppServerRequestLog(requestLogPath))
+      .filter(entry => entry.method === 'turn/start' && JSON.stringify(entry.params).includes(text)).length;
+
+    const created = JSON.stringify(await fixture.createSessionFromArgv(machine, ['--agent', 'codex', '--message', `ASKED_FIRST_${encryptionMode}`], `create-${encryptionMode}`));
+    const sessionId = created.match(/"session":\{"id":"([^"]+)"/)?.[1];
+    if (!sessionId) throw new Error(`No Session was created: ${created.slice(0, 400)}`);
+    const facts = () => read(db => ({
+      ...db.prepare('select currentStorageState as state, encryptionMode, seq, active, latestTurnStatus as turn, latestTurnId as turnId, pendingCount as waiting, pendingActivationStatus as wake, pendingActivationFailureCode as wakeFailure, lastRuntimeIssue as issue from Session where id = ?').get(sessionId),
+      rows: db.prepare('select count(*) as n from SessionMessage where sessionId = ?').get(sessionId)?.n,
+    }) as Record<string, unknown>);
+    const entries = () => read(db => db.prepare('select localId, status, discardedReason, messageRole, content, requestedAction from SessionPendingMessage where sessionId = ?').all(sessionId)) as Array<Record<string, string>>;
+    // Every place in the Home's tables that still holds the words.
+    const kept = (words: string) => read(db => db.prepare("select name from sqlite_master where type = 'table' and name not like 'sqlite_%'").all()
+      .map(({ name }) => String(name)).filter(name => db.prepare(`select * from "${name}"`).all()
+        .some(row => Object.values(row).some(value => (value instanceof Uint8Array ? Buffer.from(value).toString('utf8') : String(value)).includes(words)))));
+    const settle = async (label: string, ready: () => boolean | Promise<boolean>) => {
+      const seen: string[] = []; const started = Date.now();
+      const watch = setInterval(() => {
+        const { turnId: _turnId, ...line } = facts();
+        if (seen.at(-1)?.replace(/^\d+s /, '') !== JSON.stringify(line)) seen.push(`${Math.round((Date.now() - started) / 1_000)}s ${JSON.stringify(line)}`);
+      }, 1_000);
+      try { await waitFor(ready, { timeoutMs: 420_000, intervalMs: 500, context: `${encryptionMode} ${label}` }); }
+      finally { clearInterval(watch); say(label, seen); }
+    };
+    const live = createUserScopedSocketCollector(server.baseUrl, account.auth.token, { declareCurrentAccountStoredContentCompatibility: true });
+    live.connect();
+    try {
+      await waitFor(() => live.isConnected(), { timeoutMs: 60_000, context: 'person socket' });
+      await settle('FIRST', () => facts().turn === 'completed' && facts().waiting === 0);
+      expect((await cli('stop', ['session', 'stop', sessionId, '--json'])).ok).toBe(true);
+      await settle('stopped', () => facts().active === 0);
+
+      // No start offers this storage yet; it is set while nothing runs, as every flow that changes it requires.
+      const db = new DatabaseSync(database);
+      try {
+        db.exec('pragma busy_timeout = 30000');
+        expect(db.prepare("update Session set currentStorageState = 'machine_only' where id = ?").run(sessionId).changes).toBe(1);
+      } finally { db.close(); }
+      const before = facts();
+      const sent: Array<{ localId: string; body: Record<string, unknown> }> = [];
+
+      const exchange = async (step: string) => {
+        const words = `ASKED_${step}_${encryptionMode}`;
+        const [known, from, turnBefore] = [new Set(entries().map(entry => entry.localId)), Date.now(), facts().turnId];
+        let waiting: Record<string, string> | undefined;
+        const settled = settle(step, async () => {
+          waiting ??= entries().find(entry => !known.has(entry.localId) && entry.status === 'queued');
+          const now = facts();
+          return now.turnId !== turnBefore && now.turn !== 'in_progress' && now.waiting === 0 && await delivered(words) > 0;
+        });
+        const [answer] = await Promise.all([cli(`send-${step}`, ['session', 'send', sessionId, words, '--json']), settled]);
+        expect(answer.ok, JSON.stringify(answer)).toBe(true);
+        expect(facts()).toMatchObject({ state: 'machine_only', turn: 'completed', issue: null, waiting: 0, rows: before.rows, seq: before.seq });
+        expect(await delivered(words)).toBe(1);
+        const segments = live.getEvents().filter(event => event.kind === 'ephemeral' && event.at >= from && event.payload.sessionId === sessionId
+          && String(event.payload.type).startsWith('transcript-stream-segment'));
+        say(`${step} live segments`, segments.length);
+        expect(segments.length).toBeGreaterThan(0);
+        if (encryptionMode === 'plain') expect(JSON.stringify(segments)).toContain(`reply:${words}`);
+        // The entry stays as proof of the delivery; its text is gone, everywhere on the Home.
+        const entry = entries().find(({ localId }) => !known.has(localId));
+        expect(entry).toMatchObject({ status: 'discarded' });
+        expect(JSON.parse(entry!.content!)).toEqual(encryptionMode === 'plain' ? { t: 'plain', v: null } : { t: 'encrypted', c: '' });
+        expect(kept(words)).toEqual([]);
+        if (!waiting) throw new Error('The waiting message was never seen');
+        const stored = JSON.parse(waiting.content!) as { t: string; c?: string };
+        expect(stored.t).toBe(encryptionMode);
+        if (stored.c) expect(kept(stored.c)).toEqual([]);
+        sent.push({ localId: waiting.localId!, body: { localId: waiting.localId, messageRole: waiting.messageRole,
+          content: stored, requestedAction: JSON.parse(waiting.requestedAction!) } });
+      };
+      const repeat = async (step: string) => {
+        const response = await fetchJson<Record<string, unknown>>(`${server.baseUrl}/v2/sessions/${sessionId}/pending`, { method: 'POST',
+          headers: { Authorization: `Bearer ${account.auth.token}`, 'Content-Type': 'application/json' }, body: JSON.stringify(sent[0]!.body) });
+        say(`${step} answer`, { status: response.status, data: response.data });
+        expect(response.status).toBe(200);
+        expect(facts()).toMatchObject({ waiting: 0 });
+        expect(entries()).toHaveLength(sent.length);
+      };
+
+      await exchange('WAKE');
+      await repeat('repeated send');
+      await exchange('SECOND');
+      expect((await cli('stop-again', ['session', 'stop', sessionId, '--json'])).ok).toBe(true);
+      await settle('stopped again', () => facts().active === 0);
+      await exchange('WOKEN');
+      await machine.restart();
+      await exchange('RESTARTED');
+      await repeat('repeated send after the restart');
+      expect(await delivered(`ASKED_WAKE_${encryptionMode}`)).toBe(1);
+      say('done', facts());
+    } catch (error) {
+      say('failed with', { error: String(error).slice(0, 1_500), facts: facts(), entries: entries().map(({ content: _content, ...entry }) => entry) });
+      say('Codex calls', (await readFakeCodexAppServerRequestLog(requestLogPath)).map(entry => `${entry.method} ${JSON.stringify(entry.params ?? null).match(/ASKED_\w+/)?.[0] ?? ''}`));
+      for (const file of (await readdir(machine.homeDir, { recursive: true })).map(String).filter(file => /logs\/.*\.log$/.test(file))) {
+        say(`log ${file}`, (await readFile(join(machine.homeDir, file), 'utf8').catch(() => '')).split('\n')
+          .filter(line => /error|fail|exit|refus|reject|resum/i.test(line)).slice(-30).map(line => line.slice(0, 400)));
+      }
+      throw error;
+    } finally { live.close(); }
+  }, 7_200_000);
+});

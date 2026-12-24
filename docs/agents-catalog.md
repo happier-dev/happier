@@ -3462,7 +3462,7 @@ live publisher and Pending state. It fences the exact publisher before reading t
 retains queued messages, and checks the operation claim, metadata version, transcript
 sequence, and storage/publication identity before admitting the new runtime. The daemon
 uses the publication-filtered Session response for source and publication identity only;
-that viewer response deliberately omits live facts for external and snapshot storage.
+that viewer response deliberately omits live facts for partial imports and snapshots.
 
 Persisted takeover retains its verified stopped-process identity in the operation's private
 canonical owner evidence before importing. After daemon restart, the existing quiescence

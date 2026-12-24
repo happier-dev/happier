@@ -63,11 +63,11 @@ describe("createFilteredSessionListWhere", () => {
                 { sessionTagAssignments: { none: { accountId: "viewer", tagId: { in: ["hidden"] } } } },
                 attentionWhere,
                 // "Hide inactive" selects the liveness the row projection publishes:
-                // the stored column alone is not the answer, so a Session whose
-                // transcript is not hosted is only admitted through attention.
+                // the stored column alone is not the answer, so a copy of an
+                // outside conversation is only admitted through attention.
                 {
                     OR: [
-                        { AND: [{ currentStorageState: "hosted" }, { active: true }] },
+                        { AND: [{ currentStorageState: { in: ["hosted", "machine_only"] } }, { active: true }] },
                         attentionWhere,
                     ],
                 },

@@ -20,7 +20,7 @@ import {
     type SessionAccessProjectionContext,
 } from "@/app/session/access/sessionAccess";
 import { resolveEffectiveSessionAccessWhere } from "@/app/session/access/sessionAccessWhere";
-import { applySessionTranscriptPublicationCeilingToProjection, resolveSessionTranscriptPublicationCeiling } from "@/app/session/sessionTranscriptPublicationPolicy";
+import { applySessionTranscriptPublicationCeilingToProjection, hasSessionTranscriptPublicationLiveFacts } from "@/app/session/sessionTranscriptPublicationPolicy";
 import { parseStoredSessionRuntimeIssue, parseStoredSessionTurnTranscriptAnchors } from "@/app/session/turns/parseSessionTurnState";
 import {
     createSessionDataKeyEnvelopeViewerSelect,
@@ -251,7 +251,7 @@ function projectSessionViewerAttentionState(params: Readonly<{
     const standingFacts = resolveSessionAttentionStandingProjectionFacts(standing, now);
     const ownedByMe = row.accountId === viewerAccountId;
     const responsible = row.responsibleAccountId === viewerAccountId;
-    const live = resolveSessionTranscriptPublicationCeiling(row) === null;
+    const live = hasSessionTranscriptPublicationLiveFacts(row);
     const nativeRequests = readLiveNativeRequestCounts(row, live);
     const issue = live ? parseStoredSessionRuntimeIssue(row.lastRuntimeIssue) : null;
     const wakeOutcome = live && row.latestTurnStatus === "completed" && row.runtimeActivityScheduledWake !== null
