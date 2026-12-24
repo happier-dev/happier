@@ -57,9 +57,10 @@ function publicationSequence(measure: boolean) {
     let members: PluginUiProjectionUnionMember[] = fleet.map(member => ({ ...member, materializationsByPluginId: {} }));
     const steps: { unionMs: number; candidatesMs: number; keys: number }[] = [];
     const publish = () => {
-        const start = performance.now(), projection = union.publish(members).pluginUiProjection, middle = performance.now();
-        const observed = measure ? countCandidateWork(() => candidates.publish(projection, members, ids)) : null;
-        if (!observed) candidates.publish(projection, members, ids);
+        const start = performance.now(), published = union.publish(members), middle = performance.now();
+        const projection = published.pluginUiProjection, establishing = published.establishingExecutionTargetsByPluginId;
+        const observed = measure ? countCandidateWork(() => candidates.publish(projection, members, ids, establishing)) : null;
+        if (!observed) candidates.publish(projection, members, ids, establishing);
         steps.push({ unionMs: middle - start, candidatesMs: performance.now() - middle, keys: observed?.counts.targetKeyBuilds ?? 0 });
     };
     publish();
@@ -102,21 +103,24 @@ describe('loaded origin candidate work', () => {
         expect(result.fleet.reduce((n, m) => n + Object.keys(m.materializationsByPluginId ?? {}).length, 0)).toBe(5032);
         expect.soft(result.steps.map(s => s.keys)).toEqual(Array(153).fill(0));
         expect(result.candidates.getSnapshot()).toBe(result.before);
-        const projection = result.union.getSnapshot().pluginUiProjection;
+        const { pluginUiProjection: projection, establishingExecutionTargetsByPluginId: establishing } = result.union.getSnapshot();
         for (const id of result.ids) {
             const facts = result.candidates.getSnapshot().get(id);
-            expect(facts).toEqual(readPluginUiExecutionOriginCandidates({ projection, pluginId: id, members: result.fleet }));
+            expect(facts).toEqual(readPluginUiExecutionOriginCandidates({ projection, pluginId: id, members: result.fleet,
+                establishingTargets: establishing?.[id] }));
         }
         expect(result.before.get(result.ids[0]!)?.establishingTargets).toHaveLength(60);
-        expect(result.before.get(result.ids[0]!)?.machineRejections).toHaveLength(60);
-        const identical = countCandidateWork(() => result.candidates.publish(projection, result.fleet.map(m => ({ ...m })), [...result.ids]));
+        // A Machine still being read is pending, not refused.
+        expect(result.before.get(result.ids[0]!)?.machineRejections).toEqual([]);
+        const identical = countCandidateWork(() => result.candidates.publish(projection, result.fleet.map(m => ({ ...m })), [...result.ids], establishing));
         expect(identical.counts).toEqual({ targetKeyBuilds: 0, facts: 0, targets: 0, origins: 0, lookups: 0 });
         expect(identical.value).toBe(result.before);
         const changed = [{ ...result.fleet[0]!, phase: 'current' as const, interactionEnabled: true }, ...result.fleet.slice(1)];
-        const nextProjection = result.union.publish(changed).pluginUiProjection;
-        const next = result.candidates.publish(nextProjection, changed, result.ids);
+        const nextUnion = result.union.publish(changed);
+        const next = result.candidates.publish(nextUnion.pluginUiProjection, changed, result.ids,
+            nextUnion.establishingExecutionTargetsByPluginId);
         expect(next.get(result.ids[0]!)?.establishingTargets).toHaveLength(59);
-        expect(next.get(result.ids[0]!)?.machineRejections).toHaveLength(59);
+        expect(next.get(result.ids[0]!)?.machineRejections).toEqual([]);
         expect(next.get(result.ids[0]!)?.sourceCandidates).toBe(result.before.get(result.ids[0]!)?.sourceCandidates);
     }, 60_000);
 

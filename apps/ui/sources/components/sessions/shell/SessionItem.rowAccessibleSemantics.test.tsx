@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { createSessionFixture, createSessionViewerFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { en } from '@/text/translations/en';
 import { retentionFeatures } from '@/dev/testkit/fixtures/retentionFeatures';
 import { resolveSessionRowLayout } from '@/components/ui/lists/collection/collectionDisplaySettings';
 import type { Session } from '@/sync/domains/state/storageTypes';
@@ -21,35 +22,6 @@ const NOW_MS = 1_700_000_000_000;
 const routerPush = vi.hoisted(() => vi.fn());
 const rowPreferences = vi.hoisted(() => ({ backgroundWorkAttentionMode: 'keepWorking' as 'keepWorking' | 'keepWorkingUnread' | 'showUnread' }));
 const platformState = vi.hoisted(() => ({ os: 'web' as 'web' | 'ios' }));
-
-/**
- * The row's state vocabulary, as the reader hears it. Keyed exactly as the canonical `status`
- * namespace so a missing key would surface as the raw key rather than a plausible sentence.
- */
-const ROW_STATUS_COPY: Readonly<Record<string, string>> = {
-    'status.working': 'working...',
-    'status.permissionRequired': 'permission required',
-    'status.actionRequired': 'action required',
-    'status.error': 'error',
-    'status.readyForReview': 'ready for review',
-    'workStatus.finished': 'Finished',
-    'status.mentioned': 'Mentioned you',
-    'sessionWork.states.stopped': 'Stopped',
-    'status.offline': 'Offline',
-    'status.unknownState': 'Unknown',
-    'status.ready': 'Ready',
-    'status.unread': 'Unread',
-    'status.queuedInput': 'Queued input',
-    'status.online': 'online',
-    'status.awaitingUpdates': 'Awaiting updates',
-    'status.backgroundActive': 'working in background',
-    'status.unknown': 'unknown',
-    'workStatus.buckets.needs_you': 'Needs you',
-    'workStatus.buckets.finished': 'Finished',
-    'workStatus.words.permission': 'Permission',
-    'workStatus.words.question': 'Question',
-    'sessionWork.list.coordinator': 'Coordinator',
-};
 
 // The shared press owner's motion tokens build their easing curves at import.
 vi.mock('react-native-reanimated', async () => {
@@ -82,20 +54,8 @@ installSessionShellCommonModuleMocks({
         const boundary = await createReactNativeWebMock();
         return { ...boundary, Platform: { ...boundary.Platform, get OS() { return platformState.os; } } };
     },
-    text: async () => {
-        const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
-        const { en } = await import('@/text/translations/en');
-        return createTextModuleMock({
-            translate: (key: string, params?: Record<string, unknown>) => key === 'keepOrLetGo.rowLeaves' ? en.keepOrLetGo.rowLeaves({ date: String(params?.date) })
-                : key === 'status.keptInAttention' ? en.status.keptInAttention
-                : key === 'status.tryingAgain' ? en.status.tryingAgain
-                : key === 'session.workState.badge.goal' ? `Goal: ${String(params?.title ?? '')}`
-                : key === 'sessionWork.list.noteAge' ? en.sessionWork.list.noteAge({ age: String(params?.age) })
-                : key === 'time.compactAge.minutes' ? en.time.compactAge.minutes({ count: Number(params?.count) })
-                : key === 'status.updatedAtTime' ? en.status.updatedAtTime({ time: String(params?.time) })
-                : ROW_STATUS_COPY[key] ?? key,
-        });
-    },
+    // The row speaks the App's own English words.
+    text: () => vi.importActual('@/text'),
     storage: async () => {
         const { createStorageModuleStub, createUseSettingMock } = await import('@/dev/testkit/mocks/storage');
         return createStorageModuleStub({
@@ -138,11 +98,11 @@ type RowStateCase = Readonly<{
  * asserting the wrong label.
  */
 const ROW_STATE_CASES: readonly RowStateCase[] = [
-    { label: 'working', session: { thinking: true, thinkingAt: NOW_MS }, spoken: 'working...', busy: true },
+    { label: 'working', session: { thinking: true, thinkingAt: NOW_MS }, spoken: en.status.working, busy: true },
     {
         label: 'permission required',
         session: { pendingPermissionRequestCount: 1, pendingUserActionRequestCount: 0, pendingRequestObservedAt: NOW_MS },
-        spoken: ROW_STATUS_COPY['status.permissionRequired']!,
+        spoken: en.status.permissionRequired,
     },
     {
         label: 'action required',
@@ -151,7 +111,7 @@ const ROW_STATE_CASES: readonly RowStateCase[] = [
                 arguments: {}, createdAt: NOW_MS } } } },
         spoken: 'Question',
     },
-    { label: 'failed', session: { latestTurnStatus: 'failed', viewer: createSessionViewerFixture({ latestFailureSeq: 4, readState: { state: 'tracking', lastViewedSessionSeq: 1, unreadSince: null }, attention: { needsAttention: true, reasons: ['failed'], primary: 'failed', presentation: 'full' } }) }, spoken: 'error' },
+    { label: 'failed', session: { latestTurnStatus: 'failed', viewer: createSessionViewerFixture({ latestFailureSeq: 4, readState: { state: 'tracking', lastViewedSessionSeq: 1, unreadSince: null }, attention: { needsAttention: true, reasons: ['failed'], primary: 'failed', presentation: 'full' } }) }, spoken: en.status.error },
     { label: 'ready', session: { latestTurnStatus: 'completed', latestReadyEventSeq: 4, viewer: createSessionViewerFixture({ readState: { state: 'tracking', lastViewedSessionSeq: 1, unreadSince: null }, attention: { needsAttention: true, reasons: ['ready_after_read'], primary: 'ready_after_read', presentation: 'full' } }) }, spoken: 'Finished' },
     { label: 'queued input', session: { pendingCount: 2 }, spoken: 'Queued input' },
     { label: 'unread', session: {}, hasUnreadMessages: true, spoken: 'Unread' },
@@ -161,7 +121,7 @@ const ROW_STATE_CASES: readonly RowStateCase[] = [
         attentionStanding: true,
         spoken: 'kept in attention',
     },
-    { label: 'quiet', session: {}, spoken: 'online' },
+    { label: 'quiet', session: {}, spoken: en.status.online },
 ];
 
 function createRowSession(overrides: Partial<Session>, id: string): Session {
@@ -578,7 +538,7 @@ describe('SessionItem outer row accessible semantics', () => {
             secondaryLineMode: 'path',
         });
         expect(readOuterRow(quiet.screen, 'row-path-quiet').props.accessibilityLabel)
-            .toBe('Row name. online');
+            .toBe(`Row name. ${en.status.online}`);
     });
 
     it('exposes exactly one actionable element for the row itself', async () => {

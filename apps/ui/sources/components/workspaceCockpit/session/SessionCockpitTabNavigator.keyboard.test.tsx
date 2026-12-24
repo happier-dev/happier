@@ -118,6 +118,10 @@ async function primeBoardFeature(enabled: boolean) {
     if (!tryWriteServerEnabledBitInPlace(features, 'sessions.board', enabled)) {
         throw new Error('The sessions.board bit could not be written by its own writer');
     }
+    // The Browser tab exists only where the Home offers the Browser.
+    if (!tryWriteServerEnabledBitInPlace(features, 'browser', true)) {
+        throw new Error('The browser bit could not be written by its own writer');
+    }
     primeServerFeaturesSnapshot({ serverId: 'server-session', snapshot: { status: 'ready', features } });
 }
 
@@ -375,6 +379,8 @@ describe('SessionCockpitTabNavigator keyboard behavior', () => {
         await TokenStorage.setCredentialsForServerUrl(home.serverUrl, { serverId: home.id }, {
             token: `e30.${Buffer.from(JSON.stringify({ sub: 'account-a' })).toString('base64url')}.signature`,
         });
+        // Signing in starts a new features read; the Home's answer is known before the cockpit mounts.
+        await primeBoardFeature(false);
         const observed: { viewer: SessionViewerController | null } = { viewer: null };
         function ViewerProbe() { observed.viewer = useOptionalSessionViewerController(); return null; }
         function Tree(props: Readonly<{ cockpit: boolean }>) {
@@ -869,7 +875,7 @@ describe('SessionCockpitTabNavigator keyboard behavior', () => {
         const { createRootLayoutFeaturesResponse } = await import('@/dev/testkit/fixtures/featureFixtures');
         const { SessionCockpitTabNavigator } = await import('./SessionCockpitTabNavigator');
         primeServerFeaturesSnapshot({ serverId: 'server-session', snapshot: { status: 'ready',
-            features: createRootLayoutFeaturesResponse({ features: { workflows: { enabled: true } } }) } });
+            features: createRootLayoutFeaturesResponse({ features: { browser: { enabled: true }, workflows: { enabled: true } } }) } });
         await renderScreen(<SessionCockpitTabNavigator initialSurface="agents" routeServerId="server-session"
             scopeId="session:s1" sessionId="s1" terminalTabAvailable={false} />);
         expect(navigatorState.registeredChrome?.activeSurface).toBe('agents');
@@ -948,6 +954,7 @@ describe('SessionCockpitTabNavigator keyboard behavior', () => {
 
         const catalog = resolveSessionCockpitMobileCatalog({
             terminalTabAvailable: false,
+            browserFeatureEnabled: true,
             pluginPlacements: Object.values(pluginProjection.surfacePlacementsById),
         });
         expect(

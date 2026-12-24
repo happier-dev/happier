@@ -16,12 +16,12 @@ describe('Session shared browser View menu refresh', () => {
 
     it('shows loading in the View trigger, then refreshes real directory rows in place', async () => {
         let release: ((response: unknown) => void) | undefined;
-        let version = 0;
+        let holdRefresh = false;
         const rootPath = '/session-toolbar-browser';
         fixture = await createSessionFilesViewFixture({ rootPath, rpc: request => {
-            if (request.method === RPC_METHODS.DAEMON_FILESYSTEM_LIST_DIRECTORY) {
-                if (version === 0) return new Promise(resolve => { release = resolve; });
-                return { ok: true, path: rootPath, truncated: false, entries: [{ name: 'new.txt', path: `${rootPath}/new.txt`, type: 'file' }] };
+            if (request.method === RPC_METHODS.LIST_DIRECTORY) {
+                if (holdRefresh) return new Promise(resolve => { release = resolve; });
+                return { success: true, truncated: false, entries: [{ name: 'old.txt', type: 'file' }] };
             }
             if (request.method === RPC_METHODS.SCM_STATUS_SNAPSHOT) return { success: true, snapshot: fileViewSnapshot({ rootPath }) };
             return { success: false, errorCode: 'FEATURE_UNSUPPORTED', error: 'Unavailable boundary operation' };
@@ -30,18 +30,20 @@ describe('Session shared browser View menu refresh', () => {
         const { SessionRepositoryTreeBrowserView } = await import('./SessionRepositoryTreeBrowserView');
         const { WorkspaceRepositoryTreeList } = await import('@/components/projects/files/WorkspaceRepositoryTreeList');
         const screen = await fixture.render(<SessionRepositoryTreeBrowserView sessionId="s1" serverId={fixture.scope.serverId} onOpenFile={() => {}} />);
-        await vi.waitFor(() => expect(release).toBeTypeOf('function'));
-        expect(screen.findByTestId('repository-tree-refresh-loading')).toBeTruthy();
-        await act(async () => release?.({ ok: true, path: rootPath, truncated: false, entries: [{ name: 'old.txt', path: `${rootPath}/old.txt`, type: 'file' }] }));
         await vi.waitFor(() => expect(screen.findByTestId('repository-tree-row-old.txt')).toBeTruthy());
         expect(screen.findByTestId('repository-tree-refresh-loading')).toBeNull();
         const tree = screen.findByType(WorkspaceRepositoryTreeList);
         await screen.pressByTestIdAsync('repository-tree-view');
         await vi.waitFor(() => expect(screen.findByTestId('repository-tree-refresh')).toBeTruthy());
         expect(screen.findByTestId('repository-tree-collapse-all')).toBeNull();
-        version = 1;
+        holdRefresh = true;
         await screen.pressByTestIdAsync('repository-tree-refresh');
+        // The loaded rows stay while the trigger shows the refresh.
+        await vi.waitFor(() => expect(screen.findByTestId('repository-tree-refresh-loading')).toBeTruthy());
+        expect(screen.findByTestId('repository-tree-row-old.txt')).toBeTruthy();
+        await act(async () => release?.({ success: true, truncated: false, entries: [{ name: 'new.txt', type: 'file' }] }));
         await vi.waitFor(() => expect(screen.findByTestId('repository-tree-row-new.txt')).toBeTruthy());
+        expect(screen.findByTestId('repository-tree-refresh-loading')).toBeNull();
         expect(screen.findByTestId('repository-tree-row-old.txt')).toBeNull();
         expect(screen.findByType(WorkspaceRepositoryTreeList)).toBe(tree);
     });

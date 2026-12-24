@@ -1,5 +1,7 @@
+// Registers the shell mocks, so it loads before every import that reads the text or theme owner.
+import { installSessionShellCommonModuleMocks } from './sessionShellTestHelpers';
 import React from 'react';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { projectSessionDisplayV1 } from '@happier-dev/protocol/sessions';
 import { createSessionOwnerMetadataV1, projectSessionSharedMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 
@@ -16,7 +18,6 @@ import { buildSessionListRenderableFromSession } from '@/sync/domains/session/li
 import { sessionAddressKey } from '@/sync/domains/session/sessionAddress';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import type { SessionStatus } from '@/utils/sessions/sessionUtils';
-import { installSessionShellCommonModuleMocks } from './sessionShellTestHelpers';
 import { buildSessionListRowViewModel } from './sessionListRowViewModels';
 import { SESSION_LIST_ROW_IDENTITY_METRICS } from './resolveSessionListDensityViewState';
 import {
@@ -1687,6 +1688,9 @@ describe('SessionItem activity time', () => {
     });
 
     it.each([false, true])('keeps the request slot mounted on hover (in Needs you shelf: %s)', async (inAttentionShelf) => {
+        // A hovered row listens on the document for the pointer leaving it.
+        vi.stubGlobal('document', new EventTarget());
+        onTestFinished(() => { vi.unstubAllGlobals(); });
         const { act } = await import('react-test-renderer');
         const SessionItem = await importSessionItem();
         const nowMs = Date.now();

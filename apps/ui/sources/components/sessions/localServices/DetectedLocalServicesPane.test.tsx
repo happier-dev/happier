@@ -275,12 +275,12 @@ describe('DetectedLocalServicesPane', () => {
             await pressTestInstanceAsync(screen.findByTestId('use-saved-key'), 'Use');
             expect(screen.findAllByProps({ accessibilityLabel: 'Connection name' }).length).toBeGreaterThan(0);
             expect(collectText(screen.findByTestId('add-saved-key')!)).toBe(savedRef);
-            expect(control.presentation('Connect privately')?.disabled).toBe(false);
+            expect(control.presentation('Connect')?.disabled).toBe(false);
             const name = screen.findAllByProps({ accessibilityLabel: 'Connection name' })
                 .find(node => typeof node.props.onChangeText === 'function' || typeof node.props.onChange === 'function');
             await act(async () => { changeTextTestInstance(name, 'Keep this draft', 'Connection name'); });
             let submitted!: Promise<unknown>;
-            await act(async () => { submitted = control.press('Connect privately'); });
+            await act(async () => { submitted = control.press('Connect'); });
             expect(connect).toHaveBeenCalledWith(expect.objectContaining({
                 input: expect.objectContaining({ savedSecretRef: savedRef, label: 'Keep this draft' }),
             }));
@@ -709,7 +709,7 @@ describe('DetectedLocalServicesPane', () => {
         expect(screen.findByTestId('local-services-pane-offline-card')).toBeTruthy();
         expect(screen.findAllByTestId('local-services-pane-error-card')).toHaveLength(0);
         expect(screen.findByTestId('probe-header.subtitle')).toBeTruthy();
-        expect(screen.getTextContent()).toContain('MacBook Pro is out of reach');
+        expect(screen.getTextContent()).toContain('Machine is unreachable.');
         await pressTestInstanceAsync(screen.findByTestId('local-services-pane-offline-action'), 'offline action');
         // The shared checkout recovery owns Retry; an unreachable Machine is not scanned.
         expect(onRefresh).not.toHaveBeenCalled();
