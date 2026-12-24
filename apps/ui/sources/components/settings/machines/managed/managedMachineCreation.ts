@@ -178,6 +178,7 @@ export async function readManagedMachineCreation(
  * 'none' and 'ended': no computer, so this is a new start. 'installation': the made computer is not joined and nothing
  * works on it, so it is installed again. 'start': the computer joined and its creation is over, so only the Session is
  * left to start; `refused` says that the earlier start certainly made none. 'continues': the same start goes on.
+ * 'leftover': the creation is over, but its computer never joined or its removal did not finish, so it goes before a new start.
  * A row whose request never reached a provider is no computer either; it is cancelled here, and a failed Cancel throws,
  * so a second request never goes out beside it.
  */
@@ -185,7 +186,7 @@ export async function settleEarlierManagedCreation(
     execute: FrontDoorActionExecute,
     acquisition: ManagedMachineAcquisitionDraft,
     context: ManagedMachineReadContext,
-): Promise<Readonly<{ kind: 'none' }> | Readonly<{ kind: 'ended' | 'installation' | 'continues'; managedId: string }>
+): Promise<Readonly<{ kind: 'none' }> | Readonly<{ kind: 'ended' | 'leftover' | 'installation' | 'continues'; managedId: string }>
     | Readonly<{ kind: 'start'; managedId: string; refused: boolean }>> {
     const { homeId } = acquisition.selection;
     let machine: ManagedMachineReadSnapshotV1 | null;
@@ -200,13 +201,16 @@ export async function settleEarlierManagedCreation(
     if (!machine) return { kind: 'none' };
     const managedId = machine.id;
     if (isManagedMachineGone(machine)) return { kind: 'ended', managedId };
-    // Its Delete still runs, or did not remove it.
-    if (isManagedMachineCreationEnded(machine)) return { kind: 'continues', managedId };
+    // Retry removes only a computer that was made for this person.
+    const own = (machine.enrollmentAccountId ?? machine.custodianAccountId) === context.expectedAccountId;
+    if (isManagedMachineCreationEnded(machine)) return { kind: own ? 'leftover' : 'continues', managedId };
     // The Home is making this one now.
     if (machine.homeCreation?.pending) return { kind: 'continues', managedId };
     const unsubmitted = machine.allocation === 'unsubmitted';
     const installs = !unsubmitted && canRetryManagedInstallation(machine);
-    if (!unsubmitted && !installs && !machine.enrolledMachineId) return { kind: 'continues', managedId };
+    const unjoined = machine.allocation === 'may-exist' && !machine.enrolledMachineId;
+    if (!unsubmitted && !installs && !machine.enrolledMachineId
+        && !(unjoined && own && machine.controller && acquisition.operation)) return { kind: 'continues', managedId };
     let refused = false;
     if (machine.controller && acquisition.operation) {
         const outcome = classifyHomeActionOutcome(await execute('action.operations.get', { serverId: context.serverId,
@@ -222,6 +226,7 @@ export async function settleEarlierManagedCreation(
             && !isActionOutcomeUnknownErrorCodeV1(ended?.error?.errorCode));
     }
     if (installs) return { kind: 'installation', managedId };
+    if (unjoined) return { kind: 'leftover', managedId };
     if (!unsubmitted) return { kind: 'start', managedId, refused };
     let refusal: unknown;
     try {

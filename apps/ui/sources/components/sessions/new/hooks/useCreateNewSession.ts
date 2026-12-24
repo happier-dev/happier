@@ -1151,7 +1151,21 @@ export function useCreateNewSession(params: Readonly<{
                         { surface: 'ui', authority: 'present_user', serverId: scope.serverId, expectedAccountId: scope.accountId,
                             teamCredentialPresentation: current.teamCredentialPresentation, signal: cancellation.signal });
                     if (!isCurrent()) return;
-                    if (earlier.kind === 'ended') {
+                    if (earlier.kind === 'leftover') {
+                        // It holds nothing of the person yet. It goes first, so a new try never leaves two.
+                        const removed = await runManagedMachineCreation({ draft: managedDraft, scope, signal: cancellation.signal, isCurrent,
+                            acquisition: { ...retained, managedId: earlier.managedId, operation: undefined },
+                            teamCredentialPresentation: current.teamCredentialPresentation, setupRecovery: 'delete',
+                            // Asking for a new try is the answer, and the card keeps showing that one try.
+                            reviewDelete: async () => true, onAcquisitionChange: () => {}, onApprovalPending: managedApproval.requestApproval,
+                            onProgress: value => { if (value.kind === 'failed') progress(value); } });
+                        if (!isCurrent()) return;
+                        if (removed.kind !== 'delete_requested') {
+                            reportAfterCreatedSettlement({ status: 'rejected' });
+                            return;
+                        }
+                    }
+                    if (earlier.kind === 'ended' || earlier.kind === 'leftover') {
                         retireAttempt(retained.requestId);
                         retained = null;
                     } else if (earlier.kind === 'none') {
