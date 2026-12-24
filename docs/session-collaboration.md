@@ -160,7 +160,8 @@ An Agent acts with the owner's sign-in, so work that names another person (their
 started) never changes what belongs to the owner's Account. Each Action declares this as
 [`changesAccount`](actions.md), and the core executor refuses before anyone is asked; the refusal tells
 the person to ask the Session owner to send the request. Only the owner's approval of that Action admits
-it. The one predicate, shared with Actions that reach the owner's open App, is
+it. The same work reaches no other Session of the owner, only this one and those it leads
+([Session scope](actions.md)). The one predicate, shared with Actions that reach the owner's open App, is
 `isUnapprovedWorkForAnotherPersonV1` in `packages/protocol/src/actions/actionRequestAttributionV1.ts`.
 One case depends on the input and stays with its saver in `cliControlActionDeps.ts`: an Agent's own
 `mode` option. Effort, model and other options stay open.

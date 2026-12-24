@@ -9,6 +9,7 @@ import { resolveActionAgentStartContextV1 } from '../agentStartAdmission.js';
 import { isAgentCaller } from '../callerContext.js';
 import { readActionCallerLedSubtreeSessionIds } from '../sessionLedSubtree.js';
 import { usesRequesterSessionCorpus } from '../sessionListAccess.js';
+import { isUnapprovedWorkForAnotherPersonV1 } from '../../actionRequestAttributionV1.js';
 import { SessionListQueryV1Schema } from '../../../sessions/listing/query.js';
 import { hasOwn } from '../../../inputs/inputRecords.js';
 import { SESSION_LIST_AWARENESS_UNSUPPORTED_ERROR_CODE, SESSION_LIST_AWARENESS_VIEW_V1, SESSION_LIST_QUERY_UPDATE_REQUIRED_ERROR_CODE, SessionListViewV1Schema, parseSessionAwarenessListResultV1, parseSessionListQueryActionResultV1 } from '../../../sessions/awareness/action.js';
@@ -74,9 +75,11 @@ export async function dispatchSessionAwareness(inv: Pick<CoreInvocation, 'action
               return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action:session.list' };
             }
           }
-          const callerSubtree = !usesRequesterSessionCorpus(ctx) && (ctx.sessionListAccess === 'led_subtree'
-            || (isAgentCaller(ctx) && ctx.sessionListAccess !== 'current_session'));
+          const forAnotherPerson = isUnapprovedWorkForAnotherPersonV1(ctx);
+          const callerSubtree = forAnotherPerson || (!usesRequesterSessionCorpus(ctx) && (ctx.sessionListAccess === 'led_subtree'
+            || (isAgentCaller(ctx) && ctx.sessionListAccess !== 'current_session')));
           const root = requestedRoot ?? (callerSubtree ? ctx.defaultSessionId?.trim() : undefined);
+          if (forAnotherPerson && !root) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action:session.list' };
           if (callerSubtree && requestedRoot && requestedRoot !== ctx.defaultSessionId?.trim()
             && !(await readActionCallerLedSubtreeSessionIds(deps, ctx, undefined, [requestedRoot]))?.has(requestedRoot)) {
             return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action:session.list' };

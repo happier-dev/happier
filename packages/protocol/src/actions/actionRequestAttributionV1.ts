@@ -102,11 +102,11 @@ export function isUnapprovedWorkForAnotherPersonV1(context: RequesterContext | u
   return !principalAccountId || context?.presentUserApproval?.decidingAccountId !== principalAccountId;
 }
 
-/** Another person's work never changes what belongs to the executing Account. Nobody is asked: only its owner can send this. */
+/** Another person's work never reaches what belongs to the executing Account outside this Session. Nobody is asked: only its owner can send this. */
 export function readAccountChangeRefusalV1(context: RequesterContext | undefined) {
   return isUnapprovedWorkForAnotherPersonV1(context) ? {
     ok: false as const, errorCode: 'permission_denied',
-    error: 'This changes something that belongs to the Session owner\u2019s Account, such as their settings, sign-ins, sharing, Teams or Machines, so it runs only when the Session owner asks for it. Ask the Session owner to send this request.',
+    error: 'This reaches something that belongs to the Session owner\u2019s Account, such as their other Sessions, settings, sign-ins, sharing, Teams or Machines, so it runs only when the Session owner asks for it. Ask the Session owner to send this request.',
   } : null;
 }
 

@@ -6,6 +6,7 @@ import { ACTION_IDS, type ActionId } from './actionIds.js';
 import { ActionRequestAttributionV1Schema } from './actionRequestAttributionV1.js';
 import { getActionSpec } from './actionSpecs.js';
 import { ActionsSettingsV1Schema } from './actionSettings.js';
+import { createSessionMembershipReadFixture } from '../sessions/read/sessionReadBatchV1.testkit.js';
 
 const accountChanges = ACTION_IDS.filter(id => getActionSpec(id).changesAccount === true);
 
@@ -323,5 +324,78 @@ describe('Actions that change what belongs to the executing Account', () => {
     const unread = savedContent('memory_doc.v1', null);
     expect(await unread.executor.execute('memory.remember', project, turnOf('guest'))).toMatchObject({ ok: false });
     expect(unread.reached).toEqual([]);
+  });
+
+  describe('Sessions a guest\'s work may address', () => {
+    /** The Home's own answer: `child` was started from this Session, everything else is the owner's. */
+    function sessionExecutor(absent: readonly string[] = []) {
+      const reached: string[] = [];
+      const deps = new Proxy({}, { get: (_target, port) => typeof port !== 'string' || absentPorts.has(port) || absent.includes(port) ? undefined
+        : port === 'actionAutomations' ? createEmptyActionAutomationPortV1()
+        : port === 'resolveAgentStartContext' ? async () => startContext
+        : port === 'readActionsSettings' ? () => ActionsSettingsV1Schema.parse({ v: 1 })
+        : port === 'sessionRead' ? async ({ sessionIds, underSessionId }: Parameters<NonNullable<ActionExecutorDeps['sessionRead']>>[0]) =>
+          createSessionMembershipReadFixture(sessionIds, underSessionId === 'session' ? ['session', 'child'] : [])
+        : async (request: unknown) => { reached.push(port); if (port === 'sessionList') listed.push(request);
+          return { ok: false, errorCode: 'reached', error: 'reached' }; } }) as ActionExecutorDeps;
+      const listed: unknown[] = [];
+      return { executor: createActionExecutor(deps), reached, listed };
+    }
+    const addressed: readonly (readonly [ActionId, (sessionId: string) => object])[] = [
+      ['session.title.set', sessionId => ({ sessionId, title: 'New title' })],
+      ['session.archive', sessionId => ({ sessionId })],
+      ['session.stop', sessionId => ({ sessionId })],
+      ['session.turn.cancel', sessionId => ({ sessionId })],
+      ['session.compact', sessionId => ({ sessionId })],
+      ['session.message.send', sessionId => ({ sessionId, message: 'Do this' })],
+      ['session.transcript.get', sessionId => ({ sessionId })],
+      ['session.status.get', sessionId => ({ sessionId: { selector: 'sessions', addresses: [{ serverId: 'home', sessionId }] } })],
+      ['session.list', sessionId => ({ underSessionId: sessionId })],
+      ['execution.run.list', sessionId => ({ sessionId })],
+      ['session.board.item.upsert', sessionId => ({ sessionId: 'session', copySource: { sessionId, itemId: 'item' } })],
+      ['session.continue_with_replay', sessionId => ({ directory: '/work', replay: { previousSessionId: sessionId } })],
+      ['session.open', sessionId => ({ sessionId })],
+    ];
+
+    it.each(addressed)('%s: this Session and the ones it started, never another one', async (actionId, input) => {
+      const ask = { actionId, actionArgs: input('private'), summary: 'Ask', createdBy: { surface: 'agent' } };
+      for (const [id, sent] of [[actionId, input('private')], ['approval.request.create', ask]] as const) {
+        const { executor, reached } = sessionExecutor();
+        expect(await executor.execute(id, sent, turnOf('guest'))).toMatchObject(refusal);
+        expect(reached).toEqual([]);
+      }
+      for (const own of ['session', 'child']) {
+        expect(isRefusal(await sessionExecutor().executor.execute(actionId, input(own), turnOf('guest'))), own).toBe(false);
+      }
+      expect(isRefusal(await sessionExecutor().executor.execute(actionId, input('private'), turnOf('owner')))).toBe(false);
+    });
+
+    it.each(['manager', 'siblings', 'followers', 'following', 'discussion:one',
+      { selector: 'workers', of: 'private' }, { selector: 'matching', filter: {} }])('reads no Sessions found by %j', async target => {
+      const { executor, reached } = sessionExecutor();
+      expect(await executor.execute('session.status.get', { sessionId: target }, turnOf('guest'))).toMatchObject(refusal);
+      expect(await executor.execute('session.open', { sessionTitle: 'Private work' }, turnOf('guest'))).toMatchObject(refusal);
+      expect(reached).toEqual([]);
+    });
+
+    it('lists only what this Session leads, and the owner\'s own turn keeps the whole list', async () => {
+      const underSessionId = async (requester: 'owner' | 'guest') => {
+        const { executor, listed } = sessionExecutor(['prepareHostReviewedChildren']);
+        await executor.execute('session.list', {}, turnOf(requester));
+        return listed;
+      };
+      expect(await underSessionId('guest')).toEqual([expect.objectContaining({ query: expect.objectContaining({ underSessionId: 'session' }) })]);
+      expect(await underSessionId('owner')).toEqual([expect.not.objectContaining({ query: expect.anything() })]);
+    });
+
+    it('answers the Session a request came from and no other', async () => {
+      const from = turnOf('guest');
+      const context = { ...from, actionRequestAttributionV1: ActionRequestAttributionV1Schema.parse({ ...from.actionRequestAttributionV1,
+        origin: { kind: 'session', session: { serverId: 'home', sessionId: 'asking' }, messageId: 'message' } }) };
+      const send = async (actionId: ActionId, sessionId: string) => isRefusal(await sessionExecutor().executor.execute(actionId, { sessionId, message: 'Done' }, context));
+      expect(await send('session.message.send', 'asking')).toBe(false);
+      expect(await send('session.message.send', 'private')).toBe(true);
+      expect(await send('session.transcript.get', 'asking')).toBe(true);
+    });
   });
 });

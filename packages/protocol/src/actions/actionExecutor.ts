@@ -426,6 +426,7 @@ import {
 import {
   resolveActionCurrentSessionScopeFailure,
   resolveActionSessionListAccessFailure,
+  resolveOtherPersonSessionScopeFailure,
 } from './executor/sessionListAccess.js';
 import { isWorkflowReviewSessionScopeAction, resolveActionWorkflowSessionScopeV1 } from './executor/workflowSessionScope.js';
 import { parseSessionFollowActionResponse } from '../sessions/follow/actionTransport.js';
@@ -3795,6 +3796,9 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       const accountChangeRefusal = requestedEffect
         ? readActionAccountChangeRefusalV1(requestedEffect, asks ? readRecord(input).actionArgs : input, ctx) : null;
       if (accountChangeRefusal) return accountChangeRefusal;
+      const otherSessionFailure = await resolveOtherPersonSessionScopeFailure(requestedEffect ?? actionId,
+        asks ? readRecord(input).actionArgs : input, ctx, deps);
+      if (otherSessionFailure) return otherSessionFailure;
       const authorityFailure = requiredAuthorityFailure(spec, ctx, input);
       if (authorityFailure) {
         return actionId === 'execution.run.start'
@@ -4469,6 +4473,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         ? readActionSessionTargetOperands(readRecord(admittedInput), delegatedTarget.field).map(operand => ({ sessionId: operand.value }))
         : [admittedInput];
       for (const scopeInput of scopeInputs) {
+        const otherSessionFailure = delegatedTarget ? await resolveOtherPersonSessionScopeFailure(actionId, scopeInput, ctx, deps) : null;
+        if (otherSessionFailure) return otherSessionFailure;
         const currentSessionScopeFailure = await resolveActionCurrentSessionScopeFailure(actionId, scopeInput, ctx,
           delegatedTarget ? { sessionId: 'current_session' } : spec.contextualDefaults, deps,
           resolved => { ctx = { ...ctx, agentStartContext: resolved }; }, delegatedTarget?.scopeSideEffectClass, workflowSessionScope);

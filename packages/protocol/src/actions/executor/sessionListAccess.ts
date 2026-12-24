@@ -1,6 +1,9 @@
 import { isAgentCurrentSessionPermissionActionIdV1, SESSION_OPEN_ACTION_ID_V1, SESSION_TURN_CANCEL_ACTION_ID_V1, type ActionId } from '../actionIds.js';
 import type { ActionSpec } from '../specs/definition.js';
 import { isSessionStateFieldActionId } from '../sessionStateFieldActions.js';
+import { readAccountChangeRefusalV1 } from '../actionRequestAttributionV1.js';
+import { normalizeSessionTargetV1, type SessionTargetV1 } from '../sessionTargetV1.js';
+import { readRecord } from '../../inputs/inputRecords.js';
 import type { ActionContextualDefaults } from '../contextualDefaults.js';
 import { resolveActionAgentStartContextV1 } from './agentStartAdmission.js';
 import { readActionCallerLedSubtreeSessionIds, readActionCallerLedSubtreeSessions } from './sessionLedSubtree.js';
@@ -72,6 +75,62 @@ export function usesRequesterSessionCorpus(context: ActionExecutorContext): bool
   // Normalizing a Session caller to the Agent surface preserves its host's corpus.
   return context.surface === 'agent' && context.actionCaller?.kind !== 'workflowRun'
     && context.sessionListAccess === undefined;
+}
+
+/** Input fields that address a Happier Session. Browser, provider and imported sessions carry their own field names. */
+const sessionField = /^(?!browser|remote|native|control|vendor|external|expected|(?:commit|chat)?[Pp]rovider)(?:session|boundSession|lifetimeSession|sourceSession|targetSession|[A-Za-z]*[Ss]ession(?:Ids?|Ref))$/u;
+
+/** The exact Sessions this input names; null when it asks for Sessions by relation or search instead. */
+function readNamedSessionIds(input: unknown, named = new Set<string>(), addressed = false): ReadonlySet<string> | null {
+  if (typeof input === 'string') {
+    if (addressed && input.trim()) {
+      let target: SessionTargetV1;
+      try { target = normalizeSessionTargetV1(input); } catch { return null; }
+      if (typeof target === 'string') named.add(target);
+      else if (target.selector !== 'self' && target.selector !== 'workers') return null;
+    }
+    return named;
+  }
+  if (!input || typeof input !== 'object') return named;
+  if (Array.isArray(input)) return input.every(item => readNamedSessionIds(item, named, addressed)) ? named : null;
+  const selector = addressed && 'selector' in input ? input.selector : undefined;
+  if (selector !== undefined && selector !== 'self' && selector !== 'workers' && selector !== 'sessions') return null;
+  return Object.entries(input).every(([field, value]) => readNamedSessionIds(value, named,
+    sessionField.test(field) || (selector !== undefined && field === 'of'))) ? named : null;
+}
+
+/** Work another person asked for stays in this Session and the ones it leads; the Account's other Sessions are its owner's. */
+export async function resolveOtherPersonSessionScopeFailure(
+  actionId: ActionId,
+  input: unknown,
+  context: ActionExecutorContext,
+  deps: Pick<ActionExecutorDeps, 'resolveAgentStartContext' | 'sessionList' | 'sessionRead' | 'discussionAction'>,
+): Promise<ActionExecuteFailure | null> {
+  const refusal = readAccountChangeRefusalV1(context);
+  if (!refusal) return null;
+  const workflow = context.actionCaller?.kind === 'workflowRun' ? context.actionCaller : undefined;
+  // The admitted Review corpus is this step's scope and is checked where its Sessions are resolved.
+  if (workflow && isWorkflowReviewSessionScopeAction(actionId)) return null;
+  const starter = workflow?.authorization?.principal;
+  const ownSessionId = (starter?.kind === 'session' ? starter.sessionId : context.defaultSessionId)?.trim() ?? '';
+  const fields = readRecord(input);
+  // A title can match any Session, and a wrapped Action's own operands are checked once they are resolved.
+  if (actionId === SESSION_OPEN_ACTION_ID_V1 && typeof fields.sessionTitle === 'string') return refusal;
+  const named = readNamedSessionIds(actionId === 'action.invoke' ? { ...fields, input: undefined }
+    : actionId === 'session.targets.resolve' ? { sessionId: fields.target } : input);
+  if (!named) return refusal;
+  const origin = context.actionRequestAttributionV1?.origin;
+  const answered = (actionId === 'session.message.send' || actionId === 'session.message.reply') && origin?.kind === 'session'
+    ? origin.session.sessionId : undefined;
+  const others = [...named].filter(sessionId => sessionId !== ownSessionId && sessionId !== answered);
+  if (!others.length) return null;
+  if (!ownSessionId) return refusal;
+  const led = await readActionCallerLedSubtreeSessionIds(deps, { ...context, defaultSessionId: ownSessionId }, undefined, others);
+  if (context.signal?.aborted) return { ok: false, errorCode: 'cancelled', error: 'cancelled' };
+  if (!led) return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable',
+    details: { cause: 'subtree_observation_unavailable', retryable: true } };
+  if (others.every(sessionId => led.has(sessionId))) return null;
+  return await admitsAddressedDiscussionSourceRead(actionId, fields, context, deps.discussionAction) ? null : refusal;
 }
 
 /** Lifecycle Actions that retain the caller identity for Stop and Archive policy. */

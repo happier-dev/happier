@@ -6618,6 +6618,11 @@ read their Off and Ask choices, and content it holds no key for is refused with
 `encryption_material_unavailable`.
 An Agent can answer permission prompts, set the permission mode, and change the
 approval reviewer only for its current Session.
+Work that names another person, such as a guest's turn in a shared Session, addresses that Session and the ones
+it leads, for reads and `session.list` too. `resolveOtherPersonSessionScopeFailure` in
+`packages/protocol/src/actions/executor/sessionListAccess.ts` reads the Sessions an input names, asks Home once for
+those that aren't the current one, and gives the same refusal as `changesAccount`. Targets found by title, filter or
+relation other than `self` and `workers` are refused. A message may also answer the Session the request came from.
 Workflow Review retains its admitted Review corpus. External MCP and plugin
 surfaces retain their host-declared corpus when the host also identifies a Session
 caller. The credentialed Agent host uses Home access without declaring a local
