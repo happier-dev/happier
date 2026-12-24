@@ -8,7 +8,7 @@ import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/doma
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
 import { Modal } from '@/modal';
-import type { ReviewRoundReviewer } from '../reviewRoundReviewers';
+import { reviewRosterOf, type ReviewRoundReviewer } from '../reviewRoundReviewers';
 import type { ReviewNewRoundPullRequest, ReviewNewRoundReviewer } from './ReviewNewRoundDialog';
 
 type Round = ReviewArtifactV1['rounds'][number];
@@ -95,7 +95,7 @@ export function useReviewNewRound(input: Readonly<{
         if (workflow && execution.binding) {
             const { WorkflowReviewNewRoundDialog } = await import('./ReviewNewRoundDialogs');
             Modal.show({ component: WorkflowReviewNewRoundDialog, props: { previousRound: previous.ordinal,
-                ...rangeOption, onRangeRefusal, pullRequest,
+                roster: reviewRosterOf(input.record.rounds), ...rangeOption, onRangeRefusal, pullRequest,
                 onWorkflowStarted: attempt ? runId => setStartAttempt({ ...attempt, outcome: { runId } }) : undefined,
                 runId: workflow.runId, lifetime: execution.binding, execute: execution.execute } });
             return;
@@ -122,6 +122,7 @@ export function useReviewNewRound(input: Readonly<{
         const attempt = { lifetime: execution.binding, reviewId: input.record.reviewId, roundOrdinal: previous.ordinal };
         const { WorkflowReviewNewRoundDialog } = await import('./ReviewNewRoundDialogs');
         Modal.show({ component: WorkflowReviewNewRoundDialog, props: { previousRound: previous.ordinal, runId: workflow.runId,
+            roster: reviewRosterOf(input.record.rounds),
             lifetime: execution.binding, execute: execution.execute, retried: reviewers,
             onWorkflowStarted: runId => setStartAttempt({ ...attempt, outcome: { runId } }),
             retriedEveryone: previous.reviewerIds.every(id => reviewers.some(reviewer => reviewer.reviewerId === id)) } });

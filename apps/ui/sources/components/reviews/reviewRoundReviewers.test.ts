@@ -6,6 +6,7 @@ import settledRound from '@/dev/testkit/fixtures/settledReviewRound.json';
 import historicalRound from '@/dev/testkit/fixtures/historicalReviewRound.json';
 import twoStepRound from '@/dev/testkit/fixtures/twoStepPartialReviewRound.json';
 import nativeModelReviewer from '@/dev/testkit/fixtures/nativeModelReviewReviewer.json';
+import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import { ReviewStartInputSchema, reviewReviewerIdentitiesForStartV1 } from '@happier-dev/protocol/reviews/reviewStart';
 import { projectReviewRoundReviewers, reviewRosterOf, reviewRoundReviewerName, reviewRoundReviewerOutcomeLabel, reviewRoundReviewerReasonWords, reviewRoundReviewerStateLabel,
   reviewRoundReviewerRowCount, reviewRoundUnfinishedReviewers } from './reviewRoundReviewers';
@@ -129,7 +130,7 @@ it('reopens the mixed roster with a plugin engine and its runner after a leaf ca
   ]);
 });
 
-it.each(['running', 'completed'] as const)('keeps a titled Session reviewer and its recorded Agent mark while %s (U8 R8 NM1b)', state => {
+it.each(['running', 'completed'] as const)('names a Session reviewer by its recorded Agent, not by the Session title, while %s', state => {
   // b9002f44's titled Session slot, augmented with P03A's admitted NM1b identity contract.
   const captured = ReviewArtifactBodyV1Schema.parse(settledRound).rounds[0]!;
   const round = { ...captured, state, reviewerIds: ['step-1-reviewer-1'], runs: [],
@@ -139,8 +140,22 @@ it.each(['running', 'completed'] as const)('keeps a titled Session reviewer and 
       displayName: 'NM1 Security double-check', agentId: 'happier.agent.claude/claude', outcome: 'completed' as const }],
   };
   expect(projectReviewRoundReviewers(round, undefined)).toMatchObject([
-    { name: 'NM1 Security double-check', agentId: 'claude', outcome: state },
+    { name: 'Claude', agentId: 'claude', outcome: state },
   ]);
+  // Two Sessions of one Agent read the same, so there their titles tell them apart.
+  const second = 'step-2-reviewer-1';
+  const two = { ...round, reviewerIds: [...round.reviewerIds, second],
+    reviewerDisplayNames: { ...round.reviewerDisplayNames, [second]: 'Performance pass' },
+    reviewerAgentIds: { ...round.reviewerAgentIds, [second]: 'happier.agent.claude/claude' },
+    reviewerOutcomes: round.reviewerOutcomes && [...round.reviewerOutcomes, { reviewerId: second,
+      displayName: 'Performance pass', agentId: 'happier.agent.claude/claude', outcome: 'completed' as const }] };
+  expect(projectReviewRoundReviewers(two, undefined, reviewRosterOf([two])).map(reviewer => reviewer.name)).toEqual([
+    joinHappierFacts('Claude', 'NM1 Security double-check'), joinHappierFacts('Claude', 'Performance pass'),
+  ]);
+  // Titled alike, they still get different names.
+  const alike = { ...two, reviewerIds: ['a', 'b'], reviewerDisplayNames: { a: 'Review this change.', b: 'Review this change.' },
+    reviewerAgentIds: { a: 'happier.agent.claude/claude', b: 'happier.agent.claude/claude' }, reviewerOutcomes: undefined };
+  expect(new Set(projectReviewRoundReviewers(alike, undefined).map(reviewer => reviewer.name)).size).toBe(2);
 });
 
 it('keeps settled and retried Session identity authoritative without guessing from a Session title', () => {
@@ -150,9 +165,9 @@ it('keeps settled and retried Session identity authoritative without guessing fr
       displayName: 'Security double-check', agentId: 'happier.agent.claude/claude', outcome: 'completed' as const }],
   };
   const roster = reviewRosterOf([first]);
-  expect(projectReviewRoundReviewers(first, undefined, roster)[0]).toMatchObject({ name: 'Security double-check', agentId: 'claude' });
+  expect(projectReviewRoundReviewers(first, undefined, roster)[0]).toMatchObject({ name: 'Claude', agentId: 'claude' });
   const retry = { ...first, state: 'running' as const, reviewerOutcomes: undefined, reviewerDisplayNames: undefined, reviewerAgentIds: undefined };
-  expect(projectReviewRoundReviewers(retry, undefined, roster)[0]).toMatchObject({ name: 'Security double-check', agentId: 'claude' });
+  expect(projectReviewRoundReviewers(retry, undefined, roster)[0]).toMatchObject({ name: 'Claude', agentId: 'claude' });
   // A titled historical round without Agent identity cannot borrow a later round's mark.
   const historical = { ...retry, reviewerDisplayNames: first.reviewerDisplayNames };
   expect(projectReviewRoundReviewers(historical, undefined, roster)[0]).toMatchObject({ name: 'Security double-check', agentId: null });

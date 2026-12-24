@@ -8,6 +8,7 @@ import { serveActionHomes, type ServedHomeRequest } from '@/dev/testkit/harness/
 import { createArtifactStoreBoundary, createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { TokenStorage, type AuthCredentials } from '@/auth/storage/tokenStorage';
+import { resolveAgentCatalogTitle } from '@/agents/backendCatalog/agentCatalogProjection';
 import { getStorage } from '@/sync/domains/state/storage';
 import { captureActiveServerAccountScopeLifetime, retireActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { getActiveServerSnapshot, upsertAndActivateServer } from '@/sync/domains/server/serverRuntime';
@@ -508,7 +509,9 @@ describe('Artifact composed view reads', () => {
             header: { kind: 'review.v1', v: 1, reviewId, title: 'Composed Review' },
             body: JSON.stringify({ v: 1, rounds: [{ ordinal: 1, state: 'completed', startedAt: 1, finishedAt: 2,
                 reviewerIds: ['step-1-reviewer-1', 'step-1-reviewer-2'], runs: [{ kind: 'workflow', runId },
-                    { kind: 'execution', runId: 'leaf-that-must-not-repeat', machineId: 'review-machine' }] }] }),
+                    { kind: 'execution', runId: 'leaf-that-must-not-repeat', machineId: 'review-machine' }],
+                reviewerDisplayNames: { 'step-1-reviewer-2': 'Review this change.' },
+                reviewerAgentIds: { 'step-1-reviewer-2': 'happier.agent.claude/claude' } }] }),
             ownerAccountId: 'owner', access: 'owner', storageMode: 'plain', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
         let http: Pick<Awaited<ReturnType<typeof createExternalActionAccountHttpBoundary>>, 'handle'> | undefined;
         const starts: unknown[] = [];
@@ -586,6 +589,9 @@ describe('Artifact composed view reads', () => {
                 setChrome={value => { chrome.current = value as typeof chrome.current; }} />);
             await waitForHomeGovernance(() => expect(confirmation!.findByTestId('review-new-round:reviewer:step-1-reviewer-3')).not.toBeNull());
             const text = JSON.stringify(confirmation.tree.toJSON());
+            // The Session reviewer has the name the Review page gives it: its Agent.
+            expect(confirmation.getTextContent()).toContain(resolveAgentCatalogTitle('claude'));
+            expect(confirmation.getTextContent()).not.toContain('session.collaboration.discussion.participants.session');
             expect(text).toContain('reviewWalkthrough.detail.startsFresh');
             expect(text).toContain('reviewWalkthrough.detail.continuesSession');
             expect(text).toContain('reviewWalkthrough.detail.askedAgain');

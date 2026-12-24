@@ -1,4 +1,5 @@
 import { areSameAgentRoutingIdentity } from '@happier-dev/agents/runtime/identity/routing';
+import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import type { ExecutionRunPublicState } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { collectReviewRoundOutcomes } from '@happier-dev/protocol/actions/executor/review/settlement';
 import { projectReviewRoundReviewerOutcomeV1, type ReviewArtifactV1, type ReviewRoundReviewerOutcomeV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
@@ -175,8 +176,15 @@ export function reviewRosterOf(rounds: readonly (NamedRound & Pick<ReviewRound, 
   return { reviewerIds, reviewerDisplayNames, reviewerAgentIds, reviewerEngineIds };
 }
 
-/** Session titles stay names; their separately recorded Agent owns the mark. Older Agent names still use the catalog. */
-function recordedReviewer(round: NamedRound, reviewerId: string): Readonly<{ base: string | null; agentId: AgentId | null }> {
+type RecordedReviewer = Readonly<{
+  base: string | null;
+  /** The recorded name of a reviewer its Agent names (a Session's title), for telling two such reviewers apart. */
+  title: string | null;
+  agentId: AgentId | null;
+}>;
+
+/** A reviewer with a recorded Agent is named by it, also when it is a Session with a title of its own. */
+function recordedReviewer(round: NamedRound, reviewerId: string): RecordedReviewer {
   const recorded = round.reviewerDisplayNames?.[reviewerId] ?? null;
   const recordedAgentId = round.reviewerAgentIds?.[reviewerId];
   const identity = recordedAgentId ?? recorded;
@@ -188,16 +196,18 @@ function recordedReviewer(round: NamedRound, reviewerId: string): Readonly<{ bas
     const base = runner && !areSameAgentRoutingIdentity(normalizeAgentCatalogId(engineId), runner)
       ? t('reviewWalkthrough.detail.reviewerEngineOnRunner', { engine, runner: resolveAgentCatalogTitle(runner) })
       : engine;
-    return { base, agentId };
+    return { base, title: null, agentId };
   }
-  const titled = recordedAgentId && recorded && recorded !== recordedAgentId;
-  return { base: titled ? recorded : agentId ? resolveAgentCatalogTitle(agentId) : recorded, agentId };
+  const base = agentId ? resolveAgentCatalogTitle(agentId) : recorded;
+  const titled = recordedAgentId && recorded !== recordedAgentId && recorded !== base;
+  return { base, title: titled ? recorded : null, agentId };
 }
 
 type RosterNamesakeGroup = Readonly<{
   positions: ReadonlyMap<string, number>;
   steps: readonly (number | undefined)[];
   byStep: boolean;
+  byTitle: boolean;
 }>;
 type RosterIndex = Readonly<{
   reviewerIds: NamedRound['reviewerIds'];
@@ -205,7 +215,7 @@ type RosterIndex = Readonly<{
   reviewerDisplayNames: NamedRound['reviewerDisplayNames'];
   reviewerAgentIds: NamedRound['reviewerAgentIds'];
   reviewerEngineIds: NamedRound['reviewerEngineIds'];
-  recordedById: ReadonlyMap<string, Readonly<{ base: string | null; agentId: AgentId | null }>>;
+  recordedById: ReadonlyMap<string, RecordedReviewer>;
   namesakeGroupsByBase: ReadonlyMap<string, RosterNamesakeGroup>;
 }>;
 const rosterIndexCache = new WeakMap<NamedRound, RosterIndex>();
@@ -222,7 +232,7 @@ function getRosterIndex(roster: NamedRound): RosterIndex {
   ) {
     return cached;
   }
-  const recordedById = new Map<string, Readonly<{ base: string | null; agentId: AgentId | null }>>();
+  const recordedById = new Map<string, RecordedReviewer>();
   const namesakesByBase = new Map<string, string[]>();
   for (let i = 0; i < roster.reviewerIds.length; i += 1) {
     const id = roster.reviewerIds[i]!;
@@ -243,10 +253,12 @@ function getRosterIndex(roster: NamedRound): RosterIndex {
     const positions = new Map<string, number>();
     const steps: Array<number | undefined> = new Array(ids.length);
     const distinctSteps = new Set<number>();
+    const distinctTitles = new Set<string | null>();
     let allStepsDefined = true;
     for (let i = 0; i < ids.length; i += 1) {
       const id = ids[i]!;
       if (!positions.has(id)) positions.set(id, i);
+      distinctTitles.add(recordedById.get(id)!.title);
       const step = readReviewReviewerSlotV1(id)?.stepIndex;
       steps[i] = step;
       if (step === undefined) allStepsDefined = false;
@@ -256,6 +268,7 @@ function getRosterIndex(roster: NamedRound): RosterIndex {
       positions,
       steps,
       byStep: allStepsDefined && distinctSteps.size === ids.length,
+      byTitle: distinctTitles.size === ids.length,
     });
   }
   const built: RosterIndex = {
@@ -273,8 +286,9 @@ function getRosterIndex(roster: NamedRound): RosterIndex {
 
 /**
  * A round's reviewer by name and Agent: the Agent's catalog title (or the name the round recorded), else "Reviewer N"
- * by its place in the round. Reviewers that read the same ("Claude" twice) are told apart by their step when the round
- * ran them in different steps ("Claude · step 2"), else by their order ("Claude 2"). The positional id
+ * by its place in the round. Reviewers that read the same ("Claude" twice) are told apart by their Sessions' titles
+ * ("Claude · Security pass"), else by their step when the round ran them in different steps ("Claude · step 2"), else by
+ * their order ("Claude 2"). The positional id
  * ("step-1-reviewer-1") is an internal key and is never shown.
  */
 export function reviewRoundReviewerIdentity(round: NamedRound, reviewerId: string,
@@ -283,7 +297,7 @@ export function reviewRoundReviewerIdentity(round: NamedRound, reviewerId: strin
   const own = round === roster
     ? (rosterIndex.recordedById.get(reviewerId) ?? recordedReviewer(round, reviewerId))
     : recordedReviewer(round, reviewerId);
-  const { base, agentId } = own.base
+  const { base, title, agentId } = own.base
     ? own
     : (rosterIndex.recordedById.get(reviewerId) ?? recordedReviewer(roster, reviewerId));
   if (!base) {
@@ -294,6 +308,7 @@ export function reviewRoundReviewerIdentity(round: NamedRound, reviewerId: strin
   const group = rosterIndex.namesakeGroupsByBase.get(base);
   const position = group?.positions.get(reviewerId);
   if (!group || position === undefined) return { name: base, named: true, agentId };
+  if (group.byTitle) return { name: joinHappierFacts(base, title), named: true, agentId };
   return group.byStep
     ? { agentId, named: true, name: t('reviewWalkthrough.detail.reviewerInStep', { name: base, step: group.steps[position]! + 1 }), nameInStep: base }
     : { agentId, named: true, name: t('reviewWalkthrough.detail.reviewerOrdinal', { name: base, count: position + 1 }) };

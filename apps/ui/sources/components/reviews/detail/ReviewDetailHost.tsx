@@ -599,9 +599,9 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   // Show all names each scored reviewer through the round section's name owner (`reviewRoundReviewerIdentity`): its
   // recorded name, else the name the score kept, else its place ("Reviewer 2").
   const qualityReviewers = React.useMemo(() => round ? roundQuality.reviewers.map(reviewer => {
-    const identity = reviewRoundReviewerIdentity(round, reviewer.reviewerId);
+    const identity = reviewRoundReviewerIdentity(round, reviewer.reviewerId, roster);
     return { ...reviewer, displayName: identity.named ? identity.name : reviewer.displayName ?? identity.name };
-  }) : roundQuality.reviewers, [round, roundQuality.reviewers]);
+  }) : roundQuality.reviewers, [roster, round, roundQuality.reviewers]);
   const capture = round?.comparisonCapture ?? null;
   const tabs = React.useMemo((): readonly ReviewDetailTab[] => [
     { id: 'findings' },
