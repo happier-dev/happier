@@ -52,6 +52,33 @@ your interactive shell will not be visible to a daemon started at login.
 
 The full matrix is on [Agent capabilities](/agents/capabilities).
 
+## Permissions
+
+Happier starts Oh My Pi in the approval mode that matches the permission you
+choose, for new, resumed and changed sessions:
+
+| Permission | Oh My Pi approval mode |
+| --- | --- |
+| **Ask**, **Read only**, **Plan** | `always-ask` |
+| **Auto** | `write` |
+| **YOLO** | `yolo` |
+
+In **Ask**, Oh My Pi asks before it edits files, runs commands or code, or starts
+a subagent. It reads files and web pages and searches the web without a question.
+Rules you saved in Oh My Pi for a tool or a command (`tools.approval`,
+`bash.patterns`) still count.
+
+In **Read only**, in **Plan**, and in a run with a tool list, those saved rules
+no longer let it edit files, run commands or code, start subagents or search the
+web without asking. Oh My Pi can't ask before it reads a web page, so page reads
+are off, unless the run's tool list includes them. A command you blocked with a
+pattern becomes a question there. A rule you saved to allow one of these tools
+still counts: `lsp`, `github`, `gitlab`, image and speech tools, memory and skill
+tools, and single MCP tools.
+
+In **Auto**, Oh My Pi also uses MCP tools without asking, except in a run with a
+tool list.
+
 ## Troubleshooting
 
 ### "oh-my-pi not found"

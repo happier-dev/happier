@@ -10,6 +10,7 @@ import { AGENT_DEFINITION } from '../definition.js';
 import { OH_MY_PI_SYSTEM_TOOL_ID } from '../systemTool.js';
 import { OH_MY_PI_ACP_COMMAND } from '../preflight/models.js';
 import { ohMyPiProviderLaunch, ohMyPiProviderModelControls } from '../providerBinding.js';
+import { prepareOhMyPiApprovalLaunch } from './approvals.js';
 import { createOhMyPiOutputDiagnosticProjector } from './providerFailures.js';
 import { prepareOpenedOhMyPiTranscriptSource } from '../surfaces/sessions/external/source.js';
 import { ohMyPiRetryNotifications, projectOhMyPiTaskChildren } from './sessionUpdates.js';
@@ -52,16 +53,23 @@ export const createOhMyPiAgentRuntime = ((_context: Parameters<AgentRuntimeFacto
         prepared.cleanup();
         throw new Error('Oh My Pi qualified Connected Account launch was invalidated before opening the runtime.');
       }
+      let approvals: ReturnType<typeof prepareOhMyPiApprovalLaunch>;
+      try {
+        approvals = prepareOhMyPiApprovalLaunch(request.configuration);
+      } catch (error) {
+        prepared.cleanup();
+        throw error;
+      }
       return {
         request: { launchEnvironment: prepared.request.launchEnvironment },
         options: {
           extensions: { notifications: ohMyPiRetryNotifications },
           prepareExternalTranscriptSource: ({ environment }) => prepareOpenedOhMyPiTranscriptSource(environment),
-          requiredFiles: providerLaunch.requiredFiles,
+          requiredFiles: [...providerLaunch.requiredFiles, ...approvals.requiredFiles],
           transport: {
             kind: 'stdio',
             executable: { kind: 'systemTool', id: OH_MY_PI_SYSTEM_TOOL_ID },
-            args: [...OH_MY_PI_ACP_COMMAND.args, ...providerLaunch.args],
+            args: [...OH_MY_PI_ACP_COMMAND.args, ...approvals.args, ...providerLaunch.args],
           },
           definition: {
             ...OH_MY_PI_ACP_RUNTIME_DEFINITION,
@@ -73,7 +81,13 @@ export const createOhMyPiAgentRuntime = ((_context: Parameters<AgentRuntimeFacto
           },
         },
         overrides: () => ({ runtimeCapabilities: { sessionCapabilities: { ...AGENT_DEFINITION.core.sessionCapabilities } } }),
-        dispose: prepared.cleanup,
+        dispose: () => {
+          try {
+            approvals.dispose();
+          } finally {
+            prepared.cleanup();
+          }
+        },
       };
     }),
   },
