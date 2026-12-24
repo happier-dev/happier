@@ -132,13 +132,20 @@ export type TriageReviewPublicationOpenChangeV1 = (open: boolean, published?: Tr
 /**
  * Whether the Publish step is open. The frame keeps it across panels; a standalone page keeps its own. A step the
  * person opened from the Overview's Review card ends back on the Overview, which then says what was published.
+ * `offered` is whether the service still draws the step: once it does not (the request was merged or closed meanwhile),
+ * the step ends, so the frame offers its own way out again.
  */
-export function useTriageReviewPublicationOpenV1(): readonly [open: boolean, onOpenChange: TriageReviewPublicationOpenChangeV1] {
+export function useTriageReviewPublicationOpenV1(offered: boolean): readonly [open: boolean, onOpenChange: TriageReviewPublicationOpenChangeV1] {
   const navigation = React.useContext(TriageDetailPanelNavigationContext);
   const shared = navigation?.publication;
-  const [open, setOpen] = React.useState(false);
-  if (shared === undefined) return [open, (next) => { setOpen(next); }];
-  return [shared.open, (next, published) => {
+  const [ownOpen, setOwnOpen] = React.useState(false);
+  const open = shared?.open ?? ownOpen;
+  const withdrawn = open && !offered;
+  const end = React.useRef<() => void>(() => undefined);
+  end.current = () => { if (shared === undefined) setOwnOpen(false); else shared.onOpenChange(false); };
+  React.useLayoutEffect(() => { if (withdrawn) end.current(); }, [withdrawn]);
+  if (shared === undefined) return [open && offered, (next) => { setOwnOpen(next); }];
+  return [open && offered, (next, published) => {
     const returns = !next && shared.fromOverview === true;
     shared.onOpenChange(next, returns && published !== undefined ? { published } : undefined);
     if (returns) navigation?.select('overview');

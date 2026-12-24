@@ -1726,8 +1726,9 @@ function WritesSection({
     () => buildGithubPullRequestTargetInputV1(input),
     [input],
   );
+  const publicationOffered = kindId === 'pull-request' && target !== null && githubOffersPullRequestReviewPublication(input);
   // Publishing a review is one task: while its step is open, the pull request's other changes step aside.
-  const [publishing, setPublishing] = useTriageReviewPublicationOpenV1();
+  const [publishing, setPublishing] = useTriageReviewPublicationOpenV1(publicationOffered);
   if (offered.length === 0 && kindId !== 'pull-request') return null;
 
   return (
@@ -1822,7 +1823,7 @@ function WritesSection({
               : null}
               </>
             )}
-            {githubOffersPullRequestReviewPublication(input)
+            {publicationOffered
               ? (
                 <>
                   <PullRequestReviewPublicationWrite

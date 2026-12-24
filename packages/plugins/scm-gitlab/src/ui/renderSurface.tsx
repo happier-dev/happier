@@ -1260,7 +1260,7 @@ function GitlabActionsPanel({ input }: Readonly<{ input: TriageDetailSurfaceInpu
 }
 
 function MergeRequestActionsPanel({ input }: Readonly<{ input: TriageDetailSurfaceInputV1 }>): React.ReactElement {
-  const [publishing, setPublishing] = useTriageReviewPublicationOpenV1();
+  const [publishing, setPublishing] = useTriageReviewPublicationOpenV1(true);
   const proposals = useReviewCommentProposalsForEntry({
     reviewId: input.admittedReview?.reviewId,
     linkedSessionIds: input.linkedSessions.map((session) => session.sessionId),

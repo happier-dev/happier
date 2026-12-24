@@ -495,7 +495,7 @@ export function BitbucketMutationControls({
   const { instance, localRef } = useTriageDetailRequest(input);
   const [mergeExecution, setMergeExecution] = React.useState<PluginActionExecution<unknown>>({ status: 'idle' });
   const [declineExecution, setDeclineExecution] = React.useState<PluginActionExecution<unknown>>({ status: 'idle' });
-  const [publishing, setPublishing] = useTriageReviewPublicationOpenV1();
+  const [publishing, setPublishing] = useTriageReviewPublicationOpenV1(overview.state.presentation === 'active');
   const [strategy, setStrategy] = React.useState<BitbucketMergeStrategyV1 | null>(null);
   const [closeSourceBranch, setCloseSourceBranch] = React.useState(false);
   const [message, setMessage] = React.useState('');

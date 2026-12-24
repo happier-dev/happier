@@ -263,11 +263,11 @@ function AzureActionsPanel({
   input,
   overview,
 }: Readonly<{ input: TriageDetailSurfaceInputV1; overview: AzureDetailOverviewV1 }>): React.ReactElement {
-  const [publishing, setPublishing] = useTriageReviewPublicationOpenV1();
   const publicationOffered = overview.state.presentation === 'active';
+  const [publishing, setPublishing] = useTriageReviewPublicationOpenV1(publicationOffered);
   return (
     <Stack gap="small">
-      {publishing && publicationOffered ? null : <AzureMutationControls input={input} overview={overview} />}
+      {publishing ? null : <AzureMutationControls input={input} overview={overview} />}
       {publicationOffered
         ? <AzureReviewPublicationControls input={input} open={publishing} onOpenChange={setPublishing} />
         : null}

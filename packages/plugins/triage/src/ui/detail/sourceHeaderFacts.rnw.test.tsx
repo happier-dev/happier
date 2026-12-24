@@ -88,12 +88,14 @@ function gitlabFixture() {
     repositoryInput: { baseUrl: GITLAB_TEST_ORIGIN, repository: route },
     status: 'Mergeable', checks: 'No checks', body: 'Author',
     reviewer: 'reviewer-one', checksPanel: 'No pipelines', checksReads: () => checksReads, reviewReads: () => reviewReads,
+    complete: null,
   };
 }
 
 function azureFixture() {
   const base = 'https://dev.azure.com/QACollection';
   let checksReads = 0;
+  let status = 'active';
   const normalized = normalizeAzureDevOpsBaseUrl(base);
   if (!normalized.ok) throw new Error('Invalid Azure fixture base');
   const repository = { id: 'f4b7c1a2-3d4e-4f50-9a6b-7c8d9e0f1a2b', name: 'gateway', webUrl: `${base}/Payments/_git/gateway`,
@@ -122,7 +124,7 @@ function azureFixture() {
     let body: unknown;
     if (path.endsWith('/connectiondata')) body = { authenticatedUser: viewer, deploymentType: 'hosted' };
     else if (path.endsWith('/pullrequests/22')) body = {
-      pullRequestId: 22, repository, title: 'Change 22', status: 'active', isDraft: false, createdBy: viewer,
+      pullRequestId: 22, repository, title: 'Change 22', status, isDraft: false, createdBy: viewer,
       creationDate: '2026-08-01T10:00:00Z', sourceRefName: 'refs/heads/feature', targetRefName: 'refs/heads/main',
       mergeStatus: 'succeeded', supportsIterations: true, lastMergeSourceCommit: { commitId: 'a'.repeat(40) },
       lastMergeTargetCommit: { commitId: 'b'.repeat(40) }, reviewers: [],
@@ -148,6 +150,7 @@ function azureFixture() {
       repository: repository.id, changes: 'sourceBranch' },
     status: 'Succeeded', checks: '1 failing', body: 'Build gate', reviewer: 'Not available from this source',
     checksPanel: 'Policy evaluations', checksReads: () => checksReads, reviewReads: null,
+    complete: () => { status = 'completed'; },
   };
 }
 
@@ -200,10 +203,12 @@ describe('mounted change-request header and Overview', () => {
       }
     }
     const openAutomationEvent = vi.fn();
+    let reread!: () => unknown;
     function Open() {
       const [tab, setTab] = React.useState('overview');
       const [session, setSession] = React.useState<string | null>(null);
       const detail = useTriagePostMutationRow(null, lanes, selection);
+      reread = detail.completePostMutation;
       if (detail.row === null) return <Text value="Opening change request" />;
       return <HappierPageBarFrameProvider><TriageDetailRegion row={detail.row} pushed={pushed} rows={[detail.row]} lanes={lanes}
         completePostMutation={detail.completePostMutation} exactRead={detail.exactRead} connectionLabel="Fixture"
@@ -326,6 +331,15 @@ describe('mounted change-request header and Overview', () => {
         await expect.poll(() => document.body.textContent).toContain('Review published');
         await expect(view.getByText('Approved.')).resolves.toBeDefined();
         await expect(view.getByRole('button', { name: `Publish to ${forge}…` })).resolves.toBeDefined();
+        if (provider.complete !== null) {
+          // The pull request is completed elsewhere while the step stands open: the other changes come back with their way out.
+          await act(async () => { await view.press(await view.getByRole('button', { name: `Publish to ${forge}…` })); });
+          await expect(view.findByRole('radio', { name: 'Approve' })).resolves.toBeDefined();
+          provider.complete();
+          await act(async () => { await reread(); });
+          await expect.poll(() => document.body.textContent).not.toContain(`Nothing is posted to ${forge} until you press Publish.`);
+          await expect(view.findByRole('button', { name: 'Done' })).resolves.toBeDefined();
+        }
         return;
       }
       if (automation !== null) {
