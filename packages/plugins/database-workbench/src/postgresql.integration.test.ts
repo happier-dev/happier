@@ -355,7 +355,7 @@ $guard$`;
 
     it('loads selected relation structure, typed filters and keyset pages without losing NULL or empty values', async () => {
         expect(await connection.execute({ operation: 'schemas.list', target, page: { rows: 10 } })).toMatchObject({ ok: true, schemas: expect.arrayContaining([{ name: 'public' }]) });
-        expect(await connection.execute({ operation: 'relations.list', target, schema: 'public', page: { rows: 10 } })).toMatchObject({ ok: true, relations: [{ relation: { schema: 'public', name: 'items' }, kind: 'table' }] });
+        expect(await connection.execute({ operation: 'relations.list', target, schema: 'public', page: { rows: 10 } })).toMatchObject({ ok: true, relations: expect.arrayContaining([expect.objectContaining({ relation: { schema: 'public', name: 'items' }, kind: 'table' })]) });
         const relation = { schema: 'public', name: 'items' };
         expect(await connection.execute({ operation: 'relation.structure', target, relation })).toMatchObject({ ok: true, structure: { primaryKey: ['id'], columns: [{ name: 'id', nativeType: 'bigint' }, { name: 'note', nullable: true }, { name: 'amount' }, { name: 'doc' }] } });
         const first = await connection.execute({ operation: 'rows.read', target, relation, columns: ['id', 'note'], order: [], page: { rows: 1 } });

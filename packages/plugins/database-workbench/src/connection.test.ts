@@ -199,7 +199,7 @@ describe('manual Saved Secret selection through the real PostgreSQL driver', () 
         await run(psql, [...admin, '-c', 'CREATE DATABASE dbw_reconnect']);
         const address = new URL(secretValue);
         address.pathname = '/dbw_reconnect';
-        const input = { connectionString: address.href, access: 'read' } as const;
+        const input = { databaseEngines: computerOwnerEngines, connectionString: address.href, access: 'read' } as const;
         await run(psql, [...admin, '-c', 'ALTER DATABASE dbw_reconnect ALLOW_CONNECTIONS false']);
         try {
             await expect(openDatabaseConnection(input)).rejects.toMatchObject({
