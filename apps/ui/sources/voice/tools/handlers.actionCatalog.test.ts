@@ -374,8 +374,8 @@ describe('Voice Action reference catalog', () => {
       expect(result).toMatchObject({ ok: true, result: {
         tabId: 'file:src/main.ts', mode: 'changes', blame: true,
       } });
-      expect(await invoke('action.spec.get', { id: 'scm.remote.push' })).toMatchObject({ ok: false });
-      expect(await invoke('action.options.resolve', { actionId: 'scm.remote.push', fieldPath: 'remote' }))
+      expect(await invoke('action.spec.get', { id: 'scm.remote.setUrl' })).toMatchObject({ ok: false });
+      expect(await invoke('action.options.resolve', { actionId: 'scm.remote.setUrl', fieldPath: 'name' }))
         .toMatchObject({ ok: false, errorCode: 'action_disabled' });
       expect(await invoke('action.options.resolve', { actionId: 'file.view.get', fieldPath: 'tabId' }))
         .toMatchObject({ ok: false, errorCode: 'invalid_parameters' });

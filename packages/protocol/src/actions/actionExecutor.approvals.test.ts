@@ -1,4 +1,5 @@
 import { ActionIdSchema } from './actionIds.js';
+import { createScmCapabilities, ScmWorkingSnapshotSchema } from '../scm/index.js';
 import { createActionExecuteFailureError } from './actionExecutionResult.js';
 import { createDeploymentEnvironmentHeaderV1 } from '../testing/deploymentHeaderFixturesV1.js';
 import { describe, expect, it, vi } from 'vitest';
@@ -1664,6 +1665,25 @@ describe('createActionExecutor (approvals)', () => {
     }
   });
 
+  it.each(['ui', 'agent'] as const)('leaves the target of a push from %s to Git, also when the repository cannot be read', async surface => {
+    const snapshot = ScmWorkingSnapshotSchema.parse({ projectKey: 'work', fetchedAt: 1, capabilities: createScmCapabilities(), hasConflicts: false, entries: [],
+      repo: { isRepo: true, rootPath: '/work', backendId: 'git', mode: '.git', remotes: [{ name: 'studio' }] },
+      branch: { head: 'main', upstream: 'studio/main', ahead: 1, behind: 0, detached: false },
+      totals: { includedFiles: 0, pendingFiles: 0, untrackedFiles: 0, includedAdded: 0, includedRemoved: 0, pendingAdded: 0, pendingRemoved: 0 } });
+    for (const answer of [{ success: false, error: 'offline' }, { success: true, snapshot }]) {
+      const asked: ApprovalRequest[] = [];
+      const executor = createExecutor({
+        approvalsCreate: async ({ request }) => { asked.push(request); return { artifactId: 'push' }; },
+        scmActionExecute: async () => answer,
+      });
+      expect(await executor.execute('scm.remote.push', { cwd: '/work' }, { surface, authority: 'account_automation', defaultSessionId: 's1',
+        serverId: 'server-1', actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, actions: { 'scm.remote.push': { approvalRequiredSurfaces: ['ui', 'agent'] } } }) }))
+        .toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+      expect(asked).toMatchObject([{ actionArgs: { cwd: '/work' } }]);
+      expect(asked[0]!.actionArgs).not.toHaveProperty('remote');
+    }
+  });
+
   it('approves a guest\u2019s commit after their turn with the name of the message that asked, and keeps no name in the Ask', async () => {
     const actionId = 'scm.commit.create';
     const input = { cwd: '/work', message: 'Guest change', scope: { kind: 'all-pending' as const } };
@@ -1682,7 +1702,7 @@ describe('createActionExecutor (approvals)', () => {
         return { ok: true };
       },
       hasRequesterGitIdentity: async of => { asked.push(of); return named; },
-      scmActionExecute: async ({ input: request }) => { commits.push(request); return { success: true, commitSha: 'a'.repeat(40) }; },
+      scmActionExecute: async ({ actionId: id, input: request }) => { if (id === actionId) commits.push(request); return { success: true, commitSha: 'a'.repeat(40) }; },
     });
     const ask = async () => expect(await executor.execute(actionId, input, sharedRequesterContext(actionId, input)))
       .toMatchObject({ ok: true, result: { kind: 'approval_request_created', artifactId: 'bob-commit' } });

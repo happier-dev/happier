@@ -22,7 +22,7 @@ function trimTrailingSeparators(path: string): string {
 }
 
 /** The checkout's own name: the last segment of its root. */
-function checkoutName(rootPath: string | null): string | null {
+export function checkoutName(rootPath: string | null): string | null {
   if (!rootPath) return null;
   const segments = trimTrailingSeparators(rootPath).split(/[\\/]/u).filter(Boolean);
   const name = segments.at(-1);

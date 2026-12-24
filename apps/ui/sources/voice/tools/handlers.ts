@@ -3,7 +3,7 @@ import { CurrentUiContextCommandInvokeInputSchema, CurrentUiContextReadInputSche
 import { SETTINGS_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/settingsDeclarationActionIdsV1';
 import { parseSessionAwarenessListResultV1 } from '@happier-dev/protocol/sessions/awareness/action';
 import { PluginContributionIdentityV1Schema } from '@happier-dev/protocol/plugins/contribution-identity';
-import { ACTION_ID_FAMILIES_V1, APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, COMPUTER_CAPTURE_ACTION_ID, COMPUTER_INPUT_ACTION_ID, COMPUTER_RECORDING_ACTION_IDS_V1, CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID, CURRENT_UI_CONTEXT_READ_ACTION_ID, CURRENT_UI_CONTEXT_REVEAL_ACTION_ID, SESSION_USER_ACTION_ANSWER_ACTION_ID_V1, isComputerVoiceShareActionId, isCurrentUiContextActionId, type ActionId, type ComputerVoiceShareActionId } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_ID_FAMILIES_V1, APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, COMPUTER_CAPTURE_ACTION_ID, COMPUTER_INPUT_ACTION_ID, COMPUTER_RECORDING_ACTION_IDS_V1, CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID, CURRENT_UI_CONTEXT_READ_ACTION_ID, CURRENT_UI_CONTEXT_REVEAL_ACTION_ID, SESSION_USER_ACTION_ANSWER_ACTION_ID_V1, isComputerVoiceShareActionId, isCurrentUiContextActionId, isScmActionIdV1, type ActionId, type ComputerVoiceShareActionId } from '@happier-dev/protocol/actions/actionIds';
 import { EXECUTION_RUN_ID_INPUT_OPTIONS_SOURCE_ID } from '@happier-dev/protocol/inputs/inputTypes';
 import type { ExecutionRunOptionDetailV1 } from '@happier-dev/protocol/inputs/executionRunOptionDetailsV1';
 import { MemorySearchResultV1Schema } from '@happier-dev/protocol/memory/memorySearch';
@@ -667,6 +667,11 @@ export function createVoiceToolHandlers(
     // A call acts on the device it runs on; it learns of no other device, so an id here is made up.
     const { executionPlacement, executionPlacements } = getActionSpec(actionId);
     if (executionPlacement === 'client' || executionPlacements?.includes('client')) actionInput = withoutClientActionInput(actionInput);
+    // Git runs in the repository of the Session. A folder named here is made up, and the question would show it.
+    if (isScmActionIdV1(actionId) && getActionSpec(actionId).bindings?.voiceActionById) {
+      const { cwd: _cwd, ...request } = asPlainObject(actionInput) ?? {};
+      actionInput = request;
+    }
     const defaultSessionId = currentAddress?.sessionId ?? (deps.resolveCurrentSessionAddress ? null : await deps.resolveSessionId(null));
     // Without a Session these are the Runs of all of them: the one list the Run forms choose from.
     const allRuns = actionId === 'execution.run.list' && !normalizeId(input?.sessionId);

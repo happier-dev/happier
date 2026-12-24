@@ -35,7 +35,7 @@ describe('Voice Action ID ingress', () => {
         expect(decode(null)).toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
     });
 
-    it.each(['scm.remote.push', 'daemon.filesystem.listRoots'] as const)('withholds %s from Voice search and execution', actionId => {
+    it.each(['scm.remote.setUrl', 'daemon.filesystem.listRoots'] as const)('withholds %s from Voice search and execution', actionId => {
         const discovered = searchActionDiscoveryDefinitionsForSurface({ surface: 'voice', query: actionId });
         expect(discovered.some(row => row.id === actionId)).toBe(false);
         expect(getActionSpecForCatalogSurface({ surface: 'voice', id: actionId })).toBe(null);

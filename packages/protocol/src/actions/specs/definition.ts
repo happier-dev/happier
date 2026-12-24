@@ -31,6 +31,7 @@ import type { UiSurfaceNetworkPolicyV1 } from '../../plugins/contributions/ui/ho
 import type { TeamCredentialApprovalSource, TeamCredentialSourceSelection } from './teamCredentialApproval.js';
 import type { TeamSetupBatchInputV1 } from '../../teams/setupBatchV1.js';
 import type { TeamMemberApprovalPresentation, TeamMemberSeatApproval } from './teamMemberApproval.js';
+import type { ScmApprovalRepository } from './scmApproval.js';
 import type { HomeLayoutApprovalEffect } from './homeHub.js';
 import type { PortableSettingDeclarationV1 } from '../settings/settingsDeclarations.js';
 
@@ -77,6 +78,8 @@ export type ApprovalPresentationContext = Readonly<{
   teamMemberPresentation?: TeamMemberApprovalPresentation;
   /** The seat's price, when this question approves its charge. */
   teamMemberSeat?: TeamMemberSeatApproval;
+  /** The repository a Git question is about, read when the question was asked. */
+  scmRepository?: ScmApprovalRepository;
   /** Recipient-safe source names captured before admission, never selected adapter facts. */
   teamCredentialSources?: readonly TeamCredentialApprovalSource[];
   /** The target Machine's readable form of a path (home-relative). */
@@ -371,6 +374,8 @@ export const ActionSpecSchema = lazyZodSchema(() => z.looseObject({
      * from the complete review input; other variants retain their ordinary reading.
      */
     technicalInputPaths: z.optional(z.readonly(z.array(ApprovalTechnicalInputPathSchema))),
+    /** The question names the repository as it is when it is asked. A spoken push or publish also gets its exact target from there. */
+    scmRepository: z.optional(z.enum(['named', 'pushes', 'publishes'])),
     /** A supplied null on these paths explicitly clears the field; omitted values do not. In-process review metadata only. */
     clearInputPaths: z.optional(z.readonly(z.array(z.string().check(z.minLength(1))))),
     /**

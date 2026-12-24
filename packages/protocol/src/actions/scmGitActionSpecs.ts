@@ -77,6 +77,10 @@ import {
   describeScmBranchOperationSkipApprovalSummary,
   describeScmBranchRebaseApprovalSummary,
   describeScmChangeDiscardApprovalSummary,
+  describeScmCommitBackoutApprovalSummary,
+  describeScmCommitCreateApprovalSummary,
+  describeScmCommitUndoLastApprovalSummary,
+  describeScmRemotePublishApprovalSummary,
   describeScmRemotePullApprovalSummary,
   describeScmRemotePushApprovalSummary,
   isScmRemoteForcePush,
@@ -155,6 +159,8 @@ function defineScmActionSpec<
   TOutput extends z.ZodMiniType,
 >(spec: Omit<ScmActionSpecDefinition<TId, TInput, TOutput>, 'outputSchema'> & { outputSchema: TOutput }): ScmActionSpecDefinition<TId, TInput, TOutput> {
   return { executionPlacement: 'machine', ...spec,
+    // `surfaces.voice` alone decides. A call finds these by search, so they add nothing to what it starts with.
+    ...(spec.surfaces.voice && !spec.bindings?.voiceClientToolName ? { bindings: { ...spec.bindings, voiceActionById: 'mounted_client' as const } } : {}),
     // The native owner may refuse before Git runs: operation-specific result fields
     // (publication evidence, per-file results) do not exist at that boundary.
     outputSchema: spec.localRepository || spec.hostingCredentials
@@ -241,7 +247,7 @@ const SCM_GIT_ACTION_SPECS_PREFIX: readonly [
     sideEffectClass: 'write', changesAccount: false, localRepository: 'write', memberFolderWrite: true,
     placements: [],
     bindings: { rpcMethod: 'scm.suggestion.apply' },
-    surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: true },
+    surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: true },
     inputSchema: scm.ScmSuggestionApplyRequestSchema,
     outputSchema: scm.ScmSuggestionApplyResponseSchema,
   }),
@@ -266,6 +272,7 @@ const SCM_GIT_ACTION_SPECS_PREFIX: readonly [
   }),
   defineScmActionSpec({
     id: 'scm.status.snapshot', returnsContent: 'none', approval: {result: 'required'},
+    examples: { voice: { argsExample: '{"detail":"summary"}' } },
     sessionTarget: { field: 'sessionId', cardinality: 'one' },
     executionPlacementForInput: sessionScmExecutionPlacement,
     title: 'Status snapshot',
@@ -273,7 +280,7 @@ const SCM_GIT_ACTION_SPECS_PREFIX: readonly [
     safety: 'safe',
     placements: [],
     bindings: { rpcMethod: 'scm.status.snapshot' },
-    surfaces: { ui: false, voice: false, agent: true, mcp: true, cli: true, rpc: true },
+    surfaces: { ui: false, voice: true, agent: true, mcp: true, cli: true, rpc: true },
     sideEffectClass: 'read', localRepository: 'read',
     inputSchema: SessionScmStatusInputSchema,
     outputSchema: scm.ScmStatusSnapshotResponseSchema,
@@ -391,7 +398,7 @@ const SCM_GIT_ACTION_SPECS_PREFIX: readonly [
   }),
   defineScmActionSpec({
     id: 'scm.change.include', approval: {result: 'required'},
-    examples: { voice: { argsExample: '{"cwd":"/repo","paths":["src/app.ts"]}' } },
+    examples: { voice: { argsExample: '{"paths":["src/app.ts"]}' } },
     workspaceWrite: true,
     title: 'Change include',
     description: 'Change include in the explicitly selected source-control repository.',
@@ -415,7 +422,7 @@ const SCM_GIT_ACTION_SPECS_PREFIX: readonly [
   }),
   defineScmActionSpec({
     id: 'scm.change.exclude', approval: {result: 'required'},
-    examples: { voice: { argsExample: '{"cwd":"/repo","paths":["src/app.ts"]}' } },
+    examples: { voice: { argsExample: '{"paths":["src/app.ts"]}' } },
     workspaceWrite: true,
     title: 'Change exclude',
     description: 'Change exclude in the explicitly selected source-control repository.',
@@ -443,7 +450,7 @@ const SCM_GIT_ACTION_SPECS_PREFIX: readonly [
       const parsed = scm.ScmChangeDiscardRequestSchema.safeParse(input);
       return !parsed.success || parsed.data.entries.some(entry => entry.kind !== 'comparison');
     } },
-    examples: { voice: { argsExample: '{"cwd":"/repo","entries":[{"path":"src/app.ts","kind":"modified"}]}' } },
+    examples: { voice: { argsExample: '{"entries":[{"path":"src/app.ts","kind":"modified"}]}' } },
     workspaceWrite: true,
     titleKey: "common.discardChanges",
     title: 'Discard changes',
@@ -467,7 +474,8 @@ const SCM_GIT_ACTION_SPECS_PREFIX: readonly [
   }),
   defineScmActionSpec({
     id: 'scm.commit.create', approval: {result: 'required'},
-    examples: { voice: { argsExample: '{"cwd":"/repo","message":"fix: selected changes"}' } },
+    approvalPresentation: { summary: describeScmCommitCreateApprovalSummary, scmRepository: 'named', technicalInputPaths: ['scope'] },
+    examples: { voice: { argsExample: '{"message":"Fix the login button","scope":{"kind":"all-pending"}}' } },
     workspaceWrite: true,
     title: 'Commit create',
     description: 'Commit create in the explicitly selected source-control repository.',
@@ -514,8 +522,9 @@ const SCM_GIT_ACTION_SPECS_PREFIX: readonly [
   }),
   defineScmActionSpec({
     id: 'scm.commit.undoLast', approval: {result: 'required'},
+    approvalPresentation: { summary: describeScmCommitUndoLastApprovalSummary, scmRepository: 'named', technicalInputPaths: ['expectedHeadOid'] },
     approvalPolicy: { uiConfirmation: 'direct' },
-    examples: { voice: { argsExample: '{"cwd":"/repo","expectedHeadOid":"1111111111111111111111111111111111111111"}' } },
+    examples: { voice: { argsExample: '{"expectedHeadOid":"1111111111111111111111111111111111111111"}' } },
     workspaceWrite: true,
     title: 'Undo last commit',
     description: 'Undo the observed unpushed HEAD commit and keep all changes staged.',
@@ -537,7 +546,8 @@ const SCM_GIT_ACTION_SPECS_PREFIX: readonly [
   }),
   defineScmActionSpec({
     id: 'scm.commit.backout', approval: {result: 'required'},
-    examples: { voice: { argsExample: '{"cwd":"/repo","commit":"1111111111111111111111111111111111111111"}' } },
+    approvalPresentation: { summary: describeScmCommitBackoutApprovalSummary, scmRepository: 'named', technicalInputPaths: ['commit'] },
+    examples: { voice: { argsExample: '{"commit":"1111111111111111111111111111111111111111"}' } },
     workspaceWrite: true,
     title: 'Commit backout',
     description: 'Commit backout in the explicitly selected source-control repository.',
@@ -565,7 +575,7 @@ const SCM_GIT_ACTION_SPECS_PREFIX: readonly [
     safety: 'safe',
     placements: [],
     bindings: { rpcMethod: RPC_METHODS.SCM_HISTORY_ENTRIES },
-    surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: true },
+    surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: true },
     sideEffectClass: 'read', localRepository: 'read',
     // The catalog needs classic Zod composition; parsing stays at the one Mini owner.
     inputSchema: z.lazy(() => ScmHistoryEntriesInputV1Schema),
@@ -579,12 +589,13 @@ const SCM_GIT_ACTION_SPECS_PREFIX: readonly [
   }),
   defineScmActionSpec({
     id: 'scm.log.list', returnsContent: 'none', approval: {result: 'required'},
+    examples: { voice: { argsExample: '{"limit":5}' } },
     title: 'Log list',
     description: 'Log list in the explicitly selected source-control repository.',
     safety: 'safe',
     placements: [],
     bindings: { rpcMethod: 'scm.log.list' },
-    surfaces: { ui: false, voice: false, agent: true, mcp: true, cli: true, rpc: true },
+    surfaces: { ui: false, voice: true, agent: true, mcp: true, cli: true, rpc: true },
     sideEffectClass: 'read', localRepository: 'read',
     inputSchema: scm.ScmLogListRequestSchema,
     outputSchema: scm.ScmLogListResponseSchema,
@@ -602,12 +613,13 @@ const SCM_GIT_ACTION_SPECS_PREFIX: readonly [
   }),
   defineScmActionSpec({
     id: 'scm.branch.list', approval: {result: 'required'},
+    examples: { voice: { argsExample: '{}' } },
     title: 'Branch list',
     description: 'Branch list in the explicitly selected source-control repository.',
     safety: 'safe',
     placements: [],
     bindings: { rpcMethod: 'scm.branch.list' },
-    surfaces: { ui: false, voice: false, agent: true, mcp: true, cli: true, rpc: true },
+    surfaces: { ui: false, voice: true, agent: true, mcp: true, cli: true, rpc: true },
     sideEffectClass: 'read', localRepository: 'read',
     inputSchema: branches.ScmBranchListRequestSchema,
     outputSchema: branches.ScmBranchListResponseSchema,
@@ -622,7 +634,7 @@ const SCM_GIT_ACTION_SPECS_PREFIX: readonly [
   }),
   defineScmActionSpec({
     id: 'scm.branch.create', approval: {result: 'required'},
-    examples: { voice: { argsExample: '{"cwd":"/repo","name":"feature/example"}' } },
+    examples: { voice: { argsExample: '{"name":"feature/example"}' } },
     workspaceWrite: true,
     title: 'Branch create',
     description: 'Branch create in the explicitly selected source-control repository.',
@@ -647,7 +659,7 @@ const SCM_GIT_ACTION_SPECS_PREFIX: readonly [
   }),
   defineScmActionSpec({
     id: 'scm.branch.checkout', approval: {result: 'required'},
-    examples: { voice: { argsExample: '{"cwd":"/repo","name":"feature/example","strategy":"bring_changes"}' } },
+    examples: { voice: { argsExample: '{"name":"feature/example","strategy":"bring_changes"}' } },
     workspaceWrite: true,
     title: 'Branch checkout',
     description: 'Branch checkout in the explicitly selected source-control repository.',
@@ -672,7 +684,7 @@ const SCM_GIT_ACTION_SPECS_PREFIX: readonly [
   }),
   defineScmActionSpec({
     id: 'scm.branch.merge', approval: {result: 'required'},
-    examples: { voice: { argsExample: '{"cwd":"/repo","sourceRef":"feature/example"}' } },
+    examples: { voice: { argsExample: '{"sourceRef":"feature/example"}' } },
     workspaceWrite: true,
     title: 'Merge branch',
     description: 'Branch merge in the explicitly selected source-control repository.',
@@ -695,7 +707,7 @@ const SCM_GIT_ACTION_SPECS_PREFIX: readonly [
   }),
   defineScmActionSpec({
     id: 'scm.branch.rebase', approval: {result: 'required'},
-    examples: { voice: { argsExample: '{"cwd":"/repo","sourceRef":"feature/example"}' } },
+    examples: { voice: { argsExample: '{"sourceRef":"feature/example"}' } },
     workspaceWrite: true,
     title: 'Rebase branch',
     description: 'Branch rebase in the explicitly selected source-control repository.',
@@ -719,7 +731,7 @@ const SCM_GIT_ACTION_SPECS_PREFIX: readonly [
   defineScmActionSpec({
     id: 'scm.branch.operation.continue', approval: {result: 'required'},
     approvalPolicy: { uiConfirmation: 'direct' },
-    examples: { voice: { argsExample: '{"cwd":"/repo","operation":"rebase"}' } },
+    examples: { voice: { argsExample: '{"operation":"rebase"}' } },
     workspaceWrite: true,
     title: 'Branch operation continue',
     description: 'Branch operation continue in the explicitly selected source-control repository.',
@@ -741,7 +753,7 @@ const SCM_GIT_ACTION_SPECS_PREFIX: readonly [
   }),
   defineScmActionSpec({
     id: 'scm.branch.operation.skip', approval: {result: 'required'},
-    examples: { voice: { argsExample: '{"cwd":"/repo","operation":"rebase"}' } },
+    examples: { voice: { argsExample: '{"operation":"rebase"}' } },
     workspaceWrite: true,
     title: 'Skip this step',
     description: 'Branch operation skip in the explicitly selected source-control repository.',
@@ -765,7 +777,7 @@ const SCM_GIT_ACTION_SPECS_PREFIX: readonly [
   defineScmActionSpec({
     id: 'scm.branch.operation.abort', approval: {result: 'required'},
     approvalPresentation: { summary: describeScmBranchOperationAbortApprovalSummary },
-    examples: { voice: { argsExample: '{"cwd":"/repo","operation":"rebase"}' } },
+    examples: { voice: { argsExample: '{"operation":"rebase"}' } },
     workspaceWrite: true,
     title: 'Abort in-progress operation',
     description: 'Branch operation abort in the explicitly selected source-control repository.',
@@ -787,7 +799,7 @@ const SCM_GIT_ACTION_SPECS_PREFIX: readonly [
   }),
   defineScmActionSpec({
     id: 'scm.conflict.acceptSide', approval: {result: 'required'},
-    examples: { voice: { argsExample: '{"cwd":"/repo","path":"src/app.ts","side":"ours"}' } },
+    examples: { voice: { argsExample: '{"path":"src/app.ts","side":"ours"}' } },
     workspaceWrite: true,
     title: 'Conflict accept Side',
     description: 'Conflict accept Side in the explicitly selected source-control repository.',
@@ -810,7 +822,7 @@ const SCM_GIT_ACTION_SPECS_PREFIX: readonly [
   }),
   defineScmActionSpec({
     id: 'scm.conflict.markResolved', approval: {result: 'required'},
-    examples: { voice: { argsExample: '{"cwd":"/repo","paths":["src/app.ts"]}' } },
+    examples: { voice: { argsExample: '{"paths":["src/app.ts"]}' } },
     workspaceWrite: true,
     title: 'Conflict mark Resolved',
     description: 'Conflict mark Resolved in the explicitly selected source-control repository.',
@@ -975,7 +987,7 @@ const SCM_GIT_ACTION_SPECS_PREFIX: readonly [
   }),
   defineScmActionSpec({
     id: 'scm.remote.fetch', approval: {result: 'required'},
-    examples: { voice: { argsExample: '{"cwd":"/repo","remote":"origin"}' } },
+    examples: { voice: { argsExample: '{"remote":"origin"}' } },
     workspaceWrite: true,
     title: 'Remote fetch',
     description: 'Remote fetch in the explicitly selected source-control repository.',
@@ -1001,7 +1013,7 @@ const SCM_GIT_ACTION_SPECS_PREFIX: readonly [
     id: 'scm.remote.pull', approval: {result: 'required'},
     sessionTarget: { field: 'sessionId', cardinality: 'one' },
     executionPlacementForInput: sessionScmExecutionPlacement,
-    examples: { voice: { argsExample: '{"cwd":"/repo","remote":"origin"}' } },
+    examples: { voice: { argsExample: '{}' } },
     workspaceWrite: true,
     title: 'Pull changes',
     description: 'Remote pull in the explicitly selected source-control repository.',
@@ -1049,13 +1061,13 @@ const SCM_GIT_ACTION_SPECS_REMOTE_AND_REVIEW: readonly [
 ] = lazyActionSpecArray(() => [
   defineScmActionSpec({
     id: 'scm.remote.push', approval: {result: 'required'},
-    examples: { voice: { argsExample: '{"cwd":"/repo","remote":"origin"}' } },
+    examples: { voice: { argsExample: '{}' } },
     workspaceWrite: true,
     title: 'Push commits',
     description: 'Remote push in the explicitly selected source-control repository.',
     safety: 'danger',
     approvalPolicy: { uiConfirmation: 'direct', uiConfirmationForInput: isScmRemoteForcePush },
-    approvalPresentation: { summary: describeScmRemotePushApprovalSummary },
+    approvalPresentation: { summary: describeScmRemotePushApprovalSummary, scmRepository: 'pushes', technicalInputPaths: ['pushMode', 'expectedRemoteOid'] },
     placements: [],
     bindings: { rpcMethod: 'scm.remote.push' },
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: true },
@@ -1076,6 +1088,8 @@ const SCM_GIT_ACTION_SPECS_REMOTE_AND_REVIEW: readonly [
   }),
   defineScmActionSpec({
     id: 'scm.remote.publish', approval: {result: 'required'},
+    approvalPresentation: { summary: describeScmRemotePublishApprovalSummary, scmRepository: 'publishes' },
+    examples: { voice: { argsExample: '{}' } },
     approvalPolicy: { uiConfirmation: 'direct' },
     workspaceWrite: true,
     title: 'Remote publish',
@@ -1083,7 +1097,7 @@ const SCM_GIT_ACTION_SPECS_REMOTE_AND_REVIEW: readonly [
     safety: 'danger',
     placements: [],
     bindings: { rpcMethod: 'scm.remote.publish' },
-    surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: true },
+    surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: true },
     sideEffectClass: 'external', changesAccount: false, hostingCredentials: true, localRepository: 'write',
     inputSchema: branches.ScmRemotePublishRequestSchema,
     outputSchema: branches.ScmRemotePublishResponseSchema,
@@ -1098,12 +1112,13 @@ const SCM_GIT_ACTION_SPECS_REMOTE_AND_REVIEW: readonly [
   }),
   defineScmActionSpec({
     id: 'scm.stash.list', approval: {result: 'required'},
+    examples: { voice: { argsExample: '{}' } },
     title: 'Stash list',
     description: 'Stash list in the explicitly selected source-control repository.',
     safety: 'safe',
     placements: [],
     bindings: { rpcMethod: 'scm.stash.list' },
-    surfaces: { ui: false, voice: false, agent: true, mcp: true, cli: true, rpc: true },
+    surfaces: { ui: false, voice: true, agent: true, mcp: true, cli: true, rpc: true },
     sideEffectClass: 'read', localRepository: 'read',
     inputSchema: stash.ScmStashListRequestSchema,
     outputSchema: stash.ScmStashListResponseSchema,
@@ -1139,6 +1154,7 @@ const SCM_GIT_ACTION_SPECS_REMOTE_AND_REVIEW: readonly [
   }),
   defineScmActionSpec({
     id: 'scm.stash.create', approval: {result: 'required'},
+    examples: { voice: { argsExample: '{"message":"Half-done login"}' } },
     workspaceWrite: true,
     title: 'Stash create',
     description: 'Stash create in the explicitly selected source-control repository.',
@@ -1146,7 +1162,7 @@ const SCM_GIT_ACTION_SPECS_REMOTE_AND_REVIEW: readonly [
     approvalPolicy: { uiConfirmation: 'direct' },
     placements: [],
     bindings: { rpcMethod: 'scm.stash.create' },
-    surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: true },
+    surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: true },
     sideEffectClass: 'write', changesAccount: false, localRepository: 'write', memberFolderWrite: true,
     inputSchema: stash.ScmStashCreateRequestSchema,
     outputSchema: stash.ScmStashCreateResponseSchema,
@@ -1161,6 +1177,7 @@ const SCM_GIT_ACTION_SPECS_REMOTE_AND_REVIEW: readonly [
   }),
   defineScmActionSpec({
     id: 'scm.stash.apply', approval: {result: 'required'},
+    examples: { voice: { argsExample: '{"stashRef":"stash@{0}"}' } },
     workspaceWrite: true,
     title: 'Stash apply',
     description: 'Stash apply in the explicitly selected source-control repository.',
@@ -1168,7 +1185,7 @@ const SCM_GIT_ACTION_SPECS_REMOTE_AND_REVIEW: readonly [
     approvalPolicy: { uiConfirmation: 'direct' },
     placements: [],
     bindings: { rpcMethod: 'scm.stash.apply' },
-    surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: true },
+    surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: true },
     sideEffectClass: 'write', changesAccount: false, localRepository: 'write', memberFolderWrite: true,
     inputSchema: stash.ScmStashApplyRequestSchema,
     outputSchema: stash.ScmStashApplyResponseSchema,
@@ -1183,6 +1200,7 @@ const SCM_GIT_ACTION_SPECS_REMOTE_AND_REVIEW: readonly [
   }),
   defineScmActionSpec({
     id: 'scm.stash.pop', approval: {result: 'required'},
+    examples: { voice: { argsExample: '{"stashRef":"stash@{0}"}' } },
     approvalPolicy: { uiConfirmation: 'direct' },
     workspaceWrite: true,
     title: 'Stash pop',
@@ -1190,7 +1208,7 @@ const SCM_GIT_ACTION_SPECS_REMOTE_AND_REVIEW: readonly [
     safety: 'danger',
     placements: [],
     bindings: { rpcMethod: 'scm.stash.pop' },
-    surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: true },
+    surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: true },
     sideEffectClass: 'write', changesAccount: false, localRepository: 'write', memberFolderWrite: true,
     inputSchema: stash.ScmStashPopRequestSchema,
     outputSchema: stash.ScmStashPopResponseSchema,
@@ -1205,6 +1223,7 @@ const SCM_GIT_ACTION_SPECS_REMOTE_AND_REVIEW: readonly [
   }),
   defineScmActionSpec({
     id: 'scm.stash.drop', irreversible: true, approval: {result: 'required'},
+    examples: { voice: { argsExample: '{"stashRef":"stash@{0}"}' } },
     approvalPresentation: { summary: describeScmStashDropApprovalSummary },
     workspaceWrite: true,
     title: 'Delete stash',
@@ -1212,7 +1231,7 @@ const SCM_GIT_ACTION_SPECS_REMOTE_AND_REVIEW: readonly [
     safety: 'danger',
     placements: [],
     bindings: { rpcMethod: 'scm.stash.drop' },
-    surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: true },
+    surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: true },
     sideEffectClass: 'danger', changesAccount: false, localRepository: 'write', memberFolderWrite: true,
     inputSchema: stash.ScmStashDropRequestSchema,
     outputSchema: stash.ScmStashDropResponseSchema,
@@ -1227,6 +1246,7 @@ const SCM_GIT_ACTION_SPECS_REMOTE_AND_REVIEW: readonly [
   }),
   defineScmActionSpec({
     id: 'scm.pullRequest.list', approval: {result: 'required'},
+    examples: { voice: { argsExample: '{"state":"open"}' } },
     title: 'List pull requests',
     description: 'List pull requests for the current source-control repository.',
     safety: 'safe',
@@ -1237,7 +1257,7 @@ const SCM_GIT_ACTION_SPECS_REMOTE_AND_REVIEW: readonly [
     },
     surfaces: {
       ui: true,
-      voice: false,
+      voice: true,
       agent: true,
       mcp: true,
       cli: true,
@@ -1273,7 +1293,7 @@ const SCM_GIT_ACTION_SPECS_REMOTE_AND_REVIEW: readonly [
     id: 'scm.pullRequest.get', approval: {result: 'required'},
     sessionTarget: { field: 'sessionId', cardinality: 'one' },
     executionPlacementForInput: sessionScmExecutionPlacement,
-    examples: { voice: { argsExample: '{"cwd":"/repo","prReference":{"number":42}}' } },
+    examples: { voice: { argsExample: '{"prReference":{"number":42}}' } },
     title: 'Get pull request',
     description: 'Read one pull request by number, URL, or head branch.',
     safety: 'safe',
@@ -1307,7 +1327,7 @@ const SCM_GIT_ACTION_SPECS_REMOTE_AND_REVIEW: readonly [
   defineScmActionSpec({
     id: 'scm.pullRequest.openOrReuse', approval: {result: 'optional',flow: 'deferred'},
     approvalPolicy: { uiConfirmation: 'direct' },
-    examples: { voice: { argsExample: '{"cwd":"/repo","base":"main","head":"feature/example","title":"Example change"}' } },
+    examples: { voice: { argsExample: '{"base":"main","head":"feature/example","title":"Example change"}' } },
     title: 'Open or reuse pull request',
     description: 'Create a pull request or return an existing one for the current branch.',
     safety: 'danger',
@@ -1343,7 +1363,6 @@ const SCM_GIT_ACTION_SPECS_REMOTE_AND_REVIEW: readonly [
   }),
   defineScmActionSpec({
     id: 'scm.pullRequest.openCompose', approval: {result: 'required'},
-    examples: { voice: { argsExample: '{"cwd":"/repo","base":"main","head":"feature/example"}' } },
     title: 'Open pull-request compose URL',
     description: 'Build a provider-approved compose URL for the current branch.',
     safety: 'safe',
@@ -1354,7 +1373,7 @@ const SCM_GIT_ACTION_SPECS_REMOTE_AND_REVIEW: readonly [
     },
     surfaces: {
       ui: true,
-      voice: true,
+      voice: false,
       agent: true,
       mcp: true,
       cli: true,
@@ -1376,6 +1395,7 @@ const SCM_GIT_ACTION_SPECS_REMOTE_AND_REVIEW: readonly [
   }),
   defineScmActionSpec({
     id: 'scm.pullRequest.checkout', approval: {result: 'optional',flow: 'deferred'},
+    examples: { voice: { argsExample: '{"prReference":{"number":42}}' } },
     workspaceWrite: true,
     titleKey: "files.branchMenu.pullRequests.checkoutLocalTitle",
     title: 'Check out pull request',
@@ -1388,7 +1408,7 @@ const SCM_GIT_ACTION_SPECS_REMOTE_AND_REVIEW: readonly [
     },
     surfaces: {
       ui: true,
-      voice: false,
+      voice: true,
       agent: true,
       mcp: true,
       cli: true,

@@ -1,4 +1,4 @@
-import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
+import { ActionIdSchema, isScmActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import { approvalArtifactBodyMatchesHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { isHistoricalPublishApprovalRequestV2 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 
@@ -82,7 +82,9 @@ export async function readSpokenApprovalQuestion({ artifactId, account, input, p
     const subjectName = subject ? await nameOf({ reference: subject }) : null;
     if (subject && subjectName === null) withheld = true;
     // A title may be written from any name in the request. Without both shares it is the Action and what it acts on.
-    const title = sayable(resolveApprovalRequestTitle({ ...(sharesNames ? titleInput : { storedTitle: null, actionId }), serverId, subject: subjectName }).title)
+    // A Git request is asked in its own sentence, which says where it goes and what is lost. The Action's name says neither.
+    const sentence = sharesNames && isScmActionIdV1(actionId) ? sayable(request.summary) : null;
+    const title = sentence ?? sayable(resolveApprovalRequestTitle({ ...(sharesNames ? titleInput : { storedTitle: null, actionId }), serverId, subject: subjectName }).title)
         ?? t('approvals.untitled');
 
     const facts: string[] = [];

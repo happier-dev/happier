@@ -71,6 +71,7 @@ import { DEPLOYMENT_DATA_PROJECT_TEARDOWN_PREVIEW_CHILD_ROLE_V1 } from '../specs
 import { readReviewedDeploymentDomainRemovalsV1 } from './hostReviewedChildrenV1.js';
 import { DeploymentRemovalApprovalReviewV1Schema } from '../../deployments/deploymentReviewV1.js';
 import { prepareTeamMemberApprovalPresentation, prepareTeamMemberSeatApproval } from '../specs/teamMemberApproval.js';
+import { prepareScmApproval } from '../specs/scmApproval.js';
 import { LOCAL_HISTORY_ACTION } from '../specs/localHistoryActionIdsV1.js';
 import { prepareLocalHistoryApproval } from './machine/localHistoryApproval.js';
 import { CREW_GET_ACTION_ID_V1, CREW_UPDATE_ACTION_ID_V1 } from '../../sessions/crews/crewActionIdsV1.js';
@@ -434,6 +435,10 @@ export async function prepareApprovalRequest(params: Readonly<{
   executeCanonicalAction?: ExecutePreparationAction;
 }>): Promise<Readonly<{ actionArgs: unknown; preview: unknown }> | ActionExecuteFailure | null> {
   const spec = getActionSpec(params.actionId);
+  const scm = await prepareScmApproval({ deps: params.deps, spec, input: params.input, context: params.context });
+  if (scm && 'ok' in scm) return scm;
+  if (scm && scm.input !== params.input) params = { ...params, input: scm.input, actionArgs: scm.input };
+  const scmRepository = scm?.repository;
   if (params.actionId === PLUGIN_SESSION_HOOK_INSTALL_ACTION_ID_V1) {
     const proposal = PluginSessionHookInstallProposalInputV1Schema.safeParse(params.input);
     if (proposal.success) {
@@ -737,9 +742,11 @@ export async function prepareApprovalRequest(params: Readonly<{
     ...hostReviewed,
     actionArgs: observedInput,
     summary: crewUpdateSummary ?? buildApprovalPreviewSummary(spec, summaryInput, { ...(widgetPresentation ? { widgetPresentation } : {}),
-      ...(teamMemberPresentation ? { teamMemberPresentation } : {}), ...(teamMemberSeat ? { teamMemberSeat } : {}), teamCredentialSources }),
+      ...(teamMemberPresentation ? { teamMemberPresentation } : {}), ...(teamMemberSeat ? { teamMemberSeat } : {}),
+      ...(scmRepository ? { scmRepository } : {}), teamCredentialSources }),
     ...(teamMemberPresentation ? { teamMemberPresentation } : {}),
     ...(teamMemberSeat ? { teamMemberSeat } : {}),
+    ...(scmRepository ? { scmRepository } : {}),
     ...(teamCredentialSources.length ? { teamCredentialSources } : {}),
     ...(widgetPresentation ? { widgetPresentation } : {}),
     ...(widgetLibraryName ? { widgetLibraryName } : {}),

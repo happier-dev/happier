@@ -210,7 +210,9 @@ function buildSnapshot(cwd: string) {
     return {
         projectKey: `local:${repoRoot}`,
         fetchedAt: Date.now(),
-        repo: { isRepo: true, rootPath: repoRoot, backendId: 'git', mode: '.git' as const },
+        repo: { isRepo: true, rootPath: repoRoot, backendId: 'git', mode: '.git' as const,
+            remotes: (tryGit(cwd, ['remote']) ?? '').split('\n').filter(Boolean)
+                .map(name => ({ name, fetchUrl: tryGit(cwd, ['remote', 'get-url', name]) ?? undefined })) },
         capabilities: createGitScmCapabilities(),
         branch: {
             head: headName || null,

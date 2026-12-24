@@ -1,0 +1,65 @@
+import { readRecord } from '../../inputs/inputRecords.js';
+import { parseScmUpstreamRef, SCM_OPERATION_ERROR_CODES, ScmStatusSnapshotResponseSchema } from '../../scm/index.js';
+import type { ActionExecuteFailure, ActionExecutorContext, ActionExecutorDeps } from '../executor/types.js';
+import type { ActionSpec } from './definition.js';
+import { checkoutName } from './filesystemApprovalPresentation.js';
+
+/** The repository a Git question is about, as it was when the question was asked. */
+export type ScmApprovalRepository = Readonly<{ name: string; branch: string | null }>;
+
+/** The card reads these facts back from the stored request. */
+export function readScmApprovalRepository(preview: unknown): ScmApprovalRepository | null {
+  const { name, branch } = readRecord(readRecord(preview).scmRepository);
+  return typeof name === 'string' ? { name, branch: typeof branch === 'string' ? branch : null } : null;
+}
+
+/**
+ * Reads the repository before somebody is asked about it. A spoken question must be exact: Voice cannot know which
+ * remote a push goes to, so the target is read here and becomes part of the request, or nothing is asked.
+ */
+export async function prepareScmApproval({ deps, spec, input, context }: Readonly<{
+  deps: Pick<ActionExecutorDeps, 'scmActionExecute'>; spec: ActionSpec; input: unknown; context: ActionExecutorContext;
+}>): Promise<Readonly<{ input: unknown; repository: ScmApprovalRepository }> | ActionExecuteFailure | null> {
+  const question = spec.approvalPresentation?.scmRepository;
+  if (!question || !deps.scmActionExecute) return null;
+  const spoken = context.surface === 'voice';
+  const refuse = (errorCode: string, error: string) => spoken ? { ok: false as const, errorCode, error } : null;
+  const operands = readRecord(input);
+  let answer: unknown;
+  try {
+    answer = await deps.scmActionExecute({ actionId: 'scm.status.snapshot', context,
+      input: { detail: 'facts', ...(operands.cwd === undefined ? {} : { cwd: operands.cwd }),
+        ...(operands.workspace === undefined ? {} : { workspace: operands.workspace }) },
+      executeCanonicalAction: async () => ({ ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' }) });
+  } catch (error) {
+    context.signal?.throwIfAborted();
+    answer = { error: error instanceof Error ? error.message : undefined };
+  }
+  const snapshot = ScmStatusSnapshotResponseSchema.safeParse(answer).data?.snapshot;
+  if (!snapshot) {
+    const { errorCode, error } = readRecord(answer);
+    return refuse(typeof errorCode === 'string' ? errorCode : 'approval_context_unavailable',
+      typeof error === 'string' ? error : 'The repository could not be read.');
+  }
+  const name = checkoutName(snapshot.repo.rootPath);
+  if (!snapshot.repo.isRepo || !name) return refuse(SCM_OPERATION_ERROR_CODES.NOT_REPOSITORY, 'This folder is not a repository.');
+  const { head, upstream } = snapshot.branch;
+  const repository = { name, branch: head };
+  if (!spoken || question === 'named') return { input, repository };
+
+  // Other callers keep the target that Git itself is configured with.
+  if (!head) return refuse(SCM_OPERATION_ERROR_CODES.INVALID_REQUEST, 'No branch is checked out.');
+  const tracked = parseScmUpstreamRef(upstream);
+  const { remotes } = snapshot.repo;
+  const remote = operands.remote ?? tracked?.remote ?? (remotes.length === 1 ? remotes[0]!.name : undefined);
+  if (!remote) {
+    return refuse(SCM_OPERATION_ERROR_CODES.REMOTE_NOT_FOUND, remotes.length
+      ? `Name the remote: ${remotes.map(entry => entry.name).join(', ')}.` : 'This repository has no remote.');
+  }
+  if (question === 'publishes') return { input: { ...operands, remote }, repository };
+  if (operands.remote === undefined && operands.branch === undefined && tracked?.branch !== head) {
+    return refuse(SCM_OPERATION_ERROR_CODES.REMOTE_UPSTREAM_REQUIRED,
+      'This branch has no branch of the same name on a remote yet. Publish it, or name the remote and the branch.');
+  }
+  return { input: { ...operands, remote, branch: operands.branch ?? head }, repository };
+}

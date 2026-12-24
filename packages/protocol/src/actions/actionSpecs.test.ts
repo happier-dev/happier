@@ -3712,7 +3712,7 @@ describe('Action Spec Registry', () => {
       expect(spec.surfaces.mcp).toBe(true);
       expect(spec.surfaces.agent).toBe(true);
       expect(spec.surfaces.voice).toBe(
-        id === 'scm.pullRequest.get' || id === 'scm.pullRequest.openOrReuse' || id === 'scm.pullRequest.openCompose',
+        id === 'scm.pullRequest.list' || id === 'scm.pullRequest.get' || id === 'scm.pullRequest.openOrReuse' || id === 'scm.pullRequest.checkout',
       );
       expect(spec.sideEffectClass).toBe(sideEffectClass);
     }

@@ -5,7 +5,9 @@
  * Action title as its own body.
  */
 import { describeWorkspaceRelativePath } from './filesystemApprovalPresentation.js';
-import { ScmChangeDiscardRequestSchema } from '../../scm/index.js';
+import { ScmChangeDiscardRequestSchema, type ScmCommitCreateRequest } from '../../scm/index.js';
+import { readRecord } from '../../inputs/inputRecords.js';
+import type { ApprovalPresentationContext } from './definition.js';
 
 const NAMED_FILE_LIMIT = 3;
 
@@ -24,8 +26,7 @@ function readDiscardPaths(input: unknown): string[] {
 /** "Discard your changes to a.ts." then, on its own line, "This can’t be undone." For many files, the first three are named. */
 export function describeScmChangeDiscardApprovalSummary(input: unknown): string | null {
   const paths = readDiscardPaths(input);
-  const [first, second, third] = paths;
-  if (!first) return null;
+  if (!paths.length) return null;
   const parsed = ScmChangeDiscardRequestSchema.safeParse(input);
   const entries = parsed.success ? parsed.data.entries : [];
   if (entries.length && entries.every(entry => entry.kind === 'comparison')) {
@@ -38,12 +39,50 @@ export function describeScmChangeDiscardApprovalSummary(input: unknown): string 
         ? `Restore ${paths[index]} to before turn ${source.turnId}.` : `Restore ${paths[index]} to its comparison before state.`;
     }).join('\n');
   }
-  const undone = 'This can’t be undone.';
-  if (paths.length === 1) return `Discard your changes to ${first}.\n${undone}`;
-  if (paths.length === 2) return `Discard your changes to ${first} and ${second}.\n${undone}`;
-  if (paths.length === NAMED_FILE_LIMIT) return `Discard your changes to ${first}, ${second} and ${third}.\n${undone}`;
-  const more = paths.length - NAMED_FILE_LIMIT;
-  return `Discard your changes to ${paths.length} files: ${first}, ${second}, ${third} and ${more} more.\n${undone}`;
+  return `Discard your changes to ${nameFiles(paths)}.\nThis can’t be undone.`;
+}
+
+/** "a.ts", "a.ts and b.ts", or for many files their number and the first three. */
+function nameFiles(paths: readonly string[]): string {
+  const [first, second, third] = paths;
+  if (paths.length === 1) return `${first}`;
+  if (paths.length === 2) return `${first} and ${second}`;
+  if (paths.length === NAMED_FILE_LIMIT) return `${first}, ${second} and ${third}`;
+  return `${paths.length} files: ${first}, ${second}, ${third} and ${paths.length - NAMED_FILE_LIMIT} more`;
+}
+
+/** " on main in field-guide", as far as the repository was read. */
+function describePlace(context: ApprovalPresentationContext | undefined, preposition: 'on' | 'to'): string {
+  const { name, branch } = context?.scmRepository ?? {};
+  return `${branch ? ` ${preposition} ${branch}` : ''}${name ? ` in ${name}` : ''}`;
+}
+
+/** "Commit all your changes to main in field-guide." The message is a field of its own. */
+export function describeScmCommitCreateApprovalSummary(input: unknown, context?: ApprovalPresentationContext): string {
+  const { mode, scope, patches } = readRecord(input) as Partial<ScmCommitCreateRequest>;
+  if (mode === 'amend') return `Replace the last commit${describePlace(context, 'on')}.`;
+  const what = scope?.kind === 'all-pending' ? 'all your changes'
+    : scope ? `your changes in ${nameFiles(scope.include.map(path => describeWorkspaceRelativePath(null, path) ?? path))}`
+      : patches ? 'the selected changes' : 'the staged changes';
+  return `Commit ${what}${describePlace(context, 'to')}.`;
+}
+
+/** "Undo the last commit on main in field-guide." then, on its own line, that nothing written is lost. */
+export function describeScmCommitUndoLastApprovalSummary(_input: unknown, context?: ApprovalPresentationContext): string {
+  return `Undo the last commit${describePlace(context, 'on')}.\nIts changes stay staged.`;
+}
+
+/** "Add a commit that reverses 1a2b3c4 on main in field-guide." */
+export function describeScmCommitBackoutApprovalSummary(input: unknown, context?: ApprovalPresentationContext): string | null {
+  const commit = readNonEmptyString(input, 'commit');
+  return commit ? `Add a commit that reverses ${/^[a-f0-9]{40,64}$/iu.test(commit) ? commit.slice(0, 7) : commit}${describePlace(context, 'on')}.` : null;
+}
+
+/** "Publish main in field-guide to origin." */
+export function describeScmRemotePublishApprovalSummary(input: unknown, context?: ApprovalPresentationContext): string {
+  const remote = readNonEmptyString(input, 'remote');
+  const { name, branch } = context?.scmRepository ?? {};
+  return `Publish ${branch ?? 'your current branch'}${name ? ` in ${name}` : ''}${remote ? ` to ${remote}` : ''}.`;
 }
 
 function readNonEmptyString(input: unknown, key: string): string | null {

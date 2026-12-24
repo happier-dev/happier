@@ -1,10 +1,14 @@
 /// <reference lib="dom" />
 // @vitest-environment jsdom
 import 'fake-indexeddb/auto';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { act, createElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
+import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { AccountSettingsV2UpdateRequestSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 import type { AccountSettingsStoredContentEnvelope } from '@happier-dev/protocol/account/settings/accountSettingsStoredContentEnvelope';
 import { ApprovalRequestSchema } from '@happier-dev/protocol/approvals/approvalRequestV1';
@@ -18,8 +22,15 @@ import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/feature
 import { answerExternalActionAccountForHome } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
+import { createGitSessionRpcHarness, git, initBareRemote, initRepo } from '@/sync/ops/__tests__/gitRepoHarness';
 import { settingsDefaults } from '@/sync/domains/settings/settings';
 import { readVoiceHostText } from '@/voice/session/types';
+
+const gitOnMachine = vi.hoisted(() => ({ folder: '' }));
+// test-policy-boundary: the transport to the Session's Machine. Behind it is real Git in a temporary repository.
+vi.mock('@/sync/ops/scm/machineScm', async importOriginal => ({ ...await importOriginal<typeof import('@/sync/ops/scm/machineScm')>(),
+    runMachineScmRpcWithFallback: async (_machineId: string, method: string, request: Record<string, unknown>) =>
+        createGitSessionRpcHarness(gitOnMachine.folder)(SESSION, method, { ...request, cwd: '.' }) }));
 
 const home = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(home);
@@ -35,7 +46,7 @@ const { readVoicePrivacySettings } = await import('@/sync/domains/settings/readV
 const { resolveServerProfileScopeIdForIdentifier } = await import('@/sync/domains/server/serverProfiles');
 const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
 const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
-const { createApprovalArtifact } = await import('@/sync/ops/actions/approvalArtifactWriter');
+const { createApprovalArtifact, writeApprovalRequestArtifact } = await import('@/sync/ops/actions/approvalArtifactWriter');
 const { storage } = await import('@/sync/domains/state/storage');
 const { t } = await import('@/text');
 const initial = storage.getState();
@@ -46,7 +57,7 @@ const SETTING = 'voiceConversations.minSpeechMs';
 const snapshot = { adapterId: 'local_conversation', sessionId: 'asks', status: 'connecting', mode: 'idle', canStop: true } as const;
 
 /** One call as it runs: the controller, its tools and the Home are real. Only the model, whose words and tool calls the test supplies, is not. */
-async function startCall(privacy: Partial<typeof settingsDefaults.voice.privacy> = {}) {
+async function startCall(privacy: Partial<typeof settingsDefaults.voice.privacy> = {}, currentSessionId: string | null = null) {
     const accountId = 'alice';
     const serverId = await home.addHome({ name: 'Studio', serverUrl: 'https://voice-asks.test', serverIdentityId: 'srv_voice_asks', accountId, currentAccount: true });
     const scope = { serverId: resolveServerProfileScopeIdForIdentifier(serverId), accountId };
@@ -71,8 +82,15 @@ async function startCall(privacy: Partial<typeof settingsDefaults.voice.privacy>
         approvalsCreate: ({ request }) => createApprovalArtifact({ request, accountId, read, create: async (artifactId, header, body, idScope) =>
             (await account.createArtifactDocument({ artifactId, header, body, idScope })).artifact }),
         isApprovalExecutionOriginCurrent: async () => true,
+        approvalsGet: async ({ artifactId }) => ApprovalRequestSchema.parse(JSON.parse((await read(artifactId))!.body!)),
+        approvalsUpdate: ({ artifactId, request, expectedStatus }) => writeApprovalRequestArtifact({ artifactId, request, expectedStatus, read,
+            write: (basis, header, body) => account.updateArtifact(artifactId, header, body, basis, undefined, { savedBy: null }) }),
+        scmActionExecute: async ({ actionId, input, context }) => {
+            expect(context.defaultSessionId).toBe(SESSION);
+            return createGitSessionRpcHarness(gitOnMachine.folder)(SESSION, getActionSpec(actionId).bindings!.rpcMethod!, { ...input as object, cwd: '.' });
+        },
     }));
-    for (const actionId of ['action.spec.get', 'session.message.send', 'session.spawn_new'] as const) {
+    for (const actionId of ['action.spec.get', 'session.message.send', 'session.spawn_new', 'approval.request.decide'] as const) {
         await answerExternalActionAccountForHome(home, serverId, { machineId: MACHINE, tokenEpoch: 0, requesterInvocation: 'optional', actionId,
             machine: { operationProtocolCapabilitiesRevision: 1, operationProtocolCapabilities: { sessionMessageReply: { protocolVersions: [1] as const } } },
             async execute(input, { requestId, invocation }) {
@@ -124,7 +142,7 @@ async function startCall(privacy: Partial<typeof settingsDefaults.voice.privacy>
                 readBacks.push(text);
                 return { status: 'completed' };
             },
-                resolveSessionId: () => null, currentServerId: serverId, currentExecutionTarget: { serverId, machineId: MACHINE }, decisionLedger }),
+                resolveSessionId: () => currentSessionId, currentServerId: serverId, currentExecutionTarget: { serverId, machineId: MACHINE }, decisionLedger }),
             readRedactionPrefs: () => readVoicePrivacySettings(storage.getState().settings),
             submitResults: async (_id, results) => { answer(results); },
             // The provider begins the next reply for the same person turn.
@@ -186,7 +204,7 @@ async function startCall(privacy: Partial<typeof settingsDefaults.voice.privacy>
 
 describe('What Voice asks aloud before it does something', () => {
     let call: Awaited<ReturnType<typeof startCall>>;
-    const begin = async (privacy?: Parameters<typeof startCall>[0]) => { call = await startCall(privacy); call.personSpeaks(); };
+    const begin = async (...args: Parameters<typeof startCall>) => { call = await startCall(...args); call.personSpeaks(); };
     const asksForSetting = (value: number) => call.calls('action_execute', { actionId: 'settings.set', input: { anchor: SETTING, value } });
     const says = (artifactId: string, decision: 'approve' | 'reject' = 'approve') =>
         call.calls('action_execute', { actionId: 'approval.request.decide', input: { artifactId, decision } });
@@ -329,6 +347,101 @@ describe('What Voice asks aloud before it does something', () => {
         expect(id(second)).not.toBe(id(first));
         expect(await says(id(second))).toMatchObject({ status: 'success', summary: second.summary });
         expect(call.saved()).toBe(0);
+    });
+
+    describe('Git in the repository of the Session', () => {
+        const shares = { shareSessionSummary: true };
+        const git_ = (...args: string[]) => git(gitOnMachine.folder, args);
+        const asks = (actionId: string, input: Record<string, unknown> = {}) => call.calls('action_execute', { actionId, input });
+        const idOf = (asked: Record<string, any>) => (asked.output.result ?? asked.output).artifactId;
+        let remote = '';
+        beforeEach(() => {
+            const folder = mkdtempSync(join(tmpdir(), 'voice-git-'));
+            remote = mkdtempSync(join(tmpdir(), 'voice-git-remote-'));
+            gitOnMachine.folder = folder;
+            initRepo(folder);
+            initBareRemote(remote);
+            writeFileSync(join(folder, 'login.txt'), 'before\n');
+            git_('add', '.');
+            git_('commit', '-m', 'First');
+            git_('branch', '-M', 'main');
+            writeFileSync(join(folder, 'login.txt'), 'after\n');
+        });
+        afterEach(() => { for (const folder of [gitOnMachine.folder, remote]) rmSync(folder, { recursive: true, force: true }); });
+
+        it('commits after a spoken yes to a question that names the repository, the branch and the message', async () => {
+            await begin(shares, SESSION);
+            // The model makes up a folder. The question and the commit are about the Session's own.
+            const asked = await asks('scm.commit.create', { cwd: '/made/up', message: 'Fix the login button', scope: { kind: 'all-pending' } });
+            expect(asked, JSON.stringify(asked)).toMatchObject({ status: 'success', output: { result: { kind: 'approval_request_created', voiceApprovalGuidance: 'spoken_decision' } } });
+            for (const fact of [gitOnMachine.folder.split('/').at(-1)!, 'main', 'Fix the login button']) expect(asked.summary).toContain(fact);
+            for (const noise of ['made', 'all-pending', 'Commit create', t('voiceSurface.approvalDetailsOnScreen')]) expect(asked.summary).not.toContain(noise);
+            expect(git_('log', '--format=%s')).toBe('First');
+
+            await call.reads();
+            call.personSpeaks();
+            expect(await says(idOf(asked))).toMatchObject({ status: 'success' });
+            expect(git_('log', '-1', '--format=%s')).toBe('Fix the login button');
+            expect(git_('show', 'HEAD:login.txt')).toBe('after');
+            expect(call.requests()).toMatchObject([{ status: 'executed' }]);
+        });
+
+        it('says which remote and branch a push goes to, read from the repository, and pushes there', async () => {
+            git_('remote', 'add', 'studio', remote);
+            git_('push', '-u', 'studio', 'main');
+            git_('commit', '-am', 'Second');
+            await begin(shares, SESSION);
+            const asked = await asks('scm.remote.push');
+            expect(asked.summary, JSON.stringify(asked)).toContain('studio/main');
+            expect(call.requests()).toMatchObject([{ actionArgs: { remote: 'studio', branch: 'main' } }]);
+            expect(git(remote, ['log', '--format=%s', 'main'])).toBe('First');
+            // The same words again are the same question.
+            expect(idOf(await asks('scm.remote.push'))).toBe(idOf(asked));
+            await call.reads();
+            call.personSpeaks();
+            const done = await says(idOf(asked));
+            expect(done, JSON.stringify(done)).toMatchObject({ status: 'success' });
+            expect(git(remote, ['log', '-1', '--format=%s', 'main'])).toBe('Second');
+        });
+
+        it('says where a branch is published', async () => {
+            git_('remote', 'add', 'studio', remote);
+            await begin(shares, SESSION);
+            const asked = await asks('scm.remote.publish');
+            for (const fact of ['main', 'studio']) expect(asked.summary, JSON.stringify(asked)).toContain(fact);
+            expect(call.requests()).toMatchObject([{ actionArgs: { remote: 'studio' } }]);
+        });
+
+        it('asks nothing when it does not know where to push', async () => {
+            git_('remote', 'add', 'studio', remote);
+            await begin(shares, SESSION);
+            expect(await asks('scm.remote.push')).toMatchObject({ status: 'error', errorCode: 'REMOTE_UPSTREAM_REQUIRED' });
+            git_('remote', 'add', 'origin', remote);
+            expect(await asks('scm.remote.publish')).toMatchObject({ status: 'error', errorCode: 'REMOTE_NOT_FOUND' });
+            expect(call.requests()).toEqual([]);
+        });
+
+        it.each([
+            ['scm.change.discard', { entries: [{ path: 'login.txt', kind: 'modified' }] }, ['login.txt', 'can’t be undone']],
+            ['scm.remote.push', { remote: 'studio', branch: 'main', pushMode: 'force_with_lease', expectedRemoteOid: 'a'.repeat(40) }, ['studio/main', 'may be removed']],
+        ])('says what is lost and changes nothing before the yes: %s', async (actionId, input, facts) => {
+            git_('remote', 'add', 'studio', remote);
+            await begin({ ...shares, shareFilePaths: true }, SESSION);
+            const asked = await asks(actionId, input);
+            expect(asked, JSON.stringify(asked)).toMatchObject({ output: { result: { kind: 'approval_request_created' } } });
+            for (const fact of facts) expect(asked.summary).toContain(fact);
+            expect(git_('status', '--porcelain')).toContain('login.txt');
+            // Without a new turn of the person there is no yes.
+            await says(idOf(asked));
+            expect(call.requests()).toMatchObject([{ status: 'open' }]);
+            expect(git_('status', '--porcelain')).toContain('login.txt');
+        });
+
+        it('says that no Session is chosen when there is none', async () => {
+            await begin(shares);
+            expect(await asks('scm.commit.create', { message: 'Fix' })).toMatchObject({ status: 'error', errorCode: 'session_not_selected' });
+            expect(call.requests()).toEqual([]);
+        });
     });
 
     it('takes back a question nobody answered when the call ends', async () => {

@@ -5,6 +5,7 @@ import { projectApprovedLaunchProfileReceiptV1 } from '../profiles/launchProfile
 import { projectTargetActionApprovalInput } from './targetActionApprovalInputProjection.js';
 export { projectTargetActionApprovalInput } from './targetActionApprovalInputProjection.js';
 export { readTeamMemberApprovalPresentation, readTeamMemberSeatApproval } from './specs/teamMemberApproval.js';
+export { readScmApprovalRepository } from './specs/scmApproval.js';
 
 import { StructuredQuestionAnswersV1Schema } from '../tools/structuredQuestionAnswersV1.js';
 import { ActionInvokeInputSchema } from './actionInvokeInput.js';
