@@ -718,6 +718,68 @@ describe('createActionExecutor (review comments)', () => {
     expect(reviewCommentAction).not.toHaveBeenCalled();
   });
 
+  it('lets an assistant without a Session address one named Review as its signed-in Account', async () => {
+    const reviewCommentAction = vi.fn<NonNullable<ActionExecutorDeps['reviewCommentAction']>>(async () => ({ items: [], cursor: null }));
+    let approval: ApprovalRequest | null = null;
+    const executor = createActionExecutor(createDeps({ reviewCommentAction,
+      approvalsCreate: async ({ request }) => { approval = request; return { artifactId: 'approval' }; },
+      approvalsGet: async () => approval,
+      approvalsUpdate: async ({ request }) => { approval = request; return { ok: true }; },
+      isApprovalExecutionOriginCurrent: async () => true,
+    }));
+    const home = { serverId: 'home', serverIdentityId: 'srv_home', runtimeAccountId: 'account' };
+    const assistant = { ...home, surface: 'mcp', authority: 'account_automation', actionRequestId: 'request' } as const;
+    const review = { reviewId: 'review' };
+    const reply = { ...review, parentCommentId: 'comment', expectedParentServerRevision: 1, body: 'Added a test.', clientMutationId: 'reply' };
+    const refused = { ok: false, errorCode: 'review_comment_permission_denied' };
+    // A Session whose Agent could not be admitted never turns into its person, and neither does an Agent's own tool call.
+    await expect(executor.execute('reviews.comments.list', review, { surface: 'mcp', defaultSessionId: 'bound-session' })).resolves.toMatchObject(refused);
+    await expect(executor.execute('reviews.comments.list', review, { surface: 'agent' })).resolves.toMatchObject(refused);
+    // Without a Review the refusal names what is missing.
+    const unnamed = await executor.execute('reviews.comments.list', { projectId: 'project-1' }, { surface: 'mcp' });
+    expect(unnamed).toMatchObject({ ...refused, error: expect.stringContaining('reviewId') });
+    // By default every change asks the person first: no verdict and no answer is written before their yes.
+    const changes = [
+      ['reviews.comments.transition', { ...review, commentId: 'comment', expectedServerRevision: 1, expectedState: 'open', toState: 'dismissed',
+        reason: 'Not a problem', clientMutationId: 'transition' }],
+      ['reviews.comments.bulkTransition', { ...review, commentIds: ['comment'], expectedServerRevisions: { comment: 1 }, expectedState: 'open',
+        toState: 'resolved', reason: 'Fixed', clientMutationId: 'bulk' }],
+      ['reviews.comments.setDisposition', { ...review, commentId: 'comment', expectedServerRevision: 1, disposition: 'suggest_fix',
+        reason: 'Fix it', clientMutationId: 'disposition' }],
+      ['reviews.comments.reply', reply],
+    ] as const;
+    for (const [actionId, input] of changes) {
+      await expect(executor.execute(actionId, input, assistant), actionId)
+        .resolves.toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+    }
+    expect(reviewCommentAction).not.toHaveBeenCalled();
+    // The last one asked was the answer. After the yes it is written as the person.
+    await executor.execute('approval.request.decide', { artifactId: 'approval', decision: 'approve' },
+      { ...home, surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' } });
+    expect(reviewCommentAction).toHaveBeenCalledTimes(1);
+    expect(reviewCommentAction.mock.calls[0]?.[0]).toMatchObject({ actionId: 'reviews.comments.reply', input: reply });
+    expect(reviewCommentAction.mock.calls[0]?.[0]).not.toHaveProperty('reviewCommentPrincipal');
+
+    // A person may set these Actions to "allow" for outside assistants. That is their standing permission:
+    // the change is then made in the person's name without a question.
+    approval = null;
+    for (const [actionId, input] of changes) {
+      reviewCommentAction.mockClear();
+      await executor.execute(actionId, input, { ...assistant,
+        actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { [actionId]: ['mcp'] } }) });
+      expect(reviewCommentAction, actionId).toHaveBeenCalledTimes(1);
+      expect(reviewCommentAction.mock.calls[0]?.[0]).toMatchObject({ actionId, input });
+      expect(reviewCommentAction.mock.calls[0]?.[0]).not.toHaveProperty('reviewCommentPrincipal');
+    }
+    expect(approval).toBeNull();
+    reviewCommentAction.mockClear();
+
+    await expect(executor.execute('reviews.comments.list', review, { surface: 'mcp' }))
+      .resolves.toEqual({ ok: true, result: { items: [], cursor: null } });
+    expect(reviewCommentAction).toHaveBeenCalledWith(expect.objectContaining({ input: expect.objectContaining(review) }));
+    expect(reviewCommentAction.mock.calls[0]?.[0]).not.toHaveProperty('reviewCommentPrincipal');
+  });
+
   it('routes durable review-comment actions through the host review-comment executor', async () => {
     const reviewCommentAction = vi.fn(async () => ({ items: [], cursor: null }));
     const executor = createActionExecutor(createDeps({ reviewCommentAction }));

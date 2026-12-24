@@ -9,6 +9,11 @@ import {
   REVIEW_COMMENT_PRINCIPAL_HEADER_V1,
   ReviewCommentPrincipalHeaderV1Schema,
 } from '@happier-dev/protocol/reviews/comments/actions';
+import { REVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
+import {
+  ARTIFACT_PLAIN_DATA_KEY_MARKER,
+  encodePlainArtifactStoredContent,
+} from '@happier-dev/protocol/storage/artifactStoredContent';
 import fastify from 'fastify';
 import tweetnacl from 'tweetnacl';
 import { expect, it, onTestFinished, vi } from 'vitest';
@@ -25,6 +30,7 @@ import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 const accountId = 'review-mcp-owner';
 const ownSessionId = 'c111111111111111111111111';
 const foreignSessionId = 'c999999999999999999999999';
+const reviewId = '7f5b2f0e-3a53-4f51-9d2f-5b8a6f0c1d11';
 
 /**
  * Home HTTP is the only replaced boundary. The stdio ingress, the Action
@@ -34,14 +40,14 @@ const foreignSessionId = 'c999999999999999999999999';
  * read; other Sessions do not exist for this Account.
  */
 async function withStandaloneReviewMcp(
-  boundSessionId: string,
+  boundSessionId: string | null,
   test: (
     mcp: Readonly<{
       invoke: (
         actionId: string,
         input: unknown,
       ) => Promise<Readonly<{ isError: boolean; result: unknown }>>;
-      commentReads: ReadonlyArray<Readonly<{ actor: unknown; sessionId: unknown }>>;
+      commentReads: ReadonlyArray<Readonly<{ actor: unknown; sessionId: unknown; reviewId?: unknown }>>;
       readReviewRequests: () => number;
     }>,
   ) => Promise<void>,
@@ -98,12 +104,50 @@ async function withStandaloneReviewMcp(
       };
     },
   );
-  const commentReads: Array<Readonly<{ actor: unknown; sessionId: unknown }>> = [];
+  home.get<{ Params: { artifactId: string } }>(
+    '/v1/artifacts/:artifactId',
+    async (request, reply) => {
+      if (
+        request.params.artifactId !== reviewId ||
+        request.headers.authorization !== `Bearer ${token}`
+      )
+        return reply.code(404).send({ error: 'artifact_not_found' });
+      return {
+        id: reviewId,
+        ownerAccountId: accountId,
+        access: 'owner',
+        encryptionMode: 'plain',
+        publicAudience: 'none',
+        dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+        headerVersion: 1,
+        bodyVersion: 1,
+        seq: 1,
+        createdAt: 1,
+        updatedAt: 1,
+        header: encodePlainArtifactStoredContent({
+          kind: REVIEW_ARTIFACT_KIND_V1,
+          v: 1,
+          reviewId,
+          title: 'Review',
+        }),
+        body: encodePlainArtifactStoredContent({
+          body: JSON.stringify({ v: 1, rounds: [] }),
+        }),
+      };
+    },
+  );
+  const commentReads: Array<Readonly<{ actor: unknown; sessionId: unknown; reviewId?: unknown }>> = [];
   let installationPublicKey: Uint8Array | null = null;
   let reviewRequests = 0;
   home.get('/v1/reviews/comments', async (request, reply) => {
     reviewRequests += 1;
     const raw = request.headers[REVIEW_COMMENT_PRINCIPAL_HEADER_V1];
+    const query = request.query as Record<string, unknown>;
+    if (raw === undefined && query.reviewId === reviewId && request.headers.authorization === `Bearer ${token}`) {
+      // Without an Agent principal Home reads as the person who signed in, and only what that person may open.
+      commentReads.push({ actor: 'signed-in person', sessionId: query.sessionId, reviewId });
+      return { items: [], cursor: null };
+    }
     if (typeof raw !== 'string' || !installationPublicKey) {
       return reply
         .code(403)
@@ -134,7 +178,7 @@ async function withStandaloneReviewMcp(
         .code(403)
         .send({ error: 'review_comment_permission_denied' });
     }
-    commentReads.push({ actor: principal.actor, sessionId: (request.query as Record<string, unknown>).sessionId });
+    commentReads.push({ actor: principal.actor, sessionId: query.sessionId });
     return { items: [], cursor: null };
   });
 
@@ -237,8 +281,28 @@ it('refuses a bound Session this Account cannot open before any Review read', as
         isError: true,
         result: { errorCode: 'review_comment_permission_denied' },
       });
+      // Naming a Review doesn't turn the unadmitted Agent into the signed-in person.
+      expect(await invoke('reviews.comments.list', { reviewId })).toMatchObject({
+        isError: true,
+        result: { errorCode: 'review_comment_permission_denied' },
+      });
       // The unadmitted binding never reaches Home's Review routes.
       expect(readReviewRequests()).toBe(0);
     },
   );
+}, 60_000);
+
+it('reads the comments of a named Review as the signed-in person when no Session is bound', async () => {
+  await withStandaloneReviewMcp(null, async ({ invoke, commentReads, readReviewRequests }) => {
+    const unnamed = await invoke('reviews.comments.list', {});
+    expect(unnamed).toMatchObject({ isError: true, result: { errorCode: 'review_comment_permission_denied' } });
+    expect(readReviewRequests()).toBe(0);
+    const listed = await invoke('reviews.comments.list', { reviewId });
+    expect(listed, JSON.stringify(listed)).toEqual({ isError: false, result: { items: [], cursor: null } });
+    expect(commentReads).toEqual([{ actor: 'signed-in person', sessionId: undefined, reviewId }]);
+    // A Review this person can't open stays closed.
+    const foreign = await invoke('reviews.comments.list', { reviewId: '2c1d9a34-6c1e-4d0b-8a55-0f6e1b7c9d22' });
+    expect(foreign).toMatchObject({ isError: true });
+    expect(readReviewRequests()).toBe(1);
+  });
 }, 60_000);

@@ -1,3 +1,4 @@
+import { ReviewCommentActionIdV1Schema } from '@happier-dev/protocol/reviews/comments/actions';
 import type { McpServer } from "@/mcp/sdk/server";
 import { randomUUID } from 'node:crypto';
 
@@ -376,6 +377,11 @@ export function createExternalMcpServer(params: Readonly<{
             )) {
               return await pluginExecutor.execute(actionId, input, {
                 ...context,
+                // Review comments tell a caller without a Session from an Agent that wasn't admitted, so a server started
+                // without one passes none on instead of the placeholder its tools need. One started for a Session's
+                // Agent stays that Agent's, even after its target is cleared.
+                ...(ReviewCommentActionIdV1Schema.safeParse(actionId).success && !normalizeId(params.defaultSessionId)
+                  ? { defaultSessionId: sessionId ?? undefined } : {}),
                 authority: context?.authority ?? 'account_automation',
                 actionRequestId: context?.actionRequestId ?? randomUUID(),
                 ...(actionId === 'machines.command.run' && requestedTarget

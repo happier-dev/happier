@@ -755,7 +755,11 @@ Some tools operate on a **specific session**, and some operate on the **current/
 
 For deterministic automations, prefer passing an explicit `sessionId`.
 
-In unreleased 0.3 development, Review comment tools (`reviews_comments_*`) act as the agent of the `--session` Session. Happier first checks that your account can open that Session. Without `--session`, these tools are refused with `review_comment_permission_denied`. They are also refused when your account can't open the Session, or when you pass a different `sessionId`.
+In unreleased 0.3 development, Review comment tools (`reviews_comments_*`) act as the agent of the `--session` Session. Happier first checks that your account can open that Session. They are refused with `review_comment_permission_denied` when your account can't open that Session, or when you pass a different `sessionId`.
+
+Without `--session`, and while no Session is selected, a server signed in with your account can use these tools as you, for one Review at a time: pass its `reviewId`. You can read what you may open in the app, and change only what you may change there. By default, Happier asks you before each change. If you allow one of these tools for MCP without asking, the assistant makes that change in your name without a question. Without a `reviewId`, the call is refused with `review_comment_permission_denied`.
+
+A server started with an API token, and an assistant connected to your Home, can't use Review comment tools.
 
 ### Session ids and prefixes
 

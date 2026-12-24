@@ -98,6 +98,11 @@ export async function dispatchReviewDispatch1(inv: Pick<CoreInvocation, 'actionI
         const detachedWorkflowRunId = reviewCommentActionId && ctx.surface === 'agent' && ctx.runtimeRunId && !ctx.defaultSessionId
           ? ctx.executionRunWorkflowRunId : undefined;
         const workflowRunId = workflowCaller?.runId ?? detachedWorkflowRunId;
+        // A person's own MCP client without a Session is no Agent: it may address one named Review as the signed-in
+        // Account, and Home decides what that person may read or change there. A Session that couldn't be admitted
+        // stays named in the context, so it never becomes its person.
+        const signedInMcpClient = ctx.surface === 'mcp' && !reviewCommentPrincipal && !ctx.defaultSessionId
+          && reviewCommentActionId !== null;
         if (workflowRunId) {
           if (reviewCommentPrincipal && (
             reviewCommentPrincipal.actor.kind !== 'workflow'
@@ -113,6 +118,9 @@ export async function dispatchReviewDispatch1(inv: Pick<CoreInvocation, 'actionI
           reviewCommentPrincipal = { ...principal, actor: { kind: 'workflow', runId: workflowRunId,
             ...(executionRunId ? { executionRunId } : {}) },
             ...(workflowScope ? { workflowScope } : {}) };
+        } else if (signedInMcpClient) {
+          if (!data.reviewId) return { ok: false, errorCode: 'review_comment_permission_denied',
+            error: 'Name the Review with reviewId, or start this server with --session to use the comments of that Session' };
         } else if (ctx.surface === 'agent' || ctx.surface === 'mcp') {
           const actor = reviewCommentPrincipal?.actor;
           if (actor?.kind !== 'agent' || (ctx.defaultSessionId && ctx.defaultSessionId !== actor.sessionId)) {
