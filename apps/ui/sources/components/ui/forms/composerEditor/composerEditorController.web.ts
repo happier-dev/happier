@@ -12,6 +12,7 @@ import { isComposerPlatformModPressed } from '@/keyboard/composer';
 import { createComposerEditorExtensions } from './composerEditorSchema.web';
 import { boundComposerEditorReferences, composerTextToDoc, mapComposerDoc } from './composerTextDocMapping';
 import type { ComposerEditorDecoration, ComposerEditorHistoryDirection, ComposerEditorHistoryEffect, ComposerEditorReference, ComposerEditorSelection } from './composerEditorTypes';
+import { forwardStoppedWebTextInputKeyDown } from '@/keyboard/webTextInputKeyDown';
 
 export type ComposerEditorDocument = Readonly<{
     text: string;
@@ -388,6 +389,11 @@ export function createComposerEditorController(element: HTMLElement, initial: Co
                 }
             }
             if (options.onKeyDown?.(event, read())) return true;
+            // The editor below consumes every Enter, so a Mod+Enter command (a Workflow's Start) never heard one from here.
+            if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
+                forwardStoppedWebTextInputKeyDown(event);
+                if (event.defaultPrevented) return true;
+            }
             if ((event.key === 'ArrowLeft' || event.key === 'ArrowRight')
                 && !event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey) {
                 const { selection, tr } = editor.state;

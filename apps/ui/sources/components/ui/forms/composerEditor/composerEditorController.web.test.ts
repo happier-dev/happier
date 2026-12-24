@@ -7,6 +7,7 @@ import {
   type ComposerEditorControllerOptions,
 } from './composerEditorController.web';
 import type { ComposerEditorReference } from './composerEditorTypes';
+import { receiveStoppedWebTextInputKeyDown } from '@/keyboard/webTextInputKeyDown';
 import * as documentMapping from './composerTextDocMapping';
 
 const instances: ReturnType<typeof createComposerEditorController>[] = [];
@@ -66,6 +67,24 @@ function clipboard(
 }
 
 describe('real DOM composer editing', () => {
+  it('hands a Mod+Enter it does not use to the shortcut dispatcher, and keeps one it does use', () => {
+    const received: boolean[] = [];
+    const release = receiveStoppedWebTextInputKeyDown(event => {
+      received.push(event.defaultPrevented);
+      event.preventDefault();
+    });
+    try {
+      const unused = create({ text: 'Explain' });
+      key(unused, 'Enter', { ctrlKey: true });
+      expect(received).toEqual([false]);
+      expect(unused.read().text).toBe('Explain');
+      const sending = create({ text: 'Explain', onKeyDown: () => true });
+      key(sending, 'Enter', { ctrlKey: true });
+      key(create({ text: 'Explain' }), 'Enter');
+      expect(received).toEqual([false]);
+    } finally { release(); }
+  });
+
   it('publishes an edit and its selection together without a duplicate selection-only notification', () => {
     const changes: unknown[] = [];
     const selections: unknown[] = [];
