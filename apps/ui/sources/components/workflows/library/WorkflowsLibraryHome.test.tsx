@@ -156,6 +156,17 @@ it('offers a checkout, a Machine first, before discovering repository workflows'
     await act(async () => { screen.findByType(WorkflowProjectTargetControl).props.onChange({ machineId: machine.id, directory: '' }); });
     expect(folder()?.props.disabled).toBe(false);
     expect(execute.mock.calls.some(([, input]) => input?.includeRepo === true)).toBe(false);
+    // Which files are trusted belongs to a Project, so a plain folder leads to adding it instead of a refused read.
+    const choose = (directory: string) => act(async () => {
+        screen.findByType(WorkflowProjectTargetControl).props.onChange({ machineId: machine.id, directory });
+    });
+    await choose('/plain-folder');
+    await vi.waitFor(() => expect(screen.findHostByTestId('workflow-repository:needs-project')).not.toBeNull(), { timeout: 3000 });
+    await screen.pressByTestIdAsync('workflow-repository:needs-project:action');
+    await vi.waitFor(() => expect(screen.findHostByTestId('projects.open.dialog')).not.toBeNull(), { timeout: 3000 });
+    // The folder of a Project the Account already has reads its files, however it was chosen.
+    await choose('/repo');
+    expect(screen.findHostByTestId('workflow-repository:needs-project')).toBeNull();
     await screen.unmount();
 });
 

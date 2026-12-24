@@ -5,6 +5,8 @@ import { StyleSheet } from 'react-native-unistyles';
 import { HostCollection as Collection, useHappierCollection, type CollectionAnatomy } from '@happier-dev/plugin-ui';
 import { WORKFLOW_REPOSITORY_DIRECTORY_V1 } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { useNavigateToProjectOpen } from '@/components/projects/activation/projectOpenPresentation';
+import { seedAndOpenProjectDraft } from '@/components/projects/activation/projectOpenDraftSeed';
 import { useAddMachineAction } from '@/components/settings/machines/collection/useAddMachineAction';
 import { CoreCollectionScope } from '@/components/ui/lists/collection/CoreCollectionScope';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
@@ -12,10 +14,11 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SectionContentRow } from '@/components/ui/lists/SectionContentRow';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
-import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { createRepositoryWorkflowEditorRoute } from '@/sync/domains/workflows/workflowRepositoryEditorSeed';
 import type { RepositoryWorkflowRow } from '@/sync/domains/workflows/workflowRepositoryActions';
-import { isWorkflowProjectTarget, type WorkflowAuthoringTarget } from '@/sync/domains/workflows/workflowProjectTarget';
+import { isWorkflowProjectTarget, resolveWorkflowProjectWorkspaceRefId, type WorkflowAuthoringTarget } from '@/sync/domains/workflows/workflowProjectTarget';
+import { useProjectAccountRows } from '@/sync/domains/workspaces/projectAccountRows';
 import { useIsMachineListSettled, useMachineListForServerSelection, useServerScopedMachine } from '@/sync/store/hooks';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 
@@ -24,6 +27,7 @@ const selectMachineHomeDir = (machine: Machine | null): string | undefined => ma
 import { useWorkspaceScmSummarySnapshot } from '@/sync/store/scmHooks';
 import { t } from '@/text';
 import { getMachineDisplayName } from '@/utils/sessions/machineDisplayNames';
+import { fireAndForget } from '@/utils/system/fireAndForget';
 import { formatPathRelativeToHome } from '@/utils/sessions/formatPathRelativeToHome';
 import { WorkflowProjectTargetControl } from '../editor/WorkflowProjectTargetControl';
 import { repositoryWorkflowStatus, repositoryWorkflowTitle } from '../presentation/repositoryWorkflowPresentation';
@@ -111,7 +115,23 @@ export function WorkflowRepositorySection(props: Readonly<{
     const router = useRouter();
     const [selection, setSelection] = React.useState<{ lifetime: ServerAccountScopeLifetime | null; target: WorkflowAuthoringTarget }>();
     const target = selection?.lifetime === props.lifetime && props.lifetime?.isCurrent() ? selection?.target ?? null : null;
-    const project = target && isWorkflowProjectTarget(target) && target.directory ? target : null;
+    const checkout = target && isWorkflowProjectTarget(target) && target.directory ? target : null;
+    const scope = props.lifetime?.scope;
+    // Which files are trusted is recorded on the Project, so only a Project's folder can be read here. Its id is read
+    // from the Account's Projects as they stand now: adding the folder as one is enough to list its files.
+    const workspaceRefId = useProjectAccountRows(rows => {
+        if (!checkout || checkout.workspaceRefId || !scope || !rows || !areServerAccountScopesEqual(rows.scope, scope)) return checkout?.workspaceRefId;
+        return resolveWorkflowProjectWorkspaceRefId({ ...checkout, serverId: scope.serverId, workspaceRefs: rows.workspaceRefs }) ?? null;
+    }, checkout !== null);
+    const needsProject = checkout !== null && workspaceRefId === null;
+    const project = React.useMemo(() => checkout && workspaceRefId ? { ...checkout, workspaceRefId } : null, [checkout, workspaceRefId]);
+    const navigateToProjectOpen = useNavigateToProjectOpen();
+    const addProject = () => {
+        if (!checkout || !props.lifetime?.isCurrent()) return;
+        fireAndForget(seedAndOpenProjectDraft({ lifetime: props.lifetime, navigate: navigateToProjectOpen, selection: {
+            serverId: props.lifetime.scope.serverId, machineId: checkout.machineId,
+            source: { kind: 'folder', path: checkout.directory }, materialization: { kind: 'attach' } } }), { tag: 'workflows.repository.addProject' });
+    };
     const catalog = useRepositoryWorkflowCatalog(project, props.lifetime, props.focused);
     const rows = React.useMemo(() => props.needle ? catalog.rows.filter(row => row.path.toLowerCase().includes(props.needle)) : catalog.rows,
         [catalog.rows, props.needle]);
@@ -130,6 +150,11 @@ export function WorkflowRepositorySection(props: Readonly<{
         {/* The checkout leads the section as its chip row; what it holds (a state, the files) follows on the sheet. */}
         <WorkflowRepositoryTarget testID="workflow-repository:choose" presentation="chips" target={target} lifetime={props.lifetime}
             onChange={target => setSelection({ lifetime: props.lifetime, target })} />
+        {needsProject ? <SectionContentRow>
+            <SurfaceStateCard testID="workflow-repository:needs-project" size="line" kind="empty"
+                title={t('projects.scripts.editor.target.personalUnavailable')}
+                action={{ label: t('projects.actions.addProject'), testID: 'workflow-repository:needs-project:action', onPress: addProject }} />
+        </SectionContentRow> : null}
         {problem || project || catalog.truncated ? <SectionContentRow>
             {problem ? <SurfaceStateCard size="line" kind="error" title={problem.title} reason={problem.message}
                 action={{ label: t('workflows.retry'), onPress: catalog.retry }} /> : null}
