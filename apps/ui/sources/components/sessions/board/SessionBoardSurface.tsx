@@ -726,7 +726,7 @@ export function SessionBoardSurface(props: SessionBoardSurfaceProps): React.Reac
     const widgetMovementSurface = React.useMemo(() => dragScope && dragAddress ? { ...dragScope.scope, owner: { kind: 'sessionBoard' as const, sessionId: dragAddress.sessionId } } : null, [dragScope, dragAddress]);
     const widgetMovement = useWidgetMovementAdmission(props.retained ? null : widgetMovementSurface, controller.snapshot);
     const admitWidgetMovement = widgetMovement.admit;
-    const viewStripDrag = useSessionSurfaceEntityDrag(dragScope && dragAddress && mutationControls ? {
+    const viewStripDrag = useSessionSurfaceEntityDrag(dragScope && dragAddress && mutationControls && snapshot?.canEdit ? {
         scope: dragScope.scope, isCurrent: () => dragScope.isCurrent(),
         admitWidgetMovement,
         getItem: () => null, title: t('sessionBoard.views.label'),
@@ -1021,8 +1021,8 @@ export function SessionBoardSurface(props: SessionBoardSurfaceProps): React.Reac
             .filter((candidate) => !candidate.itemIds.has(itemId))
             .map((candidate) => ({ id: candidate.id, title: candidate.title }));
         const displayTitleOf = () => displayTitles.current.get(itemId) ?? resolveSessionBoardItemTitle(projected.state);
-        // The read-only sidebar draws no move grip: its view strip and cards register no drop targets, so a carry would end nowhere.
-        const entityDrag: SessionSurfaceEntityBinding | null = dragScope && dragAddress && mutationControls && placed && activeView && !activeView.synthetic ? {
+        // The sidebar monitor and a viewer who cannot edit draw no move grip: their view strip and cards register no drop targets.
+        const entityDrag: SessionSurfaceEntityBinding | null = dragScope && dragAddress && mutationControls && snapshot.canEdit && placed && activeView && !activeView.synthetic ? {
             scope: dragScope.scope,
             admitWidgetMovement,
             isCurrent: () => dragScope.isCurrent() && controller.snapshot?.itemsById.get(itemId)?.state.kind === 'ready'

@@ -692,7 +692,7 @@ describe('SessionBoardSurface', () => {
         expect(screen.getTextContent()).not.toContain(t('sessionBoard.add.interactiveView'));
     });
 
-    it('draws no move handle on the read-only sidebar monitor, which has no view or card to carry onto', async () => {
+    it('draws no move handle for a viewer who cannot edit, nor on the read-only sidebar monitor', async () => {
         const serverUrl = 'https://board-monitor.example.test';
         const serverId = 'srv_board_monitor';
         await upsertServerProfile({ serverUrl, name: 'Board monitor Home' });
@@ -706,6 +706,9 @@ describe('SessionBoardSurface', () => {
         const monitor = await renderScreen(<Harness snapshot={snapshot({ layout: MOVABLE, items })} serverId={serverId} navigationOnly />);
         await vi.waitFor(() => expect(monitor.getTextContent()).toContain('Plan'));
         expect(monitor.findHostByTestId('session-board-item-note-1-move-handle')).toBeNull();
+        const viewer = await renderScreen(<Harness snapshot={snapshot({ layout: MOVABLE, items, canEdit: false })} serverId={serverId} />);
+        await vi.waitFor(() => expect(viewer.getTextContent()).toContain('Plan'));
+        expect(viewer.findHostByTestId('session-board-item-note-1-move-handle')).toBeNull();
     });
 
     it('offers no editing chrome at all to a viewer who cannot edit', async () => {
