@@ -364,6 +364,23 @@ describe('ContextualStartComposerBody Who list (lab flows `ask`)', () => {
     await screen.unmount();
   });
 
+  it('leaves the options closed when a finished setup makes the choice available', async () => {
+    const current = source({ models: 1, sessions: 0, bots: 0 });
+    const pane = () => <View testID="agent-pane" />;
+    function Host(props: Readonly<{ offered: boolean }>) {
+      const model = useContextualStartComposer(current, ADMISSIBLE);
+      return <ContextualStartComposerBody model={model} details={props.offered ? new Map([['model:0', pane]]) : new Map()} />;
+    }
+    const screen = await renderScreen(<Host offered />);
+    await screen.pressByTestIdAsync('contextual-start-change:model:0');
+    expect(screen.findByTestId('agent-pane')).not.toBeNull();
+    // Installed: the setup leaves. Choosing the agent then gives the row its options again, still closed.
+    await screen.update(<Host offered={false} />);
+    await screen.update(<Host offered />);
+    expect(screen.findByTestId('agent-pane')).toBeNull();
+    await screen.unmount();
+  });
+
   it('opens one tile\'s options without rebuilding the tiles, and closes them from the same line (F6)', async () => {
     const current = source({ models: 2, sessions: 2, bots: 1 });
     const setup = () => <View testID="model-0-options" />;

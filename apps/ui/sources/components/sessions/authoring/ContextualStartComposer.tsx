@@ -32,6 +32,7 @@ import { SessionAgentCatalogIdentityIcon } from '@/components/sessions/presentat
 import { useDetailsTabPresentationField } from '@/components/appShell/panes/details/workspace/detailsTabLifetime';
 import { resolveExecutableModelParticipantDisplay, useExecutableParticipantLabels } from './useExecutableParticipantLabel';
 import { t } from '@/text';
+import { isWorkflowProjectTarget } from '@/sync/domains/workflows/workflowProjectTarget';
 import { retainShallow } from '@/sync/domains/state/structuralSharing';
 import { CollectionViewSwitch } from '@/components/ui/lists/collection/CollectionViewSwitch';
 import { useParticipantPickerPresentation } from '@/components/ui/lists/collection/useCollectionDisplayOptions';
@@ -84,7 +85,7 @@ export function useContextualStartParticipantSourceFromDiscovery(input: Contextu
     const where = useDiscussionWorkflowProject(input.accountLifetime, input.enabled && input.showWhere, input.initialTarget);
     const { onProject } = input;
     React.useEffect(() => {
-        if (input.enabled && input.showWhere) onProject(where.project);
+        if (input.enabled && input.showWhere) onProject(where.project && isWorkflowProjectTarget(where.project) ? where.project : null);
     }, [input.enabled, input.showWhere, onProject, where.project]);
     const { startAs } = input;
     const startAsSections = useParticipantStartAsSections(startAs?.sources && startAs.placement
@@ -323,6 +324,8 @@ export function ContextualStartComposerBody({ model, whoLabel, whoHint, question
     // The tiles only ask which agents have a setup to open; a host that rebuilds its map each edit keeps them.
     const detailIdsKey = details ? [...details.keys()].join('\n') : '';
     const detailIds = React.useMemo(() => new Set(detailIdsKey === '' ? [] : detailIdsKey.split('\n')), [detailIdsKey]);
+    // A pane that left (its setup finished) closes for good, so its row doesn't reopen by itself.
+    React.useEffect(() => { setDetailId(current => current !== null && !detailIds.has(current) ? null : current); }, [detailIds]);
     // Whether the open recipe adds an agent or changes a chosen one. Presentation only: the recipe
     // and its value stay with the participant owner.
     const [recipe, setRecipe] = React.useState<'add' | 'change' | null>(null);
