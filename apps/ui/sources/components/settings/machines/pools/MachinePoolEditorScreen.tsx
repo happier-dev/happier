@@ -59,6 +59,8 @@ import { isLocalSandboxProvisioner } from '../managed/managedProvisionerKind';
 import { hasOpenedManagedMachinePresetCreationV1, isOpenedManagedMachinePresetV1 } from '@/sync/ops/machines/machinePresetCollectionClient';
 import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
 import { MachinePoolPresetMemberSheet } from './MachinePoolPresetMemberSheet';
+import { canKeepPoolPresetReady, describeKeepReadyCost, missingKeepReadyStarts, startKeepReadyComputers } from './machinePoolKeepReady';
+import { describeManagedCreationFailureCode } from '../managed/managedCreationPresentation';
 
 type Draft = Readonly<{ name: string; description: string; audience: MachinePoolAudienceV1; routing: MachinePoolRoutingV1; members: readonly MachinePoolMemberInputV1[]; tierCount: number }>;
 const draftFromView = (view: MachinePoolViewV1 | null): Draft => {
@@ -542,6 +544,7 @@ function MachinePoolEditorContent(props: MachinePoolEditorContentProps) {
             props: {
                 member,
                 oneSession: preset !== undefined && isLocalSandboxProvisioner(preset.launch.provider),
+                ...(preset && canKeepPoolPresetReady(preset) ? { keepReadyCost: (count: number) => describeKeepReadyCost(preset, count) } : {}),
                 tiers: Array.from({ length: draft.tierCount }, (_, tier) => ({ tier, label: tierLabel(tier) }))
                     .filter(({ tier }) => tier !== member.priorityTier),
                 onChange: (next: MachinePoolPresetMemberInputV1) => updateMember(member.presetId, (item) => ({ ...next, priorityTier: item.priorityTier })),
@@ -565,14 +568,27 @@ function MachinePoolEditorContent(props: MachinePoolEditorContentProps) {
             restoreFocusToBestTarget(nameInputRef);
             return;
         }
+        const members = normalizeMachinePoolEditorMembers(draft.members);
+        const starts = missingKeepReadyStarts(members, existing?.pool.members ?? [], presets);
+        if (starts.length > 0) {
+            const confirmed = await Modal.confirm(t('machinePools.keepReadyStartTitle', { count: starts.reduce((sum, start) => sum + start.count, 0) }),
+                starts.map(({ preset, keepReady }) => `${preset.name}: ${describeKeepReadyCost(preset, keepReady)}`).join('\n'),
+                { cancelText: t('common.cancel'), confirmText: t('machinePools.keepReadyStart') });
+            if (!confirmed || !lifetimeCurrentRef.current) return;
+        }
         // A save replaces any earlier proposal, including a delete whose approval was rejected.
         // Its post-delete focus target must not survive into this pool's own approval return.
         pendingDeleteFocusTargetRef.current = null;
         setSaving(true); setError(null); setApprovalId(null); setInvalidMemberIds(new Set()); setConflict(undefined);
         try {
-            const members = normalizeMachinePoolEditorMembers(draft.members);
             if (isNew) await createMachinePool(props.serverId, { poolId: createIdRef.current, name: draft.name, description: draft.description || null, audience: draft.audience, routing: draft.routing, members });
             else await updateMachinePool(props.serverId, { poolId: props.poolId!, expectedRevision: loadedRevisionRef.current ?? existing?.pool.revision ?? 0, name: draft.name, description: draft.description || null, audience: draft.audience, routing: draft.routing, members });
+            if (starts.length > 0 && binding?.isCurrent()) {
+                // The Pool is saved: the page doesn't wait, and only a refused start speaks up. Each computer shows its own progress.
+                void startKeepReadyComputers(props.poolId ?? createIdRef.current, starts, binding).catch(() => 'action_failed').then(code => {
+                    if (code) Modal.alert(t('machinePools.keepReadyStartFailed'), describeManagedCreationFailureCode({ code }));
+                });
+            }
             if (!lifetimeCurrentRef.current) return;
             safeRouterBack({ router, navigation, fallbackHref: '/settings/machines' });
         } catch (cause) {
@@ -588,7 +604,7 @@ function MachinePoolEditorContent(props: MachinePoolEditorContentProps) {
             } else if (cause instanceof MachinePoolActionError && cause.detail?.code === 'pool_not_found') setError(cause.detail);
             else setError(t('machinePools.saveFailed'));
         } finally { if (lifetimeCurrentRef.current) setSaving(false); }
-    }, [draft, existing?.pool.revision, formDisabled, isNew, navigation, props.poolId, props.serverId, router]);
+    }, [binding, draft, existing, formDisabled, isNew, navigation, presets, props.poolId, props.serverId, router]);
     const remove = React.useCallback(async () => {
         if (!existing || formDisabled) return;
         pendingDeleteFocusTargetRef.current = null;

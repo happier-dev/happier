@@ -3574,6 +3574,8 @@ model MachinePoolPresetMember {
     enabled            Boolean @default(true)
     sessionsPerMachine Int
     maximumMachines    Int
+    /// Computers of this setup the Home leaves on, even when they are quiet.
+    keepReadyMachines  Int @default(0)
     pool               MachinePool @relation(fields: [poolId], references: [id], onDelete: Cascade)
     preset             ManagedMachinePreset @relation(fields: [presetId], references: [id], onDelete: Cascade)
 

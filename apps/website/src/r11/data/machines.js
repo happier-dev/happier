@@ -1205,6 +1205,10 @@ export default {
           'Yes. Lend compute to another person with an encrypted Account after a clear one-time disclosure so they can open their own Sessions later, with run-only, Session workspace, or full Machine access. An active Session stays on its chosen target until handed off, and you can revoke access whenever you want.',
         ],
         [
+          'Can a cloud machine stay on, so I don’t wait for it to start?',
+          'Yes. In a Machine Pool, set Keep ready on a preset your Home runs. That many machines stay on day and night, so you see about how many hours a day that uses before you save. You can stop one at any time, and setting the number back to 0 lets them sleep again.',
+        ],
+        [
           'Can I spin up a cloud sandbox from my phone or browser without a laptop online?',
           `Yes for ${listNames(providerNames((p) => p.browser))}. A saved preset that your Home runs can also make a Hetzner or DigitalOcean server, unless your Account is end-to-end encrypted. Other providers that are set up over SSH, like Fly, need the desktop or mobile app, or one of your machines online, to finish the setup.`,
         ],

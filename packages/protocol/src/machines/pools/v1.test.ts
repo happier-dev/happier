@@ -52,6 +52,8 @@ describe('Machine Pool V1 schemas', () => {
     expect(MachinePoolCreateInputV1Schema.parse(input)).toEqual(input);
     expect(MachinePoolCreateInputV1Schema.safeParse({ ...input, members: [setup, setup] }).success).toBe(false);
     expect(MachinePoolCreateInputV1Schema.safeParse({ ...input, members: [{ ...setup, maximumMachines: 0 }] }).success).toBe(false);
+    expect(MachinePoolCreateInputV1Schema.safeParse({ ...input, members: [{ ...setup, keepReadyMachines: 2 }] }).success).toBe(true);
+    expect(MachinePoolCreateInputV1Schema.safeParse({ ...input, members: [{ ...setup, keepReadyMachines: 3 }] }).success).toBe(false);
   });
 
   it('derives routing facts from an opaque private view without retaining labels', () => {

@@ -1,11 +1,13 @@
 import type { ManagedMachinePresetV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 import type { MachinePoolPresetMemberInputV1 } from '@happier-dev/protocol/machines/pools/v1';
 
+import { isManagedMachineObservedAsleep, readManagedAdmissionState } from '@/app/machines/managed/managedMachineProjection';
 import { ManagedMachineError } from '@/app/machines/managed/managedRows';
 import { readManagedPresetPoolCandidatesInTx } from '@/app/machines/managed/machinePresetPool';
 import { getMachinePresetInTx, resolveMachinePresetForAcquireInTx } from '@/app/machines/managed/machinePresetService';
 import { withManagedWakeAvailabilityInTx } from '@/app/machines/managed/managedWakeAvailability';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
+import { db } from '@/storage/db';
 import type { Tx } from '@/storage/inTx';
 import type { MachinePoolActor } from './machinePoolAccess';
 
@@ -37,6 +39,18 @@ export async function validateMachinePoolPresetMembersInTx(tx: Tx, params: Machi
 
 export async function countMachinePoolPresetMachinesInTx(tx: Tx, poolId: string, presetId: string): Promise<number> {
     return await tx.managedMachine.count({ where: { machinePoolId: poolId, presetId, archivedAt: null, allocation: { not: 'confirmed-absent' } } });
+}
+
+/** How many quiet computers of a Pool's setup may stop now: all of them, unless the Pool keeps some ready. */
+export async function readMachinePoolSpareComputers(poolId: string, presetId: string): Promise<number> {
+    const member = await db.machinePoolPresetMember.findFirst({ where: { poolId, presetId, preset: { archivedAt: null } },
+        select: { enabled: true, keepReadyMachines: true } });
+    if (!member?.enabled || member.keepReadyMachines === 0) return Number.POSITIVE_INFINITY;
+    const started = await db.managedMachine.findMany({ where: { machinePoolId: poolId, presetId, archivedAt: null, allocation: 'bound',
+        desired: 'start', enrolledMachine: { active: true } }, select: { observation: true, admittedInput: true } });
+    const ready = started.filter(row => !isManagedMachineObservedAsleep(row)
+        && readManagedAdmissionState(row.admittedInput).submittedEffect?.intent !== 'stop');
+    return ready.length - member.keepReadyMachines;
 }
 
 /** The setup when a new computer can start from it now, else the refusal of the owner that decided against it. */

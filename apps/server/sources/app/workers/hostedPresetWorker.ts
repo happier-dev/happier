@@ -98,6 +98,7 @@ import {
 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import { resolvePresenceTimeoutConfig } from '@/app/presence/timeout';
 import { MANAGED_SERVER_ENROLLMENT_IDENTITY_V1 } from '@happier-dev/protocol/machines/managed/enrollmentIdentityV1';
+import { readMachinePoolSpareComputers } from '@/app/machines/pools/machinePoolPresetMembers';
 import { decideHostedMachineLifecycle } from './hostedMachineLifecycleDecision';
 import { reportManagedStoppedObservationInTx, submitHomeManagedStopInTx, updateManagedHostedLifecycleInTx, withdrawHomeManagedStopInTx } from '@/app/machines/managed/managedMutations';
 import { warn } from '@/utils/logging/log';
@@ -170,7 +171,7 @@ async function readHostedLifecyclePage(homeId: string, after?: string, machineId
             orderBy: { id: 'asc' }, take: hostedLifecyclePageSize,
             select: { id: true, homeId: true, custodianAccountId: true, admittedActionRequestId: true,
                 admittedInput: true, observation: true,
-                presetId: true, launch: true, bootstrapCredentialRef: true, retention: true, createdAt: true,
+                presetId: true, machinePoolId: true, launch: true, bootstrapCredentialRef: true, retention: true, createdAt: true,
                 enrolledMachineId: true, desired: true, desiredWhen: true, intentRevision: true,
                 enrolledMachine: { select: { active: true, lastActiveAt: true, daemonStateVersion: true,
                     managedActivityKind: true, managedActivityIdleSince: true,
@@ -546,6 +547,8 @@ async function runHostedLifecycleSweep(input: Readonly<{
     };
     const presenceTimeoutMs = resolvePresenceTimeoutConfig().machineTimeoutMs;
     const seen = new Set<string>();
+    /** Per Pool and setup: the quiet computers that may still stop in this sweep. */
+    const spareComputers = new Map<string, number>();
     let after: string | undefined;
     do {
         const page = await readHostedLifecyclePage(input.homeId, after, input.machineIds);
@@ -709,6 +712,14 @@ async function runHostedLifecycleSweep(input: Readonly<{
                         hearingSince: isManagedMachineObservedAsleep(row) ? 0 : input.hearingSince,
                         active: machine.active, lastActiveAt: machine.lastActiveAt?.getTime() ?? null,
                         activity, retention, presenceTimeoutMs, automationRuns: machine.automationClaimedRuns });
+                    if (decision.kind !== 'retain' && decision.reason === 'quiet' && retention.kind === 'unused' && row.machinePoolId && row.presetId
+                        // One whose stop was cut off is finished, not kept.
+                        && admission.submittedEffect?.intent !== 'stop') {
+                        const kept = `${row.machinePoolId}:${row.presetId}`;
+                        const spare = spareComputers.get(kept) ?? await readMachinePoolSpareComputers(row.machinePoolId, row.presetId);
+                        spareComputers.set(kept, spare - 1);
+                        if (spare <= 0) decision = { kind: 'retain', nextAt: now + retention.afterMs };
+                    }
                     if (lease && decision.kind === 'retain') {
                         const extended = lease.status === 'running' && !isHostedSandboxLeaseUsable(lease, leaseNow)
                             ? await inTx(tx => extendHostedSandboxLeaseInTx(tx, { managedMachineId: row.id, now: new Date(leaseNow) }), sandboxReserveTx)

@@ -104,8 +104,8 @@ function splitMembers(members: readonly MachinePoolMemberInputV1[]) {
 }
 
 function normalizedPresets(members: readonly MachinePoolPresetMemberInputV1[]) {
-    return members.map(({ presetId, priorityTier, enabled, sessionsPerMachine, maximumMachines }) =>
-        ({ presetId, priorityTier, enabled, sessionsPerMachine, maximumMachines }))
+    return members.map(({ presetId, priorityTier, enabled, sessionsPerMachine, maximumMachines, keepReadyMachines = 0 }) =>
+        ({ presetId, priorityTier, enabled, sessionsPerMachine, maximumMachines, keepReadyMachines }))
         .sort((left, right) => left.presetId.localeCompare(right.presetId));
 }
 
@@ -164,7 +164,8 @@ function projectPool(stored: StoredPool, inventory: MachineDaemonPresenceInvento
         }));
     const presets = [...stored.presetMembers]
         .sort((left, right) => left.priorityTier - right.priorityTier || left.presetId.localeCompare(right.presetId))
-        .map(({ poolId: _poolId, ...member }) => ({ ...member,
+        .map(({ poolId: _poolId, keepReadyMachines, ...member }) => ({ ...member,
+            ...(keepReadyMachines > 0 ? { keepReadyMachines } : {}),
             machines: startedPoolMachines(stored, member.presetId).map(machine => ({
                 machineId: machine.machineId, state: classifyPoolMemberState(machine, inventory),
             })) }));

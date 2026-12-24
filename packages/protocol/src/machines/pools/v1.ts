@@ -107,6 +107,8 @@ export const MachinePoolPresetMemberInputV1Schema = lazyZodSchema(() => z.strict
   sessionsPerMachine: MachinePoolCountV1Schema,
   /** Computers this Pool may have started from the setup at the same time. The setup's own limit still applies. */
   maximumMachines: MachinePoolCountV1Schema,
+  /** Computers the Home leaves on, even when they are quiet. Absent means none. */
+  keepReadyMachines: z.optional(MachinePoolCountV1Schema),
 }));
 export type MachinePoolPresetMemberInputV1 = z.infer<typeof MachinePoolPresetMemberInputV1Schema>;
 
@@ -135,6 +137,13 @@ const MachinePoolMembersInputV1Schema = lazyZodSchema(() => z.array(MachinePoolM
       return;
     }
     seen.add(key);
+    if (preset && (member.keepReadyMachines ?? 0) > member.maximumMachines) {
+      context.addIssue({
+        code: 'custom',
+        path: [index, 'keepReadyMachines'],
+        message: 'A pool cannot keep more machines ready than it may start.',
+      });
+    }
   });
 })));
 

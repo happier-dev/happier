@@ -3143,7 +3143,10 @@ A member is one of the custodian's Machines (`machineId`) or one of their saved
 Machine presets (`presetId`), with a nonnegative priority tier and an enabled bit. A
 preset member also carries `maximumMachines`, the computers this Pool may have
 started from it at once, and `sessionsPerMachine`. Its view lists the computers the
-Pool started from it that still exist. Those limits count only what this Pool
+Pool started from it that still exist. Its optional `keepReadyMachines` (at most
+`maximumMachines`, absent means none) is how many running computers of that preset the Home
+doesn't stop for being quiet. It only holds: it starts nothing, and a Stop, a lapsed
+plan or spent hours still stop the computer. Those limits count only what this Pool
 started; the preset's own `simultaneousLimit` still covers everything started from
 that preset. The optional `routing` is `least_busy` (default) or `fill_first`. Membership
 does not grant Machine, Session, credential, or cross-Account authority. Foreign,
