@@ -8,6 +8,7 @@ import { describe, expect, it } from 'vitest';
 import { encodeBitbucketConfiguration } from '../instance.js';
 import { PLUGIN_MANIFEST } from '../../manifest.js';
 import { BITBUCKET_CONNECTED_ACCOUNT_PURPOSE } from './descriptor.js';
+import { getBitbucketSourceEntry } from './get.js';
 import {
   BITBUCKET_TRIAGE_MUTATION_ACTION_IDS,
   createBitbucketPullRequestReviewCommentAction,
@@ -19,6 +20,7 @@ import {
   createConnectedAccountsStub,
   createHttpStub,
   createInvocationContext,
+  createRuntime,
 } from './testSupport.js';
 
 const WORKSPACE_UUID = '{4b2f0e6c-8a71-4f2e-9d51-6c3b70a19d44}';
@@ -200,6 +202,46 @@ function withClaim(
 }
 
 describe('Bitbucket canonical review publication', () => {
+  it('publishes at the revision the entry read reports when Bitbucket abbreviates its commits', async () => {
+    const commentsUrl = `${PULL_REQUEST_URL}/comments`;
+    const { http, requests } = createHttpStub((url, info) => {
+      if (url.endsWith('/2.0/user')) return { body: { uuid: VIEWER_UUID } };
+      if (url === PULL_REQUEST_URL) {
+        const raw = pullRequest();
+        return { body: {
+          ...raw,
+          destination: { ...raw.destination, commit: { hash: BASE.slice(0, 12) } },
+          source: { ...raw.source, commit: { hash: HEAD.slice(0, 12) },
+            repository: { uuid: '{8f3f4e1d-b55d-4bd1-af79-8b8a0c8dfd7c}', full_name: 'contributor/fork' } },
+        } };
+      }
+      if (url.endsWith(`/repository/commit/${BASE.slice(0, 12)}`)) return { body: { hash: BASE } };
+      if (url.endsWith(`/contributor/fork/commit/${HEAD.slice(0, 12)}`)) return { body: { hash: HEAD } };
+      if (url.startsWith(commentsUrl) && info?.method === 'GET') return { body: { values: [] } };
+      if (url === commentsUrl && info?.method === 'POST') return { status: 201, body: { id: 702 } };
+      return undefined;
+    });
+    const { connectedAccounts } = createConnectedAccountsStub({ accounts: [{ accountId: 'account-1' }] });
+    const observed = await getBitbucketSourceEntry(
+      createRuntime(connectedAccounts, http),
+      { v: 1, instance: configuredInstance(), localRef: LOCAL_REF, lastKnownLocator: LAST_KNOWN_LOCATOR },
+    );
+    if (observed.kind !== 'present') throw new Error('the pull request must be readable');
+    const revision = observed.snapshot.reviewRevision;
+    const publicationPlan = {
+      ...plan({ entries: [entry('comment-1', 12)], verdict: null }),
+      baseRevision: revision?.baseSha ?? null,
+      headRevision: revision?.headSha ?? null,
+    };
+    await expect(publishBitbucketPullRequestReviewAction(
+      request(publicationPlan), withClaim(createInvocationContext(connectedAccounts, http), publicationPlan),
+    )).resolves.toMatchObject({
+      kind: 'settled',
+      publication: { entries: [{ outcome: { kind: 'published', externalRef: '702' } }] },
+    });
+    expect(requests.filter((candidate) => candidate.method === 'POST')).toHaveLength(1);
+  });
+
   it.each([
     { landed: false, summary: false, count: 2 },
     { landed: true, summary: false, count: 1 },

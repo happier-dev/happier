@@ -193,6 +193,12 @@ describe('Bitbucket pull-request merge', () => {
     expect(writesTo(requests, MERGE_URL)).toBe(0);
   });
 
+  it('merges the head a list row reported in its abbreviated form', async () => {
+    const { context, requests } = harness({ reads: [pullRequest('OPEN'), pullRequest('MERGED')] });
+    await mergeBitbucketPullRequestAction(mergeInput({ observedHeadCommit: OBSERVED_HEAD.slice(0, 12) }), context);
+    expect(writesTo(requests, MERGE_URL)).toBe(1);
+  });
+
   it('refuses a merge whose pinned head is no longer the head, with zero writes', async () => {
     const { context, requests } = harness({ reads: [pullRequest('OPEN', ADVANCED_HEAD)] });
 

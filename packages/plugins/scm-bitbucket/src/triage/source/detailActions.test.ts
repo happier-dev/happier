@@ -715,6 +715,9 @@ describe('Bitbucket authoritative Overview and Diff planes', () => {
       'https://api.bitbucket.org/2.0/user',
       `https://api.bitbucket.org/2.0/repositories/${encodeURIComponent(WORKSPACE_UUID)}`
         + '/repository/pullrequests/42',
+      // Bitbucket abbreviates both commits; each is expanded once, in the repository that holds it.
+      'https://api.bitbucket.org/2.0/repositories/example-workspace/deploy-tools/commit/3f6c1a8e9b24',
+      'https://api.bitbucket.org/2.0/repositories/example/repository/commit/c07d5b21f4ae',
     ]);
   });
 

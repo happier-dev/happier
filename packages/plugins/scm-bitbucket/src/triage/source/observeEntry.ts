@@ -5,6 +5,7 @@ import type {
 } from '@happier-dev/triage-protocol/v1';
 
 import type { BitbucketTriageApiClient } from '../apiClient.js';
+import { withExactBitbucketCommits } from '../commitRevision.js';
 import type { BitbucketPullRequestNativeState } from '../entries.js';
 import { createBitbucketFailure, type BitbucketTriageFailure } from '../failures.js';
 import { getBitbucketPullRequest } from '../pullRequests.js';
@@ -82,7 +83,8 @@ export async function observeBitbucketEntryWithFacts(
   if (!viewer.ok) return unresolved(viewer.failure);
   if (outcome.kind === 'unresolved') return unresolved(outcome.failure);
 
-  const observation = toBitbucketPresentObservation(outcome.entry, {
+  const entry = await withExactBitbucketCommits(input.client, outcome.entry, input.signal);
+  const observation = toBitbucketPresentObservation(entry, {
     viewerAccountUuid: viewer.viewer.accountUuid,
   });
   // The authoritative result addresses exactly the requested ref; a different ref is invalid rather
@@ -98,15 +100,15 @@ export async function observeBitbucketEntryWithFacts(
   return {
     observation: observation.repository === undefined ? observation : {
       ...observation, snapshot: { ...observation.snapshot, pullRequestAutomation: {
-        number: Number(outcome.entry.entryId),
+        number: Number(entry.entryId),
         eventLocalId: BITBUCKET_EVENT_LOCAL_ID,
         repositoryInput: { repository: observation.repository.repository },
       } },
     },
-    state: outcome.entry.state.native,
-    headCommit: outcome.entry.source?.commitHash ?? null,
-    viewerReviewVerdict: readViewerReviewVerdict(outcome.entry, viewer.viewer.accountUuid),
-    description: outcome.entry.summary,
+    state: entry.state.native,
+    headCommit: entry.source?.commitHash ?? null,
+    viewerReviewVerdict: readViewerReviewVerdict(entry, viewer.viewer.accountUuid),
+    description: entry.summary,
   };
 }
 

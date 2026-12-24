@@ -29,7 +29,7 @@ import {
   preflightBitbucketMutationCapabilityV1,
   type BitbucketTriageOperationV1,
 } from '../capabilities.js';
-import { isBitbucketCommentId } from '../identity.js';
+import { isBitbucketCommentId, isSameBitbucketCommit } from '../identity.js';
 import {
   declineBitbucketPullRequest,
   mergeBitbucketPullRequest,
@@ -475,7 +475,7 @@ export async function mergeBitbucketPullRequestAction(
       observation: current.observation,
     });
   }
-  if (current.headCommit === null || current.headCommit !== request.observedHeadCommit) {
+  if (current.headCommit === null || !isSameBitbucketCommit(current.headCommit, request.observedHeadCommit)) {
     // Zero writes. The host re-renders against the head this read observed and the user decides
     // again about the commits that are actually there; an automatic retry would re-decide for them.
     return Object.freeze({

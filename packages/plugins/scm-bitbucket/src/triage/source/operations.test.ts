@@ -1063,7 +1063,7 @@ describe('Bitbucket get', () => {
     expect(requests.filter(request => request.url.includes('/statuses'))).toMatchObject([
       { method: 'GET', url: expect.stringContaining(`/repositories/${encodeURIComponent(WORKSPACE_UUID)}/deploy-tools/pullrequests/42/statuses`) },
     ]);
-    expect(requests.some(request => request.url === next || request.url.includes('/commit/'))).toBe(false);
+    expect(requests.some(request => request.url === next || /\/commit\/[^/]+\//u.test(request.url))).toBe(false);
   });
 
   it('reads one pull request authoritatively through its exact configured instance', async () => {

@@ -20,7 +20,7 @@ import { BITBUCKET_PLUGIN_ID, BITBUCKET_SCM_HOSTING_PROVIDER_LOCAL_ID } from '..
 import type { BitbucketTriageApiClient } from '../apiClient.js';
 import type { BitbucketPullRequestEntry } from '../entries.js';
 import { createBitbucketFailure } from '../failures.js';
-import { BITBUCKET_TRIAGE_DEPLOYMENT_BASE_URL_V1, readBitbucketCommitOid, readBitbucketCommitPrefix,
+import { BITBUCKET_TRIAGE_DEPLOYMENT_BASE_URL_V1, isSameBitbucketCommit, readBitbucketCommitOid, readBitbucketCommitPrefix,
   readBitbucketRepositoryKey } from '../identity.js';
 import { readBitbucketMergeBase } from '../detail/reads.js';
 import { BITBUCKET_TRIAGE_DETAIL_ACTION_IDS } from './detailContracts.js';
@@ -172,8 +172,8 @@ export async function readAuthorizedBitbucketReview(
   if (observed.pinnedOccurrence !== true) {
     const prepared = readBitbucketPreparedReview(entry);
     if (prepared === null) return { kind: 'refused', reason: 'pullRequestMoved' };
-    return destinationRevision === observed.baseSha && sourceRevision === observed.headSha
-      && sourceRevision === observed.nativeRevision
+    return isSameBitbucketCommit(destinationRevision, observed.baseSha) && isSameBitbucketCommit(sourceRevision, observed.headSha)
+      && isSameBitbucketCommit(sourceRevision, observed.nativeRevision)
       ? { kind: 'authorized', entry, prepared } : { kind: 'refused', reason: 'observedHeadMoved' };
   }
   const baseOid = readBitbucketCommitOid(observed.baseSha);

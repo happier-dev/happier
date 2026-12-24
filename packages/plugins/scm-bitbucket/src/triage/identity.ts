@@ -35,6 +35,12 @@ export function readBitbucketCommitOid(value: unknown): string | null {
   return prefix?.length === 40 ? prefix : null;
 }
 
+/** Bitbucket abbreviates a pull request's commits, so one read may carry the short form of the other's commit. */
+export function isSameBitbucketCommit(left: string, right: string): boolean {
+  return left === right || (readBitbucketCommitPrefix(left) !== null && readBitbucketCommitPrefix(right) !== null
+    && (left.startsWith(right) || right.startsWith(left)));
+}
+
 export function readBitbucketBracedUuid(value: unknown): string | null {
   if (typeof value !== 'string') return null;
   return BRACED_UUID_PATTERN.test(value) ? value : null;

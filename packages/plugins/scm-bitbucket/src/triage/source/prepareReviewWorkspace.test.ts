@@ -316,6 +316,16 @@ describe('Bitbucket selected-PR review workspace preparation', () => {
     );
   });
 
+  it('accepts the full commits an exact entry read reports for the same abbreviated pull request', async () => {
+    const execute = vi.fn(async () => ({ success: true, targetPath: '/selected/repository/fork', branchName: 'fix/poller-deadline',
+      created: true, currentness: { kind: 'currentAtObservedHead' } }));
+    const seam = workspaceRuntime({ execute });
+    const headSha = HEAD_SHA.padEnd(40, '0');
+    await expect(prepareBitbucketReviewWorkspace(preparationInput({
+      observed: { baseSha: BASE_SHA.padEnd(40, '0'), headSha, nativeRevision: headSha },
+    }), seam.runtime)).resolves.toMatchObject({ kind: 'prepared' });
+  });
+
   it.each([
     ['baseSha', 'ffffffffffff'],
     ['headSha', 'eeeeeeeeeeee'],
