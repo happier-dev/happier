@@ -93,9 +93,19 @@ export async function createPortableConnectedAccountAuthenticationHttpFixture(or
     const resourceRevisions = new Map<string, number>();
     let credentialWrites = 0;
     let directCredentialWrites = 0;
+    const updateResource = (update: ReturnType<typeof SharedSavedSecretUpdateInputV1Schema.parse>) => {
+        const resource = promotedResources.find(row => row.resourceId === update.resourceId);
+        if (!resource || resourceRevisions.get(resource.resourceId) !== update.expectedRevision) throw new Error('Resource CAS mismatch');
+        Object.assign(resource, { displayName: update.displayName, kind: update.kind, storedContent: update.storedContent });
+        const revision = update.expectedRevision + 1;
+        resourceRevisions.set(resource.resourceId, revision);
+        return { resourceId: resource.resourceId, revision };
+    };
     const commitCredential = (mutation: ReturnType<typeof QualifiedConnectedAccountCredentialMutationV4Schema.parse>) => {
         if ((credential?.credentialRevision ?? null) !== mutation.expectedCredentialRevision) throw new Error('Credential CAS mismatch');
         initialConfiguration = 'initialConfiguration' in mutation ? mutation.initialConfiguration?.replacementContentEnvelope : initialConfiguration;
+        // An edit that keeps its secrets carries their new content; the Home commits both or neither.
+        if ('savedSecretResourceUpdates' in mutation) for (const update of mutation.savedSecretResourceUpdates ?? []) updateResource(update);
         credentialWrites += 1;
         credential = QualifiedConnectedAccountCredentialSnapshotV4Schema.parse({ ref: mutation.ref, authenticationModeId: mutation.authenticationModeId,
             revisionSemantics: 'revisioned', credentialRevision: `csr_${String(credentialWrites).padStart(26, '0')}`,
@@ -133,15 +143,8 @@ export async function createPortableConnectedAccountAuthenticationHttpFixture(or
                 capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true },
             } })),
     }));
-    app.post(SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.update'], async request => {
-        const update = SharedSavedSecretUpdateInputV1Schema.parse(request.body);
-        const resource = promotedResources.find(row => row.resourceId === update.resourceId);
-        if (!resource || resourceRevisions.get(resource.resourceId) !== update.expectedRevision) throw new Error('Resource CAS mismatch');
-        Object.assign(resource, { displayName: update.displayName, kind: update.kind, storedContent: update.storedContent });
-        const revision = update.expectedRevision + 1;
-        resourceRevisions.set(resource.resourceId, revision);
-        return SharedSavedSecretMutationOutputV1Schema.parse({ resourceId: resource.resourceId, revision });
-    });
+    app.post(SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.update'], async request =>
+        SharedSavedSecretMutationOutputV1Schema.parse(updateResource(SharedSavedSecretUpdateInputV1Schema.parse(request.body))));
     app.post('/v4/connect/qualified/credential', async request => {
         directCredentialWrites += 1;
         return commitCredential(QualifiedConnectedAccountCredentialMutationV4Schema.parse(request.body));

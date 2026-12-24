@@ -171,7 +171,6 @@ it.each(['terminal', 'yes', 'decline', 'exhausted', 'remote'] as const)('settles
         actions: { ...fixture.settings.actionsSettingsV1?.actions, [actionId]: { approvalRequiredSurfaces: ['cli'] } },
         approvalWaivedSurfaces: { ...fixture.settings.actionsSettingsV1?.approvalWaivedSurfaces, [actionId]: [] },
     });
-    if (approvalSurface !== 'remote') fixture.settings.actionsSettingsV1 = ActionsSettingsV1Schema.parse({ v: 1 });
     // The credential-reader boundary attests this terminal's stored login.
     // A raw Account bearer deliberately cannot make a present-person decision.
     boundary.credentials = { ...fixture.credentials, credentialProvenance: 'stored_session' };
