@@ -1263,7 +1263,9 @@ placement. An authorized running Account daemon consumes that target through the
 same power Action. Already-queued input waits in Pending when automatic wake is
 unavailable. An ordinary message admitted while its Session still counts as
 running, but the computer is powering off or gone, also arms that wake when the
-choice is on. The controller lets the submitted Stop or Suspend finish first. For a new ordinary public Send to an asleep, controller-backed
+choice is on. On any other computer, the Session owner's message asks for a start
+when the runner's connection has already ended (Home shows its activity as
+unknown); the daemon starts nothing while that runner still lives. The controller lets the submitted Stop or Suspend finish first. For a new ordinary public Send to an asleep, controller-backed
 Machine, a disabled preference yields `target_unavailable` before Home takes input
 custody. Opening, viewing and prefetching never request power. An explicit app Send
 that needs an approved wake reviews its wake child under the original Action.

@@ -16,6 +16,7 @@ import { registerSessionListingRoutes } from '@/app/api/routes/session/registerS
 import { sessionPendingRoutes } from '@/app/api/routes/session/pendingRoutes';
 import { publishSessionUsageLimitWaitInTx } from '@/app/session/metadata/sessionUsageLimitWait';
 import { eventRouter, type ClientConnection } from '@/app/events/eventRouter';
+import { writeSessionRuntimeActivityProjectionInTx } from '@/app/session/sessionWriteService';
 import { createSessionPublisherPresence } from '@/app/presence/sessionPublisherPresence';
 import { removeSessionFollowSource, setSessionFollowSource } from '@/app/session/follow/sessionFollowEdgeService';
 import { SessionFollowInputV1Schema, deriveSessionFollowInputLocalIdV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
@@ -442,6 +443,7 @@ describe('exact requester pending activation target (real SQLite)', () => {
             sessionId: f.session.id, accountId: f.requester.id, archived: false, intentRevision, wait: { status, dueAtMs } }));
         // Both messages arrive while the runner is alive, so neither asks for a start. Then the runner is lost.
         await db.session.update({ where: { id: f.session.id }, data: { active: true } });
+        await inTx(tx => writeSessionRuntimeActivityProjectionInTx({ tx, sessionId: f.session.id, state: 'idle', activeCount: 0 }));
         await publishWait(1, 'armed', Date.now() + 60_000);
         const waiting = { ...f.input, requestedAction: { v: 1, kind: 'enqueue' } } as const;
         const guestLocalId = randomUUID();

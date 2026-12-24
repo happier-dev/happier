@@ -9023,6 +9023,69 @@ describe("pendingMessageService (shared sessions)", () => {
         ] });
     });
 
+    it.each([
+        { runner: 'connected', armed: false },
+        { runner: 'disconnected', armed: true },
+        { runner: 'disconnected, message from a participant', armed: false },
+    ] as const)('asks for a start with a message while the Session still counts as running (runner $runner)', async ({ runner, armed }) => {
+        const owner = await createAccount('dead-runner-owner');
+        const session = await createSession(owner.id);
+        await db.session.update({ where: { id: session.id }, data: { runtimeActivityState: 'idle', runtimeActivityObservedAt: BigInt(Date.now()),
+            runtimeActivityRevision: BigInt(1) } });
+        const { machineId, presence, socket } = await createCurrentPendingPublisher({ accountId: owner.id, sessionId: session.id });
+        await db.machine.update({ where: { id: machineId }, data: { installationId: `install-${machineId}`,
+            operationProtocolCapabilities: { sessionInputAdmission: { protocolVersions: [1] } }, operationProtocolCapabilitiesRevision: 1 } });
+        const sender = runner === 'disconnected, message from a participant' ? await createAccount('dead-runner-participant') : owner;
+        if (sender !== owner) await shareSession({ sessionId: session.id, ownerId: owner.id, participantId: sender.id, accessLevel: 'edit' });
+        if (runner !== 'connected') await presence.forgetDisconnectedPublisher({ socket });
+        await withAuthenticatedTestApp(sessionPendingRoutes, async app => {
+            // The sender sees a running Session, so it asks for no start.
+            const result = await app.inject({ method: 'POST', url: `/v2/sessions/${session.id}/pending`,
+                headers: { 'x-test-user-id': sender.id }, payload: { localId: 'after-the-crash', targetMachineId: machineId,
+                    messageRole: 'user', requestedAction: { v: 1, kind: 'enqueue' }, ciphertext: 'original-input' } });
+            expect(result.statusCode, result.body).toBe(200);
+        });
+        expect(await db.session.findUniqueOrThrow({ where: { id: session.id } })).toMatchObject({ active: true,
+            pendingActivationRequestId: armed ? 'after-the-crash' : null, pendingActivationStatus: armed ? 'waiting' : null });
+    });
+
+    it('shows a Session as stopped after Home, daemon and runner went down together, and starts its waiting message on one press', async () => {
+        const owner = await createAccount('reboot-owner');
+        const session = await createSession(owner.id);
+        await db.session.update({ where: { id: session.id }, data: { runtimeActivityState: 'idle', runtimeActivityObservedAt: BigInt(Date.now()),
+            runtimeActivityRevision: BigInt(1) } });
+        const { machineId } = await createCurrentPendingPublisher({ accountId: owner.id, sessionId: session.id });
+        await db.machine.update({ where: { id: machineId }, data: { installationId: `install-${machineId}`,
+            operationProtocolCapabilities: { sessionInputAdmission: { protocolVersions: [1] } }, operationProtocolCapabilitiesRevision: 1 } });
+        const read = async () => await db.session.findUniqueOrThrow({ where: { id: session.id } });
+        await withAuthenticatedTestApp(sessionPendingRoutes, async app => {
+            const send = async (localId: string) => {
+                const result = await app.inject({ method: 'POST', url: `/v2/sessions/${session.id}/pending`,
+                    headers: { 'x-test-user-id': owner.id }, payload: { localId, targetMachineId: machineId,
+                        messageRole: 'user', requestedAction: { v: 1, kind: 'enqueue' }, ciphertext: 'original-input' } });
+                expect(result.statusCode, result.body).toBe(200);
+            };
+            await send('before-the-reboot');
+            // Nobody saw the runner's connection end: Home still counts the Session as running.
+            await send('before-the-daemon-is-back');
+            expect(await read()).toMatchObject({ active: true, runtimeActivityState: 'idle', pendingActivationStatus: null });
+
+            // The daemon connects to the restarted Home and settles the runner it finds dead.
+            const restartedHome = createSessionPublisherPresence();
+            const captured = await restartedHome.captureMachineSessionTerminal({ binding: { accountId: owner.id, machineId, sessionId: session.id } });
+            if (captured.status !== 'captured') throw new Error(`capture ${captured.status}`);
+            expect(await restartedHome.finalizeMachineSessionTerminal({ target: captured.target })).toMatchObject({ status: 'closed' });
+            expect(await read()).toMatchObject({ active: false, pendingActivationStatus: null });
+            expect(await listPendingMessages({ actorUserId: owner.id, sessionId: session.id })).toMatchObject({ ok: true, pending: [
+                { localId: 'before-the-reboot', status: 'queued' }, { localId: 'before-the-daemon-is-back', status: 'queued' }] });
+
+            const pressed = await app.inject({ method: 'PATCH', url: `/v2/sessions/${session.id}/pending/before-the-reboot/action`,
+                headers: { 'x-test-user-id': owner.id }, payload: { requestedAction: { v: 1, kind: 'enqueue' }, resumeWhenAvailable: true } });
+            expect(pressed.statusCode, pressed.body).toBe(200);
+        });
+        expect(await read()).toMatchObject({ active: false, pendingActivationRequestId: 'before-the-reboot', pendingActivationStatus: 'waiting' });
+    });
+
     it('acknowledges only the exact managed activation owned by Home on Pending enqueue and replay', async () => {
         const { owner, session, controller, guest } = await createManagedPendingFixture();
         const localId = 'accepted-managed-input';

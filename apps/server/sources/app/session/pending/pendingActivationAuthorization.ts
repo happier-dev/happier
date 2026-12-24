@@ -211,6 +211,7 @@ export async function readPendingActivationHoldReasonsInTx(tx: Tx, input: Readon
 export const PENDING_ACTIVATION_ARMING_SESSION_SELECT = {
     accountId: true,
     active: true,
+    runtimeActivityState: true,
     lastActiveAt: true,
     pendingActivationRequestId: true,
     pendingActivationRequestedAt: true,
@@ -303,8 +304,9 @@ export async function armPendingActivationAuthorizationInTx(params: Readonly<{
         requestedAction,
         resumeWhenAvailable: params.resumeWhenAvailable,
     });
-    // The sender of a new message sees a running Session and asks for no start. Only a cloud
-    // computer that is powering off, or already gone, still needs one, under its own wake rule.
+    // The sender of a new message sees a running Session and asks for no start. It still needs one
+    // when a cloud computer is powering off, or already gone, under its own wake rule, or when the
+    // runner's connection has ended.
     if (!resumeRequested && (requestedAction.kind === 'reset_start' || !params.admittedInTransaction?.session.active)) return undefined;
     const inputAdmissionReceipt = readStoredSessionInputAdmissionReceipt(eligible.inputAdmissionReceipt);
     if (
@@ -360,9 +362,16 @@ export async function armPendingActivationAuthorizationInTx(params: Readonly<{
                 session: { homeId: admittedTarget.homeId, sessionId: params.sessionId },
                 pendingRequestId: params.requestId, requestedAt: requestedAt.getTime() } })
         : undefined;
+    // Home calls the activity unknown once the runner's connection ends. The daemon starts nothing
+    // while that runner still lives, and the message clears this request when it is taken. A cloud
+    // computer keeps its own wake rule.
+    const runnerGone = !resumeRequested && !managedTarget && admittedTarget !== undefined
+        && session.runtimeActivityState === 'unknown' && params.currentAccess.level === 'owner'
+        && await readManagedPendingActivationHoldReasonInTx(params.tx, { actorAccountId,
+            machineId: admittedTarget.machineId, homeId: admittedTarget.homeId, resumeRequested: false }) === undefined;
     // Shared input can trigger the custodian's existing managed wake policy;
     // it cannot acquire ordinary Session start authority or vendor control.
-    if ((params.currentAccess.level !== 'owner' || !resumeRequested) && !managedTarget) return undefined;
+    if ((params.currentAccess.level !== 'owner' || !resumeRequested) && !managedTarget && !runnerGone) return undefined;
     if (inputAdmissionReceipt.issuer === 'authenticatedMachine' && !managedTarget && !admittedTarget) return undefined;
     if (priorTarget && managedTarget && priorTarget.managedId !== managedTarget.managedId) return undefined;
     await params.tx.session.update({
