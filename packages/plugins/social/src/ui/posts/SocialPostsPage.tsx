@@ -1095,7 +1095,8 @@ export function SocialPostsPage(props: SocialPostsPageProps): ReactElement {
         </Screen>
       );
     }
-    connectionNotice = <SurfaceState {...notice} kind="empty" action={{ label, onPress: () => props.intents.openSettings() }} />;
+    // One line: a filling state would push the tabs or the composer to the foot of the page.
+    connectionNotice = <SurfaceState {...notice} kind="empty" size="line" action={{ label, onPress: () => props.intents.openSettings() }} />;
   }
   const needsYou = countSocialNeedsYou(props.queue);
   const unanswered = countUnansweredReplies(props.replyPublications ?? props.published);
