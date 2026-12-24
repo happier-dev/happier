@@ -44,6 +44,8 @@ import { useDaemonMergedProjectionInputs } from '@/agents/backendCatalog/useDaem
 import { readAgentSessionCompactionAvailability, readCurrentProjectedAgentCapabilities } from '@/agents/backendCatalog/currentAgentCapabilities';
 import { resolveAgentCatalogProjection } from '@/agents/backendCatalog/agentCatalogProjection';
 import { useEnabledAgentIds } from '@/agents/hooks/useEnabledAgentIds';
+import { readSessionPresentationAgentId } from '@/sync/domains/session/presentation/readSessionPresentationAgentId';
+import { hasSessionAgentInputAccess } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
 import { resolveAgentIdFromFlavor } from '@/agents/registry/registryCore';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { DropdownMenu, type DropdownMenuItem, type DropdownMenuSelection } from '@/components/ui/forms/dropdown/DropdownMenu';
@@ -746,14 +748,17 @@ function SessionHeaderActionMenuRows(props: SessionHeaderMenuRowsProps) {
   ), [daemonMergedProjection.inputs?.pluginProjectionV2, daemonMergedProjection.phase, declaredAgentId]);
   const publishedRuntimeCapabilities = ownerMetadata?.agentRuntimeCapabilitiesV1;
   const runtimeDescriptor = ownerMetadata?.runtimeDescriptorV1;
-  const compactAgentTitle = React.useMemo(() => (declaredAgentId
-    ? resolveAgentCatalogProjection(declaredAgentId, { enabledAgentIds: [] }).title
-    : t('status.unknown')), [declaredAgentId]);
+  // A person the Session is shared with doesn't get the owner's facts; the shared ones name the Agent.
+  const compactAgentId = declaredAgentId ?? readSessionPresentationAgentId(session);
+  const compactAgentTitle = React.useMemo(() => (compactAgentId
+    ? resolveAgentCatalogProjection(compactAgentId, { enabledAgentIds: [] }).title
+    : t('status.unknown')), [compactAgentId]);
+  const mayCompact = hasSessionAgentInputAccess(session);
   const compactAvailability = React.useMemo(() => readAgentSessionCompactionAvailability({
-    agentId: declaredAgentId,
+    agentId: compactAgentId,
     metadata: { agentRuntimeCapabilitiesV1: publishedRuntimeCapabilities, runtimeDescriptorV1: runtimeDescriptor },
     currentAgentCapabilities,
-  }), [declaredAgentId, publishedRuntimeCapabilities, runtimeDescriptor, currentAgentCapabilities]);
+  }), [compactAgentId, publishedRuntimeCapabilities, runtimeDescriptor, currentAgentCapabilities]);
   const supportsExternalSessionBackgroundFollowForLink = React.useMemo(() => {
     if (!externalSessionLink || daemonMergedProjection.phase !== 'ready') {
       return false;
@@ -782,6 +787,7 @@ function SessionHeaderActionMenuRows(props: SessionHeaderMenuRowsProps) {
         agentSwitchingEnabled,
         currentAgentCapabilities,
       }) === true)
+      .filter((spec) => spec.id !== 'session.compact' || mayCompact)
       .map((spec) => {
         // Named after the Agent (D24: "Muse can't compact a session yet"); the capability owner decides.
         const compactDisabledReason = spec.id === 'session.compact' && compactAvailability.status !== 'supported'
@@ -1015,6 +1021,7 @@ function SessionHeaderActionMenuRows(props: SessionHeaderMenuRowsProps) {
     currentAgentCapabilities,
     compactAvailability,
     compactAgentTitle,
+    mayCompact,
     session,
     giveBotCopy,
     giveBotCopyPending,

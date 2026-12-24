@@ -70,6 +70,7 @@ import { useLayoutMaxWidthStyle } from '@/components/ui/layout/layout';
 import { Avatar } from '@/components/ui/avatar/Avatar';
 import { DiscussionSpeakerFace } from '@/components/discussions/DiscussionSpeakerFace';
 import { AvatarStack } from '@/components/ui/avatar/AvatarStack';
+import { PoliteAccessibilityStatus } from '@/components/ui/accessibility/PoliteAccessibilityStatus';
 import { DetailsTabHeader, type DetailsTabHeaderMetaFact } from '@/components/appShell/panes/details/header/DetailsTabHeader';
 import { artifactViewRoute } from '@/components/artifacts/artifactBrowserModel';
 import { getStorage, selectSessionDisplayNameSource, useSessionDisplayNameProjections, useDiscussionRequesterApprovals, type SessionDisplayNameSource } from '@/sync/domains/state/storage';
@@ -198,7 +199,6 @@ const styles = StyleSheet.create((theme) => ({
     presenceRow: { flexDirection: 'row', alignItems: 'center', flexShrink: 1, gap: theme.space.s8, minWidth: 0 },
     loadingRows: { width: '100%', alignSelf: 'center', paddingHorizontal: theme.space.s16 },
     headerActions: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s4 },
-    headerMeta: {  flexShrink: 1, color: theme.colors.text.secondary, ...Typography.variant('body') },
     messages: { flex: 1, minHeight: 0 },
     // The list's edge slot lays its content in a row; the thread's lines stand in a full-width column on its centre.
     threadEdge: { width: '100%' },
@@ -774,6 +774,7 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
         () => formatDiscussionPresenceLine(presentViewers, { stale: presenceStale }),
         [presenceStale, presentViewers],
     );
+    const presenceFact = presenceLabel ? [{ key: 'presence', text: presenceLabel }] : [];
     const threadColumn = useLayoutMaxWidthStyle();
     const transcriptBulkCopyFormat = useSetting('transcriptBulkCopyFormat');
     const sendTemplate = useSetting('transcriptMessageSendToSessionTemplate');
@@ -1798,14 +1799,16 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
                 title={discussion.title ?? t('session.collaboration.discussion.encryptedTitle')}
                 // Who is in it and who can read it (lab T2-A header line); live presence leads it.
                 // The way back to the source needs no roster, which this page reads only on demand.
+                // Who is here is the first fact: the one that gives way when the pane is narrow.
                 meta={roster ? (() => {
                     const facts = summarizeDiscussionRoster(roster);
                     return [
+                        ...presenceFact,
                         { key: 'roster', text: formatDiscussionRosterLine(facts), testID: 'session-discussion-roster' },
                         ...(anchorFact ? [anchorFact] : []),
                         { key: 'audience', text: facts.inherited ? t('session.collaboration.discussion.participants.teamCanRead') : t('session.collaboration.discussion.participants.invitedOnly'), icon: facts.inherited ? 'users' as const : 'lock' as const },
                     ];
-                })() : anchorFact ? [anchorFact] : undefined}
+                })() : [...presenceFact, ...(anchorFact ? [anchorFact] : [])]}
                 // With the rail, Save as pattern (from Details) hangs from the header's actions instead of a ⋯ menu.
                 actions={headerActions}
                 // Who is in it leads the line (lab T2-A); live presence follows the faces when someone is here.
@@ -1817,8 +1820,7 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
                                     accessibilityLabel={t('session.collaboration.discussion.participants.title')} />}
                             {presenceLabel ? <>
                                 <DiscussionPresenceFaces viewers={presentViewers} stale={presenceStale} />
-                                <Text testID="session-discussion-presence" accessibilityLiveRegion="polite" style={styles.headerMeta} numberOfLines={1}>{presenceLabel}</Text>
-                                {roster ? <Text style={styles.headerMeta}>·</Text> : null}
+                                <PoliteAccessibilityStatus statusTestID="session-discussion-presence" announcement={presenceLabel} transitionKey={presenceLabel} />
                             </> : null}
                 </View> : null}
                 controls={rename !== null ? <TextInput testID="session-discussion-rename-input" style={[styles.input, { flex: 1 }]} value={rename} onChangeText={setRename} accessibilityLabel={t('session.collaboration.discussion.rename')} autoFocus /> : undefined}

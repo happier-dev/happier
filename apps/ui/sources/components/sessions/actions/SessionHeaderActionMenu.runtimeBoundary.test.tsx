@@ -565,6 +565,23 @@ describe('SessionHeaderActionMenu real runtime boundaries', () => {
         }
     });
 
+    it.each([
+        ['may steer', true],
+        ['may only view', false],
+    ] as const)('names the Agent in the Compact row of a person the Session is shared with, who %s', async (_access, submitAgentInput) => {
+        const base = storage.getState().sessions.sess_1!;
+        const session = createSessionFixture({ ...base, active: true, metadataLayoutVersion: 1, ownerMetadataView: null,
+            metadata: MetadataSchema.parse(StoredSessionSharedMetadataV1Schema.parse({ v: 1, agentPresentation: { agentId: 'opencode' } })),
+            access: { ...base.access, capabilities: { ...base.access?.capabilities, submitAgentInput } } as typeof base.access });
+        storage.setState({ sessions: { [session.id]: session } });
+        const screen = await renderOpenMenu(<SessionHeaderActionMenu sessionId={session.id} session={session} />);
+        const item = screen.findByType(DropdownMenu).props.items.find((row: { id: string }) => row.id === 'session.compact');
+        // The Home refuses Compact to a person who may only view.
+        expect(Boolean(item)).toBe(submitAgentInput);
+        expect(item?.subtitle ?? '').not.toContain(t('status.unknown'));
+        expect(item?.disabled ?? false).toBe(false);
+    });
+
     it('keeps Share beside Give a copy and hands the source anchor to the host Session sheet', async () => {
         const serverId = homes.homes.projection!.id;
         const session = createSessionFixture({ ...storage.getState().sessions.sess_1!,
