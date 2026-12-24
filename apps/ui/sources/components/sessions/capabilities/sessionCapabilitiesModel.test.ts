@@ -160,7 +160,7 @@ describe('the session capability sheet data owner', () => {
         expect(model.groups[0]?.trailing).toBe('Loaded when used');
         const viewer = buildSessionCapabilitiesModel({ ...included, readOnly: true, mcpStatus: () => [signIn] });
         expect(viewer.groups[1]?.rows[0]?.action.kind).toBe('none');
-        expect(viewer.groups[1]?.trailing).toBe('Tools · tokens every turn');
+        expect(viewer.groups[1]?.trailing).toBe('123 tokens a turn');
     });
     it('does not offer native overlay edits on a non-resumable Agent that only reloads library skills', () => {
         const input = fixture();

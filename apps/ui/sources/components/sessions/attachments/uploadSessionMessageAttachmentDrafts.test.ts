@@ -53,7 +53,7 @@ describe('uploadSessionMessageAttachmentDrafts', () => {
             source: { kind: 'memory', name: 'Capture.png', mimeType: 'image/png', bytes: new Uint8Array(),
                 savedFile: { kind: 'capture', captureRef: 'deleted-file', content: 'source' } } };
         expect(await uploadDrafts({ target, executionTarget, drafts: [missing], config,
-            messageLocalId: 'message-a', isCurrent: () => true, uploadFile })).toBeNull();
+            messageLocalId: 'message-a', isCurrent: () => true, uploadFile })).toMatchObject({ ok: false, errorCode: 'attachment_source_missing' });
         expect(uploadFile).not.toHaveBeenCalled();
     });
 

@@ -17,6 +17,7 @@ import {
     SESSION_ACTION_RENAME_ID,
     SESSION_ACTION_RESUME_ID,
     SESSION_ACTION_STOP_ID,
+    SESSION_ACTION_TOOL_CALLS_MENU_ID,
 } from './sessionActionIds';
 import { listVisibleSessionActionIds } from './sessionActionAvailability';
 import { createSessionActionDropdownItem } from './sessionActionPresentation';
@@ -178,14 +179,14 @@ describe('session action availability', () => {
     it('offers the reversible Bot marker and owner-private tool choices without requiring a connected execution host', () => {
         const target = createSessionActionTarget({ session: createOwnedRawSession(), currentUserId: 'current_user', serverId: 'home', isConnected: false });
         expect(listVisibleSessionActionIds({ target, surface: 'sessionHeader' })).toEqual(expect.arrayContaining([
-            'ui.session.make-bot', 'ui.session.tool-calls.toggle', 'ui.session.tool-calls.use-default',
+            'ui.session.make-bot', SESSION_ACTION_TOOL_CALLS_MENU_ID,
         ]));
         const bot = { ...target, session: createOwnedRawSession({ metadata: { path: '/shared', host: 'shared', bot: { kind: 'bot' } } }) };
         expect(listVisibleSessionActionIds({ target: bot, surface: 'rowMenu' })).toContain('ui.session.make-regular');
         expect(listVisibleSessionActionIds({ target: bot, surface: 'rowMenu' })).not.toContain('ui.session.make-bot');
         const viewer = { ...target, canRename: false, canWriteOwnerMetadata: false, isOwnedByCurrentUser: false };
         expect(listVisibleSessionActionIds({ target: viewer, surface: 'sessionHeader' })).not.toContain('ui.session.make-bot');
-        expect(listVisibleSessionActionIds({ target: viewer, surface: 'sessionHeader' })).not.toContain('ui.session.tool-calls.toggle');
+        expect(listVisibleSessionActionIds({ target: viewer, surface: 'sessionHeader' })).not.toContain(SESSION_ACTION_TOOL_CALLS_MENU_ID);
     });
     it('keeps owner-work setters unavailable to shared editors even when they may rename the shared record', () => {
         const editor = createSessionActionTarget({ session: createOwnedRawSession({
@@ -196,14 +197,14 @@ describe('session action availability', () => {
         expect(visible).toContain(SESSION_ACTION_RENAME_ID);
         expect(visible).not.toContain('ui.session.make-bot');
         expect(visible).not.toContain('ui.session.make-regular');
-        expect(visible).not.toContain('ui.session.tool-calls.toggle');
+        expect(visible).not.toContain(SESSION_ACTION_TOOL_CALLS_MENU_ID);
     });
     it('does not offer owner-work setters when the owner projection is unreadable', () => {
         const target = createSessionActionTarget({ session: createOwnedRawSession({ ownerMetadataView: null }),
             serverId: 'home', currentUserId: 'current_user' });
         const visible = listVisibleSessionActionIds({ target, surface: 'sessionHeader' });
         expect(visible).not.toContain('ui.session.make-bot');
-        expect(visible).not.toContain('ui.session.tool-calls.toggle');
+        expect(visible).not.toContain(SESSION_ACTION_TOOL_CALLS_MENU_ID);
     });
     it('offers "Put under…" to whoever can send to the Session, in its menus, never when archived', () => {
         const target = createSessionActionTarget({ session: createOwnedRawSession() });

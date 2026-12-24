@@ -389,8 +389,9 @@ describe('pluginHeaderActions — contribution-reference resolution', () => {
             })),
         })).resolves.toEqual({
             ok: false,
-            code: 'unavailable',
+            code: 'plugin_projection_stale_generation',
             reason: 'plugin_projection_stale_generation',
+            requestId: expect.any(String),
         });
     });
 

@@ -238,8 +238,6 @@ export function ActionInputFields(props: Readonly<{
                         }),
                     }))
                     : [];
-                // The choice that makes a new one reads as an addition, behind the add mark (D17 "New Project…").
-                if (choiceAction) options.push({ label: choiceAction.label, value: CHOICE_ACTION_VALUE, icon: choiceAction.icon ?? 'add' });
                 const onChange = (next: unknown) => {
                     if (choiceAction && next === CHOICE_ACTION_VALUE) choiceAction.run();
                     else props.onPatch(patchHappierActionInputPath(props.input, path, next));
@@ -254,7 +252,9 @@ export function ActionInputFields(props: Readonly<{
                         status={props.resolveOptionStatus ? option => props.resolveOptionStatus!(field, option) : undefined}
                         footer={props.resolveChoiceFooter?.(field)}
                         mark={mark} placeholder={waitingReading ?? (markedChoiceLoading ? t('common.loading') : undefined)}
-                        options={options} disabled={waitingReading !== undefined || markedChoiceLoading || !props.editable || field.disabled || props.busy === true}
+                        // The choice that makes a new one reads as an addition, behind the add mark (D17 "New Project…").
+                        options={choiceAction ? [...options, { label: choiceAction.label, value: CHOICE_ACTION_VALUE, icon: choiceAction.icon ?? 'add' }] : options}
+                        disabled={waitingReading !== undefined || markedChoiceLoading || !props.editable || field.disabled || props.busy === true}
                         testID={props.resolveFieldTestID?.(field)} onChange={onChange} />;
                 }
                 const hostEmptyAction = choices && !optionState?.emptyAction ? props.resolveOptionsEmptyAction?.(field) : undefined;
@@ -275,6 +275,8 @@ export function ActionInputFields(props: Readonly<{
                         // A field that waits on another has nothing to read yet: it says what to choose first, with no list
                         // and no "Loading" under it (nothing is loading until that choice is made).
                         {...(waitingReading === undefined ? { options } : {})}
+                        // It makes a choice rather than being one, so it is the step after the choices, never one of them.
+                        {...(choiceAction && waitingReading === undefined ? { choiceFooterAction: { label: choiceAction.label, onPress: choiceAction.run } } : {})}
                         {...(optionState === undefined || waitingReading !== undefined ? {} : { optionsStatus: optionState.status })}
                         {...(waitingReading === undefined ? {} : { valueLabel: waitingReading })}
                         optionsNotice={optionState?.status === 'failed' && waitingReading === undefined

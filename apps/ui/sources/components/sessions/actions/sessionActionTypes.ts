@@ -25,8 +25,6 @@ export type SessionActionId =
     | 'ui.session.rename'
     | 'ui.session.make-bot'
     | 'ui.session.make-regular'
-    | 'ui.session.tool-calls.toggle'
-    | 'ui.session.tool-calls.use-default'
     | typeof SESSION_ACTION_CLEAR_STATUS_ID
     | 'ui.session.resume'
     | 'ui.session.stop'
