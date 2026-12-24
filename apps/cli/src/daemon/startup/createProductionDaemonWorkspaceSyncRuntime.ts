@@ -1138,7 +1138,10 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
     const lease = await acquireAuthoritativePluginRuntimeRegistryLease();
     try {
       const admitted = await prepareAdmittedScmEffect({ registry: lease.registry, managedGuest: true });
-      const installed = await request.target.ensureWorkspaceRuntime();
+      // Until Happier runs there nothing has touched either folder, so the refusal keeps its own reason.
+      const installed = await request.target.ensureWorkspaceRuntime().catch((error: unknown) => {
+        throw error instanceof Error ? Object.assign(error, { effectAttempted: false }) : error;
+      });
       const root = dirname(request.workspace.rootPath);
       const startManagedSyncChannel = factories.startManagedSyncChannel
         ?? (await import('@/workspaces/activation/privateProjectCheckoutProcess')).startPrivateProjectSyncChannel;

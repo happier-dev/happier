@@ -172,6 +172,7 @@ it.each(['workspace', 'admitted Source', 'plain folder with external hosting'] a
   const token = [Buffer.from('{}').toString('base64url'), Buffer.from('{"sub":"owner"}').toString('base64url'), 'signature'].join('.');
   const credentials = { token, encryption: null };
   const native = createWorkspaceSyncNativeProcessTestBoundary();
+  let guestInstallRefused = entry === 'workspace';
   const guestLifetimes: AbortSignal[] = [];
   const workers: Promise<void>[] = [];
   const runtime = await runWithServerHttpBaseUrl(serverHttpBaseUrl, async () => {
@@ -186,7 +187,10 @@ it.each(['workspace', 'admitted Source', 'plain folder with external hosting'] a
         return { id: 'managed:sandbox', home, platform: { os: 'linux', arch: 'x64', home },
           exec: async () => { throw new Error('The guest workspace worker owns source reads'); },
           putFile: async () => { throw new Error('Preparing the source does not replace its files'); },
-          ensureWorkspaceRuntime: async () => ({ binaryPath: '/guest/happier' }),
+          ensureWorkspaceRuntime: async () => {
+            if (guestInstallRefused) throw Object.assign(new Error('No Happier for this computer'), { code: 'guest_payload_missing' });
+            return { binaryPath: '/guest/happier' };
+          },
           openChannel: (argv, signal) => {
             if (argv[0] === 'sh') {
               let retireControllerEntry: Promise<void> | undefined;
@@ -267,6 +271,12 @@ it.each(['workspace', 'admitted Source', 'plain folder with external hosting'] a
       installationId: controller.installationId, privateKey: tweetnacl.sign.keyPair().secretKey, rootAdmitted: true });
     if (!authorization) throw new Error('Open must have an admitted HTTP port');
     ingress = { ...context, callerInputAuthorization: authorization, originalActionEnvelope: envelope };
+  }
+  if (guestInstallRefused) {
+    // Nothing was copied yet: the person reads the reason and can try again.
+    await expect(openProject(request, projectRuntime, ingress)).resolves.toMatchObject({ kind: 'refused', code: 'guest_payload_missing' });
+    guestInstallRefused = false;
+    guestLifetimes.length = 0;
   }
   const opened = await openProject(request, projectRuntime, ingress);
   expect(opened, JSON.stringify({ opened, diagnostics: diagnose.mock.calls })).toMatchObject({ kind: 'opened', directory: targetPath });
