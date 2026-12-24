@@ -4116,6 +4116,24 @@ describe('createSessionModelTransitionCoordinator', () => {
     expect(harness.applyRuntime).toHaveBeenCalledTimes(1);
   });
 
+  it('keeps a model picked while starting when the first message replays the recorded launch model', async () => {
+    const harness = createHarness();
+    const launched = harness.coordinator.readActiveTarget().selection;
+    const picked = provider('pc_work', 'picked');
+    const authorization = deferred<AuthorizedSessionModelTransitionTarget>();
+    harness.authorize.mockImplementationOnce(async () => await authorization.promise);
+
+    const pick = harness.coordinator.submit(picked, { source: 'command' });
+    await vi.waitFor(() => expect(harness.authorize).toHaveBeenCalledTimes(1));
+    const launchReplay = harness.coordinator.submit(launched, { source: 'metadata' });
+    authorization.resolve(authorized(picked));
+
+    await expect(pick).resolves.toMatchObject({ ok: true, status: 'applied', activeSelection: picked });
+    await launchReplay;
+    expect(harness.coordinator.readActiveTarget().selection).toEqual(picked);
+    expect(harness.publishIntent.mock.calls.map(([selection]) => selection)).toEqual([picked]);
+  });
+
   it('keeps the latest A proposal after a not-yet-effectful A to B to A sequence', async () => {
     const harness = createHarness();
     const firstAuthorization = deferred<AuthorizedSessionModelTransitionTarget>();

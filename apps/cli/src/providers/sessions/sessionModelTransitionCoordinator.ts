@@ -2328,6 +2328,12 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
     ) {
       return pending.promise;
     }
+    // The Session record still names the active model until a pick is published.
+    // Reading it meanwhile (the first message does) is not a newer choice.
+    const picking = pending ?? (current?.superseded ? null : current);
+    if (context.source === 'metadata' && picking?.source === 'command' && sameSelection(activeTarget.selection, selection)) {
+      return picking.promise;
+    }
     const conditionalOrCapture = context.captureBefore || context.expected;
     if (conditionalOrCapture && pending) {
       return Promise.resolve(failure('superseded', activeTarget.selection, selection, 'model_mutation_owner_busy'));
