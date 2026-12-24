@@ -78,6 +78,7 @@ vi.mock('@expo/vector-icons', async () =>
 
 const account = createProviderSettingsAccountHarness();
 await loadSyncSingletonForTests();
+await (await import('@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage')).prepareSessionDraftPersistenceStorage();
 const { NewSessionDockedHost } = await import('./NewSessionDockedHost');
 const {
   NewSessionShellHostProvider,
@@ -123,7 +124,7 @@ function bottomPadding(host: HTMLElement): number {
   return Number.parseFloat(content.style.paddingBottom || '0');
 }
 
-it('lets a scrolling page under the open dock scroll its last row clear of the docked stack, and gives it back on close', async () => {
+it('lets a scrolling page under the open dock scroll its last row clear of the docked stack, and gives it back on fold and on close', async () => {
   await account.restore({
     settings: { newSessionPresentationModeV1: 'docked', glassPreset: 'solid' },
   });
@@ -165,6 +166,18 @@ it('lets a scrolling page under the open dock scroll its last row clear of the d
       ).not.toBeNull(),
     );
     // The page keeps room after its last row for the whole docked stack above its seat.
+    await vi.waitFor(() =>
+      expect(bottomPadding(host)).toBeGreaterThanOrEqual(DOCK_HEIGHT),
+    );
+
+    // Folded to its pill, the kept card covers nothing; opened again, it takes its room back.
+    // The card goes in two steps: it stops being active, plays its exit, then folds.
+    await React.act(async () => shell!.beginLeaving());
+    await React.act(async () => shell!.collapse());
+    await vi.waitFor(() => expect(bottomPadding(host)).toBe(closedPadding));
+    await React.act(async () =>
+      host.querySelector<HTMLElement>('[data-testid="open-dock"]')!.click(),
+    );
     await vi.waitFor(() =>
       expect(bottomPadding(host)).toBeGreaterThanOrEqual(DOCK_HEIGHT),
     );

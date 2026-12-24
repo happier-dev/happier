@@ -267,6 +267,9 @@ export const NewSessionDockedRuntime = React.memo(function NewSessionDockedRunti
     const pointer = resolveOverlayPointerEvents('box-none');
     const shown = shell?.visible === true && !shell.collapsed;
     const active = shell?.interactive === true;
+    // Reported from here: the kept card stops updating as it leaves, and would hold the page's room once folded.
+    const reportPageCover = useReportSessionCockpitPageFloatingCover(shown);
+    const reportComposer = useReportSessionCockpitComposerChromeHeight(shown);
     const setRetainedView = React.useCallback((view: View | null) => {
         // React Native Web does not forward the HTML inert attribute.
         if (Platform.OS === 'web' && typeof HTMLElement !== 'undefined' && view instanceof HTMLElement) {
@@ -285,7 +288,7 @@ export const NewSessionDockedRuntime = React.memo(function NewSessionDockedRunti
                 {/* Closing retires document access; let that lifecycle update through even if folded. */}
                 <RetainedPanelSurface testID="new-session-docked-surface" activePointerEvents="box-none" isActive={active || !shell.retained} focusActive={active} presentationActive={active} suspendWhenHidden>
                     <React.Suspense fallback={null}>
-                        <PopoverScope><DockedComposer shown={shown} /></PopoverScope>
+                        <PopoverScope><DockedComposer shown={shown} reportPageCover={reportPageCover} reportComposer={reportComposer} /></PopoverScope>
                     </React.Suspense>
                 </RetainedPanelSurface>
             </View>
@@ -321,7 +324,11 @@ const DockedFocusReturnObserver = React.memo(function DockedFocusReturnObserver(
     return null;
 });
 
-const DockedComposer = React.memo(function DockedComposer({ shown }: Readonly<{ shown: boolean }>) {
+const DockedComposer = React.memo(function DockedComposer({ shown, reportPageCover, reportComposer }: Readonly<{
+    shown: boolean;
+    reportPageCover: ReturnType<typeof useReportSessionCockpitPageFloatingCover>;
+    reportComposer: ReturnType<typeof useReportSessionCockpitComposerChromeHeight>;
+}>) {
     const shell = useNewSessionShellHost()!;
     const router = useRouter();
     const { phone, pane, observer, reach, clearedChrome, composerWidth, columnWidth, seatAbovePane } = useDockSeat(shown, false);
@@ -347,7 +354,6 @@ const DockedComposer = React.memo(function DockedComposer({ shown }: Readonly<{ 
     // hidden or blurred there (Home's last row, a Settings page's end); a Session's transcript keeps its place.
     const [dockHeight, setDockHeight] = React.useState(0);
     const frostRise = dockedBandRise(cardTop, usePageBarShown());
-    const reportPageCover = useReportSessionCockpitPageFloatingCover(shown);
     React.useEffect(() => {
         if (dockHeight > 0) reportPageCover(moved ? 0 : seatAbovePane + dockHeight, frostRise);
     }, [dockHeight, frostRise, moved, reportPageCover, seatAbovePane]);
@@ -423,7 +429,6 @@ const DockedComposer = React.memo(function DockedComposer({ shown }: Readonly<{ 
     const dockWidth = storedWidth === null ? composerWidth : Math.min(columnWidth, Math.max(minWidth, storedWidth));
     // The dock's seat in the window: where a move starts from, and with that move, where a companion rests clear of it.
     const seat = { x: pane.left + (pane.width - dockWidth) / 2, y: windowHeight - reach.bottom - dockHeight, width: dockWidth, height: dockHeight };
-    const reportComposer = useReportSessionCockpitComposerChromeHeight(shown);
     const dockX = seat.x + (moved ? move?.x ?? 0 : 0);
     const dockY = seat.y + (moved ? move?.y ?? 0 : 0);
     React.useEffect(() => {
