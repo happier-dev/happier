@@ -62,6 +62,9 @@ it.each([
   { origin: 'the app, on an Account without encryption,', surface: 'ui', receiving: 'Full', observe: false, plain: true },
   { origin: 'their own API key', surface: 'api', receiving: 'Restricted', observe: false, plain: true },
   { origin: 'their own API key', surface: 'api', receiving: 'Full', observe: false, plain: true },
+  // Their own computer is usually connected as a paired terminal, and that is where their Agent runs.
+  { origin: 'their Agent, on a computer paired as a terminal,', surface: 'agent', receiving: 'Restricted', observe: false, plain: true, terminal: true },
+  { origin: 'their Agent, on a computer paired as a terminal,', surface: 'agent', receiving: 'Full', observe: false, plain: true, terminal: true },
 ] as const)("hands another person's start from $origin to the launch on a $receiving Machine whose owner switched starts off",
   async ({ surface, receiving, observe, ...row }) => {
   const plain = 'plain' in row;
@@ -72,6 +75,7 @@ it.each([
     provenance: { v: 1, kind: 'terminal', authority: 'account_automation' } })).toString('base64url')}.signature`, encryption: null };
   let machine: ApiMachineClient | undefined;
   const byApiToken = surface === 'api';
+  const byTerminal = byApiToken || 'terminal' in row;
   const received: unknown[] = [];
   const launch: SessionLifecycleActionHandler = async (_request, context) => {
     const authorization = context?.localActionContext?.externalActionExecutionAuthorization;
@@ -178,7 +182,8 @@ it.each([
     // A key names the Machine only as the target Home signed.
     input: byApiToken ? { directory: input.directory, agentTarget: input.agentTarget } : input });
   const plainAuthorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-admitted-plain-start', binding: {
-    ...envelopeBinding, ...(byApiToken ? { authentication: { kind: 'terminal', tokenEpoch: 0 }, startedByApiTokenId: 'member-api-token' } : {}), custodianAccountId: 'requester', admittedMachineRole: 'use',
+    ...envelopeBinding, ...(byTerminal ? { authentication: { kind: 'terminal', tokenEpoch: 0 } } : {}),
+    ...(byApiToken ? { startedByApiTokenId: 'member-api-token' } : {}), custodianAccountId: 'requester', admittedMachineRole: 'use',
     accountEncryptionMode: 'plain', machineId: 'machine', installationId,
     requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(plainEnvelope), restrictedTarget: true } });
   const authorization = sealManagedControllerActionCodecV1({
@@ -203,7 +208,7 @@ it.each([
     admitPlainOwnAccount: async () => { throw new CliAccountModeDowngradeUnverifiedError(); } });
   const response = await handlers.get(EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1)!({ actionId: 'session.spawn_new',
     envelope: plain ? plainEnvelope : envelope,
-    principal: byApiToken ? { accountId: 'member', authority: 'account_automation', authentication: { kind: 'terminal', tokenEpoch: 0 } }
+    principal: byTerminal ? { accountId: 'member', authority: 'account_automation', authentication: { kind: 'terminal', tokenEpoch: 0 } }
       : { accountId: 'member', authority: 'present_user', authentication },
     placement: { machineId: 'machine', target }, executionAuthorization: plain ? plainAuthorization : authorization,
   }, { authorization: ACTION_API_SERVER_ORIGIN, signal: h.signal, machineAdmission: admission });

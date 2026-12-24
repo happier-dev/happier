@@ -1059,7 +1059,8 @@ class AuthModule {
         // A Session start sealed to the installation never carries the requester's Account credentials.
         const restrictedTarget = input.restrictedSessionSpawnCodec ?? input.restrictedReviewStartCodec
             ?? readRestrictedTargetForAccountCustody(effectiveAccessClass, machine.accessClass)
-            ?? (startedByApiToken ? true : undefined);
+            // Home placed this start on somebody else's Machine without the person's sign-in.
+            ?? (admitted?.requesterStart?.placement === 'scoped' ? true : undefined);
         const requesterSignInId = restrictedTarget && input.accountId !== machine.accountId
             ? selection?.requesterSignInId : undefined;
         const bindingIdentity = { custodianAccountId: machine.accountId, installationId: machine.installationId, accountEncryptionMode,

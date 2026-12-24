@@ -41,7 +41,11 @@ Machine's owner supplies neither Before rules nor Action settings to it.
 An Account without encryption works the same whenever its start carries no
 sign-in, as on a Restricted share. Its App and CLI apply the rules and settings;
 the Home then can't check that they did.
-Handoff, Workflow custody, Detached Run start, Agent-started Sessions and the
+When a person's Agent, a connected assistant or a program starts the Session,
+their own computer applies their Action settings and asks Home for such a start
+without their sign-in, on a Full share too (`startsWithoutSignIn`). A paired
+terminal can't make this start for an encrypted Account.
+Handoff, Workflow custody, Detached Run start and the
 corresponding requester-custody socket RPCs still require one of the Account's
 own Machines. Machine admission refuses them with `pq_account_foreign_machine`
 before preparation, even when a `Can use`, Team or Group grant permits ordinary

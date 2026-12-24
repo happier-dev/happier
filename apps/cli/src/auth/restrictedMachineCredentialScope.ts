@@ -43,10 +43,8 @@ export function matchesInstalledRestrictedSpawnBinding(
     : scope !== null && scope.homeId === binding.serverIdentityId
       && scope.machineId === binding.machineId && scope.installationId === binding.installationId;
   return Boolean(restrictedDestination && (binding.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 || binding.actionId === REVIEW_START_ACTION_ID_V1)
-    // The Home signs these two codecs, and a start by an API key, only for a person's own start, from whichever sign-in it was made.
-    && 'authentication' in binding && (binding.authentication.kind === 'account'
-      || binding.restrictedSessionSpawnCodec === true || binding.restrictedReviewStartCodec === true
-      || binding.startedByApiTokenId !== undefined)
+    // From whichever of the person's sign-ins it was made: this start brings none of them here.
+    && 'authentication' in binding
     && binding.accountId !== binding.custodianAccountId
     && binding.target.kind === 'machine' && binding.target.machineId === binding.machineId
     && (binding.accountEncryptionMode === 'plain'

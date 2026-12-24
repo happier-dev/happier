@@ -1178,9 +1178,9 @@ export function registerExternalActionRoutes(
                 && (actionId.data === REVIEW_START_ACTION_ID_V1 || !body.data.sessionActionOrigin);
             const freshPersonStart = personRootStart && startSignIn === 'account';
             const workflowDisclosure = body.data.workflowRequesterConfirmation?.requesterDisclosure;
-            const requesterStart: Exclude<MachineAdmissionInput['requesterStart'], { kind: 'signed' }> = personRootStart && body.data.envelope.v === 2
-                && (startSignIn === 'account' || startSignIn === 'terminal')
-                ? { kind: 'session' as const, signIn: startSignIn }
+            const requesterStart: Exclude<MachineAdmissionInput['requesterStart'], { kind: 'signed' }> = personRootStart
+                && (body.data.envelope.v === 2 || body.data.startsWithoutSignIn) && (startSignIn === 'account' || startSignIn === 'terminal')
+                ? { kind: 'session' as const, signIn: startSignIn, ...(body.data.startsWithoutSignIn ? { startsWithoutSignIn: true as const } : {}) }
                 : directMachineRoot && !body.data.sessionActionOrigin && actionId.data === WORKFLOW_RUN_START_ACTION_ID_V1
                     && (signIn === 'account' && principal.authority === 'present_user' || signIn !== undefined && isMachineCliSignIn(request))
                     && workflowDisclosure?.effectiveAccessClass === 'full'

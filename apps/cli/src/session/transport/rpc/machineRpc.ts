@@ -236,20 +236,18 @@ export async function dispatchRequesterSessionSpawnNewRpc(params: Readonly<{
   const profile = await profilePromise;
   const pool = params.context?.sessionCreationDefaults?.multiProviderPool;
   if (target.access.custodian.accountId === profile.id && !params.requireTargetAction && !pool && !params.poolAuthoring) return null;
-  // Raw public V2 input carries no authenticated source Session/permission witness.
-  // A nonhuman caller must retain its original authority through the existing
-  // signed Action carrier rather than upgrading to a full Account bootstrap.
-  if (params.context?.surface === 'agent' || params.context?.surface === 'mcp'
-    || params.context?.actionCaller && params.context.actionCaller.kind !== 'host'
-    || params.context?.causalPermissionAuthority) {
-    return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
-  }
+  // An Agent, a connected assistant or a program isn't the person. This computer has already applied the person's own
+  // settings to it, and their sign-in stays here.
+  const startsWithoutSignIn = params.context?.surface === 'agent' || params.context?.surface === 'mcp'
+    || params.context?.actionCaller !== undefined && params.context.actionCaller.kind !== 'host'
+    || Boolean(params.context?.causalPermissionAuthority);
   const before = await readRestrictedSpawnBeforeActionSelectionV1(params.context);
   const execution = await dispatchOriginalAccountAction({ credentials: params.credentials, actionId: 'session.spawn_new',
     input: params.poolAuthoring ?? projectSessionSpawnNewActionInputV2(parsed.data), target: { kind: 'machine', machineId }, serverHttpBaseUrl: params.serverUrl,
     serverIdentityId: params.serverIdentityId, requestId: params.context?.actionRequestId ?? randomUUID(),
     ...(params.context ? { invocation: readExternalActionRequesterInvocation(params.context) } : {}),
     ...(before !== undefined ? { restrictedSpawnBeforeActionSelection: before } : {}),
+    ...(startsWithoutSignIn ? { startsWithoutSignIn } : {}),
     ...(params.context?.authority ? { authority: params.context.authority } : {}),
     ...(signal ? { signal } : {}) });
   if (!execution.ok) return execution;

@@ -1012,6 +1012,8 @@ type OriginalAccountActionInput = Readonly<{
   authority?: ActionExecutorContext['authority'];
   managedContinuation?: ExternalActionExecutionAuthorizationRequestV1['managedContinuation'];
   restrictedSpawnBeforeActionSelection?: ExternalActionExecutionAuthorizationRequestV1['restrictedSpawnBeforeActionSelection'];
+  /** Somebody other than the person starts this Session, so their sign-in stays here even on a Full Machine. */
+  startsWithoutSignIn?: true;
   /** Re-enter the Account executor before mint when original CLI ingress owns the invocation. */
   runRestrictedSpawnWithBeforeActions?: () => Promise<ActionExecuteResult>;
   /** Host provenance retained inside the existing installation-bound private box. */
@@ -1807,7 +1809,7 @@ async function prepareOriginalAccountAction(
   const foreignDirectSpawn = foreign && !scopedController && input.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 && machine;
   const spawnInstallation = foreignDirectSpawn ? await readInstalledMachine(foreignDirectSpawn) : null;
   if (foreignDirectSpawn && !spawnInstallation?.accessClass) return fail('requester_account_material_unavailable');
-  const restrictedSpawn = spawnInstallation?.access?.sessionStart === 'scoped';
+  const restrictedSpawn = spawnInstallation?.access?.sessionStart === 'scoped' || spawnInstallation !== null && input.startsWithoutSignIn === true;
   const encryptedRestrictedSpawn = restrictedSpawn && mode.mode === 'e2ee';
   const encryptedForeignReview = foreign && mode.mode === 'e2ee' && input.actionId === 'review.start';
   if (encryptedRestrictedSpawn && authentication.data.kind === 'terminal') return createPairedTerminalSessionStartFailure();
@@ -2165,6 +2167,7 @@ async function prepareOriginalAccountAction(
       ...(signUsageRequest ? { signRequest: signUsageRequest } : { pat: input.credentials.token }), serverHttpBaseUrl: homeUrl,
       ...(nativeCredentialSpawnChild ? { nativeCredentialSpawnChild } : {}),
       ...(restrictedSpawnBeforeActionSelection !== undefined ? { restrictedSpawnBeforeActionSelection } : {}),
+      ...(spawnInstallation && input.startsWithoutSignIn ? { startsWithoutSignIn: true } : {}),
       ...(input.managedContinuation ? { managedContinuation: input.managedContinuation } : {}),
       ...(originalInputMintCeiling === undefined ? {} : { authorityCeiling: originalInputMintCeiling }),
       ...(input.signal ? { signal: input.signal } : {}) }));

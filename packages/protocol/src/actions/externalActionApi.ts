@@ -2632,6 +2632,7 @@ type ExternalActionExecutionAuthorizationRequestShapeV1 = {
   envelope: typeof ExternalActionRequestEnvelopeSchema;
   executionAuthorization: z.ZodMiniOptional<typeof ExternalActionExecutionAuthorizationV1Schema>;
   restrictedSpawnBeforeActionSelection: z.ZodMiniOptional<typeof RestrictedSpawnBeforeActionSelectionV1Schema>;
+  startsWithoutSignIn: z.ZodMiniOptional<z.ZodMiniLiteral<true>>;
   deploymentReview: z.ZodMiniOptional<typeof DeploymentReviewReentryV1Schema>;
   nativeCredentialSpawnChild: z.ZodMiniOptional<typeof ExternalActionNativeCredentialSpawnChildV1Schema>;
   sessionActionOrigin: z.ZodMiniOptional<typeof SessionActionRpcOriginV1Schema>;
@@ -2662,6 +2663,8 @@ function externalActionExecutionAuthorizationRequestSchemaV1(sessionTarget?: Ret
   v: z.literal(1), machineId: ExternalActionTargetIdV1Schema, envelope: ExternalActionRequestEnvelopeSchema,
   executionAuthorization: z.optional(ExternalActionExecutionAuthorizationV1Schema),
   restrictedSpawnBeforeActionSelection: z.optional(RestrictedSpawnBeforeActionSelectionV1Schema),
+  /** The person didn't press Start: their Agent, a connected assistant or a program did. Their sign-in stays here. */
+  startsWithoutSignIn: z.optional(z.literal(true)),
   deploymentReview: z.optional(DeploymentReviewReentryV1Schema),
   nativeCredentialSpawnChild: z.optional(ExternalActionNativeCredentialSpawnChildV1Schema),
   sessionActionOrigin: z.optional(SessionActionRpcOriginV1Schema),
@@ -2685,7 +2688,7 @@ function externalActionExecutionAuthorizationRequestSchemaV1(sessionTarget?: Ret
     || value.workflowActionOrigin && !value.installationProof || value.installationProof && !value.workflowActionOrigin
     || value.managedContinuation || value.handoffContinuation || value.handoffPreflight
     || value.nativeCredentialSpawnChild || value.deploymentReview || value.workflowRequesterConfirmation
-    || value.restrictedSpawnBeforeActionSelection !== undefined)) {
+    || value.restrictedSpawnBeforeActionSelection !== undefined || value.startsWithoutSignIn)) {
     context.addIssue({ code: 'custom', path: ['executionAuthorization'], message: 'An admitted relay cannot author fresh origin or continuation claims' });
   }
   if (value.nativeCredentialSpawnChild && (value.sessionActionOrigin || value.sessionActionSource || value.workflowActionOrigin

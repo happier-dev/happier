@@ -212,13 +212,13 @@ export function readSessionStartOnMachine(input: Readonly<{
     installationAccessClass: MachineAccessClassV1 | null | undefined;
     postQuantumRequester: boolean;
     reviewedWorkflow?: boolean;
-    startedByApiToken?: boolean;
+    startsWithoutSignIn?: boolean;
 }>): 'full' | 'scoped' | 'run_only' | undefined {
     if (input.requesterAccountId === input.custodianAccountId) {
         return input.installationAccessClass === 'restricted' ? 'run_only' : undefined;
     }
-    // The person's own API key brings no sign-in anywhere, so its start never gets one on somebody else's Machine.
-    if (input.startedByApiToken) return 'scoped';
+    // The person's own API key, their Agent or their program isn't the person, so its start brings no sign-in to somebody else's Machine.
+    if (input.startsWithoutSignIn) return 'scoped';
     // A reviewed Workflow brings its requester's sign-in and, on an encrypted Account, only that Run's key.
     if (input.reviewedWorkflow
         && input.effectiveAccessClass === 'full' && input.installationAccessClass === 'full') return 'full';
@@ -689,7 +689,7 @@ export type RequesterStartSelection = Readonly<{
 }>;
 type RequesterStartAdmission = MachineAdmission & Readonly<{ requesterStart?: RequesterStartSelection }>;
 
-type RequesterStartInput = Readonly<{ kind: 'session'; signIn: 'account' | 'terminal' | 'api_token' }>
+type RequesterStartInput = Readonly<{ kind: 'session'; signIn: 'account' | 'terminal' | 'api_token'; startsWithoutSignIn?: true }>
     | Readonly<{ kind: 'workflow_review'; custodianAccountId: string }>
     | Readonly<{ kind: 'signed'; custodianAccountId: string; installationId: string; placement: 'full' | 'scoped' }>;
 
@@ -1412,8 +1412,8 @@ async function machineAdmissionFromFactsWithRoleInTx(tx: Tx, row: MachineAdmissi
     const signedStart = start?.kind === 'signed' && start.custodianAccountId === row.accountId
         && start.installationId === row.installationId ? start : undefined;
     // An Account sign-in or the person's own API key can be placed on another person's installation; a paired terminal keeps custody checks.
-    const startedByApiToken = start?.kind === 'session' && start.signIn === 'api_token';
-    const accountSessionStart = start?.kind === 'session' && start.signIn === 'account' || startedByApiToken;
+    const startsWithoutSignIn = start?.kind === 'session' && (start.signIn === 'api_token' || start.startsWithoutSignIn === true);
+    const accountSessionStart = start?.kind === 'session' && start.signIn === 'account' || startsWithoutSignIn;
     if (!access.owned && !signedStart && (requesterCustody || accountSessionStart)) {
         const directSessionStart = accountSessionStart && isScopedSessionStartActionIdV1(input.actionId)
             && custodyMethod === undefined;
@@ -1427,7 +1427,7 @@ async function machineAdmissionFromFactsWithRoleInTx(tx: Tx, row: MachineAdmissi
                 ?? await tx.account.findUniqueOrThrow({ where: { id: input.actorAccountId }, select: postQuantumAccountSelect });
             requesterStart = { effectiveAccessClass, placement: readSessionStartOnMachine({
                 requesterAccountId: input.actorAccountId, custodianAccountId: row.accountId, effectiveAccessClass,
-                installationAccessClass: row.accessClass, postQuantumRequester: isPostQuantumAccount(account), reviewedWorkflow, startedByApiToken,
+                installationAccessClass: row.accessClass, postQuantumRequester: isPostQuantumAccount(account), reviewedWorkflow, startsWithoutSignIn,
             }) };
             const denied = readRequesterEncryptionDenial(input.actorAccountId, row.accountId, account,
                 directSessionStart || requesterStart.placement === 'full');

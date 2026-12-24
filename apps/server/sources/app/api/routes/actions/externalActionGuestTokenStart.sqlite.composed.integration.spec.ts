@@ -7,7 +7,7 @@ import { EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_EXECUTION_AUTHORI
     EXTERNAL_ACTION_RESOLVED_TARGET_HEADER, encodeExternalActionResolvedTargetV1, signExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions';
 import { SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { createExternalActionDaemonDispatchResponse, ExternalActionDaemonDispatchRequestSchema, prepareExternalActionResponseEnvelopeV1,
-    type ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
+    ExternalActionExecutionAuthorizationV1Schema, type ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { OTHER_COMPUTER_SIGN_IN_METHOD_V1 } from '@happier-dev/protocol/auth/accountSignIns';
 import { API_TOKEN_FULL_GRANT_V1, type ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { deriveRestrictedSpawnSessionCreationTagV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
@@ -154,6 +154,36 @@ it.each(['full', 'restricted'] as const)("starts a person's Session on a %s comp
         expect(await inTx(tx => removeMachineAccessGrantInTx(tx, { actorAccountId: j.owner.id, machineId: j.machineId,
             principal: { kind: 'account', accountId: j.guest.id } }))).toMatchObject({ kind: 'removed' });
         expect((await j.installed(signed)('GET', `/v2/sessions/${sessionId}`)).statusCode).toBe(403);
+    } finally { await j.app.close(); }
+});
+
+it.each(['account', 'terminal'] as const)("starts an Agent's Session on a Full computer shared with its person without that person's %s sign-in", async kind => {
+    const j = await createGuestJourney('full');
+    try {
+        const bearer = await auth.createToken(j.guest.id, undefined, kind === 'account'
+            ? { kind, authority: 'present_user', signIn: 'new' } : { kind, authority: 'account_automation', signIn: 'new' });
+        // The Agent runs on the person's own computer, and Home checks which computers it may reach from there.
+        const signIn = await db.accountSignIn.findFirstOrThrow({ where: { accountId: j.guest.id } });
+        await db.machine.create({ data: { id: randomUUID(), accountId: j.guest.id, active: true, lastActiveAt: new Date(), signInId: signIn.id,
+            installationId: randomUUID(), installationPublicKey: nacl.sign.keyPair().publicKey,
+            metadata: encodePlainMachineStoredContent({ host: 'own', platform: 'linux', happyCliVersion: 'test', homeDir: '/home/own', happyHomeDir: '/home/own/.happier' }),
+            dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64') } });
+        const envelope = { v: 1, requestId: randomUUID(), target: { kind: 'machine', machineId: j.machineId }, input: {
+            directory: { kind: 'path', path: '/workspace' }, agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } } };
+        const ask = async (extra: Record<string, unknown>) => {
+            const answer = await j.app.inject({ method: 'POST', url: `/v1/actions/${actionId}/execution-authorization`,
+                headers: { authorization: `Bearer ${bearer}` }, payload: { v: 1, machineId: j.machineId, envelope, ...extra } });
+            expect(answer.statusCode, answer.body).toBe(200);
+            return ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: answer.json().token, binding: answer.json().binding });
+        };
+        // The person's own start on a Full computer isn't held to one Session. Their Agent's is.
+        expect((await ask({})).binding).not.toHaveProperty('restrictedTarget');
+        const signed = await ask({ startsWithoutSignIn: true });
+        expect(signed.binding).toMatchObject({ accountId: j.guest.id, custodianAccountId: j.owner.id, restrictedTarget: true });
+        expect(matchesInstalledRestrictedSpawnScope(undefined, signed)).toBe(true);
+        const born = await j.bear(signed);
+        expect(born.statusCode, born.body).toBe(200);
+        expect(await db.session.findUniqueOrThrow({ where: { id: born.json().session.id }, select: { accountId: true } })).toEqual({ accountId: j.guest.id });
     } finally { await j.app.close(); }
 });
 
