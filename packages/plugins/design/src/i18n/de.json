@@ -46,6 +46,7 @@
   "plugins.design.actions.system.blend": "Kombination von Designs vorschlagen",
   "plugins.design.actions.system.attach": "Designsystem zuordnen",
   "plugins.design.actions.panel.judge-candidates": "Verfügbare Kandidaten für das Designpanel abrufen",
+  "plugins.design.actions.panel.save-variant": "Design speichern",
   "plugins.design.actions.panel.summary": "Ergebnisse des Designpanels zusammenfassen",
   "plugins.design.actions.mix.apply": "Designkombination anwenden",
   "plugins.design.actions.mix.handoff": "Designkombination an Agenten senden",

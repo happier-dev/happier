@@ -25,6 +25,17 @@ type AccountActionDefinition = PluginActionDefinition<Extract<PluginActionDeclar
   Readonly<{ execution: Readonly<{ target: 'account' }> }>>>;
 type HostingAccountActionDefinition = AccountActionDefinition & Required<Pick<AccountActionDefinition, 'run'>>;
 
+const operationTitles: Readonly<Record<ScmHostingOperationV1, Readonly<{ key: string; fallback: string }>>> = {
+  listPullRequests: { key: 'bundledPlugins.shared.listPullRequests', fallback: 'List pull requests' },
+  getPullRequest: { key: 'bundledPlugins.shared.readPullRequest', fallback: 'Read pull request' },
+  createPullRequest: { key: 'bundledPlugins.shared.createPullRequest', fallback: 'Create pull request' },
+  resolvePullRequestCheckoutReference: { key: 'bundledPlugins.shared.findPullRequestBranch', fallback: 'Find a pull request’s branch' },
+  describePublishTargets: { key: 'bundledPlugins.shared.findWhereToPublish', fallback: 'Find where a repository can be published' },
+  createRepository: { key: 'bundledPlugins.shared.createRepository', fallback: 'Create repository' },
+  getRepository: { key: 'bundledPlugins.shared.readRepository', fallback: 'Read repository' },
+  describeCloneTargets: { key: 'bundledPlugins.shared.findCloneAddresses', fallback: 'Find a repository’s clone addresses' },
+};
+
 /**
  * Declares the existing provider HTTP methods as Account Actions. Credentials
  * remain inside the executor's admitted Connected Account purpose; no material
@@ -49,7 +60,7 @@ export function createHostingProviderOperationActions<const TOperations extends 
     if (!handler) throw new TypeError(`scm_hosting_operation_unavailable:${operation}`);
     const writes = operation === 'createPullRequest' || operation === 'createRepository';
     const definition: HostingAccountActionDefinition = {
-      title: operation,
+      title: operationTitles[operation],
       description: `Execute the hosting provider ${operation} operation.`,
       surfaces: ['ui', 'voice', 'agent', 'mcp', 'cli', 'plugin'],
       placementBindings: [], dangerLevel: writes ? 'writesRemote' : 'safe', readOnly: !writes,

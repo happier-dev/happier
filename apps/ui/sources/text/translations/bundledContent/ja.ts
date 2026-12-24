@@ -235,6 +235,9 @@ export const bundledContentJa = {
             text: {
                 deleteThisRailwayDatabaseServiceQuestion: "このRailwayデータベースサービスを削除しますか？",
                 checkRailwayDatabaseVolumeRemoval: "Railwayデータベースのボリュームの削除を確認",
+                checkRailwayDatabaseRemoval: "Railwayデータベースの削除を確認",
+                deleteTheSelectedRailwayDatabaseService: "選択したRailwayデータベースサービスを削除",
+                readRailwayDatabaseCreationProgress: "Railwayデータベースの作成状況を読み取る",
             },
             postgresql: {
                 find: "RailwayのPostgreSQLデータベースを探す",
@@ -992,6 +995,13 @@ export const bundledContentJa = {
             turnOnCapture: "記録をオンにする",
             createRepository: "リポジトリを作成",
             createPullRequest: "プルリクエストを作成",
+            listPullRequests: "プルリクエストを一覧表示",
+            readPullRequest: "プルリクエストを読み取る",
+            findPullRequestBranch: "プルリクエストのブランチを探す",
+            findWhereToPublish: "リポジトリの公開先を探す",
+            readRepository: "リポジトリを読み取る",
+            findCloneAddresses: "リポジトリのクローン用アドレスを探す",
+            runSql: "SQLを実行",
             continue: "続ける",
             previewDeployments: "プレビューデプロイ",
             teamCollaboration: "チームでの共同作業",

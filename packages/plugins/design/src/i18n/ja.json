@@ -46,6 +46,7 @@
   "plugins.design.actions.system.blend": "Design の組み合わせを提案",
   "plugins.design.actions.system.attach": "デザインシステムを紐付け",
   "plugins.design.actions.panel.judge-candidates": "利用可能な Design パネルの候補を表示",
+  "plugins.design.actions.panel.save-variant": "デザインを保存",
   "plugins.design.actions.panel.summary": "Design パネルの結果を要約",
   "plugins.design.actions.mix.apply": "Design の組み合わせを適用",
   "plugins.design.actions.mix.handoff": "Design の組み合わせをエージェントに送信",

@@ -46,6 +46,7 @@
   "plugins.design.actions.system.blend": "Proposer une combinaison de designs",
   "plugins.design.actions.system.attach": "Associer un système de design",
   "plugins.design.actions.panel.judge-candidates": "Consulter les candidats disponibles pour le panel Design",
+  "plugins.design.actions.panel.save-variant": "Enregistrer un design",
   "plugins.design.actions.panel.summary": "Résumer les avis du panel Design",
   "plugins.design.actions.mix.apply": "Appliquer une combinaison de designs",
   "plugins.design.actions.mix.handoff": "Envoyer la combinaison de designs à un agent",

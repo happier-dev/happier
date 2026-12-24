@@ -122,7 +122,7 @@ const databaseActionDeclarations = {
         ...targetRead, title: { key: 'bundledPlugins.shared.readDatabaseCell', fallback: 'Read database cell' }, approvalInputCustody: 'live_only', secretInputPaths: ['key.[].value.value', oneTimeConnection],
     },
     [database.DATABASE_STATEMENT_RUN_ACTION_ID_V1]: {
-        ...targetWrite, title: 'Run SQL',
+        ...targetWrite, title: { key: 'bundledPlugins.shared.runSql', fallback: 'Run SQL' },
         description: `Run SQL on one database. ${operationReceiptGuidance}`, placementBindings: ['toolbar'], approvalScope: 'environment',
         operation: databaseOperation,
         approvalInputCustody: 'live_only',

@@ -46,6 +46,7 @@
   "plugins.design.actions.system.blend": "Zaproponuj połączenie wariantów projektu graficznego",
   "plugins.design.actions.system.attach": "Podłącz system projektowy",
   "plugins.design.actions.panel.judge-candidates": "Odczytaj listę kandydatów do panelu projektowego",
+  "plugins.design.actions.panel.save-variant": "Zapisz projekt",
   "plugins.design.actions.panel.summary": "Podsumuj wyniki panelu projektowego",
   "plugins.design.actions.mix.apply": "Zastosuj połączony wariant projektu graficznego",
   "plugins.design.actions.mix.handoff": "Wyślij agentowi połączony wariant projektu graficznego",

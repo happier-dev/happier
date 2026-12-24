@@ -235,6 +235,9 @@ export const bundledContentZhHans = {
             text: {
                 deleteThisRailwayDatabaseServiceQuestion: "删除此 Railway 数据库服务？",
                 checkRailwayDatabaseVolumeRemoval: "检查 Railway 数据库卷的移除情况",
+                checkRailwayDatabaseRemoval: "检查 Railway 数据库的移除情况",
+                deleteTheSelectedRailwayDatabaseService: "删除所选的 Railway 数据库服务",
+                readRailwayDatabaseCreationProgress: "读取 Railway 数据库的创建进度",
             },
             postgresql: {
                 find: "查找 Railway PostgreSQL 数据库",
@@ -992,6 +995,13 @@ export const bundledContentZhHans = {
             turnOnCapture: "开启捕获",
             createRepository: "创建仓库",
             createPullRequest: "创建拉取请求",
+            listPullRequests: "列出拉取请求",
+            readPullRequest: "读取拉取请求",
+            findPullRequestBranch: "查找拉取请求的分支",
+            findWhereToPublish: "查找仓库的发布位置",
+            readRepository: "读取仓库",
+            findCloneAddresses: "查找仓库的克隆地址",
+            runSql: "运行 SQL",
             continue: "继续",
             previewDeployments: "预览部署",
             teamCollaboration: "团队协作",

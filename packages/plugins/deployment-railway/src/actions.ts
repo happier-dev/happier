@@ -75,7 +75,9 @@ export const observeRemovalActionId = 'database-removal-observe';
 export const teardownPreviewActionId = 'teardown-preview';
 
 function removalAction(observeOnly: boolean): AccountAction {
-  const title = observeOnly ? 'Check Railway database removal' : 'Delete the selected Railway database service';
+  const title = observeOnly
+    ? { key: 'bundledPlugins.deploymentRailway.text.checkRailwayDatabaseRemoval', fallback: 'Check Railway database removal' }
+    : { key: 'bundledPlugins.deploymentRailway.text.deleteTheSelectedRailwayDatabaseService', fallback: 'Delete the selected Railway database service' };
   const role = observeOnly ? 'projects.observe' : 'projects.delete';
   return {
     ...common, title,
@@ -214,7 +216,8 @@ async function options(engine: Engine, input: OptionsInput, context: PluginAccou
     .map(choice => ({ value: choice.id, label: input.fieldPath === 'serviceId' ? `${choice.name} (${choice.id})` : choice.name })), ...(nextCursor ? { nextCursor } : {}) };
 }
 
-export const workflowAction: AccountAction = action<{ workflowId: string }>('Read Railway database creation progress',
+export const workflowAction: AccountAction = action<{ workflowId: string }>(
+  { key: 'bundledPlugins.deploymentRailway.text.readRailwayDatabaseCreationProgress', fallback: 'Read Railway database creation progress' },
   'Read the status of an already submitted Railway database creation operation.',
   { workflowId: text }, closed({ status: status('Running', 'Complete', 'Error', 'NotFound') }),
   (input, context) => workflow(input.workflowId, context));

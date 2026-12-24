@@ -239,6 +239,9 @@ export const bundledContentEn = {
             text: {
                 deleteThisRailwayDatabaseServiceQuestion: "Delete this Railway database service?",
                 checkRailwayDatabaseVolumeRemoval: "Check Railway database volume removal",
+                checkRailwayDatabaseRemoval: "Check Railway database removal",
+                deleteTheSelectedRailwayDatabaseService: "Delete the selected Railway database service",
+                readRailwayDatabaseCreationProgress: "Read Railway database creation progress",
             },
             postgresql: {
                 find: "Find Railway PostgreSQL databases",
@@ -996,6 +999,13 @@ export const bundledContentEn = {
             turnOnCapture: "Turn on capture",
             createRepository: "Create repository",
             createPullRequest: "Create pull request",
+            listPullRequests: "List pull requests",
+            readPullRequest: "Read pull request",
+            findPullRequestBranch: "Find a pull request’s branch",
+            findWhereToPublish: "Find where a repository can be published",
+            readRepository: "Read repository",
+            findCloneAddresses: "Find a repository’s clone addresses",
+            runSql: "Run SQL",
             continue: "Continue",
             previewDeployments: "Preview deployments",
             teamCollaboration: "Team collaboration",

@@ -115,7 +115,7 @@ function importPanelFrame(html: string) {
 
 export const designPanelResultActions = {
     [DESIGN_ACTION_IDS.panelSaveVariant]: {
-        ...defineDesignAccountAction(DESIGN_ACTION_IDS.panelSaveVariant, 'Save a design',
+        ...defineDesignAccountAction(DESIGN_ACTION_IDS.panelSaveVariant, { key: 'plugins.design.actions.panel.save-variant', fallback: 'Save a design' },
             z.union([variantSaveInput, improveEvaluationInput]), true, async (input, context) => {
                 if ('decision' in input) {
                     const { source, bestRef, bestRevision, bestImage, draft, title, decision: { value: decision, consumedImageCount }, draftImage } = input;

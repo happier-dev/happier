@@ -235,6 +235,9 @@ export const bundledContentDe = {
             text: {
                 deleteThisRailwayDatabaseServiceQuestion: "Diesen Railway-Datenbankdienst löschen?",
                 checkRailwayDatabaseVolumeRemoval: "Entfernen des Volumes der Railway-Datenbank überprüfen",
+                checkRailwayDatabaseRemoval: "Entfernen der Railway-Datenbank überprüfen",
+                deleteTheSelectedRailwayDatabaseService: "Ausgewählten Railway-Datenbankdienst löschen",
+                readRailwayDatabaseCreationProgress: "Fortschritt beim Erstellen der Railway-Datenbank lesen",
             },
             postgresql: {
                 find: "PostgreSQL-Datenbanken bei Railway finden",
@@ -992,6 +995,13 @@ export const bundledContentDe = {
             turnOnCapture: "Erfassung einschalten",
             createRepository: "Repository erstellen",
             createPullRequest: "Pull Request erstellen",
+            listPullRequests: "Pull Requests auflisten",
+            readPullRequest: "Pull Request lesen",
+            findPullRequestBranch: "Branch eines Pull Requests finden",
+            findWhereToPublish: "Mögliche Orte zum Veröffentlichen eines Repositorys finden",
+            readRepository: "Repository lesen",
+            findCloneAddresses: "Klonadressen eines Repositorys finden",
+            runSql: "SQL ausführen",
             continue: "Fortfahren",
             previewDeployments: "Vorschau-Deployments",
             teamCollaboration: "Zusammenarbeit im Team",

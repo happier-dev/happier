@@ -235,6 +235,9 @@ export const bundledContentCa = {
             text: {
                 deleteThisRailwayDatabaseServiceQuestion: "Vols eliminar aquest servei de base de dades de Railway?",
                 checkRailwayDatabaseVolumeRemoval: "Comprova l’eliminació del volum de la base de dades de Railway",
+                checkRailwayDatabaseRemoval: "Comprova l’eliminació de la base de dades de Railway",
+                deleteTheSelectedRailwayDatabaseService: "Elimina el servei de base de dades de Railway seleccionat",
+                readRailwayDatabaseCreationProgress: "Llegeix el progrés de creació de la base de dades de Railway",
             },
             postgresql: {
                 find: "Troba bases de dades PostgreSQL de Railway",
@@ -992,6 +995,13 @@ export const bundledContentCa = {
             turnOnCapture: "Activa la captura",
             createRepository: "Crea el repositori",
             createPullRequest: "Crea la pull request",
+            listPullRequests: "Llista les pull requests",
+            readPullRequest: "Llegeix la pull request",
+            findPullRequestBranch: "Troba la branca d’una pull request",
+            findWhereToPublish: "Troba on es pot publicar un repositori",
+            readRepository: "Llegeix el repositori",
+            findCloneAddresses: "Troba les adreces per clonar un repositori",
+            runSql: "Executa SQL",
             continue: "Continua",
             previewDeployments: "Desplegaments de previsualització",
             teamCollaboration: "Col·laboració en equip",

@@ -46,6 +46,7 @@
   "plugins.design.actions.system.blend": "Предложить объединение вариантов дизайна",
   "plugins.design.actions.system.attach": "Подключить дизайн-систему",
   "plugins.design.actions.panel.judge-candidates": "Прочитать список кандидатов в дизайн-панель",
+  "plugins.design.actions.panel.save-variant": "Сохранить дизайн",
   "plugins.design.actions.panel.summary": "Подвести итоги дизайн-панели",
   "plugins.design.actions.mix.apply": "Применить объединённый вариант дизайна",
   "plugins.design.actions.mix.handoff": "Отправить объединённый вариант дизайна агенту",

@@ -46,6 +46,7 @@
   "plugins.design.actions.system.blend": "提出設計融合方案",
   "plugins.design.actions.system.attach": "關聯設計系統",
   "plugins.design.actions.panel.judge-candidates": "查看 Design 評審組可選成員",
+  "plugins.design.actions.panel.save-variant": "儲存設計",
   "plugins.design.actions.panel.summary": "總結 Design 評審",
   "plugins.design.actions.mix.apply": "應用 Design 混合方案",
   "plugins.design.actions.mix.handoff": "將 Design 混合方案交給代理程式",

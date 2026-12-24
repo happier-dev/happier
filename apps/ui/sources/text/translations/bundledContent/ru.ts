@@ -235,6 +235,9 @@ export const bundledContentRu = {
             text: {
                 deleteThisRailwayDatabaseServiceQuestion: "Удалить этот сервис базы данных Railway?",
                 checkRailwayDatabaseVolumeRemoval: "Проверить удаление тома базы данных Railway",
+                checkRailwayDatabaseRemoval: "Проверить удаление базы данных Railway",
+                deleteTheSelectedRailwayDatabaseService: "Удалить выбранный сервис базы данных Railway",
+                readRailwayDatabaseCreationProgress: "Прочитать ход создания базы данных Railway",
             },
             postgresql: {
                 find: "Найти базы данных Railway PostgreSQL",
@@ -992,6 +995,13 @@ export const bundledContentRu = {
             turnOnCapture: "Включить сбор данных",
             createRepository: "Создать репозиторий",
             createPullRequest: "Создать пул-реквест",
+            listPullRequests: "Показать пул-реквесты",
+            readPullRequest: "Прочитать пул-реквест",
+            findPullRequestBranch: "Найти ветку пул-реквеста",
+            findWhereToPublish: "Найти, где можно опубликовать репозиторий",
+            readRepository: "Прочитать репозиторий",
+            findCloneAddresses: "Найти адреса для клонирования репозитория",
+            runSql: "Выполнить SQL",
             continue: "Продолжить",
             previewDeployments: "Развёртывания для предпросмотра",
             teamCollaboration: "Командная работа",

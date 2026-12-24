@@ -235,6 +235,9 @@ export const bundledContentZhHant = {
             text: {
                 deleteThisRailwayDatabaseServiceQuestion: "刪除此 Railway 資料庫服務？",
                 checkRailwayDatabaseVolumeRemoval: "檢查 Railway 資料庫磁碟區的移除情況",
+                checkRailwayDatabaseRemoval: "檢查 Railway 資料庫的移除情況",
+                deleteTheSelectedRailwayDatabaseService: "刪除所選的 Railway 資料庫服務",
+                readRailwayDatabaseCreationProgress: "讀取 Railway 資料庫的建立進度",
             },
             postgresql: {
                 find: "尋找 Railway PostgreSQL 資料庫",
@@ -992,6 +995,13 @@ export const bundledContentZhHant = {
             turnOnCapture: "開啟擷取",
             createRepository: "建立儲存庫",
             createPullRequest: "建立提取要求",
+            listPullRequests: "列出提取要求",
+            readPullRequest: "讀取提取要求",
+            findPullRequestBranch: "尋找提取要求的分支",
+            findWhereToPublish: "尋找儲存庫的發佈位置",
+            readRepository: "讀取儲存庫",
+            findCloneAddresses: "尋找儲存庫的複製位址",
+            runSql: "執行 SQL",
             continue: "繼續",
             previewDeployments: "預覽部署",
             teamCollaboration: "團隊協作",

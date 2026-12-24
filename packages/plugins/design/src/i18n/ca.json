@@ -46,6 +46,7 @@
   "plugins.design.actions.system.blend": "Proposa una combinació de dissenys",
   "plugins.design.actions.system.attach": "Vincula un sistema de disseny",
   "plugins.design.actions.panel.judge-candidates": "Consulta els candidats disponibles per al panell de disseny",
+  "plugins.design.actions.panel.save-variant": "Desa un disseny",
   "plugins.design.actions.panel.summary": "Resumeix el panell de disseny",
   "plugins.design.actions.mix.apply": "Aplica una combinació de dissenys",
   "plugins.design.actions.mix.handoff": "Envia una combinació de dissenys a l'agent",

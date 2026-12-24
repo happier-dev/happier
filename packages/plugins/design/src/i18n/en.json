@@ -46,6 +46,7 @@
   "plugins.design.actions.system.blend": "Propose a Design blend",
   "plugins.design.actions.system.attach": "Attach Design System",
   "plugins.design.actions.panel.judge-candidates": "Read available Design panel candidates",
+  "plugins.design.actions.panel.save-variant": "Save a design",
   "plugins.design.actions.panel.summary": "Summarize the Design panel",
   "plugins.design.actions.mix.apply": "Apply Design mix",
   "plugins.design.actions.mix.handoff": "Send Design mix to agent",
