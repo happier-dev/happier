@@ -21,6 +21,8 @@ import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemGroupRowPositionBoundary } from '@/components/ui/lists/ItemGroupRowPosition';
 import { TechnicalDetailsDisclosure } from '@/components/ui/lists/TechnicalDetailsDisclosure';
+import { PagePinnedBar } from '@/components/ui/layout/PagePinnedBar';
+import { useFloatingChromeClearance } from '@/components/ui/layout/useFloatingChromeClearance';
 import { VirtualizedList } from '@/components/ui/lists/virtualized/VirtualizedList';
 import type { VirtualizedListRef } from '@/components/ui/lists/virtualized/virtualizedListTypes';
 import { Text } from '@/components/ui/text/Text';
@@ -604,7 +606,7 @@ export const WorkspaceSyncConflictDetailsView = React.memo(function WorkspaceSyn
                         style={{ padding: theme.space.s16, color: theme.colors.state.warning.textForeground }}>
                         {t('workspaceSync.resolve.changedBody')}
                     </Text> : null}
-                    {!selectedRow || invalidated || !projection.coverage.complete || !currentInspection?.coverage.complete ? (
+                    {(!selectedRow && !visibleOutcome) || invalidated || !projection.coverage.complete || !currentInspection?.coverage.complete ? (
                         <Text accessibilityLiveRegion="polite" style={{ padding: theme.space.s16, color: theme.colors.state.warning.textForeground }}>
                             {t('workspaceSync.review.coverageIncomplete')}
                         </Text>
@@ -679,13 +681,13 @@ export const WorkspaceSyncConflictDetailsView = React.memo(function WorkspaceSyn
                                     subtitle={t('workspaceSync.review.notReviewed')}
                                     mode="info" />)}
                             </ItemGroup> : null}
-                            <ItemGroup title={t('workspaceSync.review.comparison')}>
+                            {compareVersion ? <ItemGroup title={t('workspaceSync.review.comparison')}>
                                 <Item title={sourceId ? endpointLabel(sourceId) : t('workspaceSync.review.unknown')}
                                     subtitle={sourceVersion ? entryLabel(sourceVersion.entry) : t('workspaceSync.review.unknown')} mode="info"
                                     bottomElement={sourcePreview.failure ? <ConflictFailureNotice failure={sourcePreview.failure}
                                         testID="workspace-sync-conflict-preview-technical-details" /> : null} />
                                 <Item title={compareId ? endpointLabel(compareId) : t('workspaceSync.review.unknown')}
-                                    subtitle={compareVersion ? entryLabel(compareVersion.entry) : t('workspaceSync.review.unknown')} mode="info"
+                                    subtitle={entryLabel(compareVersion.entry)} mode="info"
                                     bottomElement={comparePreview.failure ? <ConflictFailureNotice failure={comparePreview.failure}
                                         testID="workspace-sync-conflict-comparison-technical-details" /> : null} />
                                 {sourcePreview.phase === 'refreshing' || comparePreview.phase === 'refreshing'
@@ -700,10 +702,10 @@ export const WorkspaceSyncConflictDetailsView = React.memo(function WorkspaceSyn
                                     ) : (
                                         <View style={{ padding: theme.space.s16, gap: theme.space.s8 }}>
                                             <Text>{sourceVersion?.entry.kind === 'file' ? (sourcePreview.phase === 'loading' ? t('common.loading') : previewLabel(sourcePreview.value)) : sourceVersion ? entryLabel(sourceVersion.entry) : t('workspaceSync.review.unknown')}</Text>
-                                            <Text>{compareVersion?.entry.kind === 'file' ? (comparePreview.phase === 'loading' ? t('common.loading') : previewLabel(comparePreview.value)) : compareVersion ? entryLabel(compareVersion.entry) : t('workspaceSync.review.unknown')}</Text>
+                                            <Text>{compareVersion.entry.kind === 'file' ? (comparePreview.phase === 'loading' ? t('common.loading') : previewLabel(comparePreview.value)) : entryLabel(compareVersion.entry)}</Text>
                                         </View>
                                     )}
-                            </ItemGroup>
+                            </ItemGroup> : null}
                             {actionPhase ? <Text accessibilityLiveRegion="polite" style={{ paddingHorizontal: theme.space.s16, paddingBottom: theme.space.s12 }}>
                                 {t(actionPhase === 'applying' ? 'workspaceSync.review.applying' : 'workspaceSync.review.requestingApproval')}
                             </Text> : null}
@@ -764,7 +766,7 @@ export const WorkspaceSyncConflictDetailsView = React.memo(function WorkspaceSyn
                         <ConflictFailureNotice failure={resolveError} testID="workspace-sync-conflict-resolution-technical-details" />
                     </View> : null}
                 </ScrollView>
-                {!props.approvedRequest && currentInspection && sourceId ? <View style={{ padding: theme.space.s12, gap: theme.space.s8 }}>
+                {!props.approvedRequest && currentInspection && sourceId ? <PagePinnedBar style={{ gap: theme.space.s8 }}>
                     <Text numberOfLines={2}>{endpointLabel(sourceId)} · {sourceVersion ? entryLabel(sourceVersion.entry) : t('workspaceSync.review.unknown')}</Text>
                     <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: theme.space.s8 }}>
                         {outcome || resolveError ? <RoundButton size="normal"
@@ -793,14 +795,15 @@ export const WorkspaceSyncConflictDetailsView = React.memo(function WorkspaceSyn
                             ? <RoundButton size="normal" display="inverted" title={t('workspaceSync.review.askAgent')}
                                 onPress={askAgent} /> : null}
                     </View>
-                </View> : null}
+                </PagePinnedBar> : null}
             </View>
     ) : null;
 
     const showPathList = !props.approvedRequest && (!selectedPath || splitComparison);
+    const bottomClearance = useFloatingChromeClearance();
     const listContentContainerStyle = React.useMemo(
-        () => ({ paddingTop: theme.space.s12, paddingBottom: theme.space.s24 }),
-        [theme.space.s12, theme.space.s24],
+        () => ({ paddingTop: theme.space.s12, paddingBottom: theme.space.s24 + bottomClearance }),
+        [bottomClearance, theme.space.s12, theme.space.s24],
     );
     const conflictRowCount = projection.rows.length;
     const renderConflictRow = React.useCallback(

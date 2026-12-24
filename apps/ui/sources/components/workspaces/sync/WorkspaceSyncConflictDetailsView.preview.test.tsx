@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { StyleSheet } from 'react-native';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
@@ -86,6 +87,58 @@ describe('workspace sync selected previews', () => {
         expect(screen.getTextContent()).toContain('credential_scope_denied');
         expect(screen.getTextContent()).toContain('machine_manage_required');
         await screen.unmount();
+    });
+
+    it('says a resolved path is settled and keeps its action above the phone bar', async () => {
+        const conflicted = {
+            controllerMachineId: 'machine-a', hubWorkspaceRefId: 'hub', path: 'src/tool',
+            endpoints: [
+                { workspaceRefId: 'hub', outcome: 'observed', observation: a, selections: [] },
+                { workspaceRefId: 'spoke', outcome: 'observed', observation: b, selections: [] },
+            ],
+            versions: [
+                { endpointWorkspaceRefIds: ['hub'], entry: a },
+                { endpointWorkspaceRefIds: ['spoke'], entry: b },
+            ], coverage: { complete: true },
+        };
+        const settled = { ...conflicted, endpoints: conflicted.endpoints.map(endpoint => ({ ...endpoint, observation: a })),
+            versions: [{ endpointWorkspaceRefIds: ['hub', 'spoke'], entry: a }] };
+        let resolved = false;
+        machineRpc.mockImplementation(async ({ method }: { method: string }) => {
+            if (method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_CONFLICT_INSPECT) return resolved ? settled : conflicted;
+            if (method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_CONFLICTS_LIST) return {
+                status: 'page', relationshipId: 'link-1', totalCount: resolved ? 0 : 1, nextCursor: null,
+                conflicts: resolved ? [] : [{ relationshipId: 'link-1', path: 'src/tool', alpha: a, beta: b }],
+            };
+            if (method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_CONFLICT_RESOLVE) {
+                resolved = true;
+                return { endpoints: [{ workspaceRefId: 'spoke', status: 'applied' }] };
+            }
+            return {};
+        });
+        const { WorkspaceSyncConflictDetailsView } = await import('./WorkspaceSyncConflictDetailsView');
+        const { SessionCockpitBottomChromeHeightContext } = await import('@/components/workspaceCockpit/session/SessionCockpitChromeRegistry');
+        const { RoundButton } = await import('@/components/ui/buttons/RoundButton');
+        const { t } = await import('@/text');
+        const screen = await renderScreen(<SessionCockpitBottomChromeHeightContext.Provider value={90}>
+            <WorkspaceSyncConflictDetailsView resource={{
+                kind: 'workspaceSyncConflicts', hubWorkspaceRefId: 'hub', workspaceRefId: 'spoke',
+                controllerMachineId: 'machine-a', serverId: workspace.serverId, initialPath: 'src/tool',
+            }} />
+        </SessionCockpitBottomChromeHeightContext.Provider>);
+        try {
+            const apply = () => screen.findAllByType(RoundButton).find(button => !button.props.disabled && button.props.controlRef);
+            await vi.waitFor(() => expect(apply()).toBeDefined());
+            let clearance = 0;
+            for (let node = apply()!.parent; node; node = node.parent) {
+                clearance = Math.max(clearance, Number(StyleSheet.flatten(node.props.style)?.paddingBottom) || 0);
+            }
+            expect(clearance).toBeGreaterThanOrEqual(90);
+            await act(async () => { apply()!.props.onPress(); });
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('workspaceSync.review.applied')));
+            await vi.waitFor(() => expect(screen.getTextContent()).not.toContain(t('workspaceSync.review.unknown')));
+            expect(screen.getTextContent()).not.toContain(t('workspaceSync.review.coverageIncomplete'));
+        } finally { await screen.unmount(); }
     });
 
     it.each(['inspection', 'preview'] as const)('carries a typed %s refusal into the conflict view', async failedRead => {
