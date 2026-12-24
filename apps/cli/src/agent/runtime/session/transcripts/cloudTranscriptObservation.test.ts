@@ -34,7 +34,7 @@ it.each(['turn-complete', 'turn-failed'] as const)('holds the cursor and correla
         ...(after ? {} : { terminalTurn }),
     }));
     const lifetime = new AbortController();
-    const observe = createCloudTranscriptObservation({
+    const { observe } = createCloudTranscriptObservation({
         session, provider: 'declarative-cloud', readCloudTranscript, lifetime: lifetime.signal, observeTerminalTurn,
     });
 
@@ -65,7 +65,7 @@ it('keeps the existing live tool rows when replay has the same vendor IDs withou
         { ...identity, kind: 'tool-result', sequence: 2, output: 'finished' },
     ] as const;
     const provider = 'declarative-cloud';
-    const observe = createCloudTranscriptObservation({
+    const { observe } = createCloudTranscriptObservation({
         session, provider, lifetime: new AbortController().signal,
         readCloudTranscript: async () => ({ status: 'replay', events, nextCursor: 'vendor-cursor' }),
         observeTerminalTurn: () => { throw new Error('Tool replay has no terminal Turn'); },
@@ -78,4 +78,56 @@ it('keeps the existing live tool rows when replay has the same vendor IDs withou
     expect(new Set(delivered).size).toBe(2);
     await expect(observe()).resolves.toEqual({ status: 'observed' });
     expect(delivered).toHaveLength(2);
+});
+
+it('reads a running Turn by itself, less often while nothing new comes, until the Turn ends', async () => {
+    vi.useFakeTimers();
+    try {
+        const session: RuntimeTranscriptProjectionSession = {
+            sessionId: 'host-session',
+            enqueueAgentMessageCommitted: async () => ({ persisted: true, delivered: true, committedSequence: 1 }),
+        };
+        const startedAt = Date.now();
+        const readAtSeconds: number[] = [];
+        const said: string[] = [];
+        let signedIn = true;
+        const { observe, followTurn } = createCloudTranscriptObservation({
+            session, provider: 'declarative-cloud', lifetime: new AbortController().signal, observeTerminalTurn: () => {},
+            // Like Factory: no cursor while everything fits one page, so every reading repeats what is known.
+            readCloudTranscript: async () => {
+                readAtSeconds.push((Date.now() - startedAt) / 1000);
+                return signedIn ? { status: 'replay', nextCursor: null, events: said.map((messageId, index) => ({
+                    kind: 'transcript-message-committed', role: 'assistant', sequence: index + 1, sessionId: session.sessionId,
+                    messageId, text: messageId, emittedAtMs: 1,
+                })) }
+                    : { status: 'unavailable', diagnostic: { code: 'credential_unavailable', severity: 'error' } };
+            },
+        });
+        const turn = new AbortController();
+        const following = followTurn(10_000, turn.signal, () => {});
+        await vi.advanceTimersByTimeAsync(200_000);
+        // 10 s, then 20 and 40 s without news, then at most a minute.
+        expect(readAtSeconds.splice(0)).toEqual([10, 30, 70, 130, 190]);
+        said.push('answer');
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect(readAtSeconds.splice(0)).toEqual([250, 260]);
+        // Somebody opens the Session: read at once, and the pace starts anew.
+        await observe();
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(readAtSeconds.splice(0)).toEqual([260, 270]);
+        // Without a sign-in nothing is read until a person looks again.
+        signedIn = false;
+        await vi.advanceTimersByTimeAsync(600_000);
+        expect(readAtSeconds.splice(0)).toEqual([290]);
+        signedIn = true;
+        await observe();
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(readAtSeconds.splice(0)).toEqual([870, 880]);
+        turn.abort();
+        await following;
+        await vi.advanceTimersByTimeAsync(600_000);
+        expect(readAtSeconds).toEqual([]);
+    } finally {
+        vi.useRealTimers();
+    }
 });

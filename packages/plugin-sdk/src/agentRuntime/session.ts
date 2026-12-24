@@ -968,6 +968,11 @@ export interface AgentSessionRuntime extends Disposable {
       }>
     | Readonly<{ status: 'unavailable' | 'unsupported'; diagnostic: PluginDiagnosticData }>
   >;
+  /**
+   * Set only when the vendor offers no live path: the interval its own documentation reads at.
+   * While a Turn runs, the host then calls `readCloudTranscript` by itself, less often while nothing new comes.
+   */
+  readonly cloudTranscriptReadingIntervalMs?: number;
   connectedServiceApplicationSettled?(request: Readonly<{
     serviceId: string;
     groupId: string;

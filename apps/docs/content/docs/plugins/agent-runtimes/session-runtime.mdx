@@ -62,7 +62,10 @@ with stable native IDs, plus the vendor resume cursor, or a typed unavailable
 or unsupported result. Use the same event identities in live output and in
 history, and honor the observer's cancellation signal. `retainedTurn` names the
 latest unfinished Turn and its vendor ID when the Session reopens. Read that
-exact Turn, and never send its message again. The host writes through
+exact Turn, and never send its message again. If the vendor offers no live path,
+also set `cloudTranscriptReadingIntervalMs` to the interval its documentation
+reads at. The host then calls the method by itself while a Turn runs, less often
+while nothing new comes. Leave it out when your runtime streams. The host writes through
 the Session's normal transcript writer and advances the cursor after delivery.
 
 When the provider proves completion or failure for the active Host Turn, include

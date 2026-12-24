@@ -110,6 +110,8 @@ export const createDevinCloudRuntime: AgentRuntimeFactory = () => ({
             return {
                 runtimeDescriptorV1: buildDevinCloudDescriptor(environment),
                 ...turn.runtime,
+                // Devin's own polling example: docs.devin.ai/api-reference/common-flows, step 4.
+                cloudTranscriptReadingIntervalMs: 10_000,
                 async send(input, options) {
                     const signal = turn.signalFor(options?.signal);
                     const reject = (diagnostic: PluginDiagnosticData) => turn.reject(input, diagnostic);
@@ -200,14 +202,16 @@ export const createDevinCloudRuntime: AgentRuntimeFactory = () => ({
                                 role: message.source === 'devin' ? 'assistant' : 'user',
                             }),
                             emittedAtMs: Math.trunc(message.createdAt * 1000),
-                        })), {
+                        })),
+                        // While Devin works its state and usage change with every reading; only a result is worth a message.
+                        ...(state.kind === 'pending' ? [] : [{
                             ...turn.stamp({
                                 kind: 'transcript-message-committed',
                                 messageId: `devin-result:${createHash('sha256').update(text).digest('hex')}`,
                                 role: 'assistant', text,
                             }),
                             emittedAtMs,
-                        }];
+                        }])];
                         const terminalTurn = state.kind === 'terminal' && observedTurn && observedTurn === activeTurn && !observedTurn.endedBefore ? {
                             ...turn.stamp(describeTurnEnd(observedTurn.id, state.outcome)),
                             emittedAtMs,

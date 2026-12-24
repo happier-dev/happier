@@ -52,6 +52,7 @@ export function createHomeCloudPublication(params: Readonly<{
         bind(runtime: HomeCloudRuntime) {
             let transcriptTail = Promise.resolve();
             let turnFailure: Readonly<{ error: unknown }> | undefined;
+            let unannouncedTurnId: string | undefined;
             const turnPort = createHomeCloudTurnPort(publisher, params.readAdmittedRequester);
             const turnBegins = createSessionTurnBeginPublication();
             const lifecycle = createSessionTurnLifecycle({
@@ -89,6 +90,8 @@ export function createHomeCloudPublication(params: Readonly<{
                 // The enclosing admitted effect joins this ordered publication before leaving credential scope.
                 void transcriptTail.catch(() => undefined);
                 lifecycle.observeRuntimeEvent(event);
+                if (event.kind === 'turn-start') unannouncedTurnId = undefined;
+                if (event.kind === 'turn-complete') unannouncedTurnId = event.turnId;
                 if (event.kind === 'runtime-ended') params.onRuntimeEnded();
             });
             return {
@@ -99,6 +102,12 @@ export function createHomeCloudPublication(params: Readonly<{
                     if (!begin) throw new PluginError({ code: 'turn-publication-pending' });
                     try { await begin; }
                     finally { turnBegins.forget(turnId); }
+                },
+                /** The Session has answered and nothing more waits. */
+                async announceReady() {
+                    const turnId = unannouncedTurnId;
+                    unannouncedTurnId = undefined;
+                    if (turnId) await session.commitReady(turnId);
                 },
                 async drain() {
                     await Promise.all([transcriptTail, lifecycle.drainAcceptedLifecycle()]);

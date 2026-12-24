@@ -485,7 +485,19 @@ on that same authorized bearer materialization before it contacts Devin. It
 keeps the submitted organization and repository on the retained Cloud descriptor
 and directs follow-up to the exact returned Devin Session ID.
 
-The paired Machine reads Devin's history and status on explicit Session refresh.
+Devin and Factory offer no stable live path. While a turn runs, whoever runs it
+reads the vendor: the Home, or the person's computer where that one holds the
+connection. An open page never does. Each runtime names the interval of its
+vendor's own polling example in `cloudTranscriptReadingIntervalMs` (Devin 10 s,
+Factory 5 s). `packages/agent-session-host/src/cloudTranscriptObservation.ts`
+doubles the gap while nothing new comes, up to 60 s, which is our choice.
+News, or a person opening or refreshing the Session, starts the pace anew.
+Reading ends with the turn or the Session. Without a usable sign-in it waits for
+a person's next look. A vendor that streams doesn't set the interval.
+
+When a Home-run Session has answered and no message waits, the Home commits the
+`ready` event, which also sends the notice. No computer does that for it.
+
 The ordinary replay writer persists messages by vendor event ID, including
 replies people enter in Devin. Devin marks messages sent through its API with
 `origin: "api"`; the adapter omits those, because Happier already recorded what
@@ -493,7 +505,8 @@ it sent, also after a restart. Status, pull request links and cumulative ACUs
 keep the Devin organization and Session as provenance.
 Devin waits for input after every reply. That ends the Happier turn, so the next
 message continues the same Devin Session. While Devin waits for approval, the
-refresh tells the person to respond in Devin and keeps the turn open.
+Session tells the person to respond in Devin and keeps the turn open. While
+Devin works, its changing status and usage aren't stored as messages.
 
 External Sessions Browse pages the hosted inventory in the organization
 admitted for the selected Devin Cloud Connected Account. Link verifies the

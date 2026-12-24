@@ -82,7 +82,7 @@ import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { setEligibleMachineAccessGrantInTx } from '@/testkit/machineAccessGrant.testkit';
 import { createAccountTokenForTests, createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
-import { prepareCurrentE2eeAccountApiTokenLabel } from '@/testkit/privateLabelFixture';
+import { prepareCurrentE2eeAccountApiTokenLabel, preparePlainAccountApiTokenLabel } from '@/testkit/privateLabelFixture';
 import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
 import { createSavedSecretWriteRecipient, SAVED_SECRET_FIXTURE_DATA_KEY } from '@/testkit/savedSecretWriteRecipient';
 
@@ -539,6 +539,45 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 await send('third prompt');
                 await vi.waitFor(async () => expect((await readTurns()).at(-1)).toBe('in_progress'), { timeout: 30_000 });
                 expect(texts()).toEqual(['first prompt', 'second prompt', 'third prompt']);
+                if (startAnswer.ends !== 'finished') return;
+                // Nobody looks from here on: Home reads Devin by itself while a turn runs.
+                await send('fourth prompt');
+                devinReplies.push('answer to the third prompt');
+                devinState = { status: 'running', status_detail: 'waiting_for_user' };
+                await vi.waitFor(() => expect(texts().at(-1)).toBe('fourth prompt'), { timeout: 30_000 });
+                expect((await readTurns()).at(-2)).toBe('completed');
+                const readReady = async () => (await db.sessionMessage.findMany({ where: { sessionId, messageRole: 'event' }, select: { seq: true, content: true } }))
+                    .filter(({ content }) => JSON.stringify(content).includes('"type":"ready"'));
+                const readyBefore = (await readReady()).length;
+                devinReplies.push('answer to the fourth prompt');
+                await vi.waitFor(async () => expect((await readTurns()).at(-1)).toBe('completed'), { timeout: 30_000 });
+                const stored = JSON.stringify(await db.sessionMessage.findMany({ where: { sessionId }, select: { content: true } }));
+                expect(stored).toContain('answer to the fourth prompt');
+                // What the work cost stands in the result, not in a message for every reading.
+                expect(stored).toMatch(/Devin reported waiting_for_user for [^.]+\.\\n\\n1\.25 ACUs consumed/);
+                expect(stored).not.toContain('Devin reported working');
+                await vi.waitFor(async () => expect(await readReady()).toHaveLength(readyBefore + 1), { timeout: 30_000 });
+                expect(await db.session.findUnique({ where: { id: sessionId }, select: { latestReadyEventSeq: true } }))
+                    .toEqual({ latestReadyEventSeq: (await readReady()).at(-1)?.seq });
+                // Neither a finished turn nor a stopped Session is read again.
+                devinState = { status: 'running', status_detail: 'working' };
+                const reads = () => requests.filter(request => request === `GET ${vendorPath}`).length;
+                const readsAfterEnd = reads();
+                await new Promise(resolve => setTimeout(resolve, 11_000));
+                expect(reads()).toBe(readsAfterEnd);
+                await send('fifth prompt');
+                await vi.waitFor(() => expect(texts().at(-1)).toBe('fifth prompt'), { timeout: 30_000 });
+                await vi.waitFor(() => expect(reads()).toBeGreaterThan(readsAfterEnd), { timeout: 30_000 });
+                expect((await stop()).json()).toMatchObject({ execution: { ok: true, result: { stopped: true } } });
+                const readsAfterStop = reads();
+                await new Promise(resolve => setTimeout(resolve, 21_000));
+                expect(reads()).toBe(readsAfterStop);
+                // Each answered turn is announced once: a stopped one never, and reopening announces nothing again.
+                expect((await invoke(SESSION_OPEN_ACTION_ID_V1, { sessionId, intent: 'resume' }, headers)).json()).toMatchObject({ execution: { ok: true } });
+                await refresh();
+                const announced = (await readReady()).map(({ content }) => JSON.stringify(content).match(/"completedTurnId":"([^"]+)"/)?.[1]);
+                expect(announced).toHaveLength(readyBefore + 1);
+                expect(new Set(announced).size).toBe(announced.length);
                 return;
             }
             const observe = async (count: number) => {
@@ -701,6 +740,24 @@ describe('External Home-domain reads on an encrypted Account', () => {
             .resolves.toEqual({ active: false, publisherGeneration });
         await expect(db.sessionPendingMessage.findMany({ where: { sessionId }, select: { status: true } }))
             .resolves.toEqual([{ status: 'queued' }]);
+        // Whose words these are: the owner's, a guest's own, and nobody's typing when a program sends them.
+        const guest = await db.account.create({ data: { encryptionMode: 'plain' } });
+        await db.sessionGrant.create({ data: { principalKind: 'account', sessionId, createdByAccountId: owner.id,
+            accountId: guest.id, accessLevel: 'edit', canApprovePermissions: true } });
+        const program = await auth.createApiToken({ accountId: owner.id, tokenId: randomUUID(), label: await preparePlainAccountApiTokenLabel(owner.id, 'Sends messages'),
+            grant: { ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: [SESSION_MESSAGE_SEND_ACTION_ID_V1] } } });
+        for (const [message, sender] of [['From the guest', await headers(guest.id)],
+            ['From a program', { authorization: `Bearer ${program.token}` }]] as const) {
+            const response = await invoke(SESSION_MESSAGE_SEND_ACTION_ID_V1, { sessionId, message }, sender);
+            expect(response.json(), response.body).toMatchObject({ execution: { ok: true, result: { status: 'accepted' } } });
+        }
+        const waiting = await db.sessionPendingMessage.findMany({ where: { sessionId }, orderBy: { position: 'asc' }, select: { authorAccountId: true, content: true } });
+        expect(waiting.map(({ authorAccountId, content }) => ({ authorAccountId,
+            producer: (content as { v: { meta: { happierProvenanceV1: { producer?: string } } } }).v.meta.happierProvenanceV1.producer }))).toEqual([
+            { authorAccountId: owner.id, producer: 'happierApp' },
+            { authorAccountId: guest.id, producer: 'happierApp' },
+            { authorAccountId: owner.id, producer: 'sessionAction' },
+        ]);
     });
 
     it.each([

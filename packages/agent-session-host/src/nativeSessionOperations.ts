@@ -807,6 +807,8 @@ export function createNativeAgentSessionOperations(params: Readonly<{
             duplicateRisk: event.duplicateRisk,
         });
     };
+    let followCloudTurn: (turnId: string) => void = () => {};
+    let followedCloudTurn: Readonly<{ turnId: string; controller: AbortController }> | null = null;
     const observeNativeEvent = (input: AgentSessionRuntimeEvent): void => {
         const terminalAdmissionWitness =
             (
@@ -1050,6 +1052,11 @@ export function createNativeAgentSessionOperations(params: Readonly<{
             || event.kind === 'turn-cancelled' || event.kind === 'runtime-ended'
         ) {
             publishRuntimeSteerStatus(event.emittedAtMs);
+            if (event.kind === 'runtime-ended' || followedCloudTurn?.turnId === event.turnId) {
+                followedCloudTurn?.controller.abort();
+                followedCloudTurn = null;
+            }
+            if (event.kind === 'turn-start') followCloudTurn(event.turnId);
         }
         // Commit accepted input authority before lifecycle subscribers consume this event.
         if (
@@ -1648,18 +1655,29 @@ export function createNativeAgentSessionOperations(params: Readonly<{
             return await session.controlNativeSubagent!(request, options);
         }
         : undefined;
+    const cloudTranscript = directFacets?.createCloudTranscriptProjection && session.readCloudTranscript
+        ? createCloudTranscriptObservation({
+            ...directFacets.createCloudTranscriptProjection(),
+            lifetime: controls.signal,
+            readCloudTranscript: session.readCloudTranscript.bind(session),
+            observeTerminalTurn: (event) => {
+                if (!activeControlUnavailable() && invariant.read().activeTurnId === event.turnId) {
+                    observeNativeEvent(event);
+                }
+            },
+        }) : undefined;
+    followCloudTurn = (turnId) => {
+        const intervalMs = session.cloudTranscriptReadingIntervalMs;
+        if (!cloudTranscript || intervalMs === undefined) return;
+        const controller = new AbortController();
+        followedCloudTurn = { turnId, controller };
+        void cloudTranscript.followTurn(intervalMs, controller.signal, () => {
+            host.logger.warn('[NativeAgentSession] reading a running cloud Turn failed', { code: 'cloud_turn_reading_failed' });
+        });
+    };
     const observeCloudTranscript: NativeSessionOperations['observeCloudTranscript'] =
         !directFacets?.createCloudTranscriptProjection ? undefined
-            : session.readCloudTranscript ? createCloudTranscriptObservation({
-                ...directFacets.createCloudTranscriptProjection(),
-                lifetime: controls.signal,
-                readCloudTranscript: session.readCloudTranscript.bind(session),
-                observeTerminalTurn: (event) => {
-                    if (!activeControlUnavailable() && invariant.read().activeTurnId === event.turnId) {
-                        observeNativeEvent(event);
-                    }
-                },
-            }) : async () => ({ status: 'unsupported', code: 'unsupported_operation' });
+            : cloudTranscript ? cloudTranscript.observe : async () => ({ status: 'unsupported', code: 'unsupported_operation' });
     const operations: NativeSessionOperations = Object.freeze({
         ...directHostControls,
         ...(observeCloudTranscript ? { observeCloudTranscript } : {}),

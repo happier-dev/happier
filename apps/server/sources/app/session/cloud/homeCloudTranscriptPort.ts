@@ -22,6 +22,7 @@ import {
     hasExactCurrentPublisherAuthorityInTx, type HomeSessionPublisherAuthority,
 } from '@/app/session/pending/hasExactCurrentPublisherAuthorityInTx';
 import { publishSessionAfterCommit } from '@/app/session/publishSessionAfterCommit';
+import { publishSessionReadyProjectionUpdate } from '@/app/session/ready/publishSessionReadyProjectionUpdate';
 import { inReadSnapshot } from '@/storage/inTx';
 import { decodeSessionMessageContentFromStorage } from '@/storage/sessionMessageContent';
 import type { CreateSessionMessageResult } from '@/app/session/sessionWriteService';
@@ -33,7 +34,7 @@ export function createHomeCloudTranscriptPort(params: Readonly<{
     sessionId: string;
     write(observation: SessionTranscriptObservationV1): Promise<CreateSessionMessageResult>;
     protectProviderContent(content: unknown): unknown;
-}>): RuntimeTranscriptProjectionSession {
+}>): RuntimeTranscriptProjectionSession & Readonly<{ commitReady(completedTurnId: string): Promise<void> }> {
     const { sessionId } = params;
     const commit = async (
         observation: Omit<SessionTranscriptObservationV1, 'v' | 'sessionId' | 'provenance' | 'localId'>,
@@ -50,6 +51,7 @@ export function createHomeCloudTranscriptPort(params: Readonly<{
         if (result.didWrite || result.didUpdate) {
             void publishSessionAfterCommit(sessionId, 'Runtime transcript', async () => {
                 await publishRuntimeTranscriptObservation(parsed, result);
+                if (result.didWrite) await publishSessionReadyProjectionUpdate({ sessionId, readyProjection: result.readyProjection });
             });
         }
         return { persisted: true, delivered: true, committedSequence: result.message.seq };
@@ -62,6 +64,16 @@ export function createHomeCloudTranscriptPort(params: Readonly<{
         });
     return {
         sessionId,
+        /** No computer sends this Session's notices, so the committed event leaves them to Home. It holds nothing from the vendor. */
+        async commitReady(completedTurnId) {
+            const now = Date.now();
+            await commit({
+                createdAt: now, updatedAt: now,
+                content: { t: 'plain', v: { role: 'agent', content: { id: completedTurnId, type: 'event', data: { type: 'ready', completedTurnId } } } },
+                messageRole: 'event',
+                sessionEventType: 'ready',
+            }, { localId: `ready:${completedTurnId}`, provenance: { kind: 'non_dependent', source: 'external' } });
+        },
         async enqueueAgentMessageCommitted(provider, body, opts) {
             const sidechain = parseSessionMessageSidechainId(body.sidechainId, { emptyString: 'null' });
             if (!sidechain.ok) throw new PluginError({ code: 'invalid-params', effectAttempted: false });

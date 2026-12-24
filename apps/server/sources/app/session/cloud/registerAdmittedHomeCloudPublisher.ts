@@ -87,6 +87,8 @@ export async function registerAdmittedHomeCloudPublisher(params: Omit<Parameters
                             }),
                             readPermissionCeiling: () => opened.permissionCeiling,
                             reportPublicationFailure: reportCleanupFailure,
+                        }).then(async () => {
+                            if (!pendingWake && !signal.aborted) await opened.publication.announceReady();
                         }).catch(error => {
                             if (!signal.aborted) reportCleanupFailure(error);
                         });

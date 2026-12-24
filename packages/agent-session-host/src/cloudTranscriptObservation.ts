@@ -18,6 +18,24 @@ type CloudRecoveryTurn = Pick<SessionTurnV1, 'turnId' | 'agentTurnId' | 'status'
 type CloudRecoveryTurnProjection = Pick<SessionTurnsProjectionV1, 'latestTurnId'>
     & Readonly<{ turns: readonly CloudRecoveryTurn[] }>;
 
+// A person waits at most this long for an answer, and an idle Turn costs one reading a minute. Our choice, no vendor's number.
+const LONGEST_READING_GAP_MS = 60_000;
+
+/** Resolves true when somebody's own look has just read. Without a gap, only that look ends the wait. */
+function waitForNextReading(gapMs: number | null, signal: AbortSignal, onLook: (looked: () => void) => void): Promise<boolean> {
+    return new Promise(resolve => {
+        const settle = (looked: boolean) => {
+            clearTimeout(timer);
+            signal.removeEventListener('abort', stop);
+            resolve(looked);
+        };
+        const stop = () => settle(false);
+        const timer = gapMs === null ? undefined : setTimeout(settle, gapMs, false);
+        signal.addEventListener('abort', stop, { once: true });
+        onLook(() => settle(true));
+    });
+}
+
 export function createCloudTranscriptObservation(input: Readonly<{
     committedLocalIds: Set<string>;
     projectReplayEvent: (event: AgentSessionRuntimeEvent, signal: AbortSignal) => Promise<boolean>;
@@ -32,9 +50,10 @@ export function createCloudTranscriptObservation(input: Readonly<{
     let hasBaseline = input.loadCommittedLocalIds === undefined;
     let cursor: string | null = null;
     let retainedTurn: Parameters<NonNullable<AgentSessionRuntime['readCloudTranscript']>>[0]['retainedTurn'] | null;
+    let looked: (() => void) | undefined;
     const unavailable = { status: 'unavailable', code: 'target_unavailable' } as const;
 
-    return (demand?: AbortSignal) => lock.inLock(async (): Promise<SessionCloudTranscriptObservationResultV1> => {
+    const read = (demand?: AbortSignal) => lock.inLock(async (): Promise<SessionCloudTranscriptObservationResultV1> => {
         const signal = demand ? AbortSignal.any([demand, input.lifetime]) : input.lifetime;
         if (signal.aborted) return unavailable;
         try {
@@ -71,6 +90,36 @@ export function createCloudTranscriptObservation(input: Readonly<{
             throw error;
         }
     });
+
+    return {
+        async observe(demand?: AbortSignal): Promise<SessionCloudTranscriptObservationResultV1> {
+            try {
+                return await read(demand);
+            } finally {
+                looked?.();
+            }
+        },
+        /** Reads a running Turn of a vendor without a live path, until the Turn or the Session ends. */
+        async followTurn(intervalMs: number, turn: AbortSignal, reportFailure: (error: unknown) => void): Promise<void> {
+            const signal = AbortSignal.any([turn, input.lifetime]);
+            let gap: number | null = intervalMs;
+            while (!signal.aborted) {
+                if (await waitForNextReading(gap, signal, resolve => { looked = resolve; })) {
+                    gap = intervalMs;
+                    continue;
+                }
+                if (signal.aborted) return;
+                const known = committed.size;
+                const result = await read(signal).catch(error => {
+                    reportFailure(error);
+                    return unavailable;
+                });
+                // Without a usable sign-in only a person can go on: their next look reads again.
+                gap = result.status === 'unavailable' && result.code === 'credential_unavailable' ? null
+                    : committed.size === known ? Math.min((gap ?? intervalMs) * 2, LONGEST_READING_GAP_MS) : intervalMs;
+            }
+        },
+    };
 }
 
 export type CloudTranscriptProjection = Readonly<{

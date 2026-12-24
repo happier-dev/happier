@@ -127,6 +127,8 @@ export async function openFactoryCloudSession(request: AgentSessionOpenRequest, 
   return {
     runtimeDescriptorV1: descriptor,
     ...cloudTurn.runtime,
+    // Factory's own polling example: docs.factory.com/droid-exec/execute-api.
+    cloudTranscriptReadingIntervalMs: 5_000,
     async send(input, options) {
       const signal = signalFor(options?.signal);
       const reject = (diagnostic: PluginDiagnosticData) => cloudTurn.reject(input, diagnostic);
