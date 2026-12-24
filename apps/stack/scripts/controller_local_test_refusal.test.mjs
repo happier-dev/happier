@@ -283,6 +283,12 @@ test('--worker sends a whole group to the workers with the open edits of the che
   assert.ok(tree, sent.stdout + sent.stderr);
   assert.match(git('show', `${tree}:scripts/direct.test.mjs`).stdout, /writeFileSync/);
   assert.equal(git('ls-files', 'scripts').stdout, '', 'the checkout index stays as it was');
+  // Launcher options may stand on either side of --worker.
+  const inPackage = direct(['--worker', '--cwd=packages/protocol', '--', 'pnpm', 'exec', 'vitest', 'run', 'src/actions']);
+  assert.doesNotMatch(inPackage.stderr, /--cwd=packages/, inPackage.stderr);
+  assert.match(inPackage.stderr, /HSTACK_FOCUSED_WORKTREE/);
+  const unknown = direct(['--worker', '--unknown', '--', 'pnpm', 'exec', 'vitest', 'run', 'src/actions']);
+  assert.equal(unknown.status, 64, unknown.stderr);
 });
 
 test('a checkout that names its workers finds them while another checkout owns the shared projection', { skip: process.platform !== 'linux' }, async t => {

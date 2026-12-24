@@ -10,6 +10,7 @@ import { INSTALL_MARKER, basisTreesRoot, estimateBasisInstallDisk, revisionInsta
 import { projectExactAdmission } from '../../apps/stack/scripts/utils/proc/admission_client.mjs';
 import { prepareExactGateWorktree } from '../workspaces/commitPackageTypecheck.mjs';
 import { prepareExactTreeRequest } from './lib/exactTreeInput.mjs';
+import { captureFocusedWorktree } from './lib/focusedWorktreeInput.mjs';
 import { runTest } from './runExactTree.mjs';
 
 const root = resolve(import.meta.dirname, '../..');
@@ -69,6 +70,18 @@ target_count=1
     .trimEnd().split('\n').map(JSON.parse);
   return { primary, lane, git, write, run, env, arrivedAt, audit };
 }
+
+test('a file that another session deletes during the capture does not stop it', async t => {
+  const { primary, git, write } = fixture(t);
+  // Git lists every file before it reads the first one. This filter deletes a later one in between.
+  git(primary, 'config', 'filter.sibling.clean', 'rm -f b-temporary.txt; cat');
+  write(primary, '.gitattributes', 'a-edit.txt filter=sibling\n');
+  write(primary, 'a-edit.txt', 'kept\n');
+  write(primary, 'b-temporary.txt', 'gone\n');
+  const { tree } = await captureFocusedWorktree(primary);
+  assert.equal(git(primary, 'show', `${tree}:a-edit.txt`), 'kept');
+  assert.equal(git(primary, 'ls-tree', '--name-only', tree, 'b-temporary.txt'), '');
+});
 
 test('ordinary sparse runs reject a missing literal test before worker preparation', { skip: process.platform !== 'linux' }, t => {
   const { run, arrivedAt, audit } = fixture(t);

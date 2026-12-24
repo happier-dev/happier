@@ -63,6 +63,7 @@ import { generatedOutputDriftRepair, affectsBundledPluginCompile, readCommitTree
 import { SDK_API_CENSUS } from './actionDtoCommitInputs.mjs';
 import { COMMIT_GATE_EXIT } from './commitGateStatus.mjs';
 import { COMMIT_GATE_DISK_LOW, waitForCommitGateDisk } from './commitGateScratch.mjs';
+import { CONTROLLER_DISK_FLOOR_BYTES } from './controllerDiskFloorBytes.mjs';
 import { createFileChangeObserver } from '../../packages/cli-common/fileChangeObserver.mjs';
 import { collectPackageBuildOutputTargets } from '../../packages/cli-common/packageBuildOutputTargets.mjs';
 import { reportWorkerRowsProgress, startWorkerRowsCpuProgress, watchGitWorkerTransport, WORKER_ROWS_STALLED } from './workerRowsProgress.mjs';
@@ -2289,6 +2290,9 @@ function retryableGitConnection({ status, stderr }) {
     && retryableSshConnection((stderr ?? '').split(/\r?\n/u).map(classifyDevTargetSshDiagnostic).find(Boolean));
 }
 
+// What one exact test run adds to a worker's disk (measured on nl2, 2026-12-24).
+const QUICK_RUN_DISK_BYTES = 2_350_000_000;
+
 export async function runGitTypecheckWorker({ ssh, remoteRepo, controllerTree, entry, args, cwd, env, worker = ssh.alias,
   log = console.error, spawnWorker = spawn, signal, toolPaths = GIT_WORKER_TOOL_PATHS, request, streamOutput = false, exactWait, directFocused }) {
   const { buildSshWorkerArgs, posixQuote, wrapRemoteScript } = await import('../../apps/stack/scripts/utils/dev_targets/remote_commands.mjs');
@@ -2312,7 +2316,7 @@ export async function runGitTypecheckWorker({ ssh, remoteRepo, controllerTree, e
     `else rm -f -- ${waiting}; ${cleanupRef}fi`,
   ].join('\n') : cleanupRef;
   const focusedScope = directFocused ? ' HAPPIER_REMOTE_EXEC_OWN_JOB_SCOPE=1' : '';
-  const slot = directFocused ? `node apps/stack/scripts/utils/dev_targets/focused_slot.mjs ${posixQuote(`/var/tmp/${execution}`)} ${Math.max(20 * 1024 ** 3, ssh.hostDiskFloorBytes ?? 0)} ${ssh.focusedSlots} -- ` : '';
+  const slot = directFocused ? `node apps/stack/scripts/utils/dev_targets/focused_slot.mjs ${posixQuote(`/var/tmp/${execution}`)} ${(ssh.hostDiskFloorBytes ?? CONTROLLER_DISK_FLOOR_BYTES) + QUICK_RUN_DISK_BYTES} ${ssh.focusedSlots} -- ` : '';
   const command = wrapRemoteScript(target, [
     'set -euo pipefail',
     `repository="$HOME/"${posixQuote(remoteRepo)}`,

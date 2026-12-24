@@ -187,7 +187,8 @@ test('a direct focused run holds the SSH lifeline, enters slot custody and repor
   let slotAnswers;
   const spawnWorker = (_command, args, options) => {
     const script = args.at(-1);
-    assert.match(script, /focused_slot\.mjs/);
+    // The host's own floor plus what one run writes; no second, higher floor.
+    assert.match(script, /focused_slot\.mjs \S+ 10950000000 8 -- /);
     assert.match(script, /remote_execution_custody\.sh/);
     assert.match(script, /HAPPIER_REMOTE_EXEC_OWN_JOB_SCOPE=1/);
     assert.match(script, /--direct-focused/);
@@ -205,7 +206,7 @@ test('a direct focused run holds the SSH lifeline, enters slot custody and repor
     });
     return child;
   };
-  const run = () => runGitTypecheckWorker({ ssh: { alias: 'fixture', config: '/dev/null', cliHomeDir: '/fixture/.happier', focusedSlots: 8 },
+  const run = () => runGitTypecheckWorker({ ssh: { alias: 'fixture', config: '/dev/null', cliHomeDir: '/fixture/.happier', focusedSlots: 8, hostDiskFloorBytes: 8_600_000_000 },
     remoteRepo: 'store/repo.git', controllerTree: 'b'.repeat(40), entry: 'scripts/testing/runExactTree.mjs',
     args: ['--worker', '--phase=GREEN', '--direct-focused'], cwd: process.cwd(), env: {}, request,
     streamOutput: true, directFocused: { onGranted() { granted += 1; } }, spawnWorker });

@@ -760,8 +760,15 @@ use_direct_test_module_cache() {
 # checkout. The exact-tree runner captures the folder and chooses the worker.
 run_direct_test_on_worker() {
   worker_tools=
-  case "${1-}" in --required-tools=?*) worker_tools=$1; shift ;; esac
-  [ "${1-}" != -- ] || shift
+  while :; do
+    case "${1-}" in
+      --required-tools=?*) worker_tools=$1 ;;
+      --cwd=?*) invoked_cwd=$repo_root/${1#--cwd=} ;;
+      --) shift; break ;;
+      *) validate_launcher_payload "$@"; break ;;
+    esac
+    shift
+  done
   worker_config=$(git -C "$repo_root" config --local --path happier.workerConfig) || {
     printf '%s\n' '[preferred-execution] --worker needs the dev-targets.json that names the workers: git config happier.workerConfig <file>' >&2
     exit 1

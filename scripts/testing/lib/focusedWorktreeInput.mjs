@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { copyFileSync, statSync, utimesSync } from 'node:fs';
+import { copyFileSync, lstatSync, statSync, utimesSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isFiniteVitestHeartbeatCommand, isReadOnlyFiniteVitestCommand } from '../../../apps/stack/scripts/utils/proc/admission_client.mjs';
@@ -29,6 +29,13 @@ export function canPrepareFocusedWorktree(repo, component, command) {
   }
 }
 
+// Git lists the files of a folder, then reads them. In a shared checkout another session's
+// temporary file can disappear in between, and Git gives up on the whole capture.
+function namesDeletedFile(repo, error) {
+  const path = /(?:unable to stat '|open\(")(.+?)(?:'|"\)): No such file or directory/u.exec(error.message)?.[1];
+  return path !== undefined && !lstatSync(join(repo, path), { throwIfNoEntry: false });
+}
+
 export async function captureFocusedWorktree(repo, { signal } = {}) {
   const env = focusedGitEnvironment();
   const git = async (args, indexEnv = env) => {
@@ -52,7 +59,14 @@ export async function captureFocusedWorktree(repo, { signal } = {}) {
     // Keep Git's racy-clean check tied to when its stat cache was written.
     utimesSync(index, atime, mtime);
     const indexEnv = { ...env, GIT_INDEX_FILE: index };
-    await git(['-c', 'core.splitIndex=false', 'add', '--all', '--sparse'], indexEnv);
+    for (;;) {
+      try {
+        await git(['-c', 'core.splitIndex=false', 'add', '--all', '--sparse'], indexEnv);
+        break;
+      } catch (error) {
+        if (signal?.aborted || !namesDeletedFile(repo, error)) throw error;
+      }
+    }
     return { base, tree: await git(['write-tree'], indexEnv) };
   } finally {
     try { removeRegisteredScratch(scratch); }
