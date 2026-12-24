@@ -89,6 +89,81 @@ describe('original CLI Session Action delivery', () => {
         });
     });
 
+    it.each([
+        ['session.turn.cancel', {}, 'person'],
+        ['session.turn.cancel', {}, 'leading Session'],
+        ['session.turn.cancel', {}, 'foreign Session'],
+    ] as const)('delivers %s %j to the one Session it names (%s)', async (actionId, fields, caller) => {
+        await withConfiguredDaemonTestHome({ prefix: 'happier-cli-session-control-' }, async () => {
+            const sessionId = 'c123456789012345678901234';
+            const lead = 'c223456789012345678901234';
+            const machineId = 'session-worker';
+            const token = `header.${Buffer.from(JSON.stringify({ sub: 'requester', tokenEpoch: 4,
+                provenance: { v: 1, kind: 'terminal', authority: 'account_automation' } })).toString('base64url')}.signature`;
+            const session = (id: string) => createSessionRecordFixture({ id, active: true, encryptionMode: 'plain', share: null,
+                metadata: JSON.stringify({ machineId, path: '/workspace', flavor: 'codex' }) });
+            vi.spyOn(axios, 'get').mockImplementation(async url => {
+                for (const id of [sessionId, lead]) {
+                    if (url.endsWith(`/v2/sessions/${id}`)) return { status: 200, data: { session: session(id) } };
+                }
+                if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: { mode: 'plain', version: 1,
+                    signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
+                if (url.endsWith('/v1/account/encryption')) return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
+                if (url.endsWith(`/v1/machines/${machineId}`)) return { status: 200, data: { machine: {
+                    id: machineId, active: true, revokedAt: null, replacedByMachineId: null, managedMachineRef: null,
+                    installationId: 'worker-installation', installationPublicKey: Buffer.alloc(32, 7).toString('base64'),
+                    access: { custodian: { accountId: 'requester', displayName: 'Requester' }, role: 'manage',
+                        resourceMode: 'plain', accessState: 'ready' },
+                } } };
+                throw new Error(`Unexpected Home read: ${url}`);
+            });
+            vi.stubGlobal('fetch', async (input: string | URL | Request) => {
+                if (String(input).endsWith('/v1/features/authenticated')) {
+                    return Response.json({ features: { sessions: { enabled: true } }, capabilities: {} });
+                }
+                throw new Error(`Unexpected Home request: ${String(input)}`);
+            });
+            const execution = { ok: true, result: { ok: true } };
+            const signed: unknown[] = [];
+            vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+                if (!url.endsWith(`/v1/actions/${actionId}`)) throw new Error(`Unexpected Home write: ${url}`);
+                const envelope = ExternalActionRequestEnvelopeSchema.parse(body);
+                signed.push(envelope.target);
+                return { status: 200, data: ExternalActionResponseEnvelopeV1Schema.parse({ v: 1, actionId,
+                    requestId: envelope.requestId, execution }) };
+            });
+            // Home owns whether a Session may reach another one; this is its answer on the Session socket.
+            const routed: string[] = [];
+            const answer = async (event: string, payload: unknown) => {
+                if (event !== 'rpc-call' || !payload || typeof payload !== 'object') return { ok: true };
+                routed.push(String(Reflect.get(payload, 'method')));
+                return caller === 'foreign Session' ? { ok: false, error: 'Forbidden', errorCode: 'RPC_FORBIDDEN' }
+                    : { ok: true };
+            };
+            network.observe = () => createApiSessionSocketStub({ emitWithAck: answer, emit: (event, [payload, callback]) => {
+                if (typeof callback === 'function') void answer(event, payload).then(value => callback(value));
+            } });
+            const executor = createCliActionExecutorFromCredentials({ externalActionClient: true,
+                credentials: { token, encryption: null, credentialProvenance: 'stored_session' },
+                serverId: configuration.activeServerId, serverIdentityId: 'srv_home', serverApiUrl: 'https://home.test',
+                actionsSettingsProvider: { getActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1,
+                    approvalWaivedSurfaces: { [actionId]: ['cli', 'agent'] } }) } });
+            const result = await executor.execute(actionId, { sessionId, ...fields }, caller === 'person' ? { surface: 'cli' } : {
+                surface: 'agent', authority: 'account_automation', defaultSessionId: lead, actionRequestId: 'session-stop',
+                actionCaller: { kind: 'session', sessionId: lead, starterDepth: 0, turnDepth: 1 },
+                sessionInputSource: { sourceSessionId: lead, sourceTurnId: 'turn-one', via: 'action' },
+            });
+            if (caller === 'person') {
+                expect(signed, JSON.stringify(result)).toEqual([{ kind: 'session', sessionId }]);
+                expect(result).toMatchObject(execution);
+                return;
+            }
+            expect(signed).toEqual([]);
+            expect(routed, JSON.stringify(result)).toEqual([`${sessionId}:abort`]);
+            expect(result, JSON.stringify(result)).toMatchObject(caller === 'leading Session' ? { ok: true } : { ok: false, errorCode: 'RPC_FORBIDDEN' });
+        });
+    });
+
     it('preserves a Home Session refusal when following an opened transcript', async () => {
         await withConfiguredDaemonTestHome({ prefix: 'happier-cli-transcript-refusal-' }, async () => {
             const sessionId = 'cmwiqxdcs00r2mcnz01awx7f5';

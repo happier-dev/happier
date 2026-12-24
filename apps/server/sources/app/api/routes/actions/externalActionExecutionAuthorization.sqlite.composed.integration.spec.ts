@@ -22884,6 +22884,7 @@ describe("external Action execution authorization", () => {
             const packet = (sessionId: string, root = authorization) => {
                 const method = `${sessionId}:abort`;
                 const requestId = crypto.randomUUID();
+                const { target } = root.binding;
                 return { method, requestId, externalActionExecution: { v: 1 as const, authorization: root, effectActionId: actionId,
                     target, installationId: source.installationId,
                     machineSignature: signExternalActionMachineRpcRequestV1({ authorizationToken: root.token,
@@ -22906,6 +22907,19 @@ describe("external Action execution authorization", () => {
             expect(await request(packet(unrelated.id, await issue(unrelated.id)))).toMatchObject({ ok: true });
             expect(await request(packet(child.id))).toMatchObject({ ok: true });
             expect(cancelled.mock.calls).toEqual([[unrelated.id], [child.id]]);
+            cancelled.mockClear();
+
+            // The same person's own Stop, from a CLI signed in as a terminal: only the Session it names.
+            const terminal = await auth.createToken(accountId, undefined, { signIn: { none: "readiness" }, kind: 'terminal', authority: 'account_automation' });
+            const own = await mint(app, fixture, actionId, { ...fixture.envelope, requestId: crypto.randomUUID(),
+                target: { kind: 'session', sessionId: unrelated.id }, input: { sessionId: unrelated.id } }, terminal);
+            expect(own.binding).toMatchObject({ target: { kind: 'session', sessionId: unrelated.id }, authentication: { kind: 'terminal' } });
+            for (const other of [lead.id, granted.id, ungranted.id]) {
+                expect(await request(packet(other, own))).toMatchObject({ ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN });
+            }
+            expect(cancelled).not.toHaveBeenCalled();
+            expect(await request(packet(unrelated.id, own))).toMatchObject({ ok: true });
+            expect(cancelled.mock.calls).toEqual([[unrelated.id]]);
         } finally { await app.close(); }
     });
 

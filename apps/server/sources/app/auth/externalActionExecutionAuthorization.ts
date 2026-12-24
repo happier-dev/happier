@@ -8340,9 +8340,11 @@ export async function verifyExternalActionMachineRpcExecution(
             || execution.effectActionId !== binding.actionId
             || (request.event !== undefined && request.event !== SOCKET_RPC_EVENTS.CALL))) return refuse('resolved_target');
     // The source installation signs Abort. Home routes it to the target's current publisher.
-    const installedAbortOrigin = 'authentication' in binding && binding.actionId === SESSION_TURN_CANCEL_ACTION_ID_V1
-        ? binding.sessionActionOrigin : undefined;
-    const abortSessionId = installedAbortOrigin && separator > 0
+    // A Session's Stop may name another Session; a person's own names only the Session it was issued for.
+    const isSignedAbort = 'authentication' in binding && binding.actionId === SESSION_TURN_CANCEL_ACTION_ID_V1
+        && (binding.sessionActionOrigin !== undefined
+            || binding.target.kind === 'session' && request.method.slice(0, separator) === binding.target.sessionId);
+    const abortSessionId = isSignedAbort && separator > 0
         && execution.effectActionId === binding.actionId
         && sessionRule?.actionId === binding.actionId && sessionRule.routeToSessionOwnerDaemon
         && request.method.slice(separator + 1) === sessionRule.method

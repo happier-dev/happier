@@ -433,7 +433,7 @@ describe('ordinary native turn control', () => {
     expect(await readSession()).toMatchObject({ id: sessionId, active: true, latestTurnStatus: 'completed' });
   });
 
-  it.fails('cancels the current native turn and delivers the next input in the same Session (Session and Run core U2, F1)', async () => {
+  it('cancels the current native turn and delivers the next input in the same Session (Session and Run core U2, F1)', async () => {
     const controlTurn = await readSession();
     await send('lsl 1 1000 1000');
     let activeTurnId: string | undefined;
@@ -447,7 +447,8 @@ describe('ordinary native turn control', () => {
       const current = await readSession().catch(() => undefined);
       throw new Error(`Admitted second input did not open a native turn (status=${current?.latestTurnStatus}, pending=${current?.pendingCount})`, { cause: error });
     });
-    expect(await execute('session.turn.cancel', { sessionId })).toMatchObject({ ok: true });
+    const stopped = await execute('session.turn.cancel', { sessionId });
+    expect(stopped, JSON.stringify(stopped)).toMatchObject({ ok: true });
     await waitFor(async () => {
       const current = await readSession();
       return current.latestTurnId === activeTurnId && current.latestTurnStatus === 'cancelled';
