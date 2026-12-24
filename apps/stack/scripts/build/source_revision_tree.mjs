@@ -551,6 +551,16 @@ export async function prepareSourceRevisionBase({ repoDir, treesRoot, descriptor
     });
 }
 
+/** The payload's readers: a Home, or its clone's CLI unless that runs an agent
+ * Session (a Session host, or an Agent the daemon started). */
+function guestPayloadConsumer(args, tree) {
+  if (/^tree-server(?:-|$)/.test(basename(tree))) return true;
+  const entry = args.findIndex(arg => arg.startsWith(tree + sep) && /[\\/]apps[\\/]cli[\\/]src[\\/]index\.[cm]?[jt]s$/.test(arg));
+  if (entry === -1) return false;
+  if (args[entry + 1] === 'session-host') return false;
+  return !args.some((arg, index) => arg === '--started-by' && args[index + 1] === 'daemon');
+}
+
 function revisionCloneStack(stacksRoot, treeDir) {
   const [stack, source, name, extra] = relative(stacksRoot, treeDir).split(sep);
   if (!stack || stack === '..' || stack === '.' || stack === 'repo-remote-dev' || stack.startsWith('repo-remote-dev-')
@@ -743,6 +753,48 @@ export async function sweepSourceRevisionBases({ treesRoot, repoDir, signal, dry
     };
     if (dryRun) await inspect();
     else await withBaseLock(baseDir, signal, inspect);
+  }
+  // A base an agent session still runs stays, but its guest payload serves only
+  // a Home or the clone's CLI outside a session (SYSTEMIC ruling 2026-12-24).
+  // Maintenance alone sees every Stack's selections and rollbacks in references.
+  if (stackCloneIsStopped) for (const base of bases) {
+    if (satisfied()) break;
+    const { baseDir } = base;
+    const payloadDir = sourceGuestPayloadRetainedRoot(baseDir);
+    if (deleted.includes(baseDir) || !existsSync(payloadDir) || base === currentBase || base === previousBase
+      || retainedRevision(basename(baseDir)) || clonePinned(payloadDir)
+      || isJsonOwnerFileLockActive(`${baseDir}.lock`, { staleAfterMs: Infinity })) continue;
+    const inspect = async () => {
+      // Re-read processes immediately before the decision and the removal.
+      const commands = dryRun ? liveCommands : await readSourceRuntimeProcessCommands();
+      if (commands === null || !await guestPayloadUnconsumed(baseDir, commands)) return;
+      const lockRoot = join(treesRoot, 'guest-payload-input-locks');
+      const products = await readdir(payloadDir).catch(error => error.code === 'ENOENT' ? [] : Promise.reject(error));
+      if (products.some(name => isJsonOwnerFileLockActive(join(lockRoot, name.replace(/\.building$/, '') + '.lock'),
+        { staleAfterMs: Infinity }))) return;
+      if (!dryRun) processReferences = undefined;
+      await retire(payloadDir, undefined, undefined, true);
+    };
+    if (dryRun) await inspect();
+    else {
+      try { await withBaseLock(baseDir, signal, inspect, { wait: false }); }
+      catch (error) { if (error.code !== JSON_OWNER_FILE_LOCK_BUSY_ERROR_CODE) throw error; }
+    }
+  }
+  async function guestPayloadUnconsumed(baseDir, commands) {
+    for (const name of await readdir(`${baseDir}.refs`).catch(error => error.code === 'ENOENT' ? [] : Promise.reject(error))) {
+      const ref = await readJson(join(`${baseDir}.refs`, name));
+      const tree = ref?.treeDir;
+      if (!tree) { if (Number.isInteger(ref?.pid) && isPidAlive(ref.pid)) return false; continue; }
+      const spellings = [tree, await realpath(tree).catch(error => error.code === 'ENOENT' ? tree : Promise.reject(error))];
+      // Selected or rolled back to by a Stack.
+      if (spellings.some(path => references.some(reference => reference === path || reference.startsWith(path + sep)))) return false;
+      for (const command of commands.split('\n')) {
+        const spelling = spellings.find(path => command.includes(path + sep));
+        if (spelling && guestPayloadConsumer(command.split('\0'), spelling)) return false;
+      }
+    }
+    return true;
   }
   const installs = new Set();
   for (const { baseDir } of bases) {

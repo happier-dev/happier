@@ -1,6 +1,6 @@
 // @happier-test-preparation source-condition
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { cp, link, lstat, mkdir, readdir, readFile, readlink, realpath, rm, symlink, utimes, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
@@ -279,6 +279,61 @@ test('maintenance preserves an authored rollback tree and qualifies a guest payl
   assert.equal(existsSync(entrypoint), true);
   assert.equal(existsSync(orphan), false);
   assert.equal(existsSync(secondOrphan), true);
+});
+
+test('maintenance releases the guest payload of an old base that only agent sessions still run', {
+  skip: process.platform !== 'linux',
+}, async t => {
+  const fixture = await createTempFixture(t, { prefix: 'revision-retention-session-payload-' });
+  const stacksRoot = fixture.path('stacks');
+  const treesRoot = join(stacksRoot, 'source-revision-trees');
+  const base = name => join(treesRoot, name.repeat(40));
+  // The two newest bases are current and previous; the three old ones each keep a clone.
+  for (const [name, builtAt] of [['a', '2026-01-01'], ['b', '2026-01-02'], ['c', '2026-01-03'], ['d', '2026-01-04'], ['e', '2026-01-05']]) {
+    await mkdir(base(name), { recursive: true });
+    await writeFile(join(base(name), '.happier-revision-tree.json'), JSON.stringify({ builtAt }));
+  }
+  const clone = async (name, stack, component) => {
+    const tree = join(stacksRoot, stack, 'source-runtime', `tree-${component}-0123abcd`);
+    await mkdir(join(tree, 'apps/cli/src'), { recursive: true });
+    await writeFile(join(tree, 'apps/cli/src/index.mjs'), '');
+    await writeFile(join(tree, '.happier-revision-tree-ref.json'), JSON.stringify({ baseDir: base(name), revision: name.repeat(40) }));
+    await mkdir(`${base(name)}.refs`, { recursive: true });
+    await writeFile(join(`${base(name)}.refs`, 'clone.json'), JSON.stringify({ treeDir: tree }));
+    const payload = `${base(name)}.guest-payload`;
+    await mkdir(join(payload, 'f'.repeat(64)), { recursive: true });
+    await writeFile(join(payload, 'f'.repeat(64), 'payload.json'), '{}');
+    return { tree, payload };
+  };
+  const sessionOnly = await clone('a', 'repo-dev-x', 'daemon');
+  const daemonRuns = await clone('b', 'repo-dev-y', 'daemon');
+  const selected = await clone('c', 'agent-qa-stopped', 'daemon');
+  await writeFile(join(stacksRoot, 'agent-qa-stopped', 'source-runtime', 'selected-daemon.json'),
+    JSON.stringify({ entrypoint: join(selected.tree, 'apps/cli/src/index.mjs') }));
+  // Real processes whose command lines run each clone's CLI: an agent session and a daemon.
+  const run = (tree, ...args) => {
+    const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1e6)', join(tree, 'apps/cli/src/index.mjs'), ...args],
+      { stdio: 'ignore' });
+    t.after(() => child.kill());
+    return child;
+  };
+  run(sessionOnly.tree, 'session-host');
+  run(sessionOnly.tree, 'opencode', '--started-by', 'daemon');
+  run(daemonRuns.tree, 'daemon', 'start-sync');
+  await new Promise(resolve => setTimeout(resolve, 200));
+  const { reclaimSourceBundles } = await import('./build_source_runtime.mjs');
+  const preview = await reclaimSourceBundles({ stacksRoot });
+  assert.deepEqual(preview.revisions.bases, []);
+  assert.deepEqual(preview.revisions.guestPayloads, [sessionOnly.payload]);
+  assert.equal(existsSync(sessionOnly.payload), true);
+  const applied = await reclaimSourceBundles({ stacksRoot, dryRun: false });
+  assert.deepEqual(applied.revisions.guestPayloads, [sessionOnly.payload]);
+  assert.equal(existsSync(sessionOnly.payload), false);
+  // The base and the session's clone stay; the daemon's and the selected payloads stay.
+  assert.equal(existsSync(base('a')), true);
+  assert.equal(existsSync(sessionOnly.tree), true);
+  assert.equal(existsSync(daemonRuns.payload), true);
+  assert.equal(existsSync(selected.payload), true);
 });
 
 test('source-bundle maintenance protects HEAD and named cuts over a newer unrelated revision base', {
