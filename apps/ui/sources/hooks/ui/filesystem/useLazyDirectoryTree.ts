@@ -274,7 +274,8 @@ export function useLazyDirectoryTree<LoadContext = undefined>(input: {
         const signal = requestLifetimeRef.current?.signal;
         if (!signal || signal.aborted) return;
         const childDirectories = entries
-            .filter((entry) => entry.type === 'directory')
+            // An expanded folder is read by the tree itself; warming it too would read it twice.
+            .filter((entry) => entry.type === 'directory' && !expandedDirectoriesRef.current.has(entry.path))
             .slice(0, warmChildDirectoriesLimit);
         for (const entry of childDirectories) {
             // Warming is optional; foreground loading reports its own failures.
