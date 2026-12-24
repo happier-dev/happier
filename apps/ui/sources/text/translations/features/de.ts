@@ -3543,7 +3543,7 @@ const de = {
     },
     title: 'Anmelden, um deine Homes zu finden',
     cancelNote: 'Beim Abbrechen bleibst du bei deinen bestehenden Homes angemeldet.', focusedHomePreserved: 'Dein fokussiertes Home ändert sich nicht.',
-    stages: { signingIn: 'Anmeldung läuft', findingHomes: 'Dein Homes werden gesucht', waitingApproval: 'Auf Home-Genehmigung warten' },
+    stages: { signingIn: 'Anmeldung läuft', findingHomes: 'Deine Homes werden gesucht', waitingApproval: 'Auf Home-Genehmigung warten' },
     errors: { notFinished: { title: 'Die Anmeldung wurde nicht abgeschlossen', body: 'Versuche es noch einmal.' },
         provider: { title: 'Der Anbieter hat die Anmeldung nicht abgeschlossen', body: 'Starte die Anmeldung erneut.' }, expired: { title: 'Diese Anmeldeanfrage ist abgelaufen', body: 'Starte die Anmeldung erneut.' }, identityChanged: { title: 'Die Identität des Anmeldedienstes hat sich geändert', body: 'Prüfe, ob das der Anmeldedienst ist, den du verwenden wolltest, bevor du dich erneut verbindest.' }, unavailable: { title: 'Der Anmeldedienst ist nicht verfügbar', body: 'Prüfe den Dienst und versuche es erneut. Deine bestehenden Homes bleiben unverändert.' }, exchange: { title: 'Die Anmeldung konnte nicht abgeschlossen werden', body: 'Es wurden keine Zugangsdaten für den Anmeldedienst gespeichert. Starte die Anmeldung erneut.' }, storage: { title: 'Die Anmeldung konnte nicht gespeichert werden', body: 'Deine bestehenden Home-Zugangsdaten bleiben unverändert. Starte die Anmeldung erneut.' }, homeLink: { title: 'Angemeldet, aber dieses Home konnte nicht verknüpft werden', body: 'Deine Anmeldung ist gespeichert. Versuche erneut, dieses Home zu verknüpfen.' }, directoryRefresh: { title: 'Angemeldet, aber deine Home-Liste konnte nicht aktualisiert werden', body: 'Die Verbindung zum Anmeldedienst ist bereit. Versuche erneut, deine Home-Liste zu aktualisieren.' }, homeEnrollment: { title: 'Angemeldet, aber dein persönliches Home wurde nicht hinzugefügt', body: 'Deine Anmeldung ist gespeichert. Versuche erneut, das Home hinzuzufügen.' }, invalid: { title: 'Diese Anmeldeanfrage ist nicht mehr gültig', body: 'Starte die Anmeldung erneut.' }, notAllowed: { title: 'Dieses Konto ist hier nicht zugelassen', body: 'Die Anmeldung hat geklappt, aber dieses Konto gehört nicht zu den zugelassenen. Bitte die Verwaltung, es zuzulassen, oder starte mit einem anderen Konto erneut.' }, accountDisabled: { title: 'Dieses Konto ist deaktiviert', body: 'Wende dich an die Verwaltung deines Anmeldedienstes. Deine bestehenden Homes bleiben unverändert.' } },
     actions: { startAgain: 'Neu starten', openHome: ({ homeName }: { homeName: string }) => `${homeName} öffnen` },
@@ -3937,7 +3937,7 @@ const addFlowsTranslations = { de: {
         homeManageTitle: 'Verwalten',
         homeAdministrationSubtitle: 'Personen, Anmeldung, Erreichbarkeit und Daten dieses Homes',
         groupMissingTitle: 'Diese Gruppe gibt es nicht mehr',
-        groupMissingDescription: 'Sie wurde entfernt. Dein Homes sind unverändert.',
+        groupMissingDescription: 'Sie wurde entfernt. Deine Homes sind unverändert.',
         discard: 'Verwerfen',
         sshSignInAgent: 'Dein SSH-Agent auf diesem Rechner',
         sshSignInKeyFile: 'Eine private Schlüsseldatei auf diesem Rechner',
@@ -11203,7 +11203,7 @@ const ruTimes = Shared_homesJourneysTranslations.ruTimes;
 
 const de: HomesJourneysTranslation = {
     phone: {
-        reconcileTitle: "Dein Homes sind hier",
+        reconcileTitle: "Deine Homes sind hier",
         reconcileLead: "Dieses Telefon folgt jetzt deinen Homes gemeinsam.",
         showMySessions: "Meine Sessions anzeigen",
         scanComputerCode: "Scanne den Code auf deinem Computer",
@@ -11222,7 +11222,7 @@ const de: HomesJourneysTranslation = {
     alreadyUseTitle: 'Nutzt du Happier schon?',
     alreadyUseDescription: 'Finde deine Homes mit deinem Konto oder verbinde dich direkt mit einem Home, das du betreibst. Auf diesem Computer ändert sich nichts, bis du dich entscheidest.',
     signIn: 'Anmelden',
-    findHomes: 'Dein Homes finden',
+    findHomes: 'Deine Homes finden',
     withService: ({ service }) => `mit ${service}`,
     changeServiceLabel: ({ service }) => `Anmeldedienst: ${service}. Ändern`,
     connectToHome: 'Mit einem Home verbinden…',
@@ -11270,7 +11270,7 @@ const de: HomesJourneysTranslation = {
     signInToHomeTitle: 'Bei diesem Home anmelden',
     signInToHomeLead: 'Diese Wege bietet dieses Home an.',
 
-    reconcileTitle: 'Dein Homes sind verbunden',
+    reconcileTitle: 'Deine Homes sind verbunden',
     reconcileLead: ({ count }) => count === 1
         ? 'Dieser Computer hat jetzt zwei Homes. Sie erscheinen gemeinsam unter „Alle Homes“.'
         : `Dieser Computer hat jetzt ${count + 1} Homes. Sie erscheinen gemeinsam unter „Alle Homes“.`,

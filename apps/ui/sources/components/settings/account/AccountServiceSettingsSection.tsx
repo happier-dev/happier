@@ -852,12 +852,14 @@ export function AccountServiceSettingsSection(): React.ReactElement {
     // The band under the invitation: how to sign in, or what is wrong and what to do next.
     const invitationFooter = connectionKind === 'unsupported'
         ? noticeRow('settings-account-service-notice',
-            t('settingsAccount.accountServiceUnsupportedTitle', { accountService: serviceName }),
+            namedService ? t('settingsAccount.accountServiceUnsupportedTitle', { accountService: namedService })
+                : t('welcome.signInServiceUnsupportedTitle'),
             t('settingsAccount.accountServiceUnsupportedBody'),
             changeServiceButton('settings-account-service-notice-change', 'secondary'))
         : connectionKind === 'unreachable'
             ? noticeRow('settings-account-service-notice',
-                t('settingsAccount.accountServiceUnreachableTitle', { accountService: serviceName }),
+                namedService ? t('settingsAccount.accountServiceUnreachableTitle', { accountService: namedService })
+                    : t('welcome.signInServiceUnavailableTitle'),
                 t('settingsAccount.accountServiceUnreachableBody'),
                 <>{retryButton}{changeServiceButton('settings-account-service-notice-change', 'inverted')}</>)
             : connectionKind === 'methodless'

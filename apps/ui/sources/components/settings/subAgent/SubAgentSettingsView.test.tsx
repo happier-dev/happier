@@ -87,6 +87,9 @@ installSettingsViewCommonModuleMocks({
                 if (params && 'level' in params) return `${key}:${String(params.level)}`;
                 return key;
             },
+            // The plugin's own text in the person's language.
+            getTranslationValue: (key: string, language?: string) => key !== 'agentTwo.settings.title' ? undefined
+                : language === 'en' ? 'Agent Two settings' : 'Agent-Zwei-Einstellungen',
         });
     },
 });
@@ -211,7 +214,7 @@ describe('SubAgentSettingsView', () => {
 
         const screen = await renderSettingsView(React.createElement(SubAgentSettingsView));
         expect(screen.findRow('settings.subAgent.ladder-node-root')).toBeTruthy();
-        const levels = screen.listRows('settings.subAgent.ladder-node-level.').filter((node) => typeof node.type === 'string');
+        const levels = screen.listRows('settings.subAgent.ladder-node-level.').filter((node) => typeof node.type === 'string' && /level\.\d+$/u.test(node.props.testID));
         expect(levels.map((node) => node.props.testID)).toEqual([1, 2, 3, 4].map((level) => `settings.subAgent.ladder-node-level.${level}`));
         const details = levels.map((node) => String(node.props.accessibilityLabel ?? ''));
         expect(details[0]).toContain('roles.delegation.ladderLevelDetail:1');
@@ -317,7 +320,7 @@ describe('SubAgentSettingsView', () => {
                             description: 'Manage Agent Two subagent behavior.',
                             items: [{
                                 id: 'agent-two-team-settings',
-                                title: 'Agent Two settings',
+                                title: { key: 'agentTwo.settings.title', fallback: 'Agent Two settings' },
                                 description: 'Open Agent Two settings',
                                 iconIonName: 'people-outline',
                             }],
@@ -331,10 +334,10 @@ describe('SubAgentSettingsView', () => {
 
         const screen = await renderSettingsView(React.createElement(SubAgentSettingsView));
         expect(screen.findRowByTitle('Agent One settings')).toBeTruthy();
-        expect(screen.findRowByTitle('Agent Two settings')).toBeTruthy();
+        expect(screen.findRowByTitle('Agent-Zwei-Einstellungen')).toBeTruthy();
 
         screen.pressRowByTitle('Agent One settings');
-        screen.pressRowByTitle('Agent Two settings');
+        screen.pressRowByTitle('Agent-Zwei-Einstellungen');
 
         expect(routerPushSpy).toHaveBeenNthCalledWith(
             1,

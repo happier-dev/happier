@@ -16,6 +16,7 @@ import { useMachineReachabilityRevision } from '@/sync/domains/machines/reachabi
 import { useActiveMachineFacts } from '@/sync/store/hooks';
 import { resolvePreferredMachineId } from '@/components/settings/pickers/resolvePreferredMachineId';
 import { useDaemonMergedProjectionInputs } from '@/agents/backendCatalog/useDaemonMergedProjectionInputs';
+import { useProjectedPluginLocalizedTextResolver } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 import { t } from '@/text';
 
@@ -31,12 +32,6 @@ import { SubAgentWorkDepthSection } from '@/components/settings/subAgent/SubAgen
  */
 const SUB_AGENTS_DISABLED_SECTIONS = [SUB_AGENT_SETTINGS.sectionRefs.disabled];
 const SUB_AGENTS_INSTRUCTIONS_SECTIONS = [SUB_AGENT_SETTINGS.sectionRefs.instructions];
-
-function resolveText(input: string | Readonly<{ fallback: string }> | undefined): string | undefined {
-    if (input === undefined) return undefined;
-    if (typeof input === 'string') return input;
-    return input.fallback;
-}
 
 export const SubAgentSettingsView = React.memo(function SubAgentSettingsView() {
     const router = useRouter();
@@ -61,6 +56,7 @@ export const SubAgentSettingsView = React.memo(function SubAgentSettingsView() {
         sections: ['settingsById'],
     });
 
+    const localizePluginText = useProjectedPluginLocalizedTextResolver();
     const agentSubagentSections = React.useMemo(() => (
         Object.values(daemonMergedProjection.inputs?.pluginProjectionById ?? {}).flatMap((plugin) => (
             plugin.editableSettingsGroups.flatMap((group) => {
@@ -127,15 +123,15 @@ export const SubAgentSettingsView = React.memo(function SubAgentSettingsView() {
             {agentSubagentSections.map(({ agent, section }) => (
                 <ItemGroup
                     key={`${agent.pluginId}:${agent.localId}:${section.id}`}
-                    title={resolveText(section.title) ?? ''}
-                    description={resolveText(section.description)}
+                    title={localizePluginText(agent.pluginId, section.title)}
+                    description={section.description ? localizePluginText(agent.pluginId, section.description) : undefined}
                 >
                     {section.items.map((item) => (
                         <Item
                             icon={<Icon name="sliders-horizontal" />}
                             key={`${agent.pluginId}:${agent.localId}:${section.id}:${item.id}`}
-                            title={resolveText(item.title) ?? ''}
-                            subtitle={resolveText(item.description)}
+                            title={localizePluginText(agent.pluginId, item.title)}
+                            subtitle={item.description ? localizePluginText(agent.pluginId, item.description) : undefined}
                             onPress={() => router.push(createPluginAgentSettingsRoute(agent) as never)}
                         />
                     ))}
