@@ -84,7 +84,7 @@ import {
 } from './recovery';
 import { createWorkflowInvocationRecoveryObserver, resolveWorkflowAuthorizedSession, resolveWorkflowSessionConversation } from './invocationRecoveryObserver';
 import { createWorkflowRunStorageClient } from './workflowRunStorageClient';
-import { installMissingAgentsDuringAdmission, isHomeMadeOwnComputer } from './missingAgentInstall';
+import { observeForRunStart } from './missingAgentInstall';
 import { createWorkflowRunCommittedNotificationHandler, createWorkflowRunReviewEntryNotificationHandler } from '@/notifications/activity/dispatchWorkflowRunUpdateNotification';
 import { WorkflowSessionCompositionError } from './sessionStepExecutor';
 import { deriveWorkflowSessionCreationTag } from './workflowSessionStartup';
@@ -457,18 +457,13 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
               ...(origin ? { roleSelection: projectWorkflowConversationRoleSelection(origin, input.machineId) } : {}),
             });
           })();
-        const observed = await observe();
-        // Only this Machine's own work: another person's Run never installs software here. The Account's own
-        // sealed start runs with that start's credentials, on the computer the Home made for it.
-        const machineOwnWork = params.machineOwnRuntime === true || input.homeMadeOwnComputer === true;
-        const materialization = !machineOwnWork || input.teamArmedFirstStart ? observed
-          : installMissingAgentsDuringAdmission({ materialization: observed, observeAgain: observe,
-            transport: input.machineActionDirectTargetTransport,
-            mayInstall: async () => input.homeMadeOwnComputer === true || input.serverIdentityId !== undefined
-              && await isHomeMadeOwnComputer({ credentials: params.credentials, serverHttpBaseUrl: resolveServerHttpBaseUrl(),
-                homeId: input.serverIdentityId, enrolledMachineId: input.machineId, accountId: params.accountId,
-                ...(claim.signal ? { signal: claim.signal } : {}) }),
-            ...(claim.signal ? { signal: claim.signal } : {}) });
+        const materialization = await observeForRunStart({ observe, machineId: input.machineId,
+          transport: input.machineActionDirectTargetTransport, admitted: true,
+          // The Account's own sealed start runs with that start's credentials, on the computer the Home made for it.
+          owner: async () => input.teamArmedFirstStart ? null : input.homeMadeOwnComputer ? 'home_delegated'
+            : params.machineOwnRuntime && input.serverIdentityId ? { credentials: params.credentials,
+              serverHttpBaseUrl: resolveServerHttpBaseUrl(), homeId: input.serverIdentityId, accountId: params.accountId } : null,
+          ...(claim.signal ? { signal: claim.signal } : {}) });
         const current = materialization.agentStartPolicySnapshot;
         return { ...materialization, admitLeaf: async (leaf, facts) => admitAgentStartV1(current.policy,
           readWorkflowRunLeafStartRequestV1(leaf), {

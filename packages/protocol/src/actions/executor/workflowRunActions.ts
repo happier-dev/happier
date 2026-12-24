@@ -31,7 +31,7 @@ import { walkWorkflowBlocks } from '../../workflows/workflowDefinitionEditV1.js'
 import { workflowDefinitionInvocationBlocksV1 } from '../../workflows/workflowV1.js';
 import { AutomationRunPreExecutionFailureV1Schema, isAutomationRunPreExecutionFailureDetailCodeV1, openAutomationRunFailureDetailStoredEnvelopeV1,
   parseAutomationRunFailureDetailStoredEnvelopeV1 } from '../../automations/automationRunFailureDetailStoredContent.js';
-import { createWorkflowRunUsageAccumulatorV1, WORKFLOW_INVOCATION_LIFECYCLES_V1, WorkflowCheckpointEnvelopeV1Schema, WorkflowProgressEnvelopeV1Schema, WorkflowRunInvocationIndexV1Schema, WorkflowRunSummaryV1Schema, type WorkflowAuthoredInputV1, type WorkflowInvocationLifecycleV1, type WorkflowProgressEnvelopeV1, type WorkflowUsageV1, type WorkflowInvocationRecoveryAvailabilityV1, type WorkflowRunInvocationIndexV1, type WorkflowRunSummaryV1, classifyWorkflowHoldV1, isWorkflowDraftPublicationLifecycleV1, applyWorkflowInvocationFactV1 } from '../../workflows/workflowProgressV1.js';
+import { createWorkflowRunUsageAccumulatorV1, WORKFLOW_INVOCATION_LIFECYCLES_V1, WorkflowCheckpointEnvelopeV1Schema, WorkflowProgressEnvelopeV1Schema, WorkflowRunInvocationIndexV1Schema, WorkflowRunSummaryV1Schema, type WorkflowAuthoredInputV1, type WorkflowInvocationLifecycleV1, type WorkflowProgressEnvelopeV1, type WorkflowTargetUnavailableDetailsV1, type WorkflowUsageV1, type WorkflowInvocationRecoveryAvailabilityV1, type WorkflowRunInvocationIndexV1, type WorkflowRunSummaryV1, classifyWorkflowHoldV1, isWorkflowDraftPublicationLifecycleV1, applyWorkflowInvocationFactV1 } from '../../workflows/workflowProgressV1.js';
 import { WorkflowActionOutputSchemasV1, WorkflowRunWaitSnapshotV1Schema, WorkflowRunListRequestV1Schema, WorkflowRunListResultV1Schema,
   WorkflowRunAcceptedContextV1Schema, WorkflowRepositoryRunReviewCustodyV1Schema,
   type WorkflowRepositoryRunReviewCustodyV1, type WorkflowRepositoryTrustSnapshotV1,
@@ -615,6 +615,14 @@ type WorkflowRepositoryRunSourceV1 = Readonly<{
   captureTrust?: () => Promise<WorkflowRepositoryTrustSnapshotV1>;
 }>;
 
+/** Agents the Run's computer lacks and its host may install. A start reviews without them and installs once it is admitted. */
+export type WorkflowMissingAgentsV1 = Readonly<{
+  /** Why the start can't go on without an install; null when nothing is missing. */
+  refusal: () => WorkflowTargetUnavailableDetailsV1 | null;
+  /** Installs them and checks the computer again. Null when the Run can start. */
+  install: (signal?: AbortSignal) => Promise<WorkflowTargetUnavailableDetailsV1 | null>;
+}>;
+
 export type WorkflowAccountRunActionDeps = Readonly<{
   readCombinedRunHost?: ReadCombinedRunHostV1;
   readReviewPorts?: () => Pick<ActionExecutorDeps, 'homeDomainAction' | 'reviewRecords'>;
@@ -659,7 +667,8 @@ export type WorkflowAccountRunActionDeps = Readonly<{
   resolveMaterializationContext?: (args: WorkflowActionExecuteArgs<'workflow.run.start'>, target: Readonly<{
     machineId: string;
     directory: string;
-  }>, readAgentStartContext: () => ReturnType<typeof resolveActionAgentStartContextV1>) => Promise<Pick<Parameters<typeof materializeWorkflowAcceptedSnapshotV1>[0], 'roleSelection' | 'effects'>>;
+  }>, readAgentStartContext: () => ReturnType<typeof resolveActionAgentStartContextV1>) => Promise<
+    Pick<Parameters<typeof materializeWorkflowAcceptedSnapshotV1>[0], 'roleSelection' | 'effects'> & Readonly<{ missingAgents?: WorkflowMissingAgentsV1 }>>;
   assertCurrent?: () => void;
   /** Resolve the exact requester checkout once, before repository source reads. */
   admitProjectWorkspace?: (input: Readonly<{
@@ -1918,6 +1927,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       actionStartTargetUnavailableV1(args.context, 'workflow_workspace', 'workspace_unavailable').details);
     let controller: ReturnType<typeof currentControllerAuthorization> | undefined;
     const readController = () => controller ??= currentControllerAuthorization(args, combined !== undefined);
+    let missingAgents: WorkflowMissingAgentsV1 | undefined;
     const materialize = async () => {
       const projectTarget = managedWorkspace && !replaySource ? await managedWorkspace.prepare() : admittedTarget;
       const needsWorkspaceAdmission = !replaySource && Boolean(deps.admitProjectWorkspace || projectTarget.sessionPlacement?.kind === 'in_place');
@@ -1976,6 +1986,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
           'workflow_materialization_context', 'materialization_owner_unavailable').details);
       }
       let materialization = await materializationPromise;
+      missingAgents = materialization.missingAgents;
       const readArtifactDefinition = materialization.effects.readWorkflowDefinition;
       materialization = { ...materialization, effects: { ...materialization.effects,
         readWorkflowDefinition: (ref) => resolveWorkflowDefinitionRefV1(formatWorkflowDefinitionRefV1(ref), {
@@ -2235,6 +2246,9 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         ...(executionSeed ? { executionSeed } : {}),
         ...(openedSeed?.triggerEventValues === undefined ? {} : { triggerEventValues: openedSeed.triggerEventValues }) };
       if (!reviewedFiles.some(file => file.consent !== 'trusted')) return { kind: 'prepared' as const, snapshot };
+      // The approved review replays this snapshot without another look at the computer.
+      const missing = missingAgents?.refusal();
+      if (missing) throw workflowError('target_unavailable', missing);
       const trust = await (await repository)?.captureTrust?.();
       return { kind: 'prepared' as const, snapshot,
         repositoryReview: { files: reviewedFiles, accepted: snapshot, ...(trust ? { trust } : {}) } };
@@ -2248,6 +2262,8 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       args = { ...args, context };
       context.signal?.throwIfAborted();
       if (repositoryReview || reviewedSources && !context.presentUserApproval) throw workflowError('approval_required');
+      const missing = await missingAgents?.install(context.signal);
+      if (missing) throw workflowError('target_unavailable', missing);
       if (replaySource) await prepareRunRecipients(replayRequest!.runId, replaySource.enc,
         replaySource.snapshot.keyCensus, context.signal);
       let accepted = snapshot;

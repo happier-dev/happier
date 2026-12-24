@@ -764,58 +764,69 @@ export function createCliWorkflowFamily(
             if (!resolveWorkflowMaterializer) throw Object.assign(new Error('target_unavailable'), { code: 'target_unavailable' });
             const startTarget = { ...target, signal: args.context.signal,
               ...(resolveHostStampedAuthority(args.context) === 'account_automation' ? { requireAccountAuthorship: true as const } : {}) };
-            if (pluginOrigin) {
+            const observe = async () => {
+              if (pluginOrigin) {
+                return resolveWorkflowMaterializer({ ...startTarget,
+                  roleSelection: projectWorkflowConversationRoleSelection(pluginOrigin, target.machineId) });
+              }
+              // A global plugin Action has a selected workspace but no Session whose role defaults it can inherit.
+              if (args.context.surface !== 'agent'
+                && (!args.context.actionCaller || args.context.actionCaller.kind === 'host'
+                  || (args.context.actionCaller.kind === 'plugin' && !args.context.defaultSessionId))) {
+                if (!args.context.defaultSessionId) return await resolveWorkflowMaterializer(startTarget);
+                const sessionId = args.context.defaultSessionId;
+                return await resolveWorkflowMaterializer({ ...startTarget,
+                  roleSelection: async () => {
+                    const { resolveWorkflowSessionConversation } = await import("@/daemon/workflows/invocationRecoveryObserver");
+                    const requester = readRequesterAccountActionContext(args.context.externalActionExecutionAuthorization);
+                    const credentials = requester?.credentials ?? params.credentials;
+                    if (!credentials || args.context.externalActionCredential && !requester) {
+                      throw Object.assign(new Error('source_unavailable'), { code: 'source_unavailable' });
+                    }
+                    const origin = await runWithServerHttpBaseUrl(requester?.serverHttpBaseUrl ?? workflowRunServerHttpBaseUrl,
+                      () => resolveWorkflowSessionConversation({ credentials, sessionId,
+                        ...(args.context.signal ? { signal: args.context.signal } : {}),
+                      }));
+                    if (!origin || requester && !await requester.isCurrent()) {
+                      throw Object.assign(new Error('source_unavailable'), { code: 'source_unavailable' });
+                    }
+                    return projectWorkflowConversationRoleSelection(origin, target.machineId);
+                  } });
+              }
               return resolveWorkflowMaterializer({ ...startTarget,
-                roleSelection: projectWorkflowConversationRoleSelection(pluginOrigin, target.machineId) });
-            }
-            // A global plugin Action has a selected workspace but no Session whose role defaults it can inherit.
-            if (args.context.surface !== 'agent'
-              && (!args.context.actionCaller || args.context.actionCaller.kind === 'host'
-                || (args.context.actionCaller.kind === 'plugin' && !args.context.defaultSessionId))) {
-              if (!args.context.defaultSessionId) return await resolveWorkflowMaterializer(startTarget);
-              const sessionId = args.context.defaultSessionId;
-              return await resolveWorkflowMaterializer({ ...startTarget,
                 roleSelection: async () => {
-                  const { resolveWorkflowSessionConversation } = await import("@/daemon/workflows/invocationRecoveryObserver");
-                  const requester = readRequesterAccountActionContext(args.context.externalActionExecutionAuthorization);
-                  const credentials = requester?.credentials ?? params.credentials;
-                  if (!credentials || args.context.externalActionCredential && !requester) {
-                    throw Object.assign(new Error('source_unavailable'), { code: 'source_unavailable' });
-                  }
-                  const origin = await runWithServerHttpBaseUrl(requester?.serverHttpBaseUrl ?? workflowRunServerHttpBaseUrl,
-                    () => resolveWorkflowSessionConversation({ credentials, sessionId,
-                      ...(args.context.signal ? { signal: args.context.signal } : {}),
-                    }));
-                  if (!origin || requester && !await requester.isCurrent()) {
-                    throw Object.assign(new Error('source_unavailable'), { code: 'source_unavailable' });
-                  }
-                  return projectWorkflowConversationRoleSelection(origin, target.machineId);
-                } });
-            }
-            return resolveWorkflowMaterializer({ ...startTarget,
-              roleSelection: async () => {
-                const metadata = await readCurrentSessionMetadata();
-                const startContext = await readAgentStartContext();
-                if (startContext && 'ok' in startContext) throw createActionExecuteFailureError({
-                  ...startContext,
-                  effectAttempted: false,
-                  failureCause: { phase: args.actionId, errorClass: 'Error', errorCode: startContext.errorCode,
-                    nativeErrorReason: startContext.details.reason, httpStatus: null },
-                });
-                const baseline = startContext?.baseline;
-                const configuration = baseline?.configuration;
-                const model = configuration?.modelSelection;
-                return projectWorkflowOriginRoleSelection({
-                  machineId: baseline?.machineId,
-                  agentTarget: configuration?.agentTarget,
-                  sessionRoles: readSessionRolesV1(metadata) ?? undefined,
-                  profileId: configuration?.profileId || undefined,
-                  connectedServices: configuration?.connectedServices,
-                  modelId: model && ('ref' in model ? model.ref.modelId : model.modelId),
-                  teamModelSelection: baseline?.appliedTeamModelSelection,
-                }, target.machineId);
+                  const metadata = await readCurrentSessionMetadata();
+                  const startContext = await readAgentStartContext();
+                  if (startContext && 'ok' in startContext) throw createActionExecuteFailureError({
+                    ...startContext,
+                    effectAttempted: false,
+                    failureCause: { phase: args.actionId, errorClass: 'Error', errorCode: startContext.errorCode,
+                      nativeErrorReason: startContext.details.reason, httpStatus: null },
+                  });
+                  const baseline = startContext?.baseline;
+                  const configuration = baseline?.configuration;
+                  const model = configuration?.modelSelection;
+                  return projectWorkflowOriginRoleSelection({
+                    machineId: baseline?.machineId,
+                    agentTarget: configuration?.agentTarget,
+                    sessionRoles: readSessionRolesV1(metadata) ?? undefined,
+                    profileId: configuration?.profileId || undefined,
+                    connectedServices: configuration?.connectedServices,
+                    modelId: model && ('ref' in model ? model.ref.modelId : model.modelId),
+                    teamModelSelection: baseline?.appliedTeamModelSelection,
+                  }, target.machineId);
+                },
+              });
+            };
+            const { observeForRunStart } = await import("@/daemon/workflows/missingAgentInstall");
+            return await observeForRunStart({ observe, machineId: target.machineId, admitted: false,
+              transport: params.machineActionDirectTargetTransport ?? null,
+              owner: async () => {
+                const accountId = args.context.externalActionExecutionAuthorization?.binding.accountId ?? actorAccountId;
+                return params.credentials && accountId && accountId === actorAccountId ? { credentials: params.credentials, accountId,
+                  serverHttpBaseUrl: workflowRunServerHttpBaseUrl, homeId: await resolveProjectHomeIdentity() } : null;
               },
-            });
+              ...(args.context.signal ? { signal: args.context.signal } : {}) });
           },
           doesImmediateEligibleStepTargetSession: doesWorkflowImmediateEligibleStepTargetSession,
           resolveAccountId: async (signal) => {

@@ -19,8 +19,11 @@ import { createAgentInstallJobOwner } from '@/capabilities/installJobs/agentInst
 import { executeClaimedRun } from '@/daemon/automation/automationRunExecutor';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { resolveExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
+import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
 import { resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import type { MachineActionDirectTargetTransport } from '@/session/actions/createCliActionDeps';
 import { logger } from '@/ui/logger';
+import { FeaturesResponseSchema } from '@happier-dev/protocol/features';
 
 const mocks = vi.hoisted(() => ({ io: vi.fn(), answerCurrentness: vi.fn() }));
 // HTTP and Socket.IO are boundaries; admission, materialization, the installer and settlement remain real.
@@ -37,6 +40,9 @@ const accountId = 'account-1';
 const homeId = 'home-1';
 const agentId = 'fixture';
 const identity = { pluginId: 'acme.agent', localId: 'fixture' };
+/** The sign-in of the person who presses "Run now", as this computer's daemon receives it. */
+const personToken = (account: string) => `fixture.${Buffer.from(JSON.stringify({ sub: account, tokenEpoch: 0,
+  provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`;
 const witness = { mode: 'plain' as const, version: 1, contentKeyFingerprint: null };
 const encryptedWitness = { mode: 'e2ee' as const, version: 1, contentKeyFingerprint: 'content-key' };
 
@@ -48,6 +54,12 @@ const managedRecord = (overrides: Readonly<Record<string, unknown>> = {}) => Man
   allocation: 'bound', creationState: 'active', desired: 'start', desiredWhen: 'now', intentRevision: 1,
   retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false, ...overrides });
 
+const block = (id: string) => ({ kind: 'step', id, document: { text: 'reply', references: [], attachments: [] },
+  input: [], result: { kind: 'text' } });
+// Two steps ask for the same Agent.
+const blocks = [block('ask'), block('answer')];
+const agentTarget = { kind: 'agent', identity };
+
 type Scenario = Readonly<{
   /** What the Home answers for this computer; null is a refused read. */
   machines?: readonly unknown[] | null;
@@ -55,6 +67,10 @@ type Scenario = Readonly<{
   runtime?: 'own' | 'requester';
   /** An encrypted Account's first start: this computer holds no sign-in that reads the Home's record. */
   firstStart?: 'homeDelegated' | 'teamArmed';
+  /** The Account whose sign-in presses "Run now". */
+  startedBy?: string;
+  /** An Agent asks for the start, so the person has to approve it first. */
+  asks?: true;
   detectedPlatformSupported?: false;
   /** How many connections the Home opens; the ones after that never do. */
   homeConnections?: number;
@@ -76,7 +92,7 @@ describe.skipIf(process.platform === 'win32')('a Run that needs an Agent this co
     for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
   });
 
-  async function startRun(scenario: Scenario) {
+  async function openComputer(scenario: Scenario) {
     const root = await mkdtemp(join(tmpdir(), 'happier-missing-agent-'));
     cleanups.push(() => rm(root, { recursive: true, force: true }));
     const bin = join(root, 'bin');
@@ -105,7 +121,8 @@ describe.skipIf(process.platform === 'win32')('a Run that needs an Agent this co
       if (path === `/v1/machines/${machineId}`) return { status: 200, data: { machine: {
         ...createAvailableSessionSpawnMachineSnapshot(machineId), storageMode: 'plain', accountId } } };
       if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
-      if (path === '/v2/account/settings') return { status: 200, data: { content: { t: 'plain', v: {} }, version: 1 } };
+      if (path === '/v2/account/settings') return { status: 200, data: { content: { t: 'plain',
+        v: scenario.asks ? { actionsSettingsV1: { v: 1, actions: { 'workflow.run.start': { approvalRequiredSurfaces: ['mcp'] } } } } : {} }, version: 1 } };
       if (path === '/v1/artifacts') return { status: 200, data: new URL(String(url)).search
         ? { items: [], hasUnclassified: false, coverage: { status: 'complete', unclassifiedCount: 0 } } : [] };
       throw Object.assign(new Error(`Unexpected Home read ${path}`), { response: { status: 404, data: {} } });
@@ -118,7 +135,11 @@ describe.skipIf(process.platform === 'win32')('a Run that needs an Agent this co
         if (!scenario.machines) throw Object.assign(new Error('Home read refused'), { response: { status: 403, data: {} } });
         return { status: 200, data: ManagedListOutputV1Schema.parse({ machines: scenario.machines }) };
       }
-      if (body && typeof body === 'object' && 'operation' in body && body.operation === 'accepted-snapshot.resolve') {
+      if (body && typeof body === 'object' && 'operation' in body && body.operation === 'get') {
+        throw Object.assign(new Error('run_not_found'), { isAxiosError: true, response: { status: 404, data: { error: 'run_not_found' } } });
+      }
+      if (body && typeof body === 'object' && 'operation' in body
+        && (body.operation === 'accepted-snapshot.resolve' || body.operation === 'admit')) {
         accepted.push(body);
         throw new Error('accepted_snapshot_captured');
       }
@@ -155,40 +176,44 @@ describe.skipIf(process.platform === 'win32')('a Run that needs an Agent this co
       mocks.io.mockImplementation(() => opened++ < scenario.homeConnections! ? homeSocket : silent);
     }
 
+    // The daemon's own ingress adds the admission Home gave the requester to a local Machine call.
+    const invoke: MachineActionDirectTargetTransport['invoke'] = async (method, request, options) => {
+      const handler = handlers.get(method);
+      if (!handler) {
+        if (scenario.localCheck === 'fails') throw new Error('detect broke, API_KEY=not-a-real-key');
+        return await answerMachineRead(method);
+      }
+      installs.push(request);
+      return await handler(request, { signal: options?.signal ?? new AbortController().signal,
+        machineAdmission: { actorAccountId: accountId, custodianAccountId: accountId, machineId,
+          installationId: 'installation-1', role: 'manage', encryptionMode: 'plain' },
+        verifyMachineAdmissionCurrent: async () => true });
+    };
+    return { root, owner, installs, accepted, transport: { machineId, invoke } };
+  }
+
+  /** What a schedule does: the Home's claim reaches this computer's daemon. */
+  async function startRun(scenario: Scenario) {
+    const { root, owner, installs, accepted, transport } = await openComputer(scenario);
     const runtime = createProductionDaemonWorkflowRuntime({ credentials: { token: 'token', encryption: null }, accountId,
       ...(scenario.runtime === 'requester' ? {} : { machineOwnRuntime: true }) });
     const coordinate = runtime.createCoordinatorForMachine({ machineId, serverIdentityId: homeId,
       ...(scenario.firstStart === 'teamArmed' ? { teamArmedFirstStart: { runId: 'run-1', accountId } } : {}),
       ...(scenario.firstStart === 'homeDelegated' ? { homeMadeOwnComputer: true } : {}),
       machineAdmissionTransport: async () => { throw new Error('No Session effect before the accepted snapshot'); },
-      // The daemon's own ingress adds the claim's admission to a local Machine call.
-      machineActionDirectTargetTransport: { machineId, invoke: async (method, request, options) => {
-        const handler = handlers.get(method);
-        if (!handler) {
-          if (scenario.localCheck === 'fails') throw new Error('detect broke, API_KEY=not-a-real-key');
-          return await answerMachineRead(method);
-        }
-        installs.push(request);
-        return await handler(request, { signal: options?.signal ?? new AbortController().signal,
-          machineAdmission: { actorAccountId: accountId, custodianAccountId: accountId, machineId,
-            installationId: 'installation-1', role: 'manage', encryptionMode: 'plain' },
-          verifyMachineAdmissionCurrent: async () => true });
-      } },
+      machineActionDirectTargetTransport: transport,
     });
     const failRun = vi.fn(async (_failure: Parameters<Parameters<typeof executeClaimedRun>[0]['claimClient']['failRun']>[0]) => {});
     const stop = new AbortController();
-    const block = (id: string) => ({ kind: 'step', id, document: { text: 'reply', references: [], attachments: [] },
-      input: [], result: { kind: 'text' } });
-    const inlineDefinition = { version: 1, inputs: [], defaults: { engine: { agentTarget: { kind: 'agent', identity } } },
-      blocks: [block('ask'), block('answer')] };
-    const definition = { inlineDefinition, workspace: { directory: root }, executionTarget: { kind: 'session' } };
+    const claimedDefinition = { inlineDefinition: { version: 1, inputs: [], defaults: { engine: { agentTarget } }, blocks },
+      workspace: { directory: root }, executionTarget: { kind: 'session' } };
     const results: unknown[] = [];
     const finished = executeClaimedRun({ machineId, heartbeatMs: 60_000, leaseDurationMs: 120_000, signal: stop.signal,
       claimClient: { heartbeatRun: async (request: { leaseDurationMs: number }) => Date.now() + request.leaseDurationMs, failRun },
       coordinateWorkflowRun: async claim => {
         const result = await coordinate(!scenario.firstStart ? claim : { ...claim, accountCurrentness: encryptedWitness,
           restrictedFirstStart: { v: 1, runId: 'run-1', automationRunId: 'run-1', automationId: 'automation-1', accountId,
-            accountCurrentness: encryptedWitness, templateVersion: 1, armingGrantId: 'arming-1', definition,
+            accountCurrentness: encryptedWitness, templateVersion: 1, armingGrantId: 'arming-1', definition: claimedDefinition,
             triggerEvidence: null, launchFacts: projectWorkflowMaterializationLaunchFacts(accountSettingsParse({})),
             runDataKey: new Uint8Array(32).fill(3), recipientKeyEnvelopes: [],
             ...(scenario.firstStart === 'teamArmed' ? { teamArmingGrantId: 'arming-1' } : { grant: {} }) } as never });
@@ -199,7 +224,7 @@ describe.skipIf(process.platform === 'win32')('a Run that needs an Agent this co
       claimed: { protocol: 'v3', accountCurrentness: witness, automation: { id: 'automation-1', name: 'Morning', enabled: true },
         run: { id: 'run-1', automationId: 'automation-1', revision: 0, attempt: 1, leaseExpiresAt: Date.now() + 120_000,
           recipeKind: 'workflow-v2', triggerId: null, cause: { kind: 'manual', invokedAt: 1 }, causeWorkDepth: 0,
-          executionInputEnvelope: JSON.stringify({ t: 'plain', v: definition }),
+          executionInputEnvelope: JSON.stringify({ t: 'plain', v: claimedDefinition }),
           resultDelivery: { kind: 'none' } } },
     });
     return { finished, stop, owner, installs, accepted, results, failRun, readFailure: () => {
@@ -207,6 +232,69 @@ describe.skipIf(process.platform === 'win32')('a Run that needs an Agent this co
       return openAutomationRunFailureDetailStoredEnvelopeV1({ mode: 'plain', envelope: JSON.parse(String(envelope)) });
     } };
   }
+
+  /** What "Run now" does: this computer's daemon receives the person's own start. */
+  async function runNow(scenario: Scenario) {
+    const { root, owner, installs, accepted, transport } = await openComputer(scenario);
+    const stop = new AbortController();
+    const finished = createCliActionExecutorFromCredentials({
+      credentials: { token: personToken(scenario.startedBy ?? accountId), encryption: null, credentialProvenance: 'stored_session' },
+      serverId: homeId, serverIdentityId: homeId, serverApiUrl: 'https://home.test', machineId, machineActionDirectTargetTransport: transport,
+      resolveServerFeaturesSnapshot: async () => ({ status: 'ready', features: FeaturesResponseSchema.parse({
+        features: { workflows: { enabled: true } }, capabilities: {} }) }),
+    }).execute('workflow.run.start', { runId: '00000000-0000-4000-8000-000000000001',
+      source: { kind: 'inline', definition: { version: 1, inputs: [], defaults: { agentTarget }, blocks } } }, {
+      ...(scenario.asks ? { surface: 'mcp', authority: 'account_automation' } : { surface: 'ui', authority: 'present_user' }), signal: stop.signal,
+      externalActionTarget: { kind: 'machine', machineId, project: { machineId, directory: root } },
+    });
+    return { finished, stop, owner, installs, accepted };
+  }
+
+  it('installs it for the person who presses "Run now" as for a schedule, then starts', async () => {
+    const run = await runNow({ machines: [managedRecord()] });
+    const result = await run.finished;
+    expect(run.installs, JSON.stringify(result)).toHaveLength(1);
+    expect(run.accepted, JSON.stringify(result)).not.toEqual([]);
+  });
+
+  it.each<[string, Scenario]>([
+    ['a computer the Home did not make', { machines: [] }],
+    ['a computer made for another person', { machines: [managedRecord({ custodianAccountId: 'account-2' })] }],
+    ['a record that cannot be read', { machines: null }],
+    ['another person who starts it', { machines: [managedRecord()], startedBy: 'account-2' }],
+  ])('keeps the refusal of "Run now" and installs nothing for %s', async (_name, scenario) => {
+    const run = await runNow(scenario);
+    await expect(run.finished).resolves.toMatchObject({ ok: false, errorCode: 'target_unavailable',
+      details: { reason: 'agent_not_installed', agentId, blockId: 'ask' } });
+    expect(run.installs).toEqual([]);
+    expect(run.accepted).toEqual([]);
+  });
+
+  it('installs nothing while a start still waits for the person\'s approval', async () => {
+    const run = await runNow({ machines: [managedRecord()], asks: true });
+    await run.finished;
+    // The start got as far as saving the approval request at the Home, past the check of the computer.
+    expect(vi.mocked(axios.post).mock.calls.map(([url]) => new URL(String(url)).pathname)).toContain('/v1/artifacts/read');
+    expect(run.installs).toEqual([]);
+    expect(run.accepted).toEqual([]);
+  });
+
+  it('ends "Run now" with the installer\'s reason when the install fails', async () => {
+    const run = await runNow({ machines: [managedRecord()], recipe: 'fails' });
+    await expect(run.finished).resolves.toMatchObject({ ok: false, errorCode: 'target_unavailable',
+      details: { reason: 'agent_not_installed', agentId, blockId: 'ask', errorCode: 'install_failed' } });
+    expect(run.installs).toHaveLength(1);
+    expect(run.accepted).toEqual([]);
+  });
+
+  it('stops the installer when "Run now" is stopped during the install', async () => {
+    const run = await runNow({ machines: [managedRecord()], recipe: 'hangs' });
+    await vi.waitFor(() => expect(run.owner.list(accountId)).toMatchObject({ ok: true, jobs: [{ agentId, done: false }] }), { timeout: 20_000 });
+    run.stop.abort();
+    await run.finished.catch(() => undefined);
+    expect(run.accepted).toEqual([]);
+    await vi.waitFor(() => expect(run.owner.list(accountId)).toMatchObject({ jobs: [{ outcome: { code: 'cancelled' } }] }));
+  });
 
   it.each<[string, Scenario]>([
     ['the Home record', { machines: [managedRecord()] }],
