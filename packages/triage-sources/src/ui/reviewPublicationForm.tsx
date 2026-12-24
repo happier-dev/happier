@@ -132,7 +132,7 @@ export function useTriageReviewPublicationFormV1({
     continuation: {
       title: text('plugins.triage.detailStory.showMore', 'Read more'),
       pending: read.status === 'loading',
-      loadMore: read.loadMore,
+      ...(read.loadMore ? { loadMore: read.loadMore } : {}),
     },
     selection,
     walkthrough: draftWalkthrough,
@@ -159,10 +159,10 @@ export function useTriageReviewPublicationFormV1({
       verdict: { kind: verdict, body },
       headRevision: revision.headSha,
       findings: selectedFindings,
-      reviewId: review?.reviewId,
-      quality,
-      range,
-      walkthrough: includeWalkthrough ? walkthrough : undefined,
+      ...(review ? { reviewId: review.reviewId } : {}),
+      ...(quality ? { quality } : {}),
+      ...(range ? { range } : {}),
+      ...(includeWalkthrough && walkthrough ? { walkthrough } : {}),
     });
   }, [body, includeWalkthrough, open, quality, range, read.status, review?.reviewId, reviewBlocked, revision, selectedFindings, verdict, walkthrough]);
 
@@ -266,14 +266,14 @@ export function TriageReviewPublicationStep({
       <ReviewPublicationSheet
         forgeName={forgeName}
         testID={testID}
-        description={description}
+        {...(description === undefined ? {} : { description })}
         blocked={blocked}
         onCancel={() => onOpenChange(false)}
         verdict={{ options: form.verdictOptions, value: form.verdict, onChange: form.draft.setVerdict }}
         summary={<Form.TextField presentation="field" multiline minLines={2}
           label={text(`${KEY}.summary`, 'Review summary')} value={form.summary} onChange={form.setSummary} />}
         notices={<>
-          <TriageReviewProposalReadState read={form.read} onLoadMore={form.draft.loadMore} />
+          <TriageReviewProposalReadState read={form.read} {...(form.draft.loadMore ? { onLoadMore: form.draft.loadMore } : {})} />
           {notices}
         </>}
         proposals={proposals}

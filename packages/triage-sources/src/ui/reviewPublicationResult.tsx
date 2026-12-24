@@ -152,7 +152,8 @@ function ReviewPublicationOutcome({ reading, forgeName, describeFailure }: Reado
     case 'unreadable': return <Banner tone="warning" title={text(`${KEY}.result.unreadable`, 'The publication result is unreadable')}
       description={reload} />;
     case 'rejected': return <Banner tone="warning" title={reading.title ?? rejectionTitle(reading.reason, forgeName, text)}
-      description={reading.description ?? (reading.failure === undefined ? undefined : describeFailure(reading.failure))} />;
+      {...(reading.description !== undefined ? { description: reading.description }
+        : reading.failure !== undefined ? { description: describeFailure(reading.failure) } : {})} />;
     case 'settled': {
       if (reading.unrecorded !== undefined) return <Banner tone="warning" {...reading.unrecorded} />;
       const { publication, failure, note } = reading;

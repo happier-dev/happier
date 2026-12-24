@@ -180,12 +180,6 @@ export function projectGithubMutationOutcomeV1(
       failure: parsed.failure ?? null,
     });
   }
-  if (parsed.kind === 'rejected') {
-    return Object.freeze({
-      kind: 'rejected' as const,
-      execution: { status: 'error' as const, code: parsed.reason, message: parsed.reason, retryable: false },
-    });
-  }
   return Object.freeze({ kind: 'failed' as const, failure: parsed.failure });
 }
 
