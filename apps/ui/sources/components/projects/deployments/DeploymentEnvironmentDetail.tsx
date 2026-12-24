@@ -1837,7 +1837,7 @@ export const DeploymentEnvironmentDetail = React.memo(
                 source={active.snapshot.value.content.sourceIntent} revision={liveSource} current={detail.content.definition}
                 workspaceRef={props.workspaceRef} serverId={props.serverId} accountId={props.accountId} demand={props.demand} /> : null}
               <DeploymentDataCard scope={navigationScope} detail={detail} place={knownMachine(machineIds[0])}
-                deployedServices={deployedServices} lifetime={props.lifetime} presented={props.demand.mounted && props.demand.visible && props.demand.focused}
+                images={activeReceipt?.content?.images} deployedServices={deployedServices} lifetime={props.lifetime} presented={props.demand.mounted && props.demand.visible && props.demand.focused}
                 onOpen={props.onOpenDatabase}
                 onBackups={() => openTab('settings', 'backups')}
                 onAdd={() => openAddDatabase?.()} />

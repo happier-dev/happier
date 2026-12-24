@@ -29,6 +29,17 @@ export function databaseEngineTitle(data: Readonly<{ engine: string; version?: s
   return `${names[data.engine] ?? data.engine}${data.version ? ` ${data.version}` : ''}`;
 }
 
+/** Images whose repository name differs from the engine they run. */
+const engineByImageName: ReadonlyMap<string, Database['engine']> = new Map([
+  ['postgresql', 'postgres'], ['postgis', 'postgres'], ['pgvector', 'postgres'], ['timescaledb', 'postgres'], ['mongodb', 'mongo'],
+]);
+
+/** The database an image runs, by the last part of its repository name; registry, tag and digest don't count. */
+export function readImageDatabaseEngine(image: string): Database['engine'] | null {
+  const name = image.split('@')[0]!.split('/').pop()!.split(':')[0]!;
+  return engineByImageName.get(name) ?? (name !== 'sqlite' && Object.hasOwn(engineNames, name) ? name as Database['engine'] : null);
+}
+
 type TargetLinks = DeploymentEnvironmentReadDetailV1['targetLinks'];
 
 /** A database linked from its provider: the name the provider gave it, else its engine. */

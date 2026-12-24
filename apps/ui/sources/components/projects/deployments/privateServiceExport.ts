@@ -3,6 +3,7 @@ import type { DeploymentEnvironmentReadDetailV1 } from '@happier-dev/deployments
 import { isMap, isSeq, parseDocument } from 'yaml';
 import { DeploymentEnvironmentContentPatchV1Schema } from '@happier-dev/protocol/deployments/deploymentEnvironmentContentPatchV1';
 import { DeploymentServiceExportV1Schema } from '@happier-dev/protocol/deployments/storedAppInputV1';
+import { readImageDatabaseEngine } from './databasePresentation';
 import type { readDeploymentComposeServiceFacts } from './deploymentPreflightWarnings';
 import { isPrivateServiceExport } from './privateServiceExportFacts';
 import { storedComposeDocumentText } from './storedComposeDocumentText';
@@ -102,12 +103,10 @@ export function readPrivateServiceSharingScheme(content: DeploymentEnvironmentCo
   if (engine) return DATABASE_CONNECTION_SCHEMES.get(engine) ?? null;
   const image = compose?.serviceImages.get(service);
   if (image) {
+    const database = DATABASE_CONNECTION_SCHEMES.get(readImageDatabaseEngine(image) ?? '');
+    if (database) return database;
     const official = /^(?:(?:docker\.io\/|index\.docker\.io\/)?library\/)?([a-z0-9_-]+)(?::[^@/]+)?(?:@[^/]+)?$/u.exec(image)?.[1];
-    if (official) {
-      const database = DATABASE_CONNECTION_SCHEMES.get(official);
-      if (database) return database;
-      if (HTTP_IMAGES.has(official) && port !== 443) return 'http';
-    }
+    if (official && HTTP_IMAGES.has(official) && port !== 443) return 'http';
   }
   return compose?.tcpContainerPorts.get(service)?.includes(port) ? CONVENTIONAL_TCP_SCHEMES.get(port) ?? null : null;
 }

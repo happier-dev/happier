@@ -14,6 +14,7 @@ const { DeploymentDataCard } = await import('./DeploymentDataCard');
 const { DeploymentEnvironmentDetail } = await import('./DeploymentEnvironmentDetail');
 const { createDeploymentReadTransport } = await import('./deploymentReadTransport');
 const { Item } = await import('@/components/ui/lists/Item');
+const { t } = await import('@/text');
 const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
 afterEach(async () => { standardCleanup(); await homes.reset(); });
 
@@ -172,6 +173,48 @@ it('keeps the native Database address unless a known roster excludes it', async 
     await act(async () => screen.update(page(['web', 'postgres'])));
     await screen.pressByTestIdAsync(database);
     expect(onOpen).toHaveBeenCalledWith('postgres');
+  } finally { await screen.unmount(); }
+});
+
+it('names the databases of a pasted Compose file as facts, without a page that could not work', async () => {
+  const { content } = createDeploymentEnvironmentDetailV1();
+  const images = { db: 'postgres:16-alpine', library: 'docker.io/library/mysql', own: 'ghcr.io/acme/postgres:16', near: 'registry.test:5000/redis@sha256:' + 'a'.repeat(64),
+    exporter: 'prometheuscommunity/postgres-exporter:v0.15', namespace: 'postgres/tools', web: 'acme/web' };
+  const detail = readDetail({ content: { ...content, template: undefined, definition: { kind: 'stored', contentRevision: 1, composeDigest: `sha256:${'b'.repeat(64)}`, profiles: [], services: [],
+    document: JSON.stringify({ services: Object.fromEntries(Object.entries(images).map(([service, image]) => [service, { image }])) }) } } });
+  const onAdd = vi.fn();
+  const onOpen = vi.fn();
+  const screen = await renderScreen(<DeploymentDataCard scope={{ serverId: 'home', accountId: 'owner' }} detail={detail} onAdd={onAdd} onOpen={onOpen} />);
+  const id = 'project-deployments.environment.data';
+  try {
+    await vi.waitFor(() => expect(screen.findAllByType(Item).map(row => [row.props.title, row.props.subtitle]))
+      .toEqual([['PostgreSQL', 'db'], ['MySQL', 'library'], ['PostgreSQL', 'own'], ['Redis', 'near']]
+        .map(([title, service]) => [title, t('projects.deployments.overviewStatus.dataFromCompose', { service: service! })])));
+    expect(screen.findAllByType(Item).every(row => row.props.mode === 'info' && row.props.onPress === undefined)).toBe(true);
+    expect(screen.findByTestId(`${id}.empty`)).toBeNull();
+    await screen.pressByTestIdAsync(`${id}.add`);
+    expect(onAdd).toHaveBeenCalledTimes(1);
+  } finally { await screen.unmount(); }
+});
+
+it('does not claim an app has no database while its repository Compose file is still unknown', async () => {
+  const { content } = createDeploymentEnvironmentDetailV1();
+  const detail = readDetail({ content: { ...content, template: undefined, definition: { kind: 'repository', ref: 'main',
+    compose: { path: 'compose.yaml', profiles: [], services: [] } } } });
+  const page = (images?: React.ComponentProps<typeof DeploymentDataCard>['images']) => <DeploymentDataCard
+    scope={{ serverId: 'home', accountId: 'owner' }} detail={detail} onAdd={() => {}} images={images} />;
+  const screen = await renderScreen(page());
+  const empty = 'project-deployments.environment.data.empty';
+  const digest = `sha256:${'c'.repeat(64)}`;
+  const image = (service: string, requestedReference: string) => ({ service, requestedReference, platform: 'linux/amd64', configDigest: digest, manifestDigest: digest });
+  try {
+    expect(screen.getTextContent()).toContain(t('projects.deployments.overviewStatus.dataComposePending'));
+    expect(screen.getTextContent()).not.toContain(t('projects.deployments.dataEmptyShort'));
+    await act(async () => screen.update(page([image('web', 'acme/web:1'), image('db', 'postgres:16-alpine')])));
+    expect(screen.findAllByType(Item).map(row => row.props.title)).toEqual(['PostgreSQL']);
+    expect(screen.findByTestId(empty)).toBeNull();
+    await act(async () => screen.update(page([image('web', 'acme/web:1')])));
+    expect(screen.getTextContent()).toContain(t('projects.deployments.dataEmptyShort'));
   } finally { await screen.unmount(); }
 });
 

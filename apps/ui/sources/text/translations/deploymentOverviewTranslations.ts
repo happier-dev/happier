@@ -89,6 +89,9 @@ type DeploymentOverviewTranslations = Readonly<{
   serviceServes: (params: { hosts: string }) => string;
   serviceStores: (params: { paths: string }) => string;
   dataDescription: string;
+  /** A database the person's own Compose file runs; Happier copies its files, not a dump. */
+  dataFromCompose: (params: { service: string }) => string;
+  dataComposePending: string;
   consoleTitle: string;
   /** Serving now receipt (lab envOv hero) and Recent activity (Timeline). */
   stillServing: string;
@@ -251,6 +254,8 @@ export const deploymentOverviewTranslations = {
     serviceServes: ({ hosts }) => `Serves ${hosts}`,
     serviceStores: ({ paths }) => `Stores data in ${paths}`,
     dataDescription: "The databases this environment uses. Add one here; apps reach it through Variables.",
+    dataFromCompose: ({ service }: { service: string }) => `${service} · From your Compose file. A backup stops it and copies its volume.`,
+    dataComposePending: "Databases from your Compose file show here once the app is deployed.",
   },
   "fr": {
     openProject: ({ project }) => `Ouvrir ${project}`,
@@ -371,6 +376,8 @@ export const deploymentOverviewTranslations = {
     serviceServes: ({ hosts }) => `Sert ${hosts}`,
     serviceStores: ({ paths }) => `Stocke les données dans ${paths}`,
     dataDescription: "Les bases de données de cet environnement. Ajoutez-en une ici ; les apps y accèdent via les Variables.",
+    dataFromCompose: ({ service }: { service: string }) => `${service} · Depuis votre fichier Compose. Une sauvegarde l’arrête et copie son volume.`,
+    dataComposePending: "Les bases de données de votre fichier Compose s’affichent ici une fois l’app déployée.",
   },
   "de": {
     openProject: ({ project }) => `${project} öffnen`,
@@ -491,6 +498,8 @@ export const deploymentOverviewTranslations = {
     serviceServes: ({ hosts }) => `Bedient ${hosts}`,
     serviceStores: ({ paths }) => `Speichert Daten in ${paths}`,
     dataDescription: "Die Datenbanken dieser Umgebung. Füge hier eine hinzu; Apps erreichen sie über Variablen.",
+    dataFromCompose: ({ service }: { service: string }) => `${service} · Aus deiner Compose-Datei. Ein Backup hält sie an und kopiert ihr Volume.`,
+    dataComposePending: "Datenbanken aus deiner Compose-Datei erscheinen hier, sobald die App bereitgestellt ist.",
   },
   "es": {
     openProject: ({ project }) => `Abrir ${project}`,
@@ -611,6 +620,8 @@ export const deploymentOverviewTranslations = {
     serviceServes: ({ hosts }) => `Sirve ${hosts}`,
     serviceStores: ({ paths }) => `Guarda datos en ${paths}`,
     dataDescription: "Las bases de datos de este entorno. Añade una aquí; las apps llegan a ella con Variables.",
+    dataFromCompose: ({ service }: { service: string }) => `${service} · De tu archivo Compose. Una copia de seguridad la detiene y copia su volumen.`,
+    dataComposePending: "Las bases de datos de tu archivo Compose aparecen aquí cuando la app está desplegada.",
   },
   "it": {
     openProject: ({ project }) => `Apri ${project}`,
@@ -731,6 +742,8 @@ export const deploymentOverviewTranslations = {
     serviceServes: ({ hosts }) => `Serve ${hosts}`,
     serviceStores: ({ paths }) => `Salva i dati in ${paths}`,
     dataDescription: "I database di questo ambiente. Aggiungine uno qui; le app lo raggiungono tramite le Variabili.",
+    dataFromCompose: ({ service }: { service: string }) => `${service} · Dal tuo file Compose. Un backup lo ferma e ne copia il volume.`,
+    dataComposePending: "I database del tuo file Compose compaiono qui quando l’app è distribuita.",
   },
   "pt": {
     openProject: ({ project }) => `Abrir ${project}`,
@@ -851,6 +864,8 @@ export const deploymentOverviewTranslations = {
     serviceServes: ({ hosts }) => `Serve ${hosts}`,
     serviceStores: ({ paths }) => `Guarda dados em ${paths}`,
     dataDescription: "Os bancos de dados deste ambiente. Adicione um aqui; os apps o acessam pelas Variáveis.",
+    dataFromCompose: ({ service }: { service: string }) => `${service} · Do seu arquivo Compose. Um backup o interrompe e copia o volume.`,
+    dataComposePending: "Os bancos de dados do seu arquivo Compose aparecem aqui quando o app estiver implantado.",
   },
   "ca": {
     openProject: ({ project }) => `Obre ${project}`,
@@ -971,6 +986,8 @@ export const deploymentOverviewTranslations = {
     serviceServes: ({ hosts }) => `Serveix ${hosts}`,
     serviceStores: ({ paths }) => `Desa dades a ${paths}`,
     dataDescription: "Les bases de dades d’aquest entorn. Afegeix-ne una aquí; les apps hi arriben amb Variables.",
+    dataFromCompose: ({ service }: { service: string }) => `${service} · Del teu fitxer Compose. Una còpia de seguretat l’atura i en copia el volum.`,
+    dataComposePending: "Les bases de dades del teu fitxer Compose apareixen aquí quan l’app està desplegada.",
   },
   "pl": {
     openProject: ({ project }) => `Otwórz ${project}`,
@@ -1091,6 +1108,8 @@ export const deploymentOverviewTranslations = {
     serviceServes: ({ hosts }) => `Obsługuje ${hosts}`,
     serviceStores: ({ paths }) => `Przechowuje dane w ${paths}`,
     dataDescription: "Bazy danych tego środowiska. Dodaj tu nową; aplikacje łączą się przez Zmienne.",
+    dataFromCompose: ({ service }: { service: string }) => `${service} · Z Twojego pliku Compose. Kopia zapasowa zatrzymuje ją i kopiuje jej wolumin.`,
+    dataComposePending: "Bazy danych z pliku Compose pojawią się tutaj po wdrożeniu aplikacji.",
   },
   "ru": {
     openProject: ({ project }) => `Открыть ${project}`,
@@ -1211,6 +1230,8 @@ export const deploymentOverviewTranslations = {
     serviceServes: ({ hosts }) => `Обслуживает ${hosts}`,
     serviceStores: ({ paths }) => `Хранит данные в ${paths}`,
     dataDescription: "Базы данных этого окружения. Добавьте здесь; приложения подключаются через переменные.",
+    dataFromCompose: ({ service }: { service: string }) => `${service} · Из вашего файла Compose. При резервном копировании она останавливается, и копируется её том.`,
+    dataComposePending: "Базы данных из файла Compose появятся здесь после развёртывания приложения.",
   },
   "ja": {
     openProject: ({ project }) => `${project} を開く`,
@@ -1331,6 +1352,8 @@ export const deploymentOverviewTranslations = {
     serviceServes: ({ hosts }) => `${hosts} を配信`,
     serviceStores: ({ paths }) => `${paths} にデータを保存`,
     dataDescription: "この環境のデータベース。ここで追加でき、アプリは変数から接続します。",
+    dataFromCompose: ({ service }: { service: string }) => `${service} · Compose ファイルのデータベースです。バックアップでは停止してボリュームをコピーします。`,
+    dataComposePending: "Compose ファイルのデータベースは、アプリをデプロイするとここに表示されます。",
   },
   "zh-Hans": {
     openProject: ({ project }) => `打开 ${project}`,
@@ -1451,6 +1474,8 @@ export const deploymentOverviewTranslations = {
     serviceServes: ({ hosts }) => `服务 ${hosts}`,
     serviceStores: ({ paths }) => `数据存储在 ${paths}`,
     dataDescription: "此环境使用的数据库。在这里添加；应用通过变量连接它。",
+    dataFromCompose: ({ service }: { service: string }) => `${service} · 来自你的 Compose 文件。备份时会停止它并复制其卷。`,
+    dataComposePending: "部署应用后，Compose 文件中的数据库会显示在这里。",
   },
   "zh-Hant": {
     openProject: ({ project }) => `開啟 ${project}`,
@@ -1571,5 +1596,7 @@ export const deploymentOverviewTranslations = {
     serviceServes: ({ hosts }) => `服務 ${hosts}`,
     serviceStores: ({ paths }) => `資料儲存在 ${paths}`,
     dataDescription: "此環境使用的資料庫。在這裡新增；應用透過變數連線它。",
+    dataFromCompose: ({ service }: { service: string }) => `${service} · 來自你的 Compose 檔案。備份時會停止它並複製其磁碟區。`,
+    dataComposePending: "部署應用後，Compose 檔案中的資料庫會顯示在這裡。",
   },
 } satisfies Record<SupportedLanguage, DeploymentOverviewTranslations>;
