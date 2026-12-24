@@ -4326,7 +4326,7 @@
     "sources/voice/settings/externalProviderSettings.ts",
     "sources/voice/settings/migrations/legacyAdapters.ts",
     "sources/voice/settings/panels/bundledSpeech/descriptor.ts",
-    "sources/voice/settings/panels/bundledSpeech/endpointConsent.ts",
+    "sources/voice/settings/panels/bundledSpeech/speechEndpointAddress.ts",
     "sources/voice/settings/panels/localTts/resolveDaemonTtsVoiceSelection.ts",
     "sources/voice/settings/panels/modelCatalog/buildModelCatalogRows.ts",
     "sources/voice/settings/panels/modelCatalog/formatModelCatalogRowDetail.ts",

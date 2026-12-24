@@ -676,7 +676,24 @@ describe('projected external Voice provider activation', () => {
               format: 'wav',
             },
           },
-          executionMachineId: 'machine-1',
+        })
+      : null;
+    const missingEndpointFact = installedEntry
+      ? projectVoiceSpeechEndpointReadiness({
+          registry: installedRegistry,
+          role: 'conversation_stt',
+          providerId: installedEntry.providerId,
+          providerEnvelope: {
+            schemaVersion: 2,
+            config: {
+              baseUrl: '',
+              insecureLocalOriginConsent: '',
+              insecureLocalConsentMachineId: '',
+              model: 'synthetic-stt-v1',
+              voiceName: 'synthetic-voice-v1',
+              format: 'wav',
+            },
+          },
         })
       : null;
     const confirmedEndpointFact = installedEntry
@@ -695,10 +712,9 @@ describe('projected external Voice provider activation', () => {
               format: 'wav',
             },
           },
-          executionMachineId: 'machine-1',
         })
       : null;
-    const endpointMissingReadiness = installedEntry && insecureEndpointFact
+    const endpointMissingReadiness = installedEntry && missingEndpointFact
       ? resolveVoiceRoleReadiness({
           registry: installedRegistry,
           role: 'conversation_stt',
@@ -708,7 +724,7 @@ describe('projected external Voice provider activation', () => {
             settings: 'ready',
             executionMachine: 'ready',
             credential: 'ready',
-            endpoint: insecureEndpointFact,
+            endpoint: missingEndpointFact,
           },
         })
       : null;
@@ -755,6 +771,7 @@ describe('projected external Voice provider activation', () => {
       ttsProviderIds: speechRuntime.ttsProviderIds(),
       readiness,
       insecureEndpointFact,
+      missingEndpointFact,
       confirmedEndpointFact,
       endpointMissingReadiness,
       confirmedEndpointReadiness,
@@ -781,11 +798,7 @@ describe('projected external Voice provider activation', () => {
           { key: 'voiceName', kind: 'text' },
           { key: 'format', kind: 'enum' },
         ],
-        endpointConsent: {
-          baseUrlFieldId: 'baseUrl',
-          originConsentFieldId: 'insecureLocalOriginConsent',
-          machineConsentFieldId: 'insecureLocalConsentMachineId',
-        },
+        endpointFieldId: 'baseUrl',
       },
       installedSttSpec: { id: contributionId },
       installedTtsSpec: { id: contributionId },
@@ -796,7 +809,8 @@ describe('projected external Voice provider activation', () => {
         code: 'credential_missing',
         recoveryAction: 'configure_credential',
       },
-      insecureEndpointFact: 'missing',
+      insecureEndpointFact: 'ready',
+      missingEndpointFact: 'missing',
       confirmedEndpointFact: 'ready',
       endpointMissingReadiness: {
         status: 'needs_setup',

@@ -21592,8 +21592,6 @@ const voiceLocalCredentialTranslations = { 'zh-Hant': defineVoiceLocalCredential
       setOnMachineOverride: ({ machine }) => `你的帳戶金鑰 · 在 ${machine} 上`,
       notSetWithFallback: ({ machine }) => `未為 ${machine} 設定；可用時將使用帳戶憑證`,
       deleteAccountBody: '要移除這個已儲存的 API 金鑰嗎？參照同一個已儲存密鑰的其他繫結仍會保留它。',
-      machineUnavailable: '請選擇一台在線的語音執行機器',
-      machineUnavailableTitle: '語音機器無法使用',
       machineUnavailableBody: '在儲存或使用此憑證之前，請選擇一台在線的語音執行機器。',
       statusUnavailable: ({ machine }) => `無法取得 ${machine} 上的憑證狀態。點一下可重試。`,
       importAvailable: ({ machine }) => `有舊金鑰可匯入到 ${machine}`,

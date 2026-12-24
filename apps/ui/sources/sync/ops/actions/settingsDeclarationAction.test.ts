@@ -2952,7 +2952,7 @@ describe('declared settings owner', () => {
         expect(retiredOwner.account().voice.assistantLanguage).toBe('he-IL');
     });
 
-    it('saves a plain HTTP speech endpoint without asking and rejects a prepared one on a different CAS machine', async () => {
+    it('saves a plain HTTP speech endpoint without asking and keeps it when Voice moves to another computer', async () => {
         const beforeStorage = storage.getState();
         onTestFinished(() => storage.setState(beforeStorage, true));
         storage.setState({ settingsScope: { serverId: 'fixture-home', accountId: 'fixture-account' }, machines: {
@@ -2973,7 +2973,7 @@ describe('declared settings owner', () => {
         expect(await owner.action({ actionId: 'settings.set', input: { anchor, value: 'http://localhost:11434/v1' } }))
             .toMatchObject({ anchor });
         expect(owner.account().voice.providers[providerId]?.config).toMatchObject({
-            baseUrl: 'http://localhost:11434/v1', insecureLocalOriginConsent: 'http://localhost:11434', insecureLocalConsentMachineId: 'machine-a',
+            baseUrl: 'http://localhost:11434/v1',
         });
         const intent = await prepareSpeechEndpointSettingChange({ entry, settings: owner.account(), value: 'http://localhost:11435/v1', isCurrent: () => true });
         if (!intent) throw new Error('expected an endpoint intent');
@@ -2981,9 +2981,9 @@ describe('declared settings owner', () => {
         const latest = applySettings(owner.account(), { voiceSettingsV1: { ...owner.account().voice,
             executionMachine: { mode: 'fixed', machineId: 'machine-b' },
         } });
-        expect(intent(latest)).toBeNull();
+        expect(intent(latest)).toMatchObject({ voice: { providers: { [providerId]: { config: { baseUrl: 'http://localhost:11435/v1' } } } } });
     });
-    it('normalizes declared speech endpoint writes and clears consent for HTTPS without losing neighboring config', async () => {
+    it('normalizes declared speech endpoint writes without losing neighboring config', async () => {
         storage.setState({ settingsScope: { serverId: 'fixture-home', accountId: 'fixture-account' } });
         const providerId = 'happier.voice.openai-compat/stt';
         const descriptor = voiceSettingsDeclarationRegistry.get(providerId)?.providerSettings;
@@ -2997,7 +2997,7 @@ describe('declared settings owner', () => {
         expect(await owner.action({ actionId: 'settings.set', input: { anchor, value: '  HTTPS://speech.example:443/v1/  ' } }))
             .toMatchObject({ anchor });
         expect(owner.account().voice.providers[providerId]?.config).toMatchObject({
-            baseUrl: 'https://speech.example/v1/', insecureLocalOriginConsent: '', insecureLocalConsentMachineId: '', model: 'retained-model',
+            baseUrl: 'https://speech.example/v1/', model: 'retained-model',
         });
         expect(await owner.action({ actionId: 'settings.set', input: { anchor, value: 'https://speech.example/v1?secret=query' } }))
             .toMatchObject({ errorCode: 'setting_value_unavailable' });

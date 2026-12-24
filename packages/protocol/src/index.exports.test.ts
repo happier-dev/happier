@@ -249,14 +249,10 @@ describe('protocol package root exports', () => {
         expect(protocol.resolveVoiceSpeechEndpointPolicy({
             settings: {
                 baseUrl: 'http://localhost:11434/v1',
-                insecureLocalOriginConsent: 'http://localhost:11434',
-                insecureLocalConsentMachineId: 'machine-a',
             },
-            machineId: 'machine-a',
         })).toEqual({
             normalizedBaseUrl: 'http://localhost:11434/v1',
             origin: 'http://localhost:11434',
-            insecureHttpConfirmed: true,
         });
     });
 

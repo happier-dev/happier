@@ -631,31 +631,20 @@ describe('canonical Voice provider declarations', () => {
     });
   });
 
-  it('derives machine-bound exact endpoint consent from reserved speech settings', () => {
+  it('admits only the saved address, whichever computer it was entered for', () => {
     expect(resolveVoiceSpeechEndpointPolicy({
       settings: {
-        baseUrl: 'http://localhost:11434/v1/',
-        insecureLocalOriginConsent: 'http://localhost:11434',
+        baseUrl: 'http://192.168.1.20:11434/v1/',
+        insecureLocalOriginConsent: 'http://old.example:11434',
         insecureLocalConsentMachineId: 'machine-a',
       },
-      machineId: 'machine-a',
     })).toEqual({
-      normalizedBaseUrl: 'http://localhost:11434/v1/',
-      origin: 'http://localhost:11434',
-      insecureHttpConfirmed: true,
+      normalizedBaseUrl: 'http://192.168.1.20:11434/v1/',
+      origin: 'http://192.168.1.20:11434',
     });
-    expect(resolveVoiceSpeechEndpointPolicy({
-      settings: {
-        baseUrl: 'http://localhost:11434/v1',
-        insecureLocalOriginConsent: 'http://localhost:11434',
-        insecureLocalConsentMachineId: 'machine-a',
-      },
-      machineId: 'machine-b',
-    })?.insecureHttpConfirmed).toBe(false);
-    expect(() => resolveVoiceSpeechEndpointPolicy({
-      settings: { baseUrl: 'http://localhost:11434/v1' },
-      machineId: 'machine-a',
-    })).toThrow('voice_speech_endpoint_policy_invalid');
+    expect(resolveVoiceSpeechEndpointPolicy({ settings: { model: 'whisper-1' } })).toBeNull();
+    expect(() => resolveVoiceSpeechEndpointPolicy({ settings: { baseUrl: 'not an address' } }))
+      .toThrow('voice_speech_endpoint_policy_invalid');
   });
 
   it('requires unconditional readiness when a required speech string permits blank values', () => {

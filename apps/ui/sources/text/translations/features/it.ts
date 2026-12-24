@@ -21696,8 +21696,6 @@ const voiceLocalCredentialTranslations = { it: defineVoiceLocalCredential({
       setOnMachineOverride: ({ machine }) => `La chiave del tuo account · su ${machine}`,
       notSetWithFallback: ({ machine }) => `Non impostata per ${machine}; quando disponibile verrà usata una credenziale dell’account`,
       deleteAccountBody: 'Rimuovere questa chiave API salvata? Gli altri collegamenti che fanno riferimento allo stesso segreto salvato la mantengono.',
-      machineUnavailable: 'Seleziona una macchina di esecuzione vocale online',
-      machineUnavailableTitle: 'Macchina vocale non disponibile',
       machineUnavailableBody: 'Scegli una macchina di esecuzione vocale online prima di salvare o usare questa credenziale.',
       statusUnavailable: ({ machine }) => `Stato della credenziale non disponibile su ${machine}. Tocca per riprovare.`,
       importAvailable: ({ machine }) => `Chiave precedente disponibile per l’importazione su ${machine}`,

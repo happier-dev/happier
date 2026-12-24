@@ -543,10 +543,7 @@ export function registerMachineVoiceSpeechRpcHandlers(params: Readonly<{
         ? { providerContributionId: buildQualifiedPluginContributionKey(selection.target),
           settingFieldPath: voiceField.path, value: correspondence.synthesize.voiceName }
         : null;
-      const endpointPolicy = resolveVoiceSpeechEndpointPolicy({
-        settings: correspondence.settings,
-        machineId: params.machineId ?? null,
-      });
+      const endpointPolicy = resolveVoiceSpeechEndpointPolicy({ settings: correspondence.settings });
       let isCredentialAuthorityCurrent = () => true;
       const credentials = settingsLease.resolveCredentials(
         correspondence.settings,

@@ -388,17 +388,16 @@ describe('BundledSpeechSettings', () => {
   });
 
   it.each([
-    { value: 'http://localhost:33669/v1', title: 'settingsVoice.local.voiceCredential.machineUnavailableTitle',
-      body: 'settingsVoice.local.voiceCredential.machineUnavailable' },
-    { value: 'not an endpoint', title: 'common.error', body: 'settingsVoice.local.openAiCompatEndpoint.invalidBody' },
-  ])('distinguishes an unavailable endpoint consent machine from invalid syntax: $value', async ({ value, title, body }) => {
+    { value: ' http://192.168.1.20:33669/v1 ', saved: 'http://192.168.1.20:33669/v1' },
+    { value: 'not an endpoint', saved: null },
+  ])('saves an address without needing the computer to be there, and refuses one that is no address: $value', async ({ value, saved }) => {
     const { prepareSpeechEndpointSettingChange } = await import('./prepareEndpointSettingChange');
     const entry = createDefaultVoiceProviderRegistry().get(OPENAI_COMPAT_TTS_ID);
     if (!entry?.providerSettings) throw new Error('missing canonical speech entry');
     account.replaceVoice({ ...voiceSettingsDefaults,
       executionMachine: { mode: 'fixed', machineId: 'unavailable-machine' } });
     const previousVoice = account.settings.voice;
-    nativeAlert.mockImplementationOnce((_title, _message, buttons) => {
+    if (saved === null) nativeAlert.mockImplementationOnce((_title, _message, buttons) => {
       buttons?.find(button => button.style !== 'cancel')?.onPress?.();
     });
 
@@ -409,8 +408,16 @@ describe('BundledSpeechSettings', () => {
       });
     });
 
-    expect(result).toBeNull();
-    expect(nativeAlert.mock.calls[0]?.slice(0, 2)).toEqual([tLoose(title), tLoose(body)]);
+    if (saved === null) {
+      expect(result).toBeNull();
+      expect(nativeAlert.mock.calls[0]?.slice(0, 2))
+        .toEqual([tLoose('common.error'), tLoose('settingsVoice.local.openAiCompatEndpoint.invalidBody')]);
+    } else {
+      expect(nativeAlert).not.toHaveBeenCalled();
+      expect(result?.(account.settings)).toMatchObject({ voice: { providers: {
+        [OPENAI_COMPAT_TTS_ID]: { config: { baseUrl: saved } },
+      } } });
+    }
     expect(account.settings.voice).toEqual(previousVoice);
   });
 
@@ -492,8 +499,7 @@ describe('BundledSpeechSettings', () => {
     if (change === 'unrelated settings' || change === 'installed first-party') {
       expect(setVoice).toHaveBeenLastCalledWith(expect.objectContaining({ providers: expect.objectContaining({
         [OPENAI_COMPAT_TTS_ID]: expect.objectContaining({ config: expect.objectContaining({
-          baseUrl: 'http://localhost:11434/v1', insecureLocalOriginConsent: 'http://localhost:11434',
-          insecureLocalConsentMachineId: 'machine-a', model: 'new-model',
+          baseUrl: 'http://localhost:11434/v1', model: 'new-model',
         }) }),
       }) }));
     } else expect(setVoice.mock.calls.length).toBe(0);

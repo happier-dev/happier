@@ -18128,8 +18128,6 @@ const enSettingsVoice = {
         `Not set for ${machine}; an account credential will be used when available`,
       deleteAccountBody:
         'Remove this saved API key? Other bindings that reference the same saved secret will keep it.',
-      machineUnavailable: 'Select an online voice execution machine',
-      machineUnavailableTitle: 'Voice machine unavailable',
       machineUnavailableBody:
         'Choose an online voice execution machine before storing or using this credential.',
       statusUnavailable: ({ machine }: { machine: string }) =>

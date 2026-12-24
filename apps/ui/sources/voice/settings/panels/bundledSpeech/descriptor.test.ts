@@ -210,11 +210,7 @@ describe('bundled speech settings descriptor projection', () => {
       }),
       expect.objectContaining({ key: 'model', kind: 'text' }),
     ]);
-    expect(descriptor?.endpointConsent).toEqual({
-      baseUrlFieldId: 'baseUrl',
-      originConsentFieldId: 'insecureLocalOriginConsent',
-      machineConsentFieldId: 'insecureLocalConsentMachineId',
-    });
+    expect(descriptor?.endpointFieldId).toBe('baseUrl');
     expect(createSettingsSpec).toHaveBeenCalledOnce();
     expect(createSettingsSpec).toHaveBeenCalledWith();
   });

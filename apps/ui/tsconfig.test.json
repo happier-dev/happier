@@ -11395,7 +11395,7 @@
     "sources/voice/settings/panels/VoiceUiSection.test.tsx",
     "sources/voice/settings/panels/bundledSpeech/BundledSpeechSettings.test.tsx",
     "sources/voice/settings/panels/bundledSpeech/descriptor.test.ts",
-    "sources/voice/settings/panels/bundledSpeech/endpointConsent.test.ts",
+    "sources/voice/settings/panels/bundledSpeech/speechEndpointAddress.test.ts",
     "sources/voice/settings/panels/daemonInference/DaemonVoiceInferenceExecutionChoice.spec.tsx",
     "sources/voice/settings/panels/localStt/providers/localNeural/LocalNeuralSttSettings.native.test.tsx",
     "sources/voice/settings/panels/localStt/providers/localNeural/LocalNeuralSttSettings.web.spec.tsx",

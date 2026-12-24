@@ -321,7 +321,7 @@ describe('resolveVoiceDictationReadiness', () => {
       expected: { status: 'incompatible', code: 'endpoint_incompatible' },
     },
     {
-      label: 'unconfirmed insecure',
+      label: 'plain HTTP',
       config: {
         baseUrl: 'http://localhost:11434/v1',
         insecureLocalOriginConsent: '',
@@ -329,7 +329,7 @@ describe('resolveVoiceDictationReadiness', () => {
         model: 'whisper-1',
         language: '',
       },
-      expected: { status: 'needs_setup', code: 'endpoint_missing' },
+      expected: { status: 'ready', code: 'ready' },
     },
   ])('projects $label OpenAI-compatible Dictation endpoint policy from the qualified root envelope', ({ config, expected }) => {
     const settings = settingsParse({

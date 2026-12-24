@@ -195,7 +195,6 @@ export function resolveVoiceDictationReadiness(input: Readonly<{
         role: 'dictation_stt',
         providerId,
         providerEnvelope,
-        executionMachineId: input.executionMachineId,
       }),
       runtime: projection.usesDaemonLocalNeural
         ? projectVoiceDaemonRuntimeReadinessFact(input.localAvailability.daemon)

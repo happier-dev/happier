@@ -17,7 +17,6 @@ export function projectVoiceSpeechEndpointReadiness(input: Readonly<{
   role: VoiceReadinessRole;
   providerId: string;
   providerEnvelope: VoiceProviderSettingsEnvelopeV1 | null;
-  executionMachineId: string | null;
 }>): VoiceReadinessFact {
   const entry = input.registry.get(input.providerId);
   if (entry?.kind !== 'voice.speech-engine.v1'
@@ -34,11 +33,8 @@ export function projectVoiceSpeechEndpointReadiness(input: Readonly<{
   if (typeof config.baseUrl !== 'string' || config.baseUrl.trim().length === 0) return 'missing';
 
   try {
-    const policy = resolveVoiceSpeechEndpointPolicy({
-      settings: config,
-      machineId: input.executionMachineId,
-    });
-    return policy?.insecureHttpConfirmed === false ? 'missing' : 'ready';
+    resolveVoiceSpeechEndpointPolicy({ settings: config });
+    return 'ready';
   } catch {
     return 'incompatible';
   }

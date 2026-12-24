@@ -145,14 +145,12 @@ export function projectLocalConversationReadinessFacts(input: Readonly<{
       role: 'conversation_stt',
       providerId: stt.provider,
       providerEnvelope: input.voice.providers[stt.provider] ?? null,
-      executionMachineId: input.executionMachineId ?? null,
     }),
     projectVoiceSpeechEndpointReadiness({
       registry: input.registry,
       role: 'conversation_tts',
       providerId: tts.provider,
       providerEnvelope: input.voice.providers[tts.provider] ?? null,
-      executionMachineId: input.executionMachineId ?? null,
     }),
   ] as const;
   const endpoint: VoiceReadinessFact = endpointFacts.includes('missing')

@@ -10,26 +10,18 @@ describe('Voice speech HTTP endpoint policy', () => {
     const policy = Object.freeze({
         normalizedBaseUrl: 'http://192.168.1.20:11434/v1',
         origin: 'http://192.168.1.20:11434',
-        insecureHttpConfirmed: true,
     });
 
     beforeEach(() => {
         dnsLookup.mockClear();
     });
 
-    it('reaches a confirmed LAN endpoint with no DNS lookup', () => {
+    it('reaches the saved LAN endpoint with no DNS lookup', () => {
         expect(() => assertVoiceSpeechHttpRecipient({
             policy,
             requestUrl: 'http://192.168.1.20:11434/v1/audio/speech',
         })).not.toThrow();
         expect(dnsLookup).not.toHaveBeenCalled();
-    });
-
-    it('requires the exact machine-bound consent before HTTP', () => {
-        expect(() => assertVoiceSpeechHttpRecipient({
-            policy: { ...policy, insecureHttpConfirmed: false },
-            requestUrl: 'http://192.168.1.20:11434/v1/audio/speech',
-        })).toThrow(expect.objectContaining({ code: 'provider_unavailable' }));
     });
 
     it('keeps the credential on the configured origin and base path', () => {

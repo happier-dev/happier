@@ -21632,8 +21632,6 @@ const voiceLocalCredentialTranslations = { ja: defineVoiceLocalCredential({
       setOnMachineOverride: ({ machine }) => `アカウントのキー · ${machine} 上`,
       notSetWithFallback: ({ machine }) => `${machine} には未設定です。利用できる場合はアカウントの認証情報を使用します`,
       deleteAccountBody: '保存済みのこの API キーを削除しますか？同じ保存済みシークレットを参照する他のバインディングでは保持されます。',
-      machineUnavailable: 'オンラインの音声実行マシンを選択してください',
-      machineUnavailableTitle: '音声マシンを利用できません',
       machineUnavailableBody: 'この認証情報を保存または使用する前に、オンラインの音声実行マシンを選択してください。',
       statusUnavailable: ({ machine }) => `${machine} の認証情報の状態を取得できません。タップして再試行してください。`,
       importAvailable: ({ machine }) => `${machine} にインポートできる以前のキーがあります`,

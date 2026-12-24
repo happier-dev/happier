@@ -21572,8 +21572,6 @@ const voiceLocalCredentialTranslations = { 'zh-Hans': defineVoiceLocalCredential
       setOnMachineOverride: ({ machine }) => `你的账户密钥 · 在 ${machine} 上`,
       notSetWithFallback: ({ machine }) => `未为 ${machine} 设置；可用时将使用账户凭据`,
       deleteAccountBody: '要移除这个已保存的 API 密钥吗？引用同一个已保存密钥的其他绑定仍会保留它。',
-      machineUnavailable: '请选择一台在线的语音执行机器',
-      machineUnavailableTitle: '语音机器不可用',
       machineUnavailableBody: '在保存或使用此凭据之前，请选择一台在线的语音执行机器。',
       statusUnavailable: ({ machine }) => `无法获取 ${machine} 上的凭据状态。点按可重试。`,
       importAvailable: ({ machine }) => `有旧密钥可导入到 ${machine}`,

@@ -12,9 +12,8 @@ function isWithinBasePath(base: URL, request: URL): boolean {
 
 /**
  * Keeps contribution-owned speech HTTP on the exact configured origin and base
- * path, and plaintext HTTP behind the origin- and machine-bound consent. The
- * destination address itself is checked by the transport at connection time
- * through `assertVoiceSpeechPlaintextDestinationLocal`.
+ * path. For plaintext HTTP the destination address itself is checked by the
+ * transport at connection time through `assertVoiceSpeechPlaintextDestinationLocal`.
  */
 export function assertVoiceSpeechHttpRecipient(input: Readonly<{
     policy: VoiceSpeechEndpointPolicy;
@@ -34,7 +33,6 @@ export function assertVoiceSpeechHttpRecipient(input: Readonly<{
         || request.search.length > 0
         || request.hash.length > 0
         || !isWithinBasePath(base, request)
-        || (request.protocol === 'http:' && !input.policy.insecureHttpConfirmed)
     ) throw unavailable();
 }
 

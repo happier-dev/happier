@@ -7,8 +7,6 @@ export type VoiceLocalCredentialCopy = Readonly<{
     setOnMachineOverride: (args: { machine: string }) => string;
     notSetWithFallback: (args: { machine: string }) => string;
     deleteAccountBody: string;
-    machineUnavailable: string;
-    machineUnavailableTitle: string;
     machineUnavailableBody: string;
     statusUnavailable: (args: { machine: string }) => string;
     importAvailable: (args: { machine: string }) => string;

@@ -18,7 +18,7 @@ import { fireAndForget } from '@/utils/system/fireAndForget';
 import { bundledSpeechDaemonClient } from '@/voice/credentials/bundledSpeechClient';
 import { VoiceCredentialItem } from '@/voice/credentials/CredentialItem';
 import { VoiceRawCredentialAccessReview } from '@/voice/credentials/VoiceRawCredentialAccessReview';
-import { sendsSpeechKeyOverPlainNetwork } from './endpointConsent';
+import { sendsSpeechKeyOverPlainNetwork } from './speechEndpointAddress';
 import { useVoiceExecutionMachinePresentation } from '@/voice/credentials/useExecutionMachinePresentation';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
@@ -343,14 +343,13 @@ function BundledSpeechSettings(props: Readonly<{
                 testID={`voice-speech-setting:${field.key}`}
                 fieldTestID={`voice-speech-setting:${field.key}.field`}
                 title={translateDescriptorKey(field.titleKey)}
-                subtitle={props.descriptor.endpointConsent?.baseUrlFieldId === field.key && sendsSpeechKeyOverPlainNetwork(saved)
+                subtitle={props.descriptor.endpointFieldId === field.key && sendsSpeechKeyOverPlainNetwork(saved)
                   ? t('settingsVoice.local.openAiCompatEndpoint.httpNotice') : translateDescriptorKey(field.subtitleKey)}
                 placeholder={t('common.none')}
                 autoCapitalize="none"
                 value={saved}
                 onCommit={(draft) => {
-                  const consent = props.descriptor.endpointConsent;
-                  if (consent?.baseUrlFieldId === field.key) {
+                  if (props.descriptor.endpointFieldId === field.key) {
                     // The endpoint owner validates the URL; the field
                     // shows the saved endpoint until its patch lands.
                     const captured = endpointSettingsRef.current;

@@ -123,7 +123,7 @@ export function getVoiceContributedSettingsDeclarations(
             // Normalize UI consent details only when the person invokes a field requiring consent.
             const raw = row.providerFieldPresentation;
             const requiresConsent = !!raw && (raw.kind === 'privacy_opt_in' || raw.requiresOptIn === true);
-            field.storage = providerFieldBinding(entry, path, speech?.endpointConsent?.baseUrlFieldId === path, requiresConsent, registry);
+            field.storage = providerFieldBinding(entry, path, speech?.endpointFieldId === path, requiresConsent, registry);
         }
         const operation = row.operation;
         if (operation) field.operation = operation.kind === 'interaction'

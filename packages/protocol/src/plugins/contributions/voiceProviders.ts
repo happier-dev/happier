@@ -1156,27 +1156,20 @@ export type VoiceSpeechSettingsCorrespondence = Readonly<{
 export type VoiceSpeechEndpointPolicy = Readonly<{
   normalizedBaseUrl: string;
   origin: string;
-  insecureHttpConfirmed: boolean;
 }>;
 
 /**
- * Reserved speech endpoint settings are one atomic host-owned policy. The
- * endpoint origin is never itself authority: insecure admission is bound to
- * the exact origin and the execution machine that received confirmation.
+ * The one address a speech contribution may reach. Plain HTTP needs no extra
+ * confirmation here: the computer that connects admits it only for a loopback
+ * or private-network destination. The two hidden `insecureLocal*` settings stay
+ * declared so stored settings keep opening; nothing reads them.
  */
 export function resolveVoiceSpeechEndpointPolicy(input: Readonly<{
   settings: Readonly<Record<string, unknown>>;
-  machineId: string | null;
 }>): VoiceSpeechEndpointPolicy | null {
   if (!Object.hasOwn(input.settings, 'baseUrl')) return null;
   const baseUrl = input.settings.baseUrl;
-  const consentOrigin = input.settings.insecureLocalOriginConsent;
-  const consentMachineId = input.settings.insecureLocalConsentMachineId;
-  if (
-    typeof baseUrl !== 'string'
-    || typeof consentOrigin !== 'string'
-    || typeof consentMachineId !== 'string'
-  ) throw new TypeError('voice_speech_endpoint_policy_invalid');
+  if (typeof baseUrl !== 'string') throw new TypeError('voice_speech_endpoint_policy_invalid');
   let endpoint: ReturnType<typeof normalizeProviderEndpointUrlSyntax>;
   try {
     endpoint = normalizeProviderEndpointUrlSyntax(baseUrl.trim(), { allowQuery: false });
@@ -1186,11 +1179,6 @@ export function resolveVoiceSpeechEndpointPolicy(input: Readonly<{
   return Object.freeze({
     normalizedBaseUrl: endpoint.normalizedUrl,
     origin: endpoint.origin,
-    insecureHttpConfirmed: endpoint.protocol !== 'http:' || (
-      consentOrigin === endpoint.origin
-      && input.machineId !== null
-      && consentMachineId === input.machineId
-    ),
   });
 }
 

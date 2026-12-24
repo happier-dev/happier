@@ -81,11 +81,8 @@ export type BundledSpeechSettingsDescriptor = Readonly<{
   }> | null;
   fields: readonly BundledSpeechSettingsField[];
   actions: readonly VoiceProviderSettingsActionDeclaration[];
-  endpointConsent: Readonly<{
-    baseUrlFieldId: 'baseUrl';
-    originConsentFieldId: 'insecureLocalOriginConsent';
-    machineConsentFieldId: 'insecureLocalConsentMachineId';
-  }> | null;
+  /** The field that holds the service's address; its owner is `prepareSpeechEndpointSettingChange`. */
+  endpointFieldId: 'baseUrl' | null;
   defaultConfig: BundledSpeechSettingsConfig;
   parseConfig(value: unknown): BundledSpeechSettingsConfig | null;
   test: null | Readonly<{
@@ -175,14 +172,10 @@ export function readBundledSpeechSettingsDescriptorFromEntry(
     const catalogs = new Map(
       (entry.declaration.catalogs ?? []).map((catalog) => [catalog.settingFieldId, catalog] as const),
     );
-    const endpointConsent = declaredFields.has('baseUrl')
+    const endpointFieldId = declaredFields.has('baseUrl')
       && declaredFields.get('insecureLocalOriginConsent')?.presentation?.hidden === true
       && declaredFields.get('insecureLocalConsentMachineId')?.presentation?.hidden === true
-      ? Object.freeze({
-          baseUrlFieldId: 'baseUrl' as const,
-          originConsentFieldId: 'insecureLocalOriginConsent' as const,
-          machineConsentFieldId: 'insecureLocalConsentMachineId' as const,
-        })
+      ? 'baseUrl' as const
       : null;
     const fields = (presentation.fields ?? []).map((fieldPresentation): BundledSpeechSettingsField => {
       const field = declaredFields.get(fieldPresentation.fieldId);
@@ -294,7 +287,7 @@ export function readBundledSpeechSettingsDescriptorFromEntry(
       }
       throw new Error('bundled_speech_presentation_control_unsupported');
     });
-    const hiddenHostFieldCount = endpointConsent ? 2 : 0;
+    const hiddenHostFieldCount = endpointFieldId ? 2 : 0;
     if (fields.length + hiddenHostFieldCount !== declaredFields.size
       || new Set(fields.map((field) => field.key)).size !== fields.length) {
       return null;
@@ -326,7 +319,7 @@ export function readBundledSpeechSettingsDescriptorFromEntry(
         : null,
       fields: Object.freeze(fields),
       actions: Object.freeze([...(entry.declaration.settings.actions ?? [])]),
-      endpointConsent,
+      endpointFieldId,
       defaultConfig,
       parseConfig(value: unknown) {
         const parsed = entry.providerSettings?.parseConfig(value);
