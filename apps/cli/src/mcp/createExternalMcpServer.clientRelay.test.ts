@@ -770,11 +770,11 @@ describe('standalone MCP client Action admission', () => {
     // This is the persisted Account declaration parsed by the real settings
     // owner, not an approval token or an executor admission override.
     const accountSettings = accountSettingsParse({ actionsSettingsV1: {
-      v: 1, actions: {}, approvalWaivedSurfaces: { 'usage.coach.dismiss': ['mcp'],
+      v: 1, actions: {}, approvalWaivedSurfaces: {
         'ui.prompts.picker.apply': ['mcp'], 'workspace.tabs.open': ['mcp'], 'registries.sources.update': ['mcp'] },
     } });
     const waivedSettings = normalizeActionsSettingsV1(accountSettings.actionsSettingsV1);
-    let reviewedSettings = normalizeActionsSettingsV1({});
+    let reviewedSettings = normalizeActionsSettingsV1({ v: 1, actions: { 'usage.coach.dismiss': { approvalRequiredSurfaces: ['mcp'] } } });
     vi.stubEnv('HAPPIER_ACTIONS_SETTINGS_V1', JSON.stringify(waivedSettings));
     if (!SignedRootActionIdSchema.safeParse('usage.coach.dismiss').success) {
       throw new Error('Coach dismissal is not admitted by the existing signed Account vocabulary');
@@ -999,9 +999,9 @@ describe('standalone MCP client Action admission', () => {
         if (!text || text.type !== 'text') throw new Error('Missing Coach dismissal result');
         return JSON.parse(text.text) as unknown;
       };
-      // The default approval decision settles before the mounted effect.
-      const noWaiverResult = await dismissCoach();
-      const coachAdmissionsBeforeWaiver = admitted.filter(raw => UiActionDispatchRequestV1Schema.parse(raw).actionId === 'usage.coach.dismiss');
+      // The person's own Ask settles before the mounted effect.
+      const askResult = await dismissCoach();
+      const coachAdmissionsWhileAsking = admitted.filter(raw => UiActionDispatchRequestV1Schema.parse(raw).actionId === 'usage.coach.dismiss');
       reviewedSettings = waivedSettings;
       // REPLAY-C: an exact client on Usage can answer workspace controls even
       // though the invoking Agent's Session room is no longer mounted.
@@ -1026,8 +1026,8 @@ describe('standalone MCP client Action admission', () => {
         errorCode: 'coach_preferences_unavailable', error: 'coach_preferences_unavailable', requestId: expect.any(String),
       };
       expect.soft(dismissed).toEqual(connected ? coachResult : absentCoachOwner);
-      expect(noWaiverResult).toMatchObject({ errorCode: 'approvals_not_supported' });
-      expect(coachAdmissionsBeforeWaiver).toEqual([]);
+      expect(askResult).toMatchObject({ errorCode: 'approvals_not_supported' });
+      expect(coachAdmissionsWhileAsking).toEqual([]);
       expect(daemonAdmissions).toContainEqual(expect.objectContaining({
         actionId: 'usage.coach.dismiss', surface: 'mcp', target: { kind: 'session', sessionId: 'mcp-session-active' },
       }));
