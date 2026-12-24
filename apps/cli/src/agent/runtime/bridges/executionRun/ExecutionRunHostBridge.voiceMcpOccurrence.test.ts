@@ -27,6 +27,7 @@ import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettin
 import { resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import type { McpRequestAuthPort } from '@/mcp/runtime/mcpRequestAuth';
 import { resolveRunnerMcpServers } from '@/mcp/runtime/resolveRunnerMcpServers';
+import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { sessionMcpAgentTransport } from '@/mcp/runtime/sessionMcpClient.testkit';
 import { selectHostRequesterExecutionIdentity } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import { SESSION_MCP_CONTEXT_FILE_ENV } from '@/mcp/runtime/sessionMcpLocalTransport';
@@ -370,7 +371,11 @@ describe('Voice Run MCP provisioning occurrence', () => {
               includeHappierMcpServer: delivery === 'native_mcp',
               ...(process.platform !== 'win32'
                 ? { localTransport: { agentUid: process.getuid!() } } : {}),
-              executionRun: { ...request, getPermissionMode: () => 'read-only' },
+              executionRun: { ...request, getPermissionMode: () => 'read-only',
+                // The Session host names whose servers this Run may use.
+                managedMcp: { kind: 'requester', operationContext: createInvocationSavedSecretOperationContextV1({
+                  credentials: fixtureCredentials, snapshot, serverHttpBaseUrl: parent.getServerBinding().serverUrl,
+                  isCurrent: async () => true }) } },
             });
             expect(resolved.agentEnvironment ?? {}).not.toHaveProperty('HAPPIER_HOME_DIR');
             return { mcpServers: toAgentSessionMcpLaunchConfigs(resolved.mcpServers), supportedSessionReadActions: [],
@@ -420,7 +425,7 @@ describe('Voice Run MCP provisioning occurrence', () => {
       expect(prompts[0]).toContain("The person's explicit spoken request is the confirmation");
       expect(prompts[0]).toContain('do not ask for confirmation again');
       expect(prompts[0]).toContain('If the setting is off or the read is unavailable, say that it waits for a tap on its card on the screen');
-      expect(prompts[0]).toContain('explain that it waits for a tap on its card on the screen');
+      expect(prompts[0]).toContain('With tap_required, say that it waits for a tap on its card on the screen');
       expect(prompts[0]).toContain('Only report the permission as approved, denied, or settled after canonical request state shows that outcome');
       expect(prompts[0]).not.toContain('Read the specific request aloud within the sharing policy, ask the person, and follow their answer before deciding');
       if (mode === 'bound') {

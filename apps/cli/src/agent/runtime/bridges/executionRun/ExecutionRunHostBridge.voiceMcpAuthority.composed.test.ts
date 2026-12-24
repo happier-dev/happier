@@ -43,6 +43,7 @@ import { resolveCliVoicePromptPreparation } from '@/agent/prompts/library/resolv
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { resolveRunnerMcpServers } from '@/mcp/runtime/resolveRunnerMcpServers';
+import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { createHappierMcpServer } from '@/mcp/createHappierMcpServer';
 import { sessionMcpAgentTransport } from '@/mcp/runtime/sessionMcpClient.testkit';
 import { createSessionDaemonAuthorityFixture } from '@/mcp/runtime/sessionDaemonAuthority.testkit';
@@ -465,7 +466,10 @@ describe('OpenCode Voice authority through shared MCP', () => {
                 accountId: 'alice', custodianAccountId: 'alice', machineId: 'voice-machine', installationId: 'voice-installation' } }) }),
               isolationEnabled: false, accountSettings: settings, accountSettingsSnapshot: snapshot, machineId: 'voice-machine', directory: home,
               agentId: request.agentId, agentAcceptsUserMcp: true, includeHappierMcpServer: true,
-              localTransport: { agentUid: process.getuid!() }, executionRun: { ...request, getPermissionMode: () => 'read-only' } });
+              localTransport: { agentUid: process.getuid!() }, executionRun: { ...request, getPermissionMode: () => 'read-only',
+                // The Session host names whose servers this Run may use.
+                managedMcp: { kind: 'requester', operationContext: createInvocationSavedSecretOperationContextV1({
+                  credentials, snapshot, serverHttpBaseUrl: account.endpointUrl, isCurrent: async () => !controller.signal.aborted }) } } });
             return { mcpServers: toAgentSessionMcpLaunchConfigs(binding.mcpServers), supportedSessionReadActions: [],
               get agentEnvironment() { return binding.agentEnvironment; }, get sessionMcpContext() { return binding.sessionMcpContext; },
               dispose: async () => { await binding.happierMcpServer.stop(); } };
