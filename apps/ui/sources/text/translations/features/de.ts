@@ -19775,7 +19775,7 @@ const german: TeamsTranslationRoot = {
                 suspended: ({ count }: { count: number }) => `${count} gesperrt`,
                 groups: ({ count }: { count: number }) => count === 1 ? `1 Gruppe` : `${count} Gruppen`,
                 noGroups: 'Noch keine Gruppen',
-                waiting: ({ count }: { count: number }) => `${count} warten auf Annahme`,
+                waiting: ({ count }: { count: number }) => count === 1 ? "1 wartet auf Annahme" : `${count} warten auf Annahme`,
                 noneWaiting: 'Keine offen',
                 homeSignIn: 'Home-Anmeldung',
                 chosenSignIn: 'Nur die gewählte Anmeldung',

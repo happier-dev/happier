@@ -171,6 +171,8 @@ async function setupHome(options: Readonly<{ sharing: boolean; encrypted: boolea
         removeFailure: null as null | Readonly<{ status: number; code: string }>,
         mutationChanged: true,
         mutationGate: null as Promise<void> | null,
+        /** Holds the next grant lists back, in order. */
+        grantListGates: [] as Promise<void>[],
         primaryTeamId: null as string | null,
         includeRequiredTeamGrant: false,
         additionalTeamIds: [] as string[],
@@ -319,6 +321,7 @@ async function setupHome(options: Readonly<{ sharing: boolean; encrypted: boolea
             } }));
         }
         if (path === '/v2/sessions/access-grants/list') {
+            if (!preparesRecipient) await state.grantListGates.shift();
             // Before a grant, the Home names the one recipient key the Session key is sealed to.
             const key = recipientEnvelopeItem.contentKey;
             if (preparesRecipient) return Response.json({
@@ -1161,6 +1164,29 @@ describe('useLiveSessionAccessEditorController encrypted-access preparation', ()
                 issue: controller().model.content.issue, paths: home.paths,
             })).toBe('');
         }
+    });
+
+    it('keeps a changed level saving until the list shows it, also when the Home wake reads the list again meanwhile', async () => {
+        const home = await setupHome({ sharing: true, encrypted: false });
+        home.state.granted = true;
+        const controller = await mountController(home.profile.id);
+        await vi.waitFor(() => expect(controller().model.grants[0]?.level).toMatchObject({ value: 'view' }));
+        const lists = () => home.paths.filter((path) => path === '/v2/sessions/access-grants/list').length;
+        const reads = lists();
+        const own = createDeferred<void>();
+        const wake = createDeferred<void>();
+        home.state.grantListGates.push(own.promise, wake.promise);
+
+        await act(async () => { controller().actions.setAccessLevel(GRANT_ROW.grant.subject, 'edit'); });
+        await vi.waitFor(() => expect(lists()).toBe(reads + 1));
+        await act(async () => { publishHomeAccountChange(home.profile.id, [SESSION_ID]); });
+        await vi.waitFor(() => expect(lists()).toBe(reads + 2));
+
+        // The overtaken read says nothing: the old level must not come back as if the change had failed.
+        await act(async () => { own.resolve(); await new Promise((done) => setTimeout(done, 50)); });
+        expect(controller().model.grants[0]).toMatchObject({ level: { value: 'view' }, operation: { kind: 'saving' } });
+        await act(async () => { wake.resolve(); });
+        await vi.waitFor(() => expect(controller().model.grants[0]).toMatchObject({ level: { value: 'edit' }, operation: { kind: 'idle' } }));
     });
 
     it('settles a lost set response when the authoritative inspection proves the exact mutation committed', async () => {

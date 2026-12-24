@@ -3,6 +3,7 @@ import type { PrincipalRefV1} from '@happier-dev/protocol/teams/principal';
 import { shareStatementAdmitsAudienceAccountV1, type ShareStatementV1 } from '@happier-dev/protocol/teams/shareStatementV1';
 import type { SessionGrantMutationV1 } from '@happier-dev/protocol/sessions/access/sessionAccessGrantV1';
 import type {
+    SessionAccessGrantsListResponseV1,
     RemoveSessionAccessGrantResponseV1,
     SetSessionAccessGrantResponseV1,
     SetSessionAccessContextResponseV1,
@@ -115,13 +116,17 @@ export function useLiveSessionAccessEditorController(input: Readonly<{
     const holdForApproval=approval.hold;
     const isScopeCurrent=React.useCallback(()=>lifetime.current&&currentScope.current===scopeKey,[lifetime,scopeKey]);
     const requestRevision=React.useRef(0);
-    const refresh=React.useCallback(async()=>{
+    // The newest read in flight. A read overtaken by it (a Home wake during a save) says what the newest one says, so a
+    // saved row stays busy until its own new value is drawn instead of showing the old one again.
+    const newestRefresh=React.useRef<Promise<SessionAccessGrantsListResponseV1|null>|null>(null);
+    const readGrants=React.useCallback(async():Promise<SessionAccessGrantsListResponseV1|null>=>{
         if (!lifetime.current || currentScope.current!==scopeKey) return null;
         const revision=++requestRevision.current;
         dispatch({type:'refresh',scopeKey});
         try {
             const snapshot=await client.list();
-            if (!lifetime.current || currentScope.current!==scopeKey || revision!==requestRevision.current) return null;
+            if (!lifetime.current || currentScope.current!==scopeKey) return null;
+            if (revision!==requestRevision.current) return newestRefresh.current;
             dispatch({type:'snapshot',scopeKey,snapshot});
             // Opening and explicitly refreshing the editor both discover current
             // preparation work. No grant has to be mutated first: an existing Team
@@ -147,7 +152,8 @@ export function useLiveSessionAccessEditorController(input: Readonly<{
             }
             return snapshot;
         } catch(error) {
-            if (!lifetime.current || currentScope.current!==scopeKey || revision!==requestRevision.current) return null;
+            if (!lifetime.current || currentScope.current!==scopeKey) return null;
+            if (revision!==requestRevision.current) return newestRefresh.current;
             const issue = error instanceof SessionAccessApiError && error.signInTeamId !== undefined
                 ? presentTeamSignInRequired({
                     code: error.code,
@@ -162,6 +168,7 @@ export function useLiveSessionAccessEditorController(input: Readonly<{
             return null;
         }
     },[availability,client,input.scope.accountId,input.scope.serverId,input.sessionId,lifetime,scopeKey,shareSignInOrigin]);
+    const refresh=React.useCallback(()=>newestRefresh.current=readGrants(),[readGrants]);
     React.useEffect(()=>{
         lifetime.current=true;
         setContextOperation('idle');
