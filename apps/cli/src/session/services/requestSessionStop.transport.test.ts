@@ -450,6 +450,7 @@ describe('requestSessionStop machine transport', () => {
         }
         if (path === '/v1/account/encryption/currentness') return { status: 200, data: { mode, version: 1, updatedAt: 1,
           signingKeyFingerprint: null, contentKeyFingerprint } };
+        if (path === '/v2/account/settings') return { status: 200, data: { content: null, version: 0 } };
         if (path === '/v1/account/encryption') return { status: 200, data: { mode, updatedAt: 1 } };
         if (path === `/v1/machines/${machineId}`) return { status: 200, data: { machine: {
           id: machineId, active: options.online !== false, kind: 'persistent', storageMode: mode, revokedAt: null, replacedByMachineId: null,
