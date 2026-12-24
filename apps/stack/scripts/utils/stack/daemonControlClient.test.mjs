@@ -54,7 +54,7 @@ for (const sessionResults of [undefined, [], [
   { sessionId: 'session-c', result: { status: 'stopped' } },
   { sessionId: 'session-d', result: { status: 'not_found' } },
 ]]) {
-test(`incomplete daemon Session cleanup reaches the typed Stack failure (${sessionResults?.length ? 'per-Session' : sessionResults ? 'empty' : 'legacy'})`, async t => {
+test(`incomplete daemon Session cleanup is reported and the Stack still stops (${sessionResults?.length ? 'per-Session' : sessionResults ? 'empty' : 'legacy'})`, async t => {
   const fixture = await createTempFixture(t, { prefix: 'hstack-session-failure-' });
   const stackName = 'session-failure';
   const cliHomeDir = fixture.path('cli');
@@ -83,35 +83,21 @@ test(`incomplete daemon Session cleanup reaches the typed Stack failure (${sessi
   }, async ({ port }) => {
     await writeDaemonState({ cliHomeDir, serverUrl: '', env,
       state: { pid: daemon.pid, httpPort: port, startedAt: Date.now() } });
-    await assert.rejects(stopStackServiceWithEnv({ rootDir: fixture.root, baseDir: fixture.root,
-      stackName, env, json: true, noDocker: true, autoSweep: false }, async () => {}), error => {
-      assert.equal(error.code, 'ESTACKRUNTIMECLEANUPINCOMPLETE');
-      assert.equal(error.phase, 'stop');
-      assert.equal(error.retryable, false);
-      assert.equal(error.actions.finalization.reason, 'session_cleanup_incomplete');
-      assert.equal(error.actions.daemonSessionsStopped.reason, 'session_cleanup_incomplete');
-      if (sessionResults?.length) {
-        assert.deepEqual(error.actions.daemonSessionsStopped.sessionResults, sessionResults);
-        assert.deepEqual(error.actions.daemonSessionsStopped.stoppedSessionIds, ['session-c']);
-        assert.deepEqual(error.actions.errors.map(({ step, sessionId, reason }) => ({ step, sessionId, reason })), [
-          { step: 'daemon-sessions', sessionId: 'session-a', reason: 'runner_exit_timeout' },
-          { step: 'daemon-sessions', sessionId: 'session-b', reason: 'explicit_stop_failed' },
-        ]);
-        assert.match(error.message, /session-a.*runner_exit_timeout/);
-        assert.match(error.message, /session-b.*explicit_stop_failed/);
-      } else {
-        assert.ok(error.actions.errors.some(item => item.step === 'daemon-sessions'
-          && item.reason === 'session_cleanup_incomplete'));
-        assert.deepEqual(error.actions.daemonSessionsStopped.sessionResults, sessionResults,
-          'acknowledgements without Session outcomes must not invent them');
-      }
-      assert.match(error.recovery, /stack stop session-failure --yes --no-docker --preserve-daemon/);
-      assert.match(error.recovery, /&& hstack stack daemon session-failure stop --json/);
-      assert.doesNotMatch(error.recovery, /stack start/);
-      return true;
-    });
+    const actions = await stopStackServiceWithEnv({ rootDir: fixture.root, baseDir: fixture.root,
+      stackName, env, json: true, noDocker: true, autoSweep: false }, async () => {});
+    assert.equal(actions.finalization.finalized, true, 'a Session that did not stop must not hold up the Stack');
+    assert.equal(actions.daemonSessionsStopped.reason, 'session_cleanup_incomplete');
+    assert.deepEqual(actions.daemonSessionsStopped.sessionResults, sessionResults,
+      'acknowledgements without Session outcomes must not invent them');
+    assert.deepEqual(actions.daemonSessionsStopped.stoppedSessionIds, sessionResults?.length ? ['session-c'] : []);
+    assert.deepEqual(actions.warnings, sessionResults?.length
+      ? [
+        { code: 'session_cleanup_incomplete', sessionId: 'session-a', reason: 'runner_exit_timeout', retryable: true },
+        { code: 'session_cleanup_incomplete', sessionId: 'session-b', reason: 'explicit_stop_failed', retryable: true },
+      ]
+      : [{ code: 'session_cleanup_incomplete', reason: 'session_cleanup_incomplete', retryable: true }]);
   });
-  assert.deepEqual(requests, ['/ping', '/stop'], 'terminal refusal must settle without re-polling');
+  assert.deepEqual(requests, ['/ping', '/stop'], 'an incomplete answer must settle without re-polling');
 });
 }
 
