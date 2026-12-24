@@ -84,7 +84,7 @@ import { ManagedGetOutputV1Schema, managedMachineActionEndpointPathV1 } from '@h
 import { machinePresetActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/machinePresetActionsV1';
 import { ManagedMachinePresetGetResultV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 import { createPlainSessionCurrentProjectionRecordFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
-import { createMachineFixture, createPlainMachineRowFixture, createMachineReadBatchResponseFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createAnsweredMachineFixture, createPlainMachineRowFixture, createMachineReadBatchResponseFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { isMachineReachable } from '@/sync/domains/machines/reachability/machineReachability';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
@@ -1528,7 +1528,7 @@ describe('UI Workflow Action front door', () => {
         try {
             await upsertAndActivateServer({ serverUrl: h.home.serverUrl, scope: 'device' });
             publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
-            await publishMachineInventoryForTest(h.account, [createMachineFixture({ id: 'workflow-pending-plugin-machine',
+            await publishMachineInventoryForTest(h.account, [createAnsweredMachineFixture({ id: 'workflow-pending-plugin-machine',
                 activeAt: Date.now(), daemonState: { status: 'running', pid: 17, contributionRegistryProjectionRevision: 0 },
                 access: { custodian: { accountId, displayName: 'Owner' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' },
             })]);
@@ -1970,7 +1970,7 @@ describe('UI Workflow Action front door', () => {
             await loadSyncSingletonForTests();
             connection = await h.restoreAccount(request);
             runtimeFetch.mockImplementation(request);
-            const machine = createMachineFixture({ id: 'machine-a', active: false, activeAt: 1 });
+            const machine = createAnsweredMachineFixture({ id: 'machine-a', active: false, activeAt: 1 });
             storage.setState({ endpointStatus: 'online', profileScope: { serverId: h.account.serverId, accountId }, sessions: {
                 [sessionId]: createSessionFixture({ id: sessionId, active: true,
                     metadata: { path: '/repo', host: 'host', homeDir: '/home', machineId: machine.id } }),
@@ -2488,7 +2488,7 @@ describe('UI Workflow Action front door', () => {
             // Native tests have no browser tab storage; select the serving Home
             // through its real device-scoped owner instead of a discarded tab id.
             await upsertAndActivateServer({ serverUrl: h.home.serverUrl, scope: 'device' });
-            const machine = createMachineFixture({ id: 'workflow-plugin-machine', activeAt: Date.now(),
+            const machine = createAnsweredMachineFixture({ id: 'workflow-plugin-machine', activeAt: Date.now(),
                 daemonState: { status: 'running', pid: 17, contributionRegistryProjectionRevision: 0 },
                 access: { custodian: { accountId, displayName: 'Owner' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' },
             });
@@ -2923,7 +2923,7 @@ describe('UI Workflow Action front door', () => {
         const previousState = storage.getState();
         try {
             await upsertAndActivateServer({ serverUrl: h.home.serverUrl, scope: 'device' });
-            const machines = ['relay-a', 'machine-a'].map(id => createMachineFixture({ id, active: true, activeAt: Date.now(),
+            const machines = ['relay-a', 'machine-a'].map(id => createAnsweredMachineFixture({ id, active: true, activeAt: Date.now(),
                 createdAt: id === 'relay-a' ? 2 : 1,
                 access: createPlainMachineRowFixture({ id, accountId }).access }));
             await publishMachineInventoryForTest(h.account, machines);
@@ -2964,9 +2964,9 @@ describe('UI Workflow Action front door', () => {
         try {
             await upsertAndActivateServer({ serverUrl: h.home.serverUrl, scope: 'device' });
             const machines = [
-                createMachineFixture({ id: 'stale', active: false, activeAt: 1, createdAt: 2,
+                createAnsweredMachineFixture({ id: 'stale', active: false, activeAt: 1, createdAt: 2,
                     access: createPlainMachineRowFixture({ id: 'stale', accountId }).access }),
-                createMachineFixture({ id: 'online', active: true, activeAt: Date.now(), createdAt: 1,
+                createAnsweredMachineFixture({ id: 'online', active: true, activeAt: Date.now(), createdAt: 1,
                     access: createPlainMachineRowFixture({ id: 'online', accountId }).access }),
             ];
             await publishMachineInventoryForTest(h.account, machines);
@@ -3261,6 +3261,8 @@ describe('UI Workflow Action front door', () => {
 
     const isExactRunWave = (operation: unknown) => {
         const value = operation as Readonly<Record<string, unknown>>;
+        // The Run's own row is read through the list, narrowed to this Run.
+        if (value.operation === 'list') return (value.request as Readonly<{ runId?: string }> | undefined)?.runId === runId;
         return value.runId === runId && (value.operation === 'get'
             || (value.operation === 'invocations.list' && value.progressEnvelopes === true && value.cursor === undefined));
     };

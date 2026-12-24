@@ -5,14 +5,13 @@ import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import {
     createDeferred,
-    createMachineFixture,
     createRootLayoutFeaturesResponse,
     createSessionFixture,
     flushHookEffects,
     renderHook,
     standardCleanup,
 } from '@/dev/testkit';
-import { createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createAnsweredMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createPlainSessionByIdResponseFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
@@ -149,7 +148,8 @@ function setMachines(machineIds: readonly string[], serverId: string = SERVER_A)
     const home = homes.find(home => home.serverId === serverId)!;
     const machines = machineIds.map(id => {
         const row = createPlainMachineRowFixture({ id, accountId: home.accountId });
-        return createMachineFixture({
+        // Only a computer this device has heard from can answer a search.
+        return createAnsweredMachineFixture({
             id,
             kind: 'persistent',
             active: true,
@@ -284,7 +284,7 @@ beforeEach(async () => {
             await network.addHome(home.serverUrl, 'account-b');
         }
         await network.addHome(home.serverUrl, home.accountId);
-        inventory.set(home.serverId, home.serverId === SERVER_A ? [createMachineFixture({ id: 'machine-a', activeAt: Date.now() })] : []);
+        inventory.set(home.serverId, home.serverId === SERVER_A ? [createAnsweredMachineFixture({ id: 'machine-a', activeAt: Date.now() })] : []);
     }
     publishSearchFeatures(false);
     network.setRpcResponder(request => {
@@ -627,11 +627,15 @@ describe('useSessionListMemorySearchAugmentation', () => {
         await flushHookEffects({ advanceTimersMs: 300, cycles: 3 });
         const accountARequest = issuedSearchCalls()[0];
         expect(accountARequest).toBeDefined();
+        const accountASocket = network.socketBoundaries.find(({ socket }) => vi.mocked(socket.emitWithAck).mock.calls
+            .some(([, payload]) => (payload as { requestId?: string } | undefined)?.requestId === accountARequest!.requestId))?.socket;
+        expect(accountASocket?.connected).toBe(true);
         await act(async () => {
             await network.setAccount('https://server-a', 'account-b');
         });
         const switched = hook.getCurrent();
-        expect(cancelledRequestIds()).toContain(accountARequest!.requestId);
+        // Replacing the Account closes the connection that carried its search, which ends the request with it.
+        expect(accountASocket?.connected).toBe(false);
         expect([...switched.memoryMatchedSessionKeys]).toEqual([]);
         expect(switched.lastSuccessfulQuery).toBeUndefined();
         accountASearch.resolve(result([createMemorySearchHit('same-session', 'Account A transcript')]));
