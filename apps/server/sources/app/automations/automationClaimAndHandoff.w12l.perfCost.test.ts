@@ -123,11 +123,11 @@ describe('W12-L Automations claim & reply-handoff cost contracts', () => {
                                 : '')
                         : '';
                 if (sql.trim() === 'SHOW statement_timeout') return [{ statement_timeout: '0' }];
-                if (sql.includes('UPDATE "Account"')) return [{ seq: 2, cursor: 2 }];
+                if (sql.includes('UPDATE "Account"')) return [{ accountId, seq: 2, cursor: 2 }];
                 return [];
             },
             $queryRawUnsafe: async (query: string) => {
-                if (query.includes('UPDATE "Account"') || query.includes('AccountChange')) return [{ seq: 2, cursor: 2 }];
+                if (query.includes('UPDATE "Account"') || query.includes('AccountChange')) return [{ accountId, seq: 2, cursor: 2 }];
                 return [{ id: accountId }];
             },
             $executeRawUnsafe: async () => 0,
@@ -167,11 +167,13 @@ describe('W12-L Automations claim & reply-handoff cost contracts', () => {
             },
             automationRun: {
                 findMany: async (args: { skip?: number; take?: number; where?: { id?: { in?: string[] } }; select?: Record<string, unknown> }) => {
-                    if (args?.select && Object.keys(args.select).length === 1 && args.select.id === true) {
+                    if (args?.select && 'causeKind' in args.select && !('executionInputEnvelope' in args.select)) {
+                        const ids = args.where?.id?.in;
+                        if (ids) return allCandidates.filter((candidate) => ids.includes(candidate.id));
                         observedTakes.push(args.take);
                         const start = args.skip ?? 0;
                         const end = args.take === undefined ? allCandidates.length : start + args.take;
-                        return allCandidates.slice(start, end).map((candidate) => ({ id: candidate.id }));
+                        return allCandidates.slice(start, end);
                     }
                     if (args?.select && 'executionInputEnvelope' in args.select) {
                         const allowedIds = args.where?.id?.in ? new Set(args.where.id.in) : null;
@@ -291,6 +293,10 @@ describe('W12-L Automations claim & reply-handoff cost contracts', () => {
         boundary.tx = {
             $queryRaw: async () => [],
             $queryRawUnsafe: async (query: string) => {
+                if (query.includes('UPDATE "Account"')) {
+                    accountUpdateCalls += 1;
+                    return [{ id: accountId, seq: 100 }];
+                }
                 if (query.includes('FROM "Account"')) return [{ id: accountId, seq: 100 }];
                 return [];
             },

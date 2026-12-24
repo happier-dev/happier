@@ -185,11 +185,11 @@ it('W5-BE-03/R2-BE-5: parses executionInputEnvelope 1x, reads Machine 1x, runs e
                 counts.eligibilityCteQueries += 1;
                 return [];
             }
-            if (sql.includes('UPDATE "Account"')) return [{ seq: 2, cursor: 2 }];
+            if (sql.includes('UPDATE "Account"')) return [{ accountId, seq: 2, cursor: 2 }];
             return [];
         },
         $queryRawUnsafe: async (query: string) => {
-            if (query.includes('UPDATE "Account"') || query.includes('AccountChange')) return [{ seq: 2, cursor: 2 }];
+            if (query.includes('UPDATE "Account"') || query.includes('AccountChange')) return [{ accountId, seq: 2, cursor: 2 }];
             return [{ id: accountId }];
         },
         account: {
@@ -240,8 +240,8 @@ it('W5-BE-03/R2-BE-5: parses executionInputEnvelope 1x, reads Machine 1x, runs e
             findMany: async (args: { select?: Record<string, unknown> }) => {
                 automationRunFindManyCalls += 1;
                 // Publication audience lookup vs discovery vs full candidate read
-                if (args?.select && Object.keys(args.select).length === 1 && args.select.id === true) {
-                    return [{ id: runId }];
+                if (args?.select && 'causeKind' in args.select && !('executionInputEnvelope' in args.select)) {
+                    return [candidateRow];
                 }
                 if (args?.select && 'executionInputEnvelope' in args.select) {
                     return [candidateRow];

@@ -28,6 +28,10 @@ beforeEach(() => {
   persistence.eligibleIds.length = 0;
   persistence.tx = {
     ...inTxPostgresControlStatementMock,
+    $queryRaw: async (query: TemplateStringsArray | { sql: string }) => {
+      if ('sql' in query && query.sql.includes('claim_exclusions')) return [];
+      return inTxPostgresControlStatementMock.$queryRaw(query as TemplateStringsArray);
+    },
     $queryRawUnsafe: async () => [{ id: 'account' }],
     $executeRawUnsafe: async () => 1,
     account: { findUnique: async () => ({ seq: 1, encryptionMode: 'plain', publicKey: 'ab'.repeat(32),
@@ -35,7 +39,7 @@ beforeEach(() => {
     machine: { findFirst: async () => ({ id: 'machine', accountId: 'account', installationId: 'installation' }) },
     automationRun: { findMany: async (query: { where: Record<string, unknown> }) => {
       persistence.queries.push(query);
-      if ('dueAt' in query.where) {
+      if (JSON.stringify(query.where, (_key, value) => typeof value === 'bigint' ? String(value) : value).includes('"dueAt"')) {
         persistence.eligibleIds = persistence.runs.filter(row => matchesDbMockWhere(row, query.where)).map(row => row.id);
       }
       // This boundary observes database candidate selection without leasing a Run.

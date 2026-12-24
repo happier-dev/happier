@@ -188,12 +188,12 @@ function createPgMockTx(params: Readonly<{
                             : '')
                     : '';
             if (sql.trim() === 'SHOW statement_timeout') return [{ statement_timeout: '0' }];
-            if (sql.includes('UPDATE "Account"')) return [{ seq: 2, cursor: 2 }];
+            if (sql.includes('UPDATE "Account"')) return [{ accountId: params.accountId, seq: 2, cursor: 2 }];
             return [];
         },
         $queryRawUnsafe: async (query: string) => {
             counts.rawUnsafeQueries += 1;
-            if (query.includes('UPDATE "Account"') || query.includes('AccountChange')) return [{ seq: 2, cursor: 2 }];
+            if (query.includes('UPDATE "Account"') || query.includes('AccountChange')) return [{ accountId: params.accountId, seq: 2, cursor: 2 }];
             if (query.includes('FROM "Machine"')) return [{ accountId: params.accountId }];
             return [{ id: params.accountId }];
         },
@@ -244,6 +244,8 @@ function createPgMockTx(params: Readonly<{
             },
         },
         automation: {
+            // The rule whose freed place may wake a computer; it takes no lock.
+            findUnique: async () => ({ scopeSessionId: null, armedWorkflowGrant: null }),
             findMany: async () => {
                 counts.automationReads += 1;
                 return [];
