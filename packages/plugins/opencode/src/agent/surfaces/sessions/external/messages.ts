@@ -15,11 +15,11 @@ import { classifyOpenCodeMessageForProjection } from '../../../runtime/server/tr
 
 export type OpenCodeExternalSessionMessageProjection =
   | Readonly<{
-      disposition: 'mapped';
+      disposition: 'mapped' | 'unsupported';
       items: readonly AgentExternalSessionTranscriptItem[];
     }>
   | Readonly<{
-      disposition: 'known_non_transcript' | 'unsupported';
+      disposition: 'known_non_transcript';
       items: readonly [];
     }>;
 
@@ -32,6 +32,32 @@ function asRecord(value: unknown): Readonly<Record<string, unknown>> | null {
 function readPartType(part: unknown): string {
   const value = asRecord(part)?.type;
   return typeof value === 'string' ? value.trim().toLowerCase() : '';
+}
+
+/**
+ * Parts that carry nothing the transcript shows beyond its text: reasoning is
+ * deliberately hidden, text and `step` are in the text projection, and the rest
+ * is OpenCode's own record of a turn, written into every answer.
+ */
+const NON_TRANSCRIPT_PART_TYPES: ReadonlySet<string> = new Set([
+  'reasoning', 'text', 'step',
+  'step-start', 'step-finish', 'snapshot', 'patch', 'agent', 'retry', 'compaction',
+]);
+
+function isNonTranscriptPart(part: unknown): boolean {
+  const record = asRecord(part);
+  return NON_TRANSCRIPT_PART_TYPES.has(readPartType(part))
+    || record?.synthetic === true || record?.ignored === true || record?.internal === true;
+}
+
+/** What a reader says about records it could not show in full. */
+export function unsupportedOpenCodeRecordDiagnostics(positions: readonly number[]) {
+  return positions.length === 0 ? [] : [{
+    code: 'unsupported_record_skipped',
+    severity: 'required' as const,
+    count: positions.length,
+    positions: positions.slice(0, 200),
+  }];
 }
 
 function buildSemanticItemId(params: Readonly<{
@@ -149,12 +175,14 @@ export function projectOpenCodeExternalSessionMessage(
     });
   }
 
+  // A part this reader can't show leaves a gap; the rest of the message stays.
+  let unsupported = false;
   const parts = Array.isArray(record?.parts) ? record.parts : [];
   for (const part of parts) {
-    const partType = readPartType(part);
-    if (partType === 'tool') {
+    if (readPartType(part) === 'tool') {
       if (messageProjection.kind !== 'assistant_transcript' || !messageProjection.messageId) {
-        return { disposition: 'unsupported', items: [] };
+        unsupported = true;
+        continue;
       }
       const toolItems = projectOpenCodeToolPart({
         part,
@@ -162,19 +190,13 @@ export function projectOpenCodeExternalSessionMessage(
         messageId: messageProjection.messageId,
         createdAtMs: messageProjection.createdAtMs,
       });
-      if (!toolItems) return { disposition: 'unsupported', items: [] };
-      items.push(...toolItems);
+      if (toolItems) items.push(...toolItems);
+      else unsupported = true;
       continue;
     }
-    // Reasoning is deliberately hidden. Text/step parts are represented by
-    // the existing canonical text projection above; internal flags are already
-    // excluded there and are safe to advance past.
-    if (partType === 'reasoning' || partType === 'text' || partType === 'step') continue;
-    if (asRecord(part) && (asRecord(part)?.synthetic === true || asRecord(part)?.ignored === true || asRecord(part)?.internal === true)) {
-      continue;
-    }
-    return { disposition: 'unsupported', items: [] };
+    if (!isNonTranscriptPart(part)) unsupported = true;
   }
+  if (unsupported) return { disposition: 'unsupported', items };
 
   return items.length > 0
     ? { disposition: 'mapped', items }
@@ -188,11 +210,11 @@ export type OpenCodeExternalSessionContentSearchItem = Readonly<{
 
 export type OpenCodeExternalSessionContentSearchProjection =
   | Readonly<{
-      disposition: 'mapped';
+      disposition: 'mapped' | 'unsupported';
       items: readonly OpenCodeExternalSessionContentSearchItem[];
     }>
   | Readonly<{
-      disposition: 'known_non_transcript' | 'unsupported';
+      disposition: 'known_non_transcript';
       items: readonly [];
     }>;
 
@@ -233,15 +255,20 @@ export function projectOpenCodeExternalSessionMessageForContentSearch(
     items.push({ id: textItem.id, text });
   }
 
+  // A part this reader can't show leaves a gap; the rest of the message stays.
+  let unsupported = false;
   const parts = Array.isArray(record?.parts) ? record.parts : [];
   for (const part of parts) {
-    const partType = readPartType(part);
-    if (partType === 'tool') {
+    if (readPartType(part) === 'tool') {
       if (messageProjection.kind !== 'assistant_transcript' || !messageProjection.messageId) {
-        return { disposition: 'unsupported', items: [] };
+        unsupported = true;
+        continue;
       }
       const toolPart = readOpenCodeToolPart(part);
-      if (!toolPart) return { disposition: 'unsupported', items: [] };
+      if (!toolPart) {
+        unsupported = true;
+        continue;
+      }
       items.push({
         id: buildSemanticItemId({
           providerSessionId,
@@ -264,13 +291,9 @@ export function projectOpenCodeExternalSessionMessageForContentSearch(
       }
       continue;
     }
-    if (partType === 'reasoning' || partType === 'text' || partType === 'step') continue;
-    const partRecord = asRecord(part);
-    if (partRecord && (partRecord.synthetic === true || partRecord.ignored === true || partRecord.internal === true)) {
-      continue;
-    }
-    return { disposition: 'unsupported', items: [] };
+    if (!isNonTranscriptPart(part)) unsupported = true;
   }
+  if (unsupported) return { disposition: 'unsupported', items };
 
   return items.length > 0
     ? { disposition: 'mapped', items }

@@ -175,6 +175,7 @@ function mapTranscriptPage(page: Readonly<{
   tailCursor?: string | null;
   hasMore?: boolean;
   truncated?: boolean;
+  diagnostics?: AgentExternalSessionsTranscriptPage['diagnostics'];
 }>): AgentExternalSessionsResult<AgentExternalSessionsTranscriptPage> {
   const items = page.items.map(mapTranscriptItem);
   if (items.some((item) => item === null)) {
@@ -186,6 +187,7 @@ function mapTranscriptPage(page: Readonly<{
     ...(page.tailCursor !== undefined ? { tailCursor: page.tailCursor } : {}),
     ...(page.hasMore !== undefined ? { hasMore: page.hasMore } : {}),
     ...(page.truncated !== undefined ? { truncated: page.truncated } : {}),
+    ...(page.diagnostics !== undefined ? { diagnostics: page.diagnostics } : {}),
   });
 }
 

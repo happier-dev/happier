@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { homedir } from 'node:os';
 
 import type {
     AgentExternalSessionSource,
@@ -7,6 +8,7 @@ import type {
 } from '@happier-dev/plugin-sdk/sessions/external';
 import type {
     ManagedServiceHandle,
+    ManagedServiceSpec,
 } from '@happier-dev/plugin-sdk/managed-services';
 
 import { isSpawnManagedServiceSpec } from '@/plugins/runtime/invocation/services/managedServiceSpecNormalization';
@@ -94,6 +96,21 @@ export function resolveContributionOwnedManagedServiceEndpointReadHost(
     return hosts;
 }
 
+type SpawnManagedServiceSpec = Extract<ManagedServiceSpec, { mode: { kind: 'spawn' } }>;
+
+/**
+ * A launch environment is complete, so the child would otherwise look its home
+ * folder up in the user database. Sessions run with the daemon's home folder;
+ * a server that reads their history needs the same one.
+ */
+function withDaemonHome(spec: SpawnManagedServiceSpec): SpawnManagedServiceSpec {
+    const homeKey = process.platform === 'win32' ? 'USERPROFILE' : 'HOME';
+    return {
+        ...spec,
+        mode: { ...spec.mode, launch: { ...spec.mode.launch, env: { [homeKey]: homedir(), ...spec.mode.launch.env } } },
+    };
+}
+
 /**
  * Returns `null` when the contribution declares no managed endpoint service, so
  * the caller keeps whatever host it already had rather than gaining an inert
@@ -159,13 +176,14 @@ export function createContributionOwnedManagedServiceEndpointReadHost(params: Re
         // An auxiliary server for a private retained store lives only as long
         // as the bounded read. Ordinary browse retains occurrence-wide reuse.
         const services = await ensureServices();
-        const spec = await declare({ source, signal, exec: services.exec });
-        if (!spec) {
+        const declared = await declare({ source, signal, exec: services.exec });
+        if (!declared) {
             throw new Error(
                 'Agent External Sessions contribution declares no managed endpoint service for this source',
             );
         }
-        if (admit === 'attachedOnly' && spec.mode.kind !== 'attach') return null;
+        if (admit === 'attachedOnly' && declared.mode.kind !== 'attach') return null;
+        const spec = isSpawnManagedServiceSpec(declared) ? withDaemonHome(declared) : declared;
         if (nativeHome && isSpawnManagedServiceSpec(spec)) {
             if (!retainCleanup) throw new Error('Retained native endpoint lacks operation custody');
             const retainedServices = await createServices(randomUUID(), signal);

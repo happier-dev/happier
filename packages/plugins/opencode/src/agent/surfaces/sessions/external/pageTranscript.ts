@@ -1,4 +1,5 @@
 import type {
+  AgentExternalSessionsTranscriptPage,
   AgentExternalSessionTranscriptItem,
   AgentExternalSessionsManagedEndpointRead,
 } from '@happier-dev/plugin-sdk/sessions/external';
@@ -14,6 +15,7 @@ import {
 } from './client.js';
 import {
   projectOpenCodeExternalSessionMessage,
+  unsupportedOpenCodeRecordDiagnostics,
 } from './messages.js';
 import {
   encodeOpenCodeExternalAfterCursor,
@@ -119,6 +121,7 @@ export async function pageOpenCodeTranscript(params: Readonly<{
   tailCursor: string | null;
   hasMore: boolean;
   truncated?: boolean;
+  diagnostics?: AgentExternalSessionsTranscriptPage['diagnostics'];
 }>> {
   const client = await createOpenCodeExternalSessionClient({
     source: params.source,
@@ -170,7 +173,7 @@ export async function pageOpenCodeTranscript(params: Readonly<{
     }
     let newestMessageId = params.cursor ? null : readOpenCodeMessageId(rawMessages.at(-1));
 
-    let encounteredUnsupportedRecord = false;
+    let unsupportedPositions: number[] = [];
     const readPage = (
       messages: readonly unknown[],
       rawItemLimit: number,
@@ -182,9 +185,9 @@ export async function pageOpenCodeTranscript(params: Readonly<{
       maxItems,
       rawItemLimit,
       ...(startSubIndex > 0 ? { startSubIndex } : {}),
-      mapMessage: (message) => {
+      mapMessage: (message, index) => {
         const projection = projectOpenCodeExternalSessionMessage(message, params.providerSessionId);
-        if (projection.disposition === 'unsupported') encounteredUnsupportedRecord = true;
+        if (projection.disposition === 'unsupported') unsupportedPositions.push(index);
         return projection.items;
       },
       measureItemBytes: measureOpenCodeTranscriptItemBytes,
@@ -205,7 +208,7 @@ export async function pageOpenCodeTranscript(params: Readonly<{
         ...(params.signal ? { signal: params.signal } : {}),
       });
       rawMessages = pageResult.items;
-      encounteredUnsupportedRecord = false;
+      unsupportedPositions = [];
       page = readPage(rawMessages, alignedLimit);
       if (alignedLimit > 1 && page.nextIndex > 0 && rawMessages.length > 1) {
         pageResult = await client.sessionMessagesList({
@@ -215,7 +218,7 @@ export async function pageOpenCodeTranscript(params: Readonly<{
           ...(params.signal ? { signal: params.signal } : {}),
         });
         rawMessages = pageResult.items;
-        encounteredUnsupportedRecord = false;
+        unsupportedPositions = [];
         page = readPage(rawMessages, 1);
       }
       if (!params.cursor) {
@@ -266,7 +269,10 @@ export async function pageOpenCodeTranscript(params: Readonly<{
       nextCursor,
       tailCursor,
       hasMore,
-      ...(page.truncated || encounteredUnsupportedRecord ? { truncated: true } : {}),
+      ...(page.truncated ? { truncated: true } : {}),
+      ...(unsupportedPositions.length > 0
+        ? { diagnostics: unsupportedOpenCodeRecordDiagnostics(unsupportedPositions) }
+        : {}),
     };
   } finally {
     await client.dispose().catch(() => {});

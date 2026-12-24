@@ -3,6 +3,8 @@ import { describe, expect, it } from 'vitest';
 import { createOpenCodeTranscriptProjectionMapper } from '../../../runtime/server/transcript/indexedTranscript.js';
 import {
   mapOpenCodeMessageToExternalSessionItems,
+  projectOpenCodeExternalSessionMessage,
+  projectOpenCodeExternalSessionMessageForContentSearch,
 } from './messages.js';
 
 function mapOpenCodeMessageToExternalSessionItem(message: unknown, providerSessionId: string) {
@@ -196,6 +198,23 @@ describe('OpenCode external-session transcript messages', () => {
       },
       parts: [{ type: 'text', text: 'system output' }],
     }, 'sess-1')).toBeNull();
+  });
+
+  it.each([
+    { name: 'the step markers around an answer', extra: [{ type: 'step-start' }, { type: 'step-finish', reason: 'stop', cost: 0 }], disposition: 'mapped' },
+    { name: 'an attached file', extra: [{ type: 'file', mime: 'image/png', url: 'file:///tmp/picture.png' }], disposition: 'unsupported' },
+    { name: 'a part of a later OpenCode', extra: [{ type: 'part-of-a-later-version' }], disposition: 'unsupported' },
+  ])('keeps the text of a message with $name', ({ extra, disposition }) => {
+    const message = {
+      info: { id: 'msg-text', role: 'assistant', time: { created: 20 } },
+      parts: [...extra, { type: 'text', text: 'the answer' }],
+    };
+    expect(projectOpenCodeExternalSessionMessage(message, 'sess-1')).toMatchObject({
+      disposition, items: [{ raw: { content: { data: { message: 'the answer' } } } }],
+    });
+    expect(projectOpenCodeExternalSessionMessageForContentSearch(message, 'sess-1')).toMatchObject({
+      disposition, items: [{ text: 'the answer' }],
+    });
   });
 
   it('keeps a nonterminal tool as a call until its source result exists', () => {

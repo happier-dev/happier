@@ -15,6 +15,7 @@ import {
 } from './client.js';
 import {
   projectOpenCodeExternalSessionMessage,
+  unsupportedOpenCodeRecordDiagnostics,
 } from './messages.js';
 
 export type OpenCodeAfterCursorV3 = Readonly<{
@@ -270,14 +271,7 @@ export async function readAfterOpenCodeTranscript(params: Readonly<{
           ...(knownNonTranscriptPositions.length > 0
             ? [createExternalSessionNonTranscriptDiagnostic(knownNonTranscriptPositions)]
             : []),
-          ...(unsupportedPositions.length > 0
-            ? [{
-                code: 'unsupported_record_skipped',
-                severity: 'required' as const,
-                count: unsupportedPositions.length,
-                positions: unsupportedPositions.slice(0, 200),
-              }]
-            : []),
+          ...unsupportedOpenCodeRecordDiagnostics(unsupportedPositions),
         ],
       };
     }
@@ -293,14 +287,7 @@ export async function readAfterOpenCodeTranscript(params: Readonly<{
               ...(knownNonTranscriptPositions.length > 0
                 ? [createExternalSessionNonTranscriptDiagnostic(knownNonTranscriptPositions)]
                 : []),
-              ...(unsupportedPositions.length > 0
-                ? [{
-                    code: 'unsupported_record_skipped',
-                    severity: 'required' as const,
-                    count: unsupportedPositions.length,
-                    positions: unsupportedPositions.slice(0, 200),
-                  }]
-                : []),
+              ...unsupportedOpenCodeRecordDiagnostics(unsupportedPositions),
             ],
           }
         : {}),

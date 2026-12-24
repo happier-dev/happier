@@ -272,9 +272,9 @@ describe('managed External Sessions dialect', () => {
   });
 
   it.each([
-    { leadingRecordType: 'model-switched', truncated: false },
-    { leadingRecordType: 'unknown-record', truncated: true },
-  ])('pages a completed V2 transcript with a $leadingRecordType record', async ({ leadingRecordType, truncated }) => {
+    { leadingRecordType: 'model-switched', skipped: undefined },
+    { leadingRecordType: 'unknown-record', skipped: [{ code: 'unsupported_record_skipped', severity: 'required', count: 1, positions: [0] }] },
+  ])('pages a completed V2 transcript with a $leadingRecordType record', async ({ leadingRecordType, skipped }) => {
     const { exec } = createExec(V2_EXECUTABLE);
     const { read, requests } = createManagedEndpointRead((pathAndQuery) => {
       if (!pathAndQuery.startsWith(`/api/session/${V2_SESSION.id}/message?`)) {
@@ -311,7 +311,10 @@ describe('managed External Sessions dialect', () => {
     });
 
     expect(page.ok).toBe(true);
-    expect(page.ok && page.value.truncated === true).toBe(truncated);
+    if (!page.ok) throw new Error('Expected a transcript page');
+    // One unknown record is a gap in the page, not a page that can't be trusted.
+    expect(page.value.truncated ?? false).toBe(false);
+    expect(page.value.diagnostics).toEqual(skipped);
     expect(page.ok && page.value.items.map((item) => item.messageRole)).toEqual(['user', 'agent']);
     expect(requests).toEqual([
       '/api/info',

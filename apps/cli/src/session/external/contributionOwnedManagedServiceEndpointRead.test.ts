@@ -1,3 +1,5 @@
+import { homedir } from 'node:os';
+
 import { createUnavailableManagedServices } from '@/plugins/runtime/invocation/services/managedServicesAdapter';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -186,6 +188,30 @@ describe('contribution-owned managed endpoint read host', () => {
         expect(disposed).toEqual([nativeHome.root]);
     });
 
+    it('starts the server in the home folder of the daemon, where its Sessions keep their history', async () => {
+        const homeKey = process.platform === 'win32' ? 'USERPROFILE' : 'HOME';
+        vi.stubEnv(homeKey, '/fixture/another-home');
+        try {
+            // Process boundary: without a home folder in its environment, a child looks one up in the user database.
+            const supervise = async (spec: ManagedServiceSpec): Promise<ManagedServiceHandle> => {
+                const found = spec.mode.kind === 'spawn' && spec.mode.launch.env?.[homeKey] === homedir();
+                return {
+                    ...createHandle(),
+                    request: async () => ({ ok: found, status: found ? 200 : 404, statusText: '', headers: {}, body: null }),
+                };
+            };
+            const host = createContributionOwnedManagedServiceEndpointReadHost({
+                contribution: createContribution(SPAWN_SPEC), identity: IDENTITY, cwd: '/tmp',
+                isOccurrenceActive: () => true, retirementSignal: new AbortController().signal,
+                createAgentInvocationServices: async () => createServices(supervise),
+            });
+            const read = await host!.demand(READ_INPUT);
+            expect((await read({ pathAndQuery: '/session/started-here' })).status).toBe(200);
+        } finally {
+            vi.unstubAllEnvs();
+        }
+    });
+
     it('does not retain a failed acquisition for the rest of the generation', async () => {
         const supervise = vi.fn(async () => createHandle());
         const createAgentInvocationServices = vi.fn(async () => createServices(supervise)) as unknown as
@@ -244,6 +270,6 @@ describe('contribution-owned managed endpoint read host', () => {
         expect(spawnSupervise).not.toHaveBeenCalled();
         // Explicit demand still owns the declared spawn.
         await spawnHost!.demand(READ_INPUT);
-        expect(spawnSupervise).toHaveBeenCalledWith(SPAWN_SPEC, expect.anything());
+        expect(spawnSupervise).toHaveBeenCalledWith(expect.objectContaining({ id: SPAWN_SPEC.id }), expect.anything());
     });
 });
