@@ -1482,21 +1482,16 @@ approval or sandbox settings cannot be represented by a named profile.
 
 ## High-level layout
 
-In 0.3 development, Linux daemons clean up unused memory from the existing
-heartbeat: one V8 low-memory collection, then a release of glibc-retained free
-pages. It runs once per idle phase and at most once per ten minutes; the next one
-needs work to have run in between. Maintenance requires an idle decision from the
-canonical managed-activity inventory; busy, unknown and shutting-down daemons skip
-it. It also waits until pending plugin claims at the Home have settled
-(`hasPendingClaims` of the plugin runtime owner). A claim has no deadline, so it
-stays out of the idle decision, which reboot, maintenance and sleep also use. The collection pauses the event loop and shares its owner with the Session
-host (`apps/cli/src/utils/process/idleHeapCollection.ts`). If Node Inspector is
-unavailable, the daemon logs that once and only trims. The existing Iroh Node addon runs
+In 0.3 development, Linux daemons release glibc-retained free pages from the
+existing heartbeat after startup and at most once per ten minutes. Maintenance
+requires an idle decision from the canonical managed-activity inventory; busy,
+unknown and shutting-down daemons skip it. The existing Iroh Node addon runs
 `malloc_trim(0)` as a NAPI async task, leaving the JS event loop free and avoiding
 Iroh runtime startup in standard-only daemons.
 Failures are logged and do not stop heartbeat publication. Musl builds return a
 no-op result; macOS and Windows do not schedule this maintenance. This changes
-allocator residency without changing live Session state.
+allocator residency, without forcing V8 garbage collection or changing live
+Session state.
 
 The Linux daemon process also starts with glibc allocator settings (two arenas,
 64 KiB trim and mmap thresholds; `daemon/runtime/daemonAllocatorEnvironment.ts`).
