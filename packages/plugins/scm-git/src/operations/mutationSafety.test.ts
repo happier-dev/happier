@@ -774,7 +774,8 @@ describe('Git mutation safety', { timeout: 40_000 }, () => {
                 writeFileSync(join(hooks, 'prepare-commit-msg'), '#!/bin/sh\ntest "$2" = message || exit 1\necho prepare >> hooks-seen\n', { mode: 0o755 });
                 writeFileSync(join(hooks, 'commit-msg'), '#!/bin/sh\necho rewritten > "$1"\necho message >> hooks-seen\n', { mode: 0o755 });
                 writeFileSync(join(hooks, 'post-commit'), '#!/bin/sh\necho post >> hooks-seen\n', { mode: 0o755 });
-                writeFileSync(join(hooks, 'reference-transaction'), '#!/bin/sh\necho "ref-$1" >> hooks-seen\ncat >/dev/null\n', { mode: 0o755 });
+                // Newer Git also reports its own deletion of an absent AUTO_MERGE; only the branch update is compared.
+                writeFileSync(join(hooks, 'reference-transaction'), '#!/bin/sh\nif grep " refs/heads/" >/dev/null; then echo "ref-$1" >> hooks-seen; fi\n', { mode: 0o755 });
                 writeFileSync(join(cwd, 'a.txt'), 'selected\n');
             }
             git(native.cwd, ['commit', '-qm', 'original', '--', 'a.txt']);

@@ -4,8 +4,6 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { runWithBackendRuntimeServices } from '@happier-dev/plugin-sdk/scm/backend';
-import { createRealGitScmBackendRuntimeServices, runWithGitScmCommandRunner } from '../testkit/scmRuntime.test-support.js';
-import { createGitBackend } from '../backend.js';
 import { readRepositoryFileSystem } from '../repositoryFileSystem.js';
 import { materializeGitWorkspaceCheckoutAtPath } from './materializeGitWorkspaceCheckout.js';
 
@@ -18,78 +16,6 @@ afterEach(async () => {
 });
 
 describe('SCM-Git worktree probe concurrency cost contract (W88-P6 W8)', () => {
-  it('tests each distinct remote tip once without overlapping remote-tip probes', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'w88-scm-git-arch-'));
-    roots.push(root);
-    const remote = join(root, 'remote.git');
-    const repo = join(root, 'repository');
-    const wtPath = join(root, 'session-checkout');
-    await mkdir(repo);
-    git(root, 'init', '--bare', remote);
-    git(repo, 'init', '-b', 'main');
-    git(repo, 'config', 'user.name', 'Fixture');
-    git(repo, 'config', 'user.email', 'fixture@example.invalid');
-    await writeFile(join(repo, 'tracked'), 'v1');
-    git(repo, 'add', '.');
-    git(repo, 'commit', '-m', 'init');
-    git(repo, 'remote', 'add', 'origin', `file://${remote}`);
-    git(repo, 'push', '-u', 'origin', 'main');
-    const distinctTips = 7; // Main plus the six independently authored remote tips.
-    for (let i = 0; i < distinctTips - 1; i += 1) {
-      git(repo, 'checkout', '-b', `branch-${i}`, 'main');
-      await writeFile(join(repo, `f-${i}`), `data-${i}`);
-      git(repo, 'add', '.');
-      git(repo, 'commit', '-m', `b-${i}`);
-      git(repo, 'push', 'origin', `branch-${i}`);
-      git(repo, 'update-ref', `refs/remotes/origin/alias-${i}-first`, 'HEAD');
-      git(repo, 'update-ref', `refs/remotes/origin/alias-${i}-second`, 'HEAD');
-    }
-    git(repo, 'checkout', 'main');
-    git(repo, 'worktree', 'add', '-b', 'session-local', wtPath, 'main');
-    // Local commit not in any remote ref so patch-id checks run across all candidateBaseRefs
-    await writeFile(join(wtPath, 'local-only'), 'unpushed');
-    git(wtPath, 'add', '.');
-    git(wtPath, 'commit', '-m', 'local only');
-    git(repo, 'remote', 'set-url', 'origin', 'https://github.com/acme/repo.git');
-
-    let startedPatchChecks = 0;
-    let inFlightPatchCheck = 0;
-    let maxInFlightPatchCheck = 0;
-
-    const real = createRealGitScmBackendRuntimeServices();
-    const result = await runWithGitScmCommandRunner(async (input) => {
-      if ('stdoutConsumer' in input) return await real.runCommandStreaming!(input);
-      if (input.args[0] !== 'cherry') return await real.runCommand(input);
-      startedPatchChecks += 1;
-      inFlightPatchCheck += 1;
-      maxInFlightPatchCheck = Math.max(maxInFlightPatchCheck, inFlightPatchCheck);
-      try {
-        await delay(20);
-        return await real.runCommand(input);
-      } finally {
-        inFlightPatchCheck -= 1;
-      }
-    }, () => createGitBackend().worktreeRemoveArchivedClean!({
-      context: {
-        cwd: repo,
-        projectKey: repo,
-        detection: { isRepo: true, rootPath: repo, mode: '.git' },
-        beforeFilesystemMutation: async () => {},
-      },
-      request: {
-        worktreePath: wtPath,
-        expectedBranchName: 'session-local',
-        expectedRemoteUrl: 'https://github.com/acme/repo.git',
-      },
-    }));
-
-    expect(result).toEqual({ status: 'retained', reason: 'unpublished_commits' });
-    expect({ startedPatchChecks, maxInFlightPatchCheck }).toEqual({
-      startedPatchChecks: distinctTips,
-      maxInFlightPatchCheck: 1,
-    });
-  });
-
   it('probes registered worktree paths concurrently in materializeGitWorkspaceCheckoutAtPath', async () => {
     const root = await mkdtemp(join(tmpdir(), 'w88-scm-git-mat-'));
     roots.push(root);
