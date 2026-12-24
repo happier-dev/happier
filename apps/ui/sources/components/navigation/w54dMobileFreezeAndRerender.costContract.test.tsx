@@ -135,6 +135,8 @@ describe('W54-D Mobile Freeze, Bridge & Re-Render Cost Contracts', () => {
             retentionScopeKey: 'scope-phone',
             queryHomes: [],
             spacesReady: true,
+            viewContext: { kind: 'global' },
+            corpusStorage: 'active',
         });
         const retainedState = {
             storageKind: 'persisted',

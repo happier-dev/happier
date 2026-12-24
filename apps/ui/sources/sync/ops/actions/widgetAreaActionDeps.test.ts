@@ -95,7 +95,7 @@ it('adds repository-qualified Project widgets through the same catalog for mount
     const { PluginProjectionV2Schema} = await import('@happier-dev/protocol/daemon/contributionRegistryProjection');
     const { ProjectSourceV1Schema } = await import('@happier-dev/protocol/projects/sources/projectSourceV1');
     const { storage } = await import('@/sync/domains/state/storage');
-    const source = ProjectSourceV1Schema.parse({ id: 'source', revision: 1, name: 'Repo', audience: [], createdByAccountId: 'actor',
+    const source = ProjectSourceV1Schema.parse({ id: 'source', revision: 1, name: 'Repo', audience: [], owner: { kind: 'account', accountId: 'actor' }, createdByAccountId: 'actor',
         repository: { provider: { id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
             repository: { nameWithOwner: 'owner/repo' }, protocol: 'https' } });
     let surface = { serverId: 'home', accountId: 'actor', owner: { kind: 'project' as const, projectId: 'logical-project' } };

@@ -9,7 +9,8 @@ import type { ToolCall } from '@happier-dev/session-core/messages';
 
 vi.mock('@expo/vector-icons', async () => (await import('@/dev/testkit/mocks/icons')).createExpoVectorIconsMock());
 vi.mock('expo-image', () => ({ Image: 'Image' }));
-vi.mock('@/utils/platform/responsive', () => ({ useDeviceType: () => 'tablet' }));
+vi.mock('@/utils/platform/responsive', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('@/utils/platform/responsive')>()), useDeviceType: () => 'tablet' }));
 vi.mock('react-native', async () => {
     const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
     return createReactNativeWebMock({ useWindowDimensions: () => ({ width: 1400, height: 900 }) });

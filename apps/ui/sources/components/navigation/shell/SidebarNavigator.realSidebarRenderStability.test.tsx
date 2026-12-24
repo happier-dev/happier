@@ -160,7 +160,8 @@ function RoutePresentationProbe() {
     return React.createElement('RoutePresentationProbe', { testID: 'route-presentation', presented, projectsColumnActive, identity });
 }
 
-vi.mock('@/auth/context/AuthContext', () => ({
+vi.mock('@/auth/context/AuthContext', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('@/auth/context/AuthContext')>()),
     useAuth: () => ({ isAuthenticated: true }),
 }));
 

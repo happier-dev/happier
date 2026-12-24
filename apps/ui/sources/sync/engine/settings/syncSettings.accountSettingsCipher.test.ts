@@ -89,7 +89,7 @@ function persistedValues() {
 }
 
 async function activateIdentityScope() {
-    await setServerProfileIdentityForUrl('http://localhost:52753', 'srv_identity');
+    await setServerProfileIdentityForUrl('https://cipher-settings.test', 'srv_identity');
     const scope = { serverId: 'srv_identity', accountId: 'account-a' };
     storage.setState({ settingsScope: scope });
     return scope;
@@ -100,7 +100,7 @@ describe('syncSettings account settings ciphertext', () => {
         clearPersistenceStorage();
         storage.setState({ ...initialState, settings: settingsParse({}), settingsVersion: initialSettingsVersion }, true);
         installHomeGovernanceBoundaries(homes);
-        await homes.addHome({ name: 'Cipher Settings', serverUrl: 'http://localhost:52753', accountId: 'account-a', credentials });
+        await homes.addHome({ name: 'Cipher Settings', serverUrl: 'https://cipher-settings.test', accountId: 'account-a', credentials });
         invalidateAccountEncryptionModeCache();
         accountCurrentness = createDataKeyAccountEncryptionCurrentnessFixture({ machineKey: TEST_MACHINE_KEY, publicKey: TEST_PUBLIC_KEY });
         mocks.serverFetch.mockReset();
@@ -110,7 +110,7 @@ describe('syncSettings account settings ciphertext', () => {
         mocks.pushProjectionFetch.mockImplementation(async () => new Response(JSON.stringify({ tokens: [] })));
         setRuntimeFetch(async (input, init) => {
             const url = new URL(input instanceof Request ? input.url : String(input));
-            if (url.origin !== 'http://localhost:52753') throw new Error(`Unexpected test Home origin: ${url.origin}`);
+            if (url.origin !== 'https://cipher-settings.test') throw new Error(`Unexpected test Home origin: ${url.origin}`);
             const path = url.pathname + url.search;
             if (path === '/v1/account/encryption/currentness') return await mocks.currentnessFetch(path, init);
             if (path === '/v1/push-tokens?projectionVersion=2') return await mocks.pushProjectionFetch(path, init);
@@ -1146,7 +1146,7 @@ describe('syncSettings account settings ciphertext', () => {
         await activateIdentityScope();
         // The identity alias changed; bind this Home's real credential to the identified scope.
         const { TokenStorage } = await import('@/auth/storage/tokenStorage');
-        expect(await TokenStorage.setCredentialsForServerUrl('http://localhost:52753', { serverId: 'srv_identity' }, credentials)).toBe(true);
+        expect(await TokenStorage.setCredentialsForServerUrl('https://cipher-settings.test', { serverId: 'srv_identity' }, credentials)).toBe(true);
         const encryptionStub = await createEncryption();
         const fetchedCiphertext = sealAccountScopedBlobCiphertext({
             writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
@@ -1527,7 +1527,7 @@ describe('syncSettings account settings ciphertext', () => {
         await activateIdentityScope();
         // The Organization store admits only the credential this Home still holds.
         const { TokenStorage } = await import('@/auth/storage/tokenStorage');
-        expect(await TokenStorage.setCredentialsForServerUrl('http://localhost:52753', { serverId: 'srv_identity' }, credentials)).toBe(true);
+        expect(await TokenStorage.setCredentialsForServerUrl('https://cipher-settings.test', { serverId: 'srv_identity' }, credentials)).toBe(true);
         const encryptionStub = await createEncryption();
         const fetchedCiphertext = sealAccountScopedBlobCiphertext({
             writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),

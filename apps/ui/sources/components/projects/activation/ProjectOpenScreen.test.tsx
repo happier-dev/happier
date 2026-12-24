@@ -293,7 +293,7 @@ describe('Project Open screen behavior', () => {
             canCheck: false, result: null, retiredAttempt: { input: folder, result: opened } });
     });
     it.each([opened, { kind: 'refused', code: 'source_unavailable' }] as const)('delegates captured Source admission to Open without a UI preflight (%j)', async settlement => {
-        const source = { id: 'source', revision: 1, name: 'Original', audience: [], createdByAccountId: 'account',
+        const source = { id: 'source', revision: 1, name: 'Original', audience: [], owner: { kind: 'account', accountId: 'account' }, createdByAccountId: 'account',
             repository: { provider: { id: 'forge', kind: 'github', displayName: 'Forge', baseUrl: 'https://forge.example' },
                 repository: { nameWithOwner: 'group/repo', cloneUrl: 'https://forge.example/group/repo.git' }, protocol: 'https' },
             defaultRef: 'main', subdir: 'packages/app' } satisfies ProjectSourceV1;

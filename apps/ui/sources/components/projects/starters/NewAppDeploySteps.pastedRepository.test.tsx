@@ -87,7 +87,7 @@ it('creates the pasted-repository Project Source and Environment once at final r
               defaultRef: 'main',
               repository: pastedSelector,
               audience: [],
-              createdByAccountId: 'alice',
+              owner: { kind: 'account', accountId: 'alice' }, createdByAccountId: 'alice',
             },
           },
         };

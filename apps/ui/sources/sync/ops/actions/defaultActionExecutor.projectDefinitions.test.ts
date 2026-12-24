@@ -114,7 +114,7 @@ describe('Project definition Actions through the UI executor', () => {
         const artifactId = '11111111-1111-4111-8111-111111111111';
         const contentRevision = { headerVersion: 1, bodyVersion: 1 };
         harness.answer(workspace.serverId, `/v1/projects/sources/${sourceId}`, { body: {
-            ok: true, canManage: false, source: { id: sourceId, name: 'Shared setup', revision: 1, createdByAccountId: 'author',
+            ok: true, canManage: false, source: { id: sourceId, name: 'Shared setup', revision: 1, owner: { kind: 'account', accountId: 'author' }, createdByAccountId: 'author',
                 audience: [], attachments: [{ purpose: 'setup', ref: { kind: 'doc', artifactId }, contentRevision }] },
         } });
         const path = `/v1/artifacts/${artifactId}`;

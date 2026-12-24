@@ -94,7 +94,7 @@ describe('PromptsSettingsHome catalog counts', () => {
 
         await act(async () => {
             const record = ProfileRecordV1Schema.parse({ v: 1, id: 'profile-counts', enabled: true, secretBindings: {},
-                definition: { kind: 'inline', profile: { v: 2, id: 'profile-counts', name: 'Counts profile',
+                definition: { kind: 'inline', profile: { v: 3, id: 'profile-counts', name: 'Counts profile',
                     extraEnvironmentVariables: [], defaultPermissionModeByTargetKey: {},
                     defaultPersistenceModeByTargetKey: {}, compatibilityByTargetKey: {}, createdAt: 1, updatedAt: 1 } },
                 promptStack: [{ id: 'profile-entry', ref: { kind: 'doc', artifactId: 'doc' }, enabled: true, placement: 'system_append' }],

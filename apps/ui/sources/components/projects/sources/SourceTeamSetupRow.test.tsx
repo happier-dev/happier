@@ -88,7 +88,7 @@ function source(audienceTeamId: string | null): ProjectSourceV1 {
     id: 'source-1',
     name: 'web',
     revision: 1,
-    createdByAccountId: 'member-a',
+    owner: { kind: 'account', accountId: 'member-a' }, createdByAccountId: 'member-a',
     audience: audienceTeamId
       ? [{ principal: { kind: 'team', teamId: audienceTeamId }, level: 'view' }]
       : [],

@@ -6,6 +6,7 @@ import {
 
 import { TeamCredentialResourceCatalogEntryV1Schema } from '@happier-dev/protocol/teams';
 
+import { teamCredentialDisplayNameFixture } from '@/dev/testkit/fixtures/teamFixtures';
 import { t } from '@/text';
 import { presentConnectedAccountIdentity } from './maskAccountEmail';
 
@@ -309,7 +310,7 @@ describe('buildConnectedAccountPurposeTargetChoices', () => {
       TeamCredentialResourceCatalogEntryV1Schema.parse({
         id: 'resource-pool',
         teamId: 'team-acme',
-        displayName: 'Acme shared pool',
+        displayName: teamCredentialDisplayNameFixture('Acme shared pool'),
         resourceRevision: 3,
         readiness: { kind: 'available' },
         recoveryAction: null,
@@ -329,7 +330,7 @@ describe('buildConnectedAccountPurposeTargetChoices', () => {
     const otherServiceEntry = TeamCredentialResourceCatalogEntryV1Schema.parse({
       id: 'resource-other',
       teamId: 'team-acme',
-      displayName: 'Other service',
+      displayName: teamCredentialDisplayNameFixture('Other service'),
       resourceRevision: 1,
       readiness: { kind: 'available' },
       recoveryAction: null,

@@ -83,7 +83,8 @@ vi.mock('@/components/settings/machines/PluginMachineExecutionOriginSelector', (
         selected: false,
     }),
 }));
-vi.mock('@/sync/domains/plugins/availability/projection', () => ({
+vi.mock('@/sync/domains/plugins/availability/projection', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('@/sync/domains/plugins/availability/projection')>()),
     useActivePluginAccountAvailabilityReader: () => accountAvailability.reader,
     useActivePluginAccountAvailabilityReleaseClassifier: () => () => ({
         releaseContent: 'unknown',
@@ -113,7 +114,8 @@ vi.mock('@/components/settings/connectedServices/npm/NpmRegistryProfilesSection'
 vi.mock('./NativeAppPluginPanelsSettingsEntry', () => ({ NativeAppPluginPanelsSettingsEntry: 'NativeAppPluginPanelsSettingsEntry' }));
 
 vi.mock('./detail/PluginDetailContributionsSection', () => ({ PluginDetailContributionsSection: 'PluginDetailContributionsSection' }));
-vi.mock('./detail/PluginDetailDiagnosticsSection', () => ({ PluginDetailDiagnosticsSection: 'PluginDetailDiagnosticsSection' }));
+vi.mock('./detail/PluginDetailDiagnosticsSection', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('./detail/PluginDetailDiagnosticsSection')>()), PluginDetailDiagnosticsSection: 'PluginDetailDiagnosticsSection' }));
 vi.mock('./detail/PluginDetailGenericSettingsSection', () => ({
     PluginDetailGenericSettingsSection: (props: GenericSettingsSectionProps) => {
         genericSettingsProps(props);

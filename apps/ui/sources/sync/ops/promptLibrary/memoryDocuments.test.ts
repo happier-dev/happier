@@ -12,7 +12,7 @@ import { memoryDocumentActions, readMemoryActionOutcome, readMemoryCreationRecei
 describe('memory Action receipts', () => {
   it.each([null, 'database_transaction_conflict_exhausted', 'database_transaction_timeout', 'unrecognized_failure'])('retains the first Source-bound memory and recovers without another create after Source failure: %s', async sourceError => {
     const unavailable = sourceError !== null;
-    let source: ProjectSourceV1 = { id: 'qa-memory-source', revision: 3, name: 'QA Memory Source', createdByAccountId: 'artifact-account', audience: [],
+    let source: ProjectSourceV1 = { id: 'qa-memory-source', revision: 3, name: 'QA Memory Source', owner: { kind: 'account', accountId: 'artifact-account' }, createdByAccountId: 'artifact-account', audience: [],
       repository: { provider: { id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
         repository: { nameWithOwner: 'qa/memory', visibility: 'private' }, protocol: 'https' }, attachments: [] };
     let homeId = '';

@@ -28,7 +28,7 @@ it.each(['compose', 'image'] as const)(
     const serverId = await home.addHome({ name: 'Entries', serverUrl: `https://entries-${kind}.test`, accountId: 'alice',
       serverIdentityId: `srv_${(kind === 'compose' ? 'd' : 'e').repeat(32)}`, currentAccount: true });
     home.answer(serverId, 'GET /v1/projects/sources', { body: { ok: true,
-      sources: [{ id: 'source-app', revision: 3, name: 'App', audience: [], createdByAccountId: 'alice' }],
+      sources: [{ id: 'source-app', revision: 3, name: 'App', audience: [], owner: { kind: 'account', accountId: 'alice' }, createdByAccountId: 'alice' }],
       coverage: { complete: true, nextCursor: null } } });
     const account = await captureLazyActionAccountContext(serverId);
     routerMock.spies.push.mockClear();

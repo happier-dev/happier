@@ -3,7 +3,7 @@ import { buildProjectCheckoutOpenRoute, buildProjectOpenRoute, buildProjectSourc
 
 describe('Project Open entrance', () => {
     it('does not build a repository Open route for a Source without a repository', () => {
-        expect(buildProjectSourceOpenRoute('home', { id: 'source', revision: 1, name: 'Production', audience: [], createdByAccountId: 'account' })).toBeNull();
+        expect(buildProjectSourceOpenRoute('home', { id: 'source', revision: 1, name: 'Production', audience: [], owner: { kind: 'account', accountId: 'account' }, createdByAccountId: 'account' })).toBeNull();
     });
     it('captures the exact checkout Home and branch without selecting an execution Machine', () => {
         const checkout = { serverId: 'other-home', workspaceId: 'checkout', machineId: 'machine', rootPath: '/checkout' };
@@ -33,7 +33,7 @@ describe('Project Open entrance', () => {
             provider: { ...input.source.selector.provider, id: 'happier.scm.forge.github/github' } } };
         expect(readProjectOpenRouteDraft(buildProjectOpenRoute(input).params)).toEqual({ ...input, source: admittedSource });
         const route = buildProjectSourceOpenRoute('home', { id: 'source', revision: 2, name: 'Source',
-            repository: input.source.selector, defaultRef: 'main', subdir: 'app', audience: [], createdByAccountId: 'account' });
+            repository: input.source.selector, defaultRef: 'main', subdir: 'app', audience: [], owner: { kind: 'account', accountId: 'account' }, createdByAccountId: 'account' });
         if (!route) throw new Error('Repository Source must offer Open');
         const seeded = readProjectOpenRouteDraft(route.params);
         expect(seeded).toMatchObject({ serverId: 'home', machineId: '', source: admittedSource });

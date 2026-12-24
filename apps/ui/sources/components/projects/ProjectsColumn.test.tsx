@@ -349,7 +349,7 @@ describe('ProjectsColumn', () => {
         // While the census is still loading, every Source would look unopened; the saved group waits with the tree.
         workspaceRefsV1Mock = [];
         homes.answer(serverId, `/v1/projects/sources?serverId=${encodeURIComponent(serverId)}&query=`, { body: {
-            ok: true, sources: [{ id: 'saved', revision: 1, name: 'Saved repository', createdByAccountId: 'account-1', audience: [],
+            ok: true, sources: [{ id: 'saved', revision: 1, name: 'Saved repository', owner: { kind: 'account', accountId: 'account-1' }, createdByAccountId: 'account-1', audience: [],
                 repository: { provider: { id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
                     repository: { nameWithOwner: 'owner/repo' }, protocol: 'https' } }], coverage: { complete: true, nextCursor: null },
         } });
@@ -372,7 +372,7 @@ describe('ProjectsColumn', () => {
     it('shows saved Sources as content without repeating a no-projects message', async () => {
         workspaceRefsV1Mock = [];
         homes.answer(serverId, `/v1/projects/sources?serverId=${encodeURIComponent(serverId)}&query=`, { body: {
-            ok: true, sources: [{ id: 'saved', revision: 1, name: 'Saved repository', createdByAccountId: 'account-1', audience: [],
+            ok: true, sources: [{ id: 'saved', revision: 1, name: 'Saved repository', owner: { kind: 'account', accountId: 'account-1' }, createdByAccountId: 'account-1', audience: [],
                 repository: { provider: { id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
                     repository: { nameWithOwner: 'owner/repo' }, protocol: 'https' } }], coverage: { complete: true, nextCursor: null },
         } });
@@ -531,7 +531,7 @@ describe('Projects index', () => {
     it('invites opening a saved Source without rendering a duplicate Add affordance below it', async () => {
         workspaceRefsV1Mock = [];
         homes.answer(serverId, `/v1/projects/sources?serverId=${encodeURIComponent(serverId)}&query=`, { body: {
-            ok: true, sources: [{ id: 'saved', revision: 1, name: 'Saved repository', createdByAccountId: 'account-1', audience: [],
+            ok: true, sources: [{ id: 'saved', revision: 1, name: 'Saved repository', owner: { kind: 'account', accountId: 'account-1' }, createdByAccountId: 'account-1', audience: [],
                 repository: { provider: { id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
                     repository: { nameWithOwner: 'owner/repo' }, protocol: 'https' } }], coverage: { complete: true, nextCursor: null },
         } });
@@ -562,7 +562,7 @@ describe('Projects index', () => {
 
     it('leads with the same Add as the column once Projects exist, even with a saved Source', async () => {
         homes.answer(serverId, `/v1/projects/sources?serverId=${encodeURIComponent(serverId)}&query=`, { body: {
-            ok: true, sources: [{ id: 'saved', revision: 1, name: 'Saved repository', createdByAccountId: 'account-1', audience: [],
+            ok: true, sources: [{ id: 'saved', revision: 1, name: 'Saved repository', owner: { kind: 'account', accountId: 'account-1' }, createdByAccountId: 'account-1', audience: [],
                 repository: { provider: { id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
                     repository: { nameWithOwner: 'owner/repo' }, protocol: 'https' } }], coverage: { complete: true, nextCursor: null },
         } });

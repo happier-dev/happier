@@ -39,7 +39,7 @@ const source = {
   revision: 3,
   name: 'happier',
   audience: [],
-  createdByAccountId: 'me',
+  owner: { kind: 'account', accountId: 'me' }, createdByAccountId: 'me',
   repository: {
     provider: {
       id: 'happier.scm.forge.github/github',

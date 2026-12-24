@@ -49,7 +49,8 @@ vi.mock('@/hooks/server/useFeatureDecision', () => ({
     },
 }));
 
-vi.mock('@/components/settings/externalSessions/ExternalSessionsSettingsView', () => ({
+vi.mock('@/components/settings/externalSessions/ExternalSessionsSettingsView', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('@/components/settings/externalSessions/ExternalSessionsSettingsView')>()),
     default: (props: Record<string, unknown>) => {
         settingsViewRenderSpy();
         return React.createElement('ExternalSessionsSettingsView', props);
@@ -78,6 +79,7 @@ vi.mock('@/sync/domains/machines/administration/useTargetSelection', () => ({
             },
         ],
         selectTarget: selectTargetSpy,
+        resolveExecutionTarget: () => null,
     }),
 }));
 

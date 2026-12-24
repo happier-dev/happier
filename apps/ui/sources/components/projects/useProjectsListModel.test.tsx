@@ -684,7 +684,7 @@ describe('Projects model Action admission', () => {
     it('creates a Source through admission and records provenance on the accepted ref without changing its anchor', async () => {
         homes.answer(serverId, '/v1/projects/sources', { body: {
             ok: true, canManage: true, source: { id: 'source-a', revision: 1,
-                name: 'Repository', repository, audience: [], createdByAccountId: 'account-a' },
+                name: 'Repository', repository, audience: [], owner: { kind: 'account', accountId: 'account-a' }, createdByAccountId: 'account-a' },
         } });
         const hook = await renderHook(() => useProjectsListModel());
         const ref = hook.getCurrent().groups.projectGroups[0]!.items[0]!;

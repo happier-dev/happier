@@ -20,7 +20,8 @@ vi.mock('react-native', async () => {
   });
 });
 // Safe-area measurements come from the device SDK; the overlay policy stays real.
-vi.mock('react-native-safe-area-context', () => ({
+vi.mock('react-native-safe-area-context', async () => ({
+    ...(await (await import('@/dev/testkit/mocks/safeAreaContext')).createSafeAreaContextMock()),
   useSafeAreaInsets: () => ({ top: 24, right: 0, bottom: 34, left: 0 }),
   initialWindowMetrics: null,
 }));

@@ -181,7 +181,8 @@ vi.mock("@/sync/domains/state/paneGeometryUiState", async (importOriginal) => {
 vi.mock("@/components/appShell/workspace/WorkspaceShell", () => ({
     WorkspaceShell: () => React.createElement("MockWorkspaceShell"),
 }));
-vi.mock("@/components/navigation/shell/appRail/AppRail", () => ({
+vi.mock("@/components/navigation/shell/appRail/AppRail", async (importOriginal) => ({
+    ...(await importOriginal<typeof import('@/components/navigation/shell/appRail/AppRail')>()),
     AppRail: () => React.createElement("MockAppRail"),
 }));
 vi.mock("@/components/navigation/shell/appRail/AppShellColumn", () => ({
@@ -210,7 +211,8 @@ vi.mock("@/components/voice/presence/VoiceTopBarPresence", () => ({
 vi.mock("@/components/projects/projectsColumnModelContext", () => ({
     ProjectsColumnModelProvider: ({ children }: { children?: React.ReactNode }) => children ?? null,
 }));
-vi.mock("@/components/navigation/shell/appRail/AppShellPeek", () => ({
+vi.mock("@/components/navigation/shell/appRail/AppShellPeek", async (importOriginal) => ({
+    ...(await importOriginal<typeof import('@/components/navigation/shell/appRail/AppShellPeek')>()),
     AppShellPeekProvider: ({ children }: { children?: React.ReactNode }) => children ?? null,
     AppShellPeekCovered: ({ children }: { children?: React.ReactNode }) => children ?? null,
     AppShellPeekLayer: () => null,

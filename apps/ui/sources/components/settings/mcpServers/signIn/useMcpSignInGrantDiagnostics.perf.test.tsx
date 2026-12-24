@@ -11,7 +11,7 @@ const mocks = vi.hoisted(() => {
     let state: Record<string, unknown> = {
         profileScope: { serverId: 'srv-1', accountId: 'acc-1' },
         profile: { connectedAccountsV4: [] as unknown[] },
-        settings: { ...machineAdministrationTargetPreferencesFixture({})},
+        settings: {},
         machines: {},
         machineListByServerId: {},
         machineListStatusByServerId: {},
@@ -46,7 +46,7 @@ const mocks = vi.hoisted(() => {
             state = {
                 profileScope: { serverId: 'srv-1', accountId: 'acc-1' },
                 profile: { connectedAccountsV4: [] },
-                settings: { ...machineAdministrationTargetPreferencesFixture({})},
+                settings: {},
                 machines: {},
                 machineListByServerId: {},
                 machineListStatusByServerId: {},
@@ -84,7 +84,6 @@ vi.mock('@/sync/domains/capabilities/reach/useReachProjection', () => ({
 
 import { useMcpSignInGrantDiagnostics } from './useMcpSignInGrantDiagnostics';
 import { useMcpSignInViewOf } from './useMcpSignInViewOf';
-import { machineAdministrationTargetPreferencesFixture } from '@/dev/testkit/fixtures/machineAdministrationFixture';
 
 function createTestLifetime(serverId: string, accountId: string) {
     let retired = false;

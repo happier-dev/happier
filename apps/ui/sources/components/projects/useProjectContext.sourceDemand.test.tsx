@@ -14,7 +14,7 @@ afterEach(standardCleanup);
 
 it('reads a managed Project Context Source once without loading the Source catalog', async () => {
     const paths: string[] = [];
-    const source = { id: 'source-a', revision: 3, name: 'Guest source', audience: [], createdByAccountId: 'alice' };
+    const source = { id: 'source-a', revision: 3, name: 'Guest source', audience: [], owner: { kind: 'account', accountId: 'alice' }, createdByAccountId: 'alice' };
     const url = 'https://project-context-source-demand.test';
     const fixture = await createPlainPromptLibraryCatalogHomeFixture(url,
         { key: 'registry-sources', value: { v: 2, disabledSourceIds: [], sources: [] } }, 'updated', {

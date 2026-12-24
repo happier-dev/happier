@@ -76,7 +76,7 @@ const web = ProjectSourceListItemV1Schema.parse({
   revision: 2,
   name: 'Storefront',
   audience: teamAudience,
-  createdByAccountId: 'admin',
+  owner: { kind: 'account', accountId: 'admin' }, createdByAccountId: 'admin',
   repository: {
     provider: {
       id: 'happier.scm.forge.github/github',
@@ -99,7 +99,7 @@ const infra = ProjectSourceListItemV1Schema.parse({
   revision: 1,
   name: 'Infra',
   audience: teamAudience,
-  createdByAccountId: 'admin',
+  owner: { kind: 'account', accountId: 'admin' }, createdByAccountId: 'admin',
 });
 
 beforeEach(() => {

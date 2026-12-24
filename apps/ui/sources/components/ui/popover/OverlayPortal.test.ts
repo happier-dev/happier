@@ -12,6 +12,7 @@ installPopoverCommonModuleMocks({
         const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
         return createReactNativeWebMock({
             StyleSheet: {
+                create: (styles: unknown) => styles,
                 absoluteFill: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0 },
             },
             View: (props: any) => React.createElement('View', props, props.children),

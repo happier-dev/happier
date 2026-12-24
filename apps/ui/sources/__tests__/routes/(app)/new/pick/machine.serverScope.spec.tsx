@@ -89,7 +89,9 @@ function features(serverId: string, temporary = false) {
 }
 
 function answerPools(serverId: string, rows = [] as Array<typeof pool>) {
-    account.home.answer(serverId, poolListPath, { body: MachinePoolListOutputV1Schema.parse({ pools: rows }) });
+    account.home.answer(serverId, poolListPath, { body: MachinePoolListOutputV1Schema.parse({ pools: rows.map(row => ({
+        ...row, pool: { ...row.pool, name: { content: { t: 'plain', v: row.pool.name }, recipientEnvelope: null } },
+    })) }) });
 }
 
 async function view(target: string | null, group?: Readonly<{ id: string; serverIds: string[] }>) {

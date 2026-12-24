@@ -18,7 +18,7 @@ afterEach(standardCleanup);
 
 it('joins last observed private checkout facts once for Sources without per-row inspection, and withdraws another Account', async () => {
     const paths: string[] = [];
-    const source = { id: 'source-a', revision: 3, name: 'App', audience: [], createdByAccountId: 'alice' };
+    const source = { id: 'source-a', revision: 3, name: 'App', audience: [], owner: { kind: 'account', accountId: 'alice' }, createdByAccountId: 'alice' };
     const fixture = await createPlainPromptLibraryCatalogHomeFixture('https://source-repository-facts.test',
         { key: 'registry-sources', value: { v: 2, disabledSourceIds: [], sources: [] } }, 'updated', {
             handleRequest: async path => {
@@ -60,7 +60,7 @@ it('joins last observed private checkout facts once for Sources without per-row 
 
 it('reuses the settled Source list on warm navigation, then fetches a dormant Source change on demand', async () => {
     let reads = 0;
-    let rows = [{ id: 'source-a', revision: 1, name: 'Harbor Notes', audience: [], createdByAccountId: 'alice' }];
+    let rows = [{ id: 'source-a', revision: 1, name: 'Harbor Notes', audience: [], owner: { kind: 'account', accountId: 'alice' }, createdByAccountId: 'alice' }];
     const fixture = await createPlainPromptLibraryCatalogHomeFixture('https://source-warm-navigation.test',
         { key: 'registry-sources', value: { v: 2, disabledSourceIds: [], sources: [] } }, 'updated', {
             async handleRequest(path) {
