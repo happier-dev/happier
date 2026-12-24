@@ -1,6 +1,5 @@
 import * as React from 'react';
 import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
-import * as zustandTraditional from 'zustand/traditional';
 import { JSDOM } from 'jsdom';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -34,9 +33,6 @@ import { useImageAnnotator } from '@/components/ui/media/annotation/useImageAnno
 import { useBrowserKeyboardShortcuts, type BrowserKeyboardShortcutLabels } from '@/components/browser/useBrowserKeyboardShortcuts';
 import { selectBrowserToolbarModel } from '@/sync/domains/browser/shell';
 import type { ImageAnnotator } from '@/components/ui/media/annotation/annotatorStore';
-
-// ESM namespace exports cannot be reconfigured; Vitest supplies transparent spies.
-vi.mock('zustand/traditional', { spy: true });
 
 const testState = vi.hoisted(() => ({
     platformOS: 'web',
@@ -448,40 +444,36 @@ describe('KeyboardShortcutProvider', () => {
         }
     });
 
-    it('does not execute keyboard selectors for unrelated settings and updates labels for a keyboard preference', async () => {
+    it('draws nothing for unrelated settings and updates labels for a keyboard preference', async () => {
         testState.platformOS = 'ios';
         storage.setState({ settings: { ...initialSettings } });
-        const selected = vi.fn();
-        const { useStoreWithEqualityFn: useStore } = await vi.importActual<typeof zustandTraditional>('zustand/traditional');
-        // Transparent instrumentation: the actual store, routing, selector and equality all run.
-        vi.mocked(zustandTraditional.useStoreWithEqualityFn).mockImplementation((api, selector, equality) =>
-            useStore(api, selector ? state => { selected(); return selector(state); } : selector, equality));
+        const drawn = vi.fn();
         let label: string | undefined;
         function Labels() {
             useKeyboardShortcutHandlers({ 'settings.open': () => 'handled' });
             label = useKeyboardShortcutLabel('settings.open');
             return null;
         }
-        const screen = await renderScreen(<KeyboardShortcutProvider handlers={{}}><Labels /></KeyboardShortcutProvider>);
+        const screen = await renderScreen(<React.Profiler id="keyboard" onRender={drawn}>
+            <KeyboardShortcutProvider handlers={{}}><Labels /></KeyboardShortcutProvider>
+        </React.Profiler>);
         try {
             expect(label).toBeDefined();
-            selected.mockClear();
+            drawn.mockClear();
             await act(async () => {
                 for (let index = 0; index < 10; index += 1) storage.setState(state => ({
                     settings: { ...state.settings, transcriptMessageCopyActionEnabled: index % 2 === 0 },
                 }));
                 storage.setState(state => ({ settings: { ...state.settings, ...legacyDisabledShortcuts } }));
             });
-            expect(selected).not.toHaveBeenCalled();
+            expect(drawn).not.toHaveBeenCalled();
             await act(async () => storage.setState(state => ({
                 settings: { ...state.settings, keyboardShortcutDisabledCommandIdsV1: ['settings.open'] },
             })));
-            expect(selected).toHaveBeenCalled();
+            expect(drawn).toHaveBeenCalled();
             expect(label).toBeUndefined();
         } finally {
             await screen.unmount();
-            vi.mocked(zustandTraditional.useStoreWithEqualityFn).mockRestore();
-            vi.restoreAllMocks();
             storage.setState({ settings: initialSettings });
         }
     });

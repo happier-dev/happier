@@ -96,13 +96,20 @@ describe('Project cockpit workspace sync navigation', () => {
             throw new Error(`Unexpected RPC ${input.method}`);
         });
         const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
+        const { useAppPaneScope } = await import('@/components/appShell/panes/hooks/useAppPaneScope');
+        const { createProjectInfoDetailsTab } = await import('@/components/projects/detail/projectDetailsTabBuilders');
         const { ProjectCockpitShell } = await import('./ProjectCockpitShell');
+        let pane!: ReturnType<typeof useAppPaneScope>;
+        const ProjectPane = () => { pane = useAppPaneScope('project:wr_1'); return null; };
         const render = (surface: 'services' | 'tabs') => <AppPaneProvider>
+            <ProjectPane />
             <ProjectCockpitShell workspaceRef={refs[0]} scopeId="project:wr_1" activeRootPath="/repo"
                 surface={surface} isFocused onSelectRootPath={vi.fn()} />
         </AppPaneProvider>;
         const screen = await renderScreen(render('tabs'));
-        await screen.pressByTestIdAsync('workspace-sync-relationship-link-1-conflicts');
+        // The Project's menu opens its facts and where it is available as a tab of their own.
+        await act(async () => { pane.openDetailsTab(createProjectInfoDetailsTab(), { intent: 'pinned' }); });
+        await screen.pressByTestIdAsync('workspace-sync-relationship-link-1-status-review');
         await vi.waitFor(() => expect(screen.findByTestId('workspace-sync-conflict-path-list')).not.toBeNull());
         await act(async () => { await screen.update(render('tabs')); });
         expect(screen.findByTestId('workspace-sync-conflict-path-list')).not.toBeNull();

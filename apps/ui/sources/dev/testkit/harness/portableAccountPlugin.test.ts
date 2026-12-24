@@ -109,7 +109,7 @@ it('admits and keeps both portable Account executables in one published action s
         for (const plugin of [first, second, first]) {
             const action = installed.projection.actionsById[`${plugin.manifest.id}/read`];
             expect(action, `Expected the complete portable set to contain ${plugin.manifest.id}`).toBeDefined();
-            expect(action).not.toHaveProperty('secretInputPaths');
+            expect(action?.secretInputPaths).toEqual(['token']);
             expect(action?.accountActionDeclaration?.secretInputPaths).toEqual(['token']);
             expect(admitted?.actionsById[`${plugin.manifest.id}/read`]?.available).toBe(true);
             const registered = resolvePluginUiClientActionRegistration({ action: action!, platform: resolvePluginUiClientExecutablePlatform() });

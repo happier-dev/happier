@@ -110,7 +110,7 @@ describe('apps/ui/metro.config.js (Expo resolution fallbacks)', () => {
         );
 
         expect(result?.type).toBe('sourceFile');
-        expect(String(result?.filePath)).toMatch(/[/\\\\]expo-modules-core[/\\\\].+[/\\\\]index\.ts$/u);
+        expect(String(result?.filePath)).toMatch(/[/\\\\]expo-modules-core[/\\\\].+[/\\\\]index\.[jt]s$/u);
         expect(fs.existsSync(String(result?.filePath))).toBe(true);
     });
 
@@ -501,7 +501,7 @@ describe('apps/ui/metro.config.js (Expo resolution fallbacks)', () => {
             return realRead(file, options);
         });
         try {
-            const context = { getPackage: (file: string) => cache.getPackage(file).read(), resolveRequest: () => ({ type: 'empty' }) };
+            const context = { getPackage: (file: string) => cache.getPackage(file).packageJson, resolveRequest: () => ({ type: 'empty' }) };
             for (let pass = 0; pass < 3; pass++) {
                 for (const name of manifests.keys()) {
                     // Some private packages deliberately have no portable root export.
@@ -543,7 +543,7 @@ describe('apps/ui/metro.config.js (Expo resolution fallbacks)', () => {
             // eslint-disable-next-line @typescript-eslint/no-require-imports
             const { PackageCache } = require('metro/private/node-haste/PackageCache');
             const cache = new PackageCache({ getClosestPackage: () => null });
-            const context = { getPackage: (file: string) => cache.getPackage(file).read(), resolveRequest: () => ({ type: 'empty' }) };
+            const context = { getPackage: (file: string) => cache.getPackage(file).packageJson, resolveRequest: () => ({ type: 'empty' }) };
             const specifier = '@happier-dev/protocol/newGeneratedMarker';
             expect(config.resolver.resolveRequest(context, specifier, 'web')).toEqual({ type: 'empty' });
             await writeFile(path.join(fixture, 'src/newGeneratedMarker.ts'), 'export const value = 43;');

@@ -36,11 +36,14 @@ let publicPreviewEnabled = true;
 let machineIdsForHome = ['machine-a'];
 function features() {
     const response = createRootLayoutFeaturesResponse();
-    for (const feature of ['localServices', 'localServices.preview', 'localServices.publicPreview'] as const) {
+    for (const feature of ['localServices', 'localServices.inventory', 'localServices.preview', 'localServices.publicPreview'] as const) {
         if (!tryWriteServerEnabledBitInPlace(response, feature, feature === 'localServices.publicPreview' ? publicPreviewEnabled : true)) {
             throw new Error('Expected the registered Local Services feature');
         }
     }
+    // A Home that offers previews names no reason against them; the empty fixture names its policy.
+    response.capabilities.localServices.preview.disabledReasons = [];
+    response.capabilities.localServices.publicPreview.disabledReasons = publicPreviewEnabled ? [] : ['disabled_by_server_policy'];
     return response;
 }
 const calls: { method: string; input: unknown; machineId: string }[] = [];

@@ -104,7 +104,8 @@ describe('shared file reader content actions', () => {
         await vi.waitFor(() => expect(clipboard.setStringAsync).toHaveBeenCalledWith(fileText));
         await selectMenuItem(screen, 'download');
         await vi.waitFor(() => expect(sharedBytes).toEqual([Array.from(new TextEncoder().encode(fileText))]));
-        expect(transfer.httpRequests.some(request => request.url.endsWith('/complete'))).toBe(true);
+        // A small file may come over the Home's connection instead of a tunnel; either way the computer hears it arrived.
+        expect(transfer.preparedPaths.some(path => path.endsWith('/complete'))).toBe(true);
     });
 
     it('keeps whole-file copy and download reachable through the narrow accessible menu', async () => {
