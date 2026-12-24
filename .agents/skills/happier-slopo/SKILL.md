@@ -46,10 +46,10 @@ root through the local executor because the configured embedding service is loca
 
 ```sh
 mkdir -p .slopo
-./apps/stack/bin/hstack-exec --local -- slopo show-config
-./apps/stack/bin/hstack-exec --local -- slopo index
-./apps/stack/bin/hstack-exec --local -- slopo embed
-./apps/stack/bin/hstack-exec --local -- slopo analyze
+./apps/stack/bin/hstack-exec -- slopo show-config
+./apps/stack/bin/hstack-exec -- slopo index
+./apps/stack/bin/hstack-exec -- slopo embed
+./apps/stack/bin/hstack-exec -- slopo analyze
 ```
 
 Database updates and `embed` are incremental when the configuration and local

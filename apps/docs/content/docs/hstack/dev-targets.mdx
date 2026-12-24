@@ -190,12 +190,11 @@ hstack dev-targets host prepare linux-worker-a \
   --create-user=happier --toolchain --tailscale --lockdown=tailscale-only \
   --passwordless-sudo --no-sleep --disk-tmp --inotify --fleet-ssh --auto-updates
 hstack dev-targets qa setup linux-worker-a
-./apps/stack/bin/hstack-exec --allow-target --target=linux-worker-a -- true
+./apps/stack/bin/hstack-exec --target=linux-worker-a -- true
 ```
 
-Use `hstack-exec -- <command>` for automatic placement. In the 0.3
-development checkout, use `--allow-target --target=NAME` when you need
-to verify a specific worker, as in the example above.
+The last command checks that the worker can run something. Use `hstack-exec --worker -- <command>`
+when any worker will do.
 
 In the 0.3 development checkout, `--toolchain` reuses the Ubuntu worker provisioning profile:
 NodeSource Node.js 24, npm, Go (used by CLI test setup), ripgrep,
@@ -226,7 +225,7 @@ hstack dev-targets host prepare linux-worker-b \
   --toolchain --tailscale --lockdown=tailscale-only \
   --passwordless-sudo --no-sleep --disk-tmp --inotify --fleet-ssh --auto-updates
 hstack dev-targets qa setup linux-worker-b
-./apps/stack/bin/hstack-exec --allow-target --target=linux-worker-b -- true
+./apps/stack/bin/hstack-exec --target=linux-worker-b -- true
 ```
 
 The default home is `/home/NAME`. An existing account must already use that home; preparation
@@ -971,397 +970,40 @@ claim.
 
 ## Run heavy commands on a target
 
-Once synchronization is active—either through Stack or the independent synchronization
-service—use the same source replica at `repoDir` for searches, tests, typechecks, and
-builds:
+### In the synchronized copy
+
+Once synchronization is active, through a Stack or the independent synchronization service,
+run a command in the copy at `repoDir`:
 
 ```bash
-node ./apps/stack/scripts/repo_local.mjs dev-targets status linux
-node ./apps/stack/scripts/repo_local.mjs dev-targets exec linux -- rg -n "RunnerAgentExecutionGrant" apps packages
-node ./apps/stack/scripts/repo_local.mjs dev-targets exec linux --cwd=apps/cli -- pnpm run test
-node ./apps/stack/scripts/repo_local.mjs dev-targets exec linux --env=CI=1 -- pnpm run typecheck
+hstack dev-targets status linux
+hstack dev-targets exec linux -- rg -n "RunnerAgentExecutionGrant" apps packages
+hstack dev-targets exec linux --cwd=apps/cli -- pnpm run test
+hstack dev-targets exec linux --env=CI=1 -- pnpm run typecheck
 ```
 
-For ordinary work, internal workspace scripts choose among configured healthy targets automatically:
+- Edits made before the command starts are there when it starts. Later edits can still arrive while it runs.
+- Everything after `--` belongs to the command. Its exit status is returned, and `Ctrl-C` stops it on the target.
+- `--cwd` is relative to the repository root. `--env=KEY=VALUE` can be repeated; other local variables are not sent.
+- Use `--tty` only for a command that needs an interactive terminal.
+- Commands start in parallel, without a queue. Edit, format and commit on your own computer: synchronization
+  can overwrite source changes made in the copy.
+
+`hstack dev-targets sync linux` waits for synchronization without starting a command.
+
+### In a folder of its own (0.3 development)
+
+`hstack-exec` in the 0.3 checkout needs no running synchronization:
 
 ```bash
-pnpm run typecheck
-pnpm --dir apps/cli run test
-pnpm --dir packages/plugins/claude run typecheck
-pnpm --dir apps/server run vitest run sources/example.spec.ts
+./apps/stack/bin/hstack-exec --worker -- pnpm --dir apps/server run test:db-contract
+./apps/stack/bin/hstack-exec --target=linux-worker-a -- pnpm --dir apps/cli run typecheck
 ```
 
-For a focused Vitest file, use that package's routed `vitest` command. Do not
-append the file or `-t` filter to an aggregate `test` or `test:unit` command
-unless its script explicitly supports forwarding: a compound aggregate can
-start its complete test suite before the appended filter reaches its last
-child command.
-
-Do not invoke a `*:local` script directly. Those scripts are implementation targets for
-`hstack-exec`, which owns target selection and local fallback.
-
-Automatic selection synchronizes the chosen checkout before executing the
-command remotely. If no configured remote is usable, `fallback=local` runs the
-command through the same launcher in the editing VM; forcing `--local` is
-reserved for commands that genuinely require that machine. Capacity presets
-do not impose a fixed job-count limit: normal load and health observations
-continue to choose among local and remote executors.
-
-In the 0.3 development checkout, command preparation automatically refreshes
-changed install inputs with an in-place `pnpm install --frozen-lockfile`, then
-repairs mandatory UI postinstall outputs. Worker installs also prepare Prisma
-clients for every role; local preparation follows the consuming component's
-prerequisites. Starting commands wait for
-an install already running on that host. Running jobs do not block refresh; if
-an import fails during installation, rerun once the install finishes. An install
-failure reports the pnpm cause and leaves the readiness marker unchanged. Frozen
-lockfile validation failures preserve the tree; a later linking or lifecycle
-failure may already have changed files. Correct the cause, then rerun. Successful refresh
-reports running Stacks that need a restart, and development Expo restarts through
-its own reload owner after a successful install or output repair, including when
-install identity is unchanged. Failed attempts do not trigger that restart.
-Explicit refresh-disable flags still apply.
-
-In 0.3 development, concurrent commands for the same target can share a successful
-Mutagen flush only when it started after their synchronization requests. A command
-requested during a flush waits for a later cycle, preserving source files written
-just before that request. Every command still checks the session's current health
-before remote dispatch. Failed or canceled flushes cannot satisfy a queued request.
-On platforms without `flock`, each command performs its own flush.
-
-In current development, you can run commands from a sibling checkout through
-the 0.3 executor by putting `--repo=/absolute/path/to/checkout` before its other
-options. The sibling uses command-only mirrors on its configured default workers.
-These endpoints use `no-watch`. New mirrors need one
-initial synchronization, and each dispatch crosses the selected target's normal
-flush barrier. Dependencies and mandatory UI postinstall outputs are prepared
-from that checkout's own lockfile and source.
-
-In current 0.3 development, command-only sibling mirrors participate in the worker's
-existing 24-hour retention policy. Dispatch refreshes their last use; reclamation
-requires every descendant to be old and the existing ownership and live-process
-checks to succeed. Primary mirrors, explicitly placed runtime repositories and
-unmarked directories stay protected. A later command recreates a retired mirror
-and resets only its named synchronization session before reseeding it.
-
-Set a different subset from 0.3 through the existing placement command:
-
-```bash
-node apps/stack/scripts/repo_local.mjs dev-targets placement set commands auto \
-  --repo=/absolute/path/to/0.2 --targets=linux-worker-c,wsl-worker-b --fallback=local
-```
-
-The optional 0.2 `./apps/stack/bin/hstack-exec -- <command> [args...]` wrapper
-delegates when its executable 0.3 sibling is present. A standalone 0.2 checkout
-runs locally, as does `HAPPIER_ROUTED_EXECUTOR=0 ./apps/stack/bin/hstack-exec -- ...`.
-Existing 0.2 package scripts still need to be invoked through this wrapper.
-This routing is POSIX-only development tooling; it does not require 0.3 for
-ordinary 0.2 users.
-
-The repository root and every internal workspace route their ordinary `test`, `test:unit`,
-`typecheck`, and `vitest` entry points when present. Their `*:local` counterparts are the canonical
-local implementations.
-For a broad command without a public package entry point, use the launcher directly:
-
-```bash
-./apps/stack/bin/hstack-exec -- rg -n "RunnerAgentExecutionGrant" apps packages
-```
-
-`./apps/stack/bin/hstack-exec --local --local-reason=<reason> -- <command> [args...]` keeps one invocation local.
-On a Linux host configured to route commands to workers, give a nonblank reason that names the local state or resource the command needs. The launcher prints the reason before running the command.
-In current 0.3 development, heavyweight compilation on the Linux controller refuses this escape
-by default. Use AUTO by omitting `--local`, or explicitly authorize
-`--local --local-reason=<reason> --allow-local-compilation -- <command> [args...]`. The override retains memory admission
-and the local floor, including under CI; already-placed workers do not require it.
-Test runs (Vitest, Jest, Playwright `test`, `node --test`, test package scripts, and shell batches
-whose phases run them) are refused under `--local` on a Linux host that routes commands to targets, and when a configured
-local fallback would run them there: run them routed by omitting `--local`, or pick a worker with
-`--target=<name>`. To debug one or two named test files locally, use
-`--local --allow-local-test=<reason> -- <command> <file> [<file>]`: the files must exist (no globs or
-directories), suites stay refused, and the reason and files are recorded in the execution provenance log. A run that regenerates tracked files (`vitest -u`, or an
-`env UPDATE_<NAME>=1` prefix after `--`) stays local, because a replica's writes never return; the
-launcher logs that reason. Already-placed workers, nested payloads and CI are unaffected. A private
-sibling worktree whose `node_modules` links to another checkout routes like any sibling: the
-controller publishes its Protocol exports with the lender's installed tools. In 0.3
-development, routed commands that read dependencies borrow the worker's matching dependency
-installation through a temporary view whose workspace links resolve to the private source.
-Different dependency inputs use the existing shared installation owner; they do not borrow
-an incompatible tree. Older private command installations are held intact while the command uses
-shared tools, then restored; a dependency reader does not refresh a private installation.
-Publishers and dependency writers keep their own preparation.
-
-The controller's synchronization owner automatically retires marked command replicas when
-their source checkout disappears, or after a day without a run, on a subsequent sibling
-dispatch. This reuses the existing recovery margin for builds and watchers.
-Admission and completion refresh activity;
-observed running commands retain their replica even after changing directory. Retirement
-and new admissions share custody for each source, so a resumed dispatch waits for an
-already-running retirement or makes the replica active before retirement selects it.
-Sources outside the retirement batch keep running while cleanup waits for a configured
-offline worker, even if that worker is outside the automatic command pool. In 0.3 development,
-removing a worker from the controller's target configuration releases its pending controller
-state without an SSH attempt. Cleanup on that worker requires reaching it separately.
-Retirement retains replicas when worker process visibility is unavailable, including hosts
-without Linux process observation. A later dispatch recreates a retired replica.
-
-In 0.3 development, releasing a registered lane worktree also retires its command-only
-sync sessions if it has no routed reservations. The controller checks that the sessions
-belong to the lane's current project and leaves the project running if another project is
-still syncing that checkout.
-
-Creating a replica below the target's configured disk floor returns
-`WORKER_DISK_FLOOR_NOT_MET` with the floor and observed free space. Existing ready replicas
-skip this creation check; ordinary command placement and resource admission still apply.
-The checkout-local `./apps/stack/bin/hstack-exec -- ...` launcher exposes that same owner for
-potentially broad read-only repository work (`rg`, `find`, inventories/counts), tests, typechecks,
-lint/static analysis, and builds that write only ignored artifacts. Keep tracked-source or Git
-mutations, generators/codemods/formatters, databases/migrations, Stack lifecycle, devices,
-simulators, and unforwarded secrets local.
-
-Automatic routing is also best-effort. It probes configured targets concurrently, normalizes load
-by CPU count, adds a low-memory penalty, and randomly distributes commands among near-equal hosts.
-Healthy samples are cached briefly (15 seconds by default); unavailable samples are cached longer
-(2 minutes by default). Refreshes are coalesced with a lightweight filesystem lock, so concurrent
-agents do not each probe the same host. The selector excludes a target when the requested
-top-level executable or a declared prerequisite (Go for CLI Vitest) is missing, or filesystem
-scratch space is insufficient. It adjusts each cached score for commands already dispatched there
-but not yet visible in its next load sample. Pass the executable directly when practical: wrapping
-it in `sh -lc` hides inner tool requirements from this preflight. If the selected host cannot
-establish its command connection, the launcher temporarily excludes it and tries another configured
-target before applying `fallback=local|error`. Once a command starts, its result is authoritative
-and is never replayed elsewhere. `includeLocal` controls whether local load normally competes; it is
-independent from allowing local fallback.
-
-In current 0.3 development, placement also resolves known payloads inside nested
-`hstack-exec -- ...`, `hstack-exec --script=...`, package scripts (including lifecycle hooks),
-and supported sequential `sh -c` chains. Their required tools reach the same selector.
-Shell syntax that changes directories, uses expansion or pipelines remains opaque.
-For an opaque Node wrapper, declare its hidden executable requirements on the existing admission
-wrapper while retaining its workload class:
-
-```bash
-./apps/stack/bin/hstack-exec -- ./apps/stack/bin/hstack-exec \
-  --heavyweight-admission --class=validation --required-tools=docker -- node lane/run.mjs
-```
-
-`--required-tools` accepts executable names separated by commas. The selector checks those tools
-before placement, and admission checks them before the payload starts. Invalid declarations fail
-with `HSTACK_COMMAND_REQUIREMENTS_INVALID`; missing executables fail with
-`HSTACK_COMMAND_REQUIREMENTS_MISSING`. Wrapper source is not inspected to guess requirements.
-
-In current 0.3 development source, dependency and workspace preparation finish before the payload
-reserves its heavyweight admission envelope. This lets a dependency or build lock holder obtain
-admission while another command waits for that lock. Preparation and payload stay in one cancellable
-remote execution; preparation's compiler children retain their own admission.
-
-An admission-state registration failure before payload execution temporarily excludes the worker
-from automatic placement and tries another configured target. A pinned invocation reports that
-failure without switching hosts. Preparation failures and a payload's exit status, including 75,
-do not trigger replay.
-
-In current 0.3 development, automatic placement also checks worker admission without queuing
-there after preparation. A busy worker triggers re-evaluation of the remaining pool before the
-payload starts, without marking that worker unavailable. If all usable workers are busy, automatic
-placement retains one queued request on the selected worker rather than falling back locally.
-An explicitly pinned command retains its observable wait on that worker. Already-running launchers
-are not moved by this change.
-
-Before the selected remote command starts, the launcher flushes that target's named Mutagen session.
-If the flush fails, it releases the dispatch reservation and tries another configured target instead
-of running against an older checkout. Reachable synchronization failures do not permit local fallback.
-
-In current 0.3 development, recognized Linux typecheck, Vitest, build-like and direct
-dependency-install commands share one host admission broker. It considers requests in arrival
-order and starts each request that fits its class's memory floor, without a fixed job-count ceiling
-or a backfill budget. Smaller fitting jobs can reuse released capacity until the
-oldest eligible waiter has waited 22m24s, a bound derived from measured command
-durations. Later releases then accumulate for that waiter to prevent starvation.
-The broker sample shows its age, reservation delay and whether pledging is active.
-Waiting commands block on their sockets rather than polling. The client keeps
-a pathname socket listener for the payload's lifetime; the reservation ends when the broker's
-peer connection to that listener closes. Admission
-adds no available-memory percentage, PSI or CPU-load denial. Searches and ordinary control commands
-keep their normal dispatch path.
-
-On the local controller, heavyweight admission also requires at least 8 GiB available memory,
-the observed floor below which browser and agent QA pauses. The local requirement is the larger
-of that floor and the workload's class envelope. Worker class reservations remain unchanged;
-the guard waits visibly and resumes through the same admission owner when memory recovers.
-
-Canonical Linux TypeScript invocations also enter this admission owner at the shared compiler
-selector, including ad-hoc callers whose `noEmit` is in their project config or which inherited a
-generic routing marker. The selector does not move their output location or selected execution host;
-it validates a live admitted ancestor or waits locally. This is not interception of arbitrary
-programs executing a vendor binary by absolute path. Ordinary CI keeps its existing capacity
-exemption; placed workers and admitted CI descendants keep the guard.
-
-QA/source-development package dist refreshes use incremental emit-only compilation. Their existing
-output records distinguish QA mode, so strict and release builds cannot reuse that output as proof
-of a completed full typecheck. Full semantic checks remain owned by the strict build/typecheck lanes.
-
-In 0.3 development, both modes compile captured package inputs. Edits during compilation do not
-hold completion behind a quiet checkout: the output record identifies the capture, and newer
-source remains eligible for the next build. Strict builds keep their live-input drift checks.
-
-In 0.3 development, the shared command policy owns each workload's measured memory floor.
-Automatic routing excludes workers whose total physical RAM cannot hold the selected class,
-including cached samples and local candidates. A physically fitting class with insufficient
-current memory waits or returns a busy result; temporary pressure is not permanent incapacity.
-Each admitted job reserves only the unused part of its floor: the floor minus its observed
-process-tree PSS, floored at zero. Resident pages are already absent from available memory.
-Missing PSS evidence retains the full reservation. Service/browser memory remains diagnostic
-and adds no second reservation. Authenticated nested commands share their containing job's fixed
-floor; a larger nested request refuses instead of enlarging that floor or taking another slot.
-Admission refusals preserve a typed reason, and status consumes cached available, reserved and
-queued memory with active/waiting counts. These floors reserve admission headroom;
-they do not limit the command's actual memory use.
-
-In current 0.3 development source, each execution account's Linux broker owns
-`/tmp/happier-heavyweight-admission-v3-<uid>`. Task-private mirrors and machine aliases
-use this same authority. The account must own the private directory; foreign-owned or
-non-private state refuses instead of creating another queue. Broker restart recovers live
-client-held pathname socket listeners, while waiting clients reconnect. A separate startup-only kernel
-mutex protects listener replacement. During the old-launcher transition, the broker keeps
-the existing scheduler lock throughout its runtime when the execution account owns the legacy
-directory. Other accounts use a lock under their own broker root. The cutover transfers a held
-lock without an unlock gap. Late old launchers remain queued and already-admitted old work finishes.
-
-Runtime service placements do not exclude a host from commands. Current server, Expo, daemon
-and browser memory already reduces OS available memory. The broker subtracts only unused
-admitted-work reservations, with no additional service-memory deduction. An active runtime build
-retains its runtime-build floor. Status and placement reuse the broker's cached memory and queued
-demand rather than walking admission records.
-
-Workspace publishers try their declared leases without waiting after a capacity offer.
-A busy attempt releases partial leases and the offered capacity, retaining its queue order.
-Relevant resource changes wake that request. Ordinary admission and readiness do not take
-the startup mutex or reclaim owner/waiter records.
-
-Explicit `--local --local-reason=<reason> --allow-local-compilation` changes compilation placement and uses the same Linux admission owner: heavyweight work
-waits for local memory to recover, while light commands run immediately. A class that cannot fit
-total physical local memory fails immediately with an instruction to route it
-remotely. It does not bypass
-memory admission. macOS selection applies the class's total-capacity filter, but does not have
-the Linux admission queue or available-memory floor. Native Windows command execution remains local.
-
-In the current development checkout, automatic routing and named POSIX-target execution from a
-macOS or Linux computer use the same dispatcher. Recognized searches and validation commands run at
-background priority on Linux and macOS targets. Their Vitest, ripgrep, and native TypeScript worker
-budgets share the target's CPU capacity with active dispatches; Linux also contributes runnable and
-pressure measurements. Explicit worker overrides are preserved. These are per-command hints, not a
-global memory limit: an unreserved macOS target can still give its first job the full CPU budget,
-and already-running jobs are not resized. The reservation queue and PSI checks remain Linux-only.
-
-Current development admission observes the Darwin host and its controller VM as one physical CPU
-domain. Darwin checks host-wide load, including its hypervisor; local VM admission reads that same
-configured macOS host through the existing read-only SSH probe when available. At the existing severe
-two-runnable-tasks-per-CPU boundary, heavyweight work waits visibly before dispatch. An unavailable
-host observation does not fabricate pressure; the VM still applies its own memory and PSI guard.
-Independent Linux workers do not consume this host observation, and the macOS host remains excluded from
-the automatic command pool.
-
-Stack port allocation, listener discovery, Metro status, daemon ping, HTTP health and credential
-readiness probes use the existing five-second observation budget. Containing readiness or lifecycle
-deadlines still own the operation; probes consume their remaining time instead of adding private
-sub-second cutoffs. This does not shorten cold Metro compilation or migration deadlines.
-
-In current 0.3 development, Linux remote worker payloads, including ordinary commands and QA
-browsers, share the same scheduling owner as admitted validation jobs. When the systemd user manager
-is available and `happier-jobs.slice` is loaded, each payload enters that slice in a transient user
-scope. Descendants inherit it, so nested admission does not create another scope. This applies on
-the next job launch without restarting workers or moving existing processes.
-
-The Ubuntu provisioner's `resources` profile configures the slice with `CPUWeight=50`. With the CPU
-controller delegated, jobs receive a smaller CPU share than default-weight sibling groups during
-contention and can use idle CPU without a quota. Keep database services outside the jobs slice.
-Browser descendants also inherit the profile's existing `MemoryHigh=80%` reclaim/throttle threshold;
-this change adds no hard memory maximum. [Linux cgroup memory controls](https://docs.kernel.org/admin-guide/cgroup-v2.html#memory)
-distinguish this threshold from a hard cap and from a database service's `MemoryLow` protection.
-Keep database protection under the database service owner. Neither CPU weighting nor the reclaim
-threshold guarantees database latency during host-wide memory exhaustion.
-The launcher does not configure slices or database services. If the prepared user slice is unavailable,
-jobs retain the existing nice-level floor of 10, preserving an inherited lower priority. Capacity
-admission, transaction deadlines, and retry policy are unchanged; niceness alone does not provide
-CPU group priority. macOS and Windows retain their existing execution paths.
-
-In current 0.3 development, Linux worker admission checks available bytes on the command's known
-write filesystems and refuses an already-exhausted filesystem. Validation also excludes the free-space
-boundary already observed to fail with `ENOSPC`, through the same policy at AUTO selection (including
-cached samples) and actual admission. This covers targeted, full, and native source validation;
-other classes retain exhaustion-only checks until their write demand is established. Cleanup tries old runtime
-staging across stacks and lane scratch through the existing 24-hour retention policy. The controller
-synchronization owner separately retires command replicas as described above. Unknown UID or same-UID holder visibility preserves data; processes whose status identifies
-only foreign UIDs do not block this user's reclamation. AUTO selects another worker for that command
-class if space is still insufficient; an explicit target reports the failure. `dev-targets status`
-shows available bytes and the admission reason. Routed Linux commands get a private disk-backed
-`/var/tmp/hstack-*` lifetime root, even with an explicit `TMPDIR`. It supplies the default `TMPDIR`;
-an explicit `TMPDIR` is preserved and stays caller-owned. Dependency views can share installed tools
-when this lifetime root and the replica are on different filesystems. Other POSIX commands default
-`TMPDIR` to `tmp` beneath the configured worker CLI home. Source searches require a filesystem with free space but do not
-reserve a build envelope. These observations do not establish temporal
-install/build peaks or account for filesystem quotas; the development workflow still needs those
-live measurements before claiming protection against every `ENOSPC` failure.
-
-On POSIX, the checkout-local launcher first performs a conservative filesystem check. If no
-repository target configuration can exist, it replaces itself with the requested command without
-starting Node, pnpm, Mutagen, SSH, or a load probe. Node validates configuration and publishes a
-private shell-safe execution projection only when target configuration changes. Steady-state sync
-health checks, cached load probes, host selection, SSH execution, cancellation, and fallback are
-native shell operations. A `--script` invocation starts pnpm only on the selected execution host
-because pnpm owns package-script semantics. Windows deliberately executes locally for this
-POSIX-only routing feature.
-
-A running Stack is not required when the independent synchronization service owns a healthy mirror.
-If no remote is usable, the launcher follows the configured fallback. After the actual remote command has
-started, its result is authoritative: a failing remote test is never replayed locally and replaced
-with different evidence. A local fallback marks nested workspace scripts local as well, so one
-command cannot oscillate between machines.
-
-Everything after `--` belongs to the remote command, so child flags such as `--json` are preserved.
-`--cwd` is relative to the synchronized repository root and cannot escape it. `--env=KEY=VALUE` can
-be repeated; unrelated local environment variables are not forwarded implicitly. Explicit Vitest
-worker settings and `GOMAXPROCS` are inherited by the native dispatcher, and a supplied `--env`
-assignment takes precedence. The remote command's exit
-status is returned by `hstack`. On `Ctrl-C`/termination, `hstack` cancels the execution-scoped remote
-process tree and then stops its local SSH client. Use `--tty` only for a command that genuinely needs
-an interactive terminal.
-
-Every routed `exec` first requires a healthy synchronization session and then flushes that existing
-Mutagen session immediately before SSH launch. This makes edits observed by the synchronization
-owner available to the command before it starts, avoiding stale post-edit validation. Continuous
-synchronization remains active while the command runs: the flush does not pause the mirror, create a
-staging tree, or provide an immutable snapshot, so later edits can still arrive during execution.
-
-The standalone synchronization command remains useful when a caller needs a barrier without starting
-a command. The legacy exact-target `--flush` option is accepted for compatibility and preserves the
-same single pre-launch barrier; it does not add a second flush:
-
-```bash
-node ./apps/stack/scripts/repo_local.mjs dev-targets sync linux
-node ./apps/stack/scripts/repo_local.mjs dev-targets exec linux --flush -- pnpm run test
-```
-
-A flush is a point-in-time launch barrier, not a snapshot. Commands that require an immutable source
-tree must use a separate workspace/snapshot mechanism rather than assuming the live Dev Target mirror
-stops changing.
-
-`hstack` does not queue or globally cap `exec` commands. Separate invocations launch in parallel so
-a dedicated target can use all of its CPU and memory. The invoked tools may still contend for their
-own package locks, generated directories, ports, databases, simulators, or other exclusive
-resources. Partition agent lanes by package or output ownership when those resources overlap; file
-sync itself is not a command scheduler.
-
-Capacity changes affect new work; they do not migrate commands that are already running. The
-editing VM also continues to host Agent sessions and Stack control processes, while a freshly
-restarted worker begins with no retained process load. A temporarily lower worker load therefore
-does not by itself mean dispatch is bypassing it. Use the TUI execution-fabric pane or its retained
-provenance to compare recent admissions, and inspect long-running local work separately.
-
-The remote repository is an execution mirror, not a second authoring checkout. Keep source edits,
-formatting, source-generating codemods, Git mutations, and commits on the authoritative computer.
-Remote tests and builds may write ignored target-local outputs such as `node_modules`, build
-directories, coverage, and caches. Mutagen's `one-way-replica` mode can overwrite source changes
-made directly in the remote mirror.
+It copies the files as they are now, open edits included, into a new folder on the worker, runs the command
+there, prints its output and deletes the folder. Files the command writes do not come back. A worker starts
+a run when it has enough free memory and disk. `--worker` picks the freest of `commandExecution.targets`;
+without `--worker` or `--target` the command runs on your own computer.
 
 ## Keep synchronization independent of Stack
 

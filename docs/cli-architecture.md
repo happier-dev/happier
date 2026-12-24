@@ -12502,11 +12502,6 @@ The repository typecheck reuses those canonical builds as the source-compilation
 
 In the development checkout, run the public `pnpm run typecheck` entry point; it runs on a worker. A compiler started without `hstack-exec` goes through it by itself. See [Testing and landing](testing.md).
 
-`hstack-exec --script=typecheck` is also a public-script invocation. The launcher
-expands script shorthand before delegating to a script that owns its own
-dispatch, preserving arguments and the script's exit status. The shorthand is
-not restricted to `*:local` executor targets.
-
 The shared TypeScript dist builder excludes test-only roots, including `.test-d.ts` and `.test-d.tsx`, through a build-only configuration extending the package project. It preserves package exclusions and leaves no-emit project selection unchanged. Root typecheck also runs the Protocol and Triage projects with `--noEmit`, in both ordinary and compiler-only modes, because their type tests previously relied on production compilation. Plugin UI's source check and Plugin SDK's test-project check continue to enforce their type tests.
 
 Generated-contract validation and mutable compiler-input preparation are separate finite facts. For example, the Plugin SDK Action-map and external SDK Action-wrapper checks are cacheable exact-input tasks, while synchronizing the physical declaration graph consumed by the Plugin SDK remains non-cacheable. This prevents an expensive semantic generator check from being repeated merely because declaration bytes must be refreshed through their canonical owner.
