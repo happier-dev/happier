@@ -26,7 +26,7 @@ import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAcco
 import { publishAppliedActiveServerSnapshot, publishAppliedActiveServerRuntimeAvailability } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { t } from '@/text';
 import { OutsideBrowsePage, UsageExternalSessionCandidates, UsageOutsideSessions } from './UsageExternalSessionCandidates';
-import { UsageSourcesMachines } from './UsageSourcesWidget';
+import { UsageSourcesMachines, UsageSourcesWidget } from './UsageSourcesWidget';
 import { clearMachineRequestReachabilityForTest, recordMachineRequestFailed } from '@/sync/domains/machines/reachability/machineReachability';
 import { renderMountedCurrentUiContext as renderScreen } from '@/dev/testkit/harness/mountedCurrentUiContext';
 import { executeCurrentUiContextAction } from '@/components/appShell/currentUiContext/currentUiContextActionRuntime';
@@ -243,6 +243,37 @@ describe('Usage shared outside-session candidates', () => {
         await flushHookEffects({ cycles: 20 });
         expect(rpc.mock.calls.filter(([call]) => call.method === RPC_METHODS.DAEMON_EXTERNAL_SESSION_LINK_ENSURE)).toHaveLength(0);
         expect(homes.requestsFor('/v2/account/settings').filter(request => request.input !== null)).toEqual([]);
+    });
+    // A person with one computer chosen pays for that computer: the others coming and going redraw nothing.
+    it.each(['Sources', 'Work'] as const)('follows only the chosen computer in %s, however many others come and go', async card => {
+        restoreExecutorModuleLoader = await installRealActionExecutorModuleLoader();
+        const answer = rpc.getMockImplementation();
+        rpc.mockImplementation(async call => call.method === RPC_METHODS.USAGE_SOURCES_DISCOVER || call.method === RPC_METHODS.USAGE_SOURCES_GET
+            ? { sources: [] } : answer?.(call));
+        const machines = ['machine-1', ...Array.from({ length: 20 }, (_, index) => `other-${index}`)]
+            .map(id => createMachineFixture({ id, activeAt: Date.now() }));
+        publishMachineActivityForTest(machines);
+        await act(async () => { storage.setState({ machines: Object.fromEntries(machines.map(machine => [machine.id, machine])),
+            machineListByServerId: { [serverId]: machines } }); });
+        let commits = 0;
+        const query = normalizeUsageQuery({ machines: ['machine-1'] });
+        const screen = await renderScreen(<React.Profiler id="card" onRender={() => { commits += 1; }}>
+            {card === 'Work' ? <UsageOutsideSessions serverId={serverId} query={query} testID="card" />
+                : <UsageSourcesWidget serverId={serverId} input={{ machines: ['machine-1'] }} testID="card" />}
+        </React.Profiler>);
+        await flushHookEffects({ cycles: 20 });
+        expect(screen.findByTestId('card')).toBeTruthy();
+        const goOffline = async (machine: typeof machines[number]) => {
+            commits = 0;
+            await act(async () => { publishMachineActivityForTest([machine], { active: false, activeAt: machine.activeAt });
+                recordMachineRequestFailed({ serverId, accountId: 'usage-account', machineId: machine.id }); });
+            await flushHookEffects({ cycles: 5 });
+            return commits;
+        };
+        const others: number[] = [];
+        for (const machine of machines.slice(1)) others.push(await goOffline(machine));
+        expect(others).toEqual(Array(20).fill(0));
+        expect(await goOffline(machines[0]!)).toBeGreaterThan(0);
     });
     it('withdraws Work source discovery after a machine request failure', async () => {
         restoreExecutorModuleLoader = await installRealActionExecutorModuleLoader();

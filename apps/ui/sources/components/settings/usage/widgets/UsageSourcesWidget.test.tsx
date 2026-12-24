@@ -97,7 +97,7 @@ it('retains source inventory but withdraws execution from machines with locked c
   ];
   // Presence is unknown until answered (canonical presence owner); answer both rows so only availability differs.
   publishMachineActivityForTest(machines);
-  expect(projectUsageSourcesMachines(machines, Date.now(), { serverId: 'home', accountId: 'account' }).map(machine => [machine.id, machine.online, machine.locked]))
+  expect(projectUsageSourcesMachines(machines, machines, Date.now(), { serverId: 'home', accountId: 'account' }).map(machine => [machine.id, machine.online, machine.locked]))
     .toEqual([['ready', true, undefined], ['locked', null, true]]);
 });
 
@@ -105,7 +105,7 @@ it('does not call a machine offline before its presence has arrived', () => {
   const waiting = createMachineFixture({ id: 'waiting', activeAt: Date.now() });
   const machines = [{ ...waiting, activity: undefined }, createMachineFixture({ id: 'off', active: false, activeAt: Date.now(), presenceProtocolVersion: 1 })];
   publishMachineActivityForTest([machines[1]!]);
-  expect(projectUsageSourcesMachines(machines, Date.now(), { serverId: 'home', accountId: 'account' })
+  expect(projectUsageSourcesMachines(machines, machines, Date.now(), { serverId: 'home', accountId: 'account' })
     .map(machine => [machine.id, machine.online])).toEqual(expect.arrayContaining([['waiting', null], ['off', false]]));
 });
 
@@ -261,7 +261,8 @@ async function mount(executor: ReturnType<typeof machineBoundary>['executor'], i
       machines={[
         { id: 'mac', name: 'MacBook Pro', online: true, homeDir: '/Users/ada' },
         ...(otherMachine ? [{ id: 'other', name: 'Other machine', online: true }] : []),
-      ]}
+      ].filter(machine => !input.machines.length || input.machines.includes(machine.id))}
+      hasOtherMachines={otherMachine}
     />,
   );
 }
@@ -580,10 +581,11 @@ describe('Usage Sources body', () => {
     // The counted source says when it was read, not a bare "up to date".
     expect(screen.getTextContent()).toContain('countedAsOf');
   });
-  it('does not count or discover a replaced machine identity as another current computer', () => {
-    const machine = { id: 'old', metadata: null, active: true, activeAt: 1000, replacedByMachineId: 'current' };
-    const projected = projectUsageSourcesMachines([machine, { ...machine, id: 'current', replacedByMachineId: null }], 1000, lifetime.scope);
-    expect(projected.map(machine => machine.id)).toEqual(['current']);
+  it('tells a chosen computer from a same-named one nobody chose', () => {
+    const [chosen, other] = ['aaaa1111', 'bbbb2222'].map(id => createMachineFixture({ id, metadata: { ...createMachineFixture().metadata!, displayName: 'Laptop', host: 'laptop' } }));
+    const [named] = projectUsageSourcesMachines([chosen!], [chosen!, other!], 1000, lifetime.scope);
+    expect(named!.name).toContain('Laptop');
+    expect(named!.name).not.toBe('Laptop');
   });
   it('uses a bounded inventory summary without starting discovery in the Overview tile projection', async () => {
     const boundary = machineBoundary();
@@ -1099,6 +1101,25 @@ describe('Usage Sources body', () => {
     expect(screen.findByTestId('sources.machine.mac.source.cursor-default')).toBeTruthy();
     expect(screen.findByTestId('sources.machine.mac.source.kiro-default')).toBeTruthy();
     expect(screen.findByTestId('sources.machine.mac.source.antigravity-default')).toBeTruthy();
+  });
+
+  it('says how many records of a folded Agent are not counted, folded, open and after reopening Sources', async () => {
+    const waiting = 'usage.board.sources.recordsNotCounted';
+    const unread = (localId: string, pendingCount: number): UsageSourceV1 => ({ ...found, sourceId: `${localId}-default`,
+      agent: { pluginId: `happier.agent.${localId}`, localId }, consent: 'disabled', status: 'unsupported', pendingCount });
+    const boundary = machineBoundary(found, [found, unread('cursor', 3), unread('devin', 4)]);
+    const fold = 'sources.machine.mac.notReadable';
+    const screen = await mount(boundary.executor);
+    await vi.waitFor(() => expect(screen.findByTestId(fold)).toBeTruthy());
+    expect(screen.getTextContent()).toContain(`${waiting} 7`);
+    // Open, each folder says its own; the line doesn't say the sum a second time.
+    await screen.pressByTestIdAsync(`${fold}.toggle`);
+    expect(screen.getTextContent()).not.toContain(`${waiting} 7`);
+    expect(screen.getTextContent()).toContain(`${waiting} 3`);
+    expect(screen.getTextContent()).toContain(`${waiting} 4`);
+    await screen.unmount();
+    const reopened = await mount(boundary.executor);
+    await vi.waitFor(() => expect(reopened.getTextContent()).toContain(`${waiting} 7`));
   });
 
   it('distinguishes unsupported accounting without a root from a folder the Machine could not find', async () => {

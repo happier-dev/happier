@@ -21,12 +21,10 @@ import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerS
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { t } from '@/text';
-import { useActiveServerAccountScope, useActiveMachineFacts } from '@/sync/domains/state/storage';
+import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { isMachineSelectableForFleet } from '@/sync/domains/machines/administration/fleetUnion';
-import { useMachineReachabilityRevision } from '@/sync/domains/machines/reachability/useMachineReachabilityRevision';
-import { useMachinePresenceNowMs } from '@/hooks/machine/useMachinePresenceNowMs';
-import { useUsageSourcesController } from './useUsageSources';
+import { useChosenUsageMachines, useUsageSourcesController } from './useUsageSources';
 import { useUsageOpenView } from '../usageDrill';
 import { useCurrentUiContextCommandBridge, useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
@@ -271,14 +269,11 @@ export function UsageOutsideSessions(props: Readonly<{ serverId: string; query: 
         const captured = captureActiveServerAccountScopeLifetime();
         return captured?.scope.serverId === props.serverId ? captured : null;
     }, [scope?.serverId, scope?.accountId, props.serverId]);
-    const machines = useActiveMachineFacts();
-    useMachineReachabilityRevision(lifetime?.scope != null, lifetime?.scope ?? undefined);
-    const nowMs = useMachinePresenceNowMs(machines);
+    const { machines, nowMs } = useChosenUsageMachines(lifetime?.scope ?? null, props.query.machines);
     // These filters require accounting/session evidence candidates cannot establish; never broaden them.
     if (!lifetime || props.query.session !== null
         || props.query.projects.length || props.query.workspaceIds.length || props.query.modelIds.length || props.query.backendModes.length) return null;
-    return <OutsideBrowsePage testID={props.testID}>{machines.filter(machine => !machine.revokedAt &&
-        (!props.query.machines.length || props.query.machines.includes(machine.id))).map(machine =>
+    return <OutsideBrowsePage testID={props.testID}>{machines.map(machine =>
         <OutsideMachine key={machine.id} machineId={machine.id} online={lifetime.isCurrent() && isMachineSelectableForFleet(lifetime.scope, machine, nowMs)} lifetime={lifetime}
             query={props.query} homeDir={machine.metadata?.homeDir} testID={`${props.testID}.${machine.id}`} />)}</OutsideBrowsePage>;
 }

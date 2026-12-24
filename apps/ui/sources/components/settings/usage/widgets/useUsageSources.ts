@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { useOptionalAuth } from '@/auth/context/AuthContext';
 import { homeAccountCredentialScope } from '@/auth/storage/tokenStorage';
-import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { acquireUsageSourcesPlacement, type UsageSourcesControllerOptions, type UsageSourcesController, type UsageSourcesSnapshot } from './usageSourcesController';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { USAGE_NATIVE_IMPORT_COVERAGE_ACTION_ID_V1 } from '@happier-dev/protocol/usage/usageActionIdsV1';
@@ -9,6 +9,10 @@ import { UsageNativeImportCoverageResultSchema, type UsageNativeImportCoverageRe
 import { UsageSourceInventoryScopeSchema, type UsageSourceInventoryScope } from '@happier-dev/protocol/inputs/usageQuery';
 import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { useActiveMachineFacts } from '@/sync/domains/state/storage';
+import { useMachineReachabilityRevision } from '@/sync/domains/machines/reachability/useMachineReachabilityRevision';
+import { useMachinePresenceNowMs } from '@/hooks/machine/useMachinePresenceNowMs';
+import { isMachineReplaced } from '@happier-dev/protocol/machines/identity/canonicalMachineId';
 
 export type UsageSourcesHookOptions = Omit<UsageSourcesControllerOptions, 'lifetime' | 'credentials'> & Readonly<{
     lifetime: ServerAccountScopeLifetime | null;
@@ -70,6 +74,16 @@ export function useUsageSourcesController(options: UsageSourcesHookOptions): Rea
         return placement.watch();
     }, [placement, presented, discover, ready]);
     return { controller, snapshot, ready };
+}
+
+/** The computers a Sources or Work card follows, chosen before their presence, names or sources are read. */
+export function useChosenUsageMachines(scope: ServerAccountScope | null, machineIds: readonly string[]) {
+    const inventory = useActiveMachineFacts();
+    const current = useMemo(() => inventory.filter(machine => !machine.revokedAt && !isMachineReplaced(machine)), [inventory]);
+    const machines = useMemo(() => machineIds.length ? current.filter(machine => machineIds.includes(machine.id)) : current, [current, machineIds]);
+    const reachabilityRevision = useMachineReachabilityRevision(scope !== null, scope ?? undefined, machines.length === 1 ? machines[0]!.id : null);
+    const nowMs = useMachinePresenceNowMs(machines);
+    return { current, machines, nowMs, reachabilityRevision };
 }
 
 type ImportCoverage = UsageNativeImportCoverageResult | 'unavailable' | null;

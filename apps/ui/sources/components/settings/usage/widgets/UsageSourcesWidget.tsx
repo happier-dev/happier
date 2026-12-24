@@ -32,7 +32,6 @@ import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/ac
 import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import {
     useActiveServerAccountScope,
-    useActiveMachineFacts,
     useMachineField,
     useMachineListStatusForServer,
 } from '@/sync/domains/state/storage';
@@ -40,10 +39,8 @@ import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/doma
 import { formatPathRelativeToHome } from '@/utils/sessions/formatPathRelativeToHome';
 import { MiddleEllipsisText } from '@/components/ui/text/MiddleEllipsisText';
 import { useReportUsageBodySettled } from './usageBodyHeightMemory';
-import { resolveMachineDisplayNames } from '@/utils/sessions/machineDisplayNames';
+import { getMachineDisplayName } from '@/utils/sessions/machineDisplayNames';
 import { resolveFleetMachineAvailability } from '@/sync/domains/machines/administration/fleetUnion';
-import { useMachineReachabilityRevision } from '@/sync/domains/machines/reachability/useMachineReachabilityRevision';
-import { useMachinePresenceNowMs } from '@/hooks/machine/useMachinePresenceNowMs';
 import { sync } from '@/sync/sync';
 import { t } from '@/text';
 import { usePlanText } from './plans/UsagePlanParts';
@@ -56,13 +53,12 @@ import type {
   UsageSourcesController,
   UsageSourcesSnapshot,
 } from './usageSourcesController';
-import { useOfflineUsageImports, useUsageSourcesController, type UsageSourcesHookOptions } from './useUsageSources';
+import { useChosenUsageMachines, useOfflineUsageImports, useUsageSourcesController, type UsageSourcesHookOptions } from './useUsageSources';
 import { readUsageSourcesLastKnown } from './usageSourcesController';
 import { OutsideBrowsePage, UsageExternalSessionCandidates } from './UsageExternalSessionCandidates';
 import { useOptionalPluginUiScrollActivityTracker } from '@happier-dev/plugin-ui/advanced';
 import { useMeasuredNearViewport } from '@/components/widgets/nearViewport';
 import type { Machine } from '@/sync/domains/state/storageTypes';
-import { isMachineReplaced } from '@happier-dev/protocol/machines/identity/canonicalMachineId';
 import { useUsageDisclosureCommand } from './usageMountedControls';
 import { useCurrentUiContextCommandBridge, useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { projectActionResultForCurrentUiCommand } from '@/components/appShell/currentUiContext/currentUiContextActionRuntime';
@@ -83,16 +79,15 @@ export function UsageSourcesWidget(
     const captured = captureActiveServerAccountScopeLifetime();
     return captured?.scope.serverId === props.serverId ? captured : null;
   }, [viewer?.serverId, viewer?.accountId, props.serverId]);
-  const machines = useActiveMachineFacts();
-  const reachabilityRevision = useMachineReachabilityRevision(lifetime?.scope != null, lifetime?.scope ?? undefined);
-  const nowMs = useMachinePresenceNowMs(machines);
+  const inventory = React.useMemo(() => UsageSourceInventoryScopeSchema.safeParse(props.input), [props.input]);
+  const { current, machines, nowMs, reachabilityRevision } = useChosenUsageMachines(lifetime?.scope ?? null,
+    inventory.success ? inventory.data.machines : NO_MACHINE_IDS);
   const presentation = useWidgetPresentation();
   // Online machines first (they can answer now), then by name; offline ones wait quietly.
-  const ordered = React.useMemo(() => projectUsageSourcesMachines(machines, nowMs, lifetime?.isCurrent() ? lifetime.scope : null), [machines, nowMs, lifetime, reachabilityRevision]);
+  const ordered = React.useMemo(() => projectUsageSourcesMachines(machines, current, nowMs, lifetime?.isCurrent() ? lifetime.scope : null), [machines, current, nowMs, lifetime, reachabilityRevision]);
   // No definition beside the title: each found folder's Add and the "to add" counts already say native usage waits
   // for its source (82E: one quiet system).
   useWidgetFrameBodyCaption(false);
-  const inventory = React.useMemo(() => UsageSourceInventoryScopeSchema.safeParse(props.input), [props.input]);
   if (!inventory.success) return <SurfaceStateCard testID={`${props.testID}.invalid`} kind="unavailable"
     replacesContent title={t('usage.board.page.queryInvalidTitle')} reason={t('usage.board.page.queryInvalidReason')} />;
   if (!lifetime)
@@ -108,6 +103,7 @@ export function UsageSourcesWidget(
     <UsageSourcesMachines
       lifetime={lifetime}
       machines={ordered}
+      hasOtherMachines={current.length > ordered.length}
       serverId={props.serverId}
       testID={props.testID}
       input={inventory.data}
@@ -127,24 +123,31 @@ export type UsageSourcesMachine = Readonly<{
   homeDir?: string;
 }>;
 
-/** Sources' inventory projection consumes the canonical presence and display-name owners. */
-export function projectUsageSourcesMachines(machines: readonly Pick<Machine, 'id' | 'metadata' | 'active' | 'activeAt' | 'revokedAt' | 'replacedByMachineId' | 'availability'>[], nowMs: number, scope: ServerAccountScope | null): readonly UsageSourcesMachine[] {
-  const current = machines.filter(machine => !machine.revokedAt && !isMachineReplaced(machine));
-  const names = resolveMachineDisplayNames(current);
-  return current.map((machine): UsageSourcesMachine => {
+/**
+ * The chosen machines through the canonical presence and display-name owners. `inventory` is every current machine: a
+ * chosen one keeps the suffix that tells it from a same-named machine nobody chose.
+ */
+export function projectUsageSourcesMachines(machines: readonly UsageSourcesInventoryMachine[], inventory: readonly UsageSourcesInventoryMachine[], nowMs: number, scope: ServerAccountScope | null): readonly UsageSourcesMachine[] {
+  return machines.map((machine): UsageSourcesMachine => {
     const availability = resolveFleetMachineAvailability(scope, machine, nowMs);
-    return { id: machine.id, online: availability === 'unknown' || availability === 'locked' ? null : availability === 'online', name: names.get(machine.id)!,
+    return { id: machine.id, online: availability === 'unknown' || availability === 'locked' ? null : availability === 'online', name: getMachineDisplayName(machine, inventory),
       ...(availability === 'locked' ? { locked: true as const } : {}),
       ...(machine.metadata?.homeDir ? { homeDir: machine.metadata.homeDir } : {}) };
   })
     .sort((a, b) => Number(b.online) - Number(a.online) || a.name.localeCompare(b.name));
 }
 
+type UsageSourcesInventoryMachine = Pick<Machine, 'id' | 'metadata' | 'active' | 'activeAt' | 'revokedAt' | 'replacedByMachineId' | 'availability'>;
+const NO_MACHINE_IDS: readonly string[] = [];
+
 /** The machine list beneath the live owners; the executor is the ordinary default unless supplied. */
 export function UsageSourcesMachines(
   props: Readonly<{
     lifetime: ServerAccountScopeLifetime;
+    /** The chosen machines. */
     machines: readonly UsageSourcesMachine[];
+    /** Machines exist that the selection leaves out, so an empty list is not an empty fleet. */
+    hasOtherMachines?: boolean;
     serverId: string;
     executor?: UsageSourcesHookOptions['executor'];
     testID: string;
@@ -157,9 +160,8 @@ export function UsageSourcesMachines(
   const addMachine = useAddMachineAction(useRouter());
   // Source membership comes from metadata discovery, never an Agent or capture-path guess.
   const inventoryStatus = useMachineListStatusForServer(props.serverId);
-  const machines = React.useMemo(() => [...new Map(props.machines
-    .filter(machine => !props.input.machines.length || props.input.machines.includes(machine.id))
-    .map(machine => [machine.id, machine])).values()], [props.machines, props.input.machines]);
+  const machines = React.useMemo(() => [...new Map(props.machines.map(machine => [machine.id, machine])).values()], [props.machines]);
+  const noMachines = machines.length === 0 && !props.hasOtherMachines;
   const online = machines.filter(machine => machine.online === true);
   const offlineCount = machines.filter(machine => machine.online === false).length;
   const locked = machines.filter(machine => machine.locked);
@@ -204,7 +206,7 @@ export function UsageSourcesMachines(
   // Every online machine has answered (or failed): the dispatch's cold-load room gives way to the drawn list and
   // remembers its height. A machine inventory still loading is not an empty fleet: settling on it recorded a 104 px
   // room that the next cold load held before growing by the whole list (#6).
-  const inventoryLoading = props.machines.length === 0 && inventoryStatus === 'loading';
+  const inventoryLoading = noMachines && inventoryStatus === 'loading';
   useReportUsageBodySettled(!inventoryLoading && !waiting && !importsLooking && (online.length === 0 || states !== null && countIn('looking') === 0));
   const unreadable = online.filter(machine => states?.get(machine.id)?.state === 'unreadable');
   // The server disclosure is said once for the page, beside the sources it governs.
@@ -221,17 +223,17 @@ export function UsageSourcesMachines(
     } }] : []);
   const emptyMachines = machines.length > 0 ? null
     : inventoryLoading ? <ItemLoadStateRows state={{ kind: 'loading' }} testID={`${props.testID}.loading`} />
-    : props.machines.length === 0 && inventoryStatus !== 'idle'
+    : noMachines && inventoryStatus !== 'idle'
       ? <SurfaceStateCard testID={`${props.testID}.unavailable`} kind="unavailable" replacesContent
           title={t('sidebarFooter.availableWhenHomeAnswers')} />
       : <SurfaceStateCard
           testID={`${props.testID}.empty`}
           kind="empty"
           replacesContent
-          scene={props.machines.length === 0 ? 'noMachines' : undefined}
-          title={t(props.machines.length ? 'usage.board.sources.emptyScopedTitle' : 'usage.board.sources.noMachinesTitle')}
-          reason={t(props.machines.length ? 'usage.board.sources.emptyScopedReason' : 'usage.board.sources.noMachinesReason')}
-          action={props.machines.length === 0 ? { ...addMachine, testID: `${props.testID}.addMachine` } : undefined}
+          scene={noMachines ? 'noMachines' : undefined}
+          title={t(noMachines ? 'usage.board.sources.noMachinesTitle' : 'usage.board.sources.emptyScopedTitle')}
+          reason={t(noMachines ? 'usage.board.sources.noMachinesReason' : 'usage.board.sources.emptyScopedReason')}
+          action={noMachines ? { ...addMachine, testID: `${props.testID}.addMachine` } : undefined}
         />;
   if (props.compact) return emptyMachines ?? <View testID={`${props.testID}.summary`} style={styles.machines}>
     <Text style={[styles.machineName, text.title]}>{t('projects.identity.machineCount', { count: machines.length })}</Text>
@@ -597,7 +599,7 @@ const MachineSources = React.memo(function MachineSources(
             serverId={props.serverId} visible={near} renderRow={renderListed} testID={groupTestID} importLine={renderImport(groupTestID)} />;
       }) : null}
       {controller && unreadable.length > 0 ? (
-        <NotReadableSources agents={[...new Set(unreadable.map(row => row.agent))]} testID={`${props.testID}.notReadable`} visible={near}>
+        <NotReadableSources rows={unreadable} testID={`${props.testID}.notReadable`} visible={near}>
           {open => unreadable.map(row => {
             const sourceProps = { ...rowProps(row.source), controller, importLine: null };
             // Folded, a row draws only the outside sessions someone browsed; open, it is the source row with them under it.
@@ -928,18 +930,20 @@ function nameUsageSourceAgents(agents: readonly string[]): string {
     : agents.join(', ');
 }
 
-/** Agents with nothing readable on this machine yet: one quiet line, their folders behind Show all. */
-function NotReadableSources(props: Readonly<{ agents: readonly string[]; testID: string; visible: boolean;
+/** Agents with nothing readable on this machine yet: one quiet line with what they leave uncounted, their folders behind Show all. */
+function NotReadableSources(props: Readonly<{ rows: readonly UsageSourceListedRow[]; testID: string; visible: boolean;
   children: (open: boolean) => React.ReactNode }>) {
   const text = usePlanText();
   const [open, setOpen] = React.useState(false);
-  const line = t('usage.board.sources.notReadableAgents', { agents: nameUsageSourceAgents(props.agents) });
+  const line = t('usage.board.sources.notReadableAgents', { agents: nameUsageSourceAgents([...new Set(props.rows.map(row => row.agent))]) });
+  // Open, each folder says its own.
+  const said = open ? line : usageSourceStatusText(line, props.rows.reduce((total, row) => total + row.status.notCounted, 0));
   const toggle = useUsageDisclosureCommand(line, open, () => setOpen(value => !value), props.visible);
   if (!props.visible) return null;
   return (
     <View testID={props.testID} style={styles.missing}>
       <View style={styles.missingLine}>
-        <Text style={[styles.note, text.detail, styles.missingText]} accessibilityLabel={line}>{line}</Text>
+        <Text style={[styles.note, text.detail, styles.missingText]} accessibilityLabel={said}>{said}</Text>
         <RoundButton size="small" display="inverted" title={t(open ? 'common.done' : 'usage.showAll')}
           onPress={toggle} testID={`${props.testID}.toggle`} />
       </View>
