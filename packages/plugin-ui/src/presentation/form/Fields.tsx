@@ -607,6 +607,7 @@ export type HappierTextFieldProps = Readonly<{
    * composition instead of submitting a half-typed query.
    */
   onSubmitEditing?: () => void;
+  autoFocus?: boolean;
   /** Reports the platform IME lifecycle without exposing a host event. */
   onCompositionChange?: (isComposing: boolean) => void;
   /** Returns true when Escape was handled and must not reach an outer owner. */
@@ -792,6 +793,7 @@ export function HappierTextField(props: HappierTextFieldProps) {
       selection={props.selection}
       onSelectionChange={authorSelectionChange === undefined ? undefined : onSelectionChange}
       onSubmitEditing={props.onSubmitEditing}
+      autoFocus={props.autoFocus}
       // A document title wraps like text but Enter still ends it rather than starting a second line.
       {...(documentRole === 'title' && props.multiline ? { blurOnSubmit: true } : {})}
       {...((documentRole !== null && props.multiline) || growingField ? {

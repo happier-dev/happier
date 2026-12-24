@@ -1122,6 +1122,7 @@ describe('Design Home (native)', () => {
       expect(await view.page.queryByRole('button', { name: 'View options' })).toBeDefined();
       await view.press('View options');
       await view.pressStarting('New folder', 'menuitem');
+      expect(document.activeElement).toBe(document.querySelector('[data-testid="design.home.folder.new.name"]'));
       await view.type('design.home.folder.new.name', 'Brand');
       await act(async () => {
         document.querySelector('[data-testid="design.home.folder.new.name"]')!

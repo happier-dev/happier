@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react';
-import { Button, FlowSheet, ModalCardFooterActions, TextField, usePluginUiFocusTarget } from '@happier-dev/plugin-ui';
+import { useState } from 'react';
+import { Button, FlowSheet, ModalCardFooterActions, TextField } from '@happier-dev/plugin-ui';
 
 import { errorText } from './designNativeActions.js';
 
@@ -10,9 +10,6 @@ export function DesignCreateFolderSheet({ onClose, onCreate }: Readonly<{
   const [name, setName] = useState('');
   const [issue, setIssue] = useState<string>();
   const [saving, setSaving] = useState(false);
-  // The sheet asks one thing: the keyboard starts in it.
-  const field = usePluginUiFocusTarget();
-  useEffect(() => { field.focus(); }, [field]);
   const create = async () => {
     const title = name.trim();
     if (!title || saving) return;
@@ -43,7 +40,7 @@ export function DesignCreateFolderSheet({ onClose, onCreate }: Readonly<{
         </ModalCardFooterActions>
       )}
     >
-      <TextField label="Name" value={name} onChange={setName} focusTarget={field} onSubmitEditing={() => void create()}
+      <TextField label="Name" value={name} onChange={setName} autoFocus onSubmitEditing={() => void create()}
         testID="design.home.folder.new.name" />
     </FlowSheet>
   );

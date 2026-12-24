@@ -146,6 +146,8 @@ export type TextFieldProps = Readonly<{
   onCompositionChange?: (isComposing: boolean) => void;
   /** Returns true when Escape was handled after the active composition yielded it. */
   onEscape?: () => boolean;
+  /** The keyboard starts in this field, for a sheet that asks one thing. */
+  autoFocus?: boolean;
   /** Logical focus target transferred by the mounted host after author state changes. */
   focusTarget?: PluginUiFocusTarget;
   /**
