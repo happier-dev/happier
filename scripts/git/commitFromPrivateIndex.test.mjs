@@ -94,6 +94,25 @@ test('never undoes a landed line: a conflicting file is kept, refused, and lands
   a.land(['file.txt']);
 });
 
+test('a landed deletion stays deleted when a draft has the removed line in another form', t => {
+  for (const [change, landing] of [['one\nthree\n', 'removed'], ['one\nnew\n', 'fewer lines']]) {
+    const { a, b, landed } = setup(t, { 'file.txt': 'one\ntwo\nthree\n', 'far.txt': numbered, 'other.txt': 'x\n' });
+    b.write('file.txt', change);
+    b.write('far.txt', numbered.replace('line 5\n', ''));
+    b.land(['file.txt', 'far.txt']);
+    const draft = landing === 'removed' ? 'one\ntwo EDIT\nthree\n' : 'one\nnew\ntwo EDIT\n';
+    a.write('file.txt', draft);
+    a.write('far.txt', `${numbered}line 31\n`);
+    assert.throws(() => a.land(['file.txt']), /also changed in v0\.3/u, landing);
+    catchUp(a.root);
+    assert.equal(a.read('file.txt'), draft);
+    assert.throws(() => a.land(['file.txt']), /--merged/u, landing);
+    a.land(['far.txt']);
+    assert.equal(landed('far.txt'), `${numbered.replace('line 5\n', '')}line 31\n`);
+    assert.equal(landed('file.txt'), change);
+  }
+});
+
 test('a patch lands part of a file and the rest stays open, also right beside it', t => {
   const { a, landed } = setup(t, { 'file.txt': numbered });
   const part = numbered.replace('line 5\n', 'line 5 mine\n');

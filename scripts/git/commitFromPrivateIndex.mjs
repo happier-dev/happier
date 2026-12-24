@@ -84,25 +84,23 @@ function hunks({ git }, from, to) {
   const diff = git(['diff', '--no-ext-diff', '--no-textconv', '--no-color', '--no-indent-heuristic', '--inter-hunk-context=0', '-U0',
     blobOf(from), blobOf(to)], { encoding: 'latin1' });
   if (/^Binary files /mu.test(diff)) return;
-  return [...diff.matchAll(/^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@.*\n((?:[-+\\].*(?:\n|$))*)/gmu)]
-    .map(([, oldStart, oldCount = 1, newStart, newCount = 1, body]) => ({
-      oldStart: +oldStart, oldCount: +oldCount, newStart: +newStart, newCount: +newCount,
-      lines: sign => body.split('\n').filter(line => line[0] === sign).map(line => line.slice(1)),
-    }));
+  return [...diff.matchAll(/^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/gmu)]
+    .map(([, oldStart, oldCount = 1, newStart, newCount = 1]) =>
+      ({ oldStart: +oldStart, oldCount: +oldCount, newStart: +newStart, newCount: +newCount }));
 }
 
-/** Whether the draft still has every change that landed between base and landed. */
+/** Whether the draft surely has every change that landed between base and landed. Git merges what is unclear. */
 function contains(repo, draft, base, landed) {
   const landedHunks = hunks(repo, base, landed);
   const edits = hunks(repo, landed, draft);
   if (!landedHunks || !edits) return false;
+  const span = (start, count) => count ? [start - 1, start - 1 + count] : [start, start];
   return !landedHunks.some(hunk => edits.some(edit => {
-    if (hunk.newCount) {
-      return Math.max(hunk.newStart, edit.oldStart) < Math.min(hunk.newStart + hunk.newCount, edit.oldStart + edit.oldCount);
-    }
-    const start = edit.oldCount ? edit.oldStart - 1 : edit.oldStart;
-    return start <= hunk.newStart && hunk.newStart <= start + edit.oldCount
-      && edit.lines('+').some(line => hunk.lines('-').includes(line));
+    const [from, to] = span(hunk.newStart, hunk.newCount);
+    const [start, end] = span(edit.oldStart, edit.oldCount);
+    if (start < to && from < end) return true;
+    // Where lines were removed, text the draft has at that place may be those lines, edited.
+    return hunk.oldCount > hunk.newCount && edit.newCount > 0 && start <= to && from <= end;
   }));
 }
 
