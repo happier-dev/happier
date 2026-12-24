@@ -1,6 +1,6 @@
 import { ENCRYPTED_DATA_KEY_V1_BYTES } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
-import { prepareSessionDataKeyEnvelopeItemV1, sealSessionDataKeyEnvelopeItemV1, type PreparedSessionDataKeyEnvelopeItemV1 } from '@happier-dev/protocol/sessions/encryption/prepareSessionDataKeyEnvelopeItemV1';
+import { sealSessionDataKeyEnvelopeItemV1, type PreparedSessionDataKeyEnvelopeItemV1 } from '@happier-dev/protocol/sessions/encryption/prepareSessionDataKeyEnvelopeItemV1';
 import { runSessionDataKeyPreparationPass, type SessionDataKeyPreparationProgress } from '@happier-dev/protocol/sessions/encryption/sessionDataKeyPreparationPass';
 import type { PatchSessionDataKeyEnvelopesResultV1, PatchSessionDataKeyEnvelopesV1, SessionDataKeyEnvelopeItemV1, SessionDataKeyEnvelopePageV1, SessionDataKeyEnvelopeSummaryV1, SessionDataKeyRecipientUnavailableReasonV1 } from '@happier-dev/protocol/sessions/encryption/sessionDataKeyEnvelopes';
 import { isCapturedEncryptionGenerationScopeCurrent } from './encryption';
