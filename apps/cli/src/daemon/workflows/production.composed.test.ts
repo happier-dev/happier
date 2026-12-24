@@ -5923,27 +5923,33 @@ describe('production workflow coordinator', () => {
   it.each([
     { author: 'MEMBER', association: 'internal', mode: 'plain', state: 'succeeded', workspacePrepares: 1, stepStarts: 1 },
     { author: 'MEMBER', association: 'internal-fork', mode: 'plain', state: 'waiting_for_review', workspacePrepares: 0, stepStarts: 0 },
-    { author: 'CONTRIBUTOR', association: 'external', mode: 'plain', state: 'waiting_for_review', workspacePrepares: 0, stepStarts: 0 },
+    { author: 'CONTRIBUTOR', association: 'external', mode: 'plain', state: 'succeeded', workspacePrepares: 1, stepStarts: 1 },
+    { author: 'CONTRIBUTOR', association: 'external-fork', mode: 'plain', state: 'waiting_for_review', workspacePrepares: 0, stepStarts: 0 },
+    // A source the forge doesn't name can't be told from a fork.
+    { author: 'MEMBER', association: 'unnamed-source', mode: 'plain', state: 'waiting_for_review', workspacePrepares: 0, stepStarts: 0 },
     { author: 'CONTRIBUTOR', association: 'advanced-head', mode: 'plain', state: 'waiting_for_review', workspacePrepares: 0, stepStarts: 0 },
     { author: 'CONTRIBUTOR', association: 'advanced-default-checkout', mode: 'plain', state: 'waiting_for_review', workspacePrepares: 0, stepStarts: 0 },
     { author: 'CONTRIBUTOR', association: 'unavailable-approved-head', mode: 'plain', state: 'waiting_for_review', workspacePrepares: 0, stepStarts: 0 },
-    { author: 'CONTRIBUTOR', association: 'external', mode: 'e2ee', state: 'waiting_for_review', workspacePrepares: 0, stepStarts: 0 },
-    { author: undefined, association: 'unknown', mode: 'plain', state: 'waiting_for_review', workspacePrepares: 0, stepStarts: 0 },
+    { author: 'CONTRIBUTOR', association: 'external-fork', mode: 'e2ee', state: 'waiting_for_review', workspacePrepares: 0, stepStarts: 0 },
+    { author: undefined, association: 'unknown', mode: 'plain', state: 'succeeded', workspacePrepares: 1, stepStarts: 1 },
     // Its trigger names one exact commit, so the person has already chosen it.
     { author: undefined, association: 'checks', mode: 'plain', state: 'succeeded', workspacePrepares: 1, stepStarts: 1 },
     { author: 'CONTRIBUTOR', association: 'merged-fork', mode: 'plain', state: 'succeeded', workspacePrepares: 1, stepStarts: 1 },
     { author: 'CONTRIBUTOR', association: 'merged-lifecycle', mode: 'plain', state: 'succeeded', workspacePrepares: 1, stepStarts: 1 },
     { author: undefined, association: 'gitlab-merged', mode: 'plain', state: 'succeeded', workspacePrepares: 1, stepStarts: 1 },
+    { author: undefined, association: 'gitlab-merged-fast-forward', mode: 'plain', state: 'succeeded', workspacePrepares: 1, stepStarts: 1 },
     { author: undefined, association: 'gitlab-opened', mode: 'plain', state: 'waiting_for_review', workspacePrepares: 0, stepStarts: 0 },
+    { author: undefined, association: 'gitlab-own-opened', mode: 'plain', state: 'succeeded', workspacePrepares: 1, stepStarts: 1 },
     { author: undefined, association: 'bitbucket-merged', mode: 'plain', state: 'succeeded', workspacePrepares: 1, stepStarts: 1 },
     { author: undefined, association: 'bitbucket-merged-unnamed', mode: 'plain', state: 'waiting_for_review', workspacePrepares: 0, stepStarts: 0 },
     { author: undefined, association: 'bitbucket-opened', mode: 'plain', state: 'waiting_for_review', workspacePrepares: 0, stepStarts: 0 },
+    { author: undefined, association: 'bitbucket-own-opened', mode: 'plain', state: 'succeeded', workspacePrepares: 1, stepStarts: 1 },
     { author: 'CONTRIBUTOR', association: 'opened-fork', mode: 'plain', state: 'waiting_for_review', workspacePrepares: 0, stepStarts: 0 },
     { author: 'CONTRIBUTOR', association: 'closed-fork', mode: 'plain', state: 'waiting_for_review', workspacePrepares: 0, stepStarts: 0 },
     { author: 'MEMBER', association: 'opened-event', mode: 'plain', state: 'succeeded', workspacePrepares: 1, stepStarts: 1 },
     { author: 'MEMBER', association: 'opened-event-fork', mode: 'plain', state: 'waiting_for_review', workspacePrepares: 0, stepStarts: 0 },
-    { author: 'CONTRIBUTOR', association: 'opened-event-external', mode: 'plain', state: 'waiting_for_review', workspacePrepares: 0, stepStarts: 0 },
-    { author: undefined, association: 'opened-event-polled', mode: 'plain', state: 'waiting_for_review', workspacePrepares: 0, stepStarts: 0 },
+    { author: 'CONTRIBUTOR', association: 'opened-event-external', mode: 'plain', state: 'succeeded', workspacePrepares: 1, stepStarts: 1 },
+    { author: undefined, association: 'opened-event-polled', mode: 'plain', state: 'succeeded', workspacePrepares: 1, stepStarts: 1 },
     { author: 'CONTRIBUTOR', association: 'missing-head', mode: 'plain', state: 'failed', workspacePrepares: 0, stepStarts: 0 },
   ])('admits a PR Workflow before workspace preparation ($association, $mode)', async ({
     author, association, mode, state, workspacePrepares, stepStarts,
@@ -5952,24 +5958,29 @@ describe('production workflow coordinator', () => {
     const repository = { v: 1 as const, repositoryId: '77', owner: 'acme', name: 'widgets', nameWithOwner: 'acme/widgets' };
     const headSha = captured.payload.pull_request.head.sha;
     const updatedHead = 'f'.repeat(40);
-    const fork = association === 'internal-fork';
     const advanced = association === 'advanced-head' || association === 'advanced-default-checkout'
       || association === 'unavailable-approved-head';
+    const fork = advanced || association === 'internal-fork' || association === 'external-fork';
     const mergeCommitSha = 'c'.repeat(40);
-    const merged = association === 'merged-fork' || association === 'merged-lifecycle' || association === 'gitlab-merged' || association === 'bitbucket-merged';
+    const merged = association === 'merged-fork' || association === 'merged-lifecycle' || association === 'gitlab-merged' || association === 'gitlab-merged-fast-forward' || association === 'bitbucket-merged';
+    const ownBranch = association.includes('-own-');
+    // A fast-forward merge puts the request's own last commit on the target branch and makes no other.
+    const landedSha = association === 'gitlab-merged-fast-forward' ? headSha : mergeCommitSha;
     const raw = (body: unknown) => new TextEncoder().encode(JSON.stringify(body));
-    // The same fork, as each other forge delivers it.
+    // The same fork, or a branch of the same repository, as each other forge delivers it.
     const otherForge = association.startsWith('gitlab-') ? normalizeGitlabWebhookDelivery({ eventType: 'Merge Request Hook', providerDeliveryId: 'delivery-1',
       receivedAtMs: 1, baseUrl: 'https://gitlab.com', rawBody: raw({ project: { id: 77, path_with_namespace: 'acme/widgets' }, object_attributes: {
-        id: 456, iid: 34, author_id: 101, source_project_id: 88, target_project_id: 77, source_branch: 'feature', target_branch: 'main',
-        source: { path_with_namespace: 'fork-owner/widgets' }, last_commit: { id: headSha }, squash_commit_sha: null,
-        ...(merged ? { action: 'merge', state: 'merged', merge_commit_sha: mergeCommitSha } : { action: 'open', state: 'opened', merge_commit_sha: null }),
+        id: 456, iid: 34, author_id: 101, source_project_id: ownBranch ? 77 : 88, target_project_id: 77, source_branch: 'feature', target_branch: 'main',
+        source: { path_with_namespace: ownBranch ? 'acme/widgets' : 'fork-owner/widgets' }, last_commit: { id: headSha }, squash_commit_sha: null,
+        ...(merged ? { action: 'merge', state: 'merged',
+          merge_commit_sha: association === 'gitlab-merged' ? mergeCommitSha : null } : { action: 'open', state: 'opened', merge_commit_sha: null }),
       } }) }) : association.startsWith('bitbucket-') ? normalizeBitbucketWebhookDelivery({ providerDeliveryId: 'delivery-1', receivedAtMs: 1,
-      eventType: association === 'bitbucket-opened' ? 'pullrequest:created' : 'pullrequest:fulfilled',
+      eventType: association.endsWith('-opened') ? 'pullrequest:created' : 'pullrequest:fulfilled',
       rawBody: raw({ repository: { uuid: '{11111111-1111-4111-8111-111111111111}', full_name: 'acme/widgets' }, pullrequest: {
-        id: 34, state: association === 'bitbucket-opened' ? 'OPEN' : 'MERGED', author: { account_id: 'contributor' },
+        id: 34, state: association.endsWith('-opened') ? 'OPEN' : 'MERGED', author: { account_id: 'contributor' },
         source: { branch: { name: 'feature' }, commit: { hash: headSha },
-          repository: { uuid: '{22222222-2222-4222-8222-222222222222}', full_name: 'fork-owner/widgets' } },
+          repository: ownBranch ? { uuid: '{11111111-1111-4111-8111-111111111111}', full_name: 'acme/widgets' }
+            : { uuid: '{22222222-2222-4222-8222-222222222222}', full_name: 'fork-owner/widgets' } },
         destination: { branch: { name: 'main' }, commit: { hash: 'b'.repeat(40) },
           repository: { uuid: '{11111111-1111-4111-8111-111111111111}', full_name: 'acme/widgets' } },
         merge_commit: merged ? { hash: mergeCommitSha } : null,
@@ -6002,6 +6013,7 @@ describe('production workflow coordinator', () => {
         title: 'Update the project', user: { id: 101, login: 'contributor', type: 'User' }, author_association: author,
         ...(fork ? { head: { ...captured.payload.pull_request.head,
           repo: { id: 88, name: 'widgets', url: 'https://api.github.com/repos/fork-owner/widgets' } } } : {}),
+        ...(association === 'unnamed-source' ? { head: { ...captured.payload.pull_request.head, repo: null } } : {}),
       } },
     }, repository,
     association === 'opened-event-polled' ? GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestOpened
@@ -6010,7 +6022,7 @@ describe('production workflow coordinator', () => {
     const pullRequest = 'pullRequest' in event.payload ? event.payload.pullRequest : undefined;
     if (openedEvent || association === 'opened-event-polled') expect(event.eventRef.localId).toBe(GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestOpened);
     if (association !== 'opened-event-polled' && association !== 'missing-head' && association !== 'checks' && !delivered) expect(pullRequest).toMatchObject({
-      authorAssociation: fork ? 'internal' : advanced ? 'external' : association, headSha,
+      authorAssociation: author === 'MEMBER' ? 'internal' : author === 'CONTRIBUTOR' ? 'external' : 'unknown', headSha,
       ...(fork ? { action: 'synchronize', headRepository: { repository: 'fork-owner/widgets' } } : {}),
     });
 
@@ -6128,8 +6140,8 @@ describe('production workflow coordinator', () => {
     expect.soft(prepareAcceptedWorkspaceTarget).toHaveBeenCalledTimes(workspacePrepares);
     expect.soft(enqueue).toHaveBeenCalledTimes(stepStarts);
     if (merged) {
-      expect(checkouts).toEqual([mergeCommitSha]);
-      expect(enqueue.mock.calls[0]?.[0].text).toContain(mergeCommitSha);
+      expect(checkouts).toEqual([landedSha]);
+      expect(enqueue.mock.calls[0]?.[0].text).toContain(landedSha);
       expect(storage.rows().filter(row => row.index.lifecycle === 'waiting_for_review')).toEqual([]);
     }
     if (state !== 'waiting_for_review' || result.state !== 'waiting_for_review') return;
@@ -6144,7 +6156,7 @@ describe('production workflow coordinator', () => {
     expect(rejoined.state).toBe('waiting_for_review');
     expect(storage.rows().filter(row => row.index.lifecycle === 'waiting_for_review')).toHaveLength(1);
     expect(prepareAcceptedWorkspaceTarget).not.toHaveBeenCalled();
-    if (fork || delivered) return;
+    if (association === 'internal-fork' || association === 'unnamed-source' || delivered) return;
     await storage.execute({ operation: 'invocations.complete_review', runId, invocationId: hold.index.id,
       invocationAttempt: hold.index.attempt, expectedContentRevision: hold.index.contentRevision,
       accountCurrentness, mode: 'use_result', contentEnvelope: hold.contentEnvelope });
@@ -6183,11 +6195,12 @@ describe('production workflow coordinator', () => {
     expect(prepareAcceptedWorkspaceTarget).toHaveBeenCalledTimes(1);
     expect(enqueue).toHaveBeenCalledTimes(1);
 
-    if (association !== 'external') return;
+    if (association !== 'external-fork') return;
     const synchronized = normalizeGithubRepositoryEventForAutomation({ ...captured,
       payload: { ...captured.payload, action: 'synchronize', pull_request: {
         ...captured.payload.pull_request, author_association: author,
-        head: { ...captured.payload.pull_request.head, sha: updatedHead },
+        head: { ...captured.payload.pull_request.head, sha: updatedHead,
+          repo: { id: 88, name: 'widgets', url: 'https://api.github.com/repos/fork-owner/widgets' } },
       } },
     }, { v: 1, repositoryId: '77', owner: 'acme', name: 'widgets', nameWithOwner: 'acme/widgets' },
     GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestLifecycle).observation;

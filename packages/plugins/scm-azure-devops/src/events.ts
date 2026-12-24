@@ -123,7 +123,9 @@ export function normalizeAzureDevOpsWebhookDelivery(rawBody: Uint8Array, sourceI
     throw new TypeError('azure-devops/webhook-occurrence-invalid');
   }
 
-  const sourceProvider = row.sourceRepositoryCloneUrl === null ? null : azureDevopsHostingProviderAdapter.detectRemote({
+  // A delivery that names no source repository can come from a fork, so it isn't taken for the target's own branch.
+  const namesSource = resource?.forkSource != null || resource?.sourceRepository != null;
+  const sourceProvider = !namesSource || row.sourceRepositoryCloneUrl === null ? null : azureDevopsHostingProviderAdapter.detectRemote({
     remoteName: null,
     remoteUrl: row.sourceRepositoryCloneUrl,
   });

@@ -7,7 +7,9 @@ import { createPluginHttpFixture, createPluginTestkit } from '@happier-dev/plugi
 import { describe, expect, it, vi } from 'vitest';
 
 import { AZURE_DEVOPS_PLUGIN_ID } from './azureDevopsContracts.js';
+import { buildAzureDevOpsEventSourceInstanceId, normalizeAzureDevOpsWebhookDelivery } from './events.js';
 import { AZURE_DEVOPS_PLUGIN } from './manifest.js';
+import { normalizeAzureDevOpsBaseUrl } from './triage/origin.js';
 import {
   AZURE_DEVOPS_CONNECTED_ACCOUNT_ID,
   AZURE_DEVOPS_TRIAGE_CONTRIBUTION_ID,
@@ -158,6 +160,18 @@ describe('Azure DevOps pull-request lifecycle Event', () => {
     } finally {
       await kit.dispose();
     }
+  });
+
+  it('leaves the source repository open when the delivery does not name it, because it can be a fork', () => {
+    const origin = normalizeAzureDevOpsBaseUrl(baseUrl);
+    if (!origin.ok) throw new Error('Expected the Azure DevOps address');
+    const sourceInstanceId = buildAzureDevOpsEventSourceInstanceId(origin.origin, repository.id, 'sourceBranch');
+    if (sourceInstanceId === null) throw new Error('Expected the event source');
+    const { forkSource: _forkSource, ...resource } = webhookBody().resource;
+    const read = (body: unknown) => normalizeAzureDevOpsWebhookDelivery(new TextEncoder().encode(JSON.stringify(body)), sourceInstanceId);
+    expect(read(webhookBody({ resource }))?.payload.pullRequest.headRepository).toBeNull();
+    expect(read(webhookBody({ resource: { ...resource, sourceRepository: repository } }))?.payload.pullRequest.headRepository)
+      .toEqual({ kind: 'azure-devops', deployment: baseUrl, repository: 'Fabrikam/Engineering/Widget' });
   });
 
   it('adopts the vendor occurrence, original author and exact review target through durable admission', async () => {

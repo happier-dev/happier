@@ -2528,7 +2528,8 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
             approvedRunCrypto = encryption.runCrypto;
             expectedHeadSha = facts.data.headSha.toLowerCase();
           } else {
-            const park = !mergeCommitSha && !checksEvent && (!pr.success || pr.data.authorAssociation !== 'internal'
+            // Only somebody with write access can push a branch of the repository itself. A source the forge doesn't name waits like a fork.
+            const park = !mergeCommitSha && !checksEvent && (!pr.success
               || !sameScmHostingRepositoryIdentity(pr.data.headRepository, pr.data.baseRepository));
             const census = !restricted && accountWitness.mode === 'e2ee'
               ? WorkflowRunRecipientCensusResponseV1Schema.parse(await storage.execute({ operation: 'run-key.census', runId: claim.runId }, options))

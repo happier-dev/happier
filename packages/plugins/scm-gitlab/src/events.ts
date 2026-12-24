@@ -107,8 +107,8 @@ export function normalizeGitlabWebhookDelivery(input: Readonly<{ eventType?: str
   }
   if (mr.action !== 'merge' || mr.state !== 'merged') return null;
   if (positiveId(mr.target_project_id) !== repository.repositoryId) throw new TypeError('gitlab_payload_invalid');
-  // Fast-forward projects make no merge commit; a squash is then the commit GitLab put on the target branch.
-  const mergeCommitSha = mr.merge_commit_sha ?? mr.squash_commit_sha;
+  // Fast-forward projects make no merge commit: the squash, or else the request's own last commit, is what landed.
+  const mergeCommitSha = mr.merge_commit_sha ?? mr.squash_commit_sha ?? record(mr.last_commit).id;
   return { eventRef: { pluginId: GITLAB_PLUGIN_ID, localId: GITLAB_EVENT_LOCAL_IDS.merge }, sourceInstanceId,
     occurrenceId: input.providerDeliveryId, occurredAtMs: input.receivedAtMs,
     payload: GitlabMergePayloadSchema.parse({ repository,

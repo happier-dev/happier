@@ -42,7 +42,7 @@ export function createPullRequestReviewWorkflowV1(
     { name: 'sessionId', valueType: 'string', required: true },
     { name: 'reviewRules', valueType: 'json', required: false, default: {}, description: 'Options for ignored paths and inline comment severity.' },
     { name: 'quickReview', valueType: 'json', required: true, description: 'The reviewers, steps and launch choices for internal authors.' },
-    { name: 'standardReview', valueType: 'json', required: true, description: 'The reviewers, steps and launch choices used after approval for other authors.' },
+    { name: 'standardReview', valueType: 'json', required: true, description: 'The reviewers, steps and launch choices for other authors.' },
   ], blocks: [{ kind: 'if', id: 'pr-lifecycle', name: 'Review an active pull request',
     when: { kind: 'any', conditions: actions.map(action => ({
       kind: 'compare', operator: 'eq', left: occurrence('action'), right: literal(action),

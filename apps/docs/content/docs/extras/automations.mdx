@@ -843,17 +843,18 @@ specifically to the addition of `agent-ok`, choose **GitHub issue labeled**
 and match `/label` to `agent-ok`.
 
 In unreleased 0.3, a pull request Workflow Run waits for an editor to approve
-its exact head commit when the author is external or unknown, or the head comes
-from a fork. A later head needs its own approval. A GitHub check trigger names
+its exact head commit when the head comes from a fork, or when the event doesn't
+name the head's repository, as with Azure DevOps. A branch of the repository
+itself starts right away, whoever opened the pull request: only somebody with
+write access can push it. A later head
+of a fork needs its own approval. A GitHub check trigger names
 one exact commit, so its Run doesn't wait. Happier prepares its checkout at the approved commit
 and refuses the checkout if that commit is unavailable. A custom Workflow
 can declare the `expectedHeadSha` input to use the approved commit in its
 steps. Steps that fetch the pull request themselves choose what to fetch.
 If the event has no recorded head commit, trigger the Workflow again from a
-pull request lifecycle event. Repository polling doesn't report who the author
-is to the repository, so these Runs always wait; a signed webhook does. If
-the connected account can't read pull requests, polling can't learn a merge
-commit. That merge then waits for approval, or **GitHub pull request merged**
+pull request lifecycle event. If the connected account can't read pull requests, polling can't learn a merge
+commit. A fork's merge then waits for approval, or **GitHub pull request merged**
 refuses its Run. Later events still arrive.
 
 A merge starts without that approval, also for a pull request from a fork:
@@ -865,9 +866,10 @@ that commit too. A merge into any branch of the
 repository starts it; only deployment triggers can name one branch. A pull
 request that closes without being merged doesn't count as a merge. If this
 computer doesn't have the commit yet, Happier fetches it from the checkout's own
-Git remotes. If Bitbucket doesn't name the merge commit, the Run waits for
-approval. A GitLab fast-forward merge without squash has no merge commit and
-doesn't start a Workflow.
+Git remotes. If Bitbucket doesn't name the merge commit of a fork's pull request,
+the Run waits for approval. A GitLab fast-forward merge without squash has no
+merge commit; its Run uses the merge request's last commit, which is the one that
+landed.
 
 Approve or stop the waiting Run before changing Account encryption mode. After
 approving, wait for the Run to start before retrying the encryption change.

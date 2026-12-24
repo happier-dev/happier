@@ -1968,7 +1968,8 @@ envelopes carry the declaration with no storage migration.
 The closed SCM lifecycle payload carries `authorAssociation` as `internal`,
 `external` or `unknown`. The provider normalizer owns that fact; actor kind and
 repository equality do not establish membership. GitHub maps its delivered
-association once for webhook and repository-history observations. Missing or
+association once for webhook and repository-history observations. A Workflow Run
+waits for approval by the head's repository alone, never by this association. Missing or
 unrecognized values and retained occurrences without the field resolve to
 `unknown`. GitLab, Bitbucket and Azure DevOps lifecycle payloads preserve the
 provider's PR author independently of the webhook actor, with unknown association
