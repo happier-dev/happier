@@ -143,7 +143,7 @@ it.each([true, false])('records failed-start gross spend only with an allocated 
     const entries = await db.sandboxCreditEntry.findMany({ where: { accountId: account.id }, orderBy: { createdAt: 'asc' } });
     expect(entries.filter(entry => entry.kind === 'adjustment')).toEqual([]);
     expect(await inTx(tx => readSandboxWalletInTx(tx, { accountId: account.id, teamId: null }, none, endedAt)))
-        .toEqual({ availableIncluded: 500, availablePurchased: 500 });
+        .toMatchObject({ availableIncluded: 500, availablePurchased: 500 });
     expect(entries.filter(entry => entry.kind === 'provider_spend').map(({ key, bucket, credits, createdAt }) =>
         ({ key, bucket, credits, createdAt }))).toEqual(allocated ? [
         { key: `sandbox:provider-spend:${lease.id}:${lease.fenceToken}:2029-02-01`, bucket: 'fly', credits: 250,
@@ -176,7 +176,7 @@ it('preserves hibernation and writes no provider spend for a failed wake', async
     expect(await db.sandboxCreditEntry.findMany({ where: { accountId: account.id }, orderBy: { key: 'asc' } }))
         .toEqual(priorEntries);
     expect(await inTx(tx => readSandboxWalletInTx(tx, { accountId: account.id, teamId: null }, none, endedAt)))
-        .toEqual({ availableIncluded: 1500, availablePurchased: 0 });
+        .toMatchObject({ availableIncluded: 1500, availablePurchased: 0 });
 });
 
 it('keeps included grants in the included bucket', async () => {

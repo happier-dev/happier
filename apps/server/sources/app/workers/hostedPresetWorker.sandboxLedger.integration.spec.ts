@@ -355,7 +355,7 @@ describe('hostedPresetWorker sandboxLedger metering wiring', () => {
         }
     });
 
-    it('refuses provisioning cleanly without allocating for a person without time left', async () => {
+    it('refuses provisioning cleanly without allocating where nobody gets hours', async () => {
         const brokeAccount = await db.account.create({ data: { encryptionMode: 'plain' } });
         const brokePresetId = randomUUID();
         await createCreditsHostedPreset({ accountId: brokeAccount.id, presetId: brokePresetId, effect: 'delete' });
@@ -374,7 +374,7 @@ describe('hostedPresetWorker sandboxLedger metering wiring', () => {
             expect(provisionSpy).not.toHaveBeenCalled();
             expect(await db.hostedSandboxLease.count()).toBe(0);
             expect(await db.automationRun.findUniqueOrThrow({ where: { id: brokeRun.id } }))
-                .toMatchObject({ state: 'failed', errorCode: 'insufficient_credits' });
+                .toMatchObject({ state: 'failed', errorCode: 'acquisition_disabled' });
         } finally {
             await worker.stop();
         }

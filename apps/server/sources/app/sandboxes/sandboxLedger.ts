@@ -59,7 +59,7 @@ export function sandboxCredentialSource(funding: SandboxFunding | undefined): Sa
 }
 
 export class SandboxCreditError extends Error {
-    constructor(readonly code: 'insufficient_credits' | 'spend_limit_reached' | 'lease_unavailable' | 'plan_lapsed') {
+    constructor(readonly code: 'acquisition_disabled' | 'insufficient_credits' | 'spend_limit_reached' | 'lease_unavailable' | 'plan_lapsed') {
         super(code);
         this.name = 'SandboxCreditError';
     }
@@ -116,7 +116,7 @@ function computeSandboxWallet(
             // What a stay used before this month counts there.
             sum + Math.min(lease.includedReservedCredits, lease.reservedCredits - usedOfHold(lease, monthStart)), 0);
     const availablePurchased = purchased.balance;
-    return { availableIncluded, availablePurchased };
+    return { availableIncluded, availablePurchased, hasOwnHours: entries.some(entry => entry.credits > 0) };
 }
 
 /** Of one source of hours: what this month includes, less what active leases hold. Bought time is the person's own. `Infinity` where nothing is metered. */
@@ -187,7 +187,9 @@ async function planHoldInTx(tx: Tx, input: Readonly<{
     const wallet = await readSandboxWalletInTx(tx, input, source.allowance, input.now);
     const available = Math.max(wallet.availableIncluded, 0) + Math.max(wallet.availablePurchased, 0);
     const reservedCredits = Math.min(sandboxCreditsForAwakeSeconds(limit, input.resourceTier), Math.floor(available));
-    if (reservedCredits <= 0) throw new SandboxCreditError('insufficient_credits');
+    // Where nobody gets hours, only somebody who was given or bought some can have used them up.
+    if (reservedCredits <= 0) throw new SandboxCreditError(source.allowance.kind === 'disabled' && !wallet.hasOwnHours
+        ? 'acquisition_disabled' : 'insufficient_credits');
     const seconds = Math.min(limit, Math.floor(reservedCredits * 3600
         / (SANDBOX_MILLICREDITS_PER_STANDARD_HOUR * resourceSizes[input.resourceTier].multiplier)));
     if (seconds <= 0) throw new SandboxCreditError('insufficient_credits');

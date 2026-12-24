@@ -117,6 +117,9 @@ it('makes a computer with the first provider in the operator\'s order for a pers
     // The Home's key reaches neither the person nor the computer.
     const shown = await post(managedMachineActionEndpointPathV1('machines.managed.get'), { homeId, managedId: pressed.body.machine.id });
     expect(shown.status).toBe(200);
+    // The App knows by the content who pays: `homeStop` is only for a computer paid through the Broker.
+    expect(shown.body).toMatchObject({ machine: { homePower: true }, presetContent: { content: { v: { funding: { kind: 'home' } } } } });
+    expect(shown.body.machine).not.toHaveProperty('homeStop');
     expect(JSON.stringify([pressed.body, shown.body])).not.toContain('key-of-');
     expect(JSON.stringify([...web.sandboxes.values()].map(({ guest }) => guest.commands))).not.toContain('key-of-');
 }, 60_000);
@@ -150,7 +153,7 @@ it('stays with a provider whose answer got lost and finds the computer it made',
 it.each([
     { why: 'paused or draining', entries: [entry('first', { state: 'paused' }), entry('second', { state: 'draining' })], code: 'acquisition_disabled' },
     { why: 'at its monthly limit', entries: [entry('first', { standardHourUsd: 1, monthlySpendUsd: 0 })], code: 'spend_limit_reached' },
-    { why: 'closed to everyone', entries: [entry('first')], access: { who: 'nobody' }, code: 'insufficient_credits' },
+    { why: 'closed to everyone', entries: [entry('first')], access: { who: 'nobody' }, code: 'acquisition_disabled' },
 ])('makes nothing when every provider is $why', async ({ entries, access, code }) => {
     const { web, press } = await openHome(entries, access);
     expect(await press()).toMatchObject({ status: 409, body: { code } });
