@@ -196,7 +196,9 @@ export function DesignGradingRow({
   onPreview?: ((operations: readonly DesignLayerEditV1[] | null) => void) | undefined;
   resolveAsset?: ((assetId: string) => string | null) | undefined;
 }) {
-  const grading = designGradingOf(tree, layerId);
+  // The grading a drag is showing: its numbers and points follow the canvas until the release writes it.
+  const [held, setHeld] = useState<DesignGrading | null>(null);
+  const grading = held ?? designGradingOf(tree, layerId);
   const layer = tree.nodes[layerId];
   // Only an image layer has tones to show; vectors, text, shapes and groups show the sliders alone.
   const assetId =
@@ -212,8 +214,8 @@ export function DesignGradingRow({
     onBatch?.(setDesignGrading(tree, layerId, next));
   /** A drag shows its grading on the canvas and writes it once, when it ends. */
   const drag = (at: (value: number) => DesignGrading) => ({
-    onPreview: (value: number) => onPreview?.(setDesignGrading(tree, layerId, at(value)) ?? null),
-    onCommit: (value: number) => { onPreview?.(null); set(at(value)); },
+    onPreview: (value: number) => { const next = at(value); setHeld(next); onPreview?.(setDesignGrading(tree, layerId, next) ?? null); },
+    onCommit: (value: number) => { setHeld(null); onPreview?.(null); set(at(value)); },
   });
   const disabled = !onBatch;
   return (

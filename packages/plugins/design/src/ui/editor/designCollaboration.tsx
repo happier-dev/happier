@@ -1068,9 +1068,12 @@ export const DESIGN_COLLABORATION_CSS = `
 .dce-thread .reactions .mine{box-shadow:inset 0 0 0 1px var(--dce-accent)}
 .dce-thread .reactions button.react{display:inline-grid;place-items:center;padding:1px 4px;background:transparent;color:var(--dce-text3)}
 .dce-thread .reactions button.react:hover,.dce-thread .reactions button.react:focus-visible{background:var(--dce-field)}
+.dce-thread.sheet .reactions>div>button,.dce-thread.sheet .reactions button.react{min-width:36px;min-height:32px;border-radius:16px}
 .dce-react{width:auto;max-width:264px}
 .dce-react .quick{display:flex;gap:2px}
 .dce-react .quick button{display:grid;place-items:center;width:32px;height:32px;padding:0;border:0;border-radius:8px;background:transparent;font:inherit;font-size:18px;line-height:1;color:inherit}
+.dce-thread.sheet .dce-react{max-width:none}
+.dce-thread.sheet .dce-react .quick button{width:40px;height:40px}
 .dce-react .quick button:hover,.dce-react .quick button[aria-pressed=true]{background:var(--dce-field)}
 .dce-react .quick .more{color:var(--dce-text2)}
 .dce-react .who-reacted{display:grid;gap:6px;margin:4px 0 0;padding:8px 8px 6px;border-top:1px solid var(--dce-divider);list-style:none;font-size:var(--dce-meta-size);line-height:var(--dce-meta-line);color:var(--dce-text2)}

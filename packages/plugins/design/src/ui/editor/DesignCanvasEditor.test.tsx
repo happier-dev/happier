@@ -2353,6 +2353,7 @@ describe('Studio visible controls', () => {
       await act(async () => black.dispatchEvent(new Event('input', { bubbles: true })));
       const during = slopes();
       expect(during).not.toEqual(before);
+      expect(studio.element.querySelector<HTMLInputElement>('input[aria-label="Black"]')!.value).toBe('60');
       expect(studio.onEdit).not.toHaveBeenCalled();
       await act(async () => black.dispatchEvent(new Event('change', { bubbles: true })));
       expect(studio.onEdit).toHaveBeenCalledOnce();
