@@ -3,7 +3,7 @@ import * as React from 'react';
 import { Pressable, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
-import { readSessionTransitionDivider } from '@happier-dev/protocol/sessions/agentTransitionDivider';
+import { readMultiProviderPoolSwitchV1, readSessionTransitionDivider } from '@happier-dev/protocol/sessions/agentTransitionDivider';
 import {
     readSessionEventOpenUrlActionV1,
     SESSION_EVENT_ACTION_SIDECAR_KEY,
@@ -563,7 +563,11 @@ function TranscriptEventRowContent(props: TranscriptEventRowProps & Readonly<{ c
     };
     const agentTransitionDivider = readSessionTransitionDivider(dividerRow);
     if (agentTransitionDivider) {
-        return <AgentTransitionDividerRow divider={agentTransitionDivider} sessionId={props.sessionId ?? null} />;
+        return <AgentTransitionDividerRow
+            divider={agentTransitionDivider}
+            poolSwitch={readMultiProviderPoolSwitchV1(dividerRow)}
+            sessionId={props.sessionId ?? null}
+        />;
     }
     if (props.event.type === 'worker-update') {
         // A wake is the host's doing, never the user's: its first update says so in a host row
