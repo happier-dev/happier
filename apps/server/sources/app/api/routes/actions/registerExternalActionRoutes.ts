@@ -1902,7 +1902,6 @@ export function registerExternalActionRoutes(
                     const input = spec.inputSchema.safeParse(envelope.input);
                     let execution: ActionExecuteResult | null = null;
                     if (!input.success) {
-                        if (!read) return sendExternalActionHttpError(reply, 'invalid_envelope', envelope.requestId);
                         execution = actionInputValidationFailure(input.error);
                     } else if (resolveActionExecutionPlacementForInput(spec, input.data, undefined, 'api') === 'account') {
                         // The envelope is untargeted, so a token limited to a Session or Machine is judged on the one the input names.
