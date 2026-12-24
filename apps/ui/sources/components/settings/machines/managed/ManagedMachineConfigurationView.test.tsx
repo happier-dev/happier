@@ -1180,6 +1180,84 @@ describe('mounted managed configurator', () => {
     } finally { await screen.unmount(); }
   });
 
+  it.each([
+    // This device creates it with the person's account.
+    { way: 'preset', plugin: 'e2b', creator: 'device', allowed: true }, { way: 'pool', plugin: 'e2b', creator: 'device', allowed: true },
+    { way: 'preset', plugin: 'e2b', creator: 'device', allowed: false },
+    // A Home that serves its own guest build: this device can't install it, the Home can.
+    { way: 'preset', plugin: 'e2b', creator: 'home', allowed: true }, { way: 'pool', plugin: 'e2b', creator: 'home', allowed: true },
+    // Neither can: this preset names no account the Home could use.
+    { way: 'preset', plugin: 'agent37', creator: 'computer', allowed: false },
+  ] as const)('asks somebody without any computer for one only where nothing else can create the preset ($creator, $way, allowed: $allowed)', async ({ way, plugin, creator, allowed }) => {
+    runtimeHost.current = 'browser';
+    const manifest = PluginPortableReleaseManifestV1Schema.parse(plugin === 'e2b'
+      ? (await import('../../../../../../../packages/plugins/machine-e2b/src/manifest')).PLUGIN.manifest
+      : (await import('../../../../../../../packages/plugins/machine-agent37/src/manifest')).PLUGIN_MANIFEST);
+    const { ACCOUNT_ID } = plugin === 'e2b' ? await import('../../../../../../../packages/plugins/machine-e2b/src/account')
+      : await import('../../../../../../../packages/plugins/machine-agent37/src/account');
+    const homeId = `srv_no_computer_${creator}_${way}_${allowed}`;
+    const serverId = await addPresetHome({ name: 'Compute', serverUrl: `https://no-computer-${creator}-${way}-${allowed}.example.test`,
+      serverIdentityId: homeId, accountId: 'owner', currentAccount: true });
+    const { createRootLayoutFeaturesResponse } = await import('@/dev/testkit/fixtures/featureFixtures');
+    const features = createRootLayoutFeaturesResponse({ capabilities: { serverIdentity: { serverIdentityId: homeId },
+      guestCli: { source: creator === 'device' ? 'public-release' : 'home-payload', line: '0.3', channel: 'stable' } } });
+    harness.answer(serverId, '/v1/features', { body: features });
+    harness.answer(serverId, '/v1/features/authenticated', { body: features });
+    await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, []);
+    await publishPresetEditorDeclaration(serverId, manifest);
+    const provider = { pluginId: manifest.id, localId: plugin };
+    const account = { service: { pluginId: manifest.id, localId: ACCOUNT_ID }, accountId: 'work' };
+    harness.answer(serverId, '/v4/connect/qualified/accounts', { body: { service: account.service, accounts: [{
+      ref: account, status: 'connected', authenticationModeId: 'token', configurationReady: true, configurationRevision: 'selected-config',
+      revisionSemantics: 'revisioned', credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS', scopes: [] }] } });
+    const saved = createPlainManagedMachinePresetFixture({ id: 'no-computer', homeId, revision: 3, name: 'Plain base',
+      owner: { kind: 'account', accountId: 'owner' }, ...(allowed ? { hostedProviderSecretRef: { resourceId: 'allowed', resourceRevision: 1 } } : {}),
+      launch: { provider, schemaVersion: 1, name: 'Cloud', choices: plugin === 'e2b' ? { templateId: 'base' } : { kind: 'default', size: '2-4', region: 'us' },
+        ...(plugin === 'e2b' ? { credentials: [{ purpose: { consumer: provider, purpose: 'cloud-api' }, account }] } : {}) } });
+    harness.answer(serverId, '/v1/machines/presets/get', { body: { kind: 'found', preset: saved } });
+    const { hasOpenedManagedMachinePresetCreationV1 } = await import('@/sync/ops/machines/machinePresetCollectionClient');
+    const preset = saved.opened;
+    if (!hasOpenedManagedMachinePresetCreationV1(preset)) throw new Error('Expected a preset that creates a machine');
+    const { useManagedMachineConfigurator } = await import('@/components/sessions/new/components/machineSelection/ManagedMachineSelectionOffers');
+    const { useServerCredentialAccountScopeBinding } = await import('@/sync/domains/scope/useServerCredentialAccountScopes');
+    const { ManagedOneOffMachineFlow } = await import('./ManagedOneOffMachineFlow');
+    const { ModalChromeHost } = await import('@/dev/testkit/harness/modalChromeHost');
+    const onUse = vi.fn();
+    const requests: Parameters<NonNullable<Parameters<typeof useManagedMachineConfigurator>[0]['presentConfiguration']>>[0][] = [];
+    const picker = await renderHook(() => {
+      const { binding } = useServerCredentialAccountScopeBinding(serverId);
+      return { binding, configure: useManagedMachineConfigurator({ serverId, binding, onUse, startsSession: () => true,
+        presentConfiguration: request => { requests.push(request); } }) };
+    });
+    onTestFinished(() => picker.unmount());
+    await waitForHomeGovernance(() => expect(picker.getCurrent().binding).not.toBeNull());
+    await act(async () => picker.getCurrent().configure(preset, way === 'pool' ? { poolId: 'live-check' } : undefined));
+    const said: boolean[] = [];
+    const screen = await renderScreen(<ModalChromeHost>
+      {setChrome => <ManagedOneOffMachineFlow {...requests[0]!} setChrome={setChrome} onClose={() => {}} />}
+    </ModalChromeHost>);
+    const needsMachine = () => screen.findByTestId('managed-config.flow.needs-machine') !== null;
+    try {
+      if (creator === 'computer') {
+        await waitForHomeGovernance(() => expect(needsMachine(), screen.getTextContent()).toBe(true));
+        expect(screen.findByTestId('managed-config.use')?.props.disabled).toBe(true);
+        return;
+      }
+      if (creator === 'device') {
+        // The step is the preset's own: its account, and the answer of the provider this device asks.
+        await waitForHomeGovernance(() => { said.push(needsMachine()); expect(screen.findByTestId('managed-config.error'), screen.getTextContent()).not.toBeNull(); });
+        expect(said).not.toContain(true);
+        return;
+      }
+      await waitForHomeGovernance(() => { said.push(needsMachine()); expect(screen.findByTestId('managed-config.use')?.props.disabled, screen.getTextContent()).toBe(false); });
+      expect(said).not.toContain(true);
+      await screen.pressByTestIdAsync('managed-config.use');
+      await waitForHomeGovernance(() => expect(onUse, screen.getTextContent()).toHaveBeenCalledOnce());
+      expect(onUse.mock.lastCall?.[0]).toMatchObject({ selection: { kind: 'preset', id: 'no-computer', ...(way === 'pool' ? { poolId: 'live-check' } : {}) } });
+      expect(onUse.mock.lastCall?.[1]).toMatchObject({ send: true });
+    } finally { await screen.unmount(); }
+  });
+
   it.each(['home', 'computer', 'encrypted'] as const)('starts a new cloud preset with the Home where it can run it, also with a computer online (%s)', async mode => {
     const { PLUGIN_MANIFEST } = await import('../../../../../../../packages/plugins/machine-agent37/src/manifest');
     const manifest = PluginPortableReleaseManifestV1Schema.parse(PLUGIN_MANIFEST);

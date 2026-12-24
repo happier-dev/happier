@@ -556,10 +556,14 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
         && provisioner !== undefined && canHomeManageProvider(provisioner.contribution, 'plain');
     const offersHome = homeRunsPreset && !pooledDraft && !teamId && preset?.owner.kind !== 'team';
     const homeManages = offersHome && !!draft && !draft.controller;
-    // One of the person's machines starts a one-off; the Home doesn't, whatever it offers. With none, the step says so
-    // once and leads to Connect a machine.
-    const needsMachine = !!flowHeading && !!props.onConnectMachine && !props.presetOnly && !accountAcquire && !pooledDraft
-        && !delegatedPreset && scope.machineList === 'settled' && !scope.hasCandidates;
+    // Who creates comes first: a preset the Home makes, or one this device makes with the person's account, needs none
+    // of their machines. What isn't read yet has answered nothing.
+    const createsWithoutMachine = accountAcquire || delegatedPreset || homeCreates || cloudRunsStartAccount !== null
+        || !!creationPreset && hostAvailability?.available === true && hostAvailability.executionTarget === 'account';
+    const creatorPending = accountHostPending || !!props.presetId && !creationPreset || !catalogProvisioner && catalog.loading;
+    // Otherwise one of the person's machines starts it; with none, the step says so once and leads to Connect a machine.
+    const needsMachine = !!flowHeading && !!props.onConnectMachine && !props.presetOnly && !pooledDraft
+        && !createsWithoutMachine && !creatorPending && scope.machineList === 'settled' && !scope.hasCandidates;
     const teams = useTeamsDirectory({ serverIds: [props.serverId], enabled: !!draft });
     const team = useTeamBinding(props.serverId, teamId || (preset?.owner.kind === 'team' ? preset.owner.teamId : ''));
     const teamWritable = !teamId && preset?.owner.kind !== 'team' && (!preset || preset.owner.kind === 'account' && preset.owner.accountId === catalog.binding?.accountId)
