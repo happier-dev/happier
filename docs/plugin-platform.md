@@ -6050,7 +6050,9 @@ through the existing unavailable-service result. The returned bytes lease uses
 the incumbent redaction and zero-on-dispose/settlement lifecycle. Private key
 bytes never belong in public operands, results, retained operations or logs.
 
-Each declared credential purpose uses the existing qualified Connected Account owner. The launch's `credentials` array selects one Account per distinct purpose; BYOC can therefore select its cloud and Cua Accounts without a composite connection. Before durable acquisition submission, the controller captures each selection's configuration revision. The managed row retains those individual bases with the first submitted allocation; replay cannot replace them. Subsequent native admission checks each configuration rather than a rotating bearer-token revision, so changing a selected coordinator cannot redirect an old resource. An already-issued acquisition can still report its validated paid identity for cleanup after configuration withdrawal, without authorizing another native effect. Configuration bases are retained-row state, not public launch choices or receipt fields.
+Each declared credential purpose uses the existing qualified Connected Account owner. The launch's `credentials` array selects one Account per distinct purpose; BYOC can therefore select its cloud and Cua Accounts without a composite connection. The managed row keeps those Account references, not the settings or key behind them: later native work uses the connection as it is now, so a changed setting or a replaced key never blocks Stop or Delete. Only a prepared image records the connection configuration it was made with. (A row that an earlier development build gave a configuration basis is still checked against it.)
+
+A provider that answers another account's key with "not found" makes a standing Machine read as deleted. A connection therefore keeps its provider account: when the account runtime reports a `providerIdentity.accountId`, Reconnect refuses a key of another one, and the person adds a second connection instead. Fly reports its organization. A provider whose key names no account, such as Hetzner with its project tokens, has no such check: after Reconnect with another project's key, Happier reports the Machines of the first project as gone while they still run.
 
 In development source, the machine-provisioner projection publishes the acquire Action's Connected Account HostAccess purposes under the provisioner's qualified contribution identity. The existing Connected accounts setup reads those declarations on the captured Home/controller, uses its manual/OAuth descriptor owner, and returns an explicitly selected active account to the same configurator draft. Cancel preserves that draft; Reconnect uses the exact existing account. The configurator refreshes the controller's purpose options before admitting the returned reference. This flow does not write a Resource default or introduce a provisioner credential store. Agents use the existing Connected account authentication Actions and pass the selected qualified references to the existing provisioner/preset/acquire Actions.
 
@@ -13671,7 +13673,10 @@ In unreleased 0.3 source, `happier.channels/providers` V1 requires the presentat
 descriptor `{ v: 1, displayName }` through that same SDK mechanism. Its outer
 schema is additive-open/drop; the required known fields remain strict. Channels
 names providers from the admitted descriptor, with plugin branding as a fallback
-when the surface has no descriptor. This evolves the undeployed V1 in place and
+when the surface has no descriptor. The optional `answersOnly: true` says the
+provider can only answer a message somebody wrote, as a mailbox does: Channels then
+offers no Session mirroring and leaves other Session text in the App.
+This evolves the undeployed V1 in place and
 adds no provider registry or compatibility adapter.
 
 The SDK's `/protocol` entry exposes the Channels V1 provider outcomes, forge CI

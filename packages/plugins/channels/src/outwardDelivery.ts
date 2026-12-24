@@ -2082,13 +2082,6 @@ function projectConversationOutwardDeliveryTranscriptActivity(
         status: 'Delivery will retry',
         dismissible: false,
       });
-    case 'attempting':
-      return Object.freeze({
-        ...base,
-        phase: 'running' as const,
-        status: 'Delivering',
-        dismissible: false,
-      });
     case 'notDelivered':
     case 'notSent':
       if (!deriveConversationDeliveryProjection(record.custody).attention) return null;
@@ -2114,6 +2107,8 @@ function projectConversationOutwardDeliveryTranscriptActivity(
         status: 'Delivery outcome is unknown',
         dismissible: true,
       });
+    // On its way out is routine: a card would only move the conversation for a second.
+    case 'attempting':
     case 'delivered':
     case 'suppressed':
     case 'resolvedAccepted':
@@ -3298,6 +3293,7 @@ export const CONVERSATION_OUTWARD_DELIVERY_SUPPRESSION_REASONS = [
   'providerGenerationRetired',
   'audienceChanged',
   'permissionNoLongerPending',
+  'noMessageToAnswer',
 ] as const;
 
 export type ConversationOutwardDeliverySuppressionReason =

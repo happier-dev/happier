@@ -55,6 +55,12 @@ export function useConversationProviderDescriptionResolver(
     [readDescriptor, t]);
 }
 
+/** Whether this provider can only answer what somebody wrote, so mirroring a Session has nowhere to go. */
+export function useConversationProviderAnswersOnly(pluginId: string | undefined): boolean {
+  const readDescriptor = useAdmittedProviderDescriptor();
+  return pluginId !== undefined && readDescriptor(pluginId)?.answersOnly === true;
+}
+
 export function useConversationProviderDisplayName(pluginId: string | undefined): string | undefined {
   return useConversationProviderDisplayNameResolver()(pluginId);
 }

@@ -144,6 +144,12 @@ describe('Channels transcript Activities Resource', () => {
     });
     const forSessionA = await store.ensure(bindingDeliveryObligation('binding-a', 'session-a'));
     const forSessionB = await store.ensure(bindingDeliveryObligation('binding-b', 'session-b'));
+    // An answer on its way out is routine: a card would only push the conversation up for a second.
+    const routine = await store.ensure({ ...bindingDeliveryObligation('binding-a', 'session-a'), deliveryKey: 'routine-delivery',
+      source: { kind: 'controlResponse', controlId: 'routine', controlKind: 'recovery' } });
+    if (routine.kind !== 'created') throw new Error('Expected canonical custody rows.');
+    await store.compareAndSwap({ custodyId: routine.record.custodyId, expectedRevision: routine.record.revision,
+      custody: { state: 'attempting', attemptCount: 1, attemptId: 'routine-attempt', providerMessageIds: [] } });
     if (forSessionA.kind !== 'created' || forSessionB.kind !== 'created') {
       throw new Error('Expected canonical custody rows.');
     }

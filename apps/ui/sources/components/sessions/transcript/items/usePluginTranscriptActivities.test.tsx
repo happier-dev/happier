@@ -565,14 +565,10 @@ describe('plugin transcript Activity Resource projection', () => {
             await Promise.resolve();
         });
         await vi.waitFor(() => { expect(resolveRefreshRead).toBeTypeOf('function'); });
-        // The Resource owner exposes its LKG as stale while the canonical
-        // refresh is pending. Preserve that semantic fact, then ensure the
-        // succeeding fresh snapshot can recover the exact current identities
-        // rather than treating its own temporary stale wrappers as history.
-        await vi.waitFor(() => {
-            expect(latest?.activities).toHaveLength(16);
-            expect(latest?.activities.every((activity) => activity.freshness === 'stale')).toBe(true);
-        });
+        // A routine reread is not an outage: the rows on screen keep their
+        // meaning, so no card flashes "Offline" while newer bytes arrive.
+        expect(latest?.activities).toHaveLength(16);
+        expect(latest?.activities.every((activity) => activity.freshness === 'current')).toBe(true);
         holdRefreshRead = false;
         await act(async () => {
             resolveRefreshRead!(current);

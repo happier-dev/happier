@@ -193,6 +193,8 @@ In unreleased 0.3 development source, a mailbox binding can send every admitted
 thread to the same Session, Discussion or Workflow. An exact thread binding
 takes precedence; otherwise mail uses the mailbox binding. Replies return to
 the thread of the message being answered, even after other threads arrive.
+What you write in the App yourself, and its answer, stay in the App: a mailbox
+has nobody to send them to until somebody writes.
 Only a `threadRouter` creates a separate Session for each thread. See the
 [binding support matrix](/extending/channels#binding-support-in-development-source)
 for target and integration limits.

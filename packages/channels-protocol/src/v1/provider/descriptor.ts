@@ -16,6 +16,11 @@ export const ConversationProviderDescriptorV1Schema = defineProtocolObject({
     description: ConversationProviderTextV1ProtocolSchema.optional(),
     /** Static, credential-free instructions available before setup invocation. */
     setupGuidance: ConversationProviderSetupGuidanceV1ProtocolSchema.optional(),
+    /**
+     * This provider can only answer a message somebody wrote (a mailbox has no addressee before that). Session text
+     * without such a message stays in the App instead of ending as a failed delivery.
+     */
+    answersOnly: defineProtocolLiteral(true).optional(),
     /** Native PR facts; the host retains relation, watch and caller-origin policy. */
     pullRequests: defineProtocolObject({
         repositoryKind: ScmHostingProviderKindProtocolSchema,

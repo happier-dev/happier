@@ -9,6 +9,7 @@ import { HomeChannelAppPlaceSheet, HomeChannelAppProgress } from './homeChannelA
 import { useExplicitFreshRereadAfterUnknownOutcome } from './useExplicitFreshRereadAfterUnknownOutcome.js';
 import {
   readConversationProviderText,
+  useConversationProviderAnswersOnly,
   useConversationProviderDescriptionResolver,
   useConversationProviderDisplayName,
   useConversationProviderDisplayNameResolver,
@@ -4084,6 +4085,8 @@ function BindingSessionTargetPolicyRows(props: Readonly<{
   onConfigureNewSession: () => void;
   /** `whenEnabled` shows the /new row only while a retained grant can be turned off. */
   newSessionRow?: 'always' | 'whenEnabled';
+  /** The provider can only answer what somebody wrote: there is no delivery to choose. */
+  answersOnly?: boolean;
   t: Translate;
 }>): React.ReactElement {
   const approvalPrincipalIds = props.target.policy.approvals.kind === 'enabled'
@@ -4100,6 +4103,7 @@ function BindingSessionTargetPolicyRows(props: Readonly<{
   // (the binding's own section, or the route that starts the Session).
   return (
     <>
+      {props.answersOnly ? null : (
       <Item title={deliveryLabel} accessoryWraps accessoryOutsidePressable accessory={(
       <Form.Select
         testID="channels-binding-target-delivery-mode"
@@ -4120,6 +4124,7 @@ function BindingSessionTargetPolicyRows(props: Readonly<{
         }}
       />
       )} />
+      )}
       <Item title={ceilingLabel} fieldAccessory accessoryOutsidePressable accessory={(
       <Form.Select
         testID="channels-binding-target-permission-ceiling"
@@ -6032,7 +6037,8 @@ function BindingCreateJourney(props: Readonly<{
   // Session delivery has the same shape: the create contract requires a value,
   // so the audience-derived answer comes from the one protocol owner instead of
   // a literal that would silently mirror a whole Session into a group room.
-  const defaultDeliveryMode = conversationSessionBindingDeliveryModeForOmittedFieldV1(endpointAudience);
+  const answersOnly = useConversationProviderAnswersOnly(currentConnection?.providerPluginId);
+  const defaultDeliveryMode = answersOnly ? 'repliesOnly' : conversationSessionBindingDeliveryModeForOmittedFieldV1(endpointAudience);
   const deliveryMode = deliveryModeOverride ?? defaultDeliveryMode;
   // The create writer rejects an incoming message policy the connection's
   // integration cannot deliver, so the same protocol owner decides what this
@@ -7168,6 +7174,7 @@ function BindingCreateJourney(props: Readonly<{
                 createSessionTarget === undefined ? null : (
                   <BindingSessionTargetPolicyControls
                     target={createSessionTarget}
+                    answersOnly={answersOnly}
                     admittedPrincipalIds={admittedPrincipalIds}
                     retainedApprovalPrincipalIds={retainedApprovalPrincipalIds}
                     disabled={actionLocked}
@@ -8000,6 +8007,7 @@ function BindingEditJourney(props: Readonly<{
     ?? detail?.binding.endpoint.audience
     ?? props.presentation?.binding.endpoint.audience
     ?? 'shared';
+  const answersOnly = useConversationProviderAnswersOnly(currentConnection?.providerPluginId);
   const newSessionRecipeSelection = useBindingNewSessionRecipeSelection({
     signal: props.signal,
     isLocked: () => actionLocked || draft?.target.kind !== 'session',
@@ -8688,6 +8696,7 @@ function BindingEditJourney(props: Readonly<{
           {draft.target.kind === 'session' ? (
             <BindingSessionTargetPolicyControls
               target={draft.target}
+              answersOnly={answersOnly}
               admittedPrincipalIds={draft.allowedPrincipalIds}
               retainedApprovalPrincipalIds={draft.retainedApprovalPrincipalIds}
               disabled={actionLocked || finalizingDelete}
@@ -8840,7 +8849,7 @@ function BindingEditJourney(props: Readonly<{
                 const policy: BindingEditorSessionTarget['policy'] = current.target.kind === 'session'
                   ? current.target.policy
                   : {
-                    deliveryMode: conversationSessionBindingDeliveryModeForOmittedFieldV1(
+                    deliveryMode: answersOnly ? 'repliesOnly' : conversationSessionBindingDeliveryModeForOmittedFieldV1(
                       editorEndpointAudience,
                     ),
                     permissionCeiling: CONVERSATION_SESSION_PERMISSION_CEILING_FOR_OMITTED_FIELD_V1,

@@ -358,9 +358,15 @@ export function usePluginTranscriptActivities(params: Readonly<{
             const store = storeForProfile(profile);
             if (!store) continue;
             const entry = store.getEntry(profile.resource);
+            let shownValue: ReturnType<typeof entry.getSnapshot>['value'];
             const applySnapshot = (): void => {
                 const resource = entry.getSnapshot();
                 if (!isCurrent()) return;
+                // A routine reread keeps what is on screen, with its last known
+                // freshness; only its outcome can change the rows.
+                if (resource.value && resource.value === shownValue
+                    && resource.pending === 'refresh' && !resource.error) return;
+                shownValue = resource.value;
                 const value = resource.value;
                 const snapshot = value ? readSnapshot(value.bytes, value.contentType) : null;
                 if (!snapshot) {

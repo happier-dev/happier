@@ -1014,7 +1014,7 @@ describe('Channels outward-delivery supervisor', () => {
     expect(await deliveries.get(created.record.custodyId)).toBeNull();
     expect(await deliveries.get(sibling.record.custodyId)).toBeNull();
   });
-  it.each(['final', 'permission'] as const)('routes an external plugin %s through the public host stamp and real Channels journey exactly once', async output => {
+  it.each(['final', 'permission', 'final without a message to answer'] as const)('routes an external plugin %s through the public host stamp and real Channels journey exactly once', async output => {
     const pluginId = 'acme.installed.conversation';
     const origin = { serverIdentityId: 'srv_plugin_testkit', materializationRef: {
       pluginId, machineId: 'external-machine', materializationId: 'installed-external-provider',
@@ -1031,7 +1031,8 @@ describe('Channels outward-delivery supervisor', () => {
           await context.services.http.request({ method: 'POST', url: 'https://external.example/send', redirect: 'error' });
           return { kind: 'delivered', providerMessageIds: ['external-receipt'] };
         } },
-    }, contributesTo: { 'happier.channels': { providers: { external: ConversationProvidersContributionProtocolV1.contribute({ descriptor: { v: 1, displayName: 'External test' }, operations: {
+    }, contributesTo: { 'happier.channels': { providers: { external: ConversationProvidersContributionProtocolV1.contribute({
+      descriptor: { v: 1, displayName: 'External test', ...(output === 'final without a message to answer' ? { answersOnly: true as const } : {}) }, operations: {
       setup: operations.setup.bind('setup'), connectionTest: operations.connectionTest.bind('test'), messageDeliver: operations.messageDeliver.bind('send'),
     } }) } } } });
     const provider = await createPluginTestkit({ manifest: plugin.manifest, module: plugin,
@@ -1055,7 +1056,7 @@ describe('Channels outward-delivery supervisor', () => {
           itemId: 'external-final', turnId: 'external-turn', final: 'completed', text: 'Final answer', consumedInputs: [] }] },
     } as unknown as PluginServices['actions'];
     const sessions = { get: async () => ({ watch: () => ({ dispose() {} }) }) } as unknown as PluginServices['sessions'];
-    const common = { provider, connection, binding: output === 'permission' ? approvalBindingRow() : bindingRow(),
+    const common = { provider, providerManifest: plugin.manifest, connection, binding: output === 'permission' ? approvalBindingRow() : bindingRow(),
       actions, sessions, resolveCurrentProviderExecutionOrigin: () => origin };
     const placed = await createChannelsJourneyFixture(common);
     const foreign = await createChannelsJourneyFixture({ ...common, state: placed.state, deliveries: placed.deliveries,
@@ -1069,6 +1070,13 @@ describe('Channels outward-delivery supervisor', () => {
       expect(placed.deliveries.rows.size).toBe(0);
       expect(send).not.toHaveBeenCalled();
       await placed.outward();
+      if (output === 'final without a message to answer') {
+        // A mailbox has no addressee until somebody writes: nothing is sent and nobody is alarmed.
+        expect(send).not.toHaveBeenCalled();
+        expect([...placed.deliveries.rows.values()].map(({ value }) => value.payload))
+          .toEqual([expect.objectContaining({ state: 'notSent', reason: 'policySuppressed' })]);
+        return;
+      }
       expect(send).toHaveBeenCalledOnce();
       await foreign.outward();
       await placed.outward();

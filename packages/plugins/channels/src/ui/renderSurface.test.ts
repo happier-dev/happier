@@ -3181,7 +3181,11 @@ describe('Channels mounted binding creation', () => {
     }
   });
 
-  it('uses the core direct-message default without a UI override and confirms its complete existing-Session binding', async () => {
+  it.each([false, true])('uses the core direct-message default without a UI override and confirms its complete existing-Session binding (provider only answers: %s)', async (answersOnly) => {
+    const surfaceContext = createChannelsSurfaceContext();
+    if (answersOnly) Object.assign(surfaceContext.targetedContributions!.points[0]!.protocols[0]!.contributions[0]!, {
+      descriptor: { v: 1, displayName: 'Integration provider', answersOnly: true },
+    });
     const durablePushConnectionsResource = connectionsResourceForTransport('durablePush');
     const endpointCandidate = {
       kind: 'direct' as const,
@@ -3269,7 +3273,7 @@ describe('Channels mounted binding creation', () => {
       identity: { instanceId: 'fixture-instance-87', mountNonce: 'fixture-mount-87' },
       authorPlugin: { id: 'happier.channels', version: '0.0.0' },
       surface: renderSurface,
-      surfaceContext: createChannelsSurfaceContext(),
+      surfaceContext,
       adapter: createChannelsSemanticAdapter(),
       handlers: {
         selectActionInput: async () => ({ kind: 'cancelled' as const }),
@@ -3350,6 +3354,8 @@ describe('Channels mounted binding creation', () => {
         name: 'All allowed messages',
         state: { checked: true },
       })).resolves.toBeDefined();
+      // A mailbox can only answer a mail, so there is no delivery to choose.
+      expect(document.querySelector('[data-testid="channels-binding-target-delivery-mode"]') === null).toBe(answersOnly);
       await fixture.press(await fixture.getByRole('switch', {
         name: 'Approvals',
         state: { checked: false },
@@ -3373,7 +3379,7 @@ describe('Channels mounted binding creation', () => {
       expect(summary?.textContent).toContain('All allowed messages');
       // A direct conversation defaults to mirroring the Session; the shared-room
       // create paths in this file keep proving the opposite default.
-      expect(summary?.textContent).toContain('Mirror Session');
+      expect(summary?.textContent).toContain(answersOnly ? 'Replies only' : 'Mirror Session');
       expect(summary?.textContent).toContain('Permission ceilingDefault');
       expect(summary?.textContent).toContain('Selected people: principal-ada');
       expect(summary?.textContent).toContain('Do not create a new Session');
@@ -3394,7 +3400,7 @@ describe('Channels mounted binding creation', () => {
               kind: 'session',
               sessionId: 'session-1',
               policy: {
-                deliveryMode: 'mirrorSession',
+                deliveryMode: answersOnly ? 'repliesOnly' : 'mirrorSession',
                 permissionCeiling: 'default',
                 approvals: {
                   kind: 'enabled',

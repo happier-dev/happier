@@ -114,6 +114,10 @@ async function prepareConversationOutwardDeliveryProviderActionInvocation(input:
     throw error;
   });
   if (contribution === null) return { kind: 'suppressed', reason: 'providerGenerationRetired' };
+  if (input.operation === 'deliver' && contribution.descriptor?.answersOnly === true
+    && input.record.obligation.replyContext === undefined && input.record.obligation.newThread === undefined) {
+    return { kind: 'suppressed', reason: 'noMessageToAnswer' };
+  }
   const action = input.operation === 'deliver'
     ? contribution.operations.messageDeliver
     : contribution.operations.deliveryReconcile;

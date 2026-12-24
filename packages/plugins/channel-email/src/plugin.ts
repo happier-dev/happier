@@ -119,7 +119,7 @@ export const emailPlugin = definePlugin({
   contributesTo: {
     [EMAIL_CHANNEL_PLUGIN_ID]: { transports: { 'imap-smtp': imapSmtpTransportContribution } },
     [CONVERSATION_CORE_PLUGIN_ID_V1]: {
-      providers: { 'email-provider': providers.contribute({ descriptor: { v: 1, displayName: 'Email', description: { key: 'channels.email.provider.description', fallback: 'A mailbox people write to. You need its IMAP and SMTP sign-in.' } }, operations: {
+      providers: { 'email-provider': providers.contribute({ descriptor: { v: 1, displayName: 'Email', answersOnly: true, description: { key: 'channels.email.provider.description', fallback: 'A mailbox people write to. You need its IMAP and SMTP sign-in.' } }, operations: {
         setup: providers.operations.setup.bind(ids.setup),
         notificationDestinationSetup: providers.operations.notificationDestinationSetup.bind(ids.notificationSetup),
       connectionTest: providers.operations.connectionTest.bind(ids.connectionTest),
