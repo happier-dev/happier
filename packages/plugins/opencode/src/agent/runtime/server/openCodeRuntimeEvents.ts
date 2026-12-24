@@ -158,7 +158,7 @@ export function buildOpenCodeProviderErrorIssue(params: Readonly<{
     : failureCause;
   return buildOpenCodeRuntimeIssue({
     code: params.code,
-    source: authFailure ? 'auth_error' : limit.usageLimit ? 'usage_limit' : 'agent_session_error',
+    source: authFailure ? 'auth_error' : limit.usageLimit?.limitCategory === 'usage_limit' ? 'usage_limit' : 'agent_session_error',
     message,
     occurredAt: params.occurredAt,
     ...limit,
