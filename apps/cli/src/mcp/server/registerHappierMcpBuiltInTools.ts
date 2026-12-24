@@ -440,6 +440,7 @@ export function registerHappierMcpBuiltInTools(
                             content: [{ type: 'text' as const, text: reviewText ?? stringifyMcpToolTextPayload(presentedResult) },
                                 ...(result.automationNotices?.length ? [{ type: 'text' as const,
                                     text: stringifyMcpToolTextPayload({ automationNotices: result.automationNotices }) }] : []),
+                                ...(result.readerNotice ? [{ type: 'text' as const, text: result.readerNotice }] : []),
                                 ...images],
                             ...(tool.outputSchema === undefined && reviewText === null ? {} : {
                                 // Happier advertises object output schemas even though

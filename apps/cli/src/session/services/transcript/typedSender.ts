@@ -64,6 +64,15 @@ export function readRelayedSender({ actionRequestAttributionV1: attribution }: S
   return isFromAnotherPersonV1(attribution, ownAccountId) ? attribution : undefined;
 }
 
+/**
+ * Whether a person typed this very message, or said it to the Voice Agent. Home proves in its receipt that a person was signed
+ * in; what the message says about its own origin can only rule it out. An API token, an Agent or a script has no such proof.
+ */
+export function isPersonTyped(input: StoredInput, ownAccountId: string | null): boolean {
+  return SessionInputAdmissionReceiptV1Schema.safeParse(input.inputAdmissionReceipt).data?.verifiedPresentUser === true
+    && readTypedSender(input, ownAccountId) !== null;
+}
+
 /** A typed message, or the continuation of a stopped turn: whose turn it starts is already settled. */
 export function keepsItsSender(input: StoredInput, ownAccountId: string | null): boolean {
   return isContinuationLocalId(input.localId) || readTypedSender(input, ownAccountId) !== null;

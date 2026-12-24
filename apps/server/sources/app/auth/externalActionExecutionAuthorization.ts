@@ -130,7 +130,7 @@ import { ACTION_OPERATION_CANCEL_ACTION_ID_V1, ACTION_OPERATION_GET_ACTION_ID_V1
 import { isProjectCheckoutRemovalActionIdV1, PROJECT_PREPARE_ACTION_ID_V1, PROJECT_SETUP_SET_ACTION_ID_V1, PROJECT_SETUP_SET_CHILD_ACTION_IDS_V1, isProjectSetupSetChildActionIdV1, isProjectWorkspaceSyncOpenActionV1, isProjectWorkspaceSyncPreparationActionV1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
 import { ProjectSetupSetInputV1Schema, isProjectSetupSetChildInputV1 } from '@happier-dev/protocol/projects/projectSetupSetV1';
 import { PROJECT_SETUP_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/projects/projectSetupV1';
-import { isProjectAccountRowActionIdV1, isSessionSurfaceReadRootActionIdV1, isWorkspaceSyncRelationshipWriteActionId, PROJECT_SESSION_DEFAULTS_GET_ACTION_ID_V1, readWorkspaceSyncSeedProofKindV1, SESSION_HANDOFF_ACTION_ID_V1, SESSION_RECENT_MESSAGES_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { isProjectAccountRowActionIdV1, isSessionSurfaceReadRootActionIdV1, isWorkspaceSyncRelationshipWriteActionId, PROJECT_SESSION_DEFAULTS_GET_ACTION_ID_V1, readWorkspaceSyncSeedProofKindV1, SESSION_HANDOFF_ACTION_ID_V1, SESSION_STORED_CONVERSATION_READ_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { resolveManagedSessionDefaultsTeamId } from '@happier-dev/protocol/teams/managedDefaults';
 import { deriveWorkspaceSyncRelationshipId, readWorkspaceSyncSourceAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { isExternalActionSessionBatchBodyBoundV1 } from '@happier-dev/protocol/actions/externalActionApi';
@@ -7198,8 +7198,8 @@ export async function verifyExternalActionDomainExecutionRequest(
                         && isRequesterOwnMachineRequest(verified)
                         && (verified.effectiveAuthority === 'present_user'
                             || proof.sessionRouteTarget.actionId === verified.binding.actionId
-                            // The legacy Action uses the canonical transcript reader and its normal route access.
-                            || verified.binding.actionId === SESSION_RECENT_MESSAGES_GET_ACTION_ID_V1
+                            // Every stored-conversation read uses the canonical transcript reader and its normal route access.
+                            || SESSION_STORED_CONVERSATION_READ_ACTION_IDS_V1.some(id => id === verified.binding.actionId)
                                 && isSessionTranscriptSourceHttpRead(proof)
                             || isSessionSurfaceReadRootActionIdV1(verified.binding.actionId)
                                 && (proof.sessionRouteTarget.actionId !== 'session.transcript.get'

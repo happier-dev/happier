@@ -19,6 +19,8 @@ export const SessionActionRpcOriginV1Schema = lazyZodSchema(() => z.strictObject
   callerPermissionMode: zMini.nullable(asProtocolZod(AgentPermissionIntentV1Schema)),
   causalPermissionAuthority: zMini.optional(zMini.nullable(SessionInputCausalPermissionAuthorityV1Schema)),
   actionRequestAttributionV1: z.optional(ActionRequestAttributionV1Schema),
+  /** Home reads for the Session's own Account only: a person typed the turn that asks. Set by the turn rule, never by the Agent. */
+  personTypedTurn: z.optional(z.literal(true)),
   workspaceWrites: z.optional(z.enum(['allow', 'deny'])),
   /** The source Session host's Agent-start admission, decided once with the requester's policy before Home signed this origin. */
   agentStartAdmission: z.optional(z.strictObject({

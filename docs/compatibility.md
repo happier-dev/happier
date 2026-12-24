@@ -4115,6 +4115,22 @@ approval don't carry the field and are unchanged in both directions. Protocol,
 Home and CLI/daemon reload together under the unpublished 0.3 direct cut. No
 stored format changes.
 
+## Reads of a typed Session turn (unreleased 0.3)
+
+`SessionActionRpcOriginV1` adds an optional, true-only `personTypedTurn`. A daemon sets it on
+reads of transcripts, recent messages, history, events, Discussions and documents when a person
+typed the turn. Home uses it only for the asking Account's own turn on that Account's own Machine; see
+[Session collaboration](session-collaboration.md#what-the-owner-typed-reads-as-the-owner).
+
+A daemon without the field gets the audience rule from a newer Home, as before. The origin is a
+closed schema, so a Home from before the field refuses these reads for a typed turn; every other
+Action is unchanged. A successful Action result adds optional `readerNotice`, which a daemon
+returns only to a Session runtime that sent the fact itself. Session detail adds optional
+`hasActivePublicLink` for the owner; without it only named people cause the notice. The message
+page adds the 403 error `shared_session_read_refused`, which older readers show as an
+authorization failure. Protocol, Home and CLI/daemon reload together under the unpublished 0.3
+direct cut. No stored format changes.
+
 ## Availability content-addressed declaration reads (unreleased 0.3)
 
 `intents.list` and `intent.read` project `currentDeclaration` and

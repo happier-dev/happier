@@ -23,6 +23,7 @@ import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { PRESENT_USER_REQUIRED_ERROR } from "@/app/api/utils/apiTokenRouteAdmission";
 import { type SessionMessagePageResponse, type SessionListPreviewQuery, isAdmittedSessionListPreviewRequest, readExternalShareableSequence, projectExternalShareableReferencedUserRow, resolveRequestedMessageRoles, buildRequestedMessageRoleWhere, SESSION_MESSAGE_PAGE_ROW_SELECT, findAvailableSessionToolOutputs, projectSessionMessagePage, SESSION_MESSAGE_PAGE_DEFAULT_LIMIT, POSTGRES_SESSION_MESSAGE_PAGE_COLUMNS_SQL, getPostgresSessionMessageRawReader, normalizePostgresSessionMessageRawRow, collectAvailableSessionToolOutputsFromProjection, type PostgresSessionMessagePageRawRow } from './sessionMessagePageProjection';
 import { isSideQuestionTranscriptCallId } from '@happier-dev/protocol/execution/runs/runPrimitives';
+import { SHARED_SESSION_READ_REFUSED_ERROR_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { SESSION_MESSAGE_NOT_FOUND_ERROR } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 import { decodeSessionMessageToolOutput } from '@/storage/sessionMessageToolOutput';
 import { readSessionMessagePageActivity } from './readSessionMessagePageActivity';
@@ -805,6 +806,9 @@ export async function readSessionMessagePage(input: Readonly<{
     }
     if (accessDecision.status === "authentication_unavailable") {
         return { status: 503, body: { error: "team_authentication_unavailable" } };
+    }
+    if (accessDecision.status === "unavailable" && accessDecision.reason === "sharedSession") {
+        return { status: 403, body: { error: SHARED_SESSION_READ_REFUSED_ERROR_V1 } };
     }
     if (accessDecision.status !== "allowed") {
         return { status: 404, body: { error: 'Session not found' } };

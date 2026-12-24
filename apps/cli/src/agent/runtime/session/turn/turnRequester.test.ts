@@ -4,8 +4,8 @@ import { SessionInputAdmissionReceiptV1Schema, settleSessionInputRequestV1, with
 import { SessionFollowInputV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
 import type { UserMessage } from '@/api/types';
 import { createPermissionModeQueueState } from '@/agent/runtime/createPermissionModeQueueState';
-import type { PermissionModeQueuedPrompt } from '@/agent/runtime/permissions/queuedPrompt';
 import type { StoredSender } from '@/session/services/transcript/typedSender';
+import { combinePermissionModeQueuedPrompts, type PermissionModeQueuedPrompt } from '@/agent/runtime/permissions/queuedPrompt';
 import { createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 
@@ -24,6 +24,7 @@ function openSession(readLastTypedSender: () => Promise<StoredSender | null> = a
     typed: (accountId: string, localId: string) => send(localId, { actionRequestAttributionV1: askedBy(accountId, localId), meta: {},
       inputAdmissionReceipt: { v: 1, issuer: 'authenticatedAccount', actorAccountId: accountId, sessionRelationship: accountId === 'owner' ? 'owner' : 'sharedEditor' } }),
     send,
+    batch: () => state.messageQueue.waitForMessagesAndGetAsString(),
     /** Whom the next waiting input's turn is for. */
     async next(): Promise<string> {
       const batch = await state.messageQueue.waitForMessagesAndGetAsString();
@@ -31,7 +32,6 @@ function openSession(readLastTypedSender: () => Promise<StoredSender | null> = a
     },
     goesOnFor: state.turnRequester.limit,
     resolve: state.turnRequester.resolve,
-    batch: () => state.messageQueue.waitForMessagesAndGetAsString(),
     async turnOf(prompt: PermissionModeQueuedPrompt): Promise<string> {
       return (await state.turnRequester.resolve(prompt))?.requester?.accountId ?? 'the Session\u2019s own Account';
     } };
@@ -172,4 +172,44 @@ it('gives another person without an Account a guest\u2019s place, whatever their
   session.send('visitor-agent', { actionRequestAttributionV1: visitor('visitor-agent'), meta: { happierProvenanceV1: fromHost } as never });
   expect(await turn((await session.batch())!.message)).toBe(true);
   expect(await turn({ text: '', localId: 'follow-wake', hostContextOnly: {} as never })).toBe(true);
+});
+
+it('says of a turn that a person typed it only when a person typed one of its messages', async () => {
+  const session = openSession();
+  /** The next turn: who asked, and whether somebody typed it. */
+  const next = async () => {
+    const { message } = (await session.batch())!;
+    return [await session.turnOf(message), message.personTyped === true] as const;
+  };
+  const receipt = (extra: object = {}) => ({ v: 1, issuer: 'authenticatedAccount', actorAccountId: 'owner', sessionRelationship: 'owner', ...extra });
+  const road = (localId: string, producer: string, extra?: object) => session.send(localId, { actionRequestAttributionV1: askedBy('owner', localId),
+    meta: { happierProvenanceV1: { v: 1, kind: 'host', producer } }, inputAdmissionReceipt: receipt(extra) } as never);
+  for (const producer of ['happierApp', 'voiceInput', 'cli']) {
+    road(`${producer}-person`, producer, { verifiedPresentUser: true });
+    expect(await next(), producer).toEqual(['owner', true]);
+    // The same words about itself from a script, an Agent or an API token: Home saw nobody there.
+    road(`${producer}-automatic`, producer);
+    expect(await next(), producer).toEqual(['owner', false]);
+    // An Embed's visitor uses the owner's Account, but Home saw no person signed in.
+    session.send(`${producer}-visitor`, { actionRequestAttributionV1: { ...askedBy('owner', `${producer}-visitor`), requester: null, fromAnotherPerson: true },
+      meta: { happierProvenanceV1: { v: 1, kind: 'host', producer } }, inputAdmissionReceipt: receipt({ sentByEmbedVisitor: true }) } as never);
+    expect((await session.batch())!.message.personTyped, producer).toBeUndefined();
+  }
+  session.typed('owner', 'without-provenance');
+  expect(await next()).toEqual(['owner', false]);
+  for (const [localId, untyped] of [['schedule', { actionRequestAttributionV1: askedBy('owner', 'schedule'), meta: { happierProvenanceV1: fromHost } }],
+    ['follow', follow()], ['connected-service-continuation:0123', { actionRequestAttributionV1: askedBy('owner', 'stopped'), meta: {} }]] as const) {
+    session.send(localId, untyped as never);
+    expect((await next())[1], localId).toBe(false);
+  }
+});
+
+it.each([['owner', 'guest'], ['guest', 'owner']])('never joins what the %s and the %s typed into one turn', async (first, second) => {
+  const session = openSession();
+  session.typed(first, 'first');
+  session.typed(second, 'second');
+  expect(await session.next()).toBe(first);
+  expect(await session.next()).toBe(second);
+  expect(() => combinePermissionModeQueuedPrompts([first, second].map(person => ({ text: person, localId: person, personTyped: true as const,
+    actionRequestAttributionV1: askedBy(person, person) })))).toThrow('distinct admitted request causes');
 });

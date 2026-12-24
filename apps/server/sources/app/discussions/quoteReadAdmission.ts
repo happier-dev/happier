@@ -184,6 +184,7 @@ export async function admitDiscussionQuoteSourcesInTx(tx: Tx, input: Readonly<{
     }
     const sessionDisclosures = otherSessionIds.size > 0
         ? await mayInjectSessionContextForSourcesInTx(tx, {
+            purpose: 'read',
             configuringAccountId: input.actorAccountId,
             authentication: input.authentication,
             sourceSessionIds: [...otherSessionIds],
@@ -192,6 +193,7 @@ export async function admitDiscussionQuoteSourcesInTx(tx: Tx, input: Readonly<{
         : null;
     const selfSessionDisclosure = needsSelfSessionDisclosure
         ? await mayInjectResourceContextInTx(tx, {
+            purpose: 'read',
             configuringAccountId: input.actorAccountId,
             authentication: input.authentication,
             source: { kind: 'session', sessionId: destinationSessionId },
@@ -200,6 +202,7 @@ export async function admitDiscussionQuoteSourcesInTx(tx: Tx, input: Readonly<{
         : null;
     const docDisclosures = admittedDocArtifactIds.size > 0
         ? await mayInjectResourceContextForSourcesInTx(tx, {
+            purpose: 'read',
             configuringAccountId: input.actorAccountId,
             authentication: input.authentication,
             source: { resourceIds: [...admittedDocArtifactIds], adapter: artifactContextStorageAdapter },

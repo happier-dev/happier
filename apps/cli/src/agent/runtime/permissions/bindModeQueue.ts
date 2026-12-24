@@ -192,7 +192,7 @@ export function registerPermissionModeMessageQueueBinding(opts: {
   /** Mode and options from a message of the Session's own person. */
   onSessionChoices?: (choices: SessionMessageChoices) => void;
   inFlightSteer?: InFlightSteerController | null;
-  turnRequester?: Pick<TurnRequester, 'observe'>;
+  turnRequester?: Pick<TurnRequester, 'observe' | 'personTyped'>;
   manualCompaction?: ManualCompactionQueue<PermissionModeQueuedPromptMode, PermissionModeQueuedPrompt>;
   /** Session-scoped hold for an accepted seed whose metadata retirement has not succeeded. */
   replaySeedRetirement?: UnsettledReplaySeedRetirement;
@@ -236,6 +236,7 @@ export function registerPermissionModeMessageQueueBinding(opts: {
     }
     markHandledUserPromptIdentity(localId, userMessageSeq);
     const nobodyTyped = opts.turnRequester?.observe(message) === false;
+    const personTyped = opts.turnRequester?.personTyped(message) === true;
 
     const participantMeta = message.meta?.happier;
     const receipt = SessionInputAdmissionReceiptV1Schema.safeParse(message.inputAdmissionReceipt);
@@ -447,6 +448,7 @@ export function registerPermissionModeMessageQueueBinding(opts: {
       text: followDelivery ? '' : text,
       localId,
       ...(nobodyTyped ? { nobodyTyped: true as const } : {}),
+      ...(personTyped ? { personTyped: true as const } : {}),
       ...(causalPermissionAuthority && message[nativePendingVerifiedPresentOwner] === true
         ? { [nativePendingVerifiedPresentOwner]: true as const } : {}),
       ...queuedPromptIdentityFields,
@@ -868,6 +870,7 @@ export function registerPermissionModeMessageQueueBinding(opts: {
                 ? { [nativePendingVerifiedPresentOwner]: true as const } : {}),
               ...(causalPermissionAuthority ? { causalPermissionAuthority } : {}),
               ...(actionRequestAttributionV1 ? { actionRequestAttributionV1 } : {}),
+              ...(personTyped ? { personTypedTurn: true as const } : {}),
               ...(preparedDispatch.structuredInput ? { structuredInput: preparedDispatch.structuredInput } : {}),
             });
             void preparedDispatch.retainComposition({ deliveryKind: 'steer', observedAtMs: Date.now(), turnId: null });

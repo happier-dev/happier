@@ -465,6 +465,8 @@ export const V2SessionRecordSchema = lazyZodSchema(() => z.looseObject({
     effectiveAccess: z.optional(SessionEffectiveAccessV1Schema),
     /** Safe audience-existence signal; never a roster or authorization input. */
     hasOtherNamedCollaborator: z.optional(z.boolean()),
+    /** Exact detail only: whether a public link shows this Session now. */
+    hasActivePublicLink: z.optional(z.boolean()),
     latestTurnId: z.optional(z.nullable(TurnIdSchema)),
     /** Home's Finished verdict on the exact current turn, requested by the runtime publisher. */
     finishedTurnId: z.optional(z.nullable(TurnIdSchema)),

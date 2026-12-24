@@ -115,6 +115,13 @@ describe('createActionToolExecutorBridge', () => {
     } finally { port.dispose(); }
   });
 
+  it('passes the reminder of who can read the answer on, beside the unchanged result', async () => {
+    const execute = vi.fn(async () => ({ ok: true as const, result: { items: [] }, readerNotice: 'People can read this.' }));
+    const bridge = createActionToolExecutorBridge({ surface: 'agent', executor: { execute } });
+    expect(await bridge.executeActionByToolName('action_execute', { actionId: 'session.transcript.get', input: { sessionId: 'other' } }, 'session'))
+      .toMatchObject({ ok: true, result: { items: [] }, readerNotice: 'People can read this.' });
+  });
+
   it.each(['agent', 'mcp'] as const)('keeps native Realtime %s decisions person-only despite a waiver and cancels ordinary local Actions at End', async surface => {
     const lifetime = new AbortController();
     const tool = new AbortController();

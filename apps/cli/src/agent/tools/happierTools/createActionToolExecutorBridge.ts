@@ -99,7 +99,8 @@ function normalizeActionExecutorFailure(result: Extract<ActionExecutorResult, { 
 
 function normalizeActionExecutorResult(result: ActionExecutorResult): ActionToolBridgeResult {
   return result.ok ? { ok: true, result: result.result,
-    ...(result.automationNotices ? { automationNotices: result.automationNotices } : {}) }
+    ...(result.automationNotices ? { automationNotices: result.automationNotices } : {}),
+    ...(result.readerNotice ? { readerNotice: result.readerNotice } : {}) }
     : normalizeActionExecutorFailure(result);
 }
 

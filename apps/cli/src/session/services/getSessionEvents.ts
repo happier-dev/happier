@@ -42,6 +42,7 @@ function normalizeStoredRoles(value: readonly StoredTranscriptRole[] | undefined
 
 export async function getSessionEvents(params: Readonly<{
   credentials: StoredCredentials;
+  resolveAuthorizationHeaders?: Parameters<typeof resolveSessionTransportContext>[0]['resolveAuthorizationHeaders'];
   idOrPrefix: string;
   limit?: number;
   cursor?: string | null;
@@ -63,6 +64,7 @@ export async function getSessionEvents(params: Readonly<{
     usage: 'transcript-read',
     credentials: params.credentials,
     idOrPrefix: params.idOrPrefix,
+    ...(params.resolveAuthorizationHeaders ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders } : {}),
     ...(params.serverFeaturesSnapshot ? { serverFeaturesSnapshot: params.serverFeaturesSnapshot } : {}),
   });
   if (!sessionTarget.ok) {
@@ -98,6 +100,7 @@ export async function getSessionEvents(params: Readonly<{
   try {
     const page = await fetchTranscriptSemanticPage({
       token: params.credentials.token,
+      ...(params.resolveAuthorizationHeaders ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders } : {}),
       sessionId: sessionTarget.sessionId,
       contentContext: sessionTarget,
       limit,

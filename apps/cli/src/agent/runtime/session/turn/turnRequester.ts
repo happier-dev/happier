@@ -4,7 +4,7 @@ import type { ApiSessionClient } from '@/api/session/sessionClient';
 import type { UserMessage } from '@/api/types';
 import type { PermissionModeQueuedPrompt } from '@/agent/runtime/permissions/queuedPrompt';
 import { isContinuationLocalId } from '@/daemon/connectedServices/continuation/continuationLocalId';
-import { keepsItsSender, readRelayedSender, readTypedSender, type TypedSender } from '@/session/services/transcript/typedSender';
+import { isPersonTyped, keepsItsSender, readRelayedSender, readTypedSender, type TypedSender } from '@/session/services/transcript/typedSender';
 
 type RequesterSession = Pick<ApiSessionClient, 'sessionId' | 'ownAccountId' | 'createdHere' | 'readLastTypedSender'>;
 
@@ -18,6 +18,11 @@ export type TurnRequester = Readonly<{
   bindSession: (session: RequesterSession) => void;
   /** Remembers who typed the message. Returns whether its turn stays its sender's, as for a typed message. */
   observe: (message: UserMessage) => boolean;
+  /**
+   * The one decision that a person typed the message (or said it to the Voice Agent). Its turn, and nothing that turn
+   * starts, may then read what this person may read. Unlike `observe`, no continuation and no automatic send counts.
+   */
+  personTyped: (message: UserMessage) => boolean;
   /**
    * For work of `startedBy` that nobody typed; an undefined person is the Session's own Account. Null while it isn't known who typed
    * last, which `resolve` finds out.
@@ -41,6 +46,7 @@ export function createTurnRequester(openedSession: RequesterSession): TurnReques
   };
   return {
     limit,
+    personTyped: message => isPersonTyped(message, session.ownAccountId),
     bindSession: (next) => {
       const same = next.sessionId === session.sessionId;
       session = next;

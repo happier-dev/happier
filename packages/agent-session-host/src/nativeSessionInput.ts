@@ -15,6 +15,7 @@ export type NativeInputCorrelation = Readonly<{
     discussionAddressing?: DiscussionAddressingV1;
     actionRequestAttributionV1?: ActionRequestAttributionV1;
     sealedGitIdentityV1?: string;
+    personTypedTurn?: true;
     inputId: string;
     turnId: string;
     deliveryKind: 'newTurn' | 'steer';
@@ -117,6 +118,7 @@ export function createNativeAgentTurnAdmissionWitness(
             actionRequestAttributionV1: materializeActionRequestAttributionV1(correlation.actionRequestAttributionV1),
         } : {}),
         ...(correlation.sealedGitIdentityV1 ? { sealedGitIdentityV1: correlation.sealedGitIdentityV1 } : {}),
+        ...(correlation.personTypedTurn ? { personTypedTurn: true as const } : {}),
         turnId: correlation.turnId,
         userMessageSeq: correlation.userMessageSeq,
         userMessageSeqs: Object.freeze([
@@ -167,6 +169,7 @@ export function resolveNativeInputCorrelation(
         ...(discussionAddressing ? { discussionAddressing: Object.freeze({ ...discussionAddressing }) } : {}),
         ...(actionRequestAttributionV1 ? { actionRequestAttributionV1 } : {}),
         ...(meta?.sealedGitIdentityV1 ? { sealedGitIdentityV1: meta.sealedGitIdentityV1 } : {}),
+        ...(meta?.personTypedTurn ? { personTypedTurn: true as const } : {}),
         turnId: meta?.turnId || fallbackTurnId,
         deliveryKind,
         userMessageSeq: meta?.userMessageSeq ?? null,
