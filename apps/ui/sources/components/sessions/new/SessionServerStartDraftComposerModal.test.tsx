@@ -16,6 +16,7 @@ import { PROFILE_RECORD_READ_ROUTE_V1, PROFILE_RECORDS_ROUTE_V1, PROFILE_REFEREN
 import { PROFILE_TRANSFER_ROUTE_V1 } from '@happier-dev/protocol/profiles/profileTransferV1';
 import { SessionServerStartSpawnDraftV1Schema, type SessionServerStartSpawnDraftV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { createDeferred, createMachineFixture, flushHookEffects, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createReadyMachineAgentInventoryFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
 import { createArtifactListHttpResponse } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
@@ -452,6 +453,36 @@ describe('mounted Session server-start recipe composer', () => {
             requireWorkspaceWriteDenial onResolve={vi.fn()} />);
         await waitForHomeGovernance(() => expect(screen.findByType(SessionServerStartDraftComposerBody).props.model.selection.agentTarget)
             .toMatchObject({ kind: 'agent', identity: { pluginId: 'happier.agent.opencode', localId: 'opencode' } }));
+    });
+
+    it('asks the Machine which Agents can run and starts a new recipe on one, without asking the person to choose', async () => {
+        const { projection, capabilities } = createReadyMachineAgentInventoryFixture([{ agentId: 'codex', title: 'Codex' }]);
+        readAcpCatalog = async () => Response.json({ status: 'present', revision: 1, content: { t: 'plain', v: { v: 1, definitions: [] } } });
+        const answered = createDeferred<void>();
+        network.setRpcAckResponder(async request => {
+            if (request.method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) {
+                return { ok: true, result: { protocolVersion: 1, projection } };
+            }
+            if (request.method !== RPC_METHODS.CAPABILITIES_DETECT) {
+                return { ok: false, error: 'Not available in fixture', errorCode: RPC_ERROR_CODES.METHOD_NOT_FOUND };
+            }
+            await answered.promise;
+            return { ok: true, result: capabilities };
+        });
+        const screen = await renderScreen(<SessionServerStartDraftRecipeEditor seed={{ directory: '/repo' }}
+            target={{ serverId, machineId: 'machine-1' }} accountLifetime={fixtureAccountLifetime()} onResolve={vi.fn()} />);
+        try {
+            await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('machineAgents.checking'));
+            expect(screen.getTextContent()).not.toContain('agentInput.agent.unselected');
+            expect(screen.getTextContent()).not.toContain('newSession.chooseAgentFirst');
+        } finally {
+            await act(async () => answered.resolve());
+        }
+        await waitForHomeGovernance(() => {
+            const model = screen.findByType(SessionServerStartDraftComposerBody).props.model;
+            expect(model.selection.agentTarget).toMatchObject({ kind: 'agent', identity: { localId: 'codex' } });
+            expect(model.canSubmit).toBe(true);
+        });
     });
 
     it('keeps the name and Custom agent setup after a refused Preset save, then selects the acknowledged Preset', async () => {

@@ -9,6 +9,7 @@ import { backendTargetKeysMatch } from '@happier-dev/protocol/backends/targets/b
 import type { WorkflowSessionAuthoringSelection, WorkflowStepExecutionSelection } from '@happier-dev/protocol/workflows/workflowV1';
 import { buildSessionConfigOptionOverridesFromServerStart } from '@happier-dev/protocol/workflows/workflowSessionAuthoringV1';
 
+import { useMachineAgents } from '@/agents/machineAgents/useMachineAgents';
 import { useServerScopedMachine } from '@/sync/store/hooks';
 import { useSessionPlacementCandidateRows } from './useSessionPlacementCandidateRows';
 import { useSessionAuthoringControlFacts } from '@/components/sessions/authoring/controls/useSessionAuthoringControlFacts';
@@ -96,13 +97,13 @@ export function useSessionServerStartDraftRecipe(props: Readonly<{
         candidates: props.seed.candidates, target: selectedTarget, directory,
     });
     const [error, setError] = React.useState(false);
-    const facts = useSessionAuthoringControlFacts({
+    const catalogFacts = useSessionAuthoringControlFacts({
         machineId: selectedTarget.machineId,
         serverId: selectedTarget.serverId,
         directory: directory.trim() || null,
         requireWorkspaceWriteDenial: props.requireWorkspaceWriteDenial,
     });
-    const agentTargets = facts.agentTargets ?? [];
+    const agentTargets = catalogFacts.agentTargets ?? [];
     const [selection, setSelection] = React.useState<RecipeSelection>(() => (
         existingDraft
             ? selectionFromDraft(existingDraft)
@@ -112,15 +113,24 @@ export function useSessionServerStartDraftRecipe(props: Readonly<{
     // A new recipe starts on the seeded Agent, else the one default-Agent owner's
     // answer for this Machine, once this Machine lists its Agents.
     const seededAgentTarget = props.seed.agentTarget;
-    const initialAgentTarget = agentTargets.find((option) => seededAgentTarget
-        ? backendTargetKeysMatch(option.id, seededAgentTarget) : option.agentId === props.seed.agentId)?.target
-        ?? facts.contextualDefaultAgentTarget
+    const namedAgentTarget = agentTargets.find((option) => seededAgentTarget
+        ? backendTargetKeysMatch(option.id, seededAgentTarget) : option.agentId === props.seed.agentId)?.target;
+    // The default is an Agent that can run on this Machine, so a recipe that names none asks which ones can.
+    const { status: agentReadiness } = useMachineAgents({ serverId: selectedTarget.serverId, machineId: selectedTarget.machineId,
+        load: !existingDraft && !namedAgentTarget
+            && (catalogFacts.agentCatalog.phase === 'ready' || !(seededAgentTarget || props.seed.agentId)) });
+    const initialAgentTarget = namedAgentTarget
+        ?? catalogFacts.contextualDefaultAgentTarget
         ?? (props.requireWorkspaceWriteDenial ? agentTargets[0]?.target : null);
     React.useEffect(() => {
         // The Machine's readiness can answer after its catalog; until the person edits, the recipe follows that answer.
         if (!initialAgentTarget || (selection.agentTarget && (existingDraft || edited.size > 0))) return;
         setSelection((current) => ({ ...current, agentTarget: initialAgentTarget }));
     }, [edited, existingDraft, initialAgentTarget, selection.agentTarget !== undefined]);
+    const defaultAgentPending = !existingDraft && !selection.agentTarget && !initialAgentTarget && machineReady
+        && (agentReadiness === 'idle' || agentReadiness === 'loading');
+    const facts = React.useMemo(() => defaultAgentPending ? { ...catalogFacts, defaultAgentPending } : catalogFacts,
+        [catalogFacts, defaultAgentPending]);
     const changeFields = React.useCallback((fields: Partial<RecipeSelection>) => {
         setError(false);
         setSelection((current) => ({ ...current, ...fields }));

@@ -682,13 +682,15 @@ export function formatSessionAuthoringEngineLabel(params: Readonly<{
     agentLabel: string;
     values: WorkflowSessionAuthoringSelection;
     modelLabel?: string;
+    /** The Agent to start on is still being found, so none is asked for. */
+    defaultAgentPending?: boolean;
 }>): string {
     if (params.engine && 'roleId' in params.engine) return params.roleName ?? t('common.loading');
     // An identity the Run supplies from a named input is that input's, not an unchosen Agent.
     if (params.engine && 'kind' in params.engine && params.engine.kind === 'input') {
         return t('workflows.page.blocks.fromInput', { name: params.engine.name });
     }
-    if (!params.values.agentTarget) return t('agentInput.agent.unselected');
+    if (!params.values.agentTarget) return t(params.defaultAgentPending ? 'machineAgents.checking' : 'agentInput.agent.unselected');
     return [params.agentLabel, params.modelLabel].filter(Boolean).join(' · ');
 }
 
@@ -715,7 +717,7 @@ export function useSessionAuthoringEngineSummary(params: Readonly<{
                 : resolveSessionAuthoringOptionLabel(modelControl.options, modelControl.selectedOptionId, modelControl.unselectedLabel)
             : params.values.modelSelection.ref.modelId;
     return formatSessionAuthoringEngineLabel({ engine: params.engine, workflowRoles: params.workflowRoles, roleName,
-        agentLabel: enginePicker.label, values: params.values, modelLabel });
+        agentLabel: enginePicker.label, values: params.values, modelLabel, defaultAgentPending: facts.defaultAgentPending });
 }
 
 export function SessionAuthoringControls(props: SessionAuthoringControlsProps): React.ReactElement {
@@ -881,7 +883,8 @@ export function SessionAuthoringControls(props: SessionAuthoringControlsProps): 
                 // A control this host never supplies (`owned_by_host`) is not this form's decision either
                 // (owner 2026-11-06). Agent-owned fields with no Agent yet give way to one line, said where
                 // the first of them would be.
-                if (control.kind === 'unavailable' && control.reason === 'requires_agent_target' && waitsOnAgent && !agentLineShown) {
+                if (control.kind === 'unavailable' && control.reason === 'requires_agent_target' && waitsOnAgent && !agentLineShown
+                    && !facts.defaultAgentPending) {
                     agentLineShown = true;
                     // A form row like its siblings, so the line keeps the rows' text edge.
                     return <Item key={field} testID={`${testIDPrefix}-requires-agent`} title={t('newSession.chooseAgentFirst')}

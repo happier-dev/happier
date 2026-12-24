@@ -262,6 +262,8 @@ export type SessionAuthoringControlFacts = Readonly<{
      * so nothing here can turn an unresolved selection into a displayed value.
      */
     contextualDefaultAgentTarget?: AgentExecutionTargetV1 | null;
+    /** The host is waiting for this Machine to say which Agents can run, to preselect one: nobody needs to choose yet. */
+    defaultAgentPending?: boolean;
     profiles?: ReadonlyArray<Readonly<{ id: string; label: string; subtitle?: string }>>;
     /** The reader's Profiles setting; `false` means profiles are turned off, not merely absent. */
     /** The Account's profile read has not answered yet: an empty list is not an answer. */
