@@ -78,6 +78,8 @@ export function useDetailPhoneBarPresentation<T extends PhoneMenuItem>(input: Re
     /** Session's "Always swipe between sessions" holds the excess in More instead of scrolling the bar. */
     overflowBehavior?: 'more' | 'scroll';
     heldSubtitle?: string;
+    /** Slots another control beside More takes while it shows (a Session's waiting pill), so the tabs keep their own. */
+    reservedSlots?: number;
     native: boolean;
 }> & (Readonly<{ customizer: DetailNavigationCustomizerProps; onCustomize?: never }>
     | Readonly<{ customizer?: never; onCustomize: (preview: DetailPhonePreviewMetrics) => void }>)) {
@@ -95,13 +97,14 @@ export function useDetailPhoneBarPresentation<T extends PhoneMenuItem>(input: Re
         [tabBarShowLabels, tabBarSize],
     );
     const slotCount = input.native ? null : resolveFloatingTabBarSlotCount({ windowWidth: width, maxWidth: layout.maxWidth, tabMinWidth: metrics.tabMinWidth });
+    const tabSlotCount = slotCount === null ? null : Math.max(0, slotCount - (input.reservedSlots ?? 0));
     // More also opens Customize, so it occupies one measured slot even before any item overflows.
     // Folded into a page's own bar, More is the bar: it lists every item, and nothing can be pinned to a bar not shown.
     const folded = React.useContext(CockpitBarFoldedContext);
     // More is never replaced (owner 11-10): an open item from More rides the bar just before it.
     const fit = React.useMemo(
-        () => resolveDetailPhoneBarFit(stablePlacement, slotCount, input.overflowBehavior, { activeId: folded ? null : input.activeId }),
-        [folded, input.activeId, input.overflowBehavior, slotCount, stablePlacement],
+        () => resolveDetailPhoneBarFit(stablePlacement, tabSlotCount, input.overflowBehavior, { activeId: folded ? null : input.activeId }),
+        [folded, input.activeId, input.overflowBehavior, stablePlacement, tabSlotCount],
     );
     const behindMore = React.useMemo(
         () => (folded ? placements.ordered.filter(item => placements.effectivePlacements[item.id] !== 'hidden') : fit.behindMore),

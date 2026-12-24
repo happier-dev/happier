@@ -219,7 +219,7 @@ function readPaneArrangement(): 'session' | 'editor' {
     return storage.getState().localSettings.paneArrangement === 'editor' ? 'editor' : 'session';
 }
 
-export function useSessionCockpitBarPresentation(props: SessionCockpitTabBarProps, native = false) {
+export function useSessionCockpitBarPresentation(props: SessionCockpitTabBarProps, native = false, reservedSlots = 0) {
     const { catalog, tabForEntry, pendingNavigationAddress, collaborationTarget, agentId, hasBundledAgent } = useSessionCockpitTabDefinitions(props);
     // "Always swipe between sessions" depends on the sideways swipe itself.
     const alwaysSwipeSetting = useSetting('sessionCockpitSwipeAlwaysSessionsEnabled');
@@ -254,7 +254,7 @@ export function useSessionCockpitBarPresentation(props: SessionCockpitTabBarProp
     };
     const presentation = useDetailPhoneBarPresentation({ items: phoneItems, placement, address: 'sessionTabBar', pageKind: 'session',
         activeId: props.activeSurface, select: id => props.onSurfacePress(id as SessionMobileSurface), native,
-        overflowBehavior: alwaysSwipe ? 'more' : 'scroll', heldSubtitle: t('phoneNav.bar.heldInMore'), onCustomize: customize });
+        overflowBehavior: alwaysSwipe ? 'more' : 'scroll', heldSubtitle: t('phoneNav.bar.heldInMore'), reservedSlots, onCustomize: customize });
     // A scrolling bar owns the horizontal axis; the live bar publishes it and the band's swipe steps aside.
     const barScrolls = presentation.layout === 'scroll';
     const visibility = React.useMemo(() => ({ mode: presentation.mode, visible: presentation.shown, top: placement.topPages,
@@ -287,7 +287,9 @@ function SessionPhoneTopPageStrip(props: React.ComponentProps<typeof SessionPhon
 }
 
 export const SessionCockpitTabBar = React.memo((props: SessionCockpitTabBarProps) => {
-    const { tabs, menu, barScrolls, pendingNavigationAddress, onTabLongPress } = useSessionCockpitBarPresentation(props);
+    // The waiting pill is narrower than one tab: while it shows, the tabs have one slot less.
+    const [waitingPillShown, setWaitingPillShown] = React.useState(false);
+    const { tabs, menu, barScrolls, pendingNavigationAddress, onTabLongPress } = useSessionCockpitBarPresentation(props, false, waitingPillShown ? 1 : 0);
     // The band's actions are built HERE because a tab is the only element in the band a screen
     // reader can focus, and an action only reaches the rotor through the element that owns it.
     // They are the switcher's non-gesture path: step either way, or open it for tapping.
@@ -321,7 +323,7 @@ export const SessionCockpitTabBar = React.memo((props: SessionCockpitTabBarProps
             bandAccessibilityActions={bandAccessibilityActions}
             onBandAccessibilityAction={bandAccessibilityActions ? handleBandAccessibilityAction : undefined}
             trailing={<>
-                <PendingNavigationPill address={pendingNavigationAddress} presentation="phone" />
+                <PendingNavigationPill address={pendingNavigationAddress} presentation="phone" onShownChange={setWaitingPillShown} />
                 {menu}
             </>}
         />

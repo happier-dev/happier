@@ -30,6 +30,8 @@ export type PendingNavigationPillProps = Readonly<{
     presentation: 'header' | 'composer' | 'phone';
     /** The composer the Next capsule stands on: typing there means you stayed, so the offer leaves. */
     composerText?: ComposerTextStore;
+    /** Tells a bar that sizes itself around the pill whether it shows, before the frame is painted. */
+    onShownChange?: (shown: boolean) => void;
 }>;
 
 /** The Next pill rises off the composer edge it stands on (the docked-capsule motion). */
@@ -70,6 +72,14 @@ function PendingNavigationPillContent(props: PendingNavigationPillProps) {
         return invokeNextPendingRequest({ excluding: { serverId, sessionId } });
     }, [serverId, sessionId]);
 
+    // One count on a phone: the session nav capsule says it, so the header does not repeat it.
+    const showsPill = props.address !== null && showsCount && count > 0;
+    const { onShownChange } = props;
+    React.useLayoutEffect(() => {
+        if (!showsPill || !onShownChange) return undefined;
+        onShownChange(true);
+        return () => onShownChange(false);
+    }, [onShownChange, showsPill]);
     const offered = props.presentation === 'composer' && (answerToken !== null || landing?.state === 'settled');
 
 
@@ -88,8 +98,7 @@ function PendingNavigationPillContent(props: PendingNavigationPillProps) {
             />
         );
     }
-    // One count on a phone: the session nav capsule says it, so the header does not repeat it.
-    if (count === 0 || (props.presentation === 'header' && phoneDevice)) return null;
+    if (!showsPill) return null;
     return <PendingAttentionPill count={count} phone={props.presentation === 'phone'} compact={compactHeader}
         shortcut={shortcut} onPress={onPress} />;
 }

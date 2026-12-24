@@ -1019,6 +1019,35 @@ describe('cockpit tab bars', () => {
     });
 
     // Owner 11-10: More is never replaced; the tool opened from it rides the bar just before More while open.
+    it('makes room for the waiting pill: a bar the pill would overfill scrolls while it shows, and rests again after', async () => {
+        windowState.width = 390;
+        const { buildSessionListRenderableFromSession } = await import('@/sync/domains/session/listing/sessionListRenderable');
+        // Chat, five tools and More fill a 390 px bar exactly.
+        cockpitPinsState.value = ['browse', 'git', 'companion', 'terminal', 'tabs'];
+        const { storage } = await import('@/sync/domains/state/storageStore');
+        const screen = await renderScreen(<MountedSessionCockpitTabBar sessionId="session-a" serverId="server-a" activeSurface="chat"
+            openDetailsTabCount={0} terminalTabAvailable onSurfacePress={() => {}} />);
+        const scrolls = () => screen.findByTestId('session-cockpit-tabbar-session-a:track-end') !== null;
+        const setWaiting = async (count: number) => act(async () => {
+            const now = Date.now();
+            const waiting = Object.fromEntries(Array.from({ length: count }, (_, index) => {
+                const session = createSessionFixture({ id: `waiting-${index}`, serverId: 'server-a', active: true, activeAt: now, updatedAt: now,
+                    agentState: { requests: { question: { tool: 'AskUserQuestion', kind: 'user_action', arguments: {}, createdAt: now } } } });
+                return [session.id, buildSessionListRenderableFromSession(session)];
+            }));
+            storage.setState({ artifactsLoaded: true, sessionListRowsByServerId: { 'server-a': waiting },
+                ordinarySessionListMembershipByServerId: { 'server-a': Object.keys(waiting) } });
+        });
+        expect(screen.findByTestId('pending-navigation-phone')).toBeNull();
+        expect(scrolls()).toBe(false);
+        await setWaiting(5);
+        expect(screen.findByTestId('pending-navigation-phone-count')?.props.children).toBe('5');
+        expect(scrolls()).toBe(true);
+        await setWaiting(0);
+        expect(screen.findByTestId('pending-navigation-phone')).toBeNull();
+        expect(scrolls()).toBe(false);
+    });
+
     it('shows a tool opened from More as a tab just before More, which stays More', async () => {
         const { SessionCockpitTabBar } = await import('./SessionCockpitTabBar');
         windowState.width = 390;
