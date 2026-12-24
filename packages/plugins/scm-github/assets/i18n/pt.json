@@ -506,8 +506,6 @@
   "plugins.github.settings.group": "GitHub",
   "plugins.github.settings.sources": "PRs e issues",
   "plugins.github.settings.sources.subtitle": "Escolha as contas e os repositórios GitHub apresentados em PRs e issues.",
-  "github.automation.historyGapReset.confirmation.title": "Iniciar uma nova referência",
-  "github.automation.historyGapReset.confirmation.body": "Os eventos em falta no histórico não são reproduzidos.",
   "plugins.github.releases.state.noAccess.title": "O GitHub precisa de mais acesso para mostrar as versões",
   "plugins.github.releases.state.noAccess.body": "Este login do GitHub não consegue ler as versões de {repository}. Revise o acesso da credencial ou use o login do GitHub CLI desta máquina.",
   "plugins.github.releases.state.signIn.title": "Entre novamente no GitHub",

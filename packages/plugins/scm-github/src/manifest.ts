@@ -849,21 +849,11 @@ function createGithubPlugin(): GithubPlugin {
     [GITHUB_AUTOMATION_REPOSITORY_BASELINE_RESET_ACTION_ID]: {
       title: { key: 'plugins.scmGithub.text.startANewGithubRepositoryEventBaseline', fallback: 'Start a new GitHub repository Event baseline' },
       description: 'Explicitly replaces a GitHub Event history gap with an authenticated current-head baseline. Events in the gap are not replayed.',
-      surfaces: ['plugin', 'agent', 'mcp'],
-      confirmation: {
-        title: {
-          key: 'github.automation.historyGapReset.confirmation.title',
-          fallback: 'Start a new baseline',
-        },
-        body: {
-          key: 'github.automation.historyGapReset.confirmation.body',
-          fallback: 'Events in the history gap are not replayed.',
-        },
-      },
+      surfaces: ['plugin', 'ui', 'agent', 'mcp'],
       inputSchema: PluginEventAutomationHistoryGapResetActionInputV1JsonSchema,
       resultSchema: PluginEventAutomationHistoryGapResetActionResultV1JsonSchema,
       hostAccess: ['github-api', GITHUB_CONNECTED_ACCOUNT_PURPOSE, 'automation-event-checkpoint-storage'],
-      dangerLevel: 'writesLocal',
+      dangerLevel: 'safe',
       run: resetGithubRepositoryEventHistoryGap,
     },
     [GITHUB_CHANNEL_ACTION_IDS.connectionTest]: {

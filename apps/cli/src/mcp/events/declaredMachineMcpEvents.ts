@@ -132,12 +132,8 @@ export function declareMachineMcpEvents(input: Readonly<{
                 execution: { target: 'daemon' } as const,
                 surfaces: ['plugin', 'ui', 'agent', 'mcp', 'cli'] as const,
                 placementBindings: [] as const,
-                dangerLevel: 'writesRemote' as const,
-                confirmation: {
-                    title: 'Continue after the missed events?',
-                    body: 'The MCP server no longer has some events, so they can’t start this workflow. Later events still do.',
-                    confirmLabel: 'Continue',
-                },
+                // Pressing "Catch up" is the whole answer: the missed events are already gone, and later ones start as before.
+                dangerLevel: 'safe' as const,
                 inputSchema: PluginEventAutomationHistoryGapResetActionInputV1JsonSchema,
                 resultSchema: PluginEventAutomationHistoryGapResetActionResultV1JsonSchema,
                 async run(raw: unknown, { services, signal }: PluginInvocationContext): Promise<PluginEventAutomationHistoryGapResetActionResultV1> {

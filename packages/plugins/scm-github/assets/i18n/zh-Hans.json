@@ -506,8 +506,6 @@
   "plugins.github.settings.group": "GitHub",
   "plugins.github.settings.sources": "PR 和议题",
   "plugins.github.settings.sources.subtitle": "选择要在 PR 和议题中显示的 GitHub 帐户和仓库。",
-  "github.automation.historyGapReset.confirmation.title": "开始新的基准",
-  "github.automation.historyGapReset.confirmation.body": "不会重放历史缺口中的事件。",
   "plugins.github.releases.state.noAccess.title": "GitHub 需要更多权限才能显示发行版",
   "plugins.github.releases.state.noAccess.body": "此 GitHub 登录无法读取 {repository} 中的发行版。请检查凭据的访问权限，或使用此计算机上的 GitHub CLI 登录。",
   "plugins.github.releases.state.signIn.title": "重新登录 GitHub",

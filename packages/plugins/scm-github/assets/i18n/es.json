@@ -506,8 +506,6 @@
   "plugins.github.settings.group": "GitHub",
   "plugins.github.settings.sources": "PR e incidencias",
   "plugins.github.settings.sources.subtitle": "Elige qué cuentas y repositorios de GitHub aparecen en PR e incidencias.",
-  "github.automation.historyGapReset.confirmation.title": "Iniciar una nueva referencia",
-  "github.automation.historyGapReset.confirmation.body": "Los eventos del intervalo perdido del historial no se reproducirán.",
   "plugins.github.releases.state.noAccess.title": "GitHub necesita más acceso para mostrar las versiones",
   "plugins.github.releases.state.noAccess.body": "Este inicio de sesión de GitHub no puede leer las versiones de {repository}. Revisa el acceso de la credencial o usa el inicio de sesión de GitHub CLI de este equipo.",
   "plugins.github.releases.state.signIn.title": "Inicia sesión de nuevo en GitHub",

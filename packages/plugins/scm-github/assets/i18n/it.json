@@ -506,8 +506,6 @@
   "plugins.github.settings.group": "GitHub",
   "plugins.github.settings.sources": "PR e issue",
   "plugins.github.settings.sources.subtitle": "Scegli gli account e i repository GitHub da mostrare in PR e issue.",
-  "github.automation.historyGapReset.confirmation.title": "Avvia un nuovo riferimento",
-  "github.automation.historyGapReset.confirmation.body": "Gli eventi mancanti nella cronologia non vengono riprodotti.",
   "plugins.github.releases.state.noAccess.title": "GitHub ha bisogno di più accesso per mostrare le release",
   "plugins.github.releases.state.noAccess.body": "Questo accesso a GitHub non può leggere le release di {repository}. Controlla l’accesso della credenziale oppure usa l’accesso GitHub CLI su questo computer.",
   "plugins.github.releases.state.signIn.title": "Accedi di nuovo a GitHub",

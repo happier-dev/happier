@@ -7,9 +7,8 @@ import { accountSettingsParse } from '@happier-dev/protocol/account/settings/acc
 import { createActionExecutor, type ActionExecutorContext } from '@happier-dev/protocol/actions/actionExecutor';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { createTargetedActionRpcRequestV1 } from '@happier-dev/protocol/actions/actionRpcTransport';
-import { normalizeActionsSettingsV1, setActionApprovalOverride } from '@happier-dev/protocol/actions/actionSettings';
+import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
-import { bindPresentUserActionConfirmationV1 } from '@happier-dev/protocol/actions/executor/approvalReview';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import {
   AUTOMATION_EVENT_STORED_DEFINITIONS_READ_HTTP_PATH_V1,
@@ -63,7 +62,6 @@ import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegis
 import { createDaemonExternalActionContributedDefinitionLister, createDaemonExternalActionContributedInvoker } from '@/daemon/externalActions/createDaemonExternalActionContributedInvoker';
 import { registerActionSpecRpcHandlers } from '@/rpc/handlers/registerActionSpecRpcHandlers';
 import type { RpcHandlerContext } from '@/api/rpc/types';
-import type { TargetActionCurrentIntentRequest } from '@/plugins/runtime/invocation/actionExecutor';
 import { withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
 import { createStablePluginEventsBroker } from '@/plugins/runtime/invocation/services/events';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
@@ -2138,16 +2136,10 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
       const lease = { registry: runtime, source: 'ephemeral' as const, durableRevision: -1, release: async () => {} };
       const qualifiedId = formatQualifiedPluginActionId(recovery!);
       const request = { action: recovery!, input: selector };
-      const defaultSettings = normalizeActionsSettingsV1(undefined);
-      let actionSettings = defaultSettings;
-      let approve = false;
-      const requestCurrentIntent = vi.fn(async (review: TargetActionCurrentIntentRequest) => {
-        expect(review.action).toMatchObject({ qualifiedId, input: selector });
-        expect(review.replayPlacement).toMatchObject({ machineId });
-        return approve
-          ? { status: 'approved' as const, fingerprint: review.fingerprint }
-          : { status: 'rejected' as const, code: 'plugin_action_current_intent_rejected' as const };
-      });
+      // Recovering an own trigger's history is one press, or one Agent call: nobody is asked again.
+      const requestCurrentIntent = vi.fn(async () => ({
+        status: 'rejected' as const, code: 'plugin_action_current_intent_rejected' as const,
+      }));
       const executor = createActionExecutor({
         listContributedActionDefinitions: createDaemonExternalActionContributedDefinitionLister({
           tryAcquireRuntimeRegistryLease: () => lease,
@@ -2155,7 +2147,7 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
         invokeContributedAction: createDaemonExternalActionContributedInvoker({
           acquireRuntimeRegistryLease: async () => lease, requestCurrentIntent,
         }),
-        readActionsSettings: () => actionSettings,
+        readActionsSettings: () => normalizeActionsSettingsV1(undefined),
       });
       const agent = {
         surface: 'agent', authority: 'account_automation',
@@ -2165,22 +2157,9 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
       } satisfies ActionExecutorContext;
 
       if (delivery === 'poll') {
-        await expect(executor.execute(ACTION_INVOKE_ACTION_ID_V1, request, agent))
-          .resolves.toMatchObject({ ok: false, errorCode: 'plugin_action_current_intent_rejected' });
-        expect(statuses.at(-1)).toMatchObject({ state: 'attention', code: 'historyGap' });
-
         await expect(executor.execute('action.spec.search', { query: qualifiedId, limit: 5 }, agent)).resolves.toMatchObject({
           ok: true, result: { actionSpecs: expect.arrayContaining([expect.objectContaining({ id: qualifiedId })]) },
         });
-        actionSettings = setActionApprovalOverride({ settings: defaultSettings, actionId: qualifiedId,
-          surface: 'agent', approvalRequired: false });
-        await expect(executor.execute(ACTION_INVOKE_ACTION_ID_V1, {
-          ...request, input: { ...selector, triggerRevision: 2 },
-        }, { ...agent, actionsSettings: actionSettings })).resolves.toMatchObject({ ok: true, result: { kind: 'stale' } });
-        expect(requestCurrentIntent).toHaveBeenCalledTimes(1);
-
-        actionSettings = defaultSettings;
-        approve = true;
         await expect(executor.execute(ACTION_INVOKE_ACTION_ID_V1, request, agent))
           .resolves.toMatchObject({ ok: true, result: { kind: 'baselined' } });
       } else {
@@ -2189,18 +2168,10 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
           serverId: 'fixture-home', actionRequestId: 'socket-history-gap-recovery',
           ...admittedRequester(accountId, true),
         } satisfies ActionExecutorContext;
-        const review = await executor.execute(ACTION_INVOKE_ACTION_ID_V1, request, person);
-        expect(review).toMatchObject({
-          ok: false, errorCode: 'action_interactive_review_required',
-          details: { reviewDigest: expect.any(String) },
-        });
-        expect(statuses.at(-1)).toMatchObject({ state: 'attention', code: 'historyGap' });
-        if (review.ok) throw new Error('The previous gap must remain visible until the person confirms');
-        const { reviewDigest } = review.details as { reviewDigest: string };
-        const confirmed = bindPresentUserActionConfirmationV1(ACTION_INVOKE_ACTION_ID_V1, request, person, reviewDigest);
-        await expect(executor.execute(ACTION_INVOKE_ACTION_ID_V1, request, confirmed))
+        await expect(executor.execute(ACTION_INVOKE_ACTION_ID_V1, request, person))
           .resolves.toMatchObject({ ok: true, result: { kind: 'baselined' } });
       }
+      expect(requestCurrentIntent).not.toHaveBeenCalled();
       expect(statuses.at(-1)).toMatchObject({ ...selector, state: 'baselined', code: 'none' });
       expect([...checkpointStore.cursors.values()]).toEqual(['cur-release']);
       await expect(invoke(selector)).resolves.toMatchObject({ status: 'executed', value: { kind: 'noHistoryGap' } });
@@ -2232,7 +2203,6 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
           .resolves.toMatchObject({ ok: false, errorCode: 'invalid_action_transport_input' });
         await expect(handle(createTargetedActionRpcRequestV1(request, { kind: 'machine', machineId }), context))
           .resolves.toEqual({ kind: 'baselined' });
-        expect(requestCurrentIntent).toHaveBeenCalledTimes(3);
         expect(statuses.filter(status => status.state === 'baselined')).toHaveLength(2);
       }
 

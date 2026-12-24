@@ -506,8 +506,6 @@
   "plugins.github.settings.group": "GitHub",
   "plugins.github.settings.sources": "PR-y i zgłoszenia",
   "plugins.github.settings.sources.subtitle": "Wybierz konta i repozytoria GitHub wyświetlane w sekcji PR-ów i zgłoszeń.",
-  "github.automation.historyGapReset.confirmation.title": "Rozpocznij od nowej linii bazowej",
-  "github.automation.historyGapReset.confirmation.body": "Zdarzenia z luki w historii nie zostaną odtworzone.",
   "plugins.github.releases.state.noAccess.title": "GitHub potrzebuje więcej uprawnień, aby pokazać wydania",
   "plugins.github.releases.state.noAccess.body": "To logowanie do GitHub nie może odczytać wydań w {repository}. Sprawdź uprawnienia poświadczenia albo użyj logowania GitHub CLI na tym komputerze.",
   "plugins.github.releases.state.signIn.title": "Zaloguj się ponownie do GitHub",

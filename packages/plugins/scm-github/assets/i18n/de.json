@@ -506,8 +506,6 @@
   "plugins.github.settings.group": "GitHub",
   "plugins.github.settings.sources": "PRs und Issues",
   "plugins.github.settings.sources.subtitle": "Wählen Sie aus, welche GitHub-Konten und -Repositorys unter PRs und Issues angezeigt werden.",
-  "github.automation.historyGapReset.confirmation.title": "Neue Ausgangsbasis erstellen",
-  "github.automation.historyGapReset.confirmation.body": "Ereignisse aus der Verlaufslücke werden nicht erneut abgespielt.",
   "plugins.github.releases.state.noAccess.title": "GitHub braucht mehr Zugriff, um Releases anzuzeigen",
   "plugins.github.releases.state.noAccess.body": "Mit dieser GitHub-Anmeldung lassen sich die Releases in {repository} nicht lesen. Prüfe den Zugriff der Zugangsdaten oder nutze die GitHub-CLI-Anmeldung auf diesem Computer.",
   "plugins.github.releases.state.signIn.title": "Erneut bei GitHub anmelden",

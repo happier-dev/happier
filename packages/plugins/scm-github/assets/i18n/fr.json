@@ -506,8 +506,6 @@
   "plugins.github.settings.group": "GitHub",
   "plugins.github.settings.sources": "PR et tickets",
   "plugins.github.settings.sources.subtitle": "Choisis les comptes et dépôts GitHub affichés dans PR et tickets.",
-  "github.automation.historyGapReset.confirmation.title": "Démarrer une nouvelle référence",
-  "github.automation.historyGapReset.confirmation.body": "Les événements manquants dans l’historique ne sont pas rejoués.",
   "plugins.github.releases.state.noAccess.title": "GitHub a besoin de plus d’accès pour afficher les versions",
   "plugins.github.releases.state.noAccess.body": "Cette connexion GitHub ne peut pas lire les versions de {repository}. Vérifie les accès de l’identifiant, ou utilise la connexion GitHub CLI de cette machine.",
   "plugins.github.releases.state.signIn.title": "Reconnecte-toi à GitHub",

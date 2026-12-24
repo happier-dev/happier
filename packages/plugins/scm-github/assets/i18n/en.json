@@ -507,8 +507,6 @@
   "plugins.github.settings.group": "GitHub",
   "plugins.github.settings.sources": "PRs & Issues",
   "plugins.github.settings.sources.subtitle": "Choose which GitHub accounts and repositories appear in PRs & Issues.",
-  "github.automation.historyGapReset.confirmation.title": "Start a new baseline",
-  "github.automation.historyGapReset.confirmation.body": "Events in the history gap are not replayed.",
   "plugins.github.releases.state.noAccess.title": "GitHub needs more access to show releases",
   "plugins.github.releases.state.noAccess.body": "This GitHub sign-in can’t read releases in {repository}. Review the credential’s access, or use the GitHub CLI sign-in on this Machine.",
   "plugins.github.releases.state.signIn.title": "Sign in to GitHub again",

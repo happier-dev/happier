@@ -506,8 +506,6 @@
   "plugins.github.settings.group": "GitHub",
   "plugins.github.settings.sources": "PR и задачи",
   "plugins.github.settings.sources.subtitle": "Выберите учетные записи и репозитории GitHub, которые будут отображаться в разделе PR и задач.",
-  "github.automation.historyGapReset.confirmation.title": "Начать с новой базовой точки",
-  "github.automation.historyGapReset.confirmation.body": "События из пропуска в истории не воспроизводятся.",
   "plugins.github.releases.state.noAccess.title": "GitHub нужен больший доступ, чтобы показать релизы",
   "plugins.github.releases.state.noAccess.body": "С этим входом в GitHub нельзя прочитать релизы в {repository}. Проверьте доступ учётных данных или используйте вход через GitHub CLI на этом компьютере.",
   "plugins.github.releases.state.signIn.title": "Войдите в GitHub снова",

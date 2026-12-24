@@ -506,8 +506,6 @@
   "plugins.github.settings.group": "GitHub",
   "plugins.github.settings.sources": "PR と Issue",
   "plugins.github.settings.sources.subtitle": "PR と Issue に表示する GitHub アカウントとリポジトリを選択します。",
-  "github.automation.historyGapReset.confirmation.title": "新しい基準点を開始",
-  "github.automation.historyGapReset.confirmation.body": "履歴の欠落区間にあるイベントは再実行されません。",
   "plugins.github.releases.state.noAccess.title": "リリースを表示するには GitHub のアクセス権が足りません",
   "plugins.github.releases.state.noAccess.body": "この GitHub のサインインでは {repository} のリリースを読み取れません。認証情報のアクセス権を確認するか、このマシンの GitHub CLI サインインを使ってください。",
   "plugins.github.releases.state.signIn.title": "GitHub に再度サインイン",

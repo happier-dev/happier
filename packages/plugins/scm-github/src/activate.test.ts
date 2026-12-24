@@ -219,19 +219,10 @@ describe('activate', () => {
     expect(sourceSetupAction).not.toHaveProperty('placement');
     expect(historyGapResetAction).toMatchObject({
       title: expect.objectContaining({ fallback: 'Start a new GitHub repository Event baseline' }),
-      surfaces: ['plugin', 'agent', 'mcp'],
-      dangerLevel: 'writesLocal',
+      // "Catch up" in the trigger's History is the person's own press, and it is the whole answer.
+      surfaces: ['plugin', 'ui', 'agent', 'mcp'],
+      dangerLevel: 'safe',
       execution: { target: 'daemon' },
-      confirmation: {
-        title: {
-          key: 'github.automation.historyGapReset.confirmation.title',
-          fallback: 'Start a new baseline',
-        },
-        body: {
-          key: 'github.automation.historyGapReset.confirmation.body',
-          fallback: 'Events in the history gap are not replayed.',
-        },
-      },
       inputSchema: PluginEventAutomationHistoryGapResetActionInputV1JsonSchema,
       resultSchema: PluginEventAutomationHistoryGapResetActionResultV1JsonSchema,
       hostAccess: ['github-api', 'github-connected-account', 'automation-event-checkpoint-storage'],
@@ -241,6 +232,7 @@ describe('activate', () => {
     // operation binding time, so the Action cannot use an unrelated selection.
     expect(historyGapResetAction).not.toHaveProperty('connectedAccountPurposeBindings');
     expect(historyGapResetAction).not.toHaveProperty('placement');
+    expect(historyGapResetAction).not.toHaveProperty('confirmation');
     // Channels also accepts the machine-native credential; Event enrollment
     // requires an exact Account. Both still resolve through the same purpose.
     expect(channelsSetupAction).toMatchObject({

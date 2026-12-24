@@ -506,8 +506,6 @@
   "plugins.github.settings.group": "GitHub",
   "plugins.github.settings.sources": "PR i incidències",
   "plugins.github.settings.sources.subtitle": "Tria els comptes i repositoris de GitHub que es mostren a PR i incidències.",
-  "github.automation.historyGapReset.confirmation.title": "Inicia una referència nova",
-  "github.automation.historyGapReset.confirmation.body": "Els esdeveniments del buit de l’historial no es tornen a reproduir.",
   "plugins.github.releases.state.noAccess.title": "GitHub necessita més accés per mostrar les versions",
   "plugins.github.releases.state.noAccess.body": "Aquest inici de sessió de GitHub no pot llegir les versions de {repository}. Revisa l’accés de la credencial o utilitza l’inici de sessió de GitHub CLI d’aquest equip.",
   "plugins.github.releases.state.signIn.title": "Torna a iniciar la sessió a GitHub",
