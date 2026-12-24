@@ -335,7 +335,7 @@ describe('executeExternalSessionLinkEnsureAction', () => {
         });
     });
 
-    it('links a plain external Session with token-only stored credentials', async () => {
+    it('links a plain external Session with token-only stored credentials and only the start of a long title', async () => {
         readCredentialsMock.mockResolvedValueOnce(null);
         readStoredCredentialsMock.mockResolvedValueOnce({
             token: 'plain-token',
@@ -350,6 +350,7 @@ describe('executeExternalSessionLinkEnsureAction', () => {
             machineId: 'machine-1',
             agentId: 'codex',
             remoteSessionId: 'remote-1',
+            titleHint: 'word\n'.repeat(400),
             source: { kind: 'codexHome', home: 'user' },
         })).resolves.toEqual({
             ok: true,
@@ -360,6 +361,7 @@ describe('executeExternalSessionLinkEnsureAction', () => {
         expect(readStoredCredentialsMock).toHaveBeenCalledOnce();
         expect(ensureExternalSessionLinkMock).toHaveBeenCalledWith(
             expect.objectContaining({
+                titleHint: `${'word '.repeat(23)}word…`,
                 credentials: {
                     token: 'plain-token',
                     encryption: null,

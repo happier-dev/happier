@@ -70,6 +70,7 @@ export const EXTERNAL_SESSIONS_INVOCATION_POLICY = Object.freeze({
     readAfterTranscript: Object.freeze({ maxItems: 200, maxSerializedBytes: DEFAULT_EXTERNAL_SESSIONS_PAGE_BYTES }),
     sourceKindMaxCodeUnits: MAX_EXTERNAL_SESSIONS_SOURCE_KIND_CODE_UNITS,
     titleMaxCodeUnits: MAX_EXTERNAL_SESSION_CANDIDATE_TITLE_CODE_UNITS,
+    titleShownCodeUnits: 120,
     sourceMaxSerializedBytes: MAX_PLUGIN_AGENT_EXTERNAL_SESSION_LINK_DATA_BYTES,
 });
 
@@ -505,6 +506,13 @@ function parseOptionalBoolean(value: unknown): boolean | undefined | null {
     return value === undefined || typeof value === 'boolean' ? value : null;
 }
 
+/** Agents often name a conversation by its whole first message. Linking stores the title on the Home, so only its start leaves this Machine. */
+export function shortenExternalSessionTitle(title: string): string {
+    const line = title.replace(/\s+/gu, ' ').trim();
+    const maximum = EXTERNAL_SESSIONS_INVOCATION_POLICY.titleShownCodeUnits;
+    return line.length <= maximum ? line : `${line.slice(0, maximum - 1).replace(/[\uD800-\uDBFF]$/u, '').trimEnd()}…`;
+}
+
 function parseCandidateDisplay(record: StrictRecord): Pick<AgentExternalSessionCandidate, 'title' | 'cwd' | 'messageCount'> | null {
     const title = record.title === undefined
         ? undefined
@@ -516,7 +524,7 @@ function parseCandidateDisplay(record: StrictRecord): Pick<AgentExternalSessionC
         return null;
     }
     return {
-        ...(title === undefined ? {} : { title }),
+        ...(title === undefined ? {} : { title: shortenExternalSessionTitle(title) }),
         ...(cwd === undefined ? {} : { cwd }),
         ...(messageCount === undefined ? {} : { messageCount }),
     };
@@ -533,7 +541,9 @@ function parseCandidate(value: unknown, admittedSource: AgentExternalSessionSour
     const parsedThread = record.thread === undefined
         ? undefined
         : ExternalSessionCandidateThreadV1Schema.safeParse(record.thread);
-    const thread = parsedThread === undefined ? undefined : parsedThread.success ? parsedThread.data : null;
+    const thread = parsedThread === undefined ? undefined : !parsedThread.success ? null
+        : parsedThread.data.parentTitle === undefined ? parsedThread.data
+        : { ...parsedThread.data, parentTitle: shortenExternalSessionTitle(parsedThread.data.parentTitle) };
     const linkData = record.linkData === undefined ? undefined : parseLinkData(record.linkData);
     const resolvedSource = record.resolvedSource === undefined ? undefined : parseSource(record.resolvedSource);
     const candidateIndexState = record.candidateIndexState === undefined

@@ -1205,6 +1205,25 @@ describe('bounded Agent External Sessions invocation', () => {
         expect(result.ok && (result.value as { items: readonly { id: string }[] }).items[0]?.id).toBe('item-deep');
     });
 
+    it('lets only the start of a long title and parent title leave the Machine', async () => {
+        const list = async (title: string) => {
+            const thread = { kind: 'subagent' as const, parentRemoteSessionId: 'parent', parentTitle: title };
+            const result = await createWrapper({
+                contribution: contributionWith(() => ({
+                    ok: true, value: { candidates: [{ remoteSessionId: 'remote-1', updatedAtMs: 1, title, thread }], nextCursor: null },
+                })),
+            }).listCandidates(requestFor('listCandidates'));
+            if (!result.ok) throw new Error(result.code);
+            const [candidate] = (result.value as { candidates: readonly { title: string; thread: { parentTitle: string } }[] }).candidates;
+            expect(candidate!.thread.parentTitle).toBe(candidate!.title);
+            return candidate!.title;
+        };
+
+        expect(await list('word\n'.repeat(400))).toBe(`${'word '.repeat(23)}word…`);
+        expect(await list('x'.repeat(120))).toBe('x'.repeat(120));
+        expect(await list(`${'x'.repeat(118)}😀 rest`)).toBe(`${'x'.repeat(118)}…`);
+    });
+
     it.each([
         ['candidate remote Session id', 'remoteSessionId', 2_000],
         ['candidate title', 'title', EXTERNAL_SESSIONS_INVOCATION_POLICY.titleMaxCodeUnits],
@@ -1229,7 +1248,7 @@ describe('bounded Agent External Sessions invocation', () => {
 
             await expect(call(exact)).resolves.toMatchObject({
                 ok: true,
-                value: { candidates: [{ [field]: exact }] },
+                value: { candidates: [field === 'title' ? {} : { [field]: exact }] },
             });
             await expect(call(`${exact}x`)).resolves.toEqual({
                 ok: false,
@@ -2619,7 +2638,7 @@ describe('bounded selected-page candidate hydration', () => {
             expect(input.exec).toBe(unavailableInvocationExec);
             expect(typeof input.ripgrep.run).toBe('function');
             expect(typeof input.managedEndpointRead).toBe('function');
-            return { ok: true, value: { candidates: input.candidates.map(row => ({ ...row, title: 'x'.repeat(3_000) })) } };
+            return { ok: true, value: { candidates: input.candidates.map(row => ({ ...row, cwd: `/${'x'.repeat(3_000)}` })) } };
         }) });
         await expect(wrapped.hydrateCandidates({ ...request(), deadlineAtMs, maxSerializedBytes: 2_048 }))
             .resolves.toMatchObject({ ok: false, code: 'agent_error' });

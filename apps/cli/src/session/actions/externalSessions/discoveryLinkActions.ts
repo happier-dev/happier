@@ -13,7 +13,7 @@ import { validateExternalMachineSource } from '@/api/session/external/security/v
 import { readStoredCredentials } from '@/persistence';
 import { configuration } from '@/configuration';
 import { logger } from '@/utils/logger';
-import { EXTERNAL_SESSIONS_INVOCATION_POLICY } from '@/session/external/agentExternalSessionsInvocation';
+import { EXTERNAL_SESSIONS_INVOCATION_POLICY, shortenExternalSessionTitle } from '@/session/external/agentExternalSessionsInvocation';
 import { ExternalSessionProviderFailureError, isExternalSessionProviderFailureError } from '@/session/external/providerOps';
 import { readMemorySettingsFromDisk } from '@/settings/memorySettings';
 
@@ -270,7 +270,7 @@ export async function executeExternalSessionLinkEnsureAction(
             linkData: parsed.data.linkData,
             runtimeDescriptor: parsed.data.runtimeDescriptorV1,
             sourceDates: parsed.data.sourceDates,
-            titleHint: parsed.data.titleHint,
+            titleHint: parsed.data.titleHint && shortenExternalSessionTitle(parsed.data.titleHint),
             directoryHint: parsed.data.directoryHint,
             source: validatedSource.source,
             ...(options.expectedSourceKey !== undefined

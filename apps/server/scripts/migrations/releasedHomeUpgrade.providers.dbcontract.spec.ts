@@ -99,6 +99,17 @@ async function proveUpgrade(provider: Provider, client: PrismaClientType, deploy
     await client.$executeRawUnsafe(`INSERT INTO ${session} (${columns('id', 'accountId', 'tag', 'metadata', 'cloudCopyLeftAt', 'updatedAt')})
         VALUES ('released-linked', 'released-owner', 'direct:v1:linked', '{}', NULL, CURRENT_TIMESTAMP),
         ('released-left', 'released-owner', 'left', '{}', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`);
+    // Conversations linked in 0.2: only opened, copy removed later, taken over and read, taken over and partly read.
+    await client.$executeRawUnsafe(`INSERT INTO ${session} (${columns('id', 'accountId', 'tag', 'metadata', 'seq', 'lastViewedSessionSeq', 'unreadSince', 'cloudCopyLeftAt', 'updatedAt')})
+        VALUES ('released-linked-left', 'released-owner', 'direct:v1:linked-left', '{}', 4, 4, NULL, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
+        ('released-linked-read', 'released-owner', 'direct:v1:linked-read', '{}', 2, 2, NULL, NULL, CURRENT_TIMESTAMP),
+        ('released-linked-unread', 'released-owner', 'direct:v1:linked-unread', '{}', 2, 1, '2026-08-27 10:00:00', NULL, CURRENT_TIMESTAMP)`);
+    await client.$executeRawUnsafe(`INSERT INTO ${quote('SessionMessage')} (${columns('id', 'sessionId', 'seq', 'content', 'updatedAt')})
+        VALUES ('released-read-1', 'released-linked-read', 1, '{}', CURRENT_TIMESTAMP), ('released-read-2', 'released-linked-read', 2, '{}', CURRENT_TIMESTAMP),
+        ('released-unread-1', 'released-linked-unread', 1, '{}', CURRENT_TIMESTAMP), ('released-unread-2', 'released-linked-unread', 2, '{}', CURRENT_TIMESTAMP)`);
+    await client.$executeRawUnsafe(`INSERT INTO ${quote('SessionPendingMessage')} (${columns('id', 'sessionId', 'localId', 'content', 'requestedAction', 'position', 'updatedAt')})
+        VALUES ('released-waiting-linked', 'released-linked', 'waiting', '{}', '{}', 1, CURRENT_TIMESTAMP),
+        ('released-waiting-read', 'released-linked-read', 'waiting', '{}', '{}', 1, CURRENT_TIMESTAMP)`);
     const key = (hex: string) => provider === 'postgres' ? `decode('${hex}', 'hex')` : `X'${hex}'`;
     await client.$executeRawUnsafe(`UPDATE ${session} SET ${quote('dataEncryptionKey')} = ${key('0a')} WHERE ${quote('id')} = 'released-session'`);
     await client.$executeRawUnsafe(`INSERT INTO ${quote('SessionShare')}
@@ -168,10 +179,20 @@ async function proveUpgrade(provider: Provider, client: PrismaClientType, deploy
     expect(await client.planGrant.findMany({ select: { id: true, accountId: true, planId: true, source: true, endsAt: true } })).toEqual([
         { id: 'legacy:released-owner', accountId: 'released-owner', planId: 'pro', source: 'legacy', endsAt: new Date('2030-01-01T00:00:00.000Z') },
     ]);
-    expect(await client.session.findMany({ orderBy: { id: 'asc' }, select: { id: true, currentStorageState: true } })).toEqual([
-        { id: 'released-left', currentStorageState: 'machine_only' },
-        { id: 'released-linked', currentStorageState: 'legacy_external_unknown' },
-        { id: 'released-session', currentStorageState: 'hosted' },
+    const unpublished = { acceptedThroughServerSeq: null, materializationPublicationId: null, materializedThroughSourceAt: null, publishedThroughServerSeq: null };
+    const viewed = (lastViewedSessionSeq: number, unreadSince: string | null = null) =>
+        [{ accountId: 'released-owner', lastViewedSessionSeq, unreadSince: unreadSince ? new Date(unreadSince) : null }];
+    expect(await client.session.findMany({ orderBy: { id: 'asc' }, select: { id: true, currentStorageState: true, seq: true,
+        acceptedThroughServerSeq: true, materializationPublicationId: true, materializedThroughSourceAt: true, publishedThroughServerSeq: true,
+        accountReadStates: { select: { accountId: true, lastViewedSessionSeq: true, unreadSince: true } },
+        _count: { select: { messages: true, pendingMessages: true } },
+    } })).toEqual([
+        { id: 'released-left', currentStorageState: 'machine_only', seq: 0, ...unpublished, accountReadStates: viewed(0), _count: { messages: 0, pendingMessages: 0 } },
+        { id: 'released-linked', currentStorageState: 'machine_only', seq: 0, ...unpublished, accountReadStates: viewed(0), _count: { messages: 0, pendingMessages: 1 } },
+        { id: 'released-linked-left', currentStorageState: 'machine_only', seq: 4, ...unpublished, accountReadStates: viewed(0), _count: { messages: 0, pendingMessages: 0 } },
+        { id: 'released-linked-read', currentStorageState: 'hosted', seq: 2, ...unpublished, accountReadStates: viewed(2), _count: { messages: 2, pendingMessages: 1 } },
+        { id: 'released-linked-unread', currentStorageState: 'hosted', seq: 2, ...unpublished, accountReadStates: viewed(1, '2026-08-27T10:00:00.000Z'), _count: { messages: 2, pendingMessages: 0 } },
+        { id: 'released-session', currentStorageState: 'hosted', seq: 0, ...unpublished, accountReadStates: viewed(0), _count: { messages: 0, pendingMessages: 0 } },
     ]);
     expect((await client.sessionDataKeyEnvelope.findMany({ orderBy: { recipientAccountId: 'asc' } }))
         .map(row => [row.recipientAccountId, Buffer.from(row.encryptedDataKey).toString('hex')])).toEqual([['released-hyphen', '0c'], ['released-owner', '0a']]);
