@@ -24,7 +24,7 @@ import {
     type IdentityProviderInstanceView,
     type IdentityProviderSecretHealth,
 } from "@/app/auth/providers/managed/identityProviderInstanceLifecycle";
-import { OutboundIdentityEndpointError } from "@/app/net/outboundIdentityNetworkPolicy";
+import { oidcConfigurationFailureCode } from "@/app/auth/providers/oidc/oidcConfigurationFailure";
 import { identityProviderCallbackUrl, readIdentityProviderRuntimeCurrentnessByIdsInTx } from "@/app/auth/providers/identityProviderCatalog";
 import { resolveConfiguredPublicServerUrl } from "@/app/serverUrls/effectiveServerUrls";
 import { readHomeConfigEnvInTx } from "@/app/home/settings/homeSettings";
@@ -169,23 +169,8 @@ async function projectOneOidcProvider(instance: IdentityProviderInstanceView) {
 }
 
 function validationError(error: unknown): ManagedIdentityProviderErrorCodeV1 {
-    if (error instanceof OutboundIdentityEndpointError) {
-        switch (error.code) {
-            case "outbound_dns_unresolved":
-            case "outbound_timeout":
-            case "outbound_canceled":
-            case "outbound_transport_failed":
-                return "oidc_discovery_failed";
-            default:
-                return "oidc_endpoint_forbidden";
-        }
-    }
-    if (error instanceof Error && error.message === "oidc_issuer_mismatch") return "oidc_issuer_mismatch";
-    if (
-        error instanceof Error
-        && (error.message === "oidc_authorization_code_unsupported" || error.message === "oidc_pkce_s256_unsupported")
-    ) return "identity_provider_invalid";
-    return "oidc_discovery_failed";
+    const code = oidcConfigurationFailureCode(error);
+    return code === "oidc_flow_unsupported" ? "identity_provider_invalid" : code;
 }
 
 type ManagedProviderRouteErrorCode = ManagedIdentityProviderErrorCodeV1 | Extract<TeamIdentityErrorCodeV1,

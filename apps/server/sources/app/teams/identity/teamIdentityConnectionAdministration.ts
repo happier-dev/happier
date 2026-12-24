@@ -25,6 +25,7 @@ import {
     readIdentityConnectionAdministrationSnapshotInTx,
     type IdentityConnectionAdministrationSnapshot,
 } from "@/app/auth/providers/identityProviderCatalog";
+import { oidcConfigurationFailureCode } from "@/app/auth/providers/oidc/oidcConfigurationFailure";
 import { resolveTeamAuthenticationPolicyInTx } from "@/app/auth/entry/resolveTeamAuthenticationPolicy";
 import { normalizeAuthMethodId } from '@happier-dev/protocol/auth/providers';
 import {
@@ -187,6 +188,11 @@ async function resolveTeamIdentityConnectionRemovalPreflightInTx(
     };
 }
 
+function providerConfigurationError(error: unknown): TeamIdentityErrorCodeV1 {
+    const code = oidcConfigurationFailureCode(error);
+    return code === "oidc_flow_unsupported" ? "identity_connection_invalid" : code;
+}
+
 export async function startTeamIdentityConnectionTestForActor(
     input: ScopedInput<TeamIdentityConnectionTestStartInputV1> & Partial<TeamOperationAuthenticationContext> & Readonly<{
         actorAccountId: string;
@@ -228,6 +234,10 @@ export async function startTeamIdentityConnectionTestForActor(
     if (!runtime) return { ok: false, error: "identity_provider_unavailable" };
     try {
         await runtime.provider.validateConfiguration?.({ env: input.env });
+    } catch (error) {
+        return { ok: false, error: providerConfigurationError(error) };
+    }
+    try {
         const homeServerIdentityId = await getOrCreateServerIdentityId(input.env);
         const returnUrl = resolveTeamIdentityConnectionReturnUrl({
             env: input.env,
@@ -528,8 +538,8 @@ export async function setTeamIdentityConnectionEnabledForActor(
         if (!runtime) return { ok: false, error: "identity_provider_unavailable" };
         try {
             await runtime.provider.validateConfiguration?.({ env: input.env });
-        } catch {
-            return { ok: false, error: "identity_provider_unavailable" };
+        } catch (error) {
+            return { ok: false, error: providerConfigurationError(error) };
         }
         const upstream = await observeWorkosUpstreamConnection(preflight.connection, input.env, dependencies);
         if (upstream.kind === "failed") return { ok: false, error: upstream.error };

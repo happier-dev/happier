@@ -16,6 +16,9 @@ export const TeamIdentityErrorCodeV1Schema = lazyZodSchema(() => z.enum([
   'identity_connection_test_invalid',
   'identity_provider_unavailable',
   'identity_provider_in_use',
+  'oidc_discovery_failed',
+  'oidc_endpoint_forbidden',
+  'oidc_issuer_mismatch',
   'workos_platform_unavailable',
   'workos_organization_mismatch',
   'workos_connection_mismatch',
@@ -40,6 +43,7 @@ export function teamIdentityErrorHttpStatusV1(
       return 404;
     case 'workos_platform_unavailable':
     case 'identity_provider_unavailable':
+    case 'oidc_discovery_failed':
     case 'team_authentication_unavailable':
       return 503;
     default:

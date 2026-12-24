@@ -344,8 +344,8 @@ describe("Team identity WorkOS routes", () => {
             headers: { "x-test-user-id": owner.id },
             payload: { v: 1, teamId: team.id, connectionId: connection.id, expectedRevision: 1 },
         });
-        expect(failed.statusCode).toBe(503);
-        expect(failed.json()).toEqual({ error: "identity_provider_unavailable" });
+        expect(failed.statusCode).toBe(200);
+        expect(failed.json()).toEqual({ outcome: "disabled_pending_completion", reason: "identity_provider_unavailable" });
         await expect(db.teamIdentityConnection.findUnique({ where: { id: connection.id } }))
             .resolves.toMatchObject({ enabled: false, revision: 2 });
         await expect(db.accountIdentity.findUnique({
@@ -615,6 +615,70 @@ describe("Team identity WorkOS routes", () => {
         });
         expect(enabled.statusCode).toBe(503);
         expect(enabled.json()).toEqual({ error: "identity_provider_unavailable" });
+        await expect(db.teamIdentityConnection.findUnique({ where: { id: connection.id } }))
+            .resolves.toMatchObject({ enabled: false, revision: 1 });
+    });
+
+    it("names a sign-in address this Home does not allow instead of a silent provider", async () => {
+        const owner = await db.account.create({ data: {} });
+        const team = await db.team.create({ data: { name: "Private provider Team" } });
+        await db.teamMembership.create({ data: { teamId: team.id, accountId: owner.id, role: "owner" } });
+        const provider = await db.identityProviderInstance.create({
+            data: {
+                id: "private_oidc_exact",
+                ownerTeamId: team.id,
+                kind: "oidc",
+                displayName: "Private OIDC",
+                enabled: true,
+                firstEnabledAt: new Date("2026-09-06T00:00:00.000Z"),
+                encryptedSecrets: encryptString(
+                    ["storage", "identity_provider_instance", "private_oidc_exact", "oidc", "secrets", "v1"],
+                    JSON.stringify({ v: 1, kind: "oidc", clientSecret: "private-oidc-secret" }),
+                ),
+                config: {
+                    v: 1,
+                    kind: "oidc",
+                    issuer: "https://10.0.0.7",
+                    clientId: "happier",
+                    clientAuthenticationMethod: "client_secret_post",
+                    scopes: "openid profile email",
+                    httpTimeoutSeconds: 30,
+                    claims: { login: "preferred_username", email: "email", groups: "groups" },
+                    allow: { usersAllowlist: [], emailDomains: [], groupsAny: [], groupsAll: [] },
+                    fetchUserInfo: true,
+                    storeRefreshToken: false,
+                    ui: { buttonColor: null, iconHint: "oidc" },
+                },
+            },
+        });
+        const connection = await db.teamIdentityConnection.create({
+            data: {
+                teamId: team.id,
+                providerInstanceId: provider.id,
+                externalReference: { v: 1, kind: "oidc" },
+                settings: { v: 1, kind: "oidc", allowedUsers: [], allowedEmailDomains: [], groupsAny: [], groupsAll: [] },
+            },
+        });
+
+        const teamProviderPolicy = (allowedTeamProviderKinds: string[]) => db.homeGovernancePolicy.update({
+            where: { id: "home" },
+            data: { teamProviderPolicy: { v: 1, allowedTeamProviderKinds, teamJitAllowed: false, approvedGitHubEnterpriseOrigins: [] } },
+        });
+        await teamProviderPolicy(["workos_sso", "oidc"]);
+        try {
+            for (const operation of ["test/start", "enable"]) {
+                const refused = await app.inject({
+                    method: "POST",
+                    url: `/v1/teams/identity/connections/${operation}`,
+                    headers: { "x-test-user-id": owner.id },
+                    payload: { v: 1, teamId: team.id, connectionId: connection.id, expectedRevision: 1 },
+                });
+                expect({ operation, status: refused.statusCode, body: refused.json() })
+                    .toEqual({ operation, status: 409, body: { error: "oidc_endpoint_forbidden" } });
+            }
+        } finally {
+            await teamProviderPolicy(["workos_sso"]);
+        }
         await expect(db.teamIdentityConnection.findUnique({ where: { id: connection.id } }))
             .resolves.toMatchObject({ enabled: false, revision: 1 });
     });
