@@ -18,6 +18,8 @@ export type BrowserCommandScope = Readonly<{
   deadlineMs?: number;
   sessionBrowserAccess?: SocketRpcSessionBrowserAuthorizationContext;
   sessionBrowserPolicy?: AdmittedSessionBrowserPolicyV1;
+  /** The Session that asked. An Agent on its own computer has no policy signed by the Home. */
+  callerSessionId?: string;
   requester?: Readonly<{
     actorAccountId?: string;
     custodianAccountId?: string;
@@ -28,7 +30,7 @@ export type BrowserCommandScope = Readonly<{
 /** Carry admitted custody to profile selection without forwarding credentials to CDP. */
 export function browserCommandScope(context?: Pick<RpcActionExecutorContext,
   'signal' | 'authorization' | 'externalActionExecutionAuthorization' | 'machineAdmission' | 'requesterSessionBootstrap'
-    | 'authenticatedLocalRootCustody'>): BrowserCommandScope {
+    | 'authenticatedLocalRootCustody' | 'defaultSessionId'>): BrowserCommandScope {
   const requester = readRequesterAccountActionContext(context?.externalActionExecutionAuthorization);
   const signedRoot = readRetainedVerifiedExternalActionRequester(context?.externalActionExecutionAuthorization)?.authorization.binding;
   const localRoot = context?.externalActionExecutionAuthorization === undefined ? context?.authenticatedLocalRootCustody : undefined;
@@ -40,6 +42,7 @@ export function browserCommandScope(context?: Pick<RpcActionExecutorContext,
   return { signal: context?.signal,
     ...(sessionBrowserAccess ? { sessionBrowserAccess } : {}),
     ...(sessionBrowserPolicy ? { sessionBrowserPolicy } : {}),
+    ...(context?.defaultSessionId ? { callerSessionId: context.defaultSessionId } : {}),
     ...(sessionBrowserAccess || admission || context?.requesterSessionBootstrap || requester || signedRoot || localRoot ? { requester: {
       actorAccountId: sessionBrowserAccess?.actorAccountId ?? admission?.actorAccountId
         ?? signedRoot?.accountId ?? context?.requesterSessionBootstrap?.attribution.accountId ?? localRoot?.accountId,

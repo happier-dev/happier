@@ -537,7 +537,7 @@ export function createExtensionCdpControlTransport(options?: Readonly<{
       assertCustody(input);
       assertAllowedExtensionNavigationUrl(input.url);
       const inventory = activeConnection?.attachedTabs;
-      const captureSessionId = input.sessionBrowserPolicy?.sessionId ?? input.sessionBrowserAccess?.sessionId;
+      const captureSessionId = input.sessionBrowserPolicy?.sessionId ?? input.sessionBrowserAccess?.sessionId ?? input.callerSessionId;
       const sessionLabel = input.sessionLabel || (captureSessionId && options?.readSessionLabel?.(captureSessionId));
       const result = await sendBridgeRequest(
         {
@@ -564,7 +564,7 @@ export function createExtensionCdpControlTransport(options?: Readonly<{
     async attachTab(input) {
       assertCustody(input);
       const inventory = activeConnection?.attachedTabs;
-      const captureSessionId = input.sessionBrowserPolicy?.sessionId ?? input.sessionBrowserAccess?.sessionId;
+      const captureSessionId = input.sessionBrowserPolicy?.sessionId ?? input.sessionBrowserAccess?.sessionId ?? input.callerSessionId;
       const result = await sendBridgeRequest(
         {
           kind: 'attach_tab',

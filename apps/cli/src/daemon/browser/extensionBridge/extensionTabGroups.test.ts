@@ -2,7 +2,9 @@ import vm from 'node:vm';
 import { describe, expect, it, vi } from 'vitest';
 
 import { createMockChrome } from './extension.testkit';
+import { browserCommandScope } from '../control/types';
 import { createExtensionBridgeActionHandler } from './extensionBridgeActionHandler';
+import { createExtensionBridgeControlAdapter } from './extensionBridgeBrokerAdapter';
 import { createExtensionCdpControlTransport } from './extensionCdpControlTransport';
 
 const ACCOUNT = 'browser-owner';
@@ -252,9 +254,15 @@ describe('browser extension tab groups', () => {
   it("names an Agent's own group after its Session, though the Agent sends no name", async () => {
     const ext = await connectExtension({ 'sess-auth': 'Fix the login form' });
     try {
-      await ext.bridge.openPage({ url: 'https://example.test/login', focus: false, browserSessionId: 'surface-sess-auth',
-        viewId: 'view-1', sessionBrowserPolicy: { sessionId: 'sess-auth' }, requester: ext.requester });
-      expect((await ext.daemonGroups())!.map(group => group.title)).toEqual([expect.stringContaining('Fix the login form')]);
+      // What an Agent's Action carries on its own computer: its Session, without a policy signed by the Home.
+      const opened = await createExtensionBridgeControlAdapter({ bridge: ext.bridge, custodianAccountId: ACCOUNT }).dispatchCommand({
+        kind: 'openView', commandId: 'open-1', browserSessionId: 'sess-auth', viewId: 'view-1', platform: 'web',
+        target: { kind: 'externalUrl', targetId: 'target-1', url: 'https://example.test/login' },
+      }, browserCommandScope({ defaultSessionId: 'sess-auth', authenticatedLocalRootCustody: {
+        accountId: ACCOUNT, machineId: 'm', installationId: 'i', serverIdentityId: 'h' } }));
+      expect(opened).toMatchObject({ status: 'dispatched' });
+      const [group] = (await ext.daemonGroups())!;
+      expect(group).toMatchObject({ title: expect.stringContaining('Fix the login form'), sessionId: 'sess-auth' });
     } finally { ext.dispose(); }
   });
 
