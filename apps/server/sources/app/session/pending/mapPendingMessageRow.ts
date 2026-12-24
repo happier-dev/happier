@@ -47,6 +47,8 @@ export type PendingMessageRow = {
     hostFollowInput?: SessionFollowInputV1;
     autonomousExchangeRoot?: import('@happier-dev/protocol/sessions/messages/autonomousExchangeV1').AutonomousExchangeRootV1;
     activationHoldReason?: import('@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1').PendingActivationHoldReasonV1;
+    /** An Embed's visitor or a limited token sent this through the owner's Account, so `accountActor` isn't who wrote it. */
+    sentWithLimitedAccess?: true;
     recipient?: { kind: "execution_run"; runId: string };
     messageRole: import("@happier-dev/protocol").SessionMessageRole | null;
     content: PrismaJson.SessionPendingMessageContent;
@@ -129,6 +131,8 @@ export function mapPendingMessageRow(row: PendingMessageRowRaw, accountActor: Se
         localId: row.localId,
         ...(failure ? { failure } : {}),
         ...(receipt?.admittedTarget && receipt.followDeliveryV1 ? { hostFollowInput: receipt.followDeliveryV1 } : {}),
+        ...(receipt?.sentByEmbedVisitor || receipt?.issuer === 'authenticatedAccount' && receipt.sessionRelationship === 'owner'
+            && receipt.callerInputConstraints ? { sentWithLimitedAccess: true as const } : {}),
         ...(row.targetExecutionRunId == null ? {} : {
             recipient: { kind: "execution_run" as const, runId: row.targetExecutionRunId },
         }),

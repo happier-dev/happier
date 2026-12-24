@@ -132,6 +132,19 @@ describe('pendingQueueV2 decrypt mapping', () => {
         }
     });
 
+    it('keeps whether the Home says a message was sent with limited access', async () => {
+        const sessionId = 'limited-access';
+        const encryption = await createPendingQueueEncryption({ sessionId });
+        const content = { t: 'encrypted', c: await encryptRawRecordForPending({ encryption, sessionId,
+            rawRecord: { role: 'user', content: { type: 'text', text: 'from a visitor' } } }) };
+        for (const sentWithLimitedAccess of [true, undefined]) {
+            await fetchAndApplyPendingMessagesV2({ sessionId, encryption, request: async () => Response.json({ pending: [{
+                localId: 'visitor', messageRole: 'user', content, status: 'queued', position: 0, createdAt: 1, updatedAt: 1,
+                sentWithLimitedAccess }] }) });
+            expect(storage.getState().sessionPending[sessionId]?.messages[0]?.pendingSentWithLimitedAccess).toBe(sentWithLimitedAccess);
+        }
+    });
+
     it('carries only a valid held exchange root through the real pending refresh and clears it when released', async () => {
         const sessionId = 'held-check-in';
         const encryption = await createPendingQueueEncryption({ sessionId });

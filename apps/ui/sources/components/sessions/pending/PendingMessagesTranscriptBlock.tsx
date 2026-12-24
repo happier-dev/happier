@@ -55,6 +55,7 @@ import {
     isAcceptedLocalPendingProjection,
     isLaunchOwnedPendingMessage,
     isAnotherAccountsUnsentMessage,
+    resolvePendingMessageEditMode,
     isReadablePendingMessage,
     isRetryableNewSessionFirstTurn,
     canUseDirectPendingDeliveryActions,
@@ -404,13 +405,17 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
     }, []);
 
     const handleEdit = React.useCallback(async (message: PendingMessage) => {
-        await props.onEditPendingMessage?.({
+        const mode = resolvePendingMessageEditMode(message, accountActorViewerScope);
+        if (!mode) return;
+        const taken = await props.onEditPendingMessage?.({
             id: message.id,
             text: message.text,
             displayText: message.displayText,
             message,
+            ...(mode === 'withdraw' ? { mode } : {}),
         });
-    }, [props.onEditPendingMessage]);
+        if (taken?.status === 'not_removed') Modal.alert(t('common.error'), t('session.pendingMessages.errors.updateFailed'));
+    }, [accountActorViewerScope, props.onEditPendingMessage]);
 
     const setPendingMaterializing = React.useCallback((message: PendingMessage, isMaterializing: boolean) => {
         const key = getPendingMaterializingKey(message);
@@ -793,6 +798,8 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
                         disabled: deliveryActionBusy || pendingInputInterruptAndRun.busy,
                     });
                 }
+                const editMode = isContentLoading || isHostOnboarding || presentation.returnedAnswer
+                    ? null : resolvePendingMessageEditMode(message, accountActorViewerScope);
                 // The way forward (Steer, Deliver and resume, Send now) leads, right after Copy; Remove stays last.
                 const forwardAt = items.length;
 	            if (launchFailedDraftId) {
@@ -815,10 +822,11 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
 	                items.push({ id: 'dismissDelivery', testID: `pendingMessages.dismissDelivery:${message.id}`, title: t('session.pendingMessages.actions.dismiss'), icon: 'archive', disabled: deliveryActionBusy });
 	                if (canSendAsNew && !isHostOnboarding) items.push({ id: 'sendAsNew', testID: `pendingMessages.sendAsNew:${message.id}`, title: t('session.pendingMessages.actions.sendAsNew'), icon: 'paper-plane', disabled: deliveryActionBusy });
 	            } else if (usesDeliveryResolutionActions) {
+	                if (editMode === 'withdraw') items.push({ id: 'edit', title: t('session.pendingMessages.actions.edit'), icon: 'pencil' });
 	                items.push({ id: 'markDeliveryHandled', title: t('session.pendingMessages.actions.markHandled'), icon: 'checks', disabled: deliveryActionBusy });
 	                items.push({ id: 'remove', title: t('common.remove'), icon: 'trash', disabled: deliveryActionBusy });
                 } else if (canUsePendingQueueActions) {
-		                if (!isContentLoading && !isHostOnboarding && !presentation.returnedAnswer) items.push({ id: 'edit', title: t('session.pendingMessages.actions.edit'), icon: 'pencil' });
+		                if (editMode) items.push({ id: 'edit', title: t('session.pendingMessages.actions.edit'), icon: 'pencil' });
 		                items.push({ id: 'remove', title: t('common.remove'), icon: 'trash' });
                 }
 	            const forward: PendingRowAction[] = [];

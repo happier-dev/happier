@@ -36,15 +36,24 @@ describe('pending withdrawal draft recovery', () => {
         expect(composer.read().document.text).toBe('');
     });
 
-    it('preserves newer input entered while removal is awaiting the owner', async () => {
+    it('adds the text below a draft, also one entered while removal is awaiting the owner', async () => {
         const composer = createComposer();
-        const newer = { text: 'Newer draft', structuredInputMentions: [], composerAttachments: [] };
+        const newer: ComposerDraftDocument = {
+            text: '@plan Newer draft',
+            structuredInputMentions: [{ kind: 'partner.reference', ref: 'partner:7', tokenText: '@plan', start: 0, end: 5 }],
+            composerAttachments: [{ ...original.composerAttachments[0]!, instanceId: 'attachment-7' }],
+        };
         const result = await withdrawPendingMessageToComposer({
             composer, document: original, isCurrent: () => true,
             withdraw: async () => { composer.replaceDocument(newer); return 'removed'; },
         });
-        expect(result).toEqual({ outcome: 'removed', status: 'composer_changed' });
-        expect(composer.read().document).toEqual(newer);
+        expect(result).toEqual({ outcome: 'removed', status: 'restored' });
+        expect(composer.read().document).toEqual({
+            text: '@plan Newer draft\n\n@issue Original typed text',
+            structuredInputMentions: [...newer.structuredInputMentions,
+                { ...original.structuredInputMentions[0]!, start: 19, end: 25 }],
+            composerAttachments: [...newer.composerAttachments, ...original.composerAttachments],
+        });
     });
 
     it('does not overwrite a draft after the Account, Home, or composer context retires', async () => {

@@ -252,6 +252,8 @@ export interface PendingMessage extends TranscriptAccountActorMetadata {
     pendingDeliveryStatus?: PendingDeliveryStatus;
     /** Server-owned reply-custody eligibility; never inferred from message content. */
     pendingRecovery?: import('@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1').PendingDeliveryRecoveryV1;
+    /** The Home says an Embed's visitor or a limited token sent this through the Account: its owner didn't write it. */
+    pendingSentWithLimitedAccess?: true;
     /** Current server read diagnostic, never a delivery block or activation grant. */
     pendingActivationHoldReason?: import('@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1').PendingActivationHoldReasonV1;
     /** Exact server-projected original input for this Account's held check-in. */

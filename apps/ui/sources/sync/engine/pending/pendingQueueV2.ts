@@ -191,6 +191,7 @@ type PendingRow = {
     failure?: DiscardedPendingMessage['pendingFailure'];
     hostFollowInput?: PendingMessage['pendingHostFollowInput'];
     recovery?: PendingMessage['pendingRecovery'];
+    sentWithLimitedAccess?: true;
     autonomousExchangeRoot?: PendingMessage['pendingAutonomousExchangeRoot'];
     activationHoldReason?: PendingActivationHoldReasonV1;
     recipient?: PendingMessage['recipient'];
@@ -1048,6 +1049,7 @@ function parsePendingRows(raw: unknown, serverId: string): { rows: PendingRow[];
         out.push({
             ...(hostFollowInput.success ? { hostFollowInput: hostFollowInput.data } : {}),
             ...(recovery.success ? { recovery: recovery.data } : {}),
+            ...(item.sentWithLimitedAccess === true ? { sentWithLimitedAccess: true as const } : {}),
             ...(failure.success ? { failure: failure.data } : {}),
             ...(effectiveDeliveryStatus.status === 'blocked' && effectiveDeliveryStatus.reason === 'autonomous_check_in'
                 && autonomousExchangeRoot.success ? { autonomousExchangeRoot: autonomousExchangeRoot.data } : {}),
@@ -1128,6 +1130,7 @@ function withPendingDeliveryState<T extends PendingMessage>(row: PendingRow, mes
         messageRole: row.messageRole,
         pendingDeliveryStatus,
         pendingRecovery: row.recovery,
+        pendingSentWithLimitedAccess: row.sentWithLimitedAccess,
         pendingDeliveryRuntimeIssue: row.deliveryStatus.status === 'blocked' ? row.deliveryStatus.runtimeIssueV1 : undefined,
         ...(row.deliveryStatus.status === 'delivering' && row.deliveryStatus.detail
             ? { pendingDeliveryDetail: row.deliveryStatus.detail }

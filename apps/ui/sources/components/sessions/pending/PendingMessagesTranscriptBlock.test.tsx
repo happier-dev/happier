@@ -15,7 +15,7 @@ import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { invokeTestInstanceHandler, renderScreen as renderFixtureScreen } from '@/dev/testkit/render/renderScreen';
 import { installBrowserClipboardBoundary } from '@/dev/testkit';
 import { SessionFollowInputV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
-import { buildProtectedSessionInputTextRecordV1, buildTrustedHostSessionInputAdmissionV1, SessionInputRequestV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { buildProtectedSessionInputTextRecordV1, buildTrustedHostSessionInputAdmissionV1, SESSION_INPUT_AUTHORITY_META_KEY, SessionInputRequestV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import type { PendingMessage, DiscardedPendingMessage, Session } from '@/sync/domains/state/storageTypes';
 import type { PendingDeliveryFailureCauseV1 } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
 import { t } from '@/text';
@@ -3090,6 +3090,37 @@ describe('PendingMessagesTranscriptBlock', () => {
             displayText: 'hello\nfrom queue',
             message,
         });
+    });
+
+    it.each([
+        ['their own refused message', {}, 'withdraw'],
+        ['their own refused message that Send now put back in the queue', { admitted: true }, 'withdraw'],
+        ['a message an Embed visitor or a limited token sent', { pendingSentWithLimitedAccess: true }, null],
+        ["another person's message", { author: 'other-account' }, null],
+        ['a message to a helper Run', { recipient: { kind: 'execution_run' as const, runId: 'run-1' } }, null],
+    ] as const)('takes %s back to the composer with Edit, or offers no Edit', async (_case, { admitted, author, ...fields }: Readonly<{
+        admitted?: true; author?: string; pendingSentWithLimitedAccess?: true; recipient?: PendingMessage['recipient'];
+    }>, mode) => {
+        sessionValue = { active: true, activeAt: Date.now(), presence: 'online', thinking: false,
+            runtimeActivityState: 'idle', runtimeActivityActiveCount: 0 };
+        const { request } = buildTrustedHostSessionInputAdmissionV1('ui');
+        const message: PendingMessage = {
+            ...queuedMessage('refused', 1), ...fields, source: 'server_pending',
+            accountActor: { v: 1, serverId: homeA, accountId: author ?? 'account-a', profile: null },
+            ...(admitted ? { pendingDeliveryStatus: 'server_queued' as const, rawRecord: { role: 'user', content: { type: 'text', text: 'refused' },
+                meta: { [SESSION_INPUT_AUTHORITY_META_KEY]: { ...request, permission: { admittedPermissionCeiling: 'default' } } } } }
+                : { pendingDeliveryStatus: 'blocked' as const, pendingDeliveryBlockedReason: 'provider_rejected_before_acceptance' as const }),
+        };
+        const onEditPendingMessage = vi.fn();
+        const Component = await loadPendingMessagesTranscriptBlock();
+        const screen = await renderScreen(<Component sessionId="s1" pendingMessages={[message]} discardedMessages={[]}
+            recipient={fields.recipient} onEditPendingMessage={onEditPendingMessage} />);
+
+        await hoverPendingMessageRow(screen, 'refused');
+        expect(screen.findByTestId('pendingMessages.edit:refused') !== null).toBe(mode !== null);
+        if (!mode) return;
+        await screen.pressByTestIdAsync('pendingMessages.edit:refused');
+        expect(onEditPendingMessage).toHaveBeenCalledWith(expect.objectContaining({ id: 'refused', message, mode }));
     });
 
     it('shows the exact textless sticker in both queued and retained failed prompts', async () => {

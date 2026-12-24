@@ -15,6 +15,7 @@ import {
     type MutableComposerDocumentOwner,
     type ComposerDocumentOwner,
 } from './composerDocumentOwner';
+import { planComposerAttachmentAppend } from './composerAttachmentAppend';
 import { composerAttachmentDraftToView, composerReferencesFromStructuredMentions } from './composerScopeAdapters';
 
 const CAPABILITIES: ComposerCapabilitiesV1 = Object.freeze({
@@ -42,7 +43,7 @@ export type PendingMessageWithdrawRecoveryResult = Readonly<{
     status: 'restored' | 'not_removed' | 'context_retired' | 'composer_changed';
 }>;
 
-/** Withdrawal settles pending custody first; the incumbent Composer transaction owns recovery. */
+/** Withdrawal settles pending custody first, then the text goes below whatever draft the composer holds by then. */
 export async function withdrawPendingMessageToComposer(input: Readonly<{
     composer: ComposerDocumentOwner;
     document: ComposerDraftDocument;
@@ -50,17 +51,23 @@ export async function withdrawPendingMessageToComposer(input: Readonly<{
     withdraw: () => Promise<PendingMessageWithdrawOutcomeV1>;
 }>): Promise<PendingMessageWithdrawRecoveryResult> {
     if (!input.isCurrent()) return { outcome: 'delivery_unknown', status: 'context_retired' };
-    const revision = input.composer.read().revision;
     const outcome = await input.withdraw();
     if (outcome !== 'removed') return { outcome, status: 'not_removed' };
     if (!input.isCurrent()) return { outcome, status: 'context_retired' };
+    const { document: draft, revision } = input.composer.read();
+    const { text, references } = planComposerAttachmentAppend({
+        snapshot: { text: draft.text, references: composerReferencesFromStructuredMentions({
+            text: draft.text, mentions: draft.structuredInputMentions }) },
+        items: input.document.text ? [{ text: input.document.text }] : [],
+    });
+    const offset = text.length - input.document.text.length;
     const result = input.composer.apply(revision, {
-        text: input.document.text,
-        references: composerReferencesFromStructuredMentions({
+        text,
+        references: [...references, ...composerReferencesFromStructuredMentions({
             text: input.document.text,
             mentions: input.document.structuredInputMentions,
-        }),
-        attachments: input.document.composerAttachments.map((attachment) => composerAttachmentDraftToView(attachment, { entriesById: null })),
+        }).map((reference) => ({ ...reference, start: reference.start + offset, end: reference.end + offset }))],
+        attachments: [...draft.composerAttachments, ...input.document.composerAttachments].map((attachment) => composerAttachmentDraftToView(attachment, { entriesById: null })),
     });
     return {
         outcome,

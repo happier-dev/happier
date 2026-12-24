@@ -310,7 +310,7 @@ import { captureSessionMessageAttachmentDrafts } from "@/components/sessions/att
 import { createSessionDraftMessageExecute, submitSessionDraft } from './submitSessionDraft';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { describeAttachmentUploadSource } from "@/components/sessions/attachments/uploadAttachmentDraftsToSession";
-import { formatAttachmentSelectionSummary } from "@happier-dev/protocol/messages/structured/sessionAttachmentsInputV1";
+import { formatAttachmentSelectionSummary, readSessionAttachmentDescriptorsV1 } from "@happier-dev/protocol/messages/structured/sessionAttachmentsInputV1";
 import { buildScopedSessionRouteHref } from "@/hooks/session/sessionRouteServerScope";
 import { useSessionResumeRequestListener } from "@/components/sessions/model/sessionResumeRequests";
 import { useExternalSessionTakeover } from "@/components/sessions/model/useExternalSessionTakeover";
@@ -3994,11 +3994,12 @@ export function useSessionComposerController({
         // editing something the user never wrote. The mention admission below
         // reads the same text, so a chip can never outlive its token.
         let editText = readMessageDisplayText(request);
-        const attachmentHydration = hydratePendingMessageComposerAttachmentDrafts(
-            readObjectRecord(request.message.rawRecord)?.meta,
-            editText,
-        );
-        if (attachmentHydration.status !== 'ready') {
+        const messageMeta = readObjectRecord(request.message.rawRecord)?.meta;
+        const attachmentHydration = hydratePendingMessageComposerAttachmentDrafts(messageMeta, editText);
+        // An edit in place keeps the message's uploaded files and review comments; the composer can't take them back.
+        const losesContent = request.mode === 'withdraw' && (readSessionAttachmentDescriptorsV1(messageMeta).length > 0
+            || readObjectRecord(readObjectRecord(messageMeta)?.happier)?.kind === 'review_comments.v1');
+        if (attachmentHydration.status !== 'ready' || losesContent) {
             Modal.alert(
                 t('common.error'),
                 tLoose('session.pendingMessages.errors.editStructuredInputUnsupported'),
@@ -4046,7 +4047,7 @@ export function useSessionComposerController({
             }
             if (recovery.status === 'restored') {
                 cancelPendingMessageEdit();
-                if (!sessionAccountScope) composerTextStore.setPrompt(editText);
+                if (!sessionAccountScope) composerTextStore.setPrompt(existingSessionComposerOwner.read().document.text);
                 setComposerDocumentRenderEpoch((current) => current + 1);
                 notifyComposerPresentationTargetChanged({ kind: 'session', sessionId });
                 composerFocusRequestRef.current?.();

@@ -18,6 +18,21 @@ describe("mapPendingMessageRow", () => {
         expect(mapPendingMessageRow({ ...row, deliveryFailure: typed })).toHaveProperty('failure', typed);
     });
 
+    it('names an input that an Embed visitor or a limited token sent through the Account', () => {
+        const now = new Date('2026-12-24T00:00:00Z');
+        const row = { localId: 'input', messageRole: 'user', content: { t: 'encrypted' as const, c: 'opaque' },
+            status: 'queued' as const, position: 0, createdAt: now, updatedAt: now, discardedAt: null,
+            discardedReason: null, authorAccountId: 'owner', replyProgress: null };
+        const own = { v: 1, issuer: 'authenticatedAccount', actorAccountId: 'owner', sessionRelationship: 'owner' };
+        const callerInputConstraints = { models: null, permissionModes: ['read-only'] };
+        const read = (inputAdmissionReceipt: unknown) => mapPendingMessageRow({ ...row, inputAdmissionReceipt }).sentWithLimitedAccess;
+        expect(read({ ...own, sentByEmbedVisitor: true })).toBe(true);
+        expect(read({ ...own, callerInputConstraints })).toBe(true);
+        expect(read(own)).toBeUndefined();
+        // Everybody who isn't the owner has limits; the message is still their own.
+        expect(read({ ...own, sessionRelationship: 'sharedEditor', callerInputConstraints })).toBeUndefined();
+    });
+
     it('projects host Follow identity only from admitted custody, never from authored content', () => {
         const follow = SessionFollowInputV1Schema.parse({ v: 1, delivery: 'next_turn',
             original: { sourceSessionId: 'worker', sourceTurn: { id: 'turn-1', status: 'completed' } },

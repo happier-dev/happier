@@ -1209,6 +1209,17 @@ Send now/Steer now controls. The shared `session.pending.action.set` Action can
 also rearm that same original; it clears the previous provider action and block.
 Resuming the Session alone does none of these things.
 
+Once admission has settled, the transcript holds the same bytes under the same
+`localId`, so the Home blocks a changed version of that row at its next claim.
+The App's Edit therefore withdraws such a row and puts its text, references and
+plugin attachments below the composer's draft; the person sends them as a new
+message in the mode chosen there. A row with uploaded files, pictures or review
+comments stays where it is, with a notice, because the composer can't take those
+back. The earlier text stays in the transcript, as after
+Remove. Only the message's writer gets this Edit. The Home marks a row with
+`sentWithLimitedAccess` when an Embed's visitor or a limited token sent it
+through the owner's Account, because `accountActor` then names the owner.
+
 A host preparation failure before native turn dispatch releases its local claim
 only after Home acknowledges the exact input's durable block. This lets Send now
 materialize the retained original after access or configuration is repaired,

@@ -7,6 +7,8 @@ import { isPendingDeliveryProviderEffectPossibleV1, type PendingDeliveryStatusV1
 import { isContinuationLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
 import { resolvePendingPriorityInvocation, type PendingForegroundState } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import type { SessionInputAdmissionRejectionCodeV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmissionRejectionV1';
+import { PROVIDER_REJECTED_BEFORE_ACCEPTANCE } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
+import { readSessionInputAuthority } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { SESSION_MACHINE_NOT_SHARED_ERROR_CODE_V1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { followInputNeedsYou, isHostAuthoredInputMeta, isHostOnboardingInputMeta, readHostFollowInputMeta } from '@/sync/domains/session/input/hostAuthoredInput';
@@ -683,6 +685,20 @@ export function isAnotherAccountsUnsentMessage(message: PendingMessage, viewer: 
     if (isRetryableNewSessionFirstTurn(message)) return !message.accountActor || !isViewer(message.accountActor);
     return viewer !== null && message.source === 'local_outbound'
         && message.pendingOutboxScope !== undefined && !isViewer(message.pendingOutboxScope);
+}
+
+/**
+ * How Edit works for a message. Once the Session's computer has taken a message in, the transcript holds it and the Home
+ * doesn't deliver a changed version, also after the agent refused it. Edit then takes the text back to the composer, to be
+ * sent as a new message in the mode chosen there: only its writer can do that, and the composer has no way to a helper Run.
+ */
+export function resolvePendingMessageEditMode(message: PendingMessage, viewer: ServerAccountScope | null): 'edit' | 'withdraw' | null {
+    const takenIn = message.pendingDeliveryBlockedReason === PROVIDER_REJECTED_BEFORE_ACCEPTANCE
+        || readSessionInputAuthority(message.rawRecord?.meta, 'stored') !== null;
+    if (!takenIn) return 'edit';
+    const author = message.accountActor;
+    return viewer && author && author.accountId === viewer.accountId && !message.pendingSentWithLimitedAccess && !message.recipient
+        && areServerProfileIdentifiersEquivalent(author.serverId, viewer.serverId) ? 'withdraw' : null;
 }
 
 export function hasOrdinaryRowForFirstTurn(messages: readonly PendingMessage[], localId: string, viewer: ServerAccountScope | null): boolean {

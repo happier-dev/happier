@@ -3340,6 +3340,33 @@ describe('SessionView (attachments.uploads resumable send)', () => {
         }
     });
 
+    it.each([
+        ['an attached file', { kind: 'attachments.v1', payload: { attachments: [
+            { name: 'plan.pdf', path: '/uploads/plan.pdf', mimeType: 'application/pdf', sizeBytes: 12 }] } }],
+        ['review comments', { kind: 'review_comments.v1', payload: { sessionId: 's1', comments: [] } }],
+    ])('leaves a refused message with %s where it is, because the composer cannot take that back', async (_case, happier) => {
+        const message: PendingMessage = {
+            id: 'p-refused', localId: 'p-refused', text: 'Read this', createdAt: 0, updatedAt: 0, source: 'server_pending',
+            pendingDeliveryStatus: 'blocked', pendingDeliveryBlockedReason: 'provider_rejected_before_acceptance',
+            rawRecord: { role: 'user', content: { type: 'text', text: 'Read this' }, meta: { happier } },
+        };
+        sessionPendingMessagesState.current = [message];
+        const { tree } = await renderScreen(<AppPaneProvider><SessionView id="s1" /></AppPaneProvider>);
+        try {
+            modalAlertSpy.mockClear();
+            let recovery: unknown;
+            await act(async () => {
+                recovery = await chatListPropsSpy.mock.calls.at(-1)?.[0].onEditPendingMessage({
+                    id: message.id, text: message.text, message, mode: 'withdraw' });
+            });
+            expect(modalAlertSpy).toHaveBeenCalledWith('common.error', 'session.pendingMessages.errors.editStructuredInputUnsupported');
+            // Nothing was withdrawn, so there is no outcome to report.
+            expect(recovery).toBeUndefined();
+        } finally {
+            act(() => { tree.unmount(); });
+        }
+    });
+
     it('releases every declaration after two edits admitted before the first acknowledgement are cancelled', async () => {
         const queuedMessage: PendingMessage = {
             id: 'p-overlap', localId: 'p-overlap', text: 'Queued edit', createdAt: 0, updatedAt: 0,
