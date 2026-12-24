@@ -265,7 +265,7 @@ it('observes a declared service with zero Agents through the shared catalog owne
   // A restart reads the list again as the Account that asked for it.
   modelIds = ['entitled'];
   const services = createRuntimeProviderModelManagementServices({ machineId: 'machine', featureGate: { isEnabled: () => true },
-    acquireRuntimeLease: async () => ({ registry: { ...fixture.registry, contributes: registry }, release: async () => {} }),
+    acquireRuntimeLease: async () => ({ ...fixture.lease, registry: { ...fixture.registry, contributes: registry }, release: async () => {} }),
     observeConnectedAccountSourceModels: observation.observe,
     modelSettingsMutation: unexpected });
   const readAs = (actorAccountId: string) => services.projectModelsForAccount({ machineId: 'machine', agentTargetKey: 'agent:acme.agent/agent', sourceCatalog: true,
