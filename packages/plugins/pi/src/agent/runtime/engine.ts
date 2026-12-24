@@ -167,7 +167,7 @@ async function openPiConversation(
     if (session) {
       const { request, context } = session;
       const services = context.session.services;
-      runtime = await lifecycle.waitFor(createPiRuntimeOperations({
+      const sessionRuntime = await lifecycle.waitFor(createPiRuntimeOperations({
         ...common,
         models: services.models,
         providerConnectionId: request.providerBinding?.connectionId,
@@ -183,7 +183,8 @@ async function openPiConversation(
           });
         },
       }), undefined, async lateRuntime => await lateRuntime.dispose('runtime_recovery'));
-      runtime = prepared.bind(runtime);
+      runtime = sessionRuntime;
+      runtime = prepared.bind(sessionRuntime);
     } else {
       runtime = await lifecycle.waitFor(createPiExecutionRunConversation({
         ...common,

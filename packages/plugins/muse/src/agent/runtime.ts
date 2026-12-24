@@ -665,8 +665,9 @@ function open(request: AgentExecutionRunOpenRequest, context: AgentExecutionRunR
 function open(
   request: AgentSessionOpenRequest | AgentExecutionRunOpenRequest,
   context: AgentSessionRuntimeContext | AgentExecutionRunRuntimeContextV1,
-) {
-  return openMuseConversation(request, context, 'sessionId' in request ? request.sessionId : undefined);
+): Promise<AgentSessionRuntime | AgentExecutionRunConversationRuntimeV1> {
+  return 'sessionId' in request ? openMuseConversation(request, context, request.sessionId)
+    : openMuseConversation(request, context, undefined);
 }
 
 const openMuse = Object.assign(open, { acceptsExecutionRunContextV1: true as const });
