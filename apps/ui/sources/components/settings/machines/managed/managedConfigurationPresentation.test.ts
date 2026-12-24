@@ -211,6 +211,17 @@ describe('one managed configuration receipt projection', () => {
             expect(JSON.stringify(receipt)).not.toContain(saved.choices.image);
         }
     });
+    it('keeps the saved size and other choices when only the image was ever described', () => {
+        const saved = { ...launch, choices: { templateId: 'base', size: 'small', onTimeout: 'kill' } };
+        const receipt = buildManagedConfigurationReceipt({ launch: saved, providerTitle: 'E2B', lastSaved: { image: { id: 'base', title: 'base' } },
+            savedLaunchPresentation: { schema: { type: 'object', properties: { templateId: { type: 'string' }, size: { type: 'string' },
+                onTimeout: { type: 'string', title: 'On timeout' } } }, inputHints: { fields: [
+                { path: 'templateId', title: 'Template ID or alias', widget: 'text' },
+                { path: 'size', title: 'Size', widget: 'select', options: [{ value: 'small', label: 'Small' }] },
+            ] } } });
+        expect(receipt.facts.filter(fact => fact.id.startsWith('saved:')).map(({ label, value }) => [label, value]).sort())
+            .toEqual([['On timeout', 'kill'], ['Size', 'Small']]);
+    });
     it('keeps saved choices with unavailable declaration labels honest instead of printing opaque selection ids', () => {
         const saved = { ...launch, choices: { region: 'private-provider-location-id' } };
         const receipt = buildManagedConfigurationReceipt({ launch: saved, providerTitle: 'Compute',
