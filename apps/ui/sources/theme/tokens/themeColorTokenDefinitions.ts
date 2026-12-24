@@ -34,6 +34,12 @@ const accentPaletteTokenClassifications = [
     reason: 'Decorative accent palette; public customization routes semantic uses through text, state, and control tokens.',
 } as const));
 
+const supporterTokenClassifications = ['accent', 'onTint', 'tint'].map((key) => ({
+    path: ['supporter', key],
+    status: 'internal',
+    reason: 'The one Supporter colour names a plan, not a theme choice; it stays the same in every theme profile.',
+} as const));
+
 const desktopPetOverlayTokenClassifications = [
     'background',
     'backgroundPressed',
@@ -65,6 +71,7 @@ const shadowLevelTokenClassifications = [1, 2, 3, 4, 5, 6].flatMap((level) => [
 
 export const THEME_COLOR_TOKEN_CLASSIFICATIONS = [
     ...accentPaletteTokenClassifications,
+    ...supporterTokenClassifications,
     ...desktopPetOverlayTokenClassifications,
     ...shadowLevelTokenClassifications,
 
