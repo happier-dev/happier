@@ -990,12 +990,13 @@ vi.mock('@/configuration', async (importOriginal) => {
     const actual = await importOriginal<typeof import('@/configuration')>();
     return {
         configuration: {
-            organizationPolicy: actual.configuration.organizationPolicy,
-            installationIdentityFile: actual.configuration.installationIdentityFile,
+            ...actual.configuration,
             daemonSpawnExistingSessionWaitForExitMs: 0,
             daemonSpawnExistingSessionWaitForExitPollIntervalMs: 50,
             daemonStopSessionWaitForExitMs: 0,
             daemonStopSessionWaitForExitPollIntervalMs: 50,
+            serverUrl: 'http://127.0.0.1:41001',
+            publicServerUrl: 'http://127.0.0.1:41001',
             apiServerUrl: 'http://127.0.0.1:41001',
             activeServerId: 'server-test',
             happyHomeDir: '/tmp/happier-test-home',
@@ -8643,6 +8644,13 @@ describe('startDaemonSessionControlRuntime', () => {
             contentKeyFingerprint: null,
             updatedAt: 1,
         });
+        const readHome = axios.get.bind(axios);
+        const homeReads = vi.spyOn(axios, 'get').mockImplementation(async (url, options) =>
+            new URL(url).pathname === '/v1/account/encryption/currentness'
+                ? { status: 200, data: { mode: 'e2ee', version: 1, signingKeyFingerprint: null,
+                    contentKeyFingerprint: 'fixture-content-key', updatedAt: 1 } }
+                : await readHome(url, options));
+        onTestFinished(() => homeReads.mockRestore());
         resetFetchSessionByIdCompatMock();
         updateSessionMetadataWithRetryMock.mockReset();
         updateSessionMetadataWithRetryMock.mockImplementation(async ({ updater }: {
@@ -8805,6 +8813,7 @@ describe('startDaemonSessionControlRuntime', () => {
             getApiMachineForSessions: () => ({
                 enqueueSessionPendingByMachine,
                 registerLocalServicesRoutes: vi.fn(),
+                registerMachineAccessLossReceiver: () => {},
             } as never),
             spawnResourceCleanupByKey: new Map(),
             sessionAttachCleanupByKey: new Map(),
@@ -14223,6 +14232,7 @@ describe('startDaemonSessionControlRuntime', () => {
             })),
             getSessionSyncPendingInputServerContractResult: vi.fn(() => null),
             registerLocalServicesRoutes: vi.fn(),
+            registerMachineAccessLossReceiver: () => {},
             registerSimulatorPreviewRoutes: vi.fn(),
             registerComputerRoutes: vi.fn(),
         };
@@ -16215,6 +16225,7 @@ describe('startDaemonSessionControlRuntime', () => {
             spawnWebhookTimeoutByKey: new Map(),
             getApiMachineForSessions: () => ({
                 registerLocalServicesRoutes: vi.fn(),
+                registerMachineAccessLossReceiver: () => {},
             }) as never,
             spawnResourceCleanupByKey: new Map(),
             sessionAttachCleanupByKey: new Map(),
@@ -16284,6 +16295,7 @@ describe('startDaemonSessionControlRuntime', () => {
             spawnWebhookTimeoutByKey: new Map(),
             getApiMachineForSessions: () => ({
                 registerLocalServicesRoutes: vi.fn(),
+                registerMachineAccessLossReceiver: () => {},
             } as never),
             spawnResourceCleanupByKey: new Map(),
             sessionAttachCleanupByKey: new Map(),
@@ -16379,6 +16391,7 @@ describe('startDaemonSessionControlRuntime', () => {
             spawnWebhookTimeoutByKey: new Map(),
             getApiMachineForSessions: () => ({
                 registerLocalServicesRoutes: vi.fn(),
+                registerMachineAccessLossReceiver: () => {},
             }) as never,
             onBrowserDiagnosticsRoutesReady: registerBrowserDiagnosticsRoutes,
             spawnResourceCleanupByKey: new Map(),
@@ -16489,6 +16502,7 @@ describe('startDaemonSessionControlRuntime', () => {
             spawnWebhookTimeoutByKey: new Map(),
             getApiMachineForSessions: () => ({
                 registerLocalServicesRoutes: vi.fn(),
+                registerMachineAccessLossReceiver: () => {},
             }) as never,
             onBrowserDiagnosticsRoutesReady: registerBrowserDiagnosticsRoutes,
             spawnResourceCleanupByKey: new Map(),
@@ -17174,6 +17188,7 @@ describe('startDaemonSessionControlRuntime', () => {
             spawnWebhookTimeoutByKey: new Map(),
             getApiMachineForSessions: () => ({
                 registerLocalServicesRoutes: vi.fn(),
+                registerMachineAccessLossReceiver: () => {},
             }) as never,
             onBrowserRecordingRoutesReady: registerBrowserRecordingRoutes,
             spawnResourceCleanupByKey: new Map(),
@@ -17377,6 +17392,7 @@ describe('startDaemonSessionControlRuntime', () => {
             spawnWebhookTimeoutByKey: new Map(),
             getApiMachineForSessions: () => ({
                 registerLocalServicesRoutes: vi.fn(),
+                registerMachineAccessLossReceiver: () => {},
                 hasConnectedClientRpcHandler: vi.fn(() => false),
             }) as never,
             onBrowserControlRoutesReady: registerBrowserControlRoutes,
@@ -19197,6 +19213,7 @@ describe('startDaemonSessionControlRuntime', () => {
             })),
             getSessionSyncPendingInputServerContractResult: vi.fn(() => null),
             registerLocalServicesRoutes: vi.fn(),
+            registerMachineAccessLossReceiver: () => {},
             registerSimulatorPreviewRoutes: vi.fn(),
             registerComputerRoutes: vi.fn(),
         };
