@@ -608,24 +608,14 @@ describe("plugin permission grant durable storage", () => {
         });
 
         const firstRequest = await requestGrant(publisherRequest, createReplyStub()) as any;
-        await db.$executeRaw`
-            UPDATE plugin_permission_grant_requests
-            SET active_identity_key = NULL
-            WHERE account_id = ${account.id} AND id = ${firstRequest.pendingRequest.id}
-        `;
-        const legacyPendingReplay = await requestGrant(publisherRequest, createReplyStub()) as any;
-        expect(legacyPendingReplay.pendingRequest.id).toBe(firstRequest.pendingRequest.id);
+        const pendingReplay = await requestGrant(publisherRequest, createReplyStub()) as any;
+        expect(pendingReplay.pendingRequest.id).toBe(firstRequest.pendingRequest.id);
         const firstGrant = await grant({
             userId: account.id,
             authAuthority: "present_user",
             authTokenKind: "account",
             body: { requestId: firstRequest.pendingRequest.id },
         }, createReplyStub()) as any;
-        await db.$executeRaw`
-            UPDATE plugin_permission_grants
-            SET active_identity_key = ${"legacy\u001Fraw\u001Factive-key"}
-            WHERE account_id = ${account.id} AND id = ${firstGrant.grant.id}
-        `;
         const secondRequest = await requestGrant(publisherRequest, createReplyStub()) as any;
         const secondGrant = await grant({
             userId: account.id,
@@ -1251,12 +1241,13 @@ describe("plugin permission grant durable storage", () => {
         }, userReply);
         expect(userReply.statusCode).toBe(200);
 
-        // Account-automation authority without a proof is refused.
+        // An Agent's own sign-in without a proof is refused.
         const grantIdForAutomation = await createActiveGrant();
         const automationReply = createReplyStub();
         await revoke({
             userId: account.id,
             authAuthority: "account_automation",
+            authTokenKind: "ephemeral_session_runner",
             body: { grantId: grantIdForAutomation },
         }, automationReply);
         expect(automationReply.statusCode).toBe(403);

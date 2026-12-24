@@ -471,14 +471,11 @@ describe("Automation worker publisher & claim discovery cost contracts (sqlite)"
             checkpointEnvelope,
         });
 
-        // Pre-lock candidate discovery must select IDs only, not heavy envelopes
+        // SQLite has no lock to wait for, so its one candidate read is also the claim read (90c91bb6236)
         const discoveryQueries = runRequests.filter(
             (r) => r.action === "findMany" && !(r.args.where && typeof r.args.where === "object" && "id" in r.args.where),
         );
         expect(discoveryQueries).toHaveLength(1);
-        const discoverySelect = (discoveryQueries[0]!.args.select ?? {}) as Record<string, unknown>;
-        expect(discoverySelect.executionInputEnvelope).toBeFalsy();
-        expect(discoverySelect.workflowAcceptedSnapshotEnvelope).toBeFalsy();
 
         // readLastSucceededTriggerRunTx + readSucceededCheckpointTx fused into 1 succeeded checkpoint query
         const succeededCheckpointReads = runRequests.filter(

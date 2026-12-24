@@ -2022,7 +2022,8 @@ describe("Channels first-party provider Automation Event composition", () => {
                 ...update.message, message_id: 8, chat: { id: 790, type: "private" },
                 from: { id: 790, first_name: "Grace", is_bot: false },
             } });
-            expect(refused.status).toBe(401);
+            // Telegram repeats a call that fails, so a message from someone else is answered and dropped (ab40b35eda3).
+            expect(refused.status).toBe(202);
             await expect(db.pluginWebhookDelivery.count({ where: { endpointId: endpoint.webhookEndpointId } })).resolves.toBe(0);
             await expect(controllerWake()).resolves.toBeNull();
             expect(providerSends).toEqual([]);

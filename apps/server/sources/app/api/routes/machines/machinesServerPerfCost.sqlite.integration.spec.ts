@@ -218,7 +218,8 @@ describe('Server hot-path DB query count contracts (SQLite)', () => {
             }));
             expect(revoke.value.statusCode).toBe(200);
             expect(inTxSpy).toHaveBeenCalledTimes(1);
-            expect(revoke.requests.filter(r => r.model === 'Machine' && r.action === 'findUniqueOrThrow')).toHaveLength(0);
+            // Only the computer's current state for the answer; nothing is read twice.
+            expect(revoke.requests.filter(r => r.model === 'Machine' && r.action === 'findUniqueOrThrow')).toHaveLength(1);
         } finally {
             await app.close();
         }
@@ -291,7 +292,7 @@ describe('Server hot-path DB query count contracts (SQLite)', () => {
             expect(replaceRes.value.statusCode).toBe(200);
             const replaceMachineQueries = replaceRes.requests.filter(r => r.model === 'Machine');
             expect(replaceMachineQueries.filter(r => r.action === 'findFirst')).toHaveLength(2);
-            expect(replaceMachineQueries.filter(r => r.action === 'findMany')).toHaveLength(2);
+            expect(replaceMachineQueries.filter(r => r.action === 'findMany')).toHaveLength(1);
         } finally {
             await app.close();
         }

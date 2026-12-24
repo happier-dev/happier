@@ -122,7 +122,7 @@ describe('managed native report through CLI, HTTP and disposable storage', () =>
         const apiToken = withdrawal === 'signed-credential' || withdrawal === 'machine-grant' || unpublished || legacy || retired || ordering ? undefined : await auth.createApiToken({
             accountId: account.id, tokenId: randomUUID(), label: await preparePlainAccountApiTokenLabel(account.id, 'Acquire completion'),
         });
-        const token = apiToken?.token ?? await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
+        const token = apiToken?.token ?? await auth.createToken(account.id, undefined, { signIn: 'new', kind: 'account', authority: 'present_user' });
         const app = fastify({ logger: false }).withTypeProvider<ZodTypeProvider>();
         app.setValidatorCompiler(validatorCompiler);
         app.setSerializerCompiler(serializerCompiler);

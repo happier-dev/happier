@@ -1,4 +1,4 @@
-import { storedPlainPrivateLabel } from "@/testkit/privateLabelFixture";
+import { plainPrivateLabel, storedPlainPrivateLabel } from "@/testkit/privateLabelFixture";
 import sharp from "sharp";
 import type { InjectOptions, FastifyRequest } from "fastify";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -317,7 +317,7 @@ describe("Team routes (SQLite integration)", () => {
         const resource = await post("/v1/teams/credential-resources/create", owner.id, {
             teamId,
             resourceId: "route-resource",
-            displayName: "Shared subscription",
+            displayName: plainPrivateLabel("Shared subscription"),
             source,
             deliveryPolicy: { preferredAllowedModes: ["brokered", "direct"] },
             sessionUsePolicy: "personal_allowed",
@@ -366,7 +366,7 @@ describe("Team routes (SQLite integration)", () => {
                 id: "corrupt-route-resource",
                 teamId,
                 custodianAccountId: owner.id,
-                displayName: "Needs repair",
+                displayName: storedPlainPrivateLabel("Needs repair"),
                 disclosureCeiling: "direct_allowed",
                 sessionUsePolicy: "personal_allowed",
                 sourceBindingJson: "not-json",
@@ -378,7 +378,7 @@ describe("Team routes (SQLite integration)", () => {
         expect(managerPageWithCorruptRow.json().resources).toContainEqual(expect.objectContaining({
             id: "corrupt-route-resource",
             teamId,
-            displayName: "Needs repair",
+            displayName: { content: { t: "plain", v: "Needs repair" }, recipientEnvelope: null },
             readiness: { kind: "resource_corrupt" },
             recoveryAction: "source_owner_action",
         }));
@@ -394,7 +394,7 @@ describe("Team routes (SQLite integration)", () => {
             id: "route-resource",
             teamId,
             sourceOwnerDisplayName: null,
-            displayName: "Shared subscription",
+            displayName: { content: { t: "plain", v: "Shared subscription" }, recipientEnvelope: null },
             resourceRevision: 1,
             readiness: { kind: "available" },
             recoveryAction: null,
@@ -404,6 +404,7 @@ describe("Team routes (SQLite integration)", () => {
             allowedRoutes: ["direct"],
             directMaterialState: "never_delivered",
             sessionUsePolicy: "personal_allowed",
+            sharedWithTeamScope: "team",
             usageCapabilities: {
                 costUsd: "unavailable",
                 inferenceRequests: "unavailable",
@@ -415,14 +416,14 @@ describe("Team routes (SQLite integration)", () => {
             sourcePresentation: { kind: "connected_service", service },
         }]);
         const updated = await post("/v1/teams/credential-resources/update", owner.id, {
-            resourceId: "route-resource", expectedRevision: 1, displayName: "Renamed subscription",
+            resourceId: "route-resource", expectedRevision: 1, displayName: plainPrivateLabel("Renamed subscription"),
         });
         // Presentation-only edits preserve the authority revision.
         expect(updated.json()).toEqual({ resourceId: "route-resource", revision: 1 });
         await expect(db.teamCredentialResource.findUniqueOrThrow({
             where: { id: "route-resource" },
             select: { displayName: true, revision: true },
-        })).resolves.toEqual({ displayName: "Renamed subscription", revision: 1 });
+        })).resolves.toEqual({ displayName: storedPlainPrivateLabel("Renamed subscription"), revision: 1 });
         const activity = await post("/v1/teams/credential-resources/activity/list", owner.id, {
             resourceId: "route-resource", limit: 10,
         });
@@ -437,7 +438,7 @@ describe("Team routes (SQLite integration)", () => {
     });
 
     it("qualifies Team-derived credential-resource operations while preserving custodian withdrawal", async () => {
-        const owner = await account("e2ee");
+        const owner = await account();
         const created = await post("/v1/teams/create", owner.id, {
             v: 1, name: "Restricted credentials", requestKey: crypto.randomUUID(),
         });
@@ -463,7 +464,7 @@ describe("Team routes (SQLite integration)", () => {
         });
 
         const deniedCreate = await post("/v1/teams/credential-resources/create", owner.id, {
-            teamId, resourceId: "restricted-route-resource", displayName: "Restricted subscription",
+            teamId, resourceId: "restricted-route-resource", displayName: plainPrivateLabel("Restricted subscription"),
             source,
             deliveryPolicy: { preferredAllowedModes: ["brokered", "direct"] },
             sessionUsePolicy: "personal_allowed",
@@ -483,7 +484,7 @@ describe("Team routes (SQLite integration)", () => {
             "/v1/teams/credential-resources/create",
             owner.id,
             {
-                teamId, resourceId: "restricted-route-resource", displayName: "Restricted subscription",
+                teamId, resourceId: "restricted-route-resource", displayName: plainPrivateLabel("Restricted subscription"),
                 source,
                 deliveryPolicy: { preferredAllowedModes: ["brokered", "direct"] },
                 sessionUsePolicy: "personal_allowed",
@@ -496,7 +497,7 @@ describe("Team routes (SQLite integration)", () => {
             },
             { teamAuthentication: "key_challenge" },
         );
-        expect(allowedCreate.statusCode).toBe(200);
+        expect(allowedCreate.statusCode, allowedCreate.body).toBe(200);
 
         // The source owner retains the narrow, source-keyed projection needed
         // to find and withdraw their own resource. That independent authority
@@ -527,7 +528,7 @@ describe("Team routes (SQLite integration)", () => {
         });
 
         const deniedManagerEdit = await post("/v1/teams/credential-resources/update", owner.id, {
-            resourceId: "restricted-route-resource", expectedRevision: 0, displayName: "Manager-only edit",
+            resourceId: "restricted-route-resource", expectedRevision: 0, displayName: plainPrivateLabel("Manager-only edit"),
         });
         expect({ status: deniedManagerEdit.statusCode, body: deniedManagerEdit.json() }).toEqual({
             status: 403,

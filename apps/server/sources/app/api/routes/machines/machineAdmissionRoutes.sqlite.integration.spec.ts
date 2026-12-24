@@ -106,7 +106,7 @@ describe('Machine receiver current admission on SQLite', () => {
             expect((await verify(body)).statusCode).toBe(403);
             console.info('machine-route-read-modes', { sessionTransactions, custodyTransactions });
             expect(sessionTransactions).toEqual({ readSnapshots: 1, writeTransactions: 0 });
-            expect(custodyTransactions).toEqual({ readSnapshots: 2, writeTransactions: 0 });
+            expect(custodyTransactions).toEqual({ readSnapshots: 1, writeTransactions: 0 });
         } finally { await app.close(); }
     });
 

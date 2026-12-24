@@ -17,6 +17,7 @@ import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lig
 import { db } from '@/storage/db';
 import { registerPeerMediationGrantRoutes } from './registerPeerMediationGrantRoutes';
 import { ApiClient } from '../../../../../../../../cli/src/api/api';
+import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { runWithServerHttpBaseUrl } from '../../../../../../../../cli/src/api/client/serverHttpBaseUrl';
 import { createDaemonMachineIrohRuntime } from '../../../../../../../../cli/src/daemon/peer/iroh/daemonMachineIrohRuntime';
 import { createWorkspaceMachineCarrierTunnelOpen } from '../../../../../../../../cli/src/daemon/peer/iroh/workspaceMachineCarrierTunnelOpen';
@@ -137,7 +138,7 @@ describe('Home route issuance consumed by the production workspace carrier', () 
             expect(roots).toHaveLength(1);
             const mintedRequests: unknown[] = [];
             const open = createWorkspaceMachineCarrierTunnelOpen({ accountId: account.id, localMachineId: source.id,
-                runtime, resolveTrustRoots: () => roots,
+                runtime, resolveTrustRoots: () => roots, resolveVerifiedHomeId: async () => await getOrCreateServerIdentityId(process.env),
                 readTargetMachine: async (machineId, signal) => api.getMachine(machineId, signal ? { signal } : undefined),
                 mintGrant: async (request, signal) => {
                     mintedRequests.push(request);

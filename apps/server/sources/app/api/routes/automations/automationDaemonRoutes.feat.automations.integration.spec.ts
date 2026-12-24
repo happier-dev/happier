@@ -547,7 +547,7 @@ describe("automation daemon routes (integration)", () => {
         const cold = await claimPinnedV2Template(1);
         const warmOne = await claimPinnedV2Template(1);
         const warmFifty = await claimPinnedV2Template(50);
-        expect({ cold, warmOne, warmFifty }).toEqual({ cold: 28, warmOne: 27, warmFifty: 27 });
+        expect({ cold, warmOne, warmFifty }).toEqual({ cold: 24, warmOne: 23, warmFifty: 23 });
     });
 
 

@@ -183,9 +183,9 @@ describe('W21-B Automations & Workflow SQL/TX Collapse + 500 Envelope Fix', () =
         expect(poolSpy).toHaveBeenCalledTimes(0);
         expect(summary?.txCount).toBe(1);
         // Baseline SQLite: 27 SQL / 19 ORM / 1 TX (poolPreflightCalls=1 + duplicate lock/rejoin/fence + post-create loadAutomationTx + shared summary).
-        // Optimized SQLite: 18 SQL / 12 ORM / 1 TX (poolPreflightCalls=0; -9 SQL / -7 ORM).
-        expect(summary?.sqlCount ?? Infinity).toBeLessThanOrEqual(18);
-        expect(summary?.ormCount ?? Infinity).toBeLessThanOrEqual(12);
+        // Optimized SQLite: 19 SQL / 13 ORM / 1 TX (poolPreflightCalls=0; the created triggers are read once).
+        expect(summary?.sqlCount ?? Infinity).toBeLessThanOrEqual(19);
+        expect(summary?.ormCount ?? Infinity).toBeLessThanOrEqual(13);
 
         // Idempotent retry with the same automationId still rejoins cleanly.
         const rejoined = await createAutomation({

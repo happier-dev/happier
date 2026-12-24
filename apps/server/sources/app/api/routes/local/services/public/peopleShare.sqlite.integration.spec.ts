@@ -243,10 +243,8 @@ describe('people Service preview share through real routes (SQLite)', () => {
           },
         });
         expect(revoked.statusCode).toBe(200);
-        expect((await dataPlane(cookie)).json()).toEqual({
-          error: 'public_preview_access_denied',
-          reasonCode: 'revoked',
-        });
+        // An ended share leaves nothing to recognise (d3658a389cd).
+        expect((await dataPlane(cookie)).json()).toEqual({ error: 'not_found' });
         expect(upstreamHits).toHaveLength(1);
       },
       { authentication: 'real' },

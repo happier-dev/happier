@@ -161,12 +161,12 @@ describe('W28-H managed wake SQL cost contracts (SQLite)', () => {
         );
         expect(unscoped.result.targets).toEqual([]);
         const unscopedModels = unscoped.requests.map(r => r.model);
-        // Unscoped checks preset acquisitions (1 AutomationRun + 1 PluginWebhookDelivery),
+        // Unscoped checks preset acquisitions (1 AutomationRun; webhook endpoints no longer name a preset, e888c006db3),
         // but must NOT issue per-guest Session, AccessKey, assigned-run, webhook-delivery, or reply-handoff reads.
         expect(unscopedModels.filter(model => model === 'Session')).toEqual([]);
         expect(unscopedModels.filter(model => model === 'AccessKey')).toEqual([]);
         expect(unscopedModels.filter(model => model === 'AutomationRun')).toHaveLength(1);
-        expect(unscopedModels.filter(model => model === 'PluginWebhookDelivery')).toHaveLength(1);
+        expect(unscopedModels.filter(model => model === 'PluginWebhookDelivery')).toEqual([]);
     });
 
     it('scopes wake SQL binds strictly to parked candidate sandboxes and surfaces their queued work in one read snapshot', async () => {

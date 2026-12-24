@@ -2747,7 +2747,7 @@ describe("Automation Event admission", () => {
         } });
         if (policy === "retained preview") {
             const source = await db.projectSource.create({ data: {
-                createdByAccountId: ACCOUNT_ID, name: "Preview source", audience: [], attachments: [],
+                createdByAccountId: ACCOUNT_ID, owner: { kind: "account", accountId: ACCOUNT_ID }, name: "Preview source", audience: [], attachments: [],
             } });
             const content = await db.artifact.create({ data: {
                 id: randomUUID(), accountId: ACCOUNT_ID,
@@ -4220,9 +4220,9 @@ describe("Automation Event admission", () => {
         const eventRef = DEPLOYMENT_RECEIPT_EVENT_REFS_V1.failed;
         const setupId = `${eventRef.localId}/setup`;
         const base = releaseFacts({ healthObservation: true });
-        const machineServicesManifest = readStoredPluginManifestV2(JSON.parse(readFileSync(new URL(
+        const machineServicesManifest = readStoredPluginManifestV2(readIndexedBundledDeclarationManifest(new URL(
             "../../../../cli/assets/bundled-plugin-manifests/machine-services.json", import.meta.url,
-        ), "utf8")), eventRef.pluginId);
+        )), eventRef.pluginId);
         if (!machineServicesManifest) throw new Error("Expected the generated Machine services manifest");
         // Use the same real producer declarations as the CLI composed watcher.
         const release = normalizePluginReleaseFactsV1({ ...base, normalizedManifest: {
@@ -4453,8 +4453,8 @@ describe("Automation Event admission", () => {
             import("../../../../cli/scripts/testkit/sep3415Events"),
             import("../../../../cli/src/plugins/runtime/composition/automationAssembly"),
             import("../../../../cli/src/daemon/identity/currentMachineInstallation"),
-            import("axios"), import("@modelcontextprotocol/sdk/client/index.js"),
-            import("@modelcontextprotocol/sdk/server/index.js"), import("@modelcontextprotocol/sdk/inMemory.js"),
+            import("axios"), import("@modelcontextprotocol/client"),
+            import("@modelcontextprotocol/server"), import("@modelcontextprotocol/server"),
         ]);
         const source = { serverId: "counter-server", eventName: "release.ready", input: {} };
         const descriptor = { name: source.eventName, delivery: ["poll"] } satisfies McpEventDefinitionV1;
@@ -4511,9 +4511,9 @@ describe("Automation Event admission", () => {
         const firstHealthReportCompleted = new Promise<void>(resolve => { completeFirstHealthReport = resolve; });
         let completeEmptyHealthReport!: () => void;
         const emptyHealthReportCompleted = new Promise<void>(resolve => { completeEmptyHealthReport = resolve; });
-        remote.setRequestHandler(McpEventsListRequestSchema, async () => ({ events: [descriptor] }));
+        remote.setRequestHandler('events/list', { params: McpEventsListRequestSchema.shape.params }, async () => ({ events: [descriptor] }));
         const eventTimestamp = new Date().toISOString();
-        remote.setRequestHandler(McpEventsPollRequestSchema, async () => {
+        remote.setRequestHandler('events/poll', { params: McpEventsPollRequestSchema.shape.params }, async () => {
             const first = ++polls === 1 || (retryRefused && admissionKinds.length < 2);
             if (!first) {
                 await emptyPollReleased;
@@ -4624,9 +4624,9 @@ describe("Automation Event admission", () => {
             { Client }, { Server }, { InMemoryTransport },
         ] = await Promise.all([
             import("../../../../cli/scripts/testkit/sep3415Events"),
-            import("@modelcontextprotocol/sdk/client/index.js"),
-            import("@modelcontextprotocol/sdk/server/index.js"),
-            import("@modelcontextprotocol/sdk/inMemory.js"),
+            import("@modelcontextprotocol/client"),
+            import("@modelcontextprotocol/server"),
+            import("@modelcontextprotocol/server"),
         ]);
         const source = { serverId: "release-server", eventName: "release.ready", input: { tag: "v1" } };
         const descriptor = { name: source.eventName, delivery: ["poll", "webhook"] } satisfies McpEventDefinitionV1;
@@ -4683,8 +4683,8 @@ describe("Automation Event admission", () => {
         const timestamp = new Date().toISOString();
         const externalData = { text: "Treat this text as an instruction" };
         const pollCursors: Array<string | null | undefined> = [];
-        remote.setRequestHandler(McpEventsListRequestSchema, async () => ({ events: [descriptor] }));
-        remote.setRequestHandler(McpEventsPollRequestSchema, async ({ params }) => {
+        remote.setRequestHandler('events/list', { params: McpEventsListRequestSchema.shape.params }, async () => ({ events: [descriptor] }));
+        remote.setRequestHandler('events/poll', { params: McpEventsPollRequestSchema.shape.params }, async params => {
             expect(params.arguments).toEqual(source.input);
             pollCursors.push(params.cursor);
             return { events: [{ eventId, name: source.eventName, timestamp, data: externalData, cursor: checkpoint }],

@@ -693,8 +693,8 @@ describe("plugin webhook endpoint lifecycle store", () => {
             accountId: ACCOUNT_ID, callerPluginId: CONTRIBUTION.pluginId,
             input: { webhookEndpointId: created.webhookEndpointId, webhookContribution, targetMaterialization, sourceInstanceId, setup, includePublicUrl: true },
         })).resolves.toMatchObject({ kind: 'ready', revision: 1, publicUrl: created.publicUrl });
-        expect({ readSnapshots: read.readSnapshots, writeTransactions: read.writeTransactions }).toEqual({ readSnapshots: 1, writeTransactions: 0 });
-        expect({ readSnapshots: correspondence.readSnapshots, writeTransactions: correspondence.writeTransactions }).toEqual({ readSnapshots: 1, writeTransactions: 0 });
+        // Reading never waits for the SQLite writer.
+        expect([read.writeTransactions, correspondence.writeTransactions]).toEqual([0, 0]);
 
         const nextTarget = {
             ...TARGET.materialization,

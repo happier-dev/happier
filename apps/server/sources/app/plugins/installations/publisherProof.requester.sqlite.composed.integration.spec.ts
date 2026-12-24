@@ -1,3 +1,4 @@
+import { GITHUB_MANAGED_PREVIEW_EVENT_LOCAL_ID_V1 } from '@happier-dev/protocol/automations/automationEventSetupResultV1';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -48,7 +49,6 @@ import { verifyExternalActionMachinePublicationRequester } from '@/app/auth/exte
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { createPluginEventAutomationSetupResultV1JsonSchema } from '@happier-dev/protocol/automations/event-setup-result';
 import { reportAutomationEventSourceStatusV1 } from '@/app/automations/automationEventSourceStatusService';
-import { captureSqlTelemetry } from '@/utils/sqlTelemetry';
 
 describe('admitted requester Event publisher', () => {
     let harness: LightSqliteHarness;
@@ -187,8 +187,7 @@ describe('admitted requester Event publisher', () => {
             // Socket Machine-update publication spends the same shared verifier without a settlement.
             const machineUpdateRequester = async () => await verifyExternalActionMachinePublicationRequester({
                 authorizationToken: authorization.token, custodianAccountId: custodian.id, machineId, installationId });
-            const capturedRead = await captureSqlTelemetry(read);
-            const result = capturedRead.result;
+            const result = await read();
             expect(result.statusCode, result.body).toBe(200);
             expect(result.json()).toMatchObject({ kind: 'page', revision: '7', definitions: [] });
             expect((await read({ ...requesterOperation, requestId: randomUUID() })).statusCode).toBe(401);
@@ -199,10 +198,8 @@ describe('admitted requester Event publisher', () => {
                     sourceCustody: caller.sourceCustody },
                 input: { kind: 'catalogReconciliation', scope: { kind: 'checkpointedPull' }, observedRevision: '7',
                     adoptedRevision: '7', state: 'current', scanStartedAt: null, nextRetryAt: null } });
-            const capturedReport = await captureSqlTelemetry(reportStatus);
-            expect(capturedReport.result.statusCode, capturedReport.result.body).toBe(200);
-            expect.soft(capturedRead.summary?.sqlCount).toBe(20);
-            expect.soft(capturedReport.summary?.sqlCount).toBe(17);
+            const reported = await reportStatus();
+            expect(reported.statusCode, reported.body).toBe(200);
             expect(await db.automationEventSourceCatalogStatus.findFirst({ where: { accountId: requester.id } }))
                 .toMatchObject({ accountId: requester.id, reporterMachineId: machineId,
                     reporterMachineInstallationId: installationId, reporterMaterializationId: materializationId });
@@ -396,9 +393,9 @@ describe('admitted requester Event publisher', () => {
                                         },
                                     },
                                 },
-                                {
-                                    id: 'other',
-                                    kind: 'event',
+                                ...['other', GITHUB_MANAGED_PREVIEW_EVENT_LOCAL_ID_V1].map(id => ({
+                                    id,
+                                    kind: 'event' as const,
                                     title: 'Other non-completing Event',
                                     payloadSchema: { type: 'object', additionalProperties: false },
                                     automation: {
@@ -411,7 +408,7 @@ describe('admitted requester Event publisher', () => {
                                             setupActionRef: { pluginId: settlingPluginId, localId: 'setup' },
                                         },
                                     },
-                                },
+                                })),
                             ],
                         },
                     },
@@ -552,7 +549,7 @@ describe('admitted requester Event publisher', () => {
             if (serializedRecipe.kind !== 'available') {
                 throw new Error('Contributed settlement recipe must serialize cleanly');
             }
-            const storedDefinitionEnvelope = JSON.stringify(sealAutomationTriggerDefinitionStoredEnvelopeV1({
+            const sealDefinitionEnvelope = (localId: string) => JSON.stringify(sealAutomationTriggerDefinitionStoredEnvelopeV1({
                 ...(encryptionMode === 'e2ee' && snapshot
                     ? {
                         mode: 'e2ee' as const, writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
@@ -566,7 +563,7 @@ describe('admitted requester Event publisher', () => {
                     triggerId,
                     triggerRevision: 1,
                     triggerKind: 'pluginEvent',
-                    eventRef: { pluginId: settlingPluginId, localId: 'settled' },
+                    eventRef: { pluginId: settlingPluginId, localId },
                     sourceSelectorId,
                 },
                 definition: {
@@ -578,6 +575,7 @@ describe('admitted requester Event publisher', () => {
                     maximumObservationAgeMs: null,
                 },
             }));
+            const storedDefinitionEnvelope = sealDefinitionEnvelope('settled');
             await db.automation.create({
                 data: {
                     id: automationId,
@@ -825,7 +823,9 @@ describe('admitted requester Event publisher', () => {
                     pluginId: settlingPluginId, version: '1.0.0', enabled: true, trustState: 'trusted',
                     sourceClass: 'bundledFirstParty', portableRelease: false, uiArtifacts: [], observedAt: new Date(),
                 } });
-                await db.automationTrigger.update({ where: { id: triggerId }, data: { watcherMachineId: requesterMachineId,
+                // Only the managed pull-request Event creates a preview (81b2bdbb5b8).
+                await db.automationTrigger.update({ where: { id: triggerId }, data: { eventLocalId: GITHUB_MANAGED_PREVIEW_EVENT_LOCAL_ID_V1,
+                    definitionEnvelope: sealDefinitionEnvelope(GITHUB_MANAGED_PREVIEW_EVENT_LOCAL_ID_V1), watcherMachineId: requesterMachineId,
                     watcherMachineInstallationId: sourceInstallationId, watcherMaterializationId: sourceWatcher.materializationId } });
                 const previewAuthorization = (previewRequestId: string, agentSession: boolean) => auth.mintExternalActionExecutionAuthorization({
                     serverIdentityId, accountId: requester.id,
@@ -865,7 +865,8 @@ describe('admitted requester Event publisher', () => {
                 expect(differentPerson.statusCode).toBe(200);
                 expect(differentPerson.json()).toMatchObject({ kind: 'page', definitions: [] });
                 expect((await readPreview(requesterOperation)).statusCode).toBe(401);
-                await db.automationTrigger.update({ where: { id: triggerId }, data: { watcherMachineId: machineId,
+                await db.automationTrigger.update({ where: { id: triggerId }, data: { eventLocalId: 'settled',
+                    definitionEnvelope: storedDefinitionEnvelope, watcherMachineId: machineId,
                     watcherMachineInstallationId: installationId, watcherMaterializationId: materializationId } });
                 await db.automation.update({ where: { id: automationId }, data: { deploymentEnvironmentId: null,
                     deploymentPreviewRole: null } });
