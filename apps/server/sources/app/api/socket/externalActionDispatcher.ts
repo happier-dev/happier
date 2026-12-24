@@ -1070,7 +1070,7 @@ export function createExternalActionDaemonDispatcher(params: Readonly<{
                 if (!await isCurrentRequest(originalAuthorization)) return null;
                 return await prepareManagedFiniteActionWake({ io: params.io, actionOrigin: originalAuthorization,
                     signal: finiteSignal, forwardRpc,
-                    isOriginalSourceCurrent: () => hasCurrentExternalActionSessionSource(originalAuthorization.binding, resolveSessionMachine) });
+                    isOriginalSourceCurrent: () => hasCurrentExternalActionSessionSource(originalAuthorization.binding) });
             }, request.envelope.requestId);
             if (wake.kind === 'failed') return createPlacementError({ code: projectDispatchPhaseFailureCode(wake),
                 refusalBranch: 'phase_exception', requestId: request.envelope.requestId, machineId, phaseFailure: wake });

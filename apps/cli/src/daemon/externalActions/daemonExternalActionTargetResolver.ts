@@ -264,7 +264,7 @@ export function createDaemonApprovalExecutionOriginCurrentness(input: Readonly<{
       // Requester identity in editable Artifact content is not an immutable
       // subject unless the original installation signed that exact subject.
       if (request?.v === 2 && request.requesterConfirmation && !externalAuthorization) return stale('credential_changed');
-      let hasVerifiedRemoteSessionSource = false;
+      let hasHomeVerifiedSessionSource = false;
       if (externalAuthorization) {
         const binding = externalAuthorization.binding;
         const sessionOrigin = 'authentication' in binding ? binding.sessionActionOrigin : undefined;
@@ -349,14 +349,15 @@ export function createDaemonApprovalExecutionOriginCurrentness(input: Readonly<{
           authorizationFailureCause = error.failure.failureCause;
           return false;
         })) return stale(authorizationStaleReason, authorizationFailureCause);
-        // The verified Home binding owns the remote Session source for an
-        // exact same-Account Machine relay or a retained managed creation.
-        hasVerifiedRemoteSessionSource = acceptedSession
-          && binding.sessionActionSource !== undefined
+        // Home just verified the Session behind a stored Ask, which may have stopped
+        // since it asked. For running work, the verified Home binding owns the remote Session
+        // source of an exact same-Account Machine relay or a retained managed creation.
+        hasHomeVerifiedSessionSource = acceptedSession && (request !== undefined
+          || binding.sessionActionSource !== undefined
           && binding.sessionActionSource.machineId !== input.machineId
           && ((binding.actionId === 'session.spawn_new' && binding.managedContinuation !== undefined)
             || (binding.accountId === binding.custodianAccountId && binding.target.kind === 'machine'
-              && binding.actionId === origin.actionId));
+              && binding.actionId === origin.actionId)));
         // The signature above binds the approved Action and input; plugin presence was decided above.
         if (origin.caller.kind === 'plugin') return current();
         // Home admitted the exact original turn. Accepted Session work still
@@ -433,7 +434,7 @@ export function createDaemonApprovalExecutionOriginCurrentness(input: Readonly<{
       // Posting a person's reviewed Discussion body consumes durable original
       // input custody, not a new Agent turn. The publisher still reopens the
       // executing Artifact and Home rechecks its source and owning Machine.
-      if (origin.caller.kind === 'session' && !hasVerifiedRemoteSessionSource && !retainedDiscussionSource) {
+      if (origin.caller.kind === 'session' && !hasHomeVerifiedSessionSource && !retainedDiscussionSource) {
         if (!input.isSessionCallerCurrent) return stale('session_changed');
         if (!await input.isSessionCallerCurrent({ caller: origin.caller,
           ...(signal ? { signal } : {}) })) return stale('session_changed');

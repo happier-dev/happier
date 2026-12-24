@@ -227,7 +227,7 @@ it.each([
             try {
                 expect(await verify('GET', undefined)).not.toBeNull();
                 expect({ principal: principalReads.mock.calls.length, machine: machineReads, publisher: publisherReads })
-                    .toEqual({ principal: 1, machine: 1, publisher: actor === 'manager' ? 1 : 0 });
+                    .toEqual({ principal: 1, machine: 1, publisher: 0 });
             } finally {
                 principalReads.mockRestore();
                 db.machine.findFirst = readMachine;
@@ -282,7 +282,11 @@ it.each([
             await db.account.update({ where: { id: fixture.account.id }, data: { tokenEpoch: { decrement: 1 } } });
         }
         publisher = null;
-        if (actor === 'manager') expect(await verify('GET', undefined)).toBeNull();
+        if (actor === 'manager') {
+            expect(await verify('GET', undefined)).not.toBeNull();
+            await db.accessKey.deleteMany({ where: { accountId: fixture.account.id, machineId: fixture.machine.id, sessionId: caller.id } });
+            expect(await verify('GET', undefined)).toBeNull();
+        }
         await db.machine.update({ where: { id: fixture.machine.id }, data: { installationId: crypto.randomUUID() } });
         expect(await verify('GET', undefined)).toBeNull();
     } finally { await app.close(); }
@@ -394,7 +398,9 @@ it.each([
             expect((await invoke(operation)).statusCode).toBe(409);
         }
         publisher = null;
-        expect((await invoke(operation)).statusCode).toBe(401);
+        expect((await invoke(operation)).statusCode, 'stopped Session').not.toBe(401);
+        await db.accessKey.deleteMany({ where: { accountId: fixture.account.id, machineId: fixture.machine.id, sessionId: caller.id } });
+        expect((await invoke(operation)).statusCode, 'withdrawn Session').toBe(401);
     } finally { await app.close(); }
 });
 

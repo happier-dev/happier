@@ -246,7 +246,7 @@ import { enforceLoginEligibility } from "./enforceLoginEligibility";
 import { narrowCredentialAuthority } from './effectiveCredentialAuthority';
 import { readExternalActionBindingAuthority } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 export { readExternalActionBindingAuthority } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
-import { hasCurrentSessionActionRpcSourceBinding, hasCurrentSessionActionRpcSourceBindingInTx,
+import { hasCurrentSessionActionRpcSourceBindingInTx,
     hasCurrentSessionScopedMachineAccessInTx, hasCurrentMachineAccessForSessionInTx } from '@/app/api/socket/sessionScopedBinding';
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1, ProjectAccountRowReadRequestV1Schema,
     ProjectAccountRowListRequestV1Schema, ProjectAccountRowMutationRequestV1Schema } from '@happier-dev/protocol/projects/projectAccountRowsV1';
@@ -1791,8 +1791,11 @@ async function readNativeCredentialReleaseSourceCurrentInTx(reader: Tx,
     return null;
 }
 
+/**
+ * A Session's request was admitted while it ran; stopping it later does not undo that request, so a
+ * person can still approve it. A deleted Session, or a Machine that no longer has it, ends the request.
+ */
 export async function hasCurrentExternalActionSessionSource(binding: ExternalActionExecutionAuthorizationBindingV1,
-    resolveCurrentSessionMachine: ExternalActionExecutionRequestProof['resolveCurrentSessionMachine'],
     retainedCreationAdmission?: Awaited<ReturnType<typeof hasAdmittedManagedCreationRootInTx>>): Promise<boolean> {
     const nativeReleaseSourceCurrent = await readNativeCredentialReleaseSourceCurrentInTx(db, binding);
     if (nativeReleaseSourceCurrent !== null) return nativeReleaseSourceCurrent;
@@ -1801,9 +1804,8 @@ export async function hasCurrentExternalActionSessionSource(binding: ExternalAct
     if (retainedCreationAdmission === undefined
         ? await hasAdmittedManagedCreationRootInTx(db, binding) : retainedCreationAdmission) return true;
     return !binding.sessionActionOrigin || Boolean(binding.sessionActionSource
-        && await hasCurrentSessionActionRpcSourceBinding({ accountId: binding.accountId,
-            ...binding.sessionActionSource, sourceSessionId: binding.sessionActionOrigin.caller.sessionId,
-            resolveCurrentSessionMachine }));
+        && await hasCurrentSessionActionRpcSourceBindingInTx(db, { accountId: binding.accountId,
+            ...binding.sessionActionSource, sourceSessionId: binding.sessionActionOrigin.caller.sessionId }));
 }
 
 async function hasCurrentExecutionMachineAdmission(
@@ -3074,7 +3076,7 @@ async function verifyCommon(
     }
     // A signed deployment continuation without its accepted receipt, as for platform material above.
     if (deploymentContinuation) return refuse('deployment_child_http', 'continuation_receipt');
-    if (!purpose && !nativeTransition && !domainContinuation && !admittedFiniteOperation && !await hasCurrentExternalActionSessionSource(binding, proof.resolveCurrentSessionMachine, retainedCreationAdmission)) return refuse('source_before_principal');
+    if (!purpose && !nativeTransition && !domainContinuation && !admittedFiniteOperation && !await hasCurrentExternalActionSessionSource(binding, retainedCreationAdmission)) return refuse('source_before_principal');
 
     // The installed generic issuer carries reviewed child consent on the original
     // credential. Create children consume the allocated Environment; retention
@@ -3156,7 +3158,7 @@ async function verifyCommon(
     if (!machineNpmProfileAdmission && !reviewedMachineSetupChild
         && !await hasCurrentExecutionMachineAdmission(binding, machine)) return refuse('machine_admission_after_principal');
     // A transition without accepted custody skipped the Session source check above.
-    if (!purpose && nativeTransition && !await hasCurrentExternalActionSessionSource(binding, proof.resolveCurrentSessionMachine, retainedCreationAdmission)) return refuse('source_after_principal');
+    if (!purpose && nativeTransition && !await hasCurrentExternalActionSessionSource(binding, retainedCreationAdmission)) return refuse('source_after_principal');
     return { binding, signedChildPurpose, effectActionId: effectActionId.data, target, principal, effectiveAuthority: principal.authority,
         ...(requesterSignInId ? { requesterSignInId } : {}),
         ...(providerDescribeSettingsVersion === undefined ? {} : { currentnessResponse: { providerDescribeSettingsVersion } }),
@@ -7312,13 +7314,12 @@ export async function verifyWorkspaceSyncHandoffSourceAuthorization(
         || binding.installationId !== binding.handoffAdmission.sourceInstallationId
         || claimed.installationId !== binding.installationId
         || claimed.custodianAccountId !== binding.custodianAccountId) return null;
-    return readCurrentWorkspaceSyncSourceAuthorization(binding, routing, undefined, prefetchedMachines);
+    return readCurrentWorkspaceSyncSourceAuthorization(binding, routing, prefetchedMachines);
 }
 
 /** Project and handoff retain their admission; normal writes use current Machine admission. */
 async function readCurrentWorkspaceSyncSourceAuthorization(binding: ExternalActionExecutionAuthorizationBindingV1,
     routing: WorkspaceSyncSourceRoutingV1,
-    resolveCurrentSessionMachine?: ExternalActionExecutionRequestProof['resolveCurrentSessionMachine'],
     prefetchedMachines?: WorkspaceSyncPrefetchedMachines): Promise<VerifiedWorkspaceSyncSource | null> {
     const context = routing.sourceContext;
     const claimed = context?.machineAdmission;
@@ -7360,7 +7361,7 @@ async function readCurrentWorkspaceSyncSourceAuthorization(binding: ExternalActi
     if (relationshipWrite && (source.machineId !== binding.machineId || source.installationId !== binding.installationId
         || source.custodianAccountId !== binding.custodianAccountId
         || binding.admittedMachineRole === 'manage' && source.role !== 'manage')) return null;
-    if (!handoffSource && !await hasCurrentExternalActionSessionSource(binding, resolveCurrentSessionMachine)) return null;
+    if (!handoffSource && !await hasCurrentExternalActionSessionSource(binding)) return null;
     return { binding, principal, effectiveAuthority: context.callerAuthority, effectActionId: binding.actionId,
         target: binding.target, sourceMachineAdmission: source };
 }
@@ -7407,7 +7408,6 @@ export async function readCurrentWorkspaceSyncProjectSourceAuthorization(
     authorization: ExternalActionExecutionAuthorizationV1,
     routing: WorkspaceSyncSourceRoutingV1,
     writerMachineId: string,
-    resolveCurrentSessionMachine?: ExternalActionExecutionRequestProof['resolveCurrentSessionMachine'],
     prefetchedMachines?: WorkspaceSyncPrefetchedMachines,
 ): Promise<Readonly<{ verified: VerifiedExternalActionExecutionRequest;
     receivingMachineAdmission?: SocketRpcMachineAdmissionContextV1;
@@ -7416,7 +7416,7 @@ export async function readCurrentWorkspaceSyncProjectSourceAuthorization(
     const root = await readWorkspaceSyncProjectSourceBinding(authorization, routing);
     if (!root) return null;
     const { binding, envelope, relationshipWrite } = root;
-    const verified = await readCurrentWorkspaceSyncSourceAuthorization(binding, routing, resolveCurrentSessionMachine, prefetchedMachines);
+    const verified = await readCurrentWorkspaceSyncSourceAuthorization(binding, routing, prefetchedMachines);
     if (!verified) return null;
     if (relationshipWrite) return { verified, route: { parentMachineId: binding.machineId,
         parentInstallationId: binding.installationId, custodianAccountId: binding.custodianAccountId } };
@@ -7476,7 +7476,6 @@ function matchesWorkspaceSyncProjectSourceInput(value: unknown,
 export async function verifyWorkspaceSyncProjectSourceAuthorization(
     authorization: ExternalActionExecutionAuthorizationV1, routing: WorkspaceSyncSourceRoutingV1,
     execution: WorkspaceSyncSourceExecutionV1,
-    resolveCurrentSessionMachine?: ExternalActionExecutionRequestProof['resolveCurrentSessionMachine'],
     prefetchedMachines?: WorkspaceSyncPrefetchedMachines,
 ): Promise<Awaited<ReturnType<typeof readCurrentWorkspaceSyncProjectSourceAuthorization>>> {
     const method = readWorkspaceSyncProjectSourceMethod(authorization.binding.actionId);
@@ -7484,7 +7483,7 @@ export async function verifyWorkspaceSyncProjectSourceAuthorization(
     const suffix = `:${method}`;
     if (!execution.method.endsWith(suffix)) return null;
     const admitted = await readCurrentWorkspaceSyncProjectSourceAuthorization(authorization, routing,
-        execution.method.slice(0, -suffix.length), resolveCurrentSessionMachine, prefetchedMachines);
+        execution.method.slice(0, -suffix.length), prefetchedMachines);
     if (!admitted) return null;
     return await verifyWorkspaceSyncProjectSourcePacket(authorization.token, admitted.verified.binding, routing, execution, prefetchedMachines)
         ? admitted : null;
@@ -7634,14 +7633,13 @@ export async function resolveWorkspaceSyncSourceWriterCleanupDestination(params:
 export async function readCurrentWorkspaceSyncCopyRetirementAuthorization(
     authorization: ExternalActionExecutionAuthorizationV1,
     routing: WorkspaceSyncSourceWriterTargetRoutingV1,
-    resolveCurrentSessionMachine?: ExternalActionExecutionRequestProof['resolveCurrentSessionMachine'],
     prefetchedMachines?: WorkspaceSyncPrefetchedMachines,
 ): Promise<VerifiedExternalActionExecutionRequest | null> {
     const binding = await auth.verifyExternalActionExecutionAuthorization(authorization.token);
     if (!binding || !matchesExternalActionAuthorizationBinding(binding, authorization.binding)
         || binding.serverIdentityId !== await initializeServerIdentityCache()
         || !doesWorkspaceSyncCopyRetirementRootMatchV1(authorization, routing)
-        || !await hasCurrentExternalActionSessionSource(binding, resolveCurrentSessionMachine)) return null;
+        || !await hasCurrentExternalActionSessionSource(binding)) return null;
     const current = await verifyCurrentExternalActionPrincipal(binding);
     const principal = current && projectVerifiedExternalActionBoundPrincipal(binding, current);
     const machine = await readPrefetchedOrDbMachine(binding.machineId, prefetchedMachines);
@@ -7679,7 +7677,6 @@ function matchesWorkspaceSyncWriterTargetOperands(
 export async function readCurrentWorkspaceSyncHandoffWriterTarget(
     authorization: ExternalActionExecutionAuthorizationV1,
     routing: WorkspaceSyncSourceWriterTargetRoutingV1,
-    resolveCurrentSessionMachine?: ExternalActionExecutionRequestProof['resolveCurrentSessionMachine'],
     targetReceiver?: Readonly<{ routing: WorkspaceSyncTargetRoutingV1; machineId?: string }>,
     sourceExecution?: WorkspaceSyncSourceExecutionV1,
     prefetchedMachines?: WorkspaceSyncPrefetchedMachines,
@@ -7704,10 +7701,10 @@ export async function readCurrentWorkspaceSyncHandoffWriterTarget(
     const project = authorization.binding.actionId === 'projects.open';
     const relationshipWrite = isWorkspaceSyncRelationshipWriteActionId(authorization.binding.actionId);
     const projectSource = project && sourceExecution
-        ? await verifyWorkspaceSyncProjectSourceAuthorization(authorization, routing.source, sourceExecution, resolveCurrentSessionMachine, machines) : null;
+        ? await verifyWorkspaceSyncProjectSourceAuthorization(authorization, routing.source, sourceExecution, machines) : null;
     const relationshipSource = relationshipWrite && !sourceExecution
         ? await readCurrentWorkspaceSyncProjectSourceAuthorization(authorization, routing.source, routing.sourceWriter.machineId,
-            resolveCurrentSessionMachine, machines) : null;
+            machines) : null;
     const verified = project ? projectSource?.verified
         : relationshipWrite ? relationshipSource?.verified
         : !sourceExecution && await verifyWorkspaceSyncHandoffSourceAuthorization(authorization, routing.source, machines);
@@ -7816,7 +7813,7 @@ export async function verifyWorkspaceSyncSeedKeyCustody(input: Readonly<{
     // A handoff seed spends the one currentness decision for its writer and chosen TARGET.
     if (authorization.binding.actionId === SESSION_HANDOFF_ACTION_ID_V1) {
         if (sourceExecution) return false;
-        const admitted = await readCurrentWorkspaceSyncSeedAuthorization(authorization, input.routing, undefined, undefined, input.prefetchedMachines);
+        const admitted = await readCurrentWorkspaceSyncSeedAuthorization(authorization, input.routing, undefined, input.prefetchedMachines);
         return !!admitted && admitted.physicalTarget.machineId === signer.machineId
             && admitted.physicalTarget.installationId === signer.installationId;
     }
@@ -7844,11 +7841,10 @@ export async function verifyWorkspaceSyncSeedKeyCustody(input: Readonly<{
 export async function readCurrentWorkspaceSyncSeedAuthorization(
     authorization: ExternalActionExecutionAuthorizationV1, routing: WorkspaceSyncSeedRoutingV1,
     execution: WorkspaceSyncSourceExecutionV1 | undefined,
-    resolveCurrentSessionMachine?: ExternalActionExecutionRequestProof['resolveCurrentSessionMachine'],
     prefetchedMachines?: WorkspaceSyncPrefetchedMachines,
 ): Promise<Awaited<ReturnType<typeof readCurrentWorkspaceSyncHandoffWriterTarget>>> {
     if (!readWorkspaceSyncSeedProofKindV1(authorization.binding.actionId) || routing.target.phase !== 'prepare') return null;
-    const admitted = await readCurrentWorkspaceSyncHandoffWriterTarget(authorization, routing.sourceWriterTarget, resolveCurrentSessionMachine,
+    const admitted = await readCurrentWorkspaceSyncHandoffWriterTarget(authorization, routing.sourceWriterTarget,
         { routing: routing.target }, execution, prefetchedMachines);
     if (!admitted) return null;
     // A cross-Account Use guest's Git handoff seed is admitted only into a target Machine owned by the guest's own Account.
@@ -7902,7 +7898,7 @@ export async function verifyExternalActionMachineRpcExecution(
             request.workspaceSyncSeedRouting.target.targetMachineId,
         ]);
         const admitted = await readCurrentWorkspaceSyncSeedAuthorization(execution.authorization, request.workspaceSyncSeedRouting,
-            request.workspaceSyncSourceExecution, request.resolveCurrentSessionMachine, machines);
+            request.workspaceSyncSourceExecution, machines);
         const route = admitted?.physicalTarget;
         if (!admitted || !route || request.method !== `${admitted.writer.machineId}:${RPC_METHODS.DAEMON_DIRECT_TRANSFER_EXPORT_PREPARE}`
             || execution.installationId !== route.installationId) return null;
@@ -7932,7 +7928,7 @@ export async function verifyExternalActionMachineRpcExecution(
     if (!binding) return refuse('authorization_token');
     if (binding.serverIdentityId !== await initializeServerIdentityCache()) return refuse('server_identity');
     if (!execution.deploymentChildRouting && !execution.deploymentChildExecution
-        && !await hasCurrentExternalActionSessionSource(binding, request.resolveCurrentSessionMachine)) return refuse('source_before_principal');
+        && !await hasCurrentExternalActionSessionSource(binding)) return refuse('source_before_principal');
     if (!matchesExternalActionAuthorizationBinding(binding, execution.authorization.binding)) return refuse('proof_shape');
     if (!isExternalActionResolvedTargetAllowedV1({ authorizedTarget: binding.target,
         resolvedTarget: execution.target, selectedMachineId: binding.machineId })) return refuse('resolved_target');
@@ -8293,7 +8289,7 @@ export async function verifyExternalActionMachineRpcExecution(
             separator > 0 ? request.method.slice(0, separator) : null,
         ]);
         const admitted = await verifyWorkspaceSyncProjectSourceAuthorization(execution.authorization,
-            request.workspaceSyncSourceRouting, parsed.data, request.resolveCurrentSessionMachine, machines);
+            request.workspaceSyncSourceRouting, parsed.data, machines);
         return admitted ? { ...admitted.verified, workspaceSyncProjectSourceAdmission: admitted } : null;
     }
 
@@ -8311,7 +8307,7 @@ export async function verifyExternalActionMachineRpcExecution(
             if (request.workspaceSyncTargetRouting || request.workspaceSyncSourceExecution
                 || execution.effectActionId !== binding.actionId || request.event !== undefined && request.event !== SOCKET_RPC_EVENTS.CALL
                 || !isWorkspaceSyncSourceWriterTargetMethodV1(routing.target.phase, request.method, routing.target.targetMachineId)) return null;
-            const verified = await readCurrentWorkspaceSyncCopyRetirementAuthorization(execution.authorization, routing, request.resolveCurrentSessionMachine, machines);
+            const verified = await readCurrentWorkspaceSyncCopyRetirementAuthorization(execution.authorization, routing, machines);
             const writer = await readPrefetchedOrDbMachine(routing.sourceWriter.machineId, machines);
             if (!verified || !writer?.installationPublicKey || writer.accountId !== routing.source.sourceContext.machineAdmission.custodianAccountId
                 || writer.installationId !== routing.sourceWriter.installationId || execution.installationId !== writer.installationId
@@ -8324,7 +8320,7 @@ export async function verifyExternalActionMachineRpcExecution(
                     publicKey: writer.installationPublicKey, signature: execution.machineSignature })) return null;
             return verified;
         }
-        const admitted = await readCurrentWorkspaceSyncHandoffWriterTarget(execution.authorization, routing, request.resolveCurrentSessionMachine,
+        const admitted = await readCurrentWorkspaceSyncHandoffWriterTarget(execution.authorization, routing,
             request.workspaceSyncTargetRouting ? { routing: request.workspaceSyncTargetRouting,
                 machineId: request.method.slice(0, request.method.indexOf(':')) } : undefined, request.workspaceSyncSourceExecution, machines);
         const phaseMethod = routing.target.phase === 'preflight' ? RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_REPLACEMENT_PREFLIGHT
@@ -8342,7 +8338,7 @@ export async function verifyExternalActionMachineRpcExecution(
             method: request.method, requestId: request.requestId, ...(request.params === undefined ? {} : { params: request.params }),
             workspaceSyncSourceWriterTargetRouting: routing, publicKey: writer.installationPublicKey,
             signature: execution.machineSignature })) return null;
-        if (!await hasCurrentExternalActionSessionSource(admitted.verified.binding, request.resolveCurrentSessionMachine)) return null;
+        if (!await hasCurrentExternalActionSessionSource(admitted.verified.binding)) return null;
         return { ...admitted.verified, workspaceSyncWriterTargetAdmission: admitted };
     }
 

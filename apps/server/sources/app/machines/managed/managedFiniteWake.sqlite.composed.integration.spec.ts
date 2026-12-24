@@ -1382,7 +1382,7 @@ describe('finite managed wake original Action authority (real storage)', () => {
         await expect(fresh.check(fresh.actionOrigin)).rejects.toMatchObject({ code: 'admission_unavailable' });
     });
 
-    it('does not wake an owned guest when its original Session publisher retires during provider eligibility', async () => {
+    it('does not wake an owned guest when its original Session is withdrawn from its computer during provider eligibility', async () => {
         const test = await setup();
         const envBefore = snapshotEnv();
         applyEnvValues({ AUTH_REQUIRED_LOGIN_PROVIDERS: '', AUTH_LOGIN_ELIGIBILITY_CACHE_TTL_MS: '0' });
@@ -1395,10 +1395,8 @@ describe('finite managed wake original Action authority (real storage)', () => {
         expect((await presence.registerPublisher({ socket: publisher,
             binding: { accountId: test.account.id, machineId: test.controller.id, sessionId: session.id },
             completeActivitySnapshot: { state: 'active', activeCount: 1 } })).status).toBe('registered');
-        let publisherVisible = true;
         // Only Socket discovery is replaced; publisher and Session authority remain real.
-        const io = { in: (room: string) => ({ fetchSockets: async () => publisherVisible
-            && room === getAccountSessionSocketRoom(test.account.id, session.id) ? [publisher] : [] }) } as unknown as Server;
+        const io = { in: (room: string) => ({ fetchSockets: async () => room === getAccountSessionSocketRoom(test.account.id, session.id) ? [publisher] : [] }) } as unknown as Server;
         const resolveSource = (input: Readonly<{ accountId: string; sessionId: string }>) =>
             resolveCurrentSessionMachineFromServer({ io, presence, ...input });
         const origin = SessionActionRpcOriginV1Schema.parse({ v: 1,
@@ -1441,11 +1439,11 @@ describe('finite managed wake original Action authority (real storage)', () => {
                 AUTH_GITHUB_ALLOWED_ORGS: 'finite-requesters', AUTH_GITHUB_ORG_MEMBERSHIP_SOURCE: 'oauth_user_token',
                 AUTH_OFFBOARDING_ENABLED: 'false' });
             let eligibilityRead = false;
-            // Real provider eligibility still succeeds; only its HTTP await retires the live source.
+            // Real provider eligibility still succeeds; only its HTTP await withdraws the source.
             const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async url => {
                 expect(String(url)).toBe('https://api.github.com/orgs/finite-requesters/members/finite-requester');
                 eligibilityRead = true;
-                publisherVisible = false;
+                await db.accessKey.deleteMany({ where: { accountId: test.account.id, machineId: test.controller.id, sessionId: session.id } });
                 return new Response(null, { status: 204 });
             });
             restoreFetch = () => fetchSpy.mockRestore();
@@ -1470,8 +1468,6 @@ describe('finite managed wake original Action authority (real storage)', () => {
             expect(methods).toEqual([]);
             expect((await db.machine.findUniqueOrThrow({ where: { id: test.guest.id } })).active).toBe(false);
             expect((await db.account.findUniqueOrThrow({ where: { id: test.account.id } })).tokenEpoch).toBe(test.account.tokenEpoch);
-            expect(await db.accessKey.findUnique({ where: { accountId_machineId_sessionId: {
-                accountId: test.account.id, machineId: test.controller.id, sessionId: session.id } } })).not.toBeNull();
             expect((await db.machine.findUniqueOrThrow({ where: { id: test.controller.id } })).installationId).toBe(test.controller.installationId);
             expect((await db.managedMachine.findUniqueOrThrow({ where: { id: test.row.id } })).desired).toBe('stop');
         } finally { restoreFetch?.(); restoreEnv(envBefore); await app.close(); }
@@ -2298,7 +2294,7 @@ describe('finite managed wake original Action authority (real storage)', () => {
 
     it.each([
         { actionId: 'projects.script.run', disposition: 'current' },
-        { actionId: 'projects.script.run', disposition: 'publisher-before-wake' },
+        { actionId: 'projects.script.run', disposition: 'withdrawn-before-wake' },
         { actionId: 'projects.script.run', disposition: 'controller-unavailable' },
         { actionId: 'daemon.filesystem.readFile', disposition: 'current' },
     ] as const)('preserves the original signed Socket finite custody carrier and refuses retired Session authority ($actionId/$disposition)', async ({ actionId, disposition }) => {
@@ -2321,7 +2317,6 @@ describe('finite managed wake original Action authority (real storage)', () => {
         expect((await presence.registerPublisher({ socket: publisher,
             binding: { accountId: test.account.id, machineId: test.controller.id, sessionId: session.id },
             completeActivitySnapshot: { state: 'active', activeCount: 1 } })).status).toBe('registered');
-        let publisherVisible = true;
         let carrier: ExternalActionExecutionAuthorizationV1 | undefined;
         let initialEligibilityReached = false;
         let wakeEligibilityDue = false;
@@ -2349,21 +2344,14 @@ describe('finite managed wake original Action authority (real storage)', () => {
         }) };
         qualifyCurrentAccountStoredContentSocket(controllerSocket); qualifyCurrentAccountStoredContentSocket(guestSocket);
         const io = createSocketRoomDiscoveryHarness(async room => {
-            if (room === getAccountSessionSocketRoom(test.account.id, session.id)) {
-                if (initialEligibilityReached && !wakeEligibilityDue) {
-                    // The original RPC verifier has admitted the principal. Its
-                    // source boundary still observes a retired publisher before
-                    // any controller effect, without re-admitting the principal.
-                    await db.accountIdentity.updateMany({ where: { accountId: test.account.id, provider: 'github' },
-                        data: { eligibilityNextCheckAt: new Date(0) } });
-                    wakeEligibilityDue = true;
-                    if (disposition === 'publisher-before-wake') publisherVisible = false;
-                    if (disposition === 'controller-unavailable') {
-                        await db.machine.update({ where: { id: test.controller.id }, data: { active: false } });
-                    }
-                }
-                return publisherVisible ? [publisher] : [];
+            if (initialEligibilityReached && !wakeEligibilityDue) {
+                // The original RPC verifier has admitted the principal; the wake does not admit it again.
+                await db.accountIdentity.updateMany({ where: { accountId: test.account.id, provider: 'github' },
+                    data: { eligibilityNextCheckAt: new Date(0) } });
+                wakeEligibilityDue = true;
             }
+            // The Session stops right after admission; its admitted request still wakes the computer.
+            if (room === getAccountSessionSocketRoom(test.account.id, session.id)) return initialEligibilityReached ? [] : [publisher];
             return room === `rpc:${test.account.id}:${wakeMethod}` || room === controllerSocket.id ? [controllerSocket]
                 : room === `rpc:${test.account.id}:${guestMethod}` || room === guestSocket.id ? [guestSocket] : [];
         });
@@ -2417,6 +2405,8 @@ describe('finite managed wake original Action authority (real storage)', () => {
                 expect(String(url)).toBe(`https://api.github.com/orgs/finite-requesters/members/${providerLogin}`);
                 expect(initialEligibilityReached).toBe(false);
                 initialEligibilityReached = true;
+                if (disposition === 'withdrawn-before-wake') await db.accessKey.deleteMany({ where: { accountId: test.account.id, machineId: test.controller.id, sessionId: session.id } });
+                if (disposition === 'controller-unavailable') await db.machine.update({ where: { id: test.controller.id }, data: { active: false } });
                 return new Response(null, { status: 204 });
             });
             restoreFetch = () => fetchSpy.mockRestore();
@@ -2432,10 +2422,10 @@ describe('finite managed wake original Action authority (real storage)', () => {
             await getSocketHandler(caller, SOCKET_RPC_EVENTS.CALL)({ method: guestMethod, requestId: test.requestId,
                 params: original, externalActionExecution: execution }, (value: unknown) => { response = value; });
             if (boundaryErrors.length > 0) throw boundaryErrors[0];
-            expect(wakeEligibilityDue, JSON.stringify({ initialEligibilityReached, response, methods })).toBe(true);
             expect(initialEligibilityReached).toBe(true);
             expect(fetchSpy).toHaveBeenCalledTimes(1);
             if (disposition === 'current') {
+                expect(wakeEligibilityDue, JSON.stringify({ response, methods })).toBe(true);
                 expect(response).toEqual({ ok: true, result: { completed: true } });
                 expect(methods).toEqual([wakeMethod, guestMethod]);
                 expect(carrier.binding).toEqual(root.binding);
@@ -2451,8 +2441,6 @@ describe('finite managed wake original Action authority (real storage)', () => {
                 expect(methods).toEqual([]);
                 expect((await db.machine.findUniqueOrThrow({ where: { id: test.guest.id } })).active).toBe(false);
                 expect((await db.account.findUniqueOrThrow({ where: { id: test.account.id } })).tokenEpoch).toBe(test.account.tokenEpoch);
-                expect(await db.accessKey.findUnique({ where: { accountId_machineId_sessionId: {
-                    accountId: test.account.id, machineId: test.controller.id, sessionId: session.id } } })).not.toBeNull();
                 expect((await db.machine.findUniqueOrThrow({ where: { id: test.controller.id } })).installationId).toBe(test.controller.installationId);
             }
         } finally { restoreFetch?.(); restoreEnv(envBefore); await app.close(); }

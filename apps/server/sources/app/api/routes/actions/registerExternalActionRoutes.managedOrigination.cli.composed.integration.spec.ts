@@ -1563,7 +1563,11 @@ describe('ordinary Account managed Action origination', () => {
             await db.session.update({ where: { id: f.session.id }, data: { active: false, archivedAt: new Date() } });
             const terminalCalls = calls.length;
             expect((await issue()).statusCode).toBe(409);
-            expect((await report(submitBody, controllerKeys.secretKey, sourceRoot)).statusCode).toBe(401);
+            // The repeated claim of the ended Session starts nothing: `submitted: false` and no credentials.
+            const repeatedClaim = await report(submitBody, controllerKeys.secretKey, sourceRoot, true);
+            expect(repeatedClaim.statusCode, repeatedClaim.body).toBe(200);
+            expect(repeatedClaim.json()).toMatchObject({ submitted: false });
+            expect(repeatedClaim.json()).not.toHaveProperty('qualifiedContext');
             const terminalBody = { ...reportBody, credentialDelivery: { request: input,
                 result: terminalSettlement === 'unknown'
                     ? { kind: 'unknown' as const, code: 'action_outcome_unknown' as const }

@@ -491,7 +491,7 @@ async function readAdmittedRootRelay(app: Fastify, request: FastifyRequest, acti
     // Session source. Other presentations use their existing admission path.
     const current = collectorAdmission?.principal ?? await verifyCurrentExternalActionPrincipalInTx(db, root);
     if (!current) return refuseRootRelay('principal');
-    if (!collectorAdmission && !await hasCurrentExternalActionSessionSource(root, app.resolveCurrentSessionMachine)) {
+    if (!collectorAdmission && !await hasCurrentExternalActionSessionSource(root)) {
         return refuseRootRelay('source_after_principal');
     }
     const admission = root.handoffAdmission

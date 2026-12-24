@@ -189,7 +189,7 @@ export function registerMachineAdmissionRoutes(app: Fastify): void {
                     return reply.code(403).send({ error: 'access_denied' });
                 }
                 const admitted = await readCurrentWorkspaceSyncSeedAuthorization(callerInputAuthorization, workspaceSyncSeedRouting,
-                    workspaceSyncSourceExecution, app.resolveCurrentSessionMachine, prefetchedMachines);
+                    workspaceSyncSourceExecution, prefetchedMachines);
                 if (!admitted) return reply.code(403).send({ error: 'access_denied' });
                 receivingMachineAdmission = await resolveReceivingMachineRpcAdmission({
                     actorAccountId: admitted.verified.binding.accountId, rpcMethod: RPC_METHODS.DAEMON_DIRECT_TRANSFER_EXPORT_PREPARE,
@@ -240,9 +240,9 @@ export function registerMachineAdmissionRoutes(app: Fastify): void {
             }
             const admitted = workspaceSyncSourceExecution
                 ? await verifyWorkspaceSyncProjectSourceAuthorization(callerInputAuthorization,
-                    workspaceSyncSourceRouting, workspaceSyncSourceExecution, app.resolveCurrentSessionMachine, prefetchedMachines)
+                    workspaceSyncSourceRouting, workspaceSyncSourceExecution, prefetchedMachines)
                 : await readCurrentWorkspaceSyncProjectSourceAuthorization(callerInputAuthorization, workspaceSyncSourceRouting,
-                    method.slice(0, method.indexOf(':')), app.resolveCurrentSessionMachine, prefetchedMachines);
+                    method.slice(0, method.indexOf(':')), prefetchedMachines);
             if (!admitted || workspaceSyncSourceExecution && (admitted.route.parentMachineId !== writer.id
                 || admitted.route.parentInstallationId !== writer.installationId
                 || admitted.route.custodianAccountId !== writer.accountId)) {
@@ -296,7 +296,7 @@ export function registerMachineAdmissionRoutes(app: Fastify): void {
                 methodMachineId,
             ]);
             const retirement = callerInputAuthorization && (writerRouting.target.phase === 'inspect' || writerRouting.target.phase === 'remove')
-                ? await readCurrentWorkspaceSyncCopyRetirementAuthorization(callerInputAuthorization, writerRouting, app.resolveCurrentSessionMachine, prefetchedMachines) : null;
+                ? await readCurrentWorkspaceSyncCopyRetirementAuthorization(callerInputAuthorization, writerRouting, prefetchedMachines) : null;
             if (cleanup && callerInputAuthorization && !retirement) {
                 return reply.code(403).send({ error: 'access_denied' });
             }
@@ -346,7 +346,7 @@ export function registerMachineAdmissionRoutes(app: Fastify): void {
                 return reply.code(403).send({ error: 'access_denied' });
             }
             const admitted = callerInputAuthorization
-                && await readCurrentWorkspaceSyncHandoffWriterTarget(callerInputAuthorization, writerRouting, app.resolveCurrentSessionMachine,
+                && await readCurrentWorkspaceSyncHandoffWriterTarget(callerInputAuthorization, writerRouting,
                     workspaceSyncTargetRouting ? { routing: workspaceSyncTargetRouting, machineId: method.slice(0, method.indexOf(':')) } : undefined,
                     workspaceSyncSourceExecution, prefetchedMachines);
             if (!admitted) {
@@ -392,7 +392,7 @@ export function registerMachineAdmissionRoutes(app: Fastify): void {
             if (!destination?.installationId || destination.installationId !== destinationInstallationId || !destination.installationPublicKey
                 || classifyMachineAvailabilityState(destination) !== 'available'
                 || !admitted.verified.binding.handoffAdmission
-                    && !await hasCurrentExternalActionSessionSource(admitted.verified.binding, app.resolveCurrentSessionMachine)) {
+                    && !await hasCurrentExternalActionSessionSource(admitted.verified.binding)) {
                 return reply.code(403).send({ error: 'access_denied' });
             }
             return reply.send({ v: 1, ok: true, destinationInstallation: { machineId: destination.id,

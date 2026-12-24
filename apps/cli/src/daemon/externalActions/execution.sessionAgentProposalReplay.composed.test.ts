@@ -1,8 +1,7 @@
 import axios from 'axios';
 import * as actionAuthorization from '@/api/externalActionExecutionAuthorization';
-import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { expect, it, onTestFinished, vi } from 'vitest';
-import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
+import { ACTIONS_SETTINGS_DEFAULTS_MIGRATION_V1, normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import {
   ExternalActionExecutionAuthorizationRequestV1Schema,
   ExternalActionExecutionAuthorizationV1Schema,
@@ -23,7 +22,11 @@ import type { startDaemonControlServer } from '@/daemon/controlServer';
 import { createInstalledProjectAgentDaemonFixture } from '@/daemon/testkit/installedProjectAgentDaemonFixture';
 import { resetServerFeaturesClientForTests } from '@/features/serverFeaturesClient';
 import { ensureCliActionPolicySettings } from '@/session/actions/ensureCliActionPolicySettings';
+import { buildSessionMetadataEnvelopeFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { executeExternalAction } from './executeExternalAction';
+
+const actionId = 'session.model.set';
 
 const boundary = vi.hoisted(() => ({
   control: null as Parameters<typeof startDaemonControlServer>[0] | null,
@@ -44,15 +47,16 @@ const homeId = 'srv_session_agent_proposal';
 const homeUrl = 'https://session-home.test';
 
 /**
- * W18B2 5a: an Agent in a running Session proposes `session.model.set` through
- * `approval.request.create`; the same Account approves it at the installed daemon.
- * Home mints the proposal root (`approval.request.create`, Session origin); the
- * replayed model write is refused before any Home effect and its receipt names why.
+ * W18B2 5a: an Agent proposes `session.model.set` through `approval.request.create`; the same Account
+ * allows it at the installed daemon. The change runs with exactly what the Agent may do itself: an Action
+ * set to Off for Agents stays refused, and one set to Ask is not asked a second time.
  */
 it.each([
-  { actionId: 'session.model.set', failureMessage: 'External Action authorization unavailable: approval_replay_mismatch' },
-  { actionId: 'machines.services.list', failureMessage: 'External Action authorization unavailable: approval_replay_mismatch' },
-] as const)('names the refusal when an approved Agent proposal cannot dispatch $actionId', async ({ actionId, failureMessage }) => {
+  { saved: 'nothing', session: 'still runs', runs: true },
+  { saved: 'Ask', session: 'still runs', runs: true },
+  { saved: 'Ask', session: 'has stopped', runs: true },
+  { saved: 'Off', session: 'still runs', runs: false },
+] as const)('an allowed Agent proposal runs as the Agent\'s own work: $saved saved, its Session $session, runs $runs', async ({ saved, session, runs }) => {
   onTestFinished(() => {
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
@@ -85,7 +89,8 @@ it.each([
       homeServerIdentityId: homeId,
       machineAccess: { custodianAccountId: 'requester', role: 'manage' },
       accountSettings: {
-        actionsSettingsV1: normalizeActionsSettingsV1({ v: 1 }),
+        actionsSettingsV1: normalizeActionsSettingsV1({ v: 1, defaultsMigration: ACTIONS_SETTINGS_DEFAULTS_MIGRATION_V1, actions: saved === 'nothing' ? {}
+          : { [actionId]: saved === 'Off' ? { disabledSurfaces: ['agent'] } : { approvalRequiredSurfaces: ['agent'] } } }),
       },
       resolveServerFeaturesSnapshot: () => ({
         status: 'ready',
@@ -148,31 +153,20 @@ it.each([
     return await homeFetch(...args);
   });
   const artifacts = new Map<string, Record<string, unknown>>();
-  const sessionWrites: string[] = [];
-  const observations: Array<{
-    rootAction: string;
-    sourceMachine: string | undefined;
-    boundMachine: string;
-    credentialAvailable: boolean;
-    reason: string | null;
-  }> = [];
+  const effects: Array<Readonly<{ path: string; headers: unknown }>> = [];
+  // An Action only a person may allow replays with their authority; the same request must not reach Home as the person.
+  const asPerson: unknown[] = [];
   const resolveHeaders = actionAuthorization.resolveExternalActionServerRequestHeaders;
   vi.spyOn(actionAuthorization, 'resolveExternalActionServerRequestHeaders').mockImplementation(args => {
-    const result = resolveHeaders(args);
-    const authorization = args.context?.externalActionExecutionAuthorization;
-    if (args.path === '/v1/machines/effect-machine' && authorization) {
-      observations.push({ rootAction: authorization.binding.actionId,
-        sourceMachine: authorization.binding.sessionActionSource?.machineId,
-        boundMachine: authorization.binding.machineId,
-        credentialAvailable: Boolean(readRequesterAccountActionContext(authorization)),
-        reason: result.ok ? null : result.reason });
-    }
-    return result;
+    if (args.method === 'PATCH') asPerson.push(resolveHeaders({ ...args, context: { ...args.context, authority: 'present_user' } }));
+    return resolveHeaders(args);
   });
-  let effectMachineReads = 0;
+  vi.spyOn(axios, 'patch').mockImplementation(async (url, body, request) => {
+    effects.push({ path: new URL(url).pathname, headers: request?.headers });
+    return { status: 200, data: { success: true, metadataLayoutVersion: 1, sharedMetadata: { version: 1 }, agentState: { version: 0 } } };
+  });
   vi.mocked(axios.get).mockImplementation(async (...args) => {
     const path = new URL(String(args[0])).pathname;
-    if (path === '/v1/machines/effect-machine') effectMachineReads++;
     if (path === AUTOMATION_ACTION_INDEX_HTTP_PATH_V1)
       return { status: 200, data: ActionAutomationIndexV1Schema.parse({ v: 1, rows: [] }) };
     if (path.startsWith('/v1/artifacts/')) {
@@ -184,13 +178,12 @@ it.each([
     const response = await homeRead(...args);
     // The Session still runs in the permission mode the Agent asked from.
     if (path !== `/v2/sessions/${h.sessionId}`) return response;
-    return { ...response, data: { ...response.data, session: { ...response.data.session,
-      metadata: JSON.stringify({ ...JSON.parse(response.data.session.metadata), permissionMode: 'default' }) } } };
+    const fields = buildSessionMetadataEnvelopeFields({ credentials, accountEncryptionMode: 'plain', storedContentMode: 'plain',
+      writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), agentState: null,
+      metadata: { ...JSON.parse(response.data.session.metadata), permissionMode: 'default' } });
+    return { ...response, data: { ...response.data, session: { ...response.data.session, metadataLayoutVersion: 1,
+      metadata: fields.sharedMetadata.ciphertext, ownerMetadata: fields.ownerMetadata, agentState: null } } };
   });
-  const record = (path: string) => {
-    if (path.startsWith('/v2/sessions/') || path.startsWith('/v1/sessions/'))
-      sessionWrites.push(path);
-  };
   vi.mocked(axios.post).mockImplementation(async (...args) => {
     const path = new URL(String(args[0])).pathname;
     const existing = path.startsWith('/v1/artifacts/')
@@ -228,10 +221,7 @@ it.each([
     const minted = path.match(
       /^\/v1\/actions\/([^/]+)\/execution-authorization$/u,
     );
-    if (!minted) {
-      record(path);
-      return await homeWrite(...args);
-    }
+    if (!minted) return await homeWrite(...args);
     // Home mints the root for the signed request it receives; this boundary echoes it.
     const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(
       args[1],
@@ -274,9 +264,7 @@ it.each([
     toolCallId: 'tool-propose-effect',
     input: {
       actionId,
-      actionArgs: actionId === 'session.model.set'
-        ? { sessionId: h.sessionId, modelId: 'default' }
-        : { serverId: homeId, machineId: 'effect-machine' },
+      actionArgs: { sessionId: h.sessionId, modelId: 'default' },
       summary: 'Review this Action',
       createdBy: { surface: 'session_agent', sessionId: h.sessionId },
     },
@@ -299,6 +287,7 @@ it.each([
     ok: true,
     result: { kind: 'action.execution', outcome: { ok: true } },
   });
+  if (session === 'has stopped') h.trackedSessionsByKey.clear();
   const artifactId = [...artifacts.keys()][0];
   if (!artifactId) throw new Error('No approval request was saved');
   const target = { kind: 'machine' as const, machineId: 'machine' };
@@ -349,32 +338,14 @@ it.each([
     verifyExecutionAuthorization: async () => true,
     signal: h.signal,
   });
-  expect(decided, JSON.stringify(decided)).toMatchObject({
-    kind: 'response',
-    response: {
-      execution: {
-        ok: true,
-        result: {
-          status: 'failed',
-          execution: {
-            ok: false,
-            errorCode: 'action_failed',
-            error: failureMessage,
-            requestId: expect.any(String),
-            effectAttempted: false,
-            failureCause: { phase: 'execution_authorization', errorCode: 'approval_replay_mismatch' },
-          },
-        },
-      },
-    },
-  });
-  expect(sessionWrites).toEqual([]);
-  expect(effectMachineReads).toBe(0);
-  expect(observations).toEqual(actionId === 'session.model.set' ? [] : [{
-    rootAction: 'approval.request.create',
-    sourceMachine: 'machine',
-    boundMachine: 'machine',
-    credentialAvailable: true,
-    reason: 'approval_replay_mismatch',
-  }]);
+  expect(decided, JSON.stringify(decided)).toMatchObject({ kind: 'response', response: { execution: { ok: true, result: runs
+    ? { status: 'executed', execution: { ok: true, result: { status: 'intent_updated' } } }
+    : { status: 'failed', execution: { ok: false, errorCode: 'action_disabled' } } } } });
+  // The write goes to Home as the asking Account's automation, never as the person who allowed it.
+  expect(effects).toEqual(runs ? [{ path: `/v2/sessions/${h.sessionId}`, headers: expect.objectContaining({
+    Authorization: `Bearer ${credentials.token}`, 'x-happier-authority-ceiling': 'account_automation' }) }] : []);
+  expect(asPerson).toEqual(runs ? [expect.objectContaining({ ok: true,
+    headers: expect.objectContaining({ 'x-happier-authority-ceiling': 'account_automation' }) })] : []);
+  // The person answered once; the Agent's own Ask rule does not ask again.
+  expect(artifacts.size).toBe(1);
 });

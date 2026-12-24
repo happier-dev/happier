@@ -161,7 +161,8 @@ describe('daemon approval execution-origin currentness', () => {
   it.each([
     { source: 'controller', locallyTracked: false, homeCurrent: true, staleReason: null },
     { source: 'receiver', locallyTracked: true, homeCurrent: true, staleReason: null },
-    { source: 'receiver', locallyTracked: false, homeCurrent: true, staleReason: 'session_changed' },
+    // The Agent's Session has stopped since it asked; Home still accepts the request it was allowed to make.
+    { source: 'receiver', locallyTracked: false, homeCurrent: true, staleReason: null },
     { source: 'controller', locallyTracked: false, homeCurrent: false, staleReason: 'credential_changed', authorizationRefusal: 'effect_family' },
     // A bare 403 names no refusal of Home's, so the person's approval stays usable.
     { source: 'controller', locallyTracked: false, homeCurrent: false, staleReason: 'credential_changed', keepsApproval: true },

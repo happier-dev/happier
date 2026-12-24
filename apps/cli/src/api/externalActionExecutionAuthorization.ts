@@ -3640,10 +3640,11 @@ export function resolveExternalActionServerRequestHeaders(input: Readonly<{
     if (!requester || !approval || !replay || approval.actionId !== input.effectActionId
       || approval.artifactId !== replay.artifactId || approval.requestId !== binding.requestId
       || approval.decidingAccountId !== binding.accountId
-      || binding.sessionActionOrigin || binding.workflowActionOrigin
+      || binding.workflowActionOrigin
       || (binding.authentication.kind !== 'account' && binding.authentication.kind !== 'terminal')) return refuse('approval_replay_mismatch');
+    // An Agent's proposal stays an Agent's work after the person allowed it.
     return { ok: true, headers: { Authorization: `Bearer ${requester.credentials.token}`,
-      ...(input.context?.authority === 'account_automation' ? { [AUTHORITY_CEILING_HEADER_V1]: 'account_automation' } : {}) } };
+      ...(binding.sessionActionOrigin || input.context?.authority === 'account_automation' ? { [AUTHORITY_CEILING_HEADER_V1]: 'account_automation' } : {}) } };
   }
   const admittedChild = readHostAdmittedReviewedChildHttpProofV1(input.context);
   // Setup already spends its own child grant and Home purpose. Retain that

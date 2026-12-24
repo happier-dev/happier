@@ -2288,8 +2288,7 @@ export function registerSocketRpcHandlers(params: Readonly<{
                 const originalAuthorization = externalActionExecution.data.authorization;
                 finiteWake = await prepareManagedFiniteActionWake({ io: params.io, signal: cancellation.controller.signal,
                     actionOrigin: originalAuthorization,
-                    isOriginalSourceCurrent: () => hasCurrentExternalActionSessionSource(originalAuthorization.binding,
-                        input => resolveCurrentSessionMachineFromServer({ io: params.io, presence: params.sessionPublisherPresence, ...input })) });
+                    isOriginalSourceCurrent: () => hasCurrentExternalActionSessionSource(originalAuthorization.binding) });
                 if (finiteWake.kind === 'submitted-unknown') {
                     callback?.({ ok: false, error: 'outcome_uncertain', errorCode: 'outcome_uncertain' });
                     return;
@@ -2342,7 +2341,6 @@ export function registerSocketRpcHandlers(params: Readonly<{
                         || readVerifiedMachineSocketInstallationIdFromSocketData(socketData) !== root.installationId) return null;
                     return verifiedExternalAction?.workspaceSyncProjectSourceAdmission
                         ?? verifyWorkspaceSyncProjectSourceAuthorization(packet.externalActionExecution.authorization, routing, packet,
-                            input => resolveCurrentSessionMachineFromServer({ io: params.io, presence: params.sessionPublisherPresence, ...input }),
                             prefetchedWorkspaceSyncMachines);
                 };
                 const admitted = await readCurrent();
@@ -2427,7 +2425,6 @@ export function registerSocketRpcHandlers(params: Readonly<{
                     if (!externalActionExecution?.success || !verifiedExternalAction) return null;
                     const current = verifiedExternalAction.workspaceSyncWriterTargetAdmission
                         ?? await readCurrentWorkspaceSyncHandoffWriterTarget(externalActionExecution.data.authorization, routing,
-                            input => resolveCurrentSessionMachineFromServer({ io: params.io, presence: params.sessionPublisherPresence, ...input }),
                             workspaceSyncTargetRouting ? { routing: workspaceSyncTargetRouting, machineId: machinePrefix } : undefined,
                             retainedProjectSourceExecution, prefetchedWorkspaceSyncMachines);
                     if (!current) return null;

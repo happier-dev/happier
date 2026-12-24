@@ -9032,8 +9032,12 @@ describe("external Action execution authorization", () => {
                     eventRouter.clearIo();
                 }
             }
-            if (caller === 'session') publisherCurrent = false;
-            else await db.machine.update({ where: { id: fixture.machine.id }, data: { revokedAt: new Date() } });
+            if (caller === 'session') {
+                // Stopping the Session keeps its admitted request; withdrawing it from the computer ends it.
+                publisherCurrent = false;
+                expect((await post(start, read)).statusCode).toBe(200);
+                await db.accessKey.deleteMany({ where: { accountId: fixture.account.id, machineId: fixture.machine.id, sessionId: session.id } });
+            } else await db.machine.update({ where: { id: fixture.machine.id }, data: { revokedAt: new Date() } });
             expect((await post(start, read)).statusCode).toBe(401);
         } finally { await app.close(); }
     }, 420_000);
@@ -11419,9 +11423,11 @@ describe("external Action execution authorization", () => {
                 const write = await app.inject({ method: 'PUT', url: path, payload: mutation, headers: headers('PUT', path, mutation) });
                 expect(write.statusCode).toBe(401);
                 publisher = null;
-                const retiredPath = `/v2/sessions/${session.id}?accessProjectionVersion=1`;
-                expect((await app.inject({ method: 'GET', url: retiredPath, headers: headers('GET', retiredPath) })).statusCode).toBe(401);
-                publisher = fixture.machine.id;
+                const ownPath = `/v2/sessions/${session.id}?accessProjectionVersion=1`;
+                const readOwn = () => app.inject({ method: 'GET', url: ownPath, headers: headers('GET', ownPath) });
+                expect((await readOwn()).statusCode, 'stopped Session').toBe(200);
+                await db.accessKey.deleteMany({ where: { accountId: fixture.account.id, machineId: fixture.machine.id, sessionId: session.id } });
+                expect((await readOwn()).statusCode, 'withdrawn Session').toBe(401);
         } finally { await app.close(); }
     });
 
@@ -13672,9 +13678,15 @@ describe("external Action execution authorization", () => {
             const foreignEnvelope = { ...envelope, target: { kind: 'session' as const, sessionId: otherSession.id } };
             expect((await mint({ ...payload, envelope: foreignEnvelope, installationProof: sign(foreignEnvelope) })).statusCode).not.toBe(200);
             publisher = null;
-            expect((await mint()).statusCode).toBe(401);
+            expect((await mint()).statusCode).toBe(403);
+            expect(await verify('PUT', path, body)).not.toBeNull();
+            const accessKey = { accountId: fixture.account.id, machineId: fixture.machine.id, sessionId: session.id };
+            const { data } = await db.accessKey.findUniqueOrThrow({ where: { accountId_machineId_sessionId: accessKey } });
+            await db.accessKey.deleteMany({ where: accessKey });
             expect(await verify('PUT', path, body)).toBeNull();
+            await db.accessKey.create({ data: { ...accessKey, data } });
             publisher = fixture.machine.id;
+            expect(await verify('PUT', path, body)).not.toBeNull();
             await db.machine.update({ where: { id: fixture.machine.id }, data: { revokedAt: new Date() } });
             expect(await verify('PUT', path, body)).toBeNull();
             expect(await verifyCurrentExternalActionPrincipal(authorization.binding)).toBeNull();
@@ -16523,7 +16535,7 @@ describe("external Action execution authorization", () => {
         } finally { await app.close(); }
     });
 
-    it.each(['grant', 'installation', 'epoch', 'publisher'] as const)('refuses fresh Project admission or mutation after %s loss before the next request', async loss => {
+    it.each(['grant', 'installation', 'epoch', 'Session'] as const)('refuses fresh Project admission or mutation after %s loss before the next request', async loss => {
         const fixture = await createFixture({ qualifiedPat: false });
         const custodian = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
         const destinationKey = tweetnacl.sign.keyPair();
@@ -16542,10 +16554,9 @@ describe("external Action execution authorization", () => {
         expect((await presence.registerPublisher({ socket: publisher,
             binding: { accountId: fixture.account.id, machineId: fixture.machine.id, sessionId: session.id },
             completeActivitySnapshot: { state: 'active', activeCount: 1 } })).status).toBe('registered');
-        let publisherVisible = true;
         // Socket discovery alone is external; source binding and destination admission use real SQLite owners.
         const io = { in: (room: string) => ({ fetchSockets: async () =>
-            publisherVisible && room === getAccountSessionSocketRoom(fixture.account.id, session.id) ? [publisher] : [],
+            room === getAccountSessionSocketRoom(fixture.account.id, session.id) ? [publisher] : [],
         }) } as unknown as Server;
         const resolvePublisher = (input: Readonly<{ accountId: string; sessionId: string }>) => resolveCurrentSessionMachineFromServer({ io, presence, ...input });
         const { app } = await createApp(fixture.team.id, false, resolvePublisher);
@@ -16582,7 +16593,7 @@ describe("external Action execution authorization", () => {
                 data: { installationId: 'replacement-installation' } });
             else if (loss === 'epoch') await db.account.update({ where: { id: fixture.account.id },
                 data: { tokenEpoch: { increment: 1 } } });
-            else publisherVisible = false;
+            else await db.accessKey.deleteMany({ where: { accountId: fixture.account.id, machineId: fixture.machine.id, sessionId: session.id } });
             if (loss === 'grant') {
                 const denied = await app.inject({ method: 'POST', url: bindExternalActionExecutionAuthorizationHttpPathV1(actionId),
                     headers: { authorization: `Bearer ${token}` }, payload: { v: 1, machineId: destination.id, envelope,
@@ -16595,7 +16606,7 @@ describe("external Action execution authorization", () => {
                 expect(response.statusCode, response.body).toBe(401);
             }
             expect(await resolvePublisher({ accountId: fixture.account.id, sessionId: session.id }))
-                .toBe(loss === 'publisher' ? null : fixture.machine.id);
+                .toBe(loss === 'Session' ? null : fixture.machine.id);
             expect(await db.userKVStore.findUnique({ where: { accountId_key: { accountId: fixture.account.id,
                 key: buildProjectAccountRowPhysicalKeyV1(key) } } })).toBeNull();
         } finally { await app.close(); }
@@ -19858,7 +19869,7 @@ describe("external Action execution authorization", () => {
         await app.close();
     });
 
-    it.each(['foreign-team', 'legacy', 'withdrawn-publisher'] as const)('admits the exact Session capability relay at Home once (%s)', async scenario => {
+    it.each(['foreign-team', 'legacy', 'stopped-then-withdrawn'] as const)('admits the exact Session capability relay at Home once (%s)', async scenario => {
         const fixture = await createFixture({ qualifiedPat: false });
         const foreign = scenario === 'foreign-team';
         const custodian = foreign ? await db.account.create({ data: { encryptionMode: 'plain' } }) : fixture.account;
@@ -19880,9 +19891,9 @@ describe("external Action execution authorization", () => {
             metadata: '{}', encryptionMode: 'plain' } });
         await db.accessKey.create({ data: { accountId: fixture.account.id, machineId: fixture.machine.id,
             sessionId: session.id, data: 'source-key' } });
-        let remainingDiscovery = Infinity;
+        let sessionRunning = true;
         const resolvePublisher = async ({ accountId, sessionId }: { accountId: string; sessionId: string }) =>
-            accountId === fixture.account.id && sessionId === session.id && remainingDiscovery-- > 0 ? fixture.machine.id : null;
+            accountId === fixture.account.id && sessionId === session.id && sessionRunning ? fixture.machine.id : null;
         const actionId = 'machines.capabilities.detect';
         const origin = SessionActionRpcOriginV1Schema.parse({ v: 1,
             caller: { kind: 'session', sessionId: session.id, starterDepth: 1, turnDepth: 2 }, sourceTurnId: 'turn',
@@ -19922,14 +19933,15 @@ describe("external Action execution authorization", () => {
             const apply = (payload: unknown) => app.inject({ method: 'POST', url: `/v1/actions/${actionId}`, headers, payload });
             if (scenario === 'legacy') expect((await apply(envelope)).json()).toEqual({ error: 'credential_scope_denied',
                 authorizationRefusal: 'credential_action_admission' });
-            if (scenario === 'withdrawn-publisher') remainingDiscovery = 1;
+            if (scenario === 'stopped-then-withdrawn') sessionRunning = false;
             const relay = { v: 1, machineId: destination.id, envelope, executionAuthorization: authorization };
             const applied = await apply(relay);
             expect(applied.statusCode, applied.body).toBe(200);
             expect(forwardRpc).toHaveBeenCalledOnce();
-            if (scenario === 'withdrawn-publisher') {
+            if (scenario === 'stopped-then-withdrawn') {
+                await db.accessKey.deleteMany({ where: { accountId: fixture.account.id, machineId: fixture.machine.id, sessionId: session.id } });
                 expect((await apply(relay)).json()).toMatchObject({ error: 'credential_scope_denied',
-                    authorizationRefusal: 'source_after_principal' });
+                    authorizationRefusal: 'principal' });
                 expect(forwardRpc).toHaveBeenCalledOnce();
             }
         } finally { await app.close(); }
@@ -20054,6 +20066,8 @@ describe("external Action execution authorization", () => {
             expect(forged).toHaveBeenCalledWith(expect.objectContaining({ ok: false, error: 'Forbidden' }));
             expect(effect).toHaveBeenCalledOnce();
             visible = false;
+            expect((await verifyHttp(destinationKeys.secretKey)).statusCode, 'stopped Session').toBe(200);
+            await db.accessKey.deleteMany({ where: { accountId: fixture.account.id, machineId: fixture.machine.id, sessionId: session.id } });
             expect((await verifyHttp(fixture.keyPair.secretKey)).statusCode).toBe(401);
             expect((await verifyHttp(destinationKeys.secretKey)).statusCode).toBe(401);
             expect(await verifyExternalActionMachineRpcExecution(execution, request)).toBeNull();
@@ -20108,17 +20122,9 @@ describe("external Action execution authorization", () => {
             binding: { accountId: fixture.account.id, machineId: fixture.machine.id, sessionId: session.id },
             completeActivitySnapshot: { state: 'active', activeCount: 1 } })).status).toBe('registered');
         let publisherVisible = true;
-        let revokeGrantDuringDiscovery = false;
         // Only socket discovery is simulated: AccessKey, publisher freshness and Account/Machine admission are real.
-        const io = { in: (room: string) => ({ fetchSockets: async () => {
-            if (revokeGrantDuringDiscovery) {
-                revokeGrantDuringDiscovery = false;
-                await inTx(tx => removeMachineAccessGrantInTx(tx, { actorAccountId: custodian.id, machineId: fixture.machine.id,
-                    principal: { kind: 'account', accountId: fixture.account.id } }));
-            }
-            return publisherVisible && room === getAccountSessionSocketRoom(fixture.account.id, session.id)
-                ? [publisher] : [];
-        } }) } as unknown as Server;
+        const io = { in: (room: string) => ({ fetchSockets: async () => publisherVisible
+            && room === getAccountSessionSocketRoom(fixture.account.id, session.id) ? [publisher] : [] }) } as unknown as Server;
         const resolvePublisher = (input: Readonly<{ accountId: string; sessionId: string }>) => resolveCurrentSessionMachineFromServer({ io, presence, ...input });
         expect(await resolvePublisher({ accountId: fixture.account.id, sessionId: session.id })).toBe(fixture.machine.id);
         const { app } = await createApp(fixture.team.id, false, resolvePublisher);
@@ -20164,12 +20170,11 @@ describe("external Action execution authorization", () => {
             expect(await db.userKVStore.findUniqueOrThrow({ where: { accountId_key: { accountId: fixture.account.id, key: physicalKey } } })).toEqual(requesterRow);
             await db.session.update({ where: { id: session.id }, data: { accountId: fixture.account.id } });
             publisherVisible = false;
-            expect((await app.inject({ method: 'POST', url: path, headers, payload: body })).statusCode).toBe(401);
-            expect((await app.inject({ method: 'POST', url: mutationPath, headers: mutationHeaders, payload: mutationBody })).statusCode).toBe(401);
-            expect(await db.userKVStore.findUniqueOrThrow({ where: { accountId_key: { accountId: fixture.account.id, key: physicalKey } } })).toEqual(requesterRow);
+            expect((await app.inject({ method: 'POST', url: path, headers, payload: body })).statusCode).toBe(200);
             publisherVisible = true;
-            revokeGrantDuringDiscovery = true;
-            expect((await app.inject({ method: 'POST', url: path, headers, payload: body })).statusCode).toBe(401);
+            await inTx(tx => removeMachineAccessGrantInTx(tx, { actorAccountId: custodian.id, machineId: fixture.machine.id,
+                principal: { kind: 'account', accountId: fixture.account.id } }));
+            expect((await app.inject({ method: 'POST', url: path, headers, payload: body })).statusCode).toBe(409);
             expect(await db.accessKey.count({ where: { accountId: fixture.account.id, machineId: fixture.machine.id, sessionId: session.id } })).toBe(1);
             expect((await app.inject({ method: 'POST', url: mutationPath, headers: mutationHeaders, payload: mutationBody })).statusCode).toBe(401);
             expect(await db.userKVStore.findUniqueOrThrow({ where: { accountId_key: { accountId: fixture.account.id, key: physicalKey } } })).toEqual(requesterRow);

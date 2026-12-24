@@ -1499,7 +1499,7 @@ class AuthModule {
                     && admittedSource.machineId === source.machineId
                     && admittedSource.installationId === source.installationId;
                 const current = nativeRelease
-                    ? await hasCurrentExternalActionSessionSource(supplied, context.resolveCurrentSessionMachine)
+                    ? await hasCurrentExternalActionSessionSource(supplied)
                     : supplied.handoffContinuation
                     ? await hasCurrentSessionScopedMachineAccessInTx({ tx: db, accountId: supplied.accountId,
                         machineId: source.machineId, sessionId: supplied.sessionActionOrigin.caller.sessionId })

@@ -335,9 +335,15 @@ root is `approval.request.create` spends its reopened requester's ordinary Accou
 credential for the witnessed approved effect's HTTP calls. The proposal root stays
 on the approval; it is not an HTTP credential for a different Action. Missing
 requester custody or a mismatched approval refuses without borrowing the daemon's
-Account. Home retains normal credential-epoch and resource authorization. Session
-and Workflow-origin roots keep their existing signed owners; PAT replay checks
-the resolved effect against the captured grant.
+Account. Home retains normal credential-epoch and resource authorization. A Session
+Agent's proposal runs the same way, always under the `account_automation` ceiling,
+so an allowed proposal has only the Agent's own rights. Workflow-origin roots keep
+their existing signed owners; PAT replay checks the resolved effect against the
+captured grant.
+A signed Session request was admitted while its Session ran. Stopping that Session
+does not make the request stale; Home checks that the Session still exists on the
+signing Machine. A deleted Session or a withdrawn Machine still refuses with
+`session_changed`. Minting a new signed Session request needs the running Session.
 An admitted Workflow leaf retains its exact Run-start authorization root in the
 approval origin and uses its own invocation request ID for correlation. The
 installation signs the leaf input using existing custody; replay resolves the
