@@ -287,6 +287,8 @@ describe('admitted native credential headers', () => {
         const result = await service!.materializeNativeCredentialHeaders(input);
         expect(result).toEqual({ ok: true, headers });
         expect(redacted).toContain(headers.authorization);
+        // A vendor refusal may quote the key without its scheme.
+        expect(redacted).toContain('upstream-private-fixture');
         await expect(service!.materializeNativeCredentialHeaders({ bindingKey: 'binding-b' }))
             .resolves.toEqual({ ok: false, code: 'native_credential_binding_unavailable' });
         // The JavaScript plugin-callable boundary must refuse malformed or

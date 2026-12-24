@@ -2,6 +2,7 @@ import { PluginError } from '@happier-dev/plugin-sdk';
 import type { MachineProvisionersService, MachineProvisionerBootstrapCredentialLeaseV1 } from '@happier-dev/plugin-sdk';
 import type { PluginInvocationServicesSeed } from './types';
 import type { ManagedServiceCredentialFileOwner, ManagedServiceCredentialFileCleanup } from './managedServicesAdapter';
+import { readCredentialRedactionValues } from './credentialRedactionValues';
 import { sshPublicKey } from '@/machines/managed/bootstrapSshPublicKey';
 import { createManagedBootstrapCredentialByteService } from '@happier-dev/cli-common/machines/managed/bootstrapCredentialLease';
 import { createManagedNativeObservationWait } from '@happier-dev/cli-common/machines/managed/nativeObservationWait';
@@ -96,7 +97,10 @@ export function createMachineProvisionersInvocationService(params: Readonly<{
                 const material = await selected.readRenderedHeaders();
                 assertActive();
                 if (!material.ok) return refused;
-                for (const value of Object.values(material.headers)) params.registerRawForRedaction?.(value);
+                for (const authorizationValue of Object.values(material.headers)) {
+                    // A vendor answer may quote the key with or without its scheme.
+                    for (const value of readCredentialRedactionValues({ authorizationValue })) params.registerRawForRedaction?.(value);
+                }
                 return { ok: true as const, headers: Object.freeze({ ...material.headers }) };
             } catch { return refused; }
         },
