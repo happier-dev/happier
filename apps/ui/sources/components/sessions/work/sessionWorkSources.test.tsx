@@ -194,6 +194,35 @@ describe('the Session Work operation source', () => {
         } finally { storage.setState(initial, true); await connection.dispose(); }
     });
 
+    it('asks once for the names of the Sessions it leads and the Session that leads it, before any panel opens', async () => {
+        const { buildSessionListRenderableFromSession } = await import('@/sync/domains/session/listing/sessionListRenderable');
+        const batches: string[][] = [];
+        const connection = await restoreServerAccountForTest({
+            serverUrl: 'https://crew-names.test', serverIdentityId: 'srv_crew_names', accountId: 'account',
+            request: async (url, init) => {
+                const path = new URL(String(url)).pathname;
+                if (path === '/v2/sessions/read-batch') batches.push(JSON.parse(String(init?.body)).sessionIds);
+                return path === '/v1/account/encryption/currentness'
+                    ? Response.json(createPlainAccountEncryptionCurrentnessFixture()) : new Response(null, { status: 404 });
+            },
+        });
+        const initial = storage.getState();
+        const serverId = connection.home.id;
+        const listed = (id: string, managerId?: string) => ({ ...buildSessionListRenderableFromSession(createSessionFixture({
+            id, serverId, encryptionMode: 'plain', ...(managerId ? { manager: { sessionId: managerId } } : {}),
+        })), metadata: null });
+        storage.setState({ sessionListRowsByServerId: { [serverId]: {
+            lead: listed('lead'), member: listed('member', 'lead'), helper: listed('helper', 'member'), stranger: listed('stranger'),
+        } } });
+        try {
+            const hook = await renderHook(() => useSessionWorkSourcesOwner({ sessionId: 'member', serverId, ownerMetadata: null,
+                agentActivity: useSessionAgentActivity({ sessionId: 'member', serverId }) }));
+            try {
+                await vi.waitFor(() => expect(batches.flat().sort()).toEqual(['helper', 'lead']));
+            } finally { await hook.unmount(); }
+        } finally { storage.setState(initial, true); await connection.dispose(); }
+    });
+
     it('says what a report waiting for permission wants, from the request when it is held and from its kind otherwise', async () => {
         const { createSessionViewerFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
         const { resolveSessionListHomeKey } = await import('@/sync/domains/session/listing/sessionListRowStateLookup');

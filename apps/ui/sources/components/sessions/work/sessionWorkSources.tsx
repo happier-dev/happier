@@ -23,6 +23,8 @@ import type { StorageSubscriptionScope } from '@/sync/domains/state/storageSubsc
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { useServerProfilesGeneration } from '@/hooks/server/useServerProfilesGeneration';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
+import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { useSessionContentDemand } from '@/sync/domains/session/useSessionContentDemand';
 import { readSessionPresentationRecord, readSessionPresentationInputSource, readSessionPresentationInputDisplay,
     type SessionRelationRecord, type SessionPresentationRecord } from '@/sync/domains/session/listing/sessionListRenderableSessionProjection';
 import { resolveSessionListHomeKey, resolveSessionListHomeSubscriptionKeys } from '@/sync/domains/session/listing/sessionListRowStateLookup';
@@ -50,7 +52,7 @@ import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountS
 import { registerMountedWorkReadOwner } from '@/sync/ops/actions/mountedWorkReadAction';
 export { sessionInstructionsActions } from '@/sync/ops/promptLibrary/sessionInstructions';
 
-import { readSessionRelationRecord, selectSessionReportIds } from './reportSubtree';
+import { readSessionRelationRecord, selectSessionAncestorIds, selectSessionReportIds } from './reportSubtree';
 import { readOwnTriggerRunIds } from './workflowRunTriggerScope';
 import { SessionWorkPresentationContext, type SessionWorkPresentationBinding } from './sessionWorkPresentation';
 import {
@@ -328,6 +330,14 @@ export function useSessionWorkSourcesOwner(params: Readonly<{
     const workerUpdateHeadlines = useStorage((state) => (enabled && params.sessionId
         ? readStoredSessionTranscriptForAddress(state, normalizeSessionAddress(params.serverId, params.sessionId))?.latestWorkerUpdates?.session
         : undefined), transcriptScope);
+    // Every Session this one names, for its header, cards and panels alike: who leads it, who it leads and who
+    // reported to it. One read of their list names, whichever of those surfaces is open.
+    const namedSessions = React.useMemo(() => effectiveServerId && params.sessionId
+        ? [...new Set([...selectSessionAncestorIds(relations, params.sessionId), ...reportIds, ...Object.keys(workerUpdateHeadlines ?? {})])]
+            .map(sessionId => ({ serverId: effectiveServerId, sessionId }))
+        : [], [effectiveServerId, params.sessionId, relations, reportIds, workerUpdateHeadlines]);
+    const presented = useLayoutPresentationActive();
+    useSessionContentDemand(namedSessions, { tag: 'sessionWork.namedSessions', hydrate: 'unsettled', contentDemand: 'list-display', active: enabled && presented });
     const ownTriggerRunIds = React.useMemo(
         () => readOwnTriggerRunIds({ sessionId: params.sessionId, runs: managedRuns.runs }),
         [managedRuns.runs, params.sessionId],
