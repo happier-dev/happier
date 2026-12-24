@@ -3,7 +3,6 @@ import { defineComposerAttachment, type JsonValue } from '@happier-dev/plugin-sd
 import { isPluginActionApprovalRequestCreated, parsePluginHostActionInvocation, SESSION_INPUT_HANDOFF_ACTION_ID_V1, type PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import {
-    DESIGN_LAYER_EDIT_BATCH_LIMIT_V1,
 } from '@happier-dev/plugin-sdk/resources';
 import { CanvasEditProposeInputV1Schema } from '@happier-dev/plugin-sdk/actions';
 import { ArtifactRevisionV1Schema } from '@happier-dev/plugin-sdk/resources';
@@ -224,9 +223,6 @@ export function prepareMix(input: MixInput, opened: { destination: MixFrame; sou
             operations.push({ op: 'insert_layers', parentId, index: position, layerTree: copied, ...(copiedParameters.length ? { copiedParameters } : {}) });
             mappings.push({ ...part, insertedNodeId });
         }
-    }
-    if (operations.length > DESIGN_LAYER_EDIT_BATCH_LIMIT_V1) {
-        refuse('design_invalid_edit', 'The Mix exceeds the Design layer edit batch limit.');
     }
     const next = editDesignWorkLayers(destination.work, frame.frameId, operations, input.destination.revision.bodyVersion + 1).work;
     return { work: next, frame: next.frames[frame.frameId]!, operations, mappings };

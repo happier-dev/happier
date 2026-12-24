@@ -16,7 +16,7 @@ import { isPluginActionApprovalRequestCreated, SESSION_INPUT_HANDOFF_ACTION_ID_V
 import type { HostedWebArtifactBinaryClient } from '@happier-dev/plugin-sdk/ui';
 import { classifyAccountActorLabelV1 } from '@happier-dev/plugin-sdk/ui';
 import type { PluginUiContextEnrichmentV1, PluginUiHostApi, PluginUiActionExecutionOptions, RenderContext } from '@happier-dev/plugin-sdk/ui';
-import { ArtifactActionOutputSchemasV1, ARTIFACT_LIST_PAGE_MAX_ITEMS_V1, ArtifactRevisionV1Schema, DESIGN_LAYER_EDIT_BATCH_LIMIT_V1, DESIGN_SYSTEM_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1, PublicShareReviewOwnerOpenedCommentsV1Schema,
+import { ArtifactActionOutputSchemasV1, ARTIFACT_LIST_PAGE_MAX_ITEMS_V1, ArtifactRevisionV1Schema, DESIGN_SYSTEM_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1, PublicShareReviewOwnerOpenedCommentsV1Schema,
   type ArtifactRevisionV1, type CanvasNodeRefV1 } from '@happier-dev/plugin-sdk/resources';
 import { DiscussionDetailsResultV1Schema, DiscussionParticipantsListResponseV1Schema, DiscussionPostResultV1Schema,
   DiscussionReadResultV1Schema, type DiscussionOpenedMessageV1, type DiscussionReadInputV1 } from '@happier-dev/plugin-sdk/actions';
@@ -3348,9 +3348,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       const additionalLayers: DesignLayerTreeV1[] = [];
       if (!target.replace) {
         // Following editable SVGs need no additional upload. Stop at the next binary item.
-        while (additionalLayers.length + 1 < DESIGN_LAYER_EDIT_BATCH_LIMIT_V1) {
-          const next = items[offset]?.prepared;
-          if (!next || next.asset) break;
+        for (let next = items[offset]?.prepared; next && !next.asset; next = items[offset]?.prepared) {
           additionalLayers.push(next.layerTree);
           offset++;
         }

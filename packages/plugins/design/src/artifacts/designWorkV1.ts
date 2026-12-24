@@ -1,6 +1,6 @@
 import { z } from 'zod/v4';
 import { DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
-import { CanvasEditOperationV1Schema, CanvasInsertLayersV1Schema, DESIGN_LAYER_EDIT_BATCH_LIMIT_V1 } from '@happier-dev/plugin-sdk/resources';
+import { CanvasEditOperationV1Schema, CanvasInsertLayersV1Schema } from '@happier-dev/plugin-sdk/resources';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
 import { DESIGN_BLOCK_BASE_ATTRIBUTE, designId, designTreeHasBlockProvenance, DesignLayerTreeV1Schema, DesignLayerV1Schema, DesignStylesV1Schema, DesignStylesheetV1Schema, importDesignHtml, isDesignCssValue, isDesignForest, renameDesignCssVariables, replaceDesignCssValue,
@@ -136,7 +136,7 @@ export const DesignLayerEditV1Schema = z.discriminatedUnion('op', [
 export type DesignLayerEditV1 = z.infer<typeof DesignLayerEditV1Schema>;
 
 /** The explicit Action batch size comes from the approved Design input contract. */
-export const DesignLayerEditBatchV1Schema = z.array(DesignLayerEditV1Schema).min(1).max(DESIGN_LAYER_EDIT_BATCH_LIMIT_V1);
+export const DesignLayerEditBatchV1Schema = z.array(DesignLayerEditV1Schema).min(1);
 
 export function designLayerEditUsesMode(edit: DesignLayerEditV1): boolean {
     return edit.op === 'make_token' || edit.op === 'restore_token_binding';

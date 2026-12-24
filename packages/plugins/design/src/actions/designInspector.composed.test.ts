@@ -1,6 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
-import { DESIGN_LAYER_EDIT_BATCH_LIMIT_V1 } from '@happier-dev/plugin-sdk/resources';
 import { DESIGN_ACTION_IDS } from './designActionIds.js';
 import { designActions } from './designActions.js';
 import { DesignWorkV1Schema } from '../artifacts/designWorkV1.js';
@@ -79,17 +78,22 @@ describe('Design Inspector Action', () => {
         expect(app.read().themeModes).toEqual(before.themeModes);
     });
 
-    it('undoes a selected subtree with more bindings than the edit batch can hold individually', async () => {
+    it('restyles and undoes a hundred and fifty selected layers at once', async () => {
         const work = DesignWorkV1Schema.parse(initial);
         const tree = work.frames.frame!.layerTree;
         const card = tree.nodes.card!;
         if (card.kind !== 'element') throw new Error('Expected the fixture card');
-        for (let index = 0; index <= DESIGN_LAYER_EDIT_BATCH_LIMIT_V1; index++) {
+        for (let index = 0; index < 150; index++) {
             const id = `child-${index}`;
             card.children.push(id);
             tree.nodes[id] = { ...card, children: [] };
         }
         const app = fixture(work);
+        const ids = card.children.slice(-150);
+        const styled = await app.edit(ids.map(nodeId => ({ op: 'set_styles' as const, nodeId, styles: { opacity: '0.5' } })));
+        expect(ids.map(id => app.read().frames.frame?.layerTree.nodes[id])).toEqual(ids.map(() => expect.objectContaining({ styles: expect.objectContaining({ opacity: '0.5' }) })));
+        await app.edit((styled as { result: { inverse: import('@happier-dev/plugin-sdk').JsonValue } }).result.inverse);
+        expect(app.read().frames.frame?.layerTree).toEqual(tree);
         const bound = await app.edit([{ op: 'make_token', nodeId: 'card', modeId: 'light', token: '--sc-accent', value: '#FF0000' }]);
         const { result } = bound as { result: { inverse: import('@happier-dev/plugin-sdk').JsonValue } };
         await app.edit(result.inverse);
