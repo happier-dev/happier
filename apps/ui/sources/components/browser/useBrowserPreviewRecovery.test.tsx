@@ -5,7 +5,8 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { createDeferred, flushHookEffects, renderHook } from '@/dev/testkit';
+import { createDeferred, flushHookEffects, renderHook, renderScreen } from '@/dev/testkit';
+import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { storage } from '@/sync/domains/state/storageStore';
@@ -176,6 +177,42 @@ describe('useBrowserPreviewRecovery', () => {
     const { resetLocalServicePreviewStoreForTests } =
       await import('@/sync/domains/local/services/preview/sharedStore');
     resetLocalServicePreviewStoreForTests();
+  });
+
+  it('names the offline computer instead of an ended program, until the computer is back', async () => {
+    const { useBrowserPreviewRecovery } = await import('./useBrowserPreviewRecovery');
+    const { BrowserFrameUnavailable } = await import('./frame/BrowserFrameUnavailable');
+    const home = await addBrowserHome('https://offline-preview.example.test');
+    const base = await createShellState();
+    const now = Date.now();
+    const scope = { sourceServerId: home.id, sourceAccountId: 'viewer-account' };
+    storage.getState().applyMachines([createMachineFixture({ id: target.machineId, presenceProtocolVersion: 1, activeAt: now, updatedAt: now })], true, scope);
+    // The Home's own answer about the computer, as its socket brings it.
+    const publish = async (active: boolean, activeAt: number) => act(async () => {
+      storage.getState().applyMachineActivityUpdates([{ id: target.machineId, active, activeAt }], scope);
+    });
+    const input: Parameters<typeof useBrowserPreviewRecovery>[0] = {
+      activeView: { ...base.viewsById.view_1!, loadingState: 'failed', lastError: 'preview_ended' },
+      launchpadRows: [], platform: 'web', serverId: home.id, accountLifetime: null,
+      onClose: vi.fn(), canReload: true, onCommand: vi.fn(),
+    };
+    const card = async (recovery: ReturnType<typeof useBrowserPreviewRecovery>) => {
+      const screen = await renderScreen(<BrowserFrameUnavailable testID="frame" reasonCode="preview_ended" recovery={recovery} />);
+      const shown = { ended: screen.getTextContent().includes('previewEnded'),
+        unreachable: screen.getTextContent().includes('previewTransportUnavailable'),
+        tryAgain: screen.findByTestId('frame-try-again') !== null };
+      await screen.unmount();
+      return shown;
+    };
+    await publish(true, now);
+    const hook = await renderHook(useBrowserPreviewRecovery, { initialProps: input });
+    try {
+      expect(await card(hook.getCurrent())).toEqual({ ended: true, unreachable: false, tryAgain: false });
+      await publish(false, now + 1);
+      expect(await card(hook.getCurrent())).toEqual({ ended: false, unreachable: true, tryAgain: true });
+      await publish(true, now + 2);
+      expect(await card(hook.getCurrent())).toEqual({ ended: true, unreachable: false, tryAgain: false });
+    } finally { await hook.unmount(); }
   });
 
   it('settles an unknown Open again when matching Running inventory arrives without another Machine RPC', async () => {

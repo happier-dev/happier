@@ -32,7 +32,10 @@ export function presentOpenInManagedBrowser(testID: string, open: BrowserFrameRe
     return open ? { label: t('browserShell.engineSwitch.managed'), onPress: () => { void open(); }, testID: `${testID}-open-managed`, invitation: true } : undefined;
 }
 
-export function BrowserFrameUnavailable(props: BrowserFrameUnavailableProps): React.ReactElement {
+export function BrowserFrameUnavailable(input: BrowserFrameUnavailableProps): React.ReactElement {
+    // An offline Machine answers for no preview: say that, not that its program stopped.
+    const props = input.reasonCode === 'preview_ended' && input.recovery?.machineUnreachable
+        ? { ...input, reasonCode: 'preview_transport_unavailable' } : input;
     const startAgain = props.reasonCode === 'preview_ended' ? props.recovery?.startAgain : undefined;
     // Only a card that offers Start (a failed start, or a stopped Service beside Services) binds the
     // Services Start Action; every other card stays hook-free.

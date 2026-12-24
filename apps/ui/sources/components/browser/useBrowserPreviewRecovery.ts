@@ -9,12 +9,16 @@ import { selectBrowserEndedPreviewLastPage } from '@/sync/domains/browser/shell'
 import { selectRunningServiceForEndedPreview, selectServiceForEndedPreview, type BrowserLaunchpadRow } from '@/sync/domains/browser/targets';
 import type { LocalServiceLaunchTarget } from '@/sync/domains/local/services/launch';
 import { buildLocalServiceRows, canStartLocalService } from '@/sync/domains/local/services/serviceRow';
+import { useMachinePresenceSummary, type MachinePresenceSummary } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useMachineDisplayNamesById } from '@/sync/store/hooks';
 import { t } from '@/text';
 
 import type { BrowserFrameRecovery } from './frame/types';
 import { bindServicesOpenInBrowser, type OpenBrowserViewTarget } from './surfaces/openBrowserTargetInWorkspace';
+
+const sameReachability = (left: MachinePresenceSummary, right: MachinePresenceSummary): boolean =>
+    left.reachability === right.reachability;
 
 /** Preview cards consume the existing Service, page-info and Action outcome owners here. */
 export function useBrowserPreviewRecovery(input: Readonly<{
@@ -38,6 +42,8 @@ export function useBrowserPreviewRecovery(input: Readonly<{
     const machineNames = useMachineDisplayNamesById(machineIds);
     const machineName = machineId ? machineNames[machineId] ?? null : null;
     const endedView = activeView?.loadingState === 'failed' && activeView.lastError === 'preview_ended' ? activeView : null;
+    const { reachability } = useMachinePresenceSummary(serverId, endedView ? machineId : null, accountLifetime, sameReachability);
+    const machineUnreachable = reachability === 'unreachable';
     const endedLastPage = selectBrowserEndedPreviewLastPage(endedView);
     const scopeSideActions = React.useContext(RightSidebarActionsContext);
     const openServices = React.useCallback(() => scopeSideActions?.current?.selectTab('services'), [scopeSideActions]);
@@ -112,6 +118,7 @@ export function useBrowserPreviewRecovery(input: Readonly<{
     }, [activeViewKey, observedNativeBinding, onOpenAgain, reopenRunner.pendingId]);
     return React.useMemo<BrowserFrameRecovery>(() => ({
         machineName,
+        machineUnreachable,
         lastPage: endedLastPage,
         onOpenAgain,
         openAgainFailure: reopenFailure,
@@ -150,6 +157,6 @@ export function useBrowserPreviewRecovery(input: Readonly<{
         onClose,
         onTryAgain: canReload ? () => onCommand('reload') : undefined,
     }), [accountLifetime, activeViewKey, canReload, credentialKey, endedLastPage, endedServiceFacts, endedServiceTarget,
-        endedView, machineName, onClose, onCommand, onOpenAgain, onOpenInManagedBrowser, onOpenTarget, openServices, platform, reopenFailure, runReopen,
+        endedView, machineName, machineUnreachable, onClose, onCommand, onOpenAgain, onOpenInManagedBrowser, onOpenTarget, openServices, platform, reopenFailure, runReopen,
         scopeHasServices, serverId, serviceStartFailure]);
 }

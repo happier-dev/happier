@@ -242,6 +242,8 @@ export type BrowserFrameEngineConfig =
 export type BrowserFrameRecovery = Readonly<{
     /** The serving Machine's existing display-name projection; absent rows never expose a raw id. */
     machineName?: string | null;
+    /** The serving Machine is offline, so nobody can say whether the previewed program ended. */
+    machineUnreachable?: boolean;
     lastPage?: string | null;
     onOpenAgain?: () => void | Promise<unknown>;
     /** Why the last Open again was refused, in the Services opener's own words. */
