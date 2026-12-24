@@ -164,7 +164,7 @@ export async function routeSpawnModeAndWaitForWebhook(input: Readonly<{
   ];
   if (terminalPresentation?.kind === 'provider_attach' || terminalPresentation?.kind === 'managed_terminal') {
     const request = params.terminalRequest;
-    if (request.requested === 'herdr' || request.requested === 'zellij' || request.requested === 'tmux') {
+    if (request.requested !== null && request.requested !== 'plain') {
       args.push('--happy-terminal-mode', 'plain', '--happy-terminal-requested', request.requested);
       if (request.requested === 'herdr') args.push('--happy-herdr-session-name', request.herdr.sessionName,
         ...(request.herdr.socketPath ? ['--happy-herdr-socket-path', request.herdr.socketPath] : []));
