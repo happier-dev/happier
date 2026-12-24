@@ -1,3 +1,7 @@
+import { spawnSync } from 'node:child_process';
+import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { createBoatNativeClient } from './nativeClient.js';
 import { BoatAcquireOperationV1Schema } from './schemas.js';
@@ -280,4 +284,26 @@ describe('Boat native HTTP boundary', () => {
       expect(network).toHaveBeenCalledTimes(1);
     },
   );
+
+  it('writes a file larger than one Boat command may carry', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'boat-put-file-'));
+    try {
+      const client = createBoatNativeClient({ fetch: async (_url, init) => {
+        const { command, stdin = '' } = JSON.parse(String(init!.body)) as { command: string; stdin?: string };
+        // Boat's answer to a real 8,000,000 byte stdin on 2026-12-24.
+        if (stdin.length > 5_242_880) return json({ ok: false, type: 'sandbox.error', status: 400, code: 'invalid_request',
+          message: `stdin is too large (${stdin.length} bytes > 5242880). Write a file and read it from the command.` }, 400);
+        const ran = spawnSync('sh', ['-c', command], { input: stdin, encoding: 'utf8' });
+        return json({ ok: true, exitCode: ran.status, signal: null, stdout: ran.stdout, stderr: ran.stderr, timedOut: false });
+      } });
+      const guestPath = join(directory, 'new folder', 'archive');
+      const put = (bytes: Buffer) => client.putFile({ resource: { sandboxId: 'bx_23456789' }, guestPath, bytesBase64: bytes.toString('base64'), mode: 0o640 });
+      const large = Buffer.alloc(9_000_001, Buffer.from(Array.from({ length: 251 }, (_, index) => index)));
+      expect(await put(large)).toEqual({ kind: 'confirmed' });
+      expect(large.equals(await readFile(guestPath))).toBe(true);
+      expect((await stat(guestPath)).mode & 0o777).toBe(0o640);
+      expect(await put(Buffer.alloc(0))).toEqual({ kind: 'confirmed' });
+      expect((await readFile(guestPath)).byteLength).toBe(0);
+    } finally { await rm(directory, { recursive: true, force: true }); }
+  });
 });

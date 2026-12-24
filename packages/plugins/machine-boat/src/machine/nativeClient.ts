@@ -80,6 +80,8 @@ const XLARGE: BoatSize = { id: 'xlarge', ...HOSTED_COMPUTE_SIZES.xlarge, diskGb:
 const AUTO_STOP_TTL_SECONDS = 2 * 60 * 60;
 // ExecRequest.timeoutSeconds: 1 to 600, and 30 when omitted.
 const COMMAND_TIMEOUT_MAX_SECONDS = 600;
+// ExecRequest.stdin: 5 MB, enforced as this many bytes; whole base64 groups, so every piece decodes alone.
+const COMMAND_STDIN_MAX_BYTES = 5_242_880;
 function endpoint(launch: BoatLaunchV1, managedId: string): { path: string; body: Readonly<Record<string, unknown>> } {
   // CreateSandboxRequest.labels and fork labels: https://docs.boat.dev/openapi/boat-v1.yaml
   // failFast: without it Boat keeps a create waiting until it has built a machine, and the person with it.
@@ -318,13 +320,19 @@ export function createBoatNativeClient(options: BoatNativeClientOptions = {}) {
         stdoutTruncated: result.stdoutTruncated === true, stderrTruncated: result.stderrTruncated === true,
       };
     },
-    /** Boat's file API only reaches the user's home and /tmp, so files go in through a command's stdin. */
+    /** Boat's file API only reaches the user's home and /tmp, so files go in through a command's stdin, in as many
+     * commands as Boat's limit on one stdin needs. */
     async putFile(input: Readonly<{ resource: BoatResourceV1; guestPath: string; bytesBase64: string; mode?: number }>) {
-      const result = await this.exec({ resource: input.resource, inputBase64: input.bytesBase64, argv: ['sh', '-c',
-        'umask 077; mkdir -p -- "$(dirname -- "$1")" && cat > "$1" && chmod "$2" -- "$1"', 'sh', input.guestPath, (input.mode ?? 0o600).toString(8)] });
-      const { observed } = result.termination;
-      return observed.kind === 'exit' && observed.exitCode === 0 ? { kind: 'confirmed' as const }
-        : { kind: 'unknown' as const, code: 'native_file_unconfirmed' };
+      let offset = 0;
+      do {
+        const result = await this.exec({ resource: input.resource, inputBase64: input.bytesBase64.slice(offset, offset + COMMAND_STDIN_MAX_BYTES),
+          argv: ['sh', '-c', `umask 077; mkdir -p -- "$(dirname -- "$1")" && cat ${offset === 0 ? '>' : '>>'} "$1" && chmod "$2" -- "$1"`,
+            'sh', input.guestPath, (input.mode ?? 0o600).toString(8)] });
+        const { observed } = result.termination;
+        if (observed.kind !== 'exit' || observed.exitCode !== 0) return { kind: 'unknown' as const, code: 'native_file_unconfirmed' };
+        offset += COMMAND_STDIN_MAX_BYTES;
+      } while (offset < input.bytesBase64.length);
+      return { kind: 'confirmed' as const };
     },
     async power(raw: BoatResourceV1, intent: 'stop' | 'resume' | 'start', wait: () => Promise<unknown>) {
       const resource = BoatResourceV1Schema.parse(raw);
