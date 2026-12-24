@@ -39,8 +39,11 @@ export class ProfileAccountTransportError extends Error {
 }
 
 type ProfileStorageContext = Awaited<ReturnType<typeof resolveCliAccountContentStorageContext>>;
+/** The admitted policy takes the place of the stored one, in each Account mode. */
+type AdmittedWriteContext<Context extends ProfileStorageContext> = Context extends unknown
+  ? Omit<Context, 'writePolicy'> & Readonly<{ writePolicy: Context['admittedWritePolicy'] }> : never;
 type ProfileSourceSnapshot = Pick<Awaited<ReturnType<typeof readAccountSettingsV2Raw>>, 'raw' | 'version' | 'envelopeKind'>
-  & ProfileStorageContext & Readonly<{ writePolicy: ProfileStorageContext['admittedWritePolicy'] }>;
+  & AdmittedWriteContext<ProfileStorageContext>;
 type OpenedProfileRecord = Awaited<ReturnType<typeof openActiveProfileCatalogRecordV1>>;
 
 export interface CliProfileStore {
