@@ -55,7 +55,7 @@ afterEach(async () => {
 });
 
 describe('value ref saved secrets live updates', () => {
-    it('shows the requested purpose in the Name placeholder and leaves the name empty', async () => {
+    it('saves a new secret under the purpose it was asked for unless the person names it', async () => {
         const lifetime = captureActiveServerAccountScopeLifetime();
         expect(lifetime?.scope).toMatchObject(home!.scope);
         const abort = new AbortController();
@@ -69,6 +69,9 @@ describe('value ref saved secrets live updates', () => {
                 expect(name?.props.placeholder).toBe('Repository password');
                 expect(name?.props.value).toBe('');
             });
+            // The grey name is a suggestion, so the value alone is enough to save.
+            await act(async () => screen.findAllByTestId('saved-secret-create-value').find(node => node.props.onChangeText)!.props.onChangeText('typed'));
+            expect(screen.findAll(node => node.props.testID === 'saved-secret-create-submit' && node.props.disabled !== undefined)[0]?.props.disabled).toBe(false);
         } finally {
             abort.abort();
             await selection;

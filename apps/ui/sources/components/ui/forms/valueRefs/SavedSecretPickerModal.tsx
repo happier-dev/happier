@@ -126,7 +126,7 @@ export function SavedSecretReferenceChoice(props: Readonly<{
         <SavedSecretCreateEditor
             scope={scope}
             presentation="sheet"
-            namePlaceholder={props.secretPurpose}
+            initialName={props.secretPurpose}
             valueLabel={props.connectionStringLabel}
             fixedKind={props.connectionStringLabel ? 'other' : undefined}
             onCreatePersonal={catalog.personalMutations.create}

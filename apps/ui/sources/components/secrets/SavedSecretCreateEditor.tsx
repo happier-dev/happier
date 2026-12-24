@@ -75,7 +75,6 @@ export const SavedSecretCreateEditor = React.memo(function SavedSecretCreateEdit
     onCreated: (ref: string, storage: SecretStorage) => void | Promise<void>;
     /** The name a new secret gets unless the person types another (a Connect sheet's "DeepSeek key"). */
     initialName?: string;
-    namePlaceholder?: string;
     valueLabel?: string;
     /** One quiet action beside the value's label: where to create it (the Connect sheet's "Create one on … ↗"). */
     valueLabelAction?: React.ReactNode;
@@ -488,7 +487,7 @@ export const SavedSecretCreateEditor = React.memo(function SavedSecretCreateEdit
                             testID="saved-secret-create-name"
                             value={name}
                             onChangeText={setName}
-                            placeholder={suggestedName || props.namePlaceholder || (props.valueLabel ? undefined : t('secrets.placeholders.nameExample'))}
+                            placeholder={suggestedName || (props.valueLabel ? undefined : t('secrets.placeholders.nameExample'))}
                             accessibilityLabel={t('secrets.fields.name')}
                             editable={!busy}
                         />

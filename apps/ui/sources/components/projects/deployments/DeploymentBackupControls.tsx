@@ -691,10 +691,20 @@ export function DeploymentBackupSetupSheet(props: BackupSetupCommonProps & Backu
         : undefined;
       if (termsAcceptance === null) return { ok: true };
       let next: DeploymentBackupConfigureResultV1;
-      try { next = await configure({ intent, ...(destinationSetup ? { destinationSetup } : {}), configuration, backupBindings: bindings,
+      const request = (asked: BackupConfigurePreparation['intent']) => configure({ intent: asked,
+        ...(destinationSetup ? { destinationSetup } : {}), configuration, backupBindings: bindings,
         ...(termsAcceptance ? { termsAcceptance } : {}),
         explicit: { backupDestination: { pluginId: destination.pluginId, localId: destination.definition.id },
           backupRetention: configuration.retention, ...(backupSchedule === undefined ? {} : { backupSchedule }) } });
+      try {
+        // Save looks first, which asks nothing, so its one review already says whether it creates a repository.
+        // Setting up another Machine is itself reviewed, so there Save stays a single request.
+        const found = intent === 'save' && !destinationSetup ? await request('test') : null;
+        if (found) setResult(found);
+        if (found?.kind !== 'tested') next = found ?? await request(intent);
+        else if (found.test.kind === 'reachable') next = await request('save');
+        else if (found.test.reason === 'repository_missing') next = await request('initializeAndSave');
+        else next = found;
       } catch (error) {
         const outcome = readDeploymentActionError(error);
         const details = outcome.kind === 'refused' ? outcome.failure?.details : undefined;
@@ -761,8 +771,8 @@ export function DeploymentBackupSetupSheet(props: BackupSetupCommonProps & Backu
     note={busy ? null : incompleteReason} noteTestID={`${id}.incomplete`}>
     {intent ? null : <SectionActionButton testID={`${id}.test`} title={t('projects.deployments.settingsSections.destinationTest')}
       disabled={!complete || locked} onPress={() => submit('test')} />}
-    {/* Creating a repository is offered only once Test found none there, so a mistyped place is never initialized. */}
-    {/* When Test found no repository there, creating one and saving is the sheet's one way forward (R15-D3). */}
+    {/* Creating a repository is offered only once Test or Save found none there, so its review names the creation. */}
+    {/* When none was found there, creating one and saving is the sheet's one way forward (R15-D3). */}
     {/* While it works, the button says so in words rather than turning into dots (R18 Backups). */}
     {!intent && repositoryMissing ? <RoundButton testID={`${id}.initialize`} size="normal"
       title={t(busy ? 'projects.deployments.settingsSections.setupCreatingRepository'

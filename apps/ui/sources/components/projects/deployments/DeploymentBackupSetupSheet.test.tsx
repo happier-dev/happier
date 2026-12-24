@@ -42,6 +42,11 @@ function environmentDetail() {
     return { ...createDeploymentEnvironmentDetailV1(), runtimeTargetLink: null, memberVersions: {}, secretRevisions: [], builtInUrls: [] };
 }
 
+/** Save asks the destination first, as the daemon does: Test answers what it found, the other presses save. */
+const configured = async (draft: Parameters<ConfigureProps['configure']>[0], environmentId = 'env') => draft.intent === 'test'
+    ? { kind: 'tested' as const, test: { kind: 'reachable' as const, repositoryId: 'a'.repeat(64) } }
+    : { kind: 'configured' as const, environmentId, revision: 2, configuration: DeploymentBackupConfigurationV1Schema.parse(draft.configuration) };
+
 describe('Backup destination setup fields', () => {
     it('passes first-use consent to the Vault configuration Action', async () => {
         const serverId = await homes.addHome({ serverUrl: 'https://api.happier.dev' });
@@ -58,9 +63,7 @@ describe('Backup destination setup fields', () => {
         const detail = { ...baseDetail, environment: { ...baseDetail.environment, serverId } };
         const vault = { ...destination, pluginId: BACKUP_VAULT_DESTINATION_REF_V1.pluginId,
             definition: { ...destination.definition, id: BACKUP_VAULT_DESTINATION_REF_V1.localId } };
-        const configure = vi.fn<ConfigureProps['configure']>(async draft => ({ kind: 'configured',
-            environmentId: detail.environment.id, revision: 2,
-            configuration: DeploymentBackupConfigurationV1Schema.parse(draft.configuration) }));
+        const configure = vi.fn<ConfigureProps['configure']>(draft => configured(draft, detail.environment.id));
         const screen = await renderScreen(<DeploymentBackupSetupSheet detail={detail} destination={vault}
             sourceChoices={[{ kind: 'dump', sourceId: 'database', service: 'database', consistency: 'logical' }]}
             machine="Controller" review={{ pendingId: null, request() {}, open() {} }} configure={configure}
@@ -81,10 +84,7 @@ describe('Backup destination setup fields', () => {
             sources: { backupRetention: 'project' as const } }, retention: { kind: 'keep' as const, daily: 14 } },
     ])('renders descriptor fields and submits the captured first-configuration retention ($retention.kind)', async ({ defaults, retention }) => {
         const detail = environmentDetail();
-        const configure = vi.fn<ConfigureProps['configure']>(async draft => ({
-            kind: 'configured', environmentId: detail.environment.id, revision: 2,
-            configuration: DeploymentBackupConfigurationV1Schema.parse(draft.configuration),
-        }));
+        const configure = vi.fn<ConfigureProps['configure']>(draft => configured(draft, detail.environment.id));
         const screen = await renderScreen(<DeploymentBackupSetupSheet detail={detail} destination={destination}
             defaults={defaults}
             sourceChoices={[{ kind: 'dump', sourceId: 'database', service: 'database', consistency: 'logical' }]} machine="Controller"
@@ -102,10 +102,7 @@ describe('Backup destination setup fields', () => {
     it.each([null, { kind: 'cron' as const, scheduleExpr: '30 3 * * *', everyMs: null, timezone: 'Europe/Amsterdam' }])(
         'authors only the captured nonnull schedule after configuration settles (%j)', async schedule => {
             const detail = environmentDetail();
-            const configure = vi.fn<ConfigureProps['configure']>(async draft => ({
-                kind: 'configured', environmentId: detail.environment.id, revision: 2,
-                configuration: DeploymentBackupConfigurationV1Schema.parse(draft.configuration),
-            }));
+            const configure = vi.fn<ConfigureProps['configure']>(draft => configured(draft, detail.environment.id));
             const onConfigured = vi.fn<NonNullable<ConfigureProps['onConfigured']>>(async () => {});
             const screen = await renderScreen(<DeploymentBackupSetupSheet detail={detail} destination={destination}
                 defaults={{ values: { retainPreviousDeployments: 1, backupSchedule: schedule }, sources: { backupSchedule: 'project' } }}
@@ -127,9 +124,7 @@ describe('Backup destination setup fields', () => {
             ...destination.definition, id: 'archive-preset', title: 'Archive preset', fieldHints: { fields: [{
                 ...destination.definition.fieldHints!.fields[0]!, defaultValue: 'modern' }] } } };
         const render = (props: Partial<ConfigureProps>, configure = vi.fn<
-            ConfigureProps['configure']>(async draft => ({
-            kind: 'configured', environmentId: 'env', revision: 2,
-            configuration: DeploymentBackupConfigurationV1Schema.parse(draft.configuration) }))) => renderScreen(
+            ConfigureProps['configure']>(draft => configured(draft))) => renderScreen(
             <DeploymentBackupSetupSheet detail={environmentDetail()} destination={destination}
                 sourceChoices={[{ kind: 'dump', sourceId: 'database', service: 'database', consistency: 'logical' }]} machine="Controller"
                 review={{ pendingId: null, request() {}, open() {} }} configure={configure} onChanged={() => {}}
@@ -138,9 +133,7 @@ describe('Backup destination setup fields', () => {
             .find(entry => entry.props.field.path === 'layout')!;
 
         it('opens a preset destination with its descriptor defaults and saves them unchanged', async () => {
-            const configure = vi.fn<ConfigureProps['configure']>(async draft => ({
-                kind: 'configured', environmentId: 'env', revision: 2,
-                configuration: DeploymentBackupConfigurationV1Schema.parse(draft.configuration) }));
+            const configure = vi.fn<ConfigureProps['configure']>(draft => configured(draft));
             const screen = await render({ destination: preset }, configure);
             expect(layout(screen).props.value).toBe('modern');
             await screen.pressByTestIdAsync('setup.save');
@@ -170,10 +163,7 @@ describe('Backup destination setup fields', () => {
 
     it('retries schedule authoring without replaying the settled Configure write', async () => {
         const detail = environmentDetail();
-        const configure = vi.fn<ConfigureProps['configure']>(async draft => ({
-            kind: 'configured', environmentId: detail.environment.id, revision: 2,
-            configuration: DeploymentBackupConfigurationV1Schema.parse(draft.configuration),
-        }));
+        const configure = vi.fn<ConfigureProps['configure']>(draft => configured(draft, detail.environment.id));
         const onConfigured = vi.fn<NonNullable<ConfigureProps['onConfigured']>>()
             .mockRejectedValueOnce(new HappyError('approval_stale', false, { code: 'approval_stale' })).mockResolvedValueOnce(undefined);
         const onClose = vi.fn();
@@ -189,7 +179,7 @@ describe('Backup destination setup fields', () => {
         const banner = screen.findAllByType(DeployOutcomeBanner).find(entry => entry.props.controller.outcome.kind === 'refused');
         expect(banner).toBeDefined();
         await screen.pressByTestIdAsync('project-deployments.outcome.refused.other.action');
-        expect(configure).toHaveBeenCalledOnce();
+        expect(configure.mock.calls.map(([draft]) => draft.intent)).toEqual(['test', 'save']);
         expect(onConfigured).toHaveBeenCalledTimes(2);
         expect(onClose).toHaveBeenCalledOnce();
     });
@@ -212,6 +202,25 @@ describe('Backup destination setup fields', () => {
         await screen.pressByTestIdAsync('setup.test');
         await screen.pressByTestIdAsync('setup.initialize');
         expect(configure).toHaveBeenLastCalledWith(expect.objectContaining({ intent: 'initializeAndSave' }));
+    });
+
+    it.each([
+        { found: { kind: 'failed' as const, step: 'repository' as const, reason: 'repository_missing' as const, nativeExitCode: 10,
+            remedy: 'review_destination' as const }, asked: ['test', 'initializeAndSave'], saved: true },
+        { found: { kind: 'failed' as const, step: 'repository' as const, reason: 'native_failed' as const, nativeExitCode: 1,
+            remedy: 'review_destination' as const }, asked: ['test'], saved: false },
+    ])('asks once from Save: a new place is created and saved, a place that fails is not ($found.reason)', async ({ found, asked, saved }) => {
+        const configure = vi.fn<ConfigureProps['configure']>(async draft => draft.intent === 'test'
+            ? { kind: 'tested', test: found } : configured(draft));
+        const onClose = vi.fn();
+        const screen = await renderScreen(<DeploymentBackupSetupSheet detail={environmentDetail()} destination={destination}
+            sourceChoices={[{ kind: 'dump', sourceId: 'database', service: 'database', consistency: 'logical' }]}
+            machine="Controller" review={{ pendingId: null, request() {}, open() {} }} configure={configure}
+            onChanged={() => {}} onClose={onClose} testID="setup" />);
+        await act(async () => screen.findAllByType(HappierInputField).find(entry => entry.props.field.path === 'layout')!.props.onChange('modern'));
+        await screen.pressByTestIdAsync('setup.save');
+        expect(configure.mock.calls.map(([draft]) => draft.intent)).toEqual(asked);
+        expect(onClose).toHaveBeenCalledTimes(saved ? 1 : 0);
     });
 
     it('waits on Save until a required credential is chosen, and says which one (R14-D6)', async () => {
