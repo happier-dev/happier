@@ -2893,6 +2893,90 @@ describe('ConnectedServiceAuthGroupSwitchCoordinator', () => {
     ]);
   });
 
+  describe('when the account just chosen is still being handed to a Session', () => {
+    const start = (leaseTimeoutMs?: number) => {
+      const members = ['primary', 'backup', 'tertiary'].map((profileId, index) => ({
+        profileId, priority: index + 1, createdAtMs: index + 1, enabled: true,
+      }));
+      let current: ConnectedServiceAuthGroupSwitchState = { ...state('primary', 1), members,
+        // The account refused first stays refused, as the daemon records it.
+        memberStatesByProfileId: new Map([['primary', { authInvalidUntilMs: 60_000 }]]) };
+      let releaseHandOver: () => void = () => {};
+      let handOverStarted: () => void = () => {};
+      const handOverHeld = new Promise<void>((resolve) => { releaseHandOver = resolve; });
+      const handOverEntered = new Promise<void>((resolve) => { handOverStarted = resolve; });
+      const chosen: string[] = [];
+      const handedOver: string[] = [];
+      let clockReads = 0;
+      const coordinator = new ConnectedServiceAuthGroupSwitchCoordinator({
+        leases: new InMemoryConnectedServiceAuthGroupSwitchLeaseRegistry(
+          leaseTimeoutMs === undefined ? {} : { leaseTimeoutMs },
+        ),
+        // An endless loop here never yields, so a limit of rounds ends it instead of a timeout.
+        nowMs: () => {
+          clockReads += 1;
+          if (clockReads > 1_000) throw new Error('the pool decision never ends');
+          return 1_000;
+        },
+        quotaFreshnessMs: 60_000,
+        loadState: async () => current,
+        commitSwitch: async ({ toProfileId }) => {
+          chosen.push(toProfileId);
+          current = { ...current, activeProfileId: toProfileId, generation: current.generation + 1 };
+          return current;
+        },
+        applyGeneration: async ({ sessionId, activeProfileId }) => {
+          handedOver.push(`${sessionId}:${activeProfileId}`);
+          if (sessionId !== 'session-1') return;
+          handOverStarted();
+          await handOverHeld;
+        },
+      });
+      const refused = (sessionId: string, observedProfileId: string) => coordinator.switchAfterClassifiedFailure({
+        sessionId, serviceId: 'openai-codex', groupId: 'main', reason: 'auth_expired', observedProfileId,
+      });
+      return { refused, chosen, handedOver, handOverEntered, releaseHandOver: () => releaseHandOver() };
+    };
+
+    it('decides once more, after the hand-over, for a Session whose account just chosen is refused', async () => {
+      const pool = start();
+      const first = pool.refused('session-1', 'primary');
+      await pool.handOverEntered;
+      const second = pool.refused('session-2', 'backup');
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(pool.chosen).toEqual(['backup']);
+
+      pool.releaseHandOver();
+      await expect(first).resolves.toMatchObject({ generation: 2 });
+      await expect(second).resolves.toMatchObject({ status: 'switched', activeProfileId: 'tertiary', generation: 3 });
+      expect(pool.chosen).toEqual(['backup', 'tertiary']);
+    });
+
+    it('gives the new account once to a Session refused on the previous one', async () => {
+      const pool = start();
+      const first = pool.refused('session-1', 'primary');
+      await pool.handOverEntered;
+      await expect(pool.refused('session-2', 'primary')).resolves.toMatchObject({
+        status: 'observed_generation', activeProfileId: 'backup', generation: 2,
+      });
+      pool.releaseHandOver();
+      await first;
+      expect(pool.chosen).toEqual(['backup']);
+      expect(pool.handedOver).toEqual(['session-1:backup', 'session-2:backup']);
+    });
+
+    it('moves on after the lease timeout when the hand-over never ends', async () => {
+      const pool = start(20);
+      const first = pool.refused('session-1', 'primary');
+      await pool.handOverEntered;
+      await expect(pool.refused('session-2', 'backup')).resolves.toMatchObject({
+        status: 'switched', activeProfileId: 'tertiary', generation: 3,
+      });
+      pool.releaseHandOver();
+      await first;
+    });
+  });
+
   it('applies observed pre-turn generations with each waiting session id', async () => {
     const quotaReadyState = (activeProfileId: string, generation: number): ConnectedServiceAuthGroupSwitchState => ({
       ...state(activeProfileId, generation),

@@ -95,6 +95,11 @@ export type LeaseAcquireResult =
   | Readonly<{
       kind: 'loser';
       waitForOwner(options?: Readonly<{ timeoutMs?: number }>): Promise<LeaseCompletion>;
+      /**
+       * For a waiter the settled choice doesn't serve: resolves once the group can be decided anew,
+       * when the owner has finished handing its choice out or, at the latest, after the lease timeout.
+       */
+      waitForNextDecision(): Promise<void>;
     }>;
 
 const DEFAULT_SWITCH_LEASE_TIMEOUT_MS = 30_000;
@@ -115,6 +120,7 @@ export class InMemoryConnectedServiceAuthGroupSwitchLeaseRegistry {
     promise: Promise<LeaseOutcome>;
     resolve: (outcome: LeaseOutcome) => void;
     settled: boolean;
+    finished: Promise<void>;
   }>();
 
   constructor(private readonly options: Readonly<{ leaseTimeoutMs?: number }> = {}) {}
@@ -139,6 +145,17 @@ export class InMemoryConnectedServiceAuthGroupSwitchLeaseRegistry {
           if (outcome.status === 'failed') throw outcome.error;
           return outcome.completion;
         },
+        waitForNextDecision: async () => {
+          let timeout: ReturnType<typeof setTimeout> | null = null;
+          await Promise.race([
+            pending.finished,
+            new Promise<void>((resolve) => {
+              timeout = setTimeout(resolve, this.options.leaseTimeoutMs ?? DEFAULT_SWITCH_LEASE_TIMEOUT_MS);
+            }),
+          ]);
+          if (timeout) clearTimeout(timeout);
+          if (this.pendingByKey.get(key) === pending) this.pendingByKey.delete(key);
+        },
       };
     }
 
@@ -146,7 +163,11 @@ export class InMemoryConnectedServiceAuthGroupSwitchLeaseRegistry {
     const promise = new Promise<LeaseOutcome>((resolve) => {
       resolveCompletion = resolve;
     });
-    const entry = { promise, resolve: resolveCompletion, settled: false };
+    let resolveFinished: () => void = () => {};
+    const finished = new Promise<void>((resolve) => {
+      resolveFinished = resolve;
+    });
+    const entry = { promise, resolve: resolveCompletion, settled: false, finished };
     this.pendingByKey.set(key, entry);
     return {
       kind: 'owner',
@@ -157,10 +178,12 @@ export class InMemoryConnectedServiceAuthGroupSwitchLeaseRegistry {
         current.resolve({ status: 'completed', completion });
       },
       finish: () => {
+        resolveFinished();
         if (this.pendingByKey.get(key) !== entry) return;
         this.pendingByKey.delete(key);
       },
       fail: (error) => {
+        resolveFinished();
         const current = this.pendingByKey.get(key);
         if (current !== entry) return;
         this.pendingByKey.delete(key);
