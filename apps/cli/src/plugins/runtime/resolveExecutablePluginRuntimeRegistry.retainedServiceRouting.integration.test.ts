@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 
 import { describe, expect, it, vi } from 'vitest';
-import fastify from 'fastify';
+import fastify, { type FastifyInstance } from 'fastify';
 import axios, { AxiosHeaders } from 'axios';
 import {
     accountSettingsParse,
@@ -11,6 +11,7 @@ import {
     type ProviderRuntimeBindingBasisV1,
     type PluginSourceCustodyV1,
 } from '@happier-dev/protocol';
+import { PluginAvailabilityActionHttpPathsV1 } from '@happier-dev/protocol/plugins/availability';
 import type {
     ManagedDependenciesService,
     ManagedServiceHandle,
@@ -113,6 +114,7 @@ import {
 } from './resolveExecutablePluginRuntimeRegistry';
 import { createPluginReloadController } from './reload/controller';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
+import { readBundledPluginAvailabilityHttpFixture } from '@/plugins/testkit/bundledPluginAvailabilityHttpFixture';
 import { createAccountEncryptionCurrentnessFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import {
     normalizeServerHttpBaseUrl,
@@ -137,6 +139,12 @@ function resolveExecutablePluginRuntimeRegistry(
                 observedRevision: 1,
             })),
     });
+}
+
+/** A signed-in computer admits its plugins from the Account's list; this Home switched none off. */
+function serveAccountPluginList(home: FastifyInstance): void {
+    const path = PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intents.list'];
+    home.post(path, async request => readBundledPluginAvailabilityHttpFixture(path, request.body));
 }
 
 const externalSessionsBoundary = vi.hoisted(() => ({
@@ -936,6 +944,7 @@ describe('retained Agent composed daemon-service routing (integration)', () => {
             settingsSecretsReadKeys: [],
             settings: accountSettingsParse({ actionsSettingsV1: { v: 1, actions: { 'session.list': { enabled } } } }),
         });
+        serveAccountPluginList(home);
         const domainRequests: string[] = [];
         const originalAxiosGet = axios.get.bind(axios);
         const currentnessGet = vi.spyOn(axios, 'get').mockImplementation(
@@ -1169,6 +1178,10 @@ describe('retained Agent composed daemon-service routing (integration)', () => {
                 followOperation: currentGlobalFollowOperation,
             });
         facetOwners.push(currentGlobalFollowOwner);
+        const home = fastify();
+        serveAccountPluginList(home);
+        const restoreHttp = installAxiosFastifyAdapter({ app: home,
+            origin: new URL(normalizeServerHttpBaseUrl(configuration.apiServerUrl)).origin });
         const policyServer = fastify();
         const httpRequests: Array<Readonly<{
             path: string;
@@ -2905,6 +2918,8 @@ describe('retained Agent composed daemon-service routing (integration)', () => {
         } finally {
             pluginServicesLifetime.abort();
             await policyServer.close();
+            restoreHttp();
+            await home.close();
             await currentGlobalFollowInstallation.dispose();
             await Promise.allSettled(
                 facetServices.map((service) => service.dispose()),
