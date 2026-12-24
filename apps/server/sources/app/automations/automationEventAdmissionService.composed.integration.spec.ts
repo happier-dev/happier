@@ -61,7 +61,7 @@ import { deriveAdmittedAutomationOccurrenceTriggerEvidenceEqualityTagsV1 } from 
 import { isAvailableE2eeAutomationAccountEncryptionV1, resolveValidatedAutomationAccountEncryptionV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
 import { deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { AutomationObservationOnlyDefinitionV1Schema } from "@happier-dev/protocol/automations/automationWorkflowRecipeV2";
-import { HEALTH_CHECK_EVENT_REFS_V1 } from "@happier-dev/protocol/deployments/healthCheckV1";
+import { HEALTH_CHECK_EVENT_REFS_V1, HOME_MONITOR_EVENT_REFS_V1 } from "@happier-dev/protocol/deployments/healthCheckV1";
 import {
     HealthCheckSourceConfigV1ProtocolSchema,
     HealthCheckTransitionV1ProtocolSchema,
@@ -4317,6 +4317,19 @@ describe("Automation Event admission", () => {
         })).rejects.toEqual(expect.objectContaining({
             code: "event_contribution_not_current",
         } satisfies Partial<AutomationEventAdmissionError>));
+        expect(await db.automationRun.count({ where: { accountId: ACCOUNT_ID } })).toBe(0);
+    });
+
+    it("refuses an event only the Home writes about its own checks, also from the plugin it is named after", async () => {
+        await seed();
+        for (const eventRef of [HOME_MONITOR_EVENT_REFS_V1.failed, HOME_MONITOR_EVENT_REFS_V1.recovered, HOME_MONITOR_EVENT_REFS_V1.daemonOffline]) {
+            await db.automationTrigger.update({ where: { id: TRIGGER_ID }, data: { eventPluginId: eventRef.pluginId, eventLocalId: eventRef.localId } });
+            await expect(admitAutomationEventV1({
+                accountId: ACCOUNT_ID,
+                caller: { ...caller, pluginId: eventRef.pluginId },
+                input: { ...input({ payload: { transition: "failed" } }), eventRef },
+            })).rejects.toMatchObject({ code: expect.any(String) });
+        }
         expect(await db.automationRun.count({ where: { accountId: ACCOUNT_ID } })).toBe(0);
     });
 

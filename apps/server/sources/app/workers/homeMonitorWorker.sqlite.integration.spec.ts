@@ -97,6 +97,38 @@ it('refills a bounded pool across Accounts while the oldest probe remains blocke
     }
 });
 
+it('shows no result for an address it refuses, and still calls the first failure after that one', async () => {
+    let now = Date.now();
+    const { triggerId } = await placeHttpMonitor('refused', now);
+    const row = () => db.automationTrigger.findUniqueOrThrow({ where: { id: triggerId } });
+    const stored = async () => JSON.parse((await row()).definitionEnvelope!);
+    // Saved while a private address was still accepted, and working then.
+    const { definition, ...saved } = await stored();
+    await db.automationTrigger.update({ where: { id: triggerId }, data: { definitionEnvelope: JSON.stringify({
+        ...saved, definition: { ...definition, target: { ...definition.target, endpoint: 'http://10.0.0.1/health' } }, previousStatus: 'up' }) } });
+    const look = async (http?: () => Promise<number>) => {
+        now += 60_000;
+        const worker = startHomeMonitorWorker({ now: () => now, arm: () => () => {}, ...(http && { http }) });
+        try { await worker.settled(); } finally { await worker.stop(); }
+    };
+    const runs = async () => await db.automationRun.count({ where: { automationId: (await row()).automationId } });
+    try {
+        await look();
+        expect(await stored()).toMatchObject({ previousStatus: 'unknown' });
+        await look();
+        expect(await runs()).toBe(0);
+        await look(async () => 500);
+        await look(async () => 500);
+        expect(await stored()).toMatchObject({ previousStatus: 'down' });
+        expect(await runs()).toBe(1);
+        // A failure it already told stays one.
+        await look();
+        expect(await stored()).toMatchObject({ previousStatus: 'down' });
+    } finally {
+        await db.automationTrigger.updateMany({ where: { id: triggerId }, data: { enabled: false, scheduledAt: null } });
+    }
+});
+
 it.each(['false', '0'])('keeps due monitors parked when the worker flag is %s', async flag => {
     const now = Date.now();
     const { triggerId } = await placeHttpMonitor('parked', now);

@@ -11,6 +11,7 @@ import { createPluginWebhookEndpointActionsV1 } from '@/app/plugins/webhooks/end
 import { db } from '@/storage/db';
 import { createDatabaseIntegrationHarness } from '@/testkit/databaseIntegrationHarness';
 import { setHomeMonitor } from './homeMonitorPlacement';
+import { publishHomeMonitorWake } from './homeMonitorWake';
 import { startHomeMonitorWorker } from './homeMonitorWorker';
 
 const FEATURES = { HAPPIER_FEATURE_PLUGINS__ENABLED: '1', HAPPIER_FEATURE_PLUGINS_WEBHOOKS__ENABLED: '1' };
@@ -91,6 +92,31 @@ it('gives a heartbeat check its own address with no computer behind it, and take
         expect(await ping(address.publicUrl)).toBe(202);
         await advance();
         expect((await check.stored()).pending).toBeUndefined();
+
+        // Paused for an hour, the job has one interval to ping again before silence counts.
+        await db.automation.update({ where: { id: check.automationId }, data: { enabled: false } });
+        for (let minute = 0; minute < 60; minute++) await advance();
+        await db.automation.update({ where: { id: check.automationId }, data: { enabled: true } });
+        publishHomeMonitorWake();
+        await worker.settled();
+        expect(await check.stored()).toMatchObject({ previousStatus: 'up' });
+        expect((await check.stored()).pending).toBeUndefined();
+        await advance();
+        expect(await check.stored()).toMatchObject({ pending: { status: 'down' } });
+
+        // A busy Home that looks late every time excuses the job once, not for as long as it stays busy.
+        vi.setSystemTime(now);
+        expect(await ping(address.publicUrl)).toBe(202);
+        await advance();
+        const lookLate = async () => {
+            now += 180_000;
+            publishHomeMonitorWake();
+            await worker.settled();
+        };
+        await lookLate();
+        expect((await check.stored()).pending).toBeUndefined();
+        await lookLate();
+        expect(await check.stored()).toMatchObject({ pending: { status: 'down' } });
     } finally {
         await worker.stop();
         vi.useRealTimers();

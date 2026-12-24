@@ -207,16 +207,25 @@ export function startHomeMonitorWorker(options: Readonly<{
             machinePresence = await observations.machine(accountId, definition.target.machineId);
         }
         const { probeHomeMonitor } = await import('./homeMonitorProbe');
-        const outcome = await probeHomeMonitor(definition, {
-            now, signal: controller.signal, lastAcceptedAt: lastAcceptedAt?.getTime(), machinePresence, http: options.http,
-        });
-        const status = outcome.status === 'unavailable' ? 'unknown' : outcome.status;
+        const probe = { now, signal: controller.signal, lastAcceptedAt: lastAcceptedAt?.getTime(), machinePresence, http: options.http };
+        const outcome = await probeHomeMonitor(definition, probe);
+        const intervalMs = definition.intervalSeconds * 1_000;
+        if (definition.kind === 'heartbeat' && outcome.status === 'down' && checkedAt - due.getTime() > intervalMs) {
+            // Paused, or the Home was off or busy. A job that was on time at the last look gets one more interval to ping.
+            const lastLook = await probeHomeMonitor(definition, { ...probe, now: () => due.getTime() - intervalMs });
+            if (lastLook.status === 'up') return { parked: false };
+        }
+        const refused = outcome.status === 'unavailable';
+        const status = refused ? 'unknown' : outcome.status;
         const change = readHealthCheckTransitionV1({
-            status, previousStatus: state.previousStatus, consecutiveFailures: state.consecutiveFailures,
+            // A check without a result starts over, so its first failure still counts.
+            status, previousStatus: state.previousStatus === 'unknown' ? undefined : state.previousStatus, consecutiveFailures: state.consecutiveFailures,
             threshold,
         });
         const failures = Math.min(change.consecutiveFailures, threshold);
-        const previousStatus = change.settled ? status : state.previousStatus;
+        // The Home refuses this address, so an earlier good result no longer holds. A failure stays until it answers.
+        const lostResult = refused && !state.pending && (state.previousStatus === undefined || state.previousStatus === 'up');
+        const previousStatus = change.settled || lostResult ? status : state.previousStatus;
         if (change.transition === 'failed') {
             await alert(status, failures);
             return { parked: false };
