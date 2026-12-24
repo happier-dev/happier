@@ -543,9 +543,11 @@ describe.runIf(visualPackage)('Voice sends what the person shares to a Session',
         const { settings, sessions, applySessions } = storage.getState();
         applySessions([sessions[TARGET]!]); // As the Home's Session list left it on this device.
         storage.setState({ settings: { ...settings, voice: { ...settings.voice, providerId: 'local_conversation' } } });
+        const notices = vi.spyOn(console, 'error');
         const screen = await renderScreen(createElement(VoiceCard));
         try {
             await vi.waitFor(() => expect(screen.findByTestId('voice-waiting-approval')).not.toBeNull());
+            expect(notices.mock.calls.map(String).filter(notice => notice.includes('"key" prop'))).toEqual([]);
             await vi.waitFor(() => {
                 for (const fact of ['Blue notes', 'Computer recording.mp4', '0:00', 'What is this?']) expect(screen.getTextContent()).toContain(fact);
             });
@@ -557,6 +559,7 @@ describe.runIf(visualPackage)('Voice sends what the person shares to a Session',
             expect(card.status()).toBe('executed');
             expect(held.received).toHaveLength(1);
         } finally {
+            notices.mockRestore();
             await screen.unmount();
         }
     });

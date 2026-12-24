@@ -552,7 +552,6 @@ describe('MessageView (structured meta)', { timeout: 60_000 }, () => {
         for (const [id, label] of [
             ['plugin-ordinary', 'From Preview integration'],
             ['plugin-structured', 'From Preview integration'],
-            ['legacy-plugin', 'From an integration'],
         ]) {
             const attribution = screen.findByTestId(`transcript-plugin-attribution:${id}`);
             expect(attribution).not.toBeNull();
@@ -563,6 +562,8 @@ describe('MessageView (structured meta)', { timeout: 60_000 }, () => {
             expect(attribution?.props.children).toBe(label);
             expect(attribution?.props.accessibilityLabel).not.toMatch(/acme\.preview|example\.channels/);
         }
+        // The person's own spoken words, whichever Voice service carried them.
+        expect(screen.findByTestId('transcript-plugin-attribution:legacy-plugin')).toBeNull();
         expect(screen.findByTestId('transcript-plugin-attribution:no-provenance')).toBeNull();
         expect(screen.findByTestId('transcript-plugin-attribution:malformed-provenance')).toBeNull();
         expect(screen.findByTestId('transcript-plugin-attribution:other-provenance')).toBeNull();

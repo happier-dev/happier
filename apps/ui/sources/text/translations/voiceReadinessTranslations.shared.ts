@@ -78,6 +78,7 @@ export type VoiceReadinessCopy = {
     machineUnreachable: string;
     sessionUnavailable: string;
     audioBlocked: string;
+    voiceInUse: string;
   };
   actions: {
     select_provider: string;
@@ -175,6 +176,7 @@ export const voiceReadinessTranslationsEnglish = { en: defineVoiceReadinessTrans
       machineUnreachable: 'Machine unreachable',
       sessionUnavailable: 'Session unavailable',
       audioBlocked: 'Audio blocked',
+      voiceInUse: 'In use elsewhere',
     },
     actions: {
       select_provider: 'Choose a provider',

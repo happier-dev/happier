@@ -176,6 +176,8 @@ export function useMachineComputerVoiceShare(input: Readonly<{
         ? {
             id: picture.id, source: { uri: picture.uri, ...picture.image }, document: marks.person,
             guidance: guidance ?? undefined,
+            // The person works on this picture now, so it stays when they took back the last mark.
+            onGuidanceChange: next => { setEditing(true); active.marks.update(picture, 'voice', next.marks); },
             onDocumentChange: document => { active.marks.update(picture, 'person', document.marks); },
             onInteract: leaveHeldPicture,
             onPoint: point => { feature?.recordComputerPoint(active, picture.id, point); },
@@ -273,7 +275,7 @@ export function useMachineComputerVoiceShare(input: Readonly<{
                 {watchingRegion && !heldAnnotation ? <RoundButton size="small" display="secondary" testID="computer-voice-watch-stop"
                     title={t('voicePresence.heldPicture.stopWatch')} onPress={toggleRegionWatch} /> : null}
                 <RoundButton size="small" display="secondary" testID="computer-voice-stop"
-                    title={`${t('voicePresence.title')} · ${t('computerUse.picker.stopSharing')}`} onPress={stopVoiceSharing} />
+                    title={t('voicePresence.stopSharing')} onPress={stopVoiceSharing} />
             </> : <ShareWithVoice disabled={pending} onShare={share} />}
             {active && regionMessage ? <Text variant="meta" testID="computer-voice-watch-result">{regionMessage}</Text> : null}
         </View>,
@@ -285,6 +287,6 @@ function ShareWithVoice({ disabled, onShare }: Readonly<{
 }>) {
     const { serviceTitle } = useVoiceAttemptControl(VOICE_ATTEMPT_IDLE_TARGET_GLOBAL);
     return <RoundButton size="small" display="secondary" testID="computer-voice-share"
-        title={`${t('voicePresence.title')} · ${t('computerUse.picker.share')}`} disabled={disabled || !serviceTitle}
+        title={t('voicePresence.share')} disabled={disabled || !serviceTitle}
         onPress={() => { if (serviceTitle) fireAndForget(onShare(serviceTitle), { tag: 'computer.voice.share', logError: false }); }} />;
 }

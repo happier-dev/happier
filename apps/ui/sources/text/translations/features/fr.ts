@@ -21880,6 +21880,7 @@ const voicePresenceTranslations = { fr: {
         holdToTalkDescription: "Maintiens la marque Voice pour dire une chose ; relâche pour envoyer. Un appui démarre et termine toujours Voice.",
         holdToTalkHint: "Maintiens pour un tour ; relâche pour envoyer. Glisse pour annuler.",
         typeToVoice: "Écris à Voice",
+        share: "Partager avec Voice", stopSharing: "Arrêter le partage avec Voice",
         spokenReplies: { title: "Réponses parlées", description: "En automatique, Voice parle quand tu parles et répond par écrit quand tu écris. La réponse s’affiche toujours aussi en texte.", automatic: "Automatique", always: "Toujours", off: "Désactivé", alwaysSpeaks: ({ service }) => `${service} énonce toujours ses réponses.` },
         holdToTalkUnavailable: ({ service }) => `${service} ne permet pas de maintenir pour parler. Appuie pour parler.`,
         talkWithVoice: 'Parler avec Voix',
@@ -21914,10 +21915,10 @@ const voicePresenceTranslations = { fr: {
         nativeGuidance: { point: "Pointer", viewerFallback: "Le guidage à l’écran est indisponible. Utilise la vue partagée.", localMacOnly: "Le guidage à l’écran nécessite Happier sur le Mac partagé. Utilise la vue partagée." },
         runWatch: { start: "Suivre le Run avec Voice", stop: "Arrêter le suivi du Run", finished: "Le Run est terminé.", failed: "Le Run a échoué.", cancelled: "Le Run a été annulé.", unavailable: "Impossible de suivre ce Run." },
         sessionWatch: { unnamed: "La session", finished: ({ name }) => `${name} : terminé.`, failed: ({ name }) => `${name} : échec.`, cancelled: ({ name }) => `${name} : arrêté.`, unavailable: ({ name }) => `Impossible de suivre : ${name}.` },
-        heldPicture: { marked: "Image avec tes repères", modes: "Pointeur", interact: "Interagir", point: "Pointer", draw: "Dessiner", watchRegion: "Surveiller la zone", watch: "Surveiller", stopWatch: "Arrêter de surveiller la zone", changed: "La zone a changé.", unavailable: "Impossible de surveiller la zone." },
+        heldPicture: { marked: "Image avec tes repères", modes: "Pointeur", interact: "Interagir", point: "Pointer", draw: "Dessiner", watchRegion: "Surveiller la zone", watch: "Surveiller", stopWatch: "Arrêter de surveiller la zone", watching: "Surveillance d’une zone", changed: "La zone a changé.", unavailable: "Impossible de surveiller la zone." },
         browser: {
             chooseTab: "Partager un onglet", noTabs: "Ouvre d’abord un onglet dans le navigateur d’une session ou d’un projet. Il apparaîtra ensuite ici.", shareUnavailable: "Cet onglet a changé. Sélectionne-le à nouveau pour le partager.",
-            shareDetails: ({ processor }) => `Voice peut envoyer le texte, la structure et des captures d’écran de cet onglet à ${processor}. Le mode Utiliser permet de modifier les champs. L’envoi d’un formulaire requiert ta confirmation.`,
+            shareDetails: ({ processor }) => `Voice peut envoyer le texte, la structure et des captures d’écran de cet onglet à ${processor}. L’envoi d’un formulaire requiert ta confirmation.`,
             selector: "Sélecteur CSS de l’élément", waitSeconds: "Temps d’attente en secondes", watch: "Attendre l’élément",
             stopWatch: "Arrêter la surveillance", watchUnavailable: "Impossible de surveiller cet onglet.", matched: "L’élément est apparu.",
         },
@@ -22048,6 +22049,7 @@ const voiceReadinessTranslations = { fr: defineVoiceReadinessTranslation({
       machineUnreachable: 'Machine injoignable',
       sessionUnavailable: 'Session indisponible',
       audioBlocked: 'Audio bloqué',
+      voiceInUse: 'Déjà utilisé ailleurs',
     },
     actions: {
       select_provider: 'Choisir un provider',

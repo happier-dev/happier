@@ -324,6 +324,18 @@ describe('VoiceGlance', () => {
         expect(screen.getTextContent()).not.toContain('2:00');
     });
 
+    it('leaves the call\'s clock to the pill it opened from, and keeps it where no pill shows', async () => {
+        vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] });
+        vi.setSystemTime(200_000);
+        const voice = { ...attempt(), elapsedStartedAt: 80_000 };
+        for (const [presentation, shown] of [['popover', false], ['sheet', true], ['companion', true]] as const) {
+            screen = await renderScreen(<VoiceGlance model={surface(voice)} presentation={presentation} />);
+            expect([presentation, screen.getTextContent().includes('2:00')]).toEqual([presentation, shown]);
+            await screen.unmount();
+            screen = null;
+        }
+    });
+
     describe('Speaks from', () => {
         const prepared = { serverId: 'home-a', sessionId: 'captain' };
         const speaksFrom = (name: string) => t('sessionVoice.speaksFrom', { name });

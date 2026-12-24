@@ -2592,6 +2592,18 @@ describe('useVoiceAttemptControl capture and caption projection', () => {
     },
   );
 
+  it('says in a short word that another tab holds the call, the way out once in the caption', async () => {
+    const hook = await renderControl({
+      adapterId: 'local_conversation', sessionId: 'control-1', status: 'error', mode: 'idle', canStop: false,
+      errorCode: 'provider_error', errorMessage: 'too_many_sessions', errorPresentation: 'error', errorRecoveryAction: 'retry',
+    });
+    expect(hook.getCurrent()).toMatchObject({
+      surfaceState: 'error', statusWord: t('voice.readiness.short.voiceInUse'),
+      captionLabel: t('settingsVoice.local.machineErrors.voice_in_use'),
+    });
+    await hook.unmount();
+  });
+
   it('names a browser audio block in a short word and keeps Retry as the gesture that starts audio', async () => {
     const hook = await renderControl({
       adapterId: 'local_conversation', sessionId: 'control-1', status: 'error', mode: 'idle', canStop: false,

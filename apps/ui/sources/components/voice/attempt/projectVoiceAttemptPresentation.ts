@@ -108,6 +108,7 @@ export function projectVoiceAttemptPresentation(input: Readonly<{
         : failureKind === 'session_unavailable' ? t('voice.readiness.short.sessionUnavailable')
         : failureKind === 'service_temporarily_unavailable' && input.errorMessage === 'audio_user_gesture_required'
             ? t('voice.readiness.short.audioBlocked')
+        : failureKind === 'provider_error' && input.errorMessage === 'too_many_sessions' ? t('voice.readiness.short.voiceInUse')
         : failureKind === 'provider_error' && statusPresentation.labelKey === 'voiceAssistant.connectionError'
             ? t(statusPresentation.labelKey) : null;
     return {

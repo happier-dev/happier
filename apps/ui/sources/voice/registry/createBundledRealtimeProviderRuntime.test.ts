@@ -1766,11 +1766,14 @@ describe('createBundledRealtimeProviderRuntime', () => {
       controlSessionId: 'voice-global',
       attemptId: 7,
     });
-    expect(host.presentHostedLeaseNotice).toHaveBeenCalledWith(expect.objectContaining({
+    // The same call connecting again after a lost connection does not say its limit a second time.
+    (controllerInput as unknown as VoiceConversationControllerDeps).machine.connected({
       controlSessionId: 'voice-global',
-      providerId: 'realtime_example',
-      phase: 'started',
-    }));
+      attemptId: 7,
+    });
+    expect(vi.mocked(host.presentHostedLeaseNotice).mock.calls.filter(([notice]) => notice.phase === 'started')).toEqual([[
+      expect.objectContaining({ controlSessionId: 'voice-global', providerId: 'realtime_example', phase: 'started' }),
+    ]]);
     expect(host.presentHostedLeaseNotice).toHaveBeenCalledWith(expect.objectContaining({
       phase: 'expiring',
     }));

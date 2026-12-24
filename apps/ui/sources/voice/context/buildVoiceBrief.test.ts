@@ -295,7 +295,7 @@ describe('Voice brief from the mounted Inbox', () => {
         const guidance: unknown = JSON.parse(brief.context).approval;
         expect(guidance).toEqual(expect.stringContaining(canApproveRequests === false ? 'Voice approvals are off' : 'Voice approvals are enabled'));
         if (canApproveRequests === false) {
-            expect(guidance).toEqual(expect.stringContaining('A tap in the request UI is required'));
+            expect(guidance).toEqual(expect.stringContaining('It waits for a tap on its card on the screen'));
             expect(guidance).not.toEqual(expect.stringContaining('Use the canonical request tools to approve or deny'));
         } else {
             expect(guidance).toEqual(expect.stringContaining('Use the canonical request tools to approve or deny'));

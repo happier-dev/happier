@@ -92,7 +92,7 @@ describe('formatPermissionRequest privacy', () => {
     expect(result).toContain('Interrupt your previous plan and tell the human about this request now.');
     expect(result).toContain(canApproveRequests ? 'Voice approvals are enabled' : 'Voice approvals are off');
     if (canApproveRequests) expect(result).toContain('Use the canonical request tools to approve or deny');
-    else expect(result).toContain('A tap in the request UI is required');
+    else expect(result).toContain('It waits for a tap on its card on the screen');
     expect(result).toContain('<request_id>req_4</request_id>');
     expect(result).toContain('do not send new coding work to that Session');
     expect(result).toContain('working in other Sessions remain available');

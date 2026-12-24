@@ -3019,7 +3019,6 @@ export const ru: TranslationStructure = {
     fieldAction: "Действие",
     ruleAudienceApp: 'В приложении',
     approve: "Подтвердить",
-    reject: "Отклонить",
     stopWaiting: "Перестать ждать",
     waitingForYou: 'Ждёт вашего одобрения',
     review: 'Посмотреть',

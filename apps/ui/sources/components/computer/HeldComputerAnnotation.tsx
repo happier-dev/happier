@@ -17,8 +17,10 @@ export type HeldComputerAnnotationProps = Readonly<{
     id: string;
     source: ImageAnnotationSource;
     document: ImageMarksDocumentV1;
-    guidance?: ImageMarksDocumentV1;
     onDocumentChange: NonNullable<ImageAnnotatorOptions['onDocumentChange']>;
+    /** What Voice drew. The person takes it back with the same Undo as their own marks. */
+    guidance?: ImageMarksDocumentV1;
+    onGuidanceChange?: ImageAnnotatorOptions['onGuidanceChange'];
     /** Interact: leave the held picture for the live one, where input reaches the machine. */
     onInteract?: () => void;
     /** Point: one place on the held picture, in its image pixels. */
@@ -47,9 +49,10 @@ export function HeldComputerAnnotation({ annotation, compact }: Readonly<{
     const [mode, setMode] = React.useState<HeldMode>('draw');
     const annotator = useImageAnnotator({
         source: annotation.source, initial: annotation.document, tools: { crop: false },
-        onDocumentChange: annotation.onDocumentChange,
+        onDocumentChange: annotation.onDocumentChange, guidance: annotation.guidance, onGuidanceChange: annotation.onGuidanceChange,
     });
     React.useLayoutEffect(() => annotator.receiveDocument(annotation.document), [annotation.document, annotator]);
+    React.useLayoutEffect(() => { if (annotation.guidance) annotator.receiveGuidance(annotation.guidance); }, [annotation.guidance, annotator]);
     // A desktop bar hangs from the picture's foot: the picture fits above the bar's room, so picture and bar stand
     // centred as one group.
     const barRoom = compact ? 0 : barHeight + theme.space.s8;

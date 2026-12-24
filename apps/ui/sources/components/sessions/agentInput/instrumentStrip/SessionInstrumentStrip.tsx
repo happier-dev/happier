@@ -362,11 +362,11 @@ export const SessionInstrumentStrip = React.memo(function SessionInstrumentStrip
     const reducedMotion = motion.reduceMotion;
     const contentInsetStyle = React.useMemo(() => props.contentInsetX === undefined ? null : { paddingHorizontal: props.contentInsetX },
         [props.contentInsetX]);
-    const hasAnything = props.connectionStatus
+    const hasStatus = props.connectionStatus
         || workBadges.length > 0
         || collapsibleInstruments.length > 0
-        || permissionChip !== null
-        || props.statusTrailingActions != null;
+        || permissionChip !== null;
+    const hasAnything = hasStatus || props.statusTrailingActions != null;
     if (!hasAnything) {
         // Keep a measuring host so overflow can resolve once content appears.
         return (
@@ -378,7 +378,9 @@ export const SessionInstrumentStrip = React.memo(function SessionInstrumentStrip
     }
 
     return (
-        <View ref={stripRowRef} style={[instrumentStripStyles.root, contentInsetStyle]} onLayout={onLayout}>
+        // The host's actions alone (a closed keyboard's accessory draws nothing) take only the height they draw.
+        <View ref={stripRowRef} onLayout={onLayout}
+            style={[instrumentStripStyles.root, contentInsetStyle, props.collapseWhenEmpty && !hasStatus ? instrumentStripStyles.rootCollapsed : null]}>
             {props.connectionStatus ? (
                 <Animated.View key={lineKey} testID="agent-input-connection-line"
                     style={[instrumentStripStyles.connectionGroup, lineStacks ? instrumentStripStyles.connectionGroupStacked : null,

@@ -3164,7 +3164,6 @@ export const ja: TranslationStructure = {
     fieldAction: "アクション",
     ruleAudienceApp: 'アプリ内',
     approve: "承認",
-    reject: "拒否",
     stopWaiting: "待機を停止",
     waitingForYou: '承認を待っています',
     review: '確認',

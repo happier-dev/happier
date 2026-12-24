@@ -21683,6 +21683,7 @@ const voicePresenceTranslations = { 'zh-Hans': {
         holdToTalkDescription: "按住 Voice 标记说一句话，松开发送。点按仍可开始和结束 Voice。",
         holdToTalkHint: "按住说一轮，松开发送。拖动可取消。",
         typeToVoice: "输入给 Voice",
+        share: "与 Voice 共享", stopSharing: "停止与 Voice 共享",
         spokenReplies: { title: "语音回复", description: "自动模式下，你说话时用语音回答，你打字时用文字回答。回答始终也会显示为文字。", automatic: "自动", always: "始终", off: "关闭", alwaysSpeaks: ({ service }) => `${service} 始终朗读回复。` },
         holdToTalkUnavailable: ({ service }) => `${service} 不支持按住说话。请改用点按说话。`,
         talkWithVoice: '用语音交谈',
@@ -21717,10 +21718,10 @@ const voicePresenceTranslations = { 'zh-Hans': {
         nativeGuidance: { point: "指示", viewerFallback: "屏幕引导不可用。请使用共享查看器。", localMacOnly: "屏幕引导需要在共享屏幕的 Mac 上运行 Happier。请使用共享查看器。" },
         runWatch: { start: "用语音关注运行", stop: "停止关注运行", finished: "运行已结束。", failed: "运行失败了。", cancelled: "运行已取消。", unavailable: "无法关注此运行。" },
         sessionWatch: { unnamed: "会话", finished: ({ name }) => `${name}已完成。`, failed: ({ name }) => `${name}失败了。`, cancelled: ({ name }) => `${name}已停止。`, unavailable: ({ name }) => `无法关注${name}。` },
-        heldPicture: { marked: "带有你的标记的图片", modes: "指针", interact: "操作", point: "指向", draw: "绘制", watchRegion: "监视区域", watch: "监视", stopWatch: "停止监视区域", changed: "区域已变化。", unavailable: "无法监视此区域。" },
+        heldPicture: { marked: "带有你的标记的图片", modes: "指针", interact: "操作", point: "指向", draw: "绘制", watchRegion: "监视区域", watch: "监视", stopWatch: "停止监视区域", watching: "正在监视一个区域", changed: "区域已变化。", unavailable: "无法监视此区域。" },
         browser: {
             chooseTab: "共享浏览器标签页", noTabs: "先在会话或项目的浏览器中打开一个标签页，它就会显示在这里。", shareUnavailable: "标签页已更改。请重新选择要共享的标签页。",
-            shareDetails: ({ processor }) => `语音功能可以将此标签页的页面文字、结构和截图发送给 ${processor}。使用权限允许编辑字段。提交表单需要你确认。`,
+            shareDetails: ({ processor }) => `语音功能可以将此标签页的页面文字、结构和截图发送给 ${processor}。提交表单需要你确认。`,
             selector: "要等待的元素的 CSS 选择器", waitSeconds: "等待时间（秒）", watch: "等待元素",
             stopWatch: "停止监视", watchUnavailable: "无法监视此标签页。", matched: "元素已出现。",
         },
@@ -21851,6 +21852,7 @@ const voiceReadinessTranslations = { 'zh-Hans': defineVoiceReadinessTranslation(
       machineUnreachable: '无法连接机器',
       sessionUnavailable: '会话不可用',
       audioBlocked: '音频被阻止',
+      voiceInUse: '正在其他地方使用',
     },
     actions: {
       select_provider: '选择提供商',

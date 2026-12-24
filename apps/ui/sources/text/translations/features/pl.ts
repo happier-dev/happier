@@ -21835,6 +21835,7 @@ const voicePresenceTranslations = { pl: {
         holdToTalkDescription: "Przytrzymaj znak Voice, aby powiedzieć jedną rzecz; puść, aby wysłać. Dotknięcie nadal rozpoczyna i kończy Voice.",
         holdToTalkHint: "Przytrzymaj na jedną turę; puść, aby wysłać. Przeciągnij, aby anulować.",
         typeToVoice: "Napisz do Voice",
+        share: "Udostępnij Voice", stopSharing: "Przestań udostępniać Voice",
         spokenReplies: { title: "Odpowiedzi głosowe", description: "Automatycznie: mówi, gdy mówisz, i odpisuje, gdy piszesz. Odpowiedź zawsze widać też jako tekst.", automatic: "Automatycznie", always: "Zawsze", off: "Wył.", alwaysSpeaks: ({ service }) => `${service} zawsze wypowiada odpowiedzi na głos.` },
         holdToTalkUnavailable: ({ service }) => `${service} nie obsługuje przytrzymania do mówienia. Zamiast tego dotknij, aby mówić.`,
         talkWithVoice: 'Rozmawiaj z Głosem',
@@ -21869,10 +21870,10 @@ const voicePresenceTranslations = { pl: {
         nativeGuidance: { point: "Wskaż", viewerFallback: "Wskazówki na ekranie są niedostępne. Użyj udostępnionego podglądu.", localMacOnly: "Wskazówki na ekranie wymagają Happier na udostępnionym Macu. Użyj udostępnionego podglądu." },
         runWatch: { start: "Obserwuj uruchomienie z Voice", stop: "Zakończ obserwację", finished: "Uruchomienie zakończyło się.", failed: "Uruchomienie nie powiodło się.", cancelled: "Uruchomienie zostało anulowane.", unavailable: "Nie udało się obserwować tego uruchomienia." },
         sessionWatch: { unnamed: "Sesja", finished: ({ name }) => `${name}: praca zakończona.`, failed: ({ name }) => `${name}: praca nie powiodła się.`, cancelled: ({ name }) => `${name}: praca zatrzymana.`, unavailable: ({ name }) => `Nie udało się obserwować: ${name}.` },
-        heldPicture: { marked: "Obraz z twoimi oznaczeniami", modes: "Wskaźnik", interact: "Obsługuj", point: "Wskaż", draw: "Rysuj", watchRegion: "Obserwuj obszar", watch: "Obserwuj", stopWatch: "Przestań obserwować obszar", changed: "Obszar się zmienił.", unavailable: "Nie można obserwować obszaru." },
+        heldPicture: { marked: "Obraz z twoimi oznaczeniami", modes: "Wskaźnik", interact: "Obsługuj", point: "Wskaż", draw: "Rysuj", watchRegion: "Obserwuj obszar", watch: "Obserwuj", stopWatch: "Przestań obserwować obszar", watching: "Obserwuje obszar", changed: "Obszar się zmienił.", unavailable: "Nie można obserwować obszaru." },
         browser: {
             chooseTab: "Udostępnij kartę przeglądarki", noTabs: "Najpierw otwórz kartę w przeglądarce sesji lub projektu. Potem pojawi się tutaj.", shareUnavailable: "Karta się zmieniła. Wybierz ją ponownie, aby ją udostępnić.",
-            shareDetails: ({ processor }) => `Funkcja głosowa może wysłać tekst, strukturę i zrzuty ekranu tej karty do ${processor}. Tryb użycia umożliwia edycję pól. Wysłanie formularza wymaga Twojego potwierdzenia.`,
+            shareDetails: ({ processor }) => `Funkcja głosowa może wysłać tekst, strukturę i zrzuty ekranu tej karty do ${processor}. Wysłanie formularza wymaga Twojego potwierdzenia.`,
             selector: "Selektor CSS elementu", waitSeconds: "Czas oczekiwania w sekundach", watch: "Czekaj na element",
             stopWatch: "Zakończ obserwację", watchUnavailable: "Nie udało się obserwować tej karty.", matched: "Element się pojawił.",
         },
@@ -22003,6 +22004,7 @@ const voiceReadinessTranslations = { pl: defineVoiceReadinessTranslation({
       machineUnreachable: 'Maszyna nieosiągalna',
       sessionUnavailable: 'Sesja niedostępna',
       audioBlocked: 'Dźwięk zablokowany',
+      voiceInUse: 'Używany gdzie indziej',
     },
     actions: {
       select_provider: 'Wybierz dostawcę',

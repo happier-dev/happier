@@ -21703,6 +21703,7 @@ const voicePresenceTranslations = { 'zh-Hant': {
         holdToTalkDescription: "按住 Voice 標記說一句話，放開傳送。點按仍可開始和結束 Voice。",
         holdToTalkHint: "按住說一輪，放開傳送。拖曳可取消。",
         typeToVoice: "輸入給 Voice",
+        share: "與 Voice 分享", stopSharing: "停止與 Voice 分享",
         spokenReplies: { title: "語音回覆", description: "自動模式下，你說話時用語音回答，你打字時用文字回答。回答一律也會顯示為文字。", automatic: "自動", always: "一律", off: "關閉", alwaysSpeaks: ({ service }) => `${service} 一律朗讀回覆。` },
         holdToTalkUnavailable: ({ service }) => `${service} 不支援按住說話。請改用點按說話。`,
         talkWithVoice: '用語音交談',
@@ -21737,10 +21738,10 @@ const voicePresenceTranslations = { 'zh-Hant': {
         nativeGuidance: { point: "指示", viewerFallback: "螢幕引導無法使用。請使用共享檢視器。", localMacOnly: "螢幕引導需要在共享螢幕的 Mac 上執行 Happier。請使用共享檢視器。" },
         runWatch: { start: "用語音關注執行", stop: "停止關注執行", finished: "執行已結束。", failed: "執行失敗了。", cancelled: "執行已取消。", unavailable: "無法關注此執行。" },
         sessionWatch: { unnamed: "工作階段", finished: ({ name }) => `${name}已完成。`, failed: ({ name }) => `${name}失敗了。`, cancelled: ({ name }) => `${name}已停止。`, unavailable: ({ name }) => `無法關注${name}。` },
-        heldPicture: { marked: "帶有你的標記的圖片", modes: "指標", interact: "操作", point: "指向", draw: "繪製", watchRegion: "監看區域", watch: "監看", stopWatch: "停止監看區域", changed: "區域已變更。", unavailable: "無法監看此區域。" },
+        heldPicture: { marked: "帶有你的標記的圖片", modes: "指標", interact: "操作", point: "指向", draw: "繪製", watchRegion: "監看區域", watch: "監看", stopWatch: "停止監看區域", watching: "正在監看一個區域", changed: "區域已變更。", unavailable: "無法監看此區域。" },
         browser: {
             chooseTab: "分享瀏覽器分頁", noTabs: "先在工作階段或專案的瀏覽器中開啟分頁，它就會顯示在這裡。", shareUnavailable: "分頁已變更。請重新選取要分享的分頁。",
-            shareDetails: ({ processor }) => `語音功能可以將此分頁的頁面文字、結構和螢幕截圖傳給 ${processor}。允許操作後即可編輯欄位。提交表單前須經你確認。`,
+            shareDetails: ({ processor }) => `語音功能可以將此分頁的頁面文字、結構和螢幕截圖傳給 ${processor}。提交表單前須經你確認。`,
             selector: "要等待的元素的 CSS 選擇器", waitSeconds: "等待時間（秒）", watch: "等待元素",
             stopWatch: "停止監看", watchUnavailable: "無法監看此分頁。", matched: "元素已出現。",
         },
@@ -21871,6 +21872,7 @@ const voiceReadinessTranslations = { 'zh-Hant': defineVoiceReadinessTranslation(
       machineUnreachable: '無法連線機器',
       sessionUnavailable: '工作階段無法使用',
       audioBlocked: '音訊遭封鎖',
+      voiceInUse: '正在其他地方使用',
     },
     actions: {
       select_provider: '選擇提供者',

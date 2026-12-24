@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { t } from '@/text';
+import { buildVoiceTranscriptHistorySessionMetadata } from '@/voice/persistence/voiceTranscriptHistorySession';
 
 import { resolveSessionViewExternalControlFooter } from './resolveSessionViewExternalControlFooter';
 import { resolveSessionViewRuntimeDisplayState } from './resolveSessionViewRuntimeDisplayState';
@@ -63,6 +64,15 @@ describe('resolveSessionViewRuntimeDisplayState not-resumable notice', () => {
         expect(offline.bottomNotice).toMatchObject({ title: t('session.machineOfflineNoticeTitle') });
         expect(resolveRuntime({ session, isResumable: true }).inactiveUi.inactiveStatusTextKey)
             .toBe('session.inactiveResumable');
+    });
+
+    it('says that Voice ended under a kept Voice conversation, instead of asking an Agent to restore it', () => {
+        const kept = { id: 'voice-history-display', active: false };
+        const metadata = { path: '/repo', host: 'host' };
+        expect(resolveNotice({ session: createSessionFixture({ ...kept, metadata: { ...metadata, ...buildVoiceTranscriptHistorySessionMetadata() } }) }))
+            .toEqual({ title: t('voicePresence.ended'), body: '' });
+        expect(resolveNotice({ session: createSessionFixture({ ...kept, metadata }) }))
+            .toMatchObject({ title: t('session.inactiveNotResumableNoticeTitle') });
     });
 
     it('shows the shared access-withdrawal reason in the existing transcript notice', () => {

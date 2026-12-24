@@ -78,7 +78,7 @@ export function ApprovalDecisionBar({ approve, reject, dismiss, irreversible, de
       ? (destructive || irreversible ? QuietIrreversibleApprovalDecisionButton : QuietApprovalDecisionButton)
       : (destructive || irreversible ? IrreversibleApprovalDecisionButton : ApprovalDecisionButton)}
     approve={approve ? { ...approve, label: approve.label ?? t('approvals.approve') } : undefined}
-    reject={reject ? { ...reject, label: reject.label ?? t('approvals.reject') } : undefined}
+    reject={reject ? { ...reject, label: reject.label ?? t('common.decline') } : undefined}
     dismiss={dismiss ? { ...dismiss, label: dismiss.label ?? t('approvals.dismiss') } : undefined} />;
   const bar = hitReach === undefined ? decisionBar : <RoundButtonSizeScope size={props.size ?? 'normal'} hitReach={hitReach}>{decisionBar}</RoundButtonSizeScope>;
   const resolvedNote = note ?? (irreversible && approve && !hideIrreversibleNote ? t('approvals.irreversibleNote') : null);

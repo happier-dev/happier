@@ -141,9 +141,10 @@ export const VoiceGlance = React.memo(function VoiceGlance(
       // Alone on its own floating surface (popover, sheet) the surface is the boundary; the
       // "next item" hairline belongs only between Companion items.
       grouped={props.presentation !== 'companion'}
-      // The call's clock reads with its title ("Voice 2:14"), not across the header.
+      // The call's clock reads with its title ("Voice 2:14"), not across the header. The popover opens from
+      // the pill, which stays in view with the same clock.
       titleMeta={
-        startedAt !== null ? <VoiceElapsed startedAt={startedAt} /> : undefined
+        startedAt !== null && props.presentation !== 'popover' ? <VoiceElapsed startedAt={startedAt} /> : undefined
       }
       fresh={props.fresh}
       body={{

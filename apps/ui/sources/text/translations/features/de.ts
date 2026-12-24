@@ -21471,6 +21471,7 @@ const voicePresenceTranslations = { de: {
         holdToTalkDescription: "Halte das Voice-Zeichen für eine Äußerung; lass zum Senden los. Tippen startet und beendet Voice weiterhin.",
         holdToTalkHint: "Für einen Beitrag halten; zum Senden loslassen. Zum Abbrechen wegziehen.",
         typeToVoice: "An Voice schreiben",
+        share: "Mit Voice teilen", stopSharing: "Nicht mehr mit Voice teilen",
         spokenReplies: { title: "Gesprochene Antworten", description: "Automatisch spricht, wenn du sprichst, und antwortet als Text, wenn du schreibst. Die Antwort erscheint immer auch als Text.", automatic: "Automatisch", always: "Immer", off: "Aus", alwaysSpeaks: ({ service }) => `${service} spricht Antworten immer aus.` },
         holdToTalkUnavailable: ({ service }) => `${service} unterstützt Halten zum Sprechen nicht. Tippe stattdessen zum Sprechen.`,
         talkWithVoice: 'Mit Voice sprechen',
@@ -21505,10 +21506,10 @@ const voicePresenceTranslations = { de: {
         nativeGuidance: { point: "Zeigen", viewerFallback: "Die Bildschirmführung ist nicht verfügbar. Verwende die geteilte Ansicht.", localMacOnly: "Für die Bildschirmführung muss Happier auf dem geteilten Mac laufen. Verwende die geteilte Ansicht." },
         runWatch: { start: "Run mit Voice beobachten", stop: "Beobachtung beenden", finished: "Der Run ist beendet.", failed: "Der Run ist fehlgeschlagen.", cancelled: "Der Run wurde abgebrochen.", unavailable: "Dieser Run konnte nicht beobachtet werden." },
         sessionWatch: { unnamed: "Die Session", finished: ({ name }) => `${name} ist fertig.`, failed: ({ name }) => `${name} ist fehlgeschlagen.`, cancelled: ({ name }) => `${name} wurde gestoppt.`, unavailable: ({ name }) => `${name} konnte nicht beobachtet werden.` },
-        heldPicture: { marked: "Bild mit deinen Markierungen", modes: "Zeiger", interact: "Bedienen", point: "Zeigen", draw: "Zeichnen", watchRegion: "Bereich beobachten", watch: "Beobachten", stopWatch: "Bereich nicht mehr beobachten", changed: "Der Bereich hat sich geändert.", unavailable: "Der Bereich konnte nicht beobachtet werden." },
+        heldPicture: { marked: "Bild mit deinen Markierungen", modes: "Zeiger", interact: "Bedienen", point: "Zeigen", draw: "Zeichnen", watchRegion: "Bereich beobachten", watch: "Beobachten", stopWatch: "Bereich nicht mehr beobachten", watching: "Beobachtet einen Bereich", changed: "Der Bereich hat sich geändert.", unavailable: "Der Bereich konnte nicht beobachtet werden." },
         browser: {
             chooseTab: "Browser-Tab teilen", noTabs: "Öffne zuerst einen Tab im Browser einer Session oder eines Projekts. Danach erscheint er hier.", shareUnavailable: "Der Tab hat sich geändert. Wähle ihn zum Teilen erneut aus.",
-            shareDetails: ({ processor }) => `Voice kann Seitentext, Seitenstruktur und Screenshots dieses Tabs an ${processor} senden. Mit der Berechtigung „Nutzen“ kann Voice Felder bearbeiten. Das Absenden eines Formulars erfordert deine Bestätigung.`,
+            shareDetails: ({ processor }) => `Voice kann Seitentext, Seitenstruktur und Screenshots dieses Tabs an ${processor} senden. Das Absenden eines Formulars erfordert deine Bestätigung.`,
             selector: "CSS-Selektor des Elements", waitSeconds: "Wartezeit in Sekunden", watch: "Auf Element warten",
             stopWatch: "Beobachtung beenden", watchUnavailable: "Dieser Tab konnte nicht beobachtet werden.", matched: "Das Element ist erschienen.",
         },
@@ -21639,6 +21640,7 @@ const voiceReadinessTranslations = { de: defineVoiceReadinessTranslation({
       machineUnreachable: 'Rechner nicht erreichbar',
       sessionUnavailable: 'Session nicht verfügbar',
       audioBlocked: 'Audio blockiert',
+      voiceInUse: 'Anderswo in Verwendung',
     },
     actions: {
       select_provider: 'Einen Provider wählen',

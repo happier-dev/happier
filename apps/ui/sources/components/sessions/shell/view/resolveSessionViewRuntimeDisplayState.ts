@@ -3,6 +3,7 @@ import { deriveTranscriptInteractionFromSession } from '@/utils/sessions/deriveT
 import { getInactiveSessionUiState } from '@/components/sessions/model/inactiveSessionUi';
 import { getSessionLocalControlState } from '@/sync/domains/session/control/sessionLocalControl';
 import { getPreferredLanguage, t } from '@/text';
+import { isVoiceConversationHistorySessionMetadata } from '@/voice/persistence/voiceConversationSystemSessionLookup';
 import { LruMap } from '@/utils/cache/lruMap';
 import { readSessionListShellCacheMaxEntriesFromEnv } from '../sessionListShellCacheConfig';
 import type { SessionMachineReachability } from '@/sync/domains/machines/reachability/resolveSessionMachineReachability';
@@ -54,6 +55,7 @@ function buildCacheKey(input: Input): string {
         input.session.lifecycleStateReason ?? null,
         input.machineAccessRemoved,
         input.session.metadata?.lifecycleState ?? null,
+        isVoiceConversationHistorySessionMetadata(input.session.metadata),
         input.session.presence ?? '',
         input.session.agentState?.controlledByUser === true ? 1 : 0,
         input.session.agentState?.localControl ?? null,
@@ -100,6 +102,9 @@ export function resolveSessionViewRuntimeDisplayState(input: Input): SessionView
         ? { title: t('session.machineDeleted'), body: t('session.machineDeletedBody') }
         : inactiveUi.inactiveStatusTextKey === 'session.accessWithdrawn'
         ? { title: t('session.accessWithdrawn'), body: t('session.accessWithdrawnBody', { machine: input.machineName }) }
+        : inactiveUi.noticeKind === 'not-resumable' && isVoiceConversationHistorySessionMetadata(input.session.metadata)
+        // A kept call has no Agent whose context could be restored; it ended, as the Voice card says.
+        ? { title: t('voicePresence.ended'), body: '' }
         : inactiveUi.noticeKind === 'not-resumable'
         ? {
             title: t('session.inactiveNotResumableNoticeTitle'),

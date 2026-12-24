@@ -7,6 +7,7 @@ import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation/pageMe
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { t } from '@/text';
 import { Text } from '@/components/ui/text/Text';
+import { FactRows } from '@/components/ui/text/FactRows';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { SelectionCheckGlyph } from '@/components/ui/selection/SelectionCheckGlyph';
 import { ModalCardFrame } from './card/ModalCardFrame';
@@ -81,21 +82,6 @@ const stylesheet = StyleSheet.create((theme) => ({
     },
     facts: {
         marginTop: theme.space.s12,
-        gap: theme.space.s4,
-    },
-    fact: {
-        flexDirection: 'row',
-        justifyContent: 'space-between',
-        gap: theme.space.s12,
-    },
-    factLabel: {
-        color: theme.colors.text.secondary,
-        flexShrink: 1,
-    },
-    factValue: {
-        color: theme.colors.text.primary,
-        fontVariant: ['tabular-nums'],
-        textAlign: 'right',
     },
 }));
 
@@ -224,16 +210,8 @@ export function WebAlertModal({ config, onClose, onConfirm, showBackdrop = true,
                             <RowStatusLine tone="bad" text={failure} numberOfLines={3} testID="web-modal-failure" />
                         </View>
                     ) : null}
-                    {/* What the choice changes, one fact per line: the label at the start, the value at the end in figures. */}
                     {isConfirm && config.facts && config.facts.length > 0 ? (
-                        <View style={styles.facts}>
-                            {config.facts.map((fact) => (
-                                <View key={fact.label} style={styles.fact}>
-                                    <Text variant="body" style={styles.factLabel}>{fact.label}</Text>
-                                    <Text variant="body" emphasis="semiBold" style={styles.factValue}>{fact.value}</Text>
-                                </View>
-                            ))}
-                        </View>
+                        <FactRows facts={config.facts} style={styles.facts} />
                     ) : null}
                 </View>
 

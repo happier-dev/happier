@@ -55,6 +55,33 @@ describe('annotator committed document owner', () => {
     annotator.redo();
     expect(annotator.store.getState().document.marks.map(mark => mark.id)).toEqual(['agent-blur', 'person-arrow']);
   });
+  it('takes back what Voice drew one mark at a time, in turn with the person\'s own marks', () => {
+    const step = (id: string) => ({ id, kind: 'step' as const, at: { x: 10, y: 20 }, color: 'red' as const, size: 'm' as const });
+    const picture = { v: 1 as const, image: { width: 80, height: 60, scale: 1 } };
+    const shown: string[][] = [];
+    const annotator = createImageAnnotator({ source: { uri: 'blob:picture', width: 80, height: 60, scale: 1 },
+      guidance: { ...picture, marks: [step('voice-1'), step('voice-2')] },
+      onGuidanceChange: next => { shown.push(next.marks.map(mark => mark.id)); annotator.receiveGuidance(next); } });
+    annotator.apply([{ kind: 'mark.add', mark: step('mine') }]);
+    annotator.receiveGuidance({ ...picture, marks: [step('voice-1'), step('voice-2'), step('voice-3')] });
+    annotator.undo();
+    expect(shown.at(-1)).toEqual(['voice-1', 'voice-2']);
+    annotator.undo();
+    expect(annotator.store.getState().document.marks).toEqual([]);
+    expect(shown).toHaveLength(1);
+    annotator.undo();
+    expect(shown.at(-1)).toEqual(['voice-1']);
+    annotator.redo();
+    expect(shown.at(-1)).toEqual(['voice-1', 'voice-2']);
+    // What Voice clears itself is gone: undo doesn't bring it back, and the person's own marks stay undoable.
+    annotator.redo();
+    annotator.receiveGuidance({ ...picture, marks: [] });
+    expect(annotator.store.getState().history.undo).toHaveLength(1);
+    expect(annotator.store.getState().history.redo).toEqual([]);
+    annotator.undo();
+    expect(annotator.store.getState().document.marks).toEqual([]);
+    expect(shown.at(-1)).toEqual(['voice-1', 'voice-2']);
+  });
   it('cycles marks with announcement data, duplicates and nudges in logical points, and renumbers steps after deletion', () => {
     const annotator = createImageAnnotator({ source: { uri: 'blob:picture', width: 100, height: 100, scale: 2 }, initial: {
       v: 1, image: { width: 100, height: 100, scale: 2 }, marks: [

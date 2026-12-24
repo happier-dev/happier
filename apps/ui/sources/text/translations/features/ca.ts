@@ -21820,6 +21820,7 @@ const voicePresenceTranslations = { ca: {
         holdToTalkDescription: "Mantén premuda la marca de Voice per dir una cosa; deixa-la anar per enviar. Tocar continua iniciant i acabant Voice.",
         holdToTalkHint: "Mantén premut per a un torn; deixa anar per enviar. Arrossega per cancel·lar.",
         typeToVoice: "Escriu a Voice",
+        share: "Comparteix amb Voice", stopSharing: "Deixa de compartir amb Voice",
         spokenReplies: { title: "Respostes parlades", description: "En automàtic, parla quan parles i respon amb text quan escrius. La resposta sempre es mostra també com a text.", automatic: "Automàtic", always: "Sempre", off: "Desactivat", alwaysSpeaks: ({ service }) => `${service} sempre diu les respostes en veu alta.` },
         holdToTalkUnavailable: ({ service }) => `${service} no permet mantenir premut per parlar. Toca per parlar.`,
         talkWithVoice: 'Parla amb la Veu',
@@ -21854,10 +21855,10 @@ const voicePresenceTranslations = { ca: {
         nativeGuidance: { point: "Assenyala", viewerFallback: "La guia en pantalla no està disponible. Fes servir el visor compartit.", localMacOnly: "La guia en pantalla necessita Happier al Mac compartit. Fes servir el visor compartit." },
         runWatch: { start: "Segueix l’execució amb Voice", stop: "Deixa de seguir l’execució", finished: "L’execució ha acabat.", failed: "L’execució ha fallat.", cancelled: "L’execució s’ha cancel·lat.", unavailable: "No s’ha pogut seguir l’execució." },
         sessionWatch: { unnamed: "La sessió", finished: ({ name }) => `${name} ha acabat.`, failed: ({ name }) => `${name} no ha pogut acabar.`, cancelled: ({ name }) => `${name} s’ha aturat.`, unavailable: ({ name }) => `No s’ha pogut seguir ${name}.` },
-        heldPicture: { marked: "Imatge amb les teves marques", modes: "Punter", interact: "Interactua", point: "Assenyala", draw: "Dibuixa", watchRegion: "Vigila la zona", watch: "Vigila", stopWatch: "Deixa de vigilar la zona", changed: "La zona ha canviat.", unavailable: "No s’ha pogut vigilar la zona." },
+        heldPicture: { marked: "Imatge amb les teves marques", modes: "Punter", interact: "Interactua", point: "Assenyala", draw: "Dibuixa", watchRegion: "Vigila la zona", watch: "Vigila", stopWatch: "Deixa de vigilar la zona", watching: "Es vigila una zona", changed: "La zona ha canviat.", unavailable: "No s’ha pogut vigilar la zona." },
         browser: {
             chooseTab: "Comparteix una pestanya", noTabs: "Obre primer una pestanya al navegador d’una sessió o d’un projecte. Després apareixerà aquí.", shareUnavailable: "La pestanya ha canviat. Torna-la a triar per compartir-la.",
-            shareDetails: ({ processor }) => `Veu pot enviar el text, l’estructura i captures de pantalla d’aquesta pestanya a ${processor}. Amb l’accés d’ús pot editar camps. Enviar un formulari requereix la teva confirmació.`,
+            shareDetails: ({ processor }) => `Veu pot enviar el text, l’estructura i captures de pantalla d’aquesta pestanya a ${processor}. Enviar un formulari requereix la teva confirmació.`,
             selector: "Selector CSS de l’element", waitSeconds: "Temps d’espera en segons", watch: "Espera l’element",
             stopWatch: "Deixa de vigilar", watchUnavailable: "No s’ha pogut vigilar la pestanya.", matched: "L’element ha aparegut.",
         },
@@ -21988,6 +21989,7 @@ const voiceReadinessTranslations = { ca: defineVoiceReadinessTranslation({
       machineUnreachable: 'Màquina inaccessible',
       sessionUnavailable: 'Sessió no disponible',
       audioBlocked: 'Àudio bloquejat',
+      voiceInUse: 'En ús en un altre lloc',
     },
     actions: {
       select_provider: 'Triar un proveïdor',

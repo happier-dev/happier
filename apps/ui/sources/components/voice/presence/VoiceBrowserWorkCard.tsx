@@ -1,16 +1,14 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { HappierMetadata } from '@happier-dev/plugin-ui/presentation';
 
 import { ApprovalDecisionBar } from '@/components/approvals/ApprovalDecisionBar';
 import { presentActionApproval } from '@/components/approvals/actionApprovalPresentation';
-import { CorePluginUiPresentationScope } from '@/components/plugins/surfaces/CorePluginUiPresentationScope';
-import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { describeBrowserAction } from '@/components/sessions/transcript/references/browserActionPhrase';
 import { resolveTranscriptBrowserActionReference } from '@/components/sessions/transcript/references/transcriptBrowserActionReference';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Icon, ICON_SIZE, type IconName } from '@/components/ui/icons/Icon';
+import { FactRows } from '@/components/ui/text/FactRows';
 import { Text } from '@/components/ui/text/Text';
 import { useStorage } from '@/sync/domains/state/storage';
 import { useSettingsSelector } from '@/sync/store/settingsReadHooks';
@@ -94,7 +92,6 @@ export function VoiceBrowserWorkView({ work, state, canApproveBySpeech, onStop }
     onStop(): void;
 }>) {
     const { theme } = useUnistyles();
-    const pluginTheme = usePluginUiTheme(theme);
     const run = (operation: Promise<unknown>) => fireAndForget(operation, { tag: 'VoiceBrowserWork.press' });
     const takeOver = () => run(work.takeOver());
     const { review, phase, hold } = state;
@@ -107,10 +104,11 @@ export function VoiceBrowserWorkView({ work, state, canApproveBySpeech, onStop }
         ...(phase === 'unconfirmed' ? [t('voicePresence.browserWork.checkPage')] : []),
     ];
     return <View testID={TESTID} style={styles.card}>
-        <View style={styles.head}>
+        {/* The call's own status word above says that Voice needs the person; saying it here again adds nothing. */}
+        {asked && hold !== 'taken' ? null : <View style={styles.head} testID={`${TESTID}-title`}>
             <Icon name={resolveMark(state)} size={ICON_SIZE.sm} color={theme.colors.text.secondary} />
             <Text variant="label" style={styles.title}>{resolveVoiceBrowserWorkTitle(state)}</Text>
-        </View>
+        </View>}
         {lines.map((line, index) => <Text key={index} variant="meta" style={styles.quiet} selectable>{line}</Text>)}
         {steps.length > 0 ? <View style={styles.steps}>
             {steps.map(step => <React.Fragment key={step.id}>
@@ -126,9 +124,7 @@ export function VoiceBrowserWorkView({ work, state, canApproveBySpeech, onStop }
                 <Text variant="meta" style={styles.next}>{t('voicePresence.browserWork.next')}</Text>
             </View> : null}
         </View> : null}
-        {review ? <CorePluginUiPresentationScope inherit>
-            <HappierMetadata entries={describeReviewedForm(review.form)} theme={pluginTheme} testID={`${TESTID}-facts`} />
-        </CorePluginUiPresentationScope> : null}
+        {review ? <FactRows facts={describeReviewedForm(review.form)} testID={`${TESTID}-facts`} /> : null}
         {phase === 'review' && review ? <ApprovalDecisionBar
             testID={`${TESTID}-review`}
             size="small"

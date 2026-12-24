@@ -21742,6 +21742,7 @@ const voicePresenceTranslations = { es: {
         holdToTalkDescription: "Mantén pulsada la marca de Voice para decir algo; suelta para enviar. Tocar sigue iniciando y terminando Voice.",
         holdToTalkHint: "Mantén para un turno; suelta para enviar. Arrastra para cancelar.",
         typeToVoice: "Escribe a Voice",
+        share: "Compartir con Voice", stopSharing: "Dejar de compartir con Voice",
         spokenReplies: { title: "Respuestas habladas", description: "En automático, habla cuando hablas y responde con texto cuando escribes. La respuesta siempre se muestra también como texto.", automatic: "Automático", always: "Siempre", off: "Desactivado", alwaysSpeaks: ({ service }) => `${service} siempre dice sus respuestas en voz alta.` },
         holdToTalkUnavailable: ({ service }) => `${service} no permite mantener pulsado para hablar. Toca para hablar.`,
         talkWithVoice: 'Hablar con Voz',
@@ -21776,10 +21777,10 @@ const voicePresenceTranslations = { es: {
         nativeGuidance: { point: "Señalar", viewerFallback: "La guía en pantalla no está disponible. Usa el visor compartido.", localMacOnly: "La guía en pantalla requiere Happier en el Mac compartido. Usa el visor compartido." },
         runWatch: { start: "Seguir la ejecución con Voice", stop: "Dejar de seguir la ejecución", finished: "La ejecución ha terminado.", failed: "La ejecución falló.", cancelled: "La ejecución se canceló.", unavailable: "No se pudo seguir esta ejecución." },
         sessionWatch: { unnamed: "La sesión", finished: ({ name }) => `${name} ha terminado.`, failed: ({ name }) => `${name} ha fallado.`, cancelled: ({ name }) => `${name} se ha detenido.`, unavailable: ({ name }) => `No se pudo seguir: ${name}.` },
-        heldPicture: { marked: "Imagen con tus marcas", modes: "Puntero", interact: "Interactuar", point: "Señalar", draw: "Dibujar", watchRegion: "Vigilar zona", watch: "Vigilar", stopWatch: "Dejar de vigilar zona", changed: "La zona ha cambiado.", unavailable: "No se pudo vigilar la zona." },
+        heldPicture: { marked: "Imagen con tus marcas", modes: "Puntero", interact: "Interactuar", point: "Señalar", draw: "Dibujar", watchRegion: "Vigilar zona", watch: "Vigilar", stopWatch: "Dejar de vigilar zona", watching: "Vigilando una zona", changed: "La zona ha cambiado.", unavailable: "No se pudo vigilar la zona." },
         browser: {
             chooseTab: "Compartir pestaña del navegador", noTabs: "Abre primero una pestaña en el navegador de una sesión o de un proyecto. Después aparecerá aquí.", shareUnavailable: "La pestaña ha cambiado. Vuelve a seleccionarla para compartirla.",
-            shareDetails: ({ processor }) => `Voz puede enviar el texto, la estructura y capturas de pantalla de esta pestaña a ${processor}. El acceso de uso permite editar campos. Enviar un formulario requiere tu confirmación.`,
+            shareDetails: ({ processor }) => `Voz puede enviar el texto, la estructura y capturas de pantalla de esta pestaña a ${processor}. Enviar un formulario requiere tu confirmación.`,
             selector: "Selector CSS del elemento", waitSeconds: "Tiempo de espera en segundos", watch: "Esperar al elemento",
             stopWatch: "Dejar de vigilar", watchUnavailable: "No se pudo vigilar esta pestaña.", matched: "El elemento ha aparecido.",
         },
@@ -21910,6 +21911,7 @@ const voiceReadinessTranslations = { es: defineVoiceReadinessTranslation({
       machineUnreachable: 'Máquina inaccesible',
       sessionUnavailable: 'Sesión no disponible',
       audioBlocked: 'Audio bloqueado',
+      voiceInUse: 'En uso en otro lugar',
     },
     actions: {
       select_provider: 'Elegir un proveedor',

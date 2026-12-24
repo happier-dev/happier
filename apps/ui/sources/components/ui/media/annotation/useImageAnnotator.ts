@@ -9,7 +9,10 @@ import { createAnnotationKeyboardHandlers } from './annotationKeyboard';
 export function useImageAnnotator(options: ImageAnnotatorOptions): ImageAnnotator {
   const change = React.useRef(options.onDocumentChange);
   change.current = options.onDocumentChange;
-  const [annotator] = React.useState(() => createImageAnnotator({ ...options, onDocumentChange: (document, cause) => change.current?.(document, cause) }));
+  const guidanceChange = React.useRef(options.onGuidanceChange);
+  guidanceChange.current = options.onGuidanceChange;
+  const [annotator] = React.useState(() => createImageAnnotator({ ...options, onDocumentChange: (document, cause) => change.current?.(document, cause),
+    onGuidanceChange: guidance => guidanceChange.current?.(guidance) }));
   useKeyboardShortcutHandlers(createAnnotationKeyboardHandlers(annotator));
   return annotator;
 }

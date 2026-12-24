@@ -75,7 +75,8 @@ export function createVoiceWaitingRequests(host: Readonly<{
         withdraw(): Promise<ActionExecuteResult>; decided(answer: Promise<ActionExecuteResult>): void;
     }>>();
     let stops = 0;
-    let cards: readonly (VoiceWaitingRequest & Readonly<{ key: string }>)[] = [];
+    // Not `key`: the card draws an entry by spreading it, and React keeps that name for itself.
+    let cards: readonly (VoiceWaitingRequest & Readonly<{ cardKey: string }>)[] = [];
     const draw = (next: typeof cards) => {
         cards = next;
         for (const listener of [...listeners]) listener();
@@ -131,7 +132,7 @@ export function createVoiceWaitingRequests(host: Readonly<{
                     // Nobody waits for it any more: this tool call still hears how it ends.
                     if (isGone()) return endWith();
                     signal?.removeEventListener('abort', endCall);
-                    if (cardKey !== undefined) for (const card of cards) if (card.key === cardKey) void waiting.get(card.artifactId)?.withdraw();
+                    if (cardKey !== undefined) for (const card of cards) if (card.cardKey === cardKey) void waiting.get(card.artifactId)?.withdraw();
                     const guidance = spokenQuestion === undefined ? 'tap_required' : 'spoken_decision';
                     const answer = { ok: true, result: { kind: 'approval_request_created', artifactId, actionId }, voiceApprovalGuidance: guidance,
                         ...(spokenQuestion ? { voiceApprovalQuestion: spokenQuestion } : {}) } as const;
@@ -150,7 +151,7 @@ export function createVoiceWaitingRequests(host: Readonly<{
                     answered = true;
                     resolve(answer);
                     if (cardKey !== undefined) {
-                        draw([...cards, { artifactId, actionId, scope, guidance, key: cardKey }]);
+                        draw([...cards, { artifactId, actionId, scope, guidance, cardKey }]);
                         host.present();
                     }
                 };
@@ -161,7 +162,7 @@ export function createVoiceWaitingRequests(host: Readonly<{
                     host.tell({ actionId, input, result, continues: () => result.ok && !withdrawn && stops === stopsBefore });
                 };
                 run({ signal: call.signal, ask, isWanted: () => !withdrawn && !call.signal.aborted,
-                    onSending: () => { draw(cards.map(card => card.key === cardKey ? { ...card, sending: true } : card)); } }).finally(() => {
+                    onSending: () => { draw(cards.map(card => card.cardKey === cardKey ? { ...card, sending: true } : card)); } }).finally(() => {
                     signal?.removeEventListener('abort', endCall);
                     stopRetrying();
                     forget();

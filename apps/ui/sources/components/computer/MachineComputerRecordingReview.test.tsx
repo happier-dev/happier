@@ -31,8 +31,8 @@ it('keeps a finished recording private until Play and reaches its Machine after 
             v: 1, recordingId: 'clip', machineId: 'machine', sourceId: 'source',
             sourceIdentity: { kind: 'machine-person', personId: 'requester' },
             destination: { kind: 'capture' }, target: { kind: 'display', displayId: ':0' },
-            captureKind: 'streamFrameCapture', startedAtMs: 1, stoppedAtMs: 2, status: 'finalized',
-            outcomeReason: 'user_stopped', durationMs: 1, byteSize: 64, frameCount: 1, fps: 1,
+            captureKind: 'streamFrameCapture', startedAtMs: 1, stoppedAtMs: 7_001, status: 'finalized',
+            outcomeReason: 'user_stopped', durationMs: 7_000, byteSize: 64, frameCount: 1, fps: 1,
             mimeType: 'video/mp4', retentionClass: 'preSend', redactionLevel: 'metadataOnly', policyState: 'allowed',
         });
         const execute = vi.fn<ComputerActionExecute>(async () => ({ ok: false, errorCode: 'action_forbidden', error: 'action_forbidden' }));
@@ -41,6 +41,8 @@ it('keeps a finished recording private until Play and reaches its Machine after 
                 accountLifetime={{ scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) }} onDiscard={() => {}} />
         </InjectedAuthProvider>);
         expect(execute).not.toHaveBeenCalled();
+        // The clip says how long it is before anyone plays or discards it.
+        expect(screen.getTextContent()).toContain('0:07');
         setVoiceSessionSnapshot({ ...snapshot, status: 'disconnected', canStop: false });
         expect(getGlobalVoiceVisualAttemptId(scope)).toBeNull();
         await screen.pressByTestIdAsync('machine-computer-recording-play');

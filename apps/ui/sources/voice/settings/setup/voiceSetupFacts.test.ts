@@ -60,6 +60,11 @@ describe('Voice setup facts', () => {
         expect(deriveVoiceSetupFacts({ providerId: 'service', readiness: ready, microphonePermission: 'granted', messages: [input, greeting] }).firstTurnComplete).toBe(false);
         expect(deriveVoiceSetupFacts({ providerId: 'service', readiness: ready, microphonePermission: 'granted', messages: [input, { ...greeting, localId: 'voice-realtime:old:assistant:reply' }] }).firstTurnComplete).toBe(true);
     });
+    it('counts a finished call as tried, although its words are not loaded here', () => {
+        const input = { providerId: 'test.service', readiness: ready, microphonePermission: 'granted' as const, messages: [] };
+        expect(deriveVoiceSetupFacts(input).complete).toBe(false);
+        expect(deriveVoiceSetupFacts({ ...input, finishedCall: true })).toMatchObject({ doneCount: 4, complete: true });
+    });
     it('keeps unknown or missing infrastructure incomplete and never permits Try from unknown readiness', () => {
         expect(deriveVoiceSetupFacts({ providerId: 'test.service', readiness: null, microphonePermission: 'unknown', messages: [] }))
             .toMatchObject({ canTry: false, complete: false, steps: [

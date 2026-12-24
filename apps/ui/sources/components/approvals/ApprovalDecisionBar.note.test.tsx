@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { renderScreen } from '@/dev/testkit';
+import { t } from '@/text';
 import { ApprovalDecisionBar } from './ApprovalDecisionBar';
 
 describe('ApprovalDecisionBar footer note slot', () => {
@@ -28,6 +29,12 @@ describe('ApprovalDecisionBar footer note slot', () => {
     const noteNode = screen.findByTestId('approvals.approve-disabled-note');
     expect(noteNode).not.toBeNull();
     expect(screen.getTextContent()).toContain('Check the items above before approving.');
+  });
+
+  it('says no with the word the Inbox uses, wherever the request is shown', async () => {
+    const screen = await renderScreen(<ApprovalDecisionBar testID="approvals.actions"
+      approve={{ testID: 'approvals.approve', onPress: vi.fn() }} reject={{ testID: 'approvals.reject', onPress: vi.fn() }} />);
+    expect(screen.getTextContent()).toContain(t('common.decline'));
   });
 
   it('retains the irreversible note when irreversible is true and no override note is provided', async () => {

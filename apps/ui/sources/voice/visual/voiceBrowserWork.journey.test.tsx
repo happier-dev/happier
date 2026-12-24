@@ -581,8 +581,7 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
             browser = await renderScreen(<BrowserSurfaceHost browserSessionId={view.browserSessionId} platform="web" initialBrowserState={shown}
                 pluginBrowserActionContext={{ machineId: draft.machineId, serverId: draft.serverId, sessionId }}
                 policy={{ browserEnabled: true, viewTargetsEnabled: true, diagnosticsEnabled: false, contextEnabled: false, automationEnabled: true, recordingEnabled: false }} />);
-            await vi.waitFor(() => expect(list()!.items).toEqual(['computerUse.picker.accessSee', 'computerUse.picker.accessValue'].map(() =>
-                expect.objectContaining({ title: 'https://visits.example.test/' }))));
+            await vi.waitFor(() => expect(list()!.items).toEqual([expect.objectContaining({ title: 'visits.example.test' })]));
             expect(list()!.open).toBe(true);
             // Asleep all the while: looking at the list or sharing doesn't start the Session.
             expect(storage.getState().sessions[sessionId]?.active).toBe(false);
@@ -711,6 +710,8 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
                 expect(work.read()?.steps.at(-1)).toMatchObject({ status: 'asked' });
                 expect(value('#to')).toBe('');
                 await vi.waitFor(() => expect(card.findByTestId(`voice-browser-work-approval-${decision}`)).not.toBeNull());
+                // The call's status word above already says that Voice needs the person.
+                expect(card.getTextContent()).not.toContain(t('voicePresence.captions.needsYou'));
                 await card.pressByTestIdAsync(`voice-browser-work-approval-${decision}`);
                 await vi.waitFor(() => expect(heard).toHaveLength(count));
                 expect(value('#to')).toBe(shown);

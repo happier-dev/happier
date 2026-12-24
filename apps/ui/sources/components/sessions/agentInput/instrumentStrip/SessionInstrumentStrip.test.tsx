@@ -165,6 +165,12 @@ describe('SessionInstrumentStrip', () => {
         act(() => { tree!.update(<SessionInstrumentStrip collapseWhenEmpty />); });
         expect(emptyHostHeight()).toBe(0);
 
+        // A host action that draws nothing now (the closed keyboard's accessory) takes no row either; it brings its own height.
+        act(() => { tree!.update(<SessionInstrumentStrip collapseWhenEmpty statusTrailingActions={<></>} />); });
+        expect(emptyHostHeight()).toBe(0);
+        act(() => { tree!.update(<SessionInstrumentStrip statusTrailingActions={<></>} />); });
+        expect(emptyHostHeight()).toBeGreaterThan(0);
+
         const offline = { text: 'Offline', color: '#f00', dotColor: '#f00' };
         act(() => { tree!.update(<SessionInstrumentStrip collapseWhenEmpty connectionStatus={offline} />); });
         expect(tree!.root.findAll((n) => typeof n.type === 'string' && n.props?.testID === 'agent-input-connection-status-text')).toHaveLength(1);

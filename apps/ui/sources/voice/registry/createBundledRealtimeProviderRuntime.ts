@@ -318,6 +318,8 @@ export function createBundledRealtimeProviderRuntime(
           ...(typeof metadata.reservedSeconds === 'number' ? { reservedSeconds: metadata.reservedSeconds } : {}) }
       : null;
   };
+  /** The call whose limit was said: connecting again after a lost connection does not say it twice. */
+  let limitSaidForAttempt: number | null = null;
   let hostedLeaseWarningTimer: ReturnType<typeof setTimeout> | null = null;
   let hostedLeaseExpiryTimer: ReturnType<typeof setTimeout> | null = null;
   const clearHostedLeaseNotices = (): void => {
@@ -334,11 +336,14 @@ export function createBundledRealtimeProviderRuntime(
     if (!Number.isFinite(remainingMs) || remainingMs <= 0) return;
     const admission = { controlSessionId, attemptId, providerId,
       ...(lease.reservedSeconds === undefined ? {} : { reservedSeconds: lease.reservedSeconds }) };
-    host.presentHostedLeaseNotice({
-      ...admission,
-      phase: 'started',
-      remainingMs,
-    });
+    if (limitSaidForAttempt !== attemptId) {
+      limitSaidForAttempt = attemptId;
+      host.presentHostedLeaseNotice({
+        ...admission,
+        phase: 'started',
+        remainingMs,
+      });
+    }
     const warningDelayMs = remainingMs - 60_000;
     if (warningDelayMs <= 0) {
       host.presentHostedLeaseNotice({

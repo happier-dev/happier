@@ -11,6 +11,8 @@ export type VoiceSetupInput = Readonly<{
     readiness: VoiceRoleReadiness | null;
     microphonePermission: MicrophonePermissionState;
     messages: readonly Message[];
+    /** An earlier call that ended counts as the try, whether or not its words are loaded here. */
+    finishedCall?: boolean;
 }>;
 export type VoiceSetupStepState = 'done' | 'current' | 'upcoming' | 'blocked' | 'working';
 
@@ -20,7 +22,7 @@ export function deriveVoiceSetupFacts(input: VoiceSetupInput) {
     const infrastructureReady = serviceSelected && input.readiness?.status === 'ready'
         && input.readiness.providerId === input.providerId;
     const microphoneGranted = input.microphonePermission === 'granted';
-    const firstTurnComplete = hasRetainedVoiceInputAndReply(input.messages);
+    const firstTurnComplete = input.finishedCall === true || hasRetainedVoiceInputAndReply(input.messages);
     const observedSteps = [
         { id: 'service', done: serviceSelected },
         { id: 'readiness', done: infrastructureReady },

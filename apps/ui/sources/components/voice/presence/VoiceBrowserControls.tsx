@@ -98,7 +98,8 @@ function AttemptVisualControls({ attemptId, scope, canUseBrowserTools, processor
                 : controlResult.value.status === 'failed'
                     ? resolveActionExecutionFailureMessage({ ok: false, errorCode: controlResult.value.code }, t('common.requestFailed'))
                     : controlResult.value.status === 'target_selection_required' ? t('computerUse.request.choose') : null;
-        const watchStatus = resolveComputerRegionWatchMessage(region);
+        const watchStatus = resolveComputerRegionWatchMessage(region)
+            || (region?.status === 'watching' ? t('voicePresence.heldPicture.watching') : '');
         return <View style={styles.column}>
             <View style={styles.shared}>
                 <SharedName name={name} access={computerShare.access} testID="voice-glance-computer-shared" />
@@ -179,7 +180,6 @@ function BrowserSharing({ feature, signal, attemptId, processor }: Readonly<{
             return;
         }
         const preferred = readVoiceVisualPreferences(accountLifetime.scope).defaultAccess;
-        const accessChoices = [preferred, preferred === 'see' ? 'use' : 'see'] as const;
         const nextChoices = new Map<string, Choice>();
         for (const { row, read, machineId } of listRegisteredManagedBrowserViews(accountLifetime.scope)) {
             const picker = feature.mountVoiceBrowserPicker({
@@ -187,33 +187,35 @@ function BrowserSharing({ feature, signal, attemptId, processor }: Readonly<{
                 listViews: () => [row], readView: read,
             }, signal);
             if (!picker) continue;
-            const title = row.title || row.url || t('computerUse.presentation.sourceBrowser');
-            for (const access of accessChoices) {
-                const id = JSON.stringify([row.key, access]);
-                const accessLabel = sharedAccessLabel(access);
-                nextChoices.set(id, {
-                    item: { id, title, subtitle: [accessLabel, row.url].filter(Boolean).join(' · ') },
-                    async share() {
-                        const review = picker.disclose({ key: row.key, access });
-                        if (!review) {
-                            setShareUnavailable(true);
-                            return;
-                        }
-                        setSharing(true);
-                        try {
-                            const confirmed = await Modal.confirm(title, t('voicePresence.browser.shareDetails', {
-                                processor: review.disclosure.processingDestination,
-                            }), { signal, confirmText: accessLabel });
-                            if (signal.aborted) return;
-                            if (confirmed && review.share()) setSelection(feature.readVoiceVisualSelection(attemptId));
-                            else if (confirmed) setShareUnavailable(true);
-                        } finally {
-                            picker.cancelDisclosure();
-                            if (!signal.aborted) setSharing(false);
-                        }
-                    },
-                });
-            }
+            const address = row.url ? formatBrowserDisplayUrl(row.url) : '';
+            const title = row.title || address || t('computerUse.presentation.sourceBrowser');
+            nextChoices.set(row.key, {
+                item: { id: row.key, title, ...(row.title && address ? { subtitle: address } : {}) },
+                async share() {
+                    const review = picker.disclose({ key: row.key, access: preferred });
+                    if (!review) {
+                        setShareUnavailable(true);
+                        return;
+                    }
+                    setSharing(true);
+                    try {
+                        // The same question as sharing a window: it starts with looking, and the person can also let Voice use the tab.
+                        const question = t('computerUse.picker.voiceShareTitle', { source: title });
+                        const details = t('voicePresence.browser.shareDetails', { processor: review.disclosure.processingDestination });
+                        const use = t('computerUse.picker.voiceShareUse');
+                        const dialog = { signal, confirmText: t('computerUse.picker.share') };
+                        const { confirmed, checked } = preferred === 'see'
+                            ? await Modal.confirm(question, details, { ...dialog, toggle: { label: sharedAccessLabel('use'), description: use } })
+                            : { confirmed: await Modal.confirm(question, `${details}\n\n${use}`, dialog), checked: false };
+                        if (signal.aborted || !confirmed) return;
+                        if ((checked ? picker.disclose({ key: row.key, access: 'use' }) : review)?.share()) setSelection(feature.readVoiceVisualSelection(attemptId));
+                        else setShareUnavailable(true);
+                    } finally {
+                        picker.cancelDisclosure();
+                        if (!signal.aborted) setSharing(false);
+                    }
+                },
+            });
         }
         setChoices(nextChoices);
     }, [attemptId, feature, processor, signal]);

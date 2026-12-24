@@ -269,7 +269,7 @@ describe('BundledConversationSettingsSection', () => {
     }));
     await screen.unmount();
   });
-  it('stages the Browser share at summon with the preferred access first and waits for consent', async ({ skip }) => {
+  it('stages the Browser share at summon with one row per tab and asks how Voice may use it before sharing', async ({ skip }) => {
     const { VoiceVisualControls } = await import('@/components/voice/presence/VoiceBrowserControls');
     const { registerBrowserRuntimeControlAdapter } = await import('@/sync/domains/browser/actions/runtimeControlRegistry');
     const { applyBrowserControlEvent, createBrowserControlState } = await import('@/sync/domains/browser/control/reducer');
@@ -279,7 +279,7 @@ describe('BundledConversationSettingsSection', () => {
     const lifetime = captureActiveServerAccountScopeLifetime();
     if (!lifetime) throw new Error('Expected the mounted Home');
     account.replaceVoice(voiceSettingsParse({
-      ...account.settings.voice, visual: { summonShare: 'active_browser_tab', defaultAccess: 'use' },
+      ...account.settings.voice, visual: { summonShare: 'active_browser_tab', defaultAccess: 'see' },
     }));
     const browserSessionId = 'browser-summon';
     const created = applyBrowserControlEvent(createBrowserControlState(), {
@@ -304,8 +304,6 @@ describe('BundledConversationSettingsSection', () => {
     const feature = await getRegisteredVoiceVisualFeature();
     if (!feature?.available) return skip();
     const screen = await render(account.settings.voice, <VoiceVisualControls processor="Voice" canUseBrowserTools onStop={() => {}} />);
-    const useLabel = t('computerUse.picker.accessValue');
-    const seeLabel = t('computerUse.picker.accessSee');
     await flushHookEffects();
     const chooser = screen.findAllByType(DropdownMenu).find(node => node.props.testID === 'voice-browser-picker');
     // React Test Renderer has no native popover measurement. Read the mounted
@@ -313,14 +311,22 @@ describe('BundledConversationSettingsSection', () => {
     expect(chooser?.props).toMatchObject({
       open: true,
       matchTriggerWidth: false,
-      items: [
-        { subtitle: `${useLabel} · https://example.test/voice` },
-        { subtitle: `${seeLabel} · https://example.test/voice` },
-      ],
+      items: [{ title: 'example.test/voice' }],
     });
     const attemptId = getVoiceSessionAttemptId();
     if (!attemptId) throw new Error('Expected the mounted Voice attempt');
     expect(feature.readVoiceVisualSelection(attemptId)).toBeNull();
+    // The same question as sharing a window: Voice only looks unless the person turns this on.
+    for (const access of ['see', 'use'] as const) {
+      await act(async () => { chooser!.props.onOpenChange(true); });
+      const list = () => screen.findAllByType(DropdownMenu).find(node => node.props.testID === 'voice-browser-picker')!.props;
+      await act(async () => { list().onSelect(list().items[0].id); });
+      await vi.waitFor(() => expect(screen.findHostByTestId('web-modal-confirm')).toBeTruthy());
+      expect(screen.getTextContent()).toContain(t('computerUse.picker.voiceShareTitle', { source: 'example.test/voice' }));
+      if (access === 'use') await screen.pressByTestIdAsync('web-modal-confirm-toggle');
+      await screen.pressByTestIdAsync('web-modal-confirm');
+      await vi.waitFor(() => expect(feature.readVoiceVisualSelection(attemptId)).toMatchObject({ access }));
+    }
     await screen.unmount();
   });
 

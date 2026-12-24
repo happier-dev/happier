@@ -239,14 +239,14 @@ describe('voiceAgentPrompt', () => {
       digest: createHash('sha256').update(rendered, 'utf8').digest('hex'),
     }).toEqual({
       id: 'happier.global_voice_agent',
-      revision: 21,
+      revision: 22,
       blockIds: [
         'voice.global_agent.identity',
         'voice.global_agent.authority',
         'voice.global_agent.custody',
         'voice.global_agent.results',
       ],
-      digest: 'd408b405f93b99d484d00089d2c48d6e938333a5651cbfbdc6b595ec4ce20d87',
+      digest: '19d341eeac8a741e6ea229f8d43770124e725811666275aa9a90fd26ca7a6799',
     });
 
     expect(rendered).toContain("Happier's global Voice agent");

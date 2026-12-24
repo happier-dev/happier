@@ -1,5 +1,5 @@
 import { createStore } from 'zustand/vanilla';
-import { applyImageMarksOperations, stepNumbers, type ImageMarksDocumentV1, type ImageMarksOperationV1 } from '@happier-dev/protocol/sessions/media/imageMarksV1';
+import { applyImageMarksOperations, stepNumbers, type ImageMarksDocumentV1, type ImageMarksOperationV1, type ImageMarkV1 } from '@happier-dev/protocol/sessions/media/imageMarksV1';
 import { getPersistenceStorage } from '@/sync/domains/state/persistenceStorage';
 import { randomUUID } from '@/platform/randomUUID';
 import { stableJsonStringify } from '@/utils/json/stableJsonStringify';
@@ -13,7 +13,16 @@ export function createImageAnnotator(options: ImageAnnotatorOptions): ImageAnnot
   const lastTool = getPersistenceStorage().getString('image-annotator:last-tool');
   const tool: AnnotatorTool = lastTool === 'select' || lastTool === 'arrow' || lastTool === 'rectangle' || lastTool === 'ellipse' || lastTool === 'freehand' || lastTool === 'highlighter' || lastTool === 'text' || lastTool === 'step' || lastTool === 'blur' || (lastTool === 'crop' && options.tools?.crop !== false) || (lastTool === 'element' && options.tools?.element) ? lastTool : 'arrow';
   const fullImage = { x: 0, y: 0, width: initial.image.width, height: initial.image.height };
-  const store = createStore<AnnotatorState>(() => ({ document: initial, revision: 0, selection: null, tool, style: { color: 'red', size: 'm' }, history: { undo: [], redo: [] }, cause: 'edit', announcement: null, canvasFocused: false, cropDraft: tool === 'crop' ? initial.crop ?? fullImage : null }));
+  const store = createStore<AnnotatorState>(() => ({ document: initial, revision: 0, selection: null, tool, style: { color: 'red', size: 'm' }, history: { undo: options.guidance?.marks.map(guidanceMark => ({ guidanceMark })) ?? [], redo: [] }, cause: 'edit', announcement: null, canvasFocused: false, cropDraft: tool === 'crop' ? initial.crop ?? fullImage : null }));
+  let guidance = options.guidance;
+  /** Undo or redo of a guidance mark: its author's document changes, the person's own stays. */
+  const stepGuidance = (guidanceMark: ImageMarkV1, cause: 'undo' | 'redo', history: AnnotatorState['history']) => {
+    store.setState({ history, cause, announcement: { kind: cause } });
+    if (!guidance) return;
+    const others = guidance.marks.filter(mark => mark.id !== guidanceMark.id);
+    guidance = { ...guidance, marks: cause === 'undo' ? others : [...others, guidanceMark] };
+    options.onGuidanceChange?.(guidance);
+  };
   const selectionAnnouncement = (document: ImageMarksDocumentV1, selection: string | null) => {
     const mark = document.marks.find(mark => mark.id === selection);
     return { kind: 'selection' as const, ...(mark ? { mark: { kind: mark.kind,
@@ -32,6 +41,17 @@ export function createImageAnnotator(options: ImageAnnotatorOptions): ImageAnnot
       if (document === previous.document || stableJsonStringify(document) === stableJsonStringify(previous.document)) return;
       publish(document, 'edit', { undo: [...previous.history.undo, previous.document], redo: [] }, undefined, undefined, false);
     },
+    receiveGuidance(next) {
+      const before = guidance?.marks ?? [];
+      guidance = next;
+      const added = next.marks.filter(mark => !before.some(({ id }) => id === mark.id));
+      if (!added.length && before.every(mark => next.marks.some(({ id }) => id === mark.id))) return;
+      const { undo, redo } = store.getState().history;
+      store.setState({ history: {
+        undo: [...undo.filter(entry => !('guidanceMark' in entry) || next.marks.some(({ id }) => id === entry.guidanceMark.id)), ...added.map(guidanceMark => ({ guidanceMark }))],
+        redo: added.length ? [] : redo.filter(entry => !('guidanceMark' in entry)),
+      } });
+    },
     apply(operations: readonly ImageMarksOperationV1[], selection?: string | null) {
       const previous = store.getState();
       const document = applyImageMarksOperations(previous.document, operations);
@@ -45,12 +65,14 @@ export function createImageAnnotator(options: ImageAnnotatorOptions): ImageAnnot
     undo() {
       const { document, history } = store.getState();
       const previous = history.undo.at(-1);
-      if (previous) publish(previous, 'undo', { undo: history.undo.slice(0, -1), redo: [...history.redo, document] });
+      if (previous && 'guidanceMark' in previous) stepGuidance(previous.guidanceMark, 'undo', { undo: history.undo.slice(0, -1), redo: [...history.redo, previous] });
+      else if (previous) publish(previous, 'undo', { undo: history.undo.slice(0, -1), redo: [...history.redo, document] });
     },
     redo() {
       const { document, history } = store.getState();
       const next = history.redo.at(-1);
-      if (next) publish(next, 'redo', { undo: [...history.undo, document], redo: history.redo.slice(0, -1) });
+      if (next && 'guidanceMark' in next) stepGuidance(next.guidanceMark, 'redo', { undo: [...history.undo, next], redo: history.redo.slice(0, -1) });
+      else if (next) publish(next, 'redo', { undo: [...history.undo, document], redo: history.redo.slice(0, -1) });
     },
     select(selection: string | null) { if (selection !== store.getState().selection) store.setState({ selection, announcement: selectionAnnouncement(store.getState().document, selection) }); },
     setCanvasFocused(canvasFocused) { if (store.getState().canvasFocused !== canvasFocused) store.setState({ canvasFocused }); },

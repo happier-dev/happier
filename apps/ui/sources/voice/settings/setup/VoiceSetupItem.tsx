@@ -51,6 +51,7 @@ import { useVoiceSessionSnapshot } from '@/voice/session/voiceSession';
 import { resolveVoicePresentedProviderId } from '@/voice/settings/resolveVoiceProviderId';
 import { voiceConversationModeLabel } from '@/voice/settings/voiceConversationModeLabel';
 
+import { useFinishedVoiceCall } from './useFinishedVoiceCall';
 import { useVoiceSetupConversationMessages, useVoiceSetupDismissed, useVoiceSetupItem, VOICE_SETUP_STEP_ID } from './useVoiceSetupItem';
 import { VoiceSetupPanel, type VoiceSetupPanelActions, type VoiceSetupPanelModel } from './VoiceSetupPanel';
 import { hasRetainedVoiceInputAndReply, readVoiceSetupTryTurn, type VoiceSetupFacts } from './voiceSetupFacts';
@@ -252,7 +253,8 @@ export const VoiceSetupBlockProjection = React.memo(function VoiceSetupBlockProj
     const homeLayout = useHomeHubArtifactLayout();
     const conversation = useVoiceHomeConversationAddress();
     const { messages } = useVoiceSetupConversationMessages(conversation);
-    const complete = React.useMemo(() => hasRetainedVoiceInputAndReply(messages), [messages]);
+    const finishedCall = useFinishedVoiceCall();
+    const complete = React.useMemo(() => finishedCall || hasRetainedVoiceInputAndReply(messages), [finishedCall, messages]);
     const [panelOpen, setPanelOpen] = React.useState(false);
     const presentation = React.useMemo(
         () => props.presentation ?? { panelOpen, setPanelOpen },

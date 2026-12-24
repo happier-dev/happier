@@ -21846,6 +21846,7 @@ const voicePresenceTranslations = { ru: {
         holdToTalkDescription: "Удерживайте значок Voice, чтобы сказать одну фразу; отпустите, чтобы отправить. Нажатие по-прежнему запускает и завершает Voice.",
         holdToTalkHint: "Удерживайте один ход; отпустите для отправки. Перетащите для отмены.",
         typeToVoice: "Напишите Voice",
+        share: "Поделиться с Voice", stopSharing: "Закрыть доступ для Voice",
         spokenReplies: { title: "Голосовые ответы", description: "Автоматически: отвечает голосом, когда вы говорите, и текстом, когда вы пишете. Ответ всегда виден и как текст.", automatic: "Автоматически", always: "Всегда", off: "Выкл.", alwaysSpeaks: ({ service }) => `${service} всегда произносит ответы вслух.` },
         holdToTalkUnavailable: ({ service }) => `${service} не поддерживает речь с удержанием. Вместо этого нажмите, чтобы говорить.`,
         talkWithVoice: 'Говорить с Голосом',
@@ -21880,10 +21881,10 @@ const voicePresenceTranslations = { ru: {
         nativeGuidance: { point: "Указать", viewerFallback: "Подсказки на экране недоступны. Используйте окно просмотра общего экрана.", localMacOnly: "Для подсказок на экране нужен Happier на Mac, который показывает экран. Используйте окно просмотра." },
         runWatch: { start: "Следить за запуском с Voice", stop: "Перестать следить за запуском", finished: "Запуск завершён.", failed: "Запуск завершился с ошибкой.", cancelled: "Запуск отменён.", unavailable: "Не удалось следить за этим запуском." },
         sessionWatch: { unnamed: "Сессия", finished: ({ name }) => `${name}: работа завершена.`, failed: ({ name }) => `${name}: работа завершилась с ошибкой.`, cancelled: ({ name }) => `${name}: работа остановлена.`, unavailable: ({ name }) => `Не удалось следить: ${name}.` },
-        heldPicture: { marked: "Изображение с твоими пометками", modes: "Указатель", interact: "Управлять", point: "Указать", draw: "Рисовать", watchRegion: "Следить за областью", watch: "Следить", stopWatch: "Перестать следить за областью", changed: "Область изменилась.", unavailable: "Не удалось следить за областью." },
+        heldPicture: { marked: "Изображение с твоими пометками", modes: "Указатель", interact: "Управлять", point: "Указать", draw: "Рисовать", watchRegion: "Следить за областью", watch: "Следить", stopWatch: "Перестать следить за областью", watching: "Следит за областью", changed: "Область изменилась.", unavailable: "Не удалось следить за областью." },
         browser: {
             chooseTab: "Поделиться вкладкой браузера", noTabs: "Сначала откройте вкладку в браузере сессии или проекта. После этого она появится здесь.", shareUnavailable: "Вкладка изменилась. Выберите её ещё раз, чтобы поделиться ею.",
-            shareDetails: ({ processor }) => `Голос может передавать текст, структуру и снимки экрана этой вкладки в ${processor}. Режим управления позволяет редактировать поля. Для отправки формы требуется ваше подтверждение.`,
+            shareDetails: ({ processor }) => `Голос может передавать текст, структуру и снимки экрана этой вкладки в ${processor}. Для отправки формы требуется ваше подтверждение.`,
             selector: "CSS-селектор элемента", waitSeconds: "Время ожидания в секундах", watch: "Ждать появления элемента",
             stopWatch: "Прекратить наблюдение", watchUnavailable: "Не удалось наблюдать за вкладкой.", matched: "Элемент появился.",
         },
@@ -22014,6 +22015,7 @@ const voiceReadinessTranslations = { ru: defineVoiceReadinessTranslation({
       machineUnreachable: 'Машина недоступна',
       sessionUnavailable: 'Сессия недоступна',
       audioBlocked: 'Звук заблокирован',
+      voiceInUse: 'Используется в другом месте',
     },
     actions: {
       select_provider: 'Выбрать провайдера',

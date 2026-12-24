@@ -1,0 +1,31 @@
+import * as React from 'react';
+import { shallow } from 'zustand/shallow';
+
+import { readSessionListRowForServerId, readSessionListRowsForServerId, resolveSessionListHomeSubscriptionKeys } from '@/sync/domains/session/listing/sessionListRowStateLookup';
+import { useActiveServerAccountScope, useStorage } from '@/sync/domains/state/storage';
+import { isVoiceConversationHistorySessionMetadata } from '@/voice/persistence/voiceConversationSystemSessionLookup';
+import { getVoiceSessionSnapshot, subscribeToVoiceSessionSnapshot } from '@/voice/session/voiceSessionStore';
+import { readVoiceSessionOwnerMetadataFromState } from '@/voice/shared/readVoiceSessionOwnerMetadata';
+
+function readNoCall(): boolean {
+    const { status } = getVoiceSessionSnapshot();
+    return status === 'disconnected' || status === 'error';
+}
+
+/**
+ * Whether a Voice call has finished: with none running, a kept Voice conversation that something was written to.
+ * A service that ends its own conversation leaves no current one to read the first turn from. It reads loaded rows only.
+ */
+export function useFinishedVoiceCall(): boolean {
+    const serverId = useActiveServerAccountScope()?.serverId ?? '';
+    const noCall = React.useSyncExternalStore(subscribeToVoiceSessionSnapshot, readNoCall, readNoCall);
+    const homeKeys = React.useMemo(() => serverId ? resolveSessionListHomeSubscriptionKeys(serverId) : [], [serverId]);
+    const rowsScope = React.useMemo(() => ({ sessionListRowsByServerId: homeKeys }), [homeKeys]);
+    const hiddenIds = useStorage(React.useCallback(state => Object.values(readSessionListRowsForServerId(state.sessionListRowsByServerId, serverId) ?? {})
+        .flatMap(row => row.metadata?.hiddenSystemSession === true && (row.seq ?? 0) > 0 ? [row.id] : []), [serverId]), rowsScope, shallow);
+    const keptScope = React.useMemo(() => ({ sessionListRowsByServerId: homeKeys, sessions: hiddenIds }), [hiddenIds, homeKeys]);
+    const kept = useStorage(React.useCallback(state => hiddenIds.some(sessionId =>
+        isVoiceConversationHistorySessionMetadata(readSessionListRowForServerId(state.sessionListRowsByServerId, serverId, sessionId)?.metadata)
+        || isVoiceConversationHistorySessionMetadata(readVoiceSessionOwnerMetadataFromState(state, { serverId, sessionId }))), [hiddenIds, serverId]), keptScope);
+    return noCall && kept;
+}

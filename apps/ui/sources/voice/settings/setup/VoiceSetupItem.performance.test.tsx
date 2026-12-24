@@ -175,6 +175,37 @@ describe('Home Voice setup demand', () => {
         expect(catalog).toHaveBeenCalled();
     });
 
+    it('drops "Set up Voice" once a call has finished, and leaves it while the first one runs', async () => {
+        const account = await createVoiceSettingsAccountTestHarness(settingsParse({ featureToggles: { voice: true } }));
+        onTestFinished(account.dispose);
+        const { storage } = await import('@/sync/domains/state/storage');
+        const { useFinishedVoiceCall } = await import('./useFinishedVoiceCall');
+        const { setVoiceSessionSnapshot, getVoiceSessionSnapshot, resetVoiceSessionStoreForTests } = await import('@/voice/session/voiceSessionStore');
+        const { buildVoiceTranscriptHistorySessionMetadata } = await import('@/voice/persistence/voiceTranscriptHistorySession');
+        const { buildSessionListRenderableFromSession } = await import('@/sync/domains/session/listing/sessionListRenderable');
+        const { act } = await import('react-test-renderer');
+        onTestFinished(resetVoiceSessionStoreForTests);
+        const { serverId } = account.scope;
+        const keep = (seq: number) => {
+            const session = createSessionFixture({ id: 'kept-call', serverId, active: false, seq,
+                metadata: { path: '/', host: 'h', ...buildVoiceTranscriptHistorySessionMetadata() } });
+            storage.setState(state => ({ sessions: { ...state.sessions, [session.id]: session },
+                sessionListRowsByServerId: { ...state.sessionListRowsByServerId,
+                    [serverId]: { ...state.sessionListRowsByServerId[serverId], [session.id]: buildSessionListRenderableFromSession(session) } } }));
+        };
+        const hook = await renderHook(() => useFinishedVoiceCall(), {
+            wrapper: ({ children }) => <InjectedAuthProvider credentials={account.credentials}>{children}</InjectedAuthProvider>,
+        });
+        onTestFinished(hook.unmount);
+        const idle = getVoiceSessionSnapshot();
+        await act(async () => keep(0));
+        expect(hook.getCurrent()).toBe(false); // Prepared, but nothing was ever said in it.
+        await act(async () => { setVoiceSessionSnapshot({ ...idle, status: 'connected' }); keep(4); });
+        expect(hook.getCurrent()).toBe(false);
+        await act(async () => setVoiceSessionSnapshot({ ...idle, status: 'disconnected' }));
+        expect(hook.getCurrent()).toBe(true);
+    });
+
     it('keeps setup available when the dismissal Artifact cannot be read', async () => {
         const platform = Object.getOwnPropertyDescriptor(Platform, 'OS')!;
         Object.defineProperty(Platform, 'OS', { ...platform, value: 'ios' });

@@ -49,7 +49,7 @@ import { prepareTranscriptMessageBody, readableMessageText, readTranscriptAttach
 import { renderStructuredMessage } from '@/components/sessions/transcript/structured/StructuredMessageBlock';
 import { parseHappierMetaEnvelope } from './structured/happierMetaEnvelope';
 import { VoiceAgentTurnV1Schema } from '@happier-dev/protocol/messages/structured/voiceAgentTurnV1';
-import { ConversationTurnV1Schema } from '@happier-dev/protocol/messages/structured/conversationTurnOriginV1';
+import { ConversationTurnV1Schema, readConversationTurnOriginV1FromMessageMeta } from '@happier-dev/protocol/messages/structured/conversationTurnOriginV1';
 import { hasToolCarriedStructuredResultCard } from '@/components/sessions/transcript/structured/structuredToolResultCards';
 import { ForgeEvidenceInputCard } from '@/components/sessions/transcript/forgeEvidence/ForgeEvidenceInputCard';
 import { readSessionInputForgeEvidenceV1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
@@ -474,6 +474,9 @@ function MessageProvenanceAttribution(props: Readonly<{ message: Message; server
   }
   if (!provenance || provenance.kind === 'host' || provenance.kind === 'happierApp'
     || provenance.kind === 'cli' || provenance.kind === 'voice') return null;
+  // Words said to Voice are the person's own, whichever Voice service delivered them; "Spoken" beneath them says so.
+  if (provenance.kind === 'pluginSession' && !provenance.externalActor
+    && readConversationTurnOriginV1FromMessageMeta(props.message.meta)?.modality === 'voice') return null;
   if (provenance.kind === 'workflow_invocation') {
     return <WorkflowMessageProvenanceAttribution
       messageId={props.message.id}

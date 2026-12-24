@@ -599,6 +599,26 @@ describe('MessageView Account attribution', () => {
         expect(screen.findHostByTestId('transcript-provenance-attribution:typed-message')).toBeNull();
     });
 
+    it('labels no origin on words the person said to Voice, whichever service delivered them', async () => {
+        const message: UserTextMessage = {
+            kind: 'user-text', id: 'spoken-message', localId: null, createdAt: 1, text: 'What is Blue notes doing?',
+            meta: {
+                happierProvenanceV1: { v: 1, kind: 'pluginSession', pluginId: 'acme.voice', contributionLocalId: 'voice', surface: 'unspecified' },
+                happier: { kind: 'conversation_turn.v1', payload: { v: 1 },
+                    conversationTurnOriginV1: { v: 1, channel: 'realtime_conversation', modality: 'voice' } },
+            },
+        };
+        const screen = await renderScreen(
+            <MessageViewWithSessionCommon
+                sessionId="session-b" metadata={null} message={message}
+                forkCommon={{ ...settingsDefaults, executionRunsEnabled: false, agentSwitchingEnabled: false, sessionForkSupportSource: null }}
+                messageDisplayCommon={{ ...settingsDefaults, workspacePath: null, debugInformationEnabled: false }}
+                toolChromeCommon={settingsDefaults} toolRouteCommon={{ reducerState: null }}
+            />,
+        );
+        expect(screen.findHostByTestId('transcript-plugin-attribution:spoken-message')).toBeNull();
+    });
+
     it('names the sending Session only from the transcript Home', async () => {
         const homeA = await upsertServerProfile({ serverUrl: 'https://producer-home-a.example.test' });
         const homeB = await upsertServerProfile({ serverUrl: 'https://producer-home-b.example.test' });

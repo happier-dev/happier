@@ -419,8 +419,8 @@ describe('Voice Run MCP provisioning occurrence', () => {
       expect(prompts[0]).not.toContain('<voice_actions>');
       expect(prompts[0]).toContain("The person's explicit spoken request is the confirmation");
       expect(prompts[0]).toContain('do not ask for confirmation again');
-      expect(prompts[0]).toContain('If the setting is off or the read is unavailable, direct the person to tap in the request UI');
-      expect(prompts[0]).toContain('a tap in the request UI is required');
+      expect(prompts[0]).toContain('If the setting is off or the read is unavailable, say that it waits for a tap on its card on the screen');
+      expect(prompts[0]).toContain('explain that it waits for a tap on its card on the screen');
       expect(prompts[0]).toContain('Only report the permission as approved, denied, or settled after canonical request state shows that outcome');
       expect(prompts[0]).not.toContain('Read the specific request aloud within the sharing policy, ask the person, and follow their answer before deciding');
       if (mode === 'bound') {

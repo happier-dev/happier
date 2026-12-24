@@ -5276,7 +5276,7 @@ describe('ApprovalDetailScreen', () => {
       expect(screen.findByTestId('approval-requester-thread-review')).not.toBeNull();
       expect(screen.findByTestId('approval-requester-thread-open')).not.toBeNull();
       // The refusal reads the bar's one word, not a per-surface variant.
-      expect(decisionButton(screen, 'approval-requester-thread-decline')?.props.title).toBe(t('approvals.reject'));
+      expect(decisionButton(screen, 'approval-requester-thread-decline')?.props.title).toBe(t('common.decline'));
     });
     await act(async () => {
       await screen.pressByTestIdAsync('approval-requester-thread-review');

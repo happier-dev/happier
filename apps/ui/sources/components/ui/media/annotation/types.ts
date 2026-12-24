@@ -4,7 +4,7 @@ import type { ImageMarksDocumentV1, ImageMarksOperationV1, ImageMarkV1, ImageMar
 export type ImageAnnotationSource = Readonly<{ uri: string; width: number; height: number; scale: number }>;
 export type AnnotatorCanvasProps = Readonly<{
   annotator: ImageAnnotator;
-  /** Additional marks in the same picture space, outside selection and undo. */
+  /** Additional marks in the same picture space, outside selection. */
   guidance?: ImageMarksDocumentV1;
 }>;
 export type AnnotationChangeCause = 'edit' | 'undo' | 'redo';
@@ -31,14 +31,19 @@ export type ImageAnnotatorOptions = Readonly<{
   initial?: ImageMarksDocumentV1;
   tools?: Readonly<{ crop?: boolean; element?: ElementPicker }>;
   onDocumentChange?: (document: ImageMarksDocumentV1, cause: AnnotationChangeCause) => void;
+  /** Marks another author draws on the same picture. Each one is a step of the same undo; the host keeps the document. */
+  guidance?: ImageMarksDocumentV1;
+  onGuidanceChange?: (guidance: ImageMarksDocumentV1) => void;
 }>;
+/** The document before a step, or one guidance mark the step took away or gives back. */
+type AnnotationHistoryEntry = ImageMarksDocumentV1 | Readonly<{ guidanceMark: ImageMarkV1 }>;
 export type AnnotatorState = Readonly<{
   document: ImageMarksDocumentV1;
   revision: number;
   selection: string | null;
   tool: AnnotatorTool;
   style: Readonly<{ color: ImageMarkColorV1; size: ImageMarkSizeV1 }>;
-  history: Readonly<{ undo: readonly ImageMarksDocumentV1[]; redo: readonly ImageMarksDocumentV1[] }>;
+  history: Readonly<{ undo: readonly AnnotationHistoryEntry[]; redo: readonly AnnotationHistoryEntry[] }>;
   cause: AnnotationChangeCause;
   announcement: AnnotationAnnouncement | null;
   canvasFocused: boolean;
@@ -50,6 +55,8 @@ export type ImageAnnotator = Readonly<{
   store: StoreApi<AnnotatorState>;
   /** Project a committed external edit without reporting it as a new user gesture. */
   receiveDocument: (document: ImageMarksDocumentV1) => void;
+  /** Take over the guidance its author changed: what it added can be undone, what it took away is gone. */
+  receiveGuidance: (guidance: ImageMarksDocumentV1) => void;
   apply: (operations: readonly ImageMarksOperationV1[], selection?: string | null) => void;
   pickElement: (point: ImagePointV1) => Promise<void>;
   undo: () => void;

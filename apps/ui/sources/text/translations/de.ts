@@ -2792,7 +2792,6 @@ export const de: TranslationStructure = {
         fieldAction: 'Aktion',
         ruleAudienceApp: 'In der App',
         approve: 'Freigeben',
-        reject: 'Ablehnen',
         stopWaiting: 'Nicht mehr warten',
         waitingForYou: 'Wartet auf deine Freigabe',
         review: 'Ansehen',

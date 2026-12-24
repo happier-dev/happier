@@ -85,6 +85,18 @@ describe('HeldComputerAnnotation', () => {
         } finally { await screen.unmount(); }
     });
 
+    it('takes back Voice\'s last mark with the same Undo', async () => {
+        const step = (id: string) => ({ id, kind: 'step' as const, at: { x: 10, y: 20 }, color: 'red' as const, size: 'm' as const });
+        const onGuidanceChange = vi.fn();
+        const screen = await renderScreen(<HeldComputerAnnotation annotation={held({
+            guidance: { ...document, marks: [step('voice-1'), step('voice-2')] }, onGuidanceChange })} />);
+        try {
+            await layOut(screen, 400, 300);
+            await screen.pressByTestIdAsync('annotator-undo');
+            expect(onGuidanceChange).toHaveBeenCalledExactlyOnceWith({ ...document, marks: [step('voice-1')] });
+        } finally { await screen.unmount(); }
+    });
+
     it('offers only the shipped palette when the holder handles no other mode or watch', async () => {
         const screen = await renderScreen(<HeldComputerAnnotation annotation={held()} />);
         try {

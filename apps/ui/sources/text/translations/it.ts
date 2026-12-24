@@ -3000,7 +3000,6 @@ export const it: TranslationStructure = {
     fieldAction: "Azione",
     ruleAudienceApp: 'Nell’app',
     approve: "Approva",
-    reject: "Nega",
     stopWaiting: "Smetti di attendere",
     waitingForYou: 'In attesa della tua approvazione',
     review: 'Rivedi',

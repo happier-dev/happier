@@ -307,10 +307,20 @@ describe('VoiceStatusLine', () => {
     });
 
     it('says why a failed attempt stopped beside its word on the pill, which has no caption line', async () => {
-        const voice = { ...projection('failed'), statusWord: 'Couldn’t connect', captionLabel: 'OpenAI Realtime isn’t set up on this device' };
+        const voice = { ...projection('failed'), statusWord: 'Error', captionLabel: 'OpenAI Realtime isn’t set up on this device' };
         screen = await renderScreen(<VoiceTopBarPresence voice={voice} />);
-        expect(screen.getTextContent()).toContain('Couldn’t connect');
+        expect(screen.getTextContent()).toContain('Error');
         expect(screen.getTextContent()).toContain('OpenAI Realtime isn’t set up on this device');
+    });
+
+    it('lets a failure\'s own short word stand alone on the pill, and keeps the whole reason in the card', async () => {
+        const reason = t('settingsVoice.local.machineErrors.voice_in_use');
+        const failureTitle = t('voice.readiness.short.voiceInUse');
+        const voice = { ...projection('failed'), statusWord: failureTitle, captionLabel: reason,
+            publicPresentation: { failureTitle } as VoiceAttemptControlProjection['publicPresentation'] };
+        screen = await renderScreen(<VoiceTopBarPresence voice={voice} />);
+        expect(screen.getTextContent()).toContain(t('voice.readiness.short.voiceInUse'));
+        expect(screen.getTextContent()).not.toContain(reason);
     });
 
     it('exposes the full accessible status while rendering its compact word', async () => {

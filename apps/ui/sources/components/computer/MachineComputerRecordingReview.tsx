@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
+import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import type { ComputerRecordingSessionV1 } from '@happier-dev/protocol/computer/recording';
 import type { VoiceVisualDraftReceipt, VoiceVisualHandoff } from '@happier-dev/protocol/voice/voiceVisualFeatureContract';
 
@@ -11,6 +12,8 @@ import { readSessionChooserPage, readSessionSelectionSnapshot, type SessionChoos
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { useFilePreviewSource } from '@/components/ui/media/useFilePreviewSource';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { Text } from '@/components/ui/text/Text';
+import { formatPlaybackTime } from '@/components/workspaces/files/file/filePageMediaFacts';
 import { HeldVideoPlayer } from '@/components/workspaces/files/file/HeldVideoPlayer';
 import { useNavigateToSession } from '@/hooks/session/useNavigateToSession';
 import type { ComputerActionExecute } from '@/sync/domains/computer/computerControlClient';
@@ -129,6 +132,8 @@ export function MachineComputerRecordingReview(props: Readonly<{
             {active ? <RecordingPreview source={active.review.capture.source} /> : null}
             {failure ? <SurfaceStateCard kind="error" title={resolveActionExecutionFailureMessage(failure, t('common.requestFailed')) ?? t('common.requestFailed')} /> : null}
             <View style={styles.controls}>
+                <Text variant="label" testID="machine-computer-recording-name">{joinHappierFacts(t('screenCapture.recording.title'),
+                    recording.durationMs ? formatPlaybackTime(recording.durationMs / 1000) : null)}</Text>
                 {!active ? (
                     <>
                         <RoundButton size="small" title={t('screenCapture.recording.play')} loading={busy}

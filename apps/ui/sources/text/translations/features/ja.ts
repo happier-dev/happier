@@ -21743,6 +21743,7 @@ const voicePresenceTranslations = { ja: {
         holdToTalkDescription: "Voiceマークを長押しして一言話し、離すと送信します。タップでVoiceを開始・終了できます。",
         holdToTalkHint: "長押しで1ターン話し、離して送信。ドラッグでキャンセル。",
         typeToVoice: "Voiceに入力",
+        share: "Voice と共有", stopSharing: "Voice との共有を停止",
         spokenReplies: { title: "音声での返答", description: "自動では、話しかけると音声で、入力すると文字で答えます。返答は常に文字でも表示されます。", automatic: "自動", always: "常に", off: "オフ", alwaysSpeaks: ({ service }) => `${service}は常に音声で返答します。` },
         holdToTalkUnavailable: ({ service }) => `${service}は長押しでの発話に対応していません。代わりにタップして話してください。`,
         talkWithVoice: '音声で話す',
@@ -21777,10 +21778,10 @@ const voicePresenceTranslations = { ja: {
         nativeGuidance: { point: "指し示す", viewerFallback: "画面上のガイドは利用できません。共有ビューアーを使ってください。", localMacOnly: "画面上のガイドには共有中の Mac 上の Happier が必要です。共有ビューアーを使ってください。" },
         runWatch: { start: "Voiceで実行を見守る", stop: "実行の見守りを停止", finished: "実行が終了しました。", failed: "実行に失敗しました。", cancelled: "実行はキャンセルされました。", unavailable: "この実行を見守れませんでした。" },
         sessionWatch: { unnamed: "セッション", finished: ({ name }) => `${name}が完了しました。`, failed: ({ name }) => `${name}は失敗しました。`, cancelled: ({ name }) => `${name}は停止しました。`, unavailable: ({ name }) => `${name}を見守れませんでした。` },
-        heldPicture: { marked: "書き込みを入れた画像", modes: "ポインター", interact: "操作", point: "指し示す", draw: "描画", watchRegion: "範囲を見守る", watch: "見守る", stopWatch: "範囲の見守りを停止", changed: "範囲が変わりました。", unavailable: "範囲を見守れませんでした。" },
+        heldPicture: { marked: "書き込みを入れた画像", modes: "ポインター", interact: "操作", point: "指し示す", draw: "描画", watchRegion: "範囲を見守る", watch: "見守る", stopWatch: "範囲の見守りを停止", watching: "範囲を見守り中", changed: "範囲が変わりました。", unavailable: "範囲を見守れませんでした。" },
         browser: {
             chooseTab: "ブラウザーのタブを共有", noTabs: "まずセッションかプロジェクトのブラウザーでタブを開いてください。ここに表示されます。", shareUnavailable: "タブが変更されました。共有するには選び直してください。",
-            shareDetails: ({ processor }) => `音声機能はこのタブのページのテキスト、構造、スクリーンショットを${processor}に送信できます。操作を許可すると項目を編集できます。フォームを送信する際は確認が必要です。`,
+            shareDetails: ({ processor }) => `音声機能はこのタブのページのテキスト、構造、スクリーンショットを${processor}に送信できます。フォームを送信する際は確認が必要です。`,
             selector: "要素のCSSセレクター", waitSeconds: "待ち時間（秒）", watch: "要素を待つ",
             stopWatch: "監視を停止", watchUnavailable: "このタブを監視できませんでした。", matched: "要素が表示されました。",
         },
@@ -21911,6 +21912,7 @@ const voiceReadinessTranslations = { ja: defineVoiceReadinessTranslation({
       machineUnreachable: 'マシンに接続できません',
       sessionUnavailable: 'セッションを利用できません',
       audioBlocked: '音声がブロックされています',
+      voiceInUse: '別の場所で使用中',
     },
     actions: {
       select_provider: 'プロバイダーを選択',
