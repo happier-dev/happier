@@ -367,7 +367,9 @@ describe('DirectorySourceDetailScreen through real Home governance', () => {
         const screen = await renderDetail();
         await screen.pressByTestIdAsync('team-directory-source-remove');
         await waitForHomeGovernance(() => expect(routerBack).toHaveBeenCalledOnce());
-        expect(requestsAt(`${sourcePath}/removal-impact`)).toHaveLength(1);
+        // The page checks the source first; the confirmation then reads what the removal would lock.
+        expect(requestsAt(`${sourcePath}/removal-impact`)).toHaveLength(2);
+        expect(Modal.confirm).toHaveBeenCalledOnce();
         expect(requestsAt(sourcePath).filter(request => request.method === 'DELETE')).toHaveLength(1);
         expect(harness.artifacts(serverId).list()).toHaveLength(0);
     });
