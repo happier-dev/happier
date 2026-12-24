@@ -164,7 +164,7 @@ export function deriveSessionInputActionRequestAttributionV1(params: Readonly<{
   const receipt = SessionInputAdmissionReceiptV1Schema.safeParse(params.inputAdmissionReceipt);
   if (!params.requestRef || !receipt.success) return undefined;
   // The Account an Embed's visitor sends through, or the computer that passes it on, is not who asked.
-  const visitor = receipt.data.sentByAnotherPerson;
+  const visitor = receipt.data.sentByEmbedVisitor;
   if (!visitor && receipt.data.issuer === 'authenticatedMachine' && params.messageRole === 'user') {
     const authority = SessionInputAuthoritySchema.safeParse(params.inputAuthority);
     if (authority.success && authority.data.actionRequestAttributionV1) {

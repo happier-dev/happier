@@ -26,7 +26,7 @@ function readRecordProperty(value: unknown, key: string): unknown {
 
 /** Whether Home's receipt proves another person's own message: a collaborator's, or an Embed visitor's who has no Account. */
 export function isSentByAnotherPerson(inputAdmissionReceipt: unknown, ownAccountId: string | null): boolean {
-  if (SessionInputAdmissionReceiptV1Schema.safeParse(inputAdmissionReceipt).data?.sentByAnotherPerson) return true;
+  if (SessionInputAdmissionReceiptV1Schema.safeParse(inputAdmissionReceipt).data?.sentByEmbedVisitor) return true;
   const author = deriveSessionMessageAuthorAccountIdV1({ messageRole: 'user', inputAdmissionReceipt });
   return author !== null && author !== ownAccountId;
 }

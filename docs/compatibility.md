@@ -1041,7 +1041,7 @@ feature gate, credential field or wire epoch is introduced.
 
 ## Messages from an Embed's visitor (unreleased 0.3)
 
-Home adds the optional `sentByAnotherPerson` to the receipt of a message that arrives with an Embed's
+Home adds the optional `sentByEmbedVisitor` to the receipt of a message that arrives with an Embed's
 child credential ([Embedded sessions](embed.md#credential-and-authority-ownership)). The receipt is
 closed, as with `followSetByAnotherPerson`: an unpublished 0.3 App or Session process without the field
 can't read such a message, so the process doesn't answer it until it is updated. No other message changes.

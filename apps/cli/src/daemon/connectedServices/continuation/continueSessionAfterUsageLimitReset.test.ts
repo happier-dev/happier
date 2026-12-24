@@ -470,7 +470,7 @@ describe('continueSessionAfterUsageLimitReset', () => {
       ['several people worked on the turn', [storedInput(ownerAccountId), storedInput(guestAccountId, 5)]],
       ['nothing says whom the turn worked for', []],
       ['somebody without an Account asked for the turn', [storedInput(ownerAccountId, 4, { inputAdmissionReceipt: { v: 1, issuer: 'authenticatedAccount',
-        actorAccountId: ownerAccountId, sessionRelationship: 'owner', sentByAnotherPerson: true } })]],
+        actorAccountId: ownerAccountId, sessionRelationship: 'owner', sentByEmbedVisitor: true } })]],
     ] as const)('adds no prompt when %s, and starts only the message already waiting', async (_case, inputs) => {
       http.post.mockResolvedValue({ status: 200, data: { didWrite: false, terminal: false, suppressed: true } });
       expect(await continueSessionAfterUsageLimitReset(fixture({}, inputs))).toEqual({ status: 'suppressed' });

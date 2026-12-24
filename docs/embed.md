@@ -34,7 +34,7 @@ Send includes answering Agent questions. The grant owner also admits the exact
 `session.message.send`, and a child cannot widen its parent's Actions.
 
 A visitor sends with a child of the owner's token, but is another person. When Home admits a message
-that arrives with such a child, its receipt says so (`sentByAnotherPerson`), whatever the message says
+that arrives with such a child, its receipt says so (`sentByEmbedVisitor`), whatever the message says
 about itself. The turn then names nobody and has at most a collaborator's rights: it doesn't change or
 read what belongs to the owner's Account outside this Session, use the owner's hosting account or commit
 in the owner's name. The same holds for turns the Agent starts afterwards by itself, until the owner

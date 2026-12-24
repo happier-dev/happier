@@ -33,7 +33,7 @@ export type SessionAccessAuthentication = Readonly<{
     /** PAT ceiling retained until signed admission proves every Session operand's captured resource scope. */
     apiTokenGrant?: ApiTokenGrantV1;
     /** An Embed's visitor uses this Account's token: another person, without an Account of their own. */
-    sentByAnotherPerson?: true;
+    sentByEmbedVisitor?: true;
     /** Verified caller constraints also survive signed Action-effect admission. */
     callerInputConstraints?: CallerInputConstraintsV1;
     /** Home-signed scope of the installed decision's non-publishing reply settlement. */
@@ -96,7 +96,7 @@ export function readSessionAccessAuthenticationFromRequest(request: Readonly<{
         ...(request.apiTokenPrincipal
             && !(request.externalActionExecutionAuthorized === true && request.externalActionSessionAccessAdmitted === true)
             ? { apiTokenGrant: request.apiTokenPrincipal.grant } : {}),
-        ...(isEmbedVisitorToken(request.apiTokenPrincipal) ? { sentByAnotherPerson: true } : {}),
+        ...(isEmbedVisitorToken(request.apiTokenPrincipal) ? { sentByEmbedVisitor: true } : {}),
         ...(tokenEpoch !== undefined ? { tokenEpoch } : {}),
         ...(request.sessionRuntimePrincipal
             ? { sessionRuntimePrincipal: request.sessionRuntimePrincipal }
@@ -124,7 +124,7 @@ export function readSessionAccessAuthenticationFromSocket(socket: Pick<Socket, "
         ...(apiTokenPrincipal ? { apiTokenGrant: apiTokenPrincipal.grant,
             callerInputConstraints: { models: apiTokenPrincipal.grant.models, permissionModes: apiTokenPrincipal.grant.permissionModes },
         } : {}),
-        ...(isEmbedVisitorToken(apiTokenPrincipal) ? { sentByAnotherPerson: true } : {}),
+        ...(isEmbedVisitorToken(apiTokenPrincipal) ? { sentByEmbedVisitor: true } : {}),
     };
 }
 

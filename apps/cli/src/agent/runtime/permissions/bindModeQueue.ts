@@ -287,7 +287,7 @@ export function registerPermissionModeMessageQueueBinding(opts: {
     }
     opts.setCurrentPermissionMode(resolvedMode.currentPermissionMode);
     // They stay with the Session, so another person, a limited credential or another Session can't set them.
-    if (receipt.success && receipt.data.sessionRelationship === 'owner' && !receipt.data.sentByAnotherPerson
+    if (receipt.success && receipt.data.sessionRelationship === 'owner' && !receipt.data.sentByEmbedVisitor
       && !message.callerInputConstraints
       && !readSessionInputAuthority(message.meta, 'stored')?.sourceSession) {
       opts.onSessionChoices?.(readSessionMessageChoices(message.meta));

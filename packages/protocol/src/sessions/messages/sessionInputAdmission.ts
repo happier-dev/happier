@@ -1087,8 +1087,11 @@ const SESSION_FOLLOW_INPUT_RECEIPT_FIELDS_V1 = {
   followDeliveryV1: z.optional(z.lazy(() => SessionFollowReceiptDeliveryV1Schema)),
   /** Home's own fact: someone other than the Session owner set a follow behind this input, so it names no requester. */
   followSetByAnotherPerson: z.optional(z.literal(true)),
-  /** Home's own fact: a visitor of an Embed sent this input. They have no Account, so it names no requester. */
-  sentByAnotherPerson: z.optional(z.literal(true)),
+  /**
+   * Home's own fact: a visitor of an Embed sent this input. They have no Account, so it names no requester.
+   * Only an Embed's visitor. Never set for a guest or collaborator: other readers rely on that.
+   */
+  sentByEmbedVisitor: z.optional(z.literal(true)),
 };
 
 export const SessionInputAdmissionReceiptV1Schema = lazyZodSchema(() => z.discriminatedUnion('issuer', [

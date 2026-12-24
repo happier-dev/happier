@@ -891,7 +891,7 @@ async function withEmbedVisitorSenderInTx(tx: Tx, input: Readonly<{
         select: { parentTokenId: true, accessGrant: true, parent: { select: { embedConfig: true } } } });
     if (!token || !isEmbedVisitorToken({ parentTokenId: token.parentTokenId, embedConfig: token.parent?.embedConfig })) return receipt;
     const grant = createStoredReadSchema(ApiTokenGrantV1Schema).safeParse(token.accessGrant).data;
-    return { ...receipt, ...buildSessionInputAdmissionReceipt({ issuer: "authenticatedMachine", sentByAnotherPerson: true,
+    return { ...receipt, ...buildSessionInputAdmissionReceipt({ issuer: "authenticatedMachine", sentByEmbedVisitor: true,
         callerInputConstraints: receipt.callerInputConstraints ?? grant }) };
 }
 
@@ -1279,7 +1279,7 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
                             automatedInput: params.automatedInput,
                         })?.verifiedPresentUser,
                         callerInputConstraints: admission.authentication.callerInputConstraints ?? admission.authentication.apiTokenGrant,
-                        sentByAnotherPerson: admission.authentication.sentByAnotherPerson,
+                        sentByEmbedVisitor: admission.authentication.sentByEmbedVisitor,
                         ...(params.nextTurnNote ? { nextTurnNote: params.nextTurnNote } : {}) }),
                     ...(eventKind ? { eventKind } : {}),
                     ...(params.followSources ? { followSources: params.followSources } : {}),
@@ -2184,7 +2184,7 @@ export async function enqueuePendingMessageByAuthenticatedMachine(params: Readon
     /** Requester from the original Action's verified signed person proof. */
     verifiedSignedSenderAccountId?: string;
     /** An Embed's visitor signed the Action that sends this. */
-    sentByAnotherPerson?: true;
+    sentByEmbedVisitor?: true;
     usageTimingV1?: UsageTimingBoundsV1 | null;
     nextTurnNote?: SessionInputAdmissionReceiptV1['nextTurnNote'];
     followSourceApp?: Pick<Fastify, 'forwardRpcForUser'>;
@@ -2220,7 +2220,7 @@ export async function enqueuePendingMessageByAuthenticatedMachine(params: Readon
     }
     const inputAdmissionReceipt = SessionInputAdmissionReceiptV1Schema.parse({
         ...buildSessionInputAdmissionReceipt({ issuer: "authenticatedMachine", callerInputConstraints: params.callerInputConstraints,
-            sentByAnotherPerson: params.sentByAnotherPerson,
+            sentByEmbedVisitor: params.sentByEmbedVisitor,
             ...(params.nextTurnNote ? { nextTurnNote: params.nextTurnNote } : {}) }),
         ...(params.followSources ? { followSources: params.followSources } : {}),
         ...(params.followRelations ? { followRelations: params.followRelations } : {}),
@@ -3910,7 +3910,7 @@ export async function updatePendingMessage(params: {
                         })?.verifiedPresentUser,
                         admittedTarget: retainedReceipt?.admittedTarget,
                         callerInputConstraints: params.authentication.callerInputConstraints ?? params.authentication.apiTokenGrant,
-                        sentByAnotherPerson: params.authentication.sentByAnotherPerson }),
+                        sentByEmbedVisitor: params.authentication.sentByEmbedVisitor }),
                     ...(replacementLocalId
                         ? {
                             localId: replacementLocalId,

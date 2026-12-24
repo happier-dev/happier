@@ -116,7 +116,7 @@ async function readContinuedTurnRequester(params: SendParams): Promise<Continued
     const { messageRole, inputAdmissionReceipt } = input;
     if (messageRole !== 'user') return { kind: 'unknown' };
     // An Embed's visitor has no Account to go on for, and their turn never goes on as the owner's.
-    if (SessionInputAdmissionReceiptV1Schema.safeParse(inputAdmissionReceipt).data?.sentByAnotherPerson) return { kind: 'unknown' };
+    if (SessionInputAdmissionReceiptV1Schema.safeParse(inputAdmissionReceipt).data?.sentByEmbedVisitor) return { kind: 'unknown' };
     const authorAccountId = deriveSessionMessageAuthorAccountIdV1({ messageRole, inputAdmissionReceipt });
     if (!inputAdmissionReceipt || (authorAccountId && authorAccountId === ownAccountId)) return { kind: 'owner' };
     const session = await openContinuedSession(params);

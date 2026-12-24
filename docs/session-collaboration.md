@@ -181,7 +181,7 @@ Session that Agent started, until somebody types. A message from the owner's own
 `createTurnRequester`
 (`apps/cli/src/agent/runtime/session/turn/turnRequester.ts`) decides this once for the prompt loop, before
 the turn begins. A visitor of an Embed is another person without an Account: Home says so in the receipt
-(`sentByAnotherPerson`, [Embedded sessions](embed.md#credential-and-authority-ownership)), and their turn names nobody
+(`sentByEmbedVisitor`, [Embedded sessions](embed.md#credential-and-authority-ownership)), and their turn names nobody
 instead of the owner. Who typed is read from Home's receipt and the message's provenance
 (`apps/cli/src/session/services/transcript/typedSender.ts`). A process in which nobody typed yet reads it
 once from the Session's stored messages; while Home can't answer, the input waits. A process that

@@ -484,7 +484,7 @@ export function machineUpdateHandler(
                             || verifiedInvocation.binding.verifiedPresentSessionInput === true)
                         ? { verifiedSignedSenderAccountId: verifiedInvocation.principal.accountId } : {}),
                     ...(verifiedInvocation && 'embedConfig' in verifiedInvocation.principal
-                        && isEmbedVisitorToken(verifiedInvocation.principal) ? { sentByAnotherPerson: true } : {}),
+                        && isEmbedVisitorToken(verifiedInvocation.principal) ? { sentByEmbedVisitor: true } : {}),
                     followSourceApp: { forwardRpcForUser: createServerRpcForwarder({ io: socket.nsp.server }) },
                     sourceAuthentication: readSessionAccessAuthenticationFromSocket(socket),
                     driveReach,

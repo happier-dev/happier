@@ -208,11 +208,11 @@ describe("whose request a message is, by the sign-in it came with", () => {
             return (await db.sessionPendingMessage.findUniqueOrThrow({ where: { sessionId_localId: { sessionId: session.id, localId } } })).inputAdmissionReceipt;
         };
         // What the computer sends there itself is its own Agent's work, which names whom it is for.
-        expect(await pass(false)).not.toHaveProperty("sentByAnotherPerson");
+        expect(await pass(false)).not.toHaveProperty("sentByEmbedVisitor");
         // The message the visitor began the chat with is theirs, also when it arrives after others.
         expect(await pass(false, buildSessionSpawnInitialInputLocalIdV1({ sessionCreationTag: session.tag })))
-            .toMatchObject({ issuer: "authenticatedMachine", sentByAnotherPerson: true });
-        expect(await pass(true)).toMatchObject({ issuer: "authenticatedMachine", sentByAnotherPerson: true });
+            .toMatchObject({ issuer: "authenticatedMachine", sentByEmbedVisitor: true });
+        expect(await pass(true)).toMatchObject({ issuer: "authenticatedMachine", sentByEmbedVisitor: true });
         await session.home.close();
     });
 
@@ -224,8 +224,8 @@ describe("whose request a message is, by the sign-in it came with", () => {
             payload: { content: { t: "plain", v: { role: "user", content: { type: "text", text: "other words" }, meta: {} } } } });
         expect(rewritten.statusCode, rewritten.body).toBe(200);
         const row = await db.sessionPendingMessage.findUniqueOrThrow({ where: { sessionId_localId: { sessionId: session.id, localId: typed.localId! } } });
-        expect(typed.inputAdmissionReceipt).not.toHaveProperty("sentByAnotherPerson");
-        expect(row.inputAdmissionReceipt).toMatchObject({ sentByAnotherPerson: true });
+        expect(typed.inputAdmissionReceipt).not.toHaveProperty("sentByEmbedVisitor");
+        expect(row.inputAdmissionReceipt).toMatchObject({ sentByEmbedVisitor: true });
         await session.home.close();
     });
 

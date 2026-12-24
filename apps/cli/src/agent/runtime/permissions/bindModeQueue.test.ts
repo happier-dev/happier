@@ -58,7 +58,7 @@ describe('registerPermissionModeMessageQueueBinding', () => {
     const receipt = { v: 1 as const, issuer: 'authenticatedAccount' as const, actorAccountId: 'owner-account', sessionRelationship: 'owner' as const };
     const send = (localId: string, inputAdmissionReceipt: object) => harness.emit({ role: 'user', localId, content: { type: 'text', text: localId },
       meta: { permissionMode: 'default' }, inputAdmissionReceipt });
-    send('visitor', { ...receipt, sentByAnotherPerson: true });
+    send('visitor', { ...receipt, sentByEmbedVisitor: true });
     expect(kept).toBe(0);
     send('owner', receipt);
     expect(kept).toBe(1);

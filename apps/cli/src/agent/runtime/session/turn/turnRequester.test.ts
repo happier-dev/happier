@@ -157,7 +157,7 @@ it('gives another person without an Account a guest\u2019s place, whatever their
   // Home's receipt names the Account an Embed's visitor sends through, so only its own fact tells them apart.
   const visitor = (localId: string): ActionRequestAttributionV1 => ({ ...askedBy('owner', localId), requester: null, fromAnotherPerson: true });
   const visits = (localId: string, message: Partial<UserMessage> = {}) => session.send(localId, { actionRequestAttributionV1: visitor(localId), meta: {},
-    inputAdmissionReceipt: { v: 1, issuer: 'authenticatedAccount', actorAccountId: 'owner', sessionRelationship: 'owner', sentByAnotherPerson: true }, ...message });
+    inputAdmissionReceipt: { v: 1, issuer: 'authenticatedAccount', actorAccountId: 'owner', sessionRelationship: 'owner', sentByEmbedVisitor: true }, ...message });
   const turn = async (prompt: PermissionModeQueuedPrompt) => (await session.resolve(prompt))?.fromAnotherPerson === true;
   const ownerRun: PermissionModeQueuedPrompt = { text: '', localId: 'owner-run', hostContextOnly: {} as never, actionRequestAttributionV1: askedBy('owner', 'owner-run') };
   session.typed('owner', 'owner-message');

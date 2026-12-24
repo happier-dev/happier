@@ -377,7 +377,7 @@ export class SessionInputPermissionModesDisjointError extends Error {
 export function buildSessionInputAdmissionReceipt(input: (
     | Readonly<{ issuer: "authenticatedAccount"; access: EffectiveSessionAccess; verifiedPresentUser?: true; callerInputConstraints?: CallerInputConstraintsV1; admittedTarget?: SessionInputMachineTargetV1 }>
     | Readonly<{ issuer: "authenticatedMachine"; callerInputConstraints?: CallerInputConstraintsV1; admittedTarget?: SessionInputMachineTargetV1 }>
-    ) & Readonly<{ nextTurnNote?: SessionInputAdmissionReceiptV1['nextTurnNote']; sentByAnotherPerson?: true }>,
+    ) & Readonly<{ nextTurnNote?: SessionInputAdmissionReceiptV1['nextTurnNote']; sentByEmbedVisitor?: true }>,
 ): SessionInputAdmissionReceiptV1 {
     const models = input.callerInputConstraints?.models ?? null;
     let permissionModes = input.callerInputConstraints?.permissionModes ?? null;
@@ -390,7 +390,7 @@ export function buildSessionInputAdmissionReceipt(input: (
     }
     const constraints = models !== null || permissionModes !== null
         ? { callerInputConstraints: { models, permissionModes } } : {};
-    const sender = input.sentByAnotherPerson ? { sentByAnotherPerson: true } : {};
+    const sender = input.sentByEmbedVisitor ? { sentByEmbedVisitor: true } : {};
     if (input.issuer === "authenticatedMachine") {
         return getReceiptSchema().parse({ v: 1, issuer: input.issuer, ...constraints, ...sender,
             ...(input.nextTurnNote ? { nextTurnNote: input.nextTurnNote } : {}),
@@ -451,7 +451,7 @@ export function isSameSessionInputAdmissionIssuer(
         && existing.nextTurnNote === current.nextTurnNote
         && (existing.issuer === "authenticatedMachine"
             || current.issuer === "authenticatedAccount" && existing.actorAccountId === current.actorAccountId
-                && existing.sentByAnotherPerson === current.sentByAnotherPerson)
+                && existing.sentByEmbedVisitor === current.sentByEmbedVisitor)
         && (existing.admittedTarget === undefined ? current.admittedTarget === undefined
             : current.admittedTarget !== undefined
                 && existing.admittedTarget.homeId === current.admittedTarget.homeId
