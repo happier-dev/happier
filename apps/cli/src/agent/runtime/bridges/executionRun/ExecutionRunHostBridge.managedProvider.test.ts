@@ -252,6 +252,6 @@ it('admits a Voice Run once and forwards two spoken turns without reevaluating b
         vi.unstubAllEnvs();
         if (originalHome === undefined) delete process.env.HAPPIER_HOME_DIR;
         else process.env.HAPPIER_HOME_DIR = originalHome;
-        await rm(directory, { recursive: true, force: true });
+        await rm(directory, { recursive: true, force: true, maxRetries: 5 });
     }
 }, 30_000);

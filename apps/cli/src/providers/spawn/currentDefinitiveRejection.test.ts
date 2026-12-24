@@ -108,7 +108,7 @@ describe('resolveCurrentProviderSpawnDefinitiveRejection', () => {
     expect(resolveAgentNativeSpawnDefinitiveRejection(differentSourceModel)).toMatchObject({ ok: false });
     expect(resolveAgentNativeSpawnDefinitiveRejection({ ...input, selection: { ...input.selection,
       sessionConfigOptionOverrides: { v: 0 } } })).toMatchObject({ ok: false });
-    expect(resolveAgentNativeSpawnDefinitiveRejection({ ...input, agentId: 'gemini',
+    expect(resolveAgentNativeSpawnDefinitiveRejection({ ...input, agentId: 'auggie',
       selection: { ...input.selection, acpSessionModeId: 'plan' } })).toMatchObject({ ok: false });
   });
 
@@ -157,7 +157,7 @@ describe('resolveCurrentProviderSpawnDefinitiveRejection', () => {
   });
   it.each([
     ['an empty native model selection', 'qwen', { modelId: '' }],
-    ['a mode for an Agent with no mode surface', 'gemini', { acpSessionModeId: 'plan' }],
+    ['a mode for an Agent with no mode surface', 'auggie', { acpSessionModeId: 'plan' }],
     ['a malformed config-option override shape', 'codex', { sessionConfigOptionOverrides: { v: 0 } }],
   ] as const)('rejects %s without reading the Account or acquiring a plugin lease', async (_label, agentId, selection) => {
     const getActiveAccountSettingsSnapshot = vi.fn(() => null);

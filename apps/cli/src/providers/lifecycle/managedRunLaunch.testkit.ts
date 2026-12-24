@@ -338,7 +338,8 @@ export async function createManagedRunLaunchFixture(input: Readonly<{ directory?
         }
       } finally {
         gateway?.disposeCredentialBoundary();
-        await rm(directory, { recursive: true, force: true });
+        // The host's log may still write its last line while the folder goes away.
+        await rm(directory, { recursive: true, force: true, maxRetries: 5 });
       }
     } };
 }
