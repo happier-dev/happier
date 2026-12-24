@@ -11,8 +11,8 @@ import type { WorkflowArtifactRevisionV1 } from '@happier-dev/protocol/workflows
 import type { ActionExecutorContext, ArtifactPublicLinkIssuedV1 } from '@happier-dev/protocol';
 import type { ArtifactSignedInLinkOpenedV1 } from '@happier-dev/protocol/actions/executor/artifactPublicLinkActions';
 import type { ReviewLinkMaterialResolverV1 } from '@happier-dev/protocol/actions/executor/reviewLinkMaterialStore';
-import { DocEditAcceptHostInputV1Schema, DocEditDeclineInputV1Schema, type ArtifactHostActionInvocationV1 } from '@happier-dev/protocol/artifacts/artifactCollaborationActionsV1';
-import type { createAccountArtifactStore, ArtifactRequestAuthorizationHeaders, ArtifactWriteContent } from '@/api/artifacts/accountArtifactStore';
+import { DocEditAcceptHostInputV1Schema, DocEditDeclineInputV1Schema, type ArtifactHostActionInvocationV1, type LockedArtifactDocumentV1 } from '@happier-dev/protocol/artifacts/artifactCollaborationActionsV1';
+import { ArtifactEncryptionMaterialUnavailableError, type createAccountArtifactStore, type ArtifactRequestAuthorizationHeaders, type ArtifactWriteContent } from '@/api/artifacts/accountArtifactStore';
 import { getRandomBytes } from '@/api/encryption';
 import { prepareScheduledMediaKeyHandoff } from '@happier-dev/protocol/artifacts/scheduledMediaKeyHandoff';
 import { publishArtifactFromWorkspaceFile, readArtifactWorkspaceFile, writeArtifactWorkspaceFile,
@@ -48,7 +48,8 @@ export function createCliArtifactActions(params: Readonly<{
     return { binary: { bytes, mime: input.mime ?? (isArtifactHtmlHeaderV1(input.header)
       ? typeof input.header.mime === 'string' ? input.header.mime : 'text/html' : 'application/octet-stream') } };
   };
-  return async (args: ArtifactHostActionInvocationV1 & Readonly<{ context: ActionExecutorContext; signal?: AbortSignal }>): Promise<unknown> => {
+  return async (args: ArtifactHostActionInvocationV1 & Readonly<{ context: ActionExecutorContext; signal?: AbortSignal;
+    retainLockedArtifact?: (artifact: LockedArtifactDocumentV1) => void }>): Promise<unknown> => {
     const signal = args.signal ?? args.context.signal;
     const savedBy = artifactSavedByFromActionContextV1(args.context);
     const resolveAuthorization = args.actionId === 'doc.edit.accept' || args.actionId === 'doc.edit.decline'
@@ -173,10 +174,19 @@ export function createCliArtifactActions(params: Readonly<{
             if (artifact && result?.bytes) opened?.(artifact.artifactId, result.bytes);
             return { artifact };
           }
-          const artifact = await params.store.read(input.artifactId, { signal, includeSharedAudience: false,
+          const readOptions = { signal, ...(readAuthorization ? { authorizationHeaders: readAuthorization(args.context, args.actionId) } : {}) };
+          const artifact = await params.store.read(input.artifactId, { ...readOptions, includeSharedAudience: false,
             projectSourceId: input.projectSourceId,
             ...(params.signedPluginArtifact || setupDecision || digestRead || 'readOnly' in args && args.readOnly ? { prepareRecipients: false } : {}),
-            ...(readAuthorization ? { authorizationHeaders: readAuthorization(args.context, args.actionId) } : {}) });
+          }).catch(async (error: unknown) => {
+            // Only a Delete takes the locked item over; the refusal itself stays the answer of this read.
+            if (args.retainLockedArtifact && error instanceof ArtifactEncryptionMaterialUnavailableError) {
+              const locked = await params.store.readLockedDocument(input.artifactId, readOptions).catch(() => null);
+              signal?.throwIfAborted();
+              if (locked) args.retainLockedArtifact(locked);
+            }
+            throw error;
+          });
           return { artifact: artifact ? projectArtifactDocumentV1(artifact) : null };
         }
         case 'artifact.export': {

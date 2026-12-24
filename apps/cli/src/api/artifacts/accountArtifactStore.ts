@@ -67,7 +67,7 @@ import { ARTIFACT_APPROVAL_PROFILE_RULES_UNCHANGED_QUERY_V1, ArtifactJsonUpdateH
 import { ScheduledMediaWorkerRecipientSchema } from '@happier-dev/protocol/artifacts/scheduledMediaKeyHandoff';
 import { ArtifactHeaderMetadataV1Schema, ArtifactPublicAudienceV1ReadSchema, type ArtifactPublicAudienceV1, ArtifactQuotaExceededV1Schema,
   ArtifactRevisionHeadersResponseV1Schema, ArtifactStoredBodyRevisionV1Schema, ArtifactRevisionListResponseV1Schema, ArtifactRevisionTrimResultV1Schema, readArtifactRevisionTrimHttpFailureV1, createStorageInventoryQueryV1, parseStorageInventoryResultV1, readStorageInventoryHttpRefusalV1, storageInventoryAcceptV1,
-  type StorageInventoryInputV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
+  projectArtifactDocumentV1, type StorageInventoryInputV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { canShareArtifactWriteContentV1, prepareArtifactHeaderForRevisionV1, prepareArtifactHeaderForBodyV1 } from '@happier-dev/protocol/artifacts/artifactHeaderRestorationV1';
 import { preserveSkillCreatorV1 } from '@happier-dev/protocol/prompts/library/skills/skillCreatorV1';
 import { withArtifactExcerptV1 } from '@happier-dev/protocol/artifacts/artifactExcerptV1';
@@ -1509,6 +1509,15 @@ export function createAccountArtifactStore(params: Readonly<{
     return { ...resource, ...(stored.bodyVersion === undefined ? {}
       : { revision: { headerVersion: stored.headerVersion, bodyVersion: stored.bodyVersion } }) };
   };
+  /** What Home shows of an item this caller may see but holds no key for: its stored kind and the caller's rights, no content. */
+  const readLockedDocument = async (artifactId: string, options?: KeyholdingReadOptions) => {
+    const [item] = await fetchStoredHeaders([artifactId], options);
+    if (!item?.ok || !('availability' in item.artifact)) return null;
+    const row = item.artifact;
+    return projectArtifactDocumentV1({ artifactId: row.id, header: row.kindHint ? { kind: row.kindHint } : {}, body: null,
+      ...readOwnerAccess(row), publicAudience: row.publicAudience, seq: row.seq, createdAt: row.createdAt, updatedAt: row.updatedAt,
+      revision: { headerVersion: row.headerVersion, bodyVersion: row.bodyVersion } });
+  };
   /** Selected headers use the admitted narrow transport, never a body read or inventory walk. */
   const readHeaders = async (artifactIds: readonly string[], options?: Readonly<{ signal?: AbortSignal; prepareRecipients?: boolean;
     authorizationHeaders?: ArtifactRequestAuthorizationHeaders }>): Promise<PromiseSettledResult<AccountArtifactHeader | null>[]> => {
@@ -2249,6 +2258,7 @@ export function createAccountArtifactStore(params: Readonly<{
     },
     createHeaderReader,
     readHeaders,
+    readLockedDocument,
     /** Whom this Account's comment on the item may reach, as the item's own encrypted header and this Account's record say. */
     readCommentReaders: async (artifactId: string, signal?: AbortSignal): Promise<ItemRecipientAdmissionV1> => admitArtifactReadersV1({
       accountId: contentAccountId ?? '',

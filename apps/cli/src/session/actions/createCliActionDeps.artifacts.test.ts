@@ -17,6 +17,8 @@ import { buildSessionCreationCorrespondence } from '@/session/shared/sessionCrea
 import { localWorkspaceSource } from '@/workspaces/source/localWorkspaceSource';
 import { createActionExecutor, decodePlainArtifactStoredContent, encodePlainArtifactStoredContent, ARTIFACT_PLAIN_DATA_KEY_MARKER, ArtifactBlobWriteV1Schema, ApprovalRequestV2Schema, FeaturesResponseSchema, readLegacyRolesV1, type ArtifactPublicLinkIssuedV1 } from '@happier-dev/protocol';
 import { buildHomeHubArtifactIdV1, HOME_HUB_ARTIFACT_KIND_V1, HomeHubLayoutV1Schema } from '@happier-dev/protocol/home';
+import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
+import { WIDGET_SURFACE_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/widgets/widgetSurfaceArtifactV1';
 import { BUILTIN_WIDGET_DESCRIPTORS_V1, buildWidgetDefinitionArtifactHeaderV1, WidgetInstanceActionOutputSchemasV1, type WidgetDefinitionV1 } from '@happier-dev/protocol/widgets';
 import { ACTION_AUTOMATION_MATCHING_UNAVAILABLE_V1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
@@ -1366,6 +1368,71 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
     expect(settingsReadSignal?.aborted).toBe(true);
     expect(settingsHome).toBe('https://ordinary-artifact-delete.test');
     expect(deleted).toEqual([`/v1/artifacts/${artifactId}/revision/1/1`]);
+  });
+  it('deletes an item this computer has no key for by the kind and rights its Home stores', async () => {
+    const token = `header.${Buffer.from(JSON.stringify({ sub: 'manager' })).toString('base64url')}.signature`;
+    const locked = { id: artifactId, kindHint: 'prompt_doc.v2', availability: { kind: 'locked', reason: 'encryption_material_unavailable' },
+      owner: { kind: 'team', teamId: 'team' }, access: 'admin', canManageGrants: true, canDelete: true, publicAudience: 'none',
+      headerVersion: 2, bodyVersion: 3, seq: 1, createdAt: 1, updatedAt: 1 };
+    let stored: typeof locked | null = locked;
+    const headerReads: unknown[] = [];
+    const deleted: string[] = [];
+    const requesters: unknown[] = [];
+    http.get.mockImplementation(async (url: string) => {
+      const path = new URL(url).pathname;
+      if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
+      if (path === '/v1/account/profile') return { status: 200, data: { id: 'manager' } };
+      if (path === `/v1/artifacts/${artifactId}`) return stored
+        ? { status: 503, data: { error: 'artifact_content_unavailable' } } : { status: 404, data: { error: 'artifact_not_found' } };
+      throw new Error(`unexpected_get:${url}`);
+    });
+    http.post.mockImplementation(async (url: string, body: unknown, config) => {
+      expect(new URL(url).pathname).toBe('/v1/artifacts/read');
+      headerReads.push(body);
+      requesters.push(config?.headers?.[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]);
+      return artifactReadResponse(body, id => id === artifactId ? stored : null);
+    });
+    http.delete.mockImplementation(async (url: string) => {
+      if (!stored?.canDelete) return { status: 403, data: { error: 'forbidden' } };
+      deleted.push(new URL(url).pathname);
+      return { status: 200, data: { success: true } };
+    });
+    const executor = createActionExecutor(createCliActionDeps({ token, credentials: { token, encryption: null },
+      sessionId: 'cli-global', mode: 'plain', ctx: null, serverId: 'locked-delete', serverIdentityId: 'srv_locked', serverHttpBaseUrl: 'https://locked-delete.test',
+      externalActionMachineRequestPrivateKey: tweetnacl.sign.keyPair().secretKey, externalActionMachineInstallationId: 'installation' }));
+    const context: ActionExecutorContext = { surface: 'cli', authority: 'present_user', bypassApprovals: true };
+    const credential = { accountId: 'manager', principalId: 'token', credentialId: '33333333-3333-4333-8333-333333333333', grant: API_TOKEN_FULL_GRANT_V1 };
+    const target = { kind: 'machine' as const, machineId: 'local-machine' };
+    const byToken: ActionExecutorContext = { surface: 'api', authority: 'account_automation', externalActionCredential: credential,
+      actionsSettings: normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: { 'artifact.delete': ['api'] } }),
+      externalActionTarget: target, externalActionExecutionAuthorization: { v: 1, token: 'token-root', binding: { ...credential,
+        accountEncryptionMode: 'plain', serverIdentityId: 'srv_locked', machineId: target.machineId, custodianAccountId: 'manager',
+        installationId: 'installation', actionId: 'artifact.delete', requestId: 'locked-delete', requestEnvelopeDigest: 'd'.repeat(43), target },
+      requesterHttpProjection: { accountId: 'manager', serverId: 'locked-delete', serverIdentityId: 'srv_locked',
+        serverHttpBaseUrl: 'https://locked-delete.test', accountEncryptionMode: 'plain', isCurrent: async () => true,
+        createRequestHeaders: async () => null } } };
+    const remove = (caller = context) => executor.execute('artifact.delete',
+      { artifactId, expectedRevision: { headerVersion: 2, bodyVersion: 3 } }, caller);
+
+    expect(await executor.execute('artifact.get', { artifactId }, context))
+      .toMatchObject({ ok: false, errorCode: 'artifact_encryption_material_unavailable' });
+    expect(headerReads).toEqual([]);
+    stored = null;
+    expect(await remove()).toMatchObject({ ok: false, errorCode: 'not_found' });
+    expect(headerReads).toEqual([]);
+    for (const refused of [{ ...locked, canDelete: false }, { ...locked, kindHint: WIDGET_SURFACE_ARTIFACT_KIND_V1 }]) {
+      stored = refused;
+      expect(await remove()).toMatchObject({ ok: false });
+    }
+    expect(deleted).toEqual([]);
+    stored = locked;
+    for (const [caller, requester] of [[context, undefined], [byToken, 'token-root']] as const) {
+      headerReads.length = requesters.length = deleted.length = 0;
+      expect(await remove(caller)).toEqual({ ok: true, result: { artifactId, deleted: true } });
+      expect(headerReads).toEqual([{ artifactIds: [artifactId], projection: 'headers' }]);
+      expect(requesters).toEqual([requester]);
+      expect(deleted).toEqual([`/v1/artifacts/${artifactId}/revision/2/3`]);
+    }
   });
   it('deletes an owned template release through the CLI Action and ordinary Artifact transport', async () => {
     const accountId = 'template-owner';

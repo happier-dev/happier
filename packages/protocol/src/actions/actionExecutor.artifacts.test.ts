@@ -25,8 +25,9 @@ import { withArtifactExcerptV1 } from '../artifacts/artifactExcerptV1.js';
 import { WIDGET_SURFACE_ARTIFACT_KIND_V1, buildWidgetSurfaceArtifactIdV1, buildWidgetSurfaceArtifactHeaderV1 } from '../widgets/widgetSurfaceArtifactV1.js';
 import { buildProviderAccountUsageRecordId } from '../connect/providerAccountUsagePrimitives.js';
 import { AccountNoticeArtifactBodyV1Schema, AccountNoticeArtifactHeaderV1Schema } from '../activity/usageNoticeArtifactV1.js';
+import { createEmptyActionAutomationPortV1 } from './executor/actionAutomationAdmission.testkit.js';
 import { API_TOKEN_FULL_GRANT_V1 } from '../auth/apiTokenGrant.js';
-import { BotTemplateArtifactV1Schema, projectBotTemplateArtifactHeaderV1 } from '../bots/templates/botTemplateV1.js';
+import { BOT_TEMPLATE_ARTIFACT_KIND_V1, BotTemplateArtifactV1Schema, projectBotTemplateArtifactHeaderV1 } from '../bots/templates/botTemplateV1.js';
 
 function usageNoticeArtifact() {
   const notice = { topic: 'connected_service_usage', kind: 'credit_expiry', serviceId: 'cloud', profileId: 'account',
@@ -305,7 +306,7 @@ describe('ordinary Artifact Actions', () => {
       const boundary = openedArtifactBoundary({ artifactId, header: {}, body: null, revision, access: 'admin',
         owner: { kind: 'team', teamId: 'team' }, canManageGrants: options.canDelete ?? true, canDelete: options.canDelete ?? true, publicAudience: 'none', seq: 1, createdAt: 1, updatedAt: 1 });
       const locked = { ...boundary.read()!, header: options.kind === null ? {} : { kind: options.kind } };
-      return { boundary, executor: createActionExecutor({ ...deps, artifactAction: async args => {
+      return { boundary, executor: createActionExecutor({ actionAutomations: createEmptyActionAutomationPortV1(), ...deps, artifactAction: async args => {
         if (args.actionId !== 'artifact.get') return await boundary.action(args);
         args.retainLockedArtifact?.(locked);
         return { ok: false, errorCode: 'content_unavailable', error: 'content_unavailable' };
@@ -329,15 +330,21 @@ describe('ordinary Artifact Actions', () => {
       expect(await removeLocked({ kind })).toMatchObject({ result: { ok: false,
         errorCode: kind === null ? 'content_unavailable' : 'artifact_kind_internal' }, kept: true });
     });
-    it.each([
-      ['an Agent', { ...agent, bypassApprovals: true }],
-      ['the command line', { ...person(), surface: 'cli' }],
-      ['the App without its own confirmation', { ...present, bypassApprovals: true }],
-    ])('stays when %s asks', async (_name, context: ActionExecutorContext) => {
-      expect(await removeLocked({ kind: PROMPT_DOC_ARTIFACT_KIND_V2, context }))
-        .toMatchObject({ result: { ok: false, errorCode: 'content_unavailable' }, kept: true });
+    it('is deleted by a token its owner allowed to do so', async () => {
+      const token = (grant: typeof API_TOKEN_FULL_GRANT_V1): ActionExecutorContext => ({ surface: 'api', authority: 'account_automation',
+        actionsSettings: normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: { 'artifact.delete': ['api'] } }),
+        externalActionCredential: { accountId: 'manager', principalId: 'token', credentialId: 'token', grant } });
+      expect(await removeLocked({ kind: PROMPT_DOC_ARTIFACT_KIND_V2,
+        context: token({ ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: ['artifact.get'] } }) }))
+        .toMatchObject({ result: { ok: false, errorCode: 'credential_scope_denied' }, kept: true });
+      expect(await removeLocked({ kind: PROMPT_DOC_ARTIFACT_KIND_V2, context: token(API_TOKEN_FULL_GRANT_V1) }))
+        .toEqual({ result: { ok: true, result: { artifactId, deleted: true } }, kept: false });
     });
-    it("stays when a person approves an Agent's request", async () => {
+    it.each([true, false])('follows the right to delete its Home stores: %s', async canDelete => {
+      expect(await removeLocked({ kind: BOT_TEMPLATE_ARTIFACT_KIND_V1, canDelete }))
+        .toMatchObject({ result: canDelete ? { ok: true } : { ok: false, errorCode: 'artifact_kind_internal' }, kept: !canDelete });
+    });
+    it("is deleted when a person approves an Agent's request", async () => {
       let stored: ApprovalRequest | null = null;
       const { boundary, executor } = lockedHost({ kind: PROMPT_DOC_ARTIFACT_KIND_V2 }, {
         approvalsCreate: async ({ request }) => { stored = ApprovalRequestV2Schema.parse(request); return { artifactId: 'delete-review' }; },
@@ -350,8 +357,8 @@ describe('ordinary Artifact Actions', () => {
         .toMatchObject({ ok: true, result: { kind: 'approval_request_created', artifactId: 'delete-review' } });
       const { actionRequestId: _request, expectedAccountId: _account, ...decider } = present;
       expect(await executor.execute('approval.request.decide', { artifactId: 'delete-review', decision: 'approve' }, decider))
-        .toMatchObject({ result: { execution: { ok: false, errorCode: 'content_unavailable' } } });
-      expect(boundary.read()).not.toBeNull();
+        .toMatchObject({ result: { execution: { ok: true, result: { artifactId, deleted: true } } } });
+      expect(boundary.read()).toBeNull();
     });
   });
 

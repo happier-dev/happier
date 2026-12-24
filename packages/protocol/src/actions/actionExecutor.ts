@@ -7009,10 +7009,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           const opened = await deps.artifactAction({ actionId: 'artifact.get', input: { artifactId: artifactInput.artifactId },
             readOnly: true, context: ctx, ...(ctx.signal ? { signal: ctx.signal } : {}),
             ...(artifactActionId === ARTIFACT_UPDATE_ACTION_ID_V1 ? { retainArtifactUpdate: (update: NonNullable<typeof updateOpenedArtifact>) => { updateOpenedArtifact = update; } } : {}),
-            // Only a Delete the person confirmed in the app itself may go on without the content; the stored kind then feeds
-            // the same rules. An approved request names its Artifact here and stays refused: its reader saw no such warning.
-            ...(artifactActionId === 'artifact.delete' && ctx.surface === 'ui' && isPresentUserHostInvocation(ctx)
-              && ctx.presentUserApproval?.actionId === 'artifact.delete' && ctx.presentUserApproval.artifactId === undefined
+            // A Delete goes on without the content; the stored kind then feeds the same rules.
+            ...(artifactActionId === 'artifact.delete'
               ? { retainLockedArtifact: (artifact: LockedArtifactDocumentV1) => { lockedArtifact = artifact; } } : {}) });
           const refusal = readActionFailureEnvelope(opened);
           const lockedKind = typeof lockedArtifact?.header.kind === 'string' ? readArtifactKindFromHintV1(lockedArtifact.header.kind) : null;

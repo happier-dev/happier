@@ -403,11 +403,11 @@ are not refused. The App, the CLI and an agent's approval request first show the
 items that will have no managing keyholder (`readTeamArtifactCustodyReview`).
 Those items stay locked for anyone without a key until that person returns.
 
-Someone who may delete an item can delete it in the App while it is locked. The App reads the kind that
-Home stores with the item and applies the same role and kind rules as for an open one; Home still decides the
-role and the revision, and that kind only opens a delete Home already allows. Kinds that nobody may delete
-directly, dashboards, items without a stored kind, API tokens and Agents stay refused; approving an Agent's
-request doesn't delete a locked item either, because only the App's own confirmation says that it can't be opened.
+Someone who may delete an item can delete it while it is locked, in the App, on the command line, with an API
+token or by approving an Agent's request. The caller reads the kind that Home stores with the item and applies the
+same role and kind rules as for an open one; Home still decides the role and the revision, and that kind only
+opens a delete Home already allows. Kinds that nobody may delete directly, dashboards and items without a stored
+kind stay refused.
 
 Keys already received cannot be taken back. Removing someone ends their access on
 Home; it does not re-encrypt content they could already read.
