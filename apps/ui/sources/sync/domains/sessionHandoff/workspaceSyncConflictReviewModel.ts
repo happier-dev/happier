@@ -76,6 +76,20 @@ function assembleReviewedWorkspaceSyncResolution(
             destination: AvailablePreservationOption['destination'];
             consequence: AvailablePreservationOption['consequence'];
         }> = [];
+        // Every endpoint belongs to one version. The first matching option in the inspected order wins.
+        const versionByEndpointId = new Map<string, WorkspaceSyncConflictInspectRpcResultV1['versions'][number]>();
+        for (const version of inspection.versions) {
+            for (const endpointId of version.endpointWorkspaceRefIds) versionByEndpointId.set(endpointId, version);
+        }
+        const optionByVersion = new Map<WorkspaceSyncConflictInspectRpcResultV1['versions'][number], AvailablePreservationOption>();
+        for (const option of inspection.preservationOptions ?? []) {
+            if (option.status !== 'available') continue;
+            const version = versionByEndpointId.get(option.source.workspaceRefId);
+            if (version && !optionByVersion.has(version)
+                && areWorkspaceSyncEntryExpectationsEqual(option.source.expected, version.entry)) {
+                optionByVersion.set(version, option);
+            }
+        }
         for (let i = 0; i < inspection.versions.length; i += 1) {
             const version = inspection.versions[i]!;
             const endpointIds = version.endpointWorkspaceRefIds;
@@ -88,11 +102,7 @@ function assembleReviewedWorkspaceSyncResolution(
             }
             if (!matchesSelected) continue;
             if (version.entry.kind !== 'file') return null;
-            const matchedOption = inspection.preservationOptions?.find(
-                (option): option is AvailablePreservationOption => option.status === 'available'
-                    && endpointIds.includes(option.source.workspaceRefId)
-                    && areWorkspaceSyncEntryExpectationsEqual(option.source.expected, version.entry),
-            );
+            const matchedOption = optionByVersion.get(version);
             if (!matchedOption) return null;
             approvedAlternatives.push({
                 source: matchedOption.source,
