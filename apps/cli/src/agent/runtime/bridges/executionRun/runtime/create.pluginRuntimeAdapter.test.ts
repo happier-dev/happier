@@ -489,6 +489,7 @@ describe('createExecutionRunBackend (plugin runtimeCore adapter)', () => {
     if (typeof runtimeFactory !== 'function') return;
 
     const runtime = runtimeFactory({
+      launchAuthority: 'installed_account',
       cwd: '/tmp/plugin-backend',
       scope: 'detached',
       backendId: 'acme.sample.backend',
@@ -1130,6 +1131,7 @@ describe('createExecutionRunBackend (plugin runtimeCore adapter)', () => {
     if (typeof runtimeFactory !== 'function') return;
 
     const runtime = runtimeFactory({
+      launchAuthority: 'installed_account',
       cwd: '/tmp/plugin-backend',
       scope: 'detached',
       backendId: 'acme.sample.backend',
@@ -1211,6 +1213,7 @@ describe('createExecutionRunBackend (plugin runtimeCore adapter)', () => {
     if (typeof runtimeFactory !== 'function') return;
 
     const runtime = runtimeFactory({
+      launchAuthority: 'installed_account',
       cwd: '/tmp/plugin-backend',
       scope: 'detached',
       backendId: 'acme.sample.backend',
@@ -1262,6 +1265,7 @@ describe('createExecutionRunBackend (plugin runtimeCore adapter)', () => {
     if (typeof runtimeFactory !== 'function') return;
 
     const runtime = runtimeFactory({
+      launchAuthority: 'installed_account',
       cwd: '/tmp/plugin-backend',
       scope: 'detached',
       backendId: 'acme.sample.backend',
