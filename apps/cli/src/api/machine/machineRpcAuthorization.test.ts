@@ -548,6 +548,9 @@ describe('authorizeMachineRpcRequest', () => {
     const controllerKeys = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(43));
     const peerKeys = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(44));
     const encryption = { type: 'dataKey' as const, machineKey, publicKey };
+    const signIn = (sub: string, kind: 'account' | 'terminal', authority: 'present_user' | 'account_automation') =>
+      `e30.${Buffer.from(JSON.stringify({ sub, provenance: { v: 1, kind, authority } })).toString('base64url')}.signature`;
+    const requesterToken = signIn('bob', 'account', 'present_user');
     const encryptedSettings = sealAccountScopedBlobCiphertext({
       writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }), kind: 'account_settings',
       material: { type: 'contentRoot', contentRoot }, payload: { workDepthLimit: 4 }, randomBytes: tweetnacl.randomBytes,
@@ -586,7 +589,7 @@ describe('authorizeMachineRpcRequest', () => {
       authorization: root,
       purpose: { kind: 'machine_rpc', method: RPC_METHODS.DAEMON_DEPLOYMENT_CHILD, params: job,
         recipient: { machineId: 'peer-nl3', installationId: 'peer-nl3-installation' } },
-      credentials: await encodeRequesterCredentials({ token: 'requester-bob', encryption }), accountProofKeys: resolveAccountProofKeys({ token: 'requester-bob', encryption }),
+      credentials: await encodeRequesterCredentials({ token: requesterToken, encryption }), accountProofKeys: resolveAccountProofKeys({ token: requesterToken, encryption }),
       installationPublicKey: peerKeys.publicKey, randomBytes: tweetnacl.randomBytes,
     });
     const params = await socketRpcCodec.encodeParams({ mode: 'plain' }, job, { method, callId: requestId });
@@ -639,7 +642,7 @@ describe('authorizeMachineRpcRequest', () => {
           prepareRequesterAccountContext: input => prepareInstalledRequesterAccountActionContext({
             ...input, purpose: input.purpose ?? { kind: 'external_action' },
             machineId: 'peer-nl3', serverId: 'home', serverHttpBaseUrl: 'https://home.invalid',
-            ownCredentials: { token: 'peer-installed-terminal', encryption: { ...encryption, contentRoot } },
+            ownCredentials: { token: signIn(authenticatedOwnAccountId, 'terminal', 'account_automation'), encryption: { ...encryption, contentRoot } },
             resolveAuthenticatedOwnAccountId: async () => authenticatedOwnAccountId,
             resolveCurrentMachineExecutionOriginContext: async () => ({ machineId: 'peer-nl3', serverIdentityId: 'home' }),
             createExecutor: () => createActionExecutor(createUnavailableActionTransportDeps()),
@@ -655,8 +658,9 @@ describe('authorizeMachineRpcRequest', () => {
       };
 
       // Foreign peer custodian or mismatched local Account must still be refused (cross-person isolation).
-      await expect(runPeer('alice', 'bob')).resolves.toMatchObject({ errorCode: RPC_ERROR_CODES.FORBIDDEN });
-      await expect(runPeer('bob', 'alice')).resolves.toMatchObject({ errorCode: RPC_ERROR_CODES.FORBIDDEN });
+      const notThisAccount = { effectAttempted: false, failureCause: { errorCode: 'target_not_local' } };
+      await expect(runPeer('alice', 'bob')).resolves.toMatchObject(notThisAccount);
+      await expect(runPeer('bob', 'alice')).resolves.toMatchObject(notThisAccount);
 
       // Same-Account peer Machine must retain its local contentRoot and admit the review child.
       await expect(runPeer('bob', 'bob')).resolves.toEqual({ ok: true, reviewed: job });
