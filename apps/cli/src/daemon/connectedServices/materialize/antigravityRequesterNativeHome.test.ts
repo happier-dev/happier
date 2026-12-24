@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, onTestFinished } from 'vitest';
 
+import { resolveNativeAgentLaunchEnvironment } from '@/agent/runtime/launchEnvironment';
 import type { ApiClient } from '@/api/api';
 import { prepareDaemonConnectedServices } from '@/daemon/spawn/prepareDaemonConnectedServices';
 import { resolveScopedSessionCredentialRefusal } from '@/daemon/spawn/scopedSessionLaunch';
@@ -13,7 +14,7 @@ import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { resolveAntigravityLaunch } from '../../../../../../packages/plugins/antigravity/src/agent/runtime/factory';
 
-it("never lets another person's Antigravity Session fall back to the keyring of the computer's user", async () => {
+async function createLaunches(allowNativeAccountCredentials: boolean) {
   const root = await mkdtemp(join(tmpdir(), 'antigravity-requester-home-'));
   onTestFinished(() => rm(root, { recursive: true, force: true }));
   const agentId = 'antigravity';
@@ -29,7 +30,7 @@ it("never lets another person's Antigravity Session fall back to the keyring of 
     const options = { directory: root, existingSessionId: sessionId,
       backendTarget: { kind: 'backend', sourceKind: 'built_in', backendId: agentId } as const };
     const prepared = await prepareDaemonConnectedServices({
-      options, allowNativeAccountCredentials: false, accountSettingsSnapshot: null, normalizedExistingSessionId: sessionId,
+      options, allowNativeAccountCredentials, accountSettingsSnapshot: null, normalizedExistingSessionId: sessionId,
       requestedSessionId: '', effectiveResume: '', catalogAgentId: agentId, credentials: { token: 'synthetic', encryption: null },
       api: new Proxy({} as ApiClient, { get() { throw new Error('This launch must not read Account credentials'); } }),
       activeServerDir: join(root, 'server'), connectedServicesMaterializationBaseDir: join(root, 'homes'),
@@ -40,11 +41,27 @@ it("never lets another person's Antigravity Session fall back to the keyring of 
     const child = await resolveSpawnChildEnvironment({
       happyHomeDir: runtime.happyHomeDir, pluginRuntimeRegistry: runtime.registry, options, resolvedAgentId: agentId,
       admittedAgentCliLaunch: { ok: true }, profileEnvironmentVariables: environmentVariables, daemonSpawnHooks: null, processEnv,
-      allowNativeAccountCredentials: false, connectedServiceAuth: prepared.auth, logDebug() {}, logInfo() {}, logWarn() {},
+      allowNativeAccountCredentials, connectedServiceAuth: prepared.auth, logDebug() {}, logInfo() {}, logWarn() {},
     });
     if (!child.ok) throw new Error(child.errorMessage);
-    return resolveAntigravityLaunch({ launchEnvironment: { values: child.extraEnvForChild, unset: child.unsetEnvKeys ?? [] } });
+    // The Session's process starts with both, and hands its Agent this launch environment.
+    return resolveAntigravityLaunch({ launchEnvironment: resolveNativeAgentLaunchEnvironment({
+      processEnv: { ...processEnv, ...child.extraEnvForChild }, environmentVariables: child.extraEnvForChild,
+      unsetEnvironmentVariables: child.unsetEnvKeys }) });
   };
+  return { root, processEnv, admit, launch };
+}
+
+it("leaves the computer owner's exported key and own login to Antigravity", async () => {
+  const { processEnv, launch } = await createLaunches(true);
+  const { connected, authenticationMethodId, geminiDir, launchEnvironment } = await launch('own-session', {});
+  expect({ connected, authenticationMethodId, geminiDir }).toEqual({ connected: false, authenticationMethodId: null, geminiDir: processEnv.GEMINI_HOME });
+  expect(launchEnvironment.values.GEMINI_API_KEY).toBe('owner-key');
+  expect(launchEnvironment.unset).toContain('AGY_CLI_FORCE_FILE_TOKEN_STORAGE');
+});
+
+it("never lets another person's Antigravity Session fall back to the keyring of the computer's user", async () => {
+  const { root, admit, launch } = await createLaunches(false);
   const expectOwnStorage = ({ geminiDir, launchEnvironment }: Awaited<ReturnType<typeof launch>>) => {
     expect(geminiDir!.startsWith(join(root, 'homes'))).toBe(true);
     expect(launchEnvironment.values.AGY_CLI_FORCE_FILE_TOKEN_STORAGE).toBe('1');

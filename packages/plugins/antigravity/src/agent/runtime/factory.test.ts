@@ -7,6 +7,7 @@ import type {
   AgentAcpRuntimeOptions, AgentExecutionRunConversationRuntimeV1, AgentExecutionRunRuntimeContextV1, AgentLaunchEnvironment,
   AgentRuntime, AgentSessionRuntime, AgentSessionRuntimeContext,
 } from '@happier-dev/plugin-sdk/agents/runtime';
+import { HAPPIER_CONNECTED_SERVICE_MATERIALIZED_ENV_KEYS_JSON_ENV } from '@happier-dev/plugin-sdk/connected-accounts';
 import { createPluginTestkit, type PluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { TranscriptRawAgentEventV1Schema } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
 import { activate } from '../../activate.js';
@@ -24,6 +25,25 @@ beforeAll(async () => {
     agent: { id: 'antigravity' }, signal: new AbortController().signal });
 });
 afterAll(async () => { await host?.dispose(); });
+
+/** The host lists the names it prepared for the launch; what a person exported is never among them. */
+const prepared = <Values extends Record<string, string>>(values: Values) =>
+  ({ ...values, [HAPPIER_CONNECTED_SERVICE_MATERIALIZED_ENV_KEYS_JSON_ENV]: JSON.stringify(Object.keys(values)) });
+
+/** The model check prepares its launch the way the host does, then picks agy's sign-in from what that left. */
+async function selectPreflightMethod(values: Record<string, string>, version: string) {
+  const launch = await ANTIGRAVITY_PREFLIGHT_SESSION_CONTROLS.prepareLaunchEnvironment({ environment: values });
+  const environment = Object.fromEntries(Object.entries(launch.environment).filter(([key]) => !launch.unset.includes(key)));
+  return ANTIGRAVITY_PREFLIGHT_SESSION_CONTROLS.catalogs.selectAuthentication({
+    initializeResult: { agentInfo: { version } },
+    probe: {
+      accountSettings: null,
+      environment: {},
+      nonblankEnvironment: Object.fromEntries(Object.keys(environment).map(key => [key, true])),
+      matchesEnvironment: (key, value) => environment[key] === value,
+    },
+  });
+}
 
 type Opened = Readonly<{ launchEnvironment: AgentLaunchEnvironment | undefined; options: AgentAcpRuntimeOptions }>;
 
@@ -89,6 +109,25 @@ it('runs machine sign-in on native agy with the keyring selection intact for cre
   expect(JSON.stringify(opened.map(entry => entry.options))).not.toMatch(/managedDependency|agy-acp-server|oauth-personal/u);
 });
 
+it.each<{ exported: string; values: Record<string, string>; args: string[] }>([
+  { exported: 'a key', values: { GEMINI_API_KEY: 'own-key' }, args: ['acp'] },
+  { exported: 'a key and a profile', values: { GEMINI_API_KEY: 'own-key', GEMINI_HOME: '/user/custom-gemini' },
+    args: ['acp', '--gemini-dir', '/user/custom-gemini', '--app-data-dir', 'antigravity-cli'] },
+  { exported: 'Vertex settings', values: { GOOGLE_GENAI_USE_VERTEXAI: '1', GOOGLE_CLOUD_PROJECT: 'own-project' }, args: ['acp'] },
+  { exported: 'a key next to an account for something else', args: ['acp'],
+    values: { GEMINI_API_KEY: 'own-key', ...prepared({ GITHUB_TOKEN: 'fake' }) } },
+])('leaves the sign-in to agy when a person exported $exported and picked no account', async ({ values, args }) => {
+  const opened = await openAll({ ...values, AGY_CLI_FORCE_FILE_TOKEN_STORAGE: '1' });
+  expect(opened).toHaveLength(3);
+  for (const { launchEnvironment, options } of opened) {
+    expect(options.transport).toMatchObject({ args });
+    expect(launchEnvironment).toEqual({ values, unset: ['AGY_CLI_FORCE_FILE_TOKEN_STORAGE'] });
+    // agy records an explicit method in the profile, where it breaks the person's own login.
+    expect(selectMethod(options, '1.5.15')).toBeNull();
+  }
+  expect(await selectPreflightMethod(values, '1.5.15')).toBeNull();
+});
+
 it('passes a user GEMINI_HOME to native agy as its profile directory', async () => {
   const [machine] = await openAll({}, { GEMINI_HOME: '/user/custom-gemini' });
   expect(machine!.options.transport).toMatchObject({
@@ -97,7 +136,7 @@ it('passes a user GEMINI_HOME to native agy as its profile directory', async () 
 });
 
 it('isolates a connected Google account in its materialized profile and requires agy 1.5.16 before any Session', async () => {
-  const opened = await openAll({ AGY_CLI_FORCE_FILE_TOKEN_STORAGE: '1', GEMINI_HOME: '/accounts/a/gemini-home' },
+  const opened = await openAll(prepared({ AGY_CLI_FORCE_FILE_TOKEN_STORAGE: '1', GEMINI_HOME: '/accounts/a/gemini-home' }),
     { GEMINI_HOME: '/user/custom-gemini' });
   for (const { launchEnvironment, options } of opened) {
     expect(options.transport).toMatchObject({
@@ -117,25 +156,25 @@ it('isolates a connected Google account in its materialized profile and requires
 });
 
 it('authenticates Gemini API-key accounts explicitly inside a private profile and fails closed without one', async () => {
-  const opened = await openAll({ GEMINI_API_KEY: 'fake-selected-key', GEMINI_HOME: '/accounts/key/gemini-home' });
+  const opened = await openAll(prepared({ GEMINI_API_KEY: 'fake-selected-key', GEMINI_HOME: '/accounts/key/gemini-home' }));
   for (const { launchEnvironment, options } of opened) {
     expect(selectMethod(options, '1.5.18')).toEqual({ methodId: 'gemini-api-key' });
     expect(() => selectMethod(options, '1.5.15')).toThrow(expect.objectContaining({ code: 'agent_cli_update_required' }));
     expect(launchEnvironment?.values).toMatchObject({ GEMINI_API_KEY: 'fake-selected-key', AGY_CLI_FORCE_FILE_TOKEN_STORAGE: '1' });
     expect(options.transport).toMatchObject({ args: ['acp', '--gemini-dir', '/accounts/key/gemini-home', '--app-data-dir', 'antigravity-cli'] });
   }
-  await expect(openAll({ GEMINI_API_KEY: 'fake-selected-key' }, { GEMINI_HOME: '/user/custom-gemini' }))
+  await expect(openAll(prepared({ GEMINI_API_KEY: 'fake-selected-key' }), { GEMINI_HOME: '/user/custom-gemini' }))
     .rejects.toMatchObject({ code: 'antigravity_connected_home_unavailable' });
 });
 
 it('uses the host-materialized Gemini service account for Sessions, Runs and ACP preflight', async () => {
-  const portable = {
+  const portable = prepared({
     GEMINI_HOME: '/accounts/cloud/gemini-home',
     GOOGLE_APPLICATION_CREDENTIALS: '/accounts/cloud/credential.json',
     GOOGLE_CLOUD_PROJECT: 'connected-project',
     GOOGLE_CLOUD_LOCATION: 'global',
     GOOGLE_GENAI_USE_VERTEXAI: '1',
-  };
+  });
   const opened = await openAll(portable);
   for (const { launchEnvironment, options } of opened) {
     expect(launchEnvironment?.values.GOOGLE_APPLICATION_CREDENTIALS).toBe(portable.GOOGLE_APPLICATION_CREDENTIALS);
@@ -144,16 +183,7 @@ it('uses the host-materialized Gemini service account for Sessions, Runs and ACP
     });
     expect(selectMethod(options, '1.5.27')).toEqual({ methodId: 'agent-platform' });
   }
-  const method = ANTIGRAVITY_PREFLIGHT_SESSION_CONTROLS.catalogs.selectAuthentication({
-    initializeResult: { agentInfo: { version: '1.5.27' } },
-    probe: {
-      accountSettings: null,
-      environment: {},
-      nonblankEnvironment: Object.fromEntries(Object.keys(portable).map(key => [key, true])),
-      matchesEnvironment: (key, value) => (portable as Readonly<Record<string, string>>)[key] === value,
-    },
-  });
-  expect(method).toEqual({ methodId: 'agent-platform' });
+  expect(await selectPreflightMethod(portable, '1.5.27')).toEqual({ methodId: 'agent-platform' });
 });
 
 it.each(['true', 'false'])('applies the same explicit ADC opt-in to a Machine launch and preflight (%s)', async (flag) => {
@@ -347,7 +377,7 @@ async function withConversationStore<T>(steps: ReadonlyArray<readonly [number, s
 
 it('classifies the error agy recorded for the failed turn in the profile conversation store', async () => {
   await withConversationStore([[14, 'user input'], [15, 'partial answer'], [ERROR_STEP, RECORDED_QUOTA_ERROR]], async (geminiHome) => {
-    const [{ options }] = await openAll({ GEMINI_HOME: geminiHome, AGY_CLI_FORCE_FILE_TOKEN_STORAGE: '1' }) as [Opened];
+    const [{ options }] = await openAll(prepared({ GEMINI_HOME: geminiHome, AGY_CLI_FORCE_FILE_TOKEN_STORAGE: '1' })) as [Opened];
     const updates = options.definition?.sessionUpdates;
     const turn = { providerSessionId: 'native-session' };
     const expectedLimit = { limitCategory: 'usage_limit', quotaScope: 'account', retryAfterMs: 282_500,
@@ -421,7 +451,7 @@ async function openConnectedSession() {
     } } },
   } as unknown as AgentSessionRuntimeContext;
   await runtime.sessions!.open({ kind: 'create', sessionId: 'fake-session', cwd: '/fake-workspace',
-    launchEnvironment: { values: { AGY_CLI_FORCE_FILE_TOKEN_STORAGE: '1', GEMINI_HOME: '/accounts/a/gemini-home' }, unset: [] },
+    launchEnvironment: { values: prepared({ AGY_CLI_FORCE_FILE_TOKEN_STORAGE: '1', GEMINI_HOME: '/accounts/a/gemini-home' }), unset: [] },
     connectedAccounts: [{ purpose: 'model_upstream',
       account: { service: { pluginId: 'happier.agent.antigravity', localId: 'antigravity-account' }, accountId: 'fake-account' } }] }, context);
   return { project: options!.definition!.sessionUpdates!.projectOutputDiagnostic!, requests, messages };

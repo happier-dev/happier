@@ -7,7 +7,9 @@ import type {
 } from '@happier-dev/plugin-sdk/agents/runtime';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 
-import { GEMINI_API_KEY_ENV, GEMINI_SERVICE_ACCOUNT_MATERIALIZATION_V1 } from '@happier-dev/plugin-sdk/connected-accounts';
+import {
+  GEMINI_API_KEY_ENV, GEMINI_SERVICE_ACCOUNT_MATERIALIZATION_V1, HAPPIER_CONNECTED_SERVICE_MATERIALIZED_ENV_KEYS_JSON_ENV,
+} from '@happier-dev/plugin-sdk/connected-accounts';
 import { ANTIGRAVITY_GOOGLE_ACCOUNT_SERVICE_ID } from '../connectedServices/continuity.js';
 import { ANTIGRAVITY_CLI_SYSTEM_TOOL_ID } from '../systemTool.js';
 import { projectAntigravityAutoReview } from './autoReview.js';
@@ -38,10 +40,13 @@ const ANTIGRAVITY_VERIFICATION_NOTICE = 'Google needs to verify this Antigravity
 const GEMINI_API_KEY_METHOD = 'gemini-api-key';
 const AGENT_PLATFORM_METHOD = 'agent-platform';
 const geminiAdc = GEMINI_SERVICE_ACCOUNT_MATERIALIZATION_V1;
+/** The host lists the names it prepared for a launch here; a person's exported value is never listed. */
+export const PREPARED_NAMES_ENV = HAPPIER_CONNECTED_SERVICE_MATERIALIZED_ENV_KEYS_JSON_ENV;
+const PREPARED_SIGN_IN_NAMES = [GEMINI_API_KEY_ENV, ANTIGRAVITY_FILE_TOKEN_STORAGE_ENV, geminiAdc.vertexEnvironmentKey];
 
 /** The one Antigravity launch decision for Sessions, resume and Execution Runs. */
 export type AntigravityLaunch = Readonly<{
-  /** Selected Connected Account (Google OAuth or a Gemini credential). */
+  /** Runs in a private profile the host prepared: a selected Connected Account, or another person's own home. */
   connected: boolean;
   authenticationMethodId: string | null;
   /** Native `--gemini-dir` root; null keeps agy's default `~/.gemini`. */
@@ -55,12 +60,14 @@ function nonBlank(value: string | undefined): string | null {
 }
 
 export function resolveAntigravityAuthentication(input: Readonly<{
+  /** The host prepared this sign-in. Without it, exported keys and settings stay agy's own choice. */
+  prepared: boolean;
   has(key: string): boolean;
   matches(key: string, value: string): boolean;
 }>): Readonly<{ connected: boolean; methodId: string | null }> {
-  const apiKey = input.has(GEMINI_API_KEY_ENV);
-  const selectedOauth = input.matches(ANTIGRAVITY_FILE_TOKEN_STORAGE_ENV, '1');
-  const serviceAccount = input.matches(geminiAdc.vertexEnvironmentKey, '1');
+  const apiKey = input.prepared && input.has(GEMINI_API_KEY_ENV);
+  const selectedOauth = input.prepared && input.matches(ANTIGRAVITY_FILE_TOKEN_STORAGE_ENV, '1');
+  const serviceAccount = input.prepared && input.matches(geminiAdc.vertexEnvironmentKey, '1');
   if (serviceAccount && ![geminiAdc.fileEnvironmentKey, geminiAdc.projectEnvironmentKey, geminiAdc.locationEnvironmentKey].every(input.has)) {
     throw new PluginError({
       code: 'antigravity_service_account_unavailable',
@@ -100,6 +107,7 @@ export function resolveAntigravityLaunch(input: Readonly<{
   const values = input.launchEnvironment?.values ?? {};
   const unset = input.launchEnvironment?.unset ?? [];
   const { connected, methodId } = resolveAntigravityAuthentication({
+    prepared: PREPARED_SIGN_IN_NAMES.some(name => values[PREPARED_NAMES_ENV]?.includes(JSON.stringify(name))),
     has: key => nonBlank(values[key]) !== null,
     matches: (key, value) => (values[key] ?? (
       key === ANTIGRAVITY_ADC_AUTH_ENV && !unset.includes(key) ? input.inheritedEnvironment?.[key] : undefined

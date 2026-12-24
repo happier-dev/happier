@@ -2,7 +2,7 @@ import type { JsonValue } from '@happier-dev/plugin-sdk';
 import type { AgentPreflightSessionControlsContributionV1 } from '@happier-dev/plugin-sdk/agents/runtime';
 import { ANTIGRAVITY_FILE_TOKEN_STORAGE_ENV } from '../install/cliRuntime.js';
 import { ANTIGRAVITY_CLI_SYSTEM_TOOL_ID } from '../systemTool.js';
-import { resolveAntigravityAuthentication, resolveAntigravityLaunch, selectAntigravityAuthentication } from './factory.js';
+import { PREPARED_NAMES_ENV, resolveAntigravityAuthentication, resolveAntigravityLaunch, selectAntigravityAuthentication } from './factory.js';
 import { ANTIGRAVITY_MODEL_CONFIG_ID } from './modelControls.js';
 
 function isJsonRecord(value: JsonValue | undefined): value is Readonly<{ [key: string]: JsonValue }> {
@@ -30,6 +30,8 @@ export const ANTIGRAVITY_PREFLIGHT_SESSION_CONTROLS = Object.freeze({
       return selectAntigravityAuthentication({
         agentVersion: readAgentVersion(initializeResult),
         ...resolveAntigravityAuthentication({
+          // The prepared launch keeps the file storage switch only for a sign-in the host prepared.
+          prepared: [PREPARED_NAMES_ENV, ANTIGRAVITY_FILE_TOKEN_STORAGE_ENV].every(key => probe.nonblankEnvironment?.[key] === true),
           has: key => probe.nonblankEnvironment?.[key] === true,
           matches: probe.matchesEnvironment ?? (key => key === ANTIGRAVITY_FILE_TOKEN_STORAGE_ENV
             && probe.nonblankEnvironment?.[key] === true),
@@ -38,7 +40,7 @@ export const ANTIGRAVITY_PREFLIGHT_SESSION_CONTROLS = Object.freeze({
     },
   }),
   // A selected Connected Account opens the probe in its own materialized profile, as a Session would.
-  async prepareLaunchEnvironment({ environment }) {
+  async prepareLaunchEnvironment({ environment }: Readonly<{ environment: Readonly<Record<string, string>> }>) {
     const launch = resolveAntigravityLaunch({ launchEnvironment: { values: environment, unset: [] } });
     const transport = launch.options.transport;
     return {

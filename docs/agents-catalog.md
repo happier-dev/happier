@@ -3049,7 +3049,9 @@ Antigravity runs one runtime in 0.3 development: Google's `agy acp`. The plugin'
 single launch decision for create, resume and finite Runs, and for the sessionless ACP preflight
 (`ANTIGRAVITY_PREFLIGHT_SESSION_CONTROLS`), whose `prepareLaunchEnvironment` appends the same
 profile flags for a selected Connected Account and whose authentication reuses
-`selectAntigravityAuthentication`. Machine sign-in strips
+`selectAntigravityAuthentication`. Only a sign-in whose variables the host lists in
+`HAPPIER_CONNECTED_SERVICE_MATERIALIZED_ENV_KEYS_JSON` counts as prepared; a `GEMINI_API_KEY` or Vertex
+setting a person exported stays agy's own choice. Machine sign-in strips
 `AGY_CLI_FORCE_FILE_TOKEN_STORAGE` through the launch environment's unset list and passes a
 user-set `GEMINI_HOME` as `--gemini-dir`, because agy ignores that variable. A selected Connected
 Account (Google OAuth or a Gemini API key) runs `agy acp --gemini-dir <materialized home>

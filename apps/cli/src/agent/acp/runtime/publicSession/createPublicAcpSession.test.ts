@@ -2271,7 +2271,8 @@ describe('createPublicAcpSession', () => {
   it('refuses a selected Antigravity account before opening a session on an older peer', async () => {
     await withTempDir('happier-antigravity-old-peer-', async dir => {
       const fixture = createFixture(dir, 'agy-api-key-old-peer');
-      const launch = resolveAntigravityLaunch({ launchEnvironment: { values: { GEMINI_API_KEY: 'fixture-key', GEMINI_HOME: dir }, unset: [] } });
+      const launch = resolveAntigravityLaunch({ launchEnvironment: { values: { GEMINI_API_KEY: 'fixture-key', GEMINI_HOME: dir,
+        HAPPIER_CONNECTED_SERVICE_MATERIALIZED_ENV_KEYS_JSON: '["GEMINI_API_KEY","GEMINI_HOME"]' }, unset: [] } });
       const error = await createPublicAcpSession({ kind: 'create', sessionId: 'old-antigravity-peer', cwd: dir }, {
         ...fixture.options, definition: launch.options.definition,
       }, fixture.dependencies).then(() => null, (failure: unknown) => failure);
@@ -2287,7 +2288,8 @@ describe('createPublicAcpSession', () => {
     'classifies Antigravity invalid-key native output without completing a failed turn (%s)', async kind => {
       await withTempDir('happier-antigravity-invalid-key-', async dir => {
         const fixture = createFixture(dir, `agy-api-key-${kind}`);
-        const launch = resolveAntigravityLaunch({ launchEnvironment: { values: { GEMINI_API_KEY: 'fixture-invalid-key', GEMINI_HOME: dir }, unset: [] } });
+        const launch = resolveAntigravityLaunch({ launchEnvironment: { values: { GEMINI_API_KEY: 'fixture-invalid-key', GEMINI_HOME: dir,
+          HAPPIER_CONNECTED_SERVICE_MATERIALIZED_ENV_KEYS_JSON: '["GEMINI_API_KEY","GEMINI_HOME"]' }, unset: [] } });
         const options = { ...fixture.options, definition: launch.options.definition };
         const nativeRefusal = '⚠ agent executor error: generating and executing: Error 400, Message: API key not valid. Please pass a valid API key., Status: INVALID_ARGUMENT, Details: [map[reason:API_KEY_INVALID]]';
         const failureCause = { phase: 'turn', failureReason: 'authentication_required',
