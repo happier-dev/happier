@@ -8019,8 +8019,9 @@ export async function getAutomationRun(params: {
                 select: { id: true },
             }),
             // Use the publication frozen at Run admission, rather than the mutable schedule target.
+            // A row never changes its View, so a later publication keeps this Run's way back to it.
             cloudDataViewId === null || cloudDataViewRevision === null ? null : tx.dataView.findFirst({
-                where: { id: cloudDataViewId, revision: cloudDataViewRevision, accountId: params.accountId },
+                where: { id: cloudDataViewId, accountId: params.accountId },
                 select: { viewArtifactId: true },
             }),
             accountMode === 'e2ee' && isUnstartedRetainedAutomationRun(run, accountMode)

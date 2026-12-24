@@ -65,8 +65,13 @@ export function brokerRefusal(code: string): never {
     throw new WorkflowActionError({ rawCode: code, message: code });
 }
 
+/** A browser holds no broker signer. */
+export function canSignHostedDataViewHere() {
+    return Platform.OS !== 'web';
+}
+
 export function requireInstalledDataViewBrokerClient({ accountLifetime, signal }: Operation) {
-    if (Platform.OS === 'web') brokerRefusal('broker_signer_unavailable');
+    if (!canSignHostedDataViewHere()) brokerRefusal('broker_signer_unavailable');
     signal?.throwIfAborted();
     if (!accountLifetime.isCurrent()) brokerRefusal('action_account_scope_changed');
 }

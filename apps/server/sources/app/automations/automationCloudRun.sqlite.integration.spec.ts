@@ -220,6 +220,10 @@ describe('Cloud Automation occurrence', () => {
                 expect(renewed.statusCode, renewed.body).toBe(200);
                 const pin = renewed.json();
                 expect(pin).toEqual({ ok: true, id, revision });
+                // A renewal that stops here, or one for another schedule, leaves this Run's way back to its View.
+                const halfway = await app.inject({ method: 'GET', headers,
+                    url: `/v3/automations/${automationId}/runs/${refused!.id}` });
+                expect(halfway.json()).toMatchObject({ hostedDataViewArtifactId: artifact.id });
                 const automation = await db.automation.findUniqueOrThrow({ where: { id: automationId }, include: { triggers: true } });
                 const rearmed = await app.inject({ method: 'PUT', url: `/v3/automations/${automationId}`, headers, payload: {
                     expectedTemplateVersion: automation.templateVersion, name: automation.name,

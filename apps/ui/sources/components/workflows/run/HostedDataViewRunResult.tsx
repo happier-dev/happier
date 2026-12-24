@@ -14,6 +14,7 @@ import { Text } from '@/components/ui/text/Text';
 import { getAutomationRunDetail } from '@/sync/api/automations/apiAutomations';
 import { listAutomationDefinitionRuns } from '@/sync/api/automations/apiAutomationRuns';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { canSignHostedDataViewHere } from '@/sync/domains/workflows/hostedDataViewBroker';
 import { newHostedDataViewAutomationDraft, renewHostedDataViewAutomation } from '@/sync/domains/workflows/hostedDataViewAutomation';
 import { captureActionAccountTransport } from '@/sync/ops/actions/actionAccountContext';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
@@ -174,6 +175,9 @@ export function HostedDataViewRunResult({ runId, accountLifetime, focused, renew
             {renewal && (renewalState.kind === 'renewed'
                 ? <Item testID="hosted-data-view-result-renewed"
                     title={t('workflows.bi.hostedResultRenewed')} mode="info" showChevron={false} />
+                : !canSignHostedDataViewHere() ? <Item testID="hosted-data-view-result-renew"
+                    title={t('workflows.bi.hostedResultRenew')} subtitle={t('workflows.bi.hostedBrokerSignerUnavailable')}
+                    mode="info" showChevron={false} />
                 : <Item testID="hosted-data-view-result-renew"
                     title={t(renewalState.kind === 'renewing' ? 'workflows.bi.hostedResultRenewing' : 'workflows.bi.hostedResultRenew')}
                     subtitle={renewalState.kind === 'failed' ? renewalState.message : renewal.reason}

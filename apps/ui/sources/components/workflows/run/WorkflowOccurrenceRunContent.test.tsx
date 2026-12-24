@@ -398,19 +398,20 @@ describe('canonical Run page occurrence target', () => {
         expect(harness.requestsFor(path)).toHaveLength(1);
     });
 
-    it('offers installed-client renewal for an unsigned hosted occurrence without changing its schedule', async () => {
+    it('offers renewal of an unsigned hosted occurrence in the installed app and says so on the web', async () => {
         const { Platform } = await import('react-native');
         const originalPlatform = Object.getOwnPropertyDescriptor(Platform, 'OS')!;
         try {
             const { row, artifactId } = await seedHostedViewOccurrence('data_view_rearm_required');
             const screen = await open(row);
-            await waitForHomeGovernance(() => expect(screen.findByTestId('hosted-data-view-result-renew')?.props.subtitle)
-                .toBe('workflows.bi.hostedResultNeedsRearm'));
-            // A browser holds no broker signer: pressing there says so and changes nothing.
+            await waitForHomeGovernance(() => expect(screen.findByTestId('hosted-data-view-result-renew')?.props)
+                .toMatchObject({ subtitle: 'workflows.bi.hostedResultNeedsRearm', onPress: expect.any(Function) }));
+            // A browser holds no broker signer: it says where to renew instead of offering a button.
             Object.defineProperty(Platform, 'OS', { configurable: true, value: 'web' });
-            await screen.pressByTestIdAsync('hosted-data-view-result-renew');
+            await screen.pressByTestIdAsync('hosted-data-view-result-open');
             await waitForHomeGovernance(() => expect(screen.findByTestId('hosted-data-view-result-renew')?.props.subtitle)
                 .toBe('workflows.bi.hostedBrokerSignerUnavailable'));
+            expect(screen.findByTestId('hosted-data-view-result-renew')?.props.onPress).toBeUndefined();
             expect(harness.requests.some(request => request.method !== 'GET' && request.path === `/v1/artifacts/${artifactId}`)).toBe(false);
             expect(harness.requests.some(request => request.method === 'PUT' && request.path.split('?')[0] === '/v3/automations/a1')).toBe(false);
         } finally {
