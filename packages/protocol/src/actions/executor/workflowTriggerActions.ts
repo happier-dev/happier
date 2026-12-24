@@ -298,7 +298,7 @@ export interface WorkflowTriggerActions {
     triggers: readonly WorkflowTriggerSummaryInputV1[]; nextRunAt: number | null;
   }>>>;
   listSubjects: (raw: WorkflowSubjectsListRequestV1) => Promise<WorkflowSubjectsListResultV1>;
-  list: (raw: WorkflowTriggerListRequestV1, caller?: Caller) => Promise<ReturnType<typeof WorkflowTriggerListResultV1Schema.parse>>;
+  list: (raw: WorkflowTriggerListRequestV1, caller?: Caller, options?: Readonly<{ triggerSetsOnly?: true }>) => Promise<ReturnType<typeof WorkflowTriggerListResultV1Schema.parse>>;
   /** Called by definition Create with the accepted Artifact data. */
   saveWorkflowSchedule: (input: NonNullable<WorkflowDefinitionCreateRequestV1['schedule']> & Readonly<{
     definitionId: string; definition: WorkflowDefinitionV1; metadata: WorkflowDefinitionCreateRequestV1['metadata'];
@@ -2376,6 +2376,13 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
     if (resolved.nativeGoalOwner === null) refuse('target_unavailable');
     if (rolePolicy !== undefined && resolved.rolePolicy?.status === 'refused') refuse(resolved.rolePolicy.code);
   };
+  const readSessionSets = async (sessionId: string) => {
+    const rows = (await automationRows(deps.automations.listDetails, { scopeSessionId: sessionId }))
+      .filter(row => row.scopeSessionId === sessionId);
+    const resolveWorkflow = resolveWorkflowSourcesForList(rows.flatMap(row =>
+      row.workflowDefinitionId && !row.hostedWorkflow ? [row.workflowDefinitionId] : []));
+    return await Promise.all(rows.map(row => projection(row, undefined, undefined, { resolveWorkflow })));
+  };
   const sessionActions: WorkflowTriggerActions = { ...actions,
     removeSessionKeepGoingTriggers: async (raw, caller) => {
       const listed = await sessionActions.sessionList(raw, caller);
@@ -2425,13 +2432,19 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       }
       return prepared;
     },
-    list: async (raw: WorkflowTriggerListRequestV1, caller?: Caller) => {
+    list: async (raw: WorkflowTriggerListRequestV1, caller?: Caller, options?: Readonly<{ triggerSetsOnly?: true }>) => {
       const input = WorkflowTriggerListRequestV1Schema.parse(raw);
       if (!('lifetimeSession' in input)) return actions.list(input, caller);
       if ('automationId' in input) {
         await assertSessionAdmission(input.lifetimeSession.sessionId, caller);
         const row = await findRetained(input.automationId, caller);
         const sets = row?.scopeSessionId === input.lifetimeSession.sessionId ? [await projection(row)] : [];
+        caller?.signal?.throwIfAborted();
+        return { lifetimeSession: input.lifetimeSession, sets };
+      }
+      if (options?.triggerSetsOnly) {
+        await assertSessionAdmission(input.lifetimeSession.sessionId, caller);
+        const sets = await readSessionSets(input.lifetimeSession.sessionId);
         caller?.signal?.throwIfAborted();
         return { lifetimeSession: input.lifetimeSession, sets };
       }
@@ -2514,13 +2527,6 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       // Listing Account-owned trigger sets consumes no execution placement.
       // Session caller admission belongs here, once for this Action.
       await assertSessionAdmission(input.sessionId, caller);
-      const readSets = async () => {
-        const rows = (await automationRows(deps.automations.listDetails, { scopeSessionId: input.sessionId }))
-          .filter(row => row.scopeSessionId === input.sessionId);
-        const resolveWorkflow = resolveWorkflowSourcesForList(rows.flatMap(row =>
-          row.workflowDefinitionId && !row.hostedWorkflow ? [row.workflowDefinitionId] : []));
-        return await Promise.all(rows.map(row => projection(row, undefined, undefined, { resolveWorkflow })));
-      };
       const readPullRequestLinks = async () => {
         const unavailable = { status: 'unavailable', code: 'target_unavailable' } as const;
         let pullRequestLinks: SessionTriggerPullRequestLinksV1 = unavailable;
@@ -2537,7 +2543,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
         }
         return pullRequestLinks;
       };
-      const [sets, pullRequestLinks] = await Promise.all([readSets(), readPullRequestLinks()]);
+      const [sets, pullRequestLinks] = await Promise.all([readSessionSets(input.sessionId), readPullRequestLinks()]);
       caller?.signal?.throwIfAborted();
       return { sessionId: input.sessionId, sets, pullRequestLinks };
     },

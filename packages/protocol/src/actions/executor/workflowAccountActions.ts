@@ -361,7 +361,8 @@ export function createWorkflowActionExecutor(deps: Readonly<{
           : { ok: false, errorCode: 'content_unavailable', error: WORKFLOW_OPERATION_PROBLEM_COPY_V1.content_unavailable.text };
       }
       if (actionId === 'workflow.trigger.list') {
-        return deps.triggers ? await deps.triggers.list(parseWorkflowActionInput(WorkflowActionInputSchemasV1[actionId], rawArgs.input), rawArgs.context)
+        return deps.triggers ? await deps.triggers.list(parseWorkflowActionInput(WorkflowActionInputSchemasV1[actionId], rawArgs.input), rawArgs.context,
+          rawArgs.triggerSetsOnly ? { triggerSetsOnly: true } : undefined)
           : { ok: false, errorCode: 'content_unavailable', error: WORKFLOW_OPERATION_PROBLEM_COPY_V1.content_unavailable.text };
       }
       if (actionId === 'workflow.trigger.run_now') {

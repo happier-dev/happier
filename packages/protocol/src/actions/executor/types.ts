@@ -1696,6 +1696,9 @@ type WorkflowActionExecuteArgsV1 = {
   } : TActionId extends typeof WORKFLOW_DEFINITION_DELETE_ACTION_ID_V1 ? {
     /** Expected revision from the already-admitted generic Artifact delete. */
     admittedArtifactDeleteRevision?: ArtifactRevisionV1;
+  } : TActionId extends 'workflow.trigger.list' ? {
+    /** Host-private: a Session's own trigger sets, without waiting for its pull request links; never serialized. */
+    triggerSetsOnly?: true;
   } : {})>
 }[WorkflowActionIdV1];
 

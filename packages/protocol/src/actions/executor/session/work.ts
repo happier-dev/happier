@@ -116,7 +116,7 @@ export async function dispatchSessionWork(inv: Pick<CoreInvocation, 'actionId' |
           const serverId = resolveServerIdForSession(deps, ctx, sessionId);
           const context = serverId ? { ...ctx, serverId } : ctx;
           const listed = await deps.workflowAction({ actionId: 'workflow.trigger.list', input: { lifetimeSession: { sessionId } }, context,
-            ...(ctx.signal ? { signal: ctx.signal } : {}) });
+            triggerSetsOnly: true, ...(ctx.signal ? { signal: ctx.signal } : {}) });
           const listResult = completeActionResult(listed);
           if (!listResult.ok) return listResult;
           const sets = WorkflowTriggerListResultV1Schema.parse(listed).sets;

@@ -406,6 +406,68 @@ describe('SessionTarget at the Actions front door', () => {
     expect(inventoryReads).toBe(0);
   });
 
+  it.each([
+    ['session.goal.set', { objective: 'Finish the task' }],
+    ['session.goal.set', { objective: 'Finish the task', resumeInactiveWithInitialGoal: false }],
+    ['session.goal.set', { status: 'paused' }],
+    ['session.goal.set', { status: 'active' }],
+    ['session.goal.set', { tokenBudget: 100 }],
+    ['session.goal.clear', {}],
+  ] as const)('lets an agent change the goal of its own and led Sessions only: %s %j', async (actionId, mutation) => {
+    const h = harness();
+    h.setWorkers(['child']);
+    const effects: string[] = [];
+    const workflows = createEmptyWorkflowActionHost({ sessionRead: h.deps.sessionRead });
+    // The Goal transport is the authenticated Home boundary for an exact write.
+    const mutateGoal: NonNullable<ActionExecutorDeps['sessionGoalSet']> = async ({ sessionId }) => {
+      effects.push(`goal:${sessionId}`);
+      return { workState: null, metadata: {} };
+    };
+    const executor = createActionExecutor({ ...h.deps, sessionGoalSet: mutateGoal, sessionGoalClear: mutateGoal,
+      workflowAction: async args => { effects.push(args.actionId); return await workflows(args); } });
+    const caller = { kind: 'session', sessionId: 'parent', starterDepth: 0, turnDepth: 0 } as const;
+    const agent: ActionExecutorContext = { ...context, surface: 'agent', authority: 'account_automation',
+      callerPermissionMode: 'default', actionCaller: caller, runtimeAccountId: 'goal-requester', bypassApprovals: true,
+      sessionAgentSpawnPolicyV1: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1,
+      agentStartContext: { caller, baseline: { machineId: 'machine', directory: '/repo' }, roles: {},
+        ledSubtreeSessionIds: [], workDepthLimit: 4, callerPermissionCeiling: 'default' } };
+    for (const [requester, sessionId, admitted] of [[agent, 'parent', true], [agent, 'child', true],
+      [context, 'unrelated', true], [agent, 'unrelated', false]] as const) {
+      effects.length = 0;
+      const result = await executor.execute(actionId, { sessionId, ...mutation }, requester);
+      expect(result, JSON.stringify([sessionId, effects, result]))
+        .toMatchObject(admitted ? { ok: true } : { ok: false, errorCode: 'subtree_denied' });
+      // A refused change reaches neither the goal nor the Session's triggers.
+      if (admitted) expect(effects).toContain(`goal:${sessionId}`); else expect(effects).toEqual([]);
+    }
+  });
+
+  it.each([
+    ['session.goal.set', { status: 'paused' }, true],
+    ['session.goal.set', { tokenBudget: 100 }, true],
+    ['session.goal.set', { objective: 'Finish the task', resumeInactiveWithInitialGoal: false }, true],
+    ['session.goal.clear', {}, true],
+    ['session.goal.set', { objective: 'Finish the task' }, false],
+  ] as const)('asks for the applied model of an agent only when its goal change starts work: %s %j', async (actionId, mutation, admitted) => {
+    const h = harness();
+    h.setWorkers(['child']);
+    let changed = 0;
+    const mutateGoal: NonNullable<ActionExecutorDeps['sessionGoalSet']> = async () => { changed += 1; return { workState: null, metadata: {} }; };
+    const caller = { kind: 'session', sessionId: 'parent', starterDepth: 0, turnDepth: 0 } as const;
+    const executor = createActionExecutor({ ...h.deps, sessionGoalSet: mutateGoal, sessionGoalClear: mutateGoal,
+      workflowAction: createEmptyWorkflowActionHost({ sessionRead: h.deps.sessionRead }),
+      // The host of a parent on a direct Team credential proves its Session scope, never its applied model.
+      resolveAgentStartContext: async (_context, options) => options?.purpose === 'session_scope'
+        ? { caller, baseline: { machineId: 'machine', directory: '/repo' }, roles: {},
+          ledSubtreeSessionIds: [], workDepthLimit: 4, callerPermissionCeiling: 'default' }
+        : { ok: false, errorCode: 'team_credential_unavailable', error: 'team_credential_unavailable' } });
+    const result = await executor.execute(actionId, { sessionId: 'child', ...mutation }, { ...context, surface: 'agent',
+      authority: 'account_automation', callerPermissionMode: 'default', actionCaller: caller, runtimeAccountId: 'goal-requester',
+      bypassApprovals: true, sessionAgentSpawnPolicyV1: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1 });
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: admitted });
+    expect(changed).toBe(admitted ? 1 : 0);
+  });
+
   it.each(['agent', 'mcp', 'plugin'] as const)('admits a %s selector Goal write to one proved led child and preserves the caller\'s scope', async surface => {
     const h = harness();
     h.setWorkers(['a']);
@@ -415,7 +477,6 @@ describe('SessionTarget at the Actions front door', () => {
     // The Goal transport is the authenticated Home boundary for an exact write.
     const mutateGoal: NonNullable<ActionExecutorDeps['sessionGoalSet']> = async ({ sessionId, context }) => {
       expect(context?.runtimeAccountId).toBe(requesterAccountId);
-      if (sessionId === foreignSessionId) return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
       effects.push(sessionId);
       return { workState: null, metadata: {} };
     };
@@ -456,7 +517,8 @@ describe('SessionTarget at the Actions front door', () => {
     if (surface === 'agent') {
       expect(await executor.execute('session.goal.set', {
         sessionId: foreignSessionId, objective: 'Foreign Goal', resumeInactiveWithInitialGoal: false,
-      }, restricted)).toMatchObject({ ok: false, errorCode: 'target_unavailable' });
+      }, restricted)).toMatchObject({ ok: false, errorCode: 'subtree_denied' });
+      expect(effects).not.toContain(foreignSessionId);
     }
     expect(await executor.execute('session.goal.set', {
       sessionId: { selector: 'self', of: 'unrelated' }, objective: 'Outside subtree',
