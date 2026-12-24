@@ -10,6 +10,8 @@ import { applyRuntimeDescriptorSessionMetadata } from '@happier-dev/agents/sessi
 import { readRuntimeDescriptorV1 } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor';
 import type { RuntimeDescriptorV1 } from '@happier-dev/protocol';
 import type { Metadata } from '@/api/types';
+import { applySessionOwnerRuntimeFacts, readRuntimeCapabilitiesFact } from '@/agent/runtime/identity/metadata/ownerRuntimeFacts';
+import { readAgentRuntimeFacetsV1 } from '@happier-dev/protocol/sessions/metadata/agentRuntimeFacetsV1';
 
 function resolveOpenedRuntimeDescriptorV1(params: Readonly<{
   agentId: string;
@@ -227,12 +229,19 @@ export function withHostSessionRuntimeIdentityPublication(params: Readonly<{
         // Another person's Session without their sign-in: nobody here can save its private details.
         if (openedRuntimeDescriptor && !daemonOpenIdentityPublication
           && runtimeParams.session.hasOwnerMetadataAuthority?.() !== false) {
-          await runtimeParams.session.updateMetadata((metadata) => (
-            applyRuntimeDescriptorSessionMetadata(
-              metadata,
-              openedRuntimeDescriptor,
-            ) as Metadata
-          ));
+          // The conversation is saved now. Facts that are already known go with it; the publication
+          // subscription writes later ones and finds nothing to change for these. Capabilities go
+          // with their selection, so a reopened Session never loses the saved one in between.
+          const capabilitySelection = runtimeParams.readCapabilityApplyAgentFacts?.({ runtimeDescriptorV1: openedRuntimeDescriptor });
+          const capabilities = capabilitySelection && identity.runtimeCapabilities ? readRuntimeCapabilitiesFact(identity.runtimeCapabilities, capabilitySelection) : undefined;
+          const facets = readAgentRuntimeFacetsV1(identity.runtimeFacets);
+          const facts = publishOwnerRuntimeFacts ? {} : {
+            ...(capabilitySelection ? { capabilitySelection } : {}),
+            ...(capabilities ? { agentRuntimeCapabilitiesV1: capabilities } : {}),
+            ...(facets ? { agentRuntimeFacetsV1: facets } : {}),
+          };
+          await runtimeParams.session.updateMetadata((metadata) => applySessionOwnerRuntimeFacts(
+            applyRuntimeDescriptorSessionMetadata(metadata, openedRuntimeDescriptor) as Metadata, facts));
         }
         return {
           operations: wrapRuntimeTurnOperationsWithPublication({

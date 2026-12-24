@@ -11,7 +11,7 @@ import { SessionCapabilityAgentFactsV1Schema, type CapabilityApplyTimingInputV1 
 import type { RuntimeDescriptorV1, SessionRuntimeIssueV1 } from '@happier-dev/protocol';
 import { logger } from '@/ui/logger';
 
-import { applySessionOwnerRuntimeFacts, SessionOwnerRuntimeFactsSchema, type PublishSessionOwnerRuntimeFacts, type SessionOwnerRuntimeFacts } from './ownerRuntimeFacts';
+import { applySessionOwnerRuntimeFacts, readRuntimeCapabilitiesFact, SessionOwnerRuntimeFactsSchema, type PublishSessionOwnerRuntimeFacts, type SessionOwnerRuntimeFacts } from './ownerRuntimeFacts';
 
 export function createNativeSessionIdentityPublicationError(message: string): Error {
   const failureCause = {
@@ -239,23 +239,10 @@ export function subscribeSessionRuntimePublicationToMetadata(params: Readonly<{
 
       if (publication.fact === 'runtimeCapabilities') {
         if (!canPublishRuntimeFacts) return;
-        let nativeCapabilities = publication.value;
-        if (nativeCapabilities !== null && typeof nativeCapabilities === 'object' && 'providerContinuations' in nativeCapabilities) {
-          // Only the host uses this one. The strict Session facts would refuse the whole snapshot for it.
-          const { providerContinuations: _hostOnly, ...sessionCapabilities } = nativeCapabilities;
-          nativeCapabilities = sessionCapabilities;
-        }
-        const nextCapabilities = capabilitySelection ? {
-          ...(nativeCapabilities !== null && typeof nativeCapabilities === 'object' && !Array.isArray(nativeCapabilities) ? nativeCapabilities : {}),
-          capabilitySelection,
-        } : nativeCapabilities ?? null;
-        if (isDeepStrictEqual(lastPublishedCapabilities, nextCapabilities)) {
-          return;
-        }
-        const facts = SessionOwnerRuntimeFactsSchema.shape.agentRuntimeCapabilitiesV1.safeParse(nextCapabilities);
-        if (!facts.success) return;
+        const nextCapabilities = readRuntimeCapabilitiesFact(publication.value, capabilitySelection);
+        if (nextCapabilities === undefined || isDeepStrictEqual(lastPublishedCapabilities, nextCapabilities)) return;
         lastPublishedCapabilities = nextCapabilities;
-        publishMetadata({ agentRuntimeCapabilitiesV1: facts.data }, 'runtimeCapabilities');
+        publishMetadata({ agentRuntimeCapabilitiesV1: nextCapabilities }, 'runtimeCapabilities');
         return;
       }
 

@@ -7,26 +7,36 @@ import { resolveAgentSkillsCapability } from '@/agent/skills/resolveAgentSkillsC
 import { getCatalogEntryVendorResumeSupport, getVendorResumeSupport } from './catalogHooks';
 import type { ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
 
-/** Timing consumes the Agent catalog's declaration and its existing experimental runtime predicate. */
-export async function resolveCapabilityApplyAgentFacts(input: Readonly<{
-  agentId: string; metadata: unknown; sessionRunning: boolean;
+type CapabilityApplyAgentFactsSource = Readonly<{
+  agentId: string; sessionRunning: boolean;
   registry?: ResolvedExecutablePluginRuntimeRegistry;
   /** Present (including null) when a Session owns an exact retained Agent source. */
   catalogEntry?: AgentCatalogEntry | null;
-}>): Promise<CapabilityApplyTimingInputV1['agent']> {
-  const published = readSessionCapabilityAgentFactsV1(input.metadata);
-  if (published) return published;
+}>;
+export type ReadCapabilityApplyAgentFacts = (metadata: unknown) => CapabilityApplyTimingInputV1['agent'];
+
+/** Timing consumes the Agent catalog's declaration and its existing experimental runtime predicate. */
+export async function resolveCapabilityApplyAgentFacts(
+  { metadata, ...source }: CapabilityApplyAgentFactsSource & Readonly<{ metadata: unknown }>,
+): Promise<CapabilityApplyTimingInputV1['agent']> {
+  return readSessionCapabilityAgentFactsV1(metadata) ?? (await prepareCapabilityApplyAgentFacts(source))(metadata);
+}
+
+/** Loads what doesn't depend on the opened conversation, so its facts can be read at the moment it opens. */
+export async function prepareCapabilityApplyAgentFacts(input: CapabilityApplyAgentFactsSource): Promise<ReadCapabilityApplyAgentFacts> {
   const scopedEntry = Object.hasOwn(input, 'catalogEntry');
   const entry = scopedEntry ? input.catalogEntry : input.registry
     ? input.registry.contributes.catalogEntriesById[input.agentId]
     : findCatalogEntry(input.agentId);
-  let vendorResume = entry?.vendorResumeSupport ?? 'unsupported';
-  if (input.sessionRunning && vendorResume === 'experimental') {
-    const predicate = scopedEntry && entry
-      ? await getCatalogEntryVendorResumeSupport(entry)
-      : await getVendorResumeSupport(input.agentId, input.registry);
-    if (!predicate({ runtimeDescriptorV1: readRuntimeDescriptorV1FromMetadata(input.metadata) ?? undefined })) vendorResume = 'unsupported';
-  }
-  return { vendorResume, skillsLiveReload: scopedEntry ? entry?.skills?.liveReload ?? 'unsupported'
-    : resolveAgentSkillsCapability(input.agentId, input.registry?.contributes).liveReload };
+  const vendorResume = entry?.vendorResumeSupport ?? 'unsupported';
+  const predicate = !input.sessionRunning || vendorResume !== 'experimental' ? null : scopedEntry && entry
+    ? await getCatalogEntryVendorResumeSupport(entry)
+    : await getVendorResumeSupport(input.agentId, input.registry);
+  const skillsLiveReload = scopedEntry ? entry?.skills?.liveReload ?? 'unsupported'
+    : resolveAgentSkillsCapability(input.agentId, input.registry?.contributes).liveReload;
+  return metadata => readSessionCapabilityAgentFactsV1(metadata) ?? {
+    vendorResume: predicate && !predicate({ runtimeDescriptorV1: readRuntimeDescriptorV1FromMetadata(metadata) ?? undefined })
+      ? 'unsupported' : vendorResume,
+    skillsLiveReload,
+  };
 }

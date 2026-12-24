@@ -6,7 +6,7 @@ import { captureProcessBirthWitness } from '@/daemon/processIdentity';
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, readdir, readFile, rm, unlink, writeFile } from 'node:fs/promises';
 import { execFile as execFileCallback } from 'node:child_process';
-import { promisify } from 'node:util';
+import { isDeepStrictEqual, promisify } from 'node:util';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { createServer } from 'node:http';
@@ -13468,6 +13468,62 @@ describe('runHostSessionRuntime', () => {
     await runHostSessionRuntime(harness.opts, harness.config, harness.deps);
 
     expect(readAgentCatalogSnapshotOverride).toHaveBeenCalledTimes(0);
+  });
+
+  it.each([
+    { facts: 'known when the Agent opens', late: false },
+    { facts: 'known only later', late: true },
+  ])('saves the opened conversation before the first message, together with the runtime facts $facts', async ({ late }) => {
+    // Starts the Session, and tells which saved facts each write changed before the first message.
+    const start = async (saved: Partial<Metadata>) => {
+      const harness = createHarness();
+      await harness.session.updateMetadata((metadata: Metadata) => ({ ...metadata, ...saved }));
+      const sessionAgent = getResolvedContributionRegistry().agentDefinitionsById.get(harness.config.policyAgentId);
+      if (!sessionAgent?.catalogEntry) throw new Error('Expected the harness Agent in the built-in catalog');
+      const resumeSupport = createDeferred<() => boolean>();
+      const admittedAgent = { ...sessionAgent, catalogEntry: { ...sessionAgent.catalogEntry,
+        vendorResumeSupport: 'experimental' as const,
+        getVendorResumeSupport: async () => late ? await resumeSupport.promise : () => true } };
+      harness.config.readSessionAgent = () => admittedAgent;
+      const runtimeDescriptorV1 = { v: 1 as const, agentId: harness.config.policyAgentId, agent: { backendMode: 'native' } };
+      setSessionRuntimeFactory(harness.config, async () => {
+        await new Promise(resolve => setImmediate(resolve));
+        return { operations: harness.runtime, nativeRuntime: harness.runtime, runtimeDescriptorV1 };
+      });
+      const { withHostSessionRuntimeIdentityPublication } = await import('@/agent/runtime/identity/publication/withHostSession');
+      const { HOST_SESSION_RUNTIME_PLAN_KIND } = await import('./plan');
+      Object.assign(harness.config, withHostSessionRuntimeIdentityPublication({
+        plan: { kind: HOST_SESSION_RUNTIME_PLAN_KIND, agentId: harness.config.policyAgentId, opts: harness.opts, config: harness.config },
+        identity: { runtimeDescriptor: null, runtimeFacets: null, runtimeCapabilities: { localControl: { supported: false } } },
+      }).config);
+      // The Session client sends a write only when it changes something.
+      const happened: string[] = [];
+      const pick = ({ runtimeDescriptorV1, agentRuntimeCapabilitiesV1 }: Metadata) => ({ runtimeDescriptorV1, agentRuntimeCapabilitiesV1 });
+      const read = ({ runtimeDescriptorV1: conversation, agentRuntimeCapabilitiesV1: facts }: Metadata) =>
+        [conversation && 'conversation', facts?.localControl && 'capabilities', facts?.capabilitySelection && 'selection']
+          .filter(Boolean).join('+');
+      const update = harness.session.updateMetadata.getMockImplementation();
+      harness.session.updateMetadata.mockImplementation(async (change: (metadata: Metadata) => Metadata) => {
+        await update((current: Metadata) => {
+          const next = change(current);
+          if (!isDeepStrictEqual(pick(next), pick(current))) happened.push(read(next));
+          return next;
+        });
+        if (late) resumeSupport.resolve(() => true);
+      });
+      harness.deps.runPermissionModePromptLoopFn = async () => { happened.push('first message'); };
+
+      await runHostSessionRuntime(harness.opts, harness.config, harness.deps);
+
+      return { happened, saved: pick(harness.session.getMetadataSnapshot()) };
+    };
+
+    const first = await start({});
+    expect(first.happened).toEqual(late
+      ? ['conversation', 'conversation+capabilities+selection', 'first message']
+      : ['conversation+capabilities+selection', 'first message']);
+    // Opened again with nothing new, the Session has nothing to save.
+    expect((await start(first.saved)).happened).toEqual(['first message']);
   });
 
   it('passes resolved MCP servers to an external Agent that declares native MCP delivery', async () => {

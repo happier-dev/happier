@@ -239,6 +239,24 @@ function applyUsageLimitRecoveryFact(
     candidateMetadata: { [key]: { ...wait, status: 'cancelled', nextCheckAtMs: null } } }) as Metadata;
 }
 
+/** The owner fact for an Agent's published capabilities, or undefined when they don't fit it. */
+export function readRuntimeCapabilitiesFact(
+  published: unknown,
+  capabilitySelection: SessionOwnerRuntimeFacts['capabilitySelection'],
+): SessionOwnerRuntimeFacts['agentRuntimeCapabilitiesV1'] {
+  let capabilities = published;
+  if (capabilities !== null && typeof capabilities === 'object' && 'providerContinuations' in capabilities) {
+    // Only the host uses this one. The strict Session facts would refuse the whole snapshot for it.
+    const { providerContinuations: _hostOnly, ...sessionCapabilities } = capabilities;
+    capabilities = sessionCapabilities;
+  }
+  const facts = SessionOwnerRuntimeFactsSchema.shape.agentRuntimeCapabilitiesV1.safeParse(capabilitySelection ? {
+    ...(capabilities !== null && typeof capabilities === 'object' && !Array.isArray(capabilities) ? capabilities : {}),
+    capabilitySelection,
+  } : capabilities ?? null);
+  return facts.success ? facts.data : undefined;
+}
+
 export function applySessionOwnerRuntimeFacts(
   current: Metadata,
   facts: SessionOwnerRuntimeFacts,

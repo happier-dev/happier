@@ -163,7 +163,7 @@ import { parseAgentPermissionIntentV1Alias } from '@happier-dev/protocol/runtime
 import { readRunnerDeliveredSkillItems, resolveRunnerSkills, type RunnerSkillsResult } from '@/prompts/skills/runtime/resolveRunnerSkills';
 import { resolveAgentSkillsCapability } from '@/agent/skills/resolveAgentSkillsCapability';
 import { readAppliedSessionSkillDelivery } from '@/prompts/skills/runtime/reapplySessionSkills';
-import { resolveCapabilityApplyAgentFacts } from '@/session/runtime/capabilityApplyFacts';
+import { prepareCapabilityApplyAgentFacts, type ReadCapabilityApplyAgentFacts } from '@/session/runtime/capabilityApplyFacts';
 import type { AgentCatalogEntry } from '@/agent/catalog/types';
 import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
 import type { ResolvedAgentContribution } from '@/plugins/projection/registry/types';
@@ -656,6 +656,8 @@ export type HostSessionRuntimeFactoryParams = Readonly<{
   waitForProviderSessionIdPublication?: (providerSessionId: string, signal: AbortSignal) => Promise<void>;
   /** Reports the daemon's identity write for a protected Create; every replacement runtime shares it. */
   observeDaemonIdentityPublication?: (publication: NativeSessionIdentityPublication) => void;
+  /** Undefined while the Agent's catalog facts still load: saving the opened conversation never waits for them. */
+  readCapabilityApplyAgentFacts?: (metadata: Parameters<ReadCapabilityApplyAgentFacts>[0]) => ReturnType<ReadCapabilityApplyAgentFacts> | undefined;
   recordRuntimeLimitMeasurement?: HostRuntimeLimitMeasurementRecorder;
   runnerProcessIdentity: Readonly<{
     pid: number;
@@ -3493,7 +3495,14 @@ async function runHostedSessionRuntime(
     return runtimeOpts.existingSessionId === currentLifecycleSession.sessionId ? readNonBlankOpaqueIdentifier(runtimeOpts.resume) : null;
   };
   let commitNativeForkOpen: (() => Promise<void>) | undefined;
+  let readCapabilityApplyAgentFacts: ReadCapabilityApplyAgentFacts | undefined;
+  const capabilityApplyAgentFacts = prepareCapabilityApplyAgentFacts({ agentId: policyAgentId,
+    registry: config.pluginRuntimeRegistryLease?.registry,
+    ...(admittedSessionAgent ? { catalogEntry: agentToolCapabilities } : {}), sessionRunning: true });
+  // A failure reaches the start where it awaits these facts, after the Agent opened.
+  void capabilityApplyAgentFacts.then(read => { readCapabilityApplyAgentFacts = read; }, () => undefined);
   const sessionRuntimeParams: HostSessionRuntimeFactoryParams = {
+    readCapabilityApplyAgentFacts: metadata => readCapabilityApplyAgentFacts?.(metadata),
     deferNativeForkOpenAttestation: commit => { commitNativeForkOpen = commit; },
     prepareNativeGoalOwner: async signal => {
       const credentials = sessionOpenContext.credentials;
@@ -4360,10 +4369,8 @@ async function runHostedSessionRuntime(
     } : undefined;
   const capabilitySelectionInitialOwnerMetadata = readCapabilitySelectionOwnerMetadata
     ? await readCapabilitySelectionOwnerMetadata(startupRegistrationLifetime.signal) : null;
-  const capabilitySelectionAgentFacts = await resolveCapabilityApplyAgentFacts({ agentId: policyAgentId,
-    registry: config.pluginRuntimeRegistryLease?.registry,
-    ...(admittedSessionAgent ? { catalogEntry: agentToolCapabilities } : {}),
-    metadata: { runtimeDescriptorV1: openedRuntimeDescriptor ?? runtimeOpts.runtimeDescriptorV1 }, sessionRunning: true });
+  const capabilitySelectionAgentFacts = (await capabilityApplyAgentFacts)(
+    { runtimeDescriptorV1: openedRuntimeDescriptor ?? runtimeOpts.runtimeDescriptorV1 });
   const unsubscribeRuntimePublication = subscribeSessionRuntimePublicationToMetadata({
     session: currentLifecycleSession,
     sessionState: sessionStateBridge.engine,
@@ -4375,10 +4382,7 @@ async function runHostedSessionRuntime(
     readSavedProviderSessionId,
     ...(publishOwnerRuntimeFacts ? { publishOwnerRuntimeFacts } : {}),
     capabilitySelection: capabilitySelectionAgentFacts,
-    resolveCapabilitySelectionForDescriptor: descriptor => resolveCapabilityApplyAgentFacts({ agentId: policyAgentId,
-      registry: config.pluginRuntimeRegistryLease?.registry,
-      ...(admittedSessionAgent ? { catalogEntry: agentToolCapabilities } : {}),
-      metadata: { runtimeDescriptorV1: descriptor }, sessionRunning: true }),
+    resolveCapabilitySelectionForDescriptor: async descriptor => (await capabilityApplyAgentFacts)({ runtimeDescriptorV1: descriptor }),
   });
   runtimePublicationMetadata = unsubscribeRuntimePublication;
   async function readAppliedChildSelection(
