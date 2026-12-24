@@ -1,3 +1,4 @@
+import { projectExternalActionDeploymentPreparationEnvelopeAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { answerOtherComputerSignInForTests } from '@/dev/testkit/fixtures/otherComputerSignIn';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
@@ -134,7 +135,8 @@ let restoreActionExecutorModuleLoader: (() => void) | undefined;
 const browserUrl = 'https://managed-detail-ui.test/';
 const browser = await installBrowserRuntimeForTests({ url: browserUrl });
 await sodium.ready;
-const controllerInstallationPublicKey = encodeBase64(sodium.crypto_sign_seed_keypair(new Uint8Array(32).fill(11)).publicKey, 'base64');
+const controllerInstallationKeys = sodium.crypto_sign_seed_keypair(new Uint8Array(32).fill(11));
+const controllerInstallationPublicKey = encodeBase64(controllerInstallationKeys.publicKey, 'base64');
 const httpFacts: Array<Readonly<{ path: string; status: number }>> = [];
 function setRuntimeFetch(fetch: Parameters<typeof installRuntimeFetch>[0]) {
     installRuntimeFetch(async (input, init) => {
@@ -241,6 +243,7 @@ function managedControllerAuthorization(machine: ManagedMachineReadSnapshotV1, u
         machineId: controller.machineId, installationId: controller.installationId, custodianAccountId: machine.custodianAccountId,
         accountEncryptionMode: 'plain', actionId, requestId: request.envelope.requestId, target: request.envelope.target,
         requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(request.envelope),
+        deploymentPreparationAdmission: projectExternalActionDeploymentPreparationEnvelopeAdmissionV1({ actionId, envelope: request.envelope }),
     } }));
 }
 
@@ -5391,6 +5394,7 @@ describe('managed Machine detail', () => {
         };
         if (controllerCase && outcome !== 'lost-controller-history') operationRpcBoundary.answer = { items: [operation], nextCursor: null };
         const applies: unknown[] = [];
+        const confirmations: unknown[] = [];
         const savedPresetReads: string[] = [];
         setRuntimeFetch(async (input, init) => {
             const url = new URL(String(input));
@@ -5444,6 +5448,12 @@ describe('managed Machine detail', () => {
                 }
                 if (actionId === 'machines.setup.apply') {
                     applies.push(request.input);
+                    const carrier = ExternalActionExecutionAuthorizationRequestV1Schema.safeParse(JSON.parse(String(init?.body)));
+                    confirmations.push(carrier.success && openExternalActionRequesterAccountContextV1({
+                        authorization: carrier.data.executionAuthorization,
+                        machineId: machine.enrolledMachineId!, installationId: 'joined-installation', serverIdentityId: homeId,
+                        installationPrivateKey: controllerInstallationKeys.privateKey, purpose: { kind: 'external_action' }, includeInvocation: true,
+                    })?.invocation?.presentUserConfirmation);
                     if (outcome === 'runtime-unavailable') return Response.json({ v: 1, requestId: request.requestId, actionId,
                         execution: { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable',
                             failureCause: { phase: 'workflow.run.start', errorClass: 'Error',
@@ -5537,6 +5547,8 @@ describe('managed Machine detail', () => {
                         { homeId, machineId: machine.enrolledMachineId, sources, mode: 'effects' }]);
                 }
             }
+            // The press is the answer: the Machine gets it with the request, so an "Ask" there has nothing left to ask.
+            expect(confirmations).toEqual(applies.map(() => expect.objectContaining({ actionId: 'machines.setup.apply' })));
             expect(savedPresetReads).toEqual(['/v1/machines/presets/get']);
             expect(unexpectedCreationActions).toEqual([]);
         } finally {

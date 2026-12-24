@@ -360,11 +360,12 @@ async function continueManagedMachineCreation(input: ManagedMachineCreationRun):
         teamCredentialPresentation: input.teamCredentialPresentation,
         serverId: input.scope.serverId, expectedAccountId: input.scope.accountId, signal: input.signal };
     let controller = deferredAuthorPreset ? input.draft.presetOrigin.controller : input.draft.receipt.controller;
-    const withActionDispatch = (dispatch: FrontDoorActionExecute['confirmed']) => async (actionId: ManagedMachineActionIdV1 | 'machines.managed.bootstrap.respond' | 'action.operations.cancel', actionInput: unknown, nativeTarget?: string, actionRequestId?: string) =>
+    /** Everything sent here follows a press, and that press is the answer to an "Ask". */
+    const executeConfirmed = async (actionId: ManagedMachineActionIdV1 | 'machines.managed.bootstrap.respond' | 'action.operations.cancel', actionInput: unknown, nativeTarget?: string, actionRequestId?: string) =>
         awaitActionApprovalResult<unknown, { kind: 'completed'; value: unknown } | { kind: 'failed'; code: string; failure?: ActionExecuteFailure }>({
             signal: input.signal,
             execute: async callbacks => {
-                const result = await dispatch(actionId, actionInput, {
+                const result = await execute.confirmed(actionId, actionInput, {
                     ...context, ...(nativeTarget ? { executionRunTargetMachineId: nativeTarget } : {}), ...(actionRequestId ? { actionRequestId } : {}),
                 });
                 const outcome = classifyHomeActionOutcome(result);
@@ -382,8 +383,6 @@ async function continueManagedMachineCreation(input: ManagedMachineCreationRun):
             succeeded: value => ({ kind: 'completed', value }), failed: (code, failure) => ({ kind: 'failed', code, ...(failure ? { failure } : {}) }),
             aborted: () => ({ kind: 'failed', code: 'continuation_retired' }),
         });
-    const executeApproved = withActionDispatch(execute);
-    const executeConfirmed = withActionDispatch(execute.confirmed);
     let readFailureCode = 'managed_read_failed';
     let readFailure: ActionExecuteFailure | undefined;
     const read = async (): Promise<ManagedMachineReadSnapshotV1 | null> => {
@@ -714,7 +713,7 @@ async function continueManagedMachineCreation(input: ManagedMachineCreationRun):
             if (!prepared.ok) return fail(homeDomainFailureCode(homeDomainFailureFromActionFailure(prepared)), undefined, undefined, prepared);
             actionInput = prepared.input;
         }
-        const result = await executeApproved(actionId, actionInput);
+        const result = await executeConfirmed(actionId, actionInput);
         if (!current()) return fail('continuation_retired');
         if (result.kind === 'failed') return fail(result.code, undefined, undefined, result.failure);
         const setupResult = ManagedMachineActionOutputSchemasV1[actionId].parse(result.value);

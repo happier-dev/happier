@@ -427,7 +427,6 @@ function transport(input: Readonly<{ current?: () => boolean; wait?: () => Promi
     losesDeleteResponse?: boolean }> = {}) {
     // Persisted actor policy is fixture input, not a mocked policy decision or production waiver.
     const settings = ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: {
-        'machines.setup.apply': ['ui'], 'machines.managed.setup.skip': ['ui'],
         // These tests exercise installer-secret custody, not child-policy review.
         // The composed CLI owner tests retain explicit Require on both effects.
         'machines.setup.adminAccess.set': ['ui'], 'machines.agentIsolation.set': ['ui'],
@@ -436,7 +435,8 @@ function transport(input: Readonly<{ current?: () => boolean; wait?: () => Promi
         'machines.managed.get': ['ui'], 'action.operations.get': ['ui'], 'action.operations.cancel': ['ui'],
         // The Agent-policy case permits the compute recipe's ordinary role seed.
         'machines.roles.set': ['agent'],
-    }, actions: { 'machines.managed.references.get': { enabled: true, approvalRequiredSurfaces: ['ui'] } } });
+    }, actions: Object.fromEntries(['machines.managed.references.get', 'machines.setup.apply', 'machines.managed.setup.skip']
+        .map(id => [id, { enabled: true, approvalRequiredSurfaces: ['ui'] }])) });
     const actions: Array<{ actionId: string; input: unknown }> = [];
     const additionalConfirmations: string[] = [];
     let acceptedAcquireRequestId: string | undefined;

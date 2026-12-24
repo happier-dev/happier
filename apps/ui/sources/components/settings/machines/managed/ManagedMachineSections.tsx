@@ -901,10 +901,10 @@ function ManagedMachineFullSections(props: FullSectionProps) {
         : pending === 'machines.managed.setup.skip' ? 'skip' as const : undefined;
     const setupRecovery = canPresentCreationRecovery && machine.enrolledMachineId ? {
         pending: setupActionPending, disabled: !canRecoverCreation,
-        ...(machine.preset ? { retry: () => fireAndForget(run('machines.setup.apply', {
+        ...(machine.preset ? { retry: () => fireAndForget(runConfirmed('machines.setup.apply', {
             homeId: machine.homeId, machineId: machine.enrolledMachineId!,
         }), { tag: 'ManagedMachineSections.retrySetup' }) } : {}),
-        ...(canManage ? { skip: () => fireAndForget(run('machines.managed.setup.skip',
+        ...(canManage ? { skip: () => fireAndForget(runConfirmed('machines.managed.setup.skip',
             { ...target, expectedIntentRevision: machine.intentRevision }), { tag: 'ManagedMachineSections.skipSetup' }) } : {}),
     } : undefined;
     const installationPrompt = readManagedInstallationPrompt(installationOperation);
