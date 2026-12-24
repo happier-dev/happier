@@ -394,11 +394,7 @@ export async function runStandardAcpProvider(
     isLocallyAnsweredCommand: (text) => describeProviderAccountSlashCommand(config.flavor, text, config.providerName) !== null,
     listSkills: () => runtimeForInFlightSteer?.listSkills?.() ?? Promise.resolve({ supported: false, skills: [] }),
     listVendorPlugins: () => runtimeForInFlightSteer?.listVendorPlugins?.() ?? Promise.resolve({ supported: false, vendorPlugins: [] }),
-    steerText: async (
-      text: string,
-      identity?: InFlightSteerPromptOptions,
-      callbacks?: Readonly<{ onProviderPromptAccepted?: () => void }>,
-    ) => {
+    steerText: async (text, identity, callbacks) => {
       const runtime = runtimeForInFlightSteer;
       if (!runtime?.steerPrompt) {
         throw new Error('in-flight steer is not available');
@@ -419,7 +415,7 @@ export async function runStandardAcpProvider(
           };
           // A refused steer returns to the pending queue, which redelivers it once steering is safe
           // again or as the next turn.
-          const onProviderPromptRejected = (): void => {
+          const onProviderPromptRejected = callbacks?.onProviderPromptRejected ?? (() => {
             if (localIds.length === 1) {
               observeProviderInputOutcome?.({
                 kind: 'rejected_before_effect',
@@ -427,7 +423,7 @@ export async function runStandardAcpProvider(
                 reason: 'steering_unavailable',
               });
             }
-          };
+          });
           await runtime.steerPrompt!(text, {
             ...(identity ?? {}),
             onProviderPromptAccepted,

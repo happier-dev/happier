@@ -11,7 +11,7 @@ import type { ToolPattern, TransportHandler } from '@/agent/transport/TransportH
 import { createTestAcpRuntime as createAcpRuntime } from '@/testkit/backends/acpRuntime';
 import { createApprovedPermissionHandler } from '@/testkit/backends/permissionHandler';
 
-function writeSteerableAcpAgentScript(params: { dir: string }): string {
+function writeSteerableAcpAgentScript(params: { dir: string; additionalOutput: boolean }): string {
   const scriptPath = join(params.dir, 'fake-acp-agent-steer.mjs');
   const src = `
     const decoder = new TextDecoder();
@@ -80,6 +80,7 @@ function writeSteerableAcpAgentScript(params: { dir: string }): string {
             }, 120);
           } else {
             steer = text;
+            if (${JSON.stringify(params.additionalOutput)}) setTimeout(() => emitMessage('additional output'), 550);
             // Return after the assistant output's idle timer has fired.
             setTimeout(() => ok(id, {}), 600);
           }
@@ -102,7 +103,7 @@ function writeSteerableAcpAgentScript(params: { dir: string }): string {
  * first prompt with end_turn at once, the agent keeps working on the combined turn, and the second
  * prompt resolves when that work ends.
  */
-function writeSupersedingSteerAcpAgentScript(params: { dir: string; rejectSteer?: 'before-primary-response' | 'after-primary-response'; waitForCancel?: boolean }): string {
+function writeSupersedingSteerAcpAgentScript(params: { dir: string; rejectSteer?: 'before-primary-response' | 'after-primary-response'; waitForCancel?: boolean; steerFirst?: boolean }): string {
   const scriptPath = join(params.dir, 'fake-acp-agent-superseding-steer.mjs');
   const src = `
     let buf = '';
@@ -140,16 +141,17 @@ function writeSupersedingSteerAcpAgentScript(params: { dir: string; rejectSteer?
             setTimeout(second, 50);
             continue;
           }
-          send({ jsonrpc: '2.0', id: primaryId, result: { stopReason: 'end_turn' } });
+          const steerFirst = ${JSON.stringify(params.steerFirst === true)};
+          send({ jsonrpc: '2.0', id: steerFirst ? req.id : primaryId, result: { stopReason: 'end_turn' } });
           if (${JSON.stringify(params.waitForCancel === true)}) {
             steerIdAwaitingCancel = req.id;
             emitMessage('waiting for cancel');
             continue;
           }
-          const steerId = req.id;
+          const remainingId = steerFirst ? primaryId : req.id;
           setTimeout(() => {
             emitMessage('primary=' + primary + '; steer=' + text);
-            setTimeout(() => send({ jsonrpc: '2.0', id: steerId, result: { stopReason: 'end_turn' } }), 50);
+            setTimeout(() => send({ jsonrpc: '2.0', id: remainingId, result: { stopReason: 'end_turn' } }), 50);
           }, 400);
           continue;
         }
@@ -282,9 +284,9 @@ function writeSteerRejectedDuringPermissionAcpAgentScript(params: { dir: string;
 }
 
 describe('createAcpRuntime (in-flight steer, real process)', () => {
-  it('completes via deferred idle when both prompt responses have no stop reason', async () => {
+  it.each([false, true])('completes via idle when both prompt responses have no stop reason (additional output %s)', async (additionalOutput) => {
     const dir = mkdtempSync(join(tmpdir(), 'happier-acp-steer-proc-'));
-    const scriptPath = writeSteerableAcpAgentScript({ dir });
+    const scriptPath = writeSteerableAcpAgentScript({ dir, additionalOutput });
 
     const backend = new AcpBackend({
       agentName: 'test',
@@ -339,6 +341,12 @@ describe('createAcpRuntime (in-flight steer, real process)', () => {
       runtime.beginTurn();
       await (runtime as any).startOrLoad({});
 
+      let additionalOutputAt: number | undefined;
+      let idleAt: number | undefined;
+      backend.onMessage((message) => {
+        if (message.type === 'model-output' && message.textDelta === 'additional output') additionalOutputAt = performance.now();
+        if (message.type === 'status' && message.status === 'idle' && additionalOutputAt !== undefined) idleAt = performance.now();
+      });
       const primaryPromise = runtime.sendPrompt('hello');
       const completion = vi.fn();
       void primaryPromise.then(() => completion('completed'), completion);
@@ -355,6 +363,7 @@ describe('createAcpRuntime (in-flight steer, real process)', () => {
       await expect.poll(() => onProviderPromptUnconfirmed.mock.calls.length, { timeout: 3_000 }).toBe(1);
       expect(onProviderPromptAccepted).not.toHaveBeenCalled();
       await expect.poll(() => completion.mock.calls, { timeout: 2_000 }).toEqual([['completed']]);
+      if (additionalOutput) expect((idleAt ?? 0) - (additionalOutputAt ?? 0)).toBeGreaterThanOrEqual(200);
       await runtime.flushTurn();
 
       const message = await waitForMessage();
@@ -367,13 +376,13 @@ describe('createAcpRuntime (in-flight steer, real process)', () => {
     }
   }, 15_000);
 
-  it('publishes work that continues after a steer resolves the primary prompt early', async () => {
+  it.each([false, true])('publishes work until both prompts settle (steer answers first %s)', async (steerFirst) => {
     const dir = mkdtempSync(join(tmpdir(), 'happier-acp-steer-supersede-'));
     const backend = new AcpBackend({
       agentName: 'test',
       cwd: dir,
       command: process.execPath,
-      args: [writeSupersedingSteerAcpAgentScript({ dir })],
+      args: [writeSupersedingSteerAcpAgentScript({ dir, steerFirst })],
       transportHandler: {
         agentName: 'test',
         getInitTimeout: () => 1_000,
@@ -416,20 +425,20 @@ describe('createAcpRuntime (in-flight steer, real process)', () => {
       });
       // A primary response does not acknowledge the outstanding steer.
       await new Promise((resolve) => setTimeout(resolve, 150));
-      expect(events).toEqual([]);
+      expect(events).toEqual(steerFirst ? ['accepted'] : []);
       await primaryPromise;
       await runtime.flushTurn();
       await expect.poll(
         () => sent.find((m) => m.type === 'message' && typeof (m as any).message === 'string')?.message,
         { timeout: 3_000 },
       ).toContain('primary=hello; steer=steer-now');
-      expect(events).toEqual(['accepted-after-message']);
+      expect(events).toEqual(steerFirst ? ['accepted'] : ['accepted-after-message']);
     } finally {
       await backend.dispose().catch(() => {});
       rmSync(dir, { recursive: true, force: true });
     }
   }, 15_000);
-  it('waits for the outstanding steer response on cancellation after the primary already answered', async () => {
+  it('waits for the outstanding steer response on overlapping cancellations after the primary already answered', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'happier-acp-steer-supersede-'));
     const backend = new AcpBackend({
       agentName: 'test',
@@ -478,9 +487,12 @@ describe('createAcpRuntime (in-flight steer, real process)', () => {
       });
       await expect.poll(() => sent.some((message) => message.type === 'message'
         && message.message === 'waiting for cancel')).toBe(true);
-      await runtime.cancel();
-      expect(onProviderPromptAccepted).not.toHaveBeenCalled();
-      expect(onProviderPromptUnconfirmed).toHaveBeenCalledTimes(1);
+      const cancel = async () => {
+        await runtime.cancel();
+        expect(onProviderPromptAccepted).not.toHaveBeenCalled();
+        expect(onProviderPromptUnconfirmed).toHaveBeenCalledTimes(1);
+      };
+      await Promise.all([cancel(), cancel()]);
     } finally {
       await backend.dispose();
       rmSync(dir, { recursive: true, force: true });

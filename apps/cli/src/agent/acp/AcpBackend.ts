@@ -1082,7 +1082,7 @@ export class AcpBackend implements AgentBackend {
   /** Timeout for emitting 'idle' status after last message chunk */
   private idleTimeout: NodeJS.Timeout | null = null;
   private providerSource: AcpProviderTurnSource | null = null;
-  private providerCancellation: Promise<void> | null = null;
+  private sessionCancellation: Promise<void> | null = null;
   private providerSourceLifetime: AbortController | null = null;
   private readonly providerToolContexts = new Map<string, AcpPermissionCallContext>();
   /** Provider permission requests for tracked tool calls that wait on the permission handler. */
@@ -1221,7 +1221,7 @@ export class AcpBackend implements AgentBackend {
   private assertClientFsRequestOwnership(sessionId: string): void {
     if (!this.spawnedProviderTurnSource) return;
     if (
-      this.disposed || sessionId !== this.acpSessionId || this.providerCancellation
+      this.disposed || sessionId !== this.acpSessionId || this.sessionCancellation
       || !this.providerSource || !this.activePermissionContext
       || !this.waitingForResponse || this.isCurrentTurnGenerationClosed()
     ) {
@@ -2926,15 +2926,7 @@ export class AcpBackend implements AgentBackend {
           this.idleTimeout = null;
         }
       },
-      setIdleTimeout: (callback, ms) => {
-        const turnGeneration = this.turnGeneration;
-        this.idleTimeout = setTimeout(() => {
-          if (turnGeneration !== this.turnGeneration) return;
-          callback();
-          this.idleTimeout = null;
-        }, ms);
-        this.idleTimeout.unref?.();
-      },
+      setIdleTimeout: (callback, ms) => this.scheduleResponseIdleTimeout(callback, ms),
     };
   }
 
@@ -3771,8 +3763,7 @@ export class AcpBackend implements AgentBackend {
 
   private settlePromptTurnOutcome(outcome: AcpTurnOutcome | null, turnGeneration: number): void {
     if (!this.isTurnGenerationAwaitingAnswer(turnGeneration)) return;
-    if (!outcome && this.pendingPromptResponseTurnGeneration === turnGeneration) return;
-    if (this.outstandingSteerPrompts.size > 0) {
+    if (this.pendingPromptResponseTurnGeneration === turnGeneration || this.outstandingSteerPrompts.size > 0) {
       if (outcome) this.deferredPromptTurnOutcome = outcome;
       return;
     }
@@ -4006,10 +3997,10 @@ export class AcpBackend implements AgentBackend {
         new Error('Session not started'),
       );
     }
-    if (this.activePromptRpc || this.providerTurn || this.providerCancellation) {
+    if (this.activePromptRpc || this.providerTurn || this.sessionCancellation) {
       throw new AcpPromptSubmissionPhaseError(
         'rejected_before_effect',
-        new Error(this.providerCancellation
+        new Error(this.sessionCancellation
           ? 'ACP session cancellation is still settling'
           : 'Previous ACP prompt RPC is still settling'),
       );
@@ -4763,21 +4754,25 @@ export class AcpBackend implements AgentBackend {
       return;
     }
 
-    if (this.idleTimeout) {
-      clearTimeout(this.idleTimeout);
-      this.idleTimeout = null;
-    }
-
-    const idleTimeoutMs = resolvePostToolCallIdleTimeoutMs(this.transport);
-    this.idleTimeout = setTimeout(() => {
-      this.idleTimeout = null;
+    this.scheduleResponseIdleTimeout(() => {
       if (this.toolCalls.activeSize > 0) {
         logger.debug('[AcpBackend] Skipping post-tool idle emission because a tool call became active again');
         return;
       }
       logger.debug('[AcpBackend] Post-tool quiet period elapsed, emitting idle status');
       this.emitIdleStatus();
-    }, idleTimeoutMs);
+    }, resolvePostToolCallIdleTimeoutMs(this.transport));
+  }
+
+  private scheduleResponseIdleTimeout(callback: () => void, ms: number): void {
+    if (this.idleTimeout) clearTimeout(this.idleTimeout);
+    this.idleStatusDeferredUntilPromptResponse = false;
+    const turnGeneration = this.turnGeneration;
+    this.idleTimeout = setTimeout(() => {
+      if (turnGeneration !== this.turnGeneration) return;
+      this.idleTimeout = null;
+      callback();
+    }, ms);
     this.idleTimeout.unref?.();
   }
 
@@ -4889,26 +4884,23 @@ export class AcpBackend implements AgentBackend {
     this.emit({ type: 'status', status: 'stopped', detail: 'Cancelled by user' });
   }
 
-  /** Serialize whole-session cancellation for provider continuations; ordinary prompt cancellation retains its existing settlement path. */
+  /** Wait for the same cancellation settlement before another prompt can start. */
   async cancel(sessionId: SessionId, options?: AgentCancelOptions): Promise<void> {
-    if (this.acpSessionId === sessionId) {
-      if (this.providerCancellation) {
-        await this.providerCancellation;
-        return;
-      }
-      if (this.providerSource) {
-        // Background work outlives the foreground prompt; cancellation owns the whole native session.
-        const sessionEnding = options?.sessionEnding === true;
-        const cancellation = Promise.resolve().then(() => this.cancelProviderSession(sessionId, sessionEnding));
-        this.providerCancellation = cancellation;
-        try {
-          await cancellation;
-        } finally {
-          if (this.providerCancellation === cancellation) this.providerCancellation = null;
-        }
-        return;
-      }
+    if (this.sessionCancellation) return this.sessionCancellation;
+    const cancellation = Promise.resolve().then(() => (
+      this.acpSessionId === sessionId && this.providerSource
+        ? this.cancelProviderSession(sessionId, options?.sessionEnding === true)
+        : this.cancelPromptTurn()
+    ));
+    this.sessionCancellation = cancellation;
+    try {
+      await cancellation;
+    } finally {
+      if (this.sessionCancellation === cancellation) this.sessionCancellation = null;
     }
+  }
+
+  private async cancelPromptTurn(): Promise<void> {
     const outstandingSteerPrompts = [...this.outstandingSteerPrompts];
     this.promptCompletionSettlement = null;
     if (this.waitingForResponse) {
