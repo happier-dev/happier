@@ -3,14 +3,19 @@ import { once } from 'node:events';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import axios from 'axios';
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, expect, it, vi } from 'vitest';
 import type { SessionInputLiveWork } from '@/agent/runtime/session/input/_types';
 import { configuration } from '@/configuration';
 import type { StoredCredentials } from '@/persistence';
+import { resolveMergedContributionRegistry } from '@/plugins/projection/registry/merged';
+import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
+import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { readLocalSessionLiveWork } from '@/session/transport/rpc/localSessionRpcChannel';
 import { createDaemonSessionMutationCustody } from '../connectedServices/usageLimitRecovery/createDaemonUsageLimitRecoveryMutationCustody';
 import { readProcessIdentityByPid } from '../processIdentity';
+import { buildSessionRunnerRespawnDescriptorV1FromSpawnOptions } from '../processSupervision/sessionRunnerRespawnDescriptor';
 import { hashProcessCommand, writeSessionMarker } from '../sessionRegistry';
+import { reattachTrackedSessionsFromMarkers } from '../sessions/reattachFromMarkers';
 import { legacyPidSessionTrackingKey, type SessionTrackingKey } from '../sessions/sessionTrackingKey';
 import { withConfiguredDaemonTestHome } from '../testkit/fakeDaemonLifecycle.testkit';
 import type { TrackedSession } from '../types';
@@ -23,7 +28,15 @@ vi.mock('@/session/transport/rpc/localSessionRpcChannel', async importOriginal =
   readLocalSessionLiveWork: vi.fn(),
 }));
 
-afterEach(() => vi.restoreAllMocks());
+const AGENT_PLUGIN = 'happier.agent.opencode';
+let plugins: Awaited<ReturnType<typeof createAdmittedPluginRuntimeFixture>>;
+beforeAll(async () => {
+  // Naming the plugin only here, not for activation, keeps the daemon's own rule for what starts with it.
+  plugins = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
+    runtimeOptions: { contributes: await resolveMergedContributionRegistry({ pluginIds: [AGENT_PLUGIN] }) } });
+}, 120_000);
+afterAll(async () => { await plugins?.dispose(); await pluginReloadController.shutdown(); });
+afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); });
 
 const idle: SessionInputLiveWork = { session: 'settled', input: 'settled', agents: 'settled', attention: 'settled', settledAt: 1 };
 
@@ -41,8 +54,11 @@ it.each([
   { by: 'the guest', work: { ...idle, session: 'active', input: 'active' }, ends: false },
   // On a computer that asks its owner for each start, the owner's own Session also runs on one signed start.
   { by: 'the restarted computer', work: idle, ends: true, person: 'owner' },
+  // The daemon alone was restarted; nothing is newer.
+  { by: 'the restarted computer', work: idle, ends: false, sameVersion: true },
 ] as const)('$by renews an outdated runner only its person can start ($work): $ends', async (row) => {
   const { by, work, ends } = row;
+  const sameVersion = 'sameVersion' in row;
   const accountId = 'person' in row ? row.person : 'guest';
   await withConfiguredDaemonTestHome({ prefix: 'guest-runner-renewal-' }, async ({ homeDir }) => {
     vi.mocked(readLocalSessionLiveWork).mockResolvedValue(work);
@@ -67,9 +83,15 @@ it.each([
       releaseRequesterSessionRuntimeContext: async context => { await context.dispose(); },
       processEnv: { HAPPIER_DAEMON_SESSION_RESPAWN_ENABLED: '0' },
     });
-    const entrypoint = join(homeDir, 'versions', '0.0.1', 'package-dist', 'index.mjs');
-    await mkdir(join(entrypoint, '..'), { recursive: true });
-    await writeFile(entrypoint, "process.send('ready'); setInterval(() => {}, 1000);\n");
+    const installVersion = async (version: string) => {
+      const path = join(homeDir, 'versions', version, 'package-dist', 'index.mjs');
+      await mkdir(join(path, '..'), { recursive: true });
+      await writeFile(path, "process.send('ready'); setInterval(() => {}, 1000);\n");
+      return path;
+    };
+    const current = await installVersion('0.0.2');
+    vi.stubEnv('HAPPIER_CLI_SUBPROCESS_ENTRYPOINT', current);
+    const entrypoint = sameVersion ? current : await installVersion('0.0.1');
     const child = spawn(process.execPath, [entrypoint, '--happy-starting-mode', 'remote', '--started-by', 'daemon'],
       { stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });
     const exited = once(child, 'exit');
@@ -79,15 +101,23 @@ it.each([
       const identity = await readProcessIdentityByPid(pid);
       if (!identity) throw new Error('Missing process fixture identity');
       const witness = { processStartTimeMs: identity.processStartTimeMs, processCommandHash: hashProcessCommand(identity.command) };
-      const tracked: TrackedSession = {
-        trackingKey: legacyPidSessionTrackingKey(pid), pid, childProcess: child, happySessionId: sessionId, startedBy: 'daemon',
-        ...witness, processCommand: identity.command, vendorResumeId: 'agent-conversation',
+      const currentAgentSource = plugins.registry.readPluginSourceCustody?.(AGENT_PLUGIN);
+      if (!currentAgentSource) throw new Error('Missing Agent source fixture');
+      const respawn = buildSessionRunnerRespawnDescriptorV1FromSpawnOptions({
+        directory: homeDir, backendTarget: { kind: 'backend', backendId: 'opencode', sourceKind: 'built_in' },
+      }, { vendorResumeId: 'agent-conversation' });
+      if (!respawn) throw new Error('Missing respawn fixture');
+      await writeSessionMarker({ trackingKey: legacyPidSessionTrackingKey(pid), pid, happySessionId: sessionId, startedBy: 'daemon',
+        ...witness, processCommand: identity.command, respawn,
+        runnerAgentSourceCustodyV1: sameVersion ? currentAgentSource : { kind: 'development', registeredRootId: 'the-older-version' },
         scopedSessionRequester: { homeServerIdentityId: 'home-identity', attribution: {
-          accountId, serverId: 'home-identity', machineId: 'machine', installationId: 'installation' } },
-        spawnOptions: { directory: homeDir, backendTarget: { kind: 'backend', backendId: 'codex', sourceKind: 'built_in' } },
-      };
-      sessions.set(tracked.trackingKey, tracked);
-      await writeSessionMarker({ trackingKey: tracked.trackingKey, pid, happySessionId: sessionId, startedBy: 'daemon', ...witness });
+          accountId, serverId: 'home-identity', machineId: 'machine', installationId: 'installation' } } });
+      // What a restarted daemon has: the Session from its marker, and an Agent that is installed but not used yet.
+      await reattachTrackedSessionsFromMarkers({ trackedSessionsByKey: sessions, credentials });
+      expect([...sessions.values()].map(tracked => tracked.happySessionId)).toEqual([sessionId]);
+      expect(plugins.registry.agentRuntimesByAgentId.has('opencode')).toBe(false);
+      expect(await runtime.sessionRunnerStatus.get({ sessionId })).toMatchObject({
+        versionState: sameVersion ? 'current' : 'stale', plannedRestart: { eligible: true, disabledReason: null } });
 
       const restart = async () => {
         if (by === 'the restarted computer') {
@@ -108,7 +138,7 @@ it.each([
         await exited;
         expect(sessions.size).toBe(0);
       } else {
-        expect(result).toMatchObject(work ? { status: 'busy' }
+        expect(result).toMatchObject(sameVersion ? { status: 'already_current' } : work ? { status: 'busy' }
           : { status: 'partial_failure', diagnostics: { activityObservation: 'unavailable' } });
         expect(child.exitCode === null && child.signalCode === null).toBe(true);
       }

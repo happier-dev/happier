@@ -7,7 +7,8 @@ import { getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifet
 import { readProviderSettingsForCli } from '@/providers/settings/read';
 import { prepareProviderConnectionsCatalogForCli } from '@/providers/settings/hydrate';
 import { resolveTrackedSessionCatalogAgentId } from '@/daemon/sessions/resolveTrackedSessionCatalogAgentId';
-import type { AgentRuntimeRegistrationLease } from '@/plugins/runtime/lifecycle/contributions/targetAgents';
+import { readAgentPrimaryRuntime } from '@/plugins/projection/registry/agentContributionDefinition';
+import type { ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
 import { acquireAuthoritativePluginRuntimeRegistryLease } from '@/plugins/runtime/reload/runtimeLease';
 import {
   resolveProviderConnectionForMachine,
@@ -81,7 +82,8 @@ function isRetainedManagedProviderStale(input: Readonly<{
 
 export function resolveTrackedRunnerAgentRuntimeCurrentness(input: Readonly<{
   tracked: TrackedSession | null | undefined;
-  agentRuntimesByAgentId: ReadonlyMap<string, AgentRuntimeRegistrationLease>;
+  /** What is installed. An Agent registers its runtime only on first use, so a restarted daemon has none registered. */
+  registry: Pick<ResolvedExecutablePluginRuntimeRegistry, 'contributes' | 'readPluginSourceCustody'>;
   providerResolution?: ProviderResolutionContext;
 }>): SessionRunnerAgentRuntimeCurrentness {
   const tracked = input.tracked ?? null;
@@ -103,23 +105,15 @@ export function resolveTrackedRunnerAgentRuntimeCurrentness(input: Readonly<{
     return UNKNOWN_AGENT_RUNTIME_CURRENTNESS;
   }
 
-  const registration = input.agentRuntimesByAgentId.get(agentId);
-  if (!registration || !registration.hasPrimaryRuntime) {
+  const agent = input.registry.contributes.agentDefinitionsById.get(agentId);
+  if (!agent?.pluginId || !readAgentPrimaryRuntime(agent.richDefinition?.definition)) {
     return {
       versionState: 'stale',
       restartUnavailableReason: 'unsupported_backend',
     };
   }
 
-  let isCurrent = false;
-  try {
-    isCurrent = registration.isCurrent() === true;
-  } catch {
-    return UNKNOWN_AGENT_RUNTIME_CURRENTNESS;
-  }
-  if (!isCurrent) return UNKNOWN_AGENT_RUNTIME_CURRENTNESS;
-
-  const currentSourceCustody = registration.sourceCustody;
+  const currentSourceCustody = input.registry.readPluginSourceCustody?.(agent.pluginId);
   if (!currentSourceCustody) return UNKNOWN_AGENT_RUNTIME_CURRENTNESS;
 
   const retainedProviderStale = isRetainedManagedProviderStale({
@@ -200,7 +194,7 @@ export async function resolveAuthoritativeTrackedRunnerAgentRuntimeCurrentness(
     }
     return resolveTrackedRunnerAgentRuntimeCurrentness({
       tracked,
-      agentRuntimesByAgentId: lease.registry.agentRuntimesByAgentId,
+      registry: lease.registry,
       ...(providerSettings ? { providerResolution: {
         machineId: providerResolution.machineId,
         providerSettings,

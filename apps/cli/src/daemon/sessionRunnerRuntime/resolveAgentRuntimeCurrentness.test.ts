@@ -6,8 +6,9 @@ import {
 } from '@happier-dev/protocol';
 
 import type { TrackedSession } from '@/daemon/types';
+import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
+import { resolveBuiltInContributions } from '@/plugins/projection/registry/resolveBuiltInContributions';
 import type { ResolvedProviderContribution } from '@/plugins/projection/registry/types';
-import type { AgentRuntimeRegistrationLease } from '@/plugins/runtime/lifecycle/contributions/targetAgents';
 import {
   createManagedPluginSourceCustody,
 } from '@/plugins/runtime/lifecycle/contributions/runtimeIdentity.testkit';
@@ -38,37 +39,17 @@ function tracked(overrides: Partial<TrackedSession> = {}): TrackedSession {
   };
 }
 
-function registration(input: Readonly<{
+const bundledAgents = resolveBuiltInContributions({ pluginIds: ['happier.agent.codex'] }).agents ?? [];
+
+function installed(input: Readonly<{
   generation?: string | null;
-  hasPrimaryRuntime?: boolean;
-  isCurrent?: () => boolean;
-}> = {}): AgentRuntimeRegistrationLease {
-  const base = {
-    pluginId: 'happier.agent.codex',
-    pluginVersion: '1.0.0',
-    agentId: 'codex',
-    localAgentId: 'codex',
-    generation: 'registry-generation',
-    occurrenceId: 'codex-occurrence',
-    sourceCustody: createManagedPluginSourceCustody(
-      input.generation ?? 'generation-g',
-    ),
-    immutableGenerationId: input.generation ?? 'generation-g',
-    retirementSignal: new AbortController().signal,
-    isCurrent: input.isCurrent ?? (() => true),
-    createAgentRuntimeSurfaceInvocationContext: async () => {
-      throw new Error('not used by currentness tests');
-    },
-  };
-  if (input.hasPrimaryRuntime === false) {
-    return { ...base, hasPrimaryRuntime: false };
-  }
+  agents?: typeof bundledAgents;
+}> = {}): Parameters<typeof resolveTrackedRunnerAgentRuntimeCurrentness>[0]['registry'] {
+  const { generation = 'generation-g', agents = bundledAgents } = input;
   return {
-    ...base,
-    hasPrimaryRuntime: true,
-    createRuntime: async () => {
-      throw new Error('not used by currentness tests');
-    },
+    contributes: createResolvedContributionRegistry({ agents }),
+    readPluginSourceCustody: pluginId => pluginId === 'happier.agent.codex' && generation !== null
+      ? createManagedPluginSourceCustody(generation) : null,
   };
 }
 
@@ -205,9 +186,7 @@ describe('resolveTrackedRunnerAgentRuntimeCurrentness', () => {
   ] as const)('compares pinned G with authoritative managed custody %s', (generation, expected) => {
     expect(resolveTrackedRunnerAgentRuntimeCurrentness({
       tracked: tracked(),
-      agentRuntimesByAgentId: new Map([
-        ['codex', registration({ generation })],
-      ]),
+      registry: installed({ generation }),
     })).toEqual({
       versionState: expected,
       restartUnavailableReason: null,
@@ -217,39 +196,25 @@ describe('resolveTrackedRunnerAgentRuntimeCurrentness', () => {
   it('returns unknown when private pinned or authoritative evidence is unverifiable', () => {
     expect(resolveTrackedRunnerAgentRuntimeCurrentness({
       tracked: tracked({ runnerAgentSourceCustodyV1: undefined }),
-      agentRuntimesByAgentId: new Map([
-        ['codex', registration()],
-      ]),
-    }).versionState).toBe('unknown');
-    const malformedRegistration = registration();
-    expect(Reflect.deleteProperty(malformedRegistration, 'sourceCustody')).toBe(true);
-    expect(resolveTrackedRunnerAgentRuntimeCurrentness({
-      tracked: tracked(),
-      agentRuntimesByAgentId: new Map([
-        ['codex', malformedRegistration],
-      ]),
+      registry: installed(),
     }).versionState).toBe('unknown');
     expect(resolveTrackedRunnerAgentRuntimeCurrentness({
       tracked: tracked(),
-      agentRuntimesByAgentId: new Map([
-        ['codex', registration({ isCurrent: () => false })],
-      ]),
+      registry: installed({ generation: null }),
     }).versionState).toBe('unknown');
   });
 
   it('marks a removed or no-longer-session-capable contribution stale but not restartable', () => {
     expect(resolveTrackedRunnerAgentRuntimeCurrentness({
       tracked: tracked(),
-      agentRuntimesByAgentId: new Map(),
+      registry: installed({ agents: [] }),
     })).toEqual({
       versionState: 'stale',
       restartUnavailableReason: 'unsupported_backend',
     });
     expect(resolveTrackedRunnerAgentRuntimeCurrentness({
       tracked: tracked(),
-      agentRuntimesByAgentId: new Map([
-        ['codex', registration({ hasPrimaryRuntime: false })],
-      ]),
+      registry: installed({ agents: bundledAgents.map(({ richDefinition: _runtime, ...agent }) => agent) }),
     })).toEqual({
       versionState: 'stale',
       restartUnavailableReason: 'unsupported_backend',
@@ -262,7 +227,7 @@ describe('resolveTrackedRunnerAgentRuntimeCurrentness', () => {
         agentRuntimeRunnerRestartDisposition:
           'runner_authority_unavailable',
       }),
-      agentRuntimesByAgentId: new Map(),
+      registry: installed({ agents: [] }),
     })).toEqual({
       versionState: 'unknown',
       restartUnavailableReason: 'unsupported_backend',
@@ -272,9 +237,7 @@ describe('resolveTrackedRunnerAgentRuntimeCurrentness', () => {
   it('marks a current Agent stale and not restartable when its selected Provider contribution was removed', () => {
     expect(resolveTrackedRunnerAgentRuntimeCurrentness({
       tracked: selectedProviderTracked(),
-      agentRuntimesByAgentId: new Map([
-        ['codex', registration()],
-      ]),
+      registry: installed(),
       providerResolution: providerResolution({
         providersByContributionKey: new Map(),
       }),
@@ -295,7 +258,7 @@ describe('resolveTrackedRunnerAgentRuntimeCurrentness', () => {
       },
     } };
     expect(resolveTrackedRunnerAgentRuntimeCurrentness({
-      tracked: session, agentRuntimesByAgentId: new Map([['codex', registration()]]),
+      tracked: session, registry: installed(),
       providerResolution: providerResolution({ providersByContributionKey: new Map() }),
     })).toEqual({ versionState: 'stale', restartUnavailableReason: 'unsupported_backend' });
   });
@@ -303,9 +266,7 @@ describe('resolveTrackedRunnerAgentRuntimeCurrentness', () => {
   it('keeps a current Agent with a resolvable selected Provider current', () => {
     expect(resolveTrackedRunnerAgentRuntimeCurrentness({
       tracked: selectedProviderTracked(),
-      agentRuntimesByAgentId: new Map([
-        ['codex', registration()],
-      ]),
+      registry: installed(),
       providerResolution: providerResolution({
         providersByContributionKey: new Map([
           ['acme.gateway/gateway', providerContribution()],
@@ -320,9 +281,7 @@ describe('resolveTrackedRunnerAgentRuntimeCurrentness', () => {
   it('reports a Provider-only update as stale while retained Agent custody is unchanged', () => {
     expect(resolveTrackedRunnerAgentRuntimeCurrentness({
       tracked: retainedManagedProviderTracked(),
-      agentRuntimesByAgentId: new Map([
-        ['codex', registration()],
-      ]),
+      registry: installed(),
       providerResolution: providerResolution({
         providersByContributionKey: new Map([
           [
@@ -342,9 +301,7 @@ describe('resolveTrackedRunnerAgentRuntimeCurrentness', () => {
   it('keeps the Session current while retained managed Provider custody is unchanged', () => {
     expect(resolveTrackedRunnerAgentRuntimeCurrentness({
       tracked: retainedManagedProviderTracked(),
-      agentRuntimesByAgentId: new Map([
-        ['codex', registration()],
-      ]),
+      registry: installed(),
       providerResolution: providerResolution({
         providersByContributionKey: new Map([
           [
