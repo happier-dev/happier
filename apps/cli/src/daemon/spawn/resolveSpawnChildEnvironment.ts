@@ -40,7 +40,7 @@ import { resolveConcreteBackendTargetRefV2 } from '@/session/backendTargets/reso
 import { dispatchDaemonSpawnHookEvent } from '@/plugins/runtime/hooks/execution/dispatchDaemonSpawnHookEvent';
 import { HAPPIER_SPAWN_EXPLICIT_ENV_KEYS_JSON_ENV_VAR } from './spawnExplicitEnvKeysMarker';
 import { resolveAgentCliOverrideEnvKey } from '@happier-dev/cli-common/agents/resolution';
-import { readProviderNamesOfPickedLaunch } from '@/agent/runtime/launchEnvironment';
+import { picksAgentSignIn, readProviderNamesOfPickedLaunch } from '@/agent/runtime/launchEnvironment';
 import { readWithheldHostEnvironmentNames } from './withheldHostEnvironment';
 import { readAccountSettingsEnvironmentOverrideKeys } from '@/settings/applyAccountSettingsToProcessEnv';
 import type { ConnectedServicesMaterializationDiagnostic } from '@/daemon/connectedServices/materialization/materializer';
@@ -853,8 +853,8 @@ async function resolveSpawnChildEnvironmentImpl(params: {
       || (acceptedTeamBinding.deliveryMode === 'vendor-native' && acceptedTeamBinding.nativeDelivery)));
   // The start's own sign-in for this Agent: an account, a Provider, a Team credential or a key.
   const signInPicked = params.providerBindingContext || parsedProviderOverlay.length > 0 || hasConnectedAccountAuth
-    || hasAcceptedTeamPinnedInference || selectedAgentCredentialEnvironmentVariables.some(name => expandedProfileEnv[name]?.trim())
-    || params.savedSecretEnvironmentNames?.some(name => readProviderNamesOfPickedLaunch([selectedAgent], {}).includes(name));
+    || hasAcceptedTeamPinnedInference
+    || picksAgentSignIn([selectedAgent], { plain: expandedProfileEnv, secretNames: params.savedSecretEnvironmentNames ?? [] });
   if (requesterNativeHome || signInPicked) {
     for (const name of readProviderNamesOfPickedLaunch([selectedAgent],
       { ...nativeHomeEnvironment, ...expandedProfileEnv, ...sanitizedAuthEnv, ...providerEnv })) {

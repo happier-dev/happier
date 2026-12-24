@@ -34,7 +34,7 @@ import { configuration } from '@/configuration';
 import { resolveExecutionRunRuntimeBackendId, resolveExecutionRunRuntimeBackendTarget } from '../backendTargets';
 import { readWithheldHostEnvironmentNames } from '@/daemon/spawn/withheldHostEnvironment';
 import { resolveAgentCliOverrideEnvKey } from '@happier-dev/cli-common/agents/resolution';
-import { readProviderNamesOfPickedLaunch, resolveNativeAgentLaunchEnvironment } from '@/agent/runtime/launchEnvironment';
+import { picksAgentSignIn, readProviderNamesOfPickedLaunch, resolveNativeAgentLaunchEnvironment } from '@/agent/runtime/launchEnvironment';
 import type { ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { assertBackendEnabledByAccountSettings } from '@/settings/backendEnabled';
 import { SavedSecretOperationAdmissionError } from "@/settings/secrets/savedSecretCatalogRead";
@@ -522,7 +522,7 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
                 // An account that signs in something else than the Agent (none of its purposes) picks nothing here.
                 const picked = connected && connected.producedConnectedAccountPurposes?.length !== 0
                     || providerLaunch?.providerBinding
-                    || readProviderNamesOfPickedLaunch(agents, {}).some(name => Object.hasOwn(secretReferenceEnvironment, name));
+                    || picksAgentSignIn(agents, { secretNames: Object.keys(secretReferenceEnvironment) });
                 const unset = normalizeUnsetEnvKeys([
                     ...(picked ? readProviderNamesOfPickedLaunch(agents, prepared) : []),
                     ...(connected?.unsetEnvKeys ?? []),

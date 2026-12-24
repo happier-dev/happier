@@ -742,6 +742,8 @@ describe('foreground admission composed real Provider authorization seam', () =>
       withheld: ['COPILOT_PROVIDER_BASE_URL', 'COPILOT_PROVIDER_API_KEY'] },
     { start: 'an older Preset writes its key', agentId: 'claude', key: 'ANTHROPIC_AUTH_TOKEN', written: '${DEEPSEEK_AUTH_TOKEN}', typed: false,
       withheld: ['ANTHROPIC_API_KEY'] },
+    { start: 'an older Preset writes only an address', agentId: 'claude', key: 'ANTHROPIC_BASE_URL', written: 'https://gateway.example', typed: false,
+      withheld: [] },
     { start: 'nothing is picked', agentId: 'copilot', key: null, written: null, typed: false, withheld: [] },
     { start: 'an older Preset fills its key', agentId: 'pi', key: 'ANTHROPIC_API_KEY', written: null, typed: false, withheld: ['OPENAI_API_KEY'] },
   ] as const)('withholds the sign-ins $agentId reads beside the picked one: $start', async ({ agentId, key, written, typed, withheld }) => {
@@ -764,7 +766,7 @@ describe('foreground admission composed real Provider authorization seam', () =>
       });
       if (!claimed.ok) throw new Error(JSON.stringify(claimed.error));
       expect(claimed.unsetEnvironmentVariableNames.filter(name =>
-        ['COPILOT_PROVIDER_BASE_URL', 'COPILOT_PROVIDER_API_KEY', 'OPENAI_API_KEY', ...withheld].includes(name)).sort()).toEqual([...withheld].sort());
+        ['COPILOT_PROVIDER_BASE_URL', 'COPILOT_PROVIDER_API_KEY', 'OPENAI_API_KEY', 'ANTHROPIC_API_KEY', ...withheld].includes(name)).sort()).toEqual([...withheld].sort());
       if (key) {
         expect(claimed.unsetEnvironmentVariableNames).not.toContain(key);
         expect(claimed.environment[key]).toBe(typed || written ? undefined : 'profile-plaintext');

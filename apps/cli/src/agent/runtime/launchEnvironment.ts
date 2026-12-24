@@ -31,6 +31,19 @@ export function readProviderNamesOfPickedLaunch(
 }
 
 /**
+ * Whether a start's own values pick the Agent's sign-in. A secret, account or Provider value picks
+ * it under any name above; a plain variable only under a name that holds a sign-in, so a Preset
+ * that sets just an address keeps the person's own sign-in working behind that address.
+ */
+export function picksAgentSignIn(
+    agents: readonly (AgentSignInDeclaration | null | undefined)[],
+    start: Readonly<{ plain?: Readonly<Record<string, string | undefined>>; secretNames: readonly string[] }>,
+): boolean {
+    return agents.some(agent => agent?.cliMetadata?.auth.environmentVariables?.some(name => start.plain?.[name]?.trim()))
+        || readProviderNamesOfPickedLaunch(agents, {}).some(name => start.secretNames.includes(name));
+}
+
+/**
  * The environment of a person's own Session or Run: everything they exported on their computer,
  * as when they start the Agent by hand, without Happier's own controls and without what was
  * prepared for another launch. Names a launch must not get arrive as unsets: a picked sign-in's

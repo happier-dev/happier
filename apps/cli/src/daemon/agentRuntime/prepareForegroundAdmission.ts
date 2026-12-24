@@ -79,7 +79,7 @@ import {
   attachExactRunnerRetainedPluginGenerations,
 } from '@/plugins/store/registry/generationCustodyRetirement';
 import { readLeasedAgentProviderRequirements } from '@/plugins/runtime/providerBindings/adapter';
-import { readProviderNamesOfPickedLaunch } from '@/agent/runtime/launchEnvironment';
+import { picksAgentSignIn, readProviderNamesOfPickedLaunch } from '@/agent/runtime/launchEnvironment';
 import { resolveAccountConfiguredAcpLaunchForAgent } from '@/agent/runtime/registry/engineRegistry/accountConfiguredAcp';
 import { resolveAdmittedConfiguredAcpLaunchSpec } from '@/packagedRuntime/managedTools/requireAgentCliLaunchSpec';
 import {
@@ -1814,12 +1814,14 @@ export async function prepareForegroundAgentRuntimeAdmission(
               providerUnset: providerUnsetEnvironmentVariableNames,
             });
             // The terminal keeps what the person exported there, except beside a sign-in this launch picked.
-            const presetFilledNames = profile ? [...sensitiveEnvironmentVariableNames,
-              ...(isLaunchProfileV2(profile) ? profile.extraEnvironmentVariables : profile.environmentVariables).map(({ name }) => name)] : [];
+            const presetVariables = !profile ? [] : isLaunchProfileV2(profile) ? profile.extraEnvironmentVariables : profile.environmentVariables;
             const signInNames = readProviderNamesOfPickedLaunch([selectedAgent], {});
-            const signInPicked = signInNames.some(name =>
-              presetFilledNames.includes(name) || Object.hasOwn(mergedEnvironment.environment, name));
-            const presetNames = [...presetFilledNames, ...(profile?.envVarRequirements ?? []).map(({ name }) => name)];
+            const signInPicked = picksAgentSignIn([selectedAgent], {
+              plain: Object.fromEntries(presetVariables.map(({ name, value }) => [name, value])),
+              secretNames: [...sensitiveEnvironmentVariableNames, ...Object.keys(mergedEnvironment.environment)],
+            });
+            const presetNames = [...sensitiveEnvironmentVariableNames,
+              ...[...presetVariables, ...(profile?.envVarRequirements ?? [])].map(({ name }) => name)];
             const memberAgentCliLaunch = createMemberAgentCliLaunchContext({ material: agentLaunchMaterials,
               managedHappierBinaryPath: selectManagedHappierBinaryPath(dependencies.agentIsolation,
                 agentLaunchMaterials?.memberIdentity, dependencies.agentIsolation?.managedHappierBinaryPath), signal: registration.retirementSignal });
