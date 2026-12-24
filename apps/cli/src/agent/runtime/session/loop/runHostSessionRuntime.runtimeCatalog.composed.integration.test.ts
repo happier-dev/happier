@@ -17664,6 +17664,80 @@ describe('runHostSessionRuntime', () => {
     }
   });
 
+  // A member that waits for its lead wakes it without any queued input.
+  it.each([
+    { owner: 'lead-account', edit: 'yolo' },
+    { owner: 'another-account', edit: 'default' },
+    { owner: undefined, edit: 'default' },
+  ] as const)('lets a waiting followed Session wake the lead to go on as far as its owner allows (owner: $owner)', async ({ owner, edit }) => {
+    onTestFinished(installEmptyProjectAccountRowsHttpBoundary());
+    onTestFinished(installFollowHomeReadinessBoundary(harnessHomeFeatures.features));
+    const accountGet = vi.mocked(axios.get).getMockImplementation();
+    if (!accountGet) throw new Error('Expected the canonical Project Account HTTP boundary');
+    const { resolveCausalPermissionMode } = await import('@/agent/permissions/causalPermissionMode');
+    const harness = createHarness('session-1', { accountId: 'lead-account' });
+    const readMetadata = harness.session.getMetadataSnapshot.bind(harness.session);
+    harness.session.getMetadataSnapshot = () => ({ ...readMetadata(), permissionMode: 'yolo' as const, permissionModeUpdatedAt: 1 });
+    delete harness.deps.createPermissionModeQueueStateFn;
+    harness.session.hasPendingProviderInput = vi.fn(() => false);
+    harness.session.enqueueAgentMessageCommitted = vi.fn(async () => ({ persisted: true, delivered: false }));
+    harness.session.observePendingSessionFollow = vi.fn(async (request: Readonly<{ wakeAdmission?: unknown }>) => ({
+      ok: true as const, v: 1 as const, sessionId: 'session-1', publisherGeneration: '17', currentSourceSessionIds: ['member-session'],
+      observations: [{ sourceSessionId: 'member-session', destinationSessionId: 'session-1', relation: 'manager' as const, attachedAt: 100,
+        policy: { preset: 'important' as const },
+        delivered: { transcriptSeq: 0, readyEventSeq: 0, agentStateVersion: 0, turn: null },
+        observed: { transcriptSeq: 1, readyEventSeq: 1, agentStateVersion: 0, turn: { id: 'member-turn', status: 'waiting' as const } } }],
+      ...(request.wakeAdmission ? { wakeAdmission: { status: 'allowed' as const, originatingDiscussion: null } } : {}),
+    }));
+    harness.session.acknowledgeSessionFollow = vi.fn(async () => ({ ok: true as const, v: 1 as const,
+      destinationSessionId: 'session-1', sourceSessionId: 'member-session',
+      delivered: { transcriptSeq: 1, readyEventSeq: 1, agentStateVersion: 0, turn: { id: 'member-turn', status: 'waiting' as const } } }));
+    const member = createSessionRecordFixture({ id: 'member-session', encryptionMode: 'plain', seq: 1,
+      metadata: JSON.stringify({ path: '/workspace/member', host: 'member-host' }), active: true, activeAt: Date.now(), updatedAt: Date.now(),
+      latestTurnStatus: 'waiting', latestTurnId: 'member-turn', latestTurnStatusObservedAt: Date.now(), latestReadyEventSeq: 1,
+      manager: { sessionId: 'session-1' }, ...(owner ? { ownerAccountId: owner } : {}) });
+    const get = vi.spyOn(axios, 'get').mockImplementation(async url => {
+      const path = new URL(String(url)).pathname;
+      if (path === '/v1/features') return { status: 200, data: harnessHomeFeatures.features };
+      if (path === '/v1/auth/ping') return { status: 200, data: {} };
+      if (path === '/v1/account/encryption/currentness') return { status: 200, data: {
+        mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
+      if (path === '/v2/sessions/member-session') return { status: 200, data: { session: member } };
+      if (path === '/v1/sessions/member-session/messages') return { status: 200, data: { messages: [{ id: 'member-1', seq: 1, localId: 'member-1',
+        createdAt: 1, updatedAt: 1, content: { t: 'plain', v: { role: 'agent', content: { type: 'codex',
+          data: { type: 'message', message: 'Which branch should I use?' } } } } }], hasMore: false, nextBeforeSeq: null, nextAfterSeq: null } };
+      return await accountGet(url);
+    });
+    onTestFinished(() => get.mockRestore());
+    const home = createTestApiSessionClient(ApiSessionClient, harness.opts.credentials.token, createPlainSessionFixture({ id: 'session-1' }), {
+      localMachineId: 'machine-1', getServerFeaturesSnapshot: harness.session.getServerFeaturesSnapshot.bind(harness.session),
+      metadataAuthority: { kind: 'owner', credentials: harness.opts.credentials },
+    });
+    onTestFinished(() => home.close());
+    harness.session.runSessionFollowSourceRequest = home.runSessionFollowSourceRequest.bind(home);
+    harness.runtime.readSessionIdentity = vi.fn(() => ({ sessionId: null }));
+    // The Agent's own process starts in the Session's mode and may apply it without asking Happier.
+    let agentMode: unknown = 'yolo';
+    harness.runtime.updateSessionRuntimeConfig = async config => {
+      agentMode = config.permissionMode ?? agentMode;
+      return { status: 'applied', timing: 'current_window' };
+    };
+    const edits: unknown[] = [];
+    harness.runtime.sendTurnPrompt = async (_prompt: string, meta?: Readonly<{ causalPermissionAuthority?: never }>) => {
+      // What the Agent's file change is decided with in this turn.
+      edits.push({ agentMode, ...resolveCausalPermissionMode({ currentPermissionMode: 'yolo',
+        context: { causalPermissionAuthority: meta?.causalPermissionAuthority } as never }) });
+    };
+    const stop = new AbortController();
+    onTestFinished(() => stop.abort());
+    harness.deps.runPermissionModePromptLoopFn = async (params: Parameters<typeof runPermissionModePromptLoop>[0]) => {
+      await runPermissionModePromptLoop({ ...params, shouldExit: () => edits.length > 0 || stop.signal.aborted, getAbortSignal: () => stop.signal,
+        onPromptFailure: async error => { await params.onPromptFailure?.(error); throw error; } });
+    };
+    await runHostSessionRuntime(harness.opts, harness.config, harness.deps);
+    expect(edits).toEqual([expect.objectContaining({ agentMode: edit, ok: true, effectiveMode: edit })]);
+  });
+
   it('delivers one completion to the provider when the parent explicitly follows its own Run', async () => {
     await exerciseMatchingRunFollow(false);
   });

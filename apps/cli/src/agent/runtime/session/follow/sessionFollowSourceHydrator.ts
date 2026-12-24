@@ -39,6 +39,7 @@ import {
   projectCliSessionAwarenessUnavailableMaterialV1,
   projectCliSessionAwarenessV1,
 } from '@/cli/output/session/sessionAwareness';
+import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { fetchEncryptedTranscriptMessagesPage } from '@/session/replay/fetchEncryptedTranscriptMessages';
 import { decodeTranscriptBody } from '@/session/services/transcript/transcriptBodyDecoder';
 import {
@@ -112,6 +113,8 @@ export type SessionFollowHydratedUpdate = SessionFollowUpdateEnvelopeV1 & Readon
    * discovery was requested.
    */
   pendingHumanIngress?: boolean;
+  /** Host-only: the source belongs to the reading Account. Absent when the source names no owner. */
+  isOwnSource?: true;
   /** Manager delivery uses the same authorized hydration and source-owned worker outcome. */
   workerUpdate?: WorkerUpdateV1;
   /** Recheck outcome-specific evidence after Follow rechecks its source grant. */
@@ -471,6 +474,9 @@ export function createSessionFollowSourceHydrator(input: Readonly<{
 
     const rawSession = transport.rawSession as unknown as Parameters<typeof projectCliSessionAwarenessV1>[0]['row'];
     const sourceRecencyMs = readSourceRecencyMs(transport.rawSession);
+    const { ownerAccountId } = transport.rawSession;
+    const ownSource = ownerAccountId !== undefined && ownerAccountId === readAccountIdFromToken(input.credentials.token)
+      ? { isOwnSource: true as const } : {};
     const mode = resolveSessionStoredContentEncryptionMode(transport.rawSession as { encryptionMode?: unknown });
     const preparedMaterial = input.sourceMaterialResolver && mode === 'e2ee'
       ? input.sourceMaterialResolver.resolveForHydration({ sourceSessionId: observation.sourceSessionId, signal })
@@ -774,6 +780,7 @@ export function createSessionFollowSourceHydrator(input: Readonly<{
           truncated: false,
           sourceRecencyMs,
           transcriptConsumedThroughByRenderedMessageCount: [deliveredSeq],
+          ...ownSource,
           ...(composeWorkerUpdate() ? { workerUpdate: composeWorkerUpdate() } : {}),
           ...workerAdmission,
         };
@@ -1055,6 +1062,7 @@ export function createSessionFollowSourceHydrator(input: Readonly<{
             : [consumedTranscriptSeq],
         ),
         ...(pendingHumanIngress !== undefined ? { pendingHumanIngress } : {}),
+        ...ownSource,
         ...(composeWorkerUpdate() ? { workerUpdate: composeWorkerUpdate() } : {}),
         ...(reachedObservedTranscript ? workerAdmission : {}),
       };

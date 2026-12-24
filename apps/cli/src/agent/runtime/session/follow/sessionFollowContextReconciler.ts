@@ -103,6 +103,8 @@ export type SessionFollowPreparedContext = Readonly<{
     followMatches?: readonly WorkerUpdateFollowMatchV1[]; followInputLocalId?: string }>[];
   /** Present only for a wake; this is the deterministic durable event identity committed before delivery. */
   wakeEventLocalId?: string;
+  /** Every source in this wake belongs to the Session's own Account. */
+  onlyOwnSources?: true;
   acknowledgeAccepted: (input: Readonly<{
     kind: 'admitted_input';
     localInputId: string;
@@ -496,6 +498,7 @@ export function createSessionFollowContextReconciler(input: Readonly<{
           workerUpdate,
           recheckWorkerUpdateAdmission,
           isOriginalRequestWithdrawn,
+          isOwnSource,
           ...rawPromptUpdate
         } = update;
         if (transcriptConsumedThroughByRenderedMessageCount !== undefined) {
@@ -518,7 +521,7 @@ export function createSessionFollowContextReconciler(input: Readonly<{
           : rawPromptUpdate;
         if (observer.kind === 'destination_session' && observation.relation === 'manager' && !workerUpdate) return null;
         return { update: promptUpdate, sourceRecencyMs, transcriptConsumedThroughByRenderedMessageCount, readMode, workerUpdate, recheckWorkerUpdateAdmission,
-          acceptedOriginalRejoin, isOriginalRequestWithdrawn,
+          acceptedOriginalRejoin, isOriginalRequestWithdrawn, isOwnSource,
           mayWake: shouldWakeForSessionFollowObservation(observation, update) };
       } catch (error) {
         // A queued original is required input, so its unavailable Home read must
@@ -597,7 +600,7 @@ export function createSessionFollowContextReconciler(input: Readonly<{
     const wakingWorkerSources = new Set(stillAdmitted.filter(entry => entry.mayWake).map(entry => entry.observation.sourceSessionId));
     const fittedWorkers = new Map<string, WorkerUpdateV1>();
     const workerPrepared = stillAdmitted.flatMap((entry) => {
-      const { observation, update, workerUpdate, recheckWorkerUpdateAdmission } = entry;
+      const { observation, update, workerUpdate, recheckWorkerUpdateAdmission, isOwnSource } = entry;
       if ('kind' in observation) return [];
       // Required transcript originals keep their existing Pending order. A
       // later optional manager outcome cannot spend or ACK past their prefix.
@@ -616,7 +619,7 @@ export function createSessionFollowContextReconciler(input: Readonly<{
         fittedWorkers.set(observation.sourceSessionId, fitted);
         remainingBytes -= measureSessionFollowUtf8Bytes(renderWorkerUpdatePromptBlockV1(fitted)) + 2;
       }
-      return [{ observation, update, workerUpdate: fitted, recheckWorkerUpdateAdmission, ackable: update.reason !== 'source_unavailable' }];
+      return [{ observation, update, workerUpdate: fitted, recheckWorkerUpdateAdmission, isOwnSource, ackable: update.reason !== 'source_unavailable' }];
     });
     const workerGroups = new Map<string, typeof workerPrepared>();
     for (const entry of workerPrepared) {
@@ -703,7 +706,7 @@ export function createSessionFollowContextReconciler(input: Readonly<{
       const primary = { observation, update: filtered,
         workerUpdate: 'kind' in observation ? projection.workerUpdate : undefined,
         recheckWorkerUpdateAdmission: 'kind' in observation ? entry.recheckWorkerUpdateAdmission : undefined,
-        isOriginalRequestWithdrawn: entry.isOriginalRequestWithdrawn,
+        isOriginalRequestWithdrawn: entry.isOriginalRequestWithdrawn, isOwnSource: entry.isOwnSource,
         ackable, renderFollow: projection.renderFollow };
       return [primary];
     });
@@ -814,7 +817,7 @@ export function createSessionFollowContextReconciler(input: Readonly<{
             ...(queued.followMatches?.length ? { followMatches: queued.followMatches } : {}) }];
         })],
       } : {}),
-      ...(wakeEventLocalId ? { wakeEventLocalId } : {}),
+      ...(wakeEventLocalId ? { wakeEventLocalId, ...(prepared.every(entry => entry.isOwnSource) ? { onlyOwnSources: true as const } : {}) } : {}),
       recheckAdmission: async (dispatchSignal) => {
         if (signal.aborted || dispatchSignal.aborted) return false;
         const current = await observeAdmission(deliveryIntent === 'wake' && wakeEventLocalId && wakeObservations

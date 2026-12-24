@@ -2385,6 +2385,7 @@ async function runHostedSessionRuntime(
       workerUpdateEvents,
       commitWorkerUpdateEvents: () => commitWorkerUpdateEvents(workerUpdateEvents),
       ...(follow?.wakeEventLocalId ? { wakeEventLocalId: follow.wakeEventLocalId } : {}),
+      ...(follow?.onlyOwnSources ? { onlyOwnSources: true as const } : {}),
       ...(fittedWake ? { contextOnlyWorkerUpdate: fittedWake } : {}),
       prepareLiveWorkPrompt: (readUsedOptionalUtf8Bytes) => {
         if (liveWorkSessionId !== currentLifecycleSession.sessionId) {
@@ -2783,18 +2784,21 @@ async function runHostedSessionRuntime(
       const source = await readWorkflowInputPort()?.take(signal)
         ?? await currentLifecycleSession.takeExecutionRunWorkerUpdate?.(signal);
       if (signal.aborted) return null;
-      if (source) {
-        const localId = source.kind === 'workflow_step' ? source.localInputId : source.localId;
-        const startedBy = source.actionRequestAttributionV1 ? { actionRequestAttributionV1: source.actionRequestAttributionV1 } : {};
-        // The turn goes on with the work that started it: in the Session's current mode, and never above that work's own ceiling.
-        const authority = source.causalPermissionAuthority ? { causalPermissionAuthority: source.causalPermissionAuthority } : {};
+      // The turn goes on with the work that started it: in the Session's current mode, and never above that work's own ceiling.
+      const resolveMode = (authority: Pick<Parameters<typeof resolvePermissionModeForQueueingUserMessage>[0], 'causalPermissionAuthority'>) => {
         const admittedMode = resolvePermissionModeForQueueingUserMessage({
           currentPermissionMode: permissionModeState.getCurrentPermissionMode() ?? initialPermissionMode,
           messagePermissionModeRaw: undefined, ...authority,
         });
         if (!admittedMode.ok) throw new PluginError({ code: admittedMode.reason, message: admittedMode.reason, retryable: false });
-        const mode = { permissionMode: admittedMode.queuePermissionMode, ...authority,
+        return { permissionMode: admittedMode.queuePermissionMode, ...authority,
           suppressUserEcho: true, providerPromptAlreadyResolved: true };
+      };
+      if (source) {
+        const localId = source.kind === 'workflow_step' ? source.localInputId : source.localId;
+        const startedBy = source.actionRequestAttributionV1 ? { actionRequestAttributionV1: source.actionRequestAttributionV1 } : {};
+        const authority = source.causalPermissionAuthority ? { causalPermissionAuthority: source.causalPermissionAuthority } : {};
+        const mode = resolveMode(authority);
         if (source.kind === 'workflow_step') {
           await workflowStepWithdrawal.offerWorkflowStepInput({ localInputId: localId });
           return {
@@ -2827,21 +2831,22 @@ async function runHostedSessionRuntime(
       if (!prepared?.recheckAdmission || signal.aborted) return null;
       const localId = prepared.wakeEventLocalId;
       if (!localId) return null;
+      // Own Sessions wake their lead to go on in its current mode; another person's Session has the owner asked first.
+      const permissionMode = permissionModeState.getCurrentPermissionMode() ?? initialPermissionMode;
+      const causalPermissionAuthority = { kind: 'admittedSessionInputV1' as const,
+        admittedPermissionCeiling: (prepared.onlyOwnSources ? parseAgentPermissionIntentV1Alias(permissionMode) : null) ?? 'default' as const };
       return {
         message: {
           text: '',
           localId,
+          causalPermissionAuthority,
           hostContextOnly: {
             kind: 'session_follow', prepared: { ...prepared, recheckAdmission: prepared.recheckAdmission },
             commitHostEvent: (events) => commitContextOnlyWorkerEvents(localId, events ?? prepared.workerUpdateEvents ?? [],
               { type: 'message', message: SESSION_FOLLOW_WAKE_EVENT_MESSAGE }, localId),
           },
         },
-        mode: {
-          permissionMode: permissionModeState.getCurrentPermissionMode() ?? initialPermissionMode,
-          suppressUserEcho: true,
-          providerPromptAlreadyResolved: true,
-        },
+        mode: resolveMode({ causalPermissionAuthority }),
         isolate: true,
         hash: localId,
       };
