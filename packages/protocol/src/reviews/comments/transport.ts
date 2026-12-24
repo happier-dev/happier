@@ -193,12 +193,47 @@ export async function executeReviewCommentTransportV1(params: Readonly<{
     if (params.context.mode !== 'e2ee' && !params.context.resource)
         fail('review_comment_encryption_mode_mismatch');
     const mutationParams: MutationParams = { ...params, actionId: params.actionId };
-    const state = prepareMutation(mutationParams);
-    const prepared = ReviewCommentPrepareMutationResponseV1Schema.parse(await params.request({ method: 'post',
-        path: '/v1/reviews/comments/mutations/prepare', body: state.request, contentCommitment: state.contentCommitment }));
-    const sealed = await sealPreparedMutation(mutationParams, state, prepared);
-    return openCommittedMutation(mutationParams, state, sealed, ReviewCommentCommitMutationResponseV1Schema.parse(await params.request({ method: 'post',
-        path: '/v1/reviews/comments/mutations/commit', body: sealed.commit, contentCommitment: state.contentCommitment })));
+    const readHeld = (commentId: string) => readCommentHoldingRequestedState({ ...mutationParams, request: params.request }, commentId);
+    let output: unknown;
+    try {
+        const state = prepareMutation(mutationParams);
+        const prepared = ReviewCommentPrepareMutationResponseV1Schema.parse(await params.request({ method: 'post',
+            path: '/v1/reviews/comments/mutations/prepare', body: state.request, contentCommitment: state.contentCommitment }));
+        const sealed = await sealPreparedMutation(mutationParams, state, prepared);
+        output = await openCommittedMutation(mutationParams, state, sealed, ReviewCommentCommitMutationResponseV1Schema.parse(await params.request({ method: 'post',
+            path: '/v1/reviews/comments/mutations/commit', body: sealed.commit, contentCommitment: state.contentCommitment })));
+    } catch (error) {
+        const held = 'commentId' in input && readActionErrorCodeV1(error) === 'review_comment_conflict' ? await readHeld(input.commentId) : null;
+        if (!held) throw error;
+        return { comment: held };
+    }
+    if (params.actionId !== 'reviews.comments.bulkTransition') return output;
+    const bulk = output as { updated: ReviewCommentV1[]; failed: z.infer<typeof ReviewCommentCommitMutationResponseV1Schema>['failed'] };
+    const held = (await Promise.all(bulk.failed.filter(failure => failure.errorCode === 'review_comment_conflict')
+        .map(failure => readHeld(failure.commentId)))).filter(comment => comment !== null);
+    return held.length === 0 ? output : { ...bulk, updated: [...bulk.updated, ...held],
+        failed: bulk.failed.filter(failure => !held.some(comment => comment.id === failure.commentId)) };
+}
+
+/**
+ * A repeated transition can arrive after the first one was written (two approvals for one repair). The comment
+ * already holds the asked state with the asked reason and evidence, so nothing is left to write or overwrite.
+ * Only the client can tell: the Home cannot read a sealed reason or evidence. Anything else stays a conflict.
+ */
+async function readCommentHoldingRequestedState(params: MutationParams & Readonly<{
+    request: (request: ReviewCommentTransportRequestV1) => Promise<unknown>;
+}>, commentId: string): Promise<ReviewCommentV1 | null> {
+    if (params.actionId !== 'reviews.comments.transition' && params.actionId !== 'reviews.comments.bulkTransition') return null;
+    const asked = ReviewCommentActionInputSchemasV1[params.actionId].parse(params.input);
+    const comment = await executeReviewCommentTransportV1({ actionId: 'reviews.comments.get', actor: params.actor, context: params.context,
+        input: { commentId, ...(asked.reviewId ? { reviewId: asked.reviewId } : {}) }, request: params.request, randomBytes: params.randomBytes,
+    }).then(result => (result as { comment: ReviewCommentV1 }).comment, () => null);
+    if (!comment || comment.state !== asked.toState
+        || (asked.reviewTriageStatus !== undefined && asked.reviewTriageStatus !== comment.reviewTriageStatus)) return null;
+    const entered = comment.transitions.slice().reverse().find(item => item.toState === asked.toState && item.fromState !== asked.toState);
+    const support = (value: Readonly<{ reason?: string; evidence?: unknown }>) =>
+        stringifyReviewCommentPrincipalCanonicalJsonV1({ reason: value.reason ?? null, evidence: value.evidence ?? [] });
+    return entered && support(entered) === support(asked) ? comment : null;
 }
 
 type MutationParams = Readonly<{

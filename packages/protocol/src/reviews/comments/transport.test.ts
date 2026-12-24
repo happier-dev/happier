@@ -436,6 +436,44 @@ describe('canonical Review Comment client transport', () => {
     await expect(execute([{ ...failures[0], commentId: 'unrelated' }])).rejects.toMatchObject({ code: 'review_comment_content_binding_mismatch' });
   });
 
+  it('answers a repeated transition with the finding that already has that state and evidence, and refuses any other late one', async () => {
+    const commit = { kind: 'commit' as const, sha: 'a'.repeat(40) };
+    const repairer = { kind: 'agent' as const, agentId: 'opencode', sessionId: 'session-1' };
+    const resolved: ReviewCommentV1 = { v: 1, id: 'comment-1', accountId: context.accountId, workspace,
+      anchor: create.anchor, snapshot: create.snapshot, body: create.body, bodyVersion: 1, edits: [], author: actor,
+      state: 'resolved', flags: {}, dispositions: {}, threadId: 'comment-1', createdAt: 1, updatedAt: 2, serverRevision: 2,
+      transitions: [{ transitionId: 'transition-1', fromState: 'open', toState: 'resolved', transitionedAt: 2,
+        transitionedBy: repairer, serverRevision: 2, clientMutationId: 'first', evidence: [commit] }] };
+    const split = splitReviewCommentV1(resolved);
+    const stored: StoredReviewCommentV1 = { v: 1, structural: split.structural, sensitiveEnvelope: sealReviewCommentSensitiveEnvelopeV1({
+      ...split, mode: 'e2ee', material: context.material!, writePolicy: context.writePolicy!,
+      randomBytes: length => new Uint8Array(length).fill(97) }) };
+    let failed: unknown[] = [];
+    const request = async ({ method, path, body }: { method: string; path: string; body?: unknown }) => {
+      if (method === 'get') return { comment: stored };
+      if (path.endsWith('/commit')) return { v: 1, comments: [], replayed: false, failed, bulkActionId: 'bulk' };
+      const parsed = ReviewCommentPrepareMutationRequestV1Schema.parse(body);
+      const derived = deriveReviewCommentStructuralMutationV1({ mutation: parsed.mutation, accountId: context.accountId,
+        actor: repairer, current: [split.structural], runtime: { now: () => 3, createId: prefix => `${prefix}-late` } });
+      failed = derived.failed;
+      return { v: 1, receipt: 'receipt', request: parsed, replayed: false, ...derived };
+    };
+    const run = (actionId: 'reviews.comments.transition' | 'reviews.comments.bulkTransition', change: Record<string, unknown>) =>
+      executeReviewCommentTransportV1({ actionId, context, actor: repairer, request, randomBytes: length => new Uint8Array(length).fill(98),
+        input: { workspace, expectedState: 'open', toState: 'resolved', evidence: [commit], clientMutationId: 'again',
+          ...(actionId === 'reviews.comments.transition' ? { commentId: resolved.id, expectedServerRevision: 1 }
+            : { commentIds: [resolved.id], expectedServerRevisions: { [resolved.id]: 1 } }), ...change } });
+
+    await expect(run('reviews.comments.transition', {})).resolves.toEqual({ comment: resolved });
+    await expect(run('reviews.comments.bulkTransition', {})).resolves.toMatchObject({ updated: [resolved], failed: [] });
+
+    for (const other of [{ evidence: [{ kind: 'commit', sha: 'b'.repeat(40) }] }, { toState: 'dismissed' }, { reviewTriageStatus: 'reject' }]) {
+      await expect(run('reviews.comments.transition', other)).rejects.toMatchObject({ code: 'review_comment_conflict' });
+      await expect(run('reviews.comments.bulkTransition', other)).resolves.toMatchObject({ updated: [],
+        failed: [{ commentId: resolved.id, errorCode: 'review_comment_conflict' }] });
+    }
+  });
+
   it.each(['agent', 'mcp', 'cli', 'voice'] as const)('admits durable comment CRUD on %s and keeps sensitive fields off the real HTTP boundary', async (surface) => {
     const actor = surface === 'agent' || surface === 'mcp'
       ? { kind: 'agent' as const, agentId: 'codex', sessionId: 'session-1' }
