@@ -4573,6 +4573,7 @@ async function commitResolvedPendingDelivery(
     if (params.target.reason === 'provider_accepted' && !await bindSessionInputReplyAcceptedTurnInTx(tx, {
         sessionId: params.sessionId, localId: params.localId,
         acceptedTurnId: acceptedTurn?.turnId,
+        handledWithoutTurn: params.acceptedDelivery === undefined && acceptedTurn === undefined,
     })) return { ok: false, error: 'invalid-params' };
     const committed = await createSessionMessageFromPending(tx, {
         sessionId: params.sessionId,

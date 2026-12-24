@@ -60,10 +60,14 @@ describe('a blocked Pending input and the messages behind it', () => {
                 expect(await resolveAcceptedPendingDelivery({ ...actor, publisherAuthority, localId,
                     acceptedTurn: { kind: 'newTurn', turnId } })).toMatchObject({ ok: true, didResolve: true });
             },
-            write: async (text: string) => {
+            settleWithoutTurn: async (localId: string) => expect(await resolveAcceptedPendingDelivery({ ...actor, publisherAuthority, localId }))
+                .toMatchObject({ ok: true, didResolve: true }),
+            replyOf: async (localId: string) => (await db.sessionMessage.findUniqueOrThrow({
+                where: { sessionId_localId: { sessionId: lead.id, localId } }, select: { replyProgress: true } })).replyProgress,
+            write: async (text: string, reply?: { mode: 'wait' }) => {
                 const localId = randomUUID();
                 expect(await enqueuePendingMessage({ ...actor, authentication, targetMachineId: machine.id, localId, content: content(text),
-                    requestedAction: { v: 1, kind: 'enqueue' } })).toMatchObject({ ok: true });
+                    requestedAction: { v: 1, kind: 'enqueue' }, ...(reply ? { reply } : {}) })).toMatchObject({ ok: true });
                 return localId;
             },
             memberEnds: async () => {
@@ -103,6 +107,16 @@ describe('a blocked Pending input and the messages behind it', () => {
         expect(await f.row(notice)).toMatchObject({ status: 'queued', deliveryState: 'blocked',
             deliveryBlockedReason: 'provider_unavailable_before_acceptance' });
         expect(await f.claimNext()).toMatchObject({ ok: true, didMaterialize: false });
+    });
+
+    it.each(['plain', 'e2ee'] as const)('ends the reply wait of a command that starts no turn, and delivers what comes next (%s)', async encryptionMode => {
+        const f = await fixture(encryptionMode);
+        const command = await f.write('/compact', { mode: 'wait' });
+        const next = await f.write('go on');
+        expect(await f.claimNext()).toMatchObject({ ok: true, didMaterialize: true, message: { localId: command } });
+        await f.settleWithoutTurn(command);
+        expect(await f.replyOf(command)).toMatchObject({ outcome: { kind: 'terminal_no_result' } });
+        expect(await f.claimNext()).toMatchObject({ ok: true, didMaterialize: true, message: { localId: next } });
     });
 
     it("keeps the order of the person's own messages when one of them is blocked", async () => {

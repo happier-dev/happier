@@ -367,10 +367,16 @@ export async function createSessionInputReplyProgressInTx(tx: Tx, params: Readon
 /** The existing provider-accepted Pending owner supplies the witnessed native turn for primary and Run inputs. */
 export async function bindSessionInputReplyAcceptedTurnInTx(tx: Tx, params: Readonly<{
     sessionId: string; localId: string; acceptedTurnId?: string;
+    /** The host handled the input itself, such as `/compact`: no turn will ever answer it. */
+    handledWithoutTurn?: boolean;
 }>): Promise<boolean> {
     const original = await readOriginal(tx, params.sessionId, params.localId);
     if (original?.malformed) return false;
     if (!original?.progress) return true;
+    if (params.handledWithoutTurn) {
+        await settleUnacceptedSessionInputReplyInTx(tx, params.sessionId, params.localId, 'terminal_no_result');
+        return true;
+    }
     if (!params.acceptedTurnId || original.progress.acceptedTurnId && original.progress.acceptedTurnId !== params.acceptedTurnId) return false;
     await writeOriginal(tx, original, { ...original.progress, acceptedTurnId: params.acceptedTurnId });
     return true;
@@ -1359,7 +1365,7 @@ export async function releaseSessionMessageReplySourceTurnInTx(tx: Tx, params: R
 }
 
 /** Pre-provider cancellation/rejection stays on the original admitted row without inventing a turn. */
-export async function settleUnacceptedSessionInputReplyInTx(tx: Tx, sessionId: string, localId: string, kind: 'cancelled' | 'failed', runtimeIssueV1?: SessionRuntimeIssueV1): Promise<void> {
+export async function settleUnacceptedSessionInputReplyInTx(tx: Tx, sessionId: string, localId: string, kind: 'cancelled' | 'failed' | 'terminal_no_result', runtimeIssueV1?: SessionRuntimeIssueV1): Promise<void> {
     const original = await readOriginal(tx, sessionId, localId);
     if (!original?.progress || original.progress.acceptedTurnId || original.progress.outcome) return;
     await writeOriginal(tx, original, settleDiscussionWatchProgress({ ...original.progress, outcome: kind === 'failed' && runtimeIssueV1
