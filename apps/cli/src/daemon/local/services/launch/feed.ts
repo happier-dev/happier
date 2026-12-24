@@ -418,7 +418,8 @@ export function createLocalServiceLauncherFeed(
                     // still admits its current files, placement and execution policy.
                     return { ...target, workspace: declaration.workspace, declaration: declaration.declaration,
                         actions: [...target.actions, 'start' as const] };
-                }), input.startOperations?.() ?? [], input.machineId, workspaceScopePaths))
+                }), (input.startOperations?.() ?? []).filter(operation => ownSessionId === undefined || operation.scope.sessionId === ownSessionId),
+                    input.machineId, workspaceScopePaths))
                     .filter(target => target.declaration !== undefined || !input.history?.isDismissed(target.id))],
             };
         },

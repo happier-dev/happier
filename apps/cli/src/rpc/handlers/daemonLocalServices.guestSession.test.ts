@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { createTargetedActionRpcRequestV1 } from '@happier-dev/protocol/actions/actionRpcTransport';
+import { ActionOperationSnapshotV1Schema } from '@happier-dev/protocol/actions/operations/v1';
 import type { RpcHandlerContext } from '@/api/rpc/types';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { authorizeMachineRpcRequest } from '@/api/machine/machineRpcAuthorization';
@@ -218,8 +219,16 @@ describe("Services ingress read of a guest's own Session", () => {
         // The owner's own program in the folder the guest's Session works in stays the owner's.
         listener('owner-listener-here', 5174, 'guest-project', guestRoot, 'owner-session'),
         listener('guest-listener', 4321, 'guest-project', guestRoot, 'guest-session')] });
+    const starting = (name: string, sessionId?: string) => ActionOperationSnapshotV1Schema.parse({ version: 1, operationId: `start-${name}`,
+      revision: 1, actionId: 'localServices.launcher.start', state: 'running', title: name, createdAt: 1_000, startedAt: 1_000,
+      scope: { accountId: 'custodian', machineId: 'machine_1', ...(sessionId ? { sessionId } : {}) }, cancellation: 'supported',
+      domainRef: { kind: 'projectService', purpose: 'start',
+        workspace: { serverId: 'home-a', machineId: 'machine_1', workspaceId: 'workspace_1', rootPath: guestRoot },
+        declaration: { workspaceRefId: 'workspace_1', selection: { kind: 'manifest', name } } } });
     const feed = createLocalServiceLauncherFeed({
       machineId: 'machine_1', inventoryRegistry, previewRegistry: createLocalServicePreviewRegistry(),
+      // Both are starting in the folder the guest's Session works in; one was started in that Session.
+      startOperations: () => [starting('owner-starting'), starting('starting-here', 'guest-session')],
       // The Machine's known roots stand in for the daemon's accepted Projects.
       runTargets: (roots, options) => {
         definitionAccounts.push(options?.projectDefinitionAccount);
@@ -244,7 +253,7 @@ describe("Services ingress read of a guest's own Session", () => {
       }));
     return { snapshot, ownerRoot, definitionAccounts };
   };
-  const otherPersonsFacts = ['owner-app', 'owner-private', 'owner-listener', '5173', '5174'];
+  const otherPersonsFacts = ['owner-app', 'owner-private', 'owner-listener', 'owner-starting', '5173', '5174'];
 
   it.each([
     ['the whole Machine', { scope: 'machine' }],
@@ -257,6 +266,7 @@ describe("Services ingress read of a guest's own Session", () => {
     for (const fact of otherPersonsFacts) expect(read).not.toContain(fact);
     expect(read).toContain('guest-app:dev');
     expect(read).toContain('localhost:4321');
+    expect(read).toContain('starting-here');
   });
 
   it.each([
@@ -270,6 +280,7 @@ describe("Services ingress read of a guest's own Session", () => {
     for (const fact of otherPersonsFacts) expect(read).not.toContain(fact);
     expect(read).toContain('guest-app:dev');
     expect(read).toContain('localhost:4321');
+    expect(read).toContain('starting-here');
     // Told explicitly that no Account opens the Project's definition: the Machine owner's never does.
     expect(definitionAccounts).toEqual([null]);
   });
@@ -285,5 +296,6 @@ describe("Services ingress read of a guest's own Session", () => {
     const { snapshot } = await setup();
     const read = await snapshot({ scope: 'machine' }, 'custodian');
     expect(read).toContain('owner-listener');
+    expect(read).toContain('owner-starting');
   });
 });
