@@ -1354,12 +1354,17 @@ describe('loadDaemonMergedProjectionCacheEntry', () => {
         expect(initialDemands).toEqual([DAEMON_AGENT_CATALOG_SECTIONS]);
 
         // The capture had already acknowledged all early pages. Leave the
-        // presentation at the first browser idle boundary after verification,
+        // presentation at the first turn it gives away after verification,
         // before the assembled presentation can be published.
         const readyToAssemble = createDeferred<void>();
         vi.stubGlobal('document', new EventTarget());
-        vi.stubGlobal('requestIdleCallback', () => { readyToAssemble.resolve(); return 1; });
-        vi.stubGlobal('cancelIdleCallback', () => {});
+        const scheduleTimeout = globalThis.setTimeout;
+        const heldTurns: Array<() => void> = [];
+        vi.stubGlobal('setTimeout', (callback: () => void, delay?: number) => {
+            if (delay) return scheduleTimeout(callback, delay);
+            readyToAssemble.resolve();
+            return heldTurns.push(callback);
+        });
         pages.length = 0;
         const first = loadDaemonMergedProjectionCacheEntry({ ...params, sections: PLUGIN_UI_SECTIONS, signal: closePresentation.signal });
         await readyToAssemble.promise;
@@ -1367,6 +1372,7 @@ describe('loadDaemonMergedProjectionCacheEntry', () => {
         expect(firstActionPages.length).toBeGreaterThan(1);
         expect(firstActionPages.every(page => page.known === projectionDigest)).toBe(true);
         closePresentation.abort();
+        for (const turn of heldTurns) turn();
         await expect(first).resolves.toBeNull();
         await new Promise(resolve => setImmediate(resolve));
         vi.unstubAllGlobals();

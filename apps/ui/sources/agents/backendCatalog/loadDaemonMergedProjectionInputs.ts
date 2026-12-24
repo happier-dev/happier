@@ -19,7 +19,7 @@ import {
     savePluginUiProjectionAdmissionSnapshot,
 } from '@/sync/domains/plugins/ui/projectionWarmCache';
 import { openDaemonProjectionSectionStore } from '@/sync/ops/machineProjectionSectionStore';
-import { waitForDaemonProjectionIdle } from '@/sync/ops/machineProjectionSections';
+import { yieldBetweenDaemonProjectionWork } from '@/sync/ops/machineProjectionSections';
 
 import {
     publishDaemonMergedProjectionInputs,
@@ -686,8 +686,8 @@ export async function loadDaemonMergedProjectionCacheEntry(params: Readonly<{
         // presentation normalization. Give pending browser input a turn before
         // that work, then reconcile with the latest admitted cache entry.
         if (full && res.deferredProjection && !res.unchanged) {
-            const idle = waitForDaemonProjectionIdle(requestAbort.signal);
-            if (idle) await idle;
+            const turn = yieldBetweenDaemonProjectionWork();
+            if (turn) await turn;
             if (requestAbort.signal.aborted) return null;
             if (routedAccount ? !routedAccount.currentness.isCurrent() : issuedDepartures !== readHomeAccountDepartures(params.serverId)) return null;
         }

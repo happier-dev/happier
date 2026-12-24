@@ -101,7 +101,7 @@ describe('deferred Machine projection demand', () => {
         expect(warm.projection.familiesById).toEqual(cold.projection.familiesById);
         expect(read).not.toHaveBeenCalled();
     });
-    it('reassembles browser sections on separate idle turns without publishing a partial answer', async () => {
+    it('reassembles browser sections on separate turns, also in a browser that never becomes idle', async () => {
         const projection = PluginProjectionV2Schema.parse({
             v: 2, generation: 7, installedPackagesById: {
                 'acme.archive': { id: 'acme.archive', displayName: 'Archive', enabled: true,
@@ -111,10 +111,12 @@ describe('deferred Machine projection demand', () => {
         const built = buildDeferredDaemonProjectionSections({
             protocolVersion: 1, projectionDigest: '7'.repeat(64), projection,
         });
-        const idle: IdleRequestCallback[] = [];
+        const turns: Array<() => void> = [];
         vi.stubGlobal('document', {});
-        vi.stubGlobal('requestIdleCallback', (callback: IdleRequestCallback) => idle.push(callback));
+        // A page that keeps drawing can go without an idle period for as long as it is open.
+        vi.stubGlobal('requestIdleCallback', () => 1);
         vi.stubGlobal('cancelIdleCallback', () => {});
+        vi.stubGlobal('setTimeout', (callback: () => void) => turns.push(callback));
         const parse = vi.spyOn(JSON, 'parse');
         const joined = () => parse.mock.calls.map(([text]) => text)
             .filter(text => text.startsWith('{"projection":{') && text.includes('"installedPackagesById"'));
@@ -125,18 +127,18 @@ describe('deferred Machine projection demand', () => {
             read: async (digest, offset, peers) => built.read(digest, offset, peers),
         });
         void answer.catch(() => {});
-        const takeIdleTurn = async () => {
-            await vi.waitFor(() => expect(idle).toHaveLength(1));
-            idle.shift()!({ didTimeout: false, timeRemaining: () => 50 });
+        const takeTurn = async () => {
+            await vi.waitFor(() => expect(turns).toHaveLength(1));
+            turns.shift()!();
         };
         try {
-            await vi.waitFor(() => expect(idle).toHaveLength(1), { timeout: 500 });
+            await vi.waitFor(() => expect(turns).toHaveLength(1), { timeout: 500 });
             expect(joined()).toHaveLength(0);
-            await takeIdleTurn(); // Mandatory base section
+            await takeTurn(); // Mandatory base section
             expect(joined()).toHaveLength(0);
-            await takeIdleTurn(); // Installed-packages section
+            await takeTurn(); // Installed-packages section
             await vi.waitFor(() => expect(joined()).toHaveLength(1));
-            await takeIdleTurn(); // Complete response schema admission
+            await takeTurn(); // Complete response schema admission
             expect((await answer).projection.installedPackagesById).toEqual(projection.installedPackagesById);
         } finally {
             abort.abort();

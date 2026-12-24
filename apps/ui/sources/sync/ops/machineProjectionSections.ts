@@ -6,6 +6,7 @@ import { DaemonContributionRegistryProjectionSectionsResponseSchema, reassembleD
     type DaemonProjectionDeferredSectionsResponse, type PluginProjectionV2 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { digest as platformDigest } from '@/platform/digest';
 import { parseDaemonContributionRegistryProjectionDescribeResponse } from '@/sync/api/daemon/daemonContributionRegistryProjectionProtocol';
+import { yieldToEventLoop } from '@/sync/encryption/cryptoBatchYield';
 import { RpcError } from '@/sync/runtime/rpcErrors';
 import type { DaemonProjectionHydrationRejection } from './machineContributionRegistryProjection';
 import type { DaemonProjectionSectionStore } from './machineProjectionSectionStore';
@@ -27,28 +28,12 @@ export type DaemonProjectionSectionCache = Readonly<{
     retainVerifiedOnAbort?(projectionDigest: string, bodies: ReadonlyMap<string, readonly string[]>): void;
 }>;
 
-/** Let a browser service input and paint between complete projection work units. */
-export function waitForDaemonProjectionIdle(signal?: AbortSignal): Promise<void> | undefined {
-    if (typeof document === 'undefined' || signal?.aborted) return undefined;
-    return new Promise(resolve => {
-        const finish = () => {
-            signal?.removeEventListener('abort', abort);
-            resolve();
-        };
-        let cancel: () => void;
-        if (typeof globalThis.requestIdleCallback === 'function' && typeof globalThis.cancelIdleCallback === 'function') {
-            const handle = globalThis.requestIdleCallback(finish);
-            cancel = () => globalThis.cancelIdleCallback(handle);
-        } else {
-            const handle = setTimeout(finish, 0);
-            cancel = () => clearTimeout(handle);
-        }
-        function abort() {
-            cancel();
-            finish();
-        }
-        signal?.addEventListener('abort', abort, { once: true });
-    });
+/**
+ * Let a browser service input and paint between complete projection work units. This is a turn, not
+ * an idle period: people wait on this answer, and a page that keeps drawing may not become idle.
+ */
+export function yieldBetweenDaemonProjectionWork(): Promise<void> | undefined {
+    return typeof document === 'undefined' ? undefined : yieldToEventLoop();
 }
 
 /**
@@ -366,8 +351,8 @@ export async function readDeferredProjection(params: Readonly<{
         : missingDigests;
     await Promise.all(orderedMissingDigests.map(digest => body(digest, orderedMissingDigests)));
     for (const [section, framed] of frames) {
-        const idle = params.deferSectionWork ? waitForDaemonProjectionIdle(params.signal) : undefined;
-        if (idle) await idle;
+        const turn = params.deferSectionWork ? yieldBetweenDaemonProjectionWork() : undefined;
+        if (turn) await turn;
         params.signal?.throwIfAborted();
         const assembled = reassembleDaemonProjectionSections(framed, bodies, pluginsBySection.get(section) ?? undefined);
         if (!assembled || !assembled.response || typeof assembled.response !== 'object' || Array.isArray(assembled.response)) throw new InvalidDaemonProjectionSection('section-assembly');
@@ -400,8 +385,8 @@ export async function readDeferredProjection(params: Readonly<{
             }
         }
     }
-    const idle = params.deferSectionWork ? waitForDaemonProjectionIdle(params.signal) : undefined;
-    if (idle) await idle;
+    const turn = params.deferSectionWork ? yieldBetweenDaemonProjectionWork() : undefined;
+    if (turn) await turn;
     params.signal?.throwIfAborted();
     let issuePaths: readonly string[] | undefined;
     const recordIssues = (paths: readonly string[]) => { issuePaths = paths; };
