@@ -1393,6 +1393,24 @@ describe('Studio canvas tools', () => {
     await editor.unmount();
   });
 
+  it('Comment: a press on the empty part of a frame comments on the frame as a whole', async () => {
+    const work = createPricingWork();
+    const onComment = vi.fn(async () => ({ accepted: true }));
+    const editor = await mount({ work, chrome: 'studio', initialSelection: null, comments: [], onComment });
+    await act(async () => key({ key: 'c' }));
+    await act(async () => pressAt(editor.container.querySelector('.dce-canvas')!, 76, 134));
+    const thread = editor.container.querySelector('.dce-thread')!;
+    expect(thread).not.toBeNull();
+    const field = thread.querySelector('textarea')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(field, 'More room here?');
+      field.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await act(async () => thread.querySelector<HTMLButtonElement>('.send')!.click());
+    expect(onComment).toHaveBeenCalledWith({ frameId: 'pricing-page', nodeId: work.frames['pricing-page']!.layerTree.roots[0] }, 'More room here?', null);
+    await editor.unmount();
+  });
+
   it('Text on an empty page makes the first frame with the text already in it', async () => {
     const onCreateFrame = vi.fn(async () => undefined);
     const work = createPricingWork();

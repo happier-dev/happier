@@ -3178,15 +3178,21 @@ function Canvas(props: CanvasProps) {
       },
       onToolPress: ({ tool, layerId, x, y }) => {
         placedText = tool === 'text';
-        if (tool === 'comment' && layerId && pressed) {
-          const node = pressed.renderer.layerElement(layerId);
-          if (node) {
-            latest.current.onPress({ tool, frameId: pressed.placement.frameId, layerId, at: commentPoint(boxOf(node)), placementKey: pressed.placement.key });
+        const under = pressed?.placement ?? latest.current.placements.find(placement =>
+          x >= placement.x && x <= placement.x + placement.viewport.width && y >= placement.y && y <= placement.y + placement.viewport.height);
+        if (tool === 'comment') {
+          // Between the layers, a comment is about the frame as a whole: its outermost layer, as on a shared preview.
+          const nodeId = layerId ?? (under ? latest.current.work.frames[under.frameId]?.layerTree.roots[0] : undefined);
+          const node = layerId ? pressed?.renderer.layerElement(layerId) : null;
+          const camera = store.camera();
+          if (under && nodeId) {
+            latest.current.onPress({
+              tool, frameId: under.frameId, layerId: nodeId, placementKey: under.key,
+              at: node ? commentPoint(boxOf(node)) : { x: x * camera.zoom + camera.x, y: y * camera.zoom + camera.y },
+            });
             return;
           }
         }
-        const under = pressed?.placement ?? latest.current.placements.find(placement =>
-          x >= placement.x && x <= placement.x + placement.viewport.width && y >= placement.y && y <= placement.y + placement.viewport.height);
         latest.current.onPress({
           tool, frameId: pressed?.placement.frameId ?? null, layerId,
           hit: under ? { frameId: under.frameId, x: x - under.x, y: y - under.y } : null,
