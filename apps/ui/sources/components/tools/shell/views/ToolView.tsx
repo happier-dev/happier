@@ -28,6 +28,7 @@ import { useToolCardDisplaySettings, type ToolCardDisplaySettings } from './tool
 import { ToolInlineBody } from './ToolInlineBody';
 import { TranscriptCollapsible } from '@/components/sessions/transcript/motion/TranscriptCollapsible';
 import { buildToolHeaderModel } from '@/components/tools/shell/presentation/buildToolHeaderModel';
+import { useContributedActionCallTitle } from '@/components/tools/renderers/system/contributedActionCallTitle';
 import { resolveToolStatusIndicatorKind } from '@/components/tools/shell/presentation/resolveToolStatusIndicatorKind';
 import { ToolOutcomeStatus } from '@/components/tools/shell/presentation/ToolOutcomeStatus';
 import { useToolCallWaitsForMessage } from '@/components/tools/shell/presentation/useToolCallsInFlight';
@@ -185,6 +186,7 @@ const ToolViewContent = React.memo<ToolViewProps & { displaySettings: ToolCardDi
     }, [interaction.machineOffline, interaction.permissionDisabledReason, tool]);
     const isMachineOffline = isToolCallOnOfflineMachine({ ...interaction, tool });
 
+    const contributedActionTitle = useContributedActionCallTitle(toolForSession.name, toolForSession.input);
     const headerModel = React.useMemo(() => {
         return buildToolHeaderModel({
             tool: toolForSession,
@@ -193,9 +195,10 @@ const ToolViewContent = React.memo<ToolViewProps & { displaySettings: ToolCardDi
             iconColorPrimary: theme.colors.text.primary,
             iconColorSecondary: theme.colors.text.secondary,
             historicalAgentId,
+            contributedActionTitle,
             messages: props.messages,
         });
-    }, [historicalAgentId, props.messages, props.metadata, theme.colors.text.primary, theme.colors.text.secondary, toolForSession]);
+    }, [contributedActionTitle, historicalAgentId, props.messages, props.metadata, theme.colors.text.primary, theme.colors.text.secondary, toolForSession]);
 
     const toolForRendering = headerModel.toolForRendering;
     const isWaitingForPermission = headerModel.isWaitingForPermission;

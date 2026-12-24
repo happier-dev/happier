@@ -6,6 +6,7 @@ import type { Metadata } from '@happier-dev/session-core/state';
 import { useHistoricalTranscriptAgentId } from '@/components/sessions/transcript/attribution/SessionTranscriptAgentAttributionContext';
 
 import { buildToolHeaderModel } from '@/components/tools/shell/presentation/buildToolHeaderModel';
+import { useContributedActionCallTitle } from '@/components/tools/renderers/system/contributedActionCallTitle';
 import { resolveToolStatusIndicatorKind } from '@/components/tools/shell/presentation/resolveToolStatusIndicatorKind';
 import { deriveToolTimelineDensity } from '@/components/tools/normalization/policy/deriveToolTimelineDensity';
 import { useSetting } from '@/sync/domains/state/storage';
@@ -38,6 +39,7 @@ export const ToolTimelinePreviewRow = React.memo(function ToolTimelinePreviewRow
     const toolViewDetailLevelDefaultLocalControl = useSetting('toolViewDetailLevelDefaultLocalControl');
     const toolViewDetailLevelByToolName = useSetting('toolViewDetailLevelByToolName');
 
+    const contributedActionTitle = useContributedActionCallTitle(props.toolMessage.tool.name, props.toolMessage.tool.input);
     const model = React.useMemo(() => {
         return buildToolHeaderModel({
             tool: props.toolMessage.tool,
@@ -46,8 +48,9 @@ export const ToolTimelinePreviewRow = React.memo(function ToolTimelinePreviewRow
             iconColorPrimary: theme.colors.text.primary,
             iconColorSecondary: theme.colors.text.secondary,
             historicalAgentId,
+            contributedActionTitle,
         });
-    }, [historicalAgentId, props.metadata, props.toolMessage.tool, theme.colors.text.primary, theme.colors.text.secondary]);
+    }, [contributedActionTitle, historicalAgentId, props.metadata, props.toolMessage.tool, theme.colors.text.primary, theme.colors.text.secondary]);
 
     const collapsedDetailLevel = React.useMemo(() => {
         const normalizedToolViewDetailLevelDefaultSetting: ToolViewDetailLevelSetting =

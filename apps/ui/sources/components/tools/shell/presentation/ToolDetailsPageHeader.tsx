@@ -11,6 +11,7 @@ import { t } from '@/text';
 import { formatApprovalStatusLabel, formatToolPermissionDecisionLabel } from '@/components/approvals/approvalStatusLabel';
 import { useCopyToolApproval } from '../approvals/CopyToolApproval';
 import { buildToolHeaderModel } from './buildToolHeaderModel';
+import { useContributedActionCallTitle } from '@/components/tools/renderers/system/contributedActionCallTitle';
 import { toolActionOutcomeLabel } from './resolveToolActionFailure';
 import type { DeclinedApprovalDisposition, ToolStatusIndicatorKind } from './resolveToolStatusIndicatorKind';
 import { resolveToolCallOutcome } from './resolveToolCallOutcome';
@@ -51,6 +52,7 @@ export const ToolDetailsPageHeader = React.memo(function ToolDetailsPageHeader(
     declinedApproval?: DeclinedApprovalDisposition | null;
   }>,
 ) {
+  const contributedActionTitle = useContributedActionCallTitle(props.tool.name, props.tool.input);
   const model = React.useMemo(
     () =>
       buildToolHeaderModel({
@@ -59,8 +61,9 @@ export const ToolDetailsPageHeader = React.memo(function ToolDetailsPageHeader(
         iconSize: 18,
         iconColorPrimary: '',
         iconColorSecondary: '',
+        contributedActionTitle,
       }),
-    [props.metadata, props.tool],
+    [contributedActionTitle, props.metadata, props.tool],
   );
   const tool = model.toolForRendering;
   // One outcome owner for this header and the page's Result section.

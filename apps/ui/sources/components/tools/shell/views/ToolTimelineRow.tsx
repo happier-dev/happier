@@ -15,6 +15,7 @@ import { useToolFeedRowDisplaySettings, type ToolViewDisplaySettings } from './t
 import { ToolInlineBody } from '@/components/tools/shell/views/ToolInlineBody';
 import { TranscriptCollapsible } from '@/components/sessions/transcript/motion/TranscriptCollapsible';
 import { buildToolHeaderModel } from '@/components/tools/shell/presentation/buildToolHeaderModel';
+import { useContributedActionCallTitle } from '@/components/tools/renderers/system/contributedActionCallTitle';
 import { deriveToolTimelineDensity } from '@/components/tools/normalization/policy/deriveToolTimelineDensity';
 import { resolveToolStatusIndicatorKind } from '@/components/tools/shell/presentation/resolveToolStatusIndicatorKind';
 import { useToolCallWaitsForMessage } from '@/components/tools/shell/presentation/useToolCallsInFlight';
@@ -135,6 +136,7 @@ const ToolTimelineRowContent = React.memo((props: ToolTimelineRowProps & { displ
     }, [interaction.machineOffline, interaction.permissionDisabledReason, props.tool]);
     const isMachineOffline = isToolCallOnOfflineMachine({ ...interaction, tool: props.tool });
 
+    const contributedActionTitle = useContributedActionCallTitle(toolForSession.name, toolForSession.input);
     const headerModel = React.useMemo(() => {
         return buildToolHeaderModel({
             tool: toolForSession,
@@ -143,9 +145,10 @@ const ToolTimelineRowContent = React.memo((props: ToolTimelineRowProps & { displ
             iconColorPrimary: theme.colors.text.primary,
             iconColorSecondary: theme.colors.text.secondary,
             historicalAgentId,
+            contributedActionTitle,
             messages: props.messages,
         });
-    }, [historicalAgentId, props.messages, props.metadata, theme.colors.text.primary, theme.colors.text.secondary, toolForSession]);
+    }, [contributedActionTitle, historicalAgentId, props.messages, props.metadata, theme.colors.text.primary, theme.colors.text.secondary, toolForSession]);
     const toolForRendering = headerModel.toolForRendering;
     const pendingLanding = usePendingPromptLanding(resolvePermissionRequestId(toolForRendering), props.messageId);
     const pendingLandingToken = props.messageId ? pendingLanding?.token : undefined;

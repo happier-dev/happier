@@ -45,6 +45,8 @@ export function buildToolHeaderModel(input: {
      * live-metadata answer.
      */
     historicalAgentId?: string | null;
+    /** A mounted row's live title for a plugin Action (`useContributedActionCallTitle`): the plugin may arrive after the row. */
+    contributedActionTitle?: string | null;
     /** The call's child transcript messages (a Script header counts its inner calls). */
     messages?: readonly Message[];
     answeringSession?: Readonly<{ sessionId: string; name: string | null }>;
@@ -88,7 +90,7 @@ export function buildToolHeaderModel(input: {
         toolForRendering,
         normalizedToolName,
         knownTool,
-        title: headerText.title,
+        title: input.contributedActionTitle ?? headerText.title,
         subtitle: headerText.subtitle,
         statusText: headerText.statusText,
         answeredBy: headerText.answeredBy,

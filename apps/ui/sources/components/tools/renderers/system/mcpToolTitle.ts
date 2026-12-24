@@ -6,8 +6,11 @@ import { resolveMcpToolTitle } from '@happier-dev/session-core/tools';
 import { readHappierActionCallId, readHappierActionCallInput } from '@/components/sessions/transcript/references/happierActionToolResult';
 import { presentActionApproval } from '@/components/approvals/actionApprovalPresentation';
 import { resolveActionTitle } from '@/text/actionTitles';
+import { readContributedActionCallTitle } from './contributedActionCallTitle';
 
 export function formatMCPTitle(toolName: string, mcpTool?: ResolvedMcpToolIdentityV1, input?: unknown): string {
+    const contributedTitle = readContributedActionCallTitle(toolName, input);
+    if (contributedTitle) return contributedTitle;
     const actionId = readHappierActionCallId(toolName, input);
     return resolveMcpToolTitle(toolName, mcpTool, actionId ? resolveActionTitle(actionId, getActionSpec(actionId)) : null);
 }
@@ -47,6 +50,7 @@ function readDisplaySubtitle(inputObj: UnknownRecord): string | null {
  * normalizer's generic key=value line for every MCP call, so it never speaks for an Action.
  */
 export function formatMCPToolSubtitle(toolName: string, input: unknown): string {
+    if (readContributedActionCallTitle(toolName, input)) return '';
     const actionId = readHappierActionCallId(toolName, input);
     if (!actionId) return formatMCPSubtitle(input);
     return presentActionApproval({ actionId, actionArgs: readHappierActionCallInput(toolName, input) }).summary ?? '';
