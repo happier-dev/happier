@@ -41,7 +41,7 @@ export function buildHappierVisualAuthoringGuidance(args: Readonly<{ visualSugge
 
 export const HAPPIER_VISUAL_ACTION_GUIDANCE = `Use \`action_spec_get\` with \`{ "id": "<action-id>" }\` for each Action's schema sections and examples when needed. For \`session.board.item.remove\`, take the exact item revision from \`session.board.get\` and include \`expectedLayoutRevision\` when removing Board placements. \`widgets.definition.saveFromSession\` keeps the Session copy. Use its returned invocation context for the qualified Account and Session inputs.
 
-Prefer native Action tools. For the CLI bridge, pass the tool name in \`--tool\` and its argument object literally in \`--args-json\`. For HTML, prefer the workspace source over encoding a bundle through shell/Exec.`;
+Prefer native Action tools. For the CLI bridge, pass the tool name in \`--tool\` and its argument object literally in \`--args-json\`. For HTML, write the page to a file in this Session's folder and set \`item.source\` to \`{ "kind": "hostedHtml", "publicationSource": { "path": "checklist.html" } }\`. Do not encode a bundle through shell/Exec.`;
 
 export function buildHappierVisualOnDemandGuidance(): string {
   return `${HAPPIER_VISUAL_AUTHORING_GUIDANCE}\n\n${HAPPIER_VISUAL_ACTION_GUIDANCE}`;
