@@ -582,15 +582,13 @@ func hasherReadLinuxFile(fd int, hasher interface{ Write([]byte) (int, error) })
 	}
 }
 func listWorkspaceConfinedLinuxDirectory(fd int) ([]string, error) {
-	duplicate, err := unix.Dup(fd)
+	// Its own open description: a dup would share the held descriptor's read
+	// position, and simultaneous listings would take entries from each other.
+	own, err := unix.Openat(fd, ".", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return nil, err
 	}
-	if _, err := unix.Seek(duplicate, 0, 0); err != nil {
-		_ = unix.Close(duplicate)
-		return nil, err
-	}
-	directory := os.NewFile(uintptr(duplicate), "workspace-directory")
+	directory := os.NewFile(uintptr(own), "workspace-directory")
 	entries, readErr := directory.ReadDir(-1)
 	closeErr := directory.Close()
 	if readErr != nil {

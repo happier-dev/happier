@@ -13,7 +13,9 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	"golang.org/x/sys/unix"
@@ -485,5 +487,41 @@ func TestWorkspaceTargetRenamePublishNoReplaceProtectsConcurrentCreate(t *testin
 	must(t, readErr)
 	if string(content) != "raced-overwrite" {
 		t.Fatalf("replace publish did not install staged bytes: %q", string(content))
+	}
+}
+
+// One worker keeps the root open and answers several requests at once.
+func TestWorkspaceTargetConcurrentListingsOfOneHeldDirectoryAreComplete(t *testing.T) {
+	root := t.TempDir()
+	const files = 200
+	for i := 0; i < files; i++ {
+		must(t, os.WriteFile(filepath.Join(root, "file-"+strconv.Itoa(i)), nil, 0o644))
+	}
+	fd, err := unix.Open(root, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	must(t, err)
+	defer unix.Close(fd)
+
+	counts := make(chan int, 400)
+	var readers sync.WaitGroup
+	for reader := 0; reader < 4; reader++ {
+		readers.Add(1)
+		go func() {
+			defer readers.Done()
+			for i := 0; i < 100; i++ {
+				names, err := listWorkspaceConfinedUnixDirectory(fd)
+				if err != nil {
+					counts <- -1
+					continue
+				}
+				counts <- len(names)
+			}
+		}()
+	}
+	readers.Wait()
+	close(counts)
+	for count := range counts {
+		if count != files {
+			t.Fatalf("a listing returned %d of %d entries while another listing ran", count, files)
+		}
 	}
 }

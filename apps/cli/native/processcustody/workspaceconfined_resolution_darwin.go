@@ -475,18 +475,13 @@ func observeWorkspaceConfinedDarwinEntryMode(parent int, name string, entry work
 }
 
 func listWorkspaceConfinedDarwinDirectory(fd int) ([]string, error) {
-	duplicate, err := unix.Dup(fd)
+	// Its own open description: a dup would share the held descriptor's read
+	// position, and simultaneous listings would take entries from each other.
+	own, err := unix.Openat(fd, ".", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return nil, err
 	}
-	unix.CloseOnExec(duplicate)
-	// A dup shares the held descriptor's directory offset: an earlier listing
-	// (observe before capture/copy) leaves it at the end, so rewind first.
-	if _, err := unix.Seek(duplicate, 0, 0); err != nil {
-		_ = unix.Close(duplicate)
-		return nil, err
-	}
-	directory := os.NewFile(uintptr(duplicate), "workspace-confined-directory")
+	directory := os.NewFile(uintptr(own), "workspace-confined-directory")
 	entries, readErr := directory.ReadDir(-1)
 	closeErr := directory.Close()
 	if readErr != nil {
