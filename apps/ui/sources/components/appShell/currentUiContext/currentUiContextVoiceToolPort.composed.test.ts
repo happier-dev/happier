@@ -2887,6 +2887,31 @@ describe('current UI context Voice tool port', () => {
         }));
     });
 
+    it('describes a contributed Action offered only in the App to the page that asks for it', async () => {
+        const projection = createDaemonActionProjection();
+        const current = projection.actionsById[`${ACTION_ID.pluginId}/${ACTION_ID.localId}`]!;
+        const uiOnly: PluginUiProjectionModel = Object.freeze({ ...projection, actionsById: Object.freeze({
+            [`${ACTION_ID.pluginId}/${ACTION_ID.localId}`]: { ...current, surfaces: ['ui' as const] },
+        }) });
+        const inputSchema = { type: 'object', properties: { priority: { type: 'string' } } } as const;
+        actionSchemasByQualifiedId.set(`${ACTION_ID.pluginId}/${ACTION_ID.localId}`, { inputSchema });
+        const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+        const unregister = registerCurrentUiContextActionPort((invocationSurface, hostAction) => createCurrentUiContextVoiceToolPort({
+            invocationSurface, hostAction, readProjection: () => uiOnly, readNavigationBinding: () => null,
+            reader: { readCurrentUiContext: () => null, resolveCurrentUiCommand: () => null, subscribe: () => () => {} },
+        }));
+        try {
+            const execute = createDefaultActionExecutor().execute;
+            expect(await execute('action.spec.get', { id: ACTION_DISCOVERY_ID, includeOutputSchema: false },
+                { surface: 'ui', authority: 'present_user' })).toMatchObject({
+                ok: true, result: { actionSpec: { id: ACTION_DISCOVERY_ID, inputSchema } },
+            });
+            expect(await execute('action.spec.get', {
+                id: formatQualifiedPluginActionId({ pluginId: ACTION_ID.pluginId, localId: 'missing' }), includeOutputSchema: false,
+            }, { surface: 'ui', authority: 'present_user' })).toMatchObject({ ok: false });
+        } finally { unregister(); }
+    });
+
     it('describes a current contributed Action without a declared input constraint', async () => {
         const projection = createDaemonActionProjection();
         actionSchemasByQualifiedId.set(`${ACTION_ID.pluginId}/${ACTION_ID.localId}`, {});

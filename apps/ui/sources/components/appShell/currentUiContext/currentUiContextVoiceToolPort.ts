@@ -136,6 +136,7 @@ export type CurrentUiContextVoiceToolPort = CurrentUiContextReader & Readonly<{
     readCurrentContributedActionSchemas?: (
         id: string,
         signal?: AbortSignal,
+        selection?: 'allSurfaces',
     ) => Promise<CurrentUiContextVoiceActionSchemas | null>;
     invokeCurrentUiCommand?: (
         input: CurrentUiContextVoiceCommandInvocationInput,
@@ -172,11 +173,12 @@ function internalError(): CurrentUiContextVoiceInvocationOutcome {
     return { ok: false, code: 'internal_error' };
 }
 
-function isVoiceListedAction(
+function resolveListedAction(
     readProjection: () => PluginUiProjectionModel | null,
     action: PluginProjectedActionV2,
+    surface: PluginSurfaceActionInvocationSurface | 'allSurfaces',
 ): CurrentUiContextVoiceResolvedAction | null {
-    if (!isPluginProjectedActionExecutable(action) || !action.surfaces.includes('voice')) return null;
+    if (!isPluginProjectedActionExecutable(action) || surface !== 'allSurfaces' && !action.surfaces.includes(surface)) return null;
     const resolved = resolveCurrentAction(readProjection, {
         pluginId: action.pluginId,
         localId: action.id,
@@ -192,12 +194,13 @@ async function readCurrentContributedActionSchemas(
     readProjection: () => PluginUiProjectionModel | null,
     id: string,
     signal: AbortSignal | undefined,
+    surface: PluginSurfaceActionInvocationSurface | 'allSurfaces',
 ): Promise<CurrentUiContextVoiceActionSchemas | null> {
     if (signal?.aborted) return null;
     const identity = parseQualifiedPluginActionId(id);
     if (!identity) return null;
     const action = createPluginUiProjectedActionResolver(readProjection()?.actionsById)(identity);
-    const resolved = action ? isVoiceListedAction(readProjection, action) : null;
+    const resolved = action ? resolveListedAction(readProjection, action, surface) : null;
     if (!resolved) return null;
     if (resolved.kind === 'account') {
         const lifetime = resolved.accountRegistration.registration.accountLifetime;
@@ -235,12 +238,7 @@ function listCurrentContributedActionDefinitions(
     const selected = identity ? createPluginUiProjectedActionResolver(projection.actionsById)(identity) : null;
     const actions = selection ? selected ? [selected] : [] : Object.values(projection.actionsById);
     return actions
-        .filter((action) => {
-            if (surface === 'voice') return isVoiceListedAction(readSnapshot, action) !== null;
-            if (!isPluginProjectedActionExecutable(action) || surface !== 'allSurfaces' && !action.surfaces.includes(surface)) return false;
-            const resolved = resolveCurrentAction(readSnapshot, { pluginId: action.pluginId, localId: action.id });
-            return resolved !== null;
-        })
+        .filter((action) => resolveListedAction(readSnapshot, action, surface) !== null)
         .map((action) => projectedActionToDefinition(action, projection))
         .sort((left, right) => left.id.localeCompare(right.id));
 }
@@ -704,8 +702,8 @@ export function createCurrentUiContextVoiceToolPort(
         listCurrentContributedActionDefinitions: (selection, exact) => (
             listCurrentContributedActionDefinitions(input.readProjection, selection ?? input.invocationSurface ?? 'voice', exact)
         ),
-        readCurrentContributedActionSchemas: (id: string, signal?: AbortSignal) => (
-            readCurrentContributedActionSchemas(input.readProjection, id, signal)
+        readCurrentContributedActionSchemas: (id: string, signal?: AbortSignal, selection?: 'allSurfaces') => (
+            readCurrentContributedActionSchemas(input.readProjection, id, signal, selection ?? input.invocationSurface ?? 'voice')
         ),
         invokeCurrentUiCommand,
         invokeAction,

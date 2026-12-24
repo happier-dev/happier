@@ -6,7 +6,7 @@ import { isDeferredApprovalResult, normalizeActionExecutorThrownError } from '@h
 import { createPluginSurfaceActionFailureError, projectPluginActionFailure } from '@/components/plugins/surfaces/actionFailure';
 import { projectActionExecuteFailure, withActionAutomationNoticesV1, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionDefinitionSummaryV1 } from '@happier-dev/protocol/actions/actionDefinitionV1';
-import type { CurrentUiContextVoiceToolPort, CurrentUiContextVoiceInvocationOutcome } from './currentUiContextVoiceToolPort';
+import type { CurrentUiContextVoiceActionSchemas, CurrentUiContextVoiceToolPort, CurrentUiContextVoiceInvocationOutcome } from './currentUiContextVoiceToolPort';
 import type { PluginSurfaceActionInvocationSurface, PluginSurfaceHostActionBinding } from '@/components/plugins/surfaces/pluginSurfaceActionDispatch';
 import { CurrentUiContextSnapshotV1Schema } from '@happier-dev/protocol/plugins/ui/currentUiContext';
 import type { CurrentUiContextReader } from './CurrentUiContextProvider';
@@ -80,6 +80,14 @@ export function listCurrentUiContextContributedActionDefinitions(
     selection?: Parameters<NonNullable<ActionExecutorDeps['listContributedActionDefinitions']>>[0],
 ): readonly ActionDefinitionSummaryV1[] {
     return mountedPortFactory?.('ui')?.listCurrentContributedActionDefinitions?.('allSurfaces', selection) ?? [];
+}
+
+/** The schemas of one Action from that same listing, for a caller that asks what the Action takes. */
+export async function readCurrentUiContextContributedActionSchemas(
+    id: string,
+    signal?: AbortSignal,
+): Promise<CurrentUiContextVoiceActionSchemas | null> {
+    return await mountedPortFactory?.('ui')?.readCurrentContributedActionSchemas?.(id, signal, 'allSurfaces') ?? null;
 }
 
 /** Ordinary host reads observe through the same exact current registration as invocation. */
