@@ -414,7 +414,7 @@ describe('admitted inactive daemon launch scope', () => {
     await expect(fixture.resumeGoal('a')).resolves.toEqual({ goal: null });
     await expect(fixture.goal.getGoal!(fixture.inputFor('b'))).resolves.toMatchObject({ workState: { items: [{ title: 'paused-b' }] } });
     await expect(fixture.goal.getGoal!(fixture.inputFor('missing-profile'))).resolves.toMatchObject({
-      ok: false, errorCode: 'inactive_agent_launch_scope_unavailable',
+      ok: false, errorCode: 'profile_launch_unavailable',
     });
     const corrupt = fixture.inputFor('a');
     await expect(fixture.goal.getGoal!({ ...corrupt, metadata: { ...corrupt.metadata, connectedServices: { v: 99 } } }))

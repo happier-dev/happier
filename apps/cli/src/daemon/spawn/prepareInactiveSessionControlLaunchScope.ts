@@ -162,7 +162,7 @@ export async function prepareInactiveSessionControlLaunchScope(
       if (errorDetail?.kind === SPAWN_SESSION_ERROR_DETAIL_KINDS.PROVIDER_ERROR) {
         throw new InactiveSessionControlProviderError(errorDetail.providerError, errorMessage);
       }
-      unavailable();
+      unavailable(provider.result);
     }
     // Managed endpoints are resolved by the running Session's managed-service
     // owner. Without that final scope, a control cannot borrow native defaults.
