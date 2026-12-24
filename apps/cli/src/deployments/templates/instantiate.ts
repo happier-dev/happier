@@ -181,8 +181,8 @@ export function createDeploymentTemplateInstantiationForHost(host: Host) {
             || original.environment.id !== destination.source.environmentId) return refuse('deployment_access_denied');
         if (current.environment.controllerMachineId !== host.machineId || installation !== target.installationId) return refuse('target_mismatch');
         const link = readExistingTarget(current, target, input.machineId);
-        if (link.source.kind !== 'host' || !link.members.some(member => member.machineId === input.machineId
-            && member.installationId === installation && member.state === 'active')) return refuse('target_mismatch');
+        // Its member may still be joining: a copy that restores its data hasn't been deployed yet.
+        if (link.source.kind !== 'host') return refuse('target_mismatch');
         const { content, environment: currentEnvironment } = current;
         if (original.environment.revision !== destination.source.expectedRevision) return refuse('source_changed');
         if (currentEnvironment.revision !== environment.expectedRevision) return refuse('deployment_conflict');

@@ -1212,7 +1212,8 @@ it('reattaches the exact copied PostgreSQL service without rewriting or deployin
     const link = copy.targetLinks[0]!.targetLink;
     link.environmentId = copy.environment.id;
     link.machines = ['target'];
-    link.members = [{ machineId: 'target', installationId: 'installed', state: 'active' }];
+    // A copy that was never deployed: its member joins with the first deploy.
+    link.members = [{ machineId: 'target', installationId: 'installed', state: 'joining' }];
     copy.environment.runtimeTargetLinkId = link.id;
     const candidates: unknown[] = [];
     const updates: unknown[] = [];
