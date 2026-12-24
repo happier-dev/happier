@@ -736,6 +736,7 @@
   "plugins.database.savedQuery.saveViewChanges": "Zapisz zmiany",
   "plugins.database.savedQuery.viewParametersUnavailable": "Nie udało się otworzyć parametrów zapytania",
   "plugins.database.savedQuery.viewUpdated": "Zaktualizowano widok danych",
+  "plugins.database.savedQuery.viewUpdatedCloudStopped": "Zaktualizowano widok danych. Jego harmonogramy w chmurze zatrzymują się do ponownego przyznania dostępu; alerty i podsumowania utwórz ponownie.",
   "plugins.database.savedQuery.openViewToEdit": "Otwórz zapisany wykres, aby go edytować",
   "plugins.database.savedQuery.editViewChart": "Edytuj wykres",
   "plugins.database.readSetup.providerReadRefusal": "Nie udało się potwierdzić, że zapisane dane logowania umożliwiają tylko odczyt.",

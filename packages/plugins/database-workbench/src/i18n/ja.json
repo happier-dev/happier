@@ -736,6 +736,7 @@
   "plugins.database.savedQuery.saveViewChanges": "変更を保存",
   "plugins.database.savedQuery.viewParametersUnavailable": "クエリパラメーターを開けませんでした",
   "plugins.database.savedQuery.viewUpdated": "データビューを更新しました",
+  "plugins.database.savedQuery.viewUpdatedCloudStopped": "データビューを更新しました。Cloud のスケジュールは、もう一度アクセスを許可するまで停止します。アラートとダイジェストは作り直してください。",
   "plugins.database.savedQuery.openViewToEdit": "編集するには保存済みのグラフを開いてください",
   "plugins.database.savedQuery.editViewChart": "グラフを編集",
   "plugins.database.readSetup.providerReadRefusal": "保存済みのログインが読み取り専用であることを確認できませんでした。",

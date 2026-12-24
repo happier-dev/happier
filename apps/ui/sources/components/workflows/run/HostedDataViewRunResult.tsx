@@ -15,7 +15,7 @@ import { getAutomationRunDetail } from '@/sync/api/automations/apiAutomations';
 import { listAutomationDefinitionRuns } from '@/sync/api/automations/apiAutomationRuns';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { canSignHostedDataViewHere } from '@/sync/domains/workflows/hostedDataViewBroker';
-import { newHostedDataViewAutomationDraft, renewHostedDataViewAutomation } from '@/sync/domains/workflows/hostedDataViewAutomation';
+import { mustCreateHostedDataViewAutomationAgain, newHostedDataViewAutomationDraft, renewHostedDataViewAutomation } from '@/sync/domains/workflows/hostedDataViewAutomation';
 import { captureActionAccountTransport } from '@/sync/ops/actions/actionAccountContext';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { t } from '@/text';
@@ -106,6 +106,17 @@ export function HostedDataViewRunResult({ runId, accountLifetime, focused, renew
     } : null, [accountLifetime.scope, recordRef, currentResult]);
     usePublishCurrentUiContext(context);
 
+    const [createAgain, setCreateAgain] = React.useState(false);
+    const renewalAutomationId = renewal?.automationId;
+    React.useEffect(() => {
+        if (!renewalAutomationId || !focused) return;
+        const controller = new AbortController();
+        // Until this answers, or if it can't, the renewal itself still says the same.
+        void mustCreateHostedDataViewAutomationAgain(renewalAutomationId, { accountLifetime, signal: controller.signal })
+            .then(value => { if (!controller.signal.aborted && accountLifetime.isCurrent()) setCreateAgain(value); }, () => {});
+        return () => controller.abort();
+    }, [accountLifetime, focused, renewalAutomationId]);
+
     React.useEffect(() => {
         const retirement = accountLifetime.onRetire(() => {
             request.current?.abort();
@@ -175,6 +186,8 @@ export function HostedDataViewRunResult({ runId, accountLifetime, focused, renew
             {renewal && (renewalState.kind === 'renewed'
                 ? <Item testID="hosted-data-view-result-renewed"
                     title={t('workflows.bi.hostedResultRenewed')} mode="info" showChevron={false} />
+                : createAgain ? <Item testID="hosted-data-view-result-create-again"
+                    title={t('workflows.bi.hostedResultCreateAgain')} titleLines={0} mode="info" showChevron={false} />
                 : !canSignHostedDataViewHere() ? <Item testID="hosted-data-view-result-renew"
                     title={t('workflows.bi.hostedResultRenew')} subtitle={t('workflows.bi.hostedBrokerSignerUnavailable')}
                     mode="info" showChevron={false} />

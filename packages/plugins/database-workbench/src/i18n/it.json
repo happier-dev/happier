@@ -736,6 +736,7 @@
   "plugins.database.savedQuery.saveViewChanges": "Salva modifiche",
   "plugins.database.savedQuery.viewParametersUnavailable": "Impossibile aprire i parametri della query",
   "plugins.database.savedQuery.viewUpdated": "Vista dati aggiornata",
+  "plugins.database.savedQuery.viewUpdatedCloudStopped": "Vista dati aggiornata. Le sue pianificazioni Cloud si fermano finché non viene concesso di nuovo l’accesso; ricrea avvisi e riepiloghi.",
   "plugins.database.savedQuery.openViewToEdit": "Apri un grafico salvato per modificarlo",
   "plugins.database.savedQuery.editViewChart": "Modifica grafico",
   "plugins.database.readSetup.providerReadRefusal": "Non è stato possibile verificare che l’accesso salvato fosse in sola lettura.",

@@ -736,6 +736,7 @@
   "plugins.database.savedQuery.saveViewChanges": "Enregistrer les modifications",
   "plugins.database.savedQuery.viewParametersUnavailable": "Impossible d’ouvrir les paramètres de la requête",
   "plugins.database.savedQuery.viewUpdated": "Vue de données mise à jour",
+  "plugins.database.savedQuery.viewUpdatedCloudStopped": "Vue de données mise à jour. Ses planifications Cloud s’arrêtent jusqu’à ce que l’accès soit de nouveau accordé ; recrée ses alertes et ses résumés.",
   "plugins.database.savedQuery.openViewToEdit": "Ouvrez un graphique enregistré pour le modifier",
   "plugins.database.savedQuery.editViewChart": "Modifier le graphique",
   "plugins.database.readSetup.providerReadRefusal": "Impossible de vérifier que le compte enregistré est en lecture seule.",

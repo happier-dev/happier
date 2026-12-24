@@ -312,6 +312,16 @@ export async function readCurrentHostedChannelsArmInTx(tx: Tx, input: Readonly<{
     });
 }
 
+async function isHostedDataViewDeliveryInTx(tx: Tx, { accountId, automationId, observation }: Readonly<{
+    accountId: string; automationId: string; observation: AutomationObservationOnlyDefinitionV1;
+}>) {
+    if (readPlainHostedDataViewDeliverySubject(observation)) return true;
+    const automation = await tx.automation.findFirst({ where: { id: automationId, accountId, deletedAt: null },
+        select: { armedWorkflowGrant: true } });
+    const grant = AccountArmedWorkflowGrantV1Schema.safeParse(automation?.armedWorkflowGrant);
+    return grant.success && grant.data.issuerMode === 'hosted_escrow' && grant.data.hostedDelivery !== undefined;
+}
+
 /** Review the incumbent Channels arm without transferring delivery custody or mutating its pinned revision. */
 export async function readHostedDataViewDeliveryReviewInTx(tx: Tx, input: Readonly<{
     accountId: string;
@@ -324,9 +334,11 @@ export async function readHostedDataViewDeliveryReviewInTx(tx: Tx, input: Readon
     const view = await tx.dataView.findFirst({ where: { accountId, id: target.dataViewId },
         select: { revision: true, sourceRef: true, invalidatedAt: true, consentedAt: true } });
     if (!view) return { kind: 'unavailable' };
+    const current = view.revision === target.revision && !view.invalidatedAt && view.consentedAt !== null;
+    if (!current && await isHostedDataViewDeliveryInTx(tx, input)) return { kind: 'view_changed' };
     const binding = parseHostedDataViewDeliveryBinding(view.sourceRef);
     if (!binding) return { kind: 'source_only' };
-    if (view.revision !== target.revision || view.invalidatedAt || !view.consentedAt) return { kind: 'unavailable' };
+    if (!current) return { kind: 'unavailable' };
     const delivery = await (async () => {
         if (input.accountMode === 'plain') {
             const subject = readPlainHostedDataViewDeliverySubject(input.observation);

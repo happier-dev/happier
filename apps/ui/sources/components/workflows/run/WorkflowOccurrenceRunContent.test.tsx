@@ -419,6 +419,18 @@ describe('canonical Run page occurrence target', () => {
         }
     });
 
+    it('says how to go on after a changed View where an alert or digest can never be renewed', async () => {
+        const { row, artifactId } = await seedHostedViewOccurrence('data_view_revision_invalidated');
+        const { createWorkflowAutomationDetailFixture } = await import('@/dev/testkit/harness/workflowAutomationHttpBoundary');
+        const { executionRecipe: _recipe, ...definition } = createWorkflowAutomationDetailFixture({ id: 'a1', revision: 3, triggerId: 'c0aecc53-6cca-4a2d-b103-f3d0947abedf' });
+        harness.answer(serverId, 'GET /v3/automations/a1', { body: { ...definition, hostedDataViewArtifactId: artifactId,
+            observationOnly: { kind: 'observationOnly', templateVersion: 3 }, hostedDataViewDeliveryReview: { kind: 'view_changed' } } });
+        await harness.setActionPolicy(serverId, ['workflow.trigger.list'], 'ui', 'allowed');
+        const screen = await open(row);
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('workflows.bi.hostedResultCreateAgain'));
+        expect(screen.findByTestId('hosted-data-view-result-renew')).toBeNull();
+    });
+
     it.each([
         { name: 'active alert', series: { kind: 'alert', seasonality: 'weekday' }, resume: null },
         { name: 'due one-shot digest', series: { kind: 'digest' }, resume: 'once' },

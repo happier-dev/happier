@@ -1063,6 +1063,7 @@ describe('saved queries in the Console', () => {
       await view.surface.dispose();
       const returnToView = vi.fn();
       const unsaved: boolean[] = [];
+      const notices: unknown[] = [];
       const surface = await createPluginUiTestkit({
         identity: { instanceId: key, mountNonce: key },
         authorPlugin: { id: launch.view.pluginId, version: '0.0.0' },
@@ -1076,7 +1077,7 @@ describe('saved queries in the Console', () => {
         handlers: {
           setUnsavedChanges: ({ isDirty }) => { unsaved.push(isDirty); },
           ...(openerKeepsAWayBack ? { pageBack: returnToView } : { openSurface: returnToView }),
-          notify: () => {},
+          notify: notice => { notices.push(notice); },
           actionControl: viewControl.handler,
           executeAction: ({ action, input }) => {
             if (action === 'artifact.get') {
@@ -1097,12 +1098,14 @@ describe('saved queries in the Console', () => {
         },
       });
       cleanups.push(() => surface.dispose());
-      return { surface, returnToView, unsaved };
+      return { surface, returnToView, unsaved, notices };
     };
 
     const beforeEdit = await mountSavedView('cold-orders-view');
     expect(beforeEdit.payload.detail.chartSelection.measure).toBe('orders');
-    const { surface: editor, returnToView, unsaved } = await openChartEditor(beforeEdit, 'edit-orders-chart');
+    // The owner once gave the Cloud access to this View.
+    if (saved) saved = { ...saved, body: JSON.stringify({ ...JSON.parse(saved.body), hostedDataViewId: 'hosted-orders' }) };
+    const { surface: editor, returnToView, unsaved, notices } = await openChartEditor(beforeEdit, 'edit-orders-chart');
     const mountedParameter = () => [...document.querySelectorAll<HTMLInputElement>('input[aria-label="Value of ?1"]')]
       .find(input => !consoleInputs.has(input));
     await vi.waitFor(() => {
@@ -1147,6 +1150,7 @@ describe('saved queries in the Console', () => {
 
     await vi.waitFor(() => expect(returnToView).toHaveBeenCalledOnce());
     expect(unsaved.at(-1), 'Saved edits no longer hold the page').toBe(false);
+    expect(JSON.stringify(notices)).toContain('Its Cloud schedules stop until access is given again');
     await editor.dispose();
     const reopened = await mountSavedView('reopened-orders-view', true);
     expect(reopened.payload).toMatchObject({

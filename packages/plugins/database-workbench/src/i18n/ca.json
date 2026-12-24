@@ -736,6 +736,7 @@
   "plugins.database.savedQuery.saveViewChanges": "Desa els canvis",
   "plugins.database.savedQuery.viewParametersUnavailable": "No s’han pogut obrir els paràmetres de la consulta",
   "plugins.database.savedQuery.viewUpdated": "S’ha actualitzat la vista de dades",
+  "plugins.database.savedQuery.viewUpdatedCloudStopped": "S’ha actualitzat la vista de dades. Les seves programacions al Cloud s’aturen fins que hi tornis a donar accés; torna a crear les alertes i els resums.",
   "plugins.database.savedQuery.openViewToEdit": "Obre un gràfic desat per editar-lo",
   "plugins.database.savedQuery.editViewChart": "Edita el gràfic",
   "plugins.database.readSetup.providerReadRefusal": "No s’ha pogut verificar que el compte desat tingui accés només de lectura.",

@@ -426,6 +426,13 @@ export async function saveHostedDataViewAutomation(
     }
 }
 
+const HOSTED_DATA_VIEW_CREATE_AGAIN = 'data_view_create_again';
+
+/** An alert or digest whose View changed can't be renewed: its delivery is bound to the version it was created with. */
+export async function mustCreateHostedDataViewAutomationAgain(automationId: string, operation: ViewOperation) {
+    return (await reviewHostedDataViewTriggerSet(automationId, operation)).hostedDataViewDeliveryReview?.kind === 'view_changed';
+}
+
 export async function renewHostedDataViewAutomation(
     target: Readonly<{ automationId: string; artifactId: string; triggerId?: string }>,
     draft: HostedDataViewAutomationDraft,
@@ -449,6 +456,7 @@ export async function renewHostedDataViewAutomation(
     const identity = { automationId: target.automationId, triggerId: scheduleTrigger.id };
     const delivery = definition.hostedDataViewDeliveryReview;
     if (!delivery) brokerRefusal('data_view_rearm_required');
+    if (delivery.kind === 'view_changed') brokerRefusal(HOSTED_DATA_VIEW_CREATE_AGAIN);
     if (delivery.kind === 'unavailable') brokerRefusal('offline_delivery_requires_home_custody');
     if (delivery.kind === 'delivery') {
         const view = openAnalyticsViewArtifact(await readViewArtifact(draft.artifactId, operation));

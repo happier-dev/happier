@@ -337,6 +337,8 @@ export type AutomationCloudDataViewTarget = z.infer<typeof AutomationCloudDataVi
 const HostedDataViewDeliveryReviewV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('source_only') }),
   z.strictObject({ kind: z.literal('unavailable') }),
+  /** An alert or digest is bound to the View version it was created with. */
+  z.strictObject({ kind: z.literal('view_changed') }),
   z.strictObject({ kind: z.literal('delivery'), target: AutomationCloudDataViewTargetSchema, series: PrivateBrokerDataViewSeriesV1Schema }),
 ]));
 

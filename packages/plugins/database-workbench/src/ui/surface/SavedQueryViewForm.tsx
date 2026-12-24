@@ -63,6 +63,7 @@ type SavedQueryViewChartEdit = AnalyticsViewUpdateInputV1 & {
   source: Extract<AnalyticsViewUpdateInputV1['source'], { kind: 'database-query' }>;
   presentation: { kind: 'chart'; series: AnalyticsViewSeriesMappingV1 };
 };
+type OpenedViewChart = { edit: SavedQueryViewChartEdit; cloudAccess: boolean };
 
 /** Open the Board's exact Artifact through the ordinary Account Action. */
 export function SavedQueryViewChartPage({ artifactId }: Readonly<{ artifactId: string }>) {
@@ -76,7 +77,7 @@ export function SavedQueryViewChartPage({ artifactId }: Readonly<{ artifactId: s
     void execute({ artifactId }, { signal: request.signal });
     return () => request.abort();
   }, [artifactId, attempt, execute]);
-  const edit = useMemo<PluginActionExecution<SavedQueryViewChartEdit>>(() => {
+  const edit = useMemo<PluginActionExecution<OpenedViewChart>>(() => {
     if (execution.status !== 'success') return execution;
     try {
       if (isPluginActionApprovalRequestCreated(execution.result)) {
@@ -88,8 +89,9 @@ export function SavedQueryViewChartPage({ artifactId }: Readonly<{ artifactId: s
         throw new PluginError({ code: 'analytics_view_invalid' });
       }
       const { revision, title, source, presentation, parameters } = view;
-      return { status: 'success', result: { artifactId, expectedRevision: revision, title, source, presentation,
-        ...(parameters === undefined ? {} : { parameters }) } };
+      return { status: 'success', result: { cloudAccess: view.hostedDataViewId !== undefined,
+        edit: { artifactId, expectedRevision: revision, title, source, presentation,
+          ...(parameters === undefined ? {} : { parameters }) } } };
     } catch (error) {
       return projectPluginActionRejectionV1(error, t);
     }
@@ -123,8 +125,8 @@ export function SavedQueryViewChartPage({ artifactId }: Readonly<{ artifactId: s
 
   return <Screen><ScrollArea><Stack gap="medium">
     {edit.status === 'success' ? <>
-      <Text value={edit.result.title} />
-      <SavedQueryViewForm edit={edit.result} onUnsavedEdits={publishUnsavedEdits} onDone={() => void returnToView()} />
+      <Text value={edit.result.edit.title} />
+      <SavedQueryViewForm {...edit.result} onUnsavedEdits={publishUnsavedEdits} onDone={() => void returnToView()} />
     </> : edit.status === 'idle' || edit.status === 'pending'
       ? <LoadingState title={t('plugins.database.savedQuery.openingViewParameters', 'Opening query parameters')} />
       : <>
@@ -136,17 +138,18 @@ export function SavedQueryViewChartPage({ artifactId }: Readonly<{ artifactId: s
   </Stack></ScrollArea></Screen>;
 }
 
-type EditProps = { edit: SavedQueryViewChartEdit; onUnsavedEdits(unsaved: boolean): void };
+type EditProps = OpenedViewChart & { onUnsavedEdits(unsaved: boolean): void };
 type FormProps = ({ query: SavedQuery } | EditProps) & { onDone(): void };
 
 /** Authors presentation for a pinned saved query through the Analytics Views Actions. */
 export function SavedQueryViewForm(props: Readonly<FormProps>) {
   if ('query' in props) return <SavedQueryViewEditor query={props.query} onDone={props.onDone} />;
-  const { edit, onUnsavedEdits, onDone } = props;
-  return <SavedQueryViewEdit key={JSON.stringify(edit.source.savedQuery)} edit={edit} onUnsavedEdits={onUnsavedEdits} onDone={onDone} />;
+  const { edit, cloudAccess, onUnsavedEdits, onDone } = props;
+  return <SavedQueryViewEdit key={JSON.stringify(edit.source.savedQuery)} edit={edit} cloudAccess={cloudAccess}
+    onUnsavedEdits={onUnsavedEdits} onDone={onDone} />;
 }
 
-function SavedQueryViewEdit({ edit, onUnsavedEdits, onDone }: Readonly<EditProps & { onDone(): void }>) {
+function SavedQueryViewEdit({ edit, cloudAccess, onUnsavedEdits, onDone }: Readonly<EditProps & { onDone(): void }>) {
   const t = usePluginTranslation();
   const { execute, execution } = useExecutePluginAction(SAVED_DATABASE_QUERY_READ_ACTION_V1);
   const [attempt, setAttempt] = useState(0);
@@ -162,7 +165,7 @@ function SavedQueryViewEdit({ edit, onUnsavedEdits, onDone }: Readonly<EditProps
     return <LoadingState title={t('plugins.database.savedQuery.openingViewParameters', 'Opening query parameters')} />;
   }
   const query = execution.status === 'success' ? SavedDatabaseQueryReadResultV1Schema.safeParse(execution.result) : null;
-  if (query?.success) return <SavedQueryViewEditor query={query.data} edit={edit} onUnsavedEdits={onUnsavedEdits} onDone={onDone} />;
+  if (query?.success) return <SavedQueryViewEditor query={query.data} edit={edit} cloudAccess={cloudAccess} onUnsavedEdits={onUnsavedEdits} onDone={onDone} />;
   return (
     <Stack gap="small">
       {execution.status === 'success'
@@ -176,7 +179,7 @@ function SavedQueryViewEdit({ edit, onUnsavedEdits, onDone }: Readonly<EditProps
 function SavedQueryViewEditor(props: Readonly<{ query: SavedQuery; onDone(): void } & Partial<EditProps>>) {
   const t = usePluginTranslation();
   const host = usePluginHostApi();
-  const { edit, onUnsavedEdits, query } = props;
+  const { edit, cloudAccess, onUnsavedEdits, query } = props;
   const [kind, setKind] = useState<'table' | 'chart'>(edit ? 'chart' : 'table');
   const [draftParameters, setDraftParameters] = useState<readonly ConsoleParameterInput[] | null>(null);
   const [columns, setColumns] = useState<readonly string[]>([]);
@@ -281,6 +284,8 @@ function SavedQueryViewEditor(props: Readonly<{ query: SavedQuery; onDone(): voi
     const pending = isPluginActionApprovalRequestCreated(settled.result);
     props.onDone();
     const message = pending ? t('plugins.database.savedQuery.viewApprovalPending', 'Sent for approval')
+      : cloudAccess ? t('plugins.database.savedQuery.viewUpdatedCloudStopped',
+        'Data View updated. Its Cloud schedules stop until access is given again; create its alerts and digests again.')
       : edit ? t('plugins.database.savedQuery.viewUpdated', 'Data View updated')
         : t('plugins.database.savedQuery.viewCreated', 'Data View created');
     void host.notify(message).catch(() => undefined);

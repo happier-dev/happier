@@ -24751,6 +24751,7 @@ const es = translated(workflowValueReferenceTranslations.es, {
         hostedResultRenewing: "Renovando acceso a Cloud…",
         hostedResultRenewed: "Acceso a Cloud renovado para las próximas ejecuciones",
         hostedResultNeedsConsent: "Esta vista cambió. Revísala y vuelve a dar acceso a Cloud.",
+        hostedResultCreateAgain: "Vuelve a crearla para usar la vista cambiada y desactiva esta.",
         hostedResultNeedsRearm: "Revisa y renueva el acceso a Cloud de esta vista programada.",
         hostedSqlUnavailable: "Este Home aún no puede ejecutar programaciones de bases de datos. Pide a quien lo gestiona que indique cuántas consultas de base de datos pueden ejecutarse a la vez y vuelve a guardar.",
         hostedScheduleStartPast: "El Home devolvió un inicio de programación en el pasado. Comprueba la fecha y la hora en este dispositivo y en el Home, e inténtalo de nuevo.",

@@ -736,6 +736,7 @@
   "plugins.database.savedQuery.saveViewChanges": "Salvar alterações",
   "plugins.database.savedQuery.viewParametersUnavailable": "Não foi possível abrir os parâmetros da consulta",
   "plugins.database.savedQuery.viewUpdated": "Visualização de dados atualizada",
+  "plugins.database.savedQuery.viewUpdatedCloudStopped": "Visualização de dados atualizada. Os agendamentos no Cloud param até que o acesso seja dado de novo; crie de novo os alertas e resumos.",
   "plugins.database.savedQuery.openViewToEdit": "Abra um gráfico salvo para editá-lo",
   "plugins.database.savedQuery.editViewChart": "Editar gráfico",
   "plugins.database.readSetup.providerReadRefusal": "Não foi possível verificar se o login salvo era somente leitura.",

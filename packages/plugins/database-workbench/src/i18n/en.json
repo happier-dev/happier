@@ -739,6 +739,7 @@
   "plugins.database.savedQuery.saveViewChanges": "Save changes",
   "plugins.database.savedQuery.viewParametersUnavailable": "Couldn’t open query parameters",
   "plugins.database.savedQuery.viewUpdated": "Data View updated",
+  "plugins.database.savedQuery.viewUpdatedCloudStopped": "Data View updated. Its Cloud schedules stop until access is given again; create its alerts and digests again.",
   "plugins.database.savedQuery.openViewToEdit": "Open a saved chart to edit it",
   "plugins.database.savedQuery.editViewChart": "Edit chart",
   "plugins.database.readSetup.providerReadRefusal": "The saved login could not be verified as read-only.",

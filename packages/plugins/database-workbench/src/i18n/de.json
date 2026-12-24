@@ -736,6 +736,7 @@
   "plugins.database.savedQuery.saveViewChanges": "Änderungen speichern",
   "plugins.database.savedQuery.viewParametersUnavailable": "Abfrageparameter konnten nicht geöffnet werden",
   "plugins.database.savedQuery.viewUpdated": "Datenansicht aktualisiert",
+  "plugins.database.savedQuery.viewUpdatedCloudStopped": "Datenansicht aktualisiert. Ihre Cloud-Zeitpläne pausieren, bis der Zugriff erneut erlaubt wird; Warnungen und Zusammenfassungen müssen neu erstellt werden.",
   "plugins.database.savedQuery.openViewToEdit": "Öffne zum Bearbeiten ein gespeichertes Diagramm",
   "plugins.database.savedQuery.editViewChart": "Diagramm bearbeiten",
   "plugins.database.readSetup.providerReadRefusal": "Der gespeicherte Anmeldezugang konnte nicht als schreibgeschützt bestätigt werden.",

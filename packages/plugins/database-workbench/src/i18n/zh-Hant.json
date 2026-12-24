@@ -736,6 +736,7 @@
   "plugins.database.savedQuery.saveViewChanges": "儲存變更",
   "plugins.database.savedQuery.viewParametersUnavailable": "無法開啟查詢參數",
   "plugins.database.savedQuery.viewUpdated": "資料檢視已更新",
+  "plugins.database.savedQuery.viewUpdatedCloudStopped": "資料檢視已更新。它的 Cloud 排程會停止，直到重新授予存取權限；請重新建立其提醒和摘要。",
   "plugins.database.savedQuery.openViewToEdit": "開啟已儲存的圖表以編輯",
   "plugins.database.savedQuery.editViewChart": "編輯圖表",
   "plugins.database.readSetup.providerReadRefusal": "無法確認已儲存的登入是否為唯讀。",

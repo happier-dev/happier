@@ -378,6 +378,9 @@ function resolveWorkflowProblemCopy(
         if (error.rawCode === 'hosted_data_view_schedule_start_past') return present(null, {
             ...GENERIC_SHAPE, messageKey: 'workflows.bi.hostedScheduleStartPast', repair: 'none',
         });
+        if (error.rawCode === 'data_view_create_again') return present(null, {
+            ...GENERIC_SHAPE, messageKey: 'workflows.bi.hostedResultCreateAgain', repair: 'none',
+        });
         if (error.rawCode === 'data_view_rearm_required') return present(null, {
             ...GENERIC_SHAPE, messageKey: 'workflows.bi.hostedResultNeedsRearm', repair: 'none',
         });
