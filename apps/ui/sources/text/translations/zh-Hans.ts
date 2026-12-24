@@ -13354,7 +13354,6 @@ export const zhHans: TranslationStructure = {
       ttlOptionHours: ({ count }: { count: number }) => `${count} 小时`,
       ttlOptionDays: ({ count }: { count: number }) => `${count} 天`,
       disabledPolicySubtitle: '此服务已停用公开预览。',
-      disabledUnsupportedModeSubtitle: 'Happier 目前只创建秘密链接公开预览。',
       disabledLimitSubtitle: '已达到公开预览数量上限。请先撤销现有链接再创建新链接。',
       disabledNoPreviewSubtitle: '请先打开本地预览，再创建公开链接。',
       disabledReason: {

@@ -326,9 +326,8 @@ function resolvePublicLinkChoices(
     modeChoices: readonly LocalServiceExposureModeChoice[];
     ttlChoices: readonly LocalServiceExposureTtlChoice[];
 }> {
-    const allowedModes = state.policy?.allowedModes ?? [];
     return {
-        modeChoices: homeDisabledSubtitle ? [] : (allowedModes.length > 0 ? allowedModes : (['secret_link'] as const))
+        modeChoices: homeDisabledSubtitle ? [] : (state.policy?.allowedModes ?? [])
             .map((mode) => ({ mode, label: t(PUBLIC_PREVIEW_MODE_LABEL_KEYS[mode]) })),
         // A temporary-only daemon status has no Home policy. The Home features already carry its configured cap.
         ttlChoices: resolveTtlChoices(state.policy?.maxTtlMs ?? configuredMaxTtlMs),

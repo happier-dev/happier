@@ -13941,7 +13941,6 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
       ttlOptionHours: ({ count }: { count: number }) => (count === 1 ? `${count} ora` : `${count} ore`),
       ttlOptionDays: ({ count }: { count: number }) => (count === 1 ? `${count} giorno` : `${count} giorni`),
       disabledPolicySubtitle: 'Le anteprime pubbliche sono disattivate per questo servizio.',
-      disabledUnsupportedModeSubtitle: 'Al momento Happier crea solo anteprime pubbliche con link segreto.',
       disabledLimitSubtitle: 'Limite delle anteprime pubbliche raggiunto. Revoca un link esistente prima di crearne un altro.',
       disabledNoPreviewSubtitle: 'Apri un’anteprima locale prima di creare un link pubblico.',
       disabledReason: {

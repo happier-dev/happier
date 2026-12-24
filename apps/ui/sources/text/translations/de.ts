@@ -13616,7 +13616,6 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
             ttlOptionHours: ({ count }: { count: number }) => (count === 1 ? `${count} Stunde` : `${count} Stunden`),
             ttlOptionDays: ({ count }: { count: number }) => (count === 1 ? `${count} Tag` : `${count} Tage`),
             disabledPolicySubtitle: 'Öffentliche Vorschauen sind für diesen Dienst deaktiviert.',
-            disabledUnsupportedModeSubtitle: 'Happier erstellt derzeit nur öffentliche Vorschauen über geheime Links.',
             disabledLimitSubtitle: 'Das Limit für öffentliche Vorschauen ist erreicht. Widerruf einen bestehenden Link, bevor du einen neuen erstellst.',
             disabledNoPreviewSubtitle: 'Öffne eine lokale Vorschau, bevor du einen öffentlichen Link erstellst.',
             disabledReason: {

@@ -13711,7 +13711,6 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
       ttlOptionHours: ({ count }: { count: number }) => (count === 1 ? `${count} hora` : `${count} horas`),
       ttlOptionDays: ({ count }: { count: number }) => (count === 1 ? `${count} día` : `${count} días`),
       disabledPolicySubtitle: 'Las vistas previas públicas están desactivadas para este servicio.',
-      disabledUnsupportedModeSubtitle: 'Happier solo crea vistas previas públicas con enlace secreto por ahora.',
       disabledLimitSubtitle: 'Se alcanzó el límite de vistas previas públicas. Revoca un enlace existente antes de crear otro.',
       disabledNoPreviewSubtitle: 'Abre una vista previa local antes de crear un enlace público.',
       disabledReason: {

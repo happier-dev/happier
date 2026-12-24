@@ -11361,7 +11361,6 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             ttlOptionHours: ({ count }: { count: number }) => `${count} 小時`,
             ttlOptionDays: ({ count }: { count: number }) => `${count} 天`,
             disabledPolicySubtitle: '此服務已停用公開預覽。',
-            disabledUnsupportedModeSubtitle: 'Happier 目前只會建立秘密連結公開預覽。',
             disabledLimitSubtitle: '已達公開預覽數量上限。請先撤銷現有連結再建立新連結。',
             disabledNoPreviewSubtitle: '請先開啟本機預覽，再建立公開連結。',
             disabledReason: {

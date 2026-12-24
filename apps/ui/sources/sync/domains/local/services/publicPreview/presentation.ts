@@ -192,14 +192,14 @@ export function resolveLocalServicePublicPreviewCreateDisabledSubtitle(input: Re
     if (diagnosticSubtitle) return diagnosticSubtitle;
 
     const policy = input.state.policy;
-    if (input.homeFeatureEnabled === false || !policy?.enabled || !policy.allowedModes.includes('secret_link')) {
+    if (input.homeFeatureEnabled === false || !policy?.enabled || policy.allowedModes.length === 0) {
         const capabilitySubtitle = resolveCapabilityDisabledReasonText(
             'publicPreview',
             input.capabilityDisabledReasons,
         );
         if (capabilitySubtitle) return capabilitySubtitle;
         return input.homeFeatureEnabled !== false && policy?.enabled
-            ? t('localServices.publicPreview.disabledUnsupportedModeSubtitle')
+            ? t('localServices.publicPreview.disabledReason.modeUnconfigured')
             : t('localServices.publicPreview.disabledPolicySubtitle');
     }
     const limit = policy.maxConcurrentExposures;

@@ -14733,8 +14733,6 @@ const enLocalServices = {
     ttlOptionHours: ({ count }: { count: number }) => (count === 1 ? `${count} hour` : `${count} hours`),
     ttlOptionDays: ({ count }: { count: number }) => (count === 1 ? `${count} day` : `${count} days`),
     disabledPolicySubtitle: 'Public previews are disabled for this service.',
-    disabledUnsupportedModeSubtitle:
-      'Happier creates secret-link public previews only right now.',
     disabledLimitSubtitle:
       'Public preview limit reached. Revoke an existing link before creating another.',
     disabledNoPreviewSubtitle:

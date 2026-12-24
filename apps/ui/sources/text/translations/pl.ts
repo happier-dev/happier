@@ -13541,7 +13541,6 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
       ttlOptionHours: ({ count }: { count: number }) => (count === 1 ? `${count} godzina` : `${count} godzin`),
       ttlOptionDays: ({ count }: { count: number }) => (count === 1 ? `${count} dzień` : `${count} dni`),
       disabledPolicySubtitle: 'Publiczne podglądy są wyłączone dla tej usługi.',
-      disabledUnsupportedModeSubtitle: 'Happier tworzy teraz tylko publiczne podglądy z sekretnym linkiem.',
       disabledLimitSubtitle: 'Osiągnięto limit publicznych podglądów. Unieważnij istniejący link przed utworzeniem kolejnego.',
       disabledNoPreviewSubtitle: 'Otwórz podgląd lokalny przed utworzeniem linku publicznego.',
       disabledReason: {

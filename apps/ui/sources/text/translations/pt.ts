@@ -13822,7 +13822,6 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
       ttlOptionHours: ({ count }: { count: number }) => (count === 1 ? `${count} hora` : `${count} horas`),
       ttlOptionDays: ({ count }: { count: number }) => (count === 1 ? `${count} dia` : `${count} dias`),
       disabledPolicySubtitle: 'As pré-visualizações públicas estão desativadas para este serviço.',
-      disabledUnsupportedModeSubtitle: 'No momento, Happier cria apenas pré-visualizações públicas com link secreto.',
       disabledLimitSubtitle: 'Limite de pré-visualizações públicas atingido. Revogue um link existente antes de criar outro.',
       disabledNoPreviewSubtitle: 'Abra uma pré-visualização local antes de criar um link público.',
       disabledReason: {

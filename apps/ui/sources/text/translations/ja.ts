@@ -14015,7 +14015,6 @@ localTailscale: {
       ttlOptionHours: ({ count }: { count: number }) => `${count}時間`,
       ttlOptionDays: ({ count }: { count: number }) => `${count}日`,
       disabledPolicySubtitle: 'このサービスでは公開プレビューが無効です。',
-      disabledUnsupportedModeSubtitle: '現在 Happier で作成できる公開プレビューはシークレットリンクのみです。',
       disabledLimitSubtitle: '公開プレビューの上限に達しました。別のリンクを作成する前に既存のリンクを取り消してください。',
       disabledNoPreviewSubtitle: '公開リンクを作成する前にローカルプレビューを開いてください。',
       disabledReason: {

@@ -13549,7 +13549,6 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
       ttlOptionHours: ({ count }: { count: number }) => (count === 1 ? `${count} heure` : `${count} heures`),
       ttlOptionDays: ({ count }: { count: number }) => (count === 1 ? `${count} jour` : `${count} jours`),
       disabledPolicySubtitle: 'Les aperçus publics sont désactivés pour ce service.',
-      disabledUnsupportedModeSubtitle: 'Happier ne crée que des aperçus publics par lien secret pour le moment.',
       disabledLimitSubtitle: 'Limite d’aperçus publics atteinte. Révoque un lien existant avant d’en créer un autre.',
       disabledNoPreviewSubtitle: 'Ouvre un aperçu local avant de créer un lien public.',
       disabledReason: {

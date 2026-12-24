@@ -13565,7 +13565,6 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
       ttlOptionHours: ({ count }: { count: number }) => (count === 1 ? `${count} час` : `${count} часов`),
       ttlOptionDays: ({ count }: { count: number }) => (count === 1 ? `${count} день` : `${count} дней`),
       disabledPolicySubtitle: 'Публичные предпросмотры отключены для этого сервиса.',
-      disabledUnsupportedModeSubtitle: 'Сейчас Happier создает только публичные предпросмотры по секретной ссылке.',
       disabledLimitSubtitle: 'Достигнут лимит публичных предпросмотров. Отзовите существующую ссылку перед созданием новой.',
       disabledNoPreviewSubtitle: 'Откройте локальный предпросмотр перед созданием публичной ссылки.',
       disabledReason: {

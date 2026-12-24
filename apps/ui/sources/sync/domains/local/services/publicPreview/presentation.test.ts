@@ -43,6 +43,13 @@ function buildState(policy: LocalServicePublicPolicyV1): LocalServicePublicPrevi
 }
 
 describe('public preview disabled subtitle — server capability reasons (P1-3)', () => {
+    it('keeps sharing usable on a Home that admits only chosen people, and says so when it admits nobody', () => {
+        const read = (allowedModes: LocalServicePublicPolicyV1['allowedModes']) => resolveLocalServicePublicPreviewCreateDisabledSubtitle({
+            state: buildState({ ...READY_POLICY, allowedModes }), activeExposureCount: 0, previewId: 'preview_1' });
+        expect(read(['people'])).toBeNull();
+        expect(read([])).toBe('localServices.publicPreview.disabledReason.modeUnconfigured');
+    });
+
     it('names the exact unmet prerequisite instead of the generic policy sentence', () => {
         const subtitle = resolveLocalServicePublicPreviewCreateDisabledSubtitle({
             state: buildState({ ...READY_POLICY, enabled: false }),

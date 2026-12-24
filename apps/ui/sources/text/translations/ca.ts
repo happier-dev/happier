@@ -12933,7 +12933,6 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
             ttlOptionHours: ({ count }: { count: number }) => (count === 1 ? `${count} hora` : `${count} hores`),
             ttlOptionDays: ({ count }: { count: number }) => (count === 1 ? `${count} dia` : `${count} dies`),
             disabledPolicySubtitle: 'Les previsualitzacions públiques estan desactivades per a aquest servei.',
-            disabledUnsupportedModeSubtitle: 'Ara mateix Happier només crea previsualitzacions públiques amb enllaç secret.',
             disabledLimitSubtitle: 'S’ha assolit el límit de previsualitzacions públiques. Revoca un enllaç existent abans de crear-ne un altre.',
             disabledNoPreviewSubtitle: 'Obre una previsualització local abans de crear un enllaç públic.',
             disabledReason: {
