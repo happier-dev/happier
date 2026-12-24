@@ -12047,10 +12047,14 @@ describe('createOpenCodeServerRuntime', () => {
     }
   });
 
-  it.each(['live', 'history', 'retained', 'progress after foreground retirement', 'receipt after foreground retirement'] as const)('preserves the original child sidechain for a promoted V1 task (%s)', async (evidence) => {
+  it.each([
+    'live', 'history', 'retained', 'progress after foreground retirement', 'receipt after foreground retirement',
+    'promotion before foreground idle',
+  ] as const)('preserves the original child sidechain for a promoted V1 task (%s)', async (evidence) => {
     const { client, session, runtime, promptPromise } = await beginOpenCodePromptForTest();
     const childId = 'ses_promoted_child';
-    const retired = evidence.endsWith('after foreground retirement');
+    const retiredBeforeIdle = evidence === 'promotion before foreground idle';
+    const retired = retiredBeforeIdle || evidence.endsWith('after foreground retirement');
     const task = { id: 'promoted-part', type: 'tool', sessionID: 'ses_1', messageID: 'parent-task-message', callID: 'promoted-task', tool: 'task' };
     const part = (status: 'running' | 'completed', metadata: Record<string, unknown>) => ({
       ...task, state: { status, input: { description: 'Promoted task' }, metadata },
@@ -12073,7 +12077,9 @@ describe('createOpenCodeServerRuntime', () => {
       }
       await emitTask(part('running', { sessionId: childId }));
       if (evidence === 'live') await childBusy();
-      if (retired || evidence === 'history') {
+      if (retiredBeforeIdle) {
+        await emitAssistantMessageUpdated(client, { sessionId: childId, messageId: 'foreground-child-message', completed: 1, finish: 'stop' });
+      } else if (retired || evidence === 'history') {
         await emitTerminalAssistantAndIdle(client, { sessionId: childId, messageId: 'foreground-child-message' });
       }
       if (evidence === 'history') {
@@ -12089,6 +12095,14 @@ describe('createOpenCodeServerRuntime', () => {
         await emitTask(part(evidence === 'receipt after foreground retirement' ? 'completed' : 'running', background));
         expect(sentAgentMessagesOfType(session, 'tool-call')
           .filter((call) => (call as { name?: string }).name === 'SubAgent')).toEqual([]);
+        if (retiredBeforeIdle) {
+          await childBusy();
+          await client.__emitAndWait({ directory: '/tmp', payload: {
+            type: 'session.idle', properties: { sessionID: childId },
+          } });
+          expect(sentAgentMessagesOfType(session, 'tool-call')
+            .filter((call) => (call as { name?: string }).name === 'SubAgent')).toEqual([]);
+        }
         await childBusy();
         await emitTask(part('completed', background));
       } else {
