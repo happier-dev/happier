@@ -12,6 +12,7 @@ import {
   GEMINI_API_KEY_ENV,
   GEMINI_SERVICE_ACCOUNT_MATERIALIZATION_V1,
 } from '@happier-dev/plugin-sdk/connected-accounts';
+import { QWEN_PROVIDER_SECRET_ENV_KEY } from './providerBinding.js';
 
 const geminiAdc = GEMINI_SERVICE_ACCOUNT_MATERIALIZATION_V1;
 const geminiPurpose = 'google-model';
@@ -19,7 +20,7 @@ const geminiPurpose = 'google-model';
 export const QWEN_ACCOUNT_SOURCES = [
   { purpose: 'anthropic-api-key', service: ANTHROPIC_CONNECTED_ACCOUNT_SERVICE, protocol: 'anthropic', key: ANTHROPIC_API_KEY_ENV, baseUrl: 'https://api.anthropic.com/v1' },
   { purpose: 'openai-api-key', service: OPENAI_CONNECTED_ACCOUNT_SERVICE, protocol: 'openai', key: OPENAI_SELECTED_API_KEY_ENV, baseUrl: 'https://api.openai.com/v1' },
-  { purpose: geminiPurpose, service: GEMINI_CONNECTED_ACCOUNT_SERVICE, protocol: 'gemini', key: GEMINI_API_KEY_ENV, baseUrl: null },
+  { purpose: geminiPurpose, service: GEMINI_CONNECTED_ACCOUNT_SERVICE, protocol: 'gemini', key: GEMINI_API_KEY_ENV, baseUrl: 'https://generativelanguage.googleapis.com' },
 ] as const;
 
 export const QWEN_ACCOUNT_ENV_KEYS = ['QWEN_CODE_SYSTEM_SETTINGS_PATH', ANTHROPIC_API_KEY_ENV, 'ANTHROPIC_BASE_URL',
@@ -61,7 +62,10 @@ export async function prepareQwenConnectedAccount(
   const directory = createSecureTempDirectorySync({ prefix: 'qwen-account-settings' });
   try {
     const env: Record<string, string> = Object.fromEntries(QWEN_ACCOUNT_ENV_KEYS.map(key => [key, '']));
-    Object.assign(env, materialized.env);
+    // Qwen Code 0.31.1 replaces variables with those of a `.env` in or above the project, also ones it was started
+    // with. A selected key therefore stands under no name such a file uses, and its address in the settings below.
+    if (vertex) Object.assign(env, materialized.env);
+    else env[QWEN_PROVIDER_SECRET_ENV_KEY] = materialized.env[source.key]!;
     const protocol = vertex ? 'vertex-ai' : source.protocol;
     if (vertex) {
       const path = request.environment?.[geminiAdc.fileEnvironmentKey];
@@ -73,8 +77,8 @@ export async function prepareQwenConnectedAccount(
     // Vertex ADC requires no envKey and an empty saved API-key override.
     env.QWEN_CODE_SYSTEM_SETTINGS_PATH = writeSecureTempTextFileSync({ prefix: 'settings', suffix: '.json', tmpDir: directory.path,
       contents: JSON.stringify({ $version: 4, modelProviders: { [protocol]: [{ id: modelId,
-        ...(!vertex ? { envKey: source.key } : {}), ...(source.baseUrl ? { baseUrl: source.baseUrl } : {}) }] },
-      security: { auth: { selectedType: protocol, apiKey: '' } }, model: { name: modelId, baseUrl: source.baseUrl ?? '' } }) });
+        ...(!vertex ? { envKey: QWEN_PROVIDER_SECRET_ENV_KEY, baseUrl: source.baseUrl } : {}) }] },
+      security: { auth: { selectedType: protocol, apiKey: '' } }, model: { name: modelId, baseUrl: vertex ? '' : source.baseUrl } }) });
     // Qwen 0.25.3 qualifies ACP model IDs with auth type. This overlay has one
     // selected entry, so its native option is the nonambiguous legacy form.
     const nativeModelId = `${modelId}(${protocol})`;

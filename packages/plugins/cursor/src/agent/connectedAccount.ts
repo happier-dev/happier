@@ -65,6 +65,17 @@ export function projectCursorAccountOutputFailure(text: string) {
 
 /** The host materializes the selected key once; both ACP opens retain that environment. */
 export const CURSOR_CONNECTED_ACCOUNT_LAUNCH = {
+  // Somebody else's Session on this computer gets a home of its own. Nothing is shared with the computer's own Cursor.
+  // Cursor CLI 2026.12.23 keeps its sign-in under the home directory whatever its folder variables say, and on macOS
+  // in the keychain unless its credential store is named. In memory it also writes this Session's sign-in to no file.
+  stateSharingDescriptor: {
+    nativeHome: { environmentKey: 'HOME', defaultRelativePath: '.',
+      requesterEnvironment: { paths: { USERPROFILE: '.' }, values: { [CURSOR_CREDENTIAL_STORE_ENV]: 'memory' } } },
+    providerSupportStatus: 'unsupported',
+    config: { supported: false, modes: ['isolated'], entries: [], unavailableReason: 'not_implemented' },
+    state: { supported: false, modes: ['isolated'], entries: [], symlinkUnavailableDegradePolicy: 'block_continuity', unavailableReason: 'not_implemented' },
+    authIsolation: { mode: 'process_env', secretEntries: [CURSOR_API_KEY_ENV, CURSOR_AUTH_TOKEN_ENV, '.config/cursor/auth.json', '.cursor/auth.json'] },
+  },
   environmentUses: [CURSOR_API_KEY_ENV, CURSOR_AUTH_TOKEN_ENV, CURSOR_CREDENTIAL_STORE_ENV].map(environmentKey => ({ purpose: CURSOR_NATIVE_PURPOSE_ID, environmentKey })),
   environmentUnsetUses: [CURSOR_API_KEY_ENV, CURSOR_AUTH_TOKEN_ENV, CURSOR_CREDENTIAL_STORE_ENV].map(environmentKey => ({ purpose: CURSOR_NATIVE_PURPOSE_ID, environmentKey })),
   switchContinuity: {

@@ -3,7 +3,7 @@ import { projectAgentCapabilitiesV2FromDefinition } from '@happier-dev/plugin-sd
 import { buildQualifiedPluginContributionKey, definePlugin } from '@happier-dev/plugin-sdk';
 
 import { QWEN_ACP_RUNTIME_DEFINITION } from './agent/acp/definition.js';
-import { AGENT_DEFINITION } from './agent/definition.js';
+import { AGENT_DEFINITION, AGENT_STATE_SHARING_DESCRIPTOR } from './agent/definition.js';
 import { QWEN_ACP_COMMAND } from './agent/acp/preflight.js';
 import { qwenExternalSessionsContribution } from './agent/externalSessions/contribution.js';
 import { createQwenAgentRuntime } from './agent/factory.js';
@@ -124,6 +124,7 @@ export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
         catalogs: { kind: 'acp', command: QWEN_ACP_COMMAND },
       },
       connectedAccountLaunch: {
+        stateSharingDescriptor: AGENT_STATE_SHARING_DESCRIPTOR,
         fileEnvironmentUses: [QWEN_GEMINI_FILE_USE],
         environmentUses: [{ purpose: QWEN_GEMINI_FILE_USE.purpose, environmentKey: GEMINI_API_KEY_ENV }],
         environmentUnsetUses: [{ purpose: QWEN_GEMINI_FILE_USE.purpose, environmentKey: QWEN_GEMINI_FILE_USE.environmentKey }],

@@ -21,6 +21,7 @@ import type { StablePluginConnectedAccountsOwner } from '@/plugins/runtime/invoc
 import type { ConnectedAccountPurposeBindingOwner } from '../purposeBindings/ConnectedAccountPurposeBindingOwner';
 import { resolveQualifiedPurposeBindingSnapshotForAgentSpawn } from '../requestAuth/prepareConnectedAccountRequestAuthForSpawn';
 import { materializeConnectedServicesForSpawn } from '../materialize/materializeConnectedServicesForSpawn';
+import { supportsConnectedServiceNativeHome } from '../materialize/requesterNativeHome';
 import { resolveConnectedServiceNativeHomeTarget } from '../materialize/resolveConnectedServiceNativeHomeTarget';
 import type { validateConnectedServiceGroupMutationCurrentness } from '../accountGroups/generation/validateGroupMutationCurrentness';
 import { ConnectedServiceGroupMutationCurrentnessError } from '../accountGroups/generation/groupMutationCurrentnessFailure';
@@ -179,7 +180,9 @@ export async function materializeSessionConnectedServiceRuntimeAuthSelection(par
         agentId: params.input.agentId, bindings: params.input.normalizedBindings,
         contributions: registry.contributes, catalogEntry,
       });
-      const nativeHomeDeclaration = (await catalogEntry?.getConnectedServiceStateSharingDescriptor?.())?.nativeHome;
+      const descriptor = await catalogEntry?.getConnectedServiceStateSharingDescriptor?.();
+      const nativeHomeDeclaration = supportsConnectedServiceNativeHome(descriptor, params.allowNativeAccountState === false)
+        ? descriptor?.nativeHome : undefined;
       const owner = params.connectedAccountsOwner ?? registry.resolveConnectedAccountPurposeBindingOwner?.();
       if (nativeHomeDeclaration) {
         if (!snapshot || !contribution?.identity || !owner || !params.activatePurposeBindings) {

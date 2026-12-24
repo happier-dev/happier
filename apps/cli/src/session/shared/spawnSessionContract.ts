@@ -328,6 +328,10 @@ export function projectWorkspaceSpawnFailure(
   return { type: 'error', errorCode, errorMessage: errorDetail.message, errorDetail };
 }
 
+/** The Agent has no home of its own for somebody else here (`requester_agent_credential_isolation_unavailable`). */
+export const REQUESTER_AGENT_HOME_UNAVAILABLE_MESSAGE =
+  'This Agent can’t keep your sign-in apart from the owner’s on this computer. Choose another Agent, or use your own computer.';
+
 export function projectSpawnValidationFailure(
   code: SessionSpawnLaunchErrorV1['code'],
   message = code,

@@ -1,7 +1,7 @@
 import { projectAgentCapabilitiesV2FromDefinition } from '@happier-dev/plugin-sdk/agents';
 import { definePlugin } from '@happier-dev/plugin-sdk';
 
-import { AGENT_DEFINITION } from './agent/definition.js';
+import { AGENT_DEFINITION, AGENT_STATE_SHARING_DESCRIPTOR, AUGGIE_SESSION_AUTH_ENV } from './agent/definition.js';
 import { AUGGIE_PREFLIGHT_SESSION_CONTROLS } from './agent/preflight/models.js';
 import { createAuggieAgentRuntime } from './agent/runtime/factory.js';
 import { AUGGIE_AGENT_SETTINGS_CONTRIBUTION } from './agentSettings/definition.js';
@@ -22,7 +22,7 @@ export const AUGGIE_PLUGIN = definePlugin({
       id: 'auggie-process',
       capability: 'process',
       reason: 'Run the declared Auggie CLI executable.',
-      scope: { executables: [{ kind: 'systemTool', id: 'auggie-cli' }], envKeys: ['AUGMENT_SESSION_AUTH', 'HOME', 'USERPROFILE'] },
+      scope: { executables: [{ kind: 'systemTool', id: 'auggie-cli' }], envKeys: [AUGGIE_SESSION_AUTH_ENV, 'HOME', 'USERPROFILE'] },
     }],
     optional: [],
   },
@@ -50,7 +50,7 @@ export const AUGGIE_PLUGIN = definePlugin({
           },
           auth: {
             support: 'login_terminal',
-            environmentVariables: ['AUGMENT_SESSION_AUTH'],
+            environmentVariables: [AUGGIE_SESSION_AUTH_ENV],
             missingCredentialState: 'unknown',
             loginLaunches: [{ kind: 'primary', args: ['login'] }],
           },
@@ -87,6 +87,7 @@ export const AUGGIE_PLUGIN = definePlugin({
       },
       factory: createAuggieAgentRuntime,
       preflightSessionControls: AUGGIE_PREFLIGHT_SESSION_CONTROLS,
+      connectedAccountLaunch: { stateSharingDescriptor: AGENT_STATE_SHARING_DESCRIPTOR },
       sessionRunnerFactory: {
         module: './agent/runtime/factory',
         export: 'createAuggieAgentRuntime',

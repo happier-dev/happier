@@ -8,12 +8,12 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createAcpMcpPolicyFixture } from '@/agent/acp/testkit/mcpToolPolicyHarness';
-import { OPENAI_SELECTED_API_KEY_ENV } from '@happier-dev/plugin-sdk/connected-accounts';
 import * as plugin from '../manifest.js';
 import { anthropicConnectedAccountRuntime } from '../../../claude/src/connectedAccounts/anthropicRuntime.js';
 import { openAiConnectedAccountRuntime } from '../../../openai/src/auth/connectedAccountRuntime.js';
 import { geminiConnectedAccountRuntime } from '../../../gemini/src/connectedAccounts/runtime.js';
 import { QWEN_ACCOUNT_SOURCES, prepareQwenConnectedAccount } from './connectedAccount.js';
+import { QWEN_PROVIDER_SECRET_ENV_KEY } from './providerBinding.js';
 import { isFreeformModelIdAllowed } from '@happier-dev/agents';
 import { isDynamicModelProbeEnabled } from '../../../../../apps/cli/src/providers/probe/nativeCatalogCredential.js';
 import { AGENT_DEFINITION } from './definition.js';
@@ -82,10 +82,10 @@ describe('Qwen native account launch', () => {
       } });
       const launch = fixture.observeLaunch();
       if (entry === 'session') expect(launch.env.QWEN_SANDBOX).toBe('false');
-      expect(launch.env[OPENAI_SELECTED_API_KEY_ENV]).toBe('fake-native-openai');
+      expect(launch.env[QWEN_PROVIDER_SECRET_ENV_KEY]).toBe('fake-native-openai');
       expect(launch.env.OPENAI_API_KEY).toBe('');
       const settings = JSON.parse(readFileSync(launch.env.QWEN_CODE_SYSTEM_SETTINGS_PATH!, 'utf8'));
-      expect(settings.modelProviders.openai).toEqual([{ id: 'gpt-4.1-nano', envKey: OPENAI_SELECTED_API_KEY_ENV,
+      expect(settings.modelProviders.openai).toEqual([{ id: 'gpt-4.1-nano', envKey: QWEN_PROVIDER_SECRET_ENV_KEY,
         baseUrl: 'https://api.openai.com/v1' }]);
       expect(JSON.stringify(settings)).not.toContain('fake-native-openai');
       expect(launch.argv.join(' ')).not.toContain('fake-native-openai');
@@ -115,10 +115,10 @@ describe('Qwen native account launch', () => {
     } finally { await activation.dispose(); }
   });
   it.each([
-    { purpose: 'anthropic-api-key', runtime: anthropicConnectedAccountRuntime, mode: 'api-key', values: { token: 'fake-selected' }, protocol: 'anthropic', envKey: 'ANTHROPIC_API_KEY' },
-    { purpose: 'openai-api-key', runtime: openAiConnectedAccountRuntime, mode: 'api-key', values: { token: 'fake-selected' }, protocol: 'openai', envKey: OPENAI_SELECTED_API_KEY_ENV },
-    { purpose: 'google-model', runtime: geminiConnectedAccountRuntime, mode: 'api-key', values: { apiKey: 'fake-selected' }, protocol: 'gemini', envKey: 'GEMINI_API_KEY' },
-    { purpose: 'google-model', runtime: geminiConnectedAccountRuntime, mode: 'service-account', values: { serviceAccountJson: JSON.stringify({ type: 'service_account', client_id: '123', client_email: 'fixture@example.invalid', project_id: 'selected-project', private_key: 'fake-selected' }) }, protocol: 'vertex-ai', envKey: null },
+    { purpose: 'anthropic-api-key', runtime: anthropicConnectedAccountRuntime, mode: 'api-key', values: { token: 'fake-selected' }, protocol: 'anthropic', baseUrl: 'https://api.anthropic.com/v1' },
+    { purpose: 'openai-api-key', runtime: openAiConnectedAccountRuntime, mode: 'api-key', values: { token: 'fake-selected' }, protocol: 'openai', baseUrl: 'https://api.openai.com/v1' },
+    { purpose: 'google-model', runtime: geminiConnectedAccountRuntime, mode: 'api-key', values: { apiKey: 'fake-selected' }, protocol: 'gemini', baseUrl: 'https://generativelanguage.googleapis.com' },
+    { purpose: 'google-model', runtime: geminiConnectedAccountRuntime, mode: 'service-account', values: { serviceAccountJson: JSON.stringify({ type: 'service_account', client_id: '123', client_email: 'fixture@example.invalid', project_id: 'selected-project', private_key: 'fake-selected' }) }, protocol: 'vertex-ai', baseUrl: null },
   ])('selects $protocol through materialization and the registered runtime', async row => {
     const activation = await createPluginTestkit({ manifest: plugin.PLUGIN_MANIFEST, module: plugin });
     const account = { service: QWEN_ACCOUNT_SOURCES.find(source => source.purpose === row.purpose)!.service, accountId: 'selected' };
@@ -154,7 +154,10 @@ describe('Qwen native account launch', () => {
       const env = options!.transport.env!;
       const settingsPath = env.QWEN_CODE_SYSTEM_SETTINGS_PATH;
       const settings = JSON.parse(readFileSync(settingsPath, 'utf8'));
-      expect(settings.modelProviders[row.protocol]).toEqual([expect.objectContaining({ id: 'gpt-4.1-nano' })]);
+      // Qwen Code lets a `.env` above the project replace variables it names, so neither the key nor the address may
+      // stand only under a name such a file uses.
+      expect(settings.modelProviders[row.protocol]).toEqual([{ id: 'gpt-4.1-nano',
+        ...(row.baseUrl ? { envKey: QWEN_PROVIDER_SECRET_ENV_KEY, baseUrl: row.baseUrl } : {}) }]);
       expect(options!.transport.args).toContain(row.protocol);
       const nativeModelId = `gpt-4.1-nano(${row.protocol})`;
       const controls = options!.definition!.models!;
@@ -165,7 +168,7 @@ describe('Qwen native account launch', () => {
       } })).toEqual({ currentModelId: 'gpt-4.1-nano', availableModels: [{ ...projected, id: 'gpt-4.1-nano' }] });
       expect(controls.resolveModelUpdate!({ modelId: 'gpt-4.1-nano', modelState: null })).toMatchObject({ modelId: nativeModelId });
       expect(JSON.stringify(settings)).not.toContain('fake-selected');
-      if (row.envKey) expect(env[row.envKey]).toBe('fake-selected');
+      if (row.baseUrl) expect(Object.keys(env).filter(name => env[name] === 'fake-selected')).toEqual([QWEN_PROVIDER_SECRET_ENV_KEY]);
       else {
         expect(env.GOOGLE_CLOUD_PROJECT).toBe('selected-project');
         expect(env.GOOGLE_APPLICATION_CREDENTIALS).toBe(credentialPath);

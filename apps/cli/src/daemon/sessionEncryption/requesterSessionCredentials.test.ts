@@ -3242,7 +3242,7 @@ describe('requester Session lifecycle custody', () => {
           authority: caller === 'agent' ? 'account_automation' : 'present_user' },
       });
       expect(result, JSON.stringify(result)).toMatchObject(refusesNative
-        ? { type: 'error', errorCode: 'SPAWN_VALIDATION_FAILED', errorMessage: 'Requester Agent credential isolation unavailable' }
+        ? { type: 'error', errorCode: 'SPAWN_VALIDATION_FAILED', errorDetail: { code: 'requester_agent_credential_isolation_unavailable' } }
         : { type: 'success', sessionId: 'session' });
       expect(nativeChildren).toBe(refusesNative ? 0 : 1);
     } finally {

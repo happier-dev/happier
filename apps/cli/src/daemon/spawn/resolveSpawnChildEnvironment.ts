@@ -2,7 +2,7 @@ import type { SessionSpawnLaunchErrorV1 } from '@happier-dev/protocol/spawnSessi
 import { resolveRetainedTeamProviderBindingRevisionV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
 import { isPluginError } from '@happier-dev/plugin-sdk';
 import { projectPluginFailureMessage } from '@happier-dev/protocol/plugins/failureProjection';
-import { SPAWN_SESSION_ERROR_CODES, projectSpawnValidationFailure } from '@/session/shared/spawnSessionContract';
+import { REQUESTER_AGENT_HOME_UNAVAILABLE_MESSAGE, SPAWN_SESSION_ERROR_CODES, projectSpawnValidationFailure } from '@/session/shared/spawnSessionContract';
 import type { SpawnSessionOptions } from '@/session/shared/spawnSessionContract';
 import type { SpawnSessionErrorCode } from '@/session/shared/spawnSessionContract';
 import { ConnectedServiceBindingsV2IngressSchema } from '@happier-dev/protocol/connect/connected-service-bindings';
@@ -803,8 +803,8 @@ async function resolveSpawnChildEnvironmentImpl(params: {
   function requesterNativeHomeUnavailable(agentId: string): ResolveSpawnChildEnvironmentResult {
     return {
       ok: false, errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED,
-      errorMessage: 'Requester Agent credential isolation unavailable', agentId,
-      errorDetail: projectSpawnValidationFailure('requester_agent_credential_isolation_unavailable').errorDetail,
+      errorMessage: REQUESTER_AGENT_HOME_UNAVAILABLE_MESSAGE, agentId,
+      errorDetail: projectSpawnValidationFailure('requester_agent_credential_isolation_unavailable', REQUESTER_AGENT_HOME_UNAVAILABLE_MESSAGE).errorDetail,
       cleanupOnFailure, cleanupOnExit, ...(materializationDiagnostics ? { materializationDiagnostics } : {}),
     };
   }

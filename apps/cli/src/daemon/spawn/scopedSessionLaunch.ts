@@ -1,4 +1,4 @@
-import { SPAWN_SESSION_ERROR_CODES, projectSpawnValidationFailure, type SpawnSessionOptions, type SpawnSessionResult } from '@/session/shared/spawnSessionContract';
+import { REQUESTER_AGENT_HOME_UNAVAILABLE_MESSAGE, SPAWN_SESSION_ERROR_CODES, projectSpawnValidationFailure, type SpawnSessionOptions, type SpawnSessionResult } from '@/session/shared/spawnSessionContract';
 import { matchesInstalledRestrictedSpawnBinding, matchesInstalledRestrictedSpawnScope, readRestrictedMachineCredentialScope } from '@/auth/restrictedMachineCredentialScope';
 import type { ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
 import { ConnectedServicesBindingsIngressSchema } from '../connectedServices/parseConnectedServicesBindings';
@@ -124,7 +124,7 @@ export async function resolveScopedSessionCredentialRefusal(input: Readonly<{
   }
   // The picked connected account is the Agent's sign-in.
   if (picked.length > 0) return null;
-  if (!input.agentId) return projectSpawnValidationFailure('requester_agent_credential_isolation_unavailable');
+  if (!input.agentId) return projectSpawnValidationFailure('requester_agent_credential_isolation_unavailable', REQUESTER_AGENT_HOME_UNAVAILABLE_MESSAGE);
   const agent = input.registry.contributes.agentDefinitionsById.get(input.agentId);
   const entry = await input.registry.acquireAgentCatalogEntry?.(input.agentId);
   // A key also reaches the Agent under a name it declares only for its connected accounts.
@@ -144,5 +144,5 @@ export async function resolveScopedSessionCredentialRefusal(input: Readonly<{
   // The Agent must be able to run in a home of its own, away from the Machine owner's sign-in.
   const descriptor = await entry?.getConnectedServiceStateSharingDescriptor?.();
   return descriptor?.nativeHome?.environmentKey ? null
-    : projectSpawnValidationFailure('requester_agent_credential_isolation_unavailable', 'Requester Agent credential isolation unavailable');
+    : projectSpawnValidationFailure('requester_agent_credential_isolation_unavailable', REQUESTER_AGENT_HOME_UNAVAILABLE_MESSAGE);
 }

@@ -1,3 +1,4 @@
+import { REQUESTER_AGENT_HOME_UNAVAILABLE_MESSAGE } from '@/session/shared/spawnSessionContract';
 import { CONNECTED_SERVICE_BINDING_UNSUPPORTED, type SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import type { ConnectedServiceBindingSelectionV2, ConnectedServiceBindingsV2 } from '@happier-dev/protocol';
 import { ConnectedServiceBindingsV2Schema } from '@happier-dev/protocol/connect/connected-service-bindings';
@@ -493,7 +494,7 @@ export async function resolveExecutionRunRequesterHome(params: Readonly<{
             || CONNECTED_SERVICE_RUN_MATERIALIZATION_ERROR_CODES.requesterHomeUnavailable;
         logger.warn('[EXECUTION RUN] requester home unavailable; failing run start closed', { runId: params.runId, agentId: params.agentId, errorCode });
         throw new ExecutionRunConnectedServicesError(response && 'errorMessage' in response && response.errorMessage
-            || 'Requester Agent credential isolation unavailable', errorCode);
+            || REQUESTER_AGENT_HOME_UNAVAILABLE_MESSAGE, errorCode);
     }
     const { env, activationId } = response.result;
     return { env, cleanup: async () => {

@@ -104,7 +104,7 @@ function createSessionRunnerStandIn() {
 beforeAll(async () => {
   runtimeFixture = await createAdmittedPluginRuntimeFixture({
     controller: pluginReloadController,
-    runtimeOptions: { pluginIds: ['happier.agent.codex', 'happier.agent.claude'], connectedAccounts: purposeOwner },
+    runtimeOptions: { pluginIds: ['happier.agent.codex', 'happier.agent.claude', 'happier.agent.cursor'], connectedAccounts: purposeOwner },
   });
 });
 afterAll(async () => await runtimeFixture?.dispose());
@@ -661,6 +661,26 @@ describe('materializeSessionConnectedServiceRuntimeAuthSelection', () => {
     expect(projectConnectedServiceRuntimeAuthTargetInput({ agentId: 'codex', materializedSelection: result, fallbackSelection: {} }).selection)
       .toMatchObject({ sourceProviderAccountId: 'same-user', sourceProviderOrganizationId: 'selected-org' });
     expect(result).not.toHaveProperty('credential');
+  });
+
+  it("prepares no private home for the owner's own switch of an Agent that has one only for other people", async () => {
+    const serviceId = 'happier.agent.cursor/cursor-account';
+    const bindings: ConnectedServiceBindingsV2 = { v: 2, bindingsByServiceId: {
+      [serviceId]: { source: 'connected', selection: 'profile', profileId: 'work' } } };
+    vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: QualifiedConnectedAccountCredentialSnapshotV4Schema.parse({
+      ref: { service: { pluginId: 'happier.agent.cursor', localId: 'cursor-account' }, accountId: 'work' },
+      authenticationModeId: 'api-key', revisionSemantics: 'revisioned', credentialRevision: CREDENTIAL_REVISION,
+      configurationRevision: null, content: { t: 'plain', v: { v: 1, values: { apiKey: 'fixture-key' } } }, metadata: { scopes: [] } }) });
+    const selection = { source: 'connected' as const, selection: 'profile' as const, serviceId, profileId: 'work', groupId: null };
+    await expect(materializeSessionConnectedServiceRuntimeAuthSelection({
+      credentials: { token: 'token', encryption: null },
+      api: { getAccountEncryptionMode: async () => 'plain' } as unknown as ApiClient,
+      activeServerDir: '/unused/server', baseDir: '/unused/materialized', allowNativeAccountState: true,
+      connectedAccountsOwner: purposeOwner,
+      activatePurposeBindings: () => { throw new Error('This switch opens no home'); },
+      input: { mode: 'apply', tracked: null, sessionId: 'owner-switch', agentId: 'cursor', serviceId,
+        previous: selection, next: selection, previousBindings: bindings, normalizedBindings: bindings },
+    })).resolves.toMatchObject({ serviceId, profileId: 'work' });
   });
 
   it.each(['device', 'oauth', 'manual'])('preserves the exact native credential contract for %s mode', async (authenticationModeId) => {

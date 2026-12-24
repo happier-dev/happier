@@ -1,3 +1,4 @@
+import { REQUESTER_AGENT_HOME_UNAVAILABLE_MESSAGE } from '@/session/shared/spawnSessionContract';
 import { randomUUID } from 'node:crypto';
 import { resolveExecutionRunRuntimeBackendId } from '@/agent/runtime/bridges/executionRun/backendTargets';
 
@@ -1106,7 +1107,7 @@ export function createExecutionRunConnectedServicesBridge(
                         logger.warn('[DAEMON RUN] Execution-run requester home is unavailable', {
                             runId: input.runId, agentId, error: sanitizeConnectedServiceDiagnosticError(error) });
                         return { ok: false, errorCode: CONNECTED_SERVICE_RUN_MATERIALIZATION_ERROR_CODES.requesterHomeUnavailable,
-                            errorMessage: 'Requester Agent credential isolation unavailable' };
+                            errorMessage: REQUESTER_AGENT_HOME_UNAVAILABLE_MESSAGE };
                     }
                     if (error instanceof LentConnectedAccountsRefusedError) {
                         logger.warn('[DAEMON RUN] Execution-run lent account refused', { runId: input.runId, agentId, errorCode: error.code });

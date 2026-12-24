@@ -21,7 +21,7 @@ import type {
 import { configuration } from '@/configuration';
 import { getActiveAccountSettingsSnapshot, type ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import type { SpawnSessionOptions, SpawnSessionResult } from '@/session/shared/spawnSessionContract';
-import { SPAWN_SESSION_ERROR_CODES, projectSpawnValidationFailure } from '@/session/shared/spawnSessionContract';
+import { REQUESTER_AGENT_HOME_UNAVAILABLE_MESSAGE, SPAWN_SESSION_ERROR_CODES, projectSpawnValidationFailure } from '@/session/shared/spawnSessionContract';
 import { logger } from '@/ui/logger';
 
 import {
@@ -538,7 +538,7 @@ export async function prepareDaemonConnectedServices(input: Readonly<{
         const ownedHomeKey = materializationIdentity?.id || input.normalizedExistingSessionId || input.requestedSessionId;
         // A home no Session names could be handed to the next person's launch.
         if (!allowNativeAccountCredentials && !ownedHomeKey) {
-            return { ok: false, result: projectSpawnValidationFailure('requester_agent_credential_isolation_unavailable', 'Requester Agent credential isolation unavailable') };
+            return { ok: false, result: projectSpawnValidationFailure('requester_agent_credential_isolation_unavailable', REQUESTER_AGENT_HOME_UNAVAILABLE_MESSAGE) };
         }
         try {
             const isolated = await materializeConnectedServicesForSpawn({ agentId: input.catalogAgentId,
@@ -563,7 +563,7 @@ export async function prepareDaemonConnectedServices(input: Readonly<{
                     ? buildConnectedServiceMaterializationSpawnErrorResult({ agentId: input.catalogAgentId, diagnostics: error.diagnostics })
                     : projectSpawnValidationFailure('connected_service_resolution_failed', 'Agent native home unavailable') };
             }
-            return { ok: false, result: projectSpawnValidationFailure('requester_agent_credential_isolation_unavailable', 'Requester Agent credential isolation unavailable') };
+            return { ok: false, result: projectSpawnValidationFailure('requester_agent_credential_isolation_unavailable', REQUESTER_AGENT_HOME_UNAVAILABLE_MESSAGE) };
         }
     }
     const effectiveBindings = auth?.connectedServicesBindings ?? options.connectedServices;

@@ -2897,6 +2897,25 @@ its typed cause. Check again retries Start in that case; an acquired terminal
 continues to use the existing status check and exact-terminal cancellation.
 This is current development behavior, not a released availability claim.
 
+### An Agent's own home on another person's Machine (0.3 development)
+
+Without separate system users, a Session on another person's Machine runs as that
+Machine's user. The Agent then needs a home of its own, so that it finds neither the
+owner's sign-in nor leaves one there. An Agent declares it in its connected-account state
+sharing (`nativeHome`). `providerSupportStatus: 'supported'` opens that home for the
+owner's connected accounts too. `nativeHome.requesterEnvironment` with `'unsupported'`
+opens it for another person's Session only, and the owner's launch stays as it is: Auggie,
+Cursor, Kilo, Kiro and Qwen Code. Name every variable the program follows to
+its sign-in, `HOME` and `USERPROFILE` included where its own folder variables leave one
+path open. Cursor also keeps the sign-in in memory (`AGENT_CLI_CREDENTIAL_STORE`), as it
+does for a connected subscription.
+
+An Agent without either is refused there, and the message says what else works. Copilot
+stays refused: it asks the GitHub CLI for a token, and that reads the computer's keyring
+whatever home it is given. CodeBuddy stays refused too: when the project is the owner's
+home folder, it takes the owner's settings, sign-in included, for the project's. With separate system users every Agent has its own user
+and the declaration isn't needed.
+
 ### Checklist id conventions
 
 Checklist ids are treated as stable API between daemon and app:

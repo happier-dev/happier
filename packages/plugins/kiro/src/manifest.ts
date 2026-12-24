@@ -3,7 +3,7 @@ import { definePlugin } from '@happier-dev/plugin-sdk';
 import { CONNECTED_ACCOUNT_ACCESS_ONLY_EXPORT_CONTRACT_V1 } from '@happier-dev/plugin-sdk/connected-accounts';
 
 import { detectKiroCliAuthStatus } from './agent/auth/status.js';
-import { AGENT_DEFINITION } from './agent/definition.js';
+import { AGENT_DEFINITION, AGENT_STATE_SHARING_DESCRIPTOR, KIRO_API_KEY_ENV } from './agent/definition.js';
 import { KIRO_ACP_COMMAND } from './agent/acp/preflight.js';
 import { KIRO_AGENT_SETTINGS_CONTRIBUTION } from './agentSettings/definition.js';
 import { KIRO_LOCAL_ACP_HISTORY } from './agent/externalSessions/acpHistory.js';
@@ -28,7 +28,7 @@ export const KIRO_PLUGIN = definePlugin({
       id: 'kiro-process',
       capability: 'process',
       reason: 'Run the declared Kiro CLI executable.',
-      scope: { executables: [{ kind: 'systemTool', id: KIRO_ACP_COMMAND.toolId }], envKeys: ['KIRO_API_KEY', 'XDG_DATA_HOME', 'HOME', 'USERPROFILE'] },
+      scope: { executables: [{ kind: 'systemTool', id: KIRO_ACP_COMMAND.toolId }], envKeys: [KIRO_API_KEY_ENV, 'XDG_DATA_HOME', 'HOME', 'USERPROFILE'] },
     }, {
       id: 'kiro-native-history',
       capability: 'filesystem',
@@ -78,7 +78,7 @@ export const KIRO_PLUGIN = definePlugin({
           },
           auth: {
             support: 'login_terminal',
-            environmentVariables: ['KIRO_API_KEY'],
+            environmentVariables: [KIRO_API_KEY_ENV],
             nonInteractiveStatusProbe: true,
             loginLaunches: [
               { kind: 'primary', args: ['login'] },
@@ -127,6 +127,7 @@ export const KIRO_PLUGIN = definePlugin({
         },
       },
       factory: createKiroAgentRuntime,
+      connectedAccountLaunch: { stateSharingDescriptor: AGENT_STATE_SHARING_DESCRIPTOR },
       sessionRunnerFactory: { module: './agent/runtime/factory', export: 'createKiroAgentRuntime', runtimeApiVersion: 1,
         externalSessionsExport: 'kiroExternalSessionsContribution' },
       preflightSessionControls: { catalogs: { kind: 'acp', command: KIRO_ACP_COMMAND, modelConfigOptionId: 'model' } },

@@ -1,5 +1,21 @@
 const QWEN_AGENT_ID = 'qwen';
 
+/**
+ * Somebody else's Session on this computer gets a home of its own. Nothing is shared with the computer's own Qwen Code.
+ * Qwen Code 0.31.1 also reads `~/.env` and `~/.qwen/.env` when `QWEN_HOME` names another folder.
+ */
+export const AGENT_STATE_SHARING_DESCRIPTOR = {
+  nativeHome: {
+    environmentKey: 'QWEN_HOME',
+    defaultRelativePath: '.qwen',
+    requesterEnvironment: { paths: { HOME: '.', USERPROFILE: '.' } },
+  },
+  providerSupportStatus: 'unsupported',
+  config: { supported: false, modes: ['isolated'], entries: [], unavailableReason: 'not_implemented' },
+  state: { supported: false, modes: ['isolated'], entries: [], symlinkUnavailableDegradePolicy: 'block_continuity', unavailableReason: 'not_implemented' },
+  authIsolation: { mode: 'process_env', secretEntries: ['oauth_creds.json'] },
+} as const;
+
 // IMPORTANT: this must stay JSON-serializable (data-only).
 export const AGENT_DEFINITION = Object.freeze({
   id: QWEN_AGENT_ID,
