@@ -62,6 +62,7 @@ import {
     type ServerAccountScope,
 } from '@/sync/domains/scope/serverAccountScope';
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
+import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { storage } from '@/sync/domains/state/storage';
 import { findSessionListLookupSession } from '@/sync/domains/session/listing/sessionListLookupState';
 import { isSessionRetiredForServer } from '@/sync/store/domains/sessions';
@@ -657,6 +658,25 @@ function addTargetRegistration<K, T extends ComposerPresentationFocusTarget>(
         else registry.delete(key);
         return true;
     };
+}
+
+const closedSessionComposers = new Set<Readonly<{ address: SessionAddress }>>();
+
+/** A Session chat that shows its notice in place of the input says so, for a handoff waiting on that input. */
+export function registerClosedSessionComposer(address: SessionAddress): () => void {
+    const entry = { address };
+    const ref = { kind: 'session' as const, sessionId: address.sessionId };
+    closedSessionComposers.add(entry);
+    emit(ref);
+    return () => {
+        closedSessionComposers.delete(entry);
+        emit(ref);
+    };
+}
+
+export function isSessionComposerClosed({ serverId, sessionId }: SessionAddress): boolean {
+    return [...closedSessionComposers].some(({ address }) => address.sessionId === sessionId
+        && areServerProfileIdentifiersEquivalent(address.serverId, serverId));
 }
 
 function readPersistentSessionId(ref: ComposerRefV1): string | null {

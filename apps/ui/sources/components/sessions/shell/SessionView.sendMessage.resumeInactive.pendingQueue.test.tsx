@@ -830,12 +830,25 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
         } finally { await screen.unmount(); }
     });
 
-    it('keeps the owner app composer unavailable when owner facts prove context cannot be restored', async () => {
+    it('settles a Side Chat composer handoff when owner facts prove context cannot be restored', async () => {
         updateSession({ metadata: { ...currentSession().metadata!, codexSessionId: '', forkV1: {
             v: 1, parentSessionId: 'parent', parentCutoffSeqInclusive: 7,
             createdAtMs: 1000, strategy: 'replay', agentHint: { agentId: 'codex' },
         } } });
         const screen = await renderSessionView();
+        const { createSideChatPresentation } = await import('@/components/sessions/sideChat/sideChatPresentation');
+        const { presentSideChatSessionComposer, registerSideChatActionOwner } = await import('@/components/sessions/sideChat/sideChatActionOwner');
+        const presentation = createSideChatPresentation(scope().serverId, true);
+        const releaseSideChat = registerSideChatActionOwner({
+            lifetime: { scope: scope(), isCurrent: () => true, onRetire: () => ({ dispose() {} }) },
+            presentation,
+            isWindowPresented: () => true,
+            open: async target => {
+                expect(presentation.open(target)).toBe(true);
+                return { status: 'applied' };
+            },
+            close: presentation.close,
+        });
         try {
             expect(readSessionOwnerMetadataView(currentSession())).not.toBeNull();
             expect(screen.tree.findAllByType('AgentInput' as never)).toHaveLength(0);
@@ -852,7 +865,16 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
             }));
             expect(resumeCalls()).toHaveLength(0);
             expect(screen.findByTestId('session-start-failure-retry')).toBeNull();
-        } finally { await screen.unmount(); }
+            let outcome: boolean | undefined;
+            await act(async () => {
+                void presentSideChatSessionComposer({ scope: scope(), sessionId: 's1', needsAttachmentComposition: true })
+                    .then(result => { outcome = result; });
+            });
+            expect(outcome).toBe(false);
+        } finally {
+            releaseSideChat();
+            await screen.unmount();
+        }
     });
 
     it.each(['managed_power_required', null, 'initial-pending-failure'] as const)(

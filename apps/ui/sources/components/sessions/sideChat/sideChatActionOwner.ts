@@ -17,6 +17,7 @@ import { t } from '@/text';
 import {
     readMountedComposerPresentationSnapshot,
     readSideChatBodyTakenOver,
+    isSessionComposerClosed,
     isMountedComposerAttachmentCompositionLoading,
     subscribeComposerPresentationTarget,
 } from '@/components/sessions/presentation/sessionComposerPresentationTargets';
@@ -92,7 +93,10 @@ export async function presentSideChatSessionComposer(input: Readonly<{
                 return;
             }
             const snapshot = readMountedComposerPresentationSnapshot({ ref, scope });
-            if (!snapshot) return;
+            if (!snapshot) {
+                if (isSessionComposerClosed(address)) finish(false);
+                return;
+            }
             if (snapshot.state.editable && input.needsAttachmentComposition
                 && isMountedComposerAttachmentCompositionLoading({ ref, scope })) return;
             finish(snapshot.state.editable);
