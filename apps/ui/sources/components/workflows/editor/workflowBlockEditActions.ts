@@ -1,12 +1,14 @@
 import {
   duplicateWorkflowBlock,
   removeWorkflowBlock,
+  supportsWorkflowFailureHandler,
   type WorkflowBlockRemoval,
 } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import type { WorkflowBlock } from '@happier-dev/protocol/workflows/workflowV1';
 
 import { workflowBlockReferenceLabel } from '@/sync/domains/workflows/workflowBlockLabel';
 import {
+  insertWorkflowEditorBlock,
   resolveSelectionAfterRemoval,
   type WorkflowEditorDraft,
 } from '@/sync/domains/workflows/workflowEditorDraft';
@@ -48,6 +50,32 @@ export function copyWorkflowBlockYamlAction(
   block: WorkflowBlock,
 ): WorkflowBlockAction {
   return { id: 'copyYaml', label: t('workflows.copyYaml'), onSelect: () => copy(block) };
+}
+
+/** A leaf's own "If it fails" steps (C24): drawn as a lane under it. */
+export function workflowFailureSteps(block: WorkflowBlock): readonly WorkflowBlock[] {
+  return supportsWorkflowFailureHandler(block) ? block.onFailure?.steps ?? [] : [];
+}
+
+/** "If it fails" steps of a step that has none yet: the first one is added and selected. */
+export function addWorkflowFailureStepsActions(
+  context: WorkflowBlockEditActionContext,
+  block: WorkflowBlock,
+): readonly WorkflowBlockAction[] {
+  if (!supportsWorkflowFailureHandler(block) || workflowFailureSteps(block).length > 0) return [];
+  return [{
+    id: 'addFailureSteps',
+    label: t('workflows.stepFailure.addSteps'),
+    onSelect: () => {
+      const insertion = insertWorkflowEditorBlock(context.readDraft(), {
+        request: { kind: 'step' },
+        list: { kind: 'stepFailure', stepId: block.id },
+      });
+      context.onChange(insertion.draft);
+      context.onSelect(insertion.block.id);
+      context.requestPromptFocus?.(insertion.block.id);
+    },
+  }];
 }
 
 /** Remove: one labelled draft edit (one Undo), reported to the page's in-place Undo. */

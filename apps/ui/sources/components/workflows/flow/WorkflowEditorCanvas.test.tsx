@@ -263,6 +263,10 @@ describe('workflow canvas authoring', () => {
     await settled(() => expect(canvas.onEditStep).toHaveBeenLastCalledWith(expect.objectContaining({ blockId: 'fetch' })));
     await choose('duplicate');
     await settled(() => expect(canvas.changes.at(-1)?.draft.blocks).toHaveLength(definition.blocks.length + 1));
+    // As in the List's menu: the step gets its own "If it fails" steps.
+    await choose('addFailureSteps');
+    await settled(() => expect(canvas.changes.at(-1)?.draft.blocks.find((block) => block.id === 'fetch'))
+      .toMatchObject({ onFailure: { then: 'stop', steps: [{ kind: 'step' }] } }));
     await choose('remove');
     await settled(() => expect(canvas.changes.at(-1)?.draft.blocks.some((block) => block.id === 'fetch')).toBe(false));
     const removal = canvas.changes.at(-1);

@@ -62,9 +62,11 @@ import { WorkflowWaitBlockEditor } from './WorkflowWaitBlockEditor';
 import type { ResolveSessionActionFieldOptions } from '@/components/sessions/actions/sessionActionFieldOptions';
 import type { WorkflowBlockAction } from './WorkflowBlockActionsMenu';
 import {
+  addWorkflowFailureStepsActions,
   copyWorkflowBlockYamlAction,
   duplicateWorkflowBlockAction,
   removeWorkflowBlockAction,
+  workflowFailureSteps,
   type WorkflowBlockEditActionContext,
 } from './workflowBlockEditActions';
 import { WorkflowGroupEditor } from './WorkflowGroupEditor';
@@ -746,11 +748,6 @@ function workflowContainerEndsOnLaneInserter(block: WorkflowBlock): boolean {
   return workflowFailureSteps(block).length > 0;
 }
 
-/** A leaf's own "If it fails" steps (C24): drawn as a lane under it. */
-function workflowFailureSteps(block: WorkflowBlock): readonly WorkflowBlock[] {
-  return supportsWorkflowFailureHandler(block) ? block.onFailure?.steps ?? [] : [];
-}
-
 /** A block another block can move into: it holds steps of its own. */
 const holdsSteps = (block: WorkflowBlock | undefined) =>
   block?.kind === 'parallel' || block?.kind === 'loop' || block?.kind === 'if' || block?.kind === 'group';
@@ -892,21 +889,7 @@ const WorkflowBlockListItem = React.memo(function WorkflowBlockListItem(
           onChange(moveWorkflowBlock(readDraft(), block.id, 'out')),
       });
     }
-    if (supportsWorkflowFailureHandler(block) && workflowFailureSteps(block).length === 0) {
-      actions.push({
-        id: 'addFailureSteps',
-        label: t('workflows.stepFailure.addSteps'),
-        onSelect: () => {
-          const insertion = insertWorkflowEditorBlock(readDraft(), {
-            request: { kind: 'step' },
-            list: { kind: 'stepFailure', stepId: block.id },
-          });
-          onChange(insertion.draft);
-          onSelect(insertion.block.id);
-          requestPromptFocus?.(insertion.block.id);
-        },
-      });
-    }
+    actions.push(...addWorkflowFailureStepsActions(editContext, block));
     actions.push(removeWorkflowBlockAction(editContext, block));
     return actions;
   };

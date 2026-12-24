@@ -65,6 +65,7 @@ import { resolveWorkflowStepAgentId, useWorkflowStepEngineSummary, WorkflowRetry
 import { WorkflowBlockActionsMenu, type WorkflowBlockAction } from '../editor/WorkflowBlockActionsMenu';
 import type { WorkflowSettingsPart } from '../editor/workflowSettingsReveal';
 import {
+  addWorkflowFailureStepsActions,
   copyWorkflowBlockYamlAction,
   duplicateWorkflowBlockAction,
   removeWorkflowBlockAction,
@@ -948,6 +949,7 @@ const WorkflowCanvasCardMenu = React.memo(function WorkflowCanvasCardMenu(props:
     { id: 'rename', label: t('common.rename'), icon: 'pencil-simple', shortcut: 'F2', onSelect: () => edit.rename(block.id) },
     { ...duplicateWorkflowBlockAction(edit.context, block), icon: 'copy' },
     ...(edit.copyYaml ? [{ ...copyWorkflowBlockYamlAction(edit.copyYaml, block), icon: 'file-text' as const }] : []),
+    ...addWorkflowFailureStepsActions(edit.context, block).map(action => ({ ...action, icon: 'warning-circle' as const })),
     { ...removeWorkflowBlockAction(edit.context, block), icon: 'trash' },
   ];
   return <WorkflowBlockActionsMenu blockLabel={workflowBlockCardName(block)} actions={actions} testID={props.testID} />;
