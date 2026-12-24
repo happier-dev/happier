@@ -381,7 +381,6 @@ function BoundForm(
       {active && !done && preview ? (
         <ReadsSheet
           preview={preview}
-          discuss={discuss}
           people={people.chosen}
           serverId={binding.scope.serverId}
           viewerAccountId={binding.scope.accountId}
@@ -483,7 +482,6 @@ type ReadRowModel = Readonly<{ icon: IconName; title: string; body: string; warn
 function ReadsSheet(
   props: Readonly<{
     preview: DiscussionSecondOpinionPreviewV1;
-    discuss: boolean;
     people: readonly SharePrincipalPresentation[];
     serverId: string;
     viewerAccountId: string;
@@ -512,7 +510,7 @@ function ReadsSheet(
         title: t('session.collaboration.discussion.secondOpinion.discussionTitleRow'),
         body: disclosureReason(props.preview.discussionDisclosure.reason),
       };
-  const reviewers = props.discuss ? [] : props.preview.reviewers;
+  const { reviewers } = props.preview;
   return (
     <View>
       <View style={styles.hang}>

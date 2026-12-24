@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { t } from '@/text';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { DiscussionSecondOpinionPreviewV1Schema } from '@happier-dev/protocol/discussions/secondOpinion';
@@ -254,6 +255,15 @@ it('asks one person who cannot read the Session yet: says it is shared with them
   await vi.waitFor(() => expect(boundary.http.requestsFor('/v2/sessions/access-grants/set').at(-1)?.input)
     .toMatchObject({ subject: { kind: 'account', accountId: 'human-reviewer' }, accessLevel: 'view' }));
   await screen.unmount();
+});
+
+it('says in Discuss, too, what a chosen reviewer can read', async () => {
+  const { screen } = await mount({ intent: 'discuss' });
+  await vi.waitFor(() => expect(screen.findByTestId('second-opinion.reviewer:reviewer-session')).not.toBeNull());
+  const reads = t('session.collaboration.discussion.secondOpinion.readsAsYouBody');
+  expect(screen.getTextContent()).not.toContain(reads);
+  await screen.pressByTestIdAsync('second-opinion.reviewer:reviewer-session');
+  await vi.waitFor(() => expect(screen.getTextContent()).toContain(reads));
 });
 
 it('quotes the answer as the person read it, without its Markdown syntax', async () => {
