@@ -108,6 +108,7 @@ import { createDaemonServerWorkBudget, createDaemonServerWorkScheduler } from '@
 import type { Credentials, StoredCredentials } from '@/persistence';
 import { requireAccountEncryptionCredentials } from '@/api/client/encryptionKey';
 import type { ConnectedAccountRuntimeEstablishedResult } from '@/plugins/runtime/connectedAccounts/runtimeInvoker';
+import type { ConnectedServiceRefreshCoordinator } from '../refresh/ConnectedServiceRefreshCoordinator';
 import type { AccountPluginDataStorageHostDependencies } from '@/plugins/runtime/context/accountPluginDataStorage';
 import { resolveExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
 import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
@@ -1574,7 +1575,18 @@ it('moves a pool on after a used-up limit when its service has no usage reader',
     .resolves.toMatchObject({ status: 'switched', activeProfileId: 'spare', generation: 2 });
 });
 
-it.each([
+type AccountLimitScenario = Readonly<{
+  name: string;
+  answer: Awaited<ReturnType<ConnectedServiceQuotasCoordinator['checkAccountLimit']>>;
+  before?: QualifiedConnectedAccountProfileV4['status'];
+  refresh?: Awaited<ReturnType<ConnectedServiceRefreshCoordinator['refreshQualifiedCredential']>>['status'];
+  asked?: number;
+  limits?: NonNullable<ConnectedAccountRuntimeEstablishedResult<{ kind: 'quota' }>>['limits'];
+  withoutQuotaReader?: true;
+  failure?: Readonly<{ status: number }>;
+}>;
+
+it.each<AccountLimitScenario>([
   { name: 'free again', limits: [{ id: 'five_hour', used: 10, remaining: 90 }, { id: 'weekly', used: 90, remaining: 10 }], answer: 'ready' },
   { name: 'free while another limit is used up', limits: [{ id: 'five_hour', used: 10, remaining: 90 }, { id: 'weekly', used: 100, remaining: 0 }], answer: 'waiting' },
   { name: 'free while only one model is used up', limits: [{ id: 'five_hour', used: 10, remaining: 90 },
@@ -1591,20 +1603,20 @@ it.each([
   { name: 'a sign-in somebody else renews right now', failure: { status: 401 }, refresh: 'refresh_failed', answer: 'unavailable' },
   { name: 'a refused token nothing could refresh', failure: { status: 401 }, answer: 'unavailable' },
   { name: 'a sign-in known as refused', before: 'needs_reauth', answer: 'reconnect_required' },
-] as const)('answers whether an account limit still holds: $name', async scenario => {
+])('answers whether an account limit still holds: $name', async scenario => {
   const now = 1_000_000;
   const profile: QualifiedConnectedAccountProfileV4 = {
     ref: { service: { pluginId: 'example.limit-check', localId: 'account' }, accountId: 'work' },
-    status: 'before' in scenario ? scenario.before : 'connected', authenticationModeId: 'manual', revisionSemantics: 'revisioned',
+    status: scenario.before ?? 'connected', authenticationModeId: 'manual', revisionSemantics: 'revisioned',
     credentialRevision: 'csr_abcdefghijklmnopqrstuv', configurationRevision: null, configurationReady: true,
     providerIdentity: { accountId: 'provider-work' }, scopes: [],
   };
   const fixture = await createQualifiedQuotaRuntimeFixture(profile, now, {
-    ...('limits' in scenario ? { quotaLimitsByProfileId: { work: [...scenario.limits] } } : {}),
-    ...('withoutQuotaReader' in scenario ? { withoutQuotaReader: true as const } : {}),
-    ...('failure' in scenario ? { nativeFailure: scenario.failure } : {}),
+    ...(scenario.limits ? { quotaLimitsByProfileId: { work: scenario.limits } } : {}),
+    ...(scenario.withoutQuotaReader ? { withoutQuotaReader: true as const } : {}),
+    ...(scenario.failure ? { nativeFailure: scenario.failure } : {}),
   });
-  const refreshed = 'refresh' in scenario ? scenario.refresh : null;
+  const refreshed = scenario.refresh;
   const coordinator = createQuotaCoordinatorFixture({
     api: { getAccountEncryptionMode: async () => 'plain', getConnectedServiceQuotaSnapshotSealed: async () => null,
       getConnectedServiceCredentialSealed: async () => null } satisfies QuotaApi,
@@ -1615,7 +1627,7 @@ it.each([
       listAccounts: async () => [profile],
       readQuota: async () => null, writeProviderAccountUsage: async () => ({ success: true }) },
     ...(refreshed ? { qualifiedHealth: {
-      prepareScheduledQualifiedHealth: () => null, retainScheduledQualifiedHealthAccounts() {},
+      prepareScheduledQualifiedHealth: () => ({ due: false, nextDeadline: () => null, settle: async () => {} }), retainScheduledQualifiedHealthAccounts() {},
       refreshQualifiedCredential: async ({ expectedCredentialRevision }) => refreshed === 'refreshed' || refreshed === 'unchanged'
         ? { status: refreshed, credentialRevision: expectedCredentialRevision, metadata: { scopes: [] } } : { status: refreshed },
     } } : {}),
@@ -1623,7 +1635,7 @@ it.each([
   onTestFinished(() => coordinator.disposeInBandQuotaPersistence());
   await expect(coordinator.checkAccountLimit({ account: profile.ref, providerLimitId: 'five_hour' })).resolves.toBe(scenario.answer);
   expect(await readFile(fixture.marker, 'utf8').catch(() => '')).toBe(
-    'before' in scenario || 'withoutQuotaReader' in scenario ? '' : 'work\n'.repeat('asked' in scenario ? scenario.asked : 1));
+    scenario.before || scenario.withoutQuotaReader ? '' : 'work\n'.repeat(scenario.asked ?? 1));
 });
 
 it('keeps an account limit open while this computer cannot list its accounts yet', async () => {
