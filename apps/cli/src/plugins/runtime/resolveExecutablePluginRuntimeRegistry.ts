@@ -6392,6 +6392,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
             return Object.freeze({ status: 'unavailable' as const });
         }
         let operationId: string | null;
+        let poolOperationId: string | null = null;
         let purposeBindingsEqualityKey: string;
         try {
             operationId = resolveExplicitManagedProviderOperationClaimId({
@@ -6402,6 +6403,11 @@ export async function resolveExecutablePluginRuntimeRegistry(
                     ? { operationClaim: input.operationClaim }
                     : {}),
             });
+            if (input.operationClaim?.poolMemberKey) {
+                const { poolMemberKey: _member, ...operationClaim } = input.operationClaim;
+                poolOperationId = resolveExplicitManagedProviderOperationClaimId({ identity,
+                    machineId: input.machineId, sharedGateway: input.sharedGateway, operationClaim });
+            }
             purposeBindingsEqualityKey =
                 createProviderManagedPurposeBindingsEqualityKeyV1(
                     input.purposeBindings,
@@ -6459,6 +6465,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
             ...(sharedProvider ? { sharedProvider: true as const } : {}),
             ...(input.retirementGroup ? { retirementGroup: input.retirementGroup } : {}),
             operationId,
+            ...(poolOperationId ? { poolOperationId } : {}),
             pluginId: identity.pluginId,
             contributionQualifiedId:
                 `${identity.pluginId}/providers/${identity.localId}`,

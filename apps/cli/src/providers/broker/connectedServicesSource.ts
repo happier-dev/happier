@@ -1,9 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import { sameQualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
-import { ProviderErrorV1Schema } from '@happier-dev/protocol/providers/errors';
 import { resolveManagedProviderBrokerPurpose, resolveTeamCredentialPurposeProvider } from './applicationProjection';
 import type { ProviderConnectionRegistryReader } from './providerConnectionSource';
 import type { TeamCredentialSourceBindingV1, TeamCredentialSourceMemberV1 } from '@happier-dev/protocol/teams';
+import { computeTeamCredentialSourceMemberKeyV1 } from '@happier-dev/protocol/teams/credentials/directMaterialV1';
 
 import { resolveManagedProviderPurposeBindingSnapshot } from '@/providers/managed/resolvePurposeBindingSnapshot';
 import { readConnectedAccountCatalogSources } from '@/providers/modelManagement/connectedAccountCatalog';
@@ -225,13 +225,14 @@ export function createConnectedServicesBrokerSourceOpen(input: Readonly<{
 
     const reopen = async (signal: AbortSignal): Promise<TeamCredentialBrokerOpenedSource
       | Readonly<{ unavailable: TeamCredentialBrokerSourceOpenFailureReason }>> => {
-      const acquire = () => observeMaterializationPhase('materialization_invoke', () => acquireBrokerSourceOperation({
+      const acquired = await observeMaterializationPhase('materialization_invoke', () => acquireBrokerSourceOperation({
         custody: input.custody,
         ...(request.retirementGroup ? { retirementGroup: request.retirementGroup } : {}),
         identity: request.application.implementationIdentity,
         contributionKey: `${request.application.implementationIdentity.pluginId}/${request.application.implementationIdentity.localId}`,
         endpointTemplateId: request.application.endpointTemplateId,
-        operationClaim: { kind: 'providerBroker', operation: request.operation },
+        operationClaim: { kind: 'providerBroker', operation: request.operation,
+          ...(request.source.kind === 'connected_pool' ? { poolMemberKey: computeTeamCredentialSourceMemberKeyV1(sourceMember) } : {}) },
         purposeBindings,
         ...(request.source.kind === 'connected_pool' ? { memberPools: [{ purpose, target: request.source.target }] } : {}),
         // Selection already admitted the declared CPX application above.
@@ -241,14 +242,6 @@ export function createConnectedServicesBrokerSourceOpen(input: Readonly<{
         isSourceCurrent: async (signal) => !signal.aborted,
         callerSignal: signal,
       }));
-      const acquired = await acquire().catch(async (error: unknown) => {
-        // Once a pool has moved on, the first join only retires the previous Account's gateway.
-        // This admitted request then opens its own.
-        const refusal = ProviderErrorV1Schema.safeParse(error);
-        if (request.source.kind !== 'connected_pool' || signal.aborted
-          || !refusal.success || refusal.data.code !== 'provider_authorization_changed') throw error;
-        return await acquire();
-      });
       if (!acquired) return { unavailable: 'managed_custody_unavailable' };
       if ('unavailable' in acquired) return acquired;
       const { projection, retire } = acquired;

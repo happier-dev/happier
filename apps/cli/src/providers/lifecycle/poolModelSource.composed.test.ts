@@ -2,6 +2,7 @@ import { once } from 'node:events';
 import { createExecutionRunAccountSettingsSnapshotResolver } from '@/api/machine/resolveExecutionRunAccountSettingsSnapshot';
 import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
@@ -120,12 +121,20 @@ async function openPoolHost(homeDir: string) {
 
   // The managed gateway process asks for each request's credential and reports
   // the vendor's refusal, as its own transport tests cover. It ignores how that report ends.
+  let finishLongAnswer = () => {};
   const managedGateway = createServer(async (request, response) => {
-    request.resume();
+    let body = '';
+    for await (const chunk of request) body += String(chunk);
     const subject = fixture.gateway!.requestAuthRegistry.authenticate(request.headers['x-fixture-capability']);
     if (!subject) { response.writeHead(403).end(); return; }
     const material = await requestAuth.lookupRequestAuth({ subject, purpose }).catch(() => null);
     if (!material) { response.writeHead(503).end(); return; }
+    if (body.includes('long answer')) {
+      vendorKeys.push(material.headers.authorization);
+      response.writeHead(200).write('begun ');
+      finishLongAnswer = () => { response.end('finished'); };
+      return;
+    }
     const answer = vendor(material.headers.authorization);
     if (answer.status === 402) {
       await requestAuth.reportQuotaFailure({ subject, request: { credentialContext: material.credentialContext, normalizedFailure: {
@@ -144,7 +153,7 @@ async function openPoolHost(homeDir: string) {
     agentIsolation: { read: () => ({ enabled: false, status: { kind: 'disabled' }, workspaceRoots: [] }),
       requesterIdentity: selectHostRequesterExecutionIdentity({ hostHomeServerIdentityId: 'home', hostAccountAgent: {
         accountId: 'owner', custodianAccountId: 'owner', machineId: 'machine', installationId: 'installation' } }) } });
-  return { vendorKeys, vendor, spent, pool, owner, requestAuth, fixture,
+  return { vendorKeys, vendor, spent, pool, owner, requestAuth, fixture, finishLongAnswer: () => finishLongAnswer(),
     accountAuthority: { readCredentials: async () => ({ token: 'home-token', encryption: null }), connectedAccountsOwner: owner,
       operationAuthority: fixture.gateway!.operationAuthority.forPurposeBindingOwner(owner) },
     async close() {
@@ -242,7 +251,7 @@ it.each([
   { kind: 'execution_run', executionRunId: 'team-run' },
 ] as const)('moves a pool shared with a Team to its second Account once the first one\'s credit is spent ($kind)', async operation => {
   await withConfiguredDaemonTestHome({ prefix: 'team-pool-source-' }, async ({ homeDir }) => {
-    const { vendorKeys, owner, fixture, accountAuthority, close } = await openPoolHost(homeDir);
+    const { vendorKeys, owner, fixture, accountAuthority, finishLongAnswer, close } = await openPoolHost(homeDir);
     const application = { agentTargetKey: fixture.agentTargetKey, implementationIdentity: provider,
       endpointTemplateId: 'api', protocol: 'openai-responses' } as const;
     const source = { v: 1, kind: 'connected_pool', poolIncarnation: 'pool-incarnation',
@@ -257,22 +266,51 @@ it.each([
       openConnectedServicesSource: createConnectedServicesBrokerSourceOpen({ ...selection, custody }),
       openProviderConnectionSource: unused });
     // An Agent opens more than one connection for the same Session or Run.
-    const streams = [0, 1].map(() => createPrivateProviderBrokerStreamLifetime({ sourceOwner, application, operation }));
+    const streams = [0, 1, 2].map(() => createPrivateProviderBrokerStreamLifetime({ sourceOwner, application, operation }));
     // The Home admits each request against the member the sharer's Machine selected for it.
-    const send = async (stream: (typeof streams)[number]) => {
+    const open = async (stream: (typeof streams)[number], input: string) => {
       const admittedSource = await sourceOwner.selectSourceMember({ source, application, signal });
       if (!admittedSource || !('sourceMember' in admittedSource)) throw new Error('Expected an owned pool member');
       const opened = await stream.acquireSource({ share: plainShare(source), resourceId: 'shared-pool', brokerMachineId: fixture.machineId,
         operation, expectedResourceRevision: 1, application, modelId: 'example', sourceRevision: 'revision-1', admittedSource });
       if (!opened || !('access' in opened)) throw new Error(`Pool source refused: ${JSON.stringify(opened)}`);
-      const answer = await opened.access.request({ method: 'POST', pathAndQuery: '/v1/responses',
-        headers: { 'content-type': 'application/json' }, body: new TextEncoder().encode('{"model":"example","input":"hello"}') });
+      return await opened.access.request({ method: 'POST', pathAndQuery: '/v1/responses',
+        headers: { 'content-type': 'application/json' }, body: new TextEncoder().encode(JSON.stringify({ model: 'example', input })) });
+    };
+    const send = async (stream: (typeof streams)[number]) => {
+      const answer = await open(stream, 'hello');
       return { status: answer.status, body: await new Response(answer.body).text() };
     };
+    const gateways = async () => (await readFile(join(homeDir, 'fixture', 'gateway-starts'), 'utf8')).trim().split('\n').map(Number);
+    const runs = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
     try {
+      // This answer is still streaming when another connection's refusal moves the pool.
+      const long = await open(streams[2]!, 'long answer');
+      const reader = long.body!.getReader();
+      const read = async () => { const { done, value } = await reader.read(); return done ? null : new TextDecoder().decode(value); };
+      expect(await read()).toBe('begun ');
       expect(await send(streams[0]!)).toEqual({ status: 402, body: spentCredit });
       expect(await send(streams[1]!)).toEqual({ status: 200, body: 'answered' });
-      expect(vendorKeys).toEqual(['Bearer key-first', 'Bearer key-second']);
+      finishLongAnswer();
+      expect(await read()).toBe('finished');
+      expect(await read()).toBeNull();
+      expect(vendorKeys).toEqual(['Bearer key-first', 'Bearer key-first', 'Bearer key-second']);
+
+      // The first Account's gateway goes once nothing uses it any more.
+      const [first, second] = await gateways();
+      await streams[0]!.close();
+      expect(runs(first!)).toBe(true);
+      await streams[2]!.close();
+      await vi.waitFor(() => expect(runs(first!)).toBe(false), { timeout: 5_000 });
+      expect(runs(second!)).toBe(true);
+
+      // Ending the share ends an answer at once, on either Account.
+      const lateStream = createPrivateProviderBrokerStreamLifetime({ sourceOwner, application, operation });
+      const late = (await open(lateStream, 'long answer')).body!.getReader();
+      await late.read();
+      await sourceOwner.retireOperation({ operation, application });
+      await expect(late.read()).rejects.toBeDefined();
+      await vi.waitFor(() => expect(runs(second!)).toBe(false), { timeout: 5_000 });
     } finally {
       for (const stream of streams) await stream.retire();
       await close();

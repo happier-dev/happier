@@ -2375,7 +2375,8 @@ still in flight or a free-model daily 429 stays on the account.
 A service without a usage reader has nothing to probe, so its pool moves on the refusal alone.
 The same holds for a pool picked as the model source, directly or through a managed gateway,
 and for a pool shared with a Team, in Sessions and Runs. An admitted request keeps its
-account (`memberPools` names the pool it came from); the next request uses the new member.
+account (`memberPools` names the pool it came from); the next request uses the new member. A gateway
+started for a Team pool's previous account stays until its last answer ends.
 A Session whose model source is that pool shows the same account-switch notice as one that signs its
 Agent in with a pool. The refused message ends as `usage_limit` and isn't sent again by itself.
 When the owner makes an account borrowed from a Team the active one, a running Session or

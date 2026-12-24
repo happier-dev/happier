@@ -2727,6 +2727,9 @@ export type ManagedProviderExplicitStartOperationInput = Readonly<{
     /** Only admitted shared Provider claims belong to controller custody. */
     sharedProvider?: true;
     operationId: string;
+    /** The operation whose pool members each hold a claim of their own.
+     * A newer member's claim replaces the others once nothing uses them. */
+    poolOperationId?: string;
     pluginId: string;
     contributionQualifiedId: string;
     occurrenceId: string;
@@ -2748,6 +2751,10 @@ type ManagedProviderExplicitStartOperationEntry = {
     readonly sharedProvider?: true;
     readonly kind: 'explicitStartOperation';
     readonly operationId: string;
+    readonly poolOperationId?: string;
+    /** Requests and streams still joined to this claim. */
+    joins: number;
+    replaced: boolean;
     readonly pluginId: string;
     readonly contributionQualifiedId: string;
     readonly occurrenceId: string;
@@ -2770,6 +2777,7 @@ export type ManagedServicesSemanticEntry =
 function projectManagedProviderExplicitStartJoin(
     outcome: ManagedProviderExplicitStartOperationOutcome,
     input: Pick<ManagedProviderExplicitStartOperationInput, 'signal' | 'isCurrent'>,
+    onSettled: () => void,
 ): ManagedProviderExplicitStartOperationOutcome {
     const lifetime = new AbortController();
     let active = true;
@@ -2814,6 +2822,7 @@ function projectManagedProviderExplicitStartJoin(
             lifetime.abort(
                 'Managed Provider explicit-start endpoint join retired',
             );
+            onSettled();
         },
     });
     return Object.freeze({ status: 'running', projection });
@@ -3422,17 +3431,43 @@ export function createManagedServicesOwner(input: ManagedServicesOwnerInput): Ma
         ) return null;
         return entry;
     };
-    const resolveExplicitStartOperation = (
+    /** An operation on a pool resolves to the claims of all its members. */
+    const resolveExplicitStartOperations = (
         identity: Parameters<typeof managedProviderExplicitStartOperationEntryKey>[0],
-    ): ManagedProviderExplicitStartOperationEntry | null => {
-        const entry = semanticEntries.get(
-            managedProviderExplicitStartOperationEntryKey({
-                operationId: identity.operationId.trim(),
-                pluginId: identity.pluginId.trim(),
-                contributionQualifiedId: identity.contributionQualifiedId.trim(),
-            }),
+    ): readonly ManagedProviderExplicitStartOperationEntry[] => {
+        const operationId = identity.operationId.trim();
+        return [...semanticEntries.values()].filter(
+            (entry): entry is ManagedProviderExplicitStartOperationEntry => (
+                !isManagedServiceSemanticEntry(entry)
+                && (entry.operationId === operationId || entry.poolOperationId === operationId)
+                && entry.pluginId === identity.pluginId.trim()
+                && entry.contributionQualifiedId === identity.contributionQualifiedId.trim()
+            ),
         );
-        return entry && !isManagedServiceSemanticEntry(entry) ? entry : null;
+    };
+    const retireReplacedExplicitStart = (entry: ManagedProviderExplicitStartOperationEntry): void => {
+        if (!entry.replaced || entry.joins > 0) return;
+        // A failed closer keeps the terminal claim; the operation's own end or its next start retries it.
+        void retireExplicitStartOperation(entry).catch(() => undefined);
+    };
+    const joinExplicitStart = (
+        entry: ManagedProviderExplicitStartOperationEntry,
+        outcome: ManagedProviderExplicitStartOperationOutcome,
+        joinInput: Pick<ManagedProviderExplicitStartOperationInput, 'signal' | 'isCurrent'>,
+    ): ManagedProviderExplicitStartOperationOutcome => {
+        entry.joins += 1;
+        if (entry.poolOperationId) {
+            entry.replaced = false;
+            for (const other of resolveExplicitStartOperations({ ...entry, operationId: entry.poolOperationId })) {
+                if (other === entry) continue;
+                other.replaced = true;
+                retireReplacedExplicitStart(other);
+            }
+        }
+        return projectManagedProviderExplicitStartJoin(outcome, joinInput, () => {
+            entry.joins -= 1;
+            retireReplacedExplicitStart(entry);
+        });
     };
     const retireExplicitStartOperation = async (
         entry: ManagedProviderExplicitStartOperationEntry,
@@ -5415,7 +5450,7 @@ export function createManagedServicesOwner(input: ManagedServicesOwnerInput): Ma
                 const value = await existing.establishment;
                 return acceptsOperation() && !existing.terminal && semanticEntries.get(entryKey) === existing
                     && readsCurrent(existing.isCurrent) && readsCurrent(operationInput.isCurrent) && readsCurrent(value.projection.isCurrent)
-                    ? Object.freeze({ status: 'established' as const, value: projectManagedProviderExplicitStartJoin(value, operationInput) })
+                    ? Object.freeze({ status: 'established' as const, value: joinExplicitStart(existing, value, operationInput) })
                     : Object.freeze({ status: 'not_current' as const });
             }
             const retainedServices =
@@ -5485,10 +5520,7 @@ export function createManagedServicesOwner(input: ManagedServicesOwnerInput): Ma
                     && readsCurrent(operationInput.isCurrent)
                     ? Object.freeze({
                         status: 'established' as const,
-                        value: projectManagedProviderExplicitStartJoin(
-                            value,
-                            operationInput,
-                        ),
+                        value: joinExplicitStart(existing, value, operationInput),
                     })
                     : Object.freeze({ status: 'not_current' as const });
             }
@@ -5529,6 +5561,9 @@ export function createManagedServicesOwner(input: ManagedServicesOwnerInput): Ma
                 ...(operationInput.sharedProvider ? { sharedProvider: true as const } : {}),
                 kind: 'explicitStartOperation',
                 operationId,
+                ...(operationInput.poolOperationId ? { poolOperationId: operationInput.poolOperationId } : {}),
+                joins: 0,
+                replaced: false,
                 pluginId,
                 contributionQualifiedId,
                 occurrenceId,
@@ -5572,10 +5607,7 @@ export function createManagedServicesOwner(input: ManagedServicesOwnerInput): Ma
                     && readsCurrent(operationInput.isCurrent)
                     ? Object.freeze({
                         status: 'established' as const,
-                        value: projectManagedProviderExplicitStartJoin(
-                            value,
-                            operationInput,
-                        ),
+                        value: joinExplicitStart(entry, value, operationInput),
                     })
                     : Object.freeze({ status: 'not_current' as const });
             } catch (error) {
@@ -5590,15 +5622,13 @@ export function createManagedServicesOwner(input: ManagedServicesOwnerInput): Ma
             }
         },
         async retireManagedProviderExplicitStart(identity) {
-            const entry = resolveExplicitStartOperation(identity);
-            if (!entry) return false;
-            await retireExplicitStartOperation(entry);
-            return true;
+            const entries = resolveExplicitStartOperations(identity);
+            await Promise.all(entries.map(entry => retireExplicitStartOperation(entry)));
+            return entries.length > 0;
         },
         async revalidateManagedProviderExplicitStarts(signal, selector, invalidation) {
             signal?.throwIfAborted();
-            const selected = selector ? resolveExplicitStartOperation(selector) : null;
-            const entries = selector ? (selected ? [selected] : []) : [...semanticEntries.values()];
+            const entries = selector ? resolveExplicitStartOperations(selector) : [...semanticEntries.values()];
             const candidates = entries.filter(
                 (entry): entry is ManagedProviderExplicitStartOperationEntry => (
                     !isManagedServiceSemanticEntry(entry)

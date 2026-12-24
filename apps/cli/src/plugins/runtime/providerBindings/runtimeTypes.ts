@@ -76,6 +76,9 @@ export type ManagedProviderRuntimeOperationClaim = Readonly<
                 actorAccountId: string;
                 requestId: string;
             }>;
+        /** The pool member this claim serves. The operation holds one claim per
+         * member, so a pool move doesn't end an answer the previous one is giving. */
+        poolMemberKey?: string;
     }
     | {
         kind: 'sessionDemand';
