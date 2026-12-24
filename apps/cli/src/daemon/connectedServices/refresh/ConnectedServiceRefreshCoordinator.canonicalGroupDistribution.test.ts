@@ -1,3 +1,4 @@
+import '@/testkit/http/vendorNetworkGuard';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {

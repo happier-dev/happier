@@ -1,3 +1,4 @@
+import '@/testkit/http/vendorNetworkGuard';
 import { describe, expect, it } from 'vitest';
 
 import { resolveConnectedServiceAuthGroupCandidatePreparation } from './ConnectedServiceRefreshCoordinator';

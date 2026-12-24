@@ -1,12 +1,7 @@
+import '@/testkit/http/vendorNetworkGuard';
 import { afterEach, expect, it, vi } from 'vitest';
 import { openQualifiedConnectedAccountContentEnvelope, parseQualifiedConnectedAccountCredentialPlaintextV1 } from '@happier-dev/protocol';
 import { createBuiltInQualifiedRefreshHarness } from './ConnectedServiceRefreshCoordinator.qualifiedRefresh.testkit';
-
-// Genuine HTTP boundary; retain the real coordinator, dispatcher, plugin and settlement.
-vi.mock('undici', async importOriginal => {
-  const runtime = await importOriginal<typeof import('undici')>();
-  return { ...runtime, fetch: (...args: Parameters<typeof globalThis.fetch>) => globalThis.fetch(...args) };
-});
 
 afterEach(() => { vi.unstubAllGlobals(); });
 

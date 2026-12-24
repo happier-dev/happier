@@ -1,3 +1,4 @@
+import '@/testkit/http/vendorNetworkGuard';
 import { describe, expect, it, vi } from 'vitest';
 import { ConnectedServiceBindingsV2Schema, readBuiltInLegacyConnectedAccountServiceKeyIngress } from '@happier-dev/protocol/connect/connected-service-bindings';
 import { serializeConnectedServiceChildSelectionValues } from '../connectedServiceChildEnvironment';

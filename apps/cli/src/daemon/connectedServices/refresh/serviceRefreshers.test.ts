@@ -1,3 +1,4 @@
+import '@/testkit/http/vendorNetworkGuard';
 import { describe, expect, it, vi } from 'vitest';
 import { createServer } from 'node:http';
 import type { HttpService } from '@happier-dev/plugin-sdk/http';

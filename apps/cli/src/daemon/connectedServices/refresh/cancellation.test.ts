@@ -1,3 +1,4 @@
+import '@/testkit/http/vendorNetworkGuard';
 import axios from 'axios';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 

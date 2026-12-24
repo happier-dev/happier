@@ -1,3 +1,4 @@
+import '@/testkit/http/vendorNetworkGuard';
 import axios from 'axios';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -17,7 +18,7 @@ describe('connected-service refresh shared work cancellation', () => {
         let manualReadPending = true;
         let modeReads = 0;
         vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
-            if (!String(url).endsWith('/v1/account/encryption')) return { status: 404, data: null };
+            if (!String(url).endsWith('/v1/account/encryption')) return { status: 404, data: { error: 'connect_credential_not_found' } };
             modeReads++;
             requestSignal = config?.signal as AbortSignal | undefined;
             entered();

@@ -1,3 +1,4 @@
+import '@/testkit/http/vendorNetworkGuard';
 import { resolveCliAccountScopedCryptoMaterial } from '@/auth/accountScopedCryptoMaterial';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
@@ -24,6 +25,7 @@ import type {
 } from '@happier-dev/protocol';
 
 import type { Credentials, StoredCredentials } from '@/persistence';
+import { createAccountEncryptionCurrentnessRequestFixture } from '@/testkit/backends/sessionFixtures';
 import type { ApiClient } from '@/api/api';
 import type { CatalogAgentId } from '@/agent/catalog/ids';
 import { readRegistryCatalogHook } from '@/agent/catalog/runtimeEntry';
@@ -55,10 +57,11 @@ import { createQualifiedConnectedAccountEstablishedRuntimeOwner } from '../quali
 import { createConnectedAccountPurposeBindingOwner } from '../purposeBindings/ConnectedAccountPurposeBindingOwner';
 import { startConnectedServiceRefreshLoop } from './startConnectedServiceRefreshLoop';
 
-// Genuine HTTP boundary: Node's runtime uses the package's Undici fetch.
-vi.mock('undici', async importOriginal => {
-  const runtime = await importOriginal<typeof import('undici')>();
-  return { ...runtime, fetch: (...args: Parameters<typeof globalThis.fetch>) => globalThis.fetch(...args) };
+// Home admits an E2EE credential write against the Account's current encryption identity.
+const accountHome = vi.hoisted(() => ({ answer: vi.fn<() => unknown>() }));
+vi.mock('@/api/client/credentialAxios', async importOriginal => {
+  const { answerAccountEncryptionCurrentness } = await import('@/testkit/http/accountEncryptionCurrentnessHome');
+  return answerAccountEncryptionCurrentness(await importOriginal<typeof import('@/api/client/credentialAxios')>(), accountHome.answer);
 });
 
 let pluginLease: PluginRuntimeRegistryLease;
@@ -165,6 +168,7 @@ function installGlobalFetchMock<TArgs extends readonly unknown[]>(
 }
 
 const qualifiedCredentialBoundaryApis = new WeakSet<ApiClient>();
+const qualifiedCredentialBoundaryHealth = new WeakMap<ApiClient, QualifiedConnectedAccountCredentialSnapshotV4['health']>();
 const qualifiedCredentialBoundaryMetadata = new WeakMap<ApiClient, Map<string, QualifiedConnectedAccountCredentialSnapshotV4['metadata']>>();
 
 function createRefreshCoordinator(
@@ -355,8 +359,10 @@ function createQualifiedServerBoundary(params: ConstructorParameters<typeof Conn
       revisionSemantics: stored.revisionSemantics, credentialRevision: stored.credentialRevision, configurationRevision: null,
       content: 'content' in stored ? stored.content : { t: 'encrypted', c: stored.sealed.ciphertext },
       metadata: qualifiedMetadata.get(`${binding.serviceId}:${binding.profileId}`) ?? { scopes: [] },
+      ...(qualifiedCredentialBoundaryHealth.has(api) ? { health: qualifiedCredentialBoundaryHealth.get(api) } : {}),
     });
   };
+  accountHome.answer.mockImplementation(async () => (await createAccountEncryptionCurrentnessRequestFixture(params.credentials)()).data);
   const establishedRuntimeOwner = createQualifiedConnectedAccountEstablishedRuntimeOwner({
     credentials: params.credentials, reloadController: pluginReloadController,
     getAccountEncryptionMode: () => api.getAccountEncryptionMode(), readCredential,
@@ -3232,6 +3238,7 @@ describe('ConnectedServiceRefreshCoordinator', () => {
     const { coordinator, api } = createNeedsReauthRefreshHarness({
       expiresAt: 1_000_000 + 10 * 60_000,
     });
+    qualifiedCredentialBoundaryHealth.set(api, { v: 1, status: 'refresh_failed_retryable', reconnectRequired: false });
     vi.mocked(api.updateConnectedServiceCredentialHealth).mockRejectedValueOnce(
       new AxiosError('Request failed with Authorization: Bearer MESSAGE_SECRET', 'ERR_BAD_RESPONSE', {
         method: 'get',
@@ -3245,7 +3252,8 @@ describe('ConnectedServiceRefreshCoordinator', () => {
     await expect(coordinator.refreshConnectedServiceCredentialForSpawnPreflight({
       serviceId: 'openai-codex',
       profileId: 'work',
-    })).resolves.toEqual(expect.objectContaining({ status: 'blocked_by_credential_health' }));
+    })).resolves.toEqual(expect.objectContaining({ status: 'refresh_failed',
+      diagnostic: expect.objectContaining({ statusProbeFailure: 'unavailable' }) }));
 
     const payload = JSON.stringify(warnSpy.mock.calls.at(-1)?.[1]);
     expect(payload).toContain('ERR_BAD_RESPONSE');

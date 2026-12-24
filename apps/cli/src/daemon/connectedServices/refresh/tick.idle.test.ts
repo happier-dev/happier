@@ -1,3 +1,4 @@
+import '@/testkit/http/vendorNetworkGuard';
 import { describe, expect, it, vi } from 'vitest';
 
 import { runConnectedServiceRefreshTick, type ScheduledHealthProbe } from './tick';

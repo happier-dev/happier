@@ -1,3 +1,4 @@
+import '@/testkit/http/vendorNetworkGuard';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -18,6 +19,7 @@ import {
 
 import type { ApiClient } from '@/api/api';
 import type { Credentials } from '@/persistence';
+import { createAccountEncryptionCurrentnessRequestFixture } from '@/testkit/backends/sessionFixtures';
 import { logger } from '@/ui/logger';
 import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
 import { createAdmittedPluginRuntimeFixture, retireAdmittedPluginRuntimeRegistry } from '@/plugins/testkit/admittedRuntime';
@@ -25,10 +27,11 @@ import { createAdmittedPluginRuntimeFixture, retireAdmittedPluginRuntimeRegistry
 import { createQualifiedConnectedAccountEstablishedRuntimeOwner } from '../qualifiedConnectedAccountEstablishedRuntimeOwner';
 import { ConnectedServiceRefreshCoordinator } from './ConnectedServiceRefreshCoordinator';
 
-// Genuine HTTP boundary: Node's runtime uses the package's Undici fetch.
-vi.mock('undici', async importOriginal => {
-  const runtime = await importOriginal<typeof import('undici')>();
-  return { ...runtime, fetch: (...args: Parameters<typeof globalThis.fetch>) => globalThis.fetch(...args) };
+// Home admits an E2EE credential write against the Account's current encryption identity.
+const accountHome = vi.hoisted(() => ({ answer: vi.fn<() => unknown>() }));
+vi.mock('@/api/client/credentialAxios', async importOriginal => {
+  const { answerAccountEncryptionCurrentness } = await import('@/testkit/http/accountEncryptionCurrentnessHome');
+  return answerAccountEncryptionCurrentness(await importOriginal<typeof import('@/api/client/credentialAxios')>(), accountHome.answer);
 });
 
 const openAiService = Object.freeze({
@@ -95,6 +98,7 @@ async function createHarness(input: Readonly<{
       secret: new Uint8Array(32).fill(7),
     },
   };
+  accountHome.answer.mockImplementation(async () => (await createAccountEncryptionCurrentnessRequestFixture(credentials)()).data);
   const credentialContent = sealQualifiedConnectedAccountContentEnvelope({
     kind: 'credential',
     accountMode: 'plain',
@@ -279,7 +283,10 @@ describe('ConnectedServiceRefreshCoordinator qualified status integration', () =
     expect(fetch.mock.calls.map(([url, init]) => [String(url), init?.method])).toEqual([['https://api.meta.ai/v1/models', 'GET']]);
     expect(harness.persistedHealth()).toMatchObject({ status: scenario.healthStatus,
       reconnectRequired: scenario.healthStatus === 'needs_reauth' });
-    expect(harness.mutateCredentialHealth).toHaveBeenCalledTimes(scenario.healthStatus === 'connected' ? 1 : 0);
+    // The export declaration travels on the same write and keeps the stored health.
+    expect(harness.mutateCredentialHealth.mock.calls.filter(([{ patch }]) =>
+      !QualifiedConnectedAccountCredentialHealthPatchV4Schema.parse(patch).exportProjection))
+      .toHaveLength(scenario.healthStatus === 'connected' ? 1 : 0);
     expect(harness.writtenCredential()).toBeUndefined();
   });
 
@@ -693,7 +700,7 @@ describe('ConnectedServiceRefreshCoordinator qualified status integration', () =
       const parsed = new URL(String(url));
       expect(parsed.pathname).toBe('/v4/connect/qualified/credential');
       expect(parsed.searchParams.has('ref')).toBe(true);
-      return { status: 404, data: { error: 'not_found' } };
+      return { status: 404, data: { error: 'connect_credential_not_found' } };
     });
     const harness = await createHarness({ omitQualifiedRuntime: true });
 
