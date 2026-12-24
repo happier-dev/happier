@@ -33,6 +33,7 @@ import { ArtifactActionIdV1Schema, ArtifactActionOutputSchemasV1 } from '@happie
 import { StoredContentPublicShareReadResponseV1Schema } from '@happier-dev/protocol/sharing/storedContentPublicShareV1';
 import { UpdateContainerSchema } from '@happier-dev/protocol/updates';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
+import { runWithServerHttpBaseUrl } from '../../../../../../cli/src/api/client/serverHttpBaseUrl';
 import { createCliActionDeps } from '../../../../../../cli/src/session/actions/createCliActionDeps';
 import { auth } from '@/app/auth/auth';
 import { enableAuthentication } from '@/app/api/utils/enableAuthentication';
@@ -60,6 +61,7 @@ describe('unified work Actions through CLI, HTTP, SQLite and Socket.IO', () => {
     let socket: Socket;
     let executor: ReturnType<typeof createActionExecutor>;
     const context = { surface: 'cli', authority: 'present_user', bypassApprovals: true } as const;
+    const issuedLinks: string[] = [];
 
     beforeAll(async () => {
         harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-int-action-seams-', initAuth: true,
@@ -70,7 +72,8 @@ describe('unified work Actions through CLI, HTTP, SQLite and Socket.IO', () => {
                 HAPPIER_FEATURE_COMMUNITY_INDEX__ENABLED: 'true',
                 HAPPIER_FEATURE_WORKFLOWS__ENABLED: '1',
                 HAPPIER_PUBLIC_SERVER_URL: 'https://home.example.test',
-                HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN: 'preview.example.test',
+                HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN: 'preview.other.test',
+                HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ALLOW_TEST_RATE_LIMIT_CHECKER: '1',
             } });
         const account = await db.account.create({ data: { encryptionMode: 'plain' } });
         accountId = account.id;
@@ -88,11 +91,14 @@ describe('unified work Actions through CLI, HTTP, SQLite and Socket.IO', () => {
         const address = app.server.address();
         if (!address || typeof address === 'string') throw new Error('Expected the HTTP listener');
         origin = `http://127.0.0.1:${address.port}`;
-        executor = createActionExecutor(createCliActionDeps({ token, credentials: { token, encryption: null },
+        const actions = createActionExecutor(createCliActionDeps({ token,
+            // A new link's secret goes only to the person's terminal, never into the Action result.
+            onPublicLinkIssued: link => { issuedLinks.push(link.url); }, credentials: { token, encryption: null },
             serverId: origin, serverHttpBaseUrl: origin, sessionId: '', mode: 'plain', ctx: null,
             resolveServerFeaturesSnapshot: () => ({ status: 'ready', provenance: 'authenticated',
                 features: resolveServerFeaturePayload(process.env, serverFeatureRegistry) }),
         }));
+        executor = { ...actions, execute: (...input) => runWithServerHttpBaseUrl(origin, () => actions.execute(...input)) };
         socket = ioClient(origin, { path: '/v1/updates/', transports: ['websocket'], autoConnect: false, reconnection: false,
             auth: { token, clientType: 'user-scoped', clientPurpose: 'sync',
                 ...buildAccountStoredContentCompatibilitySocketAuthV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION) } });
@@ -249,10 +255,11 @@ describe('unified work Actions through CLI, HTTP, SQLite and Socket.IO', () => {
 
     it('normalizes a Workflow definition at the real Action entry point and reads its produced stored schemas', async () => {
         const definitionId = randomUUID();
-        expect(await executor.execute('workflow.definition.create', { definitionId, metadata: { title: 'Review' },
+        const created = await executor.execute('workflow.definition.create', { definitionId, metadata: { title: 'Review' },
             definition: { version: 1, defaults: { agentTarget: { kind: 'agent', identity: {
                 pluginId: 'happier.agent.claude', localId: 'claude',
-            } } }, blocks: ['Review this'] } }, context)).toMatchObject({ ok: true, result: { definitionId } });
+            } } }, blocks: ['Review this'] } }, context);
+        expect(created, JSON.stringify(created)).toMatchObject({ ok: true, result: { definitionId } });
         const wire = await readWireArtifact(definitionId);
         const header = WorkflowDefinitionArtifactHeaderV1Schema.parse(decodePlainArtifactStoredContent(wire.header));
         expect(header).toMatchObject({ definitionId, metadata: { title: 'Review' }, revision: {
@@ -268,7 +275,7 @@ describe('unified work Actions through CLI, HTTP, SQLite and Socket.IO', () => {
             .toMatchObject({ ok: true, result: { definitionId, definition: body.definition } });
         const invalidId = randomUUID();
         expect(await executor.execute('workflow.definition.create', { definitionId: invalidId,
-            metadata: { title: 'Invalid' }, definition: { blocks: [] } }, context)).toMatchObject({ ok: false, errorCode: 'invalid_input' });
+            metadata: { title: 'Invalid' }, definition: { blocks: [] } }, context)).toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
         expect(await db.artifact.findUnique({ where: { id: invalidId } })).toBeNull();
     });
 
@@ -277,11 +284,13 @@ describe('unified work Actions through CLI, HTTP, SQLite and Socket.IO', () => {
         expect(await executor.execute('boards.apply', { intent: { kind: 'create', board: { id: boardId, name: 'Shared release' } } }, context))
             .toMatchObject({ ok: true });
         const result = await executor.execute('artifact.public_link.create', { artifactId: boardId }, context);
-        expect(result).toMatchObject({ ok: true });
+        expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
         if (!result.ok) throw new Error('Expected a created public link');
         const publication = ArtifactActionOutputSchemasV1['artifact.public_link.create'].parse(result.result);
-        if (!publication.url) throw new Error('Explicit anonymous creation did not issue a URL');
-        const link = new URL(publication.url);
+        expect(publication.url).toBeUndefined();
+        const issuedUrl = issuedLinks.at(-1);
+        if (!issuedUrl) throw new Error('Explicit anonymous creation did not issue a URL');
+        const link = new URL(issuedUrl);
         const lookupId = link.pathname.split('/').at(-1)!;
         const secret = link.hash.slice('#k='.length);
         expect(lookupId).not.toBe(secret);
@@ -291,9 +300,10 @@ describe('unified work Actions through CLI, HTTP, SQLite and Socket.IO', () => {
         const viewerFetch: typeof fetch = async (input, init) => {
             const requested = new URL(input instanceof Request ? input.url : String(input));
             expect(requested.origin).toBe(link.origin);
-            const headers = new Headers(init?.headers);
-            headers.set('host', requested.host);
-            const response = await fetch(`${origin}${requested.pathname}${requested.search}`, { ...init, headers });
+            // fetch sends no Host of the caller's choice, so the request enters the same app below the socket.
+            const served = await app.inject({ method: 'GET', url: `${requested.pathname}${requested.search}`,
+                headers: { ...Object.fromEntries(new Headers(init?.headers)), host: requested.host } });
+            const response = new Response(served.body, { status: served.statusCode });
             if (response.ok) {
                 const wire = StoredContentPublicShareReadResponseV1Schema.parse(await response.clone().json());
                 expect(wire).toMatchObject({ subject: { kind: 'artifact', id: boardId }, encryptionMode: 'plain',
