@@ -1,4 +1,5 @@
 import { readProjectCloneSource } from './readProjectCloneSource';
+import { runWithWorkspaceSource } from '@/workspaces/source/workspaceSource';
 import { selectHostRequesterExecutionIdentity, isHostAgentIsolationPolicyUnread, isHostRequesterUnrestrictedOwner, isRequesterOwnWorkPlacedOnDaemonForHost,
   refuseIsolationNotReady, resolveHostRequesterAgentExecutionIdentity, resolveHostRequesterAgentPlacementForHost,
   type HostAgentIsolationLaunchContext, type HostAgentIsolationLaunchSnapshot, type HostRequesterExecutionIdentity } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
@@ -326,7 +327,10 @@ export async function openProject(input: OpenProjectInputV1, runtime: ProjectOpe
                 requesterAccountId: admission.actorAccountId, target, initialChannel: { channel, holder } });
               channelHandedOff = managedTargetRetained;
               await listOpenedProject(requester, ref, signal, listProject);
+              const cloneSource = input.cloneSource ? await runWithWorkspaceSource(source,
+                () => readProjectCloneSource({ directory, registry: runtime.registry, signal })) : undefined;
               return { kind: 'opened', workspace: sourceAddress, directory, setup: 'notRequired', ...readChangedProjectRequestRows(requester.rows),
+                ...(cloneSource ? { cloneSource } : {}),
                 facts: { projectKey: ref.projectKey ?? ref.id,
                   ...(ref.repositoryIdentity ? { repositoryIdentity: ref.repositoryIdentity } : {}),
                   ...(ref.source ? { source: ref.source } : {}) } };

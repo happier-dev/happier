@@ -70,6 +70,8 @@ import { createGithubRepositoryProvisioningAdapter } from '../../../../../../pac
 import { createGithubRepositoryRestAdapter } from '../../../../../../packages/plugins/scm-github/src/repositoryProvisioning/githubRepositoryRestAdapter';
 import { createHostScmHostingProviderRuntimeServices } from '@/scm/hostingProviders/runtimeServices';
 import { githubHostingProviderAdapter } from '../../../../../../packages/plugins/scm-github/src/adapter';
+import { makeCloneTargetDescription, makeProviderRegistry } from '../../../../../../packages/plugins/scm-git/src/operations/repositoryCloneOperations.test-support';
+import { createScmHostingProviderRuntimeServicesForTest } from '../../../../../../packages/plugins/scm-git/src/testkit/scmRuntime.test-support';
 import { PLUGIN_MANIFEST as GITHUB_PLUGIN_MANIFEST } from '../../../../../../packages/plugins/scm-github/src/manifest';
 import { createRegisteredScmBackendRegistry } from '@/scm/pluginBackends/registeredScmBackendRegistry';
 import { GIT_PLUGIN, GIT_SCM_BACKEND_CONTRIBUTION } from '../../../../../../packages/plugins/scm-git/src/manifest';
@@ -274,7 +276,12 @@ describe('Project Open RPC', () => {
     const destination = { managedId: 'attached-guest', controller: { machineId: 'machine', installationId: 'installation' } };
     const lifetime = new AbortController();
     onTestFinished(() => lifetime.abort());
-    const handler = register(RPC_METHODS.PROJECTS_OPEN, { serverId: profileId, serverHttpBaseUrl: 'https://ordinary-owner.example',
+    const git = createGitScmBackendRuntimeRegistration();
+    if (!git.runtime) throw new Error('Git runtime unavailable');
+    const registry = createScmBackendRegistry([createRegisteredScmBackendAdapter({ definition: { id: 'git', kind: 'git' },
+      qualifiedId: 'happier.scm.git/git', executableDefinition: git.runtime, registration: git,
+      hostingProviderRuntimeServices: createScmHostingProviderRuntimeServicesForTest(makeProviderRegistry(makeCloneTargetDescription(root))) })]);
+    const handler = register(RPC_METHODS.PROJECTS_OPEN, { registry, serverId: profileId, serverHttpBaseUrl: 'https://ordinary-owner.example',
       machineId: 'machine', accountId: 'account', readCredentials: async () => { throw new Error('Admitted Open must not borrow login credentials'); },
       ...(managed ? { openManagedProjectWorkspace: async request => {
         expect(request.workspace).toEqual({ ...destination, serverId: homeId, rootPath: root });
@@ -305,6 +312,11 @@ describe('Project Open RPC', () => {
         .toMatchObject({ kind: 'refused', effectAttempted: false });
       const reopened = await handler(retained, context);
       expect(reopened, JSON.stringify(reopened)).toMatchObject({ kind: 'opened', workspace: checkout, directory: root });
+      // A Git clone start asks this folder, on its server, which repository and branch to clone.
+      await promisify(execFile)('git', ['init', '--quiet', '--initial-branch=work', root]);
+      await promisify(execFile)('git', ['-C', root, 'remote', 'add', 'origin', 'https://github.com/example/project.git']);
+      expect(await handler({ ...retained, cloneSource: true }, context)).toMatchObject({ kind: 'opened',
+        cloneSource: { source: { repository: { nameWithOwner: 'example/project' } }, branch: 'work' } });
       expect(rows.filter(row => row.key.kind === 'workspace-ref')).toHaveLength(1);
     }
     current = false;
