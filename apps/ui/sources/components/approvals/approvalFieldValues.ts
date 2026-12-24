@@ -15,12 +15,12 @@ import { isActionPolicyActionId } from '@happier-dev/protocol/actions/actionPoli
 import { ACTION_INVOKE_ACTION_ID_V1, ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { ActionInvokeInputSchema } from '@happier-dev/protocol/actions/actionInvokeInput';
-import { DATABASE_STATEMENT_RUN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
+import { DATABASE_EDITS_APPLY_ACTION_ID_V1, DATABASE_STATEMENT_EXPLAIN_ACTION_ID_V1, DATABASE_STATEMENT_RUN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import type { ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import type { TargetActionApprovalRequestV1 } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
-import { DatabaseTargetV1Schema } from '@happier-dev/protocol/databases/databaseTargetIdentityV1';
+import { DatabaseTargetV1Schema, type DatabaseTargetV1 } from '@happier-dev/protocol/databases/databaseTargetIdentityV1';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
-import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+import { formatQualifiedPluginActionId, parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugins/contributions/public-types';
 import { DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { EnvironmentBackupDestinationBindingInputV1Schema } from '@happier-dev/protocol/deployments/storedAppInputV1';
@@ -100,16 +100,31 @@ export function readTriggerUpdateApprovalAutomationId(input: WorkflowTriggerAppr
     return readWorkflowTriggerApproval(input)?.updated?.automationId ?? null;
 }
 
-/** Read the destination from the reviewed invocation. Statement parameters may already be redacted. */
-export function readDatabaseStatementWriteApprovalTarget(request: Pick<ApprovalRequest, 'actionId' | 'actionArgs'>) {
-    if (request.actionId !== ACTION_INVOKE_ACTION_ID_V1) return null;
-    const invocation = ActionInvokeInputSchema.safeParse(request.actionArgs);
-    if (!invocation.success || formatQualifiedPluginActionId(invocation.data.action) !== DATABASE_STATEMENT_RUN_ACTION_ID_V1) return null;
-    const input = readRecord(invocation.data.input);
-    if (input?.mode !== 'write') return null;
-    const target = DatabaseTargetV1Schema.safeParse(input.target);
-    return target.success && (target.data.kind === 'deployment_service' || target.data.kind === 'managed_deployment')
-        ? target.data : null;
+const DATABASE_CHANGE_ACTION_IDS: ReadonlySet<string> = new Set([
+    DATABASE_STATEMENT_RUN_ACTION_ID_V1, DATABASE_STATEMENT_EXPLAIN_ACTION_ID_V1, DATABASE_EDITS_APPLY_ACTION_ID_V1,
+]);
+
+/** The database a reviewed change goes to, from a retained target request or a reviewed invocation. Its values may already be redacted. */
+export function readDatabaseChangeApprovalTarget(
+    request: Pick<ApprovalRequest, 'actionId' | 'actionArgs'> | TargetActionApprovalRequestV1,
+): DatabaseTargetV1 | null {
+    let actionId: string;
+    let operands: unknown;
+    if ('qualifiedActionId' in request) {
+        const action = parseQualifiedPluginActionId(request.qualifiedActionId);
+        if (!action) return null;
+        actionId = formatQualifiedPluginActionId(action);
+        operands = request.input;
+    } else {
+        if (request.actionId !== ACTION_INVOKE_ACTION_ID_V1) return null;
+        const invocation = ActionInvokeInputSchema.safeParse(request.actionArgs);
+        if (!invocation.success) return null;
+        actionId = formatQualifiedPluginActionId(invocation.data.action);
+        operands = invocation.data.input;
+    }
+    if (!DATABASE_CHANGE_ACTION_IDS.has(actionId)) return null;
+    const target = DatabaseTargetV1Schema.safeParse(readRecord(operands)?.target);
+    return target.success ? target.data : null;
 }
 
 export function presentTriggerUpdateAutomationName(

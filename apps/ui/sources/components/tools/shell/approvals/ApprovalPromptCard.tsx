@@ -7,7 +7,7 @@ import { SECRET_REQUEST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actio
 import type { TargetActionApprovalRequestV1 } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
 import { readApprovalExecutionFailure } from '@happier-dev/protocol/approvals/approvalExecutionFailure';
 import { useTargetActionApprovalPresentation } from '@/components/approvals/useTargetActionApprovalPresentation';
-import { describeApprovalRequestFields, resolveApprovalRequestApproveAdmission } from '@/components/approvals/approvalFieldValues';
+import { describeApprovalRequestFields, readDatabaseChangeApprovalTarget, resolveApprovalRequestApproveAdmission } from '@/components/approvals/approvalFieldValues';
 import { StyleSheet } from 'react-native-unistyles';
 
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
@@ -256,6 +256,7 @@ function TargetActionApprovalPromptCard(props: ApprovalPromptCardProps<TargetAct
     const admission = React.useMemo(() => resolveApprovalRequestApproveAdmission(props.approval, target.fieldPresentation),
         [props.approval, target.fieldPresentation]);
     const actionFields = admission.presentation;
+    const databaseTarget = React.useMemo(() => readDatabaseChangeApprovalTarget(props.approval), [props.approval]);
     const cannotRun = readApprovalCannotRunReason(admission);
     const automaticChecks = readApprovalAutomaticChecksForRequest(props.approval);
     const failure = React.useMemo(() => {
@@ -345,7 +346,7 @@ function TargetActionApprovalPromptCard(props: ApprovalPromptCardProps<TargetAct
             <ItemGroupRowPositionBoundary>
                 {failure && failure.technicalDetails.length > 0 ? <ApprovalTechnicalDetails lines={failure.technicalDetails} /> : null}
                 {actionFields.rows.length > 0 ? (
-                    <ActionApprovalFieldsCard presentation={actionFields} serverId={approvalHome.serverId}
+                    <ActionApprovalFieldsCard presentation={actionFields} databaseTarget={databaseTarget} serverId={approvalHome.serverId}
                         collapsed={(props.chrome ?? 'card') === 'inline' && props.approval.status === 'open'} />
                 ) : null}
             </ItemGroupRowPositionBoundary>

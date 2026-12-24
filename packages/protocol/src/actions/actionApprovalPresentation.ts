@@ -1934,10 +1934,14 @@ export function projectTargetActionApprovalOperandRows(
     const values: unknown[] = [];
     visitSegments(projection.input, segments, 0, value => values.push(value));
     const value = values.length === 1 ? values[0] : undefined;
-    const label = typeof value === 'string' && field.valueLabels && Object.hasOwn(field.valueLabels, value)
-      ? field.valueLabels[value] : undefined;
+    const readLabel = (match: unknown) => typeof match === 'string' && field.valueLabels && Object.hasOwn(field.valueLabels, match)
+      ? field.valueLabels[match] : undefined;
+    const label = readLabel(value);
     const choice = values.length === 1 ? formatValue?.(field.path, value) : null;
-    const literal = label === undefined ? choice ?? formatApprovalFieldValues(values, { preserveStructuredValues: true }) : resolveText(label);
+    const literal = label === undefined ? choice ?? formatApprovalFieldValues(values.map(match => {
+      const matchLabel = readLabel(match);
+      return matchLabel === undefined ? match : resolveText(matchLabel);
+    }), { preserveStructuredValues: true }) : resolveText(label);
     const reference = choice == null && values.length === 1 ? describeApprovalOperandReference(field.path, value) : undefined;
     // A declared operand without a one-line reading reads as its own members; the exact literal stays in Technical details.
     // Several matches of one path that each name something read as those names.
@@ -1972,10 +1976,9 @@ function describeTargetActionApprovalFields(request: TargetActionApprovalFieldsR
       ? request.secretInputLabels[declared] : undefined)
       ?? (path ? humanizeApprovalKey(path) : 'Arguments');
   };
-  const confidentialRows: ApprovalActionFieldRow[] = confidentialPaths.map(path => ({
-    kind: 'value', path: path ? `input.${path}` : 'input', title: confidentialTitle(path),
-    value: '', valueFormat: 'confidential',
-  }));
+  const confidentialRow = (path: string, title: string): ApprovalActionFieldRow => ({
+    kind: 'value', path: path ? `input.${path}` : 'input', title, value: '', valueFormat: 'confidential',
+  });
   const fields = isRecord(redacted) && Object.keys(redacted).length > 0
     ? Object.entries(redacted).map(([key, value]) => ({ key, value }))
     : [{ key: '', value: redacted }];
@@ -2007,10 +2010,24 @@ function describeTargetActionApprovalFields(request: TargetActionApprovalFieldsR
       return threads;
     });
     const fallback = request.inputFields?.length ? undefined : context?.targetActionFieldPresentation;
-    const rows = confidentialRows.concat(projectTargetActionApprovalOperandRows(projection,
-      fallback?.fields ?? request.inputFields ?? [], context?.resolvePluginConfirmationText, fallback?.formatValue)
-      .map(row => previewPaths.has(row.path) ? { ...row, technical: true as const } : row));
-    const declaredPaths = rows.slice(confidentialRows.length).map(row => row.path);
+    const resolveText = context?.resolvePluginConfirmationText ?? resolvePluginLocalizedStringV2Text;
+    const declaredRows = projectTargetActionApprovalOperandRows(projection,
+      fallback?.fields ?? request.inputFields ?? [], resolveText, fallback?.formatValue)
+      .map(row => previewPaths.has(row.path) ? { ...row, technical: true as const } : row);
+    const declaredPaths = declaredRows.map(row => row.path);
+    // The author can name hidden values too: every value of one declared operand then reads as that one hidden fact.
+    const namedConfidentialPaths = new Set<string>();
+    const namedConfidentialRows = (request.inputFields ?? []).flatMap(field => {
+      const paths = confidentialPaths.filter(path => path && matchesConfidentialInputPath(field.path.split('.'), path.split('.')));
+      paths.forEach(path => namedConfidentialPaths.add(path));
+      return paths.length > 0 ? [confidentialRow(paths[0]!, resolveText(field.title))] : [];
+    });
+    const rows: ApprovalActionFieldRow[] = [
+      // The facts an author chose lead; what stays hidden follows them.
+      ...declaredRows,
+      ...namedConfidentialRows,
+      ...confidentialPaths.filter(path => !namedConfidentialPaths.has(path)).map(path => confidentialRow(path, confidentialTitle(path))),
+    ];
     // A confirmation's author chose its facts for this review. Form labels were not written for one: an operand they
     // leave out stays in view.
     const isDeclaredFact = (key: string) => fallback

@@ -2,8 +2,10 @@ import { describe, expect, it } from 'vitest';
 
 import {
   DATABASE_ACTION_IDS_V1, DATABASE_CAPTURE_CONFIGURE_ACTION_ID_V1, DATABASE_DESCRIBE_ACTION_ID_V1,
+  DATABASE_EDITS_APPLY_ACTION_ID_V1, DATABASE_STATEMENT_RUN_ACTION_ID_V1,
   DATABASE_TARGETS_CONNECT_ACTION_ID_V1, TELEMETRY_EXCEPTION_ISSUES_REFRESH_ACTION_ID_V1,
 } from './actionIdsDatabaseV1.js';
+import { describeApprovalRequestFields } from './actionApprovalPresentation.js';
 import { databaseActionMetadata, readDatabaseActionMachineAdmissionV1 } from './databaseActionMetadata.js';
 import {
   pluginActionConfirmationDependsOnInput, pluginActionDeclarationRequiresConfirmationForInput,
@@ -13,6 +15,39 @@ import {
 it('reviews the connection name without exposing its Saved Secret reference', () => {
   expect(databaseActionMetadata[DATABASE_TARGETS_CONNECT_ACTION_ID_V1].confirmation?.inputFields)
     .toEqual([{ path: 'label', title: 'Connection name' }]);
+});
+
+describe('the question before a database change', () => {
+  const readFacts = (actionId: typeof DATABASE_EDITS_APPLY_ACTION_ID_V1 | typeof DATABASE_STATEMENT_RUN_ACTION_ID_V1, input: unknown) => {
+    const { confirmation, secretInputPaths, approvalInputCustody } = databaseActionMetadata[actionId];
+    return describeApprovalRequestFields({ kind: 'plugin_target_action', input, secretInputPaths: [...secretInputPaths ?? []],
+      ...(confirmation?.inputFields ? { inputFields: [...confirmation.inputFields] } : {}), ...(approvalInputCustody ? { approvalInputCustody } : {}),
+    }).rows.flatMap(row => row.kind === 'value' && !row.technical ? [[row.title, row.valueFormat ?? row.value]] : []);
+  };
+  const cell = (column: string, value: string) => ({ column, value: { type: 'text', value } });
+  const write = (column: string, value: string) => ({ column, value: { kind: 'value', cell: { type: 'text', value } } });
+
+  it('leads with the table, the kind of change and its columns, and names each hidden value once', () => {
+    const facts = readFacts(DATABASE_EDITS_APPLY_ACTION_ID_V1, {
+      operation: 'edits.apply', target: { kind: 'worktree' }, relation: { schema: 'public', name: 'orders' },
+      changes: [
+        { kind: 'update', key: [cell('id', 'private-1')], original: [cell('status', 'private-paid')], values: [write('status', 'private-shipped')] },
+        { kind: 'delete', key: [cell('id', 'private-2')] },
+      ],
+    });
+    expect(facts).toEqual([
+      ['Table', 'orders'], ['Schema', 'public'], ['Change', 'Change a row, Delete a row'], ['Columns', 'status'],
+      ['Row keys', 'confidential'], ['Current values', 'confidential'], ['New values', 'confidential'],
+    ]);
+    expect(JSON.stringify(facts)).not.toContain('private-');
+  });
+
+  it('leads with the exact SQL of a write', () => {
+    expect(readFacts(DATABASE_STATEMENT_RUN_ACTION_ID_V1, {
+      operation: 'statement.run', mode: 'write', executionMode: 'transaction', target: { kind: 'worktree' },
+      statements: [{ sql: 'UPDATE orders SET status = $1', parameters: [{ type: 'text', value: 'private-shipped' }] }],
+    })).toEqual([['SQL', 'UPDATE orders SET status = $1'], ['Parameters', 'confidential']]);
+  });
 });
 
 describe('database capture confirmations', () => {

@@ -44,6 +44,8 @@ const write = { dangerLevel: 'writesRemote', readOnly: false } as const;
 const targetRead = { ...read, machineAdmission: 'use' } as const;
 const databaseOperation = { version: 1, visibility: 'activity', progress: 'indeterminate',
     cancellation: 'supported', presentation: { onStart: 'activity' } } as const;
+// A caller that gets only the receipt still needs the person's answer and the real outcome.
+const operationReceiptGuidance = 'A result with status "accepted" only means it started: read the outcome with action.operations.get, passing its operationId and waitForTerminal true. The error plugin_action_current_intent_rejected means the person declined and nothing changed.';
 const targetWrite = { ...write, automationSubject: { kind: 'database', field: 'target' } } as const;
 // A person's one-time connection address. The pattern form redacts it wherever it is present and never asks for it.
 const oneTimeConnection = 'oneTimeConnection.**';
@@ -89,12 +91,15 @@ const databaseActionDeclarations = {
         ...targetRead, title: 'Read database cell', approvalInputCustody: 'live_only', secretInputPaths: ['key.[].value.value', oneTimeConnection],
     },
     [database.DATABASE_STATEMENT_RUN_ACTION_ID_V1]: {
-        ...targetWrite, title: 'Run SQL', placementBindings: ['toolbar'], approvalScope: 'environment',
+        ...targetWrite, title: 'Run SQL',
+        description: `Run SQL on one database. ${operationReceiptGuidance}`, placementBindings: ['toolbar'], approvalScope: 'environment',
         operation: databaseOperation,
         approvalInputCustody: 'live_only',
         readOnly: { op: 'eq', path: 'mode', value: 'read' },
         confirmationWhen: { op: 'eq', path: 'mode', value: 'write' },
-        confirmation: { title: 'Run these database changes?', body: 'Runs the SQL in a write transaction.' },
+        confirmation: { title: 'Run these database changes?', body: 'Runs the SQL in a write transaction.', inputFields: [
+            { path: 'statements.[].sql', title: 'SQL' }, { path: 'statements.[].parameters.[].value', title: 'Parameters' },
+        ] },
         secretInputPaths: [...confidentialStatementInput, 'statements.[].parameters.[].value', 'parameters.[].value'],
     },
     [database.DATABASE_STATEMENT_EXPLAIN_ACTION_ID_V1]: {
@@ -108,14 +113,25 @@ const databaseActionDeclarations = {
             { op: 'eq', path: 'mode', value: 'analyze' },
             { op: 'eq', path: 'accessMode', value: 'write' },
         ] },
-        confirmation: { title: 'Analyze these database changes?' },
+        confirmation: { title: 'Analyze these database changes?', inputFields: [
+            { path: 'statement.sql', title: 'SQL' }, { path: 'statement.parameters.[].value', title: 'Parameters' },
+        ] },
         approvalInputCustody: 'live_only', secretInputPaths: confidentialStatementInput,
     },
     [database.DATABASE_EDITS_APPLY_ACTION_ID_V1]: {
-        ...targetWrite, title: 'Apply database changes', placementBindings: ['primary'], approvalScope: 'environment',
+        ...targetWrite, title: 'Apply database changes',
+        description: `Add, change or delete rows of one table. ${operationReceiptGuidance}`, placementBindings: ['primary'], approvalScope: 'environment',
         operation: databaseOperation,
         approvalInputCustody: 'live_only',
-        confirmation: { title: 'Apply these database changes?', mountedReview: 'exact_input' },
+        confirmation: { title: 'Apply these database changes?', mountedReview: 'exact_input', inputFields: [
+            { path: 'relation.name', title: 'Table' }, { path: 'relation.schema', title: 'Schema' },
+            { path: 'changes.[].kind', title: 'Change', valueLabels: { insert: 'Add a row', update: 'Change a row', delete: 'Delete a row' } },
+            { path: 'changes.[].values.[].column', title: 'Columns' },
+            // Row values stay hidden; the review names what is hidden.
+            { path: 'changes.[].key.[].value.value', title: 'Row keys' },
+            { path: 'changes.[].original.[].value.value', title: 'Current values' },
+            { path: 'changes.[].values.[].value.cell.value', title: 'New values' },
+        ] },
         secretInputPaths: ['changes.[].key.[].value.value', 'changes.[].original.[].value.value', 'changes.[].values.[].value.cell.value', oneTimeConnection],
     },
     [database.DATABASE_ACCESS_READ_ACTION_ID_V1]: { ...read, title: 'Read database access' },
@@ -203,7 +219,7 @@ const databaseActionDeclarations = {
     },
     [database.DATABASE_CAPTURE_CONFIGURE_ACTION_ID_V1]: {
         description: 'Change whether the selected worktree captures telemetry on its Machine.',
-        ...write, dangerLevel: 'writesLocal', title: 'Change capture', placementBindings: ['secondary'],
+        ...write, dangerLevel: 'writesLocal', changesAccount: true, title: 'Change capture', placementBindings: ['secondary'],
         // Turning capture on (and retrying it) asks once, in the menu's words ("Turn on capture"); turning it off is
         // the person taking back what they turned on and asks nothing (DBW services item 8).
         confirmationWhen: { op: 'eq', path: 'enabled', value: true },
@@ -243,7 +259,7 @@ const databaseActionDeclarations = {
     [database.TELEMETRY_ENVIRONMENT_ISSUES_READ_ACTION_ID_V1]: { ...read, returnsContent: 'none', title: 'Read Environment issues' },
     // Native issue edits go to the collector's single writer. A person commits the change in issue detail.
     [database.TELEMETRY_EXCEPTION_ISSUE_TRANSITION_ACTION_ID_V1]: {
-        ...write, title: 'Edit a Happier exception', placementBindings: ['secondary'],
+        ...write, changesAccount: true, title: 'Edit a Happier exception', placementBindings: ['secondary'],
         confirmationWhen: { presentUserUi: false },
         confirmation: {
             title: 'Change this Happier exception?',

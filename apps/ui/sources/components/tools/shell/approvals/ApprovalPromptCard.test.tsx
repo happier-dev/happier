@@ -1089,6 +1089,35 @@ describe('ApprovalPromptCard', () => {
         expect(screen.getTextContent()).toContain('acme.tasks/actions/tasks/create');
     });
 
+    it('says which database, table and kind of change an Agent asks for before Details is opened', async () => {
+        const { databaseActionMetadata } = await import('@happier-dev/protocol/actions/databaseActionMetadata');
+        const { DATABASE_EDITS_APPLY_ACTION_ID_V1 } = await import('@happier-dev/protocol/actions/actionIdsDatabaseV1');
+        const { confirmation, secretInputPaths } = databaseActionMetadata[DATABASE_EDITS_APPLY_ACTION_ID_V1];
+        const cell = { type: 'text', value: 'fixture-private-value' };
+        const approval = TargetActionApprovalRequestV1Schema.parse(JSON.parse(JSON.stringify({
+            v: 1, kind: 'plugin_target_action', status: 'open', createdAtMs: 1, updatedAtMs: 1,
+            createdBy: { surface: 'agent' }, requestedSurface: 'agent', qualifiedActionId: 'happier.database/actions/edits/apply',
+            approvalInputCustody: 'live_only', secretInputPaths, inputFields: confirmation?.inputFields,
+            input: { operation: 'edits.apply', relation: { schema: 'public', name: 'orders' },
+                target: { kind: 'worktree', accountId: 'account', installationId: 'installation', projectKey: 'project',
+                    workspace: { serverId: homeId, workspaceId: 'workspace', machineId: 'machine', rootPath: '/repo' },
+                    source: { kind: 'env_file', path: '.env', variable: 'DATABASE_URL' } },
+                changes: [{ kind: 'update', key: [{ column: 'id', value: cell }], original: [{ column: 'status', value: cell }],
+                    values: [{ column: 'status', value: { kind: 'value', cell } }] }] },
+            sourceCustody: { kind: 'managed', immutableGenerationId: 'fixture-generation', installSource: 'npm' },
+            policyFingerprint: 'a'.repeat(64), subjectFingerprint: 'b'.repeat(64), summary: 'Apply these database changes?',
+        })));
+        const screen = await renderWithSessionTranscriptSource(<ApprovalPromptCard
+            artifact={{ id: 'target-approval', header: { title: approval.summary, kind: 'target_action_approval.v1',
+                approvalStatus: 'open', sessionId: 'session-1', serverId: homeId } }}
+            approval={approval} sessionId="session-1" canApprove chrome="inline"
+        />, createApprovalTestSource());
+        const text = screen.getTextContent();
+        for (const fact of ['DATABASE_URL', '.env', 'orders', 'Change a row']) expect(text).toContain(fact);
+        expect(text).not.toContain('Row keys');
+        expect(text).not.toContain('fixture-private-value');
+    });
+
     it('says why a Workflow asks on a plugin Action request too', async () => {
         const approval = TargetActionApprovalRequestV1Schema.parse(JSON.parse(JSON.stringify({
             v: 1, kind: 'plugin_target_action', status: 'open', createdAtMs: 1, updatedAtMs: 1,

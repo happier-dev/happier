@@ -7,6 +7,7 @@ import {
     HappierApprovalFields,
     HappierApprovalFirstFactContext,
     HappierDisclosureToggle,
+    joinHappierFacts,
     type HappierApprovalFieldEntry,
     type HappierApprovalFieldResolve,
     type HappierApprovalFieldRow,
@@ -36,7 +37,7 @@ import { usePreferredLanguage } from '@/text/usePreferredLanguage';
 import {
     readPluginEventTriggerApprovalEnvironmentId,
     readPluginEventTriggerApprovalSummary,
-    readDatabaseStatementWriteApprovalTarget,
+    readDatabaseChangeApprovalTarget,
     readTriggerUpdateApprovalAutomationId,
     presentTriggerUpdateAutomationName,
     isPermissionFieldPath,
@@ -56,6 +57,7 @@ import { artifactViewRoute } from '@/components/artifacts/artifactViewRoute';
 import { useOptionalAuth } from '@/auth/context/AuthContext';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import type { ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import type { DatabaseTargetV1 } from '@happier-dev/protocol/databases/databaseTargetIdentityV1';
 import { readApprovalAskingSessionIdV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { MachineGuardCeilingApprovalFields } from './MachineGuardCeilingApprovalFields';
 import { CrewApprovalFields, isCrewWrite } from './CrewApprovalFields';
@@ -134,7 +136,7 @@ export function demoteOpaqueValues(presentation: ApprovalFieldsPresentation): Ap
 /** A row is the request's permission when its argument is, or when it sets an approval profile inside a group (a Project's Session defaults, VC p73). */
 /** What a folded card never folds away: the permission it asks for, and the App it will run in. */
 function isStandingRow(row: ApprovalFieldRow): boolean {
-    return row.path === TARGET_ACTION_ANSWERING_APP_FIELD_PATH || isPermissionRow(row);
+    return row.lead === true || row.path === TARGET_ACTION_ANSWERING_APP_FIELD_PATH || isPermissionRow(row);
 }
 function isPermissionRow(row: ApprovalFieldRow): boolean {
     return row.kind === 'value' && (isPermissionFieldPath(row.path)
@@ -186,7 +188,9 @@ export type ApprovalFieldExtras = Readonly<{ names?: readonly string[]; note?: s
     /** A carried consequence sentence around the name resolved by the shared reader; UI only. */
     referenceText?: (name: string) => string;
     /** A name that may still be a raw handle keeps one line; the review keeps its exact value under Technical details. */
-    singleLine?: boolean }>;
+    singleLine?: boolean;
+    /** Part of what the person decides: it stands above a folded card's Details line. */
+    lead?: boolean }>;
 type ApprovalFieldRow = ApprovalActionFieldsPresentation['rows'][number] & ApprovalFieldExtras;
 /** A request's arguments as the protocol reads them, or a domain review's facts with their extras. */
 export type ApprovalFieldsPresentation = Readonly<{
@@ -219,6 +223,8 @@ export const ActionApprovalFieldsCard = React.memo(function ActionApprovalFields
     homeAccountSubject?: ApprovalHomeAccountSubject;
     /** The original request supplies identity for domain-owned live review facts. */
     request?: ApprovalFieldsRequest;
+    /** The database a retained plugin request changes; a reviewed invocation supplies its own through `request`. */
+    databaseTarget?: DatabaseTargetV1 | null;
     anatomy?: 'card' | 'page';
     /** The approval's Home: a value that is one of its sessions (or a Home) reads by its name. */
     serverId?: string | null;
@@ -260,10 +266,10 @@ export const ActionApprovalFieldsCard = React.memo(function ActionApprovalFields
         sayMissingRunPermission(props.presentation, props.request), askingSessionId), props.serverId, viewer)),
     [askingSessionId, props.presentation, props.request, props.serverId, viewer]);
     const reading = { ...props, presentation, detailsOpen, setDetailsOpen };
-    if ((props.anatomy === 'page' || detailsOpen) && props.request) {
-        const target = readDatabaseStatementWriteApprovalTarget(props.request);
-        if (target) return <DatabaseStatementApprovalFields {...reading} target={target} />;
-    }
+    // Which database changes is what the person decides, so it also leads a folded card.
+    const databaseTarget = React.useMemo(() => props.databaseTarget ?? (props.request ? readDatabaseChangeApprovalTarget(props.request) : null),
+        [props.databaseTarget, props.request]);
+    if (databaseTarget) return <DatabaseChangeApprovalFields {...reading} target={databaseTarget} />;
     if ((props.anatomy === 'page' || detailsOpen) && props.request && props.serverId) {
         const automationId = readTriggerUpdateApprovalAutomationId(props.request);
         const triggerEnvironmentId = readPluginEventTriggerApprovalEnvironmentId(props.request);
@@ -301,17 +307,33 @@ type ApprovalFieldsReadingProps = React.ComponentProps<typeof ActionApprovalFiel
     homeSettingsRegistry?: ReadonlyMap<string, HomeSettingEntryV1>;
 }>;
 
-function DatabaseStatementApprovalFields(props: ApprovalFieldsReadingProps & Readonly<{
-    target: NonNullable<ReturnType<typeof readDatabaseStatementWriteApprovalTarget>>;
-}>) {
+/** What a database change does, beside where it goes: the table and the kind of change, or the SQL itself. */
+const DATABASE_CHANGE_LEAD_PATHS: ReadonlySet<string> = new Set([
+    'input.relation.name', 'input.changes.[].kind', 'input.statements.[].sql', 'input.statement.sql',
+]);
+
+function readDatabaseTargetName(target: DatabaseTargetV1): string | null {
+    if (target.kind === 'deployment_service' || target.kind === 'managed_deployment') return target.database;
+    if (target.kind !== 'worktree') return null;
+    const { source } = target;
+    return source.kind === 'sqlite_file' ? source.path
+        : joinHappierFacts(source.variable, source.kind === 'env_file' ? source.path : source.serviceId);
+}
+
+function DatabaseChangeApprovalFields(props: ApprovalFieldsReadingProps & Readonly<{ target: DatabaseTargetV1 }>) {
     const { target, presentation } = props;
-    const { name, settled } = useEnvironmentName(target.environment.serverId, target.environment.environmentId);
-    const rows: readonly ApprovalFieldRow[] = [
-        { kind: 'value', path: 'input.target.database', title: t('projects.deployments.services.columnDatabase'), value: target.database },
-        { kind: 'value', path: 'input.target.environment', title: t('projects.deployments.services.columnEnvironment'),
-            value: name ?? t(settled ? 'common.unknown' : 'common.loading') },
-        ...presentation.rows,
-    ];
+    const environment = target.kind === 'deployment_service' || target.kind === 'managed_deployment' ? target.environment : null;
+    const { name, settled } = useEnvironmentName(environment?.serverId ?? null, environment?.environmentId ?? null);
+    const rows = React.useMemo((): readonly ApprovalFieldRow[] => {
+        const database = readDatabaseTargetName(target);
+        return [
+            ...(database ? [{ kind: 'value' as const, path: 'input.target.database', title: t('projects.deployments.services.columnDatabase'),
+                value: database, lead: true }] : []),
+            ...(environment ? [{ kind: 'value' as const, path: 'input.target.environment', title: t('projects.deployments.services.columnEnvironment'),
+                value: name ?? t(settled ? 'common.unknown' : 'common.loading'), lead: true }] : []),
+            ...presentation.rows.map(row => DATABASE_CHANGE_LEAD_PATHS.has(row.path) ? { ...row, lead: true } : row),
+        ];
+    }, [environment, name, presentation.rows, settled, target]);
     return <ApprovalFieldsReading {...props} presentation={{ ...presentation, rows }} />;
 }
 

@@ -55,7 +55,7 @@ import {
 import { readApprovalArtifactTitleInput, useApprovalRequestTitle } from './approvalRequestTitle';
 import { formatApprovalStatusLabel, resolveApprovalDisplayStatus, resolveTargetApprovalDisplayStatus } from './approvalStatusLabel';
 import { WorkspaceSyncConflictDetailsView } from '@/components/workspaces/sync/WorkspaceSyncConflictDetailsView';
-import { describeApprovalRequestFields, resolveApprovalRequestApproveAdmission } from './approvalFieldValues';
+import { describeApprovalRequestFields, readDatabaseChangeApprovalTarget, resolveApprovalRequestApproveAdmission } from './approvalFieldValues';
 import { ApprovalPreviewSummary } from './ApprovalPreviewCard';
 import { readApprovalPreviewSummary } from './actionApprovalPresentation';
 import { HandoffTargetConsequencesCard, describeHandoffTargetApproval } from './HandoffTargetConsequencesCard';
@@ -398,6 +398,7 @@ export function useApprovalReview(props: ApprovalReviewInput) {
   const cannotRun = readApprovalCannotRunReason(approveAdmission);
 
   // Requested by already names an ordinary same-Session target: the fields' one rule keeps only its id in the disclosure.
+  const databaseTarget = React.useMemo(() => parsed?.kind === 'target' ? readDatabaseChangeApprovalTarget(parsed.request) : null, [parsed]);
   const shownActionFields = React.useMemo(() => actionFields ? demoteAskingSessionTarget(actionFields, askingSessionId) : actionFields,
     [actionFields, askingSessionId]);
   const { session, name: requesterName, status: requesterStatus, homeObservation } = useApprovalSessionReading(approvalServerId, askingSessionId, approvalScopeResolution, { exactRead: true, homeUnavailable: approvalRouteUnavailable });
@@ -911,7 +912,7 @@ export function useApprovalReview(props: ApprovalReviewInput) {
             homeAccountSubject: requestTitle.homeAccountSubject,
             anatomy: 'page', serverId: approvalServerId, homeIdentity: approvalHomeKnown ? undefined : approvalOriginHomeId || undefined,
             failureTechnicalDetails: failureCodeInDetails ? failureTechnicalDetails : undefined } : null}
-        /> : shownActionFields && !confidentialAction ? <ActionApprovalFieldsCard presentation={shownActionFields} anatomy="page"
+        /> : shownActionFields && !confidentialAction ? <ActionApprovalFieldsCard presentation={shownActionFields} databaseTarget={databaseTarget} anatomy="page"
           serverId={approvalServerId} homeIdentity={approvalHomeKnown ? undefined : approvalOriginHomeId || undefined}
           failureTechnicalDetails={failureCodeInDetails ? failureTechnicalDetails : undefined} /> : null}
 
