@@ -149,6 +149,8 @@ describe('OpenCode permission policy', () => {
       { permission: 'happier-session-session-a--custom_*', pattern: '*', action: 'ask' },
       ...names.map((name) => ({ permission: `happier-session-session-a--happier_${name}`, pattern: '*', action: 'allow' })),
     ]);
+    // Rules under a name no server of this Session has would only fill OpenCode's session record.
+    expect(rules.filter(({ permission }) => /^happ(?:ier|y)_/.test(permission))).toEqual([]);
     expect(rules).not.toContainEqual({ permission: 'happier-session-session-a--happier_daemon_filesystem_delete', pattern: '*', action: 'allow' });
   });
 });

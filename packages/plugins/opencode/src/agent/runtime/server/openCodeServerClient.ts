@@ -1,4 +1,5 @@
 import { setTimeout as delay } from 'node:timers/promises';
+import { isDeepStrictEqual } from 'node:util';
 import { readOpenCodeNativeChildOutcome, type OpenCodeNativeChildStatus } from './nativeChildOutcome.js';
 import { formatOpenCodeServerPromptErrorMessage } from './formatOpenCodeServerPromptErrorMessage.js';
 import { PluginError } from '@happier-dev/plugin-sdk';
@@ -1127,6 +1128,16 @@ export function createOpenCodeServerClient(input: Readonly<{
       return { id: readSessionId(response) };
     },
     async sessionUpdatePermissions(input) {
+      if (!isV2) {
+        // OpenCode 1 adds these rules to the ones it holds, and the last matching rule decides.
+        const stored = asRecord(await requestJson({
+          fetch: params.fetch,
+          method: 'GET',
+          path: `/session/${encodeURIComponent(input.sessionId)}`,
+          query: directoryQuery(params.directory),
+        }))?.permission;
+        if (Array.isArray(stored) && isDeepStrictEqual(stored.slice(-input.permissions.length), input.permissions)) return;
+      }
       await requestJson({
         fetch: params.fetch,
         method: 'PATCH',

@@ -55,7 +55,9 @@ export function buildOpenCodeSessionScopedPermissionRuleset(
   const serverAction = (originalName?: string) =>
     toolPolicy?.workspaceWrites === 'deny' && originalName !== 'happier' && ownAction === 'allow' ? 'ask' as const : ownAction;
   const rules = [
-    ...toRuleset(listedOnly ? restrictOpenCodeStylePermissionsToListedTools(permissions, toolPolicy.allowedTools ?? []) : permissions),
+    // Happier's own tools get their rules below, under the name their server has in this Session.
+    ...toRuleset(listedOnly ? restrictOpenCodeStylePermissionsToListedTools(permissions, toolPolicy.allowedTools ?? []) : permissions)
+      .filter(({ permission }) => !/^happ(?:ier|y)_/.test(permission)),
     { permission: 'happier-session-*', pattern: '*', action: 'deny' as const },
     ...projection.registrations.map(({ projectedName, originalName }) => ({
       permission: `${sanitizeOpenCodeStyleMcpName(projectedName)}_*`, pattern: '*', action: serverAction(originalName),
@@ -106,9 +108,6 @@ export function buildOpenCodeAcpPermissions(
   for (const { permission, action } of buildOpenCodeSessionScopedPermissionRuleset(request.configuration?.permissionIntent.value, {
     registrations, requiredHappierServerName: registrations.some(({ originalName }) => originalName === 'happier') ? 'happier' : null,
   }, request.mcpToolPolicy, request.configuration)) {
-    // Rules for Happier's own tools count only under the name of a server in this launch. The rest would fill the environment.
-    if (/^happ(?:ier|y)_/.test(permission)
-      && !registrations.some(({ projectedName }) => permission.startsWith(`${sanitizeOpenCodeStyleMcpName(projectedName)}_`))) continue;
     // The last matching rule decides, so a repeated name moves to the end.
     delete permissions[permission];
     permissions[permission] = action;

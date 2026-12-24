@@ -1664,6 +1664,29 @@ describe('createOpenCodeServerClient (OpenCode V2 beta dialect)', () => {
     });
   });
 
+  it.each([
+    ['leaves them when they already decide', ['ask', 'allow'], []],
+    ['adds them when the last ones differ', ['allow', 'ask'], ['PATCH']],
+    ['adds them when it holds none', undefined, ['PATCH']],
+  ] as const)('gives a resumed V1 session its permission rules once: %s', async (_case, stored, writes) => {
+    // OpenCode 1 adds the rules it is given to the ones it holds, and the last matching rule decides.
+    const rules = (actions: readonly string[]) => actions.map(action => ({ permission: 'bash', pattern: '*', action }));
+    const requests: ManagedServiceRequest[] = [];
+    const request = vi.fn<ManagedServiceHandle['request']>(async (input) => {
+      requests.push(input);
+      return createJsonResponse({ id: 'ses-1', ...(stored ? { permission: [...rules(['deny']), ...rules(stored)] } : {}) });
+    });
+    const client = createClient({ request, directory: '/repo', dialect: 'v1' });
+
+    await client.sessionUpdatePermissions({ sessionId: 'ses-1', permissions: [
+      { permission: 'bash', pattern: '*', action: 'ask' }, { permission: 'bash', pattern: '*', action: 'allow' },
+    ] });
+
+    const written = requests.filter(({ method }) => method !== 'GET');
+    expect(written.map(({ method }) => method)).toEqual(writes);
+    if (written[0]) expect(readJsonRequestBody(written[0])).toEqual({ permission: rules(['ask', 'allow']) });
+  });
+
   it('updates released V2 session permissions with the strict rule shape', async () => {
     const requests: ManagedServiceRequest[] = [];
     const request = vi.fn<ManagedServiceHandle['request']>(async (input) => {
