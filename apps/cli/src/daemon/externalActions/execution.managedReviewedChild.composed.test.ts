@@ -9,7 +9,9 @@ import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExec
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { projectExternalActionHttpError } from '@happier-dev/protocol/actions/externalActionHttpError';
 import { AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
-import { admitAccountWritePolicy, deriveAccountMachineKeyFromRecoverySecret, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { AUTH_TOKEN_KIND_AUTHORITIES } from '@happier-dev/protocol/auth/authToken';
+import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
+import { admitAccountWritePolicy, createAccountScopedCryptoMaterialSnapshotV1, deriveAccountMachineKeyFromRecoverySecret, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { ManagedAcquireInputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { ManagedMachineFullV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { mutateMachineAdminAccessV1, readMachineAdminAccessV1 } from '@happier-dev/protocol/machines/adminAccessV1';
@@ -37,6 +39,7 @@ import * as installationStore from '@/daemon/identity/store';
 import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { createDaemonApprovalExecutionAuthorizationPreparer } from './approvalExecutionAuthorization';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
+import { artifactReadResponse } from '@/testkit/http/artifactHome';
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { createDaemonExternalActionTargetResolver } from './daemonExternalActionTargetResolver';
 import { executeExternalAction } from './executeExternalAction';
@@ -62,7 +65,7 @@ it.each([['requester', true, 'one-off', 'ui'], ['team', true, 'one-off', 'ui'], 
   const guestKeys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(19));
   const authentication = { kind: authenticationKind, tokenEpoch: 1 };
   const tokenFor = (accountId: string) => `fixture.${Buffer.from(JSON.stringify({ sub: accountId, tokenEpoch: 1,
-    provenance: { v: 1, kind: authenticationKind, authority: 'present_user' } })).toString('base64url')}.signature`;
+    provenance: { v: 1, kind: authenticationKind, authority: AUTH_TOKEN_KIND_AUTHORITIES[authenticationKind] } })).toString('base64url')}.signature`;
   const token = tokenFor('requester');
   const secret = new Uint8Array(32).fill(20);
   const reconnectingHandoff = scenario === 'first administrator handoff while guest Account observation reconnects';
@@ -72,6 +75,8 @@ it.each([['requester', true, 'one-off', 'ui'], ['team', true, 'one-off', 'ui'], 
   const mode = surface === 'agent' || firstHandoff ? 'e2ee' : 'plain';
   const credentials = { token, encryption: mode === 'e2ee' ? { type: 'legacy' as const, secret } : null };
   const material = { type: 'dataKey' as const, machineKey: deriveAccountMachineKeyFromRecoverySecret(secret) };
+  const contentKeyFingerprint = mode === 'e2ee' ? convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(
+    createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: mode, material: { type: 'legacy', secret } }).contentPublicKeyFingerprint) : null;
   const sourceSession = createSessionRecordFixture({ id: 'reviewed-create-source-session', active: true, share: null,
     encryptionMode: 'e2ee', machineId: controller.machineId, metadata: encryptSessionPayload({
       ctx: { encryptionVariant: 'legacy', encryptionKey: secret }, payload: { machineId: controller.machineId },
@@ -177,7 +182,7 @@ it.each([['requester', true, 'one-off', 'ui'], ['team', true, 'one-off', 'ui'], 
     }
     if (path.endsWith('/account/encryption')) return { status: 200, data: { mode, updatedAt: 1 } };
     if (path.endsWith('/encryption/currentness')) return { status: 200, data: { mode, version: 1,
-      settingsVersion: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 0 } };
+      settingsVersion: 1, signingKeyFingerprint: null, contentKeyFingerprint, updatedAt: 0 } };
     if (path.endsWith('/v2/account/settings')) {
       return { status: 200, data: { version: 1,
         content: mode === 'plain' ? { t: 'plain', v: {} } : { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
@@ -215,6 +220,7 @@ it.each([['requester', true, 'one-off', 'ui'], ['team', true, 'one-off', 'ui'], 
     if (delayedChild && path === '/v1/actions/machines.agentIsolation.preview') {
       return { status: 503, data: { error: 'target_unavailable' } };
     }
+    if (path === '/v1/artifacts/read') return artifactReadResponse(rawBody, () => null);
     if (path !== '/v1/actions/machines.setup.adminAccess.set') throw new Error(`Unexpected Home POST ${path}`);
     const body = ExternalActionExecutionAuthorizationRequestV1Schema.parse(rawBody);
     expect(body.envelope.managedCreationCodec).toBeDefined();
@@ -304,7 +310,7 @@ it.each([['requester', true, 'one-off', 'ui'], ['team', true, 'one-off', 'ui'], 
         credentials: await encodeRequesterCredentials(credentials), accountProofKeys: resolveAccountProofKeys(credentials), purpose: { kind: 'external_action' },
         installationPublicKey: controllerKeys.publicKey, randomBytes: nacl.randomBytes }),
       purpose: { kind: 'external_action' }, ...controller, installationPrivateKey: controllerKeys.secretKey,
-      serverId: homeId, serverIdentityId: homeId, serverHttpBaseUrl: serverUrl,
+      serverId: homeId, serverIdentityId: homeId, serverHttpBaseUrl: serverUrl, ownCredentials: credentials,
       isCurrent: async () => true, createExecutor: () => controllerObserver,
     });
     if (!controllerRequester) throw new Error('Controller requester preparation failed');
@@ -481,7 +487,7 @@ it('restores reviewed child admission for controllerless requester-owned managed
   });
   const sealedAuthorization = sealExternalActionRequesterAccountContextV1({
     authorization: rawAuthorization,
-    credentials: { token: 'requester-token', encryption: null },
+    credentials: { token: 'requester-token' },
     purpose: { kind: 'external_action' },
     installationPublicKey: guestKeys.publicKey,
     randomBytes: nacl.randomBytes,
