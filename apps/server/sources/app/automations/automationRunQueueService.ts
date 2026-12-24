@@ -207,6 +207,7 @@ export async function admitDueAutomationScheduleTriggerTx(params: Readonly<{
  * Admits a same-Account batch of due schedule triggers through the sole Run
  * admission owner while preserving each trigger's exact firing identity,
  * open-Run suppression, per-candidate ineligibility isolation, and cursor CAS.
+ * It sends no schedule wake: the pass that admits also arms the next deadline.
  */
 export async function admitDueAutomationScheduleTriggersTx(params: Readonly<{
     tx: Tx;
