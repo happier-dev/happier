@@ -3605,7 +3605,8 @@ export function createOpenCodeServerRuntime(params: {
     const publishTerminalPart = (): void => {
       if (!forwardingIsCurrent() || toolResultSentByCallId.has(callKey)) return;
       if (isBackgroundLaunch && child && childCall) {
-        publishToolResult(createSubAgentLaunchReceipt(child.sidechainId));
+        const registeredChild = nativeChildByRemoteSessionId.get(child.remoteSessionId);
+        publishToolResult(createSubAgentLaunchReceipt((registeredChild ?? child).sidechainId));
         return;
       }
       if (status === 'completed') {

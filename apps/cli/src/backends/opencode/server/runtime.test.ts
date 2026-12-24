@@ -12049,12 +12049,13 @@ describe('createOpenCodeServerRuntime', () => {
 
   it.each([
     'live', 'history', 'retained', 'progress after foreground retirement', 'receipt after foreground retirement',
-    'promotion before foreground idle',
+    'promotion before foreground idle', 'promotion after a replacement binding',
   ] as const)('preserves the original child sidechain for a promoted V1 task (%s)', async (evidence) => {
     const { client, session, runtime, promptPromise } = await beginOpenCodePromptForTest();
     const childId = 'ses_promoted_child';
     const retiredBeforeIdle = evidence === 'promotion before foreground idle';
-    const retired = retiredBeforeIdle || evidence.endsWith('after foreground retirement');
+    const replacement = evidence === 'promotion after a replacement binding';
+    const retired = retiredBeforeIdle || replacement || evidence.endsWith('after foreground retirement');
     const task = { id: 'promoted-part', type: 'tool', sessionID: 'ses_1', messageID: 'parent-task-message', callID: 'promoted-task', tool: 'task' };
     const part = (status: 'running' | 'completed', metadata: Record<string, unknown>) => ({
       ...task, state: { status, input: { description: 'Promoted task' }, metadata },
@@ -12092,6 +12093,9 @@ describe('createOpenCodeServerRuntime', () => {
         }] : []);
         await client.__emitAndWait({ directory: '/tmp', payload: { type: 'session.idle', properties: { sessionID: 'ses_1' } } });
       } else if (retired) {
+        if (replacement) {
+          await emitTask({ ...part('completed', background), id: 'replacement-part', callID: 'replacement-task' });
+        }
         await emitTask(part(evidence === 'receipt after foreground retirement' ? 'completed' : 'running', background));
         expect(sentAgentMessagesOfType(session, 'tool-call')
           .filter((call) => (call as { name?: string }).name === 'SubAgent')).toEqual([]);
@@ -12114,10 +12118,15 @@ describe('createOpenCodeServerRuntime', () => {
         }
         await emitTask(part('completed', background));
       }
-      const sidechainId = evidence === 'retained' ? childId : task.callID;
+      const sidechainId = evidence === 'retained' || replacement ? childId : task.callID;
       await expect.poll(() => sentAgentMessagesOfType(session, 'tool-result')).toEqual(expect.arrayContaining([
         expect.objectContaining({ callId: task.callID, output: { status: 'async_launched', sidechainId } }),
       ]));
+      if (replacement) {
+        expect(sentAgentMessagesOfType(session, 'tool-result')).toContainEqual(
+          expect.objectContaining({ callId: 'replacement-task', output: { status: 'async_launched', sidechainId } }),
+        );
+      }
       const runs = sentAgentMessagesOfType(session, 'tool-call') as Array<{ callId: string; name: string; input: unknown }>;
       const childRuns = runs.filter(value => value.name === 'SubAgent');
       if (evidence === 'history') {
