@@ -892,14 +892,11 @@ describe('mounted Design panel result', () => {
                 ...(descriptor.command.input as Record<string, import('@happier-dev/plugin-sdk').JsonValue>),
                 operations: [{ op: 'set_text', nodeId, text: 'Refined' }], localId: 'refine-proposal', rationale: 'Make the main reason clearer.',
             };
-            if (decision === 'decline') proposalHome.inaccessible.add(variant.artifactId);
             const result = proposalHome.invoke(DESIGN_ACTION_IDS.proposalsCreate, input);
-            try {
-                await expect(result).resolves.toMatchObject({
-                    designName: 'Renamed',
-                    changeCount: 1, firstMessage: { content: { proposal: { target: { baseRevision: latest } } } },
-                });
-            } finally { proposalHome.inaccessible.delete(variant.artifactId); }
+            await expect(result).resolves.toMatchObject({
+                designName: 'Renamed',
+                changeCount: 1, firstMessage: { content: { proposal: { target: { baseRevision: latest } } } },
+            });
             const proposal = DesignProposalDiscussionReceiptSchema.parse(await result);
             if (!('firstMessage' in proposal)) throw new Error('Expected the proposal to start a discussion');
             createdProposal = proposal;

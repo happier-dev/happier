@@ -518,6 +518,15 @@ export function defineDesignAccountAction<Schema extends z.core.$ZodType>(localI
     };
 }
 
+/**
+ * For a write that only carries out what the person already said yes to: nobody is asked again, unless they set this
+ * Action to Ask. The grammar has no plain "no", so the question depends on a field every valid input has.
+ */
+export const alreadyAgreed = (requiredField: string) => {
+    const never = { op: 'not', predicate: { op: 'truthy', path: requiredField } } as const;
+    return { presentUserUi: false, cli: never, default: never } as const;
+};
+
 const action = defineDesignAccountAction;
 
 function nextWorkRevision(basis: OpenWork): number {

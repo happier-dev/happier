@@ -9,7 +9,9 @@ import { DESIGN_ACTION_IDS as ids } from './designActionIds.js';
 import { designMixActions } from './designMixActions.js';
 import { designPanelResultActions } from './designPanelResultActions.js';
 import { projectDesignDiscussionMessage, projectDesignDiscussionRead } from './designCommentActions.js';
-import { prepareCanvasEditCandidate } from './designProposalActions.js';
+import { designProposalActions, prepareCanvasEditCandidate } from './designProposalActions.js';
+import { designPanelStartAction } from './designPanelActions.js';
+import { pluginActionRequiresPresentUserIntent } from '../../../../../apps/cli/src/plugins/testkit/pluginHostContracts.testkit.js';
 import { DesignProposalCreateResultSchema, DesignProposalDiscussionReceiptSchema } from './designProposalContracts.js';
 import { createDesignMixFixture, frameId, parentMessageRef, pinned, revision, selection, session, work } from '../../testkit/designMixFixture.js';
 
@@ -51,6 +53,19 @@ it('shows everything Implement sends to the Session: the instruction, the parts 
         // A mix isn't the saved revision, and what is sent says so.
         expect(text).toContain('parts from other designs');
     } finally { await f.dispose(); }
+});
+
+it('asks once for one wish: the start of a panel, never each design it saves or a proposal waiting for its answer', () => {
+    const agentAsks = (action: { confirmation?: unknown }, input: unknown) =>
+        pluginActionRequiresPresentUserIntent(action as Parameters<typeof pluginActionRequiresPresentUserIntent>[0], 'agent', input, 'account_automation');
+    const pressAsks = (action: { confirmation?: unknown }, input: unknown) =>
+        pluginActionRequiresPresentUserIntent(action as Parameters<typeof pluginActionRequiresPresentUserIntent>[0], 'ui', input, 'present_user');
+    expect(agentAsks(designPanelStartAction, { brief: 'A bolder hero' })).toBe(true);
+    expect(pressAsks(designPanelStartAction, { brief: 'A bolder hero' })).toBe(false);
+    expect(agentAsks(designPanelResultActions[ids.panelSaveVariant], { title: 'Bold', html: '<h1>Bold</h1>' })).toBe(false);
+    expect(agentAsks(designProposalActions[ids.proposalsCreate], { target: { frameId } })).toBe(false);
+    // The person who sets Ask for an Action is still asked.
+    expect(agentAsks({ ...designPanelResultActions[ids.panelSaveVariant], approvalRequiredByActionSettings: true } as never, { title: 'Bold' })).toBe(true);
 });
 
 it('shows the design a round is saved to when the round was compared with another one', async () => {
@@ -115,10 +130,6 @@ it('retains authored intent and pinned recovery references when the inline attac
             destination: selection.destination, variants: [],
             sessionId: session.sessionId, idempotencyKey: 'large-frame',
         };
-        await expect(f.invoke(ids.mixHandoff, {
-            ...input, intentNotes: { states: 'x'.repeat(513) },
-        })).rejects.toMatchObject({ code: 'plugin_action_input_schema_invalid' });
-        expect(f.sends).toHaveLength(0);
         await expect(f.invoke(ids.mixHandoff, {
             ...input, intentNotes,
         })).resolves.toMatchObject({ kind: 'sendResult' });

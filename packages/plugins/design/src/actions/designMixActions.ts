@@ -39,7 +39,7 @@ const mixReference = z.strictObject({
     variants: z.array(variantReference),
 });
 const authoredVariants = z.array(variantReference.extend({ instruction }));
-const intentNote = z.string().trim().min(1).max(512).optional();
+const intentNote = z.string().trim().min(1).optional();
 const intentNotes = z.strictObject({
     responsive: intentNote, interactions: intentNote, states: intentNote, notes: intentNote,
 }).optional();

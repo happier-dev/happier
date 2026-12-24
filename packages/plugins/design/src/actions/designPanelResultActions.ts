@@ -30,7 +30,7 @@ import {
     type DesignPanelVariantRef,
 } from '../workflows/designPanelResults.js';
 import { DESIGN_ACTION_IDS } from './designActionIds.js';
-import { createDesignWork, defineDesignAccountAction, designArtifactRef, designArtifactRevision, emptyWork, openDesignWorkRevision, readWorkBreakpoints, writeDesignFrame } from './designActions.js';
+import { alreadyAgreed, createDesignWork, defineDesignAccountAction, designArtifactRef, designArtifactRevision, emptyWork, openDesignWorkRevision, readWorkBreakpoints, writeDesignFrame } from './designActions.js';
 
 export const DesignPanelVariantDraftSchema = z.strictObject({
     title: z.string().trim().min(1),
@@ -176,6 +176,8 @@ export const designPanelResultActions = {
                     body: { key: 'plugins.design.text.ifTheReviewFoundItBetterIt', fallback: 'If the review found it better, it becomes the design’s next revision.' }, confirmLabel: { key: 'bundledPlugins.shared.save', fallback: 'Save' },
                     // The round is written to `source`; `bestRef` only says what it was compared with.
                     inputFields: [{ path: 'source.ref', title: { key: 'plugins.design.text.design', fallback: 'Design' } }, { path: 'title', title: { key: 'plugins.design.text.nameAfterSaving', fallback: 'Name after saving' } }] } } }),
+        // Starting the panel was the yes for every design and round it saves.
+        confirmationWhen: alreadyAgreed('title'),
         resultSchema: designPanelJsonSchema(z.union([DesignPanelCandidateSchema, DesignPanelImproveEvaluationSchema])),
     },
     [DESIGN_ACTION_IDS.panelJudgeCandidates]: {
