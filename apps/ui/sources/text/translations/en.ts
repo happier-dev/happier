@@ -26317,6 +26317,7 @@ const enPluginRuntime = {
   crashLoop: 'The plugin was stopped after repeated crashes.',
   homeUnreachableTitle: "Can’t reach this Home right now",
   homeUnreachableReason: "Check your connection and that the Home is running, then try again.",
+  codeFromOtherComputer: "Only the person who shares this computer has this plugin. Install it yourself to open it here.",
   disabledByPolicy:
     'This plugin view is disabled by current settings or compatibility.',
   hostedWebUnavailableTitle: 'Hosted plugin view unavailable',

@@ -59,6 +59,8 @@ import {
     createPluginReactNativeArtifactAvailabilityProducer,
 } from './reactNativeArtifactAvailability';
 import { createBundledPluginUiAppExactArtifactSourceFromInventory } from './bundledAppExactArtifactSource';
+import { createHydratedPlainMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { storage } from '@/sync/domains/state/storage';
 
 const scope = { serverId: 'server-a', accountId: 'account-a' } as const;
 
@@ -110,6 +112,9 @@ function acquire(input: ReactNativeLeaseTestInput) {
 
 beforeEach(() => {
     permanentlyCurrentLifetime = createLifetime().lifetime;
+    // The supplying computers are this Account's own.
+    storage.getState().applyMachines(['machine-a', 'projecting-machine'].map(id => createHydratedPlainMachineFixture({
+        id, accountId: scope.accountId })), true, { sourceServerId: scope.serverId });
     activeAccountHostedArtifactSource.create.mockReset();
     activeAccountHostedArtifactSource.create.mockReturnValue(inactiveAccountHostedSource);
 });

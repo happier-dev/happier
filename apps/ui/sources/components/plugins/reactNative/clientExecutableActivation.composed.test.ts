@@ -1,5 +1,5 @@
-import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
-import { createMachineFixture, createPlainMachineReadHttpResponseFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
+import { createHydratedPlainMachineFixture, createMachineFixture, createPlainMachineReadHttpResponseFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createPlainAccountEncryptionCurrentnessHttpResponse } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { pluginArtifactTransferDaemonState } from '@/dev/testkit/harness/pluginArtifactTransferBoundary';
@@ -100,11 +100,19 @@ const authoredAccountArtifact = await (async () => {
     return { manifest, graph, bytes: compiled.bytes };
 })();
 
+const concurrentScope = { serverId: 'concurrent-home', accountId: 'concurrent-account' };
+beforeEach(async () => {
+    // The supplying computer is this Account's own.
+    const { storage } = await import('@/sync/domains/state/storage');
+    storage.getState().applyMachines([createHydratedPlainMachineFixture({ id: 'byte-supplier', accountId: concurrentScope.accountId })],
+        true, { sourceServerId: concurrentScope.serverId });
+});
+
 function fixture(includePeer = false) {
     let current = true;
     const listeners = new Set<() => void>();
     const lifetime: ActiveServerAccountScopeLifetime = {
-        scope: { serverId: 'concurrent-home', accountId: 'concurrent-account' },
+        scope: concurrentScope,
         isCurrent: () => current,
         onRetire: listener => { listeners.add(listener); return { dispose: () => { listeners.delete(listener); } }; },
     };

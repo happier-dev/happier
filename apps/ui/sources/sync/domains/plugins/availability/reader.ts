@@ -231,6 +231,8 @@ export type PluginAccountAvailabilityArtifactAdmission =
         kind: 'available';
         availabilityCursor: number;
         artifact: PluginAccountAvailabilityArtifactFact;
+        /** One Machine chose this version; neither the Account's release nor the App itself did. */
+        suppliedByMachine?: true;
     }>
     | Readonly<{
         kind: 'unavailable';
@@ -1579,14 +1581,14 @@ function readCurrentArtifactAdmission(
                 return Object.freeze({ kind: 'unavailable', code: 'artifact_not_current' });
             }
             return Object.freeze({ kind: 'available', availabilityCursor: snapshot.availabilityCursor,
-                artifact: cloneArtifact(selected.artifact) });
+                suppliedByMachine: true, artifact: cloneArtifact(selected.artifact) });
         }
         const installed = readInstalledReleaseAdmission(state, scope, slot.pluginId, executionOrigin);
         if (installed) {
             const selected = selectReleaseSlot(installed.release, slot);
             if (selected.kind !== 'available') return selected;
             const artifact = selected.releaseSlot;
-            return Object.freeze({ kind: 'available', availabilityCursor: installed.availabilityCursor,
+            return Object.freeze({ kind: 'available', availabilityCursor: installed.availabilityCursor, suppliedByMachine: true,
                 artifact: Object.freeze({ ...slot, artifactId: artifact.artifactId, digest: artifact.artifactDigest,
                     hostUiApiRange: artifact.hostUiApiRange, releaseVersion: installed.release.ref.version }) });
         }

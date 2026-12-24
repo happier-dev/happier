@@ -23455,6 +23455,7 @@ settingsSession: {
         crashLoop: 'Wtyczka została zatrzymana po wielokrotnych awariach.',
         homeUnreachableTitle: "Nie można teraz połączyć się z tym Home",
         homeUnreachableReason: "Sprawdź połączenie i czy Home działa, a potem spróbuj ponownie.",
+        codeFromOtherComputer: "Tę wtyczkę ma tylko osoba, która udostępnia ten komputer. Zainstaluj ją u siebie, aby otworzyć ją tutaj.",
         disabledByPolicy: 'Ten widok wtyczki jest wyłączony przez bieżące ustawienia lub zgodność.',
         hostedWebUnavailableTitle: 'Hostowany widok wtyczki jest niedostępny',
         hostedWebPolicyDenied: 'Ten widok wtyczki nie jest dostępny na tej powierzchni. Sprawdź ustawienia dostępności lub użyj obsługiwanej powierzchni.',

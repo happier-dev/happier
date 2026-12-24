@@ -4289,6 +4289,16 @@ execution origin and occurrence separately. Retiring one occurrence withdraws
 its registrations without withdrawing another current occurrence. Executable
 byte identity does not substitute for invocation authority or currentness.
 
+Native plugin code runs inside the App only when the App carries it, the
+Account's release selects it, or one of the Account's own Machines supplies it
+or has the same bytes installed. `pluginCodeOrigin.ts` decides this at the
+Artifact lease, so pages, panels, widgets, client executables and Action forms
+share one answer. For a version only another person's Machine supplies, the
+mount continues with the surface's next web renderer, or says who has the plugin
+and offers its Store entry. Two limits: a local-folder plugin has no Store entry,
+so its sentence has no button, and composer strips, Action forms and embedded
+mounts carry one renderer, so they have no web version to continue with.
+
 In 0.3 development source, a host's bundled Account declaration is identified by
 package, plugin id and version. Its process-local occurrence owns retirement;
 manifest or artifact hashes do not grant authority. A mounted Account caller

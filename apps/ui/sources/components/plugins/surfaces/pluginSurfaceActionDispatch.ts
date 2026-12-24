@@ -130,6 +130,7 @@ import { createPluginActionInputSelector } from './pluginActionInputSelectionHos
 import { createPluginOpenAutomationEventHandler } from './pluginOpenAutomationEventHostApi';
 import { createPluginRevealSessionInputHandler } from './pluginRevealSessionInput';
 
+import { isPluginPageFromOwnComputer, type PluginSurfacePageOrigin } from '@/sync/domains/plugins/availability/pluginCodeOrigin';
 import { resolveActionsSettingsV1FromState } from '@/sync/domains/settings/actionsSettings';
 import { getStorage } from '@/sync/domains/state/storageStore';
 import { acknowledgeWorkspaceFileWrites } from '@/sync/domains/workspaces/files/workspaceFileAcknowledgements';
@@ -139,7 +140,7 @@ import { randomUUID } from '@/platform/randomUUID';
 import { getCurrentAuth } from '@/auth/context/currentAuth';
 import { requestHostedTermsAcceptance } from '@/components/account/auth/requestHostedTermsAcceptance';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
-import { isUiAccountActionOwnMachine, resolveCurrentUiActionMachineId } from '@/sync/ops/actions/accountActionDeps';
+import { resolveCurrentUiActionMachineId } from '@/sync/ops/actions/accountActionDeps';
 import { createUiActionAutomationPortV1 } from '@/sync/ops/actions/actionAutomations';
 import { readMachineTargetForSession } from '@/sync/ops/sessionMachineTarget';
 
@@ -215,19 +216,6 @@ import {
 
 /** Exact producer-owned mounted binding, preserved only until RPC projection. */
 export type PluginSurfaceActionMountedBinding = DaemonPluginStructuredMessageActionMountedBinding;
-
-/** Whose computer a mounted page comes from. The mount stamps it; it never leaves the App, and no page can name it. */
-export type PluginSurfacePageOrigin = Readonly<{ kind: 'account' } | { kind: 'machine'; machineId: string }>;
-
-/**
- * The one decision whether a press in a mounted page may count as the person's yes. Whoever holds the
- * computer a page comes from decides what its buttons do, so only the person's own page can speak for
- * them, wherever its call then runs. A page that nobody placed counts as somebody else's.
- */
-export function isPluginPageFromOwnComputer(origin: PluginSurfacePageOrigin | undefined, scope: ServerAccountScope | undefined): boolean {
-    if (origin?.kind === 'account') return true;
-    return origin !== undefined && scope !== undefined && isUiAccountActionOwnMachine(scope, origin.machineId);
-}
 
 function isPluginActionInputRecord(value: unknown): value is Readonly<Record<string, unknown>> {
     return value !== null && typeof value === 'object' && !Array.isArray(value);

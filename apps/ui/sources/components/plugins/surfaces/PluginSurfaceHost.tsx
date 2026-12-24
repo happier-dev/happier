@@ -24,6 +24,8 @@ import { PluginUiHostPresentationScope } from '@happier-dev/plugin-ui/advanced';
 import { useEntityDragDropRuntime } from '@/components/ui/treeDragDrop/entityDragDropHooks';
 import { getInstalledPluginUiClientExecutableComposition, resolvePluginUiClientDragSourceRegistration, resolvePluginUiClientDropTargetRegistration } from '@/components/plugins/reactNative/clientExecutableContributions';
 import { readPluginUiAccountExecutableOrigin, type PluginUiAccountExecutableOrigin } from '@/components/plugins/reactNative/executableModuleHost';
+import { buildPluginsHomeRoute } from '@/components/settings/plugins/model/pluginsSurfaceRoutes';
+import { isUiAccountActionForeignMachine } from '@/sync/ops/actions/accountActionDeps';
 import { useAppShellPluginUiProjectionSubscription } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { resolvePluginUiClientExecutablePlatform } from '@/sync/domains/plugins/ui/usePluginUiProjectionCurrentness';
 import { DESIGN_PLUGIN_ID } from '@happier-dev/plugins-design/action-ids';
@@ -81,6 +83,8 @@ import {
     type PluginUiFallbackRefV1,
     type PluginUiHostApiRequestEnvelopeV1,
     type PluginUiArtifactDigestV1,
+    selectPluginUiDestinationBindingRendererV1,
+    selectPluginUiInlineSurfaceBindingRendererV1,
     type PluginUiInstanceKeyV1,
     type PluginUiInlineSurfaceMountV1,
     type PluginUiInlineSurfaceRoleV1,
@@ -992,6 +996,9 @@ function PluginReactNativeSurfaceHost(props: Readonly<{
     load?: (signal: AbortSignal) => Promise<PluginReactNativeSurfaceModule>;
     loaderPending: boolean;
     unavailableAction?: SurfaceStateAction;
+    codeSupplier: string;
+    onCodeFromOtherComputer?: () => void;
+    onInstall?: () => void;
     hostApi: PluginSurfaceHostApiV1;
     runPress?: (event: unknown, invoke: () => unknown) => unknown;
     actionControls?: import('./pluginSurfaceActionControls').PluginSurfaceActionControls;
@@ -1577,6 +1584,9 @@ function PluginReactNativeSurfaceHost(props: Readonly<{
             load={props.load}
             loaderPending={props.loaderPending}
             recoveryAction={props.unavailableAction}
+            codeSupplier={props.codeSupplier}
+            onCodeFromOtherComputer={props.onCodeFromOtherComputer}
+            onInstall={props.onInstall}
             subjectName={props.framedByOwner ? undefined : canonicalIdentity.brand?.displayName}
             renderContext={canonicalRenderContext}
             {...(props.targetedFallback === undefined ? {} : { targetedFallback: props.targetedFallback })}
@@ -1915,6 +1925,34 @@ type PluginSurfaceHostEphemeralInput = Readonly<{
     ephemeralMount: PluginSurfaceEphemeralMountProps;
 }>;
 
+/** Who supplies a contribution's code, as far as a mounted surface can tell one supplier from the next. */
+function readPluginCodeSupplier(contribution: unknown): string {
+    return readPluginUiContributionOrigin(contribution)?.machineId ?? '';
+}
+
+/**
+ * The same page in the next web renderer its plugin declares, for a page whose native code belongs to another
+ * person's computer. The web pane keeps its own artifact and frame admission.
+ */
+function resolveNextWebRendererMount(props: PluginSurfaceHostProps): PluginSurfaceHostDestinationInput | null {
+    if (!props.descriptor || props.renderer.kind !== 'reactNative') return null;
+    const { binding, pluginId } = props.descriptor;
+    const chain = binding.rendererChain;
+    const next = chain.slice(chain.findIndex(member => member.localId === binding.renderer.localId) + 1).find(member => {
+        const entry = resolveHostedWebProjectionMount({ pluginId, contributionId: member.localId,
+            entriesById: props.pluginUiProjection?.hostedWebById ?? {} })?.contribution;
+        const decision = readRecord(readRecord(entry?.runtime)?.decision);
+        return decision?.state === 'render' || decision?.state === 'load' || decision?.reason === 'hosted_web_frame_adapter_unknown';
+    });
+    if (!next) return null;
+    const nextBinding = binding.kind === 'destination'
+        ? selectPluginUiDestinationBindingRendererV1(binding, [next.localId])
+        : selectPluginUiInlineSurfaceBindingRendererV1(binding, [next.localId]);
+    if (!nextBinding) return null;
+    const renderer = { kind: 'hostedWeb', contributionId: next.localId };
+    return { descriptor: { ...props.descriptor, binding: nextBinding, renderer } as PluginSurfaceHostDescriptor, renderer };
+}
+
 /**
  * The one physical plugin-surface mount owner. Beneath an embedded Session presentation it mounts
  * nothing (`PluginSurfaceNestingBoundary`), whichever region asked for the surface.
@@ -1931,8 +1969,18 @@ export function PluginSurfaceHost(props: PluginSurfaceHostProps): React.ReactEle
     const unsizedEmbeddedContent = enclosingSize === undefined
         && props.targetedMount?.request.mount.mount.presentation === 'content';
     const size = inlineContent || compactComposerSlot || unsizedEmbeddedContent ? 'line' : enclosingSize;
+    const supplier = props.descriptor ? `${props.descriptor.id}\u0000${readPluginCodeSupplier(props.descriptor)}` : null;
+    // Holds only while this supplier is mounted: once the person installs the plugin, the page opens natively again.
+    const [refusedSupplier, setRefusedSupplier] = React.useState<string | null>(null);
+    const refused = refusedSupplier !== null && refusedSupplier === supplier;
+    const webMount = React.useMemo(() => refused ? resolveNextWebRendererMount(props) : null,
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+        [refused, props.descriptor, props.renderer, props.pluginUiProjection?.hostedWebById]);
     if (nested) return null;
-    return <SurfaceStateSizeProvider size={size}><PluginSurfaceHostMount {...props} /></SurfaceStateSizeProvider>;
+    return <SurfaceStateSizeProvider size={size}>{webMount
+        ? <PluginSurfaceHostMount key="web" {...props} {...webMount} />
+        : <PluginSurfaceHostMount key="native" {...props}
+            onCodeFromOtherComputer={() => setRefusedSupplier(supplier)} />}</SurfaceStateSizeProvider>;
 }
 
 type PluginSurfaceHostProps = React.ComponentProps<typeof PluginSurfaceHostMount>;
@@ -2003,6 +2051,8 @@ function PluginSurfaceHostMount(props: Readonly<(
     }>;
     /** Content supplied by the opened Review owner, never a new permission decision. */
     reviewContext?: PluginUiReviewContextV1;
+    /** This page's native code belongs to another person's computer; the outer host looks for a web renderer. */
+    onCodeFromOtherComputer?: () => void;
 }>): React.ReactElement | null {
     const router = useRouter();
     const targetedMount = 'targetedMount' in props ? props.targetedMount : undefined;
@@ -4132,6 +4182,12 @@ function PluginSurfaceHostMount(props: Readonly<(
             executionOrigin,
             rendererKind,
         });
+        // Another person's computer does not replace the version the App or this Account already has.
+        if (rendererKind === 'reactNative' && contribution && accountLifetime && machineId
+            && readCurrentPluginUiRendererProjection(accountLifetime.scope).accountProjection?.installedPackagesById[descriptor.pluginId]
+            && isUiAccountActionForeignMachine(accountLifetime.scope, machineId)) {
+            return { contribution, exactSelectionMissing: false };
+        }
         return { contribution: exactContribution, exactSelectionMissing: exactContribution === null };
     };
     const renderMissingPageArtifact = () => machineConnectionPending || pluginExecution.loading
@@ -4365,6 +4421,13 @@ function PluginSurfaceHostMount(props: Readonly<(
         );
     };
 
+    // The Store lists published plugins; one that lives in a folder on that computer is not among them.
+    const installSource = installedPackagesById?.[mountedPluginId]?.source?.kind;
+    const openInstall = installSource === 'marketplace' || installSource === 'package'
+        ? () => router.push(buildPluginsHomeRoute('app', { view: 'search',
+            query: projectedBrand?.displayName ?? installedPackagesById?.[mountedPluginId]?.displayName ?? mountedPluginId }))
+        : undefined;
+
     const renderReactNative = (): React.ReactNode => {
         if (renderer.kind !== 'reactNative') return null;
         if (!reactNativeFeatureEnabled) return renderUnavailable('feature_gate_disabled');
@@ -4466,6 +4529,9 @@ function PluginSurfaceHostMount(props: Readonly<(
                     ? {
                         daemonProjectionSelection: {
                             ...daemonProjectionSelection,
+                            // An embedded renderer carries no host stamp: its version is that of the Machine it was read from.
+                            ...(!daemonProjectionSelection.transport && hasEmbeddedRendererMount && props.machineId && serverId
+                                ? { transport: { machineId: props.machineId, serverId } } : {}),
                             isCurrent: controller.isCurrent,
                         },
                     }
@@ -4578,6 +4644,9 @@ function PluginSurfaceHostMount(props: Readonly<(
                 load={load}
                 loaderPending={!load && (daemonProjectionPending || machinePrerequisitesPending)}
                 unavailableAction={props.unavailableAction}
+                codeSupplier={readPluginCodeSupplier(contribution)}
+                onCodeFromOtherComputer={props.onCodeFromOtherComputer}
+                onInstall={openInstall}
                 hostApi={resolvedHostApi}
                 runPress={runPress}
                 actionControls={controller.actionControls}

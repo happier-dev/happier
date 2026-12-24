@@ -70,6 +70,7 @@ const READING_LINE_GEOMETRY = Object.freeze({ insetStart: 0, insetEnd: 0, glyphC
  *   retry for the failing phase — never a Manage detour;
  * - a configuration reason gets the route-owned management callback under the
  *   semantic label (Manage plugin / Update / Enable);
+ * - a plugin only another person has gets the way to install it;
  * - an unclassified reason gets Retry only when the renderer offers one.
  * - an Account acquisition refusal joins Sync's existing Availability queue
  *   before retrying the optional renderer-local mount.
@@ -80,6 +81,8 @@ export function resolvePluginSurfaceStateAction(input: Readonly<{
     recoveryAction: PluginSurfaceStatePresentation['recoveryAction'];
     onRetry?: () => void;
     manageAction?: SurfaceStateAction;
+    /** Where the person can get the plugin; absent when the Store cannot have it. */
+    onInstall?: () => void;
 }>): SurfaceStateAction | undefined {
     const semantic = input.recoveryAction;
     if (semantic?.kind === 'retry' && semantic.retryTarget === 'accountAvailability') {
@@ -95,6 +98,9 @@ export function resolvePluginSurfaceStateAction(input: Readonly<{
     }
     if (semantic.kind === 'retry') {
         return input.onRetry ? { label: semantic.label, onPress: input.onRetry } : undefined;
+    }
+    if (semantic.kind === 'install') {
+        return input.onInstall ? { label: semantic.label, onPress: input.onInstall } : undefined;
     }
     return input.manageAction
         ? { label: semantic.label, onPress: input.manageAction.onPress }

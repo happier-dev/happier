@@ -2,6 +2,7 @@ import { actionTargetUnavailable } from '@happier-dev/protocol/actions/actionExe
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { storage } from '@/sync/domains/state/storage';
 import { resolveMachineForActiveServerFromState, resolveVisibleMachinesForActiveServerFromState } from '@/sync/store/domains/machines/resolveMachinesForActiveServerFromState';
+import { readOwnMachines } from '@/sync/store/domains/machines/ownMachines';
 import type { ActionAccountContext, LazyActionAccountContext } from './actionAccountContext';
 import { executeOriginalAccountMachineAction } from '@/sync/api/externalActionAccountTransport';
 import { isMachineReachable, resolveMachineReachability } from '@/sync/domains/machines/reachability/machineReachability';
@@ -30,11 +31,6 @@ function receiverProjectionSections(options?: Readonly<{
     return options?.action ? [daemonProjectionPluginSectionId('actionsById', options.action.pluginId)] : [];
 }
 
-function ownMachines(account: Pick<ActionAccountContext, 'serverId' | 'accountId'>) {
-    return resolveVisibleMachinesForActiveServerFromState(storage.getState(), account)
-        .filter(machine => machine.access?.custodian.accountId === account.accountId);
-}
-
 /** Routing consumes compiled declarations; only activation decides actual registration. */
 function receiverDeclaresOptions(projection: PluginProjectionV2 | null | undefined, request: OptionsRelayRequest): boolean {
     if (!projection) return false;
@@ -60,11 +56,6 @@ function readReceiverAccountAction(projection: PluginProjectionV2 | null | undef
 export function isUiAccountActionForeignMachine(account: Pick<ActionAccountContext, 'serverId' | 'accountId'>, machineId: string): boolean {
     const machine = resolveMachineForActiveServerFromState(storage.getState(), machineId, account);
     return !!machine?.access && machine.access.custodian.accountId !== account.accountId;
-}
-
-/** Whether the Account holds this Machine itself; an unknown one, or one that names no owner, does not count. */
-export function isUiAccountActionOwnMachine(account: Pick<ActionAccountContext, 'serverId' | 'accountId'>, machineId: string): boolean {
-    return ownMachines(account).some(machine => machine.id === machineId);
 }
 
 /** Automatic Account execution stays on an own Machine; explicit native targets retain their reviewed path. */
@@ -132,7 +123,7 @@ export async function resolveUiAccountActionReceiverMachineId(account: LazyActio
     // Reuse the registry owner's current answers and demand path. No liveness probe,
     // activation, operation attempt, polling or fallback execution is added.
     const sections = receiverProjectionSections(relayOptions);
-    const reachable = ownMachines(account).filter(machine => isMachineReachable(account, machine));
+    const reachable = readOwnMachines(account).filter(machine => isMachineReachable(account, machine));
     const serves = (projection: PluginProjectionV2 | null | undefined) => optionsRequest ? receiverDeclaresOptions(projection, optionsRequest)
         : readReceiverAccountAction(projection, action!)?.available === true;
     if (preferredMachineId && reachable.some(machine => machine.id === preferredMachineId)) {

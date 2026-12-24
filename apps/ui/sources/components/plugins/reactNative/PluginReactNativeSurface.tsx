@@ -56,6 +56,7 @@ import {
     type PluginReactNativeWatchdog,
 } from './watchdog';
 import { PLUGIN_UI_PRIVATE_SURFACE_ENTRY_PROVIDER_KEY } from '@/components/plugins/pluginUiPrivateCarrierKeys';
+import { PLUGIN_CODE_FROM_OTHER_COMPUTER } from '@/sync/domains/plugins/availability/artifactLease';
 import { useWidgetFrameResourceStoreActivity } from '@/components/widgets/frame/widgetFrameResourceActivity';
 
 /**
@@ -151,6 +152,12 @@ type PluginReactNativeSurfaceProps = Readonly<{
     watchdog?: PluginReactNativeWatchdog;
     /** Existing route-owned recovery callback for settings/update/enable actions. */
     recoveryAction?: SurfaceStateAction;
+    /** Who supplies this renderer's code; a changed supplier gives refused code a fresh attempt. */
+    codeSupplier?: string;
+    /** The code belongs to another person's computer and did not run; the host may mount another renderer. */
+    onCodeFromOtherComputer?: () => void;
+    /** Opens the place where the person can install the plugin themselves. */
+    onInstall?: () => void;
     /** The plugin's display name for whole-page failure cards. */
     subjectName?: string;
 }>;
@@ -162,6 +169,11 @@ type LoadedPluginReactNativeModuleState = Readonly<{
 type PendingPluginReactNativeModuleState = LoadedPluginReactNativeModuleState & Readonly<{
     writeFence: PluginReactNativeModuleRegistryWriteFence | null;
 }>;
+
+/** A strip in the Composer is an extra: without code to run there is simply no strip. */
+function isComposerRegionMount(mount: PluginReactNativeSurfaceProps['renderContext']['surface']['mount']): boolean {
+    return mount.kind === 'embedded' && mount.role === 'region';
+}
 
 function isEphemeralInputMount(mount: PluginReactNativeSurfaceProps['renderContext']['surface']['mount']): boolean {
     return mount.kind === 'embedded' && mount.role === 'ephemeralInput';
@@ -400,6 +412,7 @@ export function PluginReactNativeSurface(props: PluginReactNativeSurfaceProps): 
         : null;
     const [localFailure, setLocalFailure] = React.useState<readonly string[] | null>(null);
     const loadFailed = localFailure !== null;
+    const codeRefused = localFailure?.[0] === PLUGIN_CODE_FROM_OTHER_COMPUTER;
     const [targetedFallbackMountAttemptId, setTargetedFallbackMountAttemptId] = React.useState<string | null>(null);
     const [retryGeneration, setRetryGeneration] = React.useState(0);
     const [retrying, setRetrying] = React.useState(false);
@@ -417,6 +430,13 @@ export function PluginReactNativeSurface(props: PluginReactNativeSurfaceProps): 
     React.useLayoutEffect(() => {
         loadRef.current = props.load;
     }, [props.load]);
+    const onCodeFromOtherComputerRef = React.useRef(props.onCodeFromOtherComputer);
+    React.useLayoutEffect(() => {
+        onCodeFromOtherComputerRef.current = props.onCodeFromOtherComputer;
+    }, [props.onCodeFromOtherComputer]);
+    React.useLayoutEffect(() => {
+        setLocalFailure(current => current?.[0] === PLUGIN_CODE_FROM_OTHER_COMPUTER ? null : current);
+    }, [props.codeSupplier]);
     const watchdogCacheKey = props.cacheKey ?? props.surfaceId;
     const mountAttemptId = React.useMemo(() => [
         'plugin-rn-mount',
@@ -528,7 +548,14 @@ export function PluginReactNativeSurface(props: PluginReactNativeSurfaceProps): 
             })
             .catch((error: unknown) => {
                 if (!cancelled && !signal.aborted) {
-                    recordLocalFailure('load_error', error, readLoaderErrorDiagnostics(error));
+                    const diagnostics = readLoaderErrorDiagnostics(error);
+                    if (diagnostics[0] === PLUGIN_CODE_FROM_OTHER_COMPUTER) {
+                        // Not a defect of these bytes: the watchdog must not hold them back once the person installs them.
+                        setLocalFailure(diagnostics);
+                        onCodeFromOtherComputerRef.current?.();
+                    } else {
+                        recordLocalFailure('load_error', error, diagnostics);
+                    }
                     setRetrying(false);
                 }
             });
@@ -691,7 +718,7 @@ export function PluginReactNativeSurface(props: PluginReactNativeSurfaceProps): 
     const canRetryCurrentArtifact = props.decision.state === 'load'
         && loadPolicy.canLoad
         && (Boolean(props.load) || isPluginReactNativeSurfaceModule(props.module));
-    const shouldOfferRetry = canRetryCurrentArtifact
+    const shouldOfferRetry = canRetryCurrentArtifact && !codeRefused
         && (loadFailed || pendingQuarantine);
     const previousInteractionEnabled = React.useRef(interactionEnabled);
     React.useEffect(() => {
@@ -758,13 +785,15 @@ export function PluginReactNativeSurface(props: PluginReactNativeSurfaceProps): 
                 statePresentation={props.statePresentation}
                 diagnostics={unavailableDiagnostics}
                 recoveryAction={props.recoveryAction}
+                onInstall={props.onInstall}
                 subjectName={props.subjectName}
             />
         );
     }
-    if (hasCurrentTargetedFallback) {
+    if (hasCurrentTargetedFallback || (codeRefused && props.targetedFallback !== undefined)) {
         return <>{props.targetedFallback}</>;
     }
+    if (codeRefused && isComposerRegionMount(props.renderContext.surface.mount)) return <></>;
     if (
         props.decision.state !== 'load'
         || (loadFailed && !retainedModule)
@@ -780,6 +809,7 @@ export function PluginReactNativeSurface(props: PluginReactNativeSurfaceProps): 
                     retrying={retrying}
                     animationEnabled={animationEnabled}
                     recoveryAction={props.recoveryAction}
+                    onInstall={props.onInstall}
                     subjectName={props.subjectName}
                     offline={props.interactionEnabled === false}
             />
@@ -815,6 +845,7 @@ export function PluginReactNativeSurface(props: PluginReactNativeSurfaceProps): 
                     retrying={retrying}
                     animationEnabled={animationEnabled}
                     recoveryAction={props.recoveryAction}
+                    onInstall={props.onInstall}
                     subjectName={props.subjectName}
                     offline={props.interactionEnabled === false}
                 />
@@ -837,6 +868,7 @@ export function PluginReactNativeSurface(props: PluginReactNativeSurfaceProps): 
                     retrying={retrying}
                     animationEnabled={animationEnabled}
                     recoveryAction={props.recoveryAction}
+                    onInstall={props.onInstall}
                     subjectName={props.subjectName}
                 />
             ) : props.targetedFallback}
@@ -877,6 +909,7 @@ export function PluginReactNativeSurface(props: PluginReactNativeSurfaceProps): 
         recoveryAction: retainedPresentation.recoveryAction,
         onRetry: shouldOfferRetry ? handleRetry : undefined,
         manageAction: props.recoveryAction,
+        onInstall: props.onInstall,
     });
     return (
         <>

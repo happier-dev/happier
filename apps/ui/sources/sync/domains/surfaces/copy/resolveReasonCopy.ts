@@ -104,7 +104,7 @@ export type PluginSurfaceStatePresentation = Readonly<{
     }> | null;
     /** Semantic next step only; the route or renderer still owns the callback. */
     recoveryAction: Readonly<{
-        kind: 'retry' | 'repair' | 'updateCompatible' | 'managePlugin' | 'enable';
+        kind: 'retry' | 'repair' | 'updateCompatible' | 'managePlugin' | 'enable' | 'install';
         label: string;
         /** An acquisition refusal retries the Account owner before a renderer retries its mount. */
         retryTarget?: 'accountAvailability';
@@ -587,6 +587,7 @@ const PLUGIN_RUNTIME_KEYS = {
     plugin_uninstalled: 'pluginRuntime.retired',
     revoked: 'pluginRuntime.retired',
     uninstalled: 'pluginRuntime.retired',
+    plugin_code_from_other_computer: 'pluginRuntime.codeFromOtherComputer',
     // The Account's mode read failed: the Home (its server) did not answer, so nothing on the page can open yet.
     account_encryption_mode_unavailable: 'pluginRuntime.homeUnreachableReason',
 } as const satisfies Record<string, PluginRuntimeMessageKey>;
@@ -667,6 +668,7 @@ type PluginRuntimeMessageKey =
     | 'pluginRuntime.authorFailure'
     | 'pluginRuntime.retired'
     | 'pluginRuntime.homeUnreachableReason'
+    | 'pluginRuntime.codeFromOtherComputer'
     | 'pluginRuntime.machineTargetUnavailable'
     | 'pluginRuntime.unavailableGeneric';
 
@@ -769,6 +771,7 @@ export function describePluginExecutionOriginRefusal(params: Readonly<{
  *   real retry path for the failing phase.
  * - `repair` / `updateCompatible` / `managePlugin` / `enable`: configuration —
  *   the fix lives on the plugin's own management page.
+ * - `install`: only another person has the plugin; the Store is where this one gets it.
  * - `null`: neither a retry nor plugin management can fix it (unsupported
  *   platform/channel/daemon, an invalid link, a policy denial); the card
  *   explains the situation and offers no misleading button.
@@ -851,6 +854,8 @@ function resolvePluginSurfaceRecoveryAction(
         case 'disabled':
         case 'plugin_disabled':
             return Object.freeze({ kind: 'enable', label: t('common.enable') });
+        case 'plugin_code_from_other_computer':
+            return Object.freeze({ kind: 'install', label: t('projects.deployments.settingsSections.setupOpenStore') });
         case 'plugin_revoked':
         case 'plugin_uninstalled':
         case 'revoked':

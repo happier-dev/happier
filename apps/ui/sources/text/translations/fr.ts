@@ -23511,6 +23511,7 @@ settingsSession: {
         crashLoop: 'Le plugin a été arrêté après des crashes répétés.',
         homeUnreachableTitle: "Impossible de joindre cette Home pour le moment",
         homeUnreachableReason: "Vérifiez votre connexion et que la Home est en marche, puis réessayez.",
+        codeFromOtherComputer: "Seule la personne qui partage cet ordinateur a ce plugin. Installez-le vous-même pour l’ouvrir ici.",
         disabledByPolicy: 'Cette vue de plugin est désactivée par les réglages actuels ou pour raison de compatibilité.',
         hostedWebUnavailableTitle: 'Vue de plugin hébergée indisponible',
         hostedWebPolicyDenied: 'Cette vue de plugin n’est pas disponible dans cette surface. Vérifie ses réglages de disponibilité ou utilise une surface prise en charge.',

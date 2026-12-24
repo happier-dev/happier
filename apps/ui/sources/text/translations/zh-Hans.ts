@@ -23253,6 +23253,7 @@ settingsSession: {
         crashLoop: '插件因反复崩溃已被停止。',
         homeUnreachableTitle: "暂时无法连接此 Home",
         homeUnreachableReason: "请检查网络连接以及 Home 是否在运行，然后重试。",
+        codeFromOtherComputer: "只有共享这台电脑的人安装了此插件。请自行安装，即可在这里打开。",
         disabledByPolicy: '当前设置或兼容性已禁用此插件视图。',
         hostedWebUnavailableTitle: '托管插件视图不可用',
         hostedWebPolicyDenied: '此插件视图无法在此界面中使用。请检查其可用性设置或使用受支持的界面。',

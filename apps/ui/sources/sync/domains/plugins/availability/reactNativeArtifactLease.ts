@@ -1,5 +1,5 @@
 import { PluginUiArtifactsManifestEntryV2Schema } from '@happier-dev/protocol/plugins/ui';
-import type { PluginMachineExecutionOriginV1 } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
+import { getPluginMachineExecutionOriginRef, type PluginMachineExecutionOriginV1 } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
 
 import {
     createActivePluginAccountHostedArtifactSourceCandidate,
@@ -11,6 +11,7 @@ import type {
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 
+import { awaitOwnPluginCode } from './pluginCodeOrigin';
 import type {
     PluginAccountAvailabilityReader,
 } from './reader';
@@ -272,6 +273,17 @@ export async function acquirePluginReactNativeArtifactLease(
         ...(daemonProjectionSelection ? { daemonProjectionSelection } : {}),
         artifactGraph: input.artifactGraph,
         sources,
+        awaitOwnMachineCode: ({ artifact, signal }) => awaitOwnPluginCode({
+            pluginId: artifact.pluginId,
+            artifactDigest: artifact.digest,
+            // A projected version is the projecting Machine's, whatever origin its projection names.
+            machineId: input.daemonProjectionSelection || !input.executionOrigin
+                ? daemonTransport?.machineId
+                : getPluginMachineExecutionOriginRef(input.executionOrigin).machineId,
+            reader: input.reader,
+            scope: input.accountLifetime.scope,
+            ...(signal ? { signal } : {}),
+        }),
     });
     if (acquired.kind !== 'available') return acquired;
     const lease = acquired.lease;

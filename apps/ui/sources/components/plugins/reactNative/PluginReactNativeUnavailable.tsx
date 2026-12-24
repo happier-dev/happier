@@ -2,6 +2,7 @@ import * as React from 'react';
 
 import { PluginSurfaceFallback, resolvePluginSurfaceStateAction } from '@/components/sessions/panes/PluginSurfaceFallback';
 import { SurfaceStateCard, type SurfaceStateAction } from '@/components/ui/surfaces/SurfaceStateCard';
+import { PLUGIN_CODE_FROM_OTHER_COMPUTER } from '@/sync/domains/plugins/availability/artifactLease';
 import { isPluginSurfaceCauseOutsidePlugin, resolvePluginSurfaceStatePresentation } from '@/sync/domains/surfaces/copy';
 import { useClaimedHostFailureNotice } from '@/components/ui/surfaces/claimableSurfaceNotice';
 import { useSurfaceStateQuietActions } from '@/components/ui/surfaces/surfaceStateSize';
@@ -17,6 +18,8 @@ type PluginReactNativeUnavailableProps = Readonly<{
     onRetry?: () => void;
     /** Route-owned recovery callback; the shared presentation owner supplies its semantic label. */
     recoveryAction?: SurfaceStateAction;
+    /** Opens the place where the person can install the plugin themselves. */
+    onInstall?: () => void;
     /** While retrying, the canonical card owns the pending affordance. */
     retrying?: boolean;
     /** Respects the selected surface's reduced-motion fact for the loading glyph. */
@@ -59,8 +62,10 @@ export function PluginReactNativeUnavailable(props: PluginReactNativeUnavailable
             recoveryAction: presentation.recoveryAction,
             onRetry: props.onRetry,
             manageAction: props.recoveryAction,
+            onInstall: props.onInstall,
         });
-    const offline = props.offline === true && !pending;
+    // Reaching the computer would not change whose plugin it is.
+    const offline = props.offline === true && !pending && diagnostics[0] !== PLUGIN_CODE_FROM_OTHER_COMPUTER;
     // The host's line about this body (its widget's Machine notice) and this failure are one failure, said once.
     const hostNotice = useClaimedHostFailureNotice(!pending, isPluginSurfaceCauseOutsidePlugin(diagnostics[0]));
     const inWidget = useSurfaceStateQuietActions();

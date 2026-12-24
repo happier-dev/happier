@@ -33,6 +33,7 @@ import { resolvePluginUiHostReadActionIdV1 } from '@happier-dev/protocol/plugins
 import { ACTION_OPERATION_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/operations/actionIdsV1';
 import { ActionOperationListV2RequestSchema } from '@happier-dev/protocol/actions/operations/v1';
 import type { PluginUiAccountExecutableOrigin } from '@/components/plugins/reactNative/executableModuleHost';
+import { isPluginPageFromOwnComputer, type PluginSurfacePageOrigin } from '@/sync/domains/plugins/availability/pluginCodeOrigin';
 import { readPluginAccountAvailability } from '@/sync/domains/plugins/availability/projection';
 import { getInstalledPluginUiClientExecutableComposition } from '@/components/plugins/reactNative/clientExecutableContributions';
 import { isPluginUiClientActionPending, isPluginUiClientExecutableAccountCurrent, type PluginUiClientActionAdmission } from '@/components/plugins/reactNative/clientActionAdmission';
@@ -121,8 +122,6 @@ import {
     dispatchPluginSurfaceAction,
     preparePluginSurfaceHostRead,
     type PluginSurfaceActionMountedBinding,
-    type PluginSurfacePageOrigin,
-    isPluginPageFromOwnComputer,
     type PluginSurfaceContributedActionDescriptorResolver,
     type PluginSurfaceContributedActionTransport,
     type PluginSurfaceHostActionExecute,

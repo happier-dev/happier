@@ -36,6 +36,9 @@ import type {
     PluginUiPersistentArtifactWriteDisposition,
 } from '@/sync/domains/plugins/ui/artifactByteCache';
 
+/** Code that one Machine chose and the Account does not hold itself; it does not run inside the App. */
+export const PLUGIN_CODE_FROM_OTHER_COMPUTER = 'plugin_code_from_other_computer';
+
 export type PluginArtifactSourceKind =
     | 'appExact'
     | 'persistentCache'
@@ -81,6 +84,7 @@ type PluginSelectedArtifactAdmission =
     | Readonly<{
         kind: 'available';
         artifact: PluginAccountAvailabilityArtifactFact;
+        suppliedByMachine?: true;
     }>
     | Extract<PluginAccountAvailabilityArtifactAdmission, { kind: 'unavailable' }>;
 
@@ -874,6 +878,11 @@ export async function acquirePluginSelectedArtifactLease(input: Readonly<{
     executionOrigin?: PluginMachineExecutionOriginV1 | null;
     artifactGraph: unknown;
     sources: readonly PluginArtifactSourceCandidate[];
+    /**
+     * Code that runs inside the App: a version one Machine chose must be the Account's own
+     * (`pluginCodeOrigin.ts`), unless the App itself carries the very same bytes.
+     */
+    awaitOwnMachineCode?: (request: PluginArtifactByteRequest) => Promise<boolean>;
 }>): Promise<PluginSelectedArtifactLeaseAcquireResult> {
     type Admission = PluginSelectedArtifactAdmission | Readonly<{ kind: 'unavailable'; code: 'artifact_lease_revoked' }>;
     let admission: Admission = readSelectedArtifactAdmission(input);
@@ -920,7 +929,14 @@ export async function acquirePluginSelectedArtifactLease(input: Readonly<{
     if (!isGraphCompatible(graph.data, artifact)) {
         return Object.freeze({ kind: 'unavailable', code: 'artifact_graph_mismatch' });
     }
-    const sources = orderedSources(input.sources);
+    const awaitOwnMachineCode = admission.suppliedByMachine ? input.awaitOwnMachineCode : undefined;
+    const sources = orderedSources(!awaitOwnMachineCode ? input.sources : input.sources.map(source => source.kind === 'appExact' ? source : {
+        ...source,
+        fetch: async (request: PluginArtifactByteRequest) => {
+            if (!await awaitOwnMachineCode(request)) throw new PluginArtifactSourceError(PLUGIN_CODE_FROM_OTHER_COMPUTER);
+            return source.fetch(request);
+        },
+    }));
     if (!sources) {
         return Object.freeze({ kind: 'unavailable', code: 'artifact_source_ambiguous' });
     }

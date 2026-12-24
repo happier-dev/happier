@@ -23730,6 +23730,7 @@ settingsSession: {
         crashLoop: 'O plugin foi parado após falhas repetidas.',
         homeUnreachableTitle: "Não é possível acessar esta Home agora",
         homeUnreachableReason: "Verifique sua conexão e se a Home está em execução, depois tente novamente.",
+        codeFromOtherComputer: "Só a pessoa que partilha este computador tem este plugin. Instale-o também para o abrir aqui.",
         disabledByPolicy: 'Esta vista do plugin está desativada pelas definições ou compatibilidade atuais.',
         hostedWebUnavailableTitle: 'A visualização alojada do plugin não está disponível',
         hostedWebPolicyDenied: 'Esta visualização do plugin não está disponível nesta superfície. Verifique as definições de disponibilidade ou use uma superfície suportada.',

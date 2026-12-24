@@ -9,7 +9,7 @@ import { SESSION_CONSUMPTION_REPLACE_EVENT, SessionConsumptionReplaceV1Schema } 
 import '../hostedWeb/guestBootstrap.generated';
 import { createPluginProjectContextFixture } from '@/dev/testkit/fixtures/pluginSurfaceContextFixture';
 import { derivePluginReactNativeBundleCacheKey } from '@/components/plugins/reactNative/bundleCache';
-import { createHydratedPlainMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineReadHttpResponseFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createHydratedPlainMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineReadHttpResponseFixture, createPlainSharedMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createPluginArtifactTransferBoundary, pluginArtifactTransferDaemonState } from '@/dev/testkit/harness/pluginArtifactTransferBoundary';
 import { installBundledPluginUiDeclarationsForTests } from '@/dev/testkit/mocks/bundledPluginUiAssets';
 import { projectPluginPortableUiDeclarationsV1 } from '@happier-dev/protocol/plugins/contributions/ui';
@@ -10204,8 +10204,16 @@ describe('PluginSurfacePlacementHost', () => {
         await screen.unmount();
     });
 
-    it.each([1, 2])('renders a machine-free release-less artifact from %i compatible supplies without an execution choice', async (replicaCount) => {
-        const pluginId = `fixture.replicated-render-only-${replicaCount}`;
+    /** A native app page that only Machines supply: no Account release, no App-bundled copy. */
+    async function openMachineSuppliedPage(input: Readonly<{
+        name: string;
+        replicaCount: number;
+        custodianAccountId?: string;
+        sourceKind?: string;
+        withWebRenderer?: boolean;
+    }>) {
+        const { replicaCount } = input;
+        const pluginId = `fixture.${input.name}`;
         const contributionId = 'panel';
         const accountId = 'account-a';
         const serverIdentityId = 'srv_server_1';
@@ -10248,7 +10256,7 @@ describe('PluginSurfacePlacementHost', () => {
             snapshot: { availabilityCursor: 1, materializations: [], snapshots: [], intentReads: [] },
         });
         const { storage } = await import('@/sync/domains/state/storage');
-        const session = createSessionFixture({ id: `replica-account-session-${replicaCount}` });
+        const session = createSessionFixture({ id: `replica-account-session-${input.name}` });
         storage.setState({ sessions: { [session.id]: session } });
         const { normalizePluginUiProjection } = await import('@/sync/domains/plugins/ui/projection');
         const { unionPluginUiProjections, readPluginUiContributionOrigin } = await import('@/sync/domains/plugins/ui/projectionUnion');
@@ -10256,7 +10264,8 @@ describe('PluginSurfacePlacementHost', () => {
             const machineId = `replica-${index}`;
             const occurrenceId = `replica-occurrence-${index}`;
             const placement = surfacePlacementFixture({
-                binding: { pluginId, destinationId: 'page', rendererId: contributionId, container: 'appPage', target: { kind: 'app' } },
+                binding: { pluginId, destinationId: 'page', rendererId: contributionId, container: 'appPage', target: { kind: 'app' },
+                    ...(input.withWebRenderer ? { fallbackRendererIds: ['web'] } : {}) },
                 renderer: { kind: 'reactNative', contributionId },
                 display: { label: 'Replica page' }, occurrenceId,
             });
@@ -10264,7 +10273,7 @@ describe('PluginSurfacePlacementHost', () => {
                 v: 2, generation: index + 1,
                 installedPackagesById: { [pluginId]: {
                     id: pluginId, displayName: 'Replica page', version: '1.0.0', enabled: true,
-                    source: { kind: 'localPath', locator: `replica-root-${index}` }, occurrenceId,
+                    source: { kind: input.sourceKind ?? 'localPath', locator: `replica-root-${index}` }, occurrenceId,
                     sourceCustody: { kind: 'development', registeredRootId: `replica-root-${index}` },
                     executionOrigin: {
                         serverIdentityId,
@@ -10286,6 +10295,12 @@ describe('PluginSurfacePlacementHost', () => {
                         runtime: { decision: { state: 'load', reason: 'compatible', diagnostics: [] },
                             loadPolicy: { source: 'installedArtifact' }, cacheKey, cacheIdentity: { artifactDigest } },
                     },
+                    ...(input.withWebRenderer ? { [`hostedWeb:${pluginId}:web`]: {
+                        ...createGeneratedHostedWebArtifactProjection({ requiredHostMethods: [], allowedMessageKinds: [] })
+                            .hostedWebById['hostedWeb:acme.browser:panel'],
+                        id: `hostedWeb:${pluginId}:web`, pluginId, contributionId: 'web', occurrenceId, pluginVersion: '1.0.0',
+                        artifactSelectionOwner: 'daemonProjection',
+                    } } : {}),
                 } } },
             }));
             return { machineId, serverId: 'server_1', serverIdentityId, projection,
@@ -10297,20 +10312,28 @@ describe('PluginSurfacePlacementHost', () => {
         const accountLifetime = captureActiveServerAccountScopeLifetime()!;
         artifactProjectionSource.update({ projection, accountLifetime, isCurrent: accountLifetime.isCurrent });
         onTestFinished(() => artifactProjectionSource.dispose());
-        storage.getState().applyMachines(members.map(member => createMachineFixture({
-            id: member.machineId, activeAt: Date.now(), daemonState: pluginArtifactTransferDaemonState,
-            storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
-        })), false, { sourceServerId: 'server_1' });
+        storage.getState().applyMachines(members.map(member => {
+            const machine = createHydratedPlainMachineFixture({ id: member.machineId, accountId: input.custodianAccountId ?? accountId,
+                machine: { activeAt: Date.now(), daemonState: pluginArtifactTransferDaemonState } });
+            return input.custodianAccountId === undefined ? machine : { ...machine,
+                access: createPlainSharedMachineRowFixture({ id: member.machineId, custodianAccountId: input.custodianAccountId, machine }).access };
+        }), false, { sourceServerId: 'server_1' });
         const placement = projection.surfacePlacementsById[`surfacePlacement:${pluginId}:page`]!;
-        if (replicaCount === 2) {
-            expect(readPluginUiContributionOrigin(placement)).toBeNull();
-            expect(placement.occurrenceId).toBeUndefined();
-        }
         reactNativeSurfaceRuntime.enabled = true;
         const { PluginSurfacePlacementHost } = await import('./PluginSurfaceHost');
         const screen = await renderScreen(<PluginSurfacePlacementHost
             placement={placement} pluginUiProjection={projection} machineId={null} serverId={null} platform="web"
         />);
+        return { screen, placement, readPluginUiContributionOrigin, byteRequests, artifactDigest, session };
+    }
+
+    it.each([1, 2])('renders a machine-free release-less artifact from %i compatible supplies without an execution choice', async (replicaCount) => {
+        const { screen, placement, readPluginUiContributionOrigin, byteRequests, artifactDigest, session } = await openMachineSuppliedPage({
+            name: `replicated-render-only-${replicaCount}`, replicaCount });
+        if (replicaCount === 2) {
+            expect(readPluginUiContributionOrigin(placement)).toBeNull();
+            expect(placement.occurrenceId).toBeUndefined();
+        }
         await vi.waitFor(() => expect(screen.findByTestId('replica-artifact-page'), JSON.stringify({
             byteRequests,
             diagnostics: screen.root.findAll((node) => typeof node.props.testID === 'string'
@@ -10326,6 +10349,39 @@ describe('PluginSurfacePlacementHost', () => {
         // the authored tree under an inert offline interaction boundary.
         await expect(context.hostApi.readSession(session.id)).resolves.toMatchObject({ sessionId: session.id });
         expect((reactNativeSurfaceProps.at(-1) as { interactionEnabled: boolean }).interactionEnabled).toBe(true);
+        await screen.unmount();
+    });
+
+    it.each([
+        ['a published plugin', 'marketplace', true],
+        ['a plugin from a folder on that computer', 'localPath', false],
+    ] as const)('says who has the plugin instead of running it from another person\'s computer: %s', async (_name, sourceKind, offersStore) => {
+        const { screen, byteRequests } = await openMachineSuppliedPage({
+            name: `shared-native-${sourceKind.toLowerCase()}`, replicaCount: 1, custodianAccountId: 'account-b', sourceKind });
+        const { useRouter } = await import('expo-router');
+        const push = vi.mocked(useRouter().push);
+        push.mockClear();
+        await vi.waitFor(() => expect(screen.findByTestId('plugin-rn-ui-unavailable'), screen.getTextContent()).toBeTruthy());
+        expect(screen.getTextContent()).toContain('pluginRuntime.codeFromOtherComputer');
+        expect(screen.findByTestId('replica-artifact-page')).toBeNull();
+        expect(byteRequests).toEqual([]);
+        const install = screen.findByTestId('plugin-rn-ui-unavailable-action');
+        expect(install !== null).toBe(offersStore);
+        if (install) {
+            await act(async () => { install.props.onPress(); });
+            expect(push).toHaveBeenCalledWith('/plugins?view=search&q=Replica%20page');
+        }
+        await screen.unmount();
+    });
+
+    it('opens the web version of a page whose native code is another person\'s', async () => {
+        const { screen, byteRequests } = await openMachineSuppliedPage({
+            name: 'shared-native-with-web', replicaCount: 1, custodianAccountId: 'account-b', withWebRenderer: true });
+        await vi.waitFor(() => expect(screen.root.findAll(node => typeof node.props.testID === 'string'
+            && node.props.testID.startsWith('plugin-hosted-web')).length, screen.getTextContent()).toBeGreaterThan(0));
+        expect(screen.findByTestId('plugin-rn-ui-unavailable')).toBeNull();
+        expect(screen.findByTestId('replica-artifact-page')).toBeNull();
+        expect(byteRequests.filter(request => (request as { artifactFamily?: string }).artifactFamily === 'reactNative')).toEqual([]);
         await screen.unmount();
     });
 

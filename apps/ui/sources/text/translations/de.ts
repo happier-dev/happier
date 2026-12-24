@@ -23752,6 +23752,7 @@ settingsSession: {
         crashLoop: 'Das Plugin wurde nach wiederholten Abstürzen gestoppt.',
         homeUnreachableTitle: "Dieses Home ist gerade nicht erreichbar",
         homeUnreachableReason: "Prüfe deine Verbindung und ob das Home läuft, und versuche es dann erneut.",
+        codeFromOtherComputer: "Nur die Person, die diesen Computer teilt, hat dieses Plugin. Installiere es selbst, um es hier zu öffnen.",
         disabledByPolicy: 'Diese Plugin-Ansicht ist durch aktuelle Einstellungen oder Kompatibilität deaktiviert.',
         hostedWebUnavailableTitle: 'Gehostete Plugin-Ansicht nicht verfügbar',
         hostedWebPolicyDenied: 'Diese Plugin-Ansicht gibt es auf dieser Oberfläche nicht. Prüfe ihre Verfügbarkeitseinstellungen oder nutze eine unterstützte Oberfläche.',

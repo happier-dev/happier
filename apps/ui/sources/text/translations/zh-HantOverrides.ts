@@ -17933,6 +17933,7 @@ settingsSession: {
       crashLoop: '外掛因反覆當機已停止。',
       homeUnreachableTitle: "暫時無法連線到此 Home",
       homeUnreachableReason: "請檢查網路連線以及 Home 是否正在執行，然後再試一次。",
+      codeFromOtherComputer: "只有分享這台電腦的人安裝了此外掛。請自行安裝，即可在這裡開啟。",
       disabledByPolicy: '目前設定或相容性已停用此外掛檢視。',
       hostedWebUnavailableTitle: '託管外掛檢視無法使用',
       hostedWebPolicyDenied: '此外掛檢視無法在此介面中使用。請檢查其可用性設定或使用支援的介面。',

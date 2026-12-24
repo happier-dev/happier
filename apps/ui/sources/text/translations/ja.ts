@@ -23542,6 +23542,7 @@ settingsSession: {
         crashLoop: 'クラッシュが繰り返されたため、プラグインを停止しました。',
         homeUnreachableTitle: "現在この Home に接続できません",
         homeUnreachableReason: "接続と Home が動作中かを確認してから、もう一度お試しください。",
+        codeFromOtherComputer: "このプラグインは、このコンピューターを共有している人だけが持っています。ここで開くには、自分でインストールしてください。",
         disabledByPolicy: '現在の設定または互換性により、このプラグインビューは無効になっています。',
         hostedWebUnavailableTitle: 'ホストされたプラグインビューは利用できません',
         hostedWebPolicyDenied: 'このプラグインビューはこの画面では利用できません。利用可能設定を確認するか、対応している画面を使用してください。',

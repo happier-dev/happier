@@ -3435,6 +3435,13 @@ plugin projection or byte-selection input.
 
 The host owns navigation, permissions, app state, session lifecycle, and native services. Use the Plugin UI host API for supported interactions. The package-level trusted-code decision covers this client code, daemon code, dependencies, and build artifacts together.
 
+In 0.3 development, this client code runs for people who have the plugin
+themselves: in their Account or on one of their own computers. Someone who only
+shares your computer sees your page's next hosted web renderer, or a sentence
+that tells them how to install the plugin. Composer strips, Action forms and
+embedded views carry one renderer and have no web version, and the sentence has
+an install button only for plugins that are in the Store.
+
 Cross-plugin contribution points and targeted contributions are available in
 Developer Preview where the generated capability matrix marks both rows
 `available`. Keep a direct view same-plugin unless a documented protocol package
