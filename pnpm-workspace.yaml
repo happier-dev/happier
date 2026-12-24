@@ -198,6 +198,8 @@ patchedDependencies:
   react-native-reanimated@4.7.1: patches/react-native-reanimated@4.7.1.patch
   react-native-unistyles@3.5.3: patches/react-native-unistyles@3.5.3.patch
   react-native-worklets@0.13.0: patches/react-native-worklets@0.13.0.patch
+  react-dom@19.3.0: patches/react-dom@19.3.0.patch
+  react-test-renderer@19.3.0: patches/react-test-renderer@19.3.0.patch
   react-native@0.88.2: patches/react-native@0.88.2.patch
   socket.io-adapter@2.5.9: patches/socket.io-adapter@2.5.9.patch
   socket.io@4.8.4: patches/socket.io@4.8.4.patch

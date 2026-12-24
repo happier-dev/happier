@@ -1,0 +1,36 @@
+diff --git a/cjs/react-test-renderer.development.js b/cjs/react-test-renderer.development.js
+index 1c006d1..eb23c62 100644
+--- a/cjs/react-test-renderer.development.js
++++ b/cjs/react-test-renderer.development.js
+@@ -14474,7 +14474,12 @@
+           concurrentlyUpdatedLanes;
+         recoverableErrors = root.pendingLanes;
+         root.pendingLanes = didSkipSuspendedSiblings;
+-        root.suspendedLanes = 0;
++        // A retry commit changes nothing for the other suspended boundaries, so it must not wake them (endless retry loop).
++        // A boundary whose data arrived meanwhile is the exception: it stays unmarked and is tried again.
++        root.suspendedLanes =
++          (lanes & 62914560) === lanes
++            ? root.suspendedLanes & ~root.pingedLanes & didSkipSuspendedSiblings & 62914560
++            : 0;
+         root.pingedLanes = 0;
+         root.warmLanes = 0;
+         root.expiredLanes &= didSkipSuspendedSiblings;
+diff --git a/cjs/react-test-renderer.production.js b/cjs/react-test-renderer.production.js
+index edcfe2e..ba2f0b1 100644
+--- a/cjs/react-test-renderer.production.js
++++ b/cjs/react-test-renderer.production.js
+@@ -8678,7 +8678,12 @@ function completeRootWhenReady(
+     var remainingLanes = (recoverableErrors |= concurrentlyUpdatedLanes);
+     recoverableErrors = root.pendingLanes;
+     root.pendingLanes = remainingLanes;
+-    root.suspendedLanes = 0;
++    // A retry commit changes nothing for the other suspended boundaries, so it must not wake them (endless retry loop).
++    // A boundary whose data arrived meanwhile is the exception: it stays unmarked and is tried again.
++    root.suspendedLanes =
++      (lanes & 62914560) === lanes
++        ? root.suspendedLanes & ~root.pingedLanes & remainingLanes & 62914560
++        : 0;
+     root.pingedLanes = 0;
+     root.warmLanes = 0;
+     root.expiredLanes &= remainingLanes;

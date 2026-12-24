@@ -1,0 +1,72 @@
+diff --git a/cjs/react-dom-client.development.js b/cjs/react-dom-client.development.js
+index 4dd36a6..10bfcab 100644
+--- a/cjs/react-dom-client.development.js
++++ b/cjs/react-dom-client.development.js
+@@ -1345,7 +1345,12 @@
+     ) {
+       var previouslyPendingLanes = root.pendingLanes;
+       root.pendingLanes = remainingLanes;
+-      root.suspendedLanes = 0;
++      // A retry commit changes nothing for the other suspended boundaries, so it must not wake them (endless retry loop).
++      // A boundary whose data arrived meanwhile is the exception: it stays unmarked and is tried again.
++      root.suspendedLanes =
++        (finishedLanes & 62914560) === finishedLanes
++          ? root.suspendedLanes & ~root.pingedLanes & remainingLanes & 62914560
++          : 0;
+       root.pingedLanes = 0;
+       root.warmLanes = 0;
+       root.expiredLanes &= remainingLanes;
+diff --git a/cjs/react-dom-client.production.js b/cjs/react-dom-client.production.js
+index a2b010d..78b8ce6 100644
+--- a/cjs/react-dom-client.production.js
++++ b/cjs/react-dom-client.production.js
+@@ -877,7 +877,12 @@ function markRootFinished(
+ ) {
+   var previouslyPendingLanes = root.pendingLanes;
+   root.pendingLanes = remainingLanes;
+-  root.suspendedLanes = 0;
++  // A retry commit changes nothing for the other suspended boundaries, so it must not wake them (endless retry loop).
++  // A boundary whose data arrived meanwhile is the exception: it stays unmarked and is tried again.
++  root.suspendedLanes =
++    (finishedLanes & 62914560) === finishedLanes
++      ? root.suspendedLanes & ~root.pingedLanes & remainingLanes & 62914560
++      : 0;
+   root.pingedLanes = 0;
+   root.warmLanes = 0;
+   root.expiredLanes &= remainingLanes;
+diff --git a/cjs/react-dom-profiling.development.js b/cjs/react-dom-profiling.development.js
+index 2bb86d8..a97c6d6 100644
+--- a/cjs/react-dom-profiling.development.js
++++ b/cjs/react-dom-profiling.development.js
+@@ -1353,7 +1353,12 @@
+     ) {
+       var previouslyPendingLanes = root.pendingLanes;
+       root.pendingLanes = remainingLanes;
+-      root.suspendedLanes = 0;
++      // A retry commit changes nothing for the other suspended boundaries, so it must not wake them (endless retry loop).
++      // A boundary whose data arrived meanwhile is the exception: it stays unmarked and is tried again.
++      root.suspendedLanes =
++        (finishedLanes & 62914560) === finishedLanes
++          ? root.suspendedLanes & ~root.pingedLanes & remainingLanes & 62914560
++          : 0;
+       root.pingedLanes = 0;
+       root.warmLanes = 0;
+       root.expiredLanes &= remainingLanes;
+diff --git a/cjs/react-dom-profiling.profiling.js b/cjs/react-dom-profiling.profiling.js
+index 7825ca7..f6d6646 100644
+--- a/cjs/react-dom-profiling.profiling.js
++++ b/cjs/react-dom-profiling.profiling.js
+@@ -944,7 +944,12 @@ function markRootFinished(
+ ) {
+   var previouslyPendingLanes = root.pendingLanes;
+   root.pendingLanes = remainingLanes;
+-  root.suspendedLanes = 0;
++  // A retry commit changes nothing for the other suspended boundaries, so it must not wake them (endless retry loop).
++  // A boundary whose data arrived meanwhile is the exception: it stays unmarked and is tried again.
++  root.suspendedLanes =
++    (finishedLanes & 62914560) === finishedLanes
++      ? root.suspendedLanes & ~root.pingedLanes & remainingLanes & 62914560
++      : 0;
+   root.pingedLanes = 0;
+   root.warmLanes = 0;
+   root.expiredLanes &= remainingLanes;
