@@ -627,7 +627,7 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
                 launcherDraft.clearAcceptedSelection(selectionCapture, submission.onOutboundHandoff());
                 setPhase('idle');
                 props.onStartAccepted?.();
-                router.push(reviewViewRoute(reviewStart.reviewRound.reviewId) as never);
+                router.push(reviewViewRoute(reviewStart.reviewRound.reviewId, serverId ? { serverId } : undefined) as never);
                 return;
             }
             // Several reviewers start as one group (`display.groupId`); its pane shows them all, so

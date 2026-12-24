@@ -2996,7 +2996,7 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
             expect(input().props.value).toBe('Inspect the change');
             expect(screen.findByTestId('execution-run-conversation-error')).not.toBeNull();
             expect(screen.getTextContent()).toContain(t('errors.permissionDenied'));
-        } else expect(reviewRouterPush).toHaveBeenCalledWith(reviewViewRoute(acceptedReviewRound().reviewId));
+        } else expect(reviewRouterPush).toHaveBeenCalledWith(reviewViewRoute(acceptedReviewRound().reviewId, { serverId }));
     });
     it('opens the accepted person-only Review without starting an agent Run or retaining the draft', async () => {
         const accepted = vi.fn();
@@ -3009,7 +3009,7 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
             reviewers: [{ kind: 'person', principal: { kind: 'account', accountId: 'alice' }, required: true }] }]);
         expect(relayedReviewStarts[0]?.reviewers).toHaveLength(1);
         expect(emittedStarts).toEqual([]);
-        expect(reviewRouterPush).toHaveBeenCalledWith(reviewViewRoute(acceptedReviewRound().reviewId));
+        expect(reviewRouterPush).toHaveBeenCalledWith(reviewViewRoute(acceptedReviewRound().reviewId, { serverId }));
         expect(accepted).toHaveBeenCalledOnce();
         expect(input().props.value).toBe('');
         expect(screen.findByTestId('execution-run-conversation-error')).toBeNull();
@@ -3046,7 +3046,7 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         expect(reviewRouterPush).not.toHaveBeenCalled();
         expect(input().props.value).toBe('Inspect this');
         await screen.pressByTestIdAsync('execution-run-child-choice.default');
-        await waitFor(() => expect(reviewRouterPush).toHaveBeenCalledExactlyOnceWith(reviewViewRoute(acceptedReviewRound().reviewId)));
+        await waitFor(() => expect(reviewRouterPush).toHaveBeenCalledExactlyOnceWith(reviewViewRoute(acceptedReviewRound().reviewId, { serverId })));
         expect(relayedReviewStarts).toHaveLength(2);
         expect(relayedReviewStarts[1]?.reviewers).toMatchObject([{ kind: 'engine', engineId: 'claude', childSelection: 'agentDefault' }]);
         expect(emittedStarts).toEqual([]);
@@ -3084,7 +3084,7 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         expect(input().props.value).toBe('');
         expect(opened).not.toHaveBeenCalled();
         await waitFor(() => expect(reviewRouterPush).toHaveBeenCalledWith(reviewViewRoute(
-            acceptedReviewRound().reviewId)));
+            acceptedReviewRound().reviewId, { serverId })));
     });
     it('relays duplicate Agent models, a required person and independent step Focus', async () => {
         const firstReviewers = [
@@ -3117,7 +3117,7 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         ]);
         expect(relayedReviewStarts[0]).toMatchObject({ scope: 'repository', cwd: '/repo', instructions: 'Inspect this mixed roster' });
         expect(emittedStarts).toEqual([]);
-        await waitFor(() => expect(reviewRouterPush).toHaveBeenCalledWith(reviewViewRoute(acceptedReviewRound().reviewId)));
+        await waitFor(() => expect(reviewRouterPush).toHaveBeenCalledWith(reviewViewRoute(acceptedReviewRound().reviewId, { serverId })));
     });
     it('does not probe discarded model pickers when opening a Review draft', async () => {
         teamModelsEnabled = true;
@@ -3176,7 +3176,7 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         expect(relayedReviewStarts).toHaveLength(1);
         expect(relayedReviewStarts[0]?.reviewers.map(reviewer => reviewer.kind === 'engine' ? canonicalTargetKey(reviewer.engineId) : reviewer.kind))
             .toEqual([canonicalTargetKey(kept!)]);
-        expect(reviewRouterPush).toHaveBeenCalledWith(reviewViewRoute(acceptedReviewRound().reviewId));
+        expect(reviewRouterPush).toHaveBeenCalledWith(reviewViewRoute(acceptedReviewRound().reviewId, { serverId }));
     });
     it.each(['session', 'workspace', 'saved Walkthrough'] as const)('keeps the displayed Changes capture from %s after the checkout advances', async owner => {
         const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
@@ -3422,7 +3422,7 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         }
         await send();
         expect(relayedReviewStarts).toHaveLength(1);
-        await waitFor(() => expect(reviewRouterPush).toHaveBeenCalledWith(reviewViewRoute(acceptedReviewRound().reviewId)));
+        await waitFor(() => expect(reviewRouterPush).toHaveBeenCalledWith(reviewViewRoute(acceptedReviewRound().reviewId, { serverId })));
         expect(emittedStarts).toEqual([]);
         expect(relayedReviewStarts[0]).toMatchObject({ comparisonId: capturedBranchComparisonId, changeType: 'all' });
         if (walkthrough) expect(relayedReviewStarts[0]).toMatchObject({ outputs: ['walkthrough'], narrator: { engineId: 'codex' } });
@@ -3461,7 +3461,7 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         }
         await vi.waitFor(async () => {
             await settle();
-            expect(roleLabel()).toBe('Reviewer');
+            expect(roleLabel()).toBe('roles.builtInNames.reviewer');
         });
     });
     it('reads an unanswered Machine as checking, offers no Agent yet, and still names the Session\'s own Agent', async () => {
@@ -3713,7 +3713,7 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
     });
     it('names the implicit Reviewer role while leaving an unchosen roleId absent from the start', async () => {
         await mount({ intent: 'review' });
-        await waitFor(() => expect(roleLabel()).toBe('Reviewer'));
+        await waitFor(() => expect(roleLabel()).toBe('roles.builtInNames.reviewer'));
         await reviewers();
         await send();
         expect(relayedReviewStarts).toHaveLength(1);
@@ -3761,7 +3761,7 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         await settle();
         const roleLabels = screen.findAllHostsByTestId('contextual-start-who-accessory')
             .map(node => node.props.accessibilityLabel);
-        expect(roleLabels).toEqual(['Reviewer', 'Scout']);
+        expect(roleLabels).toEqual(['roles.builtInNames.reviewer', 'roles.builtInNames.scout']);
         expect(relayedReviewStarts).toEqual([]);
     });
     it('heads the review engine choices in the mounted Who picker', async () => {
