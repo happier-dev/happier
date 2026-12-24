@@ -122,6 +122,17 @@ describe('GitHub preview-status registered Action', () => {
     } finally { await testkit.dispose(); }
   });
 
+  it.each([2, 20])('asks GitHub the same few questions for %i previews of one commit', async count => {
+    const stub = previewStatusTransport({ operation: 'deploy', pullRequestState: 'open', domainState: 'active' });
+    const testkit = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate, activateAccount }, services: stub.context.services });
+    try {
+      const read = await testkit.invokeAction('github/pull-request/preview', { ...stateInput(), serverId: 'srv_preview',
+        environmentIds: Array.from({ length: count }, () => 'preview-child') });
+      expect(read).toMatchObject({ kind: 'preview', previews: Array.from({ length: count }, () => ({ kind: 'preview', publication: { kind: 'unpublished' } })) });
+      expect(stub.requests.filter(request => request.url.includes('/statuses'))).toHaveLength(1);
+    } finally { await testkit.dispose(); }
+  });
+
   it.each([
     ['deploy', 'running', 'deploying'], ['teardown', 'running', 'deploying'],
     ['deploy', 'failed', 'failed'], ['teardown', 'failed', 'failed'],

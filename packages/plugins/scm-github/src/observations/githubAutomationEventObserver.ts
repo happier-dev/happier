@@ -1458,7 +1458,9 @@ async function runObservedSource(input: Readonly<{
     }
 
     const template = input.source.previewTemplate;
-    const preview = projectPreviewHeadObservations({
+    // Received events don't wait for the Preview read: its failure is reported after they are passed on, and the next poll reads it again.
+    const failedPreviewRead = template && candidate.previewHeads?.status === 'rejected' ? candidate.previewHeads : null;
+    const preview = failedPreviewRead ? { observations: [], activeOccurrenceIds: existing.cursor.seenPreviewSyncIds ?? [] } : projectPreviewHeadObservations({
       source: input.source,
       previewHeads: candidate.previewHeads,
       observedAtMs,
@@ -1523,6 +1525,7 @@ async function runObservedSource(input: Readonly<{
       }), { expectedRevision: retained.row.revision, signal: input.context.signal }); },
     });
     if (disposition.kind !== 'checkpointSafe') return sourceCycleResult(input.sourceKey, addDelay(observedAtMs, input.retryDelayMs));
+    if (failedPreviewRead) throw failedPreviewRead.reason;
     await reportSourceStatus({
       context: input.context,
       source: input.source,

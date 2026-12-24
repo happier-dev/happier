@@ -20,7 +20,7 @@ import type { PluginRuntimeRegistryLease } from '@/plugins/runtime/reload/contro
 import { readResolvedActionContribution } from '@/plugins/projection/registry/actions';
 import { resolveRegistryConnectedAccountActionFormPurposeAuthorization } from '@/daemon/connectedServices/purposeBindings/deriveRegistryConnectedAccountPurposeAuthorizations';
 import { isCustodianMachineAdmission } from '@/daemon/lifecycle/requesterWorkAttribution';
-import type { DeploymentEnvironmentListInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { DeploymentEnvironmentListResultV1Schema, type DeploymentEnvironmentListInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { prepareProposedPreviewForkEligibilityForHost, withAdmittedPreviewForkEligibilityForHost } from './previewAdmissionForHost';
 import { requireOpenedDeploymentEnvironmentForHost } from './readEnvironmentForHost';
 import { settleDeploymentCleanup } from './settleDeploymentCleanup';
@@ -198,7 +198,6 @@ export function createPreviewEnrollmentForHost(host: Readonly<{
             try {
                 const enrollment = await (async (): Promise<DeploymentPreviewEnrollmentV1> => {
                     const policy = edit.policy;
-                    // Existing listeners keep receiving PR-close events for already-created children.
                     if (!context.hostReviewedChild) return unavailable('credential_scope_denied');
                     const invoke = context.hostReviewedChild.invoke;
                     const address = { serverId: host.serverId, environmentId: edit.environmentId };
@@ -210,6 +209,13 @@ export function createPreviewEnrollmentForHost(host: Readonly<{
                     const existing = sets.find(set => set.deploymentEnvironment?.previewRole === 'preview_admission');
                     if (!policy.enabled && !existing) return { status: 'disabled' };
                     if (edit.controllerMachineId !== host.machineId) return unavailable('machine_unavailable');
+                    // A preview that is still open needs its pull request's close event; with none open, nothing is watched.
+                    let watch = policy.enabled;
+                    if (!watch) {
+                        const open = DeploymentEnvironmentListResultV1Schema.parse(await host.listEnvironments({
+                            serverId: host.serverId, previewTemplateEnvironmentId: edit.environmentId }, context));
+                        watch = !open.ok || open.items.length > 0 || open.coverage !== 'complete';
+                    }
                     return await withEvents(policy.repository.kind, async (events, lease): Promise<DeploymentPreviewEnrollmentV1> => {
                         const event = events[0];
                         if (!event || events.length !== 1) return unavailable();
@@ -242,7 +248,7 @@ export function createPreviewEnrollmentForHost(host: Readonly<{
                         const written = existing && current
                             ? await invoke({ action: 'workflow.trigger.update', role: TRIGGER_ROLE, input: normalizeStrictJsonValue({
                                 automationId: existing.automationId, triggerId: current.id, expectedRevision: existing.revision,
-                                patch: { enabled: true, trigger, deploymentPreview: address, ...managedWebhook } }) })
+                                patch: { enabled: watch, trigger, deploymentPreview: address, ...managedWebhook } }) })
                             : await invoke({ action: 'workflow.trigger.add', role: TRIGGER_ROLE, input: normalizeStrictJsonValue({
                                 project: { machineId: host.machineId, directory: '~' }, executionTarget: { kind: 'detached_run' },
                                 deploymentEnvironment: { ...deploymentEnvironment, previewRole: 'preview_admission' },

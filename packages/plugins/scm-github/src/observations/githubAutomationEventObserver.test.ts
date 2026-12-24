@@ -1633,7 +1633,8 @@ describe('GitHub Automation Event checkpointed-pull observer', () => {
     const priorRequests = paths().length;
     const priorDeploymentReads = deploymentReads().length;
     await observer.runCycle(sourceAttemptContext(observer, context));
-    expect(http.request.mock.calls[priorRequests]?.[0].headers?.['If-None-Match']).toBe('prior-etag');
+    // Events received during the failed Preview read are done; the missed head comes from the Preview read itself.
+    expect(http.request.mock.calls[priorRequests]?.[0].headers?.['If-None-Match']).toBe(liveCount === 1 ? changedEtag : 'prior-etag');
     expect(paths().slice(priorRequests)).toEqual(['/repos/acme/widgets/events', ...(live.length ? ['/repos/acme/widgets/pulls'] : [])]);
     expect(deploymentReads().slice(priorDeploymentReads)).toEqual(['deployments.environments.list']);
     expect(admissions).toHaveLength(liveCount ? 1 : 0);
@@ -1823,6 +1824,45 @@ describe('GitHub Automation Event checkpointed-pull observer', () => {
     expect(ordinaryActions.execute.mock.calls.filter(([action]) => String(action).startsWith('deployments.'))).toHaveLength(0);
     expect(ordinaryCheckpoints.put).toHaveBeenCalledTimes(1);
     expect('seenPreviewSyncIds' in (ordinaryCheckpoints.read(ordinaryRow.id)!.value.payload.cursor as Record<string, unknown>)).toBe(false);
+  });
+
+  it('passes on a received pull request close while the preview list cannot be read, and only once', async () => {
+    const previewDef = {
+      ...definition({ automationId: 'preview-close', sourceSelectorId: sourceSelectorA,
+        eventLocalId: GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestLifecycle }),
+      deploymentPreview: { serverId: 'srv_preview', environmentId: 'preview-template' },
+    };
+    const checkpoints = createCheckpointCollection([checkpointRow({ automationId: previewDef.automationId,
+      sourceSelectorId: previewDef.sourceSelectorId, eventLocalId: GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestLifecycle })]);
+    const admissions: AutomationEventAdmitInput[] = [];
+    const statuses: AutomationEventSourceStatusReport[] = [];
+    const actions = { execute: vi.fn(async (action: string, input: unknown) => {
+      if (action === 'automation.event.sources.list') return sourceListResult(input, '7', [previewDef]);
+      if (action === 'automation.event.source.status.report') { statuses.push(input as AutomationEventSourceStatusReport); return {}; }
+      if (action === 'automation.event.admit') {
+        admissions.push(AutomationEventAdmitInputV1Schema.parse(input));
+        return { results: [{ kind: 'admitted', runId: 'close-run', checkpointSafe: true }] };
+      }
+      if (action === 'deployments.environments.list') return { ok: false, error: 'deployment_access_denied' };
+      throw new Error(`Unexpected Action ${action}`);
+    }) };
+    let now = 2_000;
+    const http = { request: vi.fn(async () => ({ status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify([
+      { id: 'closed', type: 'PullRequestEvent', created_at: '1970-01-01T00:00:01.100Z', repo: { id: 77, name: 'acme/widgets' },
+        payload: { action: 'closed', pull_request: { id: 455, number: 33, title: 'Preview', merged: false, user: { id: 99, login: 'octocat', type: 'User' },
+          head: { sha: 'a'.repeat(40), ref: 'preview', repo: { id: 77, full_name: 'acme/widgets' } },
+          base: { ref: 'main', repo: { id: 77, full_name: 'acme/widgets' } } } } },
+      { id: 'old', type: 'OtherEvent', created_at: '1970-01-01T00:00:00.900Z', repo: { id: 77, name: 'acme/widgets' }, payload: {} },
+    ])) })) };
+    const observer = createGithubAutomationEventCheckpointedPullObserver({ now: () => now });
+    const context = observerBackgroundContext({ actions, collection: checkpoints.collection, http });
+    for (let poll = 0; poll < 2; poll++) {
+      await observer.runCycle(sourceAttemptContext(observer, context));
+      expect(admissions.map(value => value.payload)).toEqual([expect.objectContaining({ pullRequest: expect.objectContaining({ action: 'closed', number: 33 }) })]);
+      // The list still cannot be read, and the person is told so.
+      expect(statuses.filter(status => status.kind === 'source').at(-1)).toMatchObject({ state: 'attention', code: 'deployment_access_denied' });
+      now += 60 * 60_000;
+    }
   });
 
   it('retains the checkpoint and reports the authored Deployment refusal code when preview environment listing fails', async () => {

@@ -182,12 +182,16 @@ async function fixture(setupRefused = false, statusJourney = false, projectNameU
         readProjectName: async () => 'field-guide-site',
         readEnvironment: async () => ({ ...environment, targetLinks: environment.targetLinks.map(row => row.targetLink) }),
         ...(projectNameUnavailable ? { readProjectName: async () => { throw new Error('Project transport unavailable'); } } : {}),
-        listEnvironments: async () => ({ ok: true, items: [], nextCursor: null, coverage: 'complete' }),
+        listEnvironments: async input => {
+            expect(input).toEqual({ serverId, previewTemplateEnvironmentId: environment.environment.id });
+            return { ok: true, items: openPreviews, nextCursor: null, coverage: 'complete' };
+        },
         listActionFormConnectedAccountOptions: async () => connectedOptions,
         acquirePluginRuntimeRegistryLease: async () => ({ registry: { contributes,
             resolveConnectedAccountPurposeBindingOwner: () => selected.owner },
             resolveCurrentPluginMaterializationRef: pluginId => ({ pluginId, machineId: 'controller', materializationId: 'installed' }),
             release: async () => {} }) });
+    const openPreviews: ReturnType<typeof createDeploymentEnvironmentHeaderV1>[] = [];
     const reviewer = 'preview-reviewer';
     const unavailable = async (): Promise<never> => { throw new Error('Unexpected Automation storage operation'); };
     const ids = ['22222222-2222-4222-8222-222222222222', '44444444-4444-4444-8444-444444444444'];
@@ -293,7 +297,7 @@ async function fixture(setupRefused = false, statusJourney = false, projectNameU
             target: { kind: 'account', account: { service: GITHUB_CONNECTED_ACCOUNT_SERVICE, accountId } } }] }));
     }
     const clearSetupAccount = () => selected.store.update(current => ({ ...current, bindings: [] }));
-    return { app, calls, responses, saved, environment, enrollment, save, selectSetupAccount, clearSetupAccount, connectedOptions, readActionContract };
+    return { app, calls, responses, saved, openPreviews, environment, enrollment, save, selectSetupAccount, clearSetupAccount, connectedOptions, readActionContract };
 }
 
 it('leaves a read-only fork eligibility preview without future enrollment effects', async () => {
@@ -366,9 +370,21 @@ it('enrolls from the saved template, reuses its exact trigger, and retains PR-cl
             credentialRef: { service: GITHUB_CONNECTED_ACCOUNT_SERVICE, accountId: 'account' } } });
         f.saved.push(WorkflowTriggerSetV1Schema.parse({ ...f.saved[0], automationId: '33333333-3333-4333-8333-333333333333',
             deploymentEnvironment: { ...reference, environmentId: 'other-environment', previewRole: 'preview_admission' } }));
+        f.openPreviews.push(createDeploymentEnvironmentHeaderV1({ id: 'open-preview' }));
         expect(await f.save(false)).toMatchObject({ ok: true, previewEnrollment: { status: 'disabled' } });
         expect(f.saved[0]?.enabled).toBe(true);
         expect(f.saved[1]?.enabled).toBe(true);
+    } finally { await f.app.close(); }
+});
+
+it('stops watching pull requests when previews are turned off and none is open', async () => {
+    const f = await fixture();
+    try {
+        expect(await f.save(true)).toMatchObject({ previewEnrollment: { status: 'enrolled' } });
+        expect(await f.save(false)).toMatchObject({ ok: true, previewEnrollment: { status: 'disabled' } });
+        expect(f.saved.find(set => set.deploymentEnvironment?.previewRole === 'preview_admission')?.enabled).toBe(false);
+        expect(await f.save(true)).toMatchObject({ previewEnrollment: { status: 'enrolled' } });
+        expect(f.saved.find(set => set.deploymentEnvironment?.previewRole === 'preview_admission')?.enabled).toBe(true);
     } finally { await f.app.close(); }
 });
 
@@ -380,6 +396,7 @@ it.each([false, null])('detaches the managed hook, retains the terminal listener
             && candidate.deploymentEnvironment.environmentId === f.environment.environment.id);
         if (!set) throw new Error('Expected the enrolled Preview Workflow');
         f.calls.length = 0;
+        f.openPreviews.push(createDeploymentEnvironmentHeaderV1({ id: 'open-preview' }));
         expect(await f.save(disabled)).toMatchObject({ ok: true, previewEnrollment: { status: 'disabled' } });
         const detach = f.calls.find(call => call.actionId === 'workflow.trigger.update'
             && WorkflowTriggerUpdateRequestV1Schema.parse(call.input).automationId === set.automationId);
@@ -857,6 +874,7 @@ it('enrolls receipt changes into the existing Forge status Action and reuses its
         expect(status?.target).toMatchObject({ kind: 'inline', definition: { blocks: [{ input: {
             sourceConfig: { kind: 'literal', value: { credentialRef: { accountId: 'replacement-account' } } },
         } }] } });
+        f.openPreviews.push(createDeploymentEnvironmentHeaderV1({ id: 'open-preview' }));
         expect(await f.save(false)).toMatchObject({ ok: true, previewEnrollment: { status: 'disabled' } });
         expect(f.saved.every(set => set.enabled)).toBe(true);
     } finally { await f.app.close(); }
