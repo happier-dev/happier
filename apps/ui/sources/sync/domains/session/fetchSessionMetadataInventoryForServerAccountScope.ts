@@ -4,6 +4,7 @@ import { storage } from '@/sync/domains/state/storage';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
 import { fetchAndApplySessions } from '@/sync/engine/sessions/syncSessions';
+import { isSessionTeamAuthenticationRefusalCode, type SessionByIdPrefetchedRead } from '@/sync/engine/sessions/sessionById';
 import { exhaustSessionListPages } from '@/sync/engine/sessions/exhaustSessionListPages';
 import { serverFetch } from '@/sync/http/client';
 import {
@@ -130,6 +131,13 @@ export async function hydrateSessionListAgentTargetsForServerAccountScope(params
 
 type SessionMetadataInventoryAuthority = ServerAccountRequestAuthority;
 
+/** The Home could not answer for this Session now. A refusal or an absence settles that Session instead. */
+function isUnansweredSessionRead({ detail }: SessionByIdPrefetchedRead): boolean {
+    if (detail.status < 500 && detail.status !== 429) return false;
+    const body = detail.body;
+    return !(typeof body === 'object' && body !== null && 'error' in body && isSessionTeamAuthenticationRefusalCode(body.error));
+}
+
 async function fetchSessionMetadataInventoryWithAuthority(params: Readonly<{
     scope: ServerAccountScope;
     authority: SessionMetadataInventoryAuthority;
@@ -155,6 +163,7 @@ async function fetchSessionMetadataInventoryWithAuthority(params: Readonly<{
     const inventorySessionIds = new Set<string>();
     const publishedBaseline = { ...params.baseline };
     const publishedFullPublicationBaseline = { ...params.fullPublicationBaseline };
+    let hasUnansweredRead = false;
 
     const fetchListing = async (sessionListPath: string | undefined): Promise<void> => {
         let cursor: string | null = null;
@@ -224,6 +233,7 @@ async function fetchSessionMetadataInventoryWithAuthority(params: Readonly<{
                 sessionListHydrationConcurrencyLimit: tuning.sessionListHydrationConcurrencyLimit,
                 log: { log: () => {} },
             });
+            hasUnansweredRead ||= [...result.prefetchedFullSessionReads?.values() ?? []].some(isUnansweredSessionRead);
             if (shouldContinue()) {
                 for (const sessionId of pageSessionIds) inventorySessionIds.add(sessionId);
                 const publishedRows = storage.getState().applyServerScopedSessionListRows(
@@ -279,6 +289,8 @@ async function fetchSessionMetadataInventoryWithAuthority(params: Readonly<{
             publishedBaseline,
             publishedFullPublicationBaseline,
         );
+        // Its row stays hidden until its documents open, so an inventory without it is not complete.
+        if (hasUnansweredRead) throw new SessionSnapshotReadError('unavailable');
     }
 }
 

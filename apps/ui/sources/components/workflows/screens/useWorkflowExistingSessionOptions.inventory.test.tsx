@@ -575,8 +575,9 @@ it.each([
         expect(batches[0]!.aborted).toBe(false);
         await act(async () => { detail.resolve(); });
         await Promise.all(refreshesInFlight);
-        expect(refreshFailures).toHaveLength(missing ? refreshes : 0);
-        await waitForHomeGovernance(() => expect(hook.getCurrent().sessionOptionsStatus).toBe(missing ? 'error' : 'ready'));
+        // A Session the Home no longer has is left out; it doesn't fail the list.
+        expect(refreshFailures).toEqual([]);
+        await waitForHomeGovernance(() => expect(hook.getCurrent().sessionOptionsStatus).toBe('ready'));
         expect(hook.getCurrent().existingSessions).toEqual([]);
         expect(storage.getState().sessions).toEqual({});
         expect(batches).toHaveLength(1);
@@ -647,7 +648,7 @@ it('batch-reads only a new encrypted compact row alongside warm admitted rows', 
         expect(storage.getState().sessions).toEqual({});
         const readsBeforeAppend = homes.requests.filter(request => request.path === '/v2/sessions/read-batch').length;
         listedRecords = records;
-        await publishOrdinaryEncryptedSessionRows({ serverId, fixture: first });
+        await publishOrdinaryEncryptedSessionRows({ serverId, fixture: first, requiredHydrationSessionIds: [unopened.record.id] });
         const appendedReads = homes.requests.filter(request => request.path === '/v2/sessions/read-batch').slice(readsBeforeAppend);
         expect(appendedReads).toHaveLength(1);
         expect(SessionReadBatchRequestV1Schema.parse(appendedReads[0]!.body).sessionIds).toEqual([unopened.record.id]);
@@ -800,7 +801,7 @@ it.each([false, true])('offers the first hydrated compact page while a later bat
         }
         if (request.path === `/v2/sessions/${later.id}`) {
             await laterRead.promise;
-            return failLater ? Response.json({ error: 'not_found' }, { status: 404 }) : Response.json({ session: later });
+            return failLater ? Response.json({ error: 'service_unavailable' }, { status: 503 }) : Response.json({ session: later });
         }
         return undefined;
     });
@@ -934,7 +935,9 @@ it('offers a layout-1 Session from its admitted owner view without publishing a 
         ? Response.json({ session: c }) : undefined);
     homes = await serveWorkflowHomes({ homes: [{ key: 'a', serverUrl: 'https://workflow-picker-owner.test',
         accountId: 'picker-owner', accountMode: 'e2ee', credentials, encryptionCurrentness: () => currentness }], route: request => {
-        if (request.path === '/v2/sessions') return Response.json({ sessions: [c], nextCursor: null, hasNext: false });
+        // The mounted Home reads its own attention page; only the picker's inventory lists this Session.
+        if (request.path === '/v2/sessions') return Response.json({
+            sessions: request.url.searchParams.has('includeAttention') ? [] : [c], nextCursor: null, hasNext: false });
         if (request.path === '/v2/sessions/active' || request.path === '/v2/sessions/archived') {
             return Response.json({ sessions: [], nextCursor: null, hasNext: false });
         }
