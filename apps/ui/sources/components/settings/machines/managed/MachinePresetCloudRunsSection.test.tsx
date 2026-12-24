@@ -69,6 +69,7 @@ it('reads as off once the saved permission was withdrawn, and turning it off nev
     const withdrawn = await open({ mode: 'plain', value: saved });
     try {
         await withdrawn.settle(() => expect(withdrawn.toggle()).toMatchObject({ value: false, disabled: false }));
+        expect(withdrawn.screen.findByTestId('runs.lost')).not.toBeNull();
     } finally { await withdrawn.dispose(); }
     await home!.dispose();
     const current = await open({ mode: 'plain', value: saved, links: [saved] });
@@ -80,6 +81,20 @@ it('reads as off once the saved permission was withdrawn, and turning it off nev
         expect(home!.updates).toHaveLength(0);
         expect(home!.deletes).toHaveLength(0);
     } finally { await current.dispose(); }
+});
+
+it.each([['got a new name or key since', 5], ['is as it was saved', 2]])('shows on, and can be turned off, while the Home still uses a key that %s', async (_, resourceRevision) => {
+    const view = await open({ mode: 'plain', value: { resourceId: 'link', resourceRevision: 2 }, links: [{ resourceId: 'link', resourceRevision }] });
+    try {
+        // The first answer decides: nothing may show before the Home's list was read.
+        await view.settle(() => expect(view.listed).toHaveLength(1));
+        await view.settle(() => expect(view.toggle()).toMatchObject({ value: true, disabled: false }));
+        await new Promise(resolve => setTimeout(resolve, 50));
+        await view.settle(() => expect(view.toggle()).toMatchObject({ value: true, disabled: false }));
+        expect(view.screen.findByTestId('runs.lost')).toBeNull();
+        await act(async () => view.toggle().onValueChange(false));
+        expect(view.changed).toHaveBeenCalledWith(null);
+    } finally { await view.dispose(); }
 });
 
 it('stays off and says so when the Home refuses the permission', async () => {

@@ -35,9 +35,9 @@ export function MachinePresetCloudRunsSection(props: Readonly<{
     const { read, retry, allow, saving, saveFailed } = useHostedWorkerSecretChoice({
         lifetime: props.lifetime, consent: CLOUD_RUNS_CONSENT, account: props.account, value, onChange: props.onChange,
     });
-    // A permission withdrawn in Settings, or renewed since, is no longer the one this preset saved.
-    const allowed = value !== null && (read.status !== 'ready' || read.choices.some(choice =>
-        choice.resourceId === value.resourceId && choice.revision === value.resourceRevision));
+    // The Home uses that key as it is saved now, also under a new name or value; only one its own list no longer has is lost.
+    const lost = value !== null && read.status === 'ready' && !read.choices.some(choice => choice.resourceId === value.resourceId);
+    const allowed = value !== null && !lost;
     const title = t('machinePresets.cloudRuns');
     const help = t('machinePresets.cloudRunsHelp', { home: readHomeSentenceName(props.lifetime.scope.serverId), account: props.accountName });
     const disabled = props.disabled === true || saving || !allowed && read.status !== 'ready';
@@ -45,7 +45,11 @@ export function MachinePresetCloudRunsSection(props: Readonly<{
         if (next) void allow(t('machinePresets.cloudRunsSecretName', { account: props.accountName }));
         else props.onChange(null);
     };
-    const failure = <CloudRunsFailure testID={props.testID} unavailable={read.status === 'failed' ? read.code : null} failed={saveFailed} retry={retry} />;
+    const failure = <>
+        {lost && !saving ? <SurfaceStateCard testID={`${props.testID}.lost`} size="line" kind="unavailable"
+            title={t('session.startFailure.cause.credential_unavailable')} diagnosticCode="credential_unavailable" /> : null}
+        <CloudRunsFailure testID={props.testID} unavailable={read.status === 'failed' ? read.code : null} failed={saveFailed} retry={retry} />
+    </>;
     if (props.presentation === 'flow') return <>
         <ManagedFlowSwitchLine testID={`${props.testID}.switch`} label={title} description={help} value={allowed || saving} disabled={disabled} onChange={change} />
         {failure}
