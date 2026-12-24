@@ -29,6 +29,7 @@ type CreateConfiguredAcpRuntimeParams = Readonly<{
 
 export function createConfiguredAcpRuntime(params: CreateConfiguredAcpRuntimeParams) {
   let activeBackend: AcpBackend | null = null;
+  const supportsInFlightSteer = params.backend.capabilities.supportsInFlightSteer === true;
 
   return createAcpRuntime({
     provider: `acp:${params.backend.backendId}`,
@@ -55,9 +56,11 @@ export function createConfiguredAcpRuntime(params: CreateConfiguredAcpRuntimePar
           kind: 'runtime-only',
           reason: 'vendor-resume-unsupported',
         },
+    inFlightSteer: { enabled: supportsInFlightSteer },
     memoryRecallGuidance: params.memoryRecallGuidance,
     pendingQueue: {
       drainAfterStartOrLoad: true,
+      drainDuringTurn: supportsInFlightSteer,
       inputConsumer: params.providerInputConsumer,
     },
     ensureBackend: async () => {

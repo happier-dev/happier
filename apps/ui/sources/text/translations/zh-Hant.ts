@@ -300,6 +300,7 @@ const zhHantAcpCatalogSettingsExtension = {
     acpCatalogCapabilities: '能力',
     acpCatalogTransportProfile: '傳輸設定',
     acpCatalogSupportsLoadSession: '支援恢復工作階段',
+    acpCatalogSupportsInFlightSteer: '支援在回合進行中接收訊息',
     acpCatalogSupportsModes: '支援模式',
     acpCatalogSupportsModels: '支援模型',
     acpCatalogSupportsConfigOptions: '支援設定選項',

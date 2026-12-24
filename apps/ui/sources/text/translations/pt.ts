@@ -345,6 +345,7 @@ const ptAcpCatalogSettingsExtension = {
     acpCatalogCapabilities: 'Capacidades',
     acpCatalogTransportProfile: 'Perfil de transporte',
     acpCatalogSupportsLoadSession: 'Suporta a retomada de sessões',
+    acpCatalogSupportsInFlightSteer: 'Suporta mensagens durante um turno',
     acpCatalogSupportsModes: 'Suporta modos',
     acpCatalogSupportsModels: 'Suporta modelos',
     acpCatalogSupportsConfigOptions: 'Suporta opções de configuração',

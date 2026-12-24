@@ -363,6 +363,7 @@ const acpCatalogTranslationExtension = {
     acpCatalogCapabilities: 'Fähigkeiten',
     acpCatalogTransportProfile: 'Transport-Profil',
     acpCatalogSupportsLoadSession: 'Unterstützt das Fortsetzen von Sitzungen',
+    acpCatalogSupportsInFlightSteer: 'Unterstützt Nachrichten während eines Turns',
     acpCatalogSupportsModes: 'Unterstützt Modi',
     acpCatalogSupportsModels: 'Unterstützt Modelle',
     acpCatalogSupportsConfigOptions: 'Unterstützt Konfigurationsoptionen',

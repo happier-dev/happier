@@ -248,20 +248,19 @@ describe('AcpBackend response completion error preservation', () => {
         });
         backendForCleanup = backend;
 
-        let promptStarted = false;
         let sawStderrErrorStatus = false;
-        let sawIdleAfterPrompt = false;
-        const errorAndIdleSeen = new Promise<void>((resolve, reject) => {
-          const timeout = setTimeout(() => reject(new Error('Timed out waiting for error+idle statuses')), 10_000);
+        let sawCancellationStop = false;
+        const errorAndStopSeen = new Promise<void>((resolve, reject) => {
+          const timeout = setTimeout(() => reject(new Error('Timed out waiting for the transport error and cancellation')), 10_000);
           backend.onMessage((msg) => {
             if (msg.type !== 'status') return;
             if (msg.status === 'error' && msg.detail === 'simulated transport error') {
               sawStderrErrorStatus = true;
             }
-            if (msg.status === 'idle' && promptStarted) {
-              sawIdleAfterPrompt = true;
+            if (msg.status === 'stopped') {
+              sawCancellationStop = true;
             }
-            if (sawStderrErrorStatus && sawIdleAfterPrompt) {
+            if (sawStderrErrorStatus && sawCancellationStop) {
               clearTimeout(timeout);
               resolve();
             }
@@ -269,9 +268,8 @@ describe('AcpBackend response completion error preservation', () => {
         });
 
         const started = await backend.startSession();
-        promptStarted = true;
         await backend.sendPrompt(started.sessionId, 'hi');
-        await errorAndIdleSeen;
+        await errorAndStopSeen;
 
         await expect(backend.waitForResponseComplete(1_000)).rejects.toThrow('simulated transport error');
       } finally {

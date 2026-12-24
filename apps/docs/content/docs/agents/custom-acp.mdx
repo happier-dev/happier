@@ -95,6 +95,22 @@ Enabling this setting cannot recover an older session whose agent session
 identity was never recorded. A failed explicit resume remains an error rather
 than silently starting a new agent conversation.
 
+## Messages during a turn
+
+In development source, the backend editor includes **Supports messages during a
+turn**. It defaults to off. With **Steer into the current turn** selected in Message
+sending, messages wait in Pending when the backend cannot take them mid-turn.
+
+Enable the switch for an agent that accepts a second ACP `session/prompt` into
+an open turn. Check your agent's documentation for support. Happier waits for
+the new prompt's own response to confirm delivery. If the agent rejects that
+request before processing it, Happier can retry the message from Pending.
+If delivery is uncertain, the message stays visible in Pending for you to review.
+
+Start a new session to use the updated declaration. An older app can drop the
+setting when it saves the backend, so check the switch after editing from
+another device. See [Steering & interrupting](/sessions/steering) for send options.
+
 ## Authentication
 
 Custom ACP does not imply one single provider-level auth system.

@@ -68,7 +68,7 @@ export type InFlightSteerController = StructuredInputCatalogReaders & Readonly<{
   steerText: (
     text: string,
     options?: InFlightSteerPromptOptions,
-    callbacks?: Readonly<{ onProviderPromptAccepted?: () => void }>,
+    callbacks?: Readonly<{ onProviderPromptAccepted?: () => void; onProviderPromptRejected?: () => void }>,
   ) => Promise<void>;
   /** Cancel the active provider turn before executing an `interrupt_and_send` Pending action. */
   cancelActiveTurn?: (() => Promise<void>) | undefined;
@@ -336,19 +336,15 @@ export function registerPermissionModeMessageQueueBinding(opts: {
             && Object.keys(providerMetadata).length > 0
             ? { ...deliveryIdentity.steerOptions, metadata: providerMetadata }
             : deliveryIdentity.steerOptions;
+          const onProviderPromptRejected = isClaimedSteer ? null : () => pushToQueueBestEffort();
           dispatchStarted = true;
-          if (steerOptions === undefined) {
-            if (onProviderPromptAccepted) {
-              await steer.steerText(providerText, undefined, { onProviderPromptAccepted });
-            } else {
-              await steer.steerText(providerText);
-            }
-          } else if (onProviderPromptAccepted) {
-            await steer.steerText(
-              providerText,
-              steerOptions,
-              { onProviderPromptAccepted },
-            );
+          if (onProviderPromptAccepted || onProviderPromptRejected) {
+            await steer.steerText(providerText, steerOptions, {
+              ...(onProviderPromptAccepted ? { onProviderPromptAccepted } : {}),
+              ...(onProviderPromptRejected ? { onProviderPromptRejected } : {}),
+            });
+          } else if (steerOptions === undefined) {
+            await steer.steerText(providerText);
           } else {
             await steer.steerText(providerText, steerOptions);
           }
