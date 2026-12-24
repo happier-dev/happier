@@ -99,7 +99,9 @@ function executionRunSessionRpc<R, A>(params: Readonly<{
 function readErrorResponseShape(response: unknown): { ok: false; error: string; errorCode?: string; details?: unknown } | null {
     if (!response || typeof response !== 'object') return null;
     if (typeof (response as any).error !== 'string') return null;
-    return parseActionExecuteFailure(response) ?? {
+    // A computer that refuses at its door names the reason only in the cause, without an `ok`.
+    const { failureCause } = response as { failureCause?: { errorCode?: unknown } | null };
+    return parseActionExecuteFailure({ errorCode: failureCause?.errorCode, ...response, ok: false }) ?? {
         ok: false,
         error: String((response as any).error),
         ...(typeof (response as any).errorCode === 'string' ? { errorCode: String((response as any).errorCode) } : {}),

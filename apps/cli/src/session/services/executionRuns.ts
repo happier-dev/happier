@@ -462,15 +462,9 @@ export function normalizeExecutionRunRpcPayload<T>(
                   ? payload.code
                   : null;
 
-        if (topLevelError || topLevelErrorCode) {
-            const details = normalizeExecutionRunFailureDetails(payload.details, options.executionRunStart === true);
-            return {
-                ok: false,
-                code: topLevelErrorCode ?? 'execution_run_failed',
-                ...(topLevelError ? { message: topLevelError } : {}),
-                ...(details ? { details } : {}),
-            };
-        }
+        // A computer that refuses at its door names the reason only in the cause, without an `ok`.
+        if (topLevelError || topLevelErrorCode) return normalizeExecutionRunRpcPayload({ ...payload, ok: false,
+            errorCode: topLevelErrorCode ?? readRecord(payload.failureCause).errorCode }, options);
 
         return {
             ok: true,

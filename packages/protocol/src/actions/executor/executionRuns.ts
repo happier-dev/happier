@@ -611,6 +611,12 @@ function normalizeSuccessfulFanoutStartResult(result: unknown): unknown {
   return result;
 }
 
+/** A refusal before anything was attempted made no Run, also when no Run owner was reached to say so. */
+function readFailedStartRunCreation(result: unknown, effectAttempted: boolean | undefined, details: unknown) {
+  if (hasExecutionRunStartIdentityEvidence(result)) return 'outcomeUnknown';
+  return effectAttempted === false ? 'noRunCreated' : readExecutionRunStartRunCreation(details);
+}
+
 export function readFanoutStartError(result: unknown): Readonly<{
   errorCode?: string;
   error: string;
@@ -651,12 +657,8 @@ export function readFanoutStartError(result: unknown): Readonly<{
     ...(normalized?.requestId !== undefined ? { requestId: normalized.requestId } : {}),
     ...(normalized?.failureCause !== undefined ? { failureCause: normalized.failureCause } : {}),
     ...(normalized?.effectAttempted !== undefined ? { effectAttempted: normalized.effectAttempted } : {}),
-    details: withExecutionRunStartFailureDetails(
-      details,
-      hasExecutionRunStartIdentityEvidence(result)
-        ? 'outcomeUnknown'
-        : readExecutionRunStartRunCreation(details),
-    ),
+    details: withExecutionRunStartFailureDetails(details,
+      readFailedStartRunCreation(result, normalized?.effectAttempted, details)),
   };
   return carryActionFailureDiagnostic(
     normalized ? carryActionFailureDiagnostic(projected, normalized) : projected,
@@ -724,12 +726,8 @@ export async function fanoutStarts(params: Readonly<{
           ...(failure.requestId !== undefined ? { requestId: failure.requestId } : {}),
           ...(failure.failureCause !== undefined ? { failureCause: failure.failureCause } : {}),
           ...(failure.effectAttempted !== undefined ? { effectAttempted: failure.effectAttempted } : {}),
-          details: withExecutionRunStartFailureDetails(
-            details,
-            hasExecutionRunStartIdentityEvidence(error)
-              ? 'outcomeUnknown'
-              : readExecutionRunStartRunCreation(details),
-          ),
+          details: withExecutionRunStartFailureDetails(details,
+            readFailedStartRunCreation(error, failure.effectAttempted, details)),
         }, failure);
       }
     }),

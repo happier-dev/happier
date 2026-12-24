@@ -796,6 +796,21 @@ describe('createActionExecutor (review.start)', () => {
       reason: { errorCode: 'provider_auth_required' },
     }]);
   });
+  it('settles the round when the computer refused the reviewer before it began', async () => {
+    const records = createInMemoryReviewRecordPortV1();
+    const starts = vi.spyOn(records, 'start');
+    // A refusal at the computer's door comes from no Run owner, so it says nothing about a Run.
+    const refusal = { ok: false, errorCode: 'target_not_local', error: 'Not this computer', effectAttempted: false } as const;
+    const executor = createActionExecutor({ reviewRecords: () => records,
+      reviewEnginesList: async () => ({ items: [{ value: 'codex', label: 'Codex' }] }),
+      executionRunStart: async () => refusal,
+    } as ActionExecutorDeps);
+    await executor.execute('review.start', { sessionId: 's1', reviewers: [{ kind: 'engine', engineId: 'codex' }],
+      comparisonId, instructions: 'Review.' }, { surface: 'ui' });
+    const round = (await records.read(starts.mock.calls[0]![0].reviewId))?.rounds[0];
+    expect(round).toMatchObject({ state: 'failed',
+      reviewerOutcomes: [{ outcome: 'failed', reason: { errorCode: 'target_not_local' } }] });
+  });
   it('keeps the Role owner\'s typed refusal unchanged on the review.start result and its failed round', async () => {
     let row: Awaited<ReturnType<ReviewArtifactTransportV1['read']>> = null;
     let reviewId = '';

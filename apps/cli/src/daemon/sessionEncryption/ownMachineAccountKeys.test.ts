@@ -7,10 +7,10 @@ import { deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
 
-import type { AccountEncryptionCredentials, StoredCredentials } from '@/persistence';
+import { bindRequesterSessionCredentialScope, type AccountEncryptionCredentials, type StoredCredentials } from '@/persistence';
 import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { resolveAccountProofKeys } from '@/auth/accountProofKeys';
-import { attachOwnMachineAccountKeys, holdsCurrentAccountKeys, type OwnMachineRequestEvidence } from './ownMachineAccountKeys';
+import { admitOwnMachineAccount, attachOwnMachineAccountKeys, holdsCurrentAccountKeys, type OwnMachineRequestEvidence } from './ownMachineAccountKeys';
 
 const tokenFor = (sub: string, provenance?: object) => `e30.${Buffer.from(JSON.stringify({ sub, ...(provenance ? { provenance } : {}) })).toString('base64url')}.signature`;
 const accountSignIn = { v: 1, kind: 'account', authority: 'present_user' };
@@ -35,6 +35,17 @@ it.each([
   const completed = await attach(installed(encryption));
   expect(completed.token).toBe(requester.token);
   expect(completed.encryption).toEqual({ type: 'dataKey', publicKey, machineKey, contentRoot });
+});
+
+it.each([
+  ['a guest\'s Session, when Home names no owner', 'guest', 'machine-owner', undefined, false],
+  ['a guest\'s Session, when Home names the owner', 'guest', 'machine-owner', 'machine-owner', false],
+  ['the owner\'s own Session', 'owner', 'owner', undefined, true],
+])('knows whose computer it is in %s', (_name, person, machineOwner, reportedOwner, own) => {
+  const signIn = bindRequesterSessionCredentialScope(installed(null, person), { serverId: 'home', serverHttpBaseUrl: 'https://home.test',
+    requesterSession: { sessionId: 'session', attribution: { serverId: 'home', accountId: person, machineId: 'machine', installationId: 'installation' },
+      machineAdmission: { custodianAccountId: machineOwner, role: 'use' } } });
+  expect(admitOwnMachineAccount(signIn, person, reportedOwner)).toBe(own);
 });
 
 it('gives the current root after a recovery-key replacement, never the recovery key', async () => {

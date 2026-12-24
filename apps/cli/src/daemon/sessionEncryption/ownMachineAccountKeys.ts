@@ -40,13 +40,18 @@ export type OwnMachineRequestEvidence =
   /** This computer's own private record of work it admitted before; the record holds the person's key. */
   | Readonly<{ kind: 'custody' }>;
 
-/** The installed sign-in identifies the Machine's Account at requester ingress. */
+/**
+ * The installed sign-in identifies the Machine's Account at requester ingress. A guest's own Session process
+ * is signed in as the guest; there the daemon's private custody names whose Machine it is.
+ */
 export function admitOwnMachineAccount(
-  installed: Pick<StoredCredentials, 'token'> | null | undefined,
+  installed: Pick<StoredCredentials, 'token' | 'requesterSessionCredentialScope'> | null | undefined,
   requesterAccountId: string,
   reportedCustodianAccountId: string | undefined,
 ): boolean {
-  const localAccountId = installed ? readAccountIdFromToken(installed.token) : null;
+  const signedInAccountId = installed ? readAccountIdFromToken(installed.token) : null;
+  const localAccountId = installed?.requesterSessionCredentialScope?.requesterSession?.machineAdmission?.custodianAccountId
+    ?? signedInAccountId;
   if (localAccountId && reportedCustodianAccountId !== undefined && reportedCustodianAccountId !== localAccountId) {
     throw createActionExecuteFailureError({
       ok: false, errorCode: 'target_not_local',
@@ -54,7 +59,7 @@ export function admitOwnMachineAccount(
       effectAttempted: false,
     });
   }
-  return localAccountId === requesterAccountId;
+  return localAccountId === requesterAccountId && signedInAccountId === requesterAccountId;
 }
 
 /** An encrypted Machine can confirm a request against only its installed Account credential. */

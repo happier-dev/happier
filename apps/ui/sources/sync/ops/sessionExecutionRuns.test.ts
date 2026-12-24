@@ -299,6 +299,21 @@ describe('sessionExecutionRuns', () => {
         expect((response as any).error).toBe('Unable to resolve a default base branch for CodeRabbit review.');
     });
 
+    it('keeps why the computer refused a start, and that it began nothing', async () => {
+        const failureCause = { phase: 'rpc.handler', errorClass: 'Error', errorCode: 'target_not_local', httpStatus: null };
+        sessionRpcMock.mockResolvedValue({ error: 'Not this computer', effectAttempted: false, failureCause });
+
+        expect(await sessionExecutionRuns.sessionExecutionRunStart('session-1', {
+            intent: 'review',
+            backendTarget: { kind: 'backend', backendId: 'claude', sourceKind: 'built_in' },
+            instructions: 'Review this repo.',
+            permissionMode: 'read_only',
+            retentionPolicy: 'ephemeral',
+            runClass: 'bounded',
+            ioMode: 'request_response',
+        })).toEqual({ ok: false, errorCode: 'target_not_local', error: 'Not this computer', effectAttempted: false, failureCause });
+    });
+
     it('calls execution.run.stop through session RPC', async () => {
         sessionRpcMock.mockResolvedValue({ ok: true });
 

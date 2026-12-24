@@ -1162,6 +1162,16 @@ describe('startExecutionRun', () => {
         });
     });
 
+    it('keeps why the computer refused a start, and that it began nothing', async () => {
+        const failureCause = { phase: 'rpc.handler', errorClass: 'Error', errorCode: 'target_not_local', httpStatus: null } as const;
+        callSessionRpc.mockResolvedValueOnce({ error: 'Not this computer', effectAttempted: false, failureCause });
+
+        const result = await startExecutionRun({ token: 'token', sessionId: 'parent-session', mode: 'plain', ctx: null,
+            request: { intent: 'review' } });
+        expect(readFanoutStartError(result)).toMatchObject({ errorCode: 'target_not_local', error: 'Not this computer',
+            effectAttempted: false, failureCause, details: { executionRunStart: { runCreation: 'noRunCreated' } } });
+    });
+
     it('keeps the effectful start request under execution-run lifecycle ownership', async () => {
         callSessionRpc.mockResolvedValueOnce({ ok: true, data: { runId: 'run-1' } });
 
