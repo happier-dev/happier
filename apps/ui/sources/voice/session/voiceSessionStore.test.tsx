@@ -85,6 +85,29 @@ describe('voiceSessionStore', () => {
       await account.dispose();
     }
   });
+  it('offers sharing only on a call whose Voice can see what is shared', async () => {
+    const store = await import('./voiceSessionStore');
+    const { registerVoiceAdapters, resetVoiceAdapterRegistryForTests } = await import('./voiceAdapterRegistry');
+    const accountScope = { serverId: 'home-a', accountId: 'account-a' };
+    const readShareable = (adapterId: string) => {
+      store.setVoiceSessionSnapshot({ adapterId, sessionId: 'coding-session', status: 'connected', mode: 'idle', canStop: true },
+        null, { accountScope, conversationScope: null });
+      return store.getGlobalVoiceVisualAttemptId(accountScope);
+    };
+    const adapter = (id: string, conversationTargeting: 'route_target' | 'bound_conversation') => ({
+      id, conversationTargeting, engineKind: 'realtime' as const, start: async () => {}, stop: async () => {}, toggle: async () => {},
+      interrupt: async () => {}, setMuted: async () => {}, sendContextUpdate: () => {}, resolveContextChannel: () => null,
+      getSnapshot: () => ({ adapterId: id, sessionId: null, status: 'disconnected' as const, mode: 'idle' as const, canStop: false }),
+    });
+    registerVoiceAdapters([adapter('own-model', 'route_target'), adapter('run-by-agent', 'bound_conversation')]);
+    try {
+      expect(readShareable('own-model')).not.toBeNull();
+      expect(readShareable('run-by-agent')).toBeNull();
+    } finally {
+      resetVoiceAdapterRegistryForTests();
+    }
+  });
+
   it('publishes changes to the applied voice and clears it when the attempt is no longer connected', async () => {
     const store = await import('./voiceSessionStore');
     const snapshot = { adapterId: 'realtime', sessionId: 's1', status: 'connected' as const, mode: 'listening' as const, canStop: true };

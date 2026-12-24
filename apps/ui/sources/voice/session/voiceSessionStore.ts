@@ -3,6 +3,7 @@ import { create } from 'zustand';
 import { randomUUID } from '@/platform/randomUUID';
 import type { VoiceSessionSnapshot } from './types';
 import { getVoiceSessionLifecycleController } from './voiceSessionLifecycleControllerStore';
+import { getVoiceAdapterRegistry } from './voiceAdapterRegistry';
 import { registerVoiceVisualFeature, type VoiceVisualFeatureRegistration } from '../visual/registerVoiceVisualFeature';
 import { normalizeNonEmptyString } from '@/voice/shared/normalizeNonEmptyString';
 import type { VoiceSessionBinding } from '@/voice/binding/voiceConversationBindingTypes';
@@ -429,6 +430,9 @@ export function getVoiceSessionAttemptId(): string | null {
 
 /** The call this Account can show something to. What it shares belongs to the call, whichever Session Voice works with. */
 export function getGlobalVoiceVisualAttemptId(scope: ServerAccountScope | null): string | null {
+  // A call an Agent runs in its own Session has no tools to look at what the person shares.
+  const { adapterId } = lastAttemptSnapshot;
+  if (adapterId && getVoiceAdapterRegistry().get(adapterId)?.conversationTargeting === 'bound_conversation') return null;
   return !scope || lastAttemptSnapshot.status !== 'connected' || activeAttemptLifetime?.signal.aborted
     || !areServerAccountScopesEqual(activeAttemptConversationContext?.accountScope, scope) ? null : activeAttemptId;
 }

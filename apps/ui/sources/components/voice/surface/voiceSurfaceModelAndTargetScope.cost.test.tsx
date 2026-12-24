@@ -177,6 +177,9 @@ describe('Voice surface model and target state scoped subscriptions (mounted Rea
         try {
             expect(observed.current).not.toBeNull();
             expect(observed.current?.delegatedWork).toBeNull();
+            // What a call can show arrives once, after its start.
+            const { getRegisteredVoiceVisualFeature } = await import('@/voice/session/voiceSessionStore');
+            await act(async () => { await getRegisteredVoiceVisualFeature(); });
             const baselineCommits = commits;
 
             // Control 1: Unrelated store mutations (heartbeat/seq ticks on target + unrelated sibling session writes) -> 0 commits.
