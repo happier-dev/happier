@@ -102,6 +102,57 @@ describe('CLI host Message admission', () => {
     expect(acceptedUnder).toMatchObject({ authorityCeiling: 'account_automation' });
   });
 
+  it.each(['own', 'other'] as const)('wakes a stopped Session for a plugin message with an attachment only for %s Account', async requester => {
+    const sessionId = 'cmv3attachmentwakeaaaaaaa';
+    const token = `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`;
+    const accountId = requester === 'own' ? 'owner' : 'guest';
+    const target = { kind: 'machine', machineId: 'machine-1' } as const;
+    // The person pressed the plugin's own Action; its proof covers that Action, not a Session start.
+    const root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'press-proof', binding: {
+      accountId, principalId: accountId, credentialId: 'press', grant: API_TOKEN_FULL_GRANT_V1,
+      serverIdentityId: 'home', machineId: 'machine-1', custodianAccountId: 'owner', installationId: 'installation-1',
+      actionId: 'action.invoke', requestId: 'press-1', target, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1({
+        v: 1, requestId: 'press-1', target, input: {} }), accountEncryptionMode: 'plain' } });
+    http.get.mockImplementation(async (url: string) => {
+      if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
+      if (url.endsWith('/pending')) return { status: 200, data: { pending: [] } };
+      if (url.includes('/messages/by-local-id/')) throw Object.assign(new Error('Missing input'), {
+        isAxiosError: true, response: { status: 404, data: { error: 'Message not found' } },
+      });
+      if (url.endsWith(`/v2/sessions/${sessionId}`)) return { status: 200, data: { session: createSessionRecordFixture({
+        id: sessionId, active: false, encryptionMode: 'plain', machineId: 'machine-1',
+        metadata: JSON.stringify({ machineId: 'machine-1', path: '/work', flavor: 'claude' }),
+      }) } };
+      throw new Error(`Unexpected attachment HTTP read: ${url}`);
+    });
+    const started: unknown[] = [];
+    const deps = createCliActionDeps({
+      token, credentials: { token, encryption: null }, sessionId, mode: 'plain', ctx: null,
+      serverIdentityId: 'home', externalActionMachineRequestPrivateKey: new Uint8Array(64),
+      externalActionMachineInstallationId: 'installation-1',
+      composerAttachmentPreparationTarget: 'session', resolveComposerAttachmentSendPreparation: () => createTargetComposerAttachmentRegistry({
+        declaredAttachments: [{ attachment: { pluginId: 'acme.plugin', localId: 'entry' },
+          title: { key: 'entry.title', fallback: 'Entry' }, cardinality: 'many', valueSchema: { type: 'string' } }],
+        targetRegistrations: [], activateAttachmentOnDemand: async () => {},
+        resolveOccurrenceLifecycle: () => ({ isCurrent: () => true, retirementSignal: new AbortController().signal }),
+        createInvocationContext: () => { throw new Error('The receiving Session prepares the attachment'); },
+      }),
+      machineActionDirectTargetTransport: { machineId: 'machine-1', invoke: async (_method, request) => {
+        started.push(request);
+        return { type: 'success', sessionId };
+      } },
+      machineAdmissionTransport: async request => ({ status: 'accepted', localId: request.localId }),
+    });
+    await deps.sessionSendMessage({
+      sessionId, message: 'Build this', callerSurface: 'plugin', idempotencyKey: 'message-wake',
+      actionCaller: { kind: 'plugin', pluginId: 'acme.plugin', contributionLocalId: 'send' },
+      requestedAction: { v: 1, kind: 'enqueue' },
+      context: { surface: 'plugin', authority: 'present_user', externalActionTarget: target, externalActionExecutionAuthorization: root },
+      attachments: [{ attachmentLocalId: 'entry', value: { key: 'entry-1', value: 'Notes', presentation: { label: 'Notes' } } }],
+    });
+    expect(started).toHaveLength(requester === 'own' ? 1 : 0);
+  });
+
   it.each([false, true])('admits Workflow Message input with its retained source authority (mediated=%s)', async mediated => {
     const accountId = 'workflow-owner';
     const sessionId = 'cmv3workflowmessageaaaaaa';

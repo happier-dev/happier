@@ -387,6 +387,12 @@ export function createCliMessageActionDeps(
       };
       const composerAttachmentRegistry = params.resolveComposerAttachmentSendPreparation?.() ?? null;
       const prepareAttachmentsOnSession = params.composerAttachmentPreparationTarget === 'session';
+      // A person's approval of a plugin Action grants no Session input. When the
+      // root's requester is the installed Account, its input is ordinary Session
+      // input; another requester keeps the root and Home refuses it, typed.
+      const callerRoot = context?.externalActionExecutionAuthorization;
+      const inputRoot = pluginCaller && callerRoot && callerRoot.binding.actionId !== 'session.message.send'
+        && callerRoot.binding.accountId === callerRoot.binding.custodianAccountId ? undefined : callerRoot;
       let notifySessionAttachmentAcceptance: (() => Promise<unknown>) | undefined;
       if (attachments && attachments.length > 0) {
         if (!pluginCaller || !pluginLocalId) {
@@ -460,7 +466,8 @@ export function createCliMessageActionDeps(
           // The Session prepares its own attachments before the message that would wake it.
           const resumed = await resumeInactiveSessionTransport({ transport, localId: pluginLocalId,
             effectActionId: 'session.message.send', waitForReady: true,
-            ...(context ? { context } : {}), ...(signal ? { signal } : {}) });
+            // The wake belongs to this input, so it carries the same root, or none.
+            ...(context ? { context: { ...context, externalActionExecutionAuthorization: inputRoot } } : {}), ...(signal ? { signal } : {}) });
           if (!resumed.ok) return rejectUnavailableSessionInputV1('session.message.attachment_resume', resumed);
           const rawResponse = await callSessionRpcForTransport(transport,
             SESSION_RPC_METHODS.SESSION_PENDING_MESSAGE_COMPOSER_ADMISSION_PREPARE_V1,
@@ -783,12 +790,6 @@ export function createCliMessageActionDeps(
           ? { ...options, localActionContext: context }
           : options)
         : undefined;
-      // A person's approval of a plugin Action grants no Session input. When the
-      // root's requester is the installed Account, its input is ordinary Session
-      // input; another requester keeps the root and Home refuses it, typed.
-      const callerRoot = context?.externalActionExecutionAuthorization;
-      const inputRoot = pluginCaller && callerRoot && callerRoot.binding.actionId !== 'session.message.send'
-        && callerRoot.binding.accountId === callerRoot.binding.custodianAccountId ? undefined : callerRoot;
       if (protectedInputAdmission) {
         const [{ sendSessionMessage }, { resolveSessionMessageAdmissionTimeoutMs }] = await Promise.all([import("@/session/services/sendSessionMessage"), import("@/session/transport/shared/sessionTimeouts")]);
         const protectedResult = await sendSessionMessage({
