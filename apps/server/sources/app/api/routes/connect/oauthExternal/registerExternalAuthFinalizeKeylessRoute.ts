@@ -121,7 +121,7 @@ export function registerExternalAuthFinalizeKeylessRoute(app: Fastify) {
 
         const existingIdentity = await db.accountIdentity.findFirst({
             where: { provider: providerId, providerUserId },
-            select: { accountId: true },
+            select: { id: true, accountId: true },
         });
         if (existingIdentity) {
             const existingAccount = await db.account.findUnique({
@@ -135,7 +135,23 @@ export function registerExternalAuthFinalizeKeylessRoute(app: Fastify) {
                 await db.repeatKey.deleteMany({ where: { key: pendingKey } });
                 return reply.code(409).send({ error: "restore-required" });
             }
-            await db.repeatKey.deleteMany({ where: { key: pendingKey } });
+            const consumed = await db.repeatKey.deleteMany({ where: { key: pendingKey } });
+            if (consumed.count === 0) return reply.code(400).send({ error: "invalid-pending" });
+            try {
+                await connectExternalIdentity({
+                    providerId,
+                    ctx: Context.create(existingIdentity.accountId),
+                    profile: pendingProfile,
+                    accessToken,
+                    refreshToken,
+                    existingIdentityId: existingIdentity.id,
+                });
+            } catch (error) {
+                if (error instanceof Error && error.message === "not-eligible") {
+                    return reply.code(403).send({ error: "not-eligible" });
+                }
+                throw error;
+            }
             const token = await issueSignInToken(existingIdentity.accountId);
             return reply.send({ success: true, token });
         }
