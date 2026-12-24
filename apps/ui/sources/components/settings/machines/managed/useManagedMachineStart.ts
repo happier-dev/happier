@@ -6,26 +6,105 @@ import { resolveManagedMachinePendingPowerIntentV1 } from '@happier-dev/protocol
 
 import { awaitActionApprovalResult } from '@/components/approvals/actionApprovalContinuation';
 import { useActionApprovalContinuation } from '@/components/approvals/useActionApprovalContinuation';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import type { ServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 
 import { managedReceiptPowerIntents } from './managedCreationPresentation';
 import { createManagedProvisionerClient, projectManagedProvisionerFailure, type ManagedProvisionerFailure } from './managedProvisionerClient';
 import { useManagedProvisionerPresentation } from './useManagedProvisionerPresentation';
 
-export type ManagedMachineStartFailure = ManagedProvisionerFailure | Extract<ManagedIntentResult, { kind: 'refused' }>;
+export type ManagedMachinePowerFailure = ManagedProvisionerFailure | Extract<ManagedIntentResult, { kind: 'refused' }>;
 
-function readStartFailure(result: ManagedIntentResult): ManagedMachineStartFailure | null {
+function readPowerFailure(result: ManagedIntentResult): ManagedMachinePowerFailure | null {
     if (result.kind === 'accepted') return null;
     if (result.kind === 'refused') return result;
     return projectManagedProvisionerFailure('intent_changed');
 }
 
-export type ManagedMachineStart = Readonly<{
-    start(): void;
+type ManagedMachinePowerIntent = ReturnType<typeof managedReceiptPowerIntents>[number];
+
+export type ManagedMachinePower = Readonly<{
+    submit(): void;
     pending: boolean;
-    failure: ManagedMachineStartFailure | null;
+    failure: ManagedMachinePowerFailure | null;
     reviewApproval: (() => void) | null;
 }>;
+
+export type ManagedMachineStart = Omit<ManagedMachinePower, 'submit'> & Readonly<{ start(): void }>;
+
+/**
+ * One power change of a created machine, outside its own page: a waiting page's Start and a Machines row's Stop or Start
+ * share this admission, its approval and its refusal. The caller names the row this person may control, the change that
+ * fits its state, and the scope one attempt belongs to; without a target or change nothing can be sent.
+ */
+export function useManagedMachinePower(input: Readonly<{
+    serverId: string;
+    target: ManagedMachineReadSnapshotV1 | null;
+    intent: ManagedMachinePowerIntent | null;
+    binding: ServerCredentialAccountScopeBinding | undefined;
+    scopeKey: string;
+    /** For a caller with no place of its own to say it. */
+    onFailure?(failure: ManagedMachinePowerFailure): void;
+}>): ManagedMachinePower {
+    const { serverId, target, intent, binding, scopeKey } = input;
+    const approval = useActionApprovalContinuation({ serverId, scopeKey, onExecuted() {} });
+    const onFailure = useEventCallback((failure: ManagedMachinePowerFailure) => input.onFailure?.(failure));
+    const inFlight = React.useRef<AbortController | null>(null);
+    const [attempt, setAttempt] = React.useState<Readonly<{ scopeKey: string; request: AbortController } & (
+        { kind: 'pending' } | { kind: 'settled'; failure: ManagedMachinePowerFailure | null }
+    )> | null>(null);
+    const currentTarget = React.useRef<Readonly<{ scopeKey: string; target: typeof target; intent: typeof intent }> | null>(null);
+    React.useLayoutEffect(() => {
+        currentTarget.current = { scopeKey, target, intent };
+        return () => { currentTarget.current = null; };
+    }, [scopeKey, target, intent]);
+    React.useEffect(() => () => {
+        inFlight.current?.abort();
+        inFlight.current = null;
+    }, [binding, scopeKey]);
+
+    const currentAttempt = attempt?.scopeKey === scopeKey && !attempt.request.signal.aborted ? attempt : null;
+    return {
+        pending: currentAttempt?.kind === 'pending',
+        failure: currentAttempt?.kind === 'settled' ? currentAttempt.failure : null,
+        reviewApproval: approval.approvalPending ? approval.openApproval : null,
+        submit() {
+            const current = currentTarget.current;
+            if (!target || !binding || !intent || inFlight.current || !binding.isCurrent() || current?.scopeKey !== scopeKey
+                || current.target !== target || current.intent !== intent) return;
+            const request = new AbortController();
+            inFlight.current = request;
+            const retirement = binding.onRetire(() => request.abort());
+            setAttempt({ scopeKey, request, kind: 'pending' });
+            const client = createManagedProvisionerClient(binding.scope, target.homeId);
+            const settle = (failure: ManagedMachinePowerFailure | null) => {
+                retirement.dispose();
+                if (inFlight.current === request) inFlight.current = null;
+                if (currentTarget.current) {
+                    setAttempt(value => value?.request === request ? { ...value, kind: 'settled', failure } : value);
+                    if (failure) onFailure(failure);
+                }
+            };
+            void awaitActionApprovalResult<ManagedIntentResult, ManagedMachinePowerFailure | null>({
+                signal: request.signal,
+                succeeded: readPowerFailure,
+                failed: (code, failure) => projectManagedProvisionerFailure(code, failure?.details, failure?.requestId, failure?.failureCause),
+                aborted: () => null,
+                execute: async callbacks => {
+                    const result = await client.execute('machines.managed.power.set', {
+                        homeId: target.homeId, managedId: target.id, intent, when: 'now',
+                        expectedRevision: target.intentRevision,
+                    }, { ...callbacks, onApprovalPending: approval.requestApproval });
+                    if (result.kind === 'approval_pending') return { approvalPending: true };
+                    if (result.kind === 'succeeded') return readPowerFailure(result.value);
+                    return result.kind === 'failed' ? result : projectManagedProvisionerFailure('invalid_action_output');
+                },
+            }).then(settle, error => settle(projectManagedProvisionerFailure(
+                readActionErrorCodeV1(error) ?? 'action_failed', undefined, undefined, projectActionFailureCauseV1(error),
+            )));
+        },
+    };
+}
 
 /**
  * Starts one created machine from a page that waits for it: the same power admission and wake verb as Machines.
@@ -45,65 +124,12 @@ export function useManagedMachineStart(input: Readonly<{
     });
     const supported = target?.reviewedFacts?.retentionCapabilities.supportedIntents
         ?? presentation.descriptor?.retention.supportedIntents ?? [];
-    const intent = target && managedReceiptPowerIntents(target, supported).find(value => value === 'start' || value === 'resume');
+    const intent = target && managedReceiptPowerIntents(target, supported).find(value => value === 'start' || value === 'resume') || null;
     // A wake Home already submitted reads as Starting in every pane until native power reports running, whoever pressed
     // Start: the request settling is not the workspace starting.
     const submittedWake = target ? resolveManagedMachinePendingPowerIntentV1(target) : null;
     const wakeSubmitted = submittedWake === 'start' || submittedWake === 'resume';
-    const approval = useActionApprovalContinuation({ serverId, scopeKey, onExecuted() {} });
-    const inFlight = React.useRef<AbortController | null>(null);
-    const [attempt, setAttempt] = React.useState<Readonly<{ scopeKey: string; request: AbortController } & (
-        { kind: 'pending' } | { kind: 'settled'; failure: ManagedMachineStartFailure | null }
-    )> | null>(null);
-    const currentTarget = React.useRef<Readonly<{ scopeKey: string; target: typeof target; intent: typeof intent }> | null>(null);
-    React.useLayoutEffect(() => {
-        currentTarget.current = { scopeKey, target, intent };
-        return () => { currentTarget.current = null; };
-    }, [scopeKey, target, intent]);
-    React.useEffect(() => () => {
-        inFlight.current?.abort();
-        inFlight.current = null;
-    }, [binding, scopeKey]);
-
+    const { submit, ...power } = useManagedMachinePower({ serverId, target, intent, binding, scopeKey });
     if (!target || !binding || (!intent && !wakeSubmitted)) return null;
-    const currentAttempt = attempt?.scopeKey === scopeKey && !attempt.request.signal.aborted ? attempt : null;
-    return {
-        pending: wakeSubmitted || currentAttempt?.kind === 'pending',
-        failure: currentAttempt?.kind === 'settled' ? currentAttempt.failure : null,
-        reviewApproval: approval.approvalPending ? approval.openApproval : null,
-        start() {
-            const current = currentTarget.current;
-            if (!intent || inFlight.current || !binding.isCurrent() || current?.scopeKey !== scopeKey
-                || current.target !== target || current.intent !== intent) return;
-            const request = new AbortController();
-            inFlight.current = request;
-            const retirement = binding.onRetire(() => request.abort());
-            setAttempt({ scopeKey, request, kind: 'pending' });
-            const client = createManagedProvisionerClient(binding.scope, target.homeId);
-            const settle = (failure: ManagedMachineStartFailure | null) => {
-                retirement.dispose();
-                if (inFlight.current === request) inFlight.current = null;
-                if (currentTarget.current) {
-                    setAttempt(value => value?.request === request ? { ...value, kind: 'settled', failure } : value);
-                }
-            };
-            void awaitActionApprovalResult<ManagedIntentResult, ManagedMachineStartFailure | null>({
-                signal: request.signal,
-                succeeded: readStartFailure,
-                failed: (code, failure) => projectManagedProvisionerFailure(code, failure?.details, failure?.requestId, failure?.failureCause),
-                aborted: () => null,
-                execute: async callbacks => {
-                    const result = await client.execute('machines.managed.power.set', {
-                        homeId: target.homeId, managedId: target.id, intent, when: 'now',
-                        expectedRevision: target.intentRevision,
-                    }, { ...callbacks, onApprovalPending: approval.requestApproval });
-                    if (result.kind === 'approval_pending') return { approvalPending: true };
-                    if (result.kind === 'succeeded') return readStartFailure(result.value);
-                    return result.kind === 'failed' ? result : projectManagedProvisionerFailure('invalid_action_output');
-                },
-            }).then(settle, error => settle(projectManagedProvisionerFailure(
-                readActionErrorCodeV1(error) ?? 'action_failed', undefined, undefined, projectActionFailureCauseV1(error),
-            )));
-        },
-    };
+    return { ...power, pending: wakeSubmitted || power.pending, start: submit };
 }

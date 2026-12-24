@@ -1105,6 +1105,60 @@ describe('All machines (the Settings door index)', () => {
     expect(tree.findAll(node => node.props.testID === 'machines.index.row.machine:srv_a:still-current')).toHaveLength(0);
   });
 
+  it('says who pays for a cloud computer and when it stops, and stops it from its row; a refused Stop says why', async () => {
+    const { t } = await import('@/text');
+    const { Modal } = await import('@/modal');
+    const { createManagedControllerMachineFixture } = await import('@/dev/testkit/fixtures/machineProvisionerFixtures');
+    const { answerExternalActionAccountForHome } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
+    const provider = { pluginId: 'happier.machine.e2b', localId: 'e2b' };
+    const controller = { machineId: 'studio', installationId: 'studio-installation' };
+    const cloud = (id: string, name: string, custodianAccountId: string): ManagedMachineV1 => ({
+      id, homeId: 'srv_a', custodianAccountId, controller, allocation: 'bound', creationState: 'active',
+      launch: { provider, schemaVersion: 1, name, choices: {} },
+      resource: { contributionRef: provider, schemaVersion: 1, value: { nativeId: id } },
+      desired: 'start', desiredWhen: 'now', intentRevision: 3, wakeOnAcceptedMessage: false,
+      retention: { kind: 'unused', afterMs: 3_600_000, effect: 'stop' },
+      observation: { availability: 'present', observedAt: 1, power: 'running' },
+    });
+    // The other person shared their computer to use, not to manage: their cloud computer's cost and power stay theirs.
+    const shared = createManagedControllerMachineFixture({ id: 'hers', installationId: 'hers-installation' });
+    await setMachines([{ serverId: 'srv_a', serverName: 'Home A', status: 'idle', machines: [
+      createManagedControllerMachineFixture({ id: controller.machineId, installationId: controller.installationId }),
+      { ...shared, isShared: true, access: { custodian: { accountId: 'alice', displayName: 'Alice' }, role: 'use', resourceMode: 'plain', accessState: 'ready' } },
+    ] }], { currentAccount: true, managedByServerId: { srv_a: [cloud('mine', 'Build cloud', 'account-a'),
+      { ...cloud('theirs', 'Her cloud', 'alice'), controller: { machineId: 'hers', installationId: 'hers-installation' } }] } });
+    const alert = vi.spyOn(Modal, 'alert').mockImplementation(() => {});
+    onTestFinished(() => alert.mockRestore());
+    let refuse = true;
+    const inputs: unknown[] = [];
+    const profileId = homeProfiles.get('srv_a')!;
+    home.answer(profileId, '/v1/machines/managed/actions/get', { body: cloud('mine', 'Build cloud', 'account-a') });
+    const accepted = await answerExternalActionAccountForHome(home, profileId, { ...controller,
+      actionId: 'machines.managed.power.set', tokenEpoch: 0, requesterInvocation: 'optional', execute: async input => {
+        inputs.push(input);
+        return refuse ? { kind: 'refused', code: 'controller_unavailable' } : { kind: 'accepted', managedId: 'mine', intentRevision: 4 };
+      } });
+    home.answer(profileId, '/v1/machines', { body: [accepted.machine] });
+    const tree = await renderPage();
+    const row = (id: string) => tree.findAll(node => node.props.testID === `machines.index.row.managed:srv_a:${id}`);
+    const label = (id: string) => String(row(id).find(node => typeof node.props.accessibilityLabel === 'string')!.props.accessibilityLabel);
+    const menu = (id: string) => row(id).filter(node => Array.isArray(node.props.secondaryActions)).at(-1);
+    const payer = t('managedMachines.receipt.paidByAccount', { provider: 'E2B' });
+    expect(label('mine')).toContain(payer);
+    expect(label('theirs')).not.toContain(payer);
+    expect(menu('theirs')).toBeUndefined();
+    expect(menu('mine')!.props.secondaryActions).toEqual([expect.objectContaining({ id: 'suspend', label: t('managedMachines.actions.suspend') })]);
+
+    await act(async () => { menu('mine')!.props.onSecondaryAction('suspend'); });
+    await waitForHomeGovernance(() => expect(alert).toHaveBeenCalledOnce());
+    expect(alert.mock.calls[0]![1]).toBe(t('managedMachines.controller.requiredUnnamed'));
+    refuse = false;
+    await act(async () => { menu('mine')!.props.onSecondaryAction('suspend'); });
+    await waitForHomeGovernance(() => expect(inputs).toHaveLength(2));
+    expect(inputs[1]).toMatchObject({ managedId: 'mine', intent: 'suspend', when: 'now', expectedRevision: 3 });
+    expect(alert).toHaveBeenCalledOnce();
+  });
+
   it('opens retained pending compute in the same Home without ordinary Machine RPC glyphs', async () => {
     const row: ManagedMachineV1 = {
       id: 'pending',

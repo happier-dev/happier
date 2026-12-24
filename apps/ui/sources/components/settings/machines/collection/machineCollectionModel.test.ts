@@ -9,6 +9,7 @@ import { t } from '@/text';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { publishMachineActivity } from '@/sync/domains/machines/machineActivity';
 import { captureMachinePresenceObservation, clearMachineRequestReachabilityForTest, recordMachineRequestFailed } from '@/sync/domains/machines/reachability/machineReachability';
+import { formatRetentionDuration } from '../managed/managedRetentionPresentation';
 import * as sandboxInventory from '../managed/hostMachineSandboxes';
 
 import type { ActiveSelectionMachineGroup } from '../hooks/useActiveSelectionMachineGroups';
@@ -437,6 +438,56 @@ describe('buildMachineCollection', () => {
         const collection = buildMachineCollection({ groups: [group('a', [machine('mine')])], groupedByHome: false,
             managedByServerId: { a: [managed('pending')] } });
         expect(collection.sections.map(section => section.title)).toEqual([t('machines.destinations.yours'), t('machines.destinations.created')]);
+    });
+    describe('cloud computers', () => {
+        const at = (pluginId: string, localId: string) => ({ launch: { provider: { pluginId, localId }, schemaVersion: 1, name: localId, choices: {} },
+            resource: { contributionRef: { pluginId, localId }, schemaVersion: 1, value: { nativeId: localId } } });
+        const cloud = (id: string, overrides: Partial<ManagedMachinePublicFullV1> = {}) => managed(id, { ...at('happier.machine.e2b', 'e2b'),
+            custodianAccountId: 'collection-account', retention: { kind: 'unused', afterMs: 3_600_000, effect: 'stop' },
+            observation: { availability: 'present', observedAt: 1, power: 'running' }, ...overrides });
+        const build = (machines: Machine[], rows: ManagedMachinePublicFullV1[]) => buildMachineCollection({ groups: [group('a', machines)],
+            groupedByHome: false, managedByServerId: { a: rows } });
+        const rowsOf = (collection: ReturnType<typeof build>, title: string) => collection.sections.find(section => section.title === title)?.rows ?? [];
+        const cloudTitle = t('managedMachines.picker.kinds.cloud');
+
+        it('stand in their own group, apart from your own and from what Happier made on your own hardware', () => {
+            const access = { custodian: { accountId: 'alice', displayName: 'Alice' }, role: 'manage' as const, resourceMode: 'plain' as const, accessState: 'ready' as const };
+            const collection = build([machine('mine'), machine('awake'), machine('hers', { isShared: true, access })], [
+                cloud('created', { enrolledMachineId: 'awake' }), cloud('starting'),
+                cloud('hers-created', { enrolledMachineId: 'hers', custodianAccountId: 'alice' }),
+                managed('container', at('happier.devcontainer', 'devcontainer')),
+            ]);
+            expect(collection.sections.map(section => section.title)).toEqual([t('machines.destinations.yours'), cloudTitle,
+                t('machines.destinations.created'), t('machines.destinations.shared', { team: 'Alice' })]);
+            expect(rowsOf(collection, cloudTitle).map(row => row.kind === 'managed' ? row.managedId : row.machineId).sort()).toEqual(['awake', 'starting']);
+        });
+
+        it('say who pays and when they stop, and offer the one power change that fits', () => {
+            const collection = build([machine('awake'), machine('asleep')], [cloud('one', { enrolledMachineId: 'awake' }),
+                cloud('two', { enrolledMachineId: 'asleep', observation: { availability: 'present', observedAt: 1, power: 'suspended' } })]);
+            const rows = new Map(rowsOf(collection, cloudTitle).map(row => [row.machineId, row.cloud]));
+            const payer = t('managedMachines.receipt.paidByAccount', { provider: 'E2B' });
+            expect(rows.get('awake')).toEqual({ managedId: 'one', payer, power: 'suspend',
+                stops: t('managedRetention.suspendAfterUnused', { duration: formatRetentionDuration(3_600_000) }) });
+            // It is off already: when it would stop is no news.
+            expect(rows.get('asleep')).toEqual({ managedId: 'two', payer, power: 'resume' });
+        });
+
+        it('tell a person who may not control one neither who pays nor how to stop it', () => {
+            const controller = (role: 'use' | 'manage') => machine('controller', { access: { custodian: { accountId: 'alice', displayName: 'Alice' },
+                role, resourceMode: 'plain', accessState: 'ready' } });
+            const others = cloud('others', { custodianAccountId: 'alice' });
+            expect(rowsOf(build([controller('use')], [others]), cloudTitle)[0]?.cloud).toBeUndefined();
+            expect(rowsOf(build([controller('manage')], [others]), cloudTitle)[0]?.cloud).toBeDefined();
+        });
+
+        it('offer no power change for a canceled, gone or unread computer', () => {
+            const power = (overrides: Partial<ManagedMachinePublicFullV1>) => rowsOf(build([], [cloud('one', overrides)]), cloudTitle)[0]?.cloud?.power;
+            expect(power({})).toBe('suspend');
+            expect(power({ creationState: 'canceled' })).toBeUndefined();
+            expect(power({ observation: { availability: 'present', observedAt: 1, power: 'unknown' } })).toBeUndefined();
+            expect(power({ observation: { availability: 'absent', observedAt: 1 } })).toBeUndefined();
+        });
     });
     it('says a creation is waiting on the user while its installer holds their consent', () => {
         const input = { groups: [group('a', [])], groupedByHome: false, managedByServerId: { a: [managed('pending'), managed('other')] } };

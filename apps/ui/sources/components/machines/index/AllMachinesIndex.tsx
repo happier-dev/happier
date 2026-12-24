@@ -61,6 +61,7 @@ import type { MachinePageTabParams } from '@/components/machines/page/machinePag
 import { describeFleetDescription, describeFleetTitle, describeMachineAttentionWord, describeMachineReasonDetail, selectHeadlineReason } from '@/components/machines/summary/machineResourceSentences';
 import { MachineEnrollmentRecoveryLine, MachineListRowSummaryContent, useMachinePublishedHeadlineReason } from '@/components/machines/summary/MachineListRowSummary';
 import { MACHINE_CARD_METRICS_HEIGHT_PX, MachineCardBody } from './MachineCardBody';
+import { CloudComputerPowerProvider, useCloudComputerRowActions } from './cloudComputerPower';
 import { readCardAttentionKey, useMachineIndexCardAttention } from './machineIndexCardAttention';
 import { MachineSummaryColumnCaptions, MachineSummaryStrip, machineSummaryMetricTitle, type MachineSummaryColumnsShape } from '@/components/machines/summary/MachineSummaryStrip';
 import { useMachineSummaryFreshnessFacts } from '@/components/machines/summary/MachineSummaryFreshnessLine';
@@ -294,7 +295,7 @@ function AllMachinesIndexBody() {
         managedByServerId: viewModel.managedByServerId,
         managedFirstAnswerPending: viewModel.managedFirstAnswerPending,
     });
-    // The same groups the list column draws (one list model): Your machines, Created by Happier, Shared
+    // The same groups the list column draws (one list model): Your machines, Cloud, Created by Happier, Shared
     // with you, each Home. Retired created machines stay in the column's archive, not in the fleet.
     const sections = React.useMemo(() => collection.sections.filter(section => !section.archived), [collection.sections]);
     // What each machine publishes (plan 20): the fleet sentence and Needs you first.
@@ -480,6 +481,7 @@ function AllMachinesIndexBody() {
     // The content column sits inside the Collection scope: the column draws no edge and says so after the scope
     // states the page's, so the header text, the table and every section take their own insets from it.
     return (
+        <CloudComputerPowerProvider inventory={viewModel.managedInventory}>
         <ItemList pageColumn="wide"><CoreCollectionScope renderPageScroller={passThroughPageScroller}>
         <PageContentColumn>
             <Collection<MachineIndexItem>
@@ -487,6 +489,7 @@ function AllMachinesIndexBody() {
                 model={model}
                 anatomy={anatomy}
                 useRowItem={useRowItem}
+                useRowActions={useCloudComputerRowActions}
                 accessibilityLabel={t('allMachines.rowTitle')}
                 presentation={showsGrid ? 'grid' : 'list'}
                 detail="none"
@@ -512,6 +515,7 @@ function AllMachinesIndexBody() {
         {after}
         </PageContentColumn>
         </CoreCollectionScope></ItemList>
+        </CloudComputerPowerProvider>
     );
 }
 
@@ -699,7 +703,7 @@ function useMachineIndexAnatomy(view: MachinesIndexView, style: MachineSummarySt
                 } } : {}),
             },
         } : {}),
-        accessibilityLabel: (item) => [item.title, describeWhere(item), item.facts, view === 'grid' ? description(item) : item.presence,
+        accessibilityLabel: (item) => [item.title, describeCloudMoney(item), describeWhere(item), item.facts, view === 'grid' ? description(item) : item.presence,
             item.enrollmentRecovery ? t('machineDetailPage.recovery.enrollmentRequired') : null].filter(Boolean).join(', '),
         testID: (item) => `machines.index.row.${item.key}`,
         columnTitles: { title: t('allMachines.columnMachine') },
@@ -723,8 +727,9 @@ const MachineIndexListLine = React.memo(function MachineIndexListLine(props: Rea
     const attention = useMachinePublishedHeadlineReason(item.serverId, item.online ? machineKeyOf(item).machineId : '');
     if (item.enrollmentRecovery) return <MachineEnrollmentRecoveryLine />;
     const quiet = item.reason ?? (item.online ? null : item.presence);
-    if (quiet !== null) return <Text numberOfLines={1} style={stylesheet.quiet}>{quiet}</Text>;
-    if (!attention) return <MachineWorkCell item={item} />;
+    const money = describeCloudMoney(item);
+    if (quiet !== null) return <Text numberOfLines={1} style={stylesheet.quiet}>{[quiet, money].filter(Boolean).join(' · ')}</Text>;
+    if (!attention) return <MachineWorkCell item={item} money={money} />;
     return <MachineIndexMeter item={item} enabled={!props.columns}>
         <MachineListRowSummaryContent publishedHeadline={attention} testID={`machines.index.strip.${item.key}`} serverId={item.serverId}
             machineId={machineKeyOf(item).machineId} online={item.online} quietWord={null} figure={!props.columns} />
@@ -759,7 +764,12 @@ const MachineIndexColumns = React.memo(function MachineIndexColumns(props: Reado
 
 /** A wide row's ordinary second line: what the machine is (its owner or platform, then cores and memory). */
 function describeMachineIndexFacts(item: MachineIndexItem): string | null {
-    return [describeWhere(item), item.facts].filter(Boolean).join(' · ') || null;
+    return [describeCloudMoney(item), describeWhere(item), item.facts].filter(Boolean).join(' · ') || null;
+}
+
+/** Who pays for a cloud computer and, while it runs, when it stops; null for every other machine and for a viewer. */
+function describeCloudMoney(item: MachineIndexItem): string | null {
+    return [item.cloud?.payer, item.cloud?.stops].filter(Boolean).join(' · ') || null;
 }
 
 /** A card's one status line: the reason it needs you as a sentence, lead word in the attention tone, then its detail. */
@@ -777,7 +787,7 @@ const MachineIndexCardStatus = React.memo(function MachineIndexCardStatus({ item
             </Text>
         );
     }
-    const line = item.reason ?? (item.online ? [item.platformLabel, item.facts].filter(Boolean).join(' · ') : item.presence);
+    const line = item.reason ?? [describeCloudMoney(item), ...(item.online ? [item.platformLabel, item.facts] : [item.presence])].filter(Boolean).join(' · ');
     return line ? <Text numberOfLines={1} style={stylesheet.quiet}>{line}</Text> : null;
 });
 
@@ -873,7 +883,8 @@ const MachineIndexMark = React.memo(function MachineIndexMark(props: Readonly<{ 
  * (the table and the grid, lab mIdx), the Machine's published service summary follows: "9 services", and how many fail
  * in rose. A Machine that doesn't report one says nothing about services, never "0".
  */
-const MachineWorkCell = React.memo(function MachineWorkCell(props: Readonly<{ item: MachineIndexItem; offlineLabel?: string | null; services?: boolean }>) {
+const MachineWorkCell = React.memo(function MachineWorkCell(props: Readonly<{ item: MachineIndexItem; offlineLabel?: string | null; services?: boolean;
+    /** A phone's one line: who pays for a cloud computer and when it stops, after its work (and instead of "No work"). */ money?: string | null }>) {
     const { item } = props;
     const machineId = item.kind === 'machine' ? item.machineId : '';
     const count = useMachineWorkingCount({ serverId: item.serverId, machineId }, Boolean(machineId));
@@ -883,7 +894,8 @@ const MachineWorkCell = React.memo(function MachineWorkCell(props: Readonly<{ it
     const total = live && summary ? summary.running + summary.failing : 0;
     return (
         <Text numberOfLines={props.services ? 2 : 1} style={count > 0 ? stylesheet.work : stylesheet.quiet} testID={`machines.index.work.${item.key}`}>
-            {keepWhole(count > 0 ? t('machineDetailPage.work.working', { count }) : t('machineDetailPage.work.none'))}
+            {count > 0 ? keepWhole(t('machineDetailPage.work.working', { count })) : props.money ?? keepWhole(t('machineDetailPage.work.none'))}
+            {count > 0 && props.money ? ` · ${props.money}` : null}
             {total > 0 ? ` · ${keepWhole(t('machineDetailPage.work.services', { count: total }))}` : null}
             {total > 0 && summary!.failing > 0 ? (
                 <Text style={stylesheet.failing}>{` · ${keepWhole(t('machineDetailPage.work.failing', { count: summary!.failing }))}`}</Text>

@@ -14,6 +14,11 @@ import { machineInventoryPresentation } from '@/sync/store/machineInventoryPrese
 import { t } from '@/text';
 import { getSettledMachineDisplayName } from '@/utils/sessions/machineDisplayNames';
 
+/** The provider's own declaration of its machines; null for a provider this app can't read. */
+export function readManagedProvisionerDescriptor(provider: PluginContributionIdentityV1) {
+    return BUNDLED_MACHINE_PROVISIONER_DECLARATIONS[buildQualifiedPluginContributionKey(provider)]?.descriptor ?? null;
+}
+
 /** What the person knows a managed resource as: its provider and kind ("Lima VM"), from the provisioner's own declaration. */
 export function describeManagedProvisionerKind(provider: PluginContributionIdentityV1): Readonly<{ provider: string; name: string }> | null {
     const declaration = BUNDLED_MACHINE_PROVISIONER_DECLARATIONS[buildQualifiedPluginContributionKey(provider)];
@@ -29,7 +34,7 @@ export function describeManagedProvisionerKind(provider: PluginContributionIdent
  * runs, else a machine in the cloud; null for one on your own hardware or a provider this app can't read.
  */
 export function classifyManagedProvisionerKind(provider: PluginContributionIdentityV1): 'sandbox' | 'cloud' | null {
-    const descriptor = BUNDLED_MACHINE_PROVISIONER_DECLARATIONS[buildQualifiedPluginContributionKey(provider)]?.descriptor;
+    const descriptor = readManagedProvisionerDescriptor(provider);
     if (!descriptor) return null;
     if (descriptor.enrollmentRole === 'sandbox') return 'sandbox';
     return descriptor.billing.location === 'cloud' ? 'cloud' : null;
@@ -37,7 +42,7 @@ export function classifyManagedProvisionerKind(provider: PluginContributionIdent
 
 /** A sandbox on the person's own computer holds one Session; other machines can share several. */
 export function isLocalSandboxProvisioner(provider: PluginContributionIdentityV1): boolean {
-    const descriptor = BUNDLED_MACHINE_PROVISIONER_DECLARATIONS[buildQualifiedPluginContributionKey(provider)]?.descriptor;
+    const descriptor = readManagedProvisionerDescriptor(provider);
     return descriptor?.enrollmentRole === 'sandbox' && descriptor.billing.location === 'local';
 }
 

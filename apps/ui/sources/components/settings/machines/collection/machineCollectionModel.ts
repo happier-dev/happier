@@ -11,7 +11,10 @@ import { compareMachineListOrder } from '@/sync/domains/machines/machineListOrde
 import { readMachineEnrollmentRecovery, type MachineEnrollmentRecovery } from '@/sync/domains/machines/machineDaemonRpcErrors';
 import type { ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import type { ManagedMachinePresetListEntryV1 } from '@/sync/ops/machines/machinePresetCollectionClient';
-import { describeManagedCreation, isManagedMachineListArchived, managedMachineEnrolledDetailId } from '../managed/managedCreationPresentation';
+import { canPresentManagedMachineControl, describeManagedCreation, isManagedMachineListArchived, managedMachineEnrolledDetailId,
+    managedReceiptPowerIntents } from '../managed/managedCreationPresentation';
+import { describeManagedProvisionerKind, readManagedProvisionerDescriptor } from '../managed/managedProvisionerKind';
+import { describeRetention, retentionParking } from '../managed/managedRetentionPresentation';
 import type { ActionOperationProjection } from '@/sync/domains/actionOperations/actionOperationSelectors';
 import type { MachinesDoor } from '@/components/machines/page/machinesDoor';
 import { isMachineSubPageId } from '@/components/machines/page/machineSubPages';
@@ -39,6 +42,15 @@ export function buildMachineAddHref(options: Readonly<{ path?: MachineAddRoutePa
         options.serverId ? `serverId=${encodeURIComponent(options.serverId)}` : null].filter(Boolean).join('&');
     return query ? `${MACHINES_ADD_ROUTE}?${query}` : MACHINES_ADD_ROUTE;
 }
+
+/** What a cloud computer's row adds, for the person who may control it: who pays, when it stops and its one power change. */
+export type MachineCollectionCloudFacts = Readonly<{
+    managedId: string;
+    payer?: string;
+    /** Its Keep rule, while it runs. */
+    stops?: string;
+    power?: ReturnType<typeof managedReceiptPowerIntents>[number];
+}>;
 
 type MachineCollectionRowPresentation = Readonly<{
     serverId: string;
@@ -80,6 +92,8 @@ type MachineCollectionRowPresentation = Readonly<{
     ownerName: string | null;
     /** Nonarchived resource-bound sandboxes hosted by this exact Machine installation. */
     sandboxCount?: number;
+    /** Only in the group "Cloud", and only for the person who may control the computer. */
+    cloud?: MachineCollectionCloudFacts;
 }>;
 
 export type MachineCollectionRow = MachineCollectionRowPresentation & (
@@ -183,6 +197,34 @@ export function selectMachineCollectionMembership(
         count: currentEnrolled.length + standaloneManaged.length };
 }
 
+/** A computer that runs in a cloud: the plan's included hours pay for it, or its provider bills an account. */
+function isCloudComputer(machine: ManagedMachineV1): boolean {
+    if (machine.homeStop === true) return true;
+    const billing = machine.reviewedFacts?.billing ?? (machine.launch ? readManagedProvisionerDescriptor(machine.launch.provider)?.billing : undefined);
+    return billing?.location === 'cloud';
+}
+
+function readCloudFacts(machine: ManagedMachineV1, input: Readonly<{
+    accountId: string | undefined;
+    machines: ActiveSelectionMachineGroup['machines'];
+    enrolled?: Readonly<{ machineId: string; online: boolean }>;
+}>): MachineCollectionCloudFacts | undefined {
+    const controller = input.machines.find(candidate => candidate.id === machine.controller?.machineId) ?? null;
+    if (!canPresentManagedMachineControl(input.accountId, machine, controller)) return undefined;
+    const provider = machine.launch?.provider;
+    const supported = machine.reviewedFacts?.retentionCapabilities.supportedIntents
+        ?? (provider ? readManagedProvisionerDescriptor(provider)?.retention.supportedIntents : undefined) ?? [];
+    const providerName = provider ? describeManagedProvisionerKind(provider)?.provider : undefined;
+    // Before its resource exists, only its own page knows whether an account or included hours will pay.
+    const payer = machine.homeStop === true ? t('managedMachines.receipt.paidByIncludedHours')
+        : providerName && machine.allocation === 'bound' ? t('managedMachines.receipt.paidByAccount', { provider: providerName }) : undefined;
+    const power = machine.creationState === 'active' ? managedReceiptPowerIntents(machine, supported, input.enrolled)[0] : undefined;
+    const running = machine.observation?.power === 'running' || input.enrolled?.online === true;
+    return { managedId: machine.id, ...(payer ? { payer } : {}),
+        ...(running ? { stops: describeRetention(machine.retention, undefined, retentionParking(supported)) } : {}),
+        ...(power ? { power } : {}) };
+}
+
 type MachinePresetCollectionInput = Readonly<{
     groups: readonly Pick<ActiveSelectionMachineGroup, 'serverId' | 'serverName' | 'status'>[];
     groupedByHome: boolean;
@@ -247,7 +289,7 @@ export function buildMachineCollection(input: Omit<MachinePresetCollectionInput,
                 managedName: managedByMachineId.get(machine.id)?.launch?.name })),
             ...[...standaloneManaged, ...archivedManaged].map(machine => ({ id: machine.id, managedName: machine.launch?.name })),
         ]);
-        // Your machines, then the ones Happier created for you, then each Home member's shared machines (lab `R`);
+        // Your machines, then the ones Happier created for you (in a cloud, then on your own hardware), then each Home member's shared machines (lab `R`);
         // retired created machines close the list.
         const classified = buildMachineOwnershipGroups(currentEnrolled);
         // Managed provenance never overrides shared custody. Partition only the ownership owner's own-Machine group.
@@ -257,12 +299,16 @@ export function buildMachineCollection(input: Omit<MachinePresetCollectionInput,
             ? { ...ownershipGroup, machines: ownershipGroup.machines.filter(machine => !managedByMachineId.has(machine.id)) } : ownershipGroup)
             .filter(ownershipGroup => standaloneManaged.length === 0 && archivedManaged.length === 0 && joinedCreations.length === 0
                 || ownershipGroup.machines.length > 0);
-        const ownershipGroups = [
+        // A computer in a cloud costs money while it runs, so those stand apart from the ones on your own hardware.
+        const createdGroups = [{ key: 'managedCloud', cloud: true }, { key: 'managed', cloud: false }].map(({ key, cloud }) => ({ key, custodian: null,
+            machines: joinedCreations.filter(machine => isCloudComputer(managedByMachineId.get(machine.id)!) === cloud),
+            standalone: standaloneManaged.filter(machine => isCloudComputer(machine) === cloud),
+        })).filter(created => created.machines.length > 0 || created.standalone.length > 0);
+        const ownershipGroups: (Pick<(typeof ownership)[number], 'key' | 'custodian' | 'machines'> & Readonly<{ standalone?: readonly ManagedMachineV1[] }>)[] = [
             ...ownership.filter(ownershipGroup => !ownershipGroup.key.startsWith('shared:')),
-            ...(standaloneManaged.length > 0 || joinedCreations.length > 0
-                ? [{ key: 'managed', custodian: null, machines: joinedCreations }] : []),
+            ...createdGroups,
             ...ownership.filter(ownershipGroup => ownershipGroup.key.startsWith('shared:')),
-            ...(archivedManaged.length > 0 ? [{ key: 'managedArchived', custodian: null, machines: [] }] : []),
+            ...(archivedManaged.length > 0 ? [{ key: 'managedArchived', custodian: null, machines: [], standalone: archivedManaged }] : []),
         ];
         return ownershipGroups.map((ownershipGroup): MachineCollectionSection => {
             const rows = ownershipGroup.machines
@@ -288,6 +334,8 @@ export function buildMachineCollection(input: Omit<MachinePresetCollectionInput,
                     ...('presence' in machine && machine.presence === null ? { presence: null } : {}),
                 };
                 linkMachineActivity(machine, presenceMachine);
+                const cloud = managedMachine && ownershipGroup.key === 'managedCloud' ? readCloudFacts(managedMachine, {
+                    accountId: group.accountScope?.accountId, machines: group.machines, enrolled: { machineId: machine.id, online: presence.online } }) : undefined;
                 return {
                     ...(managedMachine && !managedMachineEnrolledDetailId(managedMachine, true)
                         ? { kind: 'managed' as const, managedId: managedMachine.id }
@@ -311,23 +359,26 @@ export function buildMachineCollection(input: Omit<MachinePresetCollectionInput,
                     ownerName: machine.isShared ? machine.access?.custodian?.displayName ?? null : null,
                     ...(machine.installationId ? { sandboxCount: readHostMachineSandboxCount(sandboxCounts,
                         { machineId: machine.id, installationId: machine.installationId }) } : {}),
+                    ...(cloud ? { cloud } : {}),
                 };
                 })
                 .sort(compareMachineCollectionRows);
-            if (ownershipGroup.key === 'managed' || ownershipGroup.key === 'managedArchived') {
-                const managedRows = (ownershipGroup.key === 'managed' ? standaloneManaged : archivedManaged)
+            if (ownershipGroup.standalone) {
+                const managedRows = ownershipGroup.standalone
                     .map((machine): MachineCollectionRow => {
                         const awaitingConsent = input.awaitingConsent?.has(managedMachineConsentKey(group.serverId, machine.id)) === true;
                         const creation = describeManagedCreation(machine, {
                             operation: input.creationOperations?.get(managedMachineConsentKey(group.serverId, machine.id)) ?? null });
                         const enrolledMachineId = managedMachineEnrolledDetailId(machine, enrolledIds.has(machine.enrolledMachineId ?? ''));
                         const titleParts = names.get(machine.id)!;
+                        const cloud = ownershipGroup.key === 'managedCloud'
+                            ? readCloudFacts(machine, { accountId: group.accountScope?.accountId, machines: group.machines }) : undefined;
                         return { kind: 'managed', managedId: machine.id,
                         serverId: group.serverId, title: formatMachineDisplayNameParts(titleParts), titleParts, host: null, platformLabel: '', platform: null, online: false, status: 'offline',
                         // A row's status cell holds the state's one word; its sentence stays on the machine's page (TH D3).
                         presence: awaitingConsent ? t('approvals.waitingForYou') : creation.word ?? creation.line,
                         ...(!awaitingConsent && creation.word ? { presenceWord: creation.word } : {}), reason: null, ownership: null, ownerName: null,
-                        ...(enrolledMachineId ? { enrolledMachineId } : {}) };
+                        ...(enrolledMachineId ? { enrolledMachineId } : {}), ...(cloud ? { cloud } : {}) };
                     });
                 rows.push(...managedRows);
                 rows.sort(compareMachineCollectionRows);
@@ -335,11 +386,12 @@ export function buildMachineCollection(input: Omit<MachinePresetCollectionInput,
             count += rows.length;
             const ownershipTitle = ownershipGroup.key.startsWith('shared:')
                 ? describeMachineSharedGroupTitle(ownershipGroup.custodian)
+                : ownershipGroup.key === 'managedCloud' ? t('managedMachines.picker.kinds.cloud')
                 : ownershipGroup.key === 'managed' ? t('machines.destinations.created')
                 // Labelled even alone (lab R): the list opens under Defaults, so its machines say whose they are.
                 // Grouped by Home, a Home's own machines are already named by the Home.
                 : ownershipGroup.key === 'owned' && (!input.groupedByHome
-                    || ownershipGroups.some(group => group.key.startsWith('shared:') || group.key === 'managed'))
+                    || ownershipGroups.some(group => group.key.startsWith('shared:') || group.key === 'managedCloud' || group.key === 'managed'))
                     ? t('machines.destinations.yours') : null;
             return {
                 key: JSON.stringify([group.serverId, ownershipGroup.key]),
