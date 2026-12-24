@@ -630,7 +630,8 @@ describe('createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator', () =
             runtimeStateRevision: 3,
         });
         const updateRuntimeState = vi.fn(async () => {
-            throw new Error('Request-auth fallback must not persist a separate limiter');
+            currentGroup = group({ activeConnectedAccountId: 'primary', generation, runtimeStateRevision: 4 });
+            return currentGroup;
         });
         const setActiveAccount = vi.fn(async () => {
             currentGroup = group({
@@ -674,7 +675,12 @@ describe('createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator', () =
             },
         });
 
-        expect(updateRuntimeState).not.toHaveBeenCalled();
+        // The refused Account is remembered, so its pool doesn't come straight back to it.
+        expect(updateRuntimeState).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+            patch: expect.objectContaining({ runtimeState: { memberStates: [{
+                connectedAccountId: 'primary', state: expect.objectContaining({ lastFailureKind: 'usage_limit' }),
+            }] } }),
+        }));
         expect(setActiveAccount).toHaveBeenCalledWith({
             token: 'server-token',
             mutation: {
@@ -682,7 +688,7 @@ describe('createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator', () =
                 connectedAccountId: 'backup',
                 expectedIncarnation: 'qualified-group-row-fallbacks',
                 expectedGeneration: generation,
-                expectedRuntimeStateRevision: 3,
+                expectedRuntimeStateRevision: 4,
                 expectedSource: {
                     connectedAccountId: 'primary',
                     credentialRevision: primaryCredentialRevision,
@@ -700,7 +706,6 @@ describe('createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator', () =
             credentialRevision: backupCredentialRevision,
             reason: 'usage_limit',
         });
-        expect(updateRuntimeState).not.toHaveBeenCalled();
         expect(setActiveAccount).toHaveBeenCalledOnce();
         expect(applyGeneration).toHaveBeenCalledOnce();
     });

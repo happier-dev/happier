@@ -53,14 +53,16 @@ function createSavedPool() {
   let active = 'first';
   let borrowed = false;
   let generation = 1;
+  let stateRevision = 1;
+  const memberStates = new Map<string, unknown>();
   const turnedOff = new Set<string>();
   const readGroup = async () => QualifiedConnectedAccountGroupV4Schema.parse({
     v: 1, ref: { service, groupId: 'source-pool' }, incarnation: 'pool-incarnation', displayName: 'Pool',
     policy: { ...DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2, autoSwitch: true },
-    activeConnectedAccountId: borrowed ? null : active, ...(borrowed ? { activeTeamCredentialMemberKey: 'team-member' } : {}), generation, runtimeStateRevision: generation, state: {}, createdAt: 1, updatedAt: 1,
+    activeConnectedAccountId: borrowed ? null : active, ...(borrowed ? { activeTeamCredentialMemberKey: 'team-member' } : {}), generation, runtimeStateRevision: stateRevision, state: {}, createdAt: 1, updatedAt: 1,
     members: [...['first', 'second'].map(connectedAccountId => ({ connectedAccountId })),
       { memberKey: 'team-member', teamCredential: { teamId: 'team', resourceId: 'team-account' } },
-    ].map((member, priority) => ({ v: 1, ...member, priority, enabled: !('connectedAccountId' in member && turnedOff.has(member.connectedAccountId)), state: {}, createdAt: 1, updatedAt: 1 })),
+    ].map((member, priority) => ({ v: 1, ...member, priority, enabled: !('connectedAccountId' in member && turnedOff.has(member.connectedAccountId)), state: 'connectedAccountId' in member ? memberStates.get(member.connectedAccountId) ?? {} : {}, createdAt: 1, updatedAt: 1 })),
   });
   return {
     readGroup,
@@ -72,6 +74,12 @@ function createSavedPool() {
       accounts: ['first', 'second'].map(accountId => ({ ref: { service, accountId }, status: 'connected', authenticationModeId: 'manual',
         revisionSemantics: 'revisioned', credentialRevision: revisions[accountId], configurationReady: true,
         configurationRevision: null, scopes: [] })) }),
+    updateRuntimeState: async ({ patch }: Readonly<{ patch: Readonly<{ runtimeState: Readonly<{
+      memberStates?: readonly Readonly<{ connectedAccountId: string; state: unknown }>[] }> }> }>) => {
+      for (const member of patch.runtimeState.memberStates ?? []) memberStates.set(member.connectedAccountId, member.state);
+      stateRevision += 1;
+      return await readGroup();
+    },
     setActiveAccount: async ({ mutation }: Readonly<{ mutation: Readonly<{ connectedAccountId: string; expectedGeneration: number }> }>) => {
       expect(mutation.expectedGeneration).toBe(generation);
       active = mutation.connectedAccountId;
@@ -107,7 +115,7 @@ async function openPoolHost(homeDir: string) {
     },
   });
   const switching = createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator({ token: 'home-token', nowMs: () => 1_000,
-    api: { ...pool, updateRuntimeState: unused }, applyGeneration: async () => ({ ok: true }) });
+    api: pool, applyGeneration: async () => ({ ok: true }) });
   const requestAuth = createConnectedAccountRequestAuthService({
     // The Session belongs to the Machine's own Account.
     ...createDaemonQualifiedRequestAuthCallbacks({ withSessionAccountContext: async (_sessionId, operation) => await operation(null),

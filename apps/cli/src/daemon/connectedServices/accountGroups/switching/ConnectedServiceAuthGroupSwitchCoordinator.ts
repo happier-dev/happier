@@ -13,6 +13,7 @@ export type { ConnectedServiceAuthGroupAccountScope } from './lease';
 
 import {
     hasConnectedServiceAuthGroupCandidateEvidenceForSwitchReason,
+    isConnectedServiceAuthGroupLimiterFailureKind,
     isConnectedServiceAuthGroupProviderLimitSelected,
     selectConnectedServiceAuthGroupCandidate,
     hasConnectedServiceAuthGroupIncludedQuotaSelection,
@@ -1438,7 +1439,10 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
             return { kind: 'recorded', state: input.loaded };
         }
 
-        let loaded = input.loaded;
+        // A key replaced since the first read must not inherit its predecessor's refusal.
+        let loaded = input.expectedFailureSource
+            ? await this.deps.loadState({ serviceId: input.serviceId, groupId: input.groupId })
+            : input.loaded;
         for (;;) {
             if (!this.isExpectedFailureSourceCurrent(input, loaded)) return { kind: 'recorded', state: loaded };
             try {
@@ -1781,7 +1785,8 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
             }
             const observedFailureOutcome: RecordObservedFailureStateOutcome<
                 TServiceIdentity
-            > = trigger === 'pre_turn' || (input.expectedFailureSource && !isRejectedStartModelEntitlementFailure(input))
+            > = trigger === 'pre_turn' || (input.expectedFailureSource && !isRejectedStartModelEntitlementFailure(input)
+                && !isConnectedServiceAuthGroupLimiterFailureKind(input.reason))
                 ? { kind: 'recorded', state: loaded }
                 : await this.recordObservedFailureStateWithConflictRecovery({
                     modelId: input.modelId,

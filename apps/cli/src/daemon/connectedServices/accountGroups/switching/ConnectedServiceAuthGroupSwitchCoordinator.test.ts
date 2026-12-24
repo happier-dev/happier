@@ -1331,7 +1331,40 @@ describe('ConnectedServiceAuthGroupSwitchCoordinator', () => {
     expect(applyGeneration).toHaveBeenCalledOnce();
   });
 
-  it('applies an exact current request-auth switch once without an unfenced failure-state write', async () => {
+  it('keeps a pool where it is once every account was just refused for its limit', async () => {
+    let clock = 1_000_000;
+    let active = 'primary';
+    let generation = 1;
+    let memberStates: ReadonlyMap<string, ConnectedServiceAuthGroupMemberRuntimeState> = new Map();
+    const load = () => ({ ...stateWithCredential(active, generation, failedCredentialRevision), memberStatesByProfileId: memberStates });
+    const emitEvent = vi.fn();
+    const coordinator = new ConnectedServiceAuthGroupSwitchCoordinator({
+      leases: new InMemoryConnectedServiceAuthGroupSwitchLeaseRegistry(),
+      nowMs: () => clock,
+      loadState: async () => load(),
+      recordObservedFailureState: async ({ observedProfileId, reason }) => {
+        memberStates = new Map(memberStates).set(observedProfileId!, { lastFailureKind: reason, lastObservedAtMs: clock });
+      },
+      commitSwitch: async ({ toProfileId }) => { active = toProfileId; generation += 1; return load(); },
+      applyGeneration: async () => ({ ok: true as const, mode: 'hot_apply' as const }),
+      emitEvent,
+    });
+    const refuse = async () => {
+      clock += 1_000;
+      return await coordinator.switchAfterClassifiedFailure({
+        serviceId: 'openai-codex', groupId: 'main', observedProfileId: active, reason: 'usage_limit',
+        expectedFailureSource: { profileId: active, credentialRevision: failedCredentialRevision, groupGeneration: generation },
+      });
+    };
+
+    await expect(refuse()).resolves.toMatchObject({ status: 'switched', activeProfileId: 'backup' });
+    await expect(refuse()).resolves.toMatchObject({ status: 'no_eligible_member', groupExhausted: true });
+    await expect(refuse()).resolves.toMatchObject({ status: 'no_eligible_member' });
+    expect(active).toBe('backup');
+    expect(emitEvent.mock.calls.filter(([event]) => event.resultStatus === 'switched')).toHaveLength(1);
+  });
+
+  it('applies an exact current request-auth switch once and remembers the refused account', async () => {
     let current = stateWithCredential(
       'primary',
       7,
@@ -1374,7 +1407,7 @@ describe('ConnectedServiceAuthGroupSwitchCoordinator', () => {
       activeProfileId: 'backup',
       generation: 8,
     });
-    expect(recordObservedFailureState).not.toHaveBeenCalled();
+    expect(recordObservedFailureState).toHaveBeenCalledOnce();
     expect(commitSwitch).toHaveBeenCalledOnce();
     expect(applyGeneration).toHaveBeenCalledOnce();
   });
@@ -1454,7 +1487,7 @@ describe('ConnectedServiceAuthGroupSwitchCoordinator', () => {
       activeProfileId: 'backup',
       generation: 8,
     });
-    expect(recordObservedFailureState).not.toHaveBeenCalled();
+    expect(recordObservedFailureState).toHaveBeenCalledOnce();
     expect(commitSwitch).toHaveBeenCalledOnce();
     expect(applyGeneration).toHaveBeenCalledOnce();
     expect(emitEvent).toHaveBeenCalledOnce();

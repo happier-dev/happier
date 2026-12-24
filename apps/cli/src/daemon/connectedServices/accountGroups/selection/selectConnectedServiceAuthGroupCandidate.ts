@@ -247,6 +247,13 @@ function resolveQuotaRuntimeExhaustion(
   return Number.isFinite(retryAtMs) && retryAtMs > nowMs ? retryAtMs : null;
 }
 
+/** The refusals after which selection leaves an account alone for a while. */
+export function isConnectedServiceAuthGroupLimiterFailureKind(
+  kind: string | null | undefined,
+): kind is 'usage_limit' | 'rate_limit' | 'capacity' {
+  return kind === 'usage_limit' || kind === 'rate_limit' || kind === 'capacity';
+}
+
 function resolveRecentLimiterRetry(params: Readonly<{
   state: ConnectedServiceAuthGroupMemberRuntimeState | null;
   policy: ConnectedServiceAuthGroupPolicyV2;
@@ -255,13 +262,7 @@ function resolveRecentLimiterRetry(params: Readonly<{
   const state = params.state;
   if (!state) return null;
   const lastFailureKind = state.lastFailureKind;
-  if (
-    lastFailureKind !== 'usage_limit'
-    && lastFailureKind !== 'rate_limit'
-    && lastFailureKind !== 'capacity'
-  ) {
-    return null;
-  }
+  if (!isConnectedServiceAuthGroupLimiterFailureKind(lastFailureKind)) return null;
   const lastObservedAtMs = numberOrNull(state.lastObservedAtMs);
   if (lastObservedAtMs === null) return null;
   const retryAtMs = lastObservedAtMs + params.policy.cooldownMs;

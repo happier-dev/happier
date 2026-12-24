@@ -8168,12 +8168,14 @@ describe('startDaemonSessionControlRuntime', () => {
         const credentialRevision = 'csr_0123456789ABCDEFGHJKMNPQRS';
         let active = 'first';
         let generation = 1;
+        let runtimeStateRevision = 1;
+        const memberStates = new Map<string, unknown>();
         const readGroup = async () => QualifiedConnectedAccountGroupV4Schema.parse({
             v: 1, ref: { service, groupId: 'two-keys' }, incarnation: 'incarnation', displayName: 'Two keys',
             policy: { ...DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2, autoSwitch: true },
-            activeConnectedAccountId: active, generation, runtimeStateRevision: generation, state: {}, createdAt: 1, updatedAt: 1,
+            activeConnectedAccountId: active, generation, runtimeStateRevision, state: {}, createdAt: 1, updatedAt: 1,
             members: ['first', 'second'].map((connectedAccountId, priority) => ({
-                v: 1, connectedAccountId, priority, enabled: true, state: {}, createdAt: 1, updatedAt: 1 })) });
+                v: 1, connectedAccountId, priority, enabled: true, state: memberStates.get(connectedAccountId) ?? {}, createdAt: 1, updatedAt: 1 })) });
         const actual = await vi.importActual<typeof import('../connectedServices/runtimeAuth/createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator')>(
             '../connectedServices/runtimeAuth/createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator');
         const stubbedCoordinator = createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinatorMock.getMockImplementation()!;
@@ -8186,7 +8188,11 @@ describe('startDaemonSessionControlRuntime', () => {
                     accounts: ['first', 'second'].map(accountId => ({ ref: { service, accountId }, status: 'connected', authenticationModeId: 'manual',
                         revisionSemantics: 'revisioned', credentialRevision, configurationReady: true, configurationRevision: null, scopes: [] })) }),
                 setActiveAccount: async ({ mutation }) => { active = mutation.connectedAccountId; generation += 1; return await readGroup(); },
-                updateRuntimeState: async () => { throw new Error('Unexpected runtime state'); },
+                updateRuntimeState: async ({ patch }) => {
+                    for (const member of patch.runtimeState.memberStates ?? []) memberStates.set(member.connectedAccountId, member.state);
+                    runtimeStateRevision += 1;
+                    return await readGroup();
+                },
             } })) as never);
         const accountRead = vi.spyOn(axios, 'get').mockResolvedValue({ status: 404, data: null });
         const registry = new ConnectedServiceRuntimeRegistry();
