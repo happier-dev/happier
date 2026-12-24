@@ -211,7 +211,7 @@ function TabsRoot(props: TabsProps): ReactElement {
         if (published.current === descriptor && publicationFailedFor(error, 'executeAction')) props.onValueChange(value);
       });
   };
-  const moreLabel = translate('common.more', 'More');
+  const moreLabel = translate('happier.plugin-ui.tabs.more', 'More');
   const trailing = desktopMore ? <Dropdown open={moreOpen} onOpenChange={setMoreOpen}
     trigger={moreLabel} triggerAccessibilityLabel={moreLabel}
     // The host page-tab strip's More: the glyph alone, as on every overflow trigger; the word is its name.
@@ -224,7 +224,7 @@ function TabsRoot(props: TabsProps): ReactElement {
         const item = descriptor?.items.find(item => item.value === value && item.kind !== 'companion');
         return item ? [{ id: `page:${item.value}`, label: item.title, icon: item.glyph, disabled: item.disabled }] : [];
       }),
-      { id: 'customize', label: translate('common.customize', 'Customize') },
+      { id: 'customize', label: translate('happier.plugin-ui.tabs.customize', 'Customize') },
     ]} onSelect={id => {
       if (id === 'customize') {
         void api?.executeAction('settings.invoke', { anchor: 'appearance.navigationPlacements' })

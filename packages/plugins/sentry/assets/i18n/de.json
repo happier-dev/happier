@@ -266,7 +266,7 @@
   "plugins.sentry.auth.region.title": "Sentry-Cloud-Region",
   "plugins.sentry.auth.region.description": "Wähle die Region, in der die Daten dieser Organisation gespeichert sind. Eine Verbindung gilt für eine Region; füge für die andere eine zweite Verbindung hinzu.",
   "plugins.sentry.auth.origin.title": "Sentry-URL",
-  "plugins.sentry.auth.origin.description": "Der Ursprung Ihrer selbst gehosteten Sentry-Instanz, zum Beispiel https://sentry.example.com.",
+  "plugins.sentry.auth.origin.description": "Der Ursprung deiner selbst gehosteten Sentry-Instanz, zum Beispiel https://sentry.example.com.",
   "plugins.sentry.auth.token.title": "Sentry-Authentifizierungstoken",
   "plugins.sentry.auth.token.description": "Ein Token einer internen Integration oder ein persönliches Token mit org:read und event:read. Für Änderungen an Problemen ist zusätzlich event:write nötig.",
   "plugins.sentry.auth.cloud.title": "Sentry-Cloud-Token",

@@ -323,7 +323,7 @@
   "plugins.triage.surface.view.board": "Quadro",
   "plugins.triage.surface.window.loaded": "{count} carregados",
   "plugins.triage.surface.window.complete": "completo",
-  "plugins.triage.surface.window.more": "{names} pode ter mais",
+  "plugins.triage.surface.window.more": "Pode haver mais em {names}",
   "plugins.triage.surface.detail.fixPr.title": "Pull request de correção",
   "plugins.triage.surface.detail.fixPr.reading": "A procurar um pull request de correção…",
   "plugins.triage.surface.detail.fixPr.readFailed": "Não foi possível ler os vínculos com pull requests de correção.",

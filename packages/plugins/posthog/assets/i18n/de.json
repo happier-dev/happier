@@ -249,7 +249,7 @@
   "plugins.posthog.account.title": "PostHog-Konto",
   "plugins.posthog.account.description": "PostHog-Installation und persönlicher API-Schlüssel zum Lesen von Organisationen, Umgebungen und Problemen aus dem Error Tracking.",
   "plugins.posthog.auth.origin.title": "PostHog-URL",
-  "plugins.posthog.auth.origin.description": "Der API-Ursprung Ihrer PostHog-Bereitstellung, zum Beispiel https://eu.posthog.com, https://us.posthog.com oder Ihre selbst gehostete URL.",
+  "plugins.posthog.auth.origin.description": "Der API-Ursprung deiner PostHog-Bereitstellung, zum Beispiel https://eu.posthog.com, https://us.posthog.com oder deine selbst gehostete URL.",
   "plugins.posthog.auth.personalApiKey.title": "Persönlicher PostHog-API-Schlüssel",
   "plugins.posthog.auth.personalApiKey.description": "Ein persönlicher API-Schlüssel mit den Berechtigungsbereichen error_tracking:read, organization:read, project:read und activity_log:read. Die Auswahl der zuständigen Person benötigt zusätzlich organization_member:read; Änderungen an Problemen benötigen error_tracking:write.",
   "plugins.posthog.auth.personalApiKey.mode": "Persönlicher API-Schlüssel",

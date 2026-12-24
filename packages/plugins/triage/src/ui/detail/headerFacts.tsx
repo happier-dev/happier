@@ -11,7 +11,7 @@ import {
   type TextTone,
 } from '@happier-dev/plugin-ui';
 
-import { resolveTriageRowFactStatusToneV1 } from '@happier-dev/triage-protocol/v1';
+import { presentTriageStatusWordV1, resolveTriageRowFactStatusToneV1 } from '@happier-dev/triage-protocol/v1';
 import { useChecksRollupLine } from '@happier-dev/triage-sources/ui';
 import { checksFact, mergeFact, reviewFact } from '../../sessions/pullRequestGlance/factPresentation.js';
 import type { TriageDetailHeaderV1 } from './header.js';
@@ -77,7 +77,7 @@ export function TriageDetailHeaderFacts(
   const cells: HappierFactStripFact[] = [
     { key: 'status', testID: 'triage-detail-facts.status', label: text('plugins.triage.surface.detail.facts.status', 'Status'),
       ...(sourceMerge == null ? { value: status.value, ...cellTone(status.tone), detail: status.sub }
-        : { value: sourceMerge.value, ...cellTone(resolveTriageRowFactStatusToneV1(sourceMerge.tone)) }) },
+        : { value: presentTriageStatusWordV1(sourceMerge.value, text), ...cellTone(resolveTriageRowFactStatusToneV1(sourceMerge.tone)) }) },
     { key: 'checks', testID: 'triage-detail-facts.checks', label: text('plugins.triage.surface.detail.facts.checks', 'Checks'),
       value: checks.value, ...cellTone(checks.tone), detail: checks.sub },
     { key: 'reviewers', testID: 'triage-detail-facts.reviewers', label: text('plugins.triage.surface.detail.facts.reviewers', 'Reviewers'),

@@ -171,6 +171,8 @@ export function resolvePluginUiFrameworkTranslations(): Readonly<Record<string, 
         'happier.plugin-ui.collection.hint.peek': t('ui.pluginUi.collectionHint.peek'),
         'happier.plugin-ui.collection.hint.back': t('ui.pluginUi.collectionHint.back'),
         'happier.plugin-ui.collection.hint.anything': t('ui.pluginUi.collectionHint.anything'),
+        'happier.plugin-ui.tabs.more': t('common.more'),
+        'happier.plugin-ui.tabs.customize': t('navigationPlacement.customize'),
         'happier.plugin-ui.select.choose': t('common.choose'),
         // A template: a multiple choice names how many are chosen, and the plugin-ui field fills `{count}`.
         'happier.plugin-ui.select.count': t('pluginSurfaces.selectCount'),

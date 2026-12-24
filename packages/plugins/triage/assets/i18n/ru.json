@@ -480,7 +480,7 @@
   "plugins.triage.surface.sources.add": "Добавить источник",
   "plugins.triage.surface.account.unreachable": "Happier сейчас не может связаться с вашей учётной записью, поэтому закрепления и сохранённые представления нельзя изменить.",
   "plugins.triage.surface.detail.openedAt": "Открыто {age}",
-  "plugins.triage.surface.detail.openedBy": "{author} открыл(а) {age}",
+  "plugins.triage.surface.detail.openedBy": "Открыто {age} · {author}",
   "plugins.triage.surface.detail.via": "через {name}",
   "plugins.triage.surface.detail.facts.status": "Статус",
   "plugins.triage.surface.detail.facts.unavailable": "Недоступно в этом источнике",
