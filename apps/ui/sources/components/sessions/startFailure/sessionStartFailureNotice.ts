@@ -20,6 +20,16 @@ export type SessionStartFailureNotice = Readonly<{
     issue: SessionRuntimeIssueV1;
 }>;
 
+const CONVERSATION_GONE_CODE = 'AGENT_RESUME_PROVIDER_STATE_MISSING';
+
+/**
+ * Some Agents ask for their conversation only with the first message. That message's refusal then says it is
+ * gone, while the Session already runs.
+ */
+export function readConversationGoneIssue(refusal: SessionRuntimeIssueV1 | null | undefined): SessionRuntimeIssueV1 | null {
+    return refusal?.code === CONVERSATION_GONE_CODE ? refusal : null;
+}
+
 /** The causes whose step tells the person to send the message again; with a queued message the step is its Deliver. */
 const QUEUED_INPUT_CAUSE_KEYS: Readonly<Partial<Record<string, TranslationKeyNoParams>>> = {
     team_credential_binding_not_current: 'session.startFailure.queuedInputCause.team_credential_binding_not_current',
@@ -39,9 +49,11 @@ export function resolveSessionStartFailureNotice(input: Readonly<{
      * again" names that row's Deliver step instead, so following it never sends the message twice.
      */
     queuedInputDeliverable?: boolean;
+    /** From `readConversationGoneIssue`: a running Session can't go on either once its conversation is gone. */
+    conversationGoneIssue?: SessionRuntimeIssueV1 | null;
 }>): SessionStartFailureNotice | null {
-    const { issue } = input;
-    if (input.sessionActive || !issue || issue.scope !== 'primary_session' || issue.status !== 'failed') return null;
+    const issue = input.conversationGoneIssue ?? (input.sessionActive ? null : input.issue);
+    if (!issue || issue.scope !== 'primary_session' || issue.status !== 'failed') return null;
     if (issue.failureCause?.phase === 'turn') return null;
     const queuedStepKey = input.queuedInputDeliverable ? QUEUED_INPUT_CAUSE_KEYS[issue.code] : undefined;
     const message = queuedStepKey ? t(queuedStepKey)
@@ -55,7 +67,7 @@ export function resolveSessionStartFailureNotice(input: Readonly<{
         retryable: issue.failureCause?.retryable !== false && !providerFailure
             && issue.code !== 'codex_refresh_free_auth_unsupported' && issue.code !== 'plugin_disabled'
             && issue.failureCause?.failureReason !== 'model_selection_required',
-        continuesWithHistory: issue.code === 'AGENT_RESUME_PROVIDER_STATE_MISSING',
+        continuesWithHistory: issue.code === CONVERSATION_GONE_CODE,
         issue,
     };
 }

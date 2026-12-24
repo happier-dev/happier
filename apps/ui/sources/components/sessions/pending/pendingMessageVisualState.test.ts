@@ -483,6 +483,18 @@ describe('getPendingMessageVisualState', () => {
         expect(resolveSessionDeliveryFailure([pendingMessage()], null, false)).toBeNull();
     });
 
+    it('leaves a gone conversation to the start-failure notice, and keeps any other refusal on its message', () => {
+        const refused = (code: string) => pendingMessage({ pendingDeliveryStatus: 'blocked',
+            pendingDeliveryBlockedReason: 'provider_rejected_before_acceptance', pendingDeliveryRuntimeIssue: {
+                v: 1, scope: 'primary_session', status: 'failed', source: 'agent_session_error', occurredAt: 1, code } });
+        const session = { active: true, activeAt: 1 };
+        const gone = getPendingMessageVisualState(refused('AGENT_RESUME_PROVIDER_STATE_MISSING'), { session });
+        expect(gone.deliveryBlockedPresentation?.statedByStartFailure).toBe(true);
+        expect(pendingMessageStatesBlockedReason(gone)).toBe(false);
+        const other = getPendingMessageVisualState(refused('provider_refused'), { session });
+        expect(pendingMessageStatesBlockedReason(other)).toBe(true);
+    });
+
     it('says that the computer keeps no start of this Session, and offers a new Session', () => {
         const blocked = pendingMessage({ pendingDeliveryStatus: 'blocked', pendingDeliveryBlockedReason: 'session_input_target_unavailable' });
         const session = { active: false, activeAt: 1, pendingActivationFailureDetails: { reason: 'identity-unavailable' as const },

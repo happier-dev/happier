@@ -416,7 +416,7 @@ import { useSessionRuntimeStatusSource } from "@/components/sessions/shell/useSe
 import { SESSION_USAGE_LIMIT_RECOVERY_BADGE_KEY, buildSessionUsageLimitRecoveryPresentation, resolveSessionUsageLimitRecoveryOperationStatus, isSessionUsageLimitRecoveryCheckNowAction, isSessionUsageLimitRecoveryCheckingOperationAction, readSessionUsageLimitRecoveryFromMetadata, type SessionUsageLimitRecoveryActionKind, type SessionUsageLimitRecoveryState, type UsageLimitRecoveryOperationStatus, type UsageLimitRecoverySettings } from "@/components/sessions/usageLimitRecovery/sessionUsageLimitRecoveryPresentation";
 import { SessionUsageLimitRecoveryCard } from "@/components/sessions/usageLimitRecovery/SessionUsageLimitRecoveryBanner";
 import { buildMultiProviderPoolSettingsRoute } from "@/components/settings/connectedServices/collection/connectedServicesCollectionRoutes";
-import { resolveSessionStartFailureNotice } from "@/components/sessions/startFailure/sessionStartFailureNotice";
+import { readConversationGoneIssue, resolveSessionStartFailureNotice } from "@/components/sessions/startFailure/sessionStartFailureNotice";
 import { buildSessionNearLimitPresentation, dismissSessionNearLimit, readDismissedSessionNearLimitKeys } from "@/components/sessions/usageLimitRecovery/sessionNearLimitPresentation";
 import { formatResetAtTime } from "@/utils/time/formatResetAtTime";
 import { formatUsageLimitRecoveryOperationError } from "@/components/sessions/usageLimitRecovery/formatUsageLimitRecoveryOperationError";
@@ -6270,6 +6270,8 @@ export function useSessionComposerController({
                 sessionActive: session.active === true,
                 appliedProviderBinding: providerLaunchBinding,
                 queuedInputDeliverable,
+                conversationGoneIssue: pendingMessages.reduce<ReturnType<typeof readConversationGoneIssue>>((found, message) =>
+                    found ?? readConversationGoneIssue(message.pendingDeliveryRuntimeIssue), null),
             });
         }, [pendingMessages, pendingMessagesLoaded, pendingReadState, providerLaunchBinding, session]);
         // The account the person chose after the refusal; the Session's own sign-in has no name here.

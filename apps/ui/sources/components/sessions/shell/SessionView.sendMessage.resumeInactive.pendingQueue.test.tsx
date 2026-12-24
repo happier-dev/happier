@@ -756,12 +756,21 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
         } finally { await screen.unmount(); }
     });
 
-    it('continues a start failure whose conversation is gone through the same draft flow as a failed Resume', async () => {
-        updateSession({ activeAt: 300, pendingActivationAuthorization: null, lastRuntimeIssue: {
-            v: 1, scope: 'primary_session', status: 'failed', source: 'agent_session_error', occurredAt: 301,
+    it.each([
+        { name: 'a start failure whose conversation is gone', running: false },
+        // Claude asks for its conversation with the first message, so the Session already runs when it is refused.
+        { name: 'a message refused because the conversation is gone', running: true },
+    ])('continues $name through the same draft flow as a failed Resume', async ({ running }) => {
+        const issue = {
+            v: 1 as const, scope: 'primary_session' as const, status: 'failed' as const, source: 'agent_session_error' as const, occurredAt: 301,
             code: 'AGENT_RESUME_PROVIDER_STATE_MISSING',
-            failureCause: { phase: 'thread_open', failureReason: 'unclassified_provider_error', retryable: false },
-        } });
+            failureCause: { phase: 'thread_open' as const, failureReason: 'unclassified_provider_error' as const, retryable: false },
+        };
+        updateSession({ active: running, activeAt: 300, pendingActivationAuthorization: null, lastRuntimeIssue: running ? null : issue });
+        if (running) storage.getState().applyPendingSnapshot('s1', { messages: [{ ...durablePendingRow('refused'),
+            pendingDeliveryStatus: 'blocked', pendingDeliveryBlockedReason: 'provider_rejected_before_acceptance',
+            pendingDeliveryRuntimeIssue: issue,
+        }], discarded: [] });
         modalMockState.current?.spies.show.mockClear();
         const screen = await renderSessionView();
         try {

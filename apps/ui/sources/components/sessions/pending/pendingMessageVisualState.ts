@@ -13,7 +13,7 @@ import { followInputNeedsYou, isHostAuthoredInputMeta, isHostOnboardingInputMeta
 import { followNoticeSourceKey, groupFollowNoticesBySource } from './followNoticeGroups';
 import type { SessionFollowInputV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
 import { presentExecutionRunFailureSummary, presentSessionActivationFailure, presentSessionContinuationFailure, presentSessionRuntimeIssue, type SessionActivationFailurePresentation } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
-import { resolveSessionStartFailureNotice } from '@/components/sessions/startFailure/sessionStartFailureNotice';
+import { readConversationGoneIssue, resolveSessionStartFailureNotice } from '@/components/sessions/startFailure/sessionStartFailureNotice';
 import { readLatestLocalOutboundPendingUserMessageAt } from '@/sync/domains/messages/outgoingUserMessageActivity';
 import { isSessionMachineAccessRemoved } from '@/components/sessions/access/sessionMachineAccessRemoved';
 import { readApprovalResultArtifactId } from '@/components/sessions/transcript/references/approvalResultInput';
@@ -386,9 +386,10 @@ export function getPendingDeliveryBlockedReasonPresentation(
         ? t('session.accessWithdrawn') : null;
     // A provider that never took the message because the Session's start failed: the start-failure banner's typed
     // cause is the one reason, with its step naming this row's Deliver (the row is the queued message).
-    const startFailure = !cause && reason === 'provider_unavailable_before_acceptance' && session
+    const conversationGoneIssue = readConversationGoneIssue(message.pendingDeliveryRuntimeIssue);
+    const startFailure = !cause && (reason === 'provider_unavailable_before_acceptance' || conversationGoneIssue) && session
         ? resolveSessionStartFailureNotice({ issue: session.lastRuntimeIssue, sessionActive: session.active === true,
-            queuedInputDeliverable: true }) : null;
+            queuedInputDeliverable: true, conversationGoneIssue }) : null;
     const refusedStart = !cause && reason === 'session_input_target_unavailable'
         ? presentSessionActivationFailure(readOwnStartFailure(message, session)) : null;
     // The Run this message waited for ended for a reason of its own; the message says it as that Run's row does.
