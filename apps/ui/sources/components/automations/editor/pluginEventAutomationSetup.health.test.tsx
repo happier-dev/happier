@@ -620,7 +620,8 @@ it.each([
         // Prove the empty Home read is admitted before testing the rendered starter handoff.
         const { listWorkflowTriggerSets } = await import('@/sync/domains/workflows/workflowTriggerActions');
         expect(await listWorkflowTriggerSets({ scope: 'account_inline' })).toEqual([]);
-        storage.getState().applyMachines([fresh.machineTarget.machine], true, { sourceServerId: connection.serverId });
+        // With no computer online, Add check opens the check this Home runs itself instead.
+        storage.getState().applyMachines([{ ...fresh.machineTarget.machine, activeAt: Date.now() }], true, { sourceServerId: connection.serverId });
         observeMachinePresenceForTest(accountLifetime.scope, [machineId]);
         // This Home has listed its Machines, so Add check knows which computer can run the check.
         storage.getState().markMachineListSettled(connection.serverId);

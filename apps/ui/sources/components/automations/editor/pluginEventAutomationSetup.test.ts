@@ -970,7 +970,10 @@ describe('Plugin Event Automation setup orchestration', () => {
                 inputHints: normalizePluginActionInputHintsV2(declaration?.inputHints, declaration?.inputSchema) ?? null },
         });
         setupSchemas.set(event.setupAction.id, event.setupAction.inputSchema);
-        const base = durablePushSetupParams(event);
+        // Two accounts to pick from: only a single one would come chosen.
+        const base = { ...durablePushSetupParams(event), resolveConnectedAccountOptions: async () => ({ supported: true as const,
+            result: { ok: true as const, options: [{ value: deploymentAccount, label: 'Work GitHub' },
+                { value: { ...deploymentAccount, accountId: 'account-b' }, label: 'Other GitHub' }] } }) };
         const dispatch = vi.fn<PluginContributedActionDispatch>(async () => ({ ok: false, code: 'unavailable', reason: 'unavailable' } as const));
         let presentedInput: Readonly<Record<string, unknown>> | undefined;
         const present = vi.fn<NonNullable<typeof base.present>>(({ form }) => {
