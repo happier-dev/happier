@@ -1146,7 +1146,7 @@ export async function setServerProfileClientCertificate(opts: Readonly<{
       },
     };
   });
-  return { profile: withProfileUsage(requireProfileProjection(settings.servers?.[profile.id], profile.id)), homeUnavailable };
+  return { profile: await withProfileUsage(requireProfileProjection(settings.servers?.[profile.id], profile.id)), homeUnavailable };
 }
 
 export async function removeServerProfile(

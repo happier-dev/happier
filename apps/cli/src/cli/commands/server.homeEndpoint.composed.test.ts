@@ -151,7 +151,7 @@ describe('Home endpoint publication → server set → daemon launch', () => {
         expect(added).toMatchObject({ ok: true, kind: 'server_add' });
         expect(notices).toHaveBeenCalledOnce();
         const offId: string = added.data.created.id;
-        expect(await run(replace(offId))).toMatchObject({ ok: true, kind: 'server_set' });
+        expect(await run(replace(offId))).toMatchObject({ ok: true, kind: 'server_set', data: { profile: { id: offId } } });
         expect(notices).toHaveBeenCalledOnce();
         expect((await getServerProfile(offId)).clientCertificate).toMatchObject({ certificatePath: replacement.leafCertificatePath });
 
