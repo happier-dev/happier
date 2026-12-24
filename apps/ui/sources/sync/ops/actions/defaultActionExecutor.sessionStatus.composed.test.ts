@@ -18,7 +18,7 @@ import { bindHomeDomainActionHttpRequestV1 } from '@happier-dev/protocol/actions
 import { SessionModelSelectionV2Schema, sessionModelSelectionV2TeamBindingIntent } from '@happier-dev/protocol/providers/selection/v2';
 import { TeamCredentialResourceCatalogEntryV1Schema } from '@happier-dev/protocol/teams';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
-import { readAccountAgentProviderRequirements } from '@/providers/catalog/accountProviderDeclarations';
+import { readAccountAgentProviderRequirements, readAccountAgentQualifiedConnectedAccounts } from '@/providers/catalog/accountProviderDeclarations';
 import { createPlainProjectAccountRowListFixture } from '@/dev/testkit/fixtures/projectAccountRows';
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 
@@ -365,6 +365,44 @@ it.each(['accepted', 'recipient', 'unavailable'] as const)('projects %s checkout
   expect(homes.requests.filter(request => request.path.includes('/project-rows'))).toHaveLength(1);
 });
 
+
+it('says a Session on the person\'s own Provider connection can answer while its Agent is signed out', async () => {
+  const serverId = await homes.addHome({ name: 'Provider route', serverUrl: 'https://provider-status.test', accountId: 'alice', currentAccount: true });
+  const machineId = 'provider-machine';
+  const agentTargetKey = 'agent:happier.agent.codex/codex';
+  const machine = createHydratedPlainMachineFixture({ id: machineId, accountId: 'alice', machine: { activeAt: Date.now() } });
+  await publishMachineInventoryForTest({ serverId, accountId: 'alice' }, [machine]);
+  homes.answer(serverId, `/v1/machines/${machineId}`, {
+    body: { machine: createPlainMachineRowFixture({ id: machineId, accountId: 'alice', machine }) },
+  });
+  const inventory = createReadyMachineAgentInventoryFixture([{ agentId: 'codex', title: 'Codex' }]);
+  const providerRequirements = readAccountAgentProviderRequirements(agentTargetKey, { kind: 'account' });
+  if (!providerRequirements) throw new Error('Expected bundled Codex Provider requirements');
+  network.respond(RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE, {
+    protocolVersion: 1, projection: { ...inventory.projection, agentsById: {
+      codex: { ...inventory.projection.agentsById.codex, identity: { pluginId: 'happier.agent.codex', localId: 'codex' }, providerRequirements,
+        connectedAccounts: readAccountAgentQualifiedConnectedAccounts(agentTargetKey, { kind: 'account' }) },
+    } },
+  });
+  network.respond(RPC_METHODS.DAEMON_AGENTS_INSTALL_LIST, { jobs: [] });
+  network.respond('capabilities.detect', { protocolVersion: 1, results: { 'cli.codex': { ok: true, checkedAt: 1, data: {
+    agentId: 'codex', title: 'Codex', installed: true, version: '1.0.0', latestVersion: null, update: { supported: false, command: null },
+    signIn: { status: 'signedOut', loginSupport: 'login_terminal' }, platform: { supported: true }, dependencies: [],
+    install: { available: false, mode: 'manual', sizeBytes: null, guideUrl: null },
+    isLoggedIn: false, authStatus: { state: 'logged_out', checkedAt: 1 },
+  } } } });
+  const read = async (id: string, modelSelectionIntentV2?: ReturnType<typeof SessionModelSelectionV2Schema.parse>) => {
+    const session = createSessionFixture({ id, encryptionMode: 'plain', access: createSessionAccessFixture('owner'), metadata: {
+      ...createSessionFixture().metadata!, machineId, flavor: 'codex', connectedServices: { v: 2, bindingsByServiceId: {} }, ...(modelSelectionIntentV2 ? { modelSelectionIntentV2 } : {}) } });
+    homes.answer(serverId, `/v2/sessions/${id}`, { body: createPlainSessionByIdResponseFixture(session) });
+    return createDefaultActionExecutor().execute('session.status.get', { sessionId: id, readiness: true },
+      { surface: 'ui', serverId, expectedAccountId: 'alice' });
+  };
+  expect(await read('native-session')).toMatchObject({ ok: true, result: { readiness: { status: 'unavailable', cause: 'agent' } } });
+  expect(await read('provider-session', SessionModelSelectionV2Schema.parse({ v: 2, updatedAt: 1, ref: {
+    source: 'account_provider_connection', agentTargetKey, providerConnectionId: 'my-connection', modelId: 'glm' } })))
+    .toMatchObject({ ok: true, result: { readiness: { status: 'ready', cause: null } } });
+});
 
 it('reads qualified configured ACP facts for a Session declaring the bare Agent id', async () => {
   const serverId = await homes.addHome({ name: 'ACP', serverUrl: 'https://acp-status.test', accountId: 'alice', currentAccount: true });

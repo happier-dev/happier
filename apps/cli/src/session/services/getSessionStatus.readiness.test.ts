@@ -65,6 +65,7 @@ it.each([
   { signIn: { status: 'signedOut', loginSupport: 'login_terminal' }, state: 'needsSignIn' },
   { signIn: { status: 'signedIn', loginSupport: 'login_terminal' }, state: 'ready' },
   { signIn: { status: 'signedOut', loginSupport: 'login_terminal' }, state: 'ready', connected: true },
+  { signIn: { status: 'signedOut', loginSupport: 'login_terminal' }, state: 'ready', provider: true },
 ])('uses canonical Agent readiness in Session status: $state / $signIn.loginSupport', async ({ signIn, state, ...selection }) => {
   const sessionId = 'c123456789012345678901234';
   const configured = 'configured' in selection && selection.configured;
@@ -77,6 +78,8 @@ it.each([
       ...(connected ? { modelSelectionIntentV2: { v: 2, updatedAt: 10,
         ref: { source: 'connected_account', purpose, endpointTemplateId: 'route',
           agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'provider/model' } } } : {}),
+      ...('provider' in selection ? { modelSelectionIntentV2: { v: 2, updatedAt: 10, ref: { source: 'account_provider_connection',
+        providerConnectionId: 'my-connection', agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'provider/model' } } } : {}),
       ...(configured ? {
       runtimeDescriptorV1: { v: 1, agentId, agent: { definitionId } },
       acpConfiguredBackendV1: { v: 1, updatedAt: 1, backendId: definitionId, title: 'Foldseed' } } : {}) }),

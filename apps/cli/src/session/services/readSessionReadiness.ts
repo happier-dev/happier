@@ -179,7 +179,9 @@ export async function readSessionReadiness(input: Readonly<{
             }
             const state = facts ? resolveMachineAgentExecutionStateV1({ ...facts,
               signIn: { status: native ? facts.signIn.status : 'unknown', native: facts.signIn },
-              known: !unavailable, ...(native ? {} : { authenticationRequired: !teamProviderAuthReady && !connectedAccountModel }) }) : 'unknown';
+              known: !unavailable, ...(native ? {} : { authenticationRequired: !teamProviderAuthReady
+                // The Session runs through the person's own Provider connection, not the Agent's sign-in.
+                && !connectedAccountModel && !(ambientProvider?.status === 'resolved' && ambientProvider.providerConnectionId) }) }) : 'unknown';
             agent = { agentId, ...(definitionId ? { definitionId } : {}), current: Boolean(facts && !unavailable),
               observedAtMs: facts && !unavailable ? Date.now() : null, state,
               repair: state === 'needsSignIn' && native && target.access?.role === 'manage'

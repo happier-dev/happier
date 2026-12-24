@@ -23,7 +23,7 @@ import { buildSessionReadinessViewModel } from '@/components/sessions/model/sess
 import { findCurrentTeamCredentialProviderModel } from '@/components/sessions/teamCredentials/teamCredentialProviderModelCurrentness';
 import { resolveSessionModelSelectionDisposition } from '@/sync/domains/models/resolveSessionModelSelectionDisposition';
 import { getSessionRunnerRuntimeStatusSnapshot } from '@/sync/ops/sessionRunnerRestart';
-import { providerDeclarationContext, readAccountAgentProviderRequirements,
+import { providerDeclarationContext, readAccountAgentProviderRequirements, readAccountAgentQualifiedConnectedAccounts,
   readAccountProviderDeclarations } from '@/providers/catalog/accountProviderDeclarations';
 import { readSessionConnectedServiceBindings } from '@/sync/domains/connectedServices/readSessionConnectedServiceBindings';
 import { areTeamResourceConnectedServiceSelectionsEqual } from '@/sync/domains/connectedServices/connectedServicesAgentOptionStateBindings';
@@ -177,13 +177,17 @@ export async function readUiSessionStatus(
       : { kind: operation === 'credential' ? 'unknown' : 'not_required' };
     let selection: Parameters<typeof buildSessionReadinessViewModel>[0]['selection'] = native || credentialBindings
       ? { credentialBindings } : null;
-    if ((teamRoute || acceptedTeamProviderBinding || teamBindings.length > 0) && selectedMachineId) {
+    const readProjection = async (machineId: string): Promise<PluginProjectionV2 | null> => {
       let projection: PluginProjectionV2 | null = null;
       try {
-        projection = (await loadDaemonMergedProjectionInputs({ machineId: selectedMachineId, serverId: account.serverId,
+        projection = (await loadDaemonMergedProjectionInputs({ machineId, serverId: account.serverId,
           accountLifetime: account.accountLifetime, sections: DAEMON_AGENT_CATALOG_SECTIONS, ...(signal ? { signal } : {}) }))?.pluginProjectionV2 ?? null;
       } catch { signal?.throwIfAborted(); }
       account.assertCurrent();
+      return projection;
+    };
+    if ((teamRoute || acceptedTeamProviderBinding || teamBindings.length > 0) && selectedMachineId) {
+      const projection = await readProjection(selectedMachineId);
       const projectedAgent = projection?.agentsById[agentId ?? ''];
       const acceptedConnectedServiceIds = resolveProjectedConnectedAccountServiceKeys(projectedAgent?.connectedAccounts ?? []);
       const acceptedServiceIds = new Set([
@@ -323,6 +327,14 @@ export async function readUiSessionStatus(
       selection = { credentialBindings, teamCredentialResources: resources,
         credentialBindingsReady: resourcesCurrent && (relevantTeamBindings.length === 0 || credentialIdentity !== null),
         ...(providerRoute ? { providerRoute } : {}) };
+    } else if (routeProviderConnectionId && targetKey && selectedMachineId) {
+      // The Session runs through the person's own Provider connection, not the Agent's sign-in. A connection that
+      // stopped working says so when the Session answers.
+      const context = providerDeclarationContext(selectedMachineId, await readProjection(selectedMachineId));
+      const requirements = readAccountAgentProviderRequirements(targetKey, context);
+      selection = { credentialBindings, providerRoute: { ready: requirements !== null,
+        suppressedConnectedServiceIds: requirements?.authIsolation.suppressConnectedServiceIds ?? [],
+        acceptedConnectedServiceIds: resolveProjectedConnectedAccountServiceKeys(readAccountAgentQualifiedConnectedAccounts(targetKey, context) ?? []) } };
     }
     const model = buildSessionReadinessViewModel({ configured: true, operation, credential,
       credentialRequiredForConversation: Boolean(teamRoute || acceptedTeamProviderBinding || teamBindings.length > 0), machine: { scope: account.accountLifetime.scope,
