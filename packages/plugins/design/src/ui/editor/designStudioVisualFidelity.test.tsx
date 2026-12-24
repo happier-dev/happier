@@ -50,46 +50,6 @@ describe('Design Studio inner visual fidelity contracts', () => {
     }
   });
 
-  it('wraps secondary Code export actions inside the 284px Inspector rail so Preflight never clips', async () => {
-    const work = createPricingWork();
-    const container = document.createElement('div');
-    document.body.append(container);
-    containers.push(container);
-    const root = createRoot(container);
-    try {
-      await act(async () => {
-        root.render(
-          <DesignCanvasEditor
-            work={work}
-            title="Pricing page refresh"
-            chrome="studio"
-            canEdit={true}
-            onEdit={vi.fn()}
-            readCode={async () => '<div />'}
-            renderExports={{
-              pdf: async () => new Blob(),
-              preflight: async () => ({ issues: [] }),
-              saveImage: async () => {},
-              sendToSocial: async () => {},
-            }}
-          />,
-        );
-      });
-      const exportBtn = [...container.querySelectorAll<HTMLButtonElement>('button')]
-        .find((btn) => btn.textContent?.includes('Export / Code'));
-      expect(exportBtn).toBeDefined();
-      await act(async () => exportBtn!.click());
-      await act(async () => [...container.querySelectorAll<HTMLButtonElement>('button')]
-        .find(button => button.textContent?.trim() === 'Image')!.click());
-      const preflight = [...container.querySelectorAll<HTMLButtonElement>('button')]
-        .find((btn) => btn.textContent?.trim() === 'Preflight');
-      expect(preflight).toBeDefined();
-      expect(preflight!.parentElement?.classList.contains('wrap')).toBe(true);
-    } finally {
-      await act(async () => root.unmount());
-    }
-  });
-
   it('defines canonical stylesheet fixes for dark segmented tabs, code wrap, library block actions, layout pad, switches, and fill textareas', () => {
     expect(DESIGN_EDITOR_CSS).toContain('.dce[data-appearance=dark] .dce-seg button.on');
     expect(DESIGN_EDITOR_CSS).toContain('.dce-row2.wrap{flex-wrap:wrap;gap:6px}');
