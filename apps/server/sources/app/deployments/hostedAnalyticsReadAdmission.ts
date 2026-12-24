@@ -7,7 +7,6 @@ type AnalyticsReadRefusal = Readonly<{
     ok: false;
     status: number;
     code: string;
-    detail?: Readonly<Record<string, unknown>>;
 }>;
 
 /** Resolve the exact Environment and check its owner's hosted analytics eligibility in the same snapshot. */
@@ -18,8 +17,7 @@ export async function admitHostedAnalyticsReadInTx(
     authentication: DeploymentAuthentication,
     env: NodeJS.ProcessEnv,
 ) {
-    const refuse = (status: number, code: string, detail?: AnalyticsReadRefusal['detail']): AnalyticsReadRefusal =>
-        ({ ok: false, status, code, detail });
+    const refuse = (status: number, code: string): AnalyticsReadRefusal => ({ ok: false, status, code });
     const loaded = await loadDeploymentEnvironmentForReadInTx(
         tx, actorAccountId, address.serverId, address.environmentId, authentication,
     );
@@ -27,9 +25,5 @@ export async function admitHostedAnalyticsReadInTx(
     if (loaded.row.deletedAt !== null) return refuse(404, 'deployment_unavailable');
     const inclusion = await readHostedAnalyticsInclusionInTx(tx, loaded.admission.owner, env);
     if (inclusion.ok) return loaded;
-    if (inclusion.error === 'hosted_analytics_not_included') return refuse(403, inclusion.error);
-    if (inclusion.error === 'hosted_analytics_events_limit') {
-        return refuse(429, inclusion.error, { limit: inclusion.limit, current: inclusion.current });
-    }
-    return refuse(503, inclusion.error);
+    return refuse(inclusion.error === 'hosted_analytics_not_included' ? 403 : 503, inclusion.error);
 }

@@ -914,7 +914,7 @@ async function resolveExternalActionExecutionMachineAccessInTx(
         ? native.restrictedSessionSpawnCodec || native.restrictedReviewStartCodec ? 'scoped'
             : native.fullRequesterStart ? 'full' : undefined
         : undefined;
-    const requesterStart = native ? signedPlacement ? { kind: 'signed' as const, placement: signedPlacement,
+    const requesterStart: MachineAdmissionInput['requesterStart'] = native ? signedPlacement ? { kind: 'signed', placement: signedPlacement,
         custodianAccountId: native.custodianAccountId, installationId: native.installationId } : undefined
         : input.requesterStart?.kind === 'session' && sessionSpawnAdmission?.managedPresetAcquisition
             ? undefined : input.requesterStart;
@@ -1655,9 +1655,9 @@ export type VerifiedExternalActionExecutionRequest = Readonly<{
     /** This exact installed seed was admitted at Home ingress. */
     workspaceSyncSeedAdmission?: WorkspaceSyncSeedAdmission;
     /** Cached target-bootstrap writer/target admission for reuse within the same socket RPC invocation. */
-    workspaceSyncWriterTargetAdmission?: NonNullable<Awaited<ReturnType<typeof readCurrentWorkspaceSyncHandoffWriterTarget>>>;
+    workspaceSyncWriterTargetAdmission?: WorkspaceSyncHandoffWriterTargetAdmission;
     /** Cached project-source admission for reuse within the same socket RPC invocation. */
-    workspaceSyncProjectSourceAdmission?: NonNullable<Awaited<ReturnType<typeof readCurrentWorkspaceSyncProjectSourceAuthorization>>>;
+    workspaceSyncProjectSourceAdmission?: WorkspaceSyncProjectSourceAdmission;
     /** The router selects the publisher and relays Home-admitted aborts as ordinary Session writes. */
     sessionRpcTarget?: Readonly<
         { sessionId: string; machineId?: string; homeAdmittedControl?: never }
@@ -2771,7 +2771,7 @@ async function verifyCommon(
     const nativeReport = proof.method.toUpperCase() === 'POST' && proof.path.split('?')[0] === '/v1/machines/managed/controller/report'
         ? ManagedControllerCredentialDeliveryReportV1Schema.safeParse(proof.body) : null;
     const managedExecWake = childPurpose.managedExecWake;
-    const managedExecWakeContinuation = managedExecWake && 'correlation' in managedExecWake ? managedExecWake : undefined;
+    const managedExecWakeContinuation = managedExecWake && managedExecWake.phase !== 'admit' ? managedExecWake : undefined;
     const purpose: ExternalActionVerificationPurpose | undefined = managedPowerContinuation || managedExecWakeContinuation
         ? { kind: 'admitted-managed-power-continuation' }
         : report?.success
@@ -6919,7 +6919,7 @@ export async function verifyExternalActionDomainExecutionRequest(
                 && proof.path !== managedMachineActionEndpointPathV1('machines.managed.get')
             || !body || !('homeId' in body) || !('managedId' in body)
             || body.homeId !== admission.input.homeId || body.managedId !== admission.input.managedId) {
-            return refuse('managed_exec_target');
+            return refuse('managed_machine_purpose');
         }
     } else if (verified.signedChildPurpose.managedExecWake) {
         // The signed purpose already pinned the exact power child and HTTP phase.
@@ -7361,6 +7361,24 @@ type VerifiedWorkspaceSyncSource = VerifiedExternalActionExecutionRequest & Read
     sourceMachineAdmission: Extract<MachineAdmission, { kind: 'admitted' }>;
 }>;
 
+type WorkspaceSyncParentRoute = Pick<NonNullable<Awaited<ReturnType<typeof readMachineDevcontainerWorkspaceSyncRouteInTx>>>,
+    'parentMachineId' | 'parentInstallationId' | 'custodianAccountId'>;
+
+type WorkspaceSyncProjectSourceAdmission = Readonly<{
+    verified: VerifiedWorkspaceSyncSource;
+    receivingMachineAdmission?: SocketRpcMachineAdmissionContextV1;
+    route: WorkspaceSyncParentRoute;
+}>;
+
+type WorkspaceSyncHandoffWriterTargetAdmission = Readonly<{
+    verified: VerifiedWorkspaceSyncSource;
+    writer: Extract<MachineAdmission, { kind: 'admitted' }>;
+    target: Extract<MachineAdmission, { kind: 'admitted' }>;
+    physicalTarget: NonNullable<Awaited<ReturnType<typeof readMachineDevcontainerWorkspaceSyncEndpointInTx>>>;
+    targetRoute?: WorkspaceSyncParentRoute;
+    receivingMachineAdmission?: SocketRpcMachineAdmissionContextV1;
+}>;
+
 // Machine Access can reach this module before its facts select is initialized.
 function workspaceSyncPrefetchSelect() {
     return withMachineContentSelect({
@@ -7539,10 +7557,7 @@ export async function readCurrentWorkspaceSyncProjectSourceAuthorization(
     routing: WorkspaceSyncSourceRoutingV1,
     writerMachineId: string,
     prefetchedMachines?: WorkspaceSyncPrefetchedMachines,
-): Promise<Readonly<{ verified: VerifiedExternalActionExecutionRequest;
-    receivingMachineAdmission?: SocketRpcMachineAdmissionContextV1;
-    route: Pick<NonNullable<Awaited<ReturnType<typeof readMachineDevcontainerWorkspaceSyncRouteInTx>>>,
-        'parentMachineId' | 'parentInstallationId' | 'custodianAccountId'> }> | null> {
+): Promise<WorkspaceSyncProjectSourceAdmission | null> {
     const root = await readWorkspaceSyncProjectSourceBinding(authorization, routing);
     if (!root) return null;
     const { binding, envelope, relationshipWrite } = root;

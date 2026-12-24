@@ -1,6 +1,7 @@
 import { EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES } from '@happier-dev/protocol/actions/externalActionLimits';
 import type { WorkflowRunLastStartedSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { AutomationActionTrigger } from '@happier-dev/protocol/automations/automationActionTriggerV1';
+import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { appendBoundedPage, summarizeWorkflowRuns } from '@/app/workflows/workflowRunService';
 import { automationSubjectKeyV1, type AutomationSubjectV1 } from '@happier-dev/protocol/automations/automationSubjectV1';
 import { AUTOMATION_V3_DEFINITION_LIST_MAX_ITEMS } from '@happier-dev/protocol/automations/automationApiV3';
@@ -381,7 +382,8 @@ export async function listAutomationAttachedTriggers(params: AutomationAttachedT
             const summaries = new Map(summarizeWorkflowTriggerInputsV1(projection).triggers.map(summary => [summary.triggerId, summary]));
             for (const trigger of row.triggers) {
                 const fact = factsById.get(trigger.id);
-                const triggerSummary = summaries.get(trigger.id);
+                const triggerId = AutomationTriggerIdSchema.parse(trigger.id);
+                const triggerSummary = summaries.get(triggerId);
                 if (!fact || !triggerSummary) continue;
                 // Another Account's authored operand stays private; relation is already selected.
                 const peer = row.accountId !== params.accountId;
@@ -389,7 +391,7 @@ export async function listAutomationAttachedTriggers(params: AutomationAttachedT
                 const environmentKey = attachedEnvironmentKey(fact);
                 const exactEnvironmentSchedule = environmentKey === directKey;
                 const canRevealWorkflow = !peer || environmentKey === undefined || workflowAccess.has(trigger.id);
-                attached.push({ automationId: row.id, triggerId: trigger.id,
+                attached.push({ automationId: row.id, triggerId,
                     workflowDefinitionId: canRevealWorkflow ? row.workflowDefinitionId : null,
                     revision: trigger.revision, enabled: row.enabled && trigger.enabled,
                     relation: directKey === null || fact.subjectKey === directKey || exactEnvironmentSchedule
@@ -429,12 +431,12 @@ export async function listAutomationAttachedTriggers(params: AutomationAttachedT
         return ref?.kind === 'artifact' ? [ref.artifactId] : [];
     }))];
     const lastRuns = new Map<string, WorkflowRunLastStartedSummaryV1 | null>();
-    let remaining = [...actualTriggerIdsByTriggerId.keys()];
+    let remaining: readonly string[] = [...actualTriggerIdsByTriggerId.keys()];
     while (remaining.length > 0) {
         const summaries = await summarizeWorkflowRuns({ accountId: params.accountId, triggerIds: remaining,
             sourceArtifactIds, actualTriggerIdsByTriggerId, pageByteLimit: EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES });
         for (const summary of summaries.triggerSummaries) lastRuns.set(summary.triggerId, summary.lastRun);
-        remaining = [...summaries.remainingTriggerIds];
+        remaining = summaries.remainingTriggerIds;
     }
     const attached = page.attached.map(row => {
         return lastRuns.has(row.triggerId) ? { ...row, lastRun: lastRuns.get(row.triggerId)! } : row;

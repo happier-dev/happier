@@ -427,7 +427,8 @@ describe('Item 2 P03 proof conditions', () => {
                     operation: 'template',
                     mode: 'apply',
                     machineId: f.controller.id,
-                    target: { kind: 'existing', targetLinkId: f.linkId },
+                    target: { kind: 'existing', targetLinkId: f.linkId, expectedRevision: f.linkRevision,
+                        installationId: f.controller.installationId! },
                     environment: {
                         kind: 'existing',
                         environmentId: f.environment.id,

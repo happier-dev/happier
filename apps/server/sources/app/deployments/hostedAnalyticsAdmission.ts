@@ -9,10 +9,11 @@ import { readHostedAnalyticsIngestConfiguration } from './hostedAnalyticsConfigu
 
 function mapHostedAnalyticsInclusion(inclusion: HostedCapAdmissionResult) {
     if (inclusion.ok) return { ok: true as const };
-    if (inclusion.error === 'hosted_analytics_events_limit' && inclusion.limit === 0) {
-        return { ok: false as const, error: 'hosted_analytics_not_included' as const };
+    if (inclusion.error === 'plan_config_unavailable' || inclusion.error === 'account_not_found' || inclusion.error === 'team_not_found') {
+        return { ok: false as const, error: inclusion.error };
     }
-    return inclusion;
+    // One event against an empty month is refused only when the plan includes none.
+    return { ok: false as const, error: 'hosted_analytics_not_included' as const };
 }
 
 export function hostedAnalyticsInclusionOwnerKey(owner: ProjectSourceOwnerV1): string {

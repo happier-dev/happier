@@ -585,7 +585,7 @@ export function createHostedAnalyticsService(env: NodeJS.ProcessEnv, publishChan
             const admitted = await inReadSnapshot(async tx => {
                 const loaded = await admitHostedAnalyticsReadInTx(tx, actorAccountId, input, authentication, env);
                 if (!loaded.ok) {
-                    return { ok: false as const, response: refuse(loaded.status, loaded.code, loaded.detail) };
+                    return { ok: false as const, response: refuse(loaded.status, loaded.code) };
                 }
                 if (operation === 'deleteActor' && !loaded.admission.canManage && !canEditDeploymentEnvironmentData(loaded.admission, loaded.row)) {
                     return { ok: false as const, response: refuse(403, 'deployment_access_denied') };

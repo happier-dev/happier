@@ -223,23 +223,18 @@ describe('NEON-DBW-BACKEND-HUNT-1208 F6 + F10 cost contracts', () => {
         try {
             const result = await inTx(async tx => {
                 const tracked = wrapTxWithWaveCounter(tx);
-                const res = await readEnvironmentSecretLaunchAdmissionInTx(
-                    tracked.tx,
-                    fixture.account.id,
-                    {
-                        kind: 'bindingPreparation',
-                        serverId,
-                        environmentId: fixture.environment.id,
-                        expectedRevision: fixture.environment.revision,
-                        targetLinkId: fixture.runtimeLink.id,
-                        dataRoleTargetLinkIds: [fixture.dataLink.id],
-                        domainIds: ['domain-missing-1'],
-                        copyRestoreRecipient: {
-                            machineId: fixture.machineId,
-                            installationId: fixture.installationId,
-                        },
-                    },
-                );
+                // The signed Runner request adds its target and recipient to the same preparation read.
+                const input = {
+                    kind: 'clientBindings' as const,
+                    serverId,
+                    environmentId: fixture.environment.id,
+                    expectedRevision: fixture.environment.revision,
+                    targetLinkId: fixture.runtimeLink.id,
+                    dataRoleTargetLinkIds: [fixture.dataLink.id],
+                    domainIds: ['domain-missing-1'],
+                    copyRestoreRecipient: { machineId: fixture.machineId, installationId: fixture.installationId },
+                };
+                const res = await readEnvironmentSecretLaunchAdmissionInTx(tracked.tx, fixture.account.id, input);
                 return { res, stats: tracked.stats() };
             });
 

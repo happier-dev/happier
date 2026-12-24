@@ -1030,7 +1030,10 @@ async function readDeploymentCandidatePublicationHttpPurposeInTx(tx: Tx,
                     ? row.runtimeTargetLinkId ?? undefined
                     : undefined
     );
-    const admit = async (artifactId: string, requiredStoredKind: string) => {
+    const admit = async (artifactId: string, requiredStoredKind: string): Promise<typeof custody & {
+        publicationGrants: Pick<ArtifactAccessGrantSetInputV1, 'principal' | 'accessLevel'>[];
+        requiredStoredKind: string; sourceReaders?: readonly ArtifactSourceReader[];
+    }> => {
         const publicationGrants: Pick<ArtifactAccessGrantSetInputV1, 'principal' | 'accessLevel'>[] = [];
         publicationGrants.push({ principal: custody.owner, accessLevel: 'admin' });
         if (artifactId === scope.contentArtifactId) {
@@ -1126,7 +1129,7 @@ export function createDeploymentCandidateArtifactMutationGuard(input: Readonly<{
             return {
                 publicationGrants: admission.publicationGrants,
                 requiredStoredKind: admission.requiredStoredKind,
-                ...('sourceReaders' in admission && admission.sourceReaders ? { sourceReaders: admission.sourceReaders } : {}),
+                ...(admission.sourceReaders ? { sourceReaders: admission.sourceReaders } : {}),
             };
         },
     };
@@ -2296,9 +2299,7 @@ async function admitSetupCatalogAppsInTx(tx: Tx, binding: ExternalActionExecutio
         if (app.environment.kind === 'create' && app.environment.controllerMachineId !== app.machineId) return false;
     }
     const sourceIds = [...new Set(catalogApps.flatMap(app => app.source ? [app.source.id] : []))];
-    const sources = sourceIds.length === 0
-        ? new Map<string, Awaited<ReturnType<typeof resolveProjectSourceAccessInTx>>>()
-        : await resolveProjectSourcesAccessInTx(tx, binding.accountId, sourceIds, authentication);
+    const sources = new Map(await resolveProjectSourcesAccessInTx(tx, binding.accountId, sourceIds, authentication));
     const ownerKeyOf = (owner: ProjectSourceOwnerV1) => owner.kind === 'account' ? `account:${owner.accountId}` : `team:${owner.teamId}`;
     const newProjectOwnersByKey = new Map<string, ProjectSourceOwnerV1>();
     const machinesByOwner = new Map<string, { owner: ProjectSourceOwnerV1; inputs: Array<{ machineId: string; role: 'target'; installationId: string }> }>();

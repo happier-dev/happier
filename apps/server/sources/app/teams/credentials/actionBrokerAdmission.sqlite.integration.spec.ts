@@ -121,7 +121,6 @@ describe('finite Team Action single-use Home admission', () => {
             teamId: shared.team.id,
             custodianAccountId: shared.custodian.id,
             displayName: 'Unselected same-Team same-service credential',
-            sourceKind: selectedResourceRow.sourceKind,
             sourceBindingJson: selectedResourceRow.sourceBindingJson,
             disclosureCeiling: selectedResourceRow.disclosureCeiling,
             sessionUsePolicy: selectedResourceRow.sessionUsePolicy,

@@ -147,7 +147,8 @@ export function registerDeploymentRoutes(app: Fastify, hostedAnalytics?: Pick<Re
         schema: { body: z.union([SignedDeploymentBrokerGrantMutationV1Schema, DeploymentBrokerGrantCloseV1Schema, SignedPrivateBrokerOperationV1Schema]),
             response: { 200: DeploymentBrokerCredentialResultV1Schema, 400: ActionExecuteFailureSchema,
                 403: z.union([ActionExecuteFailureSchema, AccountRouteAuthenticationForbiddenResponseSchema]),
-                404: ActionExecuteFailureSchema, 409: ActionExecuteFailureSchema, 503: ActionExecuteFailureSchema } },
+                404: ActionExecuteFailureSchema, 409: ActionExecuteFailureSchema, 413: ActionExecuteFailureSchema,
+                429: ActionExecuteFailureSchema, 503: ActionExecuteFailureSchema } },
     }, async (request, reply) => {
         if (request.validationError) {
             return reply.code(400).send({ ok: false, errorCode: 'broker_operation_unavailable', error: 'broker_operation_unavailable' });
@@ -481,7 +482,7 @@ export function registerDeploymentRoutes(app: Fastify, hostedAnalytics?: Pick<Re
                     authentication: readTeamOperationAuthenticationFromRequest(request),
                     signal: controller.signal,
                 });
-                return reply.code(200).send({ ...result, nativePreviews });
+                return reply.code(200).send({ ...result, nativePreviews: [...nativePreviews] });
             } finally {
                 reply.raw.off('close', abort);
             }
