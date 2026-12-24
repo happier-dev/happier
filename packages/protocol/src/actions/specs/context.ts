@@ -1,6 +1,7 @@
 import { z } from '../../zodRuntimePolicy.js';
 import { SESSION_CONFIG_OPTION_SET_ACTION_ID_V1, SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1, SESSION_TARGET_PRIMARY_SET_ACTION_ID_V1, SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1, SIDE_QUESTION_START_ACTION_ID, type ActionId } from '../actionIds.js';
 import { type ActionContextualDefaults } from '../contextualDefaults.js';
+import { isRequesterOperationActionIdV1 } from '../operations/actionIdsV1.js';
 
 
 export const CURRENT_SESSION_CONTEXT_ACTION_IDS = new Set<ActionId>([
@@ -142,5 +143,8 @@ export function resolveBuiltInActionContextualDefaults(actionId: ActionId, input
   // get_window intentionally defaults its optional Machine operand as well.
   const machineId = requiresMachineTarget(inputSchema) || actionId === 'memory.get_window'
     ? 'current_session_machine' as const : undefined;
-  return sessionId || machineId ? { ...(sessionId ? { sessionId } : {}), ...(machineId ? { machineId } : {}) } : undefined;
+  // A started operation's receipt names its operation and Machine; its Home is the Session's own.
+  const serverId = isRequesterOperationActionIdV1(actionId) ? 'current_session_server' as const : undefined;
+  return sessionId || machineId || serverId ? { ...(sessionId ? { sessionId } : {}),
+    ...(serverId ? { serverId } : {}), ...(machineId ? { machineId } : {}) } : undefined;
 }

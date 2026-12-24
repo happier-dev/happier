@@ -64,6 +64,10 @@ export function bindContextualActionToolInput(params: Readonly<{
     const value = normalizeContextValue(params.context.defaultSessionId);
     if (value) additions.sessionId = value;
   }
+  if (defaults?.serverId === 'current_session_server' && !Object.prototype.hasOwnProperty.call(input, 'serverId')) {
+    const value = normalizeContextValue(params.context.defaultSessionWorkspace?.serverId);
+    if (value) additions.serverId = value;
+  }
   if (defaults?.machineId === 'current_session_machine' && normalizeContextValue(input.machineId) === null) {
     const value = normalizeContextValue(params.context.defaultSessionMachineId);
     if (value) additions.machineId = value;
