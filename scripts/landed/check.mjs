@@ -32,6 +32,7 @@ const FREE_DISK = (process.env.LANDED_DISK || 9) * 2 ** 30;
 const NOT_MEASURED = ['apps/ui']; // types left out until their memory use is known
 const LAND_GENERATED = false; // until then the patch is only written beside LANDED.md
 const FIRST_LOOK = 'c8fdbfb2cad'; // the last revision whose types were read before this tool
+const FILL = 10; // minutes a round goes on with packages that have no change of their own
 const TESTS_PER_ROUND = 300; // so that a round stays near ten minutes; the others wait for the next rounds
 
 /** Runs a shell command and returns its output, also when it fails. */
@@ -74,6 +75,8 @@ export function importsOf(file, text) {
   return [...text.matchAll(/(?:from|import|import\(|require\(|mock\()\s*['"]([^'"\n]+)['"]/gu)].flatMap(([, name]) => {
     if (name.startsWith('.')) return [posix.join(posix.dirname(file), name).replace(/\.[cm]?[jt]sx?$/u, '')];
     if (name.startsWith('@/') && app) return [`${app}/${name.slice(2)}`];
+    // Elsewhere only a tsconfig knows where these lead. All of them lead into the apps, so each app counts as read.
+    if (/^@(?:happier-tests)?\//u.test(name)) return ['apps/cli', 'apps/server', 'apps/ui'];
     const own = /^@happier-dev\/([^/]+)(?:\/(.+))?$/u.exec(name);
     if (!own) return [];
     const folder = own[1].startsWith('plugins-') ? `packages/plugins/${own[1].slice(8)}` : `packages/${own[1]}`;
@@ -145,42 +148,75 @@ export function diagnostics(output, folder) {
   return found;
 }
 
+const SOURCE = /\.[cm]?[jt]sx?$/u;
+const TEST = /\.(?:test|spec)\.[cm]?tsx?$/u;
+const TEXT = /\.(?:md|txt|css|svg|png|jpe?g|gif|webp|ico|woff2?|ttf|mp[34]|wav)$/u;
 const SLOWEST = 'apps/cli';
 const FIRST = ['packages/protocol', 'apps/cli', 'apps/server', 'apps/ui'];
 
-/** The packages whose types can differ after a change: the changed ones and all that depend on them. No change list means all. */
-export function packagesToCheck(packages, changed) {
-  // These three read each other's sources without naming each other as dependencies.
-  const apps = ['apps/cli', 'apps/server', 'apps/ui'];
-  const everything = !changed || changed.some(path => /^(?:[^/]+\.(?:json|ya?ml)|patches\/.*|scripts\/workspaces\/.*)$/u.test(path));
-  const found = new Set(packages.filter(({ folder }) => everything || changed.some(path => path.startsWith(`${folder}/`))));
-  for (const one of found) for (const other of packages) if (other.uses.includes(one.name)) found.add(other); // a Set visits what is added on the way
-  if (found.size) for (const one of packages) if (apps.includes(one.folder)) found.add(one);
-  const place = ({ folder }) => (FIRST.indexOf(folder) + FIRST.length + 1) % (FIRST.length + 1);
-  return [...found].sort((a, b) => place(a) - place(b));
+/** The packages whose types can differ after a change, `changed` missing means all. A source file reaches what imports it,
+ *  file by file, and the packages that name its package. What is neither source nor text (settings, data, a package.json, a
+ *  .d.ts file) may reach every package that reads anything of its own. A text changes no types: its own package is enough. */
+export function packagesToCheck(packages, changed, importers = new Map()) {
+  if (!changed || changed.some(path => /^(?:[^/]+\.(?:json|ya?ml)|patches\/.*|scripts\/workspaces\/.*)$/u.test(path))) return new Set(packages.map(({ folder }) => folder));
+  const readers = new Map(packages.map(one => [one.folder, new Set(packages.filter(other => other.uses.includes(one.name)).map(({ folder }) => folder))]));
+  for (const [file, others] of importers) for (const other of others) if (packageOf(other) !== packageOf(file)) readers.get(packageOf(file))?.add(packageOf(other));
+  const found = new Set(changed.map(packageOf));
+  const files = new Set(changed.filter(path => SOURCE.test(path) && !/\.d\.[cm]?ts$/u.test(path)));
+  const whole = new Set(changed.filter(path => !files.has(path) && !TEXT.test(path)).map(packageOf));
+  for (const file of files) {
+    found.add(packageOf(file));
+    for (const other of [...importers.get(file) ?? [], ...importers.get(packageOf(file)) ?? []]) files.add(other); // a Set visits what is added on the way
+  }
+  for (const one of packages) if ([...files].some(file => packageOf(file) === one.folder)) for (const other of packages) if (other.uses.includes(one.name)) whole.add(other.folder);
+  for (const folder of whole) for (const other of readers.get(folder) ?? []) whole.add(other);
+  return new Set(packages.map(({ folder }) => folder).filter(folder => found.has(folder) || whole.has(folder)));
 }
 
 async function types({ entry, sha, tell }) {
   const packages = lines(git('ls-files', ...['apps/*', 'packages/*', 'packages/plugins/*'].map(path => `:(glob)${path}/package.json`))).map(path => {
     const manifest = JSON.parse(readFileSync(join(root, path), 'utf8'));
-    return { folder: posix.dirname(path), name: manifest.name, checked: Boolean(manifest.scripts?.typecheck) && !NOT_MEASURED.includes(posix.dirname(path)),
+    return { folder: posix.dirname(path), name: manifest.name, checked: Boolean(manifest.scripts?.typecheck) && !NOT_MEASURED.includes(posix.dirname(path)), generates: Boolean(manifest.scripts?.['generate:providers']),
       uses: Object.keys({ ...manifest.dependencies, ...manifest.devDependencies, ...manifest.peerDependencies, ...manifest.optionalDependencies }) };
   });
   entry.notRun = NOT_MEASURED.map(folder => `types of ${folder}: not measured yet`);
   const known = entry.packages ?? {};
-  const touched = packagesToCheck(packages, entry.sha && lines(git('diff', '--name-only', entry.sha, sha))).filter(({ checked }) => checked);
-  // What no change can reach is as good as read at this revision; what an earlier round left over keeps its old one.
-  entry.packages = Object.fromEntries(packages.filter(({ checked }) => checked).map(one => [one.folder,
-    { ...known[one.folder], ...(known[one.folder]?.sha && known[one.folder].sha === entry.sha && !touched.includes(one) ? { sha } : {}) }]));
+  const before = entry.sha;
+  entry.packages = Object.fromEntries(packages.filter(({ checked }) => checked).map(({ folder }) => [folder, { ...known[folder] }]));
   entry.failures = Object.fromEntries(Object.entries(entry.failures).filter(([, { folder }]) => entry.packages[folder]));
   entry.sha = sha;
-  const folders = touched.map(({ folder }) => folder);
-  const due = [...new Set([...folders.filter(folder => FIRST.includes(folder)), ...Object.keys(entry.packages), ...folders])]
-    .filter(folder => entry.packages[folder].sha !== sha && entry.packages[folder].tried !== sha);
+  // Each package was read at its own revision. What no change since then can reach is as good as read at this one.
+  const changes = new Map();
+  let importers;
+  const since = from => {
+    if (!changes.has(from)) {
+      const changed = from === sha ? [] : lines(git('diff', '--no-renames', '--name-only', from, sha));
+      // Files that are gone stay in, so that what still imports them is found.
+      importers ??= changed.some(path => !TEXT.test(path)) ? importersOf([...new Set([...sourceFiles(), ...changed.filter(path => SOURCE.test(path) && /^(?:apps|packages)\//u.test(path))])], textOf) : undefined;
+      changes.set(from, { own: new Set(changed.map(packageOf)), reached: packagesToCheck(packages, changed, importers) });
+    }
+    return changes.get(from);
+  };
+  let due = [];
+  for (const [folder, one] of Object.entries(entry.packages)) {
+    if (one.sha && !since(one.sha).reached.has(folder)) one.sha = sha;
+    else if (one.tried !== sha) due.push({ folder, changed: Boolean((one.sha ?? before) && since(one.sha ?? before).own.has(folder)) });
+  }
   if (!due.length) return;
+  const place = ({ folder }) => (FIRST.indexOf(folder) + FIRST.length + 1) % (FIRST.length + 1);
+  due.sort((a, b) => b.changed - a.changed || place(a) - place(b));
   // The packages' own scripts want these few to be current. They take seconds; the generated step does the rest.
   const { writeGenerated } = await import('./generated.mjs');
   if (existsSync(join(root, 'packages/protocol/scripts'))) await writeGenerated({ groups: 2 });
+  // The install leaves out the database clients. A package makes its own, and others read its sources too: without the
+  // clients they would report errors that are none.
+  for (const { folder } of packages.filter(one => one.generates)) {
+    const run = await sh('pnpm --silent run generate:providers && pnpm --silent run generate:providers:check', { cwd: join(root, folder) });
+    if (run.code === 0) continue;
+    const readers = packagesToCheck(packages, [`${folder}/package.json`], importersOf(sourceFiles(), textOf));
+    for (const one of due.filter(one => readers.has(one.folder))) Object.assign(entry.packages[one.folder], { tried: sha, reason: `the generated clients of ${folder} are missing, ${run.reason}` });
+  }
+  due = due.filter(({ folder }) => entry.packages[folder].tried !== sha);
   const active = new Set();
   const read = async folder => {
     needRoom();
@@ -204,33 +240,38 @@ async function types({ entry, sha, tell }) {
     active.delete(folder);
     tell({ events, now: [...active] });
   };
-  // The CLI compiles some hundred other projects before its own. The rest does not wait for that.
-  const line = async folders => { for (const folder of folders) await read(folder); };
-  await line(due.filter(folder => folder === FIRST[0]));
-  await Promise.all([line(due.filter(folder => folder === SLOWEST)), line(due.filter(folder => folder !== SLOWEST && folder !== FIRST[0]))]);
+  // Those with a change of their own come first. The others fill the time until the next revision is looked at.
+  const begun = Date.now();
+  const line = async list => { for (const { folder, changed } of list) if (changed || Date.now() - begun < FILL * MINUTE) await read(folder); };
+  // The CLI reads some hundred other projects before its own. The rest does not wait for that.
+  await line(due.filter(({ folder }) => folder === FIRST[0]));
+  await Promise.all([line(due.filter(({ folder }) => folder === SLOWEST)), line(due.filter(({ folder }) => folder !== SLOWEST && folder !== FIRST[0]))]);
 }
 
-const SOURCE = /\.[cm]?[jt]sx?$/u;
-const TEST = /\.(?:test|spec)\.[cm]?tsx?$/u;
-
-/** Test files from nearest to farthest: a changed test, then tests that import a changed file, then through one more file, ... */
-export function nearestTests(changed, files, read) {
-  const byStem = new Map(files.map(file => [file.replace(/(?:\.(?:web|native|ios|android))?\.[cm]?[jt]sx?$/u, ''), []]));
-  for (const file of files) byStem.get(file.replace(/(?:\.(?:web|native|ios|android))?\.[cm]?[jt]sx?$/u, '')).push(file);
+/** Who imports a file, over all source files. Reading them takes about ten seconds, once in a step. */
+export function importersOf(files, read) {
+  const stem = file => file.replace(/(?:\.(?:web|native|ios|android))?\.[cm]?[jt]sx?$/u, '');
+  const byStem = Map.groupBy(files, stem);
   const importers = new Map();
   for (const file of files) {
     for (const start of importsOf(file, read(file))) {
-      for (const target of byStem.get(start) ?? byStem.get(`${start}/index`) ?? []) importers.set(target, [...importers.get(target) ?? [], file]);
+      for (const target of byStem.get(start) ?? byStem.get(`${start}/index`) ?? (/^apps\/[^/]+$/u.test(start) ? [start] : [])) importers.set(target, [...importers.get(target) ?? [], file]);
     }
   }
+  return importers;
+}
+const sourceFiles = () => lines(git('ls-files', 'apps', 'packages')).filter(path => SOURCE.test(path));
+const textOf = path => { try { return readFileSync(join(root, path), 'utf8'); } catch { return ''; } };
+
+/** Test files from nearest to farthest: a changed test, then tests that import a changed file, then through one more file, ... */
+export function nearestTests(changed, files, read) {
+  const importers = importersOf(files, read);
   const seen = new Set(changed);
   for (const file of seen) for (const next of importers.get(file) ?? []) seen.add(next); // a Set visits what is added on the way
   const known = new Set(files);
   return [...seen].filter(file => TEST.test(file) && known.has(file));
 }
 
-/** Asks for test files and says what became of each: `open` holds every file that did not run and pass, with the reason.
- *  `next` says when it is asked for again: in the next round, at the next revision, or when something near it changes. */
 async function tests({ entry, sha, tell }) {
   const waiting = next => Object.entries(entry.open ?? {}).filter(([, one]) => next.includes(one.next)).map(([file]) => file);
   if (entry.sha === sha && !waiting(['round']).length) return;
@@ -361,10 +402,7 @@ function limited(name, newest) {
   const unit = `landed-check-${basename(dirname(root))}`;
   spawnSync('systemctl', ['--user', 'stop', unit], { stdio: 'ignore' });
   needRoom();
-  // A pass over the types ends at the revision it began with. Otherwise the last packages would never have their turn.
-  const { types: pass } = existsSync(join(root, '../state.json')) ? JSON.parse(readFileSync(join(root, '../state.json'), 'utf8')) : {};
-  const unfinished = Object.values(pass?.packages ?? {}).some(one => one.sha !== pass.sha && one.tried !== pass.sha);
-  if (newest && !unfinished) {
+  if (newest) {
     git('fetch', '-q', '--no-tags', 'origin', '+refs/heads/v0.3:refs/remotes/origin/v0.3');
     if (git('rev-parse', 'HEAD') !== git('rev-parse', 'origin/v0.3')) { git('checkout', '-qf', '--detach', 'origin/v0.3'); git('clean', '-fdq'); }
   }

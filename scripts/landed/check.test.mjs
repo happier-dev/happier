@@ -9,7 +9,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 const source = dirname(fileURLToPath(import.meta.url));
-const { diagnostics, nearestTests, packagesToCheck, render } = await import('./check.mjs');
+const { diagnostics, importersOf, nearestTests, packagesToCheck, render } = await import('./check.mjs');
 
 const skip = spawnSync('systemctl', ['--user', 'show-environment']).status !== 0 && 'needs systemd';
 
@@ -82,6 +82,11 @@ test('names new type errors with the commit that made them, and never calls an u
   assert.deepEqual([repaired.failures, repaired.packages['packages/b'].reason], [{}, undefined]);
   assert.match(repaired.events[0], /^GONE types /u);
 
+  write('packages/a/src/value.ts', 'export const value = 2;\n');
+  write('packages/c/src/own.ts', 'export const own = 2;\n');
+  commit('feat: change two of the three', 'SIX');
+  assert.deepEqual(types().checked, ['packages/a', 'packages/c', 'packages/b'], 'packages with a change of their own come before those that only depend on one');
+
   write('packages/a/messages', 'src/value.ts(1,1): error TS1: One\n');
   write('packages/b/package.json', JSON.stringify({ name: 'b', dependencies: { a: 'workspace:*' }, scripts: { typecheck: 'test -e ../../node_modules/go || sleep 60' } }));
   commit('chore: interrupted while the second package runs', 'SEVEN');
@@ -90,6 +95,30 @@ test('names new type errors with the commit that made them, and never calls an u
   write('node_modules/go', '');
   const resumed = types();
   assert.deepEqual([resumed.checked, Object.keys(resumed.failures).length], [['packages/b'], 1], 'the finished package stays, the interrupted one runs again');
+});
+
+test('without the generated clients it needs a package is not run, whatever its compiler would say', { skip }, t => {
+  const { repo, write, commit, start } = repository(t);
+  const scripts = generate => ({ typecheck: 'true', 'generate:providers': generate, 'generate:providers:check': 'test -e client' });
+  write('packages/server/package.json', JSON.stringify({ name: 'server', scripts: scripts('echo no engine; exit 1') }));
+  write('packages/server/src/service.ts', 'export const service = 1;\n');
+  write('packages/cli/package.json', JSON.stringify({ name: 'cli', scripts: { typecheck: 'true' } }));
+  write('packages/cli/src/composed.test.ts', "import { service } from '../../server/src/service';\n");
+  write('packages/other/package.json', JSON.stringify({ name: 'other', scripts: { typecheck: 'true' } }));
+  start();
+  const types = () => {
+    const run = spawnSync(process.execPath, ['scripts/landed/check.mjs', '--step', 'types'], { cwd: repo, encoding: 'utf8' });
+    return JSON.parse(run.stdout.trim().split('\n').at(-1)).state.types;
+  };
+  const without = types();
+  assert.deepEqual(Object.entries(without.packages).filter(([, { sha }]) => sha).map(([folder]) => folder), ['packages/other']);
+  assert.match(render({ types: without }, { restart: 'R' }), /NOT COMPLETE[\s\S]*not run: types of packages\/cli: the generated clients of packages\/server are missing.*no engine/u);
+  write('packages/server/package.json', JSON.stringify({ name: 'server', scripts: scripts('true') }));
+  commit('fix: succeed without output', 'ONE');
+  assert.match(types().packages['packages/cli'].reason, /are missing/u, 'a generator that made nothing did not succeed');
+  write('packages/server/package.json', JSON.stringify({ name: 'server', scripts: scripts('touch client') }));
+  commit('fix: make the client', 'ONE');
+  assert.deepEqual(Object.values(types().packages).map(({ reason }) => reason), [undefined, undefined, undefined]);
 });
 
 test('ends a command that runs while the disk falls below the floor, and asks for that package again', { skip }, t => {
@@ -158,13 +187,24 @@ test('only a file that ran and passed is green: skipped ones and those the confi
   assert.match(green.page, /\*\*tests\*\*: green/u);
 });
 
-test('checks Protocol, the CLI, Server and App first, and everything after a change of the compiler setup', () => {
-  const packages = ['packages/a', 'apps/server', 'apps/ui', 'packages/b'].map(folder => ({ folder, name: folder, uses: folder === 'packages/b' ? ['packages/a'] : [] }));
-  const folders = changed => packagesToCheck(packages, changed).map(({ folder }) => folder);
-  assert.deepEqual(folders(['packages/b/x.ts']), ['apps/server', 'apps/ui', 'packages/b']);
-  assert.deepEqual(folders(['packages/a/x.ts']), ['apps/server', 'apps/ui', 'packages/a', 'packages/b']);
-  assert.deepEqual(folders(['docs/x.md']), []);
-  for (const all of [undefined, ['pnpm-lock.yaml'], ['scripts/workspaces/runTypeScriptCli.mjs']]) assert.equal(folders(all).length, 4);
+test('a change voids only the packages it can reach', () => {
+  const texts = {
+    'apps/cli/src/start.ts': "import { size } from '@/size'", 'apps/cli/src/size.ts': '',
+    'apps/server/sources/api.ts': "import { shared } from './shared'", 'apps/server/sources/shared.ts': '', 'apps/server/sources/own.ts': '',
+    'apps/cli/src/composed.test.ts': "import { api } from '../../server/sources/api'",
+    'apps/ui/sources/view.ts': "import { a } from '@happier-dev/a'", 'packages/a/src/index.ts': '',
+    'packages/tests/run.test.ts': "import { start } from '@/start'",
+  };
+  const uses = { 'apps/ui': ['@happier-dev/a'] };
+  const packages = ['apps/cli', 'apps/server', 'apps/ui', 'apps/website', 'packages/a', 'packages/tests'].map(folder => ({ folder, name: folder.replace('packages/', '@happier-dev/'), uses: uses[folder] ?? [] }));
+  const after = (...changed) => [...packagesToCheck(packages, changed, importersOf(Object.keys(texts), file => texts[file]))];
+  assert.deepEqual(after('docs/x.md', 'apps/website/copy.md'), ['apps/website'], 'a text');
+  assert.deepEqual(after('apps/ui/sources/view.ts'), ['apps/ui', 'packages/tests'], 'a source of one app, and the one package whose imports cannot be followed');
+  assert.deepEqual(after('apps/server/sources/own.ts'), ['apps/server', 'packages/tests']);
+  assert.deepEqual(after('apps/server/sources/shared.ts'), ['apps/cli', 'apps/server', 'packages/tests'], 'the CLI imports it across the apps, through one more file');
+  assert.deepEqual(after('apps/server/tsconfig.json'), ['apps/cli', 'apps/server', 'packages/tests'], 'a setting may reach whatever reads that app');
+  assert.deepEqual(after('packages/a/src/index.ts'), ['apps/ui', 'packages/a', 'packages/tests']);
+  for (const all of ['pnpm-lock.yaml', 'scripts/workspaces/runTypeScriptCli.mjs']) assert.equal(after(all).length, packages.length, 'the toolchain');
 });
 
 test('counts an error at the package its file lives in, and sorts what is open by Lane with product code first', () => {
