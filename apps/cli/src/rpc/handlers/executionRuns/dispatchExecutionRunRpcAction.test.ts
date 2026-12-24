@@ -906,6 +906,33 @@ describe('createExecutionRunRpcActionExecutor', () => {
     }), undefined);
   });
 
+  it.each([
+    { cause: 'nobody', askedBy: null, calling: 'guest', childOf: 'guest' },
+    { cause: 'the owner', askedBy: 'owner', calling: 'guest', childOf: null },
+    { cause: 'nobody', askedBy: null, calling: 'owner', childOf: null },
+  ])('starts a child of a Run of the $calling when its turn names $cause', async ({ askedBy, calling, childOf }) => {
+    const start = vi.fn<ExecutionRunHostBridgeContract['start']>(async () => ({
+      runId: 'run_child_1', callId: 'call_child_1', sidechainId: 'sidechain_child_1',
+    }));
+    const callingRun = createExecutionRunBridgeWithRun().get('run_1');
+    const executor = createExecutionRunRpcActionExecutor({
+      manager: createUnusedExecutionRunBridge({ start,
+        get: runId => runId === 'run_1' && callingRun ? { ...callingRun, admittedAccountId: calling } : null }),
+      context: { sessionId: 'sess_1', cwd: '/workspace', serverId: 'home', runtimeAccountId: 'owner' },
+      policy: resolveExecutionRunPolicy({ defaults: { boundedTimeoutMs: null, reviewBoundedTimeoutMs: null, maxTurns: null } }),
+      isExecutionRunsEnabled: () => true,
+    });
+    const result = await executor.execute('execution.run.start', AGENT_EXECUTION_RUN_START_REQUEST, {
+      surface: 'agent', defaultSessionId: 'sess_1', callerPermissionMode: 'yolo',
+      agentStartContext: { ...CURRENT_SESSION_AGENT_START_CONTEXT, attachedCallerRunId: 'run_1' },
+      actionRequestAttributionV1: { requestRef: 'turn-2', requester: askedBy ? { serverId: 'home', accountId: askedBy } : null,
+        persona: { serverId: 'home', sessionId: 'sess_1' }, origin: null },
+    });
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { runId: 'run_child_1' } });
+    // Only the owner's own request takes the owner's accounts back.
+    expect(start.mock.calls[0]?.[0].admittedAccountId ?? null).toBe(childOf);
+  });
+
   it.each(['execution.run.start', 'execution.run.ensure_or_start'] as const)('carries the trusted Workflow identity through %s instead of caller input', async actionId => {
     const start = vi.fn(async () => ({
       runId: 'run_workflow_1',

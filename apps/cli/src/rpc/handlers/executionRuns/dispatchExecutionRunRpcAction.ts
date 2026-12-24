@@ -334,7 +334,7 @@ function readCallingRunRequester(
   runtimeAccountId: string | undefined,
 ): ExecutionRunState | undefined {
   if (!callingRun || resolveExecutionRunLaunchAuthority({ run: callingRun, installedAccountId: runtimeAccountId }) !== 'requester') return undefined;
-  const asker = caller?.actionRequestAttributionV1?.requester.accountId;
+  const asker = caller?.actionRequestAttributionV1?.requester?.accountId;
   return asker !== undefined && asker === runtimeAccountId ? undefined : callingRun;
 }
 
@@ -683,7 +683,8 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
         && actionOptions.agentStartContext.caller.sessionId === sessionId
         ? actionOptions.agentStartContext.attachedCallerRunId : undefined;
       const callingRunRequester = callingRunId
-        ? readCallingRunRequester(params.manager.get(callingRunId), caller, params.context.runtimeAccountId) : undefined;
+        ? readCallingRunRequester(await params.manager.getForRequest(callingRunId, sessionId, actionOptions?.requesterWorkAttributionV1),
+          caller, params.context.runtimeAccountId) : undefined;
       const attachedRequesterAuthorization = sessionId === null ? undefined : params.context.attachedRequesterAuthorization
         ?? (callingRunRequester ? callingRunRequester.executionAuthorization : actionOptions?.externalActionExecutionAuthorization);
       const starterAccountId = callingRunRequester ? callingRunRequester.personStarterAccountId : caller?.[personRunStarterAccountId];
