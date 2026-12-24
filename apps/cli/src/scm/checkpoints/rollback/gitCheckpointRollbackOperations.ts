@@ -180,6 +180,7 @@ export async function createGitRollbackStash(input: Readonly<{
         args: ['stash', 'create', message],
         timeoutMs: 10_000,
         maxOutputBytes: 512 * 1024,
+        env: CHECKPOINT_COMMIT_AUTHOR_ENV,
     });
     if (!created.success) {
         const failure = classifyGitCheckpointCommandFailure(created, 'Failed to create rollback Git stash');
@@ -204,6 +205,7 @@ export async function createGitRollbackStash(input: Readonly<{
         args: ['stash', 'store', '-m', message, stashCommit],
         timeoutMs: 10_000,
         maxOutputBytes: 512 * 1024,
+        env: CHECKPOINT_COMMIT_AUTHOR_ENV,
     });
     if (!stored.success) {
         const failure = classifyGitCheckpointCommandFailure(stored, 'Failed to store rollback Git stash');

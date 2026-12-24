@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 import { buildGitCheckpointRollbackScopeId } from './gitCheckpointRollbackScope';
-import { applyGitCheckpointReversePatch } from './gitCheckpointRollbackOperations';
+import { applyGitCheckpointReversePatch, createGitRollbackStash } from './gitCheckpointRollbackOperations';
 import { buildRepositoryCheckpointRefs } from '../refs';
 import { captureGitRepositoryCheckpoint } from '../gitRepositoryCheckpointOperations';
 import type { ScmBackendContext } from '../../types';
@@ -70,5 +70,40 @@ describe('applyGitCheckpointReversePatch', () => {
         expect(result.diagnostics).toContain('checkpoint_rollback_worktree_diverged');
         expect(readFileSync(join(repoRoot, 'tracked.txt'), 'utf8')).toBe('changed by turn\n');
         expect(readFileSync(join(repoRoot, 'untracked-after-final.txt'), 'utf8')).toBe('local work\n');
+    });
+});
+
+describe('createGitRollbackStash', () => {
+    it('keeps the backup without the name of the repository\'s or the Machine\'s owner', async () => {
+        const { repoRoot, context } = createRepo();
+        execFileSync('git', ['config', 'user.name', 'Machine Owner'], { cwd: repoRoot });
+        execFileSync('git', ['config', 'user.email', 'owner@example.invalid'], { cwd: repoRoot });
+        writeFileSync(join(repoRoot, 'tracked.txt'), 'unsaved work\n', 'utf8');
+        const refs = buildRepositoryCheckpointRefs({
+            scopeId: buildGitCheckpointRollbackScopeId({ repoRoot, sessionId: 'session-1' }),
+            turnId: 'turn-1',
+        });
+
+        const result = await createGitRollbackStash({
+            context,
+            rollbackId: 'rollback-1',
+            request: {
+                v: 1,
+                sessionId: 'session-1',
+                turnId: 'turn-1',
+                cwd: repoRoot,
+                codeMode: 'code_only_with_stash',
+                backupMode: 'happier_checkpoint_and_git_stash',
+                expectedStartRef: refs.turnStart!.ref,
+                expectedFinalRef: refs.turnFinal!.ref,
+                codeOnlyTranscriptDivergenceConfirmed: true,
+            },
+        });
+
+        expect(result).toMatchObject({ success: true });
+        const people = execFileSync('git', ['log', '-g', '--format=%an <%ae>|%cn <%ce>|%gn <%ge>', 'stash@{0}'],
+            { cwd: repoRoot, encoding: 'utf8' });
+        const neutral = 'Happier Checkpoint <checkpoint@happier.dev>';
+        expect(people.trim()).toBe([neutral, neutral, neutral].join('|'));
     });
 });
