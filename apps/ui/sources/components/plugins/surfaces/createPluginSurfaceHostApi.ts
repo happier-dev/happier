@@ -418,7 +418,9 @@ export function createPluginSurfaceHostApi(
         if (!error) return result;
         const flagged = result !== null && typeof result === 'object'
             && pluginSurfaceHostApiErrorPayloads.get(result)?.connectionPendingEligible === true;
-        if (error.code !== 'unavailable' && !flagged) return result;
+        // A nested Action names its own reason as the code; an offline Machine is still the mount's to explain.
+        const machineUnavailable = error.diagnostics?.includes('plugin_surface_contributed_action_unavailable:machine_unavailable') === true;
+        if (error.code !== 'unavailable' && !flagged && !machineUnavailable) return result;
         // An entered Action may report the same diagnostic as a cold daemon
         // gate. Only the dispatcher's exact pre-invocation signal permits
         // replay here; nested continuations wait below their entered caller.

@@ -13,7 +13,7 @@ import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/act
 
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { createUiAccountAction, resolveUiAccountActionReceiverMachineId } from '@/sync/ops/actions/accountActionDeps';
-import { confirmOwnUiRefusal } from '@/sync/ops/actions/executeMachineActionAtDaemon';
+import { confirmOwnUiRefusal, reissueConfirmedActionRequest } from '@/sync/ops/actions/executeMachineActionAtDaemon';
 import { bindPresentUserActionConfirmation } from '@/sync/ops/actions/presentUserConfirmation';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
@@ -128,7 +128,7 @@ export function executeContributedActionAtRuntimeHost(params: ContributedActionR
                         .createActionConfirmationPresenter(account)(request),
                     (reviewedInput, reviewDigest) => sameStrictJsonValue(reviewedInput, input)
                         ? dispatch(bindPresentUserActionConfirmation(ACTION_INVOKE_ACTION_ID_V1, input,
-                            { ...context, actionRequestId: randomUUID() }, reviewDigest))
+                            reissueConfirmedActionRequest(context), reviewDigest))
                         : Promise.resolve(result))
                 : result;
             if (!settled.ok) {

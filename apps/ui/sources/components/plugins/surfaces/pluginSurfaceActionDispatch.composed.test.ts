@@ -13646,6 +13646,9 @@ describe('present-user confirmation for daemon-target Actions', () => {
         ['own_page', 'scm-github', 'github/pull-request/close-native', 'asks', ''],
         // Its owner can change what a page on somebody else's computer does.
         ['own_page', 'channels', 'connection/create-v1', 'asks', 'on another person\'s computer'],
+        // The same holds for an Action that names a Session, which is admitted for that Session first.
+        ['own_page', 'channels', 'session-pull-request-binding-v1', 'runs', 'for a Session'],
+        ['own_page', 'channels', 'session-pull-request-binding-v1', 'asks', 'for a Session on another person\'s computer'],
         // An agent's document also retains its caller's confirmation policy.
         ['board_button_agent_caller', 'channels', 'binding/create-v1', 'asks', ''],
         ['html', 'channels', 'binding/create-v1', 'asks', ''],
@@ -13666,7 +13669,8 @@ describe('present-user confirmation for daemon-target Actions', () => {
         const { machineId, materializationId } = getPluginMachineExecutionOriginRef(executionOrigin);
         const action = { ...PluginProjectedActionV2Schema.parse({ ...resolveDaemonTargetAction(identity),
             scopes: declared.scopes, surfaces: declared.surfaces, dangerLevel: declared.dangerLevel,
-            confirmation: declared.confirmation, confirmationWhen: declared.confirmationWhen }),
+            confirmation: declared.confirmation, confirmationWhen: declared.confirmationWhen,
+            ...(declared.sessionTarget ? { sessionTarget: declared.sessionTarget } : {}) }),
             executionOrigin, hostOrigin: { ...CLIENT_ACTION_HOST_ORIGIN, serverId: home.id, executionOrigin } };
         const projection: PluginUiProjectionModel = { ...EMPTY_PLUGIN_UI_PROJECTION, generation: 1, actionsById: { [qualifiedId]: action } };
         const input = localId === 'binding/update-v1' ? { bindingId: 'binding-1', expectedRevision: 2, enabled: false,
@@ -13675,6 +13679,8 @@ describe('present-user confirmation for daemon-target Actions', () => {
             : localId === 'binding/create-v1' ? { connectionId: 'connection-1', expectedConnectionRevision: 2, enabled: true }
             : localId === 'connection/create-v1' ? variant ? { selectedTransport: 'durablePush',
                 endpointContinuation: { endpointId: 'endpoint-1', registrationSecret: 'fixture-secret' } } : { selectedTransport: 'checkpointedPull' }
+            : localId === 'session-pull-request-binding-v1' ? { kind: 'attach', sessionId: 'session-1',
+                pullRequestUrl: 'https://github.com/example/repository/pull/1', target: { triggerKind: 'prComment' } }
             : localId === 'connection/pairing-finalize-v1' ? { generationId: 'generation-1', proposalId: 'proposal-1',
                 connectionId: 'connection-1', finalizeIdempotencyKey: 'finalize-1' } : { bindingId: 'binding-1' };
 
@@ -13763,16 +13769,25 @@ describe('present-user confirmation for daemon-target Actions', () => {
             };
         } else {
             const requestSurface = { ...COMPOSED_SURFACE, pluginId: identity.pluginId, contributionId: 'channels-page' };
-            await publishPageMachine(home, machineId, variant === 'on another person\'s computer' ? 'computer-owner' : home.accountId);
+            await publishPageMachine(home, machineId, variant.endsWith('on another person\'s computer') ? 'computer-owner' : home.accountId);
             const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
             const account = await captureLazyActionAccountContext(home.id);
             onTestFinished(() => account.dispose());
             expect(account.credentialAuthorityKind).toBe('account');
+            const executor = createActionExecutor(createActionExecutorBoundaryFixture({
+                listContributedActionDefinitions: () => [projectedActionToDefinition(action, projection)],
+                resolveSessionReference: async ({ sessionId }) => ({ kind: 'unique', address: { serverId: account.serverId, sessionId: sessionId! } }),
+                invokeContributedAction: request => executeCurrentUiContextContributedAction(request, {
+                    execute: Object.assign(executor.execute, { prepare: executor.prepare }), context: request.context,
+                }),
+            }));
             const host = createPluginSurfaceActionHostApi({ surfaceContext: requestSurface,
                 actionAccountLifetime: account.accountLifetime,
                 callerBinding: mountedCallerBinding({ pluginId: identity.pluginId, contributionLocalId: requestSurface.contributionId, machineId, materializationId }),
                 resolveContributedAction: () => action,
-                contributedAction: { machineId, serverId: home.id } });
+                contributedAction: { machineId, serverId: home.id },
+                ...(declared.sessionTarget ? { hostAction: { execute: Object.assign(executor.execute, { prepare: executor.prepare }),
+                    context: { serverId: account.serverId, runtimeAccountId: home.accountId, authority: 'present_user' as const } } } : {}) });
             const carrier = await physicalHostApiCarrier('react-native', host, () => true, 'plain', requestSurface, true);
             onTestFinished(async () => { await carrier.dispose(); host.dispose?.(); });
             press = () => carrier.api.executeAction(identity, input);

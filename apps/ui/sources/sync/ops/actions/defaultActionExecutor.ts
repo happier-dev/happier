@@ -30,7 +30,7 @@ import { createUiActionAutomationPortV1 } from './actionAutomations';
 import { captureAppActionAutomationPresentation } from './actionAutomationSkipNotice';
 import { resolveApprovalReplayRoute } from './approvalReplayRoute';
 import { projectExternalSessionReadAfterAddressV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { confirmOwnUiRefusal, executeMachineActionAtDaemon, isUiMachineOwnedAdmissionAction as isMachineOwnedAdmissionAction,
+import { confirmOwnUiRefusal, executeMachineActionAtDaemon, reissueConfirmedActionRequest, isUiMachineOwnedAdmissionAction as isMachineOwnedAdmissionAction,
   readUiAdmittedActionId as readAdmittedActionId } from './executeMachineActionAtDaemon';
 import { createUiPreparedSessionBirthV1 } from './preparedSessionBirth';
 import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaqueIdentifier';
@@ -6394,12 +6394,7 @@ function deferActionPort<T>(create: () => T): () => T {
   // path's existing binding site) to the review that executor carried back. It is a new invocation unless the
   // Action's review binds a proof to the reviewed request, which the confirm must then replay.
   const confirmationRequest = (actionId: ActionId, context: UiActionExecutorContext): UiActionExecutorContext => {
-    if (keepsReviewedRequestOnConfirmV1(actionId)) return context;
-    const actionRequestId = randomUUID();
-    if (context.presentedActionControlRequestId && context.presentedActionControlRequestId === context.actionRequestId) {
-      context.onActionControlRequestReissued?.(actionRequestId);
-    }
-    return { ...context, actionRequestId };
+    return keepsReviewedRequestOnConfirmV1(actionId) ? context : reissueConfirmedActionRequest(context);
   };
   /** The daemon holds a prepared plugin change until its review is answered; a "no" answers it too. */
   const declinePluginInstallReview = async (input: unknown, context: ActionExecutorContext, preview: unknown): Promise<void> => {

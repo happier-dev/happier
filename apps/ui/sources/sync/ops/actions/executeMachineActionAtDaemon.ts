@@ -11,6 +11,8 @@ import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/pro
 import { isPresentUserHostInvocation } from '@happier-dev/protocol/actions/invocationAuthority';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
+import type { PluginSurfaceActionExecutorContext } from '@/components/plugins/surfaces/pluginSurfaceActionDispatch';
+import { randomUUID } from '@/platform/randomUUID';
 import { readDeploymentRolloutSemanticInput } from '@happier-dev/protocol/actions/executor/approvalPreparation';
 
 export const readUiAdmittedActionId = (actionId: string, input: unknown) =>
@@ -53,6 +55,17 @@ type ConfirmPresentUserAction = NonNullable<ActionExecutorDeps['presentUserActio
 type BuildCarriedPreview = NonNullable<ActionExecutorDeps['buildApprovalPreview']>;
 /** Tells the receiving executor its carried review ended without a yes, so it frees what it held for that answer. */
 type DeclineCarriedReview = (preview: unknown) => Promise<void>;
+
+/** A confirmed re-send is a new invocation. The control that was pressed follows it, so its Stop names the request that runs. */
+export function reissueConfirmedActionRequest<Context extends ActionExecutorContext
+    & Pick<PluginSurfaceActionExecutorContext, 'presentedActionControlRequestId' | 'onActionControlRequestReissued'>>(context: Context): Context {
+    const actionRequestId = randomUUID();
+    if (context.presentedActionControlRequestId && context.presentedActionControlRequestId === context.actionRequestId) {
+        context.onActionControlRequestReissued?.(actionRequestId);
+    }
+    return { ...context, actionRequestId };
+}
+
 const REVIEW_DIGEST = /^[A-Za-z0-9_-]{43}$/u;
 
 /** The exact review a receiving executor carried back with its refusal, if it carried one. */

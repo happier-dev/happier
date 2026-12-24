@@ -1775,9 +1775,14 @@ async function prepareContributedActionInvocation(
                 const selectedSession = caller && input.sessionAddress !== undefined
                     && projectedAction.execution.target === 'daemon' && projectedAction.sessionTarget?.cardinality === 'one'
                     ? request.context.sessionTargetsV1?.targets[0] : undefined;
+                // The admission stamps the page's own Machine as target. Nobody addressed it, so the call stays
+                // with the page's binding, as a call without a Session operand does.
+                const stampedOwnMachine = input.hostAction?.context?.externalActionTarget === undefined
+                    && hostAction.context?.externalActionTarget?.kind === 'machine'
+                    && hostAction.context.externalActionTarget.machineId === input.contributedAction?.machineId;
                 const resumedHostAction = selectedSession
                     ? { ...hostAction, context: { ...hostAction.context, defaultSessionId: selectedSession.sessionId } }
-                    : hostAction;
+                    : stampedOwnMachine ? { ...hostAction, context: { ...hostAction.context, externalActionTarget: undefined } } : hostAction;
                 const outcome = await dispatchPluginSurfaceAction({ ...input, input: parsed.data, hostAction: resumedHostAction,
                     admittedDirectMountedUi,
                     expectedContributorOccurrenceId: projectedAction.occurrenceId });
@@ -3062,8 +3067,14 @@ async function executeContributedAction(
             if (stopped) return stopped;
             const authority = await contributedInvocationAuthority(input, serverId);
             input.onInvocationAdmitted?.();
-            const confirmedInvocation = intent?.confirmedInvocation;
-            const result = await executeContributedActionAtRuntimeHost({ accountScope,
+            // What the person saw came from this Machine's plugin version, so only that version may run it.
+            const expectedContributorOccurrenceId = selectedTarget.machineId === input.contributedAction?.machineId
+                && !declaredAction.unpinnedCarrier ? declaredAction.occurrenceId : undefined;
+            const confirmed = intent?.confirmedInvocation && { ...intent.confirmedInvocation.input,
+                ...(expectedContributorOccurrenceId === undefined ? {} : { expectedContributorOccurrenceId }) };
+            const confirmedInvocation = confirmed && { input: confirmed,
+                inputDigest: fingerprintPluginAccountActionConfirmation({ input: confirmed, pluginId: identity.pluginId }) };
+            const result = await executeContributedActionAtRuntimeHost({ accountScope, expectedContributorOccurrenceId,
                 action: identity, execution: declaredAction.execution, useSelectedHost: true,
                 input: confirmedInvocation ? confirmedInvocation.input.input : selected.input,
                 ...(confirmedInvocation ? { confirmedInvocation } : {}),
