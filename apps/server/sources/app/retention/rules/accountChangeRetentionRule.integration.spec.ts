@@ -140,9 +140,8 @@ async function installPauseAfterChangesCursorRead(accountId: string): Promise<Re
 }>> {
     const cursorRead = deferred();
     const releaseRead = deferred();
-    // Read-only inTx uses the storage-owned DEFERRED snapshot connection,
-    // not Prisma's IMMEDIATE interactive write transaction/client.
-    const delegate = await withSqliteReadSnapshot(async reader => reader.account);
+    // The route reads its cursor as a single statement on the read-only connection.
+    const delegate = await withSqliteReadSnapshot(async reader => reader.account, { singleStatement: true });
     const originalFindUnique = delegate.findUnique.bind(delegate);
     let paused = false;
     let restored = false;

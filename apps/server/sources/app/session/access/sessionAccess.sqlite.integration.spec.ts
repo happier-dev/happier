@@ -141,7 +141,8 @@ describe("Session access owner/direct authority (SQLite)", () => {
             select: buildSessionAccessProjectionSelect(account.id) });
         let principalReads = 0;
         const stop = observeSqliteRequests({ before: request => {
-            if (request.model === 'EphemeralRunnerActivation' && request.action === 'findFirst') principalReads++;
+            // The Machine read carries the whole runner binding as one predicate.
+            if (request.model === 'Machine' && request.action === 'findFirst') principalReads++;
         } });
         try {
             const decisions = await inTx(tx => resolveSessionAccessCapabilitiesForRowsInTx(tx,

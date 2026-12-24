@@ -42,13 +42,13 @@ describe("projectSessionMetadataForRecipient", () => {
             recipient: { type: "owner", accountId: "owner", accountMode: "e2ee" } });
         if (!('ownerMetadata' in projection)) throw new Error('Expected owner projection');
         assertSessionOwnerMetadataCurrentness({ metadataLayoutVersion: 1,
-            ownerMetadata: projection.ownerMetadata, accountMode: "e2ee", isOwner: true });
+            ownerMetadata: projection.ownerMetadata, ownerMetadataMode: "e2ee" });
         const row = { ...projection, id: "session", seq: 0, createdAt: 1, updatedAt: 1,
             active: false, activeAt: 1, encryptionMode: "e2ee", share: null, dataEncryptionKey: null };
         const response = parseProjectedSessionRecord(row);
         expect(response.ownerMetadata).toBe(projection.ownerMetadata);
         expect(() => assertSessionOwnerMetadataCurrentness({ metadataLayoutVersion: 1,
-            ownerMetadata: response.ownerMetadata ?? null, accountMode: "plain", isOwner: true }))
+            ownerMetadata: response.ownerMetadata ?? null, ownerMetadataMode: "plain" }))
             .toThrow(SessionMetadataPrivacyUpgradeRequiredError);
         expect(V2SessionRecordSchema.parse(response).ownerMetadata).toEqual(OWNER_ENVELOPE);
     });

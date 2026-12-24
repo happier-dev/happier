@@ -64,11 +64,11 @@ describe('reserved catalog paging and diagnostics (SQLite)', () => {
             diagnostics: [{ physicalKey: prefix + 'b', revision: 4, reason: 'invalid-stored-content' }],
         });
         expect(await inTx(tx => listReservedAccountScopedKvRowsInTx(tx, { accountId: account.id, physicalPrefix: prefix, domain, cursor: prefix + 'a', limit: 1, diagnostics: true }))).toEqual({
-            status: 'listed', rows: [], nextCursor: prefix + 'b', complete: false,
+            status: 'listed', mode: 'plain', rows: [], nextCursor: prefix + 'b', complete: false,
             diagnostics: [{ physicalKey: prefix + 'b', revision: 4, reason: 'invalid-stored-content' }],
         });
         expect(await inTx(tx => listReservedAccountScopedKvRowsInTx(tx, { accountId: account.id, physicalPrefix: prefix, domain, cursor: prefix + 'b', limit: 1, diagnostics: true }))).toEqual({
-            status: 'listed', rows: [{ physicalKey: prefix + 'c', revision: 7, envelope: null }], nextCursor: null, complete: true, diagnostics: [],
+            status: 'listed', mode: 'plain', rows: [{ physicalKey: prefix + 'c', revision: 7, envelope: null }], nextCursor: null, complete: true, diagnostics: [],
         });
         await db.userKVStore.update({ where: { accountId_key: { accountId: account.id, key: prefix + 'a' } }, data: { value: new TextEncoder().encode('{"t":"encrypted","c":"opaque"}') } });
         expect(await inTx(tx => listReservedAccountScopedKvRowsInTx(tx, { accountId: account.id, physicalPrefix: prefix, domain, diagnostics: true }))).toEqual({ status: 'account-mode-mismatch' });
@@ -83,11 +83,11 @@ describe('reserved catalog paging and diagnostics (SQLite)', () => {
         ] });
         expect(await inTx(tx => listReservedAccountScopedKvRowsInTx(tx, {
             accountId: account.id, physicalPrefix: physicalKey, physicalKey, domain, limit: 1,
-        }))).toEqual({ status: 'listed', rows: [{ physicalKey, revision: 3, envelope: { t: 'plain', v: { id: 'control' } } }],
+        }))).toEqual({ status: 'listed', mode: 'plain', rows: [{ physicalKey, revision: 3, envelope: { t: 'plain', v: { id: 'control' } } }],
             nextCursor: null, complete: true, diagnostics: [] });
         expect(await inTx(tx => listReservedAccountScopedKvRowsInTx(tx, {
             accountId: account.id, physicalPrefix: physicalKey, physicalKey, domain, cursor: physicalKey, limit: 1,
-        }))).toEqual({ status: 'listed', rows: [], nextCursor: null, complete: true, diagnostics: [] });
+        }))).toEqual({ status: 'listed', mode: 'plain', rows: [], nextCursor: null, complete: true, diagnostics: [] });
         expect(await inTx(tx => listReservedAccountScopedKvRowsInTx(tx, {
             accountId: account.id, physicalPrefix: physicalKey, domain,
         }))).toEqual({ status: 'invalid-stored-content' });

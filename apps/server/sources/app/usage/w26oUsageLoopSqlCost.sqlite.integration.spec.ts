@@ -4,6 +4,7 @@ import { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES } from '@happier-dev/agents/agent
 import { normalizeUsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
 import { UsageEventIngestRequestSchema } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { buildProviderAccountUsageRecordId } from '@happier-dev/protocol/connect/account-usage-primitives';
+import { eventRouter } from '@/app/events/eventRouter';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
@@ -23,17 +24,13 @@ import {
     createQualifiedConnectedAccountServiceDigest,
 } from '@/app/api/routes/connect/qualifiedConnectedAccounts/identity';
 
-vi.mock('@/app/events/eventRouter', async (importOriginal) => {
-    const actual = await importOriginal<typeof import('@/app/events/eventRouter')>();
-    vi.spyOn(actual.eventRouter, 'emitEphemeral').mockImplementation(() => {});
-    return actual;
-});
 vi.mock('@/utils/logging/log', () => ({ log: vi.fn() }));
 
 describe('W26-O Server usage/analytics/quota SQL cost contracts (SQLite)', () => {
     let harness: LightSqliteHarness;
 
     beforeAll(async () => {
+        vi.spyOn(eventRouter, 'emitEphemeral').mockImplementation(() => {});
         harness = await createLightSqliteHarness({
             tempDirPrefix: 'w26o-usage-sql-cost-',
             initAuth: true,

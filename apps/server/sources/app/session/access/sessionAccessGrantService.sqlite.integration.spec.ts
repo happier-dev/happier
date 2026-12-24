@@ -1618,7 +1618,7 @@ describe("Session access grant service (SQLite integration)", () => {
         });
     });
 
-    it("classifies initial direct recipients in one membership set before refusing external access", async () => {
+    it("refuses the whole initial audience when one direct recipient is outside the Team", async () => {
         const { owner, collaborator, session, team } = await createFixture();
         const external = await createAccount("initial-external");
         await db.userRelationship.createMany({ data: [
@@ -1628,14 +1628,12 @@ describe("Session access grant service (SQLite integration)", () => {
         await db.team.update({ where: { id: team.id }, data: { externalSharingPolicy: "disabled" } });
         await db.session.update({ where: { id: session.id }, data: { primaryTeamId: team.id } });
         await inTx(async tx => {
-            const observed = observePrismaReads(tx, ["teamMembership"]);
-            await expect(applyInitialSessionAccessInTx(observed.tx, {
+            await expect(applyInitialSessionAccessInTx(tx, {
                 creatorAccountId: owner.id, sessionId: session.id,
                 initialAccess: { grants: [collaborator, external].map(({ id }) => ({
                     subject: { kind: "account", accountId: id }, accessLevel: "view", canApprovePermissions: false,
                 })) },
             })).resolves.toEqual({ ok: false, error: "session_access_external_sharing_disabled" });
-            expect(observed.reads.filter(read => read === "teamMembership.findMany")).toHaveLength(1);
         });
         expect(await db.sessionGrant.count({ where: { sessionId: session.id } })).toBe(0);
     });

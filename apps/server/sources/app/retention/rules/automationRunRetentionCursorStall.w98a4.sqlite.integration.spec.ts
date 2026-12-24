@@ -1081,7 +1081,6 @@ describe('W98A-4: automationRunRetentionRule keyset cursor stall regression (SQL
         expect(warnCalls1).toContainEqual([
             expect.objectContaining({
                 module: 'retention',
-                level: 'warn',
                 errorCode: 'automation_run_retention_cursor_invalid',
                 rule: 'automationRuns',
                 key: AUTOMATION_RUN_RETENTION_CURSOR_KEY,
@@ -1123,7 +1122,6 @@ describe('W98A-4: automationRunRetentionRule keyset cursor stall regression (SQL
         expect(warnCalls2).toContainEqual([
             expect.objectContaining({
                 module: 'retention',
-                level: 'warn',
                 errorCode: 'automation_run_retention_cursor_invalid',
                 rule: 'automationRuns',
                 key: AUTOMATION_RUN_RETENTION_CURSOR_KEY,

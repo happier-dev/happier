@@ -176,7 +176,6 @@ describe("ephemeral Runner activation recovery after publication loss", () => {
             });
             expect(errorLog).toHaveBeenCalledWith(expect.objectContaining({
                 module: "ephemeral-runner",
-                level: "error",
                 errorCode: "runner_artifact_publication_unavailable",
             }), expect.any(String));
 

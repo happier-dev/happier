@@ -18,6 +18,7 @@ import {
     applySessionTurnMutation,
     patchSessionInTx,
 } from "@/app/session/sessionWriteService";
+import { decodeStoredContent } from "@/storage/storedContent";
 import { db } from "@/storage/db";
 import { inTx, type Tx } from "@/storage/inTx";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
@@ -789,10 +790,10 @@ describe("applySessionAgentTransitionCutover (sqlite)", () => {
         // Still never overwritten, and still no second sequence.
         const rows = await db.sessionMessage.findMany({
             where: { sessionId: session.id },
-            select: { seq: true, content: true },
+            select: { seq: true, content: true, contentBytes: true },
         });
         expect(rows).toHaveLength(1);
-        expect(rows[0]?.content).toEqual({ t: "encrypted", c: "cGxhbnRlZC1vcGFxdWUtZGl2aWRlcg==" });
+        expect(decodeStoredContent(rows[0]!)).toEqual({ t: "encrypted", c: "cGxhbnRlZC1vcGFxdWUtZGl2aWRlcg==" });
     }, 60_000);
 
     it("replays an exact opaque divider without a verification round trip", async () => {

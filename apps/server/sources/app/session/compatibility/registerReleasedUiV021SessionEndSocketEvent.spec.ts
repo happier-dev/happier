@@ -15,7 +15,9 @@ describe("released UI v0.2.1 session-end socket adapter", () => {
 
     it("clamps the released event and delegates to the current lifecycle owner", async () => {
         const handlers: Array<(value: unknown) => void> = [];
+        const server = {};
         const socket = {
+            nsp: { server },
             on: vi.fn((event: string, registered: (value: unknown) => void) => {
                 if (event === "session-end") handlers.push(registered);
             }),
@@ -34,6 +36,7 @@ describe("released UI v0.2.1 session-end socket adapter", () => {
             sessionId: "session-1",
             observedAt: 2_000,
             connection,
+            poolTransport: { io: server },
         }));
     });
 

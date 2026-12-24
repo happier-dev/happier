@@ -1,3 +1,4 @@
+import { PLUGIN_ACCOUNT_STORAGE_LIMITS_V1 } from '@happier-dev/protocol/plugins/data/accountKvV1';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { signAccountContentKeyBindingV1 } from "@happier-dev/protocol";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -264,9 +265,10 @@ describe("plugin Account KV storage", () => {
     });
 
     it("rejects an oversized E2EE ciphertext before it reaches the shared UserKV mutation", async () => {
-        // 512 KiB plaintext row + 42 bytes of Account-scoped cipher framing encodes to 699,108 base64 bytes.
-        // One additional decoded byte crosses the next padded-base64 block (699,112 bytes).
-        const oversizedCiphertextBytes = Buffer.alloc(524_332);
+        // Whole base64 groups fill the encoded bound exactly; one more group crosses it.
+        const oversizedCiphertextBytes = Buffer.alloc(
+            PLUGIN_ACCOUNT_STORAGE_LIMITS_V1.maximumEncryptedCiphertextUtf8Bytes / 4 * 3 + 1,
+        );
         oversizedCiphertextBytes[0] = 0xa1;
         oversizedCiphertextBytes[1] = 18;
         const { tx } = createTx({ mode: "e2ee" });

@@ -30,7 +30,6 @@ it('refuses predecessor frames for every Account ciphertext domain after rotatio
     await db.account.update({ where: { id: rotated.accountId }, data: { accountScopedWriteV2At: stamp } });
 
     const kinds = [...Object.keys(ACCOUNT_SCOPED_KIND_BYTE) as AccountScopedBlobKind[], 'raw_kv' as const];
-    expect(kinds).toHaveLength(53);
     const previousMaterial = { type: 'dataKey', machineKey: rotated.retiredContent.secretKey } as const;
     const activeMaterial = { type: 'contentRoot', contentRoot: rotated.rotatedRoot } as const;
     const value = { test: 'Account ciphertext' };

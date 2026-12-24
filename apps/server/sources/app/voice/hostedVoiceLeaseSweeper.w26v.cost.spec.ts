@@ -4,6 +4,11 @@ import { voiceHeartbeatGraceMs, voiceHeartbeatIntervalMs } from "@happier-dev/pr
 import { createDbMocks, installDbModuleMock } from "@/app/api/testkit/dbMocks";
 import { voiceReconnectWindowMs } from "./hostedVoiceLeaseLifecycle";
 
+vi.mock(import('@/storage/prisma'), async (original) => {
+    const actual = await original();
+    return { ...actual, getActivePrismaRuntime: () => actual.prismaRuntime };
+});
+
 const { inHostedVoiceWrite, completeVoiceSession } = vi.hoisted(() => ({
     inHostedVoiceWrite: vi.fn(),
     completeVoiceSession: vi.fn(),

@@ -61,7 +61,7 @@ describe('acquireRetentionSweepLock', () => {
         expect(globalLockUpdateMany).toHaveBeenCalledWith({
             where: {
                 key: 'server.retention.sweep',
-                expiresAt: { lt: new Date('2026-01-01T00:00:00.000Z') },
+                expiresAt: { lte: new Date('2026-01-01T00:00:00.000Z') },
             },
             data: {
                 value: 'lock-value',

@@ -60,6 +60,7 @@ function getNativePrismaRequestBoundary() {
 
 vi.mock('@/app/api/socket', () => ({ startSocket: vi.fn() }));
 vi.mock('@/utils/process/shutdown', () => ({
+    isShutdown: () => false,
     onShutdown: vi.fn((name: string, callback: () => Promise<void>) => {
         const handlers = shutdownHandlers.get(name) ?? [];
         handlers.push(callback);

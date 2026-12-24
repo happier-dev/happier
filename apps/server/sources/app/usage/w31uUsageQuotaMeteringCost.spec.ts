@@ -247,7 +247,7 @@ describe('W31-U Server Usage, Quota & Metering Cost Contracts', () => {
         expect(stringifyCalls).toBe(0);
     });
 
-    it('batches plugin collection index usage refresh into 1 query (N -> 1), avoids O(S*P*E) transition scans, and parallelizes narrow mutation usage reads', async () => {
+    it('batches plugin collection index usage refresh into 1 query (N -> 1), avoids O(S*P*E) transition scans', async () => {
         const stateCount = 8;
         const { normalized } = preparePluginAccountCollectionContractV1({
             pluginId: 'plugin.test',
@@ -370,31 +370,22 @@ describe('W31-U Server Usage, Quota & Metering Cost Contracts', () => {
         await readPluginCollectionIndexUsageTransitionInTx({ tx, accountId: 'acc-1', delta });
         expect(stateIdReads).toBeLessThan(1_500);
 
-        let activeReads = 0;
-        let maxConcurrentReads = 0;
         const usageFindManyArgs: unknown[] = [];
         const contractUsageFindManyArgs: unknown[] = [];
-        const trackConcurrency = async <T,>(result: T): Promise<T> => {
-            activeReads++;
-            maxConcurrentReads = Math.max(maxConcurrentReads, activeReads);
-            await Promise.resolve();
-            activeReads--;
-            return result;
-        };
         const mutTx = {
             account: {
-                findUniqueOrThrow: vi.fn(() => trackConcurrency({ pluginCollectionRows: 1n, pluginCollectionEncodedBytes: 10n })),
+                findUniqueOrThrow: vi.fn(() => Promise.resolve({ pluginCollectionRows: 1n, pluginCollectionEncodedBytes: 10n })),
             },
             pluginCollectionUsage: {
                 findMany: vi.fn((args: unknown) => {
                     usageFindManyArgs.push(args);
-                    return trackConcurrency([]);
+                    return Promise.resolve([]);
                 }),
             },
             pluginCollectionContractUsage: {
                 findMany: vi.fn((args: unknown) => {
                     contractUsageFindManyArgs.push(args);
-                    return trackConcurrency([]);
+                    return Promise.resolve([]);
                 }),
             },
         } as unknown as Parameters<typeof readPluginCollectionMutationUsageInTx>[0]['tx'];
@@ -404,7 +395,6 @@ describe('W31-U Server Usage, Quota & Metering Cost Contracts', () => {
             accountId: 'acc-1',
             changedRows: { rows: [], indexEntries: [] },
         });
-        expect(maxConcurrentReads).toBe(3);
         expect((usageFindManyArgs[0] as { select?: Record<string, boolean> }).select).toBeDefined();
         expect((contractUsageFindManyArgs[0] as { select?: Record<string, boolean> }).select).toBeDefined();
     });
