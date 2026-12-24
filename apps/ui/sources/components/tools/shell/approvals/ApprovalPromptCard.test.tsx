@@ -1649,6 +1649,40 @@ describe('ApprovalPromptCard', () => {
         expect(home.requestsFor('/v1/actions/approval.request.decide')).toHaveLength(1);
     });
 
+    it('asks again when the check that ran after Approve failed, and is answered by that second press', async () => {
+        home.answer(homeId, '/v1/actions/approval.request.decide', { select: body => ({
+            body: ExternalActionResponseEnvelopeV1Schema.parse({ v: 1, actionId: 'approval.request.decide',
+                requestId: ExternalActionRequestEnvelopeV1Schema.parse(body).requestId,
+                execution: { ok: true, result: { status: 'open' } } }) }) });
+        const request = daemonApprovalRequest();
+        const run = { automationId: 'automation-1', triggerId: 'trigger-1', runId: 'run-1' };
+        const failedCheck = ApprovalRequestV2Schema.parse({ ...request, automaticChecks: {
+            phase: 'override', humanApprovalRequired: true, humanDecision: { kind: 'approve', decidedAtMs: 2 },
+            subjects: [], selectionStatus: 'ready', notices: [], consents: [], runs: [run],
+            selected: [{ automationId: run.automationId, triggerId: run.triggerId, phase: 'before', actionIds: [request.actionId],
+                mode: 'wait', onFailure: 'ask', triggerRevision: 1, workflowId: 'workflow-1', workflowRevision: 1, ownerAccountId: 'account-1' }],
+            results: [{ ...run, outcome: 'failed', reason: 'command_failed' }],
+        } });
+        await seedApproval(request);
+        let show: (approval: ApprovalRequest) => void = () => undefined;
+        function LiveCard() {
+            const [approval, setApproval] = React.useState<ApprovalRequest>(request);
+            show = setApproval;
+            return <ApprovalPromptCard artifact={approvalArtifact(homeId)} approval={approval} sessionId="session-1" canApprove />;
+        }
+        const screen = await renderWithSessionTranscriptSource(<LiveCard />, createApprovalTestSource());
+        const decisions = () => home.requestsFor('/v1/actions/approval.request.decide').length;
+        await screen.pressByTestIdAsync('approval-prompt-approve');
+        await vi.waitFor(() => expect(decisions()).toBe(1));
+        await vi.waitFor(() => expect(screen.findByTestId('approval-prompt-approve')).toBeNull());
+
+        await React.act(async () => { show(failedCheck); });
+        expect(screen.findByTestId('approval-prompt-reject')).not.toBeNull();
+        await screen.pressByTestIdAsync('approval-prompt-approve');
+        await vi.waitFor(() => expect(decisions()).toBe(2));
+        await vi.waitFor(() => expect(screen.findByTestId('approval-prompt-approve')).toBeNull());
+    });
+
     it('settles a recorded stale decision on the card itself, with no modal repeating it', async () => {
         // Owner ruling C3: the decision was saved and its effect refused as stale, so the card reads
         // "Request not run" from the settled record; a dialog saying the same thing is a second message.

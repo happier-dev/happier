@@ -2028,6 +2028,37 @@ describe('ApprovalDetailScreen', () => {
       expect(chrome.subtitle).toContain(t('inbox.work.rows.approvalNeeded'));
     });
 
+  it('asks again on the page that approved when the check that ran next failed', async () => {
+    const artifact = await createDaemonRoutedApprovalArtifact('session.stop');
+    const request = ApprovalRequestV2Schema.parse(JSON.parse(artifact.body));
+    const run = { automationId: 'automation-freeze', triggerId: 'trigger-freeze', runId: 'run-freeze' };
+    const failedCheck = ApprovalRequestV2Schema.parse({ ...request, updatedAtMs: 3, automaticChecks: {
+      phase: 'override', humanApprovalRequired: true, humanDecision: { kind: 'approve', decidedAtMs: 2 },
+      subjects: [], selectionStatus: 'ready', notices: [], consents: [], runs: [run],
+      selected: [{ automationId: run.automationId, triggerId: run.triggerId, phase: 'before', actionIds: [request.actionId], mode: 'wait',
+        onFailure: 'ask', triggerRevision: 1, workflowId: 'artifact-release-freeze', workflowRevision: 3, ownerAccountId: 'account-1' }],
+      results: [{ ...run, outcome: 'failed', reason: 'command_failed' }],
+    } });
+    currentArtifact = artifact;
+    daemonReply = { ok: true, result: { status: 'open' } };
+    const { ApprovalDetailScreen } = await import('./ApprovalDetailScreen');
+    const screen = await renderScreen(<ApprovalDetailScreen artifactId={artifact.id} />);
+    await screen.pressByTestIdAsync('approvals.approve');
+    await vi.waitFor(() => expect(homes.requestsFor('/v1/actions/approval.request.decide')).toHaveLength(1));
+    await vi.waitFor(() => expect(screen.findByTestId('approvals.approve')).toBeNull());
+    await act(async () => {
+      commitRemoteArtifact({ ...artifact, header: buildApprovalRequestArtifactHeaderV1(failedCheck), body: JSON.stringify(failedCheck) });
+      const refreshed = await sync.fetchArtifactWithBody(artifact.id);
+      if (!refreshed) throw new Error('Expected the request with its failed check');
+      storage.getState().updateArtifact(refreshed);
+    });
+    await vi.waitFor(() => expect(screen.findByTestId('approvals.automatic-checks:override')).not.toBeNull());
+    expect(screen.findByTestId('approvals.approve')).not.toBeNull();
+    await screen.pressByTestIdAsync('approvals.approve');
+    await vi.waitFor(() => expect(homes.requestsFor('/v1/actions/approval.request.decide')).toHaveLength(2));
+    await vi.waitFor(() => expect(screen.findByTestId('approvals.approve')).toBeNull());
+  });
+
   it('retains the failed check reason after Decline without offering an override on reopen', async () => {
     const artifact = await createDaemonRoutedApprovalArtifact();
     const selected = { phase: 'before', actionIds: ['session.title.set'], mode: 'wait', onFailure: 'ask',

@@ -6,6 +6,14 @@ type ApprovalAutomaticChecksDecision =
   | Readonly<{ kind: 'override' }>
   | null;
 
+/**
+ * The one question a request asks right now. An answer given here holds for that question alone: Approve starts the
+ * before checks, and a failed one asks again.
+ */
+export function readApprovalQuestionKey(artifactId: string, checks: Parameters<typeof readApprovalAutomaticChecksDecision>[0]): string {
+  return `${artifactId}:${readApprovalAutomaticChecksDecision(checks)?.kind ?? 'action'}`;
+}
+
 /** The decision offered while the approval owner's recorded before checks hold an Action. */
 export function readApprovalAutomaticChecksDecision(
   checks: (Pick<ApprovalAutomaticChecksV1, 'consents' | 'humanApprovalRequired'> & {

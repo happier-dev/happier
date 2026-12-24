@@ -22,6 +22,7 @@ import { buildPermissionToolCallRoute, canOpenPermissionToolCallRoute } from '@/
 import { navigateWithBlurOnWeb } from '@/utils/platform/navigateWithBlurOnWeb';
 import { ApprovalDecisionFooter } from './ApprovalDecisionFooter';
 import { ApprovalAutomaticChecks, readApprovalAutomaticChecksCarryRefusal, readApprovalAutomaticChecksForRequest, useApprovalAutomaticChecksControls } from '@/components/approvals/ApprovalAutomaticChecks';
+import { readApprovalQuestionKey } from '@/components/approvals/approvalAutomaticChecksDecision';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { PetImportConfirmationCard } from '@/components/approvals/PetImportConfirmationCard';
 import { ApprovalPromptChrome } from './ApprovalPromptChrome';
@@ -239,8 +240,7 @@ function TargetActionApprovalPromptCard(props: ApprovalPromptCardProps<TargetAct
     const decide = useApprovalDecisionHandler(props.artifact, props.approval, props.sessionId, transcriptSource.serverId);
     const approvalHome = useApprovalHome(props.artifact, props.approval, props.sessionId, transcriptSource.serverId);
     const [isDeciding, setIsDeciding] = React.useState(false);
-    const [recordedArtifactId, setRecordedArtifactId] = React.useState<string | null>(null);
-    const decisionRecorded = recordedArtifactId === props.artifact.id;
+    const [recordedQuestion, setRecordedQuestion] = React.useState<string | null>(null);
     const sourceInteraction = transcriptSource.useInteraction();
     const requesterDecision = useRequesterDecisionPresentation(props.approval, approvalHome.serverId);
     const { canApprove, disabledReason: approvalDisabledReason } = resolveArtifactDecisionAccess(props, transcriptSource.actions !== null, sourceInteraction, requesterDecision.viewerIsRequester);
@@ -259,6 +259,8 @@ function TargetActionApprovalPromptCard(props: ApprovalPromptCardProps<TargetAct
     const databaseTarget = React.useMemo(() => readDatabaseChangeApprovalTarget(props.approval), [props.approval]);
     const cannotRun = readApprovalCannotRunReason(admission);
     const automaticChecks = readApprovalAutomaticChecksForRequest(props.approval);
+    const question = readApprovalQuestionKey(props.artifact.id, automaticChecks);
+    const decisionRecorded = recordedQuestion === question;
     const failure = React.useMemo(() => {
         const execution = readApprovalExecutionFailure(props.approval);
         return execution ? presentActionFailureOutcome(execution, undefined, t('approvals.failureNoReason')) : null;
@@ -277,17 +279,17 @@ function TargetActionApprovalPromptCard(props: ApprovalPromptCardProps<TargetAct
             setIsDeciding(true);
             if (!await decide(decision, { onExecution: execution => {
                 settledOnCard = execution !== null;
-                setRecordedArtifactId(props.artifact.id);
+                setRecordedQuestion(question);
             } })) {
                 Modal.alert(t('common.error'), t('approvals.decisionError'));
-            } else setRecordedArtifactId(props.artifact.id);
+            } else setRecordedQuestion(question);
         } catch (error) {
             // Home could not answer: the approval stays saved, and the same press can be given again.
             if (!settledOnCard) alertApprovalFailure(error, undefined, decision === 'approve' ? () => { void onDecision('approve'); } : undefined);
         } finally {
             setIsDeciding(false);
         }
-    }, [decisionDisabled, decide, isDeciding, props.artifact.id, cannotRun]);
+    }, [decisionDisabled, decide, isDeciding, question, cannotRun]);
     const consentWithDecision = checks.decision?.kind === 'consent' && !decisionRecorded && !requesterDecision.withheld;
     const checksCard = automaticChecks ? (
         <ApprovalAutomaticChecks checks={automaticChecks} actionTitle={title} serverId={approvalHome.serverId}
@@ -362,8 +364,7 @@ const BuiltInApprovalPromptCard = React.memo(function BuiltInApprovalPromptCard(
     const decide = useApprovalDecisionHandler(props.artifact, props.approval, props.sessionId);
     const approvalHome = useApprovalHome(props.artifact, props.approval, props.sessionId);
     const [isDeciding, setIsDeciding] = React.useState(false);
-    const [recordedArtifactId, setRecordedArtifactId] = React.useState<string | null>(null);
-    const decisionRecorded = recordedArtifactId === props.artifact.id;
+    const [recordedQuestion, setRecordedQuestion] = React.useState<string | null>(null);
     const chrome = props.chrome ?? 'card';
     const actionTitle = React.useMemo(() => resolveApprovalActionTitle(props.approval), [props.approval]);
     // The page's own title rule and presenter (`useApprovalRequestTitle`): the card and the page name a request alike.
@@ -457,6 +458,8 @@ const BuiltInApprovalPromptCard = React.memo(function BuiltInApprovalPromptCard(
     // Before checks hold this Action (05 S6/S8/S9): the footer answers a shared check's consent, cancels a running
     // check, or approves anyway after a failed one; the body says which check and why.
     const automaticChecks = readApprovalAutomaticChecksForRequest(props.approval.v === 2 ? props.approval : null);
+    const question = readApprovalQuestionKey(props.artifact.id, automaticChecks);
+    const decisionRecorded = recordedQuestion === question;
     // A refusal by a before check says its reason inside the checks block, once.
     const checksCarryRefusal = readApprovalAutomaticChecksCarryRefusal(automaticChecks);
     const { decision: checksDecision, answerConsent: onTriggerConsent, cancelChecks: onCancelChecks,
@@ -510,12 +513,12 @@ const BuiltInApprovalPromptCard = React.memo(function BuiltInApprovalPromptCard(
                 ...existingOptions,
                 onExecution: (execution) => {
                     settledOnCard = execution !== null;
-                    setRecordedArtifactId(props.artifact.id);
+                    setRecordedQuestion(question);
                 },
             });
             if (!ok) {
                 Modal.alert(t('common.error'), t('approvals.decisionError'));
-            } else setRecordedArtifactId(props.artifact.id);
+            } else setRecordedQuestion(question);
         } catch (error) {
             // A saved decision whose effect failed or went stale settles on this card from its record
             // (owner ruling C3): one message, in place. Only a decision that was never saved alerts.
@@ -523,7 +526,7 @@ const BuiltInApprovalPromptCard = React.memo(function BuiltInApprovalPromptCard(
         } finally {
             setIsDeciding(false);
         }
-    }, [approvalHome.serverId, approvalWithheld, bindingChoice, confidentialApproval, confidentialInputs, computerChoice, decisionDisabled, decide, isDeciding, proposal, props.artifact.id, props.artifact.sourceServerId, secretPrompt, transcriptSource]);
+    }, [approvalHome.serverId, approvalWithheld, bindingChoice, confidentialApproval, confidentialInputs, computerChoice, decisionDisabled, decide, isDeciding, proposal, props.artifact.id, props.artifact.sourceServerId, question, secretPrompt, transcriptSource]);
 
     // The sentence the card reads (or its title already says): its folded facts do not say a value it names again.
     // Declared before the branches below return, so a card that changes branch keeps one hook order.

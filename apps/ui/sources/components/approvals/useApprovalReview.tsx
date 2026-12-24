@@ -17,6 +17,7 @@ import { ApprovalDecisionBar } from './ApprovalDecisionBar';
 import { useApprovalResultResend } from './useApprovalResultResend';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { ApprovalAutomaticChecks, readApprovalAutomaticChecksCarryRefusal, readApprovalAutomaticChecksForRequest, readApprovalAutomaticChecksShown, useApprovalAutomaticChecksControls } from './ApprovalAutomaticChecks';
+import { readApprovalQuestionKey } from './approvalAutomaticChecksDecision';
 import { Modal } from '@/modal';
 import { HappyError } from '@/utils/errors/errors';
 import { t } from '@/text';
@@ -175,17 +176,16 @@ export function useApprovalReview(props: ApprovalReviewInput) {
   const [isDeciding, setIsDeciding] = React.useState(false);
   const [isRetrying, setIsRetrying] = React.useState(false);
   const [recordedAnswer, setRecordedAnswer] = React.useState<Readonly<{
-    artifactId: string; decision: 'approve' | 'reject' | 'cancel'; delivery?: SessionInputAdmissionResultV1;
+    artifactId: string; question: string; decision: 'approve' | 'reject' | 'cancel'; delivery?: SessionInputAdmissionResultV1;
   }> | null>(null);
-  const recordedDecision = recordedAnswer?.artifactId === props.artifactId ? recordedAnswer.decision : null;
   const reportedAnswerRef = React.useRef<string | null>(null);
-  const setRecordedDecision = React.useCallback((decision: 'approve' | 'reject' | 'cancel', delivery?: SessionInputAdmissionResultV1) => {
+  const setRecordedDecision = React.useCallback((question: string, decision: 'approve' | 'reject' | 'cancel', delivery?: SessionInputAdmissionResultV1) => {
     // Preserve the original decision's delivery; a later retry or Artifact refresh
     // describes a different attempt and cannot rewrite this receipt.
-    setRecordedAnswer(current => ({ artifactId: props.artifactId, decision,
+    setRecordedAnswer(current => ({ artifactId: props.artifactId, question, decision,
       delivery: (current?.artifactId === props.artifactId ? current.delivery : undefined) ?? delivery }));
     // Execution and acceptance both record the same answer; its consumers hear it once.
-    const answer = `${props.artifactId}:${decision}`;
+    const answer = `${question}:${decision}`;
     if (reportedAnswerRef.current === answer) return;
     reportedAnswerRef.current = answer;
     props.onDecisionRecorded?.(decision);
@@ -497,6 +497,11 @@ export function useApprovalReview(props: ApprovalReviewInput) {
       })
       : null
   ), [handoffTargetApproval, handoffTargetActionArgs, handoffTargetMachineHomeDir, handoffTargetMachineLabel, machineLabel, machineId, session, sessionContext]);
+  // Before checks holding this Action (05 S6/S8/S9) are read and answered as the transcript card does.
+  const automaticChecks = readApprovalAutomaticChecksForRequest(
+    parsed?.kind === 'target' || parsed?.kind === 'built_in' && parsed.request.v === 2 ? parsed.request : null,
+  );
+  const question = readApprovalQuestionKey(props.artifactId, automaticChecks);
   const decide = React.useCallback(
     async (decision: 'approve' | 'reject' | 'cancel', choice?: Readonly<{ keepUndo?: boolean;
       triggerConsent?: ApprovalDecisionOptions['triggerConsent']; cancelingChecks?: true }>) => {
@@ -524,7 +529,7 @@ export function useApprovalReview(props: ApprovalReviewInput) {
           // the exact executor, including on another Account's Machine.
           if (!await decideActionApproval(decision)) return;
           if (!runningApproved) {
-            setRecordedDecision(decision);
+            setRecordedDecision(question, decision);
             // "Next time in this Session" is saved only once this approval ran; a refused run saves nothing.
             const consentSave = decision === 'approve' ? sessionConsentChoice.saveAfterApproved() : null;
             if (consentSave) await consentSave;
@@ -543,13 +548,13 @@ export function useApprovalReview(props: ApprovalReviewInput) {
             : decision === 'approve' ? { ...computerChoice.decisionOptions, ...bindingChoice.decisionOptions } : undefined;
           if (!await decideActionApproval(decision, {
             ...options,
-            onExecution: (_execution, delivery) => setRecordedDecision(decision, delivery),
+            onExecution: (_execution, delivery) => setRecordedDecision(question, decision, delivery),
           })) {
             throw new Error('approval_decision_failed');
           }
           // The decision owner accepted the answer. A request another device placed reads open
           // until its host replays the decision, so the page says the answer it recorded.
-          setRecordedDecision(decision);
+          setRecordedDecision(question, decision);
           // "Next time in this Session" follows an accepted approval; a refused one saves nothing.
           const consentSave = decision === 'approve' ? sessionConsentChoice.saveAfterApproved() : null;
           if (consentSave) await consentSave;
@@ -595,7 +600,7 @@ export function useApprovalReview(props: ApprovalReviewInput) {
         }
       }
     },
-    [approvalRouteUnavailable, approvalWithheld, approvedRun, bindingChoice, secretPrompt, computerChoice, decideActionApproval, parsed, proposal, props.artifactId, refreshArtifact, replayRoute, requestedServerId, sessionConsentChoice, sessionId, setRecordedDecision, viewerMayDecide],
+    [approvalRouteUnavailable, approvalWithheld, approvedRun, bindingChoice, secretPrompt, computerChoice, decideActionApproval, parsed, proposal, props.artifactId, question, refreshArtifact, replayRoute, requestedServerId, sessionConsentChoice, sessionId, setRecordedDecision, viewerMayDecide],
   );
 
   const resultResend = useApprovalResultResend({
@@ -611,10 +616,6 @@ export function useApprovalReview(props: ApprovalReviewInput) {
   const requestTitle = useApprovalRequestTitle(
     readApprovalArtifactTitleInput(artifact, matchedBody, [sessionId]), approvalServerId ?? null);
 
-  // Before checks holding this Action (05 S6/S8/S9) are read and answered as the transcript card does.
-  const automaticChecks = readApprovalAutomaticChecksForRequest(
-    parsed?.kind === 'target' || parsed?.kind === 'built_in' && parsed.request.v === 2 ? parsed.request : null,
-  );
   const decideChecks = React.useCallback(async (decision: 'approve' | 'reject' | 'cancel', options?: ApprovalDecisionOptions) => {
     // The review's decide alerts its own failures, so the controls never alert twice.
     await decide(decision, decision === 'cancel' ? { cancelingChecks: true }
@@ -639,7 +640,7 @@ export function useApprovalReview(props: ApprovalReviewInput) {
   }
 
   // Only an open request shows a recorded answer; any later stored status is the newer fact.
-  const answeredWhileOpen = parsed.request.status === 'open' ? recordedDecision : null;
+  const answeredWhileOpen = parsed.request.status === 'open' && recordedAnswer?.question === question ? recordedAnswer.decision : null;
   // The same status projection the retained tab reads; a recorded answer applies only while open.
   const displayStatus = answeredWhileOpen === 'approve' ? 'approved'
     : answeredWhileOpen === 'reject' ? 'rejected'
