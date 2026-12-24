@@ -757,7 +757,7 @@ function createRuntimeOperations(params: Readonly<{
       diagnostic: limit ? { ...failureDiagnostic, details: {
         ...failureDiagnostic.details,
         v: 1,
-        source: 'usage_limit',
+        source: limit.limitCategory === 'usage_limit' ? 'usage_limit' : 'agent_status_error',
         usageLimit: limit,
         ...(providerFailure?.diagnostic.usageLimitEvidence ? { usageLimitEvidence: providerFailure.diagnostic.usageLimitEvidence } : {}),
       } } : failureDiagnostic,

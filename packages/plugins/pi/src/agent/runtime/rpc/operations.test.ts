@@ -3458,6 +3458,32 @@ describe('createPiRuntimeOperations', () => {
     await runtime.dispose();
   });
 
+  it.each([
+    { code: 'rate_limit_error', source: 'agent_status_error', limitCategory: 'rate_limit' },
+    { code: 'insufficient_quota', source: 'usage_limit', limitCategory: 'usage_limit' },
+  ])('reports a native account $code as $source', async ({ code, source, limitCategory }) => {
+    const capture: Capture = { specs: [], written: [] };
+    const runtime = await createPiRuntimeOperations({
+      ...createRuntimeContext(capture), cwd: '/tmp/pi-workspace', env: {},
+      sessionId: 'happier-session-1', initialSessionId: 'pi-provider-session-1',
+      nativeModelServices: new Map([['anthropic', 'happier.agent.claude/anthropic']]),
+    });
+    const events: AgentSessionRuntimeEvent[] = [];
+    runtime.watch((event) => events.push(event));
+    const prompt = sendPrompt(runtime, 'hello');
+    await waitForWrittenCount(capture, 1);
+    await ackLastCommand(capture);
+    await prompt;
+    await emit(capture, { type: 'turn_start', turnId: 'provider-turn-1' });
+    await emit(capture, { type: 'turn_failed', turnId: 'provider-turn-1', provider: 'anthropic', code, status: 429, detail: 'Refused.' });
+    await emit(capture, { type: 'agent_end', willRetry: false });
+
+    expect(events.find(event => event.kind === 'turn-failed')).toMatchObject({
+      diagnostic: { details: { source, usageLimit: { limitCategory } } },
+    });
+    await runtime.dispose();
+  });
+
   it('preserves partial output and still fails the turn on a later Provider terminal', async () => {
     const capture: Capture = { specs: [], written: [] };
     const runtime = await createRuntime(capture);
