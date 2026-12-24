@@ -109,7 +109,8 @@ describe('Browser request lifetime through the mounted owner and real RPC', () =
             await hook.rerender({ ...scope, machineId: '' });
             await vi.advanceTimersByTimeAsync(1);
             expect(settled).toBe(true);
-            expect(await pending).toEqual({ ok: false, reason: 'request_failed' });
+            expect(await pending).toEqual({ ok: false, reason: 'request_failed',
+                error: 'MACHINE_RPC_ABORTED', errorCode: 'MACHINE_RPC_ABORTED' });
             expect(fixture.emissions.some(item => item.event === 'rpc-cancel')).toBe(true);
             await hook.rerender(scope);
             let secondSettled = false;
@@ -118,7 +119,8 @@ describe('Browser request lifetime through the mounted owner and real RPC', () =
             await hook.unmount();
             await vi.advanceTimersByTimeAsync(1);
             expect(secondSettled).toBe(true);
-            expect(await second).toEqual({ ok: false, reason: 'request_failed' });
+            expect(await second).toEqual({ ok: false, reason: 'request_failed',
+                error: 'MACHINE_RPC_ABORTED', errorCode: 'MACHINE_RPC_ABORTED' });
             reply.resolve();
             const remount = await renderHook(useBrowserDaemonControlTransport, { initialProps: scope });
             expect(await remount.getCurrent()!(command)).toMatchObject({ ok: true });
@@ -178,7 +180,7 @@ describe('Browser request lifetime through the mounted owner and real RPC', () =
             controller.abort();
             await vi.advanceTimersByTimeAsync(1);
             expect(settled).toBe(true);
-            expect(await pending).toEqual({ status: 'unavailable' });
+            expect(await pending).toEqual({ status: 'unavailable', reason: 'documentUnavailable' });
             expect(admit).not.toHaveBeenCalled();
             expect(clearAcceptedSnapshot).not.toHaveBeenCalled();
             reply.resolve();

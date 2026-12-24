@@ -1,9 +1,8 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
-import { standardCleanup, teamInvitationRowFixture } from '@/dev/testkit';
-import { decideApprovalAsInbox } from '@/dev/testkit/harness/approvalInbox';
+import { flushHookEffects, standardCleanup, teamInvitationRowFixture } from '@/dev/testkit';
+import { holdNativeConfirmation } from '@/dev/testkit/harness/nativeConfirmation';
 
 /**
  * The invitation wrappers, through the path they actually take.
@@ -22,7 +21,6 @@ const LIST_PATH = '/v1/teams/invitations/list';
 const CREATE_PATH = '/v1/teams/invitations/create';
 const ACCEPT_PATH = '/v1/team-invitations/accept';
 const ACCEPT_PREPARE_PATH = '/v1/team-invitations/accept/prepare-approval';
-const ARTIFACT_CREATE_PATH = '/v1/artifacts';
 
 const TOKEN = 'a'.repeat(43);
 const PREPARED_ACCEPT = {
@@ -56,29 +54,6 @@ async function operations() {
     return await import('./teamInvitationOperations');
 }
 
-/** The approval request a Home persisted, as its Plain Account row stores it. */
-function storedApprovalRequest(serverId: string, artifactId: string) {
-    const body = harness.artifacts(serverId).readPlainBody(artifactId);
-    return ApprovalRequestV2Schema.parse(body === null ? null : JSON.parse(body));
-}
-
-/**
- * The settled approval exactly as a mounted continuation receives it: read
- * back from the Home through the same exact-Home reader `useApprovalArtifact`
- * uses, never assembled by the test.
- */
-async function readApprovalArtifact(serverId: string, artifactId: string) {
-    const { captureActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
-    const context = await captureActionAccountContext(serverId, new AbortController().signal);
-    try {
-        const artifact = await context.fetchArtifact(artifactId);
-        if (!artifact) throw new Error(`approval_artifact_missing:${artifactId}`);
-        return artifact;
-    } finally {
-        context.dispose();
-    }
-}
-
 async function scopeAndAddress(serverId: string) {
     const { createServerAccountScope } = await import('@/sync/domains/scope/serverAccountScope');
     const { createTeamAddress } = await import('@/sync/domains/teams/teamAddress');
@@ -90,15 +65,11 @@ async function scopeAndAddress(serverId: string) {
 
 /**
  * The person's own Actions policy explicitly requires UI approval for one exact
- * Action. `teams.invitations.accept` is declared deferred/result-required, so
- * that requirement produces a durable approval Artifact instead of reaching the
- * Home, and its real answer has to arrive through the continuation.
+ * Action, so the App asks in place before the request reaches the Home.
  *
  * The harness owns that write because it also owns undoing it: the requirement
  * lives in the shared Account settings baseline, which outlives both the Home
- * and the case. A suite-local copy left it standing, which silently deferred
- * every later accept in this file into an Artifact its Home was never asked to
- * answer for — read here as a domain failure rather than the leak it was.
+ * and the case, and would otherwise hold every later accept in this file.
  */
 const requireUiApproval = (serverId: string, actionId: string): Promise<void> =>
     harness.requireUiApproval(serverId, actionId);
@@ -192,83 +163,33 @@ describe('teamInvitationOperations', () => {
         expect(request?.input).toEqual({ v: 1, token: TOKEN });
     });
 
-    it('defers an explicitly approval-required accept into a result-bearing continuation', async () => {
+    it('asks in place before an explicitly approval-required accept, and joins on the answer', async () => {
         const serverId = await addHome();
         harness.answer(serverId, ACCEPT_PATH, { body: { outcome: 'joined', teamId: 'team-1' } });
         harness.answer(serverId, ACCEPT_PREPARE_PATH, { body: PREPARED_ACCEPT });
         await requireUiApproval(serverId, 'teams.invitations.accept');
         const { scope } = await scopeAndAddress(serverId);
-        const { isTeamActionApprovalPendingError } = await import('./teamActionClient');
+        const { acceptTeamInvitation } = await operations();
 
-        const onApprovalSucceeded = vi.fn();
-        const onApprovalFailed = vi.fn();
-        const pending = await (await operations()).acceptTeamInvitation({
-            scope,
-            admission: { token: TOKEN },
-            onApprovalSucceeded,
-            onApprovalFailed,
-        }).then(() => null, (cause: unknown) => cause);
-
-        expect(isTeamActionApprovalPendingError(pending)).toBe(true);
-        // Nobody is admitted before the approval is decided; only the durable
-        // request exists.
+        const declined = holdNativeConfirmation();
+        const refusal = acceptTeamInvitation({ scope, admission: { token: TOKEN } });
+        await vi.waitFor(() => expect(declined.presented).toHaveLength(1));
+        // Nobody is admitted, and no bearer is stored, while the person decides.
         expect(harness.requestsFor(ACCEPT_PATH)).toHaveLength(0);
-        expect(harness.requestsFor(ARTIFACT_CREATE_PATH)).toHaveLength(1);
-        // Supplying a result handler is what upgrades the registration from a
-        // bare Artifact id to a continuation bound to this exact intent, so the
-        // deferred admission can settle with the Home's own answer instead of
-        // degrading into "something changed, reload".
-        expect(isTeamActionApprovalPendingError(pending) && pending.registration).toMatchObject({
-            artifactId: expect.any(String),
-            onExecuted: expect.any(Function),
-        });
-        if (!isTeamActionApprovalPendingError(pending) || typeof pending.registration === 'string') return;
+        expect(harness.artifacts(serverId).list()).toEqual([]);
+        declined.settle(false);
+        await expect(refusal).resolves.toMatchObject({ kind: 'failed' });
+        expect(harness.requestsFor(ACCEPT_PATH)).toHaveLength(0);
 
-        const openRequest = storedApprovalRequest(serverId, pending.artifactId);
-        expect(openRequest.actionArgs).toMatchObject({
-            v: 1,
-            continuation: { v: 1, kind: 'post_auth_invitation', teamId: 'team-1' },
-        });
-        expect(JSON.stringify(openRequest)).not.toContain(TOKEN);
-
-        // Decided where the product decides it: the Inbox replays the admission
-        // once, and the registration settles from what that replay persisted.
-        await expect(decideApprovalAsInbox(serverId, pending.artifactId, 'approve')).resolves.toMatchObject({
-            ok: true, result: { status: 'executed' },
-        });
+        const confirmed = holdNativeConfirmation();
+        const joining = acceptTeamInvitation({ scope, admission: { token: TOKEN } });
+        await vi.waitFor(() => expect(confirmed.presented).toHaveLength(1));
+        confirmed.settle(true);
+        await expect(joining).resolves.toMatchObject({ kind: 'succeeded', value: { outcome: 'joined', teamId: 'team-1' } });
         expect(harness.requestsFor(ACCEPT_PATH)).toHaveLength(1);
-        expect(await pending.registration.onExecuted(await readApprovalArtifact(serverId, pending.artifactId)))
-            .toBe('consumed');
-        expect(onApprovalSucceeded).toHaveBeenCalledWith({ outcome: 'joined', teamId: 'team-1' });
-        expect(onApprovalFailed).not.toHaveBeenCalled();
-        expect(harness.requestsFor(ACCEPT_PATH)).toHaveLength(1);
+        expect(harness.artifacts(serverId).list()).toEqual([]);
     });
 
-    it('leaves a handler-free accept registering only its Artifact id', async () => {
-        const serverId = await addHome();
-        harness.answer(serverId, ACCEPT_PATH, { body: { outcome: 'joined', teamId: 'team-1' } });
-        harness.answer(serverId, ACCEPT_PREPARE_PATH, { body: PREPARED_ACCEPT });
-        await requireUiApproval(serverId, 'teams.invitations.accept');
-        const { scope } = await scopeAndAddress(serverId);
-        const { isTeamActionApprovalPendingError } = await import('./teamActionClient');
-
-        const pending = await (await operations()).acceptTeamInvitation({ scope, admission: { token: TOKEN } })
-            .then(() => null, (cause: unknown) => cause);
-
-        expect(isTeamActionApprovalPendingError(pending)).toBe(true);
-        expect(isTeamActionApprovalPendingError(pending) && typeof pending.registration).toBe('string');
-    });
-
-    /**
-     * Creation is the other half of the custody problem, answered differently.
-     *
-     * Accept can be deferred because its answer is a membership anyone may
-     * re-read. Creation cannot: its answer carries a raw bearer, so it is
-     * declared live-only custody — the invocation itself is what waits, the
-     * link returns to it alone, and the durable Artifact keeps only the safe
-     * projection. The caller therefore hands down its mount lifetime, and a
-     * cancelled lifetime cancels the wait rather than stranding a bearer.
-     */
     it('ends an approval-held creation with its caller lifetime and never keeps the bearer durably', async () => {
         const serverId = await addHome();
         harness.answer(serverId, CREATE_PATH, {
@@ -277,6 +198,7 @@ describe('teamInvitationOperations', () => {
         await requireUiApproval(serverId, 'teams.invitations.create');
         const { scope, address } = await scopeAndAddress(serverId);
         const lifetime = new AbortController();
+        const ask = holdNativeConfirmation();
 
         const creation = (await operations()).createTeamInvitation({
             scope,
@@ -288,29 +210,18 @@ describe('teamInvitationOperations', () => {
             signal: lifetime.signal,
         });
 
-        // The explicit approval holds this live invocation open; nothing has
-        // reached the Home yet.
-        await vi.waitFor(() => expect(harness.artifacts(serverId).list()).toHaveLength(1));
-        const artifactId = harness.artifacts(serverId).list()[0]!.id;
+        // The explicit approval holds this live invocation open; nothing has reached the Home yet.
+        await vi.waitFor(() => expect(ask.presented).toHaveLength(1));
         expect(harness.requestsFor(CREATE_PATH)).toHaveLength(0);
 
-        // The surface unmounts: its lifetime ends the wait instead of leaving
-        // the invocation pending forever.
+        // The surface unmounts: its lifetime ends the wait instead of leaving the invocation pending forever,
+        // and an answer that arrives afterwards mints no link nobody can receive.
         lifetime.abort();
         await expect(creation).resolves.toMatchObject({ kind: 'failed' });
+        ask.settle(true);
+        await flushHookEffects({ cycles: 20 });
         expect(harness.requestsFor(CREATE_PATH)).toHaveLength(0);
-
-        // The durable Artifact cannot restore a lost live bearer recipient.
-        // Refuse before minting, exactly like the canonical approval executor.
-        await expect(decideApprovalAsInbox(serverId, artifactId, 'approve')).resolves.toMatchObject({
-            ok: true,
-            result: { status: 'failed', execution: {
-                ok: false, errorCode: 'approval_stale', effectAttempted: false,
-                details: { reason: 'live_invocation_unavailable' },
-            } },
-        });
-        expect(harness.requestsFor(CREATE_PATH)).toHaveLength(0);
-        expect(harness.artifacts(serverId).readPlainBody(artifactId)).not.toContain(TOKEN);
+        expect(harness.artifacts(serverId).list()).toEqual([]);
     });
 
     it('keeps every terminal accept outcome distinguishable', async () => {

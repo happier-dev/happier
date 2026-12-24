@@ -114,6 +114,7 @@ describe('ExecutionRunRequestedActionChip', () => {
         expect(((pickerProps?.rootStep?.sections?.[0]?.options) ?? []).map((option: { id: string }) => option.id)).toEqual([
             'enqueue',
             'steer_if_active',
+            'steer_now',
             'send_now',
         ]);
     });

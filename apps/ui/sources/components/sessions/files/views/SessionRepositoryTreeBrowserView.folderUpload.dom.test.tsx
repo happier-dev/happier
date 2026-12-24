@@ -31,7 +31,7 @@ describe('Session shared browser DOM picker boundary', () => {
         vi.stubGlobal('SharedWorker', class SharedWorker {});
         const rootPath = `/folder-picker-${++fixtureIndex}`;
         fixture = await createSessionFilesViewFixture({ rootPath, rpc: request => {
-            if (request.method === RPC_METHODS.DAEMON_FILESYSTEM_LIST_DIRECTORY) return { ok: true, path: rootPath, entries: [], truncated: false };
+            if (request.method === RPC_METHODS.LIST_DIRECTORY) return { success: true, entries: [], truncated: false };
             if (request.method === RPC_METHODS.STAT_FILE) return { success: true, exists: false };
             return { success: false, errorCode: 'FEATURE_UNSUPPORTED', error: 'Unavailable boundary operation' };
         } });

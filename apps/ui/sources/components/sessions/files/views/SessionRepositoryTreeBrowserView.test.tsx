@@ -19,10 +19,10 @@ describe('Session shared browser consumer', () => {
         const rootPath = `/session-browser-${++fixtureIndex}`;
         fixture = await createSessionFilesViewFixture({ rootPath, rpc: request => {
             if (request.method === RPC_METHODS.DAEMON_WORKSPACE_FILES_LIST) return { ok: true, paths: ['src/nested/file.ts'], truncated: false };
-            if (request.method === RPC_METHODS.DAEMON_FILESYSTEM_LIST_DIRECTORY) {
+            if (request.method === RPC_METHODS.LIST_DIRECTORY) {
                 const path = (request.payload as { path: string }).path;
-                return { ok: true, path, truncated: false, gitIgnoreAvailable: true, entries: path === rootPath
-                    ? [{ name: 'src', path: `${path}/src`, type: 'directory' }] : [] };
+                return { success: true, truncated: false, gitIgnoreAvailable: true, entries: path === rootPath
+                    ? [{ name: 'src', type: 'directory' }] : [] };
             }
             if (request.method === RPC_METHODS.SCM_STATUS_SNAPSHOT) return { success: true, snapshot: fileViewSnapshot({ rootPath }) };
             return { success: false, errorCode: 'FEATURE_UNSUPPORTED', error: 'Unavailable boundary operation' };
@@ -63,8 +63,8 @@ describe('Session shared browser consumer', () => {
         await vi.waitFor(() => expect(screen.findByTestId('repository-tree-row-src')).toBeTruthy());
         expect(fixture.requests).toContainEqual({
             targetId: fixture.scope.machineId,
-            method: RPC_METHODS.DAEMON_FILESYSTEM_LIST_DIRECTORY,
-            payload: expect.objectContaining({ path: fixture.scope.rootPath, includeFiles: true }),
+            method: RPC_METHODS.LIST_DIRECTORY,
+            payload: expect.objectContaining({ rootPath: fixture.scope.rootPath, path: fixture.scope.rootPath }),
         });
         expect(screen.findByTestId('repository-tree-search')).toBeNull();
         expect(screen.findByTestId('repository-tree-session-files-root')).toBeNull();
@@ -100,7 +100,7 @@ describe('Session shared browser consumer', () => {
         // other daemons on the same host are active. This is not a lost folder.
         expect(screen.findByTestId('repository-tree-unreachable')).toBeTruthy();
         expect(screen.findByTestId('repository-tree-root-error')).toBeNull();
-        expect(fixture.requests.filter(request => request.method === RPC_METHODS.DAEMON_FILESYSTEM_LIST_DIRECTORY
+        expect(fixture.requests.filter(request => request.method === RPC_METHODS.LIST_DIRECTORY
             || request.method === RPC_METHODS.DAEMON_WORKSPACE_FILES_LIST)).toEqual([]);
         // The header's + keeps its place; the rows it can't run say why once, above them (lab FB1o).
         const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
@@ -118,8 +118,8 @@ describe('Session shared browser consumer', () => {
         expect(screen.findByTestId('repository-tree-unreachable')).toBeNull();
         expect(fixture.requests).toContainEqual({
             targetId: fixture.scope.machineId,
-            method: RPC_METHODS.DAEMON_FILESYSTEM_LIST_DIRECTORY,
-            payload: expect.objectContaining({ path: fixture.scope.rootPath, includeFiles: true }),
+            method: RPC_METHODS.LIST_DIRECTORY,
+            payload: expect.objectContaining({ rootPath: fixture.scope.rootPath, path: fixture.scope.rootPath }),
         });
     });
     it('labels managed Session files only from the addressed Home', async () => {

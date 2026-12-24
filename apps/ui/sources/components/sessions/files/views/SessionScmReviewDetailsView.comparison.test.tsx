@@ -14,7 +14,7 @@ afterEach(async () => {
     standardCleanup();
     if (fixture) {
         const { retireScmDiffSummaryScope } = await import('@/sync/ops/scmDiffSummary/generate');
-        retireScmDiffSummaryScope({ serverId: fixture.home.id, accountId: 'alice' });
+        retireScmDiffSummaryScope({ serverId: fixture.scope.serverId, accountId: 'alice' });
     }
     await fixture?.dispose();
 });
@@ -25,7 +25,7 @@ describe('SessionScmReviewDetailsView (comparison)', () => {
         fixture = await createSessionFilesViewFixture({ rpc: request => request.method === RPC_METHODS.SCM_DIFF_SUMMARY_CAPTURE
             ? { ok: false, error: 'invalid_parameters', errorCode: 'invalid_parameters' } : undefined });
         const { SessionScmReviewDetailsView } = await import('./SessionScmReviewDetailsView');
-        const screen = await fixture.render(<SessionScmReviewDetailsView sessionId="s1" serverId={fixture.home.id}
+        const screen = await fixture.render(<SessionScmReviewDetailsView sessionId="s1" serverId={fixture.scope.serverId}
             scopeId="session:s1" target={{ comparison: { kind: 'session' }, view: 'files' }} />);
         const { WorkspaceScmReviewBody } = await import('@/components/projects/scm/WorkspaceScmReviewBody');
         // The test renderer has no viewport measurement; deliver the layout boundary's visible-row result.
@@ -67,13 +67,16 @@ describe('SessionScmReviewDetailsView (comparison)', () => {
         function Review() {
             renders.render();
             if (broken) throw new Error('External pane renderer failed');
-            return <SessionScmReviewDetailsView sessionId="s1" serverId={fixture.home.id} scopeId="session:s1"
+            return <SessionScmReviewDetailsView sessionId="s1" serverId={fixture.scope.serverId} scopeId="session:s1"
                 target={{ comparison: { kind: 'turnCheckpoint', turnId: 'turn_1' }, view: 'files' }} />;
         }
         const scene = () => <React.Profiler id="review-recovery" onRender={renders.commit}>
             <PaneProbe /><SessionPaneErrorBoundary testID="review"><Review /></SessionPaneErrorBoundary>
         </React.Profiler>;
         const screen = await fixture.render(scene());
+        const { WorkspaceScmReviewBody } = await import('@/components/projects/scm/WorkspaceScmReviewBody');
+        // The test renderer has no viewport measurement; the capture waits for the visible-row result.
+        await act(async () => screen.findByType(WorkspaceScmReviewBody).props.onVisibleFileRowCountChange(20));
         await vi.waitFor(() => expect(screen.findByTestId('captured-comparison-files')).not.toBeNull());
         const mountCommits = renders.read().commits;
         expect(mountCommits).toBeGreaterThan(0);
@@ -115,7 +118,7 @@ describe('SessionScmReviewDetailsView (comparison)', () => {
         });
         // Opening an actual File page supplies its own mounted authority after the Review retires.
         const { SessionFileDetailsView } = await import('./SessionFileDetailsView');
-        await screen.update(fixture.wrap(<SessionFileDetailsView sessionId="s1" serverId={fixture.home.id}
+        await screen.update(fixture.wrap(<SessionFileDetailsView sessionId="s1" serverId={fixture.scope.serverId}
             scopeId="session:s1" filePath="src/earlier.ts" presentation="screen" />));
         await vi.waitFor(async () => expect(await invokeScopeAction('file.view.get', {}, {
             serverId: fixture.scope.serverId, runtimeAccountId: 'alice',
@@ -142,7 +145,7 @@ describe('SessionScmReviewDetailsView (comparison)', () => {
             return null;
         }
         const screen = await fixture.render(<><PaneProbe /><SessionScmReviewDetailsView sessionId="s1"
-            serverId={fixture.home.id} scopeId="session:s1" target={{ comparison: { kind: 'workingTree' }, view: 'files' }} /></>);
+            serverId={fixture.scope.serverId} scopeId="session:s1" target={{ comparison: { kind: 'workingTree' }, view: 'files' }} /></>);
         await vi.waitFor(() => expect(screen.findAllByType(ChangedFilesReview)).toHaveLength(1));
         const review = screen.findByType(ChangedFilesReview).props as React.ComponentProps<typeof ChangedFilesReview>;
         await act(async () => review.onFilePress?.({ fullPath: 'file-000.js' } as Parameters<NonNullable<typeof review.onFilePress>>[0]));
@@ -150,7 +153,7 @@ describe('SessionScmReviewDetailsView (comparison)', () => {
         // In the pane: the file's change in the comparison it was opened from, not the viewer's default scope.
         expect(pane?.scopeState?.details.tabState['file:file-000.js']).toMatchObject({ view: { changesScope: { kind: 'workingTree' } } });
         // As its own tab (a phone opens Details pages from Details as rail tabs): the link carries the same.
-        const href = buildSessionDetailsTabHref({ sessionId: 's1', serverId: fixture.home.id, tab: file! });
+        const href = buildSessionDetailsTabHref({ sessionId: 's1', serverId: fixture.scope.serverId, tab: file! });
         const params = Object.fromEntries(new URL(href!, 'https://happier.invalid').searchParams);
         expect(parseSessionPaneUrlState(params)?.details).toMatchObject({ kind: 'file', path: 'file-000.js',
             changes: { kind: 'workingTree' }, view: 'changes' });
@@ -161,7 +164,7 @@ describe('SessionScmReviewDetailsView (comparison)', () => {
         fixture.setSnapshot(fileViewSnapshot());
         const { SessionScmReviewDetailsView } = await import('./SessionScmReviewDetailsView');
         const { ChangedFilesReview } = await import('@/components/workspaces/scm/review/ChangedFilesReview');
-        const screen = await fixture.render(<SessionScmReviewDetailsView sessionId="s1" serverId={fixture.home.id}
+        const screen = await fixture.render(<SessionScmReviewDetailsView sessionId="s1" serverId={fixture.scope.serverId}
             scopeId="session:s1" target={{ comparison: { kind: 'turnCheckpoint' } }} />);
         expect(screen.findAllByType(ChangedFilesReview)).toHaveLength(0);
         expect(screen.findByTestId('scm-comparison-unsupported')).not.toBeNull();

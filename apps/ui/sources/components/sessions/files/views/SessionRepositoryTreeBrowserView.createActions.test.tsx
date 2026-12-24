@@ -12,7 +12,7 @@ const { promptSpy, alertSpy, machineRpcSpy } = vi.hoisted(() => ({
     promptSpy: vi.fn<(...args: unknown[]) => Promise<string | null>>(async () => null),
     alertSpy: vi.fn<(...args: unknown[]) => void>(),
     machineRpcSpy: vi.fn(async (params: FileViewRpcRequest) => {
-        if (params.method === 'daemon.filesystem.listDirectory') return { ok: true, path: '/repo', entries: [], truncated: false };
+        if (params.method === 'listDirectory') return { success: true, entries: [], truncated: false };
         if (params.method === 'daemon.filesystem.writeFile') return { success: true, hash: 'created-file-hash' };
         if (params.method === 'daemon.filesystem.createDirectory') return { success: true };
         if (params.method === 'statFile') return { success: true, exists: false };
@@ -158,7 +158,7 @@ describe('SessionRepositoryTreeBrowserView (create actions)', () => {
         await act(async () => { input.dispatchEvent(new Event('change', { bubbles: true })); });
         await vi.waitFor(() => expect(machineRpcSpy).toHaveBeenCalledWith(expect.objectContaining({
             targetId: 'm1', method: RPC_METHODS.STAT_FILE,
-            payload: { path: '/repo/src/uploads/upload-source.txt' },
+            payload: { rootPath: '/repo', path: '/repo/src/uploads/upload-source.txt' },
         })));
     });
 

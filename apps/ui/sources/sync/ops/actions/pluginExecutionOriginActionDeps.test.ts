@@ -206,7 +206,7 @@ describe('answering-client plugin origin preferences', () => {
             } } } };
             await act(async () => { storage.setState({ settings: { ...storage.getState().settings, ...obsoleteSelections } }); });
             expect(hook.getCurrent().selectedOrigin).toEqual(origin);
-            expect(readMachineAdministrationTargetPreferencesFixture()).toBe(remembered);
+            expect(readMachineAdministrationTargetPreferencesFixture()).toEqual(remembered);
             const offlineMachine = { ...machine, active: false, activeAt: admittedAtMs + 2 };
             await act(async () => { await publishMachineInventoryForTest(scope, [offlineMachine]); });
             expect(hook.getCurrent().state).toMatchObject({ kind: 'unavailable',

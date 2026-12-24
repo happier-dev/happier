@@ -24,8 +24,8 @@ describe('Session shared browser changed-only, header and View menu', () => {
         const rootPath = `/changed-browser-${++fixtureIndex}`;
         const snapshot = fileViewSnapshot({ rootPath, entries: changedEntries });
         fixture = await createSessionFilesViewFixture({ rootPath, rpc: request => request.method === RPC_METHODS.SCM_STATUS_SNAPSHOT
-            ? { success: true, snapshot } : request.method === RPC_METHODS.DAEMON_FILESYSTEM_LIST_DIRECTORY
-                ? { ok: true, path: (request.payload as { path: string }).path, truncated: false, gitIgnoreAvailable: true, entries: [] } : { success: false, error: 'Unavailable boundary operation' } });
+            ? { success: true, snapshot } : request.method === RPC_METHODS.LIST_DIRECTORY
+                ? { success: true, truncated: false, gitIgnoreAvailable: true, entries: [] } : { success: false, error: 'Unavailable boundary operation' } });
         fixture.setSnapshot(snapshot);
         fixture.storage.getState().setSessionRepositoryTreeExpandedPaths('s1', ['src']);
     });

@@ -90,7 +90,7 @@ describe('GoalUsageMetadata', () => {
         const tree = render({ ...base, tokensUsed: 89000, timeUsedSeconds: 190 });
         const meta = collectText(tree.root.findByProps({ testID: 'session-goal-usage-meta' }).props.children);
         expect(meta).toContain('3m 10s');
-        expect(meta).toContain('89k tokens');
+        expect(meta).toContain('89K tokens');
         expect(meta).toContain('·');
         expect(() => tree.root.findByProps({ testID: 'session-goal-budget-meter' })).toThrow();
         act(() => tree.unmount());
@@ -99,14 +99,14 @@ describe('GoalUsageMetadata', () => {
     it('renders a consumed-fill meter (fillFraction=ratio, not inverted), percent, and caption when a budget exists', () => {
         const tree = render({ ...base, tokensUsed: 250, tokenBudget: 1000 });
         const meta = collectText(tree.root.findByProps({ testID: 'session-goal-usage-meta' }).props.children);
-        expect(meta).toContain('250 / 1k');
+        expect(meta).toContain('250 / 1K');
         expect(meta).toContain('25%');
         const meter = tree.root.findByProps({ testID: 'session-goal-budget-meter' });
         // fill = consumed ratio (0.25), NOT the old remaining (0.75).
         expect(meter.props.fillFraction).toBeCloseTo(0.25, 5);
         expect(meter.props.tone).toBe('neutral');
         expect(collectText(tree.root.findByProps({ testID: 'session-goal-budget-caption' }).props.children))
-            .toContain('of 1k budget');
+            .toContain('of 1K budget');
         act(() => tree.unmount());
     });
 

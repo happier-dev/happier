@@ -16,7 +16,7 @@ describe('SessionListSelectionCheckbox', () => {
             </SessionListSelectionProvider>,
         );
 
-        const checkbox = screen.findByProps({ testID: 'session-list-selection-checkbox-session-a' });
+        const checkbox = screen.findByTestId('session-list-selection-checkbox-session-a')!;
         expect(checkbox.props.accessibilityState).toMatchObject({ checked: false });
         expect(checkbox.props.accessibilityLabel).toBeTruthy();
 
@@ -24,7 +24,7 @@ describe('SessionListSelectionCheckbox', () => {
             checkbox.props.onPress();
         });
 
-        expect(screen.findByProps({ testID: 'session-list-selection-checkbox-session-a' }).props.accessibilityState)
+        expect(screen.findByTestId('session-list-selection-checkbox-session-a')!.props.accessibilityState)
             .toMatchObject({ checked: true });
     });
 
@@ -40,14 +40,14 @@ describe('SessionListSelectionCheckbox', () => {
             </SessionListSelectionProvider>,
         );
 
-        const checkbox = screen.findByProps({ testID: 'session-list-selection-checkbox-session-a' });
+        const checkbox = screen.findByTestId('session-list-selection-checkbox-session-a')!;
 
         await act(async () => {
             checkbox.props.onPress();
         });
 
         expect(onPress).toHaveBeenCalledTimes(1);
-        expect(screen.findByProps({ testID: 'session-list-selection-checkbox-session-a' }).props.accessibilityState)
+        expect(screen.findByTestId('session-list-selection-checkbox-session-a')!.props.accessibilityState)
             .toMatchObject({ checked: false });
     });
 
@@ -58,7 +58,7 @@ describe('SessionListSelectionCheckbox', () => {
             </SessionListSelectionProvider>,
         );
 
-        const checkbox = screen.findByProps({ testID: 'session-list-selection-checkbox-session-a' });
+        const checkbox = screen.findByTestId('session-list-selection-checkbox-session-a')!;
         const rootStyle = StyleSheet.flatten(checkbox.props.style);
 
         // The root is the row's identity slot, never a touch-sized box; the hit area is the pressable's.
@@ -74,7 +74,7 @@ describe('SessionListSelectionCheckbox', () => {
             </SessionListSelectionProvider>,
         );
 
-        const checkbox = () => screen.findByProps({ testID: 'session-list-selection-checkbox-session-a' });
+        const checkbox = () => screen.findByTestId('session-list-selection-checkbox-session-a')!;
         expect(checkbox().findByType('Icon').props.name).toBe('circle');
 
         await act(async () => {

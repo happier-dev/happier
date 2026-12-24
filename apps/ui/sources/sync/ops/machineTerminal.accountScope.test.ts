@@ -24,7 +24,8 @@ describe('terminal captured Account scope', () => {
         installHomeGovernanceBoundaries(homes);
         const { loadSyncSingletonForTests } = await import('@/dev/testkit/harness/syncSingletonLoader');
         await loadSyncSingletonForTests();
-        serverId = await homes.addHome({ name: 'Terminal Home', serverUrl: 'https://terminal-home.test', accountId: 'account-a' });
+        serverId = await homes.addHome({ name: 'Terminal Home', serverUrl: 'https://terminal-home.test', accountId: 'account-a',
+            terminalByteStreamEnabled: true });
         // These cases retain an admitted invocation across Account retirement;
         // the Account's persisted policy, not a caller bypass, waives Ask here.
         homes.answer(serverId, '/v2/account/settings', { body: { version: 1, content: { t: 'plain', v: {
