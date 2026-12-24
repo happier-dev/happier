@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { addDesignGrading, DESIGN_NEUTRAL_LEVELS } from './designGrading.js';
 import { act, Profiler } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -712,6 +713,40 @@ describe('DesignCanvasEditor', () => {
     }
   });
 
+  it('Phone: Escape closes a menu, then its sheet, and focus goes back to the button that opened the sheet', async () => {
+    const work = createPricingWork();
+    const editor = await mount({ work, chrome: 'touch', initialSelection: {
+      frameId: 'pricing-page', layerId: layerIdByName(work, 'pricing-page', 'Start a Team'),
+    } });
+    const escape = () => act(async () => {
+      document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    });
+    try {
+      const opener = editor.button('Style')!;
+      await act(async () => { opener.focus(); opener.click(); });
+      const sheet = () => editor.container.querySelector<HTMLElement>('.dce-sheet[aria-label="Inspector"]');
+      expect(sheet()!.contains(document.activeElement)).toBe(true);
+      const menu = sheet()!.querySelector<HTMLButtonElement>('[aria-label="Add effect"]')!;
+      await act(async () => { menu.focus(); menu.click(); });
+      expect(menu.getAttribute('aria-expanded')).toBe('true');
+      await escape();
+      expect(menu.getAttribute('aria-expanded')).toBe('false');
+      expect(sheet()).not.toBeNull();
+      await escape();
+      expect(sheet()).toBeNull();
+      expect(document.activeElement).toBe(opener);
+      expect(opener.closest('[hidden]')).toBeNull();
+      // One sheet opened from another still leads back to the first opener.
+      const more = editor.button('More')!;
+      await act(async () => { more.focus(); more.click(); });
+      const next = [...editor.container.querySelectorAll<HTMLButtonElement>('.dce-sheet button')].find(button => button.textContent === 'Export / Code');
+      if (next) await act(async () => { next.focus(); next.click(); });
+      await escape();
+      expect(editor.container.querySelector('.dce-sheet')).toBeNull();
+      expect(document.activeElement).toBe(more);
+    } finally { await editor.unmount(); }
+  });
+
   it('Phone: the Layers sheet replaces the pill and draws 30 pt rows with an eye per row', async () => {
     const work = createPricingWork();
     const editor = await mount({
@@ -723,7 +758,7 @@ describe('DesignCanvasEditor', () => {
       },
     });
     await act(async () => editor.button('Layers')!.click());
-    expect(editor.container.querySelector('.dce-tpill')).toBeNull();
+    expect(editor.container.querySelector('.dce-tpill')!.closest('[hidden]')).not.toBeNull();
     const sheet = editor.container.querySelector(
       '.dce-sheet[aria-label=Layers]',
     )!;
@@ -736,7 +771,7 @@ describe('DesignCanvasEditor', () => {
       'Start a Team',
     );
     await act(async () => editor.button('Close')!.click());
-    expect(editor.container.querySelector('.dce-tpill')).not.toBeNull();
+    expect(editor.container.querySelector('.dce-tpill')!.closest('[hidden]')).toBeNull();
     expect(
       editor.container.querySelector('.dce-tquick')?.textContent,
     ).toContain('Style');
@@ -2275,6 +2310,53 @@ describe('Studio visible controls', () => {
       expect(tree().nodes.art).toMatchObject({ children: ['blob', 'shapes'] });
       expect(tree().nodes.shapes).toMatchObject({ attributes: { 'data-name': 'Brand shapes' } });
       expect(Object.keys(tree().nodes).sort()).toEqual(['art', 'blob', 'shapes']);
+    } finally { await studio.unmount(); }
+  });
+
+  it('keeps a mask in Layers above the layer it masks, and masks with another layer from the Inspector', async () => {
+    const work = createPricingWork();
+    const box = (name: string) => ({ kind: 'element' as const, namespace: 'html' as const, tag: 'div', children: [],
+      attributes: { 'data-name': name }, styles: { width: '100px', height: '100px', background: '#111111' } });
+    work.frames[frameId]!.layerTree = { roots: ['blob', 'art', 'star'], nodes: { blob: box('Blob'), art: box('Artwork'), star: box('Star') } };
+    const studio = await live({ work, initialSelection: { frameId, layerId: 'blob' } });
+    const layers = () => [...studio.element.querySelectorAll<HTMLElement>('[role=treeitem]')].filter(row => row.style.getPropertyValue('--d') !== '0')
+      .map(row => [row.querySelector('.t')!.textContent, row.querySelector('.lk') ? 'masked' : row.querySelector('.mk') ? 'mask' : '']);
+    try {
+      await act(async () => studio.element.querySelector('.dce')!.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'm', ctrlKey: true, metaKey: true, bubbles: true, cancelable: true })));
+      expect(layers().slice(0, 3)).toEqual([['Blob', 'mask'], ['Artwork', 'masked'], ['Star', '']]);
+      const picker = (name: string) => studio.element.querySelector<HTMLButtonElement>(`[aria-label="Masked by ${name}"]`)!;
+      await act(async () => picker('Blob').click());
+      await act(async () => item(studio.element, 'Masked by', 'Star')!.click());
+      expect(studio.onEdit).toHaveBeenCalledTimes(2);
+      expect(layers().slice(0, 3)).toEqual([['Blob', ''], ['Star', 'mask'], ['Artwork', 'masked']]);
+      expect(picker('Star').textContent).toBe('Star');
+      await act(async () => [...studio.element.querySelectorAll('button')].find(button => button.textContent === 'Release mask')!.click());
+      expect(layers().slice(0, 3)).toEqual([['Blob', ''], ['Star', ''], ['Artwork', '']]);
+      expect(Object.keys(studio.work().frames[frameId]!.layerTree.nodes).sort()).toEqual(['art', 'blob', 'star']);
+    } finally { await studio.unmount(); }
+  });
+
+  it('shows a Levels drag on the canvas while it goes and writes it once', async () => {
+    const work = createPricingWork();
+    const frame = work.frames[frameId]!;
+    const layerId = layerIdByName(work, frameId, 'Team card');
+    const graded = editDesignWorkLayers(work, frameId, addDesignGrading(frame.layerTree, layerId, DESIGN_NEUTRAL_LEVELS)!, 2).work;
+    const studio = await live({ work: graded, initialSelection: { frameId, layerId } });
+    try {
+      const black = studio.element.querySelector<HTMLInputElement>('[aria-label="Black point"]')!;
+      const slopes = () => [...studio.element.querySelectorAll('[data-dce-placement]')]
+        .map(host => host.shadowRoot?.querySelector('feFuncR')?.getAttribute('slope')).filter(slope => slope !== undefined);
+      const before = slopes();
+      expect(before.length).toBeGreaterThan(0);
+      black.value = '60';
+      await act(async () => black.dispatchEvent(new Event('input', { bubbles: true })));
+      const during = slopes();
+      expect(during).not.toEqual(before);
+      expect(studio.onEdit).not.toHaveBeenCalled();
+      await act(async () => black.dispatchEvent(new Event('change', { bubbles: true })));
+      expect(studio.onEdit).toHaveBeenCalledOnce();
+      expect(slopes()).toEqual(during);
     } finally { await studio.unmount(); }
   });
 

@@ -519,7 +519,7 @@ describe('Design collaboration', () => {
         await act(async () => editor.container.querySelector<HTMLButtonElement>('.dce-pin')!.click());
         const sheet = editor.container.querySelector('.dce-sheet[aria-label="Comment thread"]');
         expect(sheet?.textContent).toContain('More contrast?');
-        expect(editor.container.querySelector('.dce-tpill')).toBeNull();
+        expect(editor.container.querySelector('.dce-tpill')!.closest('[hidden]')).not.toBeNull();
         await editor.unmount();
     });
 

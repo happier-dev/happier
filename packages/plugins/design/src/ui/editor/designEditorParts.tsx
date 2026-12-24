@@ -339,7 +339,23 @@ export function DesignTouchPill(props: {
   );
 }
 
-/** The shared phone sheet: medium detent by default, the canvas stays live above it. */
+/** What had focus when the first phone sheet opened gets it back when the last one closes. */
+export function useDesignSheetOpener(covered: boolean) {
+  const opener = useRef<Element | null>(null);
+  useLayoutEffect(() => {
+    if (covered) opener.current = document.activeElement;
+  }, [covered]);
+  useEffect(() => {
+    if (!covered) return;
+    return () => {
+      const element = opener.current;
+      // The sheet took focus with it; anything focused since then keeps it.
+      if (element instanceof HTMLElement && element.isConnected && document.activeElement === document.body) element.focus({ preventScroll: true });
+    };
+  }, [covered]);
+}
+
+/** The shared phone sheet: medium detent by default, the canvas stays live above it. Escape closes it. */
 export function DesignSheet(props: {
   label: string;
   title?: string;
@@ -350,8 +366,19 @@ export function DesignSheet(props: {
   onClose?: () => void;
 }) {
   const titleId = useId();
+  const sheet = useRef<HTMLDivElement>(null);
+  const { onClose } = props;
+  useEffect(() => {
+    if (onClose && !sheet.current?.contains(document.activeElement)) sheet.current?.focus({ preventScroll: true });
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps -- once, as the sheet opens
   return (
     <div
+      ref={sheet}
+      {...(onClose ? { tabIndex: -1, onKeyDown: (event: React.KeyboardEvent) => {
+        if (event.key !== 'Escape' || event.defaultPrevented) return;
+        event.preventDefault();
+        onClose();
+      } } : {})}
       className={`dce-sheet ${props.detent}`}
       role={props.onClose ? 'dialog' : 'region'}
       aria-label={props.label}
@@ -1281,6 +1308,7 @@ export const DESIGN_EDITOR_PARTS_CSS = `
 .dce-tpill button.on{background:var(--dce-row-sel);color:var(--dce-text)}
 .dce-tpill button.on span{font-weight:var(--dce-semi)}
 .dce-sheet{position:absolute;left:0;right:0;bottom:0;z-index:30;background:var(--dce-float);border-radius:18px 18px 0 0;box-shadow:0 -1px 0 color-mix(in srgb,var(--dce-text) 7%,transparent),0 -12px 40px rgba(0,0,0,.14);display:flex;flex-direction:column}
+.dce-sheet:focus{outline:none}
 .dce-sheet.medium{height:56%}.dce-sheet.large{height:74%}
 .dce-sheet.fit{max-height:74%}.dce-sheet.fit .sbody{flex:0 1 auto}
 .dce-sheet .grab{height:22px;display:grid;place-items:center;flex:none}
@@ -1295,7 +1323,7 @@ export const DESIGN_EDITOR_PARTS_CSS = `
 .dce-pagepick{display:inline-flex;align-items:center;gap:6px;height:32px;padding:0 12px;border-radius:16px;background:var(--dce-field);font-size:var(--dce-label-size);font-weight:var(--dce-semi)}
 .dce-pagepick svg{color:var(--dce-text3)}
 /* 30 pt visual rows; the chevron and the eye extend an invisible 44 × 44 target past the row */
-.dce-touch .dce-lr{height:30px;font-size:15px;border-radius:8px;padding-left:calc(4px + var(--d) * 18px)}
+.dce-touch .dce-lr{height:30px;font-size:15px;border-radius:8px;--dce-lr-step:18px}
 .dce-touch .dce-lr .g svg{width:15px;height:15px}
 .dce-touch .dce-lr .car,.dce-touch .dce-lr .eye{position:relative}
 .dce-touch .dce-lr .car::after,.dce-touch .dce-lr .eye::after{content:'';position:absolute;left:50%;top:50%;width:44px;height:44px;transform:translate(-50%,-50%)}

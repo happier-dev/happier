@@ -117,27 +117,34 @@ function LevelPoint({
   name,
   kind,
   value,
+  onPreview,
   onCommit,
   disabled,
 }: {
   name: string;
   kind: 'black' | 'mid' | 'white';
   value: number;
+  onPreview: (value: number) => void;
   onCommit: (value: number) => void;
   disabled: boolean;
 }) {
   const input = useRef<HTMLInputElement>(null);
-  const commit = useRef(onCommit);
-  commit.current = onCommit;
+  const latest = useRef({ onPreview, onCommit });
+  latest.current = { onPreview, onCommit };
   useLayoutEffect(() => {
     if (input.current) input.current.value = String(Math.round(value));
   }, [value]);
   useEffect(() => {
     const element = input.current;
     if (!element) return;
-    const end = () => commit.current(Number(element.value));
+    const move = () => latest.current.onPreview(Number(element.value));
+    const end = () => latest.current.onCommit(Number(element.value));
+    element.addEventListener('input', move);
     element.addEventListener('change', end);
-    return () => element.removeEventListener('change', end);
+    return () => {
+      element.removeEventListener('input', move);
+      element.removeEventListener('change', end);
+    };
   }, []);
   return (
     <input
@@ -179,11 +186,14 @@ export function DesignGradingRow({
   tree,
   layerId,
   onBatch,
+  onPreview,
   resolveAsset,
 }: {
   tree: DesignLayerTreeV1;
   layerId: string;
   onBatch: Batch;
+  /** Paints a drag's grading on the canvas without writing it; `null` ends it. */
+  onPreview?: ((operations: readonly DesignLayerEditV1[] | null) => void) | undefined;
   resolveAsset?: ((assetId: string) => string | null) | undefined;
 }) {
   const grading = designGradingOf(tree, layerId);
@@ -200,6 +210,11 @@ export function DesignGradingRow({
   if (!grading) return null;
   const set = (next: DesignGrading) =>
     onBatch?.(setDesignGrading(tree, layerId, next));
+  /** A drag shows its grading on the canvas and writes it once, when it ends. */
+  const drag = (at: (value: number) => DesignGrading) => ({
+    onPreview: (value: number) => onPreview?.(setDesignGrading(tree, layerId, at(value)) ?? null),
+    onCommit: (value: number) => { onPreview?.(null); set(at(value)); },
+  });
   const disabled = !onBatch;
   return (
     <EffectRow
@@ -248,27 +263,21 @@ export function DesignGradingRow({
               kind="black"
               value={grading.black}
               disabled={disabled}
-              onCommit={(black) =>
-                set({ ...grading, black: clamp(black, 0, grading.white - 2) })
-              }
+              {...drag((black) => ({ ...grading, black: clamp(black, 0, grading.white - 2) }))}
             />
             <LevelPoint
               name="Mid point (gamma)"
               kind="mid"
               value={midPosition(grading)}
               disabled={disabled}
-              onCommit={(position) =>
-                set({ ...grading, mid: gammaAt(grading, position) })
-              }
+              {...drag((position) => ({ ...grading, mid: gammaAt(grading, position) }))}
             />
             <LevelPoint
               name="White point"
               kind="white"
               value={grading.white}
               disabled={disabled}
-              onCommit={(white) =>
-                set({ ...grading, white: clamp(white, grading.black + 2, 255) })
-              }
+              {...drag((white) => ({ ...grading, white: clamp(white, grading.black + 2, 255) }))}
             />
           </div>
           <div className="dce-fx-xy three">
@@ -321,7 +330,7 @@ export function DesignGradingRow({
             max={3}
             step={0.1}
             disabled={disabled}
-            onCommit={(exposure) => set({ ...grading, exposure })}
+            {...drag((exposure) => ({ ...grading, exposure }))}
           />
           <Slider
             name="Tint"
@@ -329,7 +338,7 @@ export function DesignGradingRow({
             min={-100}
             max={100}
             disabled={disabled}
-            onCommit={(tint) => set({ ...grading, tint })}
+            {...drag((tint) => ({ ...grading, tint }))}
           />
         </>
       ) : (
@@ -368,7 +377,7 @@ export function DesignGradingRow({
         min={0}
         max={100}
         disabled={disabled}
-        onCommit={(opacity) => set({ ...grading, opacity })}
+        {...drag((opacity) => ({ ...grading, opacity }))}
       />
     </EffectRow>
   );

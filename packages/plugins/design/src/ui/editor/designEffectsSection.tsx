@@ -18,6 +18,7 @@ import { isColor } from './designEditorParts.js';
 import { Field } from './designField.js';
 import { DesignIcon, type DesignIconName } from './designIcons.js';
 import { DesignMenu } from './DesignMenu.js';
+import { designLayerName } from './designWorkProjection.js';
 import {
   addDesignProgressiveBlur,
   canAddDesignProgressiveBlur,
@@ -65,7 +66,7 @@ import {
   designGradingMenuEntry,
 } from './designGradingSection.js';
 import { DESIGN_SWITCH_CSS, DesignSwitch, EffectRow, numberField, RemoveButton, Segmented, Slider } from './designEffectControls.js';
-import { canUseDesignLayerAsMask, designLayerMask, setDesignMaskMode } from './designLayerCommands.js';
+import { canUseDesignLayerAsMask, designLayerMask, designMaskSourceIds, setDesignMaskMode } from './designLayerCommands.js';
 import { designMaskGradientCss } from '../../render/designGradients.js';
 
 export type DesignEffectsProps = {
@@ -77,7 +78,9 @@ export type DesignEffectsProps = {
   tokens: Readonly<Record<string, string>>;
   /** Null on a read-only canvas. */
   onEdit: ((frameId: string, operations: DesignLayerEditV1[]) => void) | null;
-  onMaskLayer?: ((use: boolean) => void) | undefined;
+  /** Use or release the layer as a mask, or mask with `sourceId` in its place. */
+  onMaskLayer?: ((use: boolean, sourceId?: string) => void) | undefined;
+  onPreviewGrading?: ((operations: readonly DesignLayerEditV1[] | null) => void) | undefined;
   onFocusGradient?: ((kind: 'mask' | 'progressive') => void) | undefined;
   /** The canvas renderer's asset URL owner, for the Levels histogram of an image layer. */
   resolveAsset?: ((assetId: string) => string | null) | undefined;
@@ -315,6 +318,8 @@ export function DesignEffectsSection(props: DesignEffectsProps) {
   const clip = designClipOf(styles);
   const fade = designMaskFadeOf(styles);
   const layerMask = designLayerMask(tree, layerId);
+  const maskSources = designMaskSourceIds(tree, layerId);
+  const nameOf = (id: string) => designLayerName(work.frames[frameId]!, id);
   const maskAvailable = !designMaskGradientCss(styles) && !styles.mask && !layer.attributes.mask;
   const hasText =
     layer.namespace === 'html' &&
@@ -879,6 +884,7 @@ export function DesignEffectsSection(props: DesignEffectsProps) {
             tree={tree}
             layerId={layerId}
             onBatch={batch}
+            onPreview={props.onPreviewGrading}
             resolveAsset={props.resolveAsset}
           />
           {!filter ? (
@@ -907,10 +913,25 @@ export function DesignEffectsSection(props: DesignEffectsProps) {
           </div>
           {layerMask ? (
             <div className="dce-fx-stack">
-              <span>Layer mask</span>
+              <span>Masked by</span>
+              <DesignMenu label="Masked by" triggerLabel={`Masked by ${nameOf(layerId)}`} menuClassName="dce-fx-blends" triggerClassName="dce-f dce-fx-select"
+                disabled={!props.onMaskLayer || maskSources.length < 2}
+                trigger={<><DesignIcon name="mask" size={14} /><span className="v">{nameOf(layerId)}</span><DesignIcon name="chevD" size={12} /></>}>
+                {(close) => maskSources.map((id) => (
+                  <button key={id} type="button" role="menuitemradio" aria-checked={id === layerId} className={`dce-mi2${id === layerId ? ' on' : ''}`}
+                    onClick={() => { close(); if (id !== layerId) props.onMaskLayer?.(true, id); }}>
+                    <span className="t">{nameOf(id)}</span>
+                    {id === layerId ? <DesignIcon name="check" size={14} /> : null}
+                  </button>
+                ))}
+              </DesignMenu>
               <Segmented name="Layer mask mode" value={layerMask.mode} disabled={!batch}
                 options={ [['alpha', 'Alpha'], ['luminance', 'Luminance']] }
                 onPick={mode => batch?.(setDesignMaskMode(tree, layerId, mode))} />
+              <div className="dce-fx-line">
+                <span className="x"><span>Masks {nameOf(layerMask.targetId)}</span></span>
+                {props.onMaskLayer ? <button type="button" className="dce-btn ghost" onClick={() => props.onMaskLayer?.(false)}>Release mask</button> : null}
+              </div>
             </div>
           ) : null}
           <div className="dce-fx-stack">

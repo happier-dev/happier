@@ -99,6 +99,7 @@ export function Slider({
   max,
   step = 1,
   unit = '',
+  onPreview,
   onCommit,
   disabled,
 }: {
@@ -108,6 +109,8 @@ export function Slider({
   max: number;
   step?: number;
   unit?: string;
+  /** The value while the drag is still going. */
+  onPreview?: (value: number) => void;
   onCommit: (value: number) => void;
   disabled?: boolean;
 }) {
@@ -128,7 +131,7 @@ export function Slider({
           step={step}
           unit=""
           suffix={unit}
-          onPreview={() => {}}
+          onPreview={(next) => onPreview?.(Number(next))}
           onCommit={(next) => onCommit(Number(next))}
         />
       )}

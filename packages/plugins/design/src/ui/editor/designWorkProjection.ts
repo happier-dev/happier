@@ -14,6 +14,7 @@ import {
   type DesignFrameV1,
   type DesignWorkV1,
 } from '../../artifacts/designWorkV1.js';
+import { designLayerMask } from './designLayerCommands.js';
 
 type ElementLayer = Extract<DesignLayerV1, { kind: 'element' }>;
 /** A layer's effective styles; callers pass the cascade (`inlineDesignCascade`) to read class rules too. */
@@ -174,6 +175,8 @@ export type DesignLayerRow = Readonly<{
   glyph: DesignLayerGlyph;
   expandable: boolean;
   expanded: boolean;
+  /** Drawn through the mask in the row above it. */
+  masked?: true;
 }>;
 
 function elementChildren(
@@ -275,6 +278,9 @@ function definitionsHolder(frame: DesignFrameV1, layer: ElementLayer) {
   );
 }
 
+/** Paint servers and filters are edited from the layer that uses them. */
+const DEFINITION_TAGS = /^(?:filter|clipPath|linearGradient|radialGradient)$/u;
+
 /** The Layers body's rows for one frame: element layers in tree order, collapsed subtrees left out. */
 export function designLayerRows(
   frame: DesignFrameV1,
@@ -282,9 +288,26 @@ export function designLayerRows(
   stylesOf: DesignStylesOf = inlineStyles,
 ): readonly DesignLayerRow[] {
   const rows: DesignLayerRow[] = [];
+  const masked = new Set<string>();
   const visit = (id: string, depth: number) => {
     const layer = frame.layerTree.nodes[id];
-    if (layer?.kind !== 'element' || definitionsHolder(frame, layer)) return;
+    if (layer?.kind !== 'element') return;
+    // Of the definitions, only a mask's own layer is something people arrange: it sits above the layer it masks.
+    if (layer.tag === 'defs' || definitionsHolder(frame, layer)) {
+      for (const child of layer.children) visit(child, depth);
+      return;
+    }
+    if (layer.tag === 'mask') {
+      for (const sourceId of layer.children) {
+        const mask = designLayerMask(frame.layerTree, sourceId);
+        if (!mask) continue;
+        masked.add(mask.targetId);
+        visit(sourceId, depth);
+      }
+      return;
+    }
+    if (DEFINITION_TAGS.test(layer.tag)) return;
+    if (masked.has(id)) depth += 1;
     const text = designElementText(frame, layer);
     const open = expanded.has(id);
     const children = text === null && open ? elementChildren(frame, layer) : null;
@@ -296,6 +319,7 @@ export function designLayerRows(
       glyph: glyphOfElement(id, layer, text !== null, stylesOf),
       expandable,
       expanded: open,
+      ...(masked.has(id) ? { masked: true } : {}),
     });
     if (children !== null) for (const child of children) visit(child, depth + 1);
   };

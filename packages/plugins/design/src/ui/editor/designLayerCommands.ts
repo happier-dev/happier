@@ -150,6 +150,50 @@ export function designLayerMask(tree: DesignLayerTreeV1, layerId: string): Desig
 
 const authoredPixels = (value: string | undefined) => value && /^-?(?:\d+\.?\d*|\.\d+)(?:px)?$/u.test(value) ? parseFloat(value) : undefined;
 
+/** Where a mask's paint sits over its target (`x y width height`), measured on the canvas or read from its styles. */
+function maskSourceBox(tree: DesignLayerTreeV1, layerId: string, targetId: string,
+  measure?: (ids: readonly string[]) => readonly DesignMeasuredLayer[]): string | undefined {
+  const source = tree.nodes[layerId];
+  if (source?.kind !== 'element') return;
+  const measured = measure?.([layerId, targetId]);
+  const box = measured?.find(item => item.layerId === layerId);
+  const target = measured?.find(item => item.layerId === targetId);
+  const width = box?.box.width || authoredPixels(source.styles.width ?? source.attributes.width);
+  const height = box?.box.height || authoredPixels(source.styles.height ?? source.attributes.height);
+  if (!width || !height) return;
+  const position = box?.styles.position ?? source.styles.position;
+  const positioned = position === 'absolute' || position === 'fixed';
+  const dx = positioned && box && target ? box.box.x - target.box.x : 0;
+  const dy = positioned && box && target ? box.box.y - target.box.y : 0;
+  return [dx, dy, width, height].map(value => Number(value.toFixed(3))).join(' ');
+}
+
+/** The layers that can be this mask: the one it is now, then its target's siblings. */
+export function designMaskSourceIds(tree: DesignLayerTreeV1, layerId: string): readonly string[] {
+  const mask = resolveDesignLayerMask(tree, layerId);
+  if (!mask) return [];
+  const parent = mask.place.parentId ? tree.nodes[mask.place.parentId] : undefined;
+  const siblings = parent?.kind === 'element' ? parent.children : tree.roots;
+  return [layerId, ...siblings.filter(id => {
+    const sibling = tree.nodes[id];
+    return id !== mask.targetId && isMaskPaintLayer(sibling) && (mask.css || sibling.namespace === 'svg');
+  })];
+}
+
+/** Mask with another layer: the old one becomes a layer again, in one layers/edit batch. */
+export function replaceDesignMaskSource(tree: DesignLayerTreeV1, layerId: string, sourceId: string,
+  measure?: (ids: readonly string[]) => readonly DesignMeasuredLayer[]): DesignLayerEditV1[] | undefined {
+  const mask = resolveDesignLayerMask(tree, layerId);
+  if (!mask || sourceId === layerId || !designMaskSourceIds(tree, layerId).includes(sourceId)) return;
+  const box = mask.css ? maskSourceBox(tree, sourceId, mask.targetId, measure) : undefined;
+  if (mask.css && !box) return;
+  return [
+    { op: 'move', nodeId: layerId, parentId: mask.place.parentId, index: mask.place.index },
+    { op: 'move', nodeId: sourceId, parentId: mask.maskLayerId, index: 0 },
+    ...(box ? [{ op: 'set_attributes' as const, nodeId: mask.maskLayerId, attributes: { [DESIGN_MASK_BOX_ATTRIBUTE]: box } }] : []),
+  ];
+}
+
 /** Use as mask and Release mask are each a single layers/edit batch. */
 export function useDesignLayerAsMask(tree: DesignLayerTreeV1, layerId: string, mode: DesignMaskMode | undefined,
   newId: () => string = () => crypto.randomUUID(), measure?: (ids: readonly string[]) => readonly DesignMeasuredLayer[]): DesignLayerEditV1[] | undefined {
@@ -167,17 +211,9 @@ export function useDesignLayerAsMask(tree: DesignLayerTreeV1, layerId: string, m
     [maskLayerId]: { kind: 'element', namespace: 'svg', tag: 'mask', attributes, styles: { 'mask-type': maskMode }, children: [] },
   };
   if (!place.insideSvg) {
-    const measured = measure?.([layerId, place.targetId]);
-    const box = measured?.find(item => item.layerId === layerId);
-    const target = measured?.find(item => item.layerId === place.targetId);
-    const width = box?.box.width || authoredPixels(source.styles.width ?? source.attributes.width);
-    const height = box?.box.height || authoredPixels(source.styles.height ?? source.attributes.height);
-    if (!width || !height) return;
-    const position = box?.styles.position ?? source.styles.position;
-    const positioned = position === 'absolute' || position === 'fixed';
-    const dx = positioned && box && target ? box.box.x - target.box.x : 0;
-    const dy = positioned && box && target ? box.box.y - target.box.y : 0;
-    attributes[DESIGN_MASK_BOX_ATTRIBUTE] = [dx, dy, width, height].map(value => Number(value.toFixed(3))).join(' ');
+    const box = maskSourceBox(tree, layerId, place.targetId, measure);
+    if (!box) return;
+    attributes[DESIGN_MASK_BOX_ATTRIBUTE] = box;
     nodes[holderId] = { kind: 'element', namespace: 'svg', tag: 'svg',
       attributes: { width: '0', height: '0', 'aria-hidden': 'true', 'data-name': 'Mask' },
       styles: { position: 'absolute', width: '0', height: '0', overflow: 'hidden' }, children: [defsId] };

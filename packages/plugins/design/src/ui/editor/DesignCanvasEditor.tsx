@@ -45,7 +45,7 @@ import type {
 import { serializeDesignMarkup } from '../../artifacts/designCode.js';
 import {
   DESIGN_LAYER_CLIPBOARD_TYPE, canUseDesignLayerAsMask, designInsertionParent, designLayerMask, designLayerNeighbour, designShapeLayer,
-  duplicateDesignLayers, isDesignEditableEvent, moveDesignLayer, readDesignLayerClipboard, releaseDesignLayerMask, selectedDesignSubtrees,
+  duplicateDesignLayers, isDesignEditableEvent, moveDesignLayer, readDesignLayerClipboard, releaseDesignLayerMask, replaceDesignMaskSource, selectedDesignSubtrees,
   useDesignLayerAsMask, type DesignLayerInsertTarget,
   type DesignLayerMove, type DesignShapeKind,
   designArrangeEdits, designHiddenEdits, designLayerOrderEdits, designLockEdits, designNudgeEdits, groupDesignLayers,
@@ -124,6 +124,7 @@ import {
   DesignTouchPill,
   DesignTouchQuickBar,
   DesignTouchTopBar,
+  useDesignSheetOpener,
   isColor,
   type DesignMarkupStroke,
   type DesignMarkupStrokeStyle,
@@ -676,6 +677,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
     threadId: null, openingThreadId: null, frameId: props.initialFeedback.frameId, nodeId: props.initialFeedback.layerId,
     at: null, audience: props.initialFeedback.audience,
   } : null);
+  useDesignSheetOpener(props.chrome === 'touch' && Boolean(sheet || thread || insertPanel));
   const [reviewId, setReviewId] = useState<string | null>(props.initialProposalId ?? null);
   useEffect(() => {
     if (props.initialProposalId) setReviewId(props.initialProposalId);
@@ -895,6 +897,28 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
     }
   }, []);
 
+  // The same for a Color grading drag, whose values are attributes of the layer's filter.
+  const gradingPreview = useRef<Array<() => void>>([]);
+  const previewGrading = useCallback((frameId: string, operations: readonly DesignLayerEditV1[] | null) => {
+    for (const restore of gradingPreview.current) restore();
+    gradingPreview.current = [];
+    const write = (node: Element, name: string, value: string | null) =>
+      value === null ? node.removeAttribute(name) : node.setAttribute(name, value);
+    for (const host of operations ? editorScope.current?.querySelectorAll<HTMLElement>('[data-dce-placement]') ?? [] : []) {
+      const key = host.dataset.dcePlacement ?? '';
+      if (key.slice(0, key.lastIndexOf(':')) !== frameId) continue;
+      for (const operation of operations ?? []) {
+        const node = operation.op === 'set_attributes' ? host.shadowRoot?.querySelector(`[data-sc-layer="${operation.nodeId}"]`) : null;
+        if (!node || operation.op !== 'set_attributes') continue;
+        for (const [name, value] of Object.entries(operation.attributes)) {
+          const before = node.getAttribute(name);
+          gradingPreview.current.push(() => write(node, name, before));
+          write(node, name, value);
+        }
+      }
+    }
+  }, []);
+
   // All selected layers stay visible in the shared Layers tree.
   useEffect(() => {
     if (!selectedFrame || !selection.length) return;
@@ -973,15 +997,19 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
   };
 
   /** Use as mask / Release mask: one atomic `layers/edit` batch either way, so one Undo reverses it. */
-  const onMaskLayer = (frameId: string, layerId: string, use: boolean) => {
+  const onMaskLayer = (frameId: string, layerId: string, use: boolean, sourceId?: string) => {
     const tree = work.frames[frameId]?.layerTree;
     if (!editable || !tree) return false;
-    const source = tree.nodes[layerId];
-    const paint = source?.kind === 'element' ? stylesOf(frameId)(layerId, source) : {};
-    const operations = use ? useDesignLayerAsMask(tree, layerId, undefined, undefined,
-      ids => canvasCommands.current.measure(ids)) : releaseDesignLayerMask(tree, layerId);
+    const paintId = sourceId ?? layerId;
+    const source = tree.nodes[paintId];
+    const paint = source?.kind === 'element' ? stylesOf(frameId)(paintId, source) : {};
+    const measure = (ids: readonly string[]) => canvasCommands.current.measure(ids);
+    const operations = !use ? releaseDesignLayerMask(tree, layerId)
+      : sourceId ? replaceDesignMaskSource(tree, layerId, sourceId, measure)
+        : useDesignLayerAsMask(tree, layerId, undefined, undefined, measure);
     if (!operations) return false;
     onEdit(frameId, operations);
+    if (sourceId) select(frameId, [sourceId], viewportRef.current?.id);
     const background = (paint['background-image'] ?? paint.background ?? '').replace(/\s*!important\s*$/iu, '');
     // Parsing in a unit box asks only which paint model the projector can consume.
     const gradient = use ? parseDesignGradient(background, { width: 1, height: 1 }) : undefined;
@@ -1496,6 +1524,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
     <InspectorBody
       requestPaint={requestCanvasPaint}
       previewLayer={previewLayer}
+      previewGrading={previewGrading}
       onMaskLayer={onMaskLayer}
       onFocusGradient={(frameId, layerId, kind) => canvasCommands.current.focusGradient(frameId, layerId, kind)}
       phone={chrome === 'touch'}
@@ -1786,7 +1815,8 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
   if (chrome === 'touch') {
     const pillActive = sheet === 'layers' ? 'layers' : sheet === 'inspector' && inspectorTab === 'tokens' ? 'tokens' : tool;
     const threadOpen = Boolean(threadPopover) && !sheet;
-    const quickBar = selectedId && !sheet && !threadOpen && !inserting && !strokes.length && live;
+    const covered = Boolean(sheet || threadOpen || inserting);
+    const quickBar = selectedId && !strokes.length && live;
     const canExport = Boolean(live && exportPlacement);
     const openMore = canExport || props.onDuplicate || props.history || share || props.onRegenerate || figmaInput || libraryBehind || checkoutRefresh
       || props.checkout?.onOpenFile
@@ -1857,6 +1887,8 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
         </Canvas>
         {proposalChip}
         {proposalReview}
+        {/* A sheet covers these two; they stay mounted, so closing it gives focus back to the button that opened it. */}
+        <div hidden={covered}>
         {quickBar ? (
           <DesignTouchQuickBar
             agentName={agent?.name ?? 'agent'}
@@ -1866,7 +1898,6 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
             {...(collaboration ? { onComment: () => store.setTool('comment') } : {})}
           />
         ) : null}
-        {sheet || threadOpen || inserting ? null : (
           <DesignTouchPill
             active={pillActive}
             {...(collaboration ? {} : { only: FROZEN_PILL })}
@@ -1878,7 +1909,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
               else store.setTool(id as DesignCanvasTool);
             }}
           />
-        )}
+        </div>
         {sheet === 'more' ? <DesignSheet label="More" detent="fit" onClose={() => setSheet(null)}>
           {pageMachine ? <button type="button" className="dce-btn ghost dce-machine" onClick={() => { setSheet(null); pageMachine.open(); }}>
             <DesignIcon name="laptop" />Runs on {pageMachine.label}{pageMachine.note ? <span className="dce-machine-note">{pageMachine.note}</span> : null}
@@ -3770,6 +3801,7 @@ function LayerRows(props: LayersBodyProps & { query: string }) {
       expandable: boolean;
       expanded: boolean;
       hidden: boolean;
+      masked?: true;
     }> = [];
     const opened = new Set<string>();
     const { query } = props;
@@ -3826,6 +3858,7 @@ function LayerRows(props: LayersBodyProps & { query: string }) {
           expandable: row.expandable,
           expanded: row.expanded,
           hidden: hidden(row.id),
+          ...(row.masked ? { masked: true } : {}),
         });
       }
     }
@@ -3925,6 +3958,7 @@ function LayerRow(props: {
     expandable: boolean;
     expanded: boolean;
     hidden: boolean;
+    masked?: true;
   };
   top: number;
   store: DesignCanvasStore;
@@ -3989,6 +4023,7 @@ function LayerRow(props: {
         row.id && store.hover() === row.id && store.setHover(null)
       }
     >
+      {row.masked ? <i className="lk" role="img" aria-label="Masked by the layer above" /> : null}
       <span
         className={`car${row.expanded ? ' open' : ''}`}
         onClick={(event) => {
@@ -4094,10 +4129,11 @@ type InspectorProps = {
   headerAction: ReactNode;
   /** Asks the canvas for one paint, which writes the selection's resolved size into the sizing fields. */
   requestPaint: () => void;
-  onMaskLayer: (frameId: string, layerId: string, use: boolean) => void;
+  onMaskLayer: (frameId: string, layerId: string, use: boolean, sourceId?: string) => void;
   onFocusGradient: CanvasCommands['focusGradient'];
   /** Paints an Inspector drag's styles on the layer's drawn nodes in place (no commit, no write); `null` ends it. */
   previewLayer: (frameId: string, layerId: string, styles: Readonly<Record<string, string>> | null) => void;
+  previewGrading: (frameId: string, operations: readonly DesignLayerEditV1[] | null) => void;
   /** The canvas renderer's asset URLs, for the Levels histogram of a selected image layer. */
   resolveAsset?: ((assetId: string) => string | null) | undefined;
   /** Library block controls for a selected placed block instance. */
@@ -4222,6 +4258,7 @@ function InspectorBody(props: InspectorProps) {
               onMaskLayer={props.onMaskLayer}
               onFocusGradient={props.onFocusGradient}
               previewLayer={props.previewLayer}
+              previewGrading={props.previewGrading}
               resolveAsset={props.resolveAsset}
               measure={props.measure}
               onReplaceImage={props.onReplaceImage}
@@ -4372,6 +4409,7 @@ function StyleSections({
   onMaskLayer,
   onFocusGradient,
   previewLayer,
+  previewGrading,
   resolveAsset,
   measure,
   onReplaceImage,
@@ -4388,6 +4426,7 @@ function StyleSections({
   onMaskLayer: InspectorProps['onMaskLayer'];
   onFocusGradient: InspectorProps['onFocusGradient'];
   previewLayer: InspectorProps['previewLayer'];
+  previewGrading: InspectorProps['previewGrading'];
   resolveAsset?: InspectorProps['resolveAsset'];
   measure: InspectorProps['measure'];
   onReplaceImage: InspectorProps['onReplaceImage'];
@@ -4597,7 +4636,8 @@ function StyleSections({
         {render(effects.shown)}
       </section>
       <DesignEffectsSection work={work} frameId={frameId} layerId={layerId} styles={styles} tokens={tokens} onEdit={styleEdit} resolveAsset={resolveAsset}
-        onMaskLayer={styleEdit ? use => onMaskLayer(frameId, layerId, use) : undefined}
+        onMaskLayer={styleEdit ? (use, sourceId) => onMaskLayer(frameId, layerId, use, sourceId) : undefined}
+        onPreviewGrading={styleEdit ? operations => previewGrading(frameId, operations) : undefined}
         onFocusGradient={styleEdit ? kind => onFocusGradient(frameId, layerId, kind) : undefined} />
       {isTextLead ? null : typographySection}
       <DesignSelectionColorsSection colors={colors} tokens={tokens} canMakeToken={onMakeToken !== null} onMakeToken={(value, name) => onMakeToken?.(value, name)} />

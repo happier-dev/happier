@@ -77,6 +77,14 @@ export function DesignMenu({
     else if (left + width > root.clientWidth - GAP) Object.assign(next, { left: 'auto', right: GAP });
     if (Object.keys(next).length) setOpen((style) => (style ? { ...style, ...next } : style));
   }, [open]);
+  /** Escape closes the menu alone: pressed inside it, nothing around the menu (a sheet, a panel) sees the key. */
+  const escape = (event: Pick<KeyboardEvent, 'key' | 'preventDefault' | 'stopPropagation'>) => {
+    if (!open || event.key !== 'Escape') return;
+    event.preventDefault();
+    event.stopPropagation();
+    button.current?.focus();
+    close();
+  };
   useEffect(() => {
     if (!open) return;
     const document = anchor.current?.ownerDocument;
@@ -88,7 +96,7 @@ export function DesignMenu({
         return;
       close();
     };
-    const escape = (event: KeyboardEvent) => {
+    const keydown = (event: KeyboardEvent) => {
       const step = role === 'menu' && event.key === 'ArrowDown' ? 1 : role === 'menu' && event.key === 'ArrowUp' ? -1 : 0;
       if (step && menu.current && !(event.target instanceof HTMLInputElement)) {
         const rows = [...menu.current.querySelectorAll<HTMLElement>('button:not(:disabled)')];
@@ -97,21 +105,18 @@ export function DesignMenu({
         rows[(at < 0 && step < 0 ? rows.length - 1 : at + step + rows.length) % rows.length]?.focus();
         return;
       }
-      if (event.key !== 'Escape') return;
-      event.preventDefault();
-      button.current?.focus();
-      close();
+      escape(event);
     };
     const scrolled = (event: Event) => {
       if (event.target instanceof Node && anchor.current?.contains(event.target)) return;
       close();
     };
     document?.addEventListener('pointerdown', dismiss, true);
-    document?.addEventListener('keydown', escape);
+    document?.addEventListener('keydown', keydown);
     document?.addEventListener('scroll', scrolled, true);
     return () => {
       document?.removeEventListener('pointerdown', dismiss, true);
-      document?.removeEventListener('keydown', escape);
+      document?.removeEventListener('keydown', keydown);
       document?.removeEventListener('scroll', scrolled, true);
     };
   }, [open]);
@@ -154,7 +159,7 @@ export function DesignMenu({
     if (opened && openOnMount) menu.current?.querySelector<HTMLElement>('button')?.focus({ preventScroll: true });
   }, [opened]);
   return (
-    <span className="dce-crumbw" ref={anchor}>
+    <span className="dce-crumbw" ref={anchor} onKeyDown={escape}>
       <button
         ref={button}
         type="button"
