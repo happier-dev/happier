@@ -174,6 +174,49 @@ describe('connected-account session creation → inactive resume admission', () 
     expect(prepared.leavesPlacement).toBe(origin === 'being handed off' ? true : undefined);
   });
 
+  // The record of a guest's own Session is the guest's to write, so the Machine's current policy decides as well.
+  it.each([
+    ['a guest whose record names no sandbox', { managedPlacementEnded: true }, 'use', 'sandbox', false],
+    ['a guest whose record names its sandbox', {}, 'use', 'sandbox', true],
+    ['a guest, while the Machine runs Sessions directly', { managedPlacementEnded: true }, 'use', 'directly', true],
+    ['a guest who may manage the Machine', { managedPlacementEnded: true }, 'manage', 'sandbox', true],
+  ] as const)('keeps to the Machine policy when a Session is reopened by %s', async (_who, ended, role, choice, starts) => {
+    const correspondence = buildSessionCreationCorrespondence({
+      identity: { callerCreationNamespace: 'user', creationKey: 'guest-sandboxed' },
+      recipe: { execution: { machineId: 'machine-connected', directory: { kind: 'path', path: '/controller/project' } },
+        organization: { folderId: null, tagIds: [] }, managedCreationOrigin: 'machine_policy', ...ended,
+        managedCreation: { homeId: 'home', managedId: 'guest', controller: { machineId: 'machine-connected', installationId: 'install' } },
+        agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } },
+    });
+    const { metadata } = createSessionMetadata({
+      flavor: 'codex', machineId: 'machine-connected', directory: '/controller/project', startedBy: 'daemon',
+      runtimeDescriptorV1: { v: 1, agentId: 'codex', agent: {} },
+      launchControlMetadata: captureSessionLaunchControlMetadata({ processEnvironment: {} }),
+    });
+    const currentMetadata = { ...metadata, sessionCreationCorrespondenceV1: correspondence };
+    const owner = createSessionOwnerMetadataV1({ metadata: currentMetadata });
+    if (!owner.ok) throw new Error('Invalid resume fixture metadata');
+    network.fetchSessionByIdCompat.mockResolvedValue({ id: 'guest-resume', active: false, seq: 1, encryptionMode: 'plain',
+      metadataVersion: 1, agentStateVersion: 0, agentState: null, dataEncryptionKey: null, metadataLayoutVersion: 1,
+      metadata: JSON.stringify(projectSessionSharedMetadataV1({ metadata: currentMetadata })),
+      ownerMetadata: createPlainSessionOwnerMetadataEnvelopeV1(owner.ownerMetadata),
+    });
+    const credentials = { token: 'synthetic-guest', encryption: null };
+    const sessions = choice === 'sandbox' ? { kind: 'sandbox', configuredSandboxId: 'container', lifecycle: 'fresh' } : { kind: 'directly' };
+    const prepared = await prepareExecuteSpawnSessionRequest({
+      request: { credentials, options: { directory: '/controller/project', existingSessionId: 'guest-resume' },
+        operationContext: { credentials, serverHttpBaseUrl: 'https://home.test', readSnapshot: () => null,
+          machineAdmission: { actorAccountId: 'guest-account', custodianAccountId: 'owner-account', role } },
+        readMachineMetadataSnapshot: () => ({ status: 'ready', metadataVersion: 1, metadata: { isolationPolicyV1: {
+          configuredSandboxes: { container: { provisioner: { pluginId: 'happier.docker', localId: 'docker' }, presetId: 'default' } },
+          workKinds: { sessions, botsChannels: { kind: 'directly' }, automationsWorkflows: { kind: 'directly' } },
+        } } }),
+      }, validateEnvVarRecordStrict,
+    });
+    expect('type' in prepared ? prepared : 'starts').toEqual(starts ? 'starts'
+      : expect.objectContaining({ type: 'error', errorDetail: expect.objectContaining({ code: 'target_unavailable' }) }));
+  });
+
   it.each(['flat', 'owner'] as const)('restores the accepted Team binding and current person permission on sparse %s resume and stale recovery', async layout => {
     const agentTargetKey = 'agent:happier.agent.codex/codex';
     const acceptedTeamCredentialBinding = { v: 1 as const, slot: { kind: 'provider_model' as const },

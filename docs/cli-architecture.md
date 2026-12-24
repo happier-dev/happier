@@ -8955,6 +8955,9 @@ channels and exits when the holder closes that connection.
     (`recipe.managedTargetPlacement`), or the sandbox that Machine policy or a
     preset chose (`managedCreation` with its origin). The request need not name
     it, and `happier resume` in a terminal asks the Session's Machine to run it.
+    A guest can write the record of their own Session, so a guest's reopen that
+    would run on the Machine itself also asks the Machine's current isolation
+    policy and is refused when that policy runs Sessions in a sandbox.
     A fork goes on in its parent's target and files there. If the target or the folder
     can't be reached, the start is refused; it never falls back to the Machine. Only a
     handoff leaves the target, and that is recorded there (`managedPlacementEnded`) once

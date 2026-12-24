@@ -735,6 +735,8 @@ export function registerPrivateSpawnSessionRpcHandlers(params: Readonly<{
         let resumeContext = context;
         // Only the handoff this Machine prepared may say so: it takes a Session out of its sandbox.
         const { handoffStateTransfer: _callerValue, ...callerSpawnData } = parsed.data;
+        // A Session opened again is never at its first start, whatever the caller says.
+        if (callerSpawnData.type === 'resume-session') delete callerSpawnData.freshSessionCreation;
         let admittedSpawnData: typeof parsed.data = callerSpawnData;
         if (binding?.handoffContinuation) {
             const store = params.handoffTargetResume?.prepareJobStore;

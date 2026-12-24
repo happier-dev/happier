@@ -109,7 +109,7 @@ import { projectAgentIsolationSessionBootstrap, selectManagedHappierBinaryPath }
 import { isDefiniteSpawnPreAdmissionRejection, waitsForAgentSignIn } from '@/session/services/spawnPreAdmissionRejection';
 import { readSessionCreationTerminalSpawnErrorDetail } from '@/api/session/sessionCreationTerminalSpawnErrorDetail';
 import { buildSessionCreationTerminalSpawnErrorResult } from '../sessions/onHappySessionWebhook';
-import { prepareExecuteSpawnSessionRequest } from './prepareExecuteSpawnSessionRequest';
+import { prepareExecuteSpawnSessionRequest, type PrepareExecuteSpawnSessionRequestInput } from './prepareExecuteSpawnSessionRequest';
 import { resolveExistingSessionSpawnPreGate } from '../spawn/resolveExistingSessionSpawnPreGate';
 import { probeSessionRunnerPresence } from '../sessions/isSessionRunnerActive';
 import type { SessionAttachCleanupByKey, SpawnResourceCleanupByKey } from '../sessions/cleanupSessionResources';
@@ -240,6 +240,7 @@ export type ExecuteSpawnSessionRequestParams = Readonly<{
     }>) => Promise<() => Promise<void>>;
     readInstalledTeamCredentialProviderModel?: import('@/providers/broker/sessionTeamCredentialNativeBinding').SessionTeamCredentialInstalledModelRead;
     agentIsolation?: import('../agentIsolation/agentIsolationLaunchPolicy').HostAgentIsolationLaunchContext;
+    readMachineMetadataSnapshot?: PrepareExecuteSpawnSessionRequestInput['readMachineMetadataSnapshot'];
     signal?: AbortSignal;
     readMachineResourcesPolicy?: import('@/processes/toolIdleTimeouts').MachineResourcesPolicyReader;
     /** Present when multi-Session hosting is enabled: headless Sessions join this session host. */

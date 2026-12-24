@@ -49,6 +49,9 @@ import {
 import { mergeSessionTeamCredentialBindingIntents, readTeamCredentialProviderModelSelection } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { readRetainedSessionPlacement } from '@/session/creation/retainedSessionPlacement';
+import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { isCustodianMachineAdmission } from '@/daemon/lifecycle/requesterWorkAttribution';
+import { mayRunSessionsDirectly } from '@/daemon/agentIsolation/sessionPreparation';
 
 /**
  * A requested Agent that is not installed in the current catalog is an invalid
@@ -128,6 +131,8 @@ export type PrepareExecuteSpawnSessionRequestInput = Readonly<{
     readRetainedPreset?: ReadRetainedPreset;
     credentials: NonNullable<Parameters<typeof resolveSpawnBackendIdentity>[0]['credentials']>;
     operationContext?: SavedSecretOperationContextV1;
+    readMachineMetadataSnapshot?(): import('@happier-dev/protocol/machines/machineMetadataFieldV1').MachineMetadataFieldReadV1;
+    agentIsolation?: Pick<import('../agentIsolation/agentIsolationLaunchPolicy').HostAgentIsolationLaunchContext, 'awaitReadable'>;
 }>;
 
 export async function prepareExecuteSpawnSessionRequest(
@@ -244,6 +249,18 @@ export async function prepareExecuteSpawnSessionRequest(
         : attachSnapshot?.metadata ?? null;
     const retainedPlacement = retainedRecipe ? readRetainedSessionPlacement(retainedRecipe, directory, options.managedTargetPlacement) : undefined;
     const leavesPlacement = retainedPlacement !== undefined && !retainedWorkspace && !staysPlaced && !options.managedTargetPlacement;
+    // A guest's own Session is theirs to write, its record of where it runs too. Its first start was admitted under
+    // this Machine's policy; every later one that would run on the Machine itself asks the policy again.
+    const machineAdmission = params.request.operationContext?.machineAdmission;
+    const isAdmittedFirstStart = options.freshSessionCreation === true
+        && options.spawnActionContext?.externalActionExecutionAuthorization?.binding.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1;
+    if (normalizedExistingSessionId && !isAdmittedFirstStart && (leavesPlacement || !(options.managedTargetPlacement ?? retainedPlacement))
+        && machineAdmission && !isCustodianMachineAdmission(machineAdmission) && machineAdmission.role !== 'manage'
+        && !await mayRunSessionsDirectly({ readMachineMetadataSnapshot: params.request.readMachineMetadataSnapshot,
+            awaitReadable: params.request.agentIsolation?.awaitReadable })) {
+        return projectSpawnValidationFailure('target_unavailable',
+            'This computer runs Sessions in a sandbox, and this Session has none here. Start a new Session on it.');
+    }
     try {
         persistedProviderResumeState = readPersistedProviderResumeState(persistedMetadata);
     } catch (error) {

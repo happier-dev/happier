@@ -1,4 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
+import { readMachineIsolationPolicyV1 } from '@happier-dev/protocol/machines/machineIsolationV1';
+import type { MachineMetadataFieldReadV1 } from '@happier-dev/protocol/machines/machineMetadataFieldV1';
 import { PluginError } from '@happier-dev/cli-common/plugins/errors';
 import type { CurrentMachineExecutionOriginContext } from '@/api/machine/resolveCurrentMachineExecutionOriginContext';
 import type { RequesterSessionRuntimeContext } from '../sessionEncryption/requesterSessionCredentials';
@@ -67,6 +69,20 @@ export async function readSettledMachineIsolationPolicy<T>(input: Readonly<{
   if (!input.awaitReadable || !input.isUnread(snapshot) || input.signal?.aborted) return snapshot;
   await untilSettledOrAborted(input.awaitReadable(), input.signal);
   return input.signal?.aborted ? snapshot : input.read();
+}
+
+/** Whether this Machine may run a Session directly on itself now; false too while its policy can't be read. */
+export async function mayRunSessionsDirectly(input: Readonly<{
+  readMachineMetadataSnapshot?(): MachineMetadataFieldReadV1;
+  awaitReadable?: HostAgentIsolationLaunchContext['awaitReadable'];
+}>): Promise<boolean> {
+  const { readMachineMetadataSnapshot } = input;
+  if (!readMachineMetadataSnapshot) return false;
+  const snapshot = await readSettledMachineIsolationPolicy({ read: readMachineMetadataSnapshot,
+    isUnread: read => read.status !== 'ready', awaitReadable: input.awaitReadable });
+  if (snapshot.status !== 'ready') return false;
+  try { return readMachineIsolationPolicyV1(snapshot.metadata)?.workKinds.sessions.kind !== 'sandbox'; }
+  catch { return false; }
 }
 
 /** Private admitted sources remain distinct: current Account custody never

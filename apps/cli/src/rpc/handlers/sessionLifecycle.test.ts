@@ -244,6 +244,7 @@ describe('session lifecycle RPC handlers', () => {
                         expect(await prepareJobStore.findByHandoffId(status.handoffId)).toMatchObject({ schemaVersion: 2,
                             resume: { status: 'attempted', attemptId: 'admitted-spawn-nonce' } });
                     }
+                    expect(options.freshSessionCreation).toBeUndefined();
                     launches.push(options.resume ?? 'missing-native');
                     return { type: 'success', sessionId };
                 } }) });
@@ -273,7 +274,7 @@ describe('session lifecycle RPC handlers', () => {
             expect(launches).toEqual(['native-original']);
             if (protectedResume) expect(await prepareJobStore.findByHandoffId(status.handoffId)).toMatchObject({ schemaVersion: 2,
                 recordKind: 'prepared_target', sessionId, resume: { status: 'attempted', attemptId: input.spawnNonce } });
-            await handlers.get(RPC_METHODS.SPAWN_HAPPY_SESSION)?.({ ...input, resume: 'claimed-handoff', handoffStateTransfer: 'transfer',
+            await handlers.get(RPC_METHODS.SPAWN_HAPPY_SESSION)?.({ ...input, resume: 'claimed-handoff', handoffStateTransfer: 'transfer', freshSessionCreation: true,
                 spawnNonce: 'claimed-nonce', executionAuthorization: { provenance: 'user_request', requestId: 'no-such-handoff' } },
                 { signal: context.signal });
             expect(launches).toEqual(['native-original', 'claimed-handoff']);

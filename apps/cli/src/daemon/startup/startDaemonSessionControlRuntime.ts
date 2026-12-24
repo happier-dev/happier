@@ -5044,6 +5044,7 @@ export async function startDaemonSessionControlRuntime(
                 },
                 prepareNativeTeamCredentialBinding: spawnParams.prepareNativeTeamCredentialBinding,
                 agentIsolation: params.agentIsolation,
+                readMachineMetadataSnapshot: () => spawnParams.getApiMachineForSessions()?.getMachineMetadataSnapshot() ?? { status: 'unavailable' },
                 signal: shutdownCancellationDomains.daemonWorkSignal,
                 readMachineResourcesPolicy: params.readMachineResourcesPolicy,
                 readSpawnFailureLimits: params.readSpawnFailureLimits,
