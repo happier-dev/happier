@@ -132,7 +132,7 @@ import {
 import { createClaudeAgentSdkRetryProgress } from './retryProgress.js';
 import { readClaudeAgentSdkBoundProviderRetryAuthCause } from './runtimeAuthRetryDecision.js';
 import { buildClaudeSdkQueryLaunchOptions } from './launchOptions.js';
-import { createClaudeLocalTerminalTurn } from './localTerminalTurn.js';
+import { createClaudeLocalTerminalTurn, readClaudeTypedPrompt } from './localTerminalTurn.js';
 import { createClaudeSdkCompactionControl } from './compactionControl.js';
 import {
     createClaudeProviderActivityLedger,
@@ -2954,6 +2954,10 @@ export function createClaudeAgentSdkTurnOperations(
             await binding.hooks.dispose();
         },
         async observeSourceTranscript(input) {
+            // A replay already carries the typed messages as rows; live rows reach only this observer.
+            const typed = runtimeDisposed || input.phase === 'initial_replay' ? null
+                : readClaudeTypedPrompt(input.row, readRuntimeEventSessionId());
+            if (typed) await input.publishHistorical?.(typed);
             const sourceBinding = orderedSourceBinding;
             if (runtimeDisposed || input.phase !== 'initial_replay'
                 || input.providerSessionId !== sourceBinding?.providerSessionId) return;

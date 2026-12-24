@@ -1,7 +1,8 @@
-import { classifyClaudeNativeHookLifecycle } from '../../../transcripts/nativeSemanticProjection.js';
+import { classifyClaudeNativeHookLifecycle, classifyClaudeNativeTranscriptRow } from '../../../transcripts/nativeSemanticProjection.js';
 import { readClaudeJsonlRowTimestampMs } from '../../../transcripts/jsonlReplaySuppression.js';
+import { buildClaudeJsonlProviderFactLocalIdFromParts } from '../../../transcripts/providerFactIdentity.js';
 import { buildClaudeRuntimeIssue } from '../../issues/runtimeIssues.js';
-import { ClaudeProviderEventSchema, type ClaudeProviderEvent } from '../../providerEvents.js';
+import { ClaudeProviderEventSchema, type ClaudeHistoricalSourceEvent, type ClaudeProviderEvent } from '../../providerEvents.js';
 import {
     mapClaudeHookEventToTerminalLifecycleObservation,
     mapClaudeTranscriptEventToTerminalLifecycleObservation,
@@ -9,6 +10,22 @@ import {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
     return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/** The message a person typed in Claude's own terminal. Claude marks only those rows as human. */
+export function readClaudeTypedPrompt(row: unknown, sessionId: string): Extract<ClaudeHistoricalSourceEvent, { kind: 'transcript-user-text' }> | null {
+    if (!isRecord(row)) return null;
+    const attachment = isRecord(row.attachment) ? row.attachment : null;
+    const origin = row.origin ?? attachment?.origin;
+    const classification = classifyClaudeNativeTranscriptRow(row);
+    if (!isRecord(origin) || origin.kind !== 'human' || classification.sidechain) return null;
+    const { content } = classification;
+    const text = attachment?.type === 'queued_command' ? attachment.prompt
+        : content.kind === 'message' || content.kind === 'slash_command' ? content.text : null;
+    const localId = buildClaudeJsonlProviderFactLocalIdFromParts({ type: String(row.type), id: String(row.uuid ?? '') });
+    if (typeof text !== 'string' || !text.trim() || !localId) return null;
+    return { kind: 'transcript-user-text', sessionId, text, localId,
+        emittedAtMs: readClaudeJsonlRowTimestampMs(row) ?? Date.now() };
 }
 
 /**

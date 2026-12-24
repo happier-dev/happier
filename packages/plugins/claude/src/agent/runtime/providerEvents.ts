@@ -169,7 +169,7 @@ export const ClaudeProviderEventSchema = zDiscriminatedUnion('kind', [
 export type ClaudeProviderEvent = ZodInfer<typeof ClaudeProviderEventSchema>;
 
 export type ClaudeHistoricalSourceEvent = Extract<ClaudeProviderEvent,
-  { kind: 'tool-result' | 'transcript-agent-message-committed' | 'context-compaction' }>;
+  { kind: 'tool-result' | 'transcript-user-text' | 'transcript-agent-message-committed' | 'context-compaction' }>;
 
 export type ClaudeSourceTranscriptObservation = Omit<AgentSourceTranscriptObservation, 'publishHistorical'> & Readonly<{
   publishHistorical?: (event: ClaudeHistoricalSourceEvent) => Promise<void>;

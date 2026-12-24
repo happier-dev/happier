@@ -941,6 +941,11 @@ export function createClaudeNativeSessionRuntimeFromOperations(
         await operations.observeSourceTranscript?.({
           ...observation,
           ...(publishHistorical ? { publishHistorical: async (event) => {
+            if (event.kind === 'transcript-user-text') {
+              await publishHistorical({ kind: 'transcript-message-committed', role: 'user', messageId: event.localId,
+                text: event.text, emittedAtMs: event.emittedAtMs });
+              return;
+            }
             const mapped = mapEvent(event, null);
             if (!mapped || (mapped.kind !== 'tool-result' && mapped.kind !== 'transcript-message-committed'
               && !(mapped.kind === 'context-compaction' && mapped.phase === 'completed'))) {

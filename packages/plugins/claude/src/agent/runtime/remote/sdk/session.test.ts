@@ -636,6 +636,44 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
     } finally { await operations.resetOrDisposeRuntime(); }
   });
 
+  it('publishes what the person types in the local terminal, and nothing Claude writes in their name', async () => {
+    const sessionHooks = createSessionHooksFixture();
+    const ctx = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service, {
+      sessionHooks: sessionHooks.service,
+    });
+    const operations = createClaudeAgentSdkTurnOperations({
+      nativeOperationsOnly: true, ctx, directory: '/tmp/claude-project', launchEnv: {},
+      permissionMode: 'default', happierSessionId: 'local-typed-session',
+      enableSessionResumability: true, enableSessionWorkState: true,
+    });
+    const context = { session: { services: { activeInput: { bind: () => ({ dispose() {} }) }, models: { bind: () => ({ dispose() {} }) } } } } as unknown as AgentSessionRuntimeContext;
+    const session = createClaudeNativeSessionRuntimeFromOperations(operations, { kind: 'create', sessionId: 'local-typed-session', cwd: '/tmp/claude-project' }, context);
+    const published: AgentHistoricalSourceTranscriptEvent[] = [];
+    const providerSessionId = 'local-typed-native';
+    let line = 0;
+    const observe = async (row: Readonly<Record<string, unknown>>) => await session.observeSourceTranscript?.({
+      providerSessionId, sourceId: `live:${line += 1}`,
+      row: { type: 'user', sessionId: providerSessionId, timestamp: '2026-12-24T00:00:00.000Z', ...row } as never,
+      publishHistorical: async event => { published.push(event); },
+    });
+    const written = (uuid: string, content: unknown) => ({ uuid, isSidechain: false, message: { role: 'user', content } });
+    const typed = (uuid: string, content: unknown) => ({ ...written(uuid, content), origin: { kind: 'human' }, promptSource: 'typed' });
+    try {
+      await observe({ ...written('from-the-app', 'Sent in the app'), promptSource: 'sdk' });
+      await observe(typed('second', 'Second message'));
+      await observe({ ...typed('child', 'Not typed'), isSidechain: true });
+      await observe(written('interruption', [{ type: 'text', text: '[Request interrupted by user]' }]));
+      await observe({ type: 'attachment', uuid: 'queued', parentUuid: 'second', isSidechain: false, attachment: {
+        type: 'queued_command', commandMode: 'prompt', prompt: 'Typed while Claude worked', origin: { kind: 'human' } } });
+      expect(published).toEqual([
+        expect.objectContaining({ kind: 'transcript-message-committed', role: 'user', text: 'Second message',
+          messageId: 'claude-jsonl:main:user:second', emittedAtMs: Date.parse('2026-12-24T00:00:00.000Z') }),
+        expect.objectContaining({ kind: 'transcript-message-committed', role: 'user', text: 'Typed while Claude worked',
+          messageId: 'claude-jsonl:main:attachment:queued' }),
+      ]);
+    } finally { await session.dispose(); }
+  });
+
   it.each(['acquire', 'onError', 'drain'] as const)('refuses SDK takeover after a local transcript proof %s failure', async failurePhase => {
     const exec = createSdkExecFixture();
     const sessionHooks = createSessionHooksFixture();
