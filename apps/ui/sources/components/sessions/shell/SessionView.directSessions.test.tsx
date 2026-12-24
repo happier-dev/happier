@@ -2628,6 +2628,26 @@ describe('SessionView (direct sessions)', () => {
     ));
   });
 
+  it('resumes a cloud Session that has no computer', async () => {
+    storageState.sessions.s1 = createSessionFixture({
+      ...storageState.sessions.s1,
+      active: false, runtimePlacement: { kind: 'home' }, encryptionMode: 'plain',
+      metadata: {
+        path: '', host: '', flavor: 'devin',
+        runtimeDescriptorV1: { v: 1, agentId: 'devin', agent: { source: 'cloud', providerSessionId: 'devin-session-1' } },
+      },
+    });
+    const screen = await renderSessionViewAndSettle();
+    const { emitSessionResumeRequest } = await import('@/components/sessions/model/sessionResumeRequests');
+    await act(async () => { await emitSessionResumeRequest('s1', 'server-route-1'); });
+    await waitForHomeGovernance(() => expect(actionExecuteSpy).toHaveBeenCalledWith(
+      'session.open',
+      expect.objectContaining({ sessionId: 's1', serverId: 'server-route-1', intent: 'resume' }),
+      expect.objectContaining({ authority: 'present_user' }),
+    ));
+    await act(async () => { await screen.unmount(); });
+  });
+
   it('keeps a refused Home Resume held and exposes its original Action code in Technical details', async () => {
     const { setServerProfileIdentityForUrl } = await import('@/sync/domains/server/serverProfiles');
     await setServerProfileIdentityForUrl('https://server-route-1', 'srv_resume_original_home');

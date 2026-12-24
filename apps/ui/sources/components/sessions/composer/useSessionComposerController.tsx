@@ -4916,7 +4916,9 @@ export function useSessionComposerController({
             return false;
         }
 
-        if (resumeEligibility !== 'unknown' && (!resumeMachineId || !resumeDirectory || !agentId)) {
+        // A cloud Session on the Home has no computer or folder to check; the Home answers for it.
+        const needsMachine = resumeEligibility !== 'unknown' && session.runtimePlacement?.kind !== 'home';
+        if (needsMachine && (!resumeMachineId || !resumeDirectory || !agentId)) {
             maybeAlert(t('session.resumeFailed'));
             return false;
         }
@@ -4957,7 +4959,7 @@ export function useSessionComposerController({
             return false;
         }
 
-        if (resumeEligibility !== 'unknown' && !isMachineReachable) {
+        if (needsMachine && !isMachineReachable) {
             if (pendingActivationPresentation?.primaryAction === 'process_when_online') {
                 return await handlePendingActivationRequest('process_when_online', opts?.invocation);
             }
