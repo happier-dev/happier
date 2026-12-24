@@ -1,3 +1,4 @@
+import { readAgentExecutionRunConversationFactory } from '@happier-dev/plugin-sdk/agents/runtime';
 import { openFiniteAgentConversation } from '../../../plugin-sdk/src/testing/agentExecutionRunContract.test-support.js';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -370,7 +371,6 @@ describe('activate', () => {
     const runtime = await registration.factory(context.factory);
     expect(runtime.sessions).toEqual({
       open: expect.any(Function),
-      executionRunContextV1: { openConversation: expect.any(Function) },
       usageLimitRecovery: undefined,
     });
     expect(runtime.executionRuns).toBeUndefined();
@@ -384,7 +384,7 @@ describe('activate', () => {
 
     expect(PLUGIN_MANIFEST.contributes.agents[0]?.capabilities.sessions.executionRunContext)
       .toEqual({ versions: [1] });
-    const runFactory = runtime.sessions?.executionRunContextV1;
+    const runFactory = readAgentExecutionRunConversationFactory(runtime.sessions);
     expect(runFactory).toBeDefined();
     if (!runFactory) throw new Error('Expected Pi execution-run context v1');
 

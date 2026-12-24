@@ -91,7 +91,7 @@ async function openSession(request: AgentSessionOpenRequest): Promise<AgentSessi
 
 async function openRun(request: AgentSessionOpenRequest): Promise<AgentSessionRuntime> {
   boundaries.reset();
-  const runtime = await createPiAgentRuntime().sessions.executionRunContextV1!.openConversation({
+  const runtime = await createPiAgentRuntime().sessions.open({
     kind: 'resume', checkpointId: 'pi-skill-contract', runId: 'pi-skill-run', cwd: request.cwd,
     profile: { pluginId: 'happier.agent.pi', localId: 'pi' }, skills: request.skills,
     launchEnvironment: { values: { HOME: home }, unset: [] },
