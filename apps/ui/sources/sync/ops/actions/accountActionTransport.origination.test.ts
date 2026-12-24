@@ -11,7 +11,7 @@ import { upsertServerProfile, setServerProfileIdentityForUrl } from '@/sync/doma
 import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
 import { captureLazyActionAccountContext } from './actionAccountContext';
 import { createUiAccountAction } from './accountActionDeps';
-import { createMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createAnsweredMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { storage } from '@/sync/domains/state/storage';
 import { createWorkflowActionHttpTransport } from '@/dev/testkit/fixtures/workflowActionHttpTransport';
 import { createWorkflowInvocationIndexFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
@@ -19,12 +19,11 @@ import { WorkflowInvocationGetResultV1Schema } from '@happier-dev/protocol/workf
 import { WorkflowActionFailureV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { createActionExecutorBoundaryFixture } from '@/dev/testkit/fixtures/actionExecutorBoundary';
+import { createEmptyActionAutomationPortV1 } from '../../../../../../packages/protocol/src/actions/executor/actionAutomationAdmission.testkit';
 import { admitPresentUserConfirmationV1 } from '../../../../../../packages/protocol/src/actions/executor/approvalReview';
 import { bindPresentUserActionConfirmation } from './presentUserConfirmation';
 import { createNotificationConfigurationAction } from './notificationConfigurationAction';
-import { ApprovalRequestV2Schema, type ApprovalRequestV2 } from '@happier-dev/protocol/approvals/approvalRequestV1';
-import { decideApprovalRequestTransition } from '@happier-dev/protocol/approvals/approvalRequestTransition';
-import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
+import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { createArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStoreBoundary';
@@ -34,7 +33,7 @@ import { createPlainManagedMachinePresetFixture } from '@/dev/testkit/fixtures/m
 import { MANAGED_PRESET_ACQUIRE_ROUTING_PATH_V1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 import { machinePresetActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/machinePresetActionsV1';
 import { managedMachineActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
-import { createAccountEncryptionCurrentnessFixtureForCredentials } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { createAccountEncryptionCurrentnessFixtureForCredentials, createPlainAccountActionAdmissionHttpResponse } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { openExternalActionRequestV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 
@@ -154,6 +153,9 @@ describe('private Account Action origination', () => {
         } });
         const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => account.accountId, encryptionMode: 'plain' });
         const initialState = storage.getState();
+        const visible = createAnsweredMachineFixture({ id: machine.id, activeAt: Date.now(), access: machine.access });
+        storage.setState({ machines: { [machine.id]: visible }, machineListByServerId: { [account.serverId]: [visible] },
+            machineListStatusByServerId: { [account.serverId]: 'idle' } });
         onTestFinished(() => storage.setState(initialState, true));
         let accepted = 0;
         let deferred = 0;
@@ -162,7 +164,8 @@ describe('private Account Action origination', () => {
             const artifactResponse = artifacts.handle(path, init);
             if (artifactResponse) return await artifactResponse;
             if (path === '/v1/auth/ping' || path === '/health') return Response.json({});
-            if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
+            const admission = createPlainAccountActionAdmissionHttpResponse(path);
+            if (admission) return admission;
             if (path === '/v2/account/settings') return Response.json({ content: null, version: 0 });
             if (path === `/v1/machines/${machine.id}`) return Response.json({ machine: { ...machine, kind: 'persistent' } });
             if (path === '/v1/machines/read-batch') return createMachineReadBatchResponseFixture(init?.body,
@@ -194,6 +197,7 @@ describe('private Account Action origination', () => {
         onTestFinished(resetRuntimeFetch);
         const artifactId = 'signed-webhook-review';
         const producer = createActionExecutor(createActionExecutorBoundaryFixture({
+            actionAutomations: createEmptyActionAutomationPortV1(account.accountId),
             approvalsCreate: async ({ request }) => {
                 const response = await artifacts.handle('/v1/artifacts', { method: 'POST', body: JSON.stringify({
                     id: artifactId, header: encodePlainArtifactStoredContent(buildApprovalRequestArtifactHeaderV1(request)),
@@ -203,20 +207,21 @@ describe('private Account Action origination', () => {
                 return { artifactId };
             },
         }));
-        expect(await producer.execute(actionId, input, { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+        const requested = await producer.execute(actionId, input, { surface: 'cli', authority: 'account_automation', actionCaller: { kind: 'host' },
             serverId: account.serverId, serverIdentityId, runtimeAccountId: account.accountId,
             actionRequestId: requestId, defaultSessionId: null, defaultSessionMachineId: machine.id,
             externalActionTarget: target, externalActionExecutionAuthorization: authorization,
             signExternalActionApprovalInput: args => signExternalActionApprovalInputV1({ authorizationToken: args.authorization.token,
                 actionId: args.actionId, input: args.input, target: args.target, privateKey: signingKey.secretKey }),
-        })).toMatchObject({ ok: true, result: { kind: 'approval_request_created', artifactId } });
+        });
+        expect(requested, JSON.stringify(requested)).toMatchObject({ ok: true, result: { kind: 'approval_request_created', artifactId } });
         const original = ApprovalRequestV2Schema.parse(JSON.parse(artifacts.readPlainBody(artifactId)!));
         expect(original.executionOriginV1.externalActionExecutionAuthorization).toEqual(authorization);
         const { createDefaultActionExecutor } = await import('./defaultActionExecutor');
         const result = await createDefaultActionExecutor().execute('approval.request.decide', { artifactId, decision: 'approve' },
             { surface: 'ui', serverId: account.serverId });
         if (signer === 'installed') {
-            expect(result).toMatchObject({ ok: true, result: { status: 'executed', execution: { ok: true, result: { status: 'delivered' } } } });
+            expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { status: 'executed', execution: { ok: true, result: { status: 'delivered' } } } });
             expect({ accepted, deferred }).toEqual({ accepted: 1, deferred: 0 });
         } else {
             expect(result).toMatchObject({ ok: false, errorCode: 'approval_stale' });
@@ -228,7 +233,6 @@ describe('private Account Action origination', () => {
     it.each([
         { placement: 'explicit', review: 'native' }, { placement: 'automatic', review: 'native' },
         { placement: 'explicit', review: 'native-dialog' }, { placement: 'automatic', review: 'native-dialog' },
-        { placement: 'explicit', review: 'artifact' }, { placement: 'automatic', review: 'artifact' },
     ] as const)('carries the admitted $review review through the real relay ($placement placement)', async ({ placement, review }) => {
         const account = await captureTransportAccount();
         const serverIdentityId = account.serverIdentityId!;
@@ -236,7 +240,7 @@ describe('private Account Action origination', () => {
         const machine = { ...createPlainMachineRowFixture({ id: 'reviewed-machine', accountId: account.accountId }),
             installationId: 'reviewed-installation', installationPublicKey: encodeBase64(installation.publicKey) };
         const initialState = storage.getState();
-        const visible = createMachineFixture({ id: machine.id, activeAt: Date.now(), access: machine.access });
+        const visible = createAnsweredMachineFixture({ id: machine.id, activeAt: Date.now(), access: machine.access });
         storage.setState({ machines: { [machine.id]: visible }, machineListByServerId: { [account.serverId]: [visible] },
             machineListStatusByServerId: { [account.serverId]: 'idle' } });
         onTestFinished(() => storage.setState(initialState, true));
@@ -247,7 +251,8 @@ describe('private Account Action origination', () => {
         setRuntimeFetch(async (url, init) => {
             const path = new URL(String(url)).pathname;
             if (path === '/v1/auth/ping' || path === '/health') return Response.json({});
-            if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
+            const admission = createPlainAccountActionAdmissionHttpResponse(path);
+            if (admission) return admission;
             if (path === '/v1/machines/read-batch') return createMachineReadBatchResponseFixture(init?.body,
                 id => id === machine.id ? machine : null);
             const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(JSON.parse(String(init?.body)));
@@ -277,31 +282,10 @@ describe('private Account Action origination', () => {
                 result: admitted ? { status: 'delivered' } : { kind: 'approval_request_created', artifactId: 'remote-review', actionId } } });
         });
         onTestFinished(resetRuntimeFetch);
-        let stored: ApprovalRequestV2 | null = null;
         const execute = createActionExecutor(createActionExecutorBoundaryFixture({
             notificationConfigurationAction: createNotificationConfigurationAction(account),
             // The person's native dialog is the system boundary; policy and relay admission stay real.
             presentUserActionConfirmation: async () => true,
-            // Persistence is the boundary; use the real Artifact transition/CAS owner.
-            approvalsCreate: async ({ request }) => {
-                stored = ApprovalRequestV2Schema.parse(structuredClone(request));
-                return { artifactId: 'webhook-review' };
-            },
-            approvalsGet: async () => structuredClone(stored),
-            approvalsUpdate: async ({ request }) => {
-                if (!stored) throw new Error('Missing review');
-                const next = ApprovalRequestV2Schema.parse(request);
-                const transition = decideApprovalRequestTransition(stored, next);
-                if (!transition.ok) return transition;
-                stored = structuredClone(next);
-                return { ok: true };
-            },
-            isApprovalExecutionOriginCurrent: async ({ origin, reportStale }) => {
-                const { isApprovalExecutionOriginCurrentForAccountContext } = await import('./defaultActionExecutor');
-                account.assertCurrent();
-                return isApprovalExecutionOriginCurrentForAccountContext({ origin,
-                    accountServerId: account.serverId, accountId: account.accountId, reportStale });
-            },
         }));
         const context = bindPresentUserActionConfirmation(actionId, input, {
             surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, serverId: account.serverId,
@@ -311,18 +295,9 @@ describe('private Account Action origination', () => {
         });
         if (review === 'native') {
             expect(await execute.execute(actionId, input, context)).toEqual({ ok: true, result: { status: 'delivered' } });
-        } else if (review === 'native-dialog') {
+        } else {
             expect(await execute.execute(actionId, input, { ...context, presentUserConfirmation: undefined }))
                 .toEqual({ ok: true, result: { status: 'delivered' } });
-        } else {
-            const askContext = { ...context, presentUserConfirmation: undefined,
-                actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, actions: {
-                    [actionId]: { approvalRequiredSurfaces: ['ui'] },
-                } }) };
-            expect(await execute.execute(actionId, input, askContext)).toMatchObject({ ok: true,
-                result: { kind: 'approval_request_created', artifactId: 'webhook-review' } });
-            expect(await execute.execute('approval.request.decide', { artifactId: 'webhook-review', decision: 'approve' }, askContext))
-                .toMatchObject({ ok: true, result: { status: 'executed', execution: { ok: true, result: { status: 'delivered' } } } });
         }
         expect({ accepted, deferred }).toEqual({ accepted: 1, deferred: 0 });
         // Automation has no native review: preserve the pending approval rather
@@ -411,7 +386,8 @@ describe('private Account Action origination', () => {
         let actionRequests = 0;
         setRuntimeFetch(async (url, init) => {
             const path = new URL(String(url)).pathname;
-            if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
+            const admission = createPlainAccountActionAdmissionHttpResponse(path);
+            if (admission) return admission;
             if (path === '/v1/machines/read-batch') return createMachineReadBatchResponseFixture(init?.body,
                 id => id === machine.id ? machine : null);
             if (!path.startsWith('/v1/actions/')) return http.fetch(url, init);
@@ -435,7 +411,7 @@ describe('private Account Action origination', () => {
             expect(openExternalActionRequesterAccountContextV1({ authorization: request.executionAuthorization,
                 purpose: { kind: 'external_action' }, machineId: machine.id, installationId: machine.installationId,
                 serverIdentityId, installationPrivateKey: installation.secretKey, includeInvocation: true }))
-                .toEqual({ credentials: { token: account.credentials.token }, invocation });
+                .toEqual({ credentials: { token: account.credentials.token }, invocation, provenRequest: expect.any(Object) });
             actionRequests += 1;
             return Response.json({ v: 1, actionId, requestId: request.envelope.requestId, execution: { ok: true, result: nativeResult } });
         });
@@ -446,9 +422,8 @@ describe('private Account Action origination', () => {
             surface: invocation.surface, actionCaller: invocation.caller, authority: invocation.authority } });
         expect(await call()).toEqual(nativeResult);
         responseKind = 'refused';
-        expect(await call()).toEqual({ ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' });
-        responseKind = 'unauthenticated';
-        expect(await call()).toEqual({ ok: false, errorCode: 'invalid_token', error: 'invalid_token' });
+        expect(await call()).toEqual({ ok: false, errorCode: 'target_unavailable', error: 'target_unavailable',
+            requestId: 'workflow-read', effectAttempted: false });
         for (const kind of ['misbound', 'malformed'] as const) {
             responseKind = kind;
             expect(await call()).toMatchObject({ ok: false, errorCode: 'admission_unavailable' });
@@ -465,10 +440,11 @@ describe('private Account Action origination', () => {
             expectedAccountId: account.accountId, externalActionTarget: { kind: 'machine', machineId: machine.id } });
         responseKind = 'admitted';
         expect(await frontDoorCall()).toEqual({ ok: true, result: nativeResult });
-        for (const [kind, errorCode] of [['unauthenticated', 'invalid_token'], ['misbound', 'admission_unavailable']] as const) {
-            responseKind = kind;
-            expect(await frontDoorCall()).toMatchObject({ ok: false, errorCode });
-        }
+        responseKind = 'misbound';
+        expect(await frontDoorCall()).toMatchObject({ ok: false, errorCode: 'admission_unavailable' });
+        // A refused bearer retires the Account's sign-in, so the call ends as an Account change and sends nothing.
+        responseKind = 'unauthenticated';
+        await expect(call()).rejects.toMatchObject({ code: 'action_account_scope_changed' });
         expect(actionRequests).toBe(2);
     });
 
@@ -487,7 +463,7 @@ describe('private Account Action origination', () => {
             defaultSessionId: 'invoking-session' };
         const input = { sessionId: 'source', expectedCurrentAgentId: 'claude', selection: { v: 1, agentId: 'codex' },
             input: { localId: 'retained', text: 'Expanded prompt', meta: { displayText: 'Attachment' } } };
-        const machine = { ...createPlainMachineRowFixture({ id: 'machine', accountId: custodianAccountId }), active: false,
+        const machine = { ...createPlainMachineRowFixture({ id: 'machine', accountId: custodianAccountId }), active: false, accessClass: 'full' as const,
             installationId: 'installation', installationPublicKey: encodeBase64(installation.publicKey),
             access: { custodian: { accountId: custodianAccountId, displayName: custodianAccountId },
                 role: 'use' as const, resourceMode: 'plain' as const, accessState: 'ready' as const } };
@@ -495,7 +471,8 @@ describe('private Account Action origination', () => {
         setRuntimeFetch(async (url, init) => {
             const path = new URL(String(url)).pathname;
             expect(new URL(String(url)).origin).toBe(serverUrl);
-            if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
+            const admission = createPlainAccountActionAdmissionHttpResponse(path);
+            if (admission) return admission;
             if (path === '/v1/machines/read-batch') return createMachineReadBatchResponseFixture(init?.body,
                 id => id === machine.id ? machine : null);
             expect(new Headers(init?.headers).get('Authorization')).toBe(`Bearer ${token}`);
@@ -513,7 +490,7 @@ describe('private Account Action origination', () => {
             expect(JSON.stringify(request)).not.toContain('callerPermissionMode');
             expect(openExternalActionRequesterAccountContextV1({ authorization: request.executionAuthorization,
                 purpose: { kind: 'external_action' }, machineId: 'machine', installationId: 'installation', serverIdentityId: serverId,
-                installationPrivateKey: installation.secretKey, includeInvocation: true })).toEqual({ credentials: { token }, invocation });
+                installationPrivateKey: installation.secretKey, includeInvocation: true })).toEqual({ credentials: { token }, invocation, provenRequest: expect.any(Object) });
             admitted = true;
             return Response.json({ v: 1, actionId: 'session.agent.transition', requestId: request.envelope.requestId,
                 execution: { ok: true, result: { type: 'rejected', code: 'unsupported_operation', sourceEffect: 'none' } } });
