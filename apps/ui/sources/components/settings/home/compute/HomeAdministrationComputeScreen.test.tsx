@@ -143,7 +143,7 @@ describe('Cloud computers', () => {
         await appears(page, 'home-compute-provider:second');
         const line = (id: string) => page.tree.findAll((node) => node.props?.testID === `home-compute-provider:${id}` && node.props?.subtitle)[0]!.props.subtitle;
         expect(line('first')).toBe('homeGovernance.compute.stateActive · homeGovernance.compute.anHour(amount=$0.12)');
-        expect(line('second')).toBe('homeGovernance.compute.startFailed · homeGovernance.compute.stateActive · homeGovernance.compute.noPrice');
+        expect(line('second')).toBe('homeGovernance.compute.startFailed\nhomeGovernance.compute.stateActive · homeGovernance.compute.noPrice');
     });
 
     it('says at the provider that its bill is unpaid, in the list and on its own page', async () => {
