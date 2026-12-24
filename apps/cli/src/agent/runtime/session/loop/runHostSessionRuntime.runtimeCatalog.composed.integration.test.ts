@@ -14603,6 +14603,26 @@ describe('runHostSessionRuntime', () => {
     expect(harness.deps.resolveRunnerMcpServersFn).toHaveBeenCalledTimes(1);
   });
 
+  it("names another person's new Session after its first message, without an Account", async () => {
+    const harness = createHarness();
+    harness.config.runtimeAuthority = { scope: 'session',
+      sessionCredentials: { token: '', encryption: null }, accountCredentials: null };
+    harness.opts.accountSettingsContext = undefined;
+    const originalPromptLoop = harness.deps.runPermissionModePromptLoopFn!;
+    harness.deps.runPermissionModePromptLoopFn = async params => {
+      // The loop prepares the first message's prompt before it accepts the message.
+      await params.resolveFreshSessionSystemPrompt?.({ baseOverride: null });
+      for (const text of ['Fix the build on Linux', 'And the tests']) {
+        params.prepareAcceptedTitleInput?.({ text } as Parameters<NonNullable<typeof params.prepareAcceptedTitleInput>>[0])?.();
+      }
+      return await originalPromptLoop(params);
+    };
+
+    await runHostSessionRuntime(harness.opts, harness.config, harness.deps);
+
+    expect(harness.session.getMetadataSnapshot()?.summary).toMatchObject({ text: 'Fix the build on Linux', source: 'background_task' });
+  });
+
   it('passes the scoped Session credential reader to native Agent services without the ambient Account reader', async () => {
     const harness = createHarness();
     const sessionCredentials = { token: 'runner-session-token', encryption: null } as const;

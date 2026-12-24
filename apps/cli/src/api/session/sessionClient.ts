@@ -4205,6 +4205,15 @@ export class ApiSessionClient extends EventEmitter {
                 },
             );
         }
+        const mutation = {
+            kind: 'metadata' as const,
+            ...(expectedMetadataRevision !== undefined ? { expectedMetadataRevision } : {}),
+            update: handler,
+        };
+        if (this.isSessionKeyRuntime()) {
+            await this.commitSessionKeyRuntimeTuple('metadata', mutation);
+            return;
+        }
         await this.withInFlightTupleCommit(async () => {
             const updated = await this.runSessionRequest(async () => updateSessionMetadataEnvelopeTupleWithRetry({
                 token: this.token,
@@ -4213,11 +4222,7 @@ export class ApiSessionClient extends EventEmitter {
                 authority: { kind: 'shared_editor' },
                 ...this.getMetadataTupleCryptoContext(),
                 initialSnapshot: await this.acquireSharedMetadataSnapshot(),
-                mutation: {
-                    kind: 'metadata',
-                    ...(expectedMetadataRevision !== undefined ? { expectedMetadataRevision } : {}),
-                    update: handler,
-                },
+                mutation,
             }));
             if (updated.mode !== 'shared_editor') {
                 throw Object.assign(
@@ -5024,16 +5029,34 @@ export class ApiSessionClient extends EventEmitter {
         return this.metadataAuthorityKind === 'shared_editor' && this.transport.sessionDetailProof !== undefined;
     }
 
-    /**
-     * Writes Agent state as the Session-key leaves of the owner tuple. The
-     * owner envelope is re-sent unopened; the commit goes over this Session's
-     * bound socket and the snapshot is read through the admitted Session read.
-     */
     private updateSessionKeyRuntimeAgentState(handler: (state: AgentState) => AgentState): Promise<void> {
         const queuedAt = performance.now();
-        return this.metadataLock.inLock(() => this.withInFlightTupleCommit(async () => {
+        return this.metadataLock.inLock(async () => {
             logger.infoFile('[API] Session tuple mutation phase', { operation: 'agent_state', phase: 'lock_wait',
                 durationMs: Math.round(performance.now() - queuedAt) });
+            await this.commitSessionKeyRuntimeTuple('agent_state', {
+                kind: 'agentState',
+                // Agent-authored request content is redacted once, where the request store builds its entry.
+                update: (state: AgentState) => {
+                    const next = handler(state);
+                    return this.agentStateRequestStore?.applyAppliedCompletions(next) ?? next;
+                },
+            });
+            this.agentStateRequestStore?.confirmAppliedCompletions();
+        });
+    }
+
+    /**
+     * Writes the Session-key leaves of the owner tuple: Agent state, or shared
+     * metadata such as the title. The owner envelope is re-sent unopened; the
+     * commit goes over this Session's bound socket and the snapshot is read
+     * through the admitted Session read. Runs inside `metadataLock`.
+     */
+    private async commitSessionKeyRuntimeTuple(
+        operation: 'agent_state' | 'metadata',
+        mutation: Parameters<typeof updateSessionMetadataEnvelopeTupleWithRetry>[0]['mutation'],
+    ): Promise<void> {
+        await this.withInFlightTupleCommit(async () => {
             const sessionDetailProof = this.transport.sessionDetailProof;
             const cryptoContext = this.getStoredContentEncryptionContext();
             const readSession = (signal?: AbortSignal) => this.runSessionRequest(() => fetchSessionByIdCompat({
@@ -5044,14 +5067,14 @@ export class ApiSessionClient extends EventEmitter {
                 ...(signal ? { signal } : {}),
             }));
             const signal = this.socketAckAbortController.signal;
-            const rawSession = await this.traceMetadataTuplePhase('agent_state', 'snapshot_read', () => readSession(signal));
+            const rawSession = await this.traceMetadataTuplePhase(operation, 'snapshot_read', () => readSession(signal));
             if (!rawSession) {
                 throw Object.assign(new Error('Session not found'), {
                     code: 'session_not_found' as const,
                     retryable: false as const,
                 });
             }
-            const updated = await this.traceMetadataTuplePhase('agent_state', 'tuple_commit', () => updateSessionMetadataEnvelopeTupleWithRetry({
+            const updated = await this.traceMetadataTuplePhase(operation, 'tuple_commit', () => updateSessionMetadataEnvelopeTupleWithRetry({
                 token: this.token,
                 currentness: { signal },
                 sessionId: this.sessionId,
@@ -5074,24 +5097,16 @@ export class ApiSessionClient extends EventEmitter {
                 },
                 ...cryptoContext,
                 initialSnapshot: readSessionKeyRuntimeTupleSnapshot({ rawSession, ...cryptoContext }),
-                mutation: {
-                    kind: 'agentState',
-                    // Agent-authored request content is redacted once, where the request store builds its entry.
-                    update: (state: AgentState) => {
-                        const next = handler(state);
-                        return this.agentStateRequestStore?.applyAppliedCompletions(next) ?? next;
-                    },
-                },
+                mutation,
             }));
             if (updated.mode !== 'owner') {
                 throw Object.assign(
-                    new Error('Session-key Agent-state mutation changed authority'),
+                    new Error('Session-key mutation changed authority'),
                     { code: 'metadata_privacy_upgrade_required', retryable: false },
                 );
             }
             this.applyMetadataEnvelopeTupleSnapshot(updated);
-            this.agentStateRequestStore?.confirmAppliedCompletions();
-        }));
+        });
     }
 
     /** Persist exact ordinary cancellation before one canonical delivery attempt. */

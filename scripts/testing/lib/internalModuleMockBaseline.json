@@ -4038,7 +4038,7 @@
   "apps/cli/src/api/session/external/leases/externalSessionStatusDemandBatching.perfCost.test.ts": 7,
   "apps/cli/src/api/session/external/takeover/loadLinkedExternalSession.costContract.test.ts": 1,
   "apps/cli/src/api/session/sessionChangesSyncOnConnect.leak.perf.test.ts": 3,
-  "apps/cli/src/api/session/sessionClient.sessionKeyRuntimeAgentState.integration.test.ts": 3,
+  "apps/cli/src/api/session/sessionClient.sessionKeyRuntime.composed.test.ts": 3,
   "apps/cli/src/api/session/w87CliSyncReattachP5.cost.test.ts": 1,
   "apps/cli/src/auth/remoteTerminalEnrollment.runningDaemon.composed.test.ts": 2,
   "apps/cli/src/capabilities/probes/agentPreflight.modelProbeLazyPrep.cost.test.ts": 1,

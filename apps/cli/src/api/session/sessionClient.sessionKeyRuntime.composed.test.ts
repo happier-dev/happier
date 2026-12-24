@@ -35,6 +35,7 @@ vi.mock('@/session/transport/http/sessionsHttp', async (importOriginal) => ({
 }));
 
 import { ApiSessionClient } from './sessionClient';
+import { nameSessionAfterFirstMessage } from '@/agent/executionRuns/tasks/sessionTitle';
 
 // G owns the Session; it runs on M's Machine. The restricted Session process
 // holds M's Machine bearer, a signed proof for reading G's one Session and the
@@ -53,6 +54,9 @@ type GuestCase = Readonly<{
     raw: (versions: Readonly<{ metadataVersion: number; agentStateVersion: number }>) => Record<string, unknown>;
     openAgentState: (ciphertext: string) => unknown;
 }>;
+
+const untitled = (guest: GuestCase, versions: Parameters<GuestCase['raw']>[0]) => ({ ...guest.raw(versions),
+    metadata: guest === cases[0] ? encodeBase64(encrypt(SESSION_KEY, 'legacy', { v: 1 })) : JSON.stringify({ v: 1 }) });
 
 const cases: readonly GuestCase[] = [
     {
@@ -170,6 +174,44 @@ describe('ApiSessionClient Agent state for a restricted Session process', () => 
             }
         });
     }
+
+    for (const guest of cases) {
+        it(`stores the title under the Session key for ${guest.name}, where the Session list reads it`, async () => {
+            fetchSessionByIdCompatMock.mockResolvedValue(untitled(guest, { metadataVersion: 4, agentStateVersion: 2 }));
+            const { client, tuplePatches } = createGuestClient(guest, [
+                { success: true, metadataLayoutVersion: 1, sharedMetadata: { version: 5 }, agentState: { version: 2 } },
+            ]);
+
+            await nameSessionAfterFirstMessage({ session: client, userText: 'Fix the build on Linux\n\nHere is the log', startedAt: 10 });
+
+            const [patch, ...rest] = tuplePatches();
+            expect(rest).toEqual([]);
+            if (patch?.mode !== 'owner') throw new Error('expected one owner-tuple patch');
+            expect(guest.openAgentState(patch.sharedMetadata.ciphertext ?? '')).toMatchObject({
+                summary: { text: 'Fix the build on Linux', updatedAt: 10, source: 'background_task' } });
+            expect(patch.ownerMetadata).toEqual(guest.ownerEnvelope);
+            expect(client.getMetadataSnapshot()).toMatchObject({ summary: { text: 'Fix the build on Linux' } });
+            expect(patchSessionMetadataEnvelopeTupleMock).not.toHaveBeenCalled();
+            expect(readStoredCredentialsMock).not.toHaveBeenCalled();
+        });
+    }
+
+    it('keeps the name the person gave the Session themselves', async () => {
+        const guest = cases[0]!;
+        fetchSessionByIdCompatMock.mockResolvedValue(guest.raw({ metadataVersion: 4, agentStateVersion: 2 }));
+        const { client, tuplePatches } = createGuestClient(guest, []);
+        await nameSessionAfterFirstMessage({ session: client, userText: 'Fix the build', startedAt: 10 });
+        expect(tuplePatches()).toEqual([]);
+    });
+
+    it('refuses a write to facts only the Account key opens', async () => {
+        const guest = cases[0]!;
+        fetchSessionByIdCompatMock.mockResolvedValue(guest.raw({ metadataVersion: 4, agentStateVersion: 2 }));
+        const { client, tuplePatches } = createGuestClient(guest, []);
+        await expect(client.updateMetadata(metadata => ({ ...metadata, path: '/elsewhere' })))
+            .rejects.toMatchObject({ code: 'metadata_privacy_upgrade_required' });
+        expect(tuplePatches()).toEqual([]);
+    });
 
     it('refreshes through the admitted Session read after a version conflict', async () => {
         const guest = cases[0]!;

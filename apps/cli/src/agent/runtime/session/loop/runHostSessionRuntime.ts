@@ -181,7 +181,7 @@ import { prepareActiveAccountRoleOverrides } from '@/settings/prompts/hydratePro
 import { createRoleSourceReader } from '@/session/roles/roleSources';
 import { createSessionPromptPlanResolver, type SessionPromptPlanResolver } from '@/agent/prompting/coding/sessionPromptPlan';
 import { usesBackgroundSessionTitleV1 } from '@happier-dev/protocol/prompts/codingPromptBehaviorV1';
-import { generateBackgroundSessionTitle, isSessionTitleInputForAccount } from '@/agent/executionRuns/tasks/sessionTitle';
+import { generateBackgroundSessionTitle, isSessionTitleInputForAccount, nameSessionAfterFirstMessage } from '@/agent/executionRuns/tasks/sessionTitle';
 import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { registerHappierSessionAgentToolRpc } from '@/mcp/sessionAgentToolRpc';
@@ -4774,11 +4774,22 @@ async function runHostedSessionRuntime(
       prepareAcceptedTitleInput: (input) => {
         const credentials = sessionOpenContext.credentials;
         const behavior = resolveFreshSessionSystemPrompt?.readCodingPromptBehavior?.();
-        if (!credentials || !behavior || !isSessionOpenAccountCurrent()) return;
+        if (!behavior || (credentials && !isSessionOpenAccountCurrent())) return;
         const target = session;
         if (!usesBackgroundSessionTitleV1(behavior, target.getMetadataSnapshot()?.createdAsBot === true)) return;
         const firstPromptOnly = behavior.sessionTitleUpdates === 'background';
         if (firstPromptOnly && (!sessionIsNew || target.sessionId !== initialSessionId || firstBackgroundTitleInputAccepted)) return;
+        if (!credentials) {
+          // Another person's Session: no Account to ask a model with, so its first message names it.
+          if (!firstPromptOnly) return;
+          return () => {
+            if (firstBackgroundTitleInputAccepted || session !== target) return;
+            firstBackgroundTitleInputAccepted = true;
+            void nameSessionAfterFirstMessage({ session: target, userText: input.text, startedAt: Date.now() }).catch(() => {
+              logger.debug(`${config.uiLogPrefix} Session title from the first message was not stored`);
+            });
+          };
+        }
         const accountId = readAccountIdFromToken(credentials.token);
         if (!accountId || !isSessionTitleInputForAccount(input, accountId, target.getServerIdentityId())) return;
         const signal = startupRegistrationLifetime.signal;

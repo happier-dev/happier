@@ -4,6 +4,9 @@ import { readLlmTaskPermissionModeV1 } from '@happier-dev/protocol/llm/tasks/llm
 import { readSessionTitleInMetadata } from '@happier-dev/protocol/sessions/metadata/sessionTitle';
 import { projectSessionSummaryV1, SessionOwnerCompatibilityViewV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 
+import { applyDisplayTitleSessionMetadata } from '@happier-dev/agents/session/state/metadataWriters';
+
+import type { Metadata } from '@/api/types';
 import type { PermissionModeQueuedPrompt } from '@/agent/runtime/permissions/queuedPrompt';
 import { runEphemeralExecutionRunTextPrompt, type EphemeralExecutionRunTextPromptRequester } from '@/agent/runtime/bridges/executionRun/runtime/textPrompt';
 import type { StoredCredentials } from '@/persistence';
@@ -27,6 +30,21 @@ function readFirstMessageTitle(userText: string): string {
   const line = userText.split(/[\r\n]+/u).map(part => part.trim().replace(/\s+/gu, ' ')).find(Boolean) ?? '';
   // The title travels in Session metadata; a pasted one-line file must not.
   return Array.from(line).slice(0, 120).join('').trimEnd();
+}
+
+/**
+ * Names a Session whose process has no Account: no model is asked, and the title is written by the
+ * Session's own client, which holds the Session key. A title already there stays.
+ */
+export async function nameSessionAfterFirstMessage(params: Readonly<{
+  session: Readonly<{ updateMetadata(update: (metadata: Metadata) => Metadata): Promise<void> }>;
+  userText: string;
+  startedAt: number;
+}>): Promise<void> {
+  const title = readFirstMessageTitle(params.userText);
+  if (!title) return;
+  await params.session.updateMetadata(metadata => readSessionTitleInMetadata(metadata) !== null ? metadata
+    : applyDisplayTitleSessionMetadata(metadata, { title, updatedAt: params.startedAt, source: 'background_task' }));
 }
 
 export async function generateBackgroundSessionTitle(params: Readonly<{
