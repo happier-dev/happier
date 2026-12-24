@@ -160,6 +160,8 @@ function managedHomeControlFieldsV1() {
     homeStop: z.optional(z.literal(true)),
     /** Home owns the Start, Stop, Delete and Cancel of this row too, with the provider key its owner lets it use. */
     homePower: z.optional(z.literal(true)),
+    /** What the Home makes this computer for, such as the Run waiting for it. Only the person it is made for receives it. */
+    creationRequestId: z.optional(id()),
   };
 }
 

@@ -9,15 +9,18 @@ export type WorkflowRunWorkStatusFacts = Extract<WorkStatusInput, { kind: 'workf
 
 export type WorkflowRunWorkStatusContext = Pick<WorkflowRunWorkStatusFacts,
     'machineReachable' | 'machineName' | 'machineStatus' | 'cancelRequested' | 'inAttentionWindow' | 'outcome' | 'workflowCustodyState' | 'viewerCanAct'>
-    & Readonly<{ word?: string; machineNamePending?: boolean; approvalOnly?: boolean }>;
+    & Readonly<{ word?: string; machineNamePending?: boolean; approvalOnly?: boolean;
+        /** What happens to the cloud computer being made for a waiting Run (`useWorkflowRunComputerStart`). */
+        computerStart?: string | null }>;
 
-/** Render a worker-reported capacity wait or the queued Run's known offline Machine. */
+/** Render a worker-reported capacity wait, the cloud computer being made for a queued Run, or its known offline Machine. */
 export function presentWorkflowRunMachineWait(state: WorkflowRunWorkStatusSummary['state'],
-    machine: Readonly<{ reachable?: boolean; name?: string | null; namePending?: boolean }>,
+    machine: Readonly<{ reachable?: boolean; name?: string | null; namePending?: boolean; start?: string | null }>,
     startWaitReason?: WorkflowRunSummaryV1['startWaitReason']): string | null {
     if (state === 'running' && startWaitReason === WORKFLOW_RUN_MACHINE_START_CAPACITY_WAIT_V1 && machine.name) {
         return t('workflows.run.waitsForMachineStartSlot', { machine: machine.name });
     }
+    if (state === 'queued' && machine.start) return machine.start;
     if (state !== 'queued' || machine.reachable !== false) return null;
     return machine.namePending ? t('workflows.run.waitsForMachineOnlineUnknown')
         : machine.name ? t('workflows.run.waitsForMachineOnline', { machine: machine.name }) : null;
@@ -47,7 +50,7 @@ export function readWorkflowRunWorkStatusFacts(
         inAttentionWindow,
         word: context.word ?? attentionWord
             ?? presentWorkflowRunMachineWait(state, { reachable: context.machineReachable, name: context.machineName,
-                namePending: context.machineNamePending }, summary.startWaitReason)
+                namePending: context.machineNamePending, start: context.computerStart }, summary.startWaitReason)
             ?? t(`workflows.runState.${state}`),
     };
 }

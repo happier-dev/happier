@@ -1,16 +1,23 @@
 import * as React from 'react';
 
+import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
+
 import { t } from '@/text';
 
+import { useWorkflowLibrarySummaries } from '../library/useWorkflowLibrarySummaries';
+import { readWorkflowLibraryActiveRunState } from '../library/workflowRunStrip';
 import { WorkflowCardGutterRow, WorkflowKindCard } from './WorkflowKindCard';
 
 /**
  * "When it runs" (owner 2026-11-15, lab round 1115 r16 "Two cards"): the page's first card, triggers
  * only. The collapsed header reads the trigger owner's summary. The expanded body presents the
- * individual trigger sentences beside their controls.
+ * individual trigger sentences beside their controls. While one of its Runs waits to start or runs, the header
+ * says so, open or closed, as its row in the library does.
  */
 export function WorkflowWhenItRunsCard(
   props: Readonly<{
+    /** The saved workflow; an unsaved one has no Runs. */
+    workflowDefinitionId?: string;
     /** The trigger owner's one-sentence summary ("Every weekday at 09:00"). */
     summary: string;
     /** The trigger owner's section (`WorkflowEditorTriggerSection`). */
@@ -20,13 +27,16 @@ export function WorkflowWhenItRunsCard(
     testIDPrefix: string;
   }>,
 ): React.ReactElement {
+  const { workflowDefinitionId } = props;
+  const runs = useWorkflowLibrarySummaries(workflowDefinitionId === undefined ? [] : [workflowDefinitionId]);
+  const active = readWorkflowLibraryActiveRunState(workflowDefinitionId === undefined ? undefined : runs.summaries?.get(workflowDefinitionId));
   return (
     // How and where it runs always follows, so the spine runs on to its mark.
     <WorkflowCardGutterRow icon="clock" spineTo="card">
       <WorkflowKindCard
         testID={`${props.testIDPrefix}-when`}
         title={t('workflows.page.sections.whenTitle')}
-        summary={props.expanded ? undefined : props.summary}
+        summary={joinHappierFacts(active === null ? null : t(`workflows.runState.${active}`), props.expanded ? null : props.summary) || undefined}
         disclosure={{
           expanded: props.expanded,
           onExpandedChange: props.onExpandedChange,

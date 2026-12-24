@@ -292,13 +292,19 @@ const MANAGED_CONTROLLER_ACCESS_SELECT = {
 } as const;
 type ManagedControllerAccessRow = Parameters<typeof projectManagedControllerAccess>[0];
 
+/** A computer the Home makes names the request it is made for, to the person who made that request and nobody else.
+ * The list leaves it out of a computer made without a preset: no Run makes one. */
+function withCreationRequest<Machine extends ManagedMachineV1>(row: StoredManagedMachine, machine: Machine, creator: boolean): Machine {
+    return creator && row.controllerMachineId === null ? { ...machine, creationRequestId: row.admittedActionRequestId } : machine;
+}
+
 function projectManagedMachineWithController(row: StoredManagedMachine, { roles, creator }: ManagedMachineActorFacts,
     controller: ManagedControllerAccessRow, admittedRole?: 'manage'): ManagedMachineV1 {
     const machine = projectManagedMachine(row);
     const role = roles.guestActivityRole;
     const viewerMachine = (admittedRole ?? roles.resourceRole) === 'manage'
         ? machine : redactManagedMachineCredentialReferences(machine);
-    const projected = role ? { ...viewerMachine, guestActivityRole: role } : viewerMachine;
+    const projected = withCreationRequest(row, role ? { ...viewerMachine, guestActivityRole: role } : viewerMachine, creator);
     if ((!creator && role !== 'manage') || !row.controllerMachineId || !row.controllerInstallationId) return projected;
     const controllerAccess = projectManagedControllerAccess(controller, { installationId: row.controllerInstallationId });
     return { ...projected, ...(controllerAccess ? { controllerAccess } : {}) };
@@ -437,7 +443,7 @@ export async function listManagedMachines(params: Readonly<{ actorAccountId: str
                 if (row.presetRevision !== null && isStoredOpaquePresetMachine(row)) {
                     const launch = readAdmittedOpaquePresetLaunch(row.launch);
                     return {
-                        machine: projectManagedMachineOpaque(row, launch),
+                        machine: withCreationRequest(row, projectManagedMachineOpaque(row, launch), isManagedMachineCreator(row, params.actorAccountId)),
                         presetContent: projectAdmittedManagedMachinePresetForRecipientV1({ ...launch, recipientAccountId: params.actorAccountId }),
                     };
                 }

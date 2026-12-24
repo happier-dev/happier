@@ -4,6 +4,7 @@ import { useRoleEnginePresentation } from '@/components/roles/catalog/useRoleEng
 import { useSideChat } from '@/components/sessions/sideChat/SideChatProvider';
 import { openSideChatFromUi, presentSideChatOpenResult } from '@/components/sessions/sideChat/openSideChatFromUi';
 import * as React from 'react';
+import { useWorkflowRunComputerStart } from '../presentation/useWorkflowRunComputerStart';
 import { useManagedMachineInventory } from '@/components/settings/machines/managed/useManagedMachineInventory';
 import { resolveManagedMachineWorkStatus } from '@/components/work/status/resolveWorkStatusTone';
 import { View } from 'react-native';
@@ -1155,6 +1156,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
         nativeState: runMachinePresence.nativeState, machineName: runMachineName ?? '',
         managedMachine: managedInventory.machinesByEnrolledMachineIdByServerId[activeAccountScope.serverId]?.[runMachineId],
     }) ?? undefined : undefined;
+    const computerStart = useWorkflowRunComputerStart(activeAccountScope?.serverId, summary, activelyViewed);
     const visibleDefinition = contentBelongsToActiveScope ? definition : null;
     const visibleAcceptedContext = contentBelongsToActiveScope ? acceptedContext : null;
     const failureToAcknowledge = props.acknowledgeFailure && activelyViewed && contentBelongsToActiveScope && detail && visibleAcceptedContext
@@ -2582,6 +2584,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
                 replay={visibleReplay}
                 onOpenSourceRun={(sourceRunId) => router.push(createWorkflowRunRoute(sourceRunId, activeAccountScope?.serverId) as never)}
                 machineName={runMachineName}
+                computerStart={computerStart}
                 sessionPlacement={visibleAcceptedContext?.workspaceTarget?.sessionPlacement}
                 machineNamePending={summary.machineId !== null && runMachineName === undefined}
                 machineLastSeenAt={runMachineLastSeenAt}

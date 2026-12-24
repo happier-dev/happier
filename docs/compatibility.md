@@ -69,6 +69,10 @@ read pilot Machines that carry this field.
 owner lets it use. Clients then send Start and Stop to Home, which carries them
 out with every own device off. Deleting it stays with the owner's provider account.
 
+`creationRequestId` names what a Machine the Home makes was asked for, such as
+the waiting Workflow Run. Only the person who asked receives it. Earlier strict
+development clients require an update to read Machines that carry this field.
+
 
 ## Browser extension automation capability (unreleased 0.3)
 

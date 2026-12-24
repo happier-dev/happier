@@ -10,6 +10,7 @@ import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { isTerminalWorkflowRunState } from '@/components/workflows/presentation/workflowLifecyclePresentation';
 import { normalizeResultPreview } from '@/components/workflows/presentation/resultPreview';
 import { resolveWorkflowProblemPresentation, resolveWorkflowRunProblemPresentation } from '@/components/workflows/presentation/workflowProblemPresentation';
+import { useWorkflowRunComputerStart } from '@/components/workflows/presentation/useWorkflowRunComputerStart';
 import { WorkflowRunRowMark } from '@/components/workflows/presentation/WorkflowRunRowMark';
 import { ToolbarButton } from '@/components/ui/buttons/ToolbarButton';
 import { formatWorkflowRunDisplayName, resolveWorkflowRunDisplayName } from '@/components/workflows/presentation/workflowRunDisplayName';
@@ -201,6 +202,7 @@ export function WorkflowRunItemBody(props: WorkflowRunItemProps): React.ReactEle
     const machinePresence = useMachinePresenceSummary(props.serverId, dataActive ? summary?.machineId ?? '' : '', props.accountLifetime);
     const machineReachable = machinePresence.reachability === 'unknown' ? undefined : machinePresence.reachability === 'reachable';
     const machineName = machinePresence.name;
+    const computerStart = useWorkflowRunComputerStart(props.serverId, summary, dataActive);
     const quietOutcome = readQuietWorkflowRunRowSubtitle(summary, machineName);
     const resultEnabled = props.includeResult === true && dataActive && summary != null && summary.state !== 'missed'
         && isTerminalWorkflowRunState(summary.state) && quietOutcome === null;
@@ -231,7 +233,7 @@ export function WorkflowRunItemBody(props: WorkflowRunItemProps): React.ReactEle
     // progress; when the Run began is not what this row is for. Without a known destination step the
     // work row keeps its start time, so it never reads bare.
     const runProblem = props.outcomeStated === true ? null : resolveWorkflowRunProblemPresentation(summary);
-    const context = [props.outcomeStated === true ? null : quietOutcome ?? runProblem?.message, ...destinationProgress,
+    const context = [props.outcomeStated === true ? null : computerStart ?? quietOutcome ?? runProblem?.message, ...destinationProgress,
         props.presentation === 'work' && destinationProgress.length === 0 ? formatAsOfTime(Date.parse(summary.createdAt)) : null,
         describeWorkflowRunProgress(summary.stepProgress),
         props.presentation !== 'work' ? starterLabel : null, props.outcomeStated === true ? null : unreadable].filter(Boolean).join(' · ');

@@ -124,6 +124,29 @@ describe('workflow editor declared bindings', () => {
         await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('workflows.runState.running'));
         expect(requests).toEqual(['summaries']);
     });
+    it.each(['queued', 'running', 'succeeded'] as const)('says beside when it runs that a Run is under way, open or closed (%s)', async state => {
+        const definitionId = '00000000-0000-4000-8000-000000000030';
+        const run = createWorkflowRunSummaryFixture({ id: 'under-way', ownerAccountId: 'account-a', state, sourceArtifactId: definitionId });
+        const recent = [createWorkflowRunRecentSummaryFixture({ runId: run.id, state })];
+        const answered = vi.fn();
+        home.answer(serverId, '/v3/automations/runs/workflow-storage', { select: () => {
+            answered();
+            return { body: { summaries: [{ sourceArtifactId: definitionId,
+                lastRun: { ...recent[0], createdAt: run.createdAt, startedAt: run.createdAt, finishedAt: null },
+                recent, needsYouCount: 0, needsYouRunId: null }], remainingSourceArtifactIds: [] } };
+        } });
+        const { WorkflowWhenItRunsCard } = await import('./WorkflowWhenItRunsCard');
+        const card = (expanded: boolean) => <WorkflowWhenItRunsCard workflowDefinitionId={definitionId} summary="No more occurrences"
+            expanded={expanded} onExpandedChange={() => {}} testIDPrefix="page">{null}</WorkflowWhenItRunsCard>;
+        const screen = await renderScreen(card(true));
+        const word = `workflows.runState.${state}`;
+        const shown = state !== 'succeeded';
+        await waitForHomeGovernance(() => expect(answered).toHaveBeenCalledTimes(1));
+        await waitForHomeGovernance(() => expect(screen.getTextContent().includes(word)).toBe(shown));
+        await screen.update(card(false));
+        expect(screen.getTextContent().includes(word)).toBe(shown);
+        expect(screen.getTextContent()).toContain('No more occurrences');
+    });
     it('offers the chosen Agent\'s connected service among Who runs it', async () => {
         const claude = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.claude', localId: 'claude' } };
         const base = buildWorkflowEditorDraftFromDefinition({ draftId: 'services', name: 'Workflow', definition });

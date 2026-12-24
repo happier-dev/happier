@@ -2110,6 +2110,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
         <View style={styles.firstCards}>
             {props.triggersSection === undefined ? null : (
                 <WorkflowWhenItRunsCard
+                    {...(props.currentWorkflowRef == null ? {} : { workflowDefinitionId: props.currentWorkflowRef })}
                     summary={props.triggersSummary ?? ''}
                     expanded={whenExpanded}
                     onExpandedChange={(expanded) => setCardExpanded(WORKFLOW_WHEN_CARD_ID, expanded)}

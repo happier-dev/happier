@@ -177,6 +177,8 @@ export type WorkflowRunOperationKind =
     | 'delete';
 
 export type WorkflowRunContentProps = Readonly<{
+    /** What happens to the cloud computer being made for this waiting Run (`useWorkflowRunComputerStart`). */
+    computerStart?: string | null;
     /** No map can be shown: its content is sealed from this device, or there is none to show. */
     mapUnavailable?: 'locked' | 'absent';
     /** Occurrence-owned delivery recovery and immutable cause/history, within this page's scroll owner. */
@@ -1088,7 +1090,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
         && failureRecoveryInstruction === failureChoices?.waitLine;
     const machineWait = presentWorkflowRunMachineWait(props.run.state,
         { reachable: props.machineReachable, name: props.machineName ?? props.run.machineId,
-            namePending: props.machineNamePending }, props.run.startWaitReason);
+            namePending: props.machineNamePending, start: props.computerStart }, props.run.startWaitReason);
     const outcomeWord = formatWorkflowRunOutcomeLabel({
         state: props.run.state,
         startWaitReason: props.run.startWaitReason,
@@ -1098,6 +1100,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
         machineName: props.machineName ?? props.run.machineId,
         machineStatus: props.machineStatus,
         machineNamePending: props.machineNamePending,
+        computerStart: props.computerStart,
         coverage,
         historyComplete: props.invocationHistoryComplete,
         inAttentionWindow: props.run.attentionRequired === true || attentionRows.length > 0,
