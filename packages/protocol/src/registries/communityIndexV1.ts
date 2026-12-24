@@ -150,6 +150,8 @@ export const CommunityIndexPresentUserReportInputV1Schema = z.strictObject({
 export const CommunityIndexReportKindV1Schema = z.enum([...COMMUNITY_INDEX_PRESENT_USER_REPORT_KINDS_V1, 'appeal_counter_notice']);
 export const CommunityIndexReportV1Schema = z.strictObject({
   id: z.string(), slug: CommunityIndexSlugV1Schema,
+  /** Empty once the listing's words are purged. */
+  title: z.optional(z.string()),
   kind: CommunityIndexReportKindV1Schema, details: z.string(),
   status: z.enum(['open', 'triaged', 'resolved', 'dismissed']), createdAt: count,
   listingOperation: z.optional(z.nullable(z.enum(['restrict', 'restore']))),

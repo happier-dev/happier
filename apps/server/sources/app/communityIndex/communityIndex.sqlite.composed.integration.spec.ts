@@ -12,8 +12,8 @@ import { normalizeUsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
 import { decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { COMMUNITY_INDEX_PUBLISHER_PREVIEW_HTTP_PATH_V1, CommunityIndexListingReadV1Schema,
     CommunityIndexListingV1Schema, CommunityIndexPublisherPreviewV1Schema, CommunityIndexReportsV1Schema, freezeRegistryWorkflowV1,
-    RegistryItemPayloadV1Schema, RegistryItemV1Schema, checkRegistryUpstreamV1, HAPPIER_COMMUNITY_SOURCE_ID,
-    listRegistrySourcesV1, readCommunityIndexHttpRefusalV1, readCommunityIndexUpdatePostRefusalV1 } from '@happier-dev/protocol/registries';
+    RegistryItemPayloadV1Schema, RegistryItemV1Schema, checkRegistryUpstreamV1,
+    createHappierCommunitySourceV1, readCommunityIndexHttpRefusalV1, readCommunityIndexUpdatePostRefusalV1 } from '@happier-dev/protocol/registries';
 import { SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 } from '@happier-dev/protocol/server/http/requestBodyBoundsV1';
 import tweetnacl from 'tweetnacl';
 
@@ -123,8 +123,7 @@ describe('Community Index through the server API', () => {
         const token = await auth.createToken(account.id, undefined,
             { kind: 'account', authority: 'present_user', signIn: { none: 'readiness' } });
         const origin = 'https://files.example.test';
-        const source = listRegistrySourcesV1({ record: { v: 2, sources: [], disabledSourceIds: [] }, pluginSources: [] })
-            .find(candidate => candidate.id === HAPPIER_COMMUNITY_SOURCE_ID)!;
+        const source = createHappierCommunitySourceV1('https://index.example.test');
         await withAuthenticatedTestApp(registerRoutes, async app => {
             const published = {
                 kind: 'designSystem', title: 'Release design', summary: 'A shipped style',
@@ -850,7 +849,7 @@ describe('Community Index through the server API', () => {
                 expect(response.statusCode).toBe(200);
                 return CommunityIndexReportsV1Schema.parse(response.json()).reports.find(row => row.id === report.json().id);
             };
-            expect(await readReportedListing()).toMatchObject({ slug: 'weekly-review', listingOperation: 'restrict' });
+            expect(await readReportedListing()).toMatchObject({ slug: 'weekly-review', title: 'Weekly review system', listingOperation: 'restrict' });
             const moderation = '/v1/community-index/operator/listings/weekly-review';
             expect((await send('POST', `${moderation}/restrict`, operatorToken, { reason: 'Attribution review' })).statusCode).toBe(200);
             const restricted = await app.inject({ url: exactUrl, headers: { ...warmHeaders, origin: 'https://happier.dev' } });

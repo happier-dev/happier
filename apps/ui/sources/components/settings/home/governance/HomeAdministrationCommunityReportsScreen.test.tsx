@@ -121,6 +121,7 @@ const REPORTS = [
   {
     id: 'report-notice',
     slug: 'pricing-page-kit',
+    title: 'Pricing page kit',
     kind: 'copyright_dmca',
     listingOperation: 'restrict',
     status: 'open',
@@ -130,6 +131,7 @@ const REPORTS = [
   {
     id: 'report-appeal',
     slug: 'team-portraits',
+    title: '',
     kind: 'appeal_counter_notice',
     listingOperation: 'restore',
     status: 'open',
@@ -291,7 +293,10 @@ describe('HomeAdministrationCommunityReportsScreen', () => {
     const notices = textUnder(
       screen.findByTestId('home-community-reports-notices'),
     );
+    expect(notices).toContain('Pricing page kit');
+    // The address stays readable: two listings can carry one title.
     expect(notices).toContain('pricing-page-kit');
+    // A purged listing has no title left.
     expect(notices).toContain('homeGovernance.communityReports.kindCopyright');
     expect(notices).toContain('team-portraits');
     expect(notices).toContain('homeGovernance.communityReports.kindAppeal');

@@ -74,10 +74,10 @@ export async function readCommunityIndexOperatorReports(actorAccountId: string) 
         const rows = await tx.communityIndexReport.findMany({
             where: { status: { in: ['open', 'triaged'] } },
             orderBy: [{ status: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }],
-            select: { id: true, kind: true, details: true, status: true, createdAt: true, listing: { select: { slug: true, status: true } } },
+            select: { id: true, kind: true, details: true, status: true, createdAt: true, listing: { select: { slug: true, title: true, status: true } } },
         });
         const reports = rows.map(({ listing, createdAt, ...report }) => ({
-            ...report, slug: listing.slug, createdAt: createdAt.getTime(), listingOperation: readListingOperation(listing.status),
+            ...report, slug: listing.slug, title: listing.title, createdAt: createdAt.getTime(), listingOperation: readListingOperation(listing.status),
         }));
         return { status: 200, body: { reports } } as const;
     });

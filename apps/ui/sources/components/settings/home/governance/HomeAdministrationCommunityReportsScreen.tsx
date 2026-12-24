@@ -80,8 +80,9 @@ const CommunityReportRow = React.memo(function CommunityReportRow(
   return (
     <Item
       testID={`home-community-reports-row:${report.id}`}
-      title={report.slug}
+      title={report.title || report.slug}
       subtitle={[
+        report.title ? report.slug : null,
         communityReportKindLabel(report.kind),
         report.status === 'triaged'
           ? t('homeGovernance.communityReports.triaged')
@@ -481,8 +482,9 @@ function CommunityReportsQueue(
       openReport
         ? {
             header: {
-              title: openReport.slug,
+              title: openReport.title || openReport.slug,
               subtitle: [
+                ...(openReport.title ? [openReport.slug] : []),
                 communityReportKindLabel(openReport.kind),
                 formatRelativeTimeShort(openReport.createdAt, Date.now()),
               ].join(' · '),
