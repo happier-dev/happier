@@ -292,17 +292,20 @@ describe('createActionExecutor (plugin webhook endpoints)', () => {
     });
 
 
-    it('retains blocking read and deferred retarget approval before any plugin endpoint effect', async () => {
+    it('leaves an automated plugin read and retarget to the person who decides, without waiting or any endpoint effect', async () => {
       const pluginWebhookAction = vi.fn(async () => ({}));
       const created: ApprovalRequest[] = [];
+      const approvalsWaitForDecision = vi.fn<NonNullable<ActionExecutorDeps['approvalsWaitForDecision']>>(
+        async ({ request }) => ({ decision: 'reject', request }));
       const executor = createActionExecutor({
         pluginWebhookAction,
         approvalsCreate: async ({ request }) => { created.push(request); return { artifactId: 'endpoint-approval' }; },
         approvalsGet: async () => created.at(-1) ?? null,
         approvalsUpdate: async () => ({ ok: true }),
-        approvalsWaitForDecision: async ({ request }) => ({ decision: 'reject', request }),
+        approvalsWaitForDecision,
       } as ActionExecutorDeps);
 
+      // No person is at an automated call, so nobody waits there for the live address.
       await expect(executor.execute('plugin.webhook.endpoint.read', {
         webhookEndpointId: 'wh_ep_AAAAAAAAAAAAAAAAAAAAAA',
       }, {
@@ -315,7 +318,8 @@ describe('createActionExecutor (plugin webhook endpoints)', () => {
           sourceCustody: { kind: 'development', registeredRootId: 'channels-root-1' },
         },
       })).resolves.toEqual({
-        ok: false, errorCode: 'approval_rejected', error: 'approval_rejected',
+        ok: true,
+        result: { kind: 'approval_request_created', artifactId: 'endpoint-approval', actionId: 'plugin.webhook.endpoint.read' },
       });
 
       await expect(executor.execute('plugin.webhook.endpoint.retarget', {
@@ -342,9 +346,10 @@ describe('createActionExecutor (plugin webhook endpoints)', () => {
       });
 
       expect(created).toMatchObject([
-        { actionId: 'plugin.webhook.endpoint.read', approval: { flow: 'blocking' } },
+        { actionId: 'plugin.webhook.endpoint.read', approval: { flow: 'deferred' } },
         { actionId: 'plugin.webhook.endpoint.retarget', approval: { flow: 'deferred' } },
       ]);
+      expect(approvalsWaitForDecision).not.toHaveBeenCalled();
       expect(pluginWebhookAction).not.toHaveBeenCalled();
     });
 
