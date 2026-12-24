@@ -2,13 +2,16 @@ import { createHash } from 'node:crypto';
 
 import type { StoredCredentials } from '@/persistence';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
-import { resolveAccountSettingsCachePath } from './accountSettingsCache';
+import { resolveAccountSettingsCachePath, resolveAccountSettingsCachePathForAccount } from './accountSettingsCache';
 
 function accountScopeKey(token: string): string {
   const accountId = readAccountIdFromToken(token);
   // Bearer rotation does not retire an Account. Opaque credentials cannot
   // establish that continuity, so keep their existing credential isolation.
-  const identity = accountId ? `account:${accountId}` : `token:${token}`;
+  return hashScopeIdentity(accountId ? `account:${accountId}` : `token:${token}`);
+}
+
+function hashScopeIdentity(identity: string): string {
   return createHash('sha256').update(identity).digest('hex').slice(0, 16);
 }
 
@@ -29,6 +32,11 @@ export function resolveAccountSettingsScopeKeyForToken(token: string): string {
     cachePath: resolveAccountSettingsCachePath({ token }),
     token,
   });
+}
+
+/** The scope the Account's own token resolves to, for a request that names its Account without sending a token. */
+export function resolveAccountSettingsScopeKeyForAccount(accountId: string): string {
+  return `${resolveAccountSettingsCachePathForAccount(accountId)}::${hashScopeIdentity(`account:${accountId}`)}`;
 }
 
 export function resolveAccountSettingsScopeKey(credentials: StoredCredentials): string {

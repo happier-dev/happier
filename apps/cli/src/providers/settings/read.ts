@@ -45,7 +45,7 @@ export function projectSelectedProviderSnapshot(selected: SelectedProviderConnec
         if (parsed.kind !== 'shared_resource') return [];
         const { resourceId } = parsed;
         return [{ resourceId, ownerAccountId, displayName: null, kind: 'apiKey' as const, encryptionMode: 'plain' as const,
-          revision: 1, materialStatus: 'ready' as const,
+          revision: 1, materialStatus: 'ready' as const, suppliedWithRequest: true as const,
           storedContent: { t: 'plain' as const, v: { v: 1 as const, name: resourceId, kind: 'apiKey' as const, value } } }];
       }),
     } : {}),

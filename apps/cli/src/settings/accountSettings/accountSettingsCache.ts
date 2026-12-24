@@ -51,12 +51,16 @@ function hashCacheScopePart(value: string): string {
   return createHash('sha256').update(value).digest('hex').slice(0, 32);
 }
 
+function accountCacheScope(accountId: string): string {
+  return `sub-${hashCacheScopePart(accountId)}`;
+}
+
 function resolveAccountSettingsCacheAccountScope(token: string | null | undefined): string | null {
   const normalizedToken = String(token ?? '').trim();
   if (!normalizedToken) return null;
 
   const sub = readAccountIdFromToken(normalizedToken);
-  if (sub) return `sub-${hashCacheScopePart(sub)}`;
+  if (sub) return accountCacheScope(sub);
 
   return `token-${hashCacheScopePart(normalizedToken)}`;
 }
@@ -66,9 +70,15 @@ export function resolveAccountSettingsCachePath(
   serverDir: string = configuration.activeServerDir,
 ): string {
   const accountScope = resolveAccountSettingsCacheAccountScope(credentials?.token);
-  if (!accountScope) {
-    return join(serverDir, 'account.settings.cache.json');
-  }
+  return accountScope ? accountSettingsCachePath(accountScope, serverDir) : join(serverDir, 'account.settings.cache.json');
+}
+
+/** The same path for an Account known by its id, without a token of its own. */
+export function resolveAccountSettingsCachePathForAccount(accountId: string): string {
+  return accountSettingsCachePath(accountCacheScope(accountId), configuration.activeServerDir);
+}
+
+function accountSettingsCachePath(accountScope: string, serverDir: string): string {
   return join(
     serverDir,
     'account-settings-cache',

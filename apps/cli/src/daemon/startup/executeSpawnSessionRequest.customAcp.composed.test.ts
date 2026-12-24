@@ -128,6 +128,14 @@ import { SessionListQueryV1Schema } from '@happier-dev/protocol/sessions/listing
 import { createActionSettingsProvider, createSnapshotActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { bootstrapAccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
+import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
+import { openSelectedProviderCredentialsV1, projectSelectedProviderConnectionV1 } from '@happier-dev/protocol/providers/connections/selectedConnectionV1';
+import { ProviderConnectionIdSchema } from '@happier-dev/protocol';
+import { composeProviderSettingsV1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
+import { createRuntimeProviderModelManagementServices } from '@/providers/modelManagement/runtimeServices';
+import { createProviderProbeHttpClient } from '@/providers/probe/client';
+import { createProviderRuntimeStateStore } from '@/providers/runtimeState';
+import { resolveProviderConnectionForMachine } from '@/providers/registry';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { retainRestrictedSessionBirthCarrier } from '../sessionEncryption/restrictedSessionBirthCarrier';
 import { readRequesterAccountActionContext } from '../sessionEncryption/requesterAccountActionContext';
@@ -457,7 +465,7 @@ beforeAll(async () => {
   requesterHome = await createRequesterCurrentnessSocketHarness();
   installFixturePluginAvailabilityBoundary();
   runtime = await createAdmittedPluginRuntimeFixture({ happyHomeDir: configuration.happyHomeDir,
-    controller: pluginReloadController, runtimeOptions: { pluginIds: ['happier.agent.custom-acp', 'happier.agent.claude', 'happier.agent.codex', 'happier.agent.opencode', 'happier.agent.antigravity', 'happier.scm.backend.git'] } });
+    controller: pluginReloadController, runtimeOptions: { pluginIds: ['happier.agent.custom-acp', 'happier.agent.claude', 'happier.agent.codex', 'happier.agent.opencode', 'happier.agent.antigravity', 'happier.provider.openrouter', 'happier.scm.backend.git'] } });
   await runtime.registry.activateContributionsOnDemand([
     { pluginId: 'happier.agent.custom-acp', family: 'agents', localId: 'custom-acp' },
     { pluginId: 'happier.agent.claude', family: 'agents', localId: 'claude' },
@@ -5140,7 +5148,8 @@ describe('Custom ACP fresh daemon launch composition', () => {
   // Another person's Restricted start arrives signed for this installation; the
   // installed Account only carries it. Every name and value here is synthetic.
   async function launchForAnotherPerson(selection: Partial<ExecuteSpawnSessionRequestParams['options']>,
-    installed: ExecuteSpawnSessionRequestParams['credentials'] = storage.credentials, startValues?: RestrictedSessionStartValuesV1) {
+    installed: ExecuteSpawnSessionRequestParams['credentials'] = storage.credentials, startValues?: RestrictedSessionStartValuesV1,
+    host: Pick<ExecuteSpawnSessionRequestParams, 'resolveProvidersFeatureEnabled'> = {}) {
     const claude = AgentExecutionTargetV1Schema.parse({ kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } });
     const snapshot = getActiveAccountSettingsSnapshot();
     if (!snapshot) throw new Error('Expected the fixture Account Settings snapshot');
@@ -5187,7 +5196,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
         sessionDataKey: encodeBase64(new Uint8Array(32).fill(7)) },
       startValues });
     try {
-      const result = await executeSpawnSessionRequest({ ...input, credentials: installed, freshCallerDemand: new AbortController().signal,
+      const result = await executeSpawnSessionRequest({ ...input, ...host, credentials: installed, freshCallerDemand: new AbortController().signal,
         sessionHost: { prestart: sharedHost, addSession: sharedHost, setIdleWarmth: sharedHost,
           readIdleHost: sharedHost, stopIdleHost: sharedHost, adoptReattachedSessions: sharedHost },
         processEnv: { ...process.env, HAPPIER_CLAUDE_PATH: executable, ANTHROPIC_API_KEY: 'owner-native',
@@ -5279,6 +5288,62 @@ describe('Custom ACP fresh daemon launch composition', () => {
       undefined, RestrictedSessionStartValuesV1Schema.parse({
         launchProfile: LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'their-profile', name: 'Work', createdAt: 1, updatedAt: 1 }) }));
     // Neither this Machine nor its owner holds that profile; the launch still reaches its one birth.
+    expect(result, JSON.stringify(result)).toMatchObject({ type: 'error', errorDetail: { code: 'credential_scope_denied' } });
+    expect(reached).toEqual({ births: 1, ownerReads: [], sharedHostUses: 0 });
+  });
+
+  it("starts another person's Session with the experimental model they confirmed from this computer's own list", async () => {
+    const machineId = 'df38-machine';
+    const connectionId = ProviderConnectionIdSchema.parse('pc_their_router');
+    const modelId = 'openai/gpt-4.1-mini';
+    const agentTarget = AgentExecutionTargetV1Schema.parse({ kind: 'agent', identity: { pluginId: 'happier.agent.opencode', localId: 'opencode' } });
+    const agentTargetKey = buildBackendTargetKeyV2(agentTarget);
+    let catalog = { ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1,
+      connections: [{ v: 1 as const, id: connectionId, source: { kind: 'contribution' as const, contributionKey: 'happier.provider.openrouter/openrouter' },
+        role: 'named' as const, displayName: 'Router', displayNameMode: 'custom' as const, revision: 1, createdAt: 1, updatedAt: 1 }],
+      secretBindingsByConnectionId: { [connectionId]: { account: { apiKey: formatSharedSavedSecretRefV1('their-router-key') } } } };
+    const resolved = resolveProviderConnectionForMachine({ connectionId, machineId, registry: runtime.registry.contributes,
+      providerSettings: composeProviderSettingsV1(catalog, {}), dnsEvidenceByEndpointUrl: new Map([
+        ['https://openrouter.ai/api/v1', ['1.1.1.1']], ['https://openrouter.ai/api', ['1.1.1.1']]]) });
+    if (resolved.status !== 'resolved') throw new Error(`Expected the person's connection: ${resolved.status}`);
+    catalog = { ...catalog, machineGrants: [{ v: 1, connectionId, machineId, confirmedAt: 1,
+      connectionSecurityFingerprint: resolved.record.connectionSecurityFingerprint, endpointSetFingerprint: resolved.record.endpointSetFingerprint }] };
+    const select = () => {
+      const selected = projectSelectedProviderConnectionV1({ snapshot: { status: 'ready', revision: 1, catalog }, machineId, connectionId });
+      if (!selected) throw new Error("Expected the person's selected connection");
+      return selected;
+    };
+    // Their own token and key reach this computer only for the list; the start brings the connection without either.
+    const token = `header.${Buffer.from(JSON.stringify({ sub: 'another-person' })).toString('base64url')}.signature`;
+    const operation = createInvocationSavedSecretOperationContextV1({ credentials: { token, encryption: null }, snapshot: null, settingsWithheld: true,
+      selectedProviderConnection: await openSelectedProviderCredentialsV1({ selectedProviderConnection: select() }, async () => 'their-router-key-value'),
+      serverHttpBaseUrl: configuration.serverUrl, isCurrent: async () => true,
+      machineAdmission: { actorAccountId: 'another-person', custodianAccountId: 'df38-owner', role: 'use' } });
+    const services = createRuntimeProviderModelManagementServices({ machineId, runtimeStore: createProviderRuntimeStateStore({
+      happyHomeDir: configuration.happyHomeDir, machineId }), acquireRuntimeLease: async () => runtime.lease, featureGate: { isEnabled: () => true },
+    getAccountSettingsSnapshot: () => { throw new Error("Read the Machine owner's Account"); }, resolveAddresses: async () => ['1.1.1.1'],
+    modelSettingsMutation: async () => { throw new Error('A list changes no settings'); },
+    client: createProviderProbeHttpClient({ resolveAddresses: async () => ['1.1.1.1'], transport: async ({ url }) => ({ status: 200,
+      headers: { 'content-type': 'application/json' }, body: Buffer.from(JSON.stringify(new URL(url).pathname === '/api/v1/presets'
+        ? { data: [], total_count: 0 } : { data: [{ id: modelId, name: modelId, supported_parameters: ['tools'] }] })) }) }) });
+    const listed = await services.projectModelsForAccount({ machineId, agentTargetKey, sourceConnectionId: connectionId, mode: 'management' },
+      { savedSecretOperationContext: operation, getAccountSettingsSnapshot: operation.readSnapshot, isCurrent: () => true,
+        signal: new AbortController().signal, resolveManagedPurposeBindingIntent: async () => { throw new Error('An external connection binds no account'); } });
+    if (listed.status !== 'success') throw new Error(JSON.stringify(listed));
+    const compatibility = listed.groups.flatMap(group => group.rows).find(row => row.descriptor.id === modelId)?.compatibility;
+    if (compatibility?.result.status !== 'experimental') throw new Error(JSON.stringify(listed));
+    const { confirmationScope } = compatibility.result;
+    const start = () => launchForAnotherPerson({ agentTarget, machineId, modelSelection: { v: 2, updatedAt: 1,
+      ref: { source: 'account_provider_connection', agentTargetKey, providerConnectionId: connectionId, modelId } } },
+    undefined, RestrictedSessionStartValuesV1Schema.parse({ provider: select() }), { resolveProvidersFeatureEnabled: () => true });
+
+    const unconfirmed = await start();
+    expect(unconfirmed.result).toMatchObject({ type: 'error', errorDetail: { providerError: { code: 'provider_compatibility_unverified' } } });
+    expect(unconfirmed.births).toBe(0);
+    catalog = { ...catalog, experimentalBindingConfirmations: [{ v: 1, connectionId, agentTargetKey, confirmedAt: 1,
+      modelId: confirmationScope.kind === 'connection' ? null : confirmationScope.modelId, compatibilityFingerprint: compatibility.compatibilityFingerprint }] };
+    const { result, ...reached } = await start();
+    // The launch reaches its one birth, which the fixture Home refuses.
     expect(result, JSON.stringify(result)).toMatchObject({ type: 'error', errorDetail: { code: 'credential_scope_denied' } });
     expect(reached).toEqual({ births: 1, ownerReads: [], sharedHostUses: 0 });
   });

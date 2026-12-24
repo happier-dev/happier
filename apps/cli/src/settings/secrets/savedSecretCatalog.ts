@@ -29,6 +29,11 @@ export type SavedSecretCatalogResourceInputV1 = Omit<SavedSecretCatalogResourceV
    */
   displayName: string | null;
   storedContent: SavedSecretResourceStoredContentV1 | null;
+  /**
+   * The key came with one request of its person. A list and a start name the same key, but only the list carries
+   * its value, so the record's fingerprint leaves the value out.
+   */
+  suppliedWithRequest?: true;
   resourceDataKey?: Uint8Array;
   resourceKeyFailureCause?: ActionFailureCauseV1;
   deploymentReferenceState?: 'referenced' | 'unreferenced' | 'unavailable';
@@ -297,7 +302,7 @@ export function createSavedSecretMaterializerV1(input: Readonly<{
         kind: 'shared_resource',
         ref,
         revision: resource.revision,
-        storedContent: resource.storedContent,
+        ...(resource.suppliedWithRequest ? {} : { storedContent: resource.storedContent }),
       })}`,
       source: 'shared_resource',
       relationship: resource.relationship === 'owner' ? 'owner' : 'recipient',

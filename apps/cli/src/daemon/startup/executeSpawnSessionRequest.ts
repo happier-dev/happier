@@ -178,7 +178,7 @@ import { getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifet
 import { refreshActiveAcpCatalog } from '@/agent/acp/catalog/hydrateAcpCatalog';
 import { AcpCatalogUnavailableError } from '@/agent/acp/catalog/configured/resolveBackend';
 import { ConnectedServicesDefaultUnavailableError } from '@/session/services/spawnConnectedServicesDefaults';
-import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey, resolveAccountSettingsScopeKeyForAccount } from '@/settings/accountSettings/accountSettingsScopeKey';
 import type { AccountChangesCheckpoint } from '../../api/client/accountChangesCheckpoint';
 import { readCommittedLaunchOwnerProof } from '@/agent/runtime/sessionAttachPayload';
 import { retainCommittedTrackedSessionRpcContext } from '../sessionEncryption/withTrackedSessionRpc';
@@ -371,7 +371,8 @@ export async function executeSpawnSessionRequest(
     const suppliedProviderGrants = suppliedProvider ? listSelectedProviderSessionGrantsV1(suppliedProvider) : [];
     const suppliedProviderSnapshot = suppliedProvider ? projectSelectedProviderSnapshot(
         { ...suppliedProvider, credentials: suppliedProviderGrants.map(({ ref }) => ({ ref, value: '' })) },
-        { scopeKey: resolveAccountSettingsScopeKey(params.credentials), ownerAccountId: scopedStartAuthorization.binding.accountId }) : null;
+        { scopeKey: resolveAccountSettingsScopeKeyForAccount(scopedStartAuthorization.binding.accountId),
+            ownerAccountId: scopedStartAuthorization.binding.accountId }) : null;
     /** Filled when the new Session's own grants are read, before its Agent process is prepared. */
     const suppliedProviderSecrets = new Map<string, string>();
     if (options.requesterSessionBootstrap) {
