@@ -100,6 +100,7 @@ it('refuses invalid and unreachable origins before a provider can expose them', 
     const ctx = { env: {}, resolveCloudflared };
     for (const [url, reason] of [
         ['https://outside.example.test:8443', 'invalid_origin'],
+        ['http://outside.example.test:8080', 'invalid_origin'],
         ['unix://outside.example.test/relay.sock', 'invalid_origin'],
         [origin.url, 'origin_unreachable'],
     ] as const) {
@@ -155,4 +156,37 @@ it.skipIf(process.platform === 'win32')('uses the foreground Serve child for a v
     origin.end();
     await expect(result.handle.settled).resolves.toEqual({ kind: 'stopped', reason: 'origin_stopped' });
     expect(runCommand.mock.calls.map(([request]) => request.args)).toEqual([['serve', 'status'], ['status', '--json']]);
+});
+
+it.each([
+    ['http://172.28.0.2:80', { kind: 'available', offer: { audience: 'tailnet' } }],
+    ['http://[::1]:4125', { kind: 'unavailable', reason: 'invalid_origin' }],
+])('offers Serve for %s, the address of a container that publishes no port, but not for IPv6', async (originUrl, expected) => {
+    const runCommand = vi.fn(async (request: relayAccess.RelayAccessCommandRequest) => ({
+        ...request, exitCode: 0, stderr: '', stdout: request.args.includes('--json')
+            ? JSON.stringify({ BackendState: 'Running', Self: { DNSName: 'machine.tailnet.ts.net.' } }) : '',
+    }));
+    await expect(relayAccess.inspectTemporaryRelayAccess({ provider: serve, originUrl,
+        ctx: { env: {}, runCommand, resolveCommandOnPath: () => '/tailscale' },
+    })).resolves.toMatchObject(expected);
+});
+
+it.skipIf(process.platform !== 'linux')('opens a quick tunnel to an address of this machine that is not 127.0.0.1', async () => {
+    const server = createServer(socket => socket.destroy());
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.2', resolve));
+    const lifecycle = new AbortController();
+    cleanup.push(() => { server.close(); }, () => lifecycle.abort());
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('Expected TCP listener');
+    const url = `http://127.0.0.2:${address.port}`;
+    const command = await executable(`
+        [ "$4" = "${url}/" ]
+        printf '%s\n' '2026-11-23T13:13:10Z INF |  https://unit-container.trycloudflare.com  |' >&2
+        printf '%s\n' '2026-11-23T13:13:11Z INF Registered tunnel connection connIndex=0 protocol=quic' >&2
+        exec sleep 30
+    `);
+    const result = await relayAccess.openTemporaryRelayAccess({ provider: quick, origin: { url, signal: lifecycle.signal },
+        ctx: { env: {}, resolveCloudflared: async () => ({ ok: true, executablePath: command }) } });
+    expect(result).toMatchObject({ kind: 'ready', handle: { route: { url: 'https://unit-container.trycloudflare.com' } } });
+    if (result.kind === 'ready') await result.handle.stop();
 });

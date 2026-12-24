@@ -1,4 +1,4 @@
-import { createConnection } from 'node:net';
+import { createConnection, isIPv4 } from 'node:net';
 
 import { execFileWithDeadline } from '../process/execFileWithDeadline.js';
 import { relayAccessProviderDescriptorsById, readBuiltinRelayAccessProviderId } from './catalog.js';
@@ -74,10 +74,11 @@ export function getTemporaryRelayAccessOffer(provider: AccessProviderRefV1): Tem
     return descriptor.temporary ? { provider: descriptor.provider, title: descriptor.title, ...descriptor.temporary, tls: 'provider' } : null;
 }
 
+/** An address on this machine the caller read itself: loopback or one of its containers, never a name. */
 function parseOrigin(value: string): URL | null {
     try {
         const url = new URL(value);
-        if (url.protocol === 'http:' && (url.hostname === '127.0.0.1' || url.hostname === '[::1]')
+        if (url.protocol === 'http:' && (isIPv4(url.hostname) || url.hostname === '[::1]')
             && url.pathname === '/' && !url.username && !url.password && !url.search && !url.hash && url.port !== '0') return url;
         // A Unix socket in a caller-private directory the caller removes when it stops serving:
         // unlike a loopback port, the path is never reused, so an orphaned connector reaches nothing.

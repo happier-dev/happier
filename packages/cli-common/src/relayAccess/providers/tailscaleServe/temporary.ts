@@ -1,3 +1,5 @@
+import { isIPv4 } from 'node:net';
+
 import {
     extractTailscaleServeApprovalUrl,
     resolveTailscaleBin, runTailscaleStatusJson, sanitizeTailscaleEnv,
@@ -10,9 +12,9 @@ import { resolveTailscaleRelayAccessCommandParams, resolveTailscaleRelayAccessDe
 import { readTailscaleRelayRootSlot } from '../tailscale/rootSlot.js';
 
 export const prepareTemporaryTailscaleServe: PrepareTemporaryRelayAccess = async ({ ctx, origin, ...options }) => {
-    // Serve documents HTTP proxying to 127.0.0.1. Keep the origin transport
-    // explicit instead of silently translating a service bound to IPv6.
-    if (origin && origin.hostname !== '127.0.0.1') return { kind: 'unavailable', reason: 'invalid_origin' };
+    // Loopback, or a container's own address when it publishes no port (seen with Tailscale 1.104).
+    // Keep the transport explicit instead of silently translating a service bound to IPv6.
+    if (origin && !isIPv4(origin.hostname)) return { kind: 'unavailable', reason: 'invalid_origin' };
     const deps = { runCommand: ctx.runCommand, resolveCommandOnPath: ctx.resolveCommandOnPath };
     const upstreamUrl = origin?.toString() ?? '';
     let phase = 'tailscale.serve.status';
