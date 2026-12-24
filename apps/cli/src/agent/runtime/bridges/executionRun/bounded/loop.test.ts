@@ -624,7 +624,7 @@ describe('executeBoundedBackendRun', () => {
       const enqueue = (message: string): Promise<Error | null> => new Promise((resolve) => {
         ctrl.admittedLiveInterventions.push({
           message,
-          delivery: 'steer_if_supported',
+          delivery: 'steer',
           resolve: () => resolve(null),
           reject: (error) => resolve(error),
         });

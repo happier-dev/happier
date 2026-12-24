@@ -122,12 +122,13 @@ export function createExecutionRunPendingInputConsumer(
 ): ExecutionRunPendingInputConsumer {
     const admitted = new Map<string, AdmittedEntry>();
     const pendingAdmissions = new Map<string, PendingInputAdmission>();
-    const claimed: ExecutionRunAdmittedPendingInputV1[] = [];
+    const claimed: AdmittedEntry[] = [];
     const abortController = new AbortController();
     let disposed = false;
     const wakeWaiters = new Set<() => void>();
     let pumping: Promise<void> | null = null;
-    const deliveries = new Set<Promise<void>>();
+    /** Messages the Agent didn't take into the working turn, which wait at the Home again. */
+    let returned = 0;
 
     const wake = (): void => {
         for (const waiter of wakeWaiters) waiter();
@@ -148,10 +149,11 @@ export function createExecutionRunPendingInputConsumer(
     const admit = (input: ExecutionRunAdmittedPendingInputV1): boolean => {
         const localId = typeof input.localId === 'string' ? input.localId.trim() : '';
         if (localId.length === 0) return false;
-        // Two overlapping claim passes can receive the same row; it is handed over once.
+        // A claim whose answer was lost is handed out again; the Agent gets it once.
         if (admitted.has(localId)) return true;
-        admitted.set(localId, { input, admission: getOrCreatePendingAdmission(localId) });
-        claimed.push(input);
+        const entry = { input, admission: getOrCreatePendingAdmission(localId) };
+        admitted.set(localId, entry);
+        claimed.push(entry);
         return true;
     };
 
@@ -189,7 +191,8 @@ export function createExecutionRunPendingInputConsumer(
         } finally {
             // Pending publication can be unavailable, but a positively observed
             // pre-effect refusal still belongs to this exact Run's lifecycle.
-            if (outcome?.kind === 'rejected_before_effect' && !disposed && options.isCurrent()) {
+            // A refused steer never decides about the Run: that turn was not its own.
+            if (entry?.input.pendingProviderAction !== 'steer' && outcome?.kind === 'rejected_before_effect' && !disposed && options.isCurrent()) {
                 await options.onInputRejectedBeforeEffect?.(outcome);
             }
         }
@@ -202,68 +205,73 @@ export function createExecutionRunPendingInputConsumer(
         });
     });
 
+    const deliverOne = async (input: ExecutionRunAdmittedPendingInputV1): Promise<void> => {
+        const localId = typeof input.localId === 'string' ? input.localId.trim() : '';
+        if (disposed || !options.isCurrent()) {
+            // The Run ended between the claim and the Agent, so its sender gets this message back.
+            await settleAcceptance(localId, {
+                kind: 'rejected_before_effect', localId, userMessageSeq: null,
+                reason: 'provider_unavailable_before_acceptance',
+                diagnostic: { code: 'execution_run_not_provisioned', severity: 'error' }, retryable: true,
+            });
+            return;
+        }
+        let outcome: ExecutionRunRuntimeDeliveryOutcome;
+        try {
+            outcome = await options.delivery.deliver(input);
+        } catch (error) {
+            // An unobserved delivery failure cannot be reported as a refusal:
+            // the provider effect may already have occurred.
+            logger.debug('[executionRunPendingInput] delivery threw; leaving row delivering', {
+                runId: options.recipient.runId,
+                localId,
+                error: error instanceof Error ? error.message : String(error),
+            });
+            await settleAcceptance(localId, null);
+            return;
+        }
+        // A proven refusal can outlive the controller. The Session port can
+        // settle that exact claim while it still owns the original input.
+        if ((disposed || !options.isCurrent()) && outcome.status !== 'rejected_before_effect') return;
+        // Command admission is not provider acceptance. The native input event
+        // owns settlement, including events emitted after this promise resolves.
+        if (outcome.status === 'admitted') return;
+        if (outcome.status === 'rejected' || outcome.status === 'unavailable' || outcome.status === 'unsupported') {
+            await settleAcceptance(localId, {
+                kind: 'rejected_before_effect', localId, userMessageSeq: null,
+                reason: 'provider_rejected_before_acceptance',
+                diagnostic: outcome.diagnostic, retryable: outcome.retryable,
+            });
+            return;
+        }
+        if (outcome.status === 'rejected_before_effect') {
+            await settleAcceptance(localId, {
+                kind: 'rejected_before_effect',
+                localId,
+                userMessageSeq: null,
+                reason: outcome.reason,
+                diagnostic: outcome.diagnostic,
+                retryable: outcome.retryable,
+            });
+            if (outcome.reason === 'conditional_steer_unavailable') returned += 1;
+            return;
+        }
+        await settleAcceptance(localId, null);
+    };
+
+    /** Hands over in order. Once the Agent has a message, a late answer to its command holds nothing that comes after it. */
     const deliverClaimed = async (): Promise<void> => {
         while (claimed.length > 0) {
-            const input = claimed.shift()!;
-            const localId = typeof input.localId === 'string' ? input.localId.trim() : '';
-            if (localId.length === 0) continue;
-            if (disposed || !options.isCurrent()) {
-                // The Run ended between the claim and the Agent, so its sender gets this message back.
-                await settleAcceptance(localId, {
-                    kind: 'rejected_before_effect', localId, userMessageSeq: null,
-                    reason: 'provider_unavailable_before_acceptance',
-                    diagnostic: { code: 'execution_run_not_provisioned', severity: 'error' }, retryable: true,
-                });
-                continue;
-            }
-            let outcome: ExecutionRunRuntimeDeliveryOutcome;
-            try {
-                outcome = await options.delivery.deliver(input);
-            } catch (error) {
-                // An unobserved delivery failure cannot be reported as a refusal:
-                // the provider effect may already have occurred.
-                logger.debug('[executionRunPendingInput] delivery threw; leaving row delivering', {
-                    runId: options.recipient.runId,
-                    localId,
-                    error: error instanceof Error ? error.message : String(error),
-                });
-                await settleAcceptance(localId, null);
-                continue;
-            }
-            // A proven refusal can outlive the controller. The Session port can
-            // settle that exact claim while it still owns the original input.
-            if ((disposed || !options.isCurrent()) && outcome.status !== 'rejected_before_effect') return;
-            // Command admission is not provider acceptance. The native input event
-            // owns settlement, including events emitted after this promise resolves.
-            if (outcome.status === 'admitted') continue;
-            if (outcome.status === 'rejected' || outcome.status === 'unavailable' || outcome.status === 'unsupported') {
-                await settleAcceptance(localId, {
-                    kind: 'rejected_before_effect', localId, userMessageSeq: null,
-                    reason: 'provider_rejected_before_acceptance',
-                    diagnostic: outcome.diagnostic, retryable: outcome.retryable,
-                });
-                continue;
-            }
-            if (outcome.status === 'rejected_before_effect') {
-                await settleAcceptance(localId, {
-                    kind: 'rejected_before_effect',
-                    localId,
-                    userMessageSeq: null,
-                    reason: outcome.reason,
-                    diagnostic: outcome.diagnostic,
-                    retryable: outcome.retryable,
-                });
-                continue;
-            }
-            await settleAcceptance(localId, null);
+            const { input, admission } = claimed.shift()!;
+            await Promise.race([deliverOne(input), new Promise<void>((resolve) => {
+                void admission.promise.then((acceptance) => { if (acceptance === 'accepted') resolve(); });
+            })]);
         }
     };
 
     const drainAdapter = createSessionProviderPendingDrainAdapter(port, {
         afterDrain: async () => {
-            const delivery = deliverClaimed().finally(() => { deliveries.delete(delivery); });
-            deliveries.add(delivery);
-            await delivery;
+            await deliverClaimed();
             for (const localId of pendingAdmissions.keys()) await settleAcceptance(localId, null);
         },
         waitForInputChange: async (signal) => await new Promise<boolean>((resolve) => {
@@ -299,9 +307,13 @@ export function createExecutionRunPendingInputConsumer(
             // connection wasn't ready for (it names no retry time), is not an empty queue.
             for (;;) {
                 const connection = port.readHomeConnection();
+                const returnedBefore = returned;
                 const pass = await drainAdapter.drainPending();
                 if (pass.stoppedReason !== 'error' || disposed || !options.isCurrent()
-                    || pass.retryAfterMs !== undefined && connection !== null && port.readHomeConnection() === connection) break;
+                    || pass.retryAfterMs !== undefined && connection !== null && port.readHomeConnection() === connection) {
+                    if (returned !== returnedBefore && !disposed && options.isCurrent()) continue;
+                    break;
+                }
                 if (port.readHomeConnection() === null) {
                     // Nobody answers in an outage: ask again when the Session is connected, not on a timer.
                     try {
@@ -317,8 +329,6 @@ export function createExecutionRunPendingInputConsumer(
                 await waitForSessionMetadataRetryBackoff({ abortSignal: abortController.signal,
                     backoffMs: pass.retryAfterMs ?? DEFAULT_MANAGED_CONNECTION_POLICY.backoffMinMs });
             }
-            // The pump may have claimed the same message first and still be handing it over.
-            await Promise.all(deliveries);
         },
         awaitAcceptedUserAnchor: async (localId): Promise<DurableProviderInputAcceptanceV1> => {
             if (disposed || !options.isCurrent()) return 'unknown';

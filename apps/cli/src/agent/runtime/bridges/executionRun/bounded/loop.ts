@@ -401,7 +401,8 @@ export async function executeBoundedBackendRun(args: Readonly<{
               },
               context: inputContext,
             });
-            if (delivery !== 'steer' && result.status === 'unsupported') {
+            // Refused for now: it asks for a turn of its own, where a lasting refusal is shown.
+            if (delivery !== 'steer' && result.status !== 'admitted') {
               waitForNextTurn();
             } else if (result.status !== 'admitted') {
               const error = projectExecutionRunError(createExecutionRunDiagnosticError(

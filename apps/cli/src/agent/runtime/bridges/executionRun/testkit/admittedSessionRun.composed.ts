@@ -462,9 +462,9 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
         callback({ v: 1, ok: true, admittedSessionIds: declaration.sessionIds });
         return;
       }
-      if (homeAway === 'onClaim' && event === SESSION_PENDING_EXECUTION_RUN_MATERIALIZE_NEXT_EVENT_V2) {
+      if (homeAway === 'onClaim' && event === SESSION_PENDING_EXECUTION_RUN_MATERIALIZE_NEXT_EVENT_V2
+        && (pendingHome.answer(event, args[0]) as Readonly<{ didMaterialize: boolean }>).didMaterialize) {
         homeAway = true;
-        pendingHome.answer(event, args[0]);
         socketHome?.disconnectSockets(true);
         return;
       }

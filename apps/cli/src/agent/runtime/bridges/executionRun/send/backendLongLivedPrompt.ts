@@ -134,7 +134,7 @@ export async function sendBackendLongLivedRun(args: Readonly<{
       effectiveCallerPermissionMode: authority.effectiveCallerPermissionMode } };
   }
   const wantsResume = args.params.resume === true;
-  const delivery = normalizeExecutionRunSendDelivery(args.params.delivery);
+  let delivery = normalizeExecutionRunSendDelivery(args.params.delivery);
   if (run.status !== 'running' && !(wantsResume && run.retentionPolicy === 'resumable')) {
     return { ok: false, errorCode: 'execution_run_not_allowed', error: 'Not running' };
   }
@@ -265,7 +265,7 @@ export async function sendBackendLongLivedRun(args: Readonly<{
     }
     const activeEpoch = ctrl2.turnEpoch;
     const admission = ctrl2.directTurnAdmission;
-    if (admission?.epoch === activeEpoch) {
+    if (admission?.epoch === activeEpoch && ctrl2.turnCancelEpoch !== activeEpoch) {
       try {
         await raceWithAbort(Promise.race([admission.settled, ctrl2.terminalPromise]), args.params.signal);
       } catch {
@@ -300,13 +300,15 @@ export async function sendBackendLongLivedRun(args: Readonly<{
           await args.writeActivityMarker(args.runId, args.getNowMs(), { force: true }).catch(() => {});
           return { ok: true };
         }
-        if (result.status !== 'unsupported' || delivery === 'steer' || completion?.epoch !== activeEpoch) {
+        // Refused for now: unless asked for this very turn, it waits for its own, where a lasting refusal is shown.
+        if (delivery === 'steer' || completion?.epoch !== activeEpoch) {
           const error = projectExecutionRunError(createExecutionRunDiagnosticError(
             result.diagnostic, args.getNowMs(), run.backendId,
           ), failureContext);
           return { ok: false, errorCode: error.code, error: error.message,
             ...(error.failureCause ? { failureCause: error.failureCause } : {}) };
         }
+        delivery = 'prompt';
       } catch (e) {
         await args.writeActivityMarker(args.runId, args.getNowMs(), { force: true }).catch(() => {});
         // Once the provider steer has been invoked, a thrown error cannot prove
@@ -331,13 +333,18 @@ export async function sendBackendLongLivedRun(args: Readonly<{
     if (interrupt && ctrl2.turnCancelEpoch === activeEpoch) {
       return { ok: false, errorCode: 'execution_run_busy', error: 'Run is busy' };
     }
+    const replacement = interrupt ? Promise.withResolvers<void>() : undefined;
     try {
-      if (interrupt) {
+      if (replacement) {
         ctrl2.turnCancelReason = 'steer';
         ctrl2.turnCancelEpoch = activeEpoch;
+        ctrl2.directTurnAdmission = { epoch: activeEpoch, settled: replacement.promise };
         await ctrl2.backend.cancel(ctrl2.runtimeId);
       }
       await raceWithAbort(Promise.race([completion.settled, ctrl2.terminalPromise]), args.params.signal);
+      // "Stop and send" ended this turn for its own message, so that one goes first.
+      const replacing = replacement ? undefined : ctrl2.directTurnAdmission;
+      if (replacing?.epoch === activeEpoch) await raceWithAbort(Promise.race([replacing.settled, ctrl2.terminalPromise]), args.params.signal);
     } catch (cause) {
       if (args.params.signal?.aborted) {
         return { ok: false, errorCode: 'cancelled', error: 'Execution run send cancelled' };
@@ -346,6 +353,10 @@ export async function sendBackendLongLivedRun(args: Readonly<{
       return { ok: false, errorCode: error.code, error: error.message,
         ...(error.failureCause ? { failureCause: error.failureCause } : {}) };
     } finally {
+      if (replacement) {
+        if (ctrl2.directTurnAdmission?.epoch === activeEpoch) ctrl2.directTurnAdmission = undefined;
+        replacement.resolve();
+      }
       if (interrupt && ctrl2.turnCancelEpoch === activeEpoch && ctrl2.turnCancelReason === 'steer') {
         ctrl2.turnCancelEpoch = null;
         ctrl2.turnCancelReason = null;

@@ -1220,20 +1220,22 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       runs: this.runs,
       agentId: this.runs.get(runId)?.backendId,
       controller,
-      onInputTurnUpdated: () => this.emitPublicStateUpdated(params.runId),
+      onInputTurnUpdated: () => {
+        this.emitPublicStateUpdated(params.runId);
+        // What waited for this turn can go now. A one-shot Run looks itself before it ends.
+        if (!bounded && !controller.turnInFlight) consumer.wake();
+      },
       ...(bounded ? { prepareNextBoundedTurn: bounded.prepareNextTurn } : { onTurnComplete: publishTurn, onTurnFailed: publishTurn }),
       beforeNativeInputDispatch: (localId, steer) => {
         const incumbentAcceptance = (steer || controller.turnInFlight)
           ? controller.pendingInputAcceptance ?? (bounded ? Promise.resolve('accepted' as const) : undefined) : undefined;
         const anchor = consumer.awaitAcceptedUserAnchor(localId);
-        const deferredRefusal = steer?.deferredRefusal;
-        const acceptance = deferredRefusal ? Promise.race([anchor, deferredRefusal]) : anchor;
         // Native dispatch may have effects even without a reply, so replace the
         // fence before dispatch. Only positive durable refusal can retain the
         // still-active incumbent turn's accepted anchor; unknown custody cannot.
         controller.pendingInputAcceptance = incumbentAcceptance
-          ? acceptance.then(result => result === 'not_accepted' ? incumbentAcceptance : result)
-          : acceptance;
+          ? anchor.then(result => result === 'not_accepted' ? incumbentAcceptance : result)
+          : anchor;
       },
       beforeProviderInput: async (localId) => {
         // Settle prior output before a new turn can reset its buffer or capture an obsolete saved revision.

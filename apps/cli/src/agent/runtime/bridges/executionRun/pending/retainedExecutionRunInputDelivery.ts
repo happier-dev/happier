@@ -1,6 +1,8 @@
 import { normalizeStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { readSessionAttachmentDescriptorsV1 } from '@happier-dev/protocol/messages/structured/sessionAttachmentsInputV1';
 import { readHappierStructuredInputV1FromMeta } from '@happier-dev/protocol/runtime/input/structuredInputV1';
+import { isConditionalPendingSteerClaim } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
+import type { PluginDiagnosticData } from '@happier-dev/plugin-sdk';
 import { readSessionInputCausalPermissionAuthorityV1, readSessionInputAuthority } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { resolveSessionInputPromptProvenanceV1, renderSessionInputContextBlockV1, renderSessionInputContextPromptV1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
 import type { SessionRunPromptContextV1 } from '@happier-dev/protocol';
@@ -20,7 +22,7 @@ import { resolveStructuredInputProviderDispatchContext } from '@/agent/runtime/t
 import { projectExecutionRunWorkflowInputAcceptance, projectExecutionRunWorkflowTurnStart } from '../executionRunWorkflowObservation';
 import type { ExecutionRunState, PrepareBoundedExecutionRunInput } from '../executionRunTypes';
 import { dispatchExecutionRunInput } from '../takeExecutionRunInput';
-import { appendExecutionRunControllerHostBarrier, raceExecutionRunControllerFailure } from '@/agent/executionRuns/controllers/failureSignal';
+import { appendExecutionRunControllerHostBarrier } from '@/agent/executionRuns/controllers/failureSignal';
 import { createExecutionRunDiagnosticError, ExecutionRunTurnCancelledError, projectExecutionRunError } from '../errors';
 
 import type {
@@ -80,7 +82,7 @@ export type RetainedExecutionRunInputDeliveryOptions = Readonly<{
     /** Let a bounded profile settle the incumbent answer and preserve the shape of the next answer. */
     prepareNextBoundedTurn?: PrepareBoundedExecutionRunInput;
     /** Install exact input custody only once this delivery can actually affect the native runtime. */
-    beforeNativeInputDispatch?: (localId: string, steer?: Readonly<{ deferredRefusal?: Promise<'not_accepted'> }>) => void;
+    beforeNativeInputDispatch?: (localId: string, steer: boolean) => void;
     structuredInputContext?: Omit<
         Parameters<typeof resolveStructuredInputProviderDispatchContext>[0],
         'structuredInput' | 'sessionMedia' | 'composerAttachments'
@@ -106,7 +108,7 @@ export function createRetainedExecutionRunInputDelivery(
 ): RetainedExecutionRunInputDelivery {
     const { controller, runId } = options;
     let activeTurnId: string | null = null;
-    /** A bounded implicit steer can decline before effect and get its own turn. */
+    /** Messages whose refused steer lets them wait instead of settling them. */
     const heldInputIds = new Set<string>();
     const beginTurn = (turnId: string) => {
         if (activeTurnId === turnId) return;
@@ -222,19 +224,21 @@ export function createRetainedExecutionRunInputDelivery(
 
         const providerAction = input.pendingProviderAction;
         const wantsSteer = providerAction === 'steer';
+        /** Added to the working turn if possible; the Home lets it wait for a turn of its own when the Agent refuses it. */
+        const waitsWhenRefused = isConditionalPendingSteerClaim({ requestedAction: input.pendingRequestedAction, providerAction });
+        const waitForOwnTurn = (diagnostic: PluginDiagnosticData): ExecutionRunRuntimeDeliveryOutcome => ({
+            status: 'rejected_before_effect', reason: 'conditional_steer_unavailable', diagnostic, retryable: true,
+        });
         if (wantsSteer && typeof controller.backend.steerInput !== 'function') {
             // Declared steer support is the authority; a missing method is never
             // silently downgraded to cancel-and-send.
-            return {
-                status: 'rejected_before_effect',
-                reason: 'steering_unavailable',
-                diagnostic: {
-                    code: 'execution_run_steer_unsupported',
-                    message: `Execution run '${runId}' does not support steering.`,
-                    severity: 'error',
-                },
-                retryable: false,
-            };
+            const diagnostic = {
+                code: 'execution_run_steer_unsupported',
+                message: `Execution run '${runId}' does not support steering.`,
+                severity: 'error',
+            } as const;
+            return waitsWhenRefused ? waitForOwnTurn(diagnostic)
+                : { status: 'rejected_before_effect', reason: 'steering_unavailable', diagnostic, retryable: false };
         }
 
         const admittedStructuredInput = readAdmittedHappierStructuredInputV1FromMeta(input.meta);
@@ -362,72 +366,31 @@ export function createRetainedExecutionRunInputDelivery(
                 contextInitialized = true;
                 contextInputLocalId = localId;
             }
-            const dispatch = (
-                runtimeInput: AgentSessionInput,
-                steer?: Readonly<{ deferredRefusal?: Promise<'not_accepted'> }>,
-            ) => {
-                options.beforeNativeInputDispatch?.(localId, steer);
-                return dispatchExecutionRunInput({
-                    runs: options.runs, runId, backend: controller.backend, runtimeId,
-                    operation: steer ? 'steerInput' : 'deliverInput', input: runtimeInput, context: meta,
-                });
-            };
-            let outcome: ExecutionRunRuntimeDeliveryOutcome | undefined;
-            if (wantsSteer) {
-                if (!options.prepareNextBoundedTurn || input.pendingRequestedAction?.kind === 'steer_now') {
-                    outcome = await dispatch(runtimeInput, {});
-                } else {
-                    // This attempt can end without settling the Pending row. Release the incumbent
-                    // turn's transcript fence on definite refusal before waiting for its terminal event.
-                    let refuseAttempt!: (outcome: 'not_accepted') => void;
-                    const attemptRefusal = new Promise<'not_accepted'>((resolve) => { refuseAttempt = resolve; });
-                    heldInputIds.add(localId);
-                    try {
-                        outcome = await dispatch(runtimeInput, { deferredRefusal: attemptRefusal });
-                    } finally {
-                        heldInputIds.delete(localId);
-                    }
-                    if (outcome.status === 'unsupported' || outcome.status === 'rejected' || outcome.status === 'unavailable') {
-                        refuseAttempt('not_accepted');
-                        const refusal = {
-                            status: 'rejected_before_effect', reason: 'provider_rejected_before_acceptance',
-                            diagnostic: outcome.diagnostic, retryable: false,
-                        } as const;
-                        try {
-                            const incumbent = async (): Promise<void> => {
-                                await controller.backend.waitForTurnCompletion?.();
-                                await controller.pendingHostBarrier;
-                            };
-                            await raceExecutionRunControllerFailure(controller, Promise.race([incumbent(), controller.terminalPromise]));
-                        } catch {
-                            // The incumbent failed after it had already refused this message.
-                            return refusal;
-                        }
-                        if (readOccurrenceRefusal()) return refusal;
-                        const delayedEffectRefusal = await readProviderEffectRefusal();
-                        if (delayedEffectRefusal) return delayedEffectRefusal;
-                        outcome = undefined;
-                    }
-                }
-            }
-            if (!outcome) {
-                const prepared = options.prepareNextBoundedTurn
-                    ? await options.prepareNextBoundedTurn(runtimeInput, providerAction === 'interrupt_and_send') : runtimeInput;
-                const preparedOccurrenceRefusal = readOccurrenceRefusal();
-                if (preparedOccurrenceRefusal) return preparedOccurrenceRefusal;
-                const turnEpoch = controller.turnEpoch;
-                outcome = await dispatch(prepared);
-                if (options.prepareNextBoundedTurn && outcome.status === 'admitted' && controller.turnEpoch === turnEpoch && !readOccurrenceRefusal()) {
-                    // This is a working turn, even before the separate durable acceptance event anchors its output.
-                    beginExecutionRunTurn(controller);
-                    options.onInputTurnUpdated?.();
-                }
+            const prepared = options.prepareNextBoundedTurn && !wantsSteer
+                ? await options.prepareNextBoundedTurn(runtimeInput, providerAction === 'interrupt_and_send') : runtimeInput;
+            const preparedOccurrenceRefusal = readOccurrenceRefusal();
+            if (preparedOccurrenceRefusal) return preparedOccurrenceRefusal;
+            const turnEpoch = controller.turnEpoch;
+            options.beforeNativeInputDispatch?.(localId, wantsSteer);
+            // The Agent also reports its refusal as an event, which would settle the message as refused for good.
+            if (waitsWhenRefused) heldInputIds.add(localId);
+            const outcome = await dispatchExecutionRunInput({
+                runs: options.runs, runId, backend: controller.backend, runtimeId,
+                operation: wantsSteer ? 'steerInput' : 'deliverInput', input: prepared, context: meta,
+            }).finally(() => heldInputIds.delete(localId));
+            if (!wantsSteer && options.prepareNextBoundedTurn && outcome.status === 'admitted' && controller.turnEpoch === turnEpoch && !readOccurrenceRefusal()) {
+                // This is a working turn, even before the separate durable acceptance event anchors its output.
+                beginExecutionRunTurn(controller);
+                options.onInputTurnUpdated?.();
             }
             if (contextInputLocalId === localId && (
                 outcome.status === 'rejected' || outcome.status === 'unavailable' || outcome.status === 'unsupported'
             )) {
                 contextInitialized = false;
                 contextInputLocalId = null;
+            }
+            if (waitsWhenRefused && (outcome.status === 'rejected' || outcome.status === 'unavailable' || outcome.status === 'unsupported')) {
+                return waitForOwnTurn(outcome.diagnostic);
             }
             return outcome;
         } catch (error) {

@@ -75,7 +75,14 @@ export function createSessionProviderPendingDrainAdapter(
     waitForInputChange?: (abortSignal: AbortSignal) => Promise<boolean>;
   }>,
 ): Pick<SessionProviderInputConsumer<never, never>, 'drainPending' | 'pumpPendingWhileActive'> {
+  // One pass at a time: an overlapping look would claim a message that is just being let go.
+  let lastPass: Promise<unknown> = Promise.resolve();
   const drainPending = async (options?: DrainPendingOptions): Promise<DrainPendingResult> => {
+    const pass = lastPass.then(async () => await drainOnce(options));
+    lastPass = pass.catch(() => undefined);
+    return await pass;
+  };
+  const drainOnce = async (options?: DrainPendingOptions): Promise<DrainPendingResult> => {
     const result = await drainPendingMessages(
       withDefaultDrainOptions(
         session,

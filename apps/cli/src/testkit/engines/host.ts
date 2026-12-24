@@ -22,7 +22,7 @@ import { resolveBackendRuntimeOwner } from '@/agent/runtime/registry/engineRegis
 import { createCurrentSessionTranscriptPort } from '@/api/session/createCurrentSessionTranscriptPort';
 import type { McpToolPolicyContext } from '@/mcp/runtime/resolveMcpToolIdentity';
 import type { PluginServices } from '@happier-dev/plugin-sdk';
-import type { AgentRuntime } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { AgentRuntime, AgentSessionSendRequest } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { AgentInvocationTurnAdmissionWitness } from '@/plugins/runtime/invocation/services/types';
 import type { HostCurrentSessionUiServices } from '@/agent/runtime/state/currentSessionUiTypes';
 import type { AgentState, Metadata, UserMessage } from '@/api/types';
@@ -511,22 +511,34 @@ export async function startRun(
   }
 }
 
+type NativeCall = (...input: unknown[]) => unknown;
+
 /** The same engine, whose conversations throw when the host closes them. */
-export function withFailingClose(engine: SimulatedEngine): SimulatedEngine {
+export const withFailingClose = (engine: SimulatedEngine) => withConversationCall(engine, 'dispose', close => async (...input) => {
+  await close(...input);
+  throw new Error('The engine could not clean up');
+});
+
+/** The same engine, which takes nothing into its running turn for now and says so, as an Agent that waits for an answer can. */
+export const withRefusedSteers = (engine: SimulatedEngine, onRefused: () => void) => withConversationCall(engine, 'send', send => async (...input) => {
+  if ((input[0] as AgentSessionSendRequest).delivery.kind !== 'steer') return await send(...input);
+  onRefused();
+  return { status: 'rejected', retryable: true, diagnostic: { code: 'fixture_steer_refused', severity: 'warning' } };
+});
+
+function withConversationCall(engine: SimulatedEngine, name: string, replace: (call: NativeCall) => NativeCall): SimulatedEngine {
   // The runtime objects are frozen, so the stand-in answers for them instead of wrapping them.
-  const failing = <T extends object>(target: T): T => new Proxy({} as T, { has: (_, key) => key in target, get(_, key) {
+  const standIn = <T extends object>(target: T): T => new Proxy({} as T, { has: (_, key) => key in target, get(_, key) {
     const value: unknown = Reflect.get(target, key, target);
     if (typeof value !== 'function') return value;
-    return key !== 'dispose' ? value.bind(target) : async (...input: unknown[]) => {
-      await value.apply(target, input);
-      throw new Error('The engine could not clean up');
-    };
+    const call: NativeCall = value.bind(target);
+    return key === name ? replace(call) : call;
   } });
   const sessions = engine.runtime.sessions!;
   return { ...engine, runtime: { ...engine.runtime, sessions: { ...sessions,
     open: new Proxy(sessions.open, {
       async apply(open, _receiver, input) {
-        return failing(await Reflect.apply(open, sessions, input));
+        return standIn(await Reflect.apply(open, sessions, input));
       },
     }),
   } } as AgentRuntime };

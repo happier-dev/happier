@@ -21,8 +21,10 @@ type RequestedAction = Extract<PendingRequestedActionV1, { v: 1 }>['kind'];
  * claims from it, the Run host and its bounded loop. Only Home's sockets and the Agent's SDK are stood in for.
  */
 async function withHandedOffTask(
-    options: Readonly<{ steer?: true; startedBy?: string; resultContract?: ExecutionRunResultContractV1;
-        scheduleAcceptance?: Parameters<typeof createNativeSessionBoundary>[1]; onSteerRefused?: () => void }>,
+    options: Readonly<{ steer?: true; kept?: boolean; startedBy?: string; resultContract?: ExecutionRunResultContractV1;
+        scheduleAcceptance?: Parameters<typeof createNativeSessionBoundary>[1]; onSteerRefused?: () => void;
+        /** The Agent takes the message at once and answers the command only when this settles. */
+        answerLate?: (text: string) => Promise<void> | undefined }>,
     run: (task: Readonly<{
         native: ReturnType<typeof createNativeSessionBoundary>;
         fixture: AdmittedSessionRunFixture;
@@ -32,29 +34,39 @@ async function withHandedOffTask(
         published: readonly ExecutionRunPublicState[];
         rows(): Promise<ReadonlyArray<Readonly<{ localId: string; deliveryStatus: Readonly<{ status: string; reason?: string }> }>>>;
         accepted(localId: string): Promise<void>;
+        /** How many rows of the Run's conversation hold this text. */
+        stored(text: string): number;
         readRun(): ReturnType<NonNullable<AdmittedSessionRunFixture['bridge']>['getPublic']>;
         waitForEnd(): Promise<void>;
     }>) => Promise<void>,
 ): Promise<void> {
     const published: ExecutionRunPublicState[] = [];
+    const transcript: unknown[] = [];
     await withAdmittedSessionRun({ parentRuntime: true, directOwner: true, verifiedRunPendingSender: 'authenticatedAccount',
         observePublicRunState: state => published.push(state),
-        ...(options.steer ? { steer: true } : {}), run: async fixture => {
+        ...(options.steer ? { steer: true } : {}), ...(options.kept ? { resume: true, observeLiveTranscript: () => {},
+            observeTranscriptObservation: row => transcript.push(row) } : {}), run: async fixture => {
             const bridge = fixture.bridge;
             if (!bridge) throw new Error('Expected the attached Session Run owner');
             const native = createNativeSessionBoundary(undefined, options.scheduleAcceptance);
             fixture.nativeOpen.mockImplementation(async request => {
                 const runtime = await native.open(request);
-                return options.onSteerRefused ? { ...runtime, async send(input) {
-                    if (input.delivery.kind !== 'steer') return await runtime.send(input);
-                    options.onSteerRefused?.();
+                return options.onSteerRefused || options.answerLate ? { ...runtime, async send(input) {
+                    if (input.delivery.kind !== 'steer' || !options.onSteerRefused) {
+                        const result = await runtime.send(input);
+                        await options.answerLate?.(input.input.text);
+                        return result;
+                    }
+                    options.onSteerRefused();
                     return { status: 'rejected', retryable: false, diagnostic: { code: 'fixture_steer_refused', severity: 'warning' } };
                 } } : runtime;
             });
             // The same registration the Session client makes for its Run host.
             const unsubscribe = fixture.session.subscribeExecutionRunPendingTarget(id => bridge.reconcilePendingExecutionRunTarget(id));
-            const { runId } = await fixture.start({ instructions: 'Tidy the release notes.', intent: 'delegate',
-                runClass: 'bounded', ioMode: 'streaming', retentionPolicy: 'ephemeral', permissionMode: 'workspace_write',
+            const { runId } = await fixture.start({ instructions: options.kept ? '' : 'Tidy the release notes.', intent: 'delegate',
+                ...(options.kept ? { runClass: 'long_lived', retentionPolicy: 'resumable' } as const
+                    : { runClass: 'bounded', retentionPolicy: 'ephemeral' } as const),
+                ioMode: options.kept ? 'request_response' : 'streaming', permissionMode: 'workspace_write',
                 ...(options.resultContract ? { resultContract: options.resultContract } : {}),
                 actionRequestAttributionV1: { requestRef: 'start', requester: { serverId: 'srv_admitted_home', accountId: options.startedBy ?? 'alice' },
                     persona: { serverId: 'srv_admitted_home', sessionId: fixture.session.sessionId }, origin: null } });
@@ -62,8 +74,7 @@ async function withHandedOffTask(
             const headers = { authorization: `Bearer ${fixture.credentials.token}`, 'content-type': 'application/json',
                 [OTHER_DEVICE_HEADER]: '1' };
             try {
-                await vi.waitFor(() => expect(native.inputs).toHaveLength(1), { timeout: 30_000 });
-                await run({ native, fixture, runId, published,
+                const task: Parameters<typeof run>[0] = { native, fixture, runId, published,
                     async send(text, action = 'enqueue') {
                         const response = await fetch(pendingUrl, { method: 'POST', headers, body: JSON.stringify({ v: 1, localId: text,
                             targetMachineId: fixture.requesterWorkAttributionV1.machineId, requestedAction: { v: 1, kind: action },
@@ -74,9 +85,14 @@ async function withHandedOffTask(
                     rows: async () => (await (await fetch(pendingUrl, { headers })).json()).pending,
                     accepted: async localId => await vi.waitFor(async () => expect(
                         await fixture.session.readDurableProviderInputAcceptanceV1(localId, runId)).toBe('accepted')),
+                    stored: text => new Set(transcript.filter(row => JSON.stringify(row).includes(text)).map(row => (row as { localId?: string }).localId)).size,
                     readRun: () => bridge.getPublic(runId),
                     waitForEnd: async () => { await bridge.waitForTerminal(runId); },
-                });
+                };
+                if (options.kept) await task.send('Tidy the release notes.');
+                await vi.waitFor(() => expect(native.inputs).toHaveLength(1), { timeout: 30_000 });
+                if (options.kept) await task.accepted('Tidy the release notes.');
+                await run(task);
             } finally {
                 unsubscribe();
                 await bridge.stop(runId);
@@ -178,7 +194,8 @@ it('refuses "Steer now" with its reason when the Agent cannot take it while work
 it('gives an added message its own turn when the Agent works for somebody else', { timeout: 90_000 }, async () => {
     await withHandedOffTask({ steer: true, startedBy: 'bob' }, async task => {
         await task.send('also check the links', 'steer_if_active');
-        await vi.waitFor(async () => expect(await task.rows()).toMatchObject([{ deliveryStatus: { status: 'delivering' } }]));
+        // Taken from the queue, whether or not the Agent has refused it already.
+        await vi.waitFor(async () => expect(await task.rows()).not.toMatchObject([{ requestedAction: { kind: 'steer_if_active' }, deliveryStatus: { status: 'queued' } }]));
         expect(task.native.inputs).toHaveLength(1);
         task.native.complete(answer('First draft.'));
         await vi.waitFor(() => expect(task.native.inputs).toHaveLength(2), { timeout: 10_000 });
@@ -209,13 +226,13 @@ it.each(['Stop', 'turn failure'] as const)('returns a refused implicit steer as 
     await withHandedOffTask({ steer: true, onSteerRefused: reportRefusal }, async task => {
         await task.send('also check the links', 'steer_if_active');
         await refused;
-        expect(await task.rows()).toMatchObject([{ localId: 'also check the links', deliveryStatus: { status: 'delivering' } }]);
+        await vi.waitFor(async () => expect(await task.rows()).toMatchObject([{ localId: 'also check the links', deliveryStatus: { status: 'queued' } }]));
         if (end === 'Stop') await task.fixture.bridge!.stop(task.runId);
         else task.native.fail();
         await task.waitForEnd();
         expect(task.readRun()).toMatchObject({ status: end === 'Stop' ? 'cancelled' : 'failed' });
         await vi.waitFor(async () => expect(await task.rows()).toMatchObject([{ localId: 'also check the links',
-            deliveryStatus: { status: 'blocked', reason: 'provider_rejected_before_acceptance' } }]), { timeout: 10_000 });
+            deliveryStatus: { status: 'blocked', reason: 'session_input_target_unavailable' } }]), { timeout: 10_000 });
         expect(task.native.inputs).toHaveLength(1);
     });
 });
@@ -236,6 +253,91 @@ it('stops the turn for a message that must go now', { timeout: 90_000 }, async (
         task.native.complete(answer('All done.'));
         await task.waitForEnd();
         expect(task.readRun()).toMatchObject({ status: 'succeeded' });
+    });
+});
+
+it.each([['one task', false], ['a kept Run', true]] as const)('sends "Stop and send" past an added message the Agent could not take now (%s)', { timeout: 90_000 }, async (_shape, kept) => {
+    let refusals = 0;
+    await withHandedOffTask({ steer: true, kept, onSteerRefused: () => { refusals += 1; } }, async task => {
+        await task.send('also check the links', 'steer_if_active');
+        await vi.waitFor(() => expect(refusals).toBe(1), { timeout: 10_000 });
+        await task.send('wrong file, use the changelog', 'send_now');
+        await vi.waitFor(() => expect(task.native.inputs).toHaveLength(2), { timeout: 10_000 });
+        expect(task.native.inputs[1]).toMatchObject({ inputIds: ['wrong file, use the changelog'], delivery: { kind: 'newTurn' } });
+        await task.accepted('wrong file, use the changelog');
+        // The added message still waits, where the person can edit or withdraw it.
+        expect(await task.rows()).toMatchObject([{ localId: 'also check the links', deliveryStatus: { status: 'queued' } }]);
+
+        task.native.complete(kept ? 'Changelog done.' : answer('Changelog done.'));
+        await vi.waitFor(() => expect(task.native.inputs).toHaveLength(3), { timeout: 10_000 });
+        expect(task.native.inputs[2]).toMatchObject({ inputIds: ['also check the links'], delivery: { kind: 'newTurn' } });
+        await task.accepted('also check the links');
+        task.native.complete(kept ? 'Links checked.' : answer('Links checked.'));
+        if (!kept) await task.waitForEnd();
+        await vi.waitFor(() => expect(task.readRun()).toMatchObject(kept ? { status: 'running', turnInFlight: false } : { status: 'succeeded' }));
+        expect(task.native.inputs).toHaveLength(3);
+        expect(refusals).toBe(1);
+        if (kept) await vi.waitFor(() => expect([task.stored('Changelog done.'), task.stored('Links checked.')]).toEqual([1, 1]));
+        expect(await task.rows()).toEqual([]);
+    });
+});
+
+it.each([['one task', 'steer_if_active', false], ['a kept Run', 'steer_if_active', true], ['one task', 'enqueue', false], ['a kept Run', 'enqueue', true]] as const)(
+    'sends "Stop and send" at once while the Agent has yet to answer the message before it (%s, %s)', { timeout: 90_000 }, async (_shape, action, kept) => {
+        let answerFirst = () => {};
+        const answered = new Promise<void>(resolve => { answerFirst = resolve; });
+        await withHandedOffTask({ steer: true, kept, answerLate: text => text.includes('also check the links') && !text.includes('wrong file') ? answered : undefined }, async task => {
+            await task.send('also check the links', action);
+            if (action === 'enqueue') task.native.complete(answer('First draft.'));
+            await vi.waitFor(() => expect(task.native.inputs).toHaveLength(2), { timeout: 10_000 });
+            await task.accepted('also check the links');
+            await task.send('wrong file, use the changelog', 'send_now');
+            try {
+                // The first message's turn ends for it at once, whatever the Agent still has to answer.
+                await vi.waitFor(() => expect(task.readRun().inputTurns?.last).toMatchObject({ state: 'cancelled',
+                    inputIds: expect.arrayContaining(['also check the links']) }), { timeout: 10_000 });
+                // The host gives an Agent one new turn at a time, so after a new turn's command it waits for that answer.
+                if (action === 'steer_if_active') await vi.waitFor(() => expect(task.native.inputs).toHaveLength(3), { timeout: 10_000 });
+            } finally { answerFirst(); }
+            await vi.waitFor(() => expect(task.native.inputs).toHaveLength(3), { timeout: 10_000 });
+            expect(task.native.inputs[2]).toMatchObject({ inputIds: ['wrong file, use the changelog'], delivery: { kind: 'newTurn' } });
+            await task.accepted('wrong file, use the changelog');
+            expect(task.readRun()).toMatchObject({ status: 'running', turnInFlight: true });
+            task.native.complete(answer('Changelog done.'));
+            if (!kept) await task.waitForEnd();
+            await vi.waitFor(() => expect(task.readRun()).toMatchObject(kept ? { status: 'running', turnInFlight: false } : { status: 'succeeded' }));
+            expect(task.native.inputs).toHaveLength(3);
+            expect(await task.rows()).toEqual([]);
+        });
+    });
+
+it.each([['one task', false], ['a kept Run', true]] as const)('gives an added message its own turn when the turn ends while the Agent refuses it (%s)', { timeout: 90_000 }, async (_shape, kept) => {
+    let endTurn = () => {};
+    await withHandedOffTask({ steer: true, kept, onSteerRefused: () => endTurn() }, async task => {
+        endTurn = () => task.native.complete(answer('First draft.'));
+        await task.send('also check the links', 'steer_if_active');
+        await vi.waitFor(() => expect(task.native.inputs).toHaveLength(2), { timeout: 10_000 });
+        expect(task.native.inputs[1]).toMatchObject({ inputIds: ['also check the links'], delivery: { kind: 'newTurn' } });
+        await task.accepted('also check the links');
+        expect(task.readRun()).toMatchObject({ status: 'running' });
+        task.native.complete(answer('Links checked.'));
+        if (!kept) await task.waitForEnd();
+        await vi.waitFor(() => expect(task.readRun()).toMatchObject(kept ? { status: 'running', turnInFlight: false } : { status: 'succeeded' }));
+        expect(await task.rows()).toEqual([]);
+    });
+});
+
+it('keeps a kept Run open when its turn ends while the Agent refuses "Steer now"', { timeout: 90_000 }, async () => {
+    let endTurn = () => {};
+    await withHandedOffTask({ steer: true, kept: true, onSteerRefused: () => endTurn() }, async task => {
+        endTurn = () => task.native.complete(answer('First draft.'));
+        await task.send('also check the links', 'steer_now');
+        await vi.waitFor(async () => expect(await task.rows()).toMatchObject([{ localId: 'also check the links',
+            deliveryStatus: { status: 'blocked', reason: 'provider_rejected_before_acceptance' } }]), { timeout: 10_000 });
+        await task.send('then the changelog');
+        await vi.waitFor(() => expect(task.native.inputs).toHaveLength(2), { timeout: 10_000 });
+        await task.accepted('then the changelog');
+        expect(task.readRun()).toMatchObject({ status: 'running' });
     });
 });
 

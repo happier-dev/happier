@@ -182,7 +182,15 @@ export function createRetainedPendingHome(options: Readonly<{
         assertSession(request.sessionId);
         const state = target(request.recipient.runId);
         const row = state.rows.find(input => input.localId === request.localId);
-        if (row) row.blocked = request.reason;
+        // As the Server: an added message the Agent could not take now goes back to wait for its own turn.
+        const waits = request.reason === 'conditional_steer_unavailable';
+        if (row && waits) {
+          if (state.claimed !== row || state.claimedAction !== 'steer' || row.requestedAction?.kind !== 'steer_if_active') {
+            throw new Error('Only a claimed added message can go back to waiting');
+          }
+          row.requestedAction = { v: 1, kind: 'enqueue' };
+          state.version += 1;
+        } else if (row) row.blocked = request.reason;
         if (state.claimed === row) state.claimed = undefined;
         return SessionPendingExecutionRunBlockResponseV2Schema.parse({ v: 2, recipient: request.recipient, localId: request.localId,
           result: { ok: true, didUpdate: Boolean(row), pendingCount: 0, pendingBlockedCount: 0, pendingVersion: state.version } });
