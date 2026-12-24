@@ -735,27 +735,32 @@ export function createCliMessageActionDeps(
       // Local authority stays bound to its own Session. Standalone/other-Session
       // callers spend their admitted original requester's read custody instead.
       const invokeBoundSessionRpc = params.invokeBoundSessionRpc;
-      const { readRequesterAccountActionContext } = await import('@/daemon/sessionEncryption/requesterAccountActionContext');
+      const { readRequesterAccountActionContext, resolveReceivedSessionRequester } = await import('@/daemon/sessionEncryption/requesterAccountActionContext');
       const requester = readRequesterAccountActionContext(context?.externalActionExecutionAuthorization);
+      // A signed request of this computer's own Account (its API token) reads the Run as that Account.
+      const installedReader = context?.externalActionExecutionAuthorization && resolveReceivedSessionRequester(context) === null
+        ? params.credentials : undefined;
+      const runReader = requester ?? (installedReader ? { credentials: installedReader, isCurrent: async () => true,
+        serverHttpBaseUrl: params.serverHttpBaseUrl ?? resolveServerHttpBaseUrl() } : null);
       const readExecutionRun: Parameters<typeof sendSessionMessage>[0]['readExecutionRun'] = invokeBoundSessionRpc && sessionId === params.sessionId
         ? async (request: Readonly<{ sessionId: string; runId: string; signal?: AbortSignal }>) => (
             request.sessionId === params.sessionId
               ? invokeBoundSessionRpc(SESSION_RPC_METHODS.EXECUTION_RUN_GET, { runId: request.runId }, request.signal)
               : { ok: false, errorCode: 'execution_run_scope_mismatch' }
           )
-        : requester ? async request => {
+        : runReader ? async request => {
             if (request.sessionId !== sessionId) return { ok: false, errorCode: 'execution_run_scope_mismatch' };
-            if (!await requester.isCurrent()) return { ok: false, errorCode: 'not_authenticated' };
+            if (!await runReader.isCurrent()) return { ok: false, errorCode: 'not_authenticated' };
             const { getExecutionRun } = await import('@/session/services/executionRuns');
-            const result = await runWithServerHttpBaseUrl(requester.serverHttpBaseUrl, () => getExecutionRun({
+            const result = await runWithServerHttpBaseUrl(runReader.serverHttpBaseUrl, () => getExecutionRun({
               ...request.crypto,
-              token: requester.credentials.token,
+              token: runReader.credentials.token,
               sessionId: request.sessionId,
               request: { runId: request.runId },
               ...(context?.authority === 'account_automation' ? { authorityCeiling: 'account_automation' as const } : {}),
               ...(request.signal ? { signal: request.signal } : {}),
             }));
-            if (!await requester.isCurrent()) return { ok: false, errorCode: 'not_authenticated' };
+            if (!await runReader.isCurrent()) return { ok: false, errorCode: 'not_authenticated' };
             return result.ok ? result.data : { ok: false, errorCode: result.code };
           } : undefined;
       // A caller's Session key can support Ask. Write-only encrypted Send keeps its existing content refusal,

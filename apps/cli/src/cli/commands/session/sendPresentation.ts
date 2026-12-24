@@ -105,7 +105,7 @@ export const SESSION_SEND_PRESENTATION: ActionCliPresentation = {
     return {
       errorCode: code,
       errorMessage: cause === 'execution_run_not_running'
-        ? 'The Run has already finished, so your message was not sent.'
+        ? 'The Run has already finished, so your message was not sent. If it was a Review, ask for a follow-up instead.'
         : startFailure
         ? `Message accepted, but its Session could not start: ${startFailure}. Use Re-queue to restore the retained message from Not sent.`
         : `${UNDELIVERED_SEND_MESSAGES[status]}${reason ? `. ${reason.replace(/\.$/u, '')}` : ''} (${code}${causeText}).`,

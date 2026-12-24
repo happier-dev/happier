@@ -454,6 +454,46 @@ describe('target Session input authoring through HTTP', () => {
     } finally { identity.mockRestore(); }
   });
 
+  it.each([
+    { who: "the owner's API token", status: 'succeeded', custodianAccountId: 'requester', result: { status: 'rejected', code: 'session_input_target_unavailable',
+      failureCause: { errorCode: 'execution_run_not_running' } } },
+    { who: "the owner's API token", status: 'running', custodianAccountId: 'requester', result: { status: 'accepted', localId: 'token-input' } },
+    { who: "another person's token", status: 'succeeded', custodianAccountId: 'machine-owner', result: { status: 'accepted', localId: 'token-input' } },
+  ] as const)('answers $who about a $status Run', async ({ status, custodianAccountId, result }) => {
+    const target = { kind: 'session' as const, sessionId };
+    const input = { sessionId, message: 'One more thing', localId: 'token-input', recipient,
+      requestedAction: { v: 1 as const, kind: 'enqueue' as const }, reply: 'none', timeoutSeconds: 1 };
+    const externalActionCredential = { accountId: 'requester', principalId: 'principal', credentialId: 'credential', grant: API_TOKEN_FULL_GRANT_V1 };
+    const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'requester-proof', binding: {
+      ...externalActionCredential, serverIdentityId: 'home', machineId: 'machine-a', custodianAccountId, installationId: 'installation',
+      actionId: 'session.message.send', requestId: 'token-send', target,
+      requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1({ v: 1, requestId: 'token-send', target, input }),
+      accountEncryptionMode: 'plain',
+    } });
+    const token = `e30.${Buffer.from(JSON.stringify({ sub: 'requester' })).toString('base64url')}.fixture`;
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json(FeaturesResponseSchema.parse({
+      features: { workflows: { enabled: true } }, capabilities: { session: { pendingInput: { protocolVersion: 3 } } },
+    }))));
+    http.request.mockImplementation(async () => ({ status: 200, data: ActionAutomationIndexV1Schema.parse({ v: 1, rows: [] }) }));
+    rpc.callSessionRpc.mockImplementation(async () => ({ ok: true, data: { run: {
+      runId: 'run-a', callId: 'call-a', sidechainId: 'sidechain-a', intent: 'review',
+      backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, permissionMode: 'read-only',
+      retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response', status, startedAtMs: 1,
+    } } }));
+    const deps = createCliActionDeps({ token, credentials: { token, encryption: null }, sessionId, mode: 'plain', ctx: null,
+      machineActionDirectTargetTransport: createLocalMachineActionTransportFixture('machine-a'),
+      machineAdmissionTransport: async request => ({ status: 'accepted', localId: request.localId }),
+      externalActionMachineRequestPrivateKey: nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(23)).secretKey,
+      externalActionMachineInstallationId: 'installation', serverIdentityId: 'home' });
+    const executor = createActionExecutor({ ...deps, readActionsSettings: (context: ActionExecutorContext) => ActionsSettingsV1Schema.parse({
+      v: 1, ...context.actionsSettings, approvalWaivedSurfaces: { 'session.message.send': Object.keys(ActionSurfaceSchema.shape) } }) });
+    expect(await executor.execute('session.message.send', input, { surface: 'api', authority: 'account_automation',
+      externalActionTarget: target, externalActionExecutionAuthorization: authorization, externalActionCredential,
+    })).toMatchObject({ ok: true, result });
+    // The computer never reads its owner's Run for another person.
+    if (custodianAccountId === 'machine-owner') expect(rpc.callSessionRpc).not.toHaveBeenCalled();
+  });
+
   it('admits a granted permission alias on exactly its Send and inherits defaults on the next Send', async () => {
     const read = http.get.getMockImplementation()!;
     http.get.mockImplementation(async (...args: unknown[]) => {
