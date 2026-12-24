@@ -6,6 +6,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { SessionElapsedClock } from '@/components/sessions/companion/summary/SessionSummaryStatusLine';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { ICON_SIZE } from '@/components/ui/icons/Icon';
+import { useLayoutMaxWidthStyle } from '@/components/ui/layout/layout';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { useSessionAwareness } from '@/sync/domains/session/awareness/useSessionAwareness';
@@ -29,16 +30,21 @@ export const TranscriptSessionActivityLine = React.memo(function TranscriptSessi
     serverId: string;
 }>) {
     const { session, awareness, turnStartedAtMs } = useSessionAwareness(props.sessionId, props.serverId);
+    const columnStyle = useLayoutMaxWidthStyle();
     if (!session || !awareness) return null;
     const status = presentSessionAwarenessV1({ ...awareness, viewer: session.viewer });
     if (!RUNNING_STATES.has(status.state)) return null;
     return (
-        <TranscriptActivityLineRow
-            testID="transcript-session-activity"
-            words={status.statusText}
-            sinceMs={turnStartedAtMs}
-            animate={awareness.freshness === 'live'}
-        />
+        <View style={stylesheet.frame}>
+            <View style={[stylesheet.column, columnStyle]}>
+                <TranscriptActivityLineRow
+                    testID="transcript-session-activity"
+                    words={status.statusText}
+                    sinceMs={turnStartedAtMs}
+                    animate={awareness.freshness === 'live'}
+                />
+            </View>
+        </View>
     );
 });
 
@@ -77,6 +83,9 @@ export const TranscriptActivityLineRow = React.memo(function TranscriptActivityL
 });
 
 const stylesheet = StyleSheet.create((theme, rt) => ({
+    // The transcript's text column, like the other rows under the last message.
+    frame: { flexDirection: 'row', justifyContent: 'center' },
+    column: { flexGrow: 1, flexBasis: 0, minWidth: 0, paddingHorizontal: theme.space.s16 },
     row: {
         flexDirection: 'row',
         alignItems: 'center',
