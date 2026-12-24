@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
 import { ProjectAccountRowMutationRequestV1Schema, ProjectAccountRowV1Schema } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionRequestEnvelopeV1Schema, ExternalActionRequestEnvelopeV2Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionRequestEnvelopeV2Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { ManagedMachinePublicFullV1Schema, type ManagedMachineEnrollmentIdentityV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { createDeferred, renderHook, standardCleanup } from '@/dev/testkit';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -551,11 +551,9 @@ describe('managed configurator uses the exact Home Action front door', () => {
     });
     it('refuses a catalog qualified for a different controller installation than the requested one', async () => {
         const serverId = await harness.addHome({ name: 'Compute', serverUrl: 'https://qualified-catalog.example', serverIdentityId: 'srv_qualified_catalog', accountId: 'owner', currentAccount: true });
-        harness.answer(serverId, '/v1/actions/machines.provisioners.list', { select: value => {
-            const envelope = ExternalActionRequestEnvelopeV1Schema.parse(value);
-            return { body: { v: 1, actionId: 'machines.provisioners.list', requestId: envelope.requestId, execution: { ok: true,
-                result: { controller: { machineId: 'host', installationId: 'replacement' }, provisioners: [] } } } };
-        } });
+        await answerExternalActionAccountForHome(harness, serverId, { machineId: 'host', installationId: 'installation',
+            actionId: 'machines.provisioners.list', tokenEpoch: 0,
+            execute: () => ({ controller: { machineId: 'host', installationId: 'replacement' }, provisioners: [] }) });
         const { createManagedProvisionerClient } = await import('./managedProvisionerClient');
         const client = createManagedProvisionerClient({ serverId, accountId: 'owner' }, 'srv_qualified_catalog');
         expect(await client.read('machines.provisioners.list', { homeId: 'srv_qualified_catalog',
@@ -592,10 +590,8 @@ describe('managed configurator uses the exact Home Action front door', () => {
     it('lists without acquiring and preserves normal Ask-first custody for Create', async () => {
         const serverId = await harness.addHome({ name: 'Compute', serverUrl: 'https://compute.example', serverIdentityId: 'srv_compute', accountId: 'owner', currentAccount: true });
         await harness.addHome({ name: 'Other', serverUrl: 'https://other.example', serverIdentityId: 'srv_other', accountId: 'other' });
-        harness.answer(serverId, '/v1/actions/machines.provisioners.list', { select: value => {
-            const envelope = ExternalActionRequestEnvelopeV1Schema.parse(value);
-            return { body: { v: 1, actionId: 'machines.provisioners.list', requestId: envelope.requestId, execution: { ok: true, result: { provisioners: [] } } } };
-        } });
+        await answerExternalActionAccountForHome(harness, serverId, { machineId: 'host', installationId: 'installation',
+            actionId: 'machines.provisioners.list', tokenEpoch: 0, execute: () => ({ provisioners: [] }) });
         const { createManagedProvisionerClient } = await import('./managedProvisionerClient');
         const client = createManagedProvisionerClient({ serverId, accountId: 'owner' }, 'srv_compute');
         expect(await client.execute('machines.provisioners.list', { homeId: 'srv_compute', controller: { machineId: 'host', installationId: 'installation' } })).toEqual({ kind: 'succeeded', value: { provisioners: [] } });

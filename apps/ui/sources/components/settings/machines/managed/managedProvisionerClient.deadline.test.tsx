@@ -9,6 +9,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ExternalActionMachineBootstrapV1Schema, ExternalActionRequestEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { installApprovalCommonModuleMocks } from '@/components/approvals/approvalsTestHelpers';
 import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { createPlainAccountActionAdmissionHttpResponse } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
@@ -34,6 +35,12 @@ const installationPublicKey = encodeBase64(nacl.sign.keyPair().publicKey, 'base6
 function controllerHttp(path: string, homeId: string, init?: RequestInit): Response | null {
     if (path === '/v1/machines/read-batch') return createMachineReadBatchResponseFixture(init?.body, id => id === 'controller'
         ? { ...createPlainMachineRowFixture({ id, accountId: 'catalog-owner', machine: createManagedControllerMachineFixture({ id, installationId: 'installation', installationPublicKey }) }), installationId: 'installation', installationPublicKey } : null);
+    // The App reads whose Machine the controller is before it sends a request there.
+    if (path === '/v1/machines/controller' || path === '/v1/machines/controller/access') {
+        const machine = { ...createPlainMachineRowFixture({ id: 'controller', accountId: 'catalog-owner', machine: createManagedControllerMachineFixture({ id: 'controller', installationId: 'installation', installationPublicKey }) }), installationId: 'installation', installationPublicKey };
+        return Response.json(path.endsWith('/access') ? { machineId: machine.id, custodian: machine.access.custodian, access: machine.access,
+            canManage: true, grants: [], ownDirectGrant: false, ownAccessSources: [] } : { machine });
+    }
     if (!path.startsWith('/v1/actions/') || !path.endsWith('/execution-authorization')) return null;
     const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(JSON.parse(String(init?.body)));
     const actionId = ActionIdSchema.parse(path.slice('/v1/actions/'.length, -'/execution-authorization'.length));
@@ -70,12 +77,13 @@ describe('managed catalog request lifetime', () => {
             const path = new URL(String(url)).pathname;
             const controllerResponse = controllerHttp(path, homeId, init);
             if (controllerResponse) return controllerResponse;
-            if (path === '/v1/account/encryption') {
+            const admission = createPlainAccountActionAdmissionHttpResponse(path);
+            if (path === '/v1/account/encryption/currentness') {
                 const pending = new Promise<void>(resolve => { releasePreparation = resolve; });
                 preparationIssued();
                 await pending;
-                return Response.json({ mode: 'plain', updatedAt: 1 });
             }
+            if (admission) return admission;
             if (path === '/v2/account/settings') return Response.json({ content: null, version: 0 });
             if (path !== '/v1/actions/machines.provisioners.list') return Response.json({}, { status: 404 });
             requestSignal = init?.signal;
@@ -125,8 +133,8 @@ describe('managed catalog request lifetime', () => {
             const controllerResponse = controllerHttp(path, homeId, init);
             if (controllerResponse) return controllerResponse;
             if (path === '/v1/features') return Response.json(createRootLayoutFeaturesResponse());
-            if (path === '/v1/auth/ping') return Response.json({});
-            if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
+            const admission = createPlainAccountActionAdmissionHttpResponse(path);
+            if (admission) return admission;
             if (path === '/v2/account/settings') return Response.json({ content: null, version: 0 });
             if (path !== '/v1/actions/machines.provisioners.list') return Response.json({}, { status: 404 });
             reads++;
@@ -169,10 +177,12 @@ describe('managed catalog request lifetime', () => {
             const path = new URL(String(url)).pathname;
             const controllerResponse = controllerHttp(path, homeId, init);
             if (controllerResponse) return controllerResponse;
-            if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
+            const admission = createPlainAccountActionAdmissionHttpResponse(path);
+            if (admission) return admission;
             if (path === '/v1/machines') return Response.json([ExternalActionMachineBootstrapV1Schema.parse({ id: 'controller', kind: 'persistent', active: true,
                 installationId: 'installation', revokedAt: null, replacedByMachineId: null, dataEncryptionKey: null,
                 access: { custodian: { accountId: 'catalog-owner', displayName: 'Catalog owner' }, accessState: 'ready', role: 'manage', resourceMode: 'plain' } })]);
+            if (!path.startsWith('/v1/actions/')) return Response.json({}, { status: 404 });
             requestSignal = init?.signal;
             const envelope = readEnvelope(init);
             const pending = new Promise<void>(resolve => { release = resolve; });

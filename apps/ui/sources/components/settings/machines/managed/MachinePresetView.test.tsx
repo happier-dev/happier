@@ -64,6 +64,7 @@ import { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugin
 import { ManagedMachinePresetCreateInputV1Schema, ManagedMachinePresetUpdateInputV1Schema, ManagedMachinePresetV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 import { openManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { publishMachineActivityForTest, publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
+import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { answerExternalActionAccountForHome } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 
 const route = vi.hoisted(() => ({ push: vi.fn(), replace: vi.fn(), params: {} as Record<string, string | string[] | undefined> }));
@@ -120,6 +121,8 @@ vi.mock('@legendapp/list/react-native', async () => {
 });
 const harness = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(harness);
+// The App's entry loads Sync before any page; the Machines page asks it for offline computers.
+await loadSyncSingletonForTests();
 const { renderMountedCurrentUiContext } = await import('@/dev/testkit/harness/mountedCurrentUiContext');
 const { CurrentUiContextCommandsProvider, useCurrentUiContextComposedCommands } = await import('@/components/appShell/currentUiContext/CurrentUiContextCommands');
 const { usePublishCurrentUiContext } = await import('@/components/appShell/currentUiContext/CurrentUiContextProvider');
@@ -1389,8 +1392,8 @@ describe('reachable preset detail', () => {
       const optionsHints = manifest.contributes.actions.find(action => action.id === lima.descriptor.actions.options)?.inputHints;
       const declaredTitle = (path: string) => {
         const title = optionsHints?.fields.find(field => field.path === path)?.title;
-        if (typeof title !== 'string') throw new Error(`Expected Lima's authored title for ${path}`);
-        return title;
+        if (!title) throw new Error(`Expected Lima's authored title for ${path}`);
+        return typeof title === 'string' ? title : title.fallback;
       };
       const choices = { arch: 'x86_64', cpus: 4, image, store: '/home/happier/.lima', mounts: [], vmType: 'qemu', diskGiB: 100, memoryGiB: 4 };
       const saved = createDelegatedManagedPresetFixture({
@@ -3099,7 +3102,7 @@ describe('reachable preset detail', () => {
         screen.findByTestId('managed-config.save-preset')?.props.disabled,
       ).toBe(false),
     );
-    expect(screen.findAllByType(MachineConfigurationReceipt)[0]!.props.model.name).toBe('Custom compute');
+    expect(screen.findAllByType(MachineConfigurationReceipt)[0]!.props.model.name).toBe('Build box');
     await act(async () => screen.pressByTestId('managed-config.save-preset'));
     await waitForHomeGovernance(() =>
       expect(harness.requestsFor('/v1/machines/presets/create')).toHaveLength(
@@ -3109,7 +3112,7 @@ describe('reachable preset detail', () => {
     const copied = readCreatedPreset(harness.requestsFor('/v1/machines/presets/create')[0]!.input);
     expect(copied).toMatchObject({
       homeId: preset.homeId,
-      launch: { ...original.launch, name: 'Custom compute' },
+      launch: { ...original.launch, name: 'Build box' },
       controller: preset.controller,
       ...policy,
     });

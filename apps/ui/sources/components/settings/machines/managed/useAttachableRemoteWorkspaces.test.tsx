@@ -428,7 +428,7 @@ describe('useAttachableRemoteWorkspaces (listAll per-provider failure isolation)
             if (readCallCount === 1) {
                 return Promise.resolve({
                     kind: 'ready' as const,
-                    request: { tag: 'stale-binding-1' },
+                    request: { tag: 'stale-binding-1', homeId: 'home-1', scope: { serverId: 'server-1', accountId: 'owner' } },
                     options: {},
                     workspaces: [{ id: 'ws-old', name: 'old-dev', template: null, status: 'running' as const }],
                 });
@@ -484,7 +484,7 @@ describe('useAttachableRemoteWorkspaces (listAll per-provider failure isolation)
             // Once binding 2 settles, attach uses binding 2's settlement.
             const freshAccount = {
                 kind: 'ready' as const,
-                request: { tag: 'fresh-binding-2' },
+                request: { tag: 'fresh-binding-2', homeId: 'home-1', scope: { serverId: 'server-1', accountId: 'owner' } },
                 options: {},
                 workspaces: [{ id: 'ws-new', name: 'new-dev', template: null, status: 'running' as const }],
             };

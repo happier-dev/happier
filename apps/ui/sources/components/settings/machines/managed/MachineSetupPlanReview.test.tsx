@@ -35,7 +35,7 @@ it('never presents a refusal code as its sentence, when the error text is only t
     details: { code: 'target_unavailable', diagnostic: { reason: 'own_reachable_machine_absent' } } };
   const description = describeMachineSetupPlanFailure(failure, id => id);
   expect(description).not.toContain('target_unavailable');
-  expect(description).toBe(t('common.requestFailed'));
+  expect(description).toBe(t('pluginRuntime.machineTargetUnavailable'));
 });
 
 it('keeps the administrator repair in the shared native Setup review presentation', async () => {

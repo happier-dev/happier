@@ -42,7 +42,7 @@ describe("a managed Create's fact line", () => {
     storage.setState({ machineListByServerId: { home: [STUDIO] } });
     const line =
       describeManagedAcquireApprovalLine(
-        limaCreate({ machineId: STUDIO.id, installationId: 'installed' }),
+        limaCreate({ machineId: STUDIO.id, installationId: 'installed' }), 'home',
       ) ?? '';
     const kind = line.split(' · ')[0] ?? '';
     expect(kind).toMatch(/^Lima .+ on Studio Mac$/);
@@ -55,9 +55,9 @@ describe("a managed Create's fact line", () => {
         limaCreate({
           machineId: 'not-yet-listed',
           installationId: 'installed',
-        }),
+        }), 'home',
       ) ?? '';
-    const local = describeManagedAcquireApprovalLine(limaCreate()) ?? '';
+    const local = describeManagedAcquireApprovalLine(limaCreate(), 'home') ?? '';
     for (const line of [unnamed, local]) {
       expect(line).toMatch(/^Lima /);
       expect(line).not.toContain(' on ');
