@@ -119,7 +119,7 @@ describe('normalizeTranscriptHistoryResult', () => {
   it('keeps a re-remembered empty diff call among the most recent 256 ids', () => {
     const state = createTranscriptHistoryNormalizationSequenceState();
     const call = (callId: string) => ({ role: 'agent', content: { type: 'acp', data: {
-      type: 'tool-call', callId, name: 'Diff', input: { _happier: { canonicalToolName: 'Diff' }, files: [] },
+      type: 'tool-call', callId, name: 'Diff', input: { _happier: { v: 2, protocol: 'acp', provider: 'claude', rawToolName: 'Diff', canonicalToolName: 'Diff' }, files: [] },
     } } });
     for (let i = 0; i < 256; i++) shouldSuppressTranscriptItemForEmptyCanonicalTurnDiff(call(`diff-${i}`), state);
     shouldSuppressTranscriptItemForEmptyCanonicalTurnDiff(call('diff-0'), state);
@@ -189,6 +189,10 @@ describe('normalizeTranscriptHistoryResult', () => {
     const turnDiffInput = {
       files: [],
       _happier: {
+        v: 2,
+        protocol: 'acp',
+        rawToolName: 'Diff',
+        canonicalToolName: 'Diff',
         sessionChangeScope: 'turn',
         turnId: 'turn-1',
         sessionId: 'session-1',
