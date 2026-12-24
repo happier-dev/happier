@@ -47,11 +47,12 @@ const presetState = { byEntry: new Map([['sbx1', preset()]]) };
 const repairMock = vi.hoisted(() => vi.fn());
 const readCatalogMock = vi.hoisted(() => vi.fn());
 const readCheckMock = vi.hoisted(() => vi.fn());
+const isolationState = vi.hoisted(() => ({ policy: null as MachineIsolationPolicyV1 | null, savePolicy: vi.fn() }));
 const presentationState = vi.hoisted(() => ({ actionsById: {} as Record<string, unknown> }));
 
 vi.mock('@/hooks/machine/useMachineIsolationPolicy', () => ({
-  useMachineIsolationPolicy: () => ({ policy: CONFIGURED_POLICY,
-    snapshot: { status: 'ready', policy: CONFIGURED_POLICY }, savePolicy: vi.fn(), saving: false, targetKey: 'isolation:m-1' }),
+  useMachineIsolationPolicy: () => ({ policy: isolationState.policy,
+    snapshot: { status: 'ready', policy: isolationState.policy }, savePolicy: isolationState.savePolicy, saving: false, targetKey: 'isolation:m-1' }),
 }));
 vi.mock('./useMachineIsolationSummary', () => ({ useMachineIsolationPresets: () => presetState }));
 vi.mock('@/components/settings/machines/managed/useHostMachineSandboxes', () => ({
@@ -76,6 +77,8 @@ vi.mock('@/components/settings/machines/managed/useManagedProvisionerPresentatio
 }));
 
 const { MachineIsolationPage } = await import('./MachineIsolationPage');
+const { MachineIsolationPageView } = await import('./MachineIsolationPageView');
+const { Modal } = await import('@/modal');
 const { resetScopedHomeActionExecutorsForTests } = await import('@/sync/ops/actions/scopedHomeActionExecutor');
 const machine = createMachineFixture({ id: CONTROLLER.machineId, installationId: CONTROLLER.installationId, active: true });
 let serverId: string;
@@ -92,6 +95,9 @@ beforeEach(async () => {
   readCheckMock.mockReset();
   repairMock.mockReset().mockImplementation(async () => { signedIn = false; return { ok: true }; });
   signedIn = true;
+  isolationState.policy = CONFIGURED_POLICY;
+  isolationState.savePolicy.mockReset().mockResolvedValue(null);
+  vi.mocked(Modal.confirm).mockReset().mockResolvedValue(false);
   presetState.byEntry = new Map([['sbx1', preset()]]);
   serverId = await harness.addHome({ name: 'Compute', serverUrl: 'https://isolation-sign-out.example.test',
     serverIdentityId: HOME_ID, accountId: 'acct-1', currentAccount: true });
@@ -128,6 +134,31 @@ afterEach(async () => {
   standardCleanup();
   clearPluginAccountAvailabilityProjection();
   await harness.reset();
+});
+
+describe('MachineIsolationPage Remove', () => {
+  it('removes a sandbox no work uses at once, and asks only before work would run directly on the machine', async () => {
+    const directly = { kind: 'directly' } as const;
+    const removed = { configuredSandboxes: {}, workKinds: { sessions: directly, botsChannels: directly, automationsWorkflows: directly } };
+    const remove = async (screen: Awaited<ReturnType<typeof renderScreen>>) => {
+      const view = screen.tree.findByType(MachineIsolationPageView);
+      await React.act(async () => { view.props.onRemove(view.props.entries[0]!); });
+    };
+    isolationState.policy = { ...CONFIGURED_POLICY, workKinds: removed.workKinds };
+    await remove(await renderScreen(page()));
+    expect(Modal.confirm).not.toHaveBeenCalled();
+    expect(isolationState.savePolicy).toHaveBeenCalledExactlyOnceWith(removed);
+
+    isolationState.savePolicy.mockClear();
+    isolationState.policy = CONFIGURED_POLICY;
+    const used = await renderScreen(page());
+    await remove(used);
+    expect(Modal.confirm).toHaveBeenCalledOnce();
+    expect(isolationState.savePolicy).not.toHaveBeenCalled();
+    vi.mocked(Modal.confirm).mockResolvedValue(true);
+    await remove(used);
+    expect(isolationState.savePolicy).toHaveBeenCalledExactlyOnceWith(removed);
+  });
 });
 
 describe('MachineIsolationPage contributed provider sign-out action', () => {

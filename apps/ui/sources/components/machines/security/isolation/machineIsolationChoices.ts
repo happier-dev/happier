@@ -51,6 +51,14 @@ export function withMachineIsolationSandbox(policy: MachineIsolationPolicyV1, en
     return { id, policy: entry.useFor ? withMachineIsolationWorkTarget(withEntry, entry.useFor, id) : withEntry };
 }
 
+/** Whether any kind of work runs in this entry now: then removing it changes where that work runs. */
+export function usesMachineIsolationSandbox(policy: MachineIsolationPolicyV1, id: string): boolean {
+    return MACHINE_ISOLATION_WORK_KINDS.some(kind => {
+        const choice = policy.workKinds[kind];
+        return choice.kind === 'sandbox' && choice.configuredSandboxId === id;
+    });
+}
+
 /** Removing an entry moves every work kind that used it back to Directly, in the same save. */
 export function withoutMachineIsolationSandbox(policy: MachineIsolationPolicyV1, id: string): MachineIsolationPolicyV1 {
     const { [id]: _removed, ...configuredSandboxes } = policy.configuredSandboxes;

@@ -28,6 +28,7 @@ import { getSyncSingleton } from '@/sync/runtime/getSyncSingleton';
 import { t } from '@/text';
 
 import {
+  usesMachineIsolationSandbox,
   withMachineIsolationLifecycle,
   withMachineIsolationSandbox,
   withMachineIsolationWorkTarget,
@@ -158,6 +159,15 @@ export function MachineIsolationPage(
   );
   const onRemove = React.useCallback(
     (entry: MachineIsolationEntryRow) => {
+      const remove = () => {
+        if (latestPolicy.current)
+          void save(withoutMachineIsolationSandbox(latestPolicy.current, entry.id));
+      };
+      // Nothing runs in it, so nothing is lost: adding it again is the same two presses.
+      if (latestPolicy.current && !usesMachineIsolationSandbox(latestPolicy.current, entry.id)) {
+        remove();
+        return;
+      }
       void Modal.confirm(
         t('machineDetailPage.isolation.sandboxes.removeTitle', {
           name: entry.name,
@@ -168,10 +178,7 @@ export function MachineIsolationPage(
           destructive: true,
         },
       ).then((confirmed) => {
-        if (confirmed && latestPolicy.current)
-          void save(
-            withoutMachineIsolationSandbox(latestPolicy.current, entry.id),
-          );
+        if (confirmed) remove();
       });
     },
     [save],
