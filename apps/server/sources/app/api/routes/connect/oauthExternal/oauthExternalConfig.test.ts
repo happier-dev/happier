@@ -1,9 +1,22 @@
 import { describe, expect, it } from 'vitest';
 
+import { readAuthMtlsFeatureEnv } from '@/app/features/catalog/readFeatureEnv';
+
 import {
+  resolveOauthStateAttemptTtlMsFromEnv,
+  resolveOAuthPendingTtlMsFromEnv,
   resolveWebAppOAuthReturnUrlFromEnv,
   resolveWebAppOAuthReturnUrlFromRequestHeaders,
 } from './oauthExternalConfig';
+
+describe('time to finish a sign-in in another window', () => {
+  it('gives a certificate check as long as a company sign-in', () => {
+    const certificateMs = readAuthMtlsFeatureEnv({}).claimTtlSeconds * 1000;
+    expect(certificateMs).toBe(resolveOauthStateAttemptTtlMsFromEnv({}));
+    expect(certificateMs).toBe(resolveOAuthPendingTtlMsFromEnv({}));
+    expect(readAuthMtlsFeatureEnv({ HAPPIER_FEATURE_AUTH_MTLS__CLAIM_TTL_SECONDS: '45' }).claimTtlSeconds).toBe(45);
+  });
+});
 
 describe('resolveWebAppOAuthReturnUrlFromEnv', () => {
   it('allows the bundled Tauri return URL by default through the shared redirect validator', () => {

@@ -9,6 +9,7 @@ import {
     HOME_CERTIFICATE_FORWARDED_FORMATS,
     HOME_CERTIFICATE_IDENTITY_SOURCES,
 } from '@happier-dev/protocol/serverConfig/homeSettingsOwnership';
+import { POLICIES_SERVER_CONFIG } from '@happier-dev/protocol/serverConfig/entries/policiesEntries';
 import { type ServerConfigEntryInput } from '@happier-dev/protocol/serverConfig/serverConfigEntry';
 
 import type { FEATURE_ENV_KEYS } from './featureEnvSchema';
@@ -773,7 +774,8 @@ export const FEATURE_READER_DEFAULTS = {
     },
     authMtlsClaimTtlSeconds: {
         type: 'int',
-        default: 60,
+        // A person chooses a certificate in another window, like a company sign-in: both get the same time.
+        default: POLICIES_SERVER_CONFIG.OAUTH_STATE_TTL_SECONDS.default,
         bounds: { min: 10, max: 3600 },
         ...POLICY,
         featureId: 'auth.mtls',

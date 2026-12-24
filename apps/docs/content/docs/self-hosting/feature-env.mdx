@@ -60,7 +60,7 @@ Grouped by feature family.
 | `HAPPIER_FEATURE_AUTH_MTLS__ALLOWED_EMAIL_DOMAINS` | Setting | list | — | Live | Home settings or env | Email domains allowed to sign in with mTLS (comma or space separated). |
 | `HAPPIER_FEATURE_AUTH_MTLS__ALLOWED_ISSUERS` | Setting | string | — | Live | Home settings or env | Certificate issuers allowed: CN values separated by commas, or DNs separated by semicolons or newlines. |
 | `HAPPIER_FEATURE_AUTH_MTLS__AUTO_PROVISION` | Setting | boolean | `false` | Live | Home settings or env | Create an account on first mTLS sign-in. |
-| `HAPPIER_FEATURE_AUTH_MTLS__CLAIM_TTL_SECONDS` | Setting | int 10–3600 | `60` | Live | Home settings or env | Lifetime of an mTLS sign-in claim code, in seconds. |
+| `HAPPIER_FEATURE_AUTH_MTLS__CLAIM_TTL_SECONDS` | Setting | int 10–3600 | `600` | Live | Home settings or env | Lifetime of an mTLS sign-in claim code, in seconds. |
 | `HAPPIER_FEATURE_AUTH_MTLS__ENABLED` | Switch | boolean | `false` | Live | Home settings or env | mTLS client certificate authentication support. |
 | `HAPPIER_FEATURE_AUTH_MTLS__FORWARDED_EMAIL_HEADER` | Setting | string | `x-happier-client-cert-email` | Live | Home settings or env | Header carrying the certificate email in forwarded mode. |
 | `HAPPIER_FEATURE_AUTH_MTLS__FORWARDED_FINGERPRINT_HEADER` | Setting | string | `x-happier-client-cert-sha256` | Live | Home settings or env | Header carrying the certificate SHA-256 fingerprint in forwarded mode. |

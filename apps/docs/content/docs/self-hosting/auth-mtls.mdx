@@ -306,7 +306,7 @@ For a **mixed HTTPS and Iroh Home**, publish the HTTPS gateway and use the Home'
 For an **Iroh-only Home** with no HTTPS gateway, configure another supported sign-in method. The Iroh path cannot provide HTTPS certificate proof.
 
 - `HAPPIER_FEATURE_AUTH_MTLS__RETURN_TO_ALLOW_PREFIXES` (CSV; defaults to `happier://` and `HAPPIER_WEBAPP_URL`)
-- `HAPPIER_FEATURE_AUTH_MTLS__CLAIM_TTL_SECONDS` (default `60`)
+- `HAPPIER_FEATURE_AUTH_MTLS__CLAIM_TTL_SECONDS` (default `600`, the same time as `OAUTH_STATE_TTL_SECONDS`)
 
 Notes:
 
