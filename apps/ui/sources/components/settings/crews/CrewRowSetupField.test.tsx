@@ -57,7 +57,7 @@ async function openCrew({ background = false, saved = [], gonePreset, goneCrew, 
     store('website', { name: 'Website', lead: { rowId: 'lead', as: 'session', roleId: 'builder', job: '' }, members: [] });
     const presets: ProfileRowV1[] = [...saved];
     const promptLibrary = createPromptLibraryCatalogBoundary();
-    const state = { refusePresets: false };
+    const state: { refusePresets: boolean; holdPresets?: Promise<void> } = { refusePresets: false };
     const served = await serveActionHomes({
         homes: [
             { key: 'home', serverUrl: 'https://crew-setup.test', accountId: 'owner', currentAccount: true },
@@ -65,6 +65,7 @@ async function openCrew({ background = false, saved = [], gonePreset, goneCrew, 
         ],
         route: async request => {
             if (request.path === '/v1/features') return Response.json(createRootLayoutFeaturesResponse());
+            if (request.path === '/v1/account/authoring-memory') return Response.json({ rows: [] });
             const addressed = request.home === 'home';
             const localPresets = addressed ? presets : [];
             const transferControl = { status: 'absent' } as const;
@@ -83,6 +84,7 @@ async function openCrew({ background = false, saved = [], gonePreset, goneCrew, 
             }
             if (request.path === PROFILE_RECORDS_ROUTE_V1 && request.method === 'POST') {
                 const mutation = ProfileRowMutationV1Schema.parse(request.body);
+                await state.holdPresets;
                 if (!addressed || state.refusePresets) return Response.json({ status: 'conflict', revision: 4 });
                 presets.push({ id: mutation.id, revision: 1, content: mutation.content });
                 return Response.json({ status: 'updated', revision: 1, cursor: 1, referenceGuardRevision: 1 });
@@ -139,7 +141,7 @@ it('saves a Custom agent as a preset, uses it in the row, and offers it again fr
 
     f.state.refusePresets = true;
     await f.press('crew.row.build.setup.custom.use');
-    await vi.waitFor(() => expect(f.banner('crew.row.build.setup.custom.failure')?.props).toMatchObject({ title: t('crews.saveFailed'), details: ['profile_revision_conflict'] }));
+    await vi.waitFor(() => expect(f.banner('crew.row.build.failure')?.props).toMatchObject({ title: t('crews.saveFailed'), details: ['profile_revision_conflict'] }));
     expect(f.row('build')?.setup).toMatchObject({ kind: 'custom', setup: { placement: { kind: 'managed' } } });
 
     f.state.refusePresets = false;
@@ -158,6 +160,32 @@ it('saves a Custom agent as a preset, uses it in the row, and offers it again fr
     await f.press(`crew.row.build.setup:preset:${f.presets[0]!.id}`);
     await vi.waitFor(() => expect(f.row('build')?.setup).toMatchObject({ kind: 'preset', presetName: 'Careful builder' }));
     await f.reopen();
+    await f.openRow('build');
+    expect(f.setupLabel('build')).toBe('Setup: Careful builder');
+});
+
+it.each([{ refused: false }, { refused: true }])('finishes saving a Custom agent as a preset after its row is closed: %o', async ({ refused }) => {
+    const f = await openCrew();
+    await f.openRow('build');
+    await f.press('crew.row.build.setup.trigger');
+    await f.press('crew.row.build.setup.custom.open');
+    await f.press('crew.row.build.setup.custom.keep');
+    await f.type('crew.row.build.setup.custom.name', 'Careful builder');
+    let release!: () => void;
+    f.state.holdPresets = new Promise(resolve => { release = resolve; });
+    f.state.refusePresets = refused;
+    await f.press('crew.row.build.setup.custom.use');
+    await vi.waitFor(() => expect(f.presetWrites()).toHaveLength(1));
+    await f.press('crew.row.build');
+    expect(f.find('crew.row.build.setup.custom')).toBeFalsy();
+    release();
+    if (refused) {
+        await vi.waitFor(() => expect(f.banner('crew.row.build.failure')?.props).toMatchObject({ title: t('crews.saveFailed'), details: ['profile_revision_conflict'] }));
+        expect(f.row('build')).not.toHaveProperty('setup');
+        return;
+    }
+    await vi.waitFor(() => expect(f.row('build')?.setup).toEqual({ kind: 'preset', presetId: f.presets[0]?.id, presetName: 'Careful builder' }));
+    expect(f.banner('crew.row.build.failure')).toBeUndefined();
     await f.openRow('build');
     expect(f.setupLabel('build')).toBe('Setup: Careful builder');
 });

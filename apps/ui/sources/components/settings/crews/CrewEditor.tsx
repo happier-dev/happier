@@ -5,6 +5,7 @@ import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 import type { CrewArtifactV1, CrewRowV1 } from '@happier-dev/protocol/sessions';
 import type { CrewStoreCopyV1 } from '@happier-dev/protocol/sessions/crews/crewArtifactV1';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { AiLaunchProfile } from '@happier-dev/protocol/profiles/read';
 import type { RoleArtifactV1 } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
 import { hasResourceAccessLevelV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
 
@@ -15,6 +16,7 @@ import { AgentGlyphSlotMark } from '@/agents/registry/AgentIcon';
 import { CrewMark } from '@/agents/presentation/CrewMark';
 import { useMemoryOffline } from '@/components/memory/useMemoryOffline';
 import { CrewIconTiles } from '@/components/sessions/organization/CrewIconTiles';
+import { useSaveLaunchProfile, type LaunchProfileSaveRefusal } from '@/components/profiles/edit/useSaveLaunchProfile';
 import { STORE_KIND_GLYPHS } from '@/components/store/catalog/StoreItemMark';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
@@ -102,6 +104,15 @@ export function CrewEditor(props: CrewEditorProps) {
     const model = useCrewEditor(props.initial, props.api, crewId => { allowLeaving.current?.(); props.onCreated(crewId); },
         props.onClose, props.prepareCreate);
     const { crew, saved } = model.current;
+    // The page saves a row's Custom agent as a Preset, so closing the row meanwhile changes nothing.
+    const presetRefusal = React.useRef<LaunchProfileSaveRefusal | undefined>(undefined);
+    const savePreset = useSaveLaunchProfile({ scope: props.scope ?? null, onRefusal: refusal => { presetRefusal.current = refusal; } });
+    const saveRowPreset = async (rowId: string, preset: AiLaunchProfile) => await model.prepareRow(rowId, async () => {
+        presetRefusal.current = undefined;
+        const result = await savePreset(preset);
+        return result ? { ok: true, apply: row => ({ ...row, setup: { kind: 'preset', presetId: result.profile.id, presetName: result.profile.name } }) }
+            : { ok: false, error: 'action_failed', errorCode: 'action_failed', presetRefusal: presetRefusal.current };
+    }) === null;
     const creating = saved === null;
     // Without the Home nothing can be saved, so the page stays readable and says so once.
     const { offline, since: offlineSince } = useMemoryOffline(props.scope?.serverId ?? '');
@@ -224,7 +235,7 @@ export function CrewEditor(props: CrewEditorProps) {
                 onSaveRole={!creating && createRole ? () => { void model.prepareRow(row.rowId, latest => authorCrewRowRole(latest, role, createRole)); } : undefined}
                 onCopyRole={!creating && role && createRole ? () => { void model.prepareRow(row.rowId, () => copyCrewRowRole(role, createRole)); } : undefined}
                 onSaveBranch={!creating && acceptsCrewChildren(row) ? () => { void model.saveBranch(row.rowId); } : undefined}
-                SetupControl={props.SetupControl} />
+                SetupControl={props.SetupControl} onSavePreset={preset => saveRowPreset(row.rowId, preset)} />
             {/* The roster always shows its whole tree (lab crewPage:a); opening a row edits it in place. */}
             {/* What the lead starts shares one level with the crew's other Sessions, so its line runs on to them. */}
             {renderRows(children, true, inTree ? [...continues, !last] : [], row.rowId !== crew.lead?.rowId || (!editable && !topSessions))}

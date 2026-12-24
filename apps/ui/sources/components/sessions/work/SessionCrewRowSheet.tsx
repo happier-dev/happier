@@ -10,6 +10,8 @@ import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionE
 import { CrewEditField } from '@/components/settings/crews/CrewEditField';
 import { acceptsCrewRole } from '@/components/settings/crews/CrewRosterRow';
 import { CrewRowSetupField } from '@/components/settings/crews/CrewRowSetupField';
+import { useSaveLaunchProfile, type LaunchProfileSaveRefusal } from '@/components/profiles/edit/useSaveLaunchProfile';
+import { LaunchProfileSaveNotice } from '@/components/settings/profiles/LaunchProfileSaveNotice';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { ValueFieldSelect } from '@/components/ui/forms/ValueFieldSelect';
 import { Text } from '@/components/ui/text/Text';
@@ -42,6 +44,8 @@ export function SessionCrewRowSheet(props: CustomModalInjectedProps & SessionCre
     const [row, setRow] = React.useState<CrewRowV1>(() => existing ? readAuthoredCrewRowV1(existing) : { rowId: randomUUID(), as, job: '' });
     const [customAgent, setCustomAgent] = React.useState(false);
     const [saving, setSaving] = React.useState(false);
+    const [presetRefusal, setPresetRefusal] = React.useState<LaunchProfileSaveRefusal | null>(null);
+    const savePreset = useSaveLaunchProfile({ scope, onRefusal: setPresetRefusal });
     const title = existing ? readSessionCrewRowTitleV1(existing) : t(as === 'session' ? 'crews.addSession' : 'crews.addSubagent');
     const chrome = React.useMemo(() => ({ kind: 'card' as const, title, phonePresentation: 'sheet' as const }), [title]);
     useModalCardChrome(props.setChrome, chrome);
@@ -87,7 +91,14 @@ export function SessionCrewRowSheet(props: CustomModalInjectedProps & SessionCre
             <View>
                 <Text variant="label">{t('crews.setup')}</Text>
                 <CrewRowSetupField row={row} role={role} scope={scope} lead={false} hasChildren={false}
-                    editing={customAgent} onEditingChange={setCustomAgent} onSelect={setup => change({ setup })} />
+                    editing={customAgent} onEditingChange={setCustomAgent} onSelect={setup => change({ setup })}
+                    onSavePreset={async preset => {
+                        setPresetRefusal(null);
+                        const saved = await savePreset(preset);
+                        if (saved) change({ setup: { kind: 'preset', presetId: saved.profile.id, presetName: saved.profile.name } });
+                        return saved !== null;
+                    }} />
+                {presetRefusal ? <LaunchProfileSaveNotice testID="session-crew-row.presetFailure" refusal={presetRefusal} /> : null}
             </View>
             <CrewEditField testID="session-crew-row.job" label={t(as === 'subagent' ? 'crews.useFor' : 'crews.job')} value={row.job}
                 placeholder={t('crews.jobPlaceholder')} onDraftChange={job => change({ job })} />

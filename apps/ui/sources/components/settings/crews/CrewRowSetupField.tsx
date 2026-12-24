@@ -32,7 +32,7 @@ const crewChoiceId = (id: string) => `crew:${id}`;
  *
  * `unsavedPresets` are the ones a copied crew brings: they are saved with it, so until then only its draft lists them.
  */
-export function CrewRowSetupField({ row, role, scope, lead, hasChildren, onSelect, editing, onEditingChange, inheritedEngine, startedBySession, unsavedPresets = [], crewId }: React.ComponentProps<CrewRowSetupControl>
+export function CrewRowSetupField({ row, role, scope, lead, hasChildren, onSelect, editing, onEditingChange, onSavePreset, inheritedEngine, startedBySession, unsavedPresets = [], crewId }: React.ComponentProps<CrewRowSetupControl>
     & Readonly<{ unsavedPresets?: readonly LaunchProfileV2[]; /** The Crew this row is in, which it can't lead as well. */ crewId?: string | null }>) {
     const { setup } = row;
     const [open, setOpen] = React.useState(false);
@@ -56,7 +56,7 @@ export function CrewRowSetupField({ row, role, scope, lead, hasChildren, onSelec
             : applySetupAuthoringSelection(EMPTY_SESSION_SETUP, roleEngineToSessionSelectionV1(role?.role.engine), Date.now())}
         subtitle={t('crews.usedByRowOnly')} inheritedEngine={{ label: ownLabel, icon: ownEngine.icon }}
         inheritedPlacementLabel={row.as === 'subagent' ? undefined : lead ? t('profiles.launchPlacement.none') : t('crews.sameAsLead')}
-        onChange={onSelect} onDone={() => onEditingChange(false)} />;
+        onChange={onSelect} onSavePreset={onSavePreset} onDone={() => onEditingChange(false)} />;
 
     const presetsTitle = t('newSession.startAs.presetsTitle');
     const crewsTitle = t('crews.title');

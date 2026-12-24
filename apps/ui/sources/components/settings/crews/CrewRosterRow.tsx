@@ -2,6 +2,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { HAPPIER_DRAG_GRIP_METRICS, HAPPIER_PAGE_METRICS, HappierFieldRow, joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import type { AiLaunchProfile } from '@happier-dev/protocol/profiles/read';
 import { readRoleInlineInstructionsV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import type { RoleEngineV1 } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
 import type { CrewArtifactV1, CrewRowV1 } from '@happier-dev/protocol/sessions';
@@ -52,6 +53,7 @@ export type CrewRowSetupControl = React.ComponentType<Readonly<{
     inheritedEngine?: RoleEngineV1;
     startedBySession?: boolean;
     onSelect: (value: CrewRowV1['setup']) => void;
+    onSavePreset: (preset: AiLaunchProfile) => Promise<boolean>;
 }>>;
 
 export function CrewRosterRow(props: Readonly<{
@@ -94,6 +96,7 @@ export function CrewRosterRow(props: Readonly<{
     onSaveRole?: () => void;
     onCopyRole?: () => void;
     SetupControl?: CrewRowSetupControl;
+    onSavePreset: (preset: AiLaunchProfile) => Promise<boolean>;
 }>) {
     const { row, role, lead, model, editable, hasChildren, open } = props;
     const { theme } = useUnistyles();
@@ -158,7 +161,7 @@ export function CrewRosterRow(props: Readonly<{
         <Text variant="label">{t('crews.setup')}</Text>
         {editable && props.SetupControl ? <props.SetupControl row={row} role={role} scope={props.dragContext.scope} lead={lead} hasChildren={hasChildren}
                 editing={customAgent} onEditingChange={setCustomAgent} inheritedEngine={props.inheritedEngine} startedBySession={props.startedBySession}
-                onSelect={value => change('setup', value)} /> : <Text variant="body">{setup}</Text>}
+                onSavePreset={props.onSavePreset} onSelect={value => change('setup', value)} /> : <Text variant="body">{setup}</Text>}
     </View> : null;
 
     return <View style={open ? styles.openCard : undefined}>

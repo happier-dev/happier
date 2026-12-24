@@ -2,12 +2,12 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Checkbox } from '@happier-dev/plugin-ui/components';
+import type { AiLaunchProfile } from '@happier-dev/protocol/profiles/read';
 import type { SessionSetupBodyV1 } from '@happier-dev/protocol/sessions/creation/sessionSetupBodyV1';
 import type { WorkflowStepExecutionSelection } from '@happier-dev/protocol/workflows/workflowV1';
 
 import { CorePluginUiPresentationScope } from '@/components/plugins/surfaces/CorePluginUiPresentationScope';
 import { useSetupPlacementMenu } from '@/components/profiles/edit/SlimProfilePlacementFields';
-import { useSaveLaunchProfile, type LaunchProfileSaveRefusal } from '@/components/profiles/edit/useSaveLaunchProfile';
 import { SessionAuthoringCapabilitiesField } from '@/components/sessions/authoring/controls/SessionAuthoringCapabilitiesField';
 import { SessionAuthoringChipTrigger } from '@/components/sessions/authoring/controls/SessionAuthoringChipTrigger';
 import { SessionAuthoringConnectedServicesField } from '@/components/sessions/authoring/controls/SessionAuthoringConnectedServicesField';
@@ -15,7 +15,6 @@ import { SessionAuthoringControls, useSessionAuthoringChipRenderContext, type Se
 import { findSessionAuthoringAgentTargetOption } from '@/components/sessions/authoring/controls/sessionAuthoringFieldControls';
 import { usePreferredAuthoringPlacement } from '@/components/sessions/authoring/controls/usePreferredAuthoringPlacement';
 import { useSessionAuthoringControlFacts } from '@/components/sessions/authoring/controls/useSessionAuthoringControlFacts';
-import { LaunchProfileSaveNotice } from '@/components/settings/profiles/LaunchProfileSaveNotice';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
@@ -32,13 +31,9 @@ const ENGINE_FIELDS = ['agentTarget'] as const;
 const PERMISSION_FIELDS = ['permissionMode', 'approvalProfileId'] as const;
 const INHERITED_ENGINE = 'inherited-engine';
 
-export type CustomAgentChoice =
-    | Readonly<{ kind: 'custom'; setup: SessionSetupBodyV1 }>
-    | Readonly<{ kind: 'preset'; presetId: string; presetName: string }>;
-
 /**
  * A Custom agent: the composer's own chips over one Setup, framed where they are asked for. Each choice applies as it
- * is made; "Save as a preset" also keeps it for elsewhere, and then the choice is that preset.
+ * is made; "Save as a preset" also keeps it for elsewhere, and then its host uses that preset.
  */
 export function CustomAgentEditor(props: Readonly<{
     initialSetup: SessionSetupBodyV1;
@@ -51,7 +46,9 @@ export function CustomAgentEditor(props: Readonly<{
     /** The row's Role may not change files, so only Agents that can be kept from it are offered. */
     requireWorkspaceWriteDenial?: boolean;
     scope: ServerAccountScope | null;
-    onChange: (choice: CustomAgentChoice) => void;
+    onChange: (choice: Readonly<{ kind: 'custom'; setup: SessionSetupBodyV1 }>) => void;
+    /** Saves the preset and uses it, also when this editor is gone by then. `false` when refused; the host says why. */
+    onSavePreset: (preset: AiLaunchProfile) => Promise<boolean>;
     /** Closes the editor; the choices already apply. */
     onDone: () => void;
     testID: string;
@@ -68,8 +65,7 @@ export function CustomAgentEditor(props: Readonly<{
     const [keep, setKeep] = React.useState(false);
     const [name, setName] = React.useState('');
     const [saving, setSaving] = React.useState(false);
-    const [failure, setFailure] = React.useState<LaunchProfileSaveRefusal | null>(null);
-    const savePreset = useSaveLaunchProfile({ scope, onRefusal: setFailure });
+    const [refused, setRefused] = React.useState(false);
 
     const serverId = scope?.serverId ?? null;
     const fixed = typeof setup.placement === 'object' && setup.placement !== null && 'fixed' in setup.placement ? setup.placement.fixed : null;
@@ -100,13 +96,11 @@ export function CustomAgentEditor(props: Readonly<{
 
     const trimmed = name.trim();
     const saveAsPreset = async () => {
-        setFailure(null);
         setSaving(true);
         try {
-            const saved = await savePreset({ ...createEmptyCustomProfile(), ...setup, name: trimmed });
-            if (!saved) return;
-            props.onChange({ kind: 'preset', presetId: saved.profile.id, presetName: saved.profile.name });
-            props.onDone();
+            const saved = await props.onSavePreset({ ...createEmptyCustomProfile(), ...setup, name: trimmed });
+            setRefused(!saved);
+            if (saved) props.onDone();
         } finally {
             setSaving(false);
         }
@@ -151,7 +145,7 @@ export function CustomAgentEditor(props: Readonly<{
             <CorePluginUiPresentationScope>
                 <Checkbox testID={`${testID}.keep`} checked={keep} disabled={saving} label={t('crews.saveAsPreset')}
                     {...(keep ? {} : { hint: t('crews.saveAsPresetHint') })}
-                    onChange={next => { setKeep(next); setFailure(null); }} />
+                    onChange={next => { setKeep(next); setRefused(false); }} />
             </CorePluginUiPresentationScope>
             {keep ? <View style={styles.name}>
                 <FieldTextInput testID={`${testID}.name`} value={name} onChangeText={setName} autoFocus editable={!saving}
@@ -159,11 +153,10 @@ export function CustomAgentEditor(props: Readonly<{
             </View> : null}
             <View style={styles.actions}>
                 {keep ? <RoundButton testID={`${testID}.use`} size="small" loading={saving} disabled={trimmed.length === 0}
-                    title={failure ? t('common.retry') : t('crews.saveAndUse')} action={saveAsPreset} />
+                    title={refused ? t('common.retry') : t('crews.saveAndUse')} action={saveAsPreset} />
                     : <RoundButton testID={`${testID}.done`} size="small" display="secondary" title={t('common.done')} onPress={props.onDone} />}
             </View>
         </View>
-        {failure ? <LaunchProfileSaveNotice testID={`${testID}.failure`} refusal={failure} /> : null}
     </View>;
 }
 

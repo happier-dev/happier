@@ -1,5 +1,6 @@
 import React from 'react';
 
+import { LaunchProfileSaveNotice } from '@/components/settings/profiles/LaunchProfileSaveNotice';
 import { SaveRefusalNotice } from '@/components/ui/surfaces/SaveRefusalNotice';
 import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
@@ -10,6 +11,7 @@ export function CrewSaveNotice({ model, location, testID }: Readonly<{
 }>) {
     const refusal = model.refusals.get(location);
     if (!refusal) return null;
+    if (refusal.result.presetRefusal) return <LaunchProfileSaveNotice testID={testID} refusal={refusal.result.presetRefusal} />;
     const conflict = refusal.result.errorCode === 'version_mismatch';
     const reason = conflict ? t('crews.conflict') : presentActionExecutionFailure(refusal.result, t('crews.saveFailed'), { closedCodesOnly: true }).reason;
     return <SaveRefusalNotice testID={testID} title={reason}

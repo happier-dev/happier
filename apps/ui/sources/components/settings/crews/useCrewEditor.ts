@@ -3,12 +3,15 @@ import type { ArtifactTeamOwner } from '@/components/artifacts/owner/useArtifact
 import type { ArtifactRevisionV1 } from '@happier-dev/protocol/artifacts/artifactRevisionV1';
 import { CrewArtifactV1Schema, type CrewArtifactV1, type CrewRowV1 } from '@happier-dev/protocol/sessions';
 
+import type { LaunchProfileSaveRefusal } from '@/components/profiles/edit/useSaveLaunchProfile';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { projectCrewBranchDraft, projectCrewRows, updateCrewRow } from './crewRows';
 import { readCrewCreation, type CrewEditorActions, type CrewActionFailure, type CrewDetail } from './crewEditorActions';
 import type { PreparedPortableCrewDraft } from './preparePortableCrewDraft';
 
-type PreparedRow = Readonly<{ ok: true; apply: (row: CrewRowV1) => CrewRowV1 }> | CrewActionFailure;
+/** Why a change was not saved; one that saves a Preset first carries that Preset's own refusal. */
+type CrewSaveFailure = CrewActionFailure & Readonly<{ presetRefusal?: LaunchProfileSaveRefusal }>;
+type PreparedRow = Readonly<{ ok: true; apply: (row: CrewRowV1) => CrewRowV1 }> | CrewSaveFailure;
 type Change = (crew: CrewArtifactV1) => CrewArtifactV1;
 type Location = string;
 type Saved = Readonly<{ crewId: string; revision: ArtifactRevisionV1 }>
@@ -16,7 +19,7 @@ type Saved = Readonly<{ crewId: string; revision: ArtifactRevisionV1 }>
 /** An unsaved copy also carries what is saved with it and the listing it came from. */
 export type CrewEditorInitial = Readonly<{ crew: CrewArtifactV1; saved: Saved | null }>
     & Partial<Pick<PreparedPortableCrewDraft, 'save' | 'roles' | 'presets' | 'storeCopy'>>;
-type Refusal = Readonly<{ result: CrewActionFailure; change?: Change }>;
+type Refusal = Readonly<{ result: CrewSaveFailure; change?: Change }>;
 
 const isNewerRevision = (next: ArtifactRevisionV1, current: ArtifactRevisionV1) => next.headerVersion >= current.headerVersion
     && next.bodyVersion >= current.bodyVersion && next.headerVersion + next.bodyVersion > current.headerVersion + current.bodyVersion;
@@ -167,12 +170,11 @@ export function useCrewEditor(
     const prepareRow = useEventCallback((rowId: string, prepare: (row: CrewRowV1) => Promise<PreparedRow>) =>
         enqueue(rowId, async () => {
             const base = acknowledged.current;
-            if (!base.saved) return;
             const row = projectCrewRows(base.crew).byId.get(rowId)?.row;
             if (!row) return;
             const prepared = await prepare(row);
-            if (!prepared.ok) { showRefusal(rowId, { result: prepared }); return; }
-            await update(rowId, base, current => updateCrewRow(current, rowId, prepared.apply));
+            if (!prepared.ok) { showRefusal(rowId, { result: prepared }); return prepared; }
+            return update(rowId, base, current => updateCrewRow(current, rowId, prepared.apply));
         }));
 
     const saveBranch = useEventCallback((rowId: string) => enqueue(rowId, async () => {
