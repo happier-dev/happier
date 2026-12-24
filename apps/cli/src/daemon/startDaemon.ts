@@ -4,6 +4,8 @@ import { createLocalServerStormTracker, createRuntimeAuthRecoveryLocalServerGate
 export { shouldTreatRuntimeAuthRecoveryClassificationAsLocalServerFailure } from './serverWork/localServerStorm';
 import { matchesCurrentQuotaObservationCredential } from './connectedServices/quotas/proof/quotaProbeFreshProof';
 import fs from 'fs/promises';
+import { writeSync } from 'node:fs';
+import { DAEMON_STDERR_LOG_PATH_ENV, DAEMON_STDERR_PID_PREFIX } from '@/utils/logs/logRetention';
 import os from 'os';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { spawn as spawnChildProcess } from 'node:child_process';
@@ -54,7 +56,7 @@ import { resolveCanonicalCodexBackendMode } from '@/rpc/handlers/codexBackendMod
 import { admitHerdrCore } from '@/integrations/herdrCore/adapter';
 import { resolveHerdrCoreSocketPath } from '@/integrations/herdrCore/endpoint';
 import { buildTrackedSpawnOptions, isTerminalPresentationHostable, resolveDaemonTerminalPresentation } from '@/daemon/spawnHooks';
-import { logger } from '@/ui/logger';
+import { logger, pruneDaemonLogsForCurrentLogger } from '@/ui/logger';
 import { authAndSetupMachineIfNeeded } from '@/ui/auth';
 import { configuration, reloadConfiguration } from '@/configuration';
 import { startCaffeinate, stopCaffeinate } from '@/integrations/caffeinate';
@@ -169,7 +171,7 @@ import {
 } from './sessions/terminalControlServiceabilityProjection';
 import { publishReportedTerminalControlServiceability } from './sessions/publishReportedTerminalControlServiceability';
 import { retireExactTerminalControlServiceability } from './sessions/retireTerminalControlServiceability';
-import { proveStrandedBorrowedRunnerExit, recoverStrandedTerminalControlServiceability } from './sessions/recoverStrandedTerminalControlServiceability';
+import { recoverStrandedTerminalControlServiceability } from './sessions/recoverStrandedTerminalControlServiceability';
 import { waitForVisibleConsoleSessionWebhook } from './sessions/visibleConsoleSpawnWaiter';
 import { createStopSession, type StopSessionOptions } from './sessions/stopSession';
 import {
@@ -200,6 +202,8 @@ import {
 import { reapCurrentLifecycleDaemonOrphansBeforeStart } from './multiDaemon';
 import {
   createSessionRunnerRespawnManager,
+  SessionRunnerRespawnSuppressedError,
+  type SessionRunnerRespawnAdmission,
   type SessionRunnerRespawnTerminalReason,
 } from './processSupervision/sessionRunnerRespawn';
 import {
@@ -369,6 +373,7 @@ import {
   createConnectedServiceSessionAuthSwitchCore,
   type ConnectedServiceSessionAuthSwitchReason,
 } from './connectedServices/runtimeAuth/connectedServiceSessionAuthSwitchCore';
+import type { ConnectedServiceTransitionLockMode } from './connectedServices/sessionAuthSwitch/locking/connectedServiceTransitionLockMode';
 import { buildConnectedServiceRuntimeAuthSwitchAttemptLogContext } from './connectedServices/runtimeAuth/buildConnectedServiceRuntimeAuthSwitchAttemptLogContext';
 import {
   RuntimeAuthRecoveryScheduler,
@@ -413,7 +418,7 @@ import {
   type ConnectedServiceSwitchTarget,
 } from './connectedServices/sessionAuthSwitch/connectedServiceSwitchDeferralQueue';
 import { requestPlannedRunnerRestart } from './plannedRunnerRestart/requestPlannedRunnerRestart';
-import { createRestartCompletionWaiters } from './plannedRunnerRestart/completionWaiters';
+import { createRestartCompletionWaiters, type RestartCompletionWaiter } from './plannedRunnerRestart/completionWaiters';
 import type { PlannedRunnerRestartNotSignaledReason } from './plannedRunnerRestart/types';
 import {
   summarizeSessionRunnerEndpoint,
@@ -1647,6 +1652,14 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
     resolvesWhenShutdownRequested,
   } = createDaemonShutdownController();
 
+  const stderrPath = process.env[DAEMON_STDERR_LOG_PATH_ENV];
+  if (stderrPath) {
+    try {
+      writeSync(2, `${DAEMON_STDERR_PID_PREFIX}${process.pid}\n`);
+    } catch {
+      logger.warn('[DAEMON RUN] Failed to write stderr capture PID');
+    }
+  }
   logger.debug('[DAEMON RUN] Starting daemon process...');
   logger.debugLargeJson('[DAEMON RUN] Environment', getEnvironmentInfo());
   const diagnosticSubsystemGates = resolveDaemonDiagnosticSubsystemGates(process.env);
@@ -1867,6 +1880,8 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
       logger.debug('[DAEMON RUN] Daemon lock file already held, another daemon is running');
       process.exit(0);
     }
+
+    if (stderrPath) void pruneDaemonLogsForCurrentLogger(logger.getLogPath(), stderrPath);
 
     // Start caffeinate
     const caffeinateStarted = startCaffeinate();
@@ -2519,16 +2534,12 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
         const stopSessionCore = createStopSession({
           pidToTrackedSession,
           loadTerminalHostAdapters,
-          proveStrandedBorrowedRunnerExit: async ({ sessionId, attachmentInfo }) => (
-            await proveStrandedBorrowedRunnerExit({ credentials, currentMachineId: machineId, sessionId, attachmentInfo })
-            && (await probeSessionRunnerServiceability(sessionId)).state === 'runner_absent'
-          ),
-          recoverStrandedTerminalControlServiceability: async ({ sessionId, expectedAttachmentId }) => await recoverStrandedTerminalControlServiceability({
+          recoverStrandedTerminalControlServiceability: async ({ sessionId, expectedAttachment }) => await recoverStrandedTerminalControlServiceability({
             credentials,
             currentMachineId: machineId,
             happyHomeDir: configuration.happyHomeDir,
             sessionId,
-            ...(expectedAttachmentId ? { expectedAttachmentId } : {}),
+            ...(expectedAttachment ? { expectedAttachment } : {}),
             loadTerminalHostAdapters,
             retireExactTerminalControlServiceability: retireTerminalControlServiceabilityForCurrentAccount,
           }),
@@ -3191,7 +3202,17 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
                 const spawnSessionNow = async (
                   options: SpawnSessionOptions,
                   acceptanceHooks?: SpawnSessionRunnerAcceptanceHooks,
+                  respawn?: SessionRunnerRespawnAdmission & Readonly<{ markLaunchAdmitted: () => void }>,
                 ): Promise<SpawnSessionResult> => {
+          const assertRespawnCurrent = () => {
+            if (respawn && !respawn.isCurrent()) {
+              throw new SessionRunnerRespawnSuppressedError('stop_requested');
+            }
+          };
+          const admitRespawnLaunch = () => {
+            assertRespawnCurrent();
+            respawn?.markLaunchAdmitted();
+          };
           let normalizedOptions: SpawnSessionOptions = {
             ...options,
             directory: normalizeSpawnSessionDirectory(options.directory, process.env),
@@ -3213,7 +3234,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
           }
           const key = computeDaemonSpawnRequestKey(
             normalizedOptions,
-            acceptanceHooks ? requestedSpawnNonce || randomUUID() : undefined,
+            acceptanceHooks || respawn ? requestedSpawnNonce || randomUUID() : undefined,
           );
           let transitionLaunch: ReturnType<typeof observeTransitionTargetSpawn>;
           return await spawnRequestCoalescer.run(key, async () => {
@@ -3227,6 +3248,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
                 logger.warn('[DAEMON RUN] Account settings freshness refresh failed before spawn; continuing with last available settings', serializeAxiosErrorForLog(error));
               }
             }
+            let onExplicitResumeAccepted: (() => void) | undefined;
             const normalizedExistingSessionId = typeof normalizedOptions.existingSessionId === 'string' ? normalizedOptions.existingSessionId.trim() : '';
             if (normalizedExistingSessionId) {
               const authorization = normalizedOptions.executionAuthorization;
@@ -3245,13 +3267,16 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
             if (normalizedExistingSessionId) {
               const inFlightStop = stopSessionInFlightBySessionId.get(normalizedExistingSessionId);
               let precedingStopResult: StopSessionResult | null = null;
-              if (inFlightStop) {
-                precedingStopResult = await inFlightStop;
+              if (respawn) {
+                assertRespawnCurrent();
+                if (inFlightStop) throw new SessionRunnerRespawnSuppressedError('stop_requested');
+              } else {
+                if (inFlightStop) precedingStopResult = await inFlightStop;
+                // Explicit Resume supersedes a preceding Stop. Automatic respawn preserves it.
+                completedStopSessionIds.delete(normalizedExistingSessionId);
               }
-              // A new Resume attempt starts a new lifecycle generation. Never let a prior
-              // completed Stop make a racing or subsequently failed stop look successful.
-              completedStopSessionIds.delete(normalizedExistingSessionId);
               if (unresolvedTerminalHostSessionIds.has(normalizedExistingSessionId)) {
+                if (respawn) throw new SessionRunnerRespawnSuppressedError('stop_requested');
                 const repairResult = precedingStopResult ?? await stopSession(normalizedExistingSessionId);
                 if (repairResult.status === 'stopped' || repairResult.status === 'not_found') {
                   unresolvedTerminalHostSessionIds.delete(normalizedExistingSessionId);
@@ -3267,6 +3292,9 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
                     errorMessage: 'This session has preserved terminal topology that is unreadable or legacy. Repair or migrate that topology before trying Resume again.',
                   };
                 }
+              }
+              if (!respawn) {
+                onExplicitResumeAccepted = sessionRunnerRespawnManager.prepareExplicitResumeAdmission(normalizedExistingSessionId);
               }
               const disconnectedHostCandidate = disconnectedTerminalHostCandidates.find(
                 (candidate) => candidate.sessionId === normalizedExistingSessionId
@@ -3303,7 +3331,11 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
                 acceptanceHooks,
               );
               if (acceptedExistingSessionStartup) {
+                if (respawn && acceptedExistingSessionStartup.type === 'success') {
+                  throw new SessionRunnerRespawnSuppressedError('already_running');
+                }
                 if (acceptedExistingSessionStartup.type === 'success') {
+                  onExplicitResumeAccepted?.();
                   logger.debug('[DAEMON RUN] Rejoining accepted existing-session launch while its exact child awaits the session webhook', {
                     sessionId: normalizedExistingSessionId,
                   });
@@ -3342,6 +3374,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
                 };
               }
               if (initialResumeDecision.action === 'adopt') {
+                if (respawn) throw new SessionRunnerRespawnSuppressedError('already_running');
                 // If the daemon has *just* requested the runner to stop (e.g. aborting a handoff),
                 // a best-effort "restart on source" can race and leave the session stopped. When
                 // we detect an in-flight stop marker, wait briefly for the runner to exit before
@@ -3439,6 +3472,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
                     sessionId: normalizedExistingSessionId,
                     runnerAcceptance,
                   } satisfies Extract<SpawnSessionResult, { type: 'success' }>;
+                  onExplicitResumeAccepted?.();
                   daemonSpawnAttemptRegistry.rememberAccepted({ spawnNonce: normalizedOptions.spawnNonce, result });
                   daemonSpawnAttemptRegistry.settle(normalizedOptions.spawnNonce ?? '', result);
                   return result;
@@ -3447,6 +3481,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
             }
 
             return await spawnConcurrencyGate.run(async () => {
+              assertRespawnCurrent();
               const resolvedDirectory = normalizedOptions.directory;
               let {
                 directory,
@@ -4119,6 +4154,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
               return acceptanceFailure;
             }
 
+            assertRespawnCurrent();
             const liveRunnerSnapshotFingerprints = resolveLiveRunnerSnapshotFingerprints(getCurrentChildren());
             const runtimeDecision = resolveHappyCliSubprocessRuntimeDecision({ liveRunnerSnapshotFingerprints });
             const runnerLaunchOptions: HappyCliSubprocessLaunchOptions = {
@@ -4153,6 +4189,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
             ): Promise<Readonly<{ acceptedResult: SpawnSessionResult; webhookCompletion: ReturnType<typeof waitForSessionWebhook> }>> => {
               const pid = trackedSession.pid;
               pidToTrackedSession.set(pid, trackedSession);
+              respawn?.trackReplacement(trackedSession);
               if (spawnResourceCleanupOnExit) {
                 spawnResourceCleanupByPid.set(pid, spawnResourceCleanupOnExit);
                 spawnResourceCleanupArmed = true;
@@ -4184,11 +4221,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
                   errorMessage: 'Accepted runner custody could not be persisted' });
                 throw error;
               }
-              // Explicit resume supersedes Stop for every host. A stopped session cannot reach
-              // this registration through automatic respawn, which the manager already suppresses.
-              if (normalizedExistingSessionId) {
-                sessionRunnerRespawnManager.clearStopRequested(normalizedExistingSessionId);
-              }
+              onExplicitResumeAccepted?.();
               if (connectedServiceAuth && effectiveConnectedServicesBindings) {
                 registerConnectedServiceRuntimeTargetForDaemon({
                   runtimeRegistry: connectedServiceRuntimeRegistry,
@@ -4356,6 +4389,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
           // Use merged env so tmux mode matches regular process spawn behavior.
           // Note: this may add many `-e` flags; if it becomes a problem we can optimize
           // by diffing against `tmux show-environment` in a follow-up.
+              admitRespawnLaunch();
               const tmuxResult = await tmux.spawnInTmux(commandTokens, {
                 sessionName: resolvedTmuxSessionName,
                 windowName: windowName,
@@ -4635,6 +4669,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
                   ],
                 });
                 let handle: TerminalHostHandle | null = null;
+                admitRespawnLaunch();
                 try {
                   const createdHandle = await adapter.createOrAttachHost({
                     sessionName: params.sessionName,
@@ -4764,6 +4799,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
                     fallbackReason: params.fallbackReason,
                   });
                   const launchSpec = buildHappyCliSubprocessLaunchSpec(consoleArgs, runnerLaunchOptions);
+                  admitRespawnLaunch();
                   const started = await startHappySessionInVisibleWindowsConsole({
                     filePath: launchSpec.filePath,
                     args: launchSpec.args,
@@ -4804,6 +4840,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
 	                    title: windowsTerminalIdentity.title,
 	                  });
                   const launchSpec = buildHappyCliSubprocessLaunchSpec(windowsTerminalArgs, runnerLaunchOptions);
+                  admitRespawnLaunch();
                   const started = await startHappySessionInWindowsTerminal({
                     filePath: launchSpec.filePath,
                     args: launchSpec.args,
@@ -4861,6 +4898,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
                 environment: childProcessEnv,
                 launchOptions: runnerLaunchOptions,
               });
+              admitRespawnLaunch();
               const happyProcess = scopedLaunchSpec
                 ? spawnChildProcess(
                   scopedLaunchSpec.filePath,
@@ -4982,6 +5020,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
                 try { await cleanupSessionAttachResources(); } catch (cleanupError) {
                   failure = new AggregateError([failure, cleanupError], 'Session launch failed with incomplete attach-file cleanup', { cause: failure });
                 }
+                if (failure instanceof SessionRunnerRespawnSuppressedError) throw failure;
                 const errorMessage = failure instanceof Error ? failure.message : String(failure);
                 logger.debug('[DAEMON RUN] Failed to spawn session:', failure);
                     return {
@@ -4998,16 +5037,21 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
         // Resume spawns of an existing session read its connected-service binding before their
         // runner is tracked. An inactive auth switch that persists a new binding meanwhile waits for
         // these spawns so it can apply the accepted binding to the runner they register.
-        const inFlightResumeSpawnsBySessionId = new Map<string, Set<Promise<SpawnSessionResult>>>();
+        const inFlightResumeSpawnsBySessionId = new Map<string, Map<Promise<SpawnSessionResult>, () => boolean>>();
         const spawnSession = async (
           options: SpawnSessionOptions,
           acceptanceHooks?: SpawnSessionRunnerAcceptanceHooks,
+          respawnAdmission?: SessionRunnerRespawnAdmission,
         ): Promise<SpawnSessionResult> => {
           const resumeSessionId = typeof options.existingSessionId === 'string' ? options.existingSessionId.trim() : '';
-          const spawn = spawnSessionNow(options, acceptanceHooks);
+          let automaticLaunchAdmitted = false;
+          const spawn = spawnSessionNow(options, acceptanceHooks, respawnAdmission ? {
+            ...respawnAdmission,
+            markLaunchAdmitted: () => { automaticLaunchAdmitted = true; },
+          } : undefined);
           if (!resumeSessionId) return await spawn;
-          const spawns = inFlightResumeSpawnsBySessionId.get(resumeSessionId) ?? new Set<Promise<SpawnSessionResult>>();
-          spawns.add(spawn);
+          const spawns = inFlightResumeSpawnsBySessionId.get(resumeSessionId) ?? new Map();
+          spawns.set(spawn, () => automaticLaunchAdmitted);
           inFlightResumeSpawnsBySessionId.set(resumeSessionId, spawns);
           try {
             return await spawn;
@@ -5021,7 +5065,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
         const settleRacingSessionSpawns = async ({ sessionId }: Readonly<{ sessionId: string }>): Promise<void> => {
           const spawns = inFlightResumeSpawnsBySessionId.get(sessionId.trim());
           if (!spawns || spawns.size === 0) return;
-          await Promise.allSettled([...spawns]);
+          await Promise.allSettled([...spawns.keys()]);
         };
 
         const temporaryThrottleResumeSnapshotsBySessionId = new Map<string, TrackedSession>();
@@ -5226,7 +5270,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
           if (reason === 'already_running') {
             return { ok: false, status: 'partial_failure', reasonCode: 'restart_already_running', diagnostics };
           }
-          if (reason === 'stop_requested') {
+          if (reason === 'stop_requested' || reason === 'superseded_waiter') {
             return { ok: false, status: 'partial_failure', diagnostics };
           }
           return { ok: false, status: 'spawn_failed', diagnostics };
@@ -5241,7 +5285,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
           maxDelayMs: sessionRespawnMaxDelayMs,
           jitterMs: sessionRespawnJitterMs,
           isSessionAlreadyRunning,
-          spawnSession,
+          spawnSession: (options, admission) => spawnSession(options, undefined, admission),
           resolveRespawnOptions: async (input) => {
             return await resolveRespawnSessionRuntimeSnapshot({
               ...input,
@@ -5347,7 +5391,8 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
             : 0,
         });
 
-        const observePlannedRunnerRetirement = (tracked: TrackedSession, sessionId: string): void => {
+        const observePlannedRunnerRetirement = (waiter: RestartCompletionWaiter, sessionId: string): void => {
+          const { tracked } = waiter;
           if (tracked.childProcess?.pid === readTrackedSessionRunner(tracked).pid) return;
           void waitForExistingSessionExitIfStopRequested({
             sessionId,
@@ -5355,6 +5400,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
             timeoutMs: sessionRunnerRestartCompletionTimeoutMs,
             pollIntervalMs: sessionRunnerRestartExitPollIntervalMs,
             trackedPids: [tracked.pid],
+            readCurrentTrackedSession: () => waiter.tracked,
             onExitObserved: (pid, exit) => onChildExited(pid, exit),
           }).catch((error) => {
             logger.warn('[DAEMON RUN] Failed to observe planned runner restart exit for reattached session', error);
@@ -5371,15 +5417,34 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
           restartDiagnostic: ConnectedServiceDaemonRestartDiagnosticInput;
           transcriptEventOwner: ConnectedServiceRestartRequestedTranscriptEventOwner;
           onSignalFailureLogMessage: string;
-          awaitPreviousRunnerRetirement?: boolean;
+          awaitCompletion?: 'retirement' | 'replacement';
+          allowRetiredRunner?: boolean;
           /** Signal only at an observed boundary: no deferral, and the activity gate still refuses a live turn. */
           skipTurnDeferral?: boolean;
         }>): Promise<Readonly<{ signaled: boolean }>> => {
+          if (input.allowRetiredRunner && pidToTrackedSession.get(input.tracked.pid) !== input.tracked) {
+            const { sessionId, tracked } = input;
+            const intent = { tracked, reason: 'connected_service_switch', target: input.target } as const;
+            let completion = sessionRunnerRestartCompletionWaiters.join(sessionId, tracked.pid, intent);
+            if (!completion) {
+              completion = sessionRunnerRestartCompletionWaiters.create(sessionId, tracked.pid, intent).promise;
+              sessionRunnerRespawnManager.handleUnexpectedExit(tracked, {
+                reason: 'process-missing', code: null, signal: null,
+              }, { forceRestart: true });
+            }
+            const result = await completion;
+            if (!result.ok) {
+              throw Object.assign(new Error(`connected_service_replacement_failed:${result.diagnostics?.respawnTerminalReason ?? 'unknown'}`), {
+                code: 'connected_service_replacement_failed', retryable: true,
+              });
+            }
+            return { signaled: false };
+          }
           // K5:gated_restart connected-service restarts route through the generic planned runner
           // restart primitive, preserving deferral, stale-owner checks, PID reservation, and respawn.
           const restart = await requestPlannedRunnerRestart({
             completionWaiters: sessionRunnerRestartCompletionWaiters,
-            awaitCompletion: input.awaitPreviousRunnerRetirement,
+            awaitCompletion: input.awaitCompletion !== undefined,
             observeRunnerRetirement: observePlannedRunnerRetirement,
             sessionId: input.sessionId,
             tracked: input.tracked,
@@ -5443,7 +5508,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
             logDebug: (message, payload) => logger.debug(message, payload),
             logWarn: (message, payload) => logger.warn(message, payload),
           });
-          if (!input.awaitPreviousRunnerRetirement) return restart;
+          if (!input.awaitCompletion) return restart;
           if (!restart.signaled) {
             throw Object.assign(
               new Error(`connected_service_restart_not_signaled:${restart.notSignaledReason ?? 'unknown'}`),
@@ -5451,12 +5516,15 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
             );
           }
           const completion = restart.completion;
-          if (!completion || !doesRestartCompletionProvePreviousRunnerRetired(completion)) {
-            const reason = completion?.ok ? 'unknown' : completion?.diagnostics?.respawnTerminalReason;
-            throw Object.assign(
-              new Error(`connected_service_previous_runner_retirement_unproven:${String(reason ?? 'unknown')}`),
-              { code: 'connected_service_previous_runner_retirement_unproven', retryable: true },
-            );
+          const accepted = input.awaitCompletion === 'replacement'
+            ? completion?.ok
+            : completion && doesRestartCompletionProvePreviousRunnerRetired(completion);
+          if (!accepted) {
+            const reason = completion?.ok ? undefined : completion?.diagnostics?.respawnTerminalReason;
+            const code = input.awaitCompletion === 'replacement'
+              ? 'connected_service_replacement_failed'
+              : 'connected_service_previous_runner_retirement_unproven';
+            throw Object.assign(new Error(`${code}:${reason ?? 'unknown'}`), { code, retryable: true });
           }
           return restart;
         };
@@ -5521,6 +5589,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
           commitAccountSwitchEvents: boolean;
           dryRun?: boolean;
           executionAuthority: ConnectedServiceExecutionAuthorityV1;
+          transitionLockMode?: ConnectedServiceTransitionLockMode;
         }>) => {
         const applyNow = async (generationInput: Readonly<{
           sessionId: string;
@@ -5563,6 +5632,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
           // (hot-apply-in-place when eligible, else gated restart-resume with reachability + deferral).
 		          const result = await switchSessionConnectedServiceAuth({
 		            core: connectedServiceSessionAuthSwitchCore,
+	            transitionLockMode: applyParams.transitionLockMode,
 	            executionPolicy: {
 	              allowRestartResume: applyParams.executionAuthority !== 'passive_projection',
 	              allowContinuation: applyParams.executionAuthority !== 'passive_projection',
@@ -5653,20 +5723,6 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
               if (generationInput.groupId === null || generationInput.generation === null) {
                 throw new Error('connected_service_direct_profile_restart_requires_lifecycle_owner');
               }
-              if (pidToTrackedSession.get(restartTracked.pid) !== restartTracked) {
-                const spawnOptions = restartTracked.spawnOptions;
-                if (!spawnOptions?.existingSessionId) {
-                  throw new Error('connected_service_runtime_auth_durable_recovery_missing_resume_spawn_options');
-                }
-                const result = await spawnSession(spawnOptions);
-                if (result.type !== 'success') {
-                  if (result.type === 'error') {
-                    throw new Error(result.errorMessage);
-                  }
-                  throw new Error('connected_service_runtime_auth_durable_recovery_spawn_requires_directory_approval');
-                }
-                return;
-              }
               const restartSignalDelayMs = resolvePositiveIntEnv(
                 process.env.HAPPIER_CONNECTED_SERVICES_AUTH_GROUP_RESTART_SIGNAL_DELAY_MS,
                 250,
@@ -5690,7 +5746,8 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
                   generation: generationInput.generation,
                 }),
                 restartSignalDelayMs,
-                awaitPreviousRunnerRetirement: true,
+                awaitCompletion: 'retirement',
+                allowRetiredRunner: true,
                 restartDiagnostic: {
                   trigger: 'automatic_group_switch',
                   sessionId: generationInput.sessionId,
@@ -5880,7 +5937,11 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
             if (!connectedServicesRestartRequestedPids.has(tracked.pid)) return null;
             return true;
           },
-          onPidPromoted: ({ fromPid, toPid }) => {
+          onPidPromoted: ({ fromPid, toPid, previousTrackedSession, trackedSession }) => {
+            sessionRunnerRespawnManager.transferReplacement(previousTrackedSession, trackedSession);
+            if (trackedSession.happySessionId) {
+              sessionRunnerRestartCompletionWaiters.transferPid(trackedSession.happySessionId, previousTrackedSession, trackedSession);
+            }
             connectedServiceRuntimeRegistry.transferPid(fromPid, toPid);
             if (connectedServicesRestartRequestedPids.delete(fromPid)) {
               connectedServicesRestartRequestedPids.add(toPid);
@@ -5974,7 +6035,6 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
             }
             if (!stillLive && !wasConnectedServicesRestartRequested) {
               connectedServiceRuntimeAuthSwitchAttempts.clearSession(trackedBeforeExit.happySessionId);
-              connectedServiceSessionAuthSwitchCore.clearSession(trackedBeforeExit.happySessionId);
             }
           }
           void connectedServiceGroupHomeCleanupScheduler.cleanupPendingDeletedGroupHomes().catch((error) => {
@@ -6047,6 +6107,12 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
               sessionId: normalizedSessionId,
               elapsedMs: Date.now() - stopStartedAtMs,
             });
+            // Stop invalidates preparation immediately. An admitted adapter may still be
+            // returning its PID, and the physical Stop owner needs that runner registered.
+            const spawns = inFlightResumeSpawnsBySessionId.get(normalizedSessionId);
+            if (spawns) {
+              await Promise.allSettled([...spawns].filter(([, admitted]) => admitted()).map(([spawn]) => spawn));
+            }
             const trackedStopResult = await stopSessionCore(normalizedSessionId, options);
             logger.infoFile('[DAEMON STOP] Physical stop owner completed', {
               sessionId: normalizedSessionId,
@@ -6468,7 +6534,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
                   generation: restartInput.generation,
                 }),
                 restartSignalDelayMs,
-                awaitPreviousRunnerRetirement: true,
+                awaitCompletion: 'retirement',
                 restartDiagnostic: {
                   trigger: 'automatic_group_switch',
                   sessionId: input.sessionId,
@@ -6548,20 +6614,6 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
             },
             credentialRefreshService: connectedServiceRefreshCoordinator,
             restartSession: async (tracked) => {
-              if (pidToTrackedSession.get(tracked.pid) !== tracked) {
-                const spawnOptions = tracked.spawnOptions;
-                if (!spawnOptions?.existingSessionId) {
-                  throw new Error('connected_service_runtime_auth_durable_recovery_missing_resume_spawn_options');
-                }
-                const result = await spawnSession(spawnOptions);
-                if (result.type !== 'success') {
-                  if (result.type === 'error') {
-                    throw new Error(result.errorMessage);
-                  }
-                  throw new Error('connected_service_runtime_auth_durable_recovery_spawn_requires_directory_approval');
-                }
-                return;
-              }
               const restartSignalDelayMs = resolvePositiveIntEnv(
                 process.env.HAPPIER_CONNECTED_SERVICES_RUNTIME_AUTH_REFRESH_RESTART_SIGNAL_DELAY_MS,
                 250,
@@ -6581,7 +6633,8 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
                   generation: null,
                 }),
                 restartSignalDelayMs,
-                awaitPreviousRunnerRetirement: true,
+                awaitCompletion: 'replacement',
+                allowRetiredRunner: true,
                 restartDiagnostic: {
                   trigger: 'runtime_auth_recovery_restart',
                   sessionId: input.sessionId,

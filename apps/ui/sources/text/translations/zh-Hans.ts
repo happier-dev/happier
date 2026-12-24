@@ -836,6 +836,8 @@ export const zhHans: TranslationStructure = {
         codeNotFound: '暂时找不到这个代码。如果你刚完成购买，请过一分钟再试。',
         codeConflict: '此账户已有另一个支持者代码。',
         thanksTitle: '谢谢你。',
+        thanksAgainTitle: '再次感谢。',
+        thanksNumberPending: '商店确认购买后，你的编号会显示在通行证上。',
         thanksNumberLine: ({ number }: { number: string }) => `支持者编号 ${number}`,
         thanksBody: ({ number }: { number: string }) => `你是第 ${number} 号支持者。礼包永久属于你。`,
         contributorHeadline: 'Happier 贡献者',
@@ -2351,6 +2353,7 @@ export const zhHans: TranslationStructure = {
     systemTaskCurrentStepLabel: "当前步骤",
     systemTaskLatestUpdateLabel: "最新进展",
     systemTaskBridgeUnavailable: "此构建中暂时无法使用系统任务。",
+    desktopSetupHelperMissing: "Happier 桌面版找不到随应用安装的设置工具（hsetup）。请打开已安装的应用。如果仍然报错，请重新运行官方安装程序。",
     systemTaskStartFailed: "无法启动系统任务。",
     appearance: "外观",
     appearanceSubtitle: "自定义应用外观",
@@ -2750,8 +2753,8 @@ export const zhHans: TranslationStructure = {
         subtitle: ({ settings, resolved }: { settings: string; resolved: string }) => `settings.json：${settings} • 解析：${resolved}`,
       },
       accountMismatch: {
-        title: "账号不匹配（UI vs 守护进程）",
-        subtitle: ({ ui, machine }: { ui: string; machine: string }) => `UI：${ui} • 守护进程：${machine}`,
+        title: "应用和 CLI 登录了不同的账号",
+        subtitle: ({ ui, machine }: { ui: string; machine: string }) => `应用: ${ui} • CLI: ${machine}`,
         steps: {
           signInSameAccount: "确保 UI 与 CLI 在同一服务器上登录同一账号。",
           cliReauth: "在 CLI 中退出并在正确服务器上重新登录。",
@@ -6264,7 +6267,6 @@ export const zhHans: TranslationStructure = {
             viewLess: "收起",
           steerNow: "立即插入",
           sendNow: "立即发送",
-          sendToAgentNow: "立即发送给智能体",
           sendNowInterrupt: "立即发送（中断）",
           interruptAndRunNow: "中断并立即运行",
           continueWaiting: "继续等待",
@@ -6301,9 +6303,7 @@ export const zhHans: TranslationStructure = {
         sendConfirm: {
           title: "立即发送？",
           interruptTitle: "立即发送（中断）？",
-          backgroundTitle: "立即发送给智能体？",
           body: "这会停止当前轮次并立即发送此消息。",
-          backgroundBody: "智能体将立即收到此消息。后台工作将继续。",
           resumeBody: "这将恢复会话并立即发送此消息。",
         },
         discarded: {
@@ -7637,6 +7637,7 @@ export const zhHans: TranslationStructure = {
         question: "Claude 正在显示对话框。请打开终端查看并选择如何继续。",
         openTerminal: "打开终端",
         description: "在 Claude 终端中查看并回答该对话框。",
+        closedInTerminal: "已在 Claude 终端中关闭",
       },
       multipleQuestions: ({ count }: { count: number }) => `${count} 个问题`,
       other: "其他",
@@ -11149,6 +11150,13 @@ settingsSession: {
     codeCopied: "代码已复制",
     copyFailed: "复制失败",
     mermaidRenderFailed: "渲染 mermaid 图表失败",
+    mermaidViewer: {
+        title: "Mermaid 图表",
+        open: "展开图表",
+        fit: "将图表适配到屏幕",
+        zoomIn: "放大",
+        zoomOut: "缩小",
+    },
     table: {
         open: "打开表格",
         copyCsv: "复制为 CSV",

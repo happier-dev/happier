@@ -1,13 +1,11 @@
+import { t } from '@/text';
+
 export function readSystemTaskStartErrorMessage(error: unknown): string | null {
-    if (typeof error === 'string') {
-        const trimmed = error.trim();
-        return trimmed.length > 0 ? trimmed : null;
+    const message = (error instanceof Error ? error.message : typeof error === 'string' ? error : '').trim();
+    if (message.startsWith('Unable to resolve bundled hsetup executor. Checked:')) {
+        return `${t('settings.desktopSetupHelperMissing')}\n${message}`;
     }
-    if (error instanceof Error) {
-        const trimmed = error.message.trim();
-        return trimmed.length > 0 ? trimmed : null;
-    }
-    return null;
+    return message || null;
 }
 
 export function isSystemTaskBridgeUnavailableError(error: unknown): boolean {

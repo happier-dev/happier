@@ -138,4 +138,36 @@ describe('publishInFlightSteerCapability — unavailable-reason seam (lane P, O-
     expect(captured.state.capabilities?.inFlightSteerAvailable).toBe(true);
     expect(typeof captured.state.capabilities?.inFlightSteerStateAt).toBe('number');
   });
+
+  it('evaluates capability fields when updateAgentState runs and skips superseded updates', async () => {
+    const { publishInFlightSteerCapability } = await import('@/agent/runtime/publishInFlightSteerCapability');
+    let canSteer = true;
+    let isCurrent = true;
+    let state: AgentState = { capabilities: { inFlightSteerAvailable: false } };
+    let pendingUpdater: ((current: AgentState) => AgentState) | null = null;
+    const session = {
+      updateAgentState: (updater: (current: AgentState) => AgentState) => {
+        pendingUpdater = updater;
+      },
+    };
+
+    await publishInFlightSteerCapability({
+      session,
+      runtime: { supportsInFlightSteer: () => true, canSteerPrompt: () => canSteer },
+      isCurrent: () => isCurrent,
+    });
+    // Window closes before socket runs updater: should commit false rather than stale true.
+    canSteer = false;
+    state = pendingUpdater!(state);
+    expect(state.capabilities?.inFlightSteerAvailable).toBe(false);
+    const publishedState = state;
+
+    await publishInFlightSteerCapability({
+      session,
+      runtime: { supportsInFlightSteer: () => true, canSteerPrompt: () => true },
+      isCurrent: () => isCurrent,
+    });
+    isCurrent = false;
+    expect(pendingUpdater!(state)).toBe(publishedState);
+  });
 });

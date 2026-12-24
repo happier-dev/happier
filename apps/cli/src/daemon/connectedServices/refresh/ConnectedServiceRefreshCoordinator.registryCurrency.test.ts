@@ -188,10 +188,9 @@ describe('ConnectedServiceRefreshCoordinator runtime-registry currency', () => {
       }),
     });
 
-    await expect(coordinator.refreshConnectedServiceCredentialForSpawnPreflight({
+    await expect(coordinator.refreshConnectedServiceCredentialForRuntimeAuthFailure({
       serviceId: 'openai-codex',
       profileId: 'work',
-      force: true,
     })).resolves.toMatchObject({
       status: 'refreshed',
       credentialRevision: refreshedRevision,
@@ -321,10 +320,9 @@ describe('ConnectedServiceRefreshCoordinator runtime-registry currency', () => {
       onAuthUpdated,
     });
 
-    await expect(coordinator.refreshConnectedServiceCredentialForSpawnPreflight({
+    await expect(coordinator.refreshConnectedServiceCredentialForRuntimeAuthFailure({
       serviceId: 'openai-codex',
       profileId: 'work',
-      force: true,
     })).rejects.toThrow('represented target rejected refreshed credential distribution');
 
     expect(onAuthUpdated).toHaveBeenCalledOnce();
@@ -436,10 +434,9 @@ describe('ConnectedServiceRefreshCoordinator runtime-registry currency', () => {
       runtimeRegistry,
     });
 
-    await expect(coordinator.refreshConnectedServiceCredentialForSpawnPreflight({
+    await expect(coordinator.refreshConnectedServiceCredentialForRuntimeAuthFailure({
       serviceId: 'openai-codex',
       profileId: 'work',
-      force: true,
     })).resolves.toMatchObject({
       status: 'refresh_failed',
       diagnostic: {

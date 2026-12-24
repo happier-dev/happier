@@ -84,10 +84,11 @@ describe('theme editor with live settings', () => {
             schemaVersion: 1, id: `existing_${index}`, name: `Existing ${index}`, createdAt: '2026-10-01', updatedAt: '2026-10-01',
             base: { light: 'light', dark: 'dark' }, overrides: { light: {}, dark: {} },
         }));
-        storage.setState({ settingsScope: null, settings: { ...settingsDefaults },
-            localSettings: { ...localSettingsDefaults, themeProfiles: {
-                profiles: existingProfiles, activeProfileIds: { light: null, dark: null },
-            } } });
+        storage.setState({ settingsScope: null, settings: { ...settingsDefaults } });
+        await storage.getState().applyLocalSettings({
+            ...localSettingsDefaults,
+            themeProfiles: { profiles: existingProfiles, activeProfileIds: { light: null, dark: null } },
+        });
         const screen = await renderScreen(<ThemeProfileEditorScreen />);
         try {
             await screen.pressByTestIdAsync('settings-theme-profile-save');

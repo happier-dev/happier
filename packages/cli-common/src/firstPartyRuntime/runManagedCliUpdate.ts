@@ -311,6 +311,7 @@ async function activateAndProve(input: Readonly<{
     componentId: COMPONENT_ID,
     channel: params.channel,
     processEnv: params.processEnv,
+    selectAsDefaultReleaseChannel: params.selectAsDefaultReleaseChannel,
   });
   const previousVersion = snapshot.currentVersionId;
 

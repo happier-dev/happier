@@ -815,7 +815,11 @@ describe('sendSessionMessage', () => {
     });
 
     it('keeps an unavailable pending projection distinct from an authoritative missing prompt', async () => {
-        const waitForTranscriptEncryptedMessageByLocalId = vi.fn(async () => null);
+        const timeoutMs = 10_000;
+        const waitForTranscriptEncryptedMessageByLocalId = vi.fn(async () => {
+            vi.setSystemTime(Date.now() + timeoutMs);
+            return null;
+        }).mockResolvedValueOnce(null);
         const readPendingQueueV2DeliveryByLocalIdFromServer = vi.fn(async () => {
             throw new Error('Invalid pending queue delivery status projection');
         });
@@ -869,17 +873,22 @@ describe('sendSessionMessage', () => {
         const { sendSessionMessage } = await import('./sendSessionMessage');
         const machineKey = new Uint8Array(32).fill(1);
 
-        await expect(sendSessionMessage({
-            credentials: { token: 'token', encryption: { type: 'dataKey', publicKey: machineKey, machineKey } },
-            idOrPrefix: 'sess-1',
-            message: 'hello',
-            wait: true,
-            timeoutMs: 10,
-            localId: 'local-user',
-        })).resolves.toMatchObject({
-            ok: false,
-            code: 'wait_failed',
-        });
+        vi.useFakeTimers({ toFake: ['Date'] });
+        try {
+            await expect(sendSessionMessage({
+                credentials: { token: 'token', encryption: { type: 'dataKey', publicKey: machineKey, machineKey } },
+                idOrPrefix: 'sess-1',
+                message: 'hello',
+                wait: true,
+                timeoutMs,
+                localId: 'local-user',
+            })).resolves.toMatchObject({
+                ok: false,
+                code: 'wait_failed',
+            });
+        } finally {
+            vi.useRealTimers();
+        }
         expect(readPendingQueueV2DeliveryByLocalIdFromServer).toHaveBeenCalled();
     });
 

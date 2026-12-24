@@ -57,6 +57,7 @@ export async function captureInstalledPayloadStateForActivation(params: Readonly
   componentId: FirstPartyComponentId;
   channel: PublicReleaseRingId;
   processEnv?: NodeJS.ProcessEnv;
+  selectAsDefaultReleaseChannel?: boolean;
 }>): Promise<InstalledPayloadStateSnapshot> {
   const layout = resolveFirstPartyInstallLayout(params);
   const { currentVersionId, previousVersionId } = await readInstalledVersionMarkers(layout);
@@ -71,7 +72,7 @@ export async function captureInstalledPayloadStateForActivation(params: Readonly
     defaultReleaseChannelOverride: await resolveDefaultReleaseChannelAfterInstall({
       componentId: params.componentId,
       releaseChannel: params.channel,
-      selectAsDefault: false,
+      selectAsDefault: params.selectAsDefaultReleaseChannel === true,
       processEnv: params.processEnv,
     }),
   });

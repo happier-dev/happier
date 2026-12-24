@@ -68,7 +68,7 @@ test('F1 builds selected CLI targets, leaves npm parallel with CLI promotion, an
   f.finishNpm();
   const status = await f.result;
   assert.equal(f.count(), 1);
-  assert.deepEqual(f.dispatched.sort(), ['issues', 'issues', 'linux-arm64', 'linux-release-shared', 'linux-untrusted', 'npm-oidc', 'release-verify', 'windows']);
+  assert.deepEqual(f.dispatched.sort(), ['issues', 'issues', 'linux-arm64', 'linux-release-shared', 'linux-untrusted', 'npm-oidc', 'release-source-validation', 'release-verify', 'windows']);
   assert.ok(!f.executed.includes('cli:build-linux-x64'), 'the Mac has no native Linux x64 PTY binding');
   assert.ok(f.executed.includes('terminal:main'));
   assert.ok(f.executed.includes('terminal:latest'));
@@ -87,6 +87,45 @@ test('dev finishes with a durable pending npm URL while CLI is already usable', 
   assert.equal(npm.result, 'pending');
   assert.match(npm.identity.hostedRun.url, /github\.com\/happier-dev\/happier\/actions\/runs\/\d+$/u);
   assert.equal(JSON.parse(await readFile(join(f.operationDir, 'release-status.json'))).operationId, operationId);
+});
+
+test('one source smoke overlaps CLI and server verification and gates both rolling promotions', async (t) => {
+  const { runRelease } = await import('./release-runner.mjs');
+  const operationDir = await mkdtemp(join(tmpdir(), 'release-source-smoke-'));
+  t.after(() => rm(operationDir, { recursive: true, force: true }));
+  const events = [];
+  const verified = new Set();
+  let finishSmoke;
+  const smoke = new Promise((resolve) => { finishSmoke = resolve; });
+  const complete = (node) => {
+    events.push(node.id);
+    if (node.id === 'cli:verify' || node.id === 'server:verify') {
+      verified.add(node.id);
+      if (verified.size === 2) finishSmoke();
+    }
+    return { sourceSha };
+  };
+  await runRelease({
+    operationDir, mode: 'local', platform: 'darwin',
+    admit: () => ({ environment: 'dev', profile: 'integrated', sourceSha, controlSha, operationId,
+      ciRunId: '23', repository: 'happier-dev/happier', deployTargets: ['cli', 'server_runner'] }),
+    execute: async (node) => complete(node),
+    dispatch: async (group) => {
+      if (group[0].id === 'shared:source-binary-smoke') {
+        events.push('smoke-started');
+        await smoke;
+      }
+      return Object.fromEntries(group.map((node) => [node.id, complete(node)]));
+    },
+  });
+  assert.equal(events.filter((id) => id === 'smoke-started').length, 1);
+  for (const product of ['cli', 'server']) {
+    const smokeStarted = events.indexOf('smoke-started');
+    const verifiedAt = events.indexOf(`${product}:verify`);
+    const smokePassed = events.indexOf('shared:source-binary-smoke');
+    assert.ok(smokeStarted < verifiedAt && verifiedAt < smokePassed);
+    assert.ok(smokePassed < events.indexOf(`${product}:promote`));
+  }
 });
 
 test('a configured Mac builds the APK locally and feeds it to publication', async (t) => {

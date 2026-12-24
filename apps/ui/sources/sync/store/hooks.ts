@@ -1,6 +1,6 @@
 import { resolveAccountThemeProfileView, type ThemeProfileView } from '../domains/settings/themeProfiles';
 import type { ThemeProfilesLocalStateV1 } from '@/theme/profiles/themeProfileTypes';
-import { applyThemeProfilesFromUi } from './settingsWriters';
+import { applyThemeProfilesFromUi, type ThemeProfileWriter } from './settingsWriters';
 import { loadPendingAccountSettingsState } from '../domains/state/accountSettingsPersistence';
 import React from 'react';
 import type { SessionMessagesTailBoundary } from '@/sync/runtime/sessionMessagesTailDiscontinuity';
@@ -1750,11 +1750,11 @@ export function useAllSessionListRenderablesForAttention(): SessionListRenderabl
 
 export function useLocalSettingMutable<K extends keyof LocalSettings>(
   name: K
-): [LocalSettings[K], (value: LocalSettings[K]) => void] {
+): [LocalSettings[K], (value: LocalSettings[K]) => void | Promise<void>] {
   const applyLocalSettings = useApplyLocalSettings();
   const setValue = React.useCallback(
     (value: LocalSettings[K]) => {
-      applyLocalSettings({ [name]: value } as Partial<LocalSettings>);
+      return applyLocalSettings({ [name]: value } as Partial<LocalSettings>);
     },
     [applyLocalSettings, name]
   );
@@ -2383,7 +2383,7 @@ export function useThemeProfiles(): ThemeProfilesLocalStateV1 {
   return useThemeProfileView().state;
 }
 
-export function useThemeProfilesMutable(): [ThemeProfilesLocalStateV1, (value: ThemeProfilesLocalStateV1) => ThemeProfileView, ThemeProfileView] {
+export function useThemeProfilesMutable(): [ThemeProfilesLocalStateV1, ThemeProfileWriter, ThemeProfileView] {
   const before = useThemeProfileView();
-  return [before.state, React.useCallback((value: ThemeProfilesLocalStateV1) => applyThemeProfilesFromUi(value, before), [before]), before];
+  return [before.state, React.useCallback<ThemeProfileWriter>((value, themePreference) => applyThemeProfilesFromUi(value, before, themePreference), [before]), before];
 }

@@ -10,6 +10,7 @@ import {
 import { getPersistenceStorage } from '@/sync/domains/state/persistence';
 
 const store = vi.hoisted(() => new Map<string, string>());
+const failDeviceWrite = vi.hoisted(() => ({ current: false }));
 
 vi.mock('react-native-mmkv', () => {
     class MMKV {
@@ -18,6 +19,7 @@ vi.mock('react-native-mmkv', () => {
         }
 
         set(key: string, value: string) {
+            if (key === 'local-settings' && failDeviceWrite.current) throw new Error('Device write failed');
             store.set(key, value);
         }
 
@@ -104,6 +106,25 @@ describe('createSettingsDomain scoped account settings', () => {
         getState().activateSettingsScope(currentScope, [legacyScope]);
         expect(getState().localSettings.themeProfileLegacyAccountScope).toEqual(currentScope);
     });
+
+    it('activates the Account even when rebinding its legacy theme backup fails', async () => {
+        const { getState } = createTestStore();
+        const legacyScope = { serverId: 'old-server-profile', accountId: 'account-a' };
+        const currentScope = { serverId: 'srv_canonical', accountId: 'account-a' };
+        await getState().applyLocalSettings({ themeProfileLegacyAccountScope: legacyScope });
+
+        failDeviceWrite.current = true;
+        try {
+            await getState().activateSettingsScope(currentScope, [legacyScope]);
+            expect(getState().settingsScope).toEqual(currentScope);
+            expect(getState().localSettings.themeProfileLegacyAccountScope).toEqual(legacyScope);
+        } finally {
+            failDeviceWrite.current = false;
+        }
+
+        await getState().activateSettingsScope(currentScope, [legacyScope]);
+        expect(getState().localSettings.themeProfileLegacyAccountScope).toEqual(currentScope);
+    });
     const scopeA = { serverId: 'server-a', accountId: 'account-a' };
     const scopeB = { serverId: 'server-b', accountId: 'account-b' };
 
@@ -156,15 +177,16 @@ describe('createSettingsDomain scoped account settings', () => {
         expect(getState().settings.analyticsOptOut).toBe(settingsDefaults.analyticsOptOut);
         expect(store.has('settings')).toBe(false);
         expect(store.has('pending-settings')).toBe(false);
-        expect(loadAccountSettings(scopeA)).toMatchObject({
+        const accountCache = loadAccountSettings(scopeA);
+        expect(accountCache).toMatchObject({
             settings: expect.objectContaining({
                 lastUsedAgent: 'codex',
                 mobileWorkspaceExperienceV1: 'classic',
                 terminalConnectLegacySecretExportEnabled: true,
-                analyticsOptOut: settingsDefaults.analyticsOptOut,
             }),
             version: null,
         });
+        expect(accountCache.settings).not.toHaveProperty('analyticsOptOut');
         expect(loadPendingAccountSettings(scopeA)).toEqual({ analyticsOptOut: true, viewInline: true });
     });
 
@@ -199,13 +221,14 @@ describe('createSettingsDomain scoped account settings', () => {
         expect(getState().settings.analyticsOptOut).toBe(settingsDefaults.analyticsOptOut);
         expect(store.has('settings')).toBe(false);
         expect(store.has('pending-settings')).toBe(false);
-        expect(loadAccountSettings(scopeA)).toMatchObject({
+        const accountCache = loadAccountSettings(scopeA);
+        expect(accountCache).toMatchObject({
             settings: expect.objectContaining({
                 lastUsedAgent: 'codex',
-                analyticsOptOut: settingsDefaults.analyticsOptOut,
             }),
             version: null,
         });
+        expect(accountCache.settings).not.toHaveProperty('analyticsOptOut');
     });
 
     it('ignores older remote settings only within the same scope', () => {

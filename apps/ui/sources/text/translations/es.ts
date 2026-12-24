@@ -839,6 +839,8 @@ export const es: TranslationStructure = {
         codeNotFound: 'Todavía no encontramos ese código. Si acabas de terminar la compra, inténtalo de nuevo en un minuto.',
         codeConflict: 'Esta cuenta ya tiene otro código de colaborador.',
         thanksTitle: 'Gracias.',
+        thanksAgainTitle: 'Gracias, otra vez.',
+        thanksNumberPending: 'Tu número aparecerá en tu pase en cuanto la tienda confirme tu compra.',
         thanksNumberLine: ({ number }: { number: string }) => `Colaborador N.º ${number}`,
         thanksBody: ({ number }: { number: string }) => `Eres el colaborador N.º ${number}. El pack es tuyo para siempre.`,
         contributorHeadline: 'Colaborador de Happier',
@@ -2405,6 +2407,7 @@ export const es: TranslationStructure = {
     systemTaskCurrentStepLabel: "Paso actual",
     systemTaskLatestUpdateLabel: "Última actualización",
     systemTaskBridgeUnavailable: "Las tareas del sistema aún no están disponibles en esta compilación.",
+    desktopSetupHelperMissing: "Happier Desktop no encuentra la herramienta de configuración incluida (hsetup). Abre la aplicación instalada. Si el problema persiste, vuelve a ejecutar el instalador oficial.",
     systemTaskStartFailed: "No se pudo iniciar la tarea del sistema.",
     appearance: "Apariencia",
     appearanceSubtitle: "Personaliza como se ve la app",
@@ -2817,8 +2820,8 @@ export const es: TranslationStructure = {
         subtitle: ({ settings, resolved }: { settings: string; resolved: string }) => `settings.json: ${settings} • resuelto: ${resolved}`,
       },
       accountMismatch: {
-        title: "Desajuste de cuenta (UI vs daemon)",
-        subtitle: ({ ui, machine }: { ui: string; machine: string }) => `UI: ${ui} • Daemon: ${machine}`,
+        title: "La aplicación y la CLI usan cuentas distintas",
+        subtitle: ({ ui, machine }: { ui: string; machine: string }) => `Aplicación: ${ui} • CLI: ${machine}`,
         steps: {
           signInSameAccount: "Asegúrate de que UI y CLI estén en la misma cuenta y servidor.",
           cliReauth: "En CLI: cierra sesión y autentica de nuevo en el servidor correcto.",
@@ -6445,7 +6448,6 @@ export const es: TranslationStructure = {
             viewLess: "Ver menos",
           steerNow: "Insertar ahora",
           sendNow: "Enviar ahora",
-          sendToAgentNow: "Enviar al agente ahora",
           sendNowInterrupt: "Enviar ahora (interrumpir)",
           interruptAndRunNow: "Interrumpir y ejecutar ahora",
           continueWaiting: "Seguir esperando",
@@ -6482,9 +6484,7 @@ export const es: TranslationStructure = {
         sendConfirm: {
           title: "¿Enviar ahora?",
           interruptTitle: "¿Enviar ahora (interrumpir)?",
-          backgroundTitle: "¿Enviar al agente ahora?",
           body: "Esto detendrá el turno actual y enviará este mensaje inmediatamente.",
-          backgroundBody: "El agente recibirá este mensaje ahora. El trabajo en segundo plano continuará.",
           resumeBody: "Esto reanudará la sesión y enviará este mensaje inmediatamente.",
         },
         discarded: {
@@ -7845,6 +7845,7 @@ export const es: TranslationStructure = {
         question: "Claude muestra un diálogo. Abre la terminal para revisarlo y elegir cómo continuar.",
         openTerminal: "Abrir terminal",
         description: "Revisa y responde el diálogo en la terminal de Claude.",
+        closedInTerminal: "Cerrado en la terminal de Claude",
       },
       multipleQuestions: ({ count }: { count: number }) =>
         `${count} ${plural({ count, singular: "pregunta", plural: "preguntas" })}`,
@@ -11534,6 +11535,13 @@ settingsSession: {
       codeCopied: "Código copiado",
       copyFailed: "Error al copiar",
       mermaidRenderFailed: "Error al renderizar el diagrama mermaid",
+      mermaidViewer: {
+          title: "Diagrama Mermaid",
+          open: "Ampliar diagrama",
+          fit: "Ajustar diagrama a la pantalla",
+          zoomIn: "Acercar",
+          zoomOut: "Alejar",
+      },
       table: {
           open: "Abrir tabla",
           copyCsv: "Copiar como CSV",

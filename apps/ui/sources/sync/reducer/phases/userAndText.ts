@@ -10,14 +10,14 @@ import { readStreamSegmentMetaV1 } from '../helpers/streamSegmentMeta';
 import { upsertStreamSegmentSnapshotMessage } from '../helpers/upsertStreamSegmentSnapshotMessage';
 import { markRunningToolsUnavailable } from '../helpers/markRunningToolsUnavailable';
 import { hasSyntheticNoResponseMeta } from '../../domains/messages/syntheticNoResponseMessageMeta';
-import { normalizeTranscriptSeq, transcriptBlockIndexFromContentIndex } from '../../domains/messages/transcriptOrdering';
+import { normalizeTranscriptSeq, transcriptBlockIndexFromContentIndex, type TranscriptOrderFields } from '../../domains/messages/transcriptOrdering';
 
 export function runUserAndTextPhase(params: Readonly<{
     state: ReducerState;
     nonSidechainMessages: TracedMessage[];
     changed: Set<string>;
     allocateId: () => string;
-    processUsageData: (state: ReducerState, usage: UsageData, timestamp: number) => void;
+    processUsageData: (state: ReducerState, usage: UsageData, row: TranscriptOrderFields) => void;
     lastMainThinkingMessageId: string | null;
     lastMainStreamMessageId: string | null;
     lastMainStreamKey: string | null;
@@ -117,7 +117,7 @@ export function runUserAndTextPhase(params: Readonly<{
         } else if (msg.role === 'agent') {
             // Process usage data if present
             if (msg.usage && !isRecoveredHistory) {
-                processUsageData(state, msg.usage, msg.createdAt);
+                processUsageData(state, msg.usage, msg);
             }
 
 	            // Process text and thinking content (tool calls handled in Phase 2)

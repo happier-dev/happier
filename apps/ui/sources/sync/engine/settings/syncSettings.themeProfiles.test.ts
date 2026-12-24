@@ -1,9 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { Platform } from 'react-native';
 
 import { createEncryptionFromAuthCredentials } from '@/auth/encryption/createEncryptionFromAuthCredentials';
 import { invalidateAccountEncryptionModeCache } from '@/sync/api/account/apiAccountEncryptionMode';
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { settingsDefaults } from '@/sync/domains/settings/settings';
 import { localSettingsDefaults } from '@/sync/domains/settings/localSettings';
+import type { Settings } from '@/sync/domains/settings/settings';
 import { storage } from '@/sync/domains/state/storage';
 import { getPersistenceStorage, loadLocalSettings, saveLocalSettings } from '@/sync/domains/state/persistence';
 import { loadPendingAccountSettings, loadPendingAccountSettingsState, savePendingAccountSettings } from '@/sync/domains/state/accountSettingsPersistence';
@@ -27,6 +30,9 @@ describe('account theme library migration', () => {
     let serverLibrary: readonly ThemeProfileV1[];
     let writes: Record<string, unknown>[];
     let serverVersion: number;
+
+    const persistPending: Parameters<typeof syncSettings>[0]['clearPendingSettings'] =
+        (next, intent) => savePendingAccountSettings(scope, next, intent);
 
     function queueLibrary(profiles: readonly ThemeProfileV1[], selection?: ThemeProfileSelectionByMode) {
         const state = storage.getState();
@@ -84,7 +90,7 @@ describe('account theme library migration', () => {
 
     it('merges local profiles into the fetched account library without syncing activation', async () => {
         const encryption = await createEncryptionFromAuthCredentials(credentials);
-        await syncSettings({ credentials, encryption, settingsScope: scope, pendingSettings: {}, clearPendingSettings: vi.fn() });
+        await syncSettings({ credentials, encryption, settingsScope: scope, pendingSettings: {}, clearPendingSettings: persistPending });
 
         expect(writes).toHaveLength(1);
         expect(writes[0]).toMatchObject({ themeProfiles: [profile('cloud'), profile('local')] });
@@ -116,7 +122,7 @@ describe('account theme library migration', () => {
             return Response.json({ content: { t: 'plain', v: { themeProfiles: serverLibrary } }, version: serverVersion });
         });
         const encryption = await createEncryptionFromAuthCredentials(credentials);
-        await expect(syncSettings({ credentials, encryption, settingsScope: scope, pendingSettings: {}, clearPendingSettings: vi.fn() }))
+        await expect(syncSettings({ credentials, encryption, settingsScope: scope, pendingSettings: {}, clearPendingSettings: persistPending }))
             .rejects.toThrow('offline');
         expect(loadLocalSettings().themeProfiles.profiles).toEqual([profile('local')]);
     });
@@ -126,7 +132,7 @@ describe('account theme library migration', () => {
         const pending = queueLibrary([edited]);
         const encryption = await createEncryptionFromAuthCredentials(credentials);
         await syncSettings({ credentials, encryption, settingsScope: scope, pendingSettings: pending,
-            clearPendingSettings: next => savePendingAccountSettings(scope, next) });
+            clearPendingSettings: persistPending });
         expect(serverLibrary.map(entry => [entry.id, entry.name])).toEqual([
             ['cloud', 'cloud'], ['local', 'Edited before sync'],
         ]);
@@ -151,7 +157,7 @@ describe('account theme library migration', () => {
         const encryption = await createEncryptionFromAuthCredentials(credentials);
         await syncSettings({ credentials, encryption, settingsScope: scope, pendingSettings: pending,
             getLatestPendingSettings: () => latestPending,
-            clearPendingSettings: next => { latestPending = next; savePendingAccountSettings(scope, next); } });
+            clearPendingSettings: (next, intent) => { latestPending = next; persistPending(next, intent); } });
         expect(latestPending.analyticsOptOut).toBe(true);
         expect(loadPendingAccountSettings(scope).analyticsOptOut).toBe(true);
     });
@@ -160,8 +166,84 @@ describe('account theme library migration', () => {
         const pending = queueLibrary([], { light: null, dark: null });
         const encryption = await createEncryptionFromAuthCredentials(credentials);
         await syncSettings({ credentials, encryption, settingsScope: scope, pendingSettings: pending,
-            clearPendingSettings: next => savePendingAccountSettings(scope, next) });
+            clearPendingSettings: persistPending });
         expect(serverLibrary.map(entry => entry.id)).toEqual(['cloud']);
+    });
+
+    it('leaves a later unflushed Account edit alone when retiring the theme checkpoint', async () => {
+        const pending: Partial<Settings> = {
+            ...queueLibrary([profile('local', 'Edited local')]), preferredLanguage: 'fr',
+        };
+        let latestPending = pending;
+        const cleanupWaiting = createDeferred<void>();
+        const releaseCleanup = createDeferred<void>();
+        const originalPlatform = Platform.OS;
+        Object.defineProperty(Platform, 'OS', { configurable: true, value: 'web' });
+        vi.stubGlobal('window', {});
+        vi.stubGlobal('document', {});
+        vi.stubGlobal('navigator', { locks: { request: async (_name: string, write: () => void) => {
+            cleanupWaiting.resolve();
+            await releaseCleanup.promise;
+            return write();
+        } } });
+
+        try {
+            const encryption = await createEncryptionFromAuthCredentials(credentials);
+            const syncing = syncSettings({ credentials, encryption, settingsScope: scope, pendingSettings: pending,
+                getLatestPendingSettings: () => latestPending,
+                clearPendingSettings: (next, intent) => { latestPending = next; persistPending(next, intent); } });
+            await Promise.race([cleanupWaiting.promise, syncing]);
+            const checkpoint = loadPendingAccountSettingsState(scope);
+            expect(checkpoint.themeProfileMigration?.acknowledged).toBe(true);
+            savePendingAccountSettings(scope, {
+                ...checkpoint.settings, analyticsOptOut: false, preferredLanguage: 'de',
+            });
+            applySettingsLocalDelta({ delta: { analyticsOptOut: true }, settingsSecretsKey: null,
+                getPendingSettings: () => latestPending, setPendingSettings: next => { latestPending = next; },
+                schedulePendingSettingsFlush: () => {},
+            });
+            releaseCleanup.resolve();
+            await syncing;
+
+            expect(latestPending).toMatchObject({ analyticsOptOut: true });
+            expect(latestPending).not.toHaveProperty('preferredLanguage');
+            expect(loadPendingAccountSettingsState(scope)).toEqual({
+                settings: { analyticsOptOut: false, preferredLanguage: 'de' },
+                themeProfileMigration: null,
+            });
+
+            applySettingsLocalDelta({ delta: { preferredLanguage: 'de' }, settingsSecretsKey: null,
+                getPendingSettings: () => latestPending, setPendingSettings: next => { latestPending = next; },
+                schedulePendingSettingsFlush: () => {},
+            });
+            expect(loadPendingAccountSettingsState(scope)).toEqual({
+                settings: { analyticsOptOut: true, preferredLanguage: 'de' },
+                themeProfileMigration: null,
+            });
+        } finally {
+            releaseCleanup.resolve();
+            Object.defineProperty(Platform, 'OS', { configurable: true, value: originalPlatform });
+            vi.unstubAllGlobals();
+        }
+    });
+
+    it('keeps the acknowledgement while a background sync cannot retire the claimed device library', async () => {
+        const pending = queueLibrary([profile('local', 'Edited local')]);
+        savePendingAccountSettings(scope, pending, {
+            edits: [], legacyProfileIds: { local: 'local' }, acknowledged: true,
+        });
+        serverLibrary = [profile('local', 'Edited local'), profile('arrived')];
+        storage.setState({ settingsScope: { serverId: 'other-home', accountId: 'another-account' } });
+        const encryption = await createEncryptionFromAuthCredentials(credentials);
+
+        await syncSettings({ credentials, encryption, settingsScope: scope, pendingSettings: pending,
+            clearPendingSettings: persistPending });
+
+        expect(writes).toHaveLength(0);
+        expect(loadLocalSettings().themeProfiles.profiles).toEqual([profile('local')]);
+        expect(loadPendingAccountSettingsState(scope).themeProfileMigration).toMatchObject({
+            acknowledged: true, legacyProfileIds: { local: 'local' },
+        });
     });
 
     it('rebases a newer in-flight edit and selection through the acknowledged legacy collision map', async () => {
@@ -177,14 +259,13 @@ describe('account theme library migration', () => {
             return serve(path, init);
         });
         const encryption = await createEncryptionFromAuthCredentials(credentials);
-        const clearPendingSettings = (next: Parameters<typeof savePendingAccountSettings>[1]) => savePendingAccountSettings(scope, next);
-        await syncSettings({ credentials, encryption, settingsScope: scope, pendingSettings: pending, clearPendingSettings });
+        await syncSettings({ credentials, encryption, settingsScope: scope, pendingSettings: pending, clearPendingSettings: persistPending });
         expect(loadPendingAccountSettings(scope).themeProfiles?.map(entry => [entry.id, entry.name])).toEqual([
             ['local', 'Other device'], ['local_2', 'Second edit'],
         ]);
         expect(loadLocalSettings().themeProfileSelection).toEqual({ light: 'local_2', dark: null });
         await syncSettings({ credentials, encryption, settingsScope: scope,
-            pendingSettings: loadPendingAccountSettings(scope), clearPendingSettings });
+            pendingSettings: loadPendingAccountSettings(scope), clearPendingSettings: persistPending });
         expect(serverLibrary.map(entry => [entry.id, entry.name])).toEqual([
             ['local', 'Other device'], ['local_2', 'Second edit'],
         ]);
@@ -202,12 +283,11 @@ describe('account theme library migration', () => {
             save(key, value);
         });
         const encryption = await createEncryptionFromAuthCredentials(credentials);
-        const clearPendingSettings = (next: Parameters<typeof savePendingAccountSettings>[1]) => savePendingAccountSettings(scope, next);
-        await expect(syncSettings({ credentials, encryption, settingsScope: scope, pendingSettings: pending, clearPendingSettings }))
+        await expect(syncSettings({ credentials, encryption, settingsScope: scope, pendingSettings: pending, clearPendingSettings: persistPending }))
             .rejects.toThrow('simulated interrupted cleanup');
         interrupted.mockRestore();
         await syncSettings({ credentials, encryption, settingsScope: scope,
-            pendingSettings: loadPendingAccountSettings(scope), clearPendingSettings });
+            pendingSettings: loadPendingAccountSettings(scope), clearPendingSettings: persistPending });
         expect(serverLibrary.map(entry => [entry.id, entry.name])).toEqual([
             ['local', 'Other device'], ['local_2', 'Edited local'],
         ]);
@@ -228,11 +308,10 @@ describe('account theme library migration', () => {
             return response;
         });
         const encryption = await createEncryptionFromAuthCredentials(credentials);
-        const clearPendingSettings = (next: Parameters<typeof savePendingAccountSettings>[1]) => savePendingAccountSettings(scope, next);
-        await expect(syncSettings({ credentials, encryption, settingsScope: scope, pendingSettings: pending, clearPendingSettings }))
+        await expect(syncSettings({ credentials, encryption, settingsScope: scope, pendingSettings: pending, clearPendingSettings: persistPending }))
             .rejects.toThrow('response lost');
         await syncSettings({ credentials, encryption, settingsScope: scope,
-            pendingSettings: loadPendingAccountSettings(scope), clearPendingSettings });
+            pendingSettings: loadPendingAccountSettings(scope), clearPendingSettings: persistPending });
         expect(serverLibrary.map(entry => [entry.id, entry.name])).toEqual([
             ['local', 'Other device'], ['local_2', 'Edited local'],
         ]);
@@ -253,11 +332,10 @@ describe('account theme library migration', () => {
             return response;
         });
         const encryption = await createEncryptionFromAuthCredentials(credentials);
-        const clearPendingSettings = (next: Parameters<typeof savePendingAccountSettings>[1]) => savePendingAccountSettings(scope, next);
-        await expect(syncSettings({ credentials, encryption, settingsScope: scope, pendingSettings: pending, clearPendingSettings }))
+        await expect(syncSettings({ credentials, encryption, settingsScope: scope, pendingSettings: pending, clearPendingSettings: persistPending }))
             .rejects.toThrow('response lost');
         await syncSettings({ credentials, encryption, settingsScope: scope,
-            pendingSettings: loadPendingAccountSettings(scope), clearPendingSettings });
+            pendingSettings: loadPendingAccountSettings(scope), clearPendingSettings: persistPending });
         expect(serverLibrary.map(entry => [entry.id, entry.name])).toEqual([['local', 'Edited shared profile']]);
     });
 
@@ -280,11 +358,10 @@ describe('account theme library migration', () => {
             return response;
         });
         const encryption = await createEncryptionFromAuthCredentials(credentials);
-        const clearPendingSettings = (next: Parameters<typeof savePendingAccountSettings>[1]) => savePendingAccountSettings(scope, next);
-        await expect(syncSettings({ credentials, encryption, settingsScope: scope, pendingSettings: pending, clearPendingSettings }))
+        await expect(syncSettings({ credentials, encryption, settingsScope: scope, pendingSettings: pending, clearPendingSettings: persistPending }))
             .rejects.toThrow('response lost');
         await syncSettings({ credentials, encryption, settingsScope: scope,
-            pendingSettings: loadPendingAccountSettings(scope), clearPendingSettings });
+            pendingSettings: loadPendingAccountSettings(scope), clearPendingSettings: persistPending });
         expect(serverLibrary.map(entry => [entry.id, entry.name])).toEqual([['local_2', 'Edited local']]);
     });
 
@@ -293,7 +370,8 @@ describe('account theme library migration', () => {
         const otherScope = { ...scope, accountId: 'account-b' };
         storage.setState({ settingsScope: otherScope });
         const encryption = await createEncryptionFromAuthCredentials(credentials);
-        await syncSettings({ credentials, encryption, settingsScope: otherScope, pendingSettings: {}, clearPendingSettings: vi.fn() });
+        await syncSettings({ credentials, encryption, settingsScope: otherScope, pendingSettings: {},
+            clearPendingSettings: (next, intent) => savePendingAccountSettings(otherScope, next, intent) });
         expect(writes).toEqual([]);
         expect(storage.getState().settings).toMatchObject({ themeProfiles: [profile('cloud')] });
         expect(loadLocalSettings().themeProfiles.profiles).toEqual([profile('local')]);
@@ -301,13 +379,12 @@ describe('account theme library migration', () => {
 
     it('does not restore migrated profiles after a subsequent deletion', async () => {
         const encryption = await createEncryptionFromAuthCredentials(credentials);
-        const clearPendingSettings = (pending: Parameters<typeof savePendingAccountSettings>[1]) => savePendingAccountSettings(scope, pending);
-        await syncSettings({ credentials, encryption, settingsScope: scope, pendingSettings: {}, clearPendingSettings });
+        await syncSettings({ credentials, encryption, settingsScope: scope, pendingSettings: {}, clearPendingSettings: persistPending });
         const pendingSettings = { themeProfiles: [profile('cloud')] };
         savePendingAccountSettings(scope, pendingSettings);
-        await syncSettings({ credentials, encryption, settingsScope: scope, pendingSettings, clearPendingSettings });
+        await syncSettings({ credentials, encryption, settingsScope: scope, pendingSettings, clearPendingSettings: persistPending });
         expect(serverLibrary).toEqual([profile('cloud')]);
-        await syncSettings({ credentials, encryption, settingsScope: scope, pendingSettings: {}, clearPendingSettings });
+        await syncSettings({ credentials, encryption, settingsScope: scope, pendingSettings: {}, clearPendingSettings: persistPending });
         expect(writes).toHaveLength(2);
         expect(storage.getState().settings).toMatchObject({ themeProfiles: [profile('cloud')] });
     });
@@ -326,7 +403,7 @@ describe('account theme library migration', () => {
             return serve(path, init);
         });
         const encryption = await createEncryptionFromAuthCredentials(credentials);
-        await syncSettings({ credentials, encryption, settingsScope: scope, pendingSettings: {}, clearPendingSettings: vi.fn() });
+        await syncSettings({ credentials, encryption, settingsScope: scope, pendingSettings: {}, clearPendingSettings: persistPending });
         expect(serverLibrary.map((entry) => entry.id)).toEqual(['cloud', 'another-device', 'local']);
         expect(loadLocalSettings().themeProfiles.profiles).toEqual([]);
     });
@@ -342,7 +419,7 @@ describe('account theme library migration', () => {
             return serve(path, init);
         });
         const encryption = await createEncryptionFromAuthCredentials(credentials);
-        await syncSettings({ credentials, encryption, settingsScope: scope, pendingSettings: {}, clearPendingSettings: vi.fn() });
+        await syncSettings({ credentials, encryption, settingsScope: scope, pendingSettings: {}, clearPendingSettings: persistPending });
         expect(serverLibrary.map((entry) => entry.id)).toEqual(['cloud', 'local']);
         expect(storage.getState().settingsScope).toEqual(otherScope);
         expect(storage.getState().settings.themeProfiles).toEqual([]);

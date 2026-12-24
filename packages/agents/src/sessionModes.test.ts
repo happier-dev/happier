@@ -22,6 +22,17 @@ describe('sessionModes', () => {
     })).toEqual({ ok: true });
   });
 
+  it('treats the default mode as a no-op for agents without session modes', () => {
+    expect(resolveAgentNativeSpawnDefinitiveRejection({
+      agentId: 'gemini',
+      selection: { acpSessionModeId: 'default' },
+    })).toEqual({ ok: true });
+    expect(resolveAgentNativeSpawnDefinitiveRejection({
+      agentId: 'gemini',
+      selection: { acpSessionModeId: 'plan' },
+    })).toEqual({ ok: false });
+  });
+
   it('does not suppress negotiated modes for built-in ACP transports that allow them', () => {
     for (const config of Object.values(BUILT_IN_ACP_CONFIG)) {
       if (config.supportsModes === 'no') continue;

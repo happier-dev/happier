@@ -140,6 +140,22 @@ test('manual deep CI retains the complete source certification set', () => {
   );
 });
 
+test('the nightly schedule runs every source suite, because pull requests and pushes run only affected areas', () => {
+  assert.ok(workflow.on.schedule?.length);
+  const profile = resolver.env.PROFILE.replace(/^\$\{\{\s*|\s*\}\}$/g, '');
+  const select = Function('github', 'inputs', `return (${profile});`);
+  assert.equal(select({ event_name: 'workflow_dispatch' }, { profile: 'fast' }), 'fast');
+  const nightly = resolveProfile(select({ event_name: 'schedule' }, {}));
+  for (const suite of ['ui', 'ui_e2e', 'shared_packages', 'server', 'cli', 'stack', 'typecheck', 'cli_daemon_e2e',
+    'e2e_core', 'e2e_core_slow', 'server_db_contract', 'release_contracts', 'binary_smoke', 'build_smoke']) {
+    assert.equal(nightly[`run_${suite}`], 'true', suite);
+  }
+  // These need inputs, credentials or devices that a schedule does not carry.
+  for (const suite of ['installers_smoke', 'providers', 'mobile_e2e_android', 'mobile_e2e_ios', 'cli_update_continuity']) {
+    assert.notEqual(nightly[`run_${suite}`], 'true', suite);
+  }
+});
+
 test('custom CI trims tokens before selecting lanes', () => {
   const { result, flags } = runResolver({
     profile: 'custom',

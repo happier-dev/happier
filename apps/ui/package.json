@@ -284,6 +284,7 @@
     "cross-env": "^10.1.0",
     "esbuild": "^0.27.2",
     "jsdom": "^24.1.0",
+    "plist": "^3.0.5",
     "react-test-renderer": "19.1.0",
     "tsx": "^4.20.4",
     "typescript": "5.9.3",

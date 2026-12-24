@@ -12,6 +12,8 @@ export function signingDependencyProfile(nodeId) {
     case 'ui-web:promote':
     case 'desktop:promote':
     case 'mobile:publish-apk':
+    case 'stack:sign-darwin':
+    case 'server:sign-darwin':
       return 'runtime';
     case 'cli:sign-darwin':
     case 'cli:publish':

@@ -7,8 +7,8 @@ import {
   readTerminalAttachmentInfo,
   readTerminalAttachmentState,
   removeTerminalAttachmentInfo,
-  type BorrowedTerminalAttachmentInfo,
   type BoundTerminalAttachmentInfo,
+  type BorrowedTerminalAttachmentInfo,
   type ExactTerminalAttachmentInfo,
   type LegacyTerminalAttachmentInfo,
   type TerminalAttachmentReadState,
@@ -21,7 +21,7 @@ import { buildLegacyTerminalAttachmentHostHandle } from '@/terminal/attachment/l
 import { isTerminalMode } from '@/terminal/runtime/terminalConfig';
 import { evaluateTerminalHostLivenessForRecovery } from '@/integrations/terminalHost/livenessPolicy';
 import { configuration } from '@/configuration';
-import { killProcessTree } from '@/agent/runtime/process/killProcessTree';
+import { isProcessTreeTerminationIncomplete, killProcessTree } from '@/agent/runtime/process/killProcessTree';
 
 import { isPidSafeHappySessionProcess } from '../pidSafety';
 import { isPidAliveBySignal } from '../processRunState';
@@ -39,6 +39,7 @@ import {
   type StopSessionIncompleteReason,
   type StopSessionResult,
 } from './stopSessionContract';
+import type { StrandedTerminalAttachment } from './recoverStrandedTerminalControlServiceability';
 import {
   type ExactTerminalControlServiceabilityRetirement,
 } from './retireTerminalControlServiceability';
@@ -116,7 +117,7 @@ async function forceKillTrackedRunner(params: Readonly<{
   normalizedSessionId: string;
   logPidReuseRefusal: (message: string) => void;
   recordKillAudit: typeof recordTerminalHostKillAudit;
-}>): Promise<boolean> {
+}>): Promise<'requested' | 'refused' | 'incomplete'> {
   const isCurrent = () => params.pidToTrackedSession.get(params.trackingPid) === params.expectedSession
     && isTrackedSessionRunnerCurrent(params.expectedSession, params.expectedRunner);
   const runner = resolveTrackedSessionRunnerSignalTarget(params.expectedSession);
@@ -124,7 +125,7 @@ async function forceKillTrackedRunner(params: Readonly<{
     params.logPidReuseRefusal(
       `[DAEMON RUN] Refusing to SIGKILL PID ${params.expectedRunner.pid} for session ${params.normalizedSessionId} (tracked runner identity changed)`,
     );
-    return false;
+    return 'refused';
   }
 
   const safe = await isPidSafeHappySessionProcess({
@@ -136,7 +137,7 @@ async function forceKillTrackedRunner(params: Readonly<{
     params.logPidReuseRefusal(
       `[DAEMON RUN] Refusing to SIGKILL PID ${runner.pid} for session ${params.normalizedSessionId} (PID reuse safety)`,
     );
-    return false;
+    return 'refused';
   }
 
   params.recordKillAudit({
@@ -155,33 +156,35 @@ async function forceKillTrackedRunner(params: Readonly<{
       logger.debug(
         `[DAEMON RUN] Forced taskkill failed for session ${params.normalizedSessionId} (pid=${runner.pid})`,
       );
-      return false;
+      return 'refused';
     }
     logger.debug(
       `[DAEMON RUN] Forced taskkill requested for session process tree ${params.normalizedSessionId} (pid=${runner.pid})`,
     );
-    return true;
+    return 'requested';
   }
 
   try {
     if (params.expectedSession.startedBy === 'daemon' && params.expectedSession.childProcess?.pid === runner.pid) {
       if (!isTrackedChildStillLiveForPid(params.expectedSession, runner.pid)) {
-        return false;
+        return 'refused';
       }
       await killProcessTree(params.expectedSession.childProcess, { graceMs: 1 });
     } else {
-      await killProcessTree({ pid: runner.pid }, { graceMs: 1 });
+      await killProcessTree(runner.processInstanceFingerprint
+        ? { pid: runner.pid, processInstanceFingerprint: runner.processInstanceFingerprint }
+        : { pid: runner.pid }, { graceMs: 1 });
     }
     logger.debug(
       `[DAEMON RUN] Requested forced process-tree termination for session ${params.normalizedSessionId} (pid=${runner.pid})`,
     );
-    return true;
+    return 'requested';
   } catch (error) {
     logger.debug(
       `[DAEMON RUN] Failed to force-kill session ${params.normalizedSessionId} (pid=${runner.pid}):`,
       error,
     );
-    return false;
+    return isProcessTreeTerminationIncomplete(error) ? 'incomplete' : 'refused';
   }
 }
 
@@ -215,12 +218,8 @@ export function createStopSession(params: Readonly<{
   }>) => Promise<ExactTerminalControlServiceabilityRetirement | void>;
   recoverStrandedTerminalControlServiceability?: (input: Readonly<{
     sessionId: string;
-    expectedAttachmentId?: string;
+    expectedAttachment?: StrandedTerminalAttachment;
   }>) => Promise<StopSessionResult | null>;
-  proveStrandedBorrowedRunnerExit?: (input: Readonly<{
-    sessionId: string;
-    attachmentInfo: BorrowedTerminalAttachmentInfo;
-  }>) => Promise<boolean>;
   expectedTerminalAttachmentId?: string;
   /** Marker fallback must positively prove plain topology when no attachment descriptor exists. */
   requireTerminalTopologyProof?: boolean;
@@ -311,37 +310,6 @@ export function createStopSession(params: Readonly<{
       }).catch((error) => {
         logWarning(`[DAEMON RUN] Terminal attachment retired but provider artifacts could not be cleaned for session ${normalizedSessionId}`, error);
       });
-    };
-    const retireBorrowedAttachment = async (attachment: BorrowedTerminalAttachmentInfo): Promise<StopSessionResult> => {
-      const retirementStartedAtMs = Date.now();
-      const disposition = await executeTerminalHostDisposition({
-        happyHomeDir: configuration.happyHomeDir,
-        sessionId: normalizedSessionId,
-        expectedAttachmentId: attachment.attachmentId,
-        expectedAttachmentInfo: attachment,
-        intent: { kind: 'release_borrowed_host', reason: 'explicit_user_stop' },
-        readAttachmentInfo,
-        readAttachmentState,
-        removeAttachmentInfo: params.removeAttachmentInfo ?? removeTerminalAttachmentInfo,
-        beforeDescriptorRetirement: async ({ attachmentInfo: currentAttachmentInfo }) => {
-          await params.retireExactTerminalControlServiceability?.({
-            happyHomeDir: configuration.happyHomeDir,
-            sessionId: normalizedSessionId,
-            attachmentInfo: currentAttachmentInfo,
-          });
-        },
-      });
-      if (disposition.status !== 'retired') {
-        return incompleteStopSession(disposition.status === 'parked'
-          ? mapDispositionFailureReason(disposition.reason) : 'terminal_attachment_descriptor_retirement_failed');
-      }
-      await notifyExactTerminalAttachmentRetired(attachment);
-      logger.infoFile('[DAEMON STOP] Borrowed attachment retirement completed', {
-        sessionId: normalizedSessionId,
-        elapsedMs: Date.now() - retirementStartedAtMs,
-        totalElapsedMs: Date.now() - stopStartedAtMs,
-      });
-      return { status: 'stopped' };
     };
     if (!isPidFallback) {
       const terminalModes = await Promise.all(pidsToStop.map(async (pid) => {
@@ -439,19 +407,57 @@ export function createStopSession(params: Readonly<{
           );
     };
 
-    if (pidsToStop.length === 0) {
-      if (attachmentInfo?.version === 3 && attachmentInfo.nativeClientProcess) {
-        const exited = await params.proveStrandedBorrowedRunnerExit?.({
-          sessionId: normalizedSessionId, attachmentInfo,
-        }).catch((error: unknown) => {
-          logWarning(`[DAEMON RUN] Failed to verify the borrowed terminal runner for session ${normalizedSessionId}`, error);
-          return false;
-        });
-        if (!exited || [...pidToTrackedSession].some(([pid, session]) => matchesTrackedSession(pid, session))) {
-          return incompleteStopSession('tracked_runner_absent');
-        }
-        return await retireBorrowedAttachment(attachmentInfo);
+    const releaseBorrowedAttachment = async (
+      attachmentInfo: BorrowedTerminalAttachmentInfo,
+      options?: { requireMatchingProjection: boolean },
+    ): Promise<StopSessionResult> => {
+      const retirementStartedAtMs = Date.now();
+      const needsStrandedProof = options?.requireMatchingProjection === true;
+      const runnerTracked = () => [...pidToTrackedSession].some(([pid, session]) => matchesTrackedSession(pid, session));
+      if (needsStrandedProof && runnerTracked()) return incompleteStopSession('tracked_runner_absent');
+      let blockedRetirement: StopSessionIncompleteReason | undefined;
+      const disposition = await executeTerminalHostDisposition({
+        happyHomeDir: configuration.happyHomeDir,
+        sessionId: normalizedSessionId,
+        expectedAttachmentId: attachmentInfo.attachmentId,
+        expectedAttachmentInfo: attachmentInfo,
+        intent: { kind: 'release_borrowed_host', reason: 'explicit_user_stop' },
+        readAttachmentInfo,
+        readAttachmentState,
+        removeAttachmentInfo: params.removeAttachmentInfo ?? removeTerminalAttachmentInfo,
+        beforeDescriptorRetirement: async ({ attachmentInfo: currentAttachmentInfo }) => {
+          if (needsStrandedProof && runnerTracked()) {
+            blockedRetirement = 'tracked_runner_absent';
+            throw new Error('terminal_control_serviceability_runner_replaced');
+          }
+          const retirement = await params.retireExactTerminalControlServiceability?.({
+            happyHomeDir: configuration.happyHomeDir,
+            sessionId: normalizedSessionId,
+            attachmentInfo: currentAttachmentInfo,
+          });
+          if (needsStrandedProof && retirement === 'superseded') {
+            blockedRetirement = 'attachment_mismatch';
+            throw new Error('terminal_control_serviceability_retirement_superseded');
+          }
+        },
+      });
+      if (disposition.status !== 'retired') {
+        return incompleteStopSession(
+          blockedRetirement ?? (disposition.status === 'parked'
+            ? mapDispositionFailureReason(disposition.reason)
+            : 'terminal_attachment_descriptor_retirement_failed'),
+        );
       }
+      await notifyExactTerminalAttachmentRetired(attachmentInfo);
+      logger.infoFile('[DAEMON STOP] Borrowed attachment retirement completed', {
+        sessionId: normalizedSessionId,
+        elapsedMs: Date.now() - retirementStartedAtMs,
+        totalElapsedMs: Date.now() - stopStartedAtMs,
+      });
+      return { status: 'stopped' };
+    };
+
+    if (pidsToStop.length === 0) {
       if (attachmentInfo?.version === 1) {
         return await retireLegacyAttachmentAfterPositiveDeath(attachmentInfo);
       }
@@ -459,10 +465,11 @@ export function createStopSession(params: Readonly<{
         try {
           const recovered = await params.recoverStrandedTerminalControlServiceability({
             sessionId: normalizedSessionId,
-            ...(attachmentInfo?.version === 2
-              ? { expectedAttachmentId: attachmentInfo.attachmentId }
-              : {}),
+            ...(attachmentInfo ? { expectedAttachment: attachmentInfo } : {}),
           });
+          if (recovered?.status === 'stopped' && attachmentInfo?.version === 3) {
+            return await releaseBorrowedAttachment(attachmentInfo, { requireMatchingProjection: true });
+          }
           if (recovered?.status === 'stopped' && attachmentInfo?.version === 2) {
             const removed = await (params.removeAttachmentInfo ?? removeTerminalAttachmentInfo)({
               happyHomeDir: configuration.happyHomeDir,
@@ -635,6 +642,7 @@ export function createStopSession(params: Readonly<{
         `[DAEMON RUN] Timed out waiting for tracked runner exit; escalating to forced termination for session ${normalizedSessionId}`,
       );
       let forceSignaledAny = false;
+      let forceCleanupIncomplete = false;
       const exitedBeforeForcePids = new Set<number>();
       for (const pid of pidsToStop) {
         if (await observeRunnersAlreadyExited([pid])) {
@@ -643,7 +651,7 @@ export function createStopSession(params: Readonly<{
         }
         const expected = expectedByTrackingPid.get(pid);
         if (!expected) continue;
-        forceSignaledAny = await forceKillTrackedRunner({
+        const forced = await forceKillTrackedRunner({
           trackingPid: pid,
           expectedSession: expected.session,
           expectedRunner: expected.runner,
@@ -651,8 +659,12 @@ export function createStopSession(params: Readonly<{
           normalizedSessionId,
           logPidReuseRefusal,
           recordKillAudit,
-        }) || forceSignaledAny;
+        });
+        forceSignaledAny ||= forced === 'requested';
+        forceCleanupIncomplete ||= forced === 'incomplete';
       }
+
+      if (forceCleanupIncomplete) return incompleteStopSession('runner_signal_incomplete');
 
       if (exitedBeforeForcePids.size === pidsToStop.length) {
         runnersExited = true;
@@ -691,9 +703,7 @@ export function createStopSession(params: Readonly<{
       trackedRunnerCount: pidsToStop.length,
     });
     const retirementStartedAtMs = Date.now();
-    if (attachmentInfo?.version === 3) {
-      return await retireBorrowedAttachment(attachmentInfo);
-    }
+    if (attachmentInfo?.version === 3) return await releaseBorrowedAttachment(attachmentInfo);
 
     if (attachmentInfo?.version === 2) {
       if (!terminalHostAdapterForDisposition) {

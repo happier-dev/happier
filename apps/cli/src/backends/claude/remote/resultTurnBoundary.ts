@@ -1,4 +1,59 @@
+import { redactBugReportSensitiveText, trimBugReportTextToMaxBytes } from '@happier-dev/protocol';
+
 import { readClaudeTaskLifecycleEnvelope } from '../taskNotifications/claudeTaskLifecycleEnvelope';
+
+export function readClaudeSdkResultFailureCode(message: unknown): 'error_during_execution' | 'error_max_turns' | null {
+    if (!message || typeof message !== 'object') return null;
+    const result = message as Readonly<Record<string, unknown>>;
+    if (result.type !== 'result') return null;
+    if (result.subtype === 'error_max_turns' || result.subtype === 'error_during_execution') return result.subtype;
+
+    // Claude can put a failed tool-call retry in a result with subtype "success".
+    return result.is_error === true ? 'error_during_execution' : null;
+}
+
+export function readClaudeSdkResultText(message: unknown): string | null {
+    if (!message || typeof message !== 'object') return null;
+    const result = message as Readonly<Record<string, unknown>>;
+    if (result.type !== 'result') return null;
+    return typeof result.result === 'string' && result.result.trim() ? result.result : null;
+}
+
+function collectClaudeSdkResultErrorText(value: unknown, output: string[]): void {
+    if (typeof value === 'string') {
+        const trimmed = value.trim();
+        if (trimmed) output.push(trimmed);
+        return;
+    }
+    if (value instanceof Error) {
+        collectClaudeSdkResultErrorText(value.message, output);
+        return;
+    }
+    if (Array.isArray(value)) {
+        for (const item of value) collectClaudeSdkResultErrorText(item, output);
+        return;
+    }
+    if (!value || typeof value !== 'object') return;
+    const record = value as Record<string, unknown>;
+    for (const key of ['message', 'error', 'detail', 'details', 'description', 'code', 'type']) {
+        collectClaudeSdkResultErrorText(record[key], output);
+    }
+}
+
+export function readClaudeSdkResultFailure(message: unknown): Error | null {
+    const failureCode = readClaudeSdkResultFailureCode(message);
+    if (!failureCode) return null;
+    const result = message as Readonly<Record<string, unknown>>;
+    const errorParts: string[] = [];
+    collectClaudeSdkResultErrorText(result.errors, errorParts);
+    const resultText = readClaudeSdkResultText(message);
+    if (resultText) errorParts.push(resultText);
+    const detail = trimBugReportTextToMaxBytes(
+        redactBugReportSensitiveText(errorParts.join('; ')),
+        1_024,
+    ).trim();
+    return new Error(detail ? `${failureCode}: ${detail}` : failureCode);
+}
 
 /** Claude SDK 0.3.243 / Claude Code 2.1.243 result contract, including error results. */
 export function hasClaudeQueuedUserTurns(message: unknown): boolean {

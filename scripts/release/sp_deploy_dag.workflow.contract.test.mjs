@@ -12,7 +12,8 @@ const index = (request) => new Map(planGraph(request).map((node) => [node.id, no
 test('server deployment depends on the verified immutable runtime and its own exact images', () => {
   const graph = index(request);
   assert.deepEqual(graph.get('docker:hosted-server').deps, ['server:validate', 'issues:snapshot']);
-  assert.deepEqual(graph.get('docker:publish').deps, ['server:validate', 'issues:snapshot']);
+  assert.deepEqual(graph.get('docker:publish-relay').deps, ['server:validate', 'issues:snapshot']);
+  assert.ok(!graph.has('docker:publish-dev-box'));
   assert.deepEqual(graph.get('deploy:ref-server').deps, ['docker:hosted-server', 'issues:snapshot']);
   assert.deepEqual(graph.get('deploy:server').deps, ['deploy:ref-server', 'docker:hosted-server', 'issues:snapshot']);
   assert.deepEqual(graph.get('deploy:verify-server').deps, ['deploy:server', 'issues:snapshot']);

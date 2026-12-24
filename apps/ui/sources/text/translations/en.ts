@@ -691,6 +691,8 @@ export const en = {
         codeNotFound: 'We couldn’t find that code yet. If you just finished checkout, try again in a minute.',
         codeConflict: 'This account already has a different supporter code.',
         thanksTitle: 'Thank you.',
+        thanksAgainTitle: 'Thank you, again.',
+        thanksNumberPending: 'Your number appears on your pass as soon as the store confirms your purchase.',
         thanksNumberLine: ({ number }: { number: string }) => `Supporter No. ${number}`,
         thanksBody: ({ number }: { number: string }) => `You’re supporter No. ${number}. The pack is yours to keep.`,
         contributorHeadline: 'Happier Contributor',
@@ -2214,6 +2216,7 @@ export const en = {
         systemTaskCurrentStepLabel: 'Current step',
         systemTaskLatestUpdateLabel: 'Latest update',
         systemTaskBridgeUnavailable: 'System tasks are not available in this build yet.',
+        desktopSetupHelperMissing: "Happier Desktop could not find its bundled setup tool (hsetup). Open the installed app. If this persists, run the official installer again.",
         systemTaskStartFailed: 'Could not start the system task.',
         appearance: 'Appearance',
         appearanceSubtitle: 'Customize how the app looks',
@@ -2601,8 +2604,8 @@ export const en = {
                     `settings.json: ${settings} • resolved: ${resolved}`,
             },
             accountMismatch: {
-                title: 'Account mismatch (UI vs daemon)',
-                subtitle: ({ ui, machine }: { ui: string; machine: string }) => `UI: ${ui} • Daemon: ${machine}`,
+                title: "The app and CLI use different accounts",
+                subtitle: ({ ui, machine }: { ui: string; machine: string }) => `App: ${ui} • CLI: ${machine}`,
                 steps: {
                     signInSameAccount: 'Make sure UI and CLI are signed in to the same account on the same server.',
                     cliReauth: 'In CLI: log out, then run auth again for the correct server.',
@@ -6131,7 +6134,6 @@ export const en = {
                 viewLess: 'View less',
                 steerNow: 'Steer now',
                 sendNow: 'Send now',
-                sendToAgentNow: 'Send to agent now',
                 sendNowInterrupt: 'Send now (interrupt)',
                 interruptAndRunNow: 'Interrupt and run now',
                 continueWaiting: 'Continue waiting',
@@ -6168,9 +6170,7 @@ export const en = {
             sendConfirm: {
                 title: 'Send now?',
                 interruptTitle: 'Send now (interrupt)?',
-                backgroundTitle: 'Send to agent now?',
                 body: 'This will stop the current turn and send this message immediately.',
-                backgroundBody: 'The agent will receive this now. Background work will continue.',
                 resumeBody: 'This will resume the session and send this message immediately.',
             },
             discarded: {
@@ -7440,6 +7440,7 @@ export const en = {
                 question: 'Claude is showing a dialog. Open the terminal to review it and choose how to continue.',
                 openTerminal: 'Open Claude terminal',
                 description: 'Review and answer the dialog in Claude’s terminal.',
+                closedInTerminal: 'Closed in Claude’s terminal',
             },
             multipleQuestions: ({ count }: { count: number }) => `${count} questions`,
             other: 'Other',
@@ -10900,6 +10901,13 @@ settingsSession: {
         codeCopied: 'Code copied',
         copyFailed: 'Failed to copy',
         mermaidRenderFailed: 'Failed to render mermaid diagram',
+        mermaidViewer: {
+            title: "Mermaid diagram",
+            open: "Expand diagram",
+            fit: "Fit diagram to screen",
+            zoomIn: "Zoom in",
+            zoomOut: "Zoom out",
+        },
         table: {
             open: 'Open table',
             copyCsv: 'Copy as CSV',

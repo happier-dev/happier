@@ -4,8 +4,18 @@ import type { Metadata } from '@/sync/domains/state/storageTypes';
 import type { AgentId } from '@/agents/registry/registryCore';
 import { getAgentCore, resolveAgentIdFromFlavor } from '@/agents/catalog/catalog';
 import { t } from '@/text';
+import { isClaudeDialogResolvedInTerminalReason } from '@happier-dev/agents';
 
-export function resolveToolPermissionTerminalErrorMessage(params: Readonly<{
+/**
+ * What a settled, non-approved permission renders as. `error` means the tool was
+ * blocked; `neutral` means the request was withdrawn without a failure to report.
+ */
+export type ToolPermissionTerminalOutcome = Readonly<{
+    tone: 'error' | 'neutral';
+    message: string;
+}>;
+
+export function resolveToolPermissionTerminalOutcome(params: Readonly<{
     tool: ToolCall;
     metadata: Metadata | null;
     permissionDisabledReason?: 'public' | 'readOnly' | 'notGranted' | 'inactive';
@@ -17,7 +27,7 @@ export function resolveToolPermissionTerminalErrorMessage(params: Readonly<{
      * `null`/absent keeps the live-metadata answer.
      */
     historicalAgentId?: AgentId | null;
-}>): string | null {
+}>): ToolPermissionTerminalOutcome | null {
     const permission = params.tool.permission;
     if (!permission) return null;
     if (permission.status !== 'denied' && permission.status !== 'canceled') return null;
@@ -31,14 +41,22 @@ export function resolveToolPermissionTerminalErrorMessage(params: Readonly<{
             return core.permissions?.modeGroup === 'codexLike';
         })();
 
-        return canBlameReadOnlyMode
-            ? t('errors.permissionDeniedReadOnlyMode')
-            : t('errors.permissionDenied');
+        return {
+            tone: 'error',
+            message: canBlameReadOnlyMode
+                ? t('errors.permissionDeniedReadOnlyMode')
+                : t('errors.permissionDenied'),
+        };
     }
 
     // canceled
-    if (params.permissionDisabledReason === 'inactive') {
-        return t('errors.permissionCanceledSessionInactive');
+    if (isClaudeDialogResolvedInTerminalReason(permission.reason)) {
+        // The CLI withdrew the request because the dialog is no longer open in the terminal.
+        // It cannot tell whether a choice was made there, so this states the withdrawal only.
+        return { tone: 'neutral', message: t('tools.askUserQuestion.claudeDialogNotice.closedInTerminal') };
     }
-    return t('errors.permissionCanceled');
+    if (params.permissionDisabledReason === 'inactive') {
+        return { tone: 'error', message: t('errors.permissionCanceledSessionInactive') };
+    }
+    return { tone: 'error', message: t('errors.permissionCanceled') };
 }

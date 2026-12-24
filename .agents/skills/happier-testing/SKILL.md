@@ -50,6 +50,7 @@ Apply strict RED-GREEN-REFACTOR while following Happier-specific lane, fixture, 
 
 ## Test Value Gate
 
+- When a journey test asserts that something is absent or blocked, also assert that the user can see the way out, such as Back, Cancel, or an actionable error.
 - Scope-preserving solution economy never caps evidence. Test and QA depth follow materially distinct behavior, reachable failure modes, and risk; implementation size, line count, or a desire for one runnable check cannot justify dropping a required contract, edge/failure/recovery case, compatibility direction, platform path, or live gate.
 - TDD proves an observable contract; it does not require a new test for every changed function, branch, helper, or file.
 - Prefer strengthening or consolidating the canonical owner-level test over adding overlapping coverage.

@@ -299,7 +299,8 @@ jobs:
           repository: ${{ job.workflow_repository }}
           ref: ${{ job.workflow_sha }}
           persist-credentials: false
-          fetch-depth: 1
+          fetch-depth: 0
+          filter: blob:none
       - &node_setup
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
@@ -490,24 +491,24 @@ jobs:
           GHCR_TOKEN: ${{ secrets.GHCR_PAT != '' && secrets.GHCR_PAT || github.token }}
         run: node scripts/pipeline/run.mjs release-node --request "$RUNNER_TEMP/admitted-node.json" --out "$GITHUB_WORKSPACE/.release-node"
       - name: Update Docker Hub README (relay-server)
-        if: hashFiles('.release-node/results/release-node-docker-publish/relay-server.md') != ''
+        if: hashFiles('.release-node/results/release-node-docker-publish*/relay-server.md') != ''
         continue-on-error: true
         uses: peter-evans/dockerhub-description@432a30c9e07499fd01da9f8a49f0faf9e0ca5b77
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
           repository: happierdev/relay-server
-          readme-filepath: .release-node/results/release-node-docker-publish/relay-server.md
+          readme-filepath: ${{ format('.release-node/results/release-node-docker-publish{0}/relay-server.md', contains(fromJSON(inputs.nodes).ids, 'docker:publish-relay') && '-relay' || '') }}
           short-description: Self-host the Happier Server (Docker image)
       - name: Update Docker Hub README (dev-box)
-        if: hashFiles('.release-node/results/release-node-docker-publish/dev-box.md') != ''
+        if: hashFiles('.release-node/results/release-node-docker-publish*/dev-box.md') != ''
         continue-on-error: true
         uses: peter-evans/dockerhub-description@432a30c9e07499fd01da9f8a49f0faf9e0ca5b77
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
           repository: happierdev/dev-box
-          readme-filepath: .release-node/results/release-node-docker-publish/dev-box.md
+          readme-filepath: ${{ format('.release-node/results/release-node-docker-publish{0}/dev-box.md', contains(fromJSON(inputs.nodes).ids, 'docker:publish-dev-box') && '-dev-box' || '') }}
           short-description: Happier dev box (CLI + daemon in Docker)
       - name: Upload placement results
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02

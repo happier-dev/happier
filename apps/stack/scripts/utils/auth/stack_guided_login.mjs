@@ -10,6 +10,7 @@ import { getExpoStatePaths, isStateProcessRunning, looksLikeExpoMetro } from '..
 import { resolveLocalhostHost } from '../paths/localhost_host.mjs';
 import { getStackRuntimeStatePath, isPidAlive, readStackRuntimeStateFile } from '../stack/runtime_state.mjs';
 import { readEnvObjectFromFile } from '../env/read.mjs';
+import { omitServerOnlyEnv } from '../server/server_only_env.mjs';
 import { getWebappUrlEnvOverride, resolveServerUrls } from '../server/urls.mjs';
 import { resolveStackRuntimeLaunchContext } from '../../runtime/launch/resolveStackRuntimeLaunchContext.mjs';
 import { resolveRuntimeManifestEntrypoint } from '../../runtime/shared/runtime_manifest.mjs';
@@ -550,7 +551,7 @@ export async function buildStackAuthLoginInvocation({ rootDir, stackName, webapp
   return {
     command,
     args,
-    env: merged,
+    env: omitServerOnlyEnv(merged),
   };
 }
 

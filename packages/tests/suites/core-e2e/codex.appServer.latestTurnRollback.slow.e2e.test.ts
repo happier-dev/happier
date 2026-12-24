@@ -1,7 +1,11 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { randomUUID } from 'node:crypto';
+import { readFile, writeFile } from 'node:fs/promises';
 
 import {
+  ExecutionRunGetResponseSchema,
+  ExecutionRunStartResponseSchema,
+  ExecutionRunSendResponseSchema,
   SessionRollbackRpcResultSchema,
   SessionUserMessageSendResponseSchema,
   readSessionRollbackRangesV1FromMetadata,
@@ -230,6 +234,45 @@ describe('core e2e: Codex app-server latest-turn rollback', () => {
     await harness?.stop().catch(() => {});
     harness = null;
   });
+
+  it('observes exact Run steering over the Codex provider wire', async () => {
+    harness = await startCodexAppServerRemoteHarness({ testDir: run.testDir('codex-exact-run-wire'),
+      runId: run.runId, testName: 'codex-exact-run-wire',
+      cliEnvOverrides: { HAPPIER_CODEX_EXECUTION_RUN_TRANSPORT: 'appServer' } });
+    const { auth, fakeAppServerPath, requestLogPath, secret, serverBaseUrl, sessionId } = harness;
+    const expression = 'process.env.HAPPIER_E2E_FAKE_CODEX_APP_SERVER_TURN_DELAY_MS';
+    const script = await readFile(fakeAppServerPath, 'utf8');
+    expect(script).toContain(expression);
+    await writeFile(fakeAppServerPath, script.replace(expression, '"45000"'));
+
+    const socket = await waitForSocketConnection({ baseUrl: serverBaseUrl, token: auth.token });
+    try {
+      const rpc = { ui: socket, sessionId, secret, timeoutMs: 40_000 };
+      const { runId } = await callLegacyEncryptedSessionRpc({ ...rpc, method: SESSION_RPC_METHODS.EXECUTION_RUN_START,
+        req: { intent: 'delegate', backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
+          instructions: 'Hold this exact Run turn.', permissionMode: 'read_only',
+          retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response' },
+        schema: ExecutionRunStartResponseSchema,
+      });
+      await waitForLoggedRequest({ requestLogPath, context: 'Codex starts the exact Run turn',
+        predicate: ({ method }) => method === 'turn/start' });
+      const getRun = () => callLegacyEncryptedSessionRpc({ ...rpc, method: SESSION_RPC_METHODS.EXECUTION_RUN_GET,
+        req: { runId }, schema: ExecutionRunGetResponseSchema });
+      expect((await getRun()).run).toMatchObject({ runId, turnInFlight: true });
+      const message = 'Steer this exact Run without replacing its turn';
+      expect(await callLegacyEncryptedSessionRpc({ ...rpc, method: SESSION_RPC_METHODS.EXECUTION_RUN_SEND,
+        req: { runId, message, delivery: 'steer' }, schema: ExecutionRunSendResponseSchema })).toMatchObject({ ok: true });
+      const requests = await readFakeCodexAppServerRequestLog(requestLogPath);
+      expect(requests.filter(({ method }) => method === 'turn/start')).toHaveLength(1);
+      expect(requests.filter(({ method }) => method === 'turn/interrupt')).toHaveLength(0);
+      expect(requests.find(({ method }) => method === 'turn/steer')?.params).toMatchObject({
+        expectedTurnId: 'turn-1', input: expect.arrayContaining([expect.objectContaining({ text: message })]),
+      });
+      expect((await getRun()).run).toMatchObject({ runId, turnInFlight: true });
+    } finally {
+      socket.close();
+    }
+  }, 240_000);
 
   it('rolls back the latest turn via session RPC and records rollback metadata for the latest turn seq range', async () => {
     const testDir = run.testDir('codex-app-server-latest-turn-rollback');

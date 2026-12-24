@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
+import { commitWebThemeMutation } from './commitWebThemeMutation.web';
 
 import {
     runThemePreferenceChange,
@@ -76,11 +78,11 @@ describe('theme preference transition', () => {
 
     it('waits for the web theme mutation to commit before starting the reveal animation', async () => {
         const events: string[] = [];
-        let resolveCommit: () => void = () => {
-            throw new Error('commit resolver was not initialized');
-        };
-        const mutation = vi.fn(() => {
-            events.push('mutation');
+        const commit = createDeferred<void>();
+        const mutation = vi.fn(async () => {
+            events.push('mutation:start');
+            await commit.promise;
+            events.push('mutation:end');
         });
         const animate = vi.fn(() => {
             events.push('animate');
@@ -107,26 +109,19 @@ describe('theme preference transition', () => {
             reduceMotion: false,
             systemTheme: 'light',
             webDocument,
-            webMutationCommit: async (commitMutation: () => void) => {
-                events.push('commit:start');
-                commitMutation();
-                await new Promise<void>((resolve) => {
-                    resolveCommit = resolve;
-                });
-                events.push('commit:end');
-            },
+            webMutationCommit: commitWebThemeMutation,
             mutation,
         });
 
         await Promise.resolve();
 
-        expect(events).toEqual(['commit:start', 'mutation', 'update:async']);
+        expect(events).toEqual(['mutation:start', 'update:async']);
         expect(animate).not.toHaveBeenCalled();
 
-        resolveCommit();
+        commit.resolve();
         await runPromise;
 
-        expect(events).toEqual(['commit:start', 'mutation', 'update:async', 'commit:end', 'ready', 'animate']);
+        expect(events).toEqual(['mutation:start', 'update:async', 'mutation:end', 'ready', 'animate']);
     });
 
     it('uses the registered native controller when the visual theme changes on native', async () => {

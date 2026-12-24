@@ -22,6 +22,7 @@ import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { serverFetch } from '@/sync/http/client';
 import { openAccountScopedBlobCiphertext } from '@happier-dev/protocol';
 import { deriveSettingsSecretsKey, sealSecretsDeep } from '@/sync/encryption/secretSettings';
+import { loadPendingAccountSettingsState, projectPendingAccountThemeProfiles } from '@/sync/domains/state/accountSettingsPersistence';
 import { loadLastRegisteredExpoPushToken, saveLastRegisteredExpoPushToken } from '@/sync/domains/state/pushTokenRegistration';
 import { isExpoPushNotificationChannelEnabled } from '@happier-dev/protocol';
 import { readExpoPushToken, readPushPermission } from '@/activity/notifications/permission/pushNotificationAccess';
@@ -59,6 +60,13 @@ export async function handleUpdateAccountSocketUpdate(params: {
             return;
         }
         applySettings(settings, version);
+    };
+
+    const readPendingServerSettings = (): Partial<Settings> => {
+        const pending = getPendingSettings?.() ?? {};
+        return stripLocalOnlyAccountSettings(settingsScope
+            ? projectPendingAccountThemeProfiles(pending, loadPendingAccountSettingsState(settingsScope))
+            : pending);
     };
 
     // Build updated profile with new data
@@ -113,7 +121,7 @@ export async function handleUpdateAccountSocketUpdate(params: {
 
             const localSettings = settingsParse(getLocalSettings ? getLocalSettings() : {});
             const localOnlyAccountSettings = pickLocalOnlyAccountSettings(localSettings);
-            const pendingServerSettings = stripLocalOnlyAccountSettings(getPendingSettings ? getPendingSettings() : {});
+            const pendingServerSettings = readPendingServerSettings();
             const projectedServerSettings = Object.keys(pendingServerSettings).length > 0
                 ? applySettingsDelta(sealedSettings, pendingServerSettings)
                 : sealedSettings;
@@ -150,7 +158,7 @@ export async function handleUpdateAccountSocketUpdate(params: {
 
             const localSettings = settingsParse(getLocalSettings ? getLocalSettings() : {});
             const localOnlyAccountSettings = pickLocalOnlyAccountSettings(localSettings);
-            const pendingServerSettings = stripLocalOnlyAccountSettings(getPendingSettings ? getPendingSettings() : {});
+            const pendingServerSettings = readPendingServerSettings();
             const projectedServerSettings = Object.keys(pendingServerSettings).length > 0
                 ? applySettingsDelta(parsedSettings, pendingServerSettings)
                 : parsedSettings;

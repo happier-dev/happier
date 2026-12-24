@@ -103,6 +103,19 @@ happier doctor --json
 happier doctor repair --report-only --json
 ```
 
+## The app connects, but the computer is missing
+
+Open **Settings → System Status → Run diagnosis** in the app. On the computer
+you expected to see, run `happier doctor --json`. Paste the output into
+**Paste CLI doctor JSON** in the app and select **Run diagnosis**. This lets
+you compare the relay and account even when the app cannot reach that computer.
+Keep the doctor output in the app rather than posting it in a public chat.
+
+If Windows Desktop reports `Unable to resolve bundled hsetup executor`, open
+Happier from the Start menu. Desktop needs the setup helper installed alongside
+its executable. If the installed copy gives the same error, tell support the
+Desktop version and the installer filename.
+
 ## Clearing stuck processes
 
 Rarely, a crashed run leaves processes behind that hold a port and stop the

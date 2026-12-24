@@ -5,8 +5,9 @@ import { Typography } from '@/constants/Typography';
 import type { DiscardedPendingMessage, PendingMessage } from '@/sync/domains/state/storageTypes';
 import { useSession, useSetting } from '@/sync/domains/state/storage';
 import { sync } from '@/sync/sync';
-import { canSteerUserMessageNow, supportsInFlightSteerUserMessage } from '@/sync/domains/session/control/submitMode';
-import { getPendingMaterializingKey, getPendingMessageSendPresentation, sendPendingMessageWithIntent } from './pendingMessageSendActions';
+import { resolveSessionImmediateSendActions, supportsInFlightSteerUserMessage } from '@/sync/domains/session/control/submitMode';
+import { getPendingMaterializingKey, sendPendingMessageWithIntent } from './pendingMessageSendActions';
+import { getSessionSendModeTitle } from '@/components/sessions/agentInput/agentInputSendOptions';
 import { Modal } from '@/modal';
 import { isPrimaryModifierWebMouseEvent } from '@/keyboard/runtime';
 import { confirmPrimaryModifierConfirmationBypass } from '@/components/ui/interaction/primaryModifierConfirmationBypass';
@@ -25,8 +26,6 @@ import { fireAndForget } from '@/utils/system/fireAndForget';
 import { TranscriptSeparatorRow } from '@/components/sessions/transcript/separators/TranscriptSeparatorRow';
 import { transcriptMarkdownTextStyle } from '@/components/sessions/transcript/transcriptMarkdownTypography';
 import { PendingMessagesDragReorderList } from './PendingMessagesDragReorderList';
-import { deriveSessionInputReadinessState, type SessionInputReadinessState } from '@/sync/domains/session/control/deriveSessionInputReadinessState';
-import { deriveSessionRuntimePresentationState } from '@/sync/domains/session/attention/deriveSessionRuntimePresentationState';
 import {
     getPendingMessageVisualState,
     canUseDirectPendingDeliveryActions,
@@ -215,50 +214,17 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
         ? 'indeterminate'
         : resolvePendingInputServerWireMode(serverFeaturesSnapshot);
 
-    const inputReadiness = deriveSessionInputReadinessState({
-        active: session?.active,
-        activeAt: session?.activeAt,
-        presence: session?.presence,
-        thinking: session?.thinking,
-        thinkingAt: session?.thinkingAt,
-        latestTurnStatus: session?.latestTurnStatus,
-        latestTurnStatusObservedAt: session?.latestTurnStatusObservedAt,
-        inFlightSteerSupported:
-            session?.agentState?.capabilities?.inFlightSteerSupported
-            ?? session?.agentState?.capabilities?.inFlightSteer,
-        inFlightSteerAvailable:
-            session?.agentState?.capabilities?.inFlightSteerAvailable
-            ?? session?.agentState?.capabilities?.inFlightSteer,
-    }, Date.now());
-    const canSteerNow = canSteerUserMessageNow({ session });
+    const { canSteerNow, sendNowMode, foregroundState } = resolveSessionImmediateSendActions({ session });
     const pendingQueueDeliveryTiming = useSetting('sessionPendingQueueDeliveryTiming');
 
-    // Join the canonical runtime working state into the pending presentation so a message queued
-    // behind an active turn renders "Waiting for the current task to finish" — derived, never a new
-    // wire status. Absent/idle => unchanged plain queued.
-    const sessionRuntimePresentation = deriveSessionRuntimePresentationState({
-        active: session?.active,
-        activeAt: session?.activeAt,
-        presence: session?.presence,
-        thinking: session?.thinking,
-        thinkingAt: session?.thinkingAt,
-        latestTurnStatus: session?.latestTurnStatus,
-        latestTurnStatusObservedAt: session?.latestTurnStatusObservedAt,
-        runtimeActivityState: session?.runtimeActivityState,
-        runtimeActivityActiveCount: session?.runtimeActivityActiveCount,
-        runtimeActivityObservedAt: session?.runtimeActivityObservedAt,
-        runtimeActivityRevision: session?.runtimeActivityRevision,
-    }, Date.now());
-    const { sendNowActionLabel, sendNowConfirmationTitle, sendNowConfirmationBody } = getPendingMessageSendPresentation(session);
+    const sendNowActionLabel = getSessionSendModeTitle(sendNowMode);
     const sessionRuntimeInput = React.useMemo(() => ({
-        isWorking: sessionRuntimePresentation.working,
+        isWorking: foregroundState !== 'ready',
         runtimeReachable: session?.active === true && session?.presence === 'online',
         runtimeActivityState: session?.runtimeActivityState === 'idle' || session?.runtimeActivityState === 'active'
             ? session.runtimeActivityState
             : 'unknown' as const,
-        foregroundState: inputReadiness.isInputBusy
-            ? (inputReadiness.disposition === 'steer_available' ? 'active_steerable' as const : 'active_unsteerable' as const)
-            : 'ready' as const,
+        foregroundState,
         deliveryTiming: pendingQueueDeliveryTiming === 'after_runtime_idle'
             ? 'after_runtime_idle' as const
             : 'after_foreground_ready' as const,
@@ -266,10 +232,8 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
             ? session.thinkingAt
             : (typeof session?.activeAt === 'number' && Number.isFinite(session.activeAt) ? session.activeAt : undefined),
     }), [
-        inputReadiness.disposition,
-        inputReadiness.isInputBusy,
+        foregroundState,
         pendingQueueDeliveryTiming,
-        sessionRuntimePresentation.working,
         session?.active,
         session?.presence,
         session?.runtimeActivityState,
@@ -550,16 +514,16 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
 
     const handlePendingSend = React.useCallback(async (
         message: PendingMessage,
-        deliveryIntent: 'steer_now' | 'interrupt_and_send',
+        action: Parameters<typeof sendPendingMessageWithIntent>[0]['action'],
         primaryModifier = false,
     ) => {
         await runPendingDeliveryAction(message, () => sendPendingMessageWithIntent({
-            sessionId: props.sessionId, session, message, deliveryIntent, primaryModifier,
+            sessionId: props.sessionId, session, message, action, primaryModifier,
         }));
     }, [props.sessionId, session, runPendingDeliveryAction]);
     const handleSteerNow = React.useCallback((message: PendingMessage) => handlePendingSend(message, 'steer_now'), [handlePendingSend]);
     const handleSendNow = React.useCallback((message: PendingMessage, primaryModifier = false) =>
-        handlePendingSend(message, 'interrupt_and_send', primaryModifier), [handlePendingSend]);
+        handlePendingSend(message, 'send_now', primaryModifier), [handlePendingSend]);
 
     const handleRequeueDiscarded = React.useCallback(async (pendingId: string) => {
         try {
@@ -585,10 +549,10 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
 
     // Lane Q (Q5): same direct execution for discarded-message "Steer now".
     const handleSteerDiscardedNow = React.useCallback((message: DiscardedPendingMessage) => sendPendingMessageWithIntent({
-        sessionId: props.sessionId, session, message, deliveryIntent: 'steer_now',
+        sessionId: props.sessionId, session, message, action: 'steer_now',
     }), [props.sessionId, session]);
     const handleSendDiscardedNow = React.useCallback((message: DiscardedPendingMessage, primaryModifier = false) => sendPendingMessageWithIntent({
-        sessionId: props.sessionId, session, message, deliveryIntent: 'interrupt_and_send', primaryModifier,
+        sessionId: props.sessionId, session, message, action: 'send_now', primaryModifier,
     }), [props.sessionId, session]);
 
     const renderMessage = React.useCallback((args: {
