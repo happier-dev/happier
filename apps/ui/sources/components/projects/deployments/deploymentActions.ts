@@ -259,6 +259,12 @@ export function deploymentControllerActionTarget(machineId: string | null): UiAc
     return machineId === null ? undefined : { kind: 'machine', machineId };
 }
 
+/**
+ * Triggers that ran by themselves until a backup change ended their approval, and were not approved again yet because a
+ * write failed. The saved set no longer says so; trying again in this App finishes them.
+ */
+const unfinishedBackupApprovals = new Set<string>();
+
 /** Prepared content is admitted by the Action owner under the captured Home/Account. */
 export function createDeploymentActions(lifetime: ServerAccountScopeLifetime, projectSourceId?: string): DeploymentActions {
     const execute = createFrontDoorUiActionExecutor(undefined, {
@@ -478,18 +484,25 @@ export function createDeploymentActions(lifetime: ServerAccountScopeLifetime, pr
             for (const set of await readBackupScheduleSets(input.environmentId)) {
                 const inputs = set.context?.inputs;
                 const saved = DeploymentBackupPolicyV1Schema.safeParse(inputs?.backupPolicy);
-                if (!saved.success || saved.data.ownership.environmentId !== input.environmentId
-                    || sameStrictJsonValue(saved.data, backupPolicy)) continue;
-                const automatic = set.triggers.filter(trigger => trigger.enabled
-                    && set.context?.actionApprovals?.some(approval => approval.triggerId === trigger.id));
-                let revision = set.revision;
+                if (!saved.success || saved.data.ownership.environmentId !== input.environmentId) continue;
+                const current = sameStrictJsonValue(saved.data, backupPolicy);
+                const approved = set.context?.actionApprovals ?? [];
+                const automatic = set.triggers.filter(trigger => {
+                    const isApproved = approved.some(approval => approval.triggerId === trigger.id);
+                    return trigger.enabled && (current ? !isApproved && unfinishedBackupApprovals.has(trigger.id)
+                        : isApproved || unfinishedBackupApprovals.has(trigger.id));
+                });
+                if (current && automatic.length === 0) continue;
                 // Editing the inputs ends every approval of the set, so each of its automatic triggers is approved again.
+                for (const trigger of automatic) unfinishedBackupApprovals.add(trigger.id);
+                let revision = set.revision;
                 for (const trigger of automatic.length > 0 ? automatic : [null]) {
                     revision = WorkflowTriggerWriteResultV1Schema.parse(await execute('workflow.trigger.update', {
                         automationId: set.automationId, expectedRevision: revision, ...(trigger ? { triggerId: trigger.id } : {}),
-                        patch: { ...(revision === set.revision ? { inputs: { ...inputs, backupPolicy } } : {}),
+                        patch: { ...(!current && revision === set.revision ? { inputs: { ...inputs, backupPolicy } } : {}),
                             ...(trigger ? { actionApproval: 'automatic' } : {}) },
                     })).set.revision;
+                    if (trigger) unfinishedBackupApprovals.delete(trigger.id);
                     assertCurrent();
                 }
             }

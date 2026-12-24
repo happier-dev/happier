@@ -30,6 +30,7 @@ import { createPlainProjectAccountRowListFixture } from '@/dev/testkit/fixtures/
 import { DeploymentBackupConfigurationV1Schema } from '@happier-dev/deployments/contracts/v1';
 import type { DeploymentPreviewTemplateV1 } from '@happier-dev/protocol/deployments/deploymentPreviewTemplateV1';
 import { createWorkflowAutomationHttpBoundary } from '@/dev/testkit/harness/workflowAutomationHttpBoundary';
+import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { AutomationStoredWorkflowDefinitionV2Schema } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
 import { createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { ActionAutomationIndexV1Schema, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
@@ -339,6 +340,30 @@ describe('deployment UI Action callbacks', () => {
         await actions.followBackupSchedules({ environmentId: environment.id, configuration });
         expect(automations.rows.get(automationId)?.templateVersion).toBe(revision);
         expect(automations.rows.size).toBe(1);
+
+        // A second time a day in the same set, with one more change whose second write fails: trying again finishes it.
+        const row = automations.rows.get(automationId)!;
+        const recipe = row.executionRecipe;
+        const [approval] = saved().actionApprovals!;
+        const midday = AutomationTriggerIdSchema.parse('00000000-0000-4000-8000-00000000000b');
+        if (recipe?.v !== 2) throw new Error('Expected the saved nightly recipe');
+        automations.rows.set(automationId, { ...row, triggers: [...row.triggers, { ...row.triggers[0]!, id: midday }],
+            executionRecipe: { ...recipe, workflow: { t: 'plain', v: { ...saved(),
+                actionApprovals: [approval!, { ...approval!, triggerId: midday }] } } } });
+        let writes = 0;
+        automations.respondWith(() => ++writes === 2 ? Response.json({ error: 'forbidden' }, { status: 403 }) : undefined);
+        const third = DeploymentBackupConfigurationV1Schema.parse({ ...configuration, retention: { kind: 'keep', monthly: 6 } });
+        await expect(actions.followBackupSchedules({ environmentId: environment.id, configuration: third })).rejects.toBeDefined();
+        expect(saved().actionApprovals).toHaveLength(1);
+        await createDeploymentActions(lifetime, environment.projectSourceId)
+            .followBackupSchedules({ environmentId: environment.id, configuration: third });
+        expect(saved().inputs?.backupPolicy).toMatchObject({ retention: { kind: 'keep', monthly: 6 } });
+        expect(saved().actionApprovals?.map(entry => entry.triggerId).sort()).toEqual([approval!.triggerId, midday].sort());
+        // A trigger the person set to ask is never approved along the way.
+        automations.rows.set(automationId, { ...automations.rows.get(automationId)!, executionRecipe: { ...recipe,
+            workflow: { t: 'plain', v: { ...saved(), actionApprovals: saved().actionApprovals!.slice(0, 1) } } } });
+        await actions.followBackupSchedules({ environmentId: environment.id, configuration: third });
+        expect(saved().actionApprovals).toHaveLength(1);
     });
 
     it('hands Prepare and Import to the selected workspace Machine with direct person consent', async () => {
