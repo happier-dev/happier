@@ -98,6 +98,13 @@ vi.mock('@/sync/domains/server/serverRuntime', async importOriginal => ({
     getActiveServerHomeCarrier: () => null,
 }));
 
+// No socket opens in this file: a stored sign-in counts as the one the open connection applied.
+vi.mock('@/sync/runtime/orchestration/connectionManager', async importOriginal => ({
+    ...await importOriginal<typeof import('@/sync/runtime/orchestration/connectionManager')>(),
+    isCapturedActiveServerCredentialAdmitted: (_serverId: string, captured: AuthCredentials | undefined, rendered: AuthCredentials) =>
+        captured?.token === rendered.token,
+}));
+
 vi.mock('@/sync/domains/scope/activeServerAccountScope', () => ({
     captureActiveServerAccountScopeLifetime: () => ({
         scope: mocks.activeLifetime.scope,
@@ -219,6 +226,8 @@ import { loadAccountSettings, saveAccountSettings } from '@/sync/domains/state/a
 import { applyCrashReportsOptOut } from '@/utils/system/sentry';
 import { encodeBase64 } from '@/encryption/base64';
 import { SessionOrganizationSnapshotResponseSchema } from '@happier-dev/protocol/sessions/organization/snapshot';
+import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
+import { createAccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { ImportLegacySessionOrganizationResponseSchema } from '@happier-dev/protocol/sessions/organization/mutations';
 
 const TEST_MACHINE_KEY = new Uint8Array(32).fill(11);
@@ -231,6 +240,11 @@ const credentials: AuthCredentials = {
     },
 };
 
+/** The key the Home names must be the one this device holds, or its E2EE rows stay closed. */
+const CONTENT_KEY_FINGERPRINT = convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(
+    createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
+        material: { type: 'dataKey', machineKey: TEST_MACHINE_KEY },
+        dataKeyPublicKey: tweetnacl.box.keyPair.fromSecretKey(TEST_MACHINE_KEY).publicKey }).contentPublicKeyFingerprint);
 const HISTORY_ENCRYPTION = await Encryption.createFromContentKeyPair({
     machineKey: TEST_MACHINE_KEY,
     publicKey: tweetnacl.box.keyPair.fromSecretKey(TEST_MACHINE_KEY).publicKey,
@@ -270,7 +284,7 @@ function jsonResponse(payload: unknown, status = 200): Response {
 function currentnessResponse(mode: 'plain' | 'e2ee') {
     return jsonResponse({ mode, version: 2, settingsVersion: 7, updatedAt: 1,
         signingKeyFingerprint: mode === 'plain' ? null : 'signing-key',
-        contentKeyFingerprint: mode === 'plain' ? null : 'content-key' });
+        contentKeyFingerprint: mode === 'plain' ? null : CONTENT_KEY_FINGERPRINT });
 }
 
 describe('classification-aware account settings history restore', () => {
@@ -564,8 +578,8 @@ describe('classification-aware account settings history restore', () => {
 
     it('normalizes recorded Plain Profile residue with an exact inherited identity from the client-opened current E2EE control', async () => {
         const inheritedProfileId = `  retained-${'x'.repeat(260)}  `;
-        const encryptedCredentials: AuthCredentials = { token: credentials.token,
-            encryption: { publicKey: 'public', machineKey: encodeBase64(TEST_MACHINE_KEY) } };
+        const encryptedCredentials: AuthCredentials = { token: credentials.token, custody: 'historical',
+            encryption: { publicKey: credentials.encryption!.publicKey, machineKey: encodeBase64(TEST_MACHINE_KEY) } };
         await TokenStorage.setCredentialsForServerUrl('http://127.0.0.1:3009', { serverId: 'server-a' }, encryptedCredentials);
         mocks.transferControl = { status: 'present', revision: 2, content: { t: 'encrypted',
             c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'account_profile_transfer', material: { type: 'dataKey', machineKey: TEST_MACHINE_KEY },
@@ -575,7 +589,7 @@ describe('classification-aware account settings history restore', () => {
             promptStacksV1: { v: 1, surfaces: { profilesById: { [inheritedProfileId]: {} }, other: { keep: true } } } } };
         mocks.serverFetch.mockImplementation(async (path: string) => {
             if (path === '/v1/account/encryption/currentness') return jsonResponse({ mode: 'e2ee', version: 2, settingsVersion: 7,
-                signingKeyFingerprint: 'signing-key', contentKeyFingerprint: 'content-key', updatedAt: 1 });
+                signingKeyFingerprint: 'signing-key', contentKeyFingerprint: CONTENT_KEY_FINGERPRINT, updatedAt: 1 });
             if (path === '/v2/account/settings/history') return jsonResponse({ snapshots: [{ version: 6,
                 createdAt: '2026-01-01T00:00:00.000Z', contentKind: 'plain', byteLength: 100 }] });
             if (path === '/v2/account/settings/history/6') return jsonResponse({ content: recorded, version: 6,

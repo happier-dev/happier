@@ -423,15 +423,22 @@ it('lists and invokes the mounted palette and current controls and finds in a mo
         id: 'current-ui:open-files', retirementSignal: new AbortController().signal,
         command: { kind: 'hostLocal' as const, invoke: async () => ({ ok: true as const, result: 'files' }) },
     };
+    let revealed = 0;
+    const revealTarget = {
+        id: 'current-ui:files-pane', retirementSignal: new AbortController().signal,
+        command: { kind: 'hostReveal' as const, reveal: () => { revealed += 1; } },
+    };
     onTestFinished(registerCurrentUiContextActionPort((invocationSurface, hostAction) => createCurrentUiContextVoiceToolPort({
         invocationSurface, hostAction, readProjection: () => EMPTY_PLUGIN_UI_PROJECTION, readNavigationBinding: () => null,
         reader: {
             readCurrentUiContext: () => ({ navigation: { area: 'session', screen: 'session' }, commands: [{ id: command.id, title: 'Files' }] }),
-            resolveCurrentUiCommand: id => id === command.id ? command : null, subscribe: () => () => {},
+            resolveCurrentUiCommand: id => id === command.id ? command : id === revealTarget.id ? revealTarget : null, subscribe: () => () => {},
         },
     })));
     expect(await action('ui.current_context.read', {})).toMatchObject({ result: { commands: [{ id: command.id }] } });
     expect(await action('ui.current_context.command.invoke', { commandId: command.id })).toMatchObject({ result: { value: 'files' } });
+    expect(await action('ui.current_context.reveal', { targetId: revealTarget.id })).toMatchObject({ result: { revealed: true } });
+    expect(revealed).toBe(1);
 
     const registry = createFindSurfaceRegistry();
     const controller = createPdfFindModel({ reveal() {} });
