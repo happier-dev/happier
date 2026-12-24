@@ -600,7 +600,7 @@ it.each(['current', 'full-key', 'missing-grant', 'keyless-basis', 'restoration',
             members: [{ machineId: target.machineId, installationId, state: 'active' }],
             ...artifact, createdByAccountId: 'owner', createdAtMs: 1, updatedAtMs: 1 };
         const receipt = { v: 1, id: deploymentId, environmentId, targetLinkId: link.id, revision: 2,
-            operation: 'deploy', state: 'failed', requestKey: 'original-request', requestedByAccountId: 'owner',
+            operation: 'deploy', state: 'succeeded', requestKey: 'original-request', requestedByAccountId: 'owner',
             actionOperationId: 'original-operation', requestedAtMs: 1, ...artifact };
         const newerContent = DeploymentContentV1Schema.parse({ ...content,
             machineResults: [{ ...content.machineResults[0], currentDeploymentId: 'newer-B' }],
