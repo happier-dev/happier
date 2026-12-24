@@ -13,6 +13,7 @@ import { verifyResumeReachableClaude } from '../../../../../../packages/plugins/
 import { antigravityConnectedAccountLaunch } from '../../../../../../packages/plugins/antigravity/src/agent/connectedServices/continuity';
 import { DROID_CONNECTED_ACCOUNT_LAUNCH } from '../../../../../../packages/plugins/droid/src/agent/runtime/connectedAccount';
 import { verifyResumeReachableOhMyPi } from '../../../../../../packages/plugins/ohmypi/src/agent/connectedServices/reachability';
+import { createDevinConnectedAccountLaunch } from '../../../../../../packages/plugins/devin/src/agent/connectedAccount';
 import { FX_STATE_SHARING, verifyFxResumeReachable } from '../../../../../../packages/plugins/fx/src/agent/auth/connectedAccount';
 
 import { verifyDeclaredResumeFileReachability } from './verifyDeclaredResumeFileReachability';
@@ -169,6 +170,23 @@ describe('verifyDeclaredResumeFileReachability', () => {
         await rm(candidate);
         await expect(verify()).resolves.toEqual({ ok: false, reason: 'agy_session_state_not_found', proof: 'conversation_gone' });
       } finally { opens.mockRestore(); syncBuiltinESMExports(); }
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
+  it.skipIf(process.platform === 'win32')('never takes a store it could not read for a lost conversation', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'happier-resume-unreadable-'));
+    const database = join(root, 'devin', 'cli', 'sessions.db');
+    const launch = createDevinConnectedAccountLaunch('linux');
+    const verify = () => verifyDeclaredResumeFileReachability({
+      targetMaterializedRoot: root, stateSharingDescriptor: { ...descriptor, ...launch.stateSharingDescriptor },
+      vendorResumeId: 'native-conversation', verifyResumeReachable: launch.continuity!.verifyResumeReachable!,
+    });
+    try {
+      await mkdir(join(root, 'devin', 'cli'), { recursive: true });
+      await expect(verify()).resolves.toEqual({ ok: false, reason: 'devin_session_state_not_found', proof: 'conversation_gone' });
+      // A link loop fails to resolve for every user, root included.
+      await symlink(database, database);
+      await expect(verify()).resolves.toEqual({ ok: false, reason: 'resume_reachability_check_failed' });
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 

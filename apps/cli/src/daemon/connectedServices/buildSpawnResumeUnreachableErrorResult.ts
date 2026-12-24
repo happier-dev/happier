@@ -41,7 +41,9 @@ export function resolveSafeResumeUnreachableDiagnosticReason(
 export function buildSpawnResumeUnreachableErrorResult(
   error: ConnectedServiceSpawnResumeUnreachableError,
 ): Extract<SpawnSessionResult, { type: 'error' }> {
-  const reason = resolveSafeResumeUnreachableDiagnosticReason(error);
+  const agentReason = resolveSafeResumeUnreachableDiagnosticReason(error);
+  // Every Agent's own proof of a lost conversation becomes the one shared cause; its own reason stays in the diagnostics.
+  const reason = error.conversationGone ? 'codex_continuation_unreachable' : agentReason;
   const retryable = reason === 'resume_reachability_check_failed';
   return {
     type: 'error',
@@ -61,7 +63,7 @@ export function buildSpawnResumeUnreachableErrorResult(
         retryable,
         ...(retryable ? { suggestedActions: [CONNECTED_SERVICE_UX_DIAGNOSTIC_ACTIONS.retry] } : {}),
         diagnostics: {
-          reason,
+          reason: agentReason,
         },
       }),
     },

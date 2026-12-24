@@ -764,6 +764,22 @@ describe('a Session whose Agent account refused queued input: one message and on
         expect(pendingMessageStatesBlockedReason(getPendingMessageVisualState(blockedFirstInput, { session }))).toBe(false);
     });
 
+    it.each([
+        { details: { reason: 'spawn-rejected', spawnErrorCode: 'agent_signed_out' },
+            message: () => t('session.collaboration.readiness.cause.agentSignIn', { agent: t('newSession.wizardSection.agent') }) },
+        { details: { reason: 'spawn-rejected', spawnErrorCode: 'agent_cli_missing' },
+            message: () => t('session.collaboration.readiness.cause.agentNotInstalled', { agent: t('newSession.wizardSection.agent') }) },
+        { details: { ...reconnect, runtimeReason: 'agent_isolation_unavailable' }, message: () => t('errors.agentIsolationUnavailable') },
+        { details: { ...reconnect, runtimeReason: 'plugin_disabled' }, message: () => t('session.startFailure.cause.plugin_disabled') },
+        // Without words of its own a cause keeps the general sentence.
+        { details: { reason: 'spawn-rejected', spawnErrorCode: 'backend_disabled' },
+            message: () => t('session.pendingMessages.deliveryBlockedReasons.runtimeConfigBlocked') },
+    ] as const)('says why the stopped Session did not start ($details)', async ({ details, message }) => {
+        await useLanguage('en');
+        const session = { activeAt: 100, active: false, pendingActivationAuthorization: failed, pendingActivationFailureDetails: details };
+        expect(resolveSessionDeliveryFailure([blockedFirstInput], session, false)).toEqual({ message: message(), recovery: null });
+    });
+
     it('never blames an untyped delivery refusal on the Session\'s earlier failure', async () => {
         await useLanguage('en');
         const session = { activeAt: 100, active: false, pendingActivationAuthorization: null, pendingActivationFailureDetails: null,

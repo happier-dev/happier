@@ -25,7 +25,7 @@ import { commitMachineContentRootToCredentials, readStoredCredentialsForServerId
 import { fetchAccountEncryptionCurrentness } from '@/api/client/connectedServiceCredentialApi';
 import { createCredentialAccountEncryptionCurrentness, registerConnectedAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentnessObservation';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
-import { SPAWN_SESSION_ERROR_CODES, type SpawnSessionResult } from '@/session/shared/spawnSessionContract';
+import { projectSessionRunnerLaunchAdmissionFailure, SPAWN_SESSION_ERROR_CODES, type SpawnSessionResult } from '@/session/shared/spawnSessionContract';
 import { captureSessionLaunchControlMetadata, createSessionMetadata } from '@/agent/runtime/createSessionMetadata';
 import { buildSessionMetadataEnvelopeFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
 
@@ -357,6 +357,16 @@ describe('activatePendingInactiveSession', () => {
     const failureDetails = { reason: 'spawn-rejected', spawnErrorCode: 'SPAWN_VALIDATION_FAILED', ...(runtimeReason ? { runtimeReason } : {}) };
     expect(result).toEqual({ status: 'rejected', reason: 'spawn-rejected', failureDetails });
     expect(JSON.stringify(result)).not.toContain('private');
+  });
+  it.each(['agent_isolation_unavailable', 'plugin_disabled'])('passes on a launch refusal a person can resolve, without its private message (%s)', async (code) => {
+    vi.mocked(fetchSessionByIdCompat).mockResolvedValue(createSession(false));
+    vi.mocked(readPendingQueueV2ActivationEligibilityFromServer).mockResolvedValue('eligible');
+    const result = await activatePendingInactiveSession({ credentials: tokenOnlyCredentials, machineId: 'machine-1',
+      sessionId: 'session-1', requestId: 'pending-after-ui-death', pendingVersion: 9,
+      spawnSessionForInternalResume: async () => projectSessionRunnerLaunchAdmissionFailure({ kind: 'launch_error',
+        code, message: 'private path /home/person' })! });
+    expect(result).toEqual({ status: 'rejected', reason: 'spawn-rejected', failureDetails: { reason: 'spawn-rejected',
+      spawnErrorCode: 'SPAWN_VALIDATION_FAILED', runtimeReason: code } });
   });
   it('retains a retryable transport spawn refusal as waiting without copying its private message', async () => {
     vi.mocked(fetchSessionByIdCompat).mockResolvedValue(createSession(false));

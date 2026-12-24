@@ -31,6 +31,18 @@ describe('buildSpawnResumeUnreachableErrorResult', () => {
     });
   });
 
+  it.each([
+    { agentId: 'codex', reason: 'codex_session_file_not_found' },
+    { agentId: 'muse', reason: 'resume_native_session_unavailable' },
+  ] as const)('hands on the proof of $agentId that its conversation is gone', ({ agentId, reason }) => {
+    const build = (conversationGone: boolean) => buildSpawnResumeUnreachableErrorResult(new ConnectedServiceSpawnResumeUnreachableError({
+      agentId, vendorResumeId: 'native-conversation', cwd: '/work/repo', targetMaterializedRoot: null, reason, conversationGone,
+    })).errorDetail;
+    // The Agent's own reason stays readable beside the shared cause.
+    expect(build(true)).toMatchObject({ reason: 'codex_continuation_unreachable', uxDiagnostic: { retryable: false, diagnostics: { reason } } });
+    expect(build(false)).toMatchObject({ reason });
+  });
+
   it.each(['resume_reachability_inputs_missing', 'connected_service_materialization_identity_missing'] as const)(
     'presents the actual missing continuity input (%s) on resume', reason => {
       const result = buildSpawnResumeUnreachableErrorResult(new ConnectedServiceSpawnResumeUnreachableError({

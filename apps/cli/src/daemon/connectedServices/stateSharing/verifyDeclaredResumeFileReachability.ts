@@ -37,6 +37,14 @@ async function realpathIfPresent(path: string): Promise<string | null> {
   }
 }
 
+function parseJsonOrNull(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
+}
+
 async function readCandidate(path: string, root: string, stateEntryPath: string, includeNativeSessionId: boolean): Promise<AgentConnectedAccountResumeFileCandidateV1> {
   const fileName = basename(path);
   return Object.freeze({
@@ -137,13 +145,14 @@ export async function verifyDeclaredResumeReachability(input: DeclaredResumeReac
           if (!isSafeConnectedServiceStateSharingEntry(entry.path)) continue;
           const lexicalRoot = resolve(targetMaterializedRoot, ...entry.path.split(/[\\/]+/));
           if (!isWithinRoot(lexicalRoot, candidate)) continue;
-          const declaredRoot = await realpath(lexicalRoot).catch(() => null);
-          const canonicalPath = await realpath(candidate).catch(() => null);
+          // Only a missing path is a miss; a store that can't be read proves nothing about the conversation.
+          const declaredRoot = await realpathIfPresent(lexicalRoot);
+          const canonicalPath = await realpathIfPresent(candidate);
           if (!declaredRoot || !canonicalPath || !isWithinRoot(declaredRoot, canonicalPath)) continue;
-          const entryStat = await stat(canonicalPath).catch(() => null);
-          if (!entryStat || (required.kind === 'directory' ? !entryStat.isDirectory() : !entryStat.isFile())) continue;
+          const entryStat = await stat(canonicalPath);
+          if (required.kind === 'directory' ? !entryStat.isDirectory() : !entryStat.isFile()) continue;
           if (required.kind === 'json_object') {
-            const contents: unknown = await readFile(canonicalPath, 'utf8').then(text => JSON.parse(text)).catch(() => null);
+            const contents = parseJsonOrNull(await readFile(canonicalPath, 'utf8'));
             if (!contents || typeof contents !== 'object' || Array.isArray(contents)) continue;
           }
           found = true;

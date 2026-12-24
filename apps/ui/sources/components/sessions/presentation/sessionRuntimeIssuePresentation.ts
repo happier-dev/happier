@@ -490,7 +490,7 @@ export function presentSessionActivationFailure(
     if (modelTransition) return { message: t(`session.modelTransitionFailure.cause.${modelTransition}`), recovery: null };
     const fallback = t('session.pendingMessages.deliveryBlockedReasons.runtimeConfigBlocked');
     return {
-        message: presentSessionStartupFailureCause(reason, runtimeIssue)
+        message: presentSessionStartupFailureCause(reason ?? details?.spawnErrorCode, runtimeIssue)
             ?? (runtimeIssue ? t('errors.errorWithCode', { message: fallback, code: runtimeIssue.code }) : fallback),
         recovery: null,
     };
