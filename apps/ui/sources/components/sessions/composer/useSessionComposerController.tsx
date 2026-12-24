@@ -2507,6 +2507,7 @@ export function useSessionComposerController({
         failureCause?: Parameters<typeof presentMachineAgentStartRefusal>[0]['failureCause']): boolean => presentMachineAgentStartRefusal({
         code,
         failureCause,
+        agentId: resolveSessionActionDefaultBackend({ session })?.displayAgentType,
         agentTitle,
         machineName: getMachineSentenceName(sessionMachineRecord),
         // A Machine this person cannot open, or a frame without app routes, has nowhere to lead.

@@ -2852,7 +2852,12 @@ to report placement without an audience read, so its row can still show a shared
 label when Prepare starts without a confirmation. The one start sequence
 (`startMachineAgentSignIn`) hands that prepared scope to the app's present person
 before any terminal launches: a `machineOwner` or `sharedAgent` login is confirmed
-first, and a decline stops with `approval_canceled`. Every other surface reaches
+first, and a decline stops with `approval_canceled`. On somebody else's Machine
+the question names whose sign-in a `machineOwner` login replaces and says that the
+person's own Sessions don't use it. Without Manage there, and without a `member`
+user of their own, Agent Setup offers the person's accounts and no native sign-in.
+A start refused for a missing credential opens that Agent on the Machine's Agents
+page. Every other surface reaches
 that sequence only through the Action's existing approval policy, which asks by
 default for this `danger` Action unless the person waived it.
 The same identity-free projection applies to `cli.*` capability detection

@@ -829,6 +829,8 @@ export const managedMachines: ManagedMachinesTranslations = {
                 signInConfirmTitle: ({ machine, tool }: { machine: string; tool: string }) => `要讓 ${machine} 登入 ${tool} 嗎？`,
                 signInSharedUser: ({ user, account }: { user: string; account: string }) => `在這台機器上使用 ${user} 的所有人都會使用你的 ${account} 帳號。`,
                 signInSharedUserUnnamed: ({ account }: { account: string }) => `在這台機器上以共用使用者執行工作階段的所有人都會使用你的 ${account} 帳號。`,
+                signInReplacesOwner: ({ owner, account, machine }: { owner: string; account: string; machine: string }) => `這會取代 ${owner} 在${machine}上的 ${account} 登入。你自己在那裡的工作階段不會使用它。`,
+                signInReplacesOwnerUnnamed: ({ account, machine }: { account: string; machine: string }) => `這會取代擁有者在${machine}上的 ${account} 登入。你自己在那裡的工作階段不會使用它。`,
                 signInConfirmCta: "登入",
                 stopUsing: "停止使用…",
                 reviewStopUsing: ({ preset }: { preset: string }) => `停止使用 ${preset}`,

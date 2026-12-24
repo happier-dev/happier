@@ -2,7 +2,6 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, expect, it, vi } from 'vitest';
 import {
-  createMachineFixture,
   renderHook,
   renderScreen,
   standardCleanup,
@@ -15,7 +14,7 @@ import {
 import { installOwnMachineApprovalReplayBoundary } from '@/dev/testkit/harness/approvalInbox';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
-import { createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createHydratedPlainMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createServerScopedMachineRpcBoundaryMock } from '@/dev/testkit/mocks/serverScopedRpc';
 import type { MachineAgentInventoryItem } from '@happier-dev/protocol/capabilities';
 import { PluginProjectionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
@@ -80,7 +79,7 @@ it('reads the open sign-in on the agent’s row: waiting in the terminal, with n
     accountId: 'fixture-account',
   });
   const machineId = 'section-devbox';
-  const machine = createMachineFixture({ id: machineId, activeAt: Date.now() });
+  const machine = createHydratedPlainMachineFixture({ id: machineId, accountId: 'fixture-account', machine: { activeAt: Date.now() } });
   const fixture = createPlainMachineRowFixture({
     id: machineId,
     accountId: 'fixture-account',
@@ -131,7 +130,7 @@ it('reads the open sign-in on the agent’s row: waiting in the terminal, with n
   await vi.waitFor(() =>
     expect(binding.getCurrent().binding?.scope).toEqual(scope),
   );
-  const screen = await renderScreen(
+  let screen = await renderScreen(
     <MachineAgentsSection
       serverId={serverId}
       machineId={machineId}
@@ -185,6 +184,10 @@ it('reads the open sign-in on the agent’s row: waiting in the terminal, with n
     expect(screen.getTextContent()).not.toContain(
       t('machineAgents.needsSignIn'),
     );
+    // A refused start leads here with its Agent already open.
+    await screen.unmount();
+    screen = await renderScreen(<MachineAgentsSection serverId={serverId} machineId={machineId} machineName="Devbox" openAgentId="codex" />);
+    await waitForHomeGovernance(() => expect(screen.findByTestId('machine-agents.form.codex.showTerminal'), screen.getTextContent()).not.toBeNull());
   } finally {
     await screen.unmount();
     await binding.unmount();

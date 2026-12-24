@@ -2,7 +2,6 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
-  createMachineFixture,
   renderHook,
   renderScreen,
   standardCleanup,
@@ -15,7 +14,7 @@ import {
 import { installOwnMachineApprovalReplayBoundary } from '@/dev/testkit/harness/approvalInbox';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
-import { createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createHydratedPlainMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createServerScopedMachineRpcBoundaryMock } from '@/dev/testkit/mocks/serverScopedRpc';
 import { buildMachineAgentInventoryDescriptors, type MachineAgentInventoryItem } from '@happier-dev/protocol/capabilities';
 import { ACP_CATALOG_ROWS_ROUTE_V1, AcpCatalogRowReadResponseV1Schema } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
@@ -52,6 +51,7 @@ const { machineAgentInventoryStore } =
   await import('@/agents/machineAgents/machineAgentInventoryStore');
 const { getAcpCatalogSnapshot } = await import('@/sync/store/settings/acpCatalogSnapshot');
 const { AgentSetupForm } = await import('./AgentSetupForm');
+const { t } = await import('@/text');
 
 const installed: MachineAgentInventoryItem = {
   agentId: 'codex',
@@ -80,11 +80,16 @@ const projection = PluginProjectionV2Schema.parse({ v: 2, generation: 1, familie
 afterEach(() => standardCleanup());
 
 /** Agent Setup on one Machine whose daemon Prepare places the Codex login in `signInScope`. */
-async function renderAgentSetup(signInScope: 'sharedAgent' | 'member', machineId = `${signInScope}-devbox`, definitionId?: string) {
+async function renderAgentSetup(signInScope: 'machineOwner' | 'sharedAgent' | 'member', machineId = `${signInScope}-devbox`, definitionId?: string,
+  onAverys?: Readonly<{ role: 'use' | 'manage'; ownUser?: boolean }>) {
   const agentId = definitionId ? buildConfiguredAcpAgentSelectionV1(definitionId).agentId : 'codex';
   const item: MachineAgentInventoryItem = definitionId ? {
     ...installed, agentId, definitionId, title: 'Private ACP',
     signIn: { status: 'unknown', loginSupport: 'login_terminal' },
+  } : onAverys ? {
+    // Avery is signed in there; the account belongs to Avery.
+    ...installed, signIn: { ...installed.signIn, status: 'signedIn' },
+    install: { ...installed.install, ...(onAverys.ownUser ? { executionScope: 'member' as const } : {}) },
   } : installed;
   await home.reset();
   boundary.rpc.mockReset();
@@ -95,7 +100,9 @@ async function renderAgentSetup(signInScope: 'sharedAgent' | 'member', machineId
     accountId: 'fixture-account',
   });
   // One Machine per case: the sign-in owner keeps each (Account, Machine, Agent) state across mounts.
-  const machine = createMachineFixture({ id: machineId, activeAt: Date.now() });
+  const machine = createHydratedPlainMachineFixture({ id: machineId, accountId: 'fixture-account', machine: { activeAt: Date.now(),
+    ...(onAverys ? { isShared: true, access: { custodian: { accountId: 'avery', displayName: 'Avery' }, role: onAverys.role,
+      resourceMode: 'plain' as const, accessState: 'ready' as const } } : {}) } });
   const fixture = createPlainMachineRowFixture({
     id: machineId,
     accountId: 'fixture-account',
@@ -188,7 +195,7 @@ async function renderAgentSetup(signInScope: 'sharedAgent' | 'member', machineId
       },
     );
   });
-  if (!definitionId) {
+  if (!definitionId && !onAverys) {
     await waitForHomeGovernance(() => expect(screen.findByTestId('agent-setup.openTerminal'), screen.getTextContent()).not.toBeNull());
   }
   vi.mocked(Modal.show).mockClear();
@@ -243,6 +250,44 @@ describe('Agent Setup native sign-in into a shared OS user', () => {
       );
       expect(boundary.confirm).not.toHaveBeenCalled();
       expect(terminalSheets()).toHaveLength(1);
+    } finally {
+      await screen.unmount();
+      await binding.unmount();
+    }
+  });
+
+  it("tells somebody who manages another person's Machine whose sign-in this replaces", async () => {
+    const { screen, binding, methods } = await renderAgentSetup('machineOwner', 'averys-managed-box', undefined, { role: 'manage' });
+    try {
+      boundary.confirm.mockResolvedValueOnce(false);
+      await waitForHomeGovernance(() => expect(screen.findByTestId('agent-setup.openTerminal'), screen.getTextContent()).not.toBeNull());
+      await screen.pressByTestIdAsync('agent-setup.openTerminal');
+      await waitForHomeGovernance(() => expect(boundary.confirm).toHaveBeenCalledOnce());
+      expect(boundary.confirm.mock.calls[0]?.[1])
+        .toBe(t('machinePresets.setup.tab.signInReplacesOwner', { owner: 'Avery', account: 'Codex', machine: 'Devbox' }));
+      expect(methods()).not.toContain('daemon.terminal.ensure');
+    } finally {
+      await screen.unmount();
+      await binding.unmount();
+    }
+  });
+
+  it("asks somebody who may only use another person's Machine for an account of their own, without the sign-in the Machine refuses", async () => {
+    const { screen, binding } = await renderAgentSetup('machineOwner', 'averys-shared-box', undefined, { role: 'use' });
+    try {
+      await waitForHomeGovernance(() => expect(screen.getTextContent())
+        .toContain(t('machineAgents.requesterCredentialRequired', { agent: 'Codex', machine: 'Devbox' })));
+      expect(screen.findByTestId('agent-setup.openTerminal')).toBeNull();
+    } finally {
+      await screen.unmount();
+      await binding.unmount();
+    }
+  });
+
+  it('keeps the sign-in for somebody with their own user on that Machine', async () => {
+    const { screen, binding } = await renderAgentSetup('member', 'averys-members-box', undefined, { role: 'use', ownUser: true });
+    try {
+      await waitForHomeGovernance(() => expect(screen.findByTestId('agent-setup.changeSignIn'), screen.getTextContent()).not.toBeNull());
     } finally {
       await screen.unmount();
       await binding.unmount();

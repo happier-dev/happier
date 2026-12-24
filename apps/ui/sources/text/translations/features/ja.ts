@@ -11400,6 +11400,7 @@ const ja: MachineAgentsTranslation = {
     actionRemove: '削除',
     setupSignInTitle: 'サインイン',
     setupChangeSignIn: '変更',
+    chooseAccountOrKey: 'アカウントまたはキーを選ぶ',
     setupCliTitle: 'コマンドライン',
     cliByHappier: 'Happier がインストール',
     installLeadManaged: ({ agent, machine }) => `Happier は ${machine} に Happier 専用の ${agent} をインストールします。ご自身のターミナル設定は変わりません。`,

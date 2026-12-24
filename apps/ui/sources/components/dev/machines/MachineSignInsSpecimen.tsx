@@ -85,6 +85,7 @@ export function MachineSignInsSpecimen(
       account: target.authentication?.connectedServices[0]?.title ?? target.title,
       machine: 'devbox',
       hostUser: 'leeroy',
+      owner: null,
     })({ ...(target.authentication?.signInScope ? { signInScope: target.authentication.signInScope } : {}),
       confirmationRequired: true });
   }, []);

@@ -27,7 +27,7 @@ import { formatHappierDataBytes } from '@happier-dev/plugin-ui/presentation';
 import { presentAgentInstallJobRpcFailure } from '@/agents/machineAgents/installJobs/presentAgentInstallJobFailure';
 import { AgentInstallJobRpcError } from '@/agents/machineAgents/installJobs/api';
 import { AGENT_INSTALL_JOB_VERIFY_STEP_ID, buildAgentInstallJobCliStepId } from '@happier-dev/protocol/daemon/agent-install-jobs';
-import { canOpenConfiguredNativeSignIn, canPerformMachineAgentAction, canRecoverOutsideHappier, isMachineAgentInstalledBySetup, resolveAgentSetupPhase, resolveMachineAgentInstallFailure, resolveMachineAgentStatus, type AgentSetupPhase } from './machineAgentPresentation';
+import { canOpenConfiguredNativeSignIn, canPerformMachineAgentAction, canRecoverOutsideHappier, isMachineAgentInstalledBySetup, offersMachineAgentNativeSignIn, resolveAgentSetupPhase, resolveMachineAgentInstallFailure, resolveMachineAgentStatus, type AgentSetupPhase } from './machineAgentPresentation';
 import { formatMachineAgentExecutionState, formatMachineAgentStatus } from './machineAgentCopy';
 
 /** Exact choices from the connected-account chooser, or the Agent's own login. */
@@ -64,7 +64,7 @@ export type AgentSetupFormViewProps = Readonly<{
 const SIGN_IN_TILE_MIN_WIDTH = 200;
 
 /** Reuse the chooser's account/pool rows and availability; setup only adapts their actions. */
-export function resolveAgentSignInChoices(agent: MachineAgent, handlers: AgentSetupFormHandlers): readonly AgentSignInChoice[] {
+export function resolveAgentSignInChoices(agent: MachineAgent, handlers: AgentSetupFormHandlers, canManage = true): readonly AgentSignInChoice[] {
     const services = agent.signIn.connectedServices.flatMap((service): AgentSignInChoice[] => {
         const model = buildNewSessionConnectedServicesSelectionListModel({
             supportedServiceIds: [service.serviceId],
@@ -83,7 +83,7 @@ export function resolveAgentSignInChoices(agent: MachineAgent, handlers: AgentSe
         return model.rootStep.sections.flatMap(section => section.kind === 'static'
             ? section.options.map(option => ({ kind: 'service' as const, serviceId: service.serviceId, serviceTitle: service.title, option })) : []);
     });
-    return agent.signIn.nativeLogin === 'terminal' ? [...services, { kind: 'native' }] : services;
+    return offersMachineAgentNativeSignIn(agent, canManage) ? [...services, { kind: 'native' }] : services;
 }
 
 /** An account already connected to the Account is the way to sign in; otherwise the Agent's own login, then Connect. */
@@ -352,7 +352,7 @@ function describeSignedIn(agent: MachineAgent): string | null {
 function ReadySetupRows(props: AgentSetupFormViewProps & Readonly<{ phase: AgentSetupPhase; compact: boolean }>) {
     const { agent, handlers, testID } = props;
     const [changing, setChanging] = React.useState(false);
-    const canChange = agent.signIn.connectedServices.length > 0 || agent.signIn.nativeLogin === 'terminal';
+    const canChange = agent.signIn.connectedServices.length > 0 || offersMachineAgentNativeSignIn(agent, props.canManage !== false);
     if (changing) {
         return (
             <View style={styles.changing}>
@@ -403,12 +403,14 @@ function ReadySetupRows(props: AgentSetupFormViewProps & Readonly<{ phase: Agent
 
 function SignInChoices(props: AgentSetupFormViewProps & Readonly<{ compact: boolean }>) {
     const { agent, handlers, machineName: machine, testID } = props;
-    const choices = resolveAgentSignInChoices(agent, handlers);
+    const choices = resolveAgentSignInChoices(agent, handlers, props.canManage !== false);
     const [selectedKey, setSelectedKey] = React.useState<string | null>(null);
     const selected = choices.find((choice) => choiceKey(choice) === selectedKey)
         ?? (selectedKey === null ? resolveDefaultSignInChoice(choices) : null) ?? null;
     if (choices.length === 0) {
-        return <Lead text={t('machineAgents.noNativeLogin', { agent: agent.title })} />;
+        return <Lead text={agent.signIn.nativeLogin === 'terminal'
+            ? t('machineAgents.requesterCredentialRequired', { agent: agent.title, machine })
+            : t('machineAgents.noNativeLogin', { agent: agent.title })} />;
     }
     const options = choices.map((choice) => {
         if (choice.kind === 'native') {

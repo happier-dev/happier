@@ -62,6 +62,21 @@ export function canPerformMachineAgentAction(
     }
 }
 
+/** The Machine runs an Agent's own sign-in for whoever manages it, and for a person who has their own system user there. */
+export function offersMachineAgentNativeSignIn(agent: MachineAgent, canManage: boolean): boolean {
+    return agent.signIn.nativeLogin === 'terminal' && (canManage || agent.install.executionScope === 'member');
+}
+
+/**
+ * The Agent as its setup form shows it. On somebody else's Machine the sign-in the Machine reports is its owner's, which
+ * this person's Sessions never use: until they have picked an account of their own, the form asks for one.
+ */
+export function projectMachineAgentForSetup(agent: MachineAgent | null, othersMachine: boolean): MachineAgent | null {
+    if (!agent || !othersMachine || agent.install.executionScope === 'member' || agent.signIn.via?.kind !== 'native'
+        || !isMachineAgentReady(agent)) return agent;
+    return { ...agent, state: 'needsSignIn', signIn: { ...agent.signIn, status: 'signedOut', via: null } };
+}
+
 export type MachineAgentStatusTone = 'quiet' | 'warn' | 'bad';
 
 export type MachineAgentStatus =

@@ -97,6 +97,8 @@ export function presentMachineAgentStartRefusal(
   refusal: Readonly<{
     code: unknown;
     failureCause?: SessionSpawnLaunchErrorV1['failureCause'];
+    /** Opens this Agent on the page it leads to. */
+    agentId?: string | null;
     agentTitle: string;
     machineName: string;
     /** Present when setup requires the Machine owner's help; null is an unnamed owner. */
@@ -117,14 +119,15 @@ export function presentMachineAgentStartRefusal(
       : [])].join('\n\n'),
     [
       { text: t('machineAgents.actionCancel'), style: 'cancel' },
-      ...(setupTarget && !requesterRecovery
+      ...(setupTarget
         ? [
             {
-              text: needsSetup
+              text: requesterRecovery ? t('machineAgents.chooseAccountOrKey') : needsSetup
                 ? t('machineAgents.setUp')
                 : t('machineAgents.actionSignIn'),
               onPress: () =>
-                refusal.openSetup(machinePageHref({ door: 'rail', target: setupTarget, page: 'agents' })),
+                refusal.openSetup(machinePageHref({ door: 'rail', target: setupTarget, page: 'agents',
+                  ...(refusal.agentId ? { agentId: refusal.agentId } : {}) })),
             },
           ]
         : []),

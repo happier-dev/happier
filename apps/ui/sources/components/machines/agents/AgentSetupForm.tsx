@@ -5,7 +5,7 @@ import { parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugi
 import { useAgentInstallJob } from '@/agents/machineAgents/installJobs/useAgentInstallJob';
 import { useAgentSignIn } from '@/agents/machineAgents/signIn/useAgentSignIn';
 import type { MachineAgent } from '@/agents/machineAgents/machineAgentTypes';
-import { useMachineAgent, useRefreshMachineAgents } from '@/agents/machineAgents/useMachineAgents';
+import { useRefreshMachineAgents } from '@/agents/machineAgents/useMachineAgents';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
@@ -19,11 +19,12 @@ import { alertConnectedServiceSettingsFailure } from '@/components/settings/conn
 import { t } from '@/text';
 import { canManageMachine } from '@/sync/domains/machines/canManageMachine';
 import { useMachineField, useServerScopedMachine } from '@/sync/store/hooks';
-import { reviewMachineSignInLaunch } from '@/components/machines/setup/machineSignInScope';
+import { readOtherMachineOwner, reviewMachineSignInLaunch } from '@/components/machines/setup/machineSignInScope';
 
 import { AgentSetupFormView, type AgentSetupFormHandlers } from './AgentSetupFormView';
 import { useAgentSignInTerminalHost } from './signInTerminalHost';
 import { showAgentSignInTerminalSheet } from './AgentSignInTerminalSheet';
+import { useMachineAgentForSetup } from './useMachineAgentForSetup';
 import { canPerformMachineAgentAction, resolveAgentSetupPhase } from './machineAgentPresentation';
 import { buildAgentSetupCredentialIntents } from './agentSetupCredentialIntents';
 
@@ -54,12 +55,13 @@ export type AgentSetupFormProps = Readonly<{
  */
 export const AgentSetupForm = React.memo(function AgentSetupForm(props: AgentSetupFormProps) {
     const target = { serverId: props.serverId, machineId: props.machineId, agentId: props.agentId, definitionId: props.definitionId };
-    const agent = useMachineAgent(target);
+    const agent = useMachineAgentForSetup(target);
     const canManage = useServerScopedMachine(props.serverId, props.machineId, canManageMachine);
     const installJob = useAgentInstallJob(target);
     const refreshMachine = useRefreshMachineAgents(props.serverId);
     const terminalHost = useAgentSignInTerminalHost();
     const hostUser = useMachineField(props.machineId, 'metadata', 'username', { serverId: props.serverId }) ?? null;
+    const owner = useServerScopedMachine(props.serverId, props.machineId, readOtherMachineOwner);
     const router = useRouter();
     const { mutateDefaults, execution } = useConnectedAccountPurposeDefaults(props.serverId);
     const agentRef = React.useRef(agent);
@@ -82,7 +84,7 @@ export const AgentSetupForm = React.memo(function AgentSetupForm(props: AgentSet
     // A login into an OS user other people use is confirmed before it launches; the terminal opens once it may.
     const agentTitle = agent?.title ?? props.agentId;
     const reviewNativeSignInLaunch = React.useMemo(() => reviewMachineSignInLaunch({ tool: agentTitle, account: agentTitle,
-        machine: props.machineName, hostUser, onLaunch: openTerminal }), [agentTitle, hostUser, openTerminal, props.machineName]);
+        machine: props.machineName, hostUser, owner, onLaunch: openTerminal }), [agentTitle, hostUser, openTerminal, owner, props.machineName]);
     const signIn = useAgentSignIn(target, { reviewNativeSignInLaunch });
 
     const selectCredential = React.useCallback(async (serviceId: string | null, selection?: ConnectedServiceSessionSelection) => {

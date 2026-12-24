@@ -11439,6 +11439,7 @@ const pt: MachineAgentsTranslation = {
     actionRemove: 'Remover',
     setupSignInTitle: 'Login',
     setupChangeSignIn: 'Alterar',
+    chooseAccountOrKey: 'Escolher conta ou chave',
     setupCliTitle: 'Linha de comando',
     cliByHappier: 'Instalado pelo Happier',
     installLeadManaged: ({ agent, machine }) => `O Happier instala ${agent} em ${machine} só para o Happier. Sua configuração de terminal não muda.`,

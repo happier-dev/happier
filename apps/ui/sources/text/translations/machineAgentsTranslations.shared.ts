@@ -37,6 +37,7 @@ export type MachineAgentsTranslation = Readonly<{
     actionRemove: string;
     setupSignInTitle: string;
     setupChangeSignIn: string;
+    chooseAccountOrKey: string;
     setupCliTitle: string;
     cliByHappier: string;
 
@@ -180,6 +181,7 @@ export const en: MachineAgentsTranslation = {
     actionRemove: 'Remove',
     setupSignInTitle: 'Sign-in',
     setupChangeSignIn: 'Change',
+    chooseAccountOrKey: 'Choose account or key',
     setupCliTitle: 'Command line',
     cliByHappier: 'Installed by Happier',
 

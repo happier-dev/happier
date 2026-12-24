@@ -829,6 +829,8 @@ export const managedMachines: ManagedMachinesTranslations = {
                 signInConfirmTitle: ({ machine, tool }: { machine: string; tool: string }) => `${machine} bei ${tool} anmelden?`,
                 signInSharedUser: ({ user, account }: { user: string; account: string }) => `Alle, die ${user} auf diesem Rechner nutzen, verwenden dein ${account}-Konto.`,
                 signInSharedUserUnnamed: ({ account }: { account: string }) => `Alle, deren Sessions als gemeinsamer Benutzer dieses Rechners laufen, verwenden dein ${account}-Konto.`,
+                signInReplacesOwner: ({ owner, account, machine }: { owner: string; account: string; machine: string }) => `Das ersetzt die ${account}-Anmeldung von ${owner} auf ${machine}. Deine eigenen Sessions dort verwenden sie nicht.`,
+                signInReplacesOwnerUnnamed: ({ account, machine }: { account: string; machine: string }) => `Das ersetzt die ${account}-Anmeldung des Besitzers auf ${machine}. Deine eigenen Sessions dort verwenden sie nicht.`,
                 signInConfirmCta: "Anmelden",
                 stopUsing: "Nicht mehr verwenden…",
                 reviewStopUsing: ({ preset }: { preset: string }) => `${preset} nicht mehr verwenden`,

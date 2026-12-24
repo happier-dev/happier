@@ -137,14 +137,15 @@ function MachineSubPageBody(props: Readonly<{
     machine: Machine;
     refreshKey: number;
 }>) {
-    const { voiceSummon } = useLocalSearchParams<{ voiceSummon?: string }>();
+    const { voiceSummon, agentId } = useLocalSearchParams<{ voiceSummon?: string; agentId?: string }>();
     const { machine } = props;
     const target = useMachinePagePresenceTarget(props.target);
     const serverId = target.serverId;
     switch (props.page) {
         case 'agents':
             // The page's header is already "Agents": the section does not repeat it.
-            return <MachineAgentsSection serverId={serverId} machineId={machine.id} machineName={target.machineSentenceName} titled={false} />;
+            return <MachineAgentsSection serverId={serverId} machineId={machine.id} machineName={target.machineSentenceName} titled={false}
+                {...(agentId ? { openAgentId: agentId } : {})} />;
         case 'terminal':
             return <MachineTerminalPageBody machine={machine} serverId={serverId} isServerSwitching={target.isServerSwitching} refreshKey={props.refreshKey} />;
         case 'computer':

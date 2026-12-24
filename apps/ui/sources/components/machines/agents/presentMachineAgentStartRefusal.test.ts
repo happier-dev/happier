@@ -32,6 +32,15 @@ describe('presentMachineAgentStartRefusal', () => {
     });
 });
 
+it("leads a person whose own credential is missing to that Agent's accounts in one press", () => {
+    const openSetup = vi.fn();
+    presentMachineAgentStartRefusal({ code: 'agent_signed_out', agentId: 'codex', agentTitle: 'Codex', machineName: 'Build box', setupOwnerName: 'Avery',
+        failureCause: { code: 'requester_agent_credential_required', phase: 'authentication', failureReason: 'authentication_required' },
+        setupTarget: { machineId: 'guest-1', serverId: 'home-1' }, openSetup });
+    vi.mocked(Modal.alert).mock.calls[0]?.[2]?.find(button => button.style !== 'cancel')?.onPress?.();
+    expect(openSetup).toHaveBeenCalledWith('/machines/guest-1/agents?serverId=home-1&agentId=codex');
+});
+
 describe('Machine Agent start refusal recovery', () => {
     const sharedMachine = {
         code: SPAWN_SESSION_ERROR_CODES.AGENT_SIGNED_OUT,

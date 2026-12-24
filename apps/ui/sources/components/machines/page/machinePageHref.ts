@@ -49,12 +49,15 @@ export function machinePageHref(input: Readonly<{
     target: MachinePageTarget;
     tab?: MachinePageTabParams;
     page?: MachineSubPageId;
+    /** The Agent the Agents page opens on. */
+    agentId?: string;
     arrival?: boolean;
 }>): `/settings/machines/${string}` | `/machines/${string}` {
     const path = `${machinesIndexHref(input.door)}/${encodeURIComponent(input.target.machineId)}${input.page ? `/${input.page}` : ''}` as const;
     const query: string[] = [];
     const serverId = input.target.serverId?.trim();
     if (serverId) query.push(`serverId=${encodeURIComponent(serverId)}`);
+    if (input.agentId) query.push(`agentId=${encodeURIComponent(input.agentId)}`);
     if (input.arrival) query.push('arrival=1');
     if (input.tab) {
         for (const [key, value] of Object.entries(machinePageTabQuery(input.tab))) query.push(`${key}=${encodeURIComponent(value)}`);

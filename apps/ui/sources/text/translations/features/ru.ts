@@ -11489,6 +11489,7 @@ const ru: MachineAgentsTranslation = {
     actionRemove: 'Удалить',
     setupSignInTitle: 'Вход',
     setupChangeSignIn: 'Изменить',
+    chooseAccountOrKey: 'Выбрать аккаунт или ключ',
     setupCliTitle: 'Командная строка',
     cliByHappier: 'Установлен Happier',
     installLeadManaged: ({ agent, machine }) => `Happier устанавливает ${agent} на ${machine} только для Happier. Ваши настройки терминала не меняются.`,

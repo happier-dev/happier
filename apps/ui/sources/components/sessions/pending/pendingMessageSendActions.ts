@@ -61,6 +61,7 @@ function presentSendNowFailure(
     presentMachineAgentStartRefusal({
         code: presentation.errorCode,
         failureCause: presentation.failureCause,
+        agentId,
         agentTitle: resolveSessionActionDefaultBackendTitle({ session, fallbackTitle: agentId ? formatAgentLikeIdForDisplay(agentId) : null }),
         machineName: getMachineSentenceName(machine),
         // A Machine this person cannot open, or an embedded frame, has nowhere to lead.

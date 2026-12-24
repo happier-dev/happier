@@ -829,6 +829,8 @@ export const managedMachines: ManagedMachinesTranslations = {
                 signInConfirmTitle: ({ machine, tool }: { machine: string; tool: string }) => `${machine} を ${tool} にサインインしますか？`,
                 signInSharedUser: ({ user, account }: { user: string; account: string }) => `このマシンで ${user} を使う全員が、あなたの ${account} アカウントを使います。`,
                 signInSharedUserUnnamed: ({ account }: { account: string }) => `このマシンの共有ユーザーとしてセッションを実行する全員が、あなたの ${account} アカウントを使います。`,
+                signInReplacesOwner: ({ owner, account, machine }: { owner: string; account: string; machine: string }) => `${machine} にある ${owner} さんの ${account} サインインが置き換わります。そこで動くあなた自身のセッションでは使われません。`,
+                signInReplacesOwnerUnnamed: ({ account, machine }: { account: string; machine: string }) => `${machine} にある所有者の ${account} サインインが置き換わります。そこで動くあなた自身のセッションでは使われません。`,
                 signInConfirmCta: "サインイン",
                 stopUsing: "使用をやめる…",
                 reviewStopUsing: ({ preset }: { preset: string }) => `${preset} の使用をやめる`,

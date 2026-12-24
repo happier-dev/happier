@@ -26,6 +26,8 @@ export const MachineAgentsSection = React.memo(function MachineAgentsSection(pro
     titled?: boolean;
     /** See `MachineAgentsSectionView.query`. */
     query?: string;
+    /** The Agent whose form is open on arrival. */
+    openAgentId?: string;
     onInstalledCountChange?: (count: number | null) => void;
     onStartSession?: (agent: MachineAgent) => void;
 }>) {
@@ -34,7 +36,7 @@ export const MachineAgentsSection = React.memo(function MachineAgentsSection(pro
     // Each row reads the sign-in its form drives, so an open terminal reads as waiting, not as a second Sign in.
     const signIns = useMachineAgentSignInSessions({ serverId: props.serverId, machineId: props.machineId, agents: inventory.agents });
     const sessionFor = React.useCallback((agent: MachineAgent) => signIns.get(buildMachineAgentInventoryKey(agent)) ?? null, [signIns]);
-    const [expanded, setExpanded] = React.useState<ReadonlySet<string>>(() => new Set());
+    const [expanded, setExpanded] = React.useState<ReadonlySet<string>>(() => new Set(props.openAgentId ? [buildMachineAgentInventoryKey({ agentId: props.openAgentId })] : []));
     const setAgentExpanded = React.useCallback((agentId: string, open: boolean) => {
         setExpanded((current) => {
             if (current.has(agentId) === open) return current;

@@ -7,11 +7,11 @@ import { useAgentSignIn } from '@/agents/machineAgents/signIn/useAgentSignIn';
 import { EmbeddedTerminalPane } from '@/components/terminal/embedded/EmbeddedTerminalPane';
 import type { EmbeddedTerminalRendererHandle } from '@/components/terminal/embedded/embeddedTerminalRendererHandle';
 import { useMachineTerminalSession } from '@/hooks/machine/useMachineTerminalSession';
-import { useMachineField } from '@/sync/store/hooks';
+import { useMachineField, useServerScopedMachine } from '@/sync/store/hooks';
 import { t } from '@/text';
 import { useMachinePresenceSummary } from '@/components/sessions/model/useMachinePresenceSummary';
 import { fireAndForget } from '@/utils/system/fireAndForget';
-import { describeMachineSignInScope, reviewMachineSignInLaunch } from '@/components/machines/setup/machineSignInScope';
+import { describeMachineSignInScope, readOtherMachineOwner, reviewMachineSignInLaunch } from '@/components/machines/setup/machineSignInScope';
 
 import { AgentSignInTerminalView } from './AgentSignInTerminalView';
 import { MachineAgentMark } from './MachineAgentMark';
@@ -33,9 +33,10 @@ export const AgentSignInTerminal = React.memo(function AgentSignInTerminal(props
 }>) {
     const target = { serverId: props.serverId, machineId: props.machineId, agentId: props.agentId, definitionId: props.definitionId };
     const hostUser = useMachineField(props.machineId, 'metadata', 'username', { serverId: props.serverId });
+    const owner = useServerScopedMachine(props.serverId, props.machineId, readOtherMachineOwner);
     // Restarting here prepares a new launch: a shared OS user is confirmed again before it starts.
     const reviewNativeSignInLaunch = React.useMemo(() => reviewMachineSignInLaunch({ tool: props.agentTitle,
-        account: props.agentTitle, machine: props.machineName, hostUser }), [hostUser, props.agentTitle, props.machineName]);
+        account: props.agentTitle, machine: props.machineName, hostUser, owner }), [hostUser, owner, props.agentTitle, props.machineName]);
     const signIn = useAgentSignIn(target, { reviewNativeSignInLaunch });
     const machineHomeDir = useMachineField(props.machineId, 'metadata', 'homeDir', { serverId: props.serverId });
     const presence = useMachinePresenceSummary(props.serverId, props.machineId);
@@ -107,7 +108,7 @@ export const AgentSignInTerminal = React.memo(function AgentSignInTerminal(props
             machineName={props.machineName}
             session={signIn}
             accountLabel={signIn.accountLabel}
-            sharedUserWarning={describeMachineSignInScope({ scope: signIn.signInScope, account: props.agentTitle, hostUser })}
+            sharedUserWarning={describeMachineSignInScope({ scope: signIn.signInScope, account: props.agentTitle, hostUser, owner, machine: props.machineName })}
             deviceCode={signIn.phase === 'waiting' && deviceCode?.terminalId === signIn.terminalId ? deviceCode.code : null}
             codeInTerminal={signIn.state.launchId === 'device_code' && !canReadAgentSignInDeviceCode(props.agentId)}
             terminal={terminal}

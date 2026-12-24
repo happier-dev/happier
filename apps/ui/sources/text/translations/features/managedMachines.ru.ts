@@ -829,6 +829,8 @@ export const managedMachines: ManagedMachinesTranslations = {
                 signInConfirmTitle: ({ machine, tool }: { machine: string; tool: string }) => `Войти в ${tool} на ${machine}?`,
                 signInSharedUser: ({ user, account }: { user: string; account: string }) => `Все, кто использует ${user} на этой машине, будут использовать ваш аккаунт ${account}.`,
                 signInSharedUserUnnamed: ({ account }: { account: string }) => `Все, чьи сеансы выполняются от общего пользователя этой машины, будут использовать ваш аккаунт ${account}.`,
+                signInReplacesOwner: ({ owner, account, machine }: { owner: string; account: string; machine: string }) => `Это заменит вход ${account} пользователя ${owner} на ${machine}. Ваши собственные сеансы там его не используют.`,
+                signInReplacesOwnerUnnamed: ({ account, machine }: { account: string; machine: string }) => `Это заменит вход ${account} владельца на ${machine}. Ваши собственные сеансы там его не используют.`,
                 signInConfirmCta: "Войти",
                 stopUsing: "Больше не использовать…",
                 reviewStopUsing: ({ preset }: { preset: string }) => `Больше не использовать ${preset}`,

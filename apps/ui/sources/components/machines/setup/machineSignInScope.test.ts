@@ -16,10 +16,10 @@ const { t } = await import('@/text');
 /** GitHub CLI's prepared launch, reviewed the way the start sequence hands it over. */
 function reviewGh(
   prepared: Parameters<ReturnType<typeof reviewMachineSignInLaunch>>[0],
-  options: Readonly<{ account?: string; hostUser?: string | null; onLaunch?: () => void }> = {},
+  options: Readonly<{ account?: string; hostUser?: string | null; owner?: string | null; onLaunch?: () => void }> = {},
 ) {
   return reviewMachineSignInLaunch({ tool: 'GitHub CLI', account: options.account ?? 'GitHub', machine: 'devbox',
-    hostUser: options.hostUser === undefined ? 'happier' : options.hostUser,
+    hostUser: options.hostUser === undefined ? 'happier' : options.hostUser, owner: options.owner ?? null,
     ...(options.onLaunch ? { onLaunch: options.onLaunch } : {}) })(prepared);
 }
 
@@ -46,6 +46,17 @@ describe('machine CLI sign-in scope (S4)', () => {
     expect(modalSpies.confirm.mock.calls.map(([, message]) => message)).toEqual(
       Array(2).fill(t('machinePresets.setup.tab.signInSharedUserUnnamed', { account: 'GitHub' })),
     );
+  });
+
+  it("says on somebody else's Machine that their sign-in is replaced and the person's own Sessions don't use it", async () => {
+    await reviewGh({ signInScope: 'machineOwner', confirmationRequired: true }, { owner: 'Avery' });
+    await reviewGh({ signInScope: 'machineOwner', confirmationRequired: true }, { owner: '' });
+    await reviewGh({ signInScope: 'sharedAgent', confirmationRequired: true }, { owner: 'Avery' });
+    expect(modalSpies.confirm.mock.calls.map(([, message]) => message)).toEqual([
+      t('machinePresets.setup.tab.signInReplacesOwner', { owner: 'Avery', account: 'GitHub', machine: 'devbox' }),
+      t('machinePresets.setup.tab.signInReplacesOwnerUnnamed', { account: 'GitHub', machine: 'devbox' }),
+      t('machinePresets.setup.tab.signInSharedUserUnnamed', { account: 'GitHub' }),
+    ]);
   });
 
   it("launches at once when the sign-in goes into the requester's own OS user", async () => {

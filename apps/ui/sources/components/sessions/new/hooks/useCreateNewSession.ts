@@ -2953,6 +2953,7 @@ export function useCreateNewSession(params: Readonly<{
                         && presentMachineAgentStartRefusal({
                             code: spawnFailure.code,
                             failureCause: agentFailureCause,
+                            agentId: refusedAgentId,
                             agentTitle: resolveAgentCatalogProjection(refusedAgentId, { enabledAgentIds: [] }).title,
                             machineName: current.selectedMachine ? getMachineSentenceName(current.selectedMachine) : selectedMachineId,
                             setupOwnerName: current.selectedMachine?.access?.role === 'use'

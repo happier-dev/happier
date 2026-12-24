@@ -11445,6 +11445,7 @@ const ca: MachineAgentsTranslation = {
     actionRemove: 'Elimina',
     setupSignInTitle: 'Inici de sessió',
     setupChangeSignIn: 'Canvia',
+    chooseAccountOrKey: 'Tria un compte o una clau',
     setupCliTitle: 'Línia d’ordres',
     cliByHappier: 'Instal·lat per Happier',
     installLeadManaged: ({ agent, machine }) => `Happier instal·la ${agent} a ${machine} només per a Happier. La teva configuració del terminal no canvia.`,

@@ -817,6 +817,8 @@ export const managedMachinesEn = {
                 signInConfirmTitle: ({ machine, tool }: { machine: string; tool: string }) => `Sign ${machine} in to ${tool}?`,
                 signInSharedUser: ({ user, account }: { user: string; account: string }) => `Everyone using ${user} on this machine will use your ${account} account.`,
                 signInSharedUserUnnamed: ({ account }: { account: string }) => `Everyone whose sessions run as this machine’s shared user will use your ${account} account.`,
+                signInReplacesOwner: ({ owner, account, machine }: { owner: string; account: string; machine: string }) => `This replaces ${owner}’s ${account} sign-in on ${machine}. Your own Sessions there don’t use it.`,
+                signInReplacesOwnerUnnamed: ({ account, machine }: { account: string; machine: string }) => `This replaces the owner’s ${account} sign-in on ${machine}. Your own Sessions there don’t use it.`,
                 signInConfirmCta: "Sign in",
                 stopUsing: "Stop using…",
                 reviewStopUsing: ({ preset }: { preset: string }) => `Stop using ${preset}`,

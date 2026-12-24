@@ -21,7 +21,7 @@ import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SkeletonItem } from '@/components/ui/lists/SkeletonRows';
-import { useMachineField } from '@/sync/store/hooks';
+import { useMachineField, useServerScopedMachine } from '@/sync/store/hooks';
 import { t } from '@/text';
 
 import { parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
@@ -31,7 +31,7 @@ import { captureServerProfileScopeResolver } from '@/sync/domains/server/serverP
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 
-import { reviewMachineSignInLaunch } from './machineSignInScope';
+import { readOtherMachineOwner, reviewMachineSignInLaunch } from './machineSignInScope';
 
 /** One row's state in words: the native sign-in owner's reported status, never a local guess. */
 function describeSignIn(row: MachineCliSignInRow): string {
@@ -147,6 +147,7 @@ export const MachineSignInsSection = React.memo(function MachineSignInsSection(
   const { isCurrent } = execution;
   const router = useRouter();
   const hostUser = useMachineField(props.machineId, 'metadata', 'username', { serverId: props.serverId }) ?? null;
+  const owner = useServerScopedMachine(props.serverId, props.machineId, readOtherMachineOwner);
   const open = React.useCallback(
     (row: MachineCliSignInRow, launchId?: AgentSignInLaunchId) => {
       const target = {
@@ -158,7 +159,7 @@ export const MachineSignInsSection = React.memo(function MachineSignInsSection(
       };
       // A sign-in into an OS user other people's Sessions run as is theirs to use too: the start sequence has the
       // person confirm it from the daemon's prepared scope before anything launches, and the terminal opens then.
-      const review = reviewMachineSignInLaunch({ tool: row.title, machine: props.machineName, hostUser,
+      const review = reviewMachineSignInLaunch({ tool: row.title, machine: props.machineName, hostUser, owner,
         account: row.authentication?.connectedServices[0]?.title ?? row.title,
         onLaunch: () => {
           if (!isCurrent()) return;
@@ -167,7 +168,7 @@ export const MachineSignInsSection = React.memo(function MachineSignInsSection(
         } });
       fireAndForget(start(row.id, { method: 'native', ...(launchId ? { launchId } : {}) }, review), { tag: 'MachineSignIns.startNative' });
     },
-    [hostUser, isCurrent, props.machineId, props.machineName, props.serverId, start, terminalHost],
+    [hostUser, isCurrent, owner, props.machineId, props.machineName, props.serverId, start, terminalHost],
   );
   const useConnected = React.useCallback((row: MachineCliSignInRow, serviceId: string) => {
     const state = storage.getState();

@@ -2,6 +2,7 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createMachineFixture, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createHydratedPlainMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { configureConnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import type { MachineAgentInventoryItem } from '@happier-dev/protocol/capabilities';
@@ -78,7 +79,7 @@ describe('Machine agent Connect handoff', () => {
             await homes.setActionPolicy(original, 'connectedServices.accounts.purposeDefault.set', 'ui', 'off');
         }
         const scope = { serverId: original, accountId: 'original-account' };
-        const machine = createMachineFixture({ id: 'chosen-machine', active: false, activeAt: 1 });
+        const machine = createHydratedPlainMachineFixture({ id: 'chosen-machine', accountId: 'original-account', machine: { active: false, activeAt: 1 } });
         storage.setState({ machines: { [machine.id]: machine }, machineListByServerId: { [original]: [machine] } });
         const binding = await renderHook(() => useServerCredentialAccountScopeBinding(original));
         await vi.waitFor(() => expect(binding.getCurrent().binding?.scope).toEqual(scope));

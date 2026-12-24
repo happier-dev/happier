@@ -11340,6 +11340,7 @@ const zhHans: MachineAgentsTranslation = {
     actionRemove: '移除',
     setupSignInTitle: '登录',
     setupChangeSignIn: '更改',
+    chooseAccountOrKey: '选择账号或密钥',
     setupCliTitle: '命令行',
     cliByHappier: '由 Happier 安装',
     installLeadManaged: ({ agent, machine }) => `Happier 会在 ${machine} 上为 Happier 单独安装 ${agent}，不会改动你自己的终端配置。`,
