@@ -120,7 +120,8 @@ function createTranscriptRows(params: Readonly<{
         {
             id: `${params.runId}-call-row`,
             createdAt: params.startedAtMs,
-            role: 'agent',
+            // A Home stores an Agent's tool rows under the 'event' role.
+            role: 'event',
             raw: {
                 role: 'agent',
                 content: {
@@ -152,7 +153,7 @@ function createTranscriptRows(params: Readonly<{
         {
             id: `${params.runId}-result-row`,
             createdAt: params.startedAtMs + 10,
-            role: 'agent',
+            role: 'event',
             raw: {
                 role: 'agent',
                 content: {
@@ -352,6 +353,26 @@ describe('listExecutionRuns', () => {
         expect(await get('run-requester', 'run-list-marker')).toBe('run-list-marker');
         expect(await get('other-requester', 'run-list-marker')).not.toBe('run-list-marker');
         expect(await get('run-requester', 'run-list-unattributed')).not.toBe('run-list-unattributed');
+    });
+
+    it('gives the conversation’s Runs only to the computer’s own Account, because its rows name no requester', async () => {
+        const token = `x.${Buffer.from(JSON.stringify({ sub: 'installed' })).toString('base64url')}.x`;
+        listExecutionRunMarkers.mockResolvedValue([]);
+        readRawSessionHistoryRows.mockResolvedValue(createTranscriptRows({ runId: 'run-of-agent', status: 'succeeded', startedAtMs: 10 }));
+        const read = { token, sessionId: 'sess-conversation', mode: 'plain', ctx: null } as const;
+        const list = async (requesterAccountId: string) => {
+            const result = await listExecutionRuns({ ...read, requesterAccountId, request: {}, skipLiveRpc: true });
+            return result.ok ? (result.data as { runs: { runId: string }[] }).runs.map(run => run.runId) : result.code;
+        };
+        const get = async (requesterAccountId: string) => {
+            callSessionRpc.mockRejectedValueOnce(new Error('RPC method not available'));
+            return (await getExecutionRun({ ...read, requesterAccountId, request: { runId: 'run-of-agent' } })).ok;
+        };
+
+        expect(await list('installed')).toEqual(['run-of-agent']);
+        expect(await list('other-requester')).toBe('execution_run_target_unavailable');
+        expect(await get('installed')).toBe(true);
+        expect(await get('other-requester')).toBe(false);
     });
 
     it('does not invent public execution-run policy for a partial historical marker', async () => {

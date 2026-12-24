@@ -71,7 +71,8 @@ function isSubAgentRunEvent(row: RawHistoryRow): Readonly<{
     kind: 'tool-call' | 'tool-result';
     event: Record<string, unknown>;
 }> | null {
-    if (row.role !== 'agent') return null;
+    // The content names its writer. The Home stores an Agent's tool rows under the 'event' role.
+    if (readString(row.raw, 'role') !== 'agent') return null;
     const content = asRecord(row.raw?.content);
     if (readString(content, 'type') !== 'acp') return null;
     const event = asRecord(content?.data);

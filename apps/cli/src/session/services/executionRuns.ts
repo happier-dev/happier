@@ -9,6 +9,7 @@ import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { readRpcErrorCode, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 
+import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { configuration } from '@/configuration';
 import { listExecutionRunMarkers, readExecutionRunMarker, reconcileRetainedExecutionRunRecord, reconcileRetainedExecutionRunRecords } from '@/daemon/executionRunRegistry';
 import { projectExecutionRunPublicState } from '@/agent/runtime/bridges/executionRun/publicState';
@@ -291,9 +292,16 @@ function toExecutionRunFallbackExhaustedError(
     };
 }
 
+/** The conversation names no requester, so for a signed one its Runs belong to the installed Account. */
+function isTranscriptInRequesterScope(params: Readonly<{ token: string; requesterAccountId?: string }>): boolean {
+    return params.requesterAccountId === undefined
+        || isExecutionRunInRequesterAccountScope({}, params.requesterAccountId, readAccountIdFromToken(params.token) ?? undefined);
+}
+
 async function listTranscriptBackedExecutionRuns(
     params: ExecutionRunRpcContext,
 ): Promise<readonly ExecutionRunPublicState[]> {
+    if (!isTranscriptInRequesterScope(params)) return [];
     const rows = await readRawSessionHistoryRows({
         ...params,
         limit: configuration.memoryMaxTranscriptWindowMessages,
@@ -304,6 +312,7 @@ async function listTranscriptBackedExecutionRuns(
 async function getTranscriptBackedExecutionRun(
     params: ExecutionRunRpcContext & Readonly<{ runId: string }>,
 ): Promise<ExecutionRunPublicState | null> {
+    if (!isTranscriptInRequesterScope(params)) return null;
     const rows = await readRawSessionHistoryRows({
         ...params,
         limit: configuration.memoryMaxTranscriptWindowMessages,
