@@ -1,3 +1,4 @@
+import { SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { READ_ONLY_APPROVAL_PROFILE_ID } from '@happier-dev/protocol/actions/approvalProfileIdV1';
 import type { ReadableApprovalProfileV1 } from '@happier-dev/protocol/actions/approvalProfiles';
 import {
@@ -188,6 +189,11 @@ export const API_TOKEN_GRANT_RUN_NOW_ACTION_ID = 'workflow.trigger.run_now';
  */
 export function apiTokenGrantOffersAutomations(grant: ApiTokenGrantV1): boolean {
     return grant.automationIds != null || isApiTokenGrantActionAllowedV1(grant, API_TOKEN_GRANT_RUN_NOW_ACTION_ID);
+}
+
+/** Whether the token can send messages to a Session, which its Agent carries out with the owner's access. */
+export function apiTokenGrantSendsMessages(grant: ApiTokenGrantV1): boolean {
+    return isApiTokenGrantActionAllowedV1(grant, SESSION_MESSAGE_SEND_ACTION_ID_V1);
 }
 
 export function setApiTokenGrantAnyAutomation(grant: ApiTokenGrantV1, any: boolean): ApiTokenGrantV1 {

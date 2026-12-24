@@ -374,3 +374,17 @@ describe('an Action’s details and the Show only filter', () => {
         expect(picker.screen.findAll((node) => /^action-picker\.action:/.test(String(node.props?.testID ?? '')))).toHaveLength(0);
     });
 });
+
+describe('choosing what a limited token may do', () => {
+    it('says whose access messages use only while the token can send them', async () => {
+        await preloadTranslations('en');
+        const sentence = 'The Agent carries out messages sent with this token with your access.';
+        const editorFor = async (ids: string[]) => await renderScreen(<ApiTokenGrantEditor picker={null} onPickerChange={() => {}}
+            label="Zed" expiresAt={null} onChange={() => {}} value={{ ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids } }} />);
+        const sends = await editorFor(['session.message.send']);
+        expect(sends.getTextContent()).toContain(sentence);
+        await sends.unmount();
+        const reads = await editorFor(['session.list']);
+        expect(reads.getTextContent()).not.toContain(sentence);
+    });
+});

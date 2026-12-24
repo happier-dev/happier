@@ -4246,6 +4246,7 @@ const apiTokenSettingsTranslations = { 'zh-Hans': translated({
             },
             grant: {
                 accessTitle: '访问权限',
+                messagesUseYourAccess: '代理会以你的访问权限执行使用此令牌发送的消息。',
                 back: '访问权限',
                 onlyThese: '仅限这些',
                 selectedCount: ({ count }) => (count === 1 ? '已选 1 项' : `已选 ${count} 项`),

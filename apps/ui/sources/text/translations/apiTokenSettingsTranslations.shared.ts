@@ -152,6 +152,7 @@ export const english = {
         },
         grant: {
             accessTitle: 'Access',
+            messagesUseYourAccess: 'The Agent carries out messages sent with this token with your access.',
             back: 'Access',
             onlyThese: 'Only these',
             selectedCount: ({ count }: { count: number }) => (count === 1 ? '1 selected' : `${count} selected`),

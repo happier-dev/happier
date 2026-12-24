@@ -4267,6 +4267,7 @@ const apiTokenSettingsTranslations = { 'zh-Hant': translated({
             },
             grant: {
                 accessTitle: '存取權',
+                messagesUseYourAccess: '代理會以你的存取權執行使用此權杖傳送的訊息。',
                 back: '存取權',
                 onlyThese: '僅限這些',
                 selectedCount: ({ count }) => (count === 1 ? '已選 1 項' : `已選 ${count} 項`),

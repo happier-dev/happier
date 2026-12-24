@@ -3,6 +3,7 @@ import { API_TOKEN_FULL_GRANT_V1, type ApiTokenGrantV1 } from '@happier-dev/prot
 
 import {
     apiTokenGrantOffersAutomations,
+    apiTokenGrantSendsMessages,
     areApiTokenGrantsEqual,
     isApiTokenGrantDraftSendable,
     readApiTokenGrantOriginInput,
@@ -133,6 +134,13 @@ describe('grant Automation restriction (C-05)', () => {
         expect(apiTokenGrantOffersAutomations(grantingOnly('workflow.trigger.run_now'))).toBe(true);
         // A restriction that outlived its Run now grant stays visible so it can be removed.
         expect(apiTokenGrantOffersAutomations({ ...limited, actions: { families: [], ids: ['session.message.send'] }, automationIds: ['brief'] })).toBe(true);
+    });
+
+    it('tells a token that can send messages to a Session from one that cannot', () => {
+        expect(apiTokenGrantSendsMessages(API_TOKEN_FULL_GRANT_V1)).toBe(true);
+        expect(apiTokenGrantSendsMessages(grantingOnly('session.message.send'))).toBe(true);
+        expect(apiTokenGrantSendsMessages(limited)).toBe(false);
+        expect(apiTokenGrantSendsMessages(grantingOnly('session.transcript.get'))).toBe(false);
     });
 
     it('restricts Run now to the chosen Automations through the protocol grant', () => {

@@ -4301,6 +4301,7 @@ const apiTokenSettingsTranslations = { ja: translated({
             },
             grant: {
                 accessTitle: 'アクセス',
+                messagesUseYourAccess: 'このトークンで送信されたメッセージは、エージェントがあなたのアクセス権で実行します。',
                 back: 'アクセス',
                 onlyThese: 'これらのみ',
                 selectedCount: ({ count }) => (count === 1 ? '1 件選択中' : `${count} 件選択中`),

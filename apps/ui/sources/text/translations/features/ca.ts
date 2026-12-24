@@ -4342,6 +4342,7 @@ const apiTokenSettingsTranslations = { ca: translated({
             },
             grant: {
                 accessTitle: 'Accés',
+                messagesUseYourAccess: 'L’agent executa amb el teu accés els missatges enviats amb aquest token.',
                 back: 'Accés',
                 onlyThese: 'Només aquests',
                 selectedCount: ({ count }) => (count === 1 ? '1 seleccionat' : `${count} seleccionats`),

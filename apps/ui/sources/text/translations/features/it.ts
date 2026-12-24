@@ -4350,6 +4350,7 @@ const apiTokenSettingsTranslations = { it: translated({
             },
             grant: {
                 accessTitle: 'Accesso',
+                messagesUseYourAccess: 'L’agente esegue con il tuo accesso i messaggi inviati con questo token.',
                 back: 'Accesso',
                 onlyThese: 'Solo questi',
                 selectedCount: ({ count }) => (count === 1 ? '1 selezionato' : `${count} selezionati`),

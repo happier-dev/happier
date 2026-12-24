@@ -45,6 +45,7 @@ import {
     apiTokenGrantModelKey,
     API_TOKEN_LIMITED_GRANT_START_V1,
     apiTokenGrantOffersAutomations,
+    apiTokenGrantSendsMessages,
     readApiTokenGrantOriginInput,
     readApiTokenGrantSelection,
     reconcileApiTokenGrantDeployApproval,
@@ -254,7 +255,10 @@ const ApiTokenGrantAccessSection = React.memo(function ApiTokenGrantAccessSectio
     automaticCleared: boolean;
 }>) {
     return (
-        <ItemGroup title={t('settingsApiTokens.grant.accessTitle')}>
+        <ItemGroup
+            title={t('settingsApiTokens.grant.accessTitle')}
+            description={apiTokenGrantSendsMessages(props.value) ? t('settingsApiTokens.grant.messagesUseYourAccess') : undefined}
+        >
             <ApiTokenGrantAccessRows value={props.value} disabled={props.disabled} onOpenPicker={props.onOpenPicker} />
             <ApiTokenGrantApproveRow value={props.value} onChange={props.onChange} disabled={props.disabled} />
             {props.automaticCleared || isApiTokenDeploymentGrantV1(props.value) ? (
