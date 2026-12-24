@@ -239,7 +239,8 @@ describe('accepted native start at the real acquisition boundary', () => {
                 const settled = work.then(() => ({ code: 'unexpected_success' }), error => ({ code: error.code }));
                 const finishRole = async (role: string, count: number) => {
                     // Native executable resolution uses a real fixture subprocess.
-                    // Finish that IO before advancing the next virtual deadline.
+                    // Finish that IO before advancing the next virtual deadline: time that
+                    // runs on would end the subprocess at its own one second limit.
                     await fixture.waitForRoleCompletion(role, count);
                     await vi.advanceTimersByTimeAsync(0);
                 };
@@ -255,7 +256,8 @@ describe('accepted native start at the real acquisition boundary', () => {
                         expect(await settled).toMatchObject({ code: 'cancelled' });
                     } else if (scenario === 'absent' || scenario === 'unavailable') {
                         fixture.native.readStatus = scenario === 'absent' ? 400 : 503;
-                        await vi.advanceTimersByTimeAsync(5000);
+                        await vi.advanceTimersByTimeAsync(250);
+                        await finishRole('inspect', 2);
                         expect(await settled).toMatchObject({ code: 'native_resource_unavailable' });
                         expect(fixture.entries.filter(entry => entry.role === 'bootstrap')).toEqual([]);
                     } else {
@@ -273,7 +275,8 @@ describe('accepted native start at the real acquisition boundary', () => {
                         expect(fixture.entries.filter(entry => entry.role === 'bootstrap')).toHaveLength(1);
                         if (scenario === 'stopped-after-running') {
                             fixture.native.status = 'stopped';
-                            await vi.advanceTimersByTimeAsync(60000);
+                            await vi.advanceTimersByTimeAsync(2000);
+                            await finishRole('bootstrap', 2);
                         }
                         expect(await settled).toMatchObject({ code: scenario === 'connect' ? 'provider_unavailable' : 'native_resource_unavailable' });
                         expect(fixture.entries.filter(entry => entry.role === 'bootstrap').every(entry => entry.status === 'running' || entry.status === 'stopped')).toBe(true);
