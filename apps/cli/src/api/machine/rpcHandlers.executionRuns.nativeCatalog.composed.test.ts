@@ -77,6 +77,7 @@ it('completes one read-only detached bounded Run through the bundled Auggie ACP 
   const { f, finite, machine } = await createInstalledProjectAgentLaunchFixture({
     prepareProject: false, machineAccess: { custodianAccountId: 'requester', role: 'manage' },
     agentIsolationEnabled: false, agentIsolation,
+    mcpCatalog: { v: 1, servers: [], bindings: [] },
   });
   const directory = f.directory;
   const observed = join(directory, 'auggie-inputs.jsonl');

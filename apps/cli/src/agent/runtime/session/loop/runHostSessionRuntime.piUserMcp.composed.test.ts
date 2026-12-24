@@ -372,6 +372,7 @@ it.each((['fresh', 'resume', 'member', 'member-native', 'member-native-path-a', 
       const body = path === SESSION_FOLLOW_HTTP_PATHS_V1.preferences
         ? SessionAutoFollowPreferencesResponseSchema.parse({ ...DEFAULT_SESSION_AUTO_FOLLOW_PREFERENCES_V1,
           ...DEFAULT_SESSION_FOLLOW_CREATION_POLICIES_V1 })
+        : path === '/v1/features' ? { features: {}, capabilities: { serverIdentity: { serverIdentityId: 'srv_pi_owner' } } }
         : path === '/v2/account/settings' ? { version: 1, content: settingsContent }
         : path === '/v1/account/entity-rows/mcp' ? { status: 'present', revision: 1,
           content: ownerSnapshot?.mcpServerCatalog?.status === 'ready'
