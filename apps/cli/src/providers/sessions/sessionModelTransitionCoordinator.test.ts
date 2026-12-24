@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { createDeferred } from '@/testkit/async/deferred';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -652,6 +653,39 @@ describe('the model a child Run starts with', () => {
       expect(publishActive).not.toHaveBeenCalled();
       await expect(coordinator.readAppliedTarget()).resolves.toEqual({ status: 'unavailable', reason: 'runtime_model_unconfirmed' });
     } finally { await coordinator.dispose(); }
+  });
+
+  it('waits while a Session that is already running changes its model, and starts with the new one', async () => {
+    const chosen = provider('pc_work', 'chosen-meanwhile');
+    const applying = createDeferred<void>();
+    const { coordinator, applyRuntime } = createHarness();
+    try {
+      coordinator.markStartupSettled();
+      applyRuntime.mockImplementation(async () => { await applying.promise; return { status: 'applied' as const }; });
+      const change = coordinator.submit(chosen, { source: 'command' });
+      await vi.waitFor(() => expect(applyRuntime).toHaveBeenCalled());
+      const target = coordinator.readChildStartTarget({ waitForReady: true });
+      expect(await settled(target)).toBe(false);
+      applying.resolve();
+      await change;
+      await expect(target).resolves.toMatchObject({ status: 'applied', target: { selection: chosen } });
+    } finally { applying.resolve(); await coordinator.dispose(); }
+  });
+
+  it('answers with the new model when the choice changes while the old one is checked', async () => {
+    const chosen = provider('pc_work', 'chosen-meanwhile');
+    const checking = createDeferred<void>();
+    const checked = createDeferred<void>();
+    const { coordinator } = createHarness({ initialTarget: { ...authorized(launched),
+      revalidateBeforeEffect: async () => { checking.resolve(); await checked.promise; return true; } } });
+    try {
+      coordinator.markStartupSettled();
+      const target = coordinator.readChildStartTarget({ waitForReady: true });
+      await checking.promise;
+      await coordinator.submit(chosen, { source: 'command' });
+      checked.resolve();
+      await expect(target).resolves.toMatchObject({ status: 'applied', target: { selection: chosen } });
+    } finally { checked.resolve(); await coordinator.dispose(); }
   });
 
   it.each(['the runner stops', 'the caller cancels'] as const)('stops waiting when %s', async (ending) => {

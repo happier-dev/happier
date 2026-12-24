@@ -7,6 +7,7 @@ import { TeamCredentialProviderModelSelectionV1Schema } from '@happier-dev/proto
 import { parseBackendTargetKeyV2, resolveBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { AcpConfigOptionOverridesV1, BackendTargetRefV2Input, ConnectedServiceBindingsV2, ProviderBoundModelRef, TeamCredentialProviderModelSelectionV1 } from '@happier-dev/protocol';
+import { describeSessionSelectionUnavailableV1 } from '@happier-dev/protocol/sessions/agentStartSelectionV1';
 import { AgentSessionConfigurationSnapshotV1Schema } from '@happier-dev/protocol/runtime/agentSessionV1';
 import type {
     AgentSessionConfigurationSnapshot,
@@ -235,7 +236,7 @@ function resolveExecutionRunChildSelectionInput(input: ExecutionRunChildSelectio
             }, { directParentCustody: true });
         }
         throw childSelectionRefusal('execution_run_parent_selection_unavailable',
-            EXECUTION_RUN_PARENT_SELECTION_UNAVAILABLE_MESSAGE,
+            describeSessionSelectionUnavailableV1('the Run', parent?.failureCause),
             parent?.failureCause);
     }
     const sameAgent = areExecutionRunBackendTargetsEqual(parent.backendTarget, input.backendTarget);

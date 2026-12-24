@@ -4388,8 +4388,7 @@ async function runHostedSessionRuntime(
     const unavailable = (
       reason: 'model_coordinator_unavailable' | 'model_transition_unavailable'
         | 'native_applied_selection_unavailable' | 'team_model_mismatch'
-        | 'connected_services_read_failed' | 'connected_services_unavailable' | 'session_retired'
-        | 'applied_target_changed' | 'native_applied_selection_changed',
+        | 'connected_services_read_failed' | 'connected_services_unavailable' | 'session_retired',
       transition?: Readonly<{
         phase: 'before_connected_services' | 'after_connected_services';
         reason: SessionAppliedModelTransitionUnavailableReason;
@@ -4422,14 +4421,13 @@ async function runHostedSessionRuntime(
     if (!modelTransitionCoordinator) return unavailable('model_coordinator_unavailable');
     // A Session still starting may report its model anew meanwhile; the same wait applies.
     const after = await modelTransitionCoordinator.readChildStartTarget(options);
-    if (connected === null) return unavailable('connected_services_read_failed');
     if (after.status !== 'applied') return unavailable('model_transition_unavailable', {
       phase: 'after_connected_services', reason: after.reason,
     }, { status: 'unavailable', ...(after.failureCause ? { failureCause: after.failureCause } : {}) });
-    if (after.target !== appliedTarget) return unavailable('applied_target_changed');
-    if (JSON.stringify(hookRuntime.readAppliedTeamCredentialModel?.()) !== JSON.stringify(teamCredentialModel)) {
-      return unavailable('native_applied_selection_changed');
-    }
+    // The Session's choice changed during this read: answer with the new one.
+    if (after.target !== appliedTarget
+      || JSON.stringify(hookRuntime.readAppliedTeamCredentialModel?.()) !== JSON.stringify(teamCredentialModel)) return await readAppliedChildSelection(options);
+    if (connected === null) return unavailable('connected_services_read_failed');
     if (connected.status !== 'applied') return unavailable('connected_services_unavailable', undefined, connected);
     const unknownNativeModel = !teamCredentialModel && modelSelection.modelId === 'default'
       && !isSessionModelRefSourceBound(modelSelection);

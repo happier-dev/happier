@@ -634,13 +634,15 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
     stateChangeListeners.add(finish);
     signal?.addEventListener('abort', finish, { once: true });
   });
-  /** Whether startup, or the readback of a reported model, can still settle the answer. */
+  /** Whether startup, a model change on its own, or the readback of a reported model can still settle the answer. */
   const childStartTargetIsPending = (): boolean => {
     const reason = readAppliedTargetUnavailableReason();
     if (reason === 'runtime_model_unconfirmed') {
       return confirmationRefusal?.target !== activeTarget && (!startupSettled || pumpPromise !== null);
     }
-    return !startupSettled && (reason === 'runtime_effect_in_progress' || reason === 'prompt_admission_fenced');
+    // A change that carries a prompt ends with that prompt's own hand-over, which a Run of that same turn must not wait for.
+    return (!startupSettled || current !== null && !current.runWithActiveSelection)
+      && (reason === 'runtime_effect_in_progress' || reason === 'prompt_admission_fenced');
   };
   const readChildStartTarget = async (options?: Readonly<{
     waitForReady?: boolean; signal?: AbortSignal;
@@ -649,7 +651,8 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
       await waitForStateChange(options.signal);
     }
     options?.signal?.throwIfAborted();
-    const applied = await readAppliedTarget();
+    let applied = await readAppliedTarget();
+    while (applied.status === 'unavailable' && applied.reason === 'active_target_changed') applied = await readAppliedTarget();
     if (applied.status === 'applied' || applied.reason !== 'runtime_model_unconfirmed' || applied.failureCause
       || !startupSettled) return applied;
     const target = activeTarget;

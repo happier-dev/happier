@@ -3,7 +3,7 @@ import { withExecutionRunStartFailureDetails } from '../../../execution/runs/res
 import { tryNormalizeExecutionBackendOptionValue } from '../../../inputs/inputOptions.js';
 import { projectSessionModelRefToExecutionModelSelection } from '../../../providers/selection/v2.js';
 import { ReviewReviewerSelectionV1Schema, type ReviewReviewerSelectionV1, type ReviewStartInput } from '../../../reviews/reviewStart.js';
-import { readRolesOnSessionSetupV1, type SessionAgentStartSelectionV1, type SessionSetupReviewerV1 } from '../../../sessions/agentStartSelectionV1.js';
+import { describeSessionSelectionUnavailableV1, readRolesOnSessionSetupV1, type SessionAgentStartSelectionV1, type SessionSetupReviewerV1 } from '../../../sessions/agentStartSelectionV1.js';
 import type { ActionExecuteFailure } from '../../actionExecutionResult.js';
 import { AgentStartBaselineSelectionErrorV1, resolveAgentStartBaselineSelectionV1 } from '../agentStartBaselineSelectionV1.js';
 import { isCallerEngineV1 } from '../agentStartAdmission.js';
@@ -82,7 +82,7 @@ export async function takeReviewSessionSetupV1(input: Readonly<{ reviewInput: Re
     return refuse(error.code, "Choose a model or an account for the reviewer. The Session runs on a Team credential that can't be passed on.");
   }
   if (selection.status !== 'applied') return refuse('execution_run_parent_selection_unavailable',
-    'The Session can’t confirm which model it is running with, so the reviewer can’t use the same one. Choose a model or an account for the reviewer, or send the Session a message and start the Review again.', selection);
+    describeSessionSelectionUnavailableV1('the reviewer', selection.failureCause), selection);
   const { modelSelection, teamCredentialModel, reasoningEffort } = selection;
   const take = (reviewer: ReviewReviewerSelectionV1): ReviewReviewerSelectionV1 => {
     const open = readOpenReviewer(reviewer);

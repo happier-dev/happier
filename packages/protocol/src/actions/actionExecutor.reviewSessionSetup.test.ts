@@ -177,11 +177,13 @@ describe('a reviewer that is the Session\'s own Agent', () => {
 
   it.each([
     ['cannot be read', { status: 'unavailable' as const }, 'execution_run_parent_selection_unavailable'],
+    ['cannot run', { status: 'unavailable' as const, failureCause: { phase: 'session.start', errorClass: 'Error' as const,
+      errorCode: 'provider_needs_authentication', httpStatus: null } }, 'execution_run_parent_selection_unavailable', /provider_needs_authentication.*reviewer/i],
     ['uses an account that cannot be passed on', { status: 'unavailable' as const, reason: 'direct_custody' as const },
       'execution_run_child_choice_required'],
-  ])('starts nothing when the Session\'s setup %s', async (_name, selection, errorCode) => {
+  ])('starts nothing when the Session\'s setup %s', async (_name, selection, errorCode, words = /reviewer/i) => {
     const started = await startReview({ reviewers: [own, own] }, byHand, { agentTargetKey: OWN, roleIds: [], selection });
-    expect(started.result).toMatchObject({ ok: false, errorCode, error: expect.stringMatching(/reviewer/i) });
+    expect(started.result).toMatchObject({ ok: false, errorCode, error: expect.stringMatching(words) });
     expect(started.rounds).not.toHaveBeenCalled();
   });
 });

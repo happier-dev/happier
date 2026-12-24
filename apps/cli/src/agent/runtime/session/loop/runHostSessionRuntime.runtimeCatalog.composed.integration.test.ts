@@ -4112,17 +4112,20 @@ describe('runHostSessionRuntime', () => {
     expect(confirmed).toBe(true);
   });
 
-  it('waits again when a starting Session reports its model anew while its accounts are read', async () => {
+  it.each([
+    { change: 'reports its model anew', confirmed: 'parent-model' },
+    { change: 'changes to another model', confirmed: 'next-model', evidence: 'provider_selection_committed' as const },
+  ])('answers with the current model when a Session $change while its accounts are read', async ({ confirmed, evidence }) => {
     const harness = createHarness();
     harness.opts.modelSelection = { v: 1, updatedAt: 1, ref: {
       agentTargetKey: buildBackendTargetKeyV2({ kind: 'backend', backendId: 'qwen' }),
       providerConnectionId: null, modelId: 'parent-model',
     } };
-    let modelSnapshot: { currentModelId: string | null; models: Array<{ id: string; name: string }> } = {
-      currentModelId: 'parent-model', models: [{ id: 'parent-model', name: 'Parent model' }] };
+    let modelSnapshot: { currentModelId: string | null; currentModelEvidence?: typeof evidence; models: Array<{ id: string; name: string }> } = {
+      currentModelId: 'parent-model', models: [{ id: 'parent-model', name: 'Parent model' }, { id: 'next-model', name: 'Next model' }] };
     const modelListeners = new Set<(snapshot: typeof modelSnapshot) => void>();
     const report = (currentModelId: string | null): void => {
-      modelSnapshot = { ...modelSnapshot, currentModelId };
+      modelSnapshot = { ...modelSnapshot, currentModelId, ...(evidence ? { currentModelEvidence: evidence } : {}) };
       for (const listener of modelListeners) listener(modelSnapshot);
     };
     harness.runtime.models = { read: () => modelSnapshot, subscribe: listener => {
@@ -4145,9 +4148,10 @@ describe('runHostSessionRuntime', () => {
         response.end(JSON.stringify({ success: true }));
         return;
       }
-      report(null);
+      const settled = modelSnapshot.currentModelId === confirmed && reported;
+      if (!settled) report(confirmed === 'parent-model' ? null : confirmed);
       response.end(JSON.stringify({ status: 'applied', connectedServices: { v: 2, bindingsByServiceId: {} } }));
-      reported = setTimeout(() => report('parent-model'), 100);
+      if (!settled) reported = setTimeout(() => report(confirmed), 100);
     });
     const home = await mkdtemp(join(tmpdir(), 'attached-parent-model-report-'));
     const envScope = createEnvKeyScope(['HAPPIER_HOME_DIR']);
@@ -4161,7 +4165,7 @@ describe('runHostSessionRuntime', () => {
       writeDaemonState({ pid: process.pid, httpPort: address.port, startedAt: Date.now(),
         startedWithCliVersion: 'test', controlToken: 'test-token' });
       await runHostSessionRuntime(harness.opts, harness.config, harness.deps);
-      expect(selection).toMatchObject({ status: 'applied', modelId: 'parent-model' });
+      expect(selection).toMatchObject({ status: 'applied', modelId: confirmed });
     } finally {
       if (reported) clearTimeout(reported);
       server.closeAllConnections();
