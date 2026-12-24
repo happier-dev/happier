@@ -354,9 +354,13 @@ export async function admitManagedControl(params: Readonly<{
             throw new ManagedMachineError('controller_unavailable');
         }
         await requireManagedControllerInTx(tx, { homeId: row.homeId, custodianAccountId: row.custodianAccountId, controller });
-        // Resize executes the approved size even when another intent advanced
-        // during review. This revision is only the atomic row-write operand.
-        const expected = request.action === MANAGED_RESIZE_ACTION_ID_V1 ? row.intentRevision
+        // A person's Start, Stop, keep or approved size is their latest wish for this computer, so it applies to the
+        // row as it is now, whatever their page still showed. An automatic wake needs the row it was admitted for,
+        // and no older press undoes a Delete.
+        const latestWish = request.action === MANAGED_RESIZE_ACTION_ID_V1
+            || (request.action === MANAGED_POWER_SET_ACTION_ID_V1 || request.action === 'machines.managed.retention.update')
+                && !params.admittedWake && !params.admittedHomeOperator && row.desired !== 'delete';
+        const expected = latestWish ? row.intentRevision
             : 'when' in input ? input.when === 'now' ? input.expectedRevision : row.intentRevision
             : 'expectedRevision' in input ? input.expectedRevision
             : 'expectedIntentRevision' in input ? input.expectedIntentRevision : row.intentRevision;

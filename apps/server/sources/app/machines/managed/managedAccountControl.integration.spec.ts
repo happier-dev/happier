@@ -31,6 +31,7 @@ import { admitManagedInstallationPurpose } from './managedInstallation';
 import { resolveManagedGuestActivityAdmissionInTx } from './managedGuestActivity';
 import { readMachineDevcontainerWorkspaceSyncEndpointInTx } from './managedRows';
 import { admitManagedControl, reportManagedIntent } from './managedMutations';
+import { storeOpaquePresetLaunch } from './managedMachineProjection';
 import { createSessionMachineAccessKeyInTx } from '@/app/accessKeys/sessionMachineAccessKeyMutations';
 import { createSessionPublisherPresence } from '@/app/presence/sessionPublisherPresence';
 import { MANAGED_ACTIVITY_READ_RPC_METHOD, MANAGED_ADMISSION_DRAIN_CONFIRM_RPC_METHOD } from '@happier-dev/protocol/machines/managed/managedIntentV1';
@@ -643,6 +644,39 @@ describe('Account-owned managed control without a controller', () => {
                 when: 'now', expectedRevision: test.row.intentRevision, reviewedDependencies: true } } });
         expect(machine).toMatchObject({ allocation: 'confirmed-absent', desired: 'delete' });
         expect(await db.accountSignIn.count({ where: { id: signIn.id } })).toBe(0);
+    });
+
+    it('applies the person’s last Start, Stop or keep from an older page, only on the computer it names', async () => {
+        const test = await createRetainedGuestFixture(true);
+        const other = await createRetainedGuestFixture(true);
+        for (const { row, resource } of [test, other]) await db.managedMachine.update({ where: { id: row.id }, data: {
+            presetId: `preset-${row.id}`, presetRevision: 1, desired: 'stop', intentRevision: row.intentRevision + 1,
+            launch: storeOpaquePresetLaunch({ contentEncryptionMode: 'plain', recipients: [], content: { t: 'plain', v: {
+                v: 1, name: 'Cloud', launch: { provider: resource.contributionRef, schemaVersion: 1, name: 'Cloud', choices: {} } } } }) } });
+        const seenRevision = test.row.intentRevision;
+        const admit = (input: Pick<Parameters<typeof admitManagedControl>[0]['input'], 'action' | 'input'>, wake?: true) => admitManagedControl({
+            actorAccountId: test.owner.id, custodianAccountId: test.owner.id, ...(wake ? { admittedWake: true as const } : {}),
+            input: { ...input, requestId: randomUUID() } as Parameters<typeof admitManagedControl>[0]['input'] });
+        const power = (intent: 'start' | 'stop') => ({ action: 'machines.managed.power.set' as const, input: { homeId,
+            managedId: test.row.id, when: 'now' as const, intent, expectedRevision: seenRevision } });
+        const stored = () => db.managedMachine.findUniqueOrThrow({ where: { id: test.row.id } });
+        const untouched = await db.managedMachine.findUniqueOrThrow({ where: { id: other.row.id } });
+
+        // The computer stopped itself after this page was shown. An automatic wake still needs the state it was admitted for.
+        await expect(admit(power('start'), true)).rejects.toMatchObject({ code: 'intent_changed' });
+        await admit(power('start'));
+        expect(await stored()).toMatchObject({ desired: 'start', intentRevision: seenRevision + 2 });
+        await admit(power('stop'));
+        expect(await stored()).toMatchObject({ desired: 'stop', intentRevision: seenRevision + 3 });
+        await admit({ action: 'machines.managed.retention.update', input: { homeId, managedId: test.row.id,
+            expectedIntentRevision: seenRevision, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false } });
+        expect(await stored()).toMatchObject({ retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false, desired: 'stop' });
+        expect(await db.managedMachine.findUniqueOrThrow({ where: { id: other.row.id } })).toEqual(untouched);
+
+        // A press from before a Delete doesn't bring the computer back.
+        await db.managedMachine.update({ where: { id: test.row.id }, data: { desired: 'delete', intentRevision: { increment: 1 } } });
+        await expect(admit(power('start'))).rejects.toMatchObject({ code: 'intent_changed' });
+        expect(await stored()).toMatchObject({ desired: 'delete' });
     });
 
     it.each(['machines.managed.power.set', 'machines.managed.delete'] as const)('admits the signed owning Account independently of controller custody for %s', async action => {
