@@ -56,6 +56,20 @@ describe('Account Usage public model prices', () => {
         });
     });
 
+    it('uses the prices Happier brings once they are newer than the last Refresh', async () => {
+        process.env.HAPPIER_USAGE_MODEL_PRICE_FETCH_ENABLED = 'true';
+        const account = await db.account.create({ data: { publicKey: 'price-older-refresh' } });
+        await db.simpleCache.create({ data: { key: cacheKey, value: JSON.stringify({
+            ...bundledUsageModelPriceCatalog, models: { 'catalog-model': { inputUsdPerMillion: 1, outputUsdPerMillion: 1 } },
+            provenance: { ...bundledUsageModelPriceCatalog.provenance, origin: 'fetched', revision: 'older-refresh',
+                asOfMs: bundledUsageModelPriceCatalog.provenance.asOfMs - 1 },
+        }) } });
+        await withAuthenticatedTestApp(registerAccountUsageRoutes, async app => {
+            const prices = await app.inject({ method: 'GET', url: '/v1/account/usage/prices', headers: { 'x-test-user-id': account.id } });
+            expect(prices.json().provenance).toMatchObject({ origin: 'bundled', revision: bundledUsageModelPriceCatalog.provenance.revision });
+        });
+    });
+
     it('serves mixed activity and totals with one catalog payload per stored version', async () => {
         process.env.HAPPIER_USAGE_MODEL_PRICE_FETCH_ENABLED = 'true';
         const account = await db.account.create({ data: { publicKey: 'price-version-query', encryptionMode: 'plain' } });
@@ -76,7 +90,7 @@ describe('Account Usage public model prices', () => {
         const initialVersion = new Date(Date.now() + 60_000);
         await db.simpleCache.create({ data: { key: cacheKey, updatedAt: initialVersion, value: JSON.stringify({
             v: 1, models: { 'catalog-model': { inputUsdPerMillion: 2, outputUsdPerMillion: 4 } },
-            provenance: { source: 'litellm', origin: 'fetched', asOfMs: 1, revision: 'same-upstream-revision', fetchStatus: 'ready' },
+            provenance: { source: 'litellm', origin: 'fetched', asOfMs: Date.now(), revision: 'same-upstream-revision', fetchStatus: 'ready' },
         }) } });
 
         await withAuthenticatedTestApp(registerAccountUsageRoutes, async app => {

@@ -22,7 +22,8 @@ function resolveStoredCatalog(stored: string | null, updatedAt?: number): UsageM
     let catalog = bundledUsageModelPriceCatalog;
     try {
         const parsed = UsageModelPriceCatalogSchema.safeParse(JSON.parse(stored));
-        if (parsed.success) catalog = retainUsageModelPriceCatalog({ ...parsed.data, provenance: { ...parsed.data.provenance,
+        // A Happier update can bring newer prices than the last Refresh.
+        if (parsed.success && parsed.data.provenance.asOfMs >= bundledUsageModelPriceCatalog.provenance.asOfMs) catalog = retainUsageModelPriceCatalog({ ...parsed.data, provenance: { ...parsed.data.provenance,
             origin: parsed.data.provenance.origin === 'bundled' ? 'bundled' : 'cached' } });
     } catch { /* The public projection is reconstructible from the bundled source. */ }
     lastStoredCatalog = { stored, updatedAt, catalog };

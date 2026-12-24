@@ -644,7 +644,7 @@ describe("usageQueryService scoped aggregation", () => {
         })) });
         await db.simpleCache.create({ data: { key: 'usage:model-price-catalog:v1', value: JSON.stringify({
             v: 1, models: { 'a-model': { inputUsdPerMillion: 1, outputUsdPerMillion: 1 }, 'z-model': { inputUsdPerMillion: 5, outputUsdPerMillion: 5 } },
-            provenance: { source: 'litellm', origin: 'fetched', asOfMs: 1, revision: 'ranking', fetchStatus: 'ready' },
+            provenance: { source: 'litellm', origin: 'fetched', asOfMs: Date.now(), revision: 'ranking', fetchStatus: 'ready' },
         }) } });
         const result = await querySession(owner.accountId, owner.sessionId, { costMode: 'api_equivalent', includeLeaders: true, includeModelTimeline: true, breakdowns: ['model'], topLimit: 1 });
         expect(result.leaders?.models?.[0]?.key).toBe('z-model');
@@ -665,7 +665,7 @@ describe("usageQueryService scoped aggregation", () => {
         })) });
         await db.simpleCache.create({ data: { key: 'usage:model-price-catalog:v1', value: JSON.stringify({
             v: 1, models: Object.fromEntries(modelIds.map(modelId => [modelId, { inputUsdPerMillion: 1, outputUsdPerMillion: 1 }])),
-            provenance: { source: 'litellm', origin: 'fetched', asOfMs: 1, revision: 'exact-ties', fetchStatus: 'ready' },
+            provenance: { source: 'litellm', origin: 'fetched', asOfMs: Date.now(), revision: 'exact-ties', fetchStatus: 'ready' },
         }) } });
         const query = () => querySession(owner.accountId, owner.sessionId, {
             costMode: 'api_equivalent', includeLeaders: true, includeModelTimeline: true, breakdowns: ['model'], topLimit: 2,
@@ -698,7 +698,7 @@ describe("usageQueryService scoped aggregation", () => {
         } });
         const catalog = (inputUsdPerMillion: number) => JSON.stringify({
             v: 1, models: { "gpt-5.4-mini": { inputUsdPerMillion, outputUsdPerMillion: 4 } },
-            provenance: { source: "litellm", origin: "fetched", asOfMs: 1000, revision: "test-catalog", fetchStatus: "ready" },
+            provenance: { source: "litellm", origin: "fetched", asOfMs: Date.now(), revision: "test-catalog", fetchStatus: "ready" },
         });
         await db.simpleCache.upsert({ where: { key: "usage:model-price-catalog:v1" },
             create: { key: "usage:model-price-catalog:v1", value: catalog(2) }, update: { value: catalog(2) } });

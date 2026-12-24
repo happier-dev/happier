@@ -849,7 +849,7 @@ describe('Usage analytics PostgreSQL event transport', () => {
         applyEnvValues({ HAPPIER_USAGE_MODEL_PRICE_FETCH_ENABLED: 'true' });
         const catalog = (inputUsdPerMillion: number) => JSON.stringify({ v: 1,
             models: { 'synthetic-priced': { inputUsdPerMillion, outputUsdPerMillion: 4 } },
-            provenance: { source: 'litellm', origin: 'fetched', asOfMs: 1000,
+            provenance: { source: 'litellm', origin: 'fetched', asOfMs: Date.now(),
                 revision: 'differential-catalog', fetchStatus: 'ready' } });
         try {
             await db.simpleCache.create({ data: { key: USAGE_MODEL_PRICE_CACHE_KEY, value: catalog(2) } });
