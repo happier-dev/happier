@@ -1,8 +1,8 @@
 // @happier-test-preparation source
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { createTempFixture } from '../../testkit/core/temp_fixture.mjs';
 import * as pool from './focused_worktree_pool.mjs';
@@ -62,6 +62,30 @@ test('a direct run hands its prepared UI assets to the next direct run', linux, 
   mkdirSync(next, { mode: 0o700 });
   assert.equal(pool.claimFocusedWorktree(next, repo, { dedicated: true }), true);
   assert.equal(readFileSync(join(pool.focusedUiAssetPreparation(next).previousDirectory, 'browser-module'), 'utf8'), 'published bytes');
+});
+
+test('a warm checkout keeps the built native helpers and nothing else the last run left', linux, async t => {
+  const { root, repo, checkout, publish } = await fixture(t);
+  const git = (...args) => execFileSync('git', args, { cwd: join(root, 'author'), encoding: 'utf8' }).trim();
+  const target = { ref: git('rev-parse', 'HEAD'), tree: git('rev-parse', 'HEAD^{tree}') };
+  const kept = ['apps/cli/tools/unpacked/happier-process-custody', 'apps/cli/tools/unpacked/targets/happier-process-custody.linux-x64',
+    'apps/cli/.project/tmp/process-custody-publication.json', 'packages/iroh-native/native/happier-session-holder.linux-x64',
+    'packages/iroh-native/native/targets/happier-session-holder.linux-x64-musl'];
+  const removed = ['apps/cli/tools/unpacked/rg', 'apps/cli/.project/tmp/state.json', 'packages/iroh-native/native/index.node', 'apps/cli/dist/index.mjs'];
+  const first = join(root, 'first');
+  checkout(first);
+  const write = path => {
+    const file = join(pool.focusedSourceDirectory(first), path);
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, 'left by the last run');
+  };
+  [...kept, ...removed].forEach(write);
+  assert.equal(publish(first, { dedicated: true }), true);
+  const scratch = join(root, 'next');
+  mkdirSync(scratch, { mode: 0o700 });
+  const state = pool.focusedSourceDirectory(scratch);
+  assert.equal((await prepareExactGateWorktree({ repo, state, ...target, focusedScratch: scratch, dedicated: true })).reused, true);
+  assert.deepEqual([...kept, ...removed].filter(path => existsSync(join(state, path))), kept);
 });
 
 test('a warm checkout survives line-ending rules that write the same bytes', linux, async t => {

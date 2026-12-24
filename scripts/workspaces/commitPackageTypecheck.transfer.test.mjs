@@ -1,6 +1,6 @@
 // @happier-test-preparation source
 import assert from 'node:assert/strict';
-import { execFileSync, fork } from 'node:child_process';
+import { execFileSync, fork, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -88,7 +88,7 @@ test('retiring independent exact turns leaves only shared tooling advertised for
     const { takeStaleArrival } = await import('../testing/lib/exactTreeInput.mjs');
     const original = { ...request(second, first), revisionInstalls: { [second]: { nodeAbi: '137' } } };
     assert.throws(() => takeStaleArrival(second, repo, { ...original, green: first }), /identical/);
-    assert.throws(() => takeStaleArrival(second, repo, { ...original, tests: ['other.test.ts'] }), /identical/);
+    assert.throws(() => takeStaleArrival(second, repo, { ...original, command: ['vitest', 'run', 'other.test.ts'] }), /identical/);
     assert.equal(takeStaleArrival(second, repo, original), submittedAt - 60_000);
     assert.throws(() => takeStaleArrival(second, repo, original), { code: 'ENOENT' });
     await assert.rejects(stage(first, second, null), { code: 'stale-launcher' });
@@ -260,4 +260,55 @@ test('quick runs send their source side by side instead of behind one lock per h
   for (const result of results) assert.equal(result.status, 0, JSON.stringify(result));
   // Git refuses the second of two simultaneous updates to one ref.
   assert.equal(runnerRefs.size, 2, 'runs that send at the same time publish the runner under different refs');
+});
+
+test('a worker keeps the source of the last quick run, so the next one sends only what changed', { timeout: 10_000 }, async t => {
+  const { runDirectFocusedValidation } = await import('./commitPackageTypecheck.mjs');
+  const repo = await mkdtemp(join(tmpdir(), 'happier-quick-source-'));
+  const originalHome = process.env.HOME;
+  process.env.HOME = repo;
+  t.after(async () => { process.env.HOME = originalHome; await rm(repo, { recursive: true, force: true }); });
+  const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
+  const worker = join(repo, 'worker.git');
+  git('init', '--quiet');
+  git('init', '--quiet', '--bare', worker);
+  git('-c', 'user.name=Quick Source Test', '-c', 'user.email=quick@example.invalid',
+    'commit', '--quiet', '--allow-empty', '-m', 'fixture');
+  const toolingTree = git('rev-parse', 'HEAD^{tree}');
+  await writeFile(join(repo, 'uncommitted'), 'work in progress');
+  git('add', 'uncommitted');
+  const green = git('write-tree');
+  let turn;
+  const packs = [];
+  const transport = {
+    ssh: alias => ({ alias }),
+    listRefs: async (_ssh, refs) => git('ls-remote', worker, ...refs),
+    push: async (_ssh, commit, target, _signal, ...durable) => {
+      turn = target;
+      const { stderr } = spawnSync('git', ['push', '--force', '--progress', worker, `${commit}:${target}`, ...durable], { cwd: repo, encoding: 'utf8' });
+      packs.push(Number(/Total (\d+)/u.exec(stderr)?.[1]));
+      return { status: 0 };
+    },
+    dispatch: async (_worker, _args, _ssh, _tree, _signal, { directFocused }) => {
+      directFocused.onGranted();
+      return { status: 0 };
+    },
+  };
+  const run = async source => {
+    const result = await runDirectFocusedValidation({ repo, toolingTree, id: '00-quick', transport, signal: t.signal,
+      workers: [{ name: 'nl2', connection: { focusedSlots: 16 } }], env: { HAPPIER_COMMIT_TYPECHECK_DIR: join(repo, 'state') },
+      request: { green: source, resourceClass: 'focused-validation-ui' } });
+    assert.equal(result.status, 0, JSON.stringify(result));
+    git('--git-dir', worker, 'update-ref', '-d', turn); // The finished run retires its private ref.
+  };
+  await run(green);
+  await writeFile(join(repo, 'later'), 'one more edit');
+  git('add', 'later');
+  const later = git('write-tree');
+  await run(later);
+  // One new file, its tree and the two commits. The unchanged file stays home.
+  assert.equal(packs[1], 4, `objects sent: ${packs}`);
+  const kept = (...refs) => git('--git-dir', worker, 'log', '--format=%T', ...refs).split('\n');
+  assert.ok(!kept('--glob=refs/heads/rolling-exact-tooling*').includes(green), 'uncommitted source never joins the runner history');
+  assert.ok(!kept('--all').includes(green), 'a replaced source leaves the worker');
 });

@@ -144,10 +144,10 @@ function gitAt(repo) {
   return (args, options = {}) => execFileSync('git', args, { cwd: repo, encoding: 'utf8', maxBuffer: 2 ** 31 - 1, env: gitEnv(), ...options });
 }
 
-function typecheckTreeCommit(git, tree, parent) {
+function typecheckTreeCommit(git, tree, ...parents) {
   const env = { ...gitEnv(), GIT_AUTHOR_NAME: 'rolling-typecheck', GIT_AUTHOR_EMAIL: 'rolling-typecheck@invalid', GIT_AUTHOR_DATE: '1970-01-01T00:00:00Z',
     GIT_COMMITTER_NAME: 'rolling-typecheck', GIT_COMMITTER_EMAIL: 'rolling-typecheck@invalid', GIT_COMMITTER_DATE: '1970-01-01T00:00:00Z' };
-  return git(['commit-tree', tree, ...(parent ? ['-p', parent] : []), '-m', `rolling typecheck tree ${tree}`], { env }).trim();
+  return git(['commit-tree', tree, ...parents.filter(Boolean).flatMap(parent => ['-p', parent]), '-m', `rolling typecheck tree ${tree}`], { env }).trim();
 }
 
 /** One batched object read: `undefined` for an absent spec, otherwise the blob text. */
@@ -2530,7 +2530,7 @@ function gitTreeWorker({ repo, state, env, log, workers, lane = '', entry, trans
     },
     // A worker whose system git sets core.sharedRepository makes init write receive.denyNonFastForwards=true, which
     // rejected every push after the first (nl3, 2026-11-17 14:18Z onward: ~60 s lost per tree before falling back to nl1).
-    push: async (ssh, commit, target, signal, toolingRefspec) => {
+    push: async (ssh, commit, target, signal, ...durableRefspecs) => {
       // Git appends the quoted repository as $1. Keep stdout for the Git protocol
       // and release the init lock in the subshell before receiving the pack.
       const receive = [
@@ -2549,7 +2549,7 @@ function gitTreeWorker({ repo, state, env, log, workers, lane = '', entry, trans
       ].join('\n');
       const pushed = await gitWire(ssh, ['push', '--quiet', '--force', `--receive-pack=sh -c ${workerSsh.posixQuote(receive)} sh`,
         `${ssh.alias}:${remoteRepo}`, `${commit}:${target}`,
-        ...(toolingRefspec ? [toolingRefspec] : [])], signal);
+        ...durableRefspecs], signal);
       return { status: pushed.exitCode, stderr: pushed.err };
     },
     dispatch: (worker, args, ssh, controllerTree, signal, options) => runGitTypecheckWorker({
@@ -2638,6 +2638,8 @@ function gitTreeWorker({ repo, state, env, log, workers, lane = '', entry, trans
         const transferLane = directFocused ? `-quick-${Number.parseInt(directFocused.requestId.slice(0, 2), 16) % 4}` : '';
         const sharedToolingRef = 'refs/heads/rolling-exact-tooling';
         const toolingRef = exactTests && isolated && controllerTree ? `${sharedToolingRef}${transferLane}` : undefined;
+        const sourceRef = toolingRef && directFocused ? 'refs/heads/rolling-exact-source' : undefined;
+        let lastSources = [];
         // Each tree is pushed as a child of the last commit this worker accepted on the ref. A parentless commit made
         // the push enumerate and send the whole tree (71,501 objects, 155-300 s per tree on 2026-11-18); a child of a
         // commit the worker has sends only the changed objects (14 objects, 3.5 KB, under a second, for 5f6edbb072d).
@@ -2656,29 +2658,35 @@ function gitTreeWorker({ repo, state, env, log, workers, lane = '', entry, trans
           const refs = toolingRef
             ? [...new Set([toolingRef, sharedToolingRef]), 'refs/heads/rolling', ...ROLLING_APP_SCOPES.map(scope => `refs/heads/rolling-${scope.slice('apps/'.length)}`)]
             : [`refs/heads/${ref}`, exactTests ? 'refs/heads/rolling*' : 'refs/heads/rolling'];
-          const advertised = new Map((await io.listRefs(ssh, refs, signal)).trim().split('\n').map(line => {
+          const advertised = new Map((await io.listRefs(ssh, sourceRef ? [...refs, `${sourceRef}*`] : refs, signal)).trim().split('\n').map(line => {
             const [rev, name] = line.split('\t');
             return [name, rev];
           }));
+          if (sourceRef) lastSources = [...advertised].flatMap(([name, rev]) => name?.startsWith(sourceRef) && hasLocalCommitTree(rev) ? [rev] : []);
           const candidates = toolingRef ? refs.map(name => advertised.get(name)) : [...advertised.values()];
           parent = candidates.find(rev => rev && hasLocalCommitTree(rev)) ?? '';
         }
         // Publish the runner with the private turn in one push. Retirement drops only
         // the turn, so the next independent push can negotiate from the runner.
-        const appendTree = (base, id) => base && git(['rev-parse', `${base}^{tree}`]).trim() === id
-          ? base : typecheckTreeCommit(git, id, base);
+        const appendTree = (base, id, others = []) => base && git(['rev-parse', `${base}^{tree}`]).trim() === id
+          ? base : typecheckTreeCommit(git, id, base, ...others);
         let commit = parent;
         if (controllerTree && (toolingRef || !treeIds.includes(controllerTree))) commit = appendTree(commit, controllerTree);
-        const toolingRefspec = toolingRef && `${commit}:${toolingRef}`;
-        for (const id of treeIds) commit = appendTree(commit, id);
+        const durableRefspecs = toolingRef ? [`${commit}:${toolingRef}`] : [];
+        // A finished run retires its turn, and with it the worker's proof that it has this source. The shared folder's
+        // uncommitted state (1,633 files, 142 MB on 2026-12-24) then went out again with every run, about 12 s each.
+        // Each quick lane keeps its last source under one ref. Git leaves out only what a parent holds, so the kept
+        // sources are parents of this turn. They have no parents themselves, so replacing one lets the old one go.
+        for (const id of treeIds) commit = appendTree(commit, id, lastSources);
+        if (sourceRef) durableRefspecs.push(`${typecheckTreeCommit(git, treeIds.at(-1))}:${sourceRef}${transferLane}`);
         // A push may replace the ref with an unrelated chain (another controller state).
         const pushTurn = async revision => {
-          const push = await io.push(ssh, revision, `refs/heads/${turnRef}`, signal, toolingRefspec);
+          const push = await io.push(ssh, revision, `refs/heads/${turnRef}`, signal, ...durableRefspecs);
           const connection = exactTests && retryableGitConnection(push);
           if (connection || (push.status !== 0 && /(?:could not lock config file|cannot lock ref)[^\n]*(?:File exists|reference already exists)/iu.test(push.stderr ?? ''))) {
             signal?.throwIfAborted();
             log(`[rolling-head-typecheck] worker ${worker}: retrying a Git ${connection ? 'connection failure' : 'lock collision'} for ${label}`);
-            return io.push(ssh, revision, `refs/heads/${turnRef}`, signal, toolingRefspec);
+            return io.push(ssh, revision, `refs/heads/${turnRef}`, signal, ...durableRefspecs);
           }
           return push;
         };
@@ -3372,6 +3380,11 @@ function exactGateWorktreeSlots(state) {
   });
 }
 
+// The CLI's native helpers and their publication records. Preparation compares each record's input identity
+// and the file's own hash before use (`isPublishedNativeArtifactCurrent`), so an outdated one is rebuilt.
+const VERIFIED_NATIVE_OUTPUTS = ['/apps/cli/tools/unpacked/**/happier-process-custody*', '/apps/cli/.project/tmp/*-publication.json',
+  '/packages/iroh-native/native/**/happier-session-holder.*'];
+
 export async function prepareExactGateWorktree({ repo, state, ref, tree, signal, focusedScratch, dedicated = false, focusedSourceClaimed = false,
   seedFocusedCheckout = false }) {
   // The existing worker store supplies the objects. The command scratch
@@ -3428,7 +3441,7 @@ export async function prepareExactGateWorktree({ repo, state, ref, tree, signal,
           throw new Error('Tracked checkout attributes changed');
         }
         // Git consults untracked worktree attributes when the index has none.
-        await gitStep(state, [...sourceGit, 'clean', '-qffdx']);
+        await gitStep(state, [...sourceGit, 'clean', '-qffdx', ...VERIFIED_NATIVE_OUTPUTS.map(path => `--exclude=${path}`)]);
         await checkout(sourceGit, ['--force']);
         const actual = await gitCommand(state, [...sourceGit, 'rev-parse', 'HEAD^{tree}']);
         if (actual.trim() !== tree) throw new Error('Warm checkout did not materialize the judged tree');
