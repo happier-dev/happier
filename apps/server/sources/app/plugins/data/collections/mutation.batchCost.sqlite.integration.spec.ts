@@ -1,11 +1,13 @@
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
+import { AccountPqCurrentBindingProofSchema } from '@happier-dev/protocol/crypto/accountPqCurrentBinding';
 import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { ACCOUNT_STORED_CONTENT_PLUGIN_DATA_PROTOCOL_VERSION, signAccountContentKeyBindingV1 } from '@happier-dev/protocol';
+import { projectVerifiedOtherResourceRecipientV1, sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { PLUGIN_COLLECTION_GET_HTTP_PATH_V1, PluginCollectionGetResultV1Schema, openPluginCollectionPrivatePayloadV1, sealPluginCollectionPrivatePayloadV1, type PluginCollectionMutationOperationV1 } from '@happier-dev/protocol/plugins/data/collectionsV1';
 
 import { readPluginsFeatureEnv } from '@/app/features/catalog/readFeatureEnv';
@@ -28,6 +30,7 @@ import {
     mutatePluginCollectionInTx,
     preparePluginCollectionDerivedStateForPromotionInTx,
 } from './mutation';
+import { listSharedCollectionResources } from './sharingResourceService';
 import { backfillPluginCollectionUsageTotalsInTx } from './usageTotals';
 
 const authentication = createPresentUserSessionAccessAuthentication();
@@ -250,6 +253,45 @@ describe('Plugin collection batch mutation & promotion SQL cost contracts (SQLit
             expect(openPluginCollectionPrivatePayloadV1({ material: { type: 'dataKey', machineKey: opened! },
                 ciphertext: content.c })).toEqual(payload);
         });
+    });
+
+    it('names who still waits for a key to the owner only, not to somebody who may edit the row', async () => {
+        const { accountId, pluginId, contractRef } = await seedCollection();
+        await createRotatedE2eeAccount({ existingAccountId: accountId, seed: 214 });
+        const editor = await createRotatedE2eeAccount({ seed: 215 });
+        const waiting = await createRotatedE2eeAccount({ seed: 216 });
+        await db.account.updateMany({ data: { accountScopedWriteV2At: new Date() } });
+        const rowDataKey = randomBytes(32);
+        const rowId = 'team-item';
+        const created = await inTx(tx => mutatePluginCollectionInTx({
+            tx, accountId, authentication, deployment: readPluginsFeatureEnv(process.env).collectionLimits,
+            request: { pluginId, collectionId: 'items', writerContext: {
+                schemaVersion: contractRef.schemaVersion, contractDigest: contractRef.contractDigest,
+            }, operations: [{ kind: 'put', rowId, expectedRevision: 'absent', expectedAbsenceEpoch: 0,
+                content: { t: 'encrypted', k: 'collection', c: sealPluginCollectionPrivatePayloadV1({ resourceDataKey: rowDataKey,
+                    sealedFor: { ownerAccountId: accountId, pluginId, collectionId: 'items', rowId }, payload: { body: 'Team item' }, randomBytes }) },
+                projection: { id: rowId, status: 'open', score: 0 } }] },
+            firstWriteResourceDataKey: rowDataKey,
+        }));
+        expect(created).toMatchObject({ status: 'updated' });
+        const row = await db.pluginCollectionRow.findFirstOrThrow({ where: { accountId, rowId } });
+        const team = await db.team.create({ data: { name: 'Collection keys', memberships: { create: [
+            { accountId, role: 'owner' }, { accountId: editor.accountId, role: 'member' }, { accountId: waiting.accountId, role: 'member' },
+        ] } } });
+        onTestFinished(async () => { await db.team.delete({ where: { id: team.id } }); });
+        await db.pluginCollectionGrant.create({ data: { principalKind: 'team', teamId: team.id, rowDbId: row.id, accessLevel: 'edit', createdByAccountId: accountId } });
+        const { pqRecoveryRotationProofV1 } = await db.account.findUniqueOrThrow({ where: { id: editor.accountId } });
+        const ownCopy = await sealAccountRecipientDataKey({ purpose: 'collection', dataKey: rowDataKey, randomBytes, recipient: { kind: 'other',
+            recipient: projectVerifiedOtherResourceRecipientV1(AccountPqCurrentBindingProofSchema.parse(pqRecoveryRotationProofV1).binding) } });
+        await db.pluginCollectionKeyEnvelope.create({ data: { rowDbId: row.id, recipientAccountId: editor.accountId,
+            recipientContentPublicKeyFingerprint: ownCopy.recipientContentPublicKeyFingerprint, encryptedDataKey: Buffer.from(decodeBase64(ownCopy.encryptedDataKey)) } });
+        const page = (actorAccountId: string) => listSharedCollectionResources(actorAccountId, { pluginId, collectionId: 'items',
+            readerContext: contractRef, sharedWithTeamId: team.id });
+        expect(await page(accountId)).toMatchObject({ resources: [{ rowId, access: 'owner' }],
+            recipientKeyCensuses: [{ rowId, recipients: [{ recipientAccountId: waiting.accountId }] }] });
+        const edited = await page(editor.accountId);
+        expect(edited).toMatchObject({ resources: [{ rowId, access: 'edit' }] });
+        expect(edited.recipientKeyCensuses).toBeUndefined();
     });
 
     it('refuses predecessor Account-keyed Collection writes while keeping existing rows', async () => {

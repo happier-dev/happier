@@ -1,4 +1,7 @@
 import {
+  PLUGIN_COLLECTION_SEALED_FOR_KEY_V1,
+  PluginCollectionSealedForV1Schema,
+  type PluginCollectionSealedForV1,
   PluginCollectionPrivatePayloadV1Schema,
   PluginCollectionContentEnvelopeV1Schema,
   PluginCollectionProjectionV1Schema,
@@ -351,12 +354,13 @@ export function sealPluginCollectionPrivatePayloadV1(params: Readonly<{
   randomBytes: (length: number) => Uint8Array;
 }> & (
   | Readonly<{ writePolicy: AdmittedAccountWritePolicy; material: AccountScopedContentCryptoMaterial }>
-  | Readonly<{ resourceDataKey: Uint8Array }>
+  | Readonly<{ resourceDataKey: Uint8Array; sealedFor: PluginCollectionSealedForV1 }>
 )): string {
   const payload = PluginCollectionPrivatePayloadV1Schema.parse(params.payload);
   if ('resourceDataKey' in params) {
     return sealCollectionResourceKeyCiphertext({
-      dataKey: params.resourceDataKey, payload, randomBytes: params.randomBytes,
+      dataKey: params.resourceDataKey, randomBytes: params.randomBytes,
+      payload: { ...payload, [PLUGIN_COLLECTION_SEALED_FOR_KEY_V1]: PluginCollectionSealedForV1Schema.parse(params.sealedFor) },
     });
   }
   return sealAccountScopedBlobCiphertext({
@@ -377,11 +381,20 @@ export function openPluginCollectionPrivatePayloadV1(params: Readonly<{
   material: AccountScopedContentCryptoMaterial;
   ciphertext: string;
 }>): PluginCollectionPrivatePayloadV1 | null {
-  return parseOpenedPluginCollectionPrivatePayload(openAccountScopedBlobCiphertext({
+  return parseOpenedPluginCollectionPrivatePayload(openPluginCollectionPrivateBlob(params));
+}
+
+const openPluginCollectionPrivateBlob = (params: Readonly<{ material: AccountScopedContentCryptoMaterial; ciphertext: string }>) =>
+  openAccountScopedBlobCiphertext({
     kind: PLUGIN_COLLECTION_PRIVATE_PAYLOAD_ACCOUNT_SCOPED_BLOB_KIND_V1,
     material: params.material,
     ciphertext: params.ciphertext,
-  }));
+  });
+
+/** Opens a row with its own key, and tells which row that key and content were sealed for. */
+export function openPluginCollectionResourcePayloadV1(params: Readonly<{ resourceDataKey: Uint8Array; ciphertext: string }>) {
+  return parseOpenedPluginCollectionContent(openPluginCollectionPrivateBlob({
+    material: { type: 'dataKey', machineKey: params.resourceDataKey }, ciphertext: params.ciphertext }));
 }
 
 /** One Account-private read can open several retained rows with the same admitted history. */
@@ -398,9 +411,18 @@ export function createPluginCollectionPrivatePayloadReaderV1(readPredecessorHist
 }
 
 function parseOpenedPluginCollectionPrivatePayload(opened: ReturnType<typeof openAccountScopedBlobCiphertext>): PluginCollectionPrivatePayloadV1 | null {
-  if (!opened) return null;
-  const parsed = PluginCollectionPrivatePayloadV1Schema.safeParse(opened.value);
-  return parsed.success ? parsed.data : null;
+  return parseOpenedPluginCollectionContent(opened)?.payload ?? null;
+}
+
+function parseOpenedPluginCollectionContent(opened: ReturnType<typeof openAccountScopedBlobCiphertext>,
+): Readonly<{ payload: PluginCollectionPrivatePayloadV1; sealedFor: PluginCollectionSealedForV1 | null }> | null {
+  if (!opened?.value || typeof opened.value !== 'object') return null;
+  const { [PLUGIN_COLLECTION_SEALED_FOR_KEY_V1]: named, ...members } = opened.value as Readonly<Record<string, unknown>>;
+  // An array has no members to split; the schema refuses it as it is.
+  const parsed = PluginCollectionPrivatePayloadV1Schema.safeParse(Array.isArray(opened.value) ? opened.value : members);
+  const sealedFor = named === undefined ? null : PluginCollectionSealedForV1Schema.safeParse(named);
+  if (!parsed.success || sealedFor?.success === false) return null;
+  return { payload: parsed.data, sealedFor: sealedFor?.data ?? null };
 }
 
 export class PluginCollectionContentEnvelopeModeMismatchError extends Error {

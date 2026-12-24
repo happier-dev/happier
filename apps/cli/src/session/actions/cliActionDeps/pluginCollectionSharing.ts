@@ -1,3 +1,4 @@
+import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { createActionExecuteFailureError, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { createPluginCollectionSharingActionExecuteV1 } from '@happier-dev/protocol/plugins/data/collectionSharingActionsV1';
@@ -16,6 +17,7 @@ import { openResourceDataKey, readOwnAccountXWingPublicKey, ResourceDataKeyUnava
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
+import type { ItemShareRecordHost } from '@happier-dev/protocol/actions/executor/itemShares';
 import type { CliActionDepsParams } from './types';
 
 type Request = Readonly<{ method: 'GET' | 'POST'; path: string; body?: unknown }>;
@@ -26,6 +28,8 @@ export function createCliPluginCollectionSharingActionDeps(
     serverHttpBaseUrl: string;
     admitAccount: (serverId: string, context: ActionExecutorContext) => Promise<ActionExecuteFailure | null>;
     resolveHeaders: (context: ActionExecutorContext, actionId: string, request: Request) => Promise<Readonly<Record<string, string>> | null>;
+    /** The Account's own record of whom it chose for Collection items, under this Action's admission. */
+    openShareRecord: (actionId: ActionId, context: ActionExecutorContext) => Promise<ItemShareRecordHost>;
   }>,
 ): Pick<ActionExecutorDeps, 'pluginCollectionSharingAction'> {
   return { pluginCollectionSharingAction: async args => {
@@ -71,6 +75,7 @@ export function createCliPluginCollectionSharingActionDeps(
       const schema = preparePluginJsonSchema(parsed.data.contract.schema);
       const storedSchema = createStoredReadSchema(createPluginJsonSchemaZodValueAdapter(schema.jsonSchema));
       return createPluginCollectionSharingClientV1({ accountId, contract: parsed.data.contract, requireCurrent, request,
+        openShareRecord: () => ports.openShareRecord(args.actionId, args.context),
         readHomeId: async () => readServerIdentityIdFromFeaturesSnapshot(await fetchServerFeaturesSnapshot({
           serverUrl: ports.serverHttpBaseUrl, signal: args.signal,
         })),

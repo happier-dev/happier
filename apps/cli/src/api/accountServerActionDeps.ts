@@ -867,20 +867,9 @@ export function createAccountServerActionDeps(input: Readonly<{
     if (!accountId || requesterAccountId && requesterAccountId !== accountId) return { mode: 'needs_key' as const };
     const resolveAuthorizationHeaders = (request: Readonly<{ method: 'GET' | 'POST'; path: string; body?: unknown }>) =>
       requireExternalActionHeaders(resolveRequestHeaders({ context, effectActionId: actionId, ...request }));
-    let storage: Awaited<ReturnType<typeof resolveCliAccountContentStorageContext>>;
-    try {
-      // The key history of this computer's own Account opens only to its ordinary sign-in, never to an Action's proof.
-      storage = await resolveCliAccountContentStorageContext({ credentials, serverBaseUrl: serverHttpBaseUrl, signal: context.signal,
-        authorizationHeaders: { Authorization: `Bearer ${input.token}` } });
-    } catch (error) {
-      if (error instanceof Error && 'code' in error && error.code === 'account_storage_currentness_unavailable') return { mode: 'needs_key' as const };
-      throw error;
-    }
-    if (storage.mode === 'plain') return { mode: 'plain' as const };
-    // This computer's stored key opens the record but can't seal the Account's current writes.
-    if (storage.admittedWritePolicy.writeRule === 'current' && !('contentRoot' in storage.material && storage.material.contentRoot)) return { mode: 'needs_key' as const };
-    return { mode: 'e2ee' as const, accountId, transport: createCliAccountKvJsonTransport({ credentials, key,
-      serverBaseUrl: serverHttpBaseUrl, signal: context.signal, readStorage: storage, resolveAuthorizationHeaders }) };
+    const { openShareRecordForPress } = await import('@/api/client/readShareRecord');
+    const record = await openShareRecordForPress({ credentials, serverBaseUrl: serverHttpBaseUrl, signal: context.signal, resolveAuthorizationHeaders }, key);
+    return record.mode === 'e2ee' ? { ...record, accountId } : record;
   };
   const deps: AccountServerActionDeps = {
     teamCredentialShareRecord: async ({ actionId }, context) => {

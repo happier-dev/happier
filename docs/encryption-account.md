@@ -318,12 +318,14 @@ to E2EE and removes them when converting to Plain. Recipient key readiness uses
 the same signed Account content-key binding as other shared resources. An E2EE
 item remains unavailable to a keyless Plain recipient. A member who becomes
 eligible later, for example by joining a granted Team, gets an envelope the next
-time an owner or editor who holds the row key reads it through the sharing
-client (`get` or `sharedWithMe`). An addressed `get` reads the row's census.
+time the owner reads it through the sharing client (`get` or `sharedWithMe`), if
+the owner's own record names them
+([The owner's record of shared items](encryption-sharing.md#the-owners-record-of-shared-items-03-development-contract)).
+Somebody who may edit the row hands out no keys. An addressed `get` reads the row's census.
 `sharedWithMe` includes only the censuses with work owed for that page in a
-separate best-effort snapshot. The client uses `commit-keys` to seal only what
-the census owes, so outsiders and removed members get nothing new. View-only
-readers cannot commit keys and skip this step.
+separate best-effort snapshot, and only for the reader's own rows. The client uses
+`commit-keys` to seal only what the census owes to people in the record, so
+outsiders and removed members get nothing new. Everybody but the owner skips this step.
 
 Grantees receive the complete logical item, including its declared server-readable
 projection. Those declared fields were already plaintext and indexable to the

@@ -1,4 +1,5 @@
 import { admitAccountWritePolicy } from "@happier-dev/protocol/crypto/accountScopedCipher";
+import { createItemShareRecordForTest } from "@/testkit/itemShareRecord";
 import { storedPlainPrivateLabel } from "@/testkit/privateLabelFixture";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { randomBytes } from 'node:crypto';
@@ -1819,7 +1820,9 @@ describe("plugin collection UI query route", () => {
             && "status" in value && (value.status === "open" || value.status === "closed") && "title" in value && typeof value.title === "string"
             && "privateNote" in value && typeof value.privateNote === "string";
         await withPluginDataApp(async app => {
-            const options = (accountId: string) => ({ accountId, contract, isValidLogicalValue: valid,
+            const shareRecords = new Map([owner, recipient].map(accountId => [accountId, createItemShareRecordForTest("collection")]));
+            const options = (accountId: string) => ({ accountId, accountMode: "e2ee" as const, contract, isValidLogicalValue: valid,
+                openShareRecord: async () => shareRecords.get(accountId)!,
                 parseStoredLogicalValue: (value: unknown) => valid(value) ? value : null, requireCurrent: () => {},
                 readHomeId: async () => await getOrCreateServerIdentityId(),
                 crypto: { accountMaterial: accountId === owner ? material : null,
@@ -1888,7 +1891,7 @@ describe("plugin collection UI query route", () => {
         });
     });
 
-    it.each(["get", "sharedWithMe"] as const)("a keyholder %s read seals the row key for a later Team member, never for an outsider or a removed member", async readKind => {
+    it.each(["get", "sharedWithMe"] as const)("the owner's %s read seals the row key for a later Team member, never for an outsider or a removed member", async readKind => {
         const owner = `collection-later-owner-${readKind}`, early = `collection-later-early-${readKind}`;
         const removed = `collection-later-removed-${readKind}`, later = `collection-later-joined-${readKind}`, outsider = `collection-later-outsider-${readKind}`;
         const material = { type: "legacy" as const, secret: randomBytes(32) };
@@ -1912,7 +1915,9 @@ describe("plugin collection UI query route", () => {
             && "status" in value && (value.status === "open" || value.status === "closed") && "title" in value && typeof value.title === "string"
             && "privateNote" in value && typeof value.privateNote === "string";
         await withPluginDataApp(async app => {
-            const client = (accountId: string) => createPluginCollectionSharingClientV1<Value>({ accountId, contract, isValidLogicalValue: valid,
+            const shareRecords = new Map([...keysByAccount.keys()].map(accountId => [accountId, createItemShareRecordForTest("collection")]));
+            const client = (accountId: string) => createPluginCollectionSharingClientV1<Value>({ accountId, accountMode: "e2ee", contract, isValidLogicalValue: valid,
+                openShareRecord: async () => shareRecords.get(accountId)!,
                 parseStoredLogicalValue: (value: unknown) => valid(value) ? value : null, requireCurrent: () => {},
                 readHomeId: async () => await getOrCreateServerIdentityId(),
                 crypto: { accountMaterial: accountId === owner ? material : null,
@@ -1934,9 +1939,12 @@ describe("plugin collection UI query route", () => {
             await db.teamMembership.create({ data: { teamId: team.id, accountId: later, role: "member" } });
             await expect(client(later).get(address)).rejects.toMatchObject({ code: "collection_content_unavailable" });
 
-            // The current keyholder's ordinary read is the repair point.
-            if (readKind === "get") await client(early).get(address);
-            else expect((await client(early).sharedWithMe({})).rows).toHaveLength(1);
+            // Another keyholder's read delivers nothing; the owner's ordinary read does.
+            const read = async (accountId: string) => readKind === "get" ? [await client(accountId).get(address)]
+                : (await client(accountId).sharedWithMe({ sharedWithTeamId: team.id })).rows;
+            expect(await read(early)).toHaveLength(1);
+            await expect(client(later).get(address)).rejects.toMatchObject({ code: "collection_content_unavailable" });
+            expect(await read(owner)).toHaveLength(1);
 
             expect((await client(later).get(address)).value).toEqual(initial);
             await expect(client(outsider).get(address)).rejects.toMatchObject({ code: "collection_unavailable" });
@@ -1946,14 +1954,13 @@ describe("plugin collection UI query route", () => {
                 .map(envelope => envelope.recipientAccountId).sort();
             // The removed member keeps the wrap it already had (nothing is retracted); the outsider never gets one.
             expect(recipients).toEqual([early, later, owner, removed].sort());
-            // Nothing owed: a second keyholder read commits nothing.
+            // Nothing owed: the owner's next read commits nothing.
             const commits: unknown[] = [];
             const restore = observeSqliteRequests({ before: request => {
                 if (request.model === "PluginCollectionKeyEnvelope" && request.action !== "findMany" && request.action !== "findUnique") commits.push(request.action);
             } });
             try {
-                if (readKind === "get") await client(early).get(address);
-                else await client(early).sharedWithMe({});
+                await read(owner);
             } finally { restore(); }
             expect(commits).toEqual([]);
             expect(await db.pluginCollectionKeyEnvelope.count({ where: { rowDbId: row.id } })).toBe(4);

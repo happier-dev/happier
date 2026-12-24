@@ -40,7 +40,7 @@ import { PLUGIN_COLLECTION_PRESENCE_HTTP_PATH_V1, PluginCollectionPresenceReques
 import { compilePluginJsonSchema, createPluginJsonSchemaZodValueAdapter, preparePluginJsonSchema } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { isValidPluginJsonSchemaValue } from '@happier-dev/protocol/plugins/actions/protocol-composable-schema';
-import { createPluginCollectionLogicalRowReaderV1, decodePluginCollectionLogicalRowV1, encodePluginCollectionLogicalValueV1, preparePluginCollectionLogicalMutationRequestV1, type PluginCollectionLogicalEncodeOutcomeV1 } from '@happier-dev/protocol/plugins/data/collectionLogicalCodecV1';
+import { createPluginCollectionLogicalRowReaderV1, decodePluginCollectionLogicalRowV1, encodePluginCollectionLogicalValueV1, preparePluginCollectionLogicalMutationRequestV1, type PluginCollectionRowKeyV1, type PluginCollectionLogicalEncodeOutcomeV1 } from '@happier-dev/protocol/plugins/data/collectionLogicalCodecV1';
 import { normalizeStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import {
     isPluginError,
@@ -82,6 +82,7 @@ import { readStoredCredentials, type StoredCredentials } from '@/persistence';
 import { configuration } from '@/configuration';
 import { openResourceDataKey, readOwnAccountXWingPublicKey, ResourceDataKeyUnavailableError, type ResourceDataKeyHistory } from '@/api/encryption/resourceDataKey';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
+import { openItemShareRecordForPress } from '@/api/client/readShareRecord';
 import {
     getActiveAccountSettingsSnapshot,
     getActiveAccountSettingsSnapshotLifetimeToken,
@@ -682,6 +683,8 @@ function collectionDecodeFailureError(
     switch (reason) {
         case 'content-mode-mismatch':
             return dataError(COLLECTION_PROTOCOL_INVALID_CODE, 'Collection content does not match the current Account encryption mode');
+        case 'content-identity-mismatch':
+            return dataError(COLLECTION_PROTOCOL_INVALID_CODE, 'Collection row content was sealed for another row');
         case 'projection-mismatch':
             return dataError(COLLECTION_PROTOCOL_INVALID_CODE, 'Collection projection does not match its admitted server-readable fields');
         case 'private-payload-overlaps-projection':
@@ -691,15 +694,22 @@ function collectionDecodeFailureError(
     }
 }
 
+/** A row's own key names its owner, so work without an Account identity can't use one. */
+function collectionRowKey(resourceDataKey: Uint8Array | null | undefined, credentials: StoredCredentials): PluginCollectionRowKeyV1 {
+    if (!resourceDataKey) return {};
+    const ownerAccountId = readAccountIdFromToken(credentials.token);
+    if (!ownerAccountId) throw dataError(ACCOUNT_DATA_UNAVAILABLE_CODE, 'A shared Collection row requires an authenticated Account identity');
+    return { resourceDataKey, ownerAccountId };
+}
+
 function splitLogicalPut(input: Readonly<{
     collection: BoundCollection;
     value: PluginAccountCollectionValue<PluginAccountCollectionDefinition>;
     encryptionMode: 'plain' | 'e2ee';
     material: AccountScopedContentCryptoMaterial | null;
     writePolicy: AdmittedAccountWritePolicy | null;
-    resourceDataKey?: Uint8Array;
     randomBytes: (length: number) => Uint8Array;
-}>): Pick<Extract<PluginCollectionMutationOperationV1, { kind: 'put' }>, 'kind' | 'rowId' | 'content' | 'projection'> {
+}> & PluginCollectionRowKeyV1): Pick<Extract<PluginCollectionMutationOperationV1, { kind: 'put' }>, 'kind' | 'rowId' | 'content' | 'projection'> {
     const value = asJsonObject(input.value);
     if (!value) {
         throw dataError(COLLECTION_INVALID_VALUE_CODE, 'Collection value does not satisfy its admitted schema');
@@ -714,7 +724,7 @@ function splitLogicalPut(input: Readonly<{
         encryptionMode: input.encryptionMode,
         material: input.material,
         writePolicy: input.writePolicy,
-        resourceDataKey: input.resourceDataKey,
+        ...(input.resourceDataKey ? { resourceDataKey: input.resourceDataKey, ownerAccountId: input.ownerAccountId } : {}),
         randomBytes: input.randomBytes,
     });
     if (encoded.status === 'failed') throw collectionEncodeFailureError(encoded);
@@ -752,16 +762,15 @@ async function mergeLogicalRow<TValue extends PluginAccountCollectionValue<Plugi
     row: PluginCollectionRowV1;
     encryptionMode: 'plain' | 'e2ee';
     material: AccountScopedContentCryptoMaterial | null;
-    resourceDataKey?: Uint8Array;
     reader?: ReturnType<typeof createPluginCollectionLogicalRowReaderV1>;
-}>): Promise<PluginCollectionRow<TValue>> {
+}> & PluginCollectionRowKeyV1): Promise<PluginCollectionRow<TValue>> {
     const opening = {
         contract: input.collection.contract,
         parseStoredLogicalValue: (value: Readonly<Record<string, JsonValue>>) => parseStoredCollectionValue<TValue>(input.collection, value),
         row: input.row,
         encryptionMode: input.encryptionMode,
         material: input.material,
-        resourceDataKey: input.resourceDataKey,
+        ...(input.resourceDataKey ? { resourceDataKey: input.resourceDataKey, ownerAccountId: input.ownerAccountId } : {}),
     };
     const decoded = input.reader
         ? await input.reader.decode<TValue>(opening)
@@ -2098,7 +2107,7 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                                 row: sourceRow,
                                 encryptionMode: sourceEncryption.mode,
                                 material: sourceEncryption.material,
-                                resourceDataKey,
+                                ...collectionRowKey(resourceDataKey, credentials),
                                 reader,
                             });
                             await requestContext.assertCurrentAccount(credentials);
@@ -2136,7 +2145,7 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                                 encryptionMode: targetEncryption.mode,
                                 material: targetEncryption.material,
                                 writePolicy: targetEncryption.writePolicy,
-                                resourceDataKey: row.resourceDataKey,
+                                ...collectionRowKey(row.resourceDataKey, targetCredentials),
                                 randomBytes,
                             });
                             if (targetOperation.rowId !== row.rowId) {
@@ -2818,7 +2827,9 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                             && measured.encryptionRevision === encryption.revision;
                         const snapshot = reuse ? null : await read(rowId);
                         const row = snapshot?.row;
-                        const resourceEnvelope = reuse ? measured.resourceEnvelope
+                        // A new row takes no key from a row the Home still returns: earlier readers may hold it.
+                        const resourceEnvelope = operation.expectedRevision === 'absent' ? undefined
+                            : reuse ? measured.resourceEnvelope
                             : row?.content.t === 'encrypted' && row.content.k === 'collection'
                                 ? row.encryptedDataKey ?? null : undefined;
                         if (resourceEnvelope !== undefined) {
@@ -2841,6 +2852,7 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                         return operation.expectedRevision === 'absent' ? snapshot?.absenceEpoch : undefined;
                     });
                     const absenceEpoch = (await Promise.all(keyReads)).find(epoch => epoch !== undefined);
+                    const { ownerAccountId } = collectionRowKey(resourceDataKeys.values().next().value, credentials);
                     const prepared = preparePluginCollectionLogicalMutationRequestV1({
                         contract: collection.contract,
                         isValidLogicalValue: (value): value is PluginCollectionLogicalValueV1 => isValidPluginJsonSchemaValue(
@@ -2851,7 +2863,7 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                         encryptionMode: encryption.mode,
                         material: encryption.material,
                         writePolicy: encryption.writePolicy,
-                        resourceDataKeys,
+                        ...(ownerAccountId ? { resourceKeys: { ownerAccountId, keys: resourceDataKeys } } : {}),
                         randomBytes,
                         absenceEpoch,
                     });
@@ -3015,7 +3027,7 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                     let decoded: PluginCollectionRow<PluginAccountCollectionValue<TDefinition>>;
                     try {
                         decoded = await mergeLogicalRow<PluginAccountCollectionValue<TDefinition>>({ collection, row, encryptionMode: mode, material, reader,
-                            resourceDataKey: opened?.dataKey ?? undefined });
+                            ...collectionRowKey(opened?.dataKey, credentials) });
                     } catch (error) {
                         throw isPluginError(error) && error.code === COLLECTION_PROTOCOL_INVALID_CODE
                             ? readLayoutRefusal() ?? error : error;
@@ -3063,6 +3075,8 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                         parseStoredLogicalValue: value => parseStoredCollectionValue<PluginAccountCollectionValue<TDefinition>>(collection, value),
                         requireCurrent: () => assertCurrentAccount(credentials, operationSignal),
                         isTypedError: isPluginError,
+                        openShareRecord: async () => encryption.mode === 'plain' ? { mode: 'plain' }
+                            : await openItemShareRecordForPress({ credentials, serverBaseUrl: accountBaseUrl(), signal: operationSignal }, 'collection'),
                         request: async (path, body, options) => ({ status: 200, body: await post({
                             path, body, kind: options.kind, credentials, operationSignal,
                             diagnosticCollectionId: collection.contract.collectionId,

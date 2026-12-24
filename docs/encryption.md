@@ -129,6 +129,11 @@ details; this list is the overview.
   readers can open it once the owner's App has loaded the Document's comments. Comments on a
   Design follow the same rule. A comment on a Document or Design without encryption reaches only
   the people you name with it.
+- **The owner of a plugin's item gives its key to later members.** Somebody who joins a Team
+  after you shared a saved query or a connection with it can open the item once your App or CLI
+  has opened it again or listed the Team's items. At the first share, the Home could put another
+  of your unshared items from the same Collection in its place. The fields a plugin declares
+  readable for the Home aren't protected by the item's encryption.
 - **Turning encryption on takes over what is stored.** Everything the Home had
   stored for the Account until then is encrypted as the person's own content.
 - **Whether an item belongs to a Team is the Home's answer.** Automatic

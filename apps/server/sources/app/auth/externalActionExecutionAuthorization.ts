@@ -5391,6 +5391,10 @@ function readShareRecordKvKey(actionId: string): string | null {
         case "discussion.participant.remove":
         case "discussion.access.grants.set":
         case "discussion.access.grants.remove": return buildItemSharesKvKeyV1("discussion");
+        case collectionSharingIds.list:
+        case collectionSharingIds.get:
+        case collectionSharingIds.setGrant:
+        case collectionSharingIds.revokeGrant: return buildItemSharesKvKeyV1("collection");
         default: return null;
     }
 }
@@ -5405,8 +5409,9 @@ function isShareRecordHttpPurpose(verified: VerifiedSignedChildRequest, proof: E
     if (isAccountEncryptionCurrentnessHttpRead(proof)) return proof.routeInput === undefined || sameManagedInput(proof.routeInput, {});
     if (proof.method.toUpperCase() === 'GET') return proof.body === undefined && proof.path === `/v1/kv/${encodeURIComponent(key)}`
         && (proof.routeInput === undefined || sameManagedInput(proof.routeInput, { key }));
-    // A preview only reads the record.
-    if (binding.actionId === SHARED_ARTIFACT_FOLDER_ACTION_IDS_V1.previewPlacement) return false;
+    // A preview and a delivery to a later Team member only read the record.
+    if (binding.actionId === SHARED_ARTIFACT_FOLDER_ACTION_IDS_V1.previewPlacement
+        || binding.actionId === collectionSharingIds.list || binding.actionId === collectionSharingIds.get) return false;
     if (proof.method.toUpperCase() !== 'POST' || proof.path !== '/v1/kv'
         || proof.routeInput !== undefined && !sameManagedInput(proof.routeInput, proof.body)) return false;
     const request = KvMutationRequestSchema.safeParse(proof.body);
@@ -5525,7 +5530,7 @@ async function isAccountActionHttpPurpose(verified: VerifiedSignedChildRequest,
     if (verified.signedChildPurpose.sibling.spawnTeamCredentialCatalog) return true;
     if (verified.signedChildPurpose.sibling.connectedCredentialPromotion) return verified.boundMachineSigned === true;
     if (isPluginCollectionSharingActionIdV1(root))
-        return verified.effectActionId === root && isCollectionSharingHttpPurpose(root, proof);
+        return verified.effectActionId === root && (isCollectionSharingHttpPurpose(root, proof) || isShareRecordHttpPurpose(verified, proof));
     if (verified.signedChildPurpose.analyticsWorkbenchRead && !('authentication' in verified.binding)) {
         if (isTargetRestrictedTokenBinding(verified.binding)) return refuseScopedTokenGrant(proof, 'target_not_granted');
         const admission = evaluateApiTokenGrantV1({ grant: verified.binding.grant, actionId: ACTION_INVOKE_ACTION_ID_V1,

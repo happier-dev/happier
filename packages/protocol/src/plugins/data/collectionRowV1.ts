@@ -57,6 +57,14 @@ export const PluginCollectionPrivatePayloadV1Schema = lazyZodSchema(() => z.reco
 ));
 export type PluginCollectionPrivatePayloadV1 = z.infer<typeof PluginCollectionPrivatePayloadV1Schema>;
 
+/** Sealed inside every row that has its own key, so the key says which row it belongs to. No member name contains `$`. */
+export const PLUGIN_COLLECTION_SEALED_FOR_KEY_V1 = '$sealedFor';
+const sealedForId = lazyZodSchema(() => z.string().check(z.minLength(1)));
+export const PluginCollectionSealedForV1Schema = lazyZodSchema(() => z.strictObject({
+  ownerAccountId: sealedForId, pluginId: sealedForId, collectionId: sealedForId, rowId: sealedForId,
+}));
+export type PluginCollectionSealedForV1 = z.infer<typeof PluginCollectionSealedForV1Schema>;
+
 
 export const PluginCollectionContentEnvelopeV1Schema = lazyZodSchema(() => z.discriminatedUnion('t', [
   z.strictObject({ t: z.literal('plain'), v: PluginCollectionPrivatePayloadV1Schema }),

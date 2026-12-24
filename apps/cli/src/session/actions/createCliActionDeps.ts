@@ -2751,6 +2751,8 @@ export function createCliActionDeps(params: CliActionDepsParams,
     pluginPermissionGrantAction: pluginAdministrationDeps.pluginPermissionGrantAction,
     pluginWebhookAction: pluginAdministrationDeps.pluginWebhookAction,
     ...createCliPluginCollectionSharingActionDeps(params, { serverId: projectHomeId, serverHttpBaseUrl: todoHomeBaseUrl,
+      openShareRecord: async (actionId, context) => await (readEffectiveDeps?.() ?? actionDeps).itemShareRecord?.({ actionId, itemKind: 'collection' }, context)
+        ?? { mode: 'needs_key' },
       admitAccount: admitAccountStorage, resolveHeaders: resolveAccountStorageHeaders }),
 
     ...(automationEventAction ? {

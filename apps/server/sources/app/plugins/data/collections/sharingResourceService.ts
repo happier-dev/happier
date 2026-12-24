@@ -268,7 +268,7 @@ export async function listSharedCollectionResources(actorAccountId: string, requ
                 const resource = await readSharedCollectionResourceInTx(tx, { actorAccountId, ...address,
                     request: readRequest, recipientEnvelopeUse: 'ordinary_read' }, { row, access }, current, caller && { account: caller, currentRecipient });
                 resources.push({ ...resource, ...scopeField });
-                if (resource.access !== 'view' && resource.encryptionMode === 'e2ee' && resource.encryptedDataKey) {
+                if (resource.access === 'owner' && resource.encryptionMode === 'e2ee' && resource.encryptedDataKey) {
                     repairTargets.push({ rowDbId: row.id, address });
                 }
             }

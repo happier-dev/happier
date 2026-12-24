@@ -19,7 +19,7 @@ import {
   createPluginJsonSchemaZodValueAdapter,
   isValidPluginJsonSchemaValue,
 } from '../actions/jsonSchemaValidation.js';
-import { admitAccountWritePolicy, openAccountScopedBlobCiphertext } from '../../crypto/accountScopedCipher.js';
+import { admitAccountWritePolicy, openAccountScopedBlobCiphertext, sealCollectionResourceKeyCiphertext } from '../../crypto/accountScopedCipher.js';
 import { createStoredReadSchema } from '../../json/storedReadSchema.js';
 import { PLUGIN_COLLECTION_LIMITS_V1 } from './collectionLimitsV1.js';
 
@@ -102,28 +102,44 @@ describe('plugin Collection logical row codec', () => {
       .toEqual({ status: 'failed', reason: 'encryption-material-unavailable' });
   });
 
-  it('opens a shared row only with its resource key and preserves its projection', () => {
+  it('opens a shared row only with its resource key, as the row it was sealed for, and preserves its projection', () => {
     const value = { id: 'shared', connectionId: 'connection-1', attention: true, privateNote: 'shared secret' };
     const resourceDataKey = new Uint8Array(32).fill(17);
     const encoded = encodePluginCollectionLogicalValueV1({ contract, isValidLogicalValue, value,
-      encryptionMode: 'e2ee', material: null, resourceDataKey,
+      encryptionMode: 'e2ee', material: null, resourceDataKey, ownerAccountId: 'ada',
       writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }), randomBytes });
     expect(encoded.status).toBe('encoded');
     if (encoded.status !== 'encoded') return;
     expect(encoded.content).toMatchObject({ t: 'encrypted', k: 'collection' });
+    const sealedFor = { ownerAccountId: 'ada', pluginId: contract.pluginId, collectionId: contract.collectionId, rowId: 'shared' };
     expect(encoded.content).toEqual({ t: 'encrypted', k: 'collection', c: sealPluginCollectionPrivatePayloadV1({
-      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: { type: 'dataKey', machineKey: resourceDataKey },
-      payload: { privateNote: 'shared secret' }, randomBytes,
+      resourceDataKey, sealedFor, payload: { privateNote: 'shared secret' }, randomBytes,
     }) });
     const row = { rowId: encoded.rowId, revision: 2, content: encoded.content, projection: encoded.projection };
     const input = { contract, parseStoredLogicalValue, row, encryptionMode: 'e2ee' as const, material };
     expect(decodePluginCollectionLogicalRowV1(input)).toEqual({ status: 'failed', reason: 'content-mode-mismatch' });
-    expect(decodePluginCollectionLogicalRowV1({ ...input, resourceDataKey: new Uint8Array(32).fill(18) }))
+    const rowKey = { resourceDataKey, ownerAccountId: 'ada' };
+    expect(decodePluginCollectionLogicalRowV1({ ...input, ...rowKey, resourceDataKey: new Uint8Array(32).fill(18) }))
       .toEqual({ status: 'failed', reason: 'content-mode-mismatch' });
-    expect(decodePluginCollectionLogicalRowV1({ ...input, material: null, resourceDataKey }))
-      .toMatchObject({ status: 'decoded', rowId: 'shared', revision: 2, value });
-    expect(decodePluginCollectionLogicalRowV1({ ...input, encryptionMode: 'plain', resourceDataKey }))
+    expect(decodePluginCollectionLogicalRowV1({ ...input, material: null, ...rowKey }))
+      .toEqual({ status: 'decoded', rowId: 'shared', revision: 2, value, namesRow: true });
+    expect(decodePluginCollectionLogicalRowV1({ ...input, encryptionMode: 'plain', ...rowKey }))
       .toEqual({ status: 'failed', reason: 'content-mode-mismatch' });
+    const refused = { status: 'failed', reason: 'content-identity-mismatch' };
+    expect(decodePluginCollectionLogicalRowV1({ ...input, ...rowKey, row: { ...row, rowId: 'private' } })).toEqual(refused);
+    expect(decodePluginCollectionLogicalRowV1({ ...input, ...rowKey, ownerAccountId: 'bob' })).toEqual(refused);
+    expect(decodePluginCollectionLogicalRowV1({ ...input, ...rowKey, contract: { ...contract, collectionId: 'other' } })).toEqual(refused);
+  });
+
+  it('opens a row whose content names no row, without saying that its key belongs to it', () => {
+    const resourceDataKey = new Uint8Array(32).fill(17);
+    const content = { t: 'encrypted' as const, k: 'collection' as const, c: sealCollectionResourceKeyCiphertext({
+      dataKey: resourceDataKey, payload: { privateNote: 'earlier' }, randomBytes }) };
+    expect(decodePluginCollectionLogicalRowV1({ contract, parseStoredLogicalValue, encryptionMode: 'e2ee', material: null,
+      resourceDataKey, ownerAccountId: 'ada',
+      row: { rowId: 'shared', revision: 1, content, projection: { connectionId: 'connection-1', bindingId: null, attention: true } } }))
+      .toEqual({ status: 'decoded', rowId: 'shared', revision: 1,
+        value: { id: 'shared', connectionId: 'connection-1', attention: true, privateNote: 'earlier' } });
   });
 
   it.each(['plain', 'e2ee'] as const)('distinguishes the exact private envelope bound in %s mode', (encryptionMode) => {

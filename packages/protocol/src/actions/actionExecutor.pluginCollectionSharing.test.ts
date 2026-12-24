@@ -57,7 +57,7 @@ describe('Contributed Collection logical sharing Actions', () => {
     const client = createPluginCollectionSharingClientV1({ accountId: 'peer', contract,
       isValidLogicalValue: (value): value is { id: string } => typeof value.id === 'string',
       parseStoredLogicalValue: value => typeof value.id === 'string' ? { id: value.id } : null,
-      requireCurrent: () => {},
+      requireCurrent: () => {}, openShareRecord: async () => ({ mode: 'plain' }),
       crypto: { accountMaterial: null, readWritePolicy: async () => admitAccountWritePolicy({ mode: 'plain' }), randomBytes: length => new Uint8Array(length), openKey: async () => null },
       // Authenticated HTTP is the only substituted boundary; parsing and refusal classification stay real.
       request: async (_path, body) => {

@@ -21,6 +21,8 @@ import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } 
 import { loadSyncSingletonForTests } from '../../../../ui/sources/dev/testkit/harness/syncSingletonLoader';
 import { standardCleanup } from '../../../../ui/sources/dev/testkit/cleanup/standardCleanup';
 import { createCliActionExecutorFromCredentials } from './createCliActionExecutorFromCredentials';
+import { readItemShareAdmissions } from '@/api/client/readShareRecord';
+import { serveItemShareRecord } from '../../../../ui/sources/dev/testkit/harness/itemShareRecordHome';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 
 vi.mock('socket.io-client', async importOriginal =>
@@ -128,6 +130,7 @@ describe('logical Collection sharing Actions through UI and CLI HTTP adapters', 
       rowId: value.id, access: 'owner', encryptionMode: 'e2ee',
       dataEncryptionKey: null, callerDataEncryptionKey: null, recipients,
     } });
+    serveItemShareRecord(homes, rotatedServerId, 'collection');
     const promotions: Array<NonNullable<PluginCollectionSharingSetGrantRequestV1['promotion']>> = [];
     homes.answer(rotatedServerId, PLUGIN_COLLECTION_SHARING_HTTP_PATHS_V1.setGrant, { select: raw => {
       const { promotion, expectedRevision } = PluginCollectionSharingSetGrantRequestV1Schema.parse(raw);
@@ -142,9 +145,10 @@ describe('logical Collection sharing Actions through UI and CLI HTTP adapters', 
       connection = await restoreServerAccountForTest({ serverUrl: serverApiUrl, serverIdentityId: homeId,
         accountId, credentials: appCredentials, request: homes.request });
     }
+    const computerCredentials = { token: credentials.token, encryption: { type: 'rotatedContent' as const,
+      contentRoot: currentRoot, recoveryLocator: rotated.locator } };
     const executor = host === 'ui' ? createDefaultActionExecutor() : createCliActionExecutorFromCredentials({
-      credentials: { token: credentials.token, encryption: { type: 'rotatedContent',
-        contentRoot: currentRoot, recoveryLocator: rotated.locator } },
+      credentials: computerCredentials,
       serverId: rotatedServerId, serverApiUrl, pluginActionExecutionOwner: 'current_process',
       actionsSettingsProvider: createActionSettingsProvider({ accountSettings: settings }),
     });
@@ -161,6 +165,14 @@ describe('logical Collection sharing Actions through UI and CLI HTTP adapters', 
     await expect(executor.execute(ids.get, { collectionRef, ownerAccountId: accountId, rowId: value.id }, context))
       .resolves.toMatchObject({ ok: true, result: { ownerAccountId: accountId, access: 'owner', rowId: value.id, revision: 2, value } });
     expect(homes.requestsFor(ACCOUNT_RECOVERY_HISTORY_PATH_V1)).toHaveLength(1);
+    // The person's own record names whom they chose, and another of their devices reads it.
+    const chosen = async () => (await readItemShareAdmissions({ credentials: computerCredentials, serverBaseUrl: serverApiUrl }, 'collection'))(
+      JSON.stringify([contract.pluginId, contract.collectionId, value.id]));
+    expect([peerId, 'somebody-else'].map(await chosen())).toEqual([true, false]);
+    homes.answer(rotatedServerId, PLUGIN_COLLECTION_SHARING_HTTP_PATHS_V1.revokeGrant, { body: { changed: true } });
+    await expect(executor.execute(ids.revokeGrant, { collectionRef, rowId: value.id, principal: { kind: 'account', accountId: peerId } }, context))
+      .resolves.toMatchObject({ ok: true, result: { changed: true } });
+    expect((await chosen())(peerId)).toBe(false);
   });
 
   it.each(['ui', 'cli', 'ui-inactive'] as const)('reads, edits, manages grants and preserves refusal outcomes on %s', async host => {

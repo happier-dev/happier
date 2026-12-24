@@ -19,6 +19,7 @@ import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { createPluginCollectionSharingClientV1 } from '@happier-dev/protocol/plugins/data/collectionSharingClientV1';
 import { normalizePluginAccountCollectionContractV1 } from '@happier-dev/protocol/plugins/data/collectionsV1';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
+import { createItemShareRecordForTest } from '@/testkit/itemShareRecord';
 import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
 import { makeShareEligibleForTest } from '@/testkit/shareEligibility.testkit';
 import { createPluginAvailabilityOperations } from '@/app/plugins/availability/operations';
@@ -147,7 +148,7 @@ describe('Collection sharing Team guests through authenticated routes', () => {
         } finally { await app.close(); }
     });
 
-    it('repairs owed Team keys on an editor page without separate recipient census requests', async () => {
+    it('delivers owed Team keys on the owner\'s Team page, not an editor\'s, without separate recipient census requests', async () => {
         const owner = await createRotatedE2eeAccount({ seed: 58 });
         const peer = await createRotatedE2eeAccount({ seed: 59 });
         const later = await createRotatedE2eeAccount({ seed: 60 });
@@ -197,14 +198,12 @@ describe('Collection sharing Team guests through authenticated routes', () => {
             let failNextRepair = false;
             const client = async (account: typeof owner) => {
                 const request = await makeRequest(account.accountId);
-                return createPluginCollectionSharingClientV1<typeof row>({ accountId: account.accountId, contract,
+                const shareRecord = createItemShareRecordForTest('collection');
+                return createPluginCollectionSharingClientV1<typeof row>({ accountId: account.accountId, accountMode: 'e2ee', contract,
+                    openShareRecord: async () => shareRecord,
                     isValidLogicalValue: isValid, parseStoredLogicalValue: input => isValid(input) ? input : null,
                     requireCurrent: () => {}, readHomeId: () => homeId,
                     request: async (url, body) => {
-                        if (account !== peer) {
-                            const result = await request(url, body);
-                            return { status: result.statusCode, body: result.json() };
-                        }
                         if (url === paths.commitKeys && failNextRepair) {
                             failNextRepair = false;
                             observed.push({ url, status: 503, bytes: 0, owedRows: 0, sqlCount: 0, envelopeReads: 0, txCount: 0 });
@@ -223,7 +222,8 @@ describe('Collection sharing Team guests through authenticated routes', () => {
                         return { status: result.statusCode, body: payload };
                     },
                     crypto: { accountMaterial: { type: 'contentRoot', contentRoot: account.rotatedRoot },
-                        readWritePolicy: async () => policy, randomBytes, openKey: async encryptedDataKey => {
+                        readWritePolicy: async () => policy, randomBytes,
+                        readOwnXWingPublicKey: async () => account.currentRecipient.publicKey, openKey: async encryptedDataKey => {
                             const envelope = decodeBase64(encryptedDataKey);
                             expect(openEncryptedDataKeyEnvelopeV1({ envelope, recipientSecretKeyOrSeed: account.retiredContent.secretKey })).toBeNull();
                             const dataKey = openEncryptedDataKeyEnvelopeV1({ envelope, purpose: 'collection', recipient: account.currentRecipient, kem });
@@ -239,6 +239,9 @@ describe('Collection sharing Team guests through authenticated routes', () => {
                     accessLevel: item === viewRow ? 'view' : 'edit', expectedRevision: 1,
                 })).toMatchObject({ changed: true });
             }
+            // The first item is also on the page of the Team that doesn't change.
+            expect(await ownerClient.setGrant(row.id, { principal: { kind: 'team', teamId: stableTeam.id }, accessLevel: 'edit', expectedRevision: 2 }))
+                .toMatchObject({ changed: true });
             const peerClient = await client(peer);
             const target = { ownerAccountId: owner.accountId, rowId: row.id };
             const viewTarget = { ownerAccountId: owner.accountId, rowId: viewRow.id };
@@ -255,12 +258,12 @@ describe('Collection sharing Team guests through authenticated routes', () => {
             expect(observed.map(call => call.url)).toEqual([paths.sharedWithMe]);
             expect(observed.map(call => call.owedRows)).toEqual([0]);
 
-            const readPage = async (phase: string, commits: number, status: number) => {
+            const readPage = async (phase: string, commits: number, status: number, reader: 'owner' | 'editor' = 'owner') => {
                 observed.length = 0;
                 const verification = vi.spyOn(accountMlDsa65, 'verifyAccountMlDsa65');
                 const { page, verificationCount, distinctVerificationKeys } = await (async () => {
                     try {
-                        const page = await peerClient.sharedWithMe();
+                        const page = await (reader === 'owner' ? ownerClient.sharedWithMe({ sharedWithTeamId: stableTeam.id }) : peerClient.sharedWithMe());
                         const keys = new Set(verification.mock.calls.map(([, , key]) => Buffer.from(key).toString('hex')));
                         return { page, verificationCount: verification.mock.calls.length, distinctVerificationKeys: keys.size };
                     } finally {
@@ -268,7 +271,7 @@ describe('Collection sharing Team guests through authenticated routes', () => {
                     }
                 })();
                 expect(page.rows.map(item => item.value).sort((a, b) => a.id.localeCompare(b.id)))
-                    .toEqual([...pageRows].sort((a, b) => a.id.localeCompare(b.id)));
+                    .toEqual(pageRows.filter(item => reader === 'editor' || item !== viewRow).sort((a, b) => a.id.localeCompare(b.id)));
                 expect(observed.filter(call => call.url === paths.commitKeys).map(call => call.status)).toEqual(commits ? [status] : []);
                 expect(observed.filter(call => call.url !== paths.commitKeys).every(call => call.status === 200)).toBe(true);
                 const requests = {
@@ -291,6 +294,8 @@ describe('Collection sharing Team guests through authenticated routes', () => {
             await readPage('unchanged', 0, 200);
             const laterClient = await client(later);
             await db.teamMembership.create({ data: { teamId: changingTeam.id, accountId: later.accountId, role: 'member' } });
+            await expect(laterClient.get(target)).rejects.toMatchObject({ code: 'collection_content_unavailable' });
+            await readPage('an editor delivers nothing', 0, 200, 'editor');
             await expect(laterClient.get(target)).rejects.toMatchObject({ code: 'collection_content_unavailable' });
             failNextRepair = true;
             await readPage('failed repair still returns page', 1, 503);
@@ -316,7 +321,7 @@ describe('Collection sharing Team guests through authenticated routes', () => {
         const privatePayload = { privateNote: 'Collection content survives reader replacement' };
         const dataKey = randomBytes(32);
         const content = { t: 'encrypted' as const, k: 'collection' as const,
-            c: sealPluginCollectionPrivatePayloadV1({ resourceDataKey: dataKey, payload: privatePayload, randomBytes }) };
+            c: sealPluginCollectionPrivatePayloadV1({ resourceDataKey: dataKey, sealedFor: target, payload: privatePayload, randomBytes }) };
         const ref = { pluginId: contract.pluginId, collectionId: contract.collectionId, ...writerContext };
         const get = { ...target, readerContext: ref };
         const projection = { title: 'Retained row' };
@@ -421,7 +426,7 @@ describe('Collection sharing Team guests through authenticated routes', () => {
                 c: sealPluginCollectionPrivatePayloadV1({ writePolicy, material: { type: 'contentRoot', contentRoot: owner.rotated.rotatedRoot },
                     payload: privatePayload, randomBytes }) } : { t: 'plain' as const, v: privatePayload };
             const resourceContent = mode === 'plain' ? content : { t: 'encrypted' as const, k: 'collection' as const,
-                c: sealPluginCollectionPrivatePayloadV1({ resourceDataKey: dataKey,
+                c: sealPluginCollectionPrivatePayloadV1({ resourceDataKey: dataKey, sealedFor: address,
                     payload: privatePayload, randomBytes }) };
             const currentRecipients = mode === 'e2ee'
                 ? await inReadSnapshot(tx => readCurrentAccountResourceRecipientsInTx(tx, [owner.id, recipient.id])) : null;

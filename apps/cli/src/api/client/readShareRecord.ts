@@ -1,5 +1,6 @@
 import { admitItemRecipientsV1, buildItemSharesKvKeyV1, createItemShareStoreV1, type ItemRecipientAdmissionV1,
   type ItemShareKindV1, type ItemSharesV1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
+import type { ItemShareRecordHost } from '@happier-dev/protocol/actions/executor/itemShares';
 import type { ShareRecordTransportV1 } from '@happier-dev/protocol/teams/shareRecordStoreV1';
 import { createCliAccountKvJsonTransport, resolveCliAccountContentStorageContext } from '@/api/client/accountKvJsonTransport';
 import type { StoredCredentials } from '@/persistence';
@@ -19,6 +20,32 @@ export async function openShareRecordForRead(input: Home, key: string,
   if (storage.mode === 'plain') return { mode: 'plain' };
   return { mode: 'e2ee', transport: createCliAccountKvJsonTransport({ credentials, key, serverBaseUrl: input.serverBaseUrl,
     signal: input.signal, readStorage: storage, resolveAuthorizationHeaders: () => authorization }) };
+}
+
+/** The record for a share pressed on this computer. `needs_key`: this computer can't read it or can't save it. */
+export async function openShareRecordForPress(input: Home & Readonly<{
+  resolveAuthorizationHeaders?: Parameters<typeof createCliAccountKvJsonTransport>[0]['resolveAuthorizationHeaders'];
+}>, key: string): Promise<Readonly<{ mode: 'plain' | 'needs_key' }> | Readonly<{ mode: 'e2ee'; transport: ShareRecordTransportV1 }>> {
+  const { credentials, serverBaseUrl, signal } = input;
+  // The key history of this computer's own Account opens only to its ordinary sign-in, never to an Action's proof.
+  const authorization = { Authorization: `Bearer ${credentials.token}` };
+  let storage: Awaited<ReturnType<typeof resolveCliAccountContentStorageContext>>;
+  try {
+    storage = await resolveCliAccountContentStorageContext({ credentials, serverBaseUrl, signal, authorizationHeaders: authorization });
+  } catch (error) {
+    if (error instanceof Error && 'code' in error && error.code === 'account_storage_currentness_unavailable') return { mode: 'needs_key' };
+    throw error;
+  }
+  if (storage.mode === 'plain') return { mode: 'plain' };
+  // This computer's stored key opens the record but can't seal the Account's current writes.
+  if (storage.admittedWritePolicy.writeRule === 'current' && !('contentRoot' in storage.material && storage.material.contentRoot)) return { mode: 'needs_key' };
+  return { mode: 'e2ee', transport: createCliAccountKvJsonTransport({ credentials, key, serverBaseUrl, signal, readStorage: storage,
+    resolveAuthorizationHeaders: input.resolveAuthorizationHeaders ?? (() => authorization) }) };
+}
+
+export async function openItemShareRecordForPress(input: Parameters<typeof openShareRecordForPress>[0], itemKind: ItemShareKindV1): Promise<ItemShareRecordHost> {
+  const record = await openShareRecordForPress(input, buildItemSharesKvKeyV1(itemKind));
+  return record.mode === 'e2ee' ? { mode: 'e2ee', store: createItemShareStoreV1(itemKind, record.transport) } : record;
 }
 
 /** One read for a whole delivery pass. A record this computer can't read admits nobody, so another device delivers. */

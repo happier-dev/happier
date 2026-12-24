@@ -665,7 +665,7 @@ export async function encodePluginCollectionLogicalValue<TValue extends PluginAc
         material: input.operation.material,
         writePolicy: input.operation.writePolicy,
         randomBytes: getRandomBytes,
-        ...(resourceDataKey ? { resourceDataKey } : {}),
+        ...(resourceDataKey ? { resourceDataKey, ownerAccountId: input.operation.lifetime.scope.accountId } : {}),
     });
     return encoded.status === 'encoded'
         ? {
@@ -699,7 +699,7 @@ export async function mergeLogicalRow<TValue extends PluginAccountCollectionValu
         row: input.row,
         encryptionMode: input.operation.encryptionMode,
         material: input.operation.material,
-        resourceDataKey,
+        ...(resourceDataKey ? { resourceDataKey, ownerAccountId: input.operation.lifetime.scope.accountId } : {}),
     };
     const decoded = input.operation.storedRowReader
         ? await input.operation.storedRowReader.decode<TValue>(opening).catch((error: unknown) => {
@@ -1117,7 +1117,7 @@ export function createActivePluginCollectionClient<
         writePolicy: operation.writePolicy,
         randomBytes: getRandomBytes,
         absenceEpoch,
-        resourceDataKeys,
+        ...(resourceDataKeys ? { resourceKeys: { ownerAccountId: operation.lifetime.scope.accountId, keys: resourceDataKeys } } : {}),
     });
 
     const readMutationResourceKeys = async (
@@ -1392,6 +1392,9 @@ export function createActivePluginCollectionClient<
         const prepared = await prepare(options, currentnessUsage);
         if (prepared.status !== 'ready') throw new PluginError({ code: prepared.reason, message: 'Collection sharing is unavailable', details: { outcome: 'refused' } });
         const operation = prepared.operation;
+        const { credentials, targetServerUrl } = operation.authority.context;
+        const resolveEncryption = async () => credentials ? await resolveScopedAccountEncryption({ serverId: operation.lifetime.scope.serverId,
+            serverUrl: targetServerUrl, credentials, observedIdentity: operation.encryptionIdentity }) : null;
         try {
             const client = createPluginCollectionSharingClientV1<TValue>({
                 accountId: operation.lifetime.scope.accountId,
@@ -1416,12 +1419,7 @@ export function createActivePluginCollectionClient<
                 },
                 crypto: { accountMaterial: operation.material, readPredecessorHistory: operation.readPredecessorHistory,
                     readWritePolicy: async () => operation.writePolicy, randomBytes: getRandomBytes,
-                    readOwnXWingPublicKey: async () => {
-                        const { credentials, targetServerUrl } = operation.authority.context;
-                        const encryption = credentials ? await resolveScopedAccountEncryption({ serverId: operation.lifetime.scope.serverId,
-                            serverUrl: targetServerUrl, credentials, observedIdentity: operation.encryptionIdentity }) : null;
-                        return await encryption?.readOwnAccountXWingPublicKey();
-                    },
+                    readOwnXWingPublicKey: async () => await (await resolveEncryption())?.readOwnAccountXWingPublicKey(),
                     openKey: async (envelope, history) => {
                         const current = await openCollectionResourceKey(envelope, operation, { currentDataKeyOnly: true, preserveFailure: true });
                         if (current) return { dataKey: current };
@@ -1429,6 +1427,14 @@ export function createActivePluginCollectionClient<
                         const retained = await openCollectionResourceKey(envelope, operation, { preserveFailure: true });
                         return retained ? { dataKey: retained, historical: true } : null;
                     } },
+                openShareRecord: async () => {
+                    if (operation.encryptionMode === 'plain') return { mode: 'plain' };
+                    const encryption = await resolveEncryption();
+                    if (!credentials || !encryption) return { mode: 'needs_key' };
+                    const { openItemShareRecord } = await import('@/sync/ops/teams/shareRecordTransport');
+                    return await openItemShareRecord({ accountLifetime: operation.lifetime, credentials, request: operation.authority.request,
+                        resolveAccountEncryption: async () => ({ accountMode: operation.encryptionMode, encryption }) }, 'collection', operation.signal);
+                },
                 createError: (code, outcome, details) => new PluginError({ code, message: 'Collection sharing operation failed', details: { ...details, outcome } }),
                 isTypedError: isPluginError,
             });

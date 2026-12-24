@@ -31,6 +31,7 @@ import {
   measurePluginCollectionMutationRequestDecompositionV1,
   measurePluginCollectionMutationRequestEncodedBytesV1,
   openPluginCollectionPrivatePayloadV1,
+  openPluginCollectionResourcePayloadV1,
   sealPluginCollectionPrivatePayloadV1,
   type NormalizedPluginAccountCollectionContractV1,
   type PluginCollectionBatchAssertV1,
@@ -111,6 +112,8 @@ export type PluginCollectionLogicalMutationRequestOutcomeV1 =
 export type PluginCollectionLogicalDecodeFailureReasonV1 =
   /** The stored envelope does not match the Account's current encryption mode. */
   | 'content-mode-mismatch'
+  /** The row's own key and content were sealed for another row. */
+  | 'content-identity-mismatch'
   /** The row's projection is not the contract's exact server-readable set. */
   | 'projection-mismatch'
   /** The private payload carries a field the projection already owns. */
@@ -121,8 +124,15 @@ export type PluginCollectionLogicalDecodeFailureReasonV1 =
 export type PluginCollectionLogicalDecodeOutcomeV1<
   TValue extends PluginCollectionLogicalValueV1 = PluginCollectionLogicalValueV1,
 > =
-  | Readonly<{ status: 'decoded'; rowId: string; revision: number; value: TValue }>
+  | Readonly<{ status: 'decoded'; rowId: string; revision: number; value: TValue;
+    /** The content opened with the row's own key and names this row, so the key may go to others. */
+    namesRow?: true }>
   | Readonly<{ status: 'failed'; reason: PluginCollectionLogicalDecodeFailureReasonV1 }>;
+
+/** A row's own key always comes with the row's owner: both are sealed together. It never falls back to Account material. */
+export type PluginCollectionRowKeyV1 =
+  | Readonly<{ resourceDataKey: Uint8Array; ownerAccountId: string }>
+  | Readonly<{ resourceDataKey?: undefined; ownerAccountId?: string }>;
 
 function hasOwn(value: Readonly<Record<string, unknown>>, key: string): boolean {
   return Object.prototype.hasOwnProperty.call(value, key);
@@ -189,10 +199,8 @@ export function encodePluginCollectionLogicalValueV1(input: Readonly<{
   encryptionMode: 'plain' | 'e2ee';
   material: AccountScopedContentCryptoMaterial | null;
   writePolicy: AdmittedAccountWritePolicy | null;
-  /** Host-opened per-row key. It never falls back to Account material. */
-  resourceDataKey?: Uint8Array;
   randomBytes: (length: number) => Uint8Array;
-}>): PluginCollectionLogicalEncodeOutcomeV1 {
+}> & PluginCollectionRowKeyV1): PluginCollectionLogicalEncodeOutcomeV1 {
   if (!input.isValidLogicalValue(input.value)) {
     return { status: 'failed', reason: 'value-schema-invalid' };
   }
@@ -225,7 +233,8 @@ export function encodePluginCollectionLogicalValueV1(input: Readonly<{
   }
   // The existing per-row-key format can outlive any one Account's content root.
   const sealWith = input.resourceDataKey
-    ? { resourceDataKey: input.resourceDataKey }
+    ? { resourceDataKey: input.resourceDataKey, sealedFor: { ownerAccountId: input.ownerAccountId,
+      pluginId: input.contract.pluginId, collectionId: input.contract.collectionId, rowId: rowId.data } }
     : input.material && input.writePolicy ? { material: input.material, writePolicy: input.writePolicy } : null;
   if (input.encryptionMode === 'e2ee' && !sealWith) {
     return { status: 'failed', reason: 'encryption-material-unavailable' };
@@ -284,7 +293,8 @@ export function preparePluginCollectionLogicalMutationRequestV1<
   encryptionMode: 'plain' | 'e2ee';
   material: AccountScopedContentCryptoMaterial | null;
   writePolicy: AdmittedAccountWritePolicy | null;
-  resourceDataKeys?: ReadonlyMap<string, Uint8Array>;
+  /** The caller's own rows that have a key, by row id. */
+  resourceKeys?: Readonly<{ ownerAccountId: string; keys: ReadonlyMap<string, Uint8Array> }>;
   randomBytes: (length: number) => Uint8Array;
   absenceEpoch?: number;
 }>): PluginCollectionLogicalMutationRequestOutcomeV1 {
@@ -298,6 +308,7 @@ export function preparePluginCollectionLogicalMutationRequestV1<
       operations.push(parsed.data);
       continue;
     }
+    const resourceDataKey = input.resourceKeys?.keys.get(String(operation.value[input.contract.rowIdField]));
     const encoded = encodePluginCollectionLogicalValueV1({
       contract: input.contract,
       isValidLogicalValue: input.isValidLogicalValue,
@@ -305,7 +316,7 @@ export function preparePluginCollectionLogicalMutationRequestV1<
       encryptionMode: input.encryptionMode,
       material: input.material,
       writePolicy: input.writePolicy,
-      resourceDataKey: input.resourceDataKeys?.get(String(operation.value[input.contract.rowIdField])),
+      ...(resourceDataKey && input.resourceKeys ? { resourceDataKey, ownerAccountId: input.resourceKeys.ownerAccountId } : {}),
       randomBytes: input.randomBytes,
     });
     if (encoded.status === 'failed') return encoded;
@@ -355,8 +366,9 @@ type DecodePluginCollectionLogicalRowInputV1<TValue extends PluginCollectionLogi
   row: PluginCollectionRowV1;
   encryptionMode: 'plain' | 'e2ee';
   material: AccountScopedContentCryptoMaterial | null;
-  resourceDataKey?: Uint8Array;
-}>;
+}> & PluginCollectionRowKeyV1;
+
+type OpenedCollectionContent = Readonly<{ payload: Readonly<Record<string, JsonValue>>; namesRow?: true }>;
 
 function readCollectionLogicalEnvelope(input: DecodePluginCollectionLogicalRowInputV1<PluginCollectionLogicalValueV1>): PluginCollectionContentEnvelopeV1 | null {
   try {
@@ -369,17 +381,28 @@ function readCollectionLogicalEnvelope(input: DecodePluginCollectionLogicalRowIn
   }
 }
 
-function readCurrentCollectionPrivatePayload(
+/** Opens a row with its own key. Content that names another row is refused; content that names none opens, but only here. */
+function openCollectionRowContent(input: DecodePluginCollectionLogicalRowInputV1<PluginCollectionLogicalValueV1>, ciphertext: string,
+): OpenedCollectionContent | 'content-identity-mismatch' | null {
+  if (input.resourceDataKey?.length !== ENCRYPTED_DATA_KEY_V1_BYTES) return null;
+  const opened = openPluginCollectionResourcePayloadV1({ resourceDataKey: input.resourceDataKey, ciphertext });
+  if (!opened?.sealedFor) return opened && { payload: opened.payload };
+  const { sealedFor, payload } = opened;
+  return sealedFor.ownerAccountId === input.ownerAccountId && sealedFor.rowId === input.row.rowId
+    && sealedFor.pluginId === input.contract.pluginId && sealedFor.collectionId === input.contract.collectionId
+    ? { payload, namesRow: true } : 'content-identity-mismatch';
+}
+
+function readCurrentCollectionContent(
   input: DecodePluginCollectionLogicalRowInputV1<PluginCollectionLogicalValueV1>,
   envelope: PluginCollectionContentEnvelopeV1 | null,
-): Readonly<Record<string, JsonValue>> | null {
+): OpenedCollectionContent | 'content-identity-mismatch' | null {
   if (!envelope) return null;
-  if (envelope.t === 'plain') return envelope.v;
-  const material = envelope.k === 'collection'
-    ? input.resourceDataKey?.length === ENCRYPTED_DATA_KEY_V1_BYTES ? { type: 'dataKey' as const, machineKey: input.resourceDataKey } : null
-    : input.material;
+  if (envelope.t === 'plain') return { payload: envelope.v };
   try {
-    return material ? openPluginCollectionPrivatePayloadV1({ material, ciphertext: envelope.c }) : null;
+    if (envelope.k === 'collection') return openCollectionRowContent(input, envelope.c);
+    const payload = input.material ? openPluginCollectionPrivatePayloadV1({ material: input.material, ciphertext: envelope.c }) : null;
+    return payload && { payload };
   } catch {
     return null;
   }
@@ -399,7 +422,7 @@ function readCurrentCollectionPrivatePayload(
 export function decodePluginCollectionLogicalRowV1<TValue extends PluginCollectionLogicalValueV1 = PluginCollectionLogicalValueV1>(
   input: DecodePluginCollectionLogicalRowInputV1<TValue>,
 ): PluginCollectionLogicalDecodeOutcomeV1<TValue> {
-  return reconstructCollectionLogicalRow(input, readCurrentCollectionPrivatePayload(input, readCollectionLogicalEnvelope(input)));
+  return reconstructCollectionLogicalRow(input, readCurrentCollectionContent(input, readCollectionLogicalEnvelope(input)));
 }
 
 export function createPluginCollectionLogicalRowReaderV1(readPredecessorHistory: AccountScopedPredecessorHistorySource) {
@@ -408,10 +431,11 @@ export function createPluginCollectionLogicalRowReaderV1(readPredecessorHistory:
     async decode<TValue extends PluginCollectionLogicalValueV1 = PluginCollectionLogicalValueV1>(input: DecodePluginCollectionLogicalRowInputV1<TValue>) {
       const envelope = readCollectionLogicalEnvelope(input);
       // Resource-key ciphertext remains on the row's independent key contract.
-      const payload = envelope?.t === 'encrypted' && envelope.k !== 'collection' && input.material
-        ? await reader.open({ material: input.material, ciphertext: envelope.c })
-        : readCurrentCollectionPrivatePayload(input, envelope);
-      return reconstructCollectionLogicalRow(input, payload);
+      if (envelope?.t !== 'encrypted' || envelope.k === 'collection' || !input.material) {
+        return reconstructCollectionLogicalRow(input, readCurrentCollectionContent(input, envelope));
+      }
+      const payload = await reader.open({ material: input.material, ciphertext: envelope.c });
+      return reconstructCollectionLogicalRow(input, payload && { payload });
     },
     dispose: reader.dispose,
   };
@@ -419,11 +443,12 @@ export function createPluginCollectionLogicalRowReaderV1(readPredecessorHistory:
 
 function reconstructCollectionLogicalRow<TValue extends PluginCollectionLogicalValueV1>(
   input: DecodePluginCollectionLogicalRowInputV1<TValue>,
-  privatePayload: Readonly<Record<string, JsonValue>> | null,
+  content: OpenedCollectionContent | 'content-identity-mismatch' | null,
 ): PluginCollectionLogicalDecodeOutcomeV1<TValue> {
-  if (!privatePayload) {
-    return { status: 'failed', reason: 'content-mode-mismatch' };
+  if (!content || content === 'content-identity-mismatch') {
+    return { status: 'failed', reason: content ?? 'content-mode-mismatch' };
   }
+  const { payload: privatePayload, namesRow } = content;
 
   if (!isExactProjection({
     contract: input.contract,
@@ -458,5 +483,6 @@ function reconstructCollectionLogicalRow<TValue extends PluginCollectionLogicalV
     rowId: input.row.rowId,
     revision: input.row.revision,
     value,
+    ...(namesRow ? { namesRow } : {}),
   };
 }

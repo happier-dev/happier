@@ -6,40 +6,15 @@ import type { ArtifactAccessRecipientCensusResponseV1 } from '../../artifacts/ar
 import type { ArtifactSealedForV1 } from '../../artifacts/artifactSealedForV1.js';
 import { ENCRYPTED_DATA_KEY_SELF_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag } from '../../crypto/encryptedDataKeyEnvelopeFormatV1.js';
 import type { PrincipalRefV1 } from '../../teams/principal.js';
-import { admitItemRecipientsV1, admitSharedFolderRecipientsV1, editItemShareV1, editSharedFolderV1, itemShareAudienceOfV1, type ItemRecipientAdmissionV1,
-  type ItemShareAudienceV1, type ItemSharesV1 } from '../../teams/itemShareRecordV1.js';
+import { admitItemRecipientsV1, admitSharedFolderRecipientsV1, editItemShareV1, editSharedFolderV1, type ItemRecipientAdmissionV1,
+  type ItemSharesV1 } from '../../teams/itemShareRecordV1.js';
+import { addSharePrincipalV1, dropSharePrincipalV1, itemShareRemovalV1, shareItemEditV1, unshareItemEditV1, type ItemShareEditV1 } from '../../teams/itemSharePressV1.js';
 
-type Edit = (document: ItemSharesV1) => ItemSharesV1;
-/** `narrow` takes people away before the Home is asked, `widen` is the record once the Home accepted.
- * `gained`: the people this placement or move names as new, which is all it adds besides the link itself.
- * `createdId`: the folder the Home made for this press. `preview`: nothing changes, so the record is only read. */
-export type ItemShareEditV1 = Readonly<{ narrow: Edit; widen: (document: ItemSharesV1, gained: readonly string[], createdId?: string) => ItemSharesV1; adds: boolean; preview?: true }>;
-
-const without = (audience: ItemShareAudienceV1, removed: ItemShareAudienceV1): ItemShareAudienceV1 => ({
-  accountIds: audience.accountIds.filter(id => !removed.accountIds.includes(id)),
-  teamIds: audience.teamIds.filter(id => !removed.teamIds.includes(id)),
-  groupIds: audience.groupIds.filter(id => !removed.groupIds.includes(id)),
-});
-const together = (left: ItemShareAudienceV1, right: ItemShareAudienceV1): ItemShareAudienceV1 => ({
-  accountIds: [...left.accountIds, ...right.accountIds], teamIds: [...left.teamIds, ...right.teamIds], groupIds: [...left.groupIds, ...right.groupIds],
-});
-
-const same: Edit = document => document;
-const add = (principal: PrincipalRefV1) => <E extends Readonly<{ audience: ItemShareAudienceV1 }>>(entry: E): E =>
-  ({ ...entry, audience: together(entry.audience, itemShareAudienceOfV1([principal])) });
-const drop = (principal: PrincipalRefV1) => <E extends Readonly<{ audience: ItemShareAudienceV1 }>>(entry: E): E =>
-  ({ ...entry, audience: without(entry.audience, itemShareAudienceOfV1([principal])) });
-const removal = (edit: Edit): ItemShareEditV1 => ({ narrow: edit, widen: edit, adds: false });
+const same: ItemShareEditV1['narrow'] = document => document;
 
 /** The record of one share alone, for a delivery to exactly the person or Team chosen now. */
 export const shareArtifactWithV1 = (document: ItemSharesV1, artifactId: string, principal: PrincipalRefV1): ItemSharesV1 =>
-  editItemShareV1(document, artifactId, add(principal));
-
-/** One person, Team or Group enters an item's entry, or leaves it. */
-export const shareItemEditV1 = (id: string, principal: PrincipalRefV1): ItemShareEditV1 =>
-  ({ narrow: same, widen: document => editItemShareV1(document, id, add(principal)), adds: true });
-export const unshareItemEditV1 = (id: string, principal: PrincipalRefV1): ItemShareEditV1 =>
-  removal(document => editItemShareV1(document, id, drop(principal)));
+  editItemShareV1(document, artifactId, addSharePrincipalV1(principal));
 
 /** Whom a placement names, beside the ones already recorded with it. The folder's own record names the others. */
 const shownWithLink = (document: ItemSharesV1, folderId: string, before: readonly string[] | undefined, gained: readonly string[]) => {
@@ -55,7 +30,7 @@ const linkCreatedFolder = (document: ItemSharesV1, id: string | undefined, paren
 
 /** Takes somebody out of a folder's own record and out of every placement below it that named them. */
 function dropFromFolder(document: ItemSharesV1, folderId: string, principal: PrincipalRefV1): ItemSharesV1 {
-  const own = editSharedFolderV1(document, folderId, drop(principal));
+  const own = editSharedFolderV1(document, folderId, dropSharePrincipalV1(principal));
   if (principal.kind !== 'account') return own;
   const below = new Set([folderId]);
   // A set takes in the folders added while it is walked.
@@ -85,26 +60,26 @@ export function readArtifactSharesOfActionV1(actionId: ActionId, input: unknown)
   }
   if (actionId === folderAction.setGrant) {
     const grant = ARTIFACT_SHARED_FOLDER_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input);
-    return { narrow: same, widen: document => editSharedFolderV1(document, grant.folderId, add(grant.principal)), adds: true };
+    return { narrow: same, widen: document => editSharedFolderV1(document, grant.folderId, addSharePrincipalV1(grant.principal)), adds: true };
   }
   if (actionId === folderAction.removeGrant) {
     const grant = ARTIFACT_SHARED_FOLDER_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input);
-    return removal(document => dropFromFolder(document, grant.folderId, grant.principal));
+    return itemShareRemovalV1(document => dropFromFolder(document, grant.folderId, grant.principal));
   }
   if (actionId === folderAction.setPlacement || actionId === folderAction.previewPlacement) {
     const { artifactId, folderId } = ARTIFACT_SHARED_FOLDER_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input);
-    const leave = (kept: string | null): Edit => document => editItemShareV1(document, artifactId, ({ folderId: current, shown, ...entry }) =>
+    const leave = (kept: string | null): ItemShareEditV1['narrow'] => document => editItemShareV1(document, artifactId, ({ folderId: current, shown, ...entry }) =>
       current === kept ? { ...entry, folderId: current, shown } : entry);
     const preview = actionId === folderAction.previewPlacement;
-    if (folderId === null) return preview ? null : removal(leave(null));
+    if (folderId === null) return preview ? null : itemShareRemovalV1(leave(null));
     return { narrow: leave(folderId), adds: true, ...(preview ? { preview } : {}), widen: (document, gained) => editItemShareV1(document, artifactId, entry =>
       ({ ...entry, folderId, shown: shownWithLink(document, folderId, entry.shown, gained) })) };
   }
   if (actionId === folderAction.reparent) {
     const { folderId, parentId } = ARTIFACT_SHARED_FOLDER_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input);
-    const leave = (kept: string | null): Edit => document => editSharedFolderV1(document, folderId, ({ parentId: current, shown, ...entry }) =>
+    const leave = (kept: string | null): ItemShareEditV1['narrow'] => document => editSharedFolderV1(document, folderId, ({ parentId: current, shown, ...entry }) =>
       current === kept ? { ...entry, parentId: current, shown } : entry);
-    if (parentId === null) return removal(leave(null));
+    if (parentId === null) return itemShareRemovalV1(leave(null));
     return { narrow: leave(parentId), adds: true, widen: (document, gained) => editSharedFolderV1(document, folderId, entry =>
       ({ ...entry, parentId, shown: shownWithLink(document, parentId, entry.shown, gained) })) };
   }

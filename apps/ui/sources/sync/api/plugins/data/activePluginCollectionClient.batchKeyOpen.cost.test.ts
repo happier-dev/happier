@@ -137,6 +137,7 @@ function buildEncryptedCollectionRow(params: Readonly<{
         encryptionMode: 'e2ee',
         material: params.material,
         resourceDataKey: params.resourceDataKey,
+        ownerAccountId: 'account-a',
         randomBytes: (length) => deterministicBytes(params.seed, length),
     });
     if (encoded.status !== 'encoded') {

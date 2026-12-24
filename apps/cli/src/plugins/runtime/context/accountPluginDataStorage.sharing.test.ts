@@ -29,7 +29,7 @@ const initialValue = { id: 'record-1', status: 'open', note: 'shared private not
 
 function createPromotedBoundary(activeContract = contract, retireDuringKeyOpen = false, additionalRowIds: readonly string[] = []) {
     const encoded = encodePluginCollectionLogicalValueV1({ writePolicy: null, contract, isValidLogicalValue: () => true,
-        value: initialValue, encryptionMode: 'e2ee', material, resourceDataKey: rowKey, randomBytes });
+        value: initialValue, encryptionMode: 'e2ee', material, resourceDataKey: rowKey, ownerAccountId: 'owner', randomBytes });
     if (encoded.status !== 'encoded') throw new Error('Invalid fixture');
     let row: PluginCollectionRowV1 = { rowId: encoded.rowId, revision: 1, content: encoded.content,
         projection: encoded.projection, encryptedDataKey: Buffer.from(sealEncryptedDataKeyEnvelopeV1({
@@ -37,6 +37,7 @@ function createPromotedBoundary(activeContract = contract, retireDuringKeyOpen =
             suite: 'legacy',
             dataKey: rowKey, recipientPublicKey: publicKey, randomBytes })).toString('base64') };
     const paths: string[] = [];
+    const writes: Array<Readonly<{ expectedRevision: number | 'absent'; content: PluginCollectionRowV1['content'] }>> = [];
     const stages: Array<Readonly<{ content: PluginCollectionRowV1['content']; projection: PluginCollectionRowV1['projection'] }>> = [];
     let current = true;
     let rowResponseReturned = false;
@@ -69,6 +70,7 @@ function createPromotedBoundary(activeContract = contract, retireDuringKeyOpen =
             if (path.endsWith('/mutate')) {
                 const request = JSON.parse(body);
                 const operation = request.operations[0];
+                writes.push(...request.operations);
                 if (operation.expectedRevision !== row.revision) return { status: 200, data: { status: 'conflict',
                     conflicts: [{ rowId: row.rowId, revision: row.revision, deleted: false }] } };
                 row = { ...row, revision: row.revision + 1, content: operation.content, projection: operation.projection };
@@ -79,7 +81,7 @@ function createPromotedBoundary(activeContract = contract, retireDuringKeyOpen =
     });
     const account = host.bind({ pluginId: contract.pluginId, occurrenceId: 'sharing', signal: new AbortController().signal, isOccurrenceCurrent: () => true });
     if (!account) throw new Error('Missing Account binding');
-    return { collection: account.collection(definition), paths, readRow: () => row, host, stages };
+    return { collection: account.collection(definition), paths, readRow: () => row, host, stages, writes };
 }
 
 describe('Collection resource keys through the CLI Account Data host', () => {
@@ -177,13 +179,22 @@ describe('Collection resource keys through the CLI Account Data host', () => {
         await expect(collection.put(updated, { expectedRevision: 1 })).resolves.toMatchObject({ revision: 2, value: updated });
         expect(readRow().content).toMatchObject({ t: 'encrypted', k: 'collection' });
         expect(decodePluginCollectionLogicalRowV1({ contract, row: readRow(), encryptionMode: 'e2ee', material,
-            resourceDataKey: rowKey, parseStoredLogicalValue: value => value })).toMatchObject({ status: 'decoded', value: updated });
+            resourceDataKey: rowKey, ownerAccountId: 'owner', parseStoredLogicalValue: value => value })).toMatchObject({ status: 'decoded', value: updated });
         await expect(collection.put(updated, { expectedRevision: 1 })).rejects.toMatchObject({ code: 'plugin_collection_conflict' });
         await expect(collection.batch([{ kind: 'put', value: { ...updated, note: 'batch updated' }, expectedRevision: 2 }])).resolves.toMatchObject({ status: 'updated' });
         // Key discovery follows only changed rows, without an inventory query.
         expect(paths.filter(path => path.endsWith('/query'))).toHaveLength(0);
         expect(paths.filter(path => path.endsWith('/get')).length).toBeLessThanOrEqual(3);
         await expect(collection.get(initialValue.id)).resolves.toMatchObject({ revision: 3, value: { ...updated, note: 'batch updated' } });
+    });
+
+    it('never seals a new row with a key the Home still returns for a row it should not have', async () => {
+        const { collection, writes } = createPromotedBoundary();
+        // The Home may answer with an earlier shared row under the same id, whose readers hold this key.
+        await expect(collection.put({ ...initialValue, note: 'a new row' }, { expectedRevision: 'absent' }))
+            .rejects.toMatchObject({ code: 'plugin_collection_conflict' });
+        expect(writes).toEqual([expect.objectContaining({ expectedRevision: 'absent',
+            content: { t: 'encrypted', c: expect.any(String) } })]);
     });
 
     it('shares one absence proof when measuring new E2EE rows', async () => {
@@ -208,6 +219,12 @@ describe('Collection resource keys through the CLI Account Data host', () => {
         expect(paths.filter(path => path.endsWith('/get'))).toHaveLength(25);
     });
 
+    it('gives the plugin a typed error for a row whose content was sealed for another row', async () => {
+        const { collection } = createPromotedBoundary(contract, false, ['record-2']);
+        await expect(collection.get('record-2')).rejects.toMatchObject({ code: 'plugin_collection_protocol_invalid' });
+        await expect(collection.get(initialValue.id)).resolves.toMatchObject({ value: initialValue });
+    });
+
     it('keeps the resource key when a candidate migrates a promoted row', async () => {
         const migration = { id: 'to-v2', fromSchemaVersion: 1, toSchemaVersion: 2 };
         const declaration = { ...definition, schemaVersion: 2, readableSchemaVersions: [1], migrations: [migration] };
@@ -225,7 +242,7 @@ describe('Collection resource keys through the CLI Account Data host', () => {
         expect(stages).toHaveLength(1);
         expect(stages[0]!.content).toMatchObject({ t: 'encrypted', k: 'collection' });
         expect(decodePluginCollectionLogicalRowV1({ contract: target, row: { ...readRow(), ...stages[0]! },
-            encryptionMode: 'e2ee', material, resourceDataKey: rowKey, parseStoredLogicalValue: value => value,
+            encryptionMode: 'e2ee', material, resourceDataKey: rowKey, ownerAccountId: 'owner', parseStoredLogicalValue: value => value,
         })).toMatchObject({ status: 'decoded', value: { ...initialValue, note: 'migrated private note' } });
     });
 });

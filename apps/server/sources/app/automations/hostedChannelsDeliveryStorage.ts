@@ -59,7 +59,8 @@ export async function readHostedChannelsLogicalRowInTx(tx: Tx, input: Readonly<{
     if (!row) return { row: null, absenceEpoch };
     const decoded = decodePluginCollectionLogicalRowV1({
         contract: collection.contract, row, encryptionMode: collection.account.encryptionMode, material: null,
-        resourceDataKey, parseStoredLogicalValue: value => collection.isValidLogicalValue(value) ? value : null,
+        ...(resourceDataKey ? { resourceDataKey, ownerAccountId: accountId } : {}),
+        parseStoredLogicalValue: value => collection.isValidLogicalValue(value) ? value : null,
     });
     if (decoded.status === 'failed') throw storageUnavailable();
     return { row: { rowId: decoded.rowId, revision: decoded.revision, value: decoded.value }, absenceEpoch };
@@ -103,7 +104,7 @@ export function createHostedChannelsDeliveryCollection(input: Readonly<{
             isValidLogicalValue: collection.isValidLogicalValue,
             encryptionMode: collection.account.encryptionMode,
             material: null, writePolicy: null, randomBytes,
-            resourceDataKeys: scope.resourceDataKey ? new Map([[scope.rowId, scope.resourceDataKey]]) : undefined,
+            ...(scope.resourceDataKey ? { resourceKeys: { ownerAccountId: input.accountId, keys: new Map([[scope.rowId, scope.resourceDataKey]]) } } : {}),
             absenceEpoch: absence?.absenceEpoch,
         });
         if (prepared.status === 'failed') throw storageUnavailable();

@@ -79,6 +79,7 @@ import { machinePresetActionEndpointPathV1 } from '@happier-dev/protocol/machine
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { bindHomeDomainHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
 import { PLUGIN_COLLECTION_SHARING_ACTION_IDS_BY_OPERATION_V1 as collectionIds } from '@happier-dev/protocol/plugins/data/collectionSharingActionIdsV1';
+import { buildItemSharesKvKeyV1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
 import { PLUGIN_COLLECTION_SHARING_HTTP_PATHS_V1 as collectionPaths } from '@happier-dev/protocol/plugins/data/collectionSharingV1';
 import { PLUGIN_COLLECTION_CONTRACT_HTTP_PATH_V1, PLUGIN_COLLECTION_FORGET_HTTP_PATH_V1, PLUGIN_COLLECTION_GET_HTTP_PATH_V1,
   PLUGIN_COLLECTION_MUTATION_HTTP_PATH_V1, PLUGIN_COLLECTION_QUERY_HTTP_PATH_V1,
@@ -1749,6 +1750,14 @@ describe('signed Account Action transport purpose', () => {
         expectedDataEncryptionKey: encodeBase64(new Uint8Array(SESSION_DATA_KEY_ENVELOPE_BYTES_V1)), recipientKeyEnvelopes: [] }, allowed: repairsKeys },
     ];
     for (const request of nativeRequests) expect(await verify('POST', request.path, request.body), request.path).toBe(request.allowed);
+    // The person's own record of whom they chose: a share changes it, a delivery to a later Team member reads it.
+    const recordKey = buildItemSharesKvKeyV1('collection');
+    const shares = operation === 'setGrant' || operation === 'revokeGrant';
+    const recordPath = (key: string) => `/v1/kv/${encodeURIComponent(key)}`;
+    expect(await verify('GET', recordPath(recordKey)), 'reads the record').toBe(shares || repairsKeys);
+    expect(await verify('GET', recordPath(buildItemSharesKvKeyV1('task'))), 'reads another record').toBe(false);
+    expect(await verify('POST', '/v1/kv', { mutations: [{ key: recordKey, value: 'sealed', version: -1 }] }), 'changes the record').toBe(shares);
+    expect(await verify('POST', '/v1/kv', { mutations: [{ key: 'todo.index', value: 'sealed', version: -1 }] }), 'changes something else').toBe(false);
     expect(await verify('POST', '/v1/account/project-rows/list', {})).toBe(false);
     expect(await verify('POST', PLUGIN_COLLECTION_CONTRACT_HTTP_PATH_V1, { ref }, collectionIds.get === actionId ? collectionIds.put : collectionIds.get)).toBe(false);
     expect(await verify('POST', PLUGIN_COLLECTION_CONTRACT_HTTP_PATH_V1, { ref, extra: true })).toBe(false);

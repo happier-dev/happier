@@ -1179,8 +1179,14 @@ describe('Account plugin Data storage host', () => {
             const possessionSignature = wire(await signAccountMlDsa65(createAccountRecoveryRotationPossessionSigningInputV1(binding),
                 signingSeed, tweetnacl.randomBytes));
             let postActionRequest: ((path: string, body: unknown) => Readonly<{ status: number; data: unknown }>) | undefined;
+            const kvRows = new Map<string, { key: string; value: string; version: number }>();
             const history = vi.spyOn(axios, 'post').mockImplementation(async (url, body, options) => {
                 const path = new URL(url).pathname;
+                if (path === '/v1/kv') {
+                    const { mutations } = body as { mutations: { key: string; value: string; version: number }[] };
+                    for (const { key, value, version } of mutations) kvRows.set(key, { key, value, version: version + 1 });
+                    return { status: 200, data: { success: true, results: mutations.map(({ key, version }) => ({ key, version: version + 1 })) } };
+                }
                 if (postActionRequest && path !== ACCOUNT_RECOVERY_HISTORY_PATH_V1) {
                     expect(options?.headers?.Authorization).toBe(`Bearer ${token}`);
                     return postActionRequest(path, body);
@@ -1224,7 +1230,7 @@ describe('Account plugin Data storage host', () => {
                 const encrypted = collectionCodec.encodePluginCollectionLogicalValueV1({ contract: admitted,
                     isValidLogicalValue: (value): value is typeof value => true,
                     value: { id: stored.rowId, status: 'open', privateNote: stored.rowId }, encryptionMode: 'e2ee',
-                    material: null, writePolicy: null, resourceDataKey: dataKey, randomBytes: tweetnacl.randomBytes });
+                    material: null, writePolicy: null, resourceDataKey: dataKey, ownerAccountId, randomBytes: tweetnacl.randomBytes });
                 if (encrypted.status !== 'encoded') throw new Error('Expected the sharing row writer to encode the fixture');
                 const { encryptedDataKey } = await sealAccountRecipientDataKey({ purpose: 'collection', dataKey,
                     randomBytes: tweetnacl.randomBytes, recipient: { kind: 'other', recipient: projectVerifiedOtherResourceRecipientV1({
@@ -1238,6 +1244,8 @@ describe('Account plugin Data storage host', () => {
             const sharedCurrent = sharingResource ? await sharedResource(current, contentRoot, 'sharing-owner') : undefined;
             const sharedPrevious = sharingResource ? await sharedResource(previous, previousRoot, 'sharing-owner') : undefined;
             const sharedRetained = sharingResource ? await sharedResource(retained, olderRoot, accountId) : undefined;
+            // An ordinary query serves the Account's own rows only.
+            const ownRows = sharedRetained ? [await sharedResource(current, contentRoot, accountId), await sharedResource(previous, previousRoot, accountId), sharedRetained] : [];
             // The Home's current state of the owner's shared row: its key copy, and whether an ordinary read serves it.
             const ownerRow = { copy: sharedRetained?.encryptedDataKey ?? null, commits: 0, ordinary: false };
             const currentRecipient = projectVerifiedOtherResourceRecipientV1({ ...binding });
@@ -1287,7 +1295,7 @@ describe('Account plugin Data storage host', () => {
                     requests.push(path);
                     if (path === PLUGIN_COLLECTION_QUERY_HTTP_PATH_V1) {
                         if (sharedCurrent && sharedPrevious && sharedRetained) {
-                            return { status: 200, data: { rows: [sharedCurrent, sharedPrevious, sharedRetained].map(resource => ({
+                            return { status: 200, data: { rows: ownRows.map(resource => ({
                                 ...resource.row, encryptedDataKey: resource.encryptedDataKey,
                             })), changeCursor: 3 } };
                         }
@@ -1369,7 +1377,7 @@ describe('Account plugin Data storage host', () => {
                 expect(history).toHaveBeenCalledTimes(2);
                 expect(requests).toEqual([paths.get, paths.sharedWithMe]);
                 await expect(collection.query({ index: 'by-status', prefix: ['open'], order: 'asc' })).resolves.toMatchObject({
-                    rows: [sharedCurrent, sharedPrevious, sharedRetained].map(resource => ({ value: logical(resource).value })),
+                    rows: ownRows.map(resource => ({ value: logical(resource).value })),
                 });
                 expect(history).toHaveBeenCalledTimes(3);
                 const grant = { principal: { kind: 'account', accountId: 'new-recipient' }, accessLevel: 'edit', expectedRevision: 1 } as const;
@@ -1381,7 +1389,21 @@ describe('Account plugin Data storage host', () => {
                     await write();
                     return ownerRow.commits - before;
                 };
+                const accountRoute = vi.spyOn(axios, 'get').mockImplementation(async url => {
+                    const path = new URL(url).pathname;
+                    if (!path.startsWith('/v1/kv/')) {
+                        expect(path).toMatch(/^\/v1\/account\/encryption\/(seal-)?currentness$/);
+                        return { status: 200, data: currentness() };
+                    }
+                    const row = kvRows.get(decodeURIComponent(path.slice('/v1/kv/'.length)));
+                    return row ? { status: 200, data: row } : { status: 404, data: { error: 'not_found' } };
+                });
+                onTestFinished(() => accountRoute.mockRestore());
                 expect(await refreshesFor(() => collection.sharing.setGrant(retained.rowId, grant)), 'share').toBe(1);
+                const { readItemShareAdmissions } = await import('@/api/client/readShareRecord');
+                const chosen = (await readItemShareAdmissions({ credentials, serverBaseUrl: 'https://collection-action.invalid' }, 'collection'))(
+                    JSON.stringify([PLUGIN_ID, COLLECTION_ID, retained.rowId]));
+                expect(['new-recipient', 'somebody-else'].map(id => chosen(id)), 'the person’s own record names whom they chose').toEqual([true, false]);
                 expect(await refreshesFor(() => collection.sharing.put({ ...address, value: edit, expectedRevision: 1 })), 'shared edit').toBe(1);
                 ownerRow.ordinary = true;
                 expect(await refreshesFor(() => collection.put(edit, { expectedRevision: 1 })), 'ordinary write').toBe(1);
@@ -1399,11 +1421,6 @@ describe('Account plugin Data storage host', () => {
 
                 const { createActionExecutor } = await import('@happier-dev/protocol/actions/actionExecutor');
                 const { createCliPluginCollectionSharingActionDeps } = await import('@/session/actions/cliActionDeps/pluginCollectionSharing');
-                const currentnessRoute = vi.spyOn(axios, 'get').mockImplementation(async url => {
-                    expect(new URL(url).pathname).toBe('/v1/account/encryption/currentness');
-                    return { status: 200, data: currentness() };
-                });
-                onTestFinished(() => currentnessRoute.mockRestore());
                 postActionRequest = (path, body) => {
                     if (path === PLUGIN_COLLECTION_CONTRACT_HTTP_PATH_V1) return { status: 200, data: { contract: admitted, access: 'writable' } };
                     if (path === paths.get) expect(PluginCollectionSharingGetRequestV1Schema.parse(body)).toMatchObject(address);
@@ -1415,6 +1432,7 @@ describe('Account plugin Data storage host', () => {
                     serverId: 'retained-collection', serverHttpBaseUrl: 'https://collection-action.invalid',
                     admitAccount: async () => null,
                     resolveHeaders: async () => ({ Authorization: `Bearer ${token}` }),
+                    openShareRecord: async () => ({ mode: 'needs_key' }),
                 }));
                 const { normalizeActionsSettingsV1 } = await import('@happier-dev/protocol/actions/actionSettings');
                 const context = { surface: 'cli', authority: 'present_user', actionsSettings: normalizeActionsSettingsV1({

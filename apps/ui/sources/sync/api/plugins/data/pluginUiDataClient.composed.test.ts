@@ -225,7 +225,7 @@ describe('Collection acquisition cursor publication', () => {
         const value = { id: 'link', note: 'private' };
         const encoded = encodePluginCollectionLogicalValueV1({ writePolicy: null, contract: sharedContract,
             isValidLogicalValue: candidate => typeof candidate.id === 'string', value,
-            encryptionMode: 'e2ee', material, resourceDataKey, randomBytes: length => new Uint8Array(length).fill(31) });
+            encryptionMode: 'e2ee', material, resourceDataKey, ownerAccountId: 'alice', randomBytes: length => new Uint8Array(length).fill(31) });
         if (encoded.status !== 'encoded') throw new Error('Expected resource fixture to seal');
         const encryptedDataKey = Buffer.from(sealEncryptedDataKeyEnvelopeV1({ purpose: 'collection', suite: 'legacy', dataKey: resourceDataKey,
             recipientPublicKey: tweetnacl.box.keyPair.fromSecretKey(deriveAccountMachineKeyFromRecoverySecret(secret)).publicKey,

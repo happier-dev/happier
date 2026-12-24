@@ -18,6 +18,9 @@ import { computeContentPublicKeyFingerprint } from '../../machines/identity/cont
 import { enrollAccountFromRecoverySecretV1, type AccountPqEnrollmentV1 } from '../../crypto/accountPqEnrollment.js';
 import { deriveAccountContentRootV2, deriveAccountXWingSeedV1 } from '../../crypto/keyDerivation.js';
 import { createXWingDraft11Recipient, loadXWingDraft11 } from '../../crypto/xWingDraft11.js';
+import { createItemShareStoreV1 } from '../../teams/itemShareRecordV1.js';
+import type { ItemShareRecordHost } from '../../teams/itemSharePressV1.js';
+import { sealCollectionResourceKeyCiphertext } from '../../crypto/accountScopedCipher.js';
 import { projectVerifiedOtherResourceRecipientV1 } from '../../teams/resourceRecipientKeyPreparationV1.js';
 
 const contract = normalizePluginAccountCollectionContractV1({ pluginId: 'example.documents', contribution: {
@@ -63,6 +66,17 @@ async function enrolledRecipient(homeId: string, accountId: string, recoverySecr
   };
 }
 
+/** One Account's own record of shared Collection items, in memory at the Account KV boundary. */
+function shareRecord() {
+  let row = { value: null as unknown, version: 0 };
+  const store = createItemShareStoreV1('collection', { read: async () => row, compareAndSet: async (value, version) => {
+    if (version !== row.version) return { success: false, ...row };
+    row = { value, version: version + 1 };
+    return { success: true, version: row.version };
+  } });
+  return { host: { mode: 'e2ee', store } as const, audience: async () => (await store.read()).items.map(item => item.audience) };
+}
+
 describe('Collection sharing client through authenticated transport', () => {
   it.each(['no current key', 'a key this device does not hold'] as const)('refuses to promote an encrypted Collection row when the Home names %s for the owner', async named => {
     const homeId = 'srv_12345678901234567890123456789012';
@@ -82,7 +96,7 @@ describe('Collection sharing client through authenticated transport', () => {
     const client = createPluginCollectionSharingClientV1<Document>({
       accountId: 'owner', contract, isValidLogicalValue: valid,
       parseStoredLogicalValue: input => valid(input) ? input : null,
-      readHomeId: () => homeId, requireCurrent: () => {}, crypto: { accountMaterial: material, readWritePolicy: async () => historicalWritePolicy, randomBytes,
+      openShareRecord: async () => shareRecord().host, readHomeId: () => homeId, requireCurrent: () => {}, crypto: { accountMaterial: material, readWritePolicy: async () => historicalWritePolicy, randomBytes,
         openKey: async () => null, readOwnXWingPublicKey: async () => own.publicKey },
       request: async (path, body) => {
         if (path.endsWith('/census')) return { status: 200, body: {
@@ -115,7 +129,7 @@ describe('Collection sharing client through authenticated transport', () => {
     if (encoded.status !== 'encoded') throw new Error(encoded.reason);
     const client = createPluginCollectionSharingClientV1<Document>({ accountId: 'peer', contract,
       isValidLogicalValue: valid, parseStoredLogicalValue: input => valid(input) ? input : null,
-      requireCurrent: () => {}, crypto: { accountMaterial: null, readWritePolicy: async () => admitAccountWritePolicy({ mode: 'plain' }), randomBytes, openKey: async () => null },
+      openShareRecord: async () => ({ mode: 'plain' }), requireCurrent: () => {}, crypto: { accountMaterial: null, readWritePolicy: async () => admitAccountWritePolicy({ mode: 'plain' }), randomBytes, openKey: async () => null },
       request: async path => path.endsWith('/put')
         ? { status: 409, body: refusal }
         : { status: 200, body: { ownerAccountId: 'owner', pluginId: contract.pluginId,
@@ -133,7 +147,7 @@ describe('Collection sharing client through authenticated transport', () => {
     if (encoded.status !== 'encoded') throw new Error(encoded.reason);
     const client = createPluginCollectionSharingClientV1<Document>({ accountId: 'peer', contract,
       isValidLogicalValue: valid, parseStoredLogicalValue: input => valid(input) ? input : null,
-      requireCurrent: () => {}, crypto: { accountMaterial: null, readWritePolicy: async () => admitAccountWritePolicy({ mode: 'plain' }), randomBytes, openKey: async () => null },
+      openShareRecord: async () => ({ mode: 'plain' }), requireCurrent: () => {}, crypto: { accountMaterial: null, readWritePolicy: async () => admitAccountWritePolicy({ mode: 'plain' }), randomBytes, openKey: async () => null },
       request: async () => ({ status: 200, body: { ownerAccountId: 'other-owner', pluginId: contract.pluginId,
         collectionId: contract.collectionId, rowId: 'document', access: 'view', encryptionMode: 'plain',
         encryptedDataKey: null, row: { rowId: 'document', revision: 1, content: encoded.content, projection: encoded.projection } } }),
@@ -166,7 +180,9 @@ describe('Collection sharing client through authenticated transport', () => {
     const historyReads: string[] = [];
     const historyRefusal = Object.assign(new Error('Account sign-in expired'), { code: 'not_authenticated' });
     let refuseHistory = false;
-    const options = (accountId: 'owner' | 'peer') => ({ accountId, readHomeId: () => homeId, contract, isValidLogicalValue: valid,
+    const ownerRecord = shareRecord();
+    const options = (accountId: 'owner' | 'peer') => ({ accountId,
+      openShareRecord: async () => mode === 'plain' ? { mode } as const : accountId === 'owner' ? ownerRecord.host : shareRecord().host, readHomeId: () => homeId, contract, isValidLogicalValue: valid,
       parseStoredLogicalValue: (input: unknown) => valid(input) ? input : null,
       requireCurrent: () => {},
       crypto: { accountMaterial: accountId === 'owner' && mode === 'e2ee' ? material : null, readWritePolicy: async () => writePolicy, randomBytes,
@@ -275,5 +291,172 @@ describe('Collection sharing client through authenticated transport', () => {
       expect(JSON.stringify(bodies)).not.toContain('Private note');
       expect(resource.row.content).toMatchObject({ t: 'encrypted', k: 'collection' });
     }
+  });
+});
+
+describe('whom a Collection item\'s key reaches', () => {
+  const homeId = 'srv_12345678901234567890123456789012';
+  const people = ['ada', 'bob', 'cem', 'eve'] as const;
+  type Person = typeof people[number];
+  type StoredRow = { row: PluginCollectionSharingResourceV1['row']; wraps: Map<string, string>; editors: Person[] };
+  const document = (id: string): Document => ({ id, title: `Title of ${id}`, note: `Note of ${id}` });
+
+  /** Ada's Home with two encrypted rows. `audience` is what the Home says about who may read them. */
+  async function createHome() {
+    const secrets = new Map(people.map(person => [person, randomBytes(32)] as const));
+    const recipients = new Map(await Promise.all(people.map(async person => [person, await enrolledRecipient(homeId, person, secrets.get(person)!)] as const)));
+    const writePolicy = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 12 });
+    const material = (person: Person) => ({ type: 'contentRoot' as const, contentRoot: deriveAccountContentRootV2(secrets.get(person)!) });
+    const rows = new Map<string, StoredRow>(['plan', 'diary'].map(id => {
+      const encoded = encodePluginCollectionLogicalValueV1({ contract, isValidLogicalValue: valid, value: document(id),
+        encryptionMode: 'e2ee', material: material('ada'), writePolicy, randomBytes });
+      if (encoded.status !== 'encoded') throw new Error(encoded.reason);
+      return [id, { row: { rowId: id, revision: 1, content: encoded.content, projection: encoded.projection }, wraps: new Map(), editors: [] }];
+    }));
+    const home = { audience: ['ada'] as Person[], sent: [] as string[], row: (id: string) => rows.get(id)! };
+    const open = async (person: Person, envelope: string) => {
+      const dataKey = openEncryptedDataKeyEnvelopeV1({ envelope: decodeBase64(envelope), purpose: 'collection',
+        recipient: recipients.get(person)!.key, kem: await loadXWingDraft11() });
+      return dataKey ? { dataKey } : null;
+    };
+    const client = (person: Person, host: ItemShareRecordHost | Error) => createPluginCollectionSharingClientV1<Document>({
+      accountId: person, contract, readHomeId: () => homeId, isValidLogicalValue: valid, requireCurrent: () => {},
+      parseStoredLogicalValue: input => valid(input) ? input : null,
+      openShareRecord: async () => { if (host instanceof Error) throw host; return host; },
+      crypto: { accountMaterial: material(person), readWritePolicy: async () => writePolicy, randomBytes,
+        readOwnXWingPublicKey: async () => recipients.get(person)!.key.publicKey, openKey: envelope => open(person, envelope) },
+      request: async (path, body) => {
+        const input = body as { rowId?: string } & Readonly<Record<string, unknown>>;
+        const operation = path.slice(path.lastIndexOf('/') + 1);
+        home.sent.push(operation);
+        const resource = (id: string): PluginCollectionSharingResourceV1 => ({ ownerAccountId: 'ada', pluginId: contract.pluginId,
+          collectionId: contract.collectionId, rowId: id, access: person === 'ada' ? 'owner' : rows.get(id)!.editors.includes(person) ? 'edit' : 'view',
+          encryptionMode: 'e2ee', encryptedDataKey: rows.get(id)!.wraps.get(person) ?? null, row: rows.get(id)!.row });
+        const census = (id: string, also: readonly string[] = []) => ({ ownerAccountId: 'ada', pluginId: contract.pluginId,
+          collectionId: contract.collectionId, rowId: id, access: resource(id).access, encryptionMode: 'e2ee',
+          dataEncryptionKey: rows.get(id)!.wraps.get('ada') ?? null, callerDataEncryptionKey: rows.get(id)!.wraps.get(person) ?? null,
+          recipients: people.filter(account => home.audience.includes(account) || also.includes(account)).map(account => {
+            const encryptedDataKey = rows.get(id)!.wraps.get(account) ?? null, { row } = recipients.get(account)!;
+            return { ...row, encryptedDataKey, recipientContentPublicKeyFingerprint: encryptedDataKey ? row.contentPublicKeyFingerprint : null };
+          }) });
+        if (operation === 'shared-with-me') {
+          const shared = [...rows].filter(([, stored]) => stored.wraps.has(person)).map(([id]) => id);
+          return { status: 200, body: { resources: shared.map(resource), nextCursor: null, recipientKeyCensuses: shared.map(id => census(id)) } };
+        }
+        const stored = rows.get(input.rowId!)!;
+        if (operation === 'census') {
+          const principal = input.principal as { kind: string; accountId?: string } | undefined;
+          return { status: 200, body: census(input.rowId!, principal?.accountId ? [principal.accountId] : []) };
+        }
+        if (operation === 'set-grant') {
+          const { promotion, recipientKeyEnvelopes = [] } = PluginCollectionSharingSetGrantRequestV1Schema.parse(body);
+          if (promotion) stored.row = { ...stored.row, revision: stored.row.revision + 1, content: promotion.content };
+          for (const wrap of promotion ? [promotion.ownerKeyEnvelope, ...promotion.recipientKeyEnvelopes] : recipientKeyEnvelopes) {
+            stored.wraps.set(wrap.recipientAccountId, wrap.encryptedDataKey);
+          }
+          return { status: 200, body: { changed: true } };
+        }
+        if (operation === 'commit-keys') {
+          const { recipientKeyEnvelopes } = input as unknown as { recipientKeyEnvelopes: { recipientAccountId: string; encryptedDataKey: string }[] };
+          for (const wrap of recipientKeyEnvelopes) stored.wraps.set(wrap.recipientAccountId, wrap.encryptedDataKey);
+          return { status: 200, body: { appliedRecipientAccountIds: recipientKeyEnvelopes.map(wrap => wrap.recipientAccountId), skippedRecipientAccountIds: [] } };
+        }
+        if (operation === 'revoke-grant') return { status: 200, body: { changed: true } };
+        if (operation === 'put') {
+          const put = PluginCollectionSharingPutRequestV1Schema.parse(body);
+          stored.row = { ...stored.row, revision: stored.row.revision + 1, content: put.content, projection: put.projection };
+        }
+        return { status: 200, body: resource(input.rowId!) };
+      },
+    });
+    const holders = (id: string) => [...rows.get(id)!.wraps.keys()].sort();
+    return Object.assign(home, { client, holders, openKey: open });
+  }
+  const person = (accountId: Person) => ({ principal: { kind: 'account', accountId } as const, accessLevel: 'view' as const, expectedRevision: 1 });
+  const team = { principal: { kind: 'team', teamId: 'design' } as const, accessLevel: 'edit' as const, expectedRevision: 1 };
+  const plan = { ownerAccountId: 'ada', rowId: 'plan' };
+
+  it('gives the key only to the person the owner chose, whoever else the Home lists', async () => {
+    const home = await createHome(), record = shareRecord(), ada = home.client('ada', record.host);
+    home.audience = ['ada', 'eve'];
+    await ada.setGrant('plan', person('bob'));
+    await ada.get(plan);
+    await ada.sharedWithMe();
+    expect(home.holders('plan')).toEqual(['ada', 'bob']);
+    expect(await record.audience()).toEqual([{ accountIds: ['bob'], teamIds: [], groupIds: [] }]);
+    await expect(home.client('bob', shareRecord().host).get(plan)).resolves.toMatchObject({ value: document('plan') });
+  });
+
+  it('gives a later Team member the key from the owner\'s Team list, and never from an editor', async () => {
+    const home = await createHome(), record = shareRecord();
+    home.audience = ['ada', 'bob'];
+    home.row('plan').editors.push('bob');
+    await home.client('ada', record.host).setGrant('plan', team);
+    home.audience.push('cem');
+    const bob = home.client('bob', record.host);
+    await bob.get(plan);
+    await bob.sharedWithMe();
+    expect(home.holders('plan')).toEqual(['ada', 'bob']);
+    await home.client('ada', record.host).sharedWithMe({ sharedWithTeamId: 'design' });
+    expect(home.holders('plan')).toEqual(['ada', 'bob', 'cem']);
+  });
+
+  it('refuses another row that the Home shows in place of the shared one', async () => {
+    const home = await createHome(), record = shareRecord(), ada = home.client('ada', record.host);
+    await ada.setGrant('plan', team);
+    await ada.setGrant('diary', person('bob'));
+    home.audience.push('cem');
+    const shown = home.row('plan'), diary = home.row('diary');
+    shown.row = { ...diary.row, rowId: 'plan' };
+    shown.wraps = new Map([['ada', diary.wraps.get('ada')!]]);
+    await expect(ada.get(plan)).rejects.toMatchObject({ code: 'collection_content_unavailable' });
+    await expect(ada.setGrant('plan', { ...person('cem'), expectedRevision: 2 })).rejects.toMatchObject({ code: 'collection_content_unavailable' });
+    expect(home.holders('plan')).toEqual(['ada']);
+  });
+
+  it('waits with the key of a row whose content names no row until its next save', async () => {
+    const home = await createHome(), record = shareRecord(), ada = home.client('ada', record.host), plannedRow = home.row('plan');
+    await ada.setGrant('plan', team);
+    const { dataKey } = (await home.openKey('ada', plannedRow.wraps.get('ada')!))!;
+    plannedRow.row = { ...plannedRow.row, content: { t: 'encrypted', k: 'collection',
+      c: sealCollectionResourceKeyCiphertext({ dataKey, payload: { note: 'Earlier' }, randomBytes }) } };
+    home.audience.push('cem');
+    await expect(ada.get(plan)).resolves.toMatchObject({ value: { note: 'Earlier' } });
+    await ada.setGrant('plan', { ...person('bob'), expectedRevision: 2 });
+    expect(home.holders('plan')).toEqual(['ada']);
+    await ada.put({ ownerAccountId: 'ada', value: document('plan'), expectedRevision: 2 });
+    home.audience.push('bob');
+    await ada.get(plan);
+    expect(home.holders('plan')).toEqual(['ada', 'bob', 'cem']);
+  });
+
+  it('takes a person out of the record before the Home ends the share', async () => {
+    const home = await createHome(), record = shareRecord(), ada = home.client('ada', record.host);
+    await ada.setGrant('plan', person('bob'));
+    await expect(ada.revokeGrant('plan', { principal: person('bob').principal })).resolves.toEqual({ changed: true });
+    expect(await record.audience()).toEqual([]);
+    home.audience.push('bob');
+    home.row('plan').wraps.delete('bob');
+    await ada.get(plan);
+    expect(home.holders('plan')).toEqual(['ada']);
+  });
+
+  it('starts with an empty audience when a deleted row\'s id is used again', async () => {
+    const home = await createHome(), record = shareRecord(), ada = home.client('ada', record.host);
+    const unshared = home.row('plan').row;
+    await ada.setGrant('plan', team);
+    home.row('plan').row = unshared;
+    home.row('plan').wraps.clear();
+    home.audience.push('cem');
+    await ada.setGrant('plan', person('bob'));
+    await ada.get(plan);
+    expect(home.holders('plan')).toEqual(['ada', 'bob']);
+    expect(await record.audience()).toEqual([{ accountIds: ['bob'], teamIds: [], groupIds: [] }]);
+  });
+
+  it('shares nothing while the record can\'t be read', async () => {
+    const home = await createHome(), ada = home.client('ada', new Error('offline'));
+    await expect(ada.setGrant('plan', person('bob'))).rejects.toMatchObject({ code: 'share_record_unavailable', outcome: 'refused' });
+    expect(home.sent).toEqual(['get']);
   });
 });

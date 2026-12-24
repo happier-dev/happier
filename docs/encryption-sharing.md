@@ -192,7 +192,7 @@ Account KV document per kind of item: `workspace:item-shares:<kind>:v1`
 ([`itemShareRecordV1.ts`](../packages/protocol/src/teams/itemShareRecordV1.ts)). It follows
 the Key-value store envelope and Account conversion rules. An entry names the item and the
 chosen Accounts, Teams and Groups. The kinds so far are `saved_secret`,
-`artifact`, `task` and `discussion`.
+`artifact`, `task`, `discussion` and `collection`.
 
 - **Deciding.** The census says who is owed an envelope; `admitItemRecipientsV1` says who
   may have one. An entry that names a Team or Group admits the roster the Home reports for
@@ -241,6 +241,18 @@ chosen Accounts, Teams and Groups. The kinds so far are `saved_secret`,
   the Discussion seals the id into it first, through the ordinary rename. When somebody still
   waits, opening the Discussion delivers to the people in the opener's own record only. The thread
   of a Happier Task has no key of its own and follows its Task.
+- **Collection items** of a plugin, such as a saved query or a connection in Database Workbench,
+  use the `collection` document. An entry's id joins the plugin, the Collection and the row. The
+  encrypted content names its row under `$sealedFor` (owner, plugin, Collection, row), beside the
+  plugin's own fields and never shown to it; content that names another row is unreadable. Content
+  without that entry still opens, and its key goes to somebody else after the next save. Only the
+  owner shares an item and only the owner's client hands out its key: somebody who may edit it no
+  longer does. When a later Team member waits, the owner's client delivers as the owner reads the
+  item or lists the Team's items; there is no background pass. The client reads the record once per
+  page, and only when somebody waits. A row's first share starts from an empty entry, so an id that a
+  plugin uses again after a delete doesn't bring back the earlier audience. Fields the plugin declares readable for the Home are not
+  part of the sealed content. The staged conversion of an Account's Collections has no client yet;
+  its first client has to write `$sealedFor` and the entries.
 - **Comments on a Document or canvas** follow the Document's own decision (`admitArtifactReadersV1`),
   and people named with a comment or invited later follow the Discussion entry above. For a Team's
   Document that decision is everybody the Home lists; for your own it is you and the people in your

@@ -4,9 +4,10 @@ import type { AccountScopedContentCryptoMaterial, AdmittedAccountWritePolicy } f
 import { createRecoverySelectedResealHistoryReader, type RecoverySelectedResealHistory } from '../../auth/recoveryHistoryV1.js';
 import { ENCRYPTED_DATA_KEY_V1_BYTES } from '../../crypto/encryptedDataKeyEnvelopeV1.js';
 import type { PrincipalRefV1 } from '../../teams/principal.js';
-import { AccountRecipientKeyUnavailableError, refreshOwnResourceKeyCopyV1, requireOwnAccountSealRecipientV1, sealResourceRecipientKeyEnvelopesV1,
+import { AccountRecipientKeyUnavailableError, isResourceRecipientEnvelopeOwedV1, refreshOwnResourceKeyCopyV1, requireOwnAccountSealRecipientV1, sealResourceRecipientKeyEnvelopesV1,
   runResourceRecipientKeyPreparationV1 } from '../../teams/resourceRecipientKeyPreparationV1.js';
-import { UNRECORDED_ITEM_RECIPIENTS_V1 } from '../../teams/itemShareRecordV1.js';
+import { admitItemRecipientsV1, editItemShareV1, EMPTY_ITEM_SHARE_AUDIENCE_V1, type ItemRecipientAdmissionV1, type ItemSharesV1 } from '../../teams/itemShareRecordV1.js';
+import { pressItemShareV1, shareItemEditV1, unshareItemEditV1, type ItemShareEditV1, type ItemShareRecordHost } from '../../teams/itemSharePressV1.js';
 import { createPluginCollectionLogicalRowReaderV1, decodePluginCollectionLogicalRowV1, encodePluginCollectionLogicalValueV1,
   type PluginCollectionLogicalValueV1 } from './collectionLogicalCodecV1.js';
 import { PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1 } from './collectionLimitsV1.js';
@@ -53,6 +54,8 @@ export type PluginCollectionSharingClientOptionsV1<TValue extends PluginCollecti
     /** The X-Wing public key this device derives from its own current recovery key. */
     readOwnXWingPublicKey?: () => Promise<Uint8Array | null | undefined>;
   }>;
+  /** Whom this Account chose for its own Collection items. Opened for a share, and when somebody is owed a key. */
+  openShareRecord: () => Promise<ItemShareRecordHost>;
   createError?: (code: string, outcome: OperationOutcome, details?: OperationRefusal) => Error;
   /** A realm error already classified by its canonical transport is not reinterpreted. */
   isTypedError?: (error: unknown) => boolean;
@@ -67,6 +70,7 @@ export function createPluginCollectionSharingClientV1<TValue extends PluginColle
   const identity = { pluginId: contract.pluginId, collectionId: contract.collectionId };
   const contractRef = { ...identity, schemaVersion: contract.schemaVersion, contractDigest: contract.contractDigest };
   const address = (ownerAccountId: string, rowId: string) => ({ ...identity, ownerAccountId, rowId });
+  const recordId = (rowId: string) => JSON.stringify([identity.pluginId, identity.collectionId, rowId]);
   const validateIdentity = (value: PluginCollectionSharingAddressV1, expected?: Readonly<{ ownerAccountId: string; rowId: string }>) => {
     if (value.pluginId !== identity.pluginId || value.collectionId !== identity.collectionId
       || (expected && (value.ownerAccountId !== expected.ownerAccountId || value.rowId !== expected.rowId))) {
@@ -150,7 +154,7 @@ export function createPluginCollectionSharingClientV1<TValue extends PluginColle
     }
     const input = { contract, row: resource.row,
       encryptionMode: resource.encryptionMode, material: options.crypto.accountMaterial,
-      ...(dataKey ? { resourceDataKey: dataKey } : {}), parseStoredLogicalValue: options.parseStoredLogicalValue };
+      ...(dataKey ? { resourceDataKey: dataKey, ownerAccountId: resource.ownerAccountId } : {}), parseStoredLogicalValue: options.parseStoredLogicalValue };
     const { readPredecessorHistory } = options.crypto;
     const reader = checkCurrent && resource.encryptionMode === 'e2ee' && !dataKey && readPredecessorHistory
       ? createPluginCollectionLogicalRowReaderV1(async () => {
@@ -164,7 +168,7 @@ export function createPluginCollectionSharingClientV1<TValue extends PluginColle
       const decoded = reader ? await reader.decode(input) : decodePluginCollectionLogicalRowV1(input);
       if (decoded.status !== 'decoded') throw error('collection_content_unavailable');
       if (checkCurrent) await options.requireCurrent();
-      return { resource, dataKey: historical ? null : dataKey, logical: { ownerAccountId: resource.ownerAccountId, access: resource.access,
+      return { resource, dataKey: historical ? null : dataKey, namesRow: decoded.namesRow === true, logical: { ownerAccountId: resource.ownerAccountId, access: resource.access,
         rowId: decoded.rowId, revision: decoded.revision, value: decoded.value } };
     } finally {
       reader?.dispose();
@@ -172,10 +176,10 @@ export function createPluginCollectionSharingClientV1<TValue extends PluginColle
     }
   };
   const prepareRecipientKeys = async (input: Pick<Parameters<typeof sealResourceRecipientKeyEnvelopesV1>[0],
-    'dataKey' | 'recipients' | 'replaceExisting'>) => {
+    'dataKey' | 'recipients' | 'admits' | 'replaceExisting'>) => {
     const homeId = await options.readHomeId?.();
     try {
-      return await sealResourceRecipientKeyEnvelopesV1({ ...input, admits: UNRECORDED_ITEM_RECIPIENTS_V1, homeId: homeId ?? undefined,
+      return await sealResourceRecipientKeyEnvelopesV1({ ...input, homeId: homeId ?? undefined,
         actor: { accountId: options.accountId, readXWingPublicKey: options.crypto.readOwnXWingPublicKey },
         purpose: 'collection', randomBytes: options.crypto.randomBytes });
     } catch (cause) {
@@ -183,35 +187,49 @@ export function createPluginCollectionSharingClientV1<TValue extends PluginColle
       throw cause;
     }
   };
+  /** One read of the record for a whole page. A record this device can't read admits nobody, so another device delivers. */
+  const readAdmissions = () => {
+    let shares: Promise<ItemSharesV1 | null> | undefined;
+    return async (rowId: string): Promise<ItemRecipientAdmissionV1> => admitItemRecipientsV1(await (shares ??= options.openShareRecord()
+      .then(async host => host.mode === 'e2ee' ? await host.store.read() : null).catch(() => null)), recordId(rowId));
+  };
   /**
-   * Keyholder-read repair (the Artifact pattern): an editor who holds the row key seals it for every
-   * recipient the live census still owes, such as a member who joined the Team after the share.
-   * View-only readers cannot commit keys, so they skip it. A failed repair never fails the read.
+   * The owner's later-member repair, run when the owner reads the row: whoever the owner's record admits and the Home
+   * still owes a key gets one, such as a member who joined the Team after the share. Everybody else keeps waiting.
+   * The content has to name the row before its key goes to anybody. A failed repair never fails the read.
    */
   const prepareRecipients = async (
     opened: Awaited<ReturnType<typeof open>>,
     readCensus: (target: PluginCollectionSharingAddressV1) => Promise<PluginCollectionSharingCensusResponseV1>,
+    admissions: ReturnType<typeof readAdmissions>,
   ) => {
     const { resource, dataKey } = opened;
-    if (!dataKey || resource.encryptionMode !== 'e2ee' || resource.access === 'view') return;
+    if (!dataKey || !opened.namesRow || resource.encryptionMode !== 'e2ee' || resource.ownerAccountId !== options.accountId) return;
     const target = address(resource.ownerAccountId, resource.rowId);
     try {
       await runResourceRecipientKeyPreparationV1({ purpose: 'collection', dataKey, openedDataEncryptionKey: resource.encryptedDataKey,
         randomBytes: options.crypto.randomBytes,
         readCensus: () => readCensus(target),
         validateIdentity: census => validateIdentity(census, target),
-        prepare: prepareRecipientKeys,
+        prepare: async input => input.recipients.some(recipient => isResourceRecipientEnvelopeOwedV1(recipient))
+          ? await prepareRecipientKeys({ ...input, admits: await admissions(resource.rowId) }) : [],
         dataKeyChangedError: () => error('collection_revision_conflict'),
         commit: async body => parse(PluginCollectionSharingCommitKeysResponseV1Schema,
           await request(paths.commitKeys, { ...target, ...body }, 'mutation'), 'mutation'),
       });
     } catch (cause) {
-      // The next keyholder can retry. Report a declined write without withholding the authorized row.
+      // The owner's next read can retry. Report a declined write without withholding the authorized row.
       if (cause && typeof cause === 'object'
         && 'code' in cause && cause.code === 'recipient_key_unavailable') {
         console.warn('Collection recipient key repair refused', cause.code);
       }
     }
+  };
+  /** The owner's press: the record loses somebody before the Home is asked, and gains somebody once it accepted. */
+  const press = async <T extends object>(edit: ItemShareEditV1, callHome: (shares?: ItemSharesV1) => Promise<T>): Promise<T> => {
+    const result = await pressItemShareV1({ itemKind: 'collection', ...edit }, { openRecord: options.openShareRecord, callHome });
+    if ('errorCode' in result) throw error(result.errorCode);
+    return result;
   };
   const readResource = async (input: Readonly<{ ownerAccountId: string; rowId: string }>) => {
     const resource = parse(PluginCollectionSharingResourceV1Schema,
@@ -238,7 +256,7 @@ export function createPluginCollectionSharingClientV1<TValue extends PluginColle
         signedXWingRecipient: census.recipients.find(recipient => recipient.recipientAccountId === options.accountId)?.signedXWingRecipient });
       await refreshOwnResourceKeyCopyV1({ purpose: 'collection', dataKey: retained.dataKey, openedDataEncryptionKey: encryptedDataKey, ownRecipient,
         opensContent: resourceDataKey => decodePluginCollectionLogicalRowV1({ contract, row: resource.row, encryptionMode: 'e2ee', material: null,
-          resourceDataKey, parseStoredLogicalValue: options.parseStoredLogicalValue }).status === 'decoded',
+          resourceDataKey, ownerAccountId: options.accountId, parseStoredLogicalValue: options.parseStoredLogicalValue }).status === 'decoded',
         randomBytes: options.crypto.randomBytes,
         commit: async body => parse(PluginCollectionSharingCommitKeysResponseV1Schema,
           await request(paths.commitKeys, { ...target, ...body }, 'mutation'), 'mutation') });
@@ -255,14 +273,14 @@ export function createPluginCollectionSharingClientV1<TValue extends PluginColle
     const encoded = encodePluginCollectionLogicalValueV1({ contract, value, isValidLogicalValue: options.isValidLogicalValue,
       encryptionMode: current.resource.encryptionMode, material: options.crypto.accountMaterial,
       writePolicy,
-      ...(current.dataKey ? { resourceDataKey: current.dataKey } : {}), randomBytes: options.crypto.randomBytes });
+      ...(current.dataKey ? { resourceDataKey: current.dataKey, ownerAccountId: current.resource.ownerAccountId } : {}), randomBytes: options.crypto.randomBytes });
     if (encoded.status !== 'encoded') throw error('collection_content_unavailable');
     return encoded;
   };
   return {
     get: (input: Readonly<{ ownerAccountId: string; rowId: string }>) => withResourceHistory(async history => {
       const opened = await read(input, history);
-      await prepareRecipients(opened, readCensus);
+      await prepareRecipients(opened, readCensus, readAdmissions());
       return opened.logical;
     }),
     put: async (input: Readonly<{ ownerAccountId: string; value: TValue; expectedRevision: number }>) => {
@@ -281,10 +299,11 @@ export function createPluginCollectionSharingClientV1<TValue extends PluginColle
       const result = await list(input);
       const recipientCensuses = new Map((result.recipientKeyCensuses ?? []).map(census =>
         [JSON.stringify([census.ownerAccountId, census.rowId]), census] as const));
+      const admissions = readAdmissions();
       const rows = await Promise.all(result.resources.map(async resource => {
         const opened = await open(resource, history);
         const census = recipientCensuses.get(JSON.stringify([resource.ownerAccountId, resource.rowId]));
-        if (census) await prepareRecipients(opened, async () => census);
+        if (census) await prepareRecipients(opened, async () => census, admissions);
         return {
           ...opened.logical,
           ...(resource.sharedWithTeamScope === undefined ? {} : { sharedWithTeamScope: resource.sharedWithTeamScope }),
@@ -307,32 +326,41 @@ export function createPluginCollectionSharingClientV1<TValue extends PluginColle
       validateIdentity(result, target);
       return { ownerAccountId: result.ownerAccountId, access: result.access, grants: result.grants };
     },
-    revokeGrant: async (rowId: string, input: Readonly<{ principal: PrincipalRefV1 }>) =>
-      parse(PluginCollectionSharingMutationResponseV1Schema,
-        await request(paths.revokeGrant, { ...address(options.accountId, rowId), principal: input.principal }, 'mutation'), 'mutation'),
+    revokeGrant: (rowId: string, input: Readonly<{ principal: PrincipalRefV1 }>) =>
+      press(unshareItemEditV1(recordId(rowId), input.principal), async () => parse(PluginCollectionSharingMutationResponseV1Schema,
+        await request(paths.revokeGrant, { ...address(options.accountId, rowId), principal: input.principal }, 'mutation'), 'mutation')),
     setGrant: async (rowId: string, input: Readonly<{ principal: PrincipalRefV1; accessLevel: 'view' | 'edit'; expectedRevision: number }>) => {
       const target = address(options.accountId, rowId);
       const current = await readForWrite(target);
-      const body: PluginCollectionSharingSetGrantRequestV1 = { ...target, principal: input.principal,
-        accessLevel: input.accessLevel, expectedRevision: input.expectedRevision };
-      if (current.resource.encryptionMode === 'e2ee') {
-        const census = parse(PluginCollectionSharingCensusResponseV1Schema,
-          await request(paths.census, { ...target, principal: input.principal }));
-        validateIdentity(census, target);
-        const dataKey = current.dataKey ?? options.crypto.randomBytes(ENCRYPTED_DATA_KEY_V1_BYTES);
-        try {
-          const prepared = await prepareRecipientKeys({ dataKey, recipients: census.recipients, replaceExisting: !current.dataKey });
-          if (current.dataKey) body.recipientKeyEnvelopes = prepared;
-          else {
-            const ownerKeyEnvelope = prepared.find(item => item.recipientAccountId === options.accountId);
-            if (!ownerKeyEnvelope) throw error('recipient_key_unavailable');
-            const encoded = await encode(current.logical.value, { resource: current.resource, dataKey });
-            body.promotion = { expectedRevision: input.expectedRevision, content: encoded.content, ownerKeyEnvelope,
-              recipientKeyEnvelopes: prepared.filter(item => item.recipientAccountId !== options.accountId) };
-          }
-        } finally { if (!current.dataKey) dataKey.fill(0); }
-      }
-      return parse(PluginCollectionSharingMutationResponseV1Schema, await request(paths.setGrant, body, 'mutation'), 'mutation');
+      const edit = shareItemEditV1(recordId(rowId), input.principal);
+      // A row without its own key was never shared, so an entry under its id belongs to a deleted row.
+      return press(current.dataKey ? edit : { ...edit,
+        narrow: record => editItemShareV1(record, recordId(rowId), () => ({ audience: EMPTY_ITEM_SHARE_AUDIENCE_V1 })) }, async shares => {
+        const body: PluginCollectionSharingSetGrantRequestV1 = { ...target, principal: input.principal,
+          accessLevel: input.accessLevel, expectedRevision: input.expectedRevision };
+        if (current.resource.encryptionMode === 'e2ee') {
+          const census = parse(PluginCollectionSharingCensusResponseV1Schema,
+            await request(paths.census, { ...target, principal: input.principal }));
+          validateIdentity(census, target);
+          const chosen = admitItemRecipientsV1(shares ?? null, recordId(rowId));
+          // A row whose content doesn't name it yet shares its key after its next save.
+          const admits: ItemRecipientAdmissionV1 = accountId => accountId === options.accountId
+            || (!current.dataKey || current.namesRow) && chosen(accountId);
+          const dataKey = current.dataKey ?? options.crypto.randomBytes(ENCRYPTED_DATA_KEY_V1_BYTES);
+          try {
+            const prepared = await prepareRecipientKeys({ dataKey, recipients: census.recipients, admits, replaceExisting: !current.dataKey });
+            if (current.dataKey) body.recipientKeyEnvelopes = prepared;
+            else {
+              const ownerKeyEnvelope = prepared.find(item => item.recipientAccountId === options.accountId);
+              if (!ownerKeyEnvelope) throw error('recipient_key_unavailable');
+              const encoded = await encode(current.logical.value, { resource: current.resource, dataKey });
+              body.promotion = { expectedRevision: input.expectedRevision, content: encoded.content, ownerKeyEnvelope,
+                recipientKeyEnvelopes: prepared.filter(item => item.recipientAccountId !== options.accountId) };
+            }
+          } finally { if (!current.dataKey) dataKey.fill(0); }
+        }
+        return parse(PluginCollectionSharingMutationResponseV1Schema, await request(paths.setGrant, body, 'mutation'), 'mutation');
+      });
     },
   };
 }

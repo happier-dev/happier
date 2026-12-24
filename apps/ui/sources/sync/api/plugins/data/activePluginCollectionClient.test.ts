@@ -1153,7 +1153,7 @@ describe('active Account Collection direct client', () => {
                 const dataKey = randomBytes(32);
                 const row = encodePluginCollectionLogicalValueV1({ contract, isValidLogicalValue: (value): value is typeof value => true,
                     value: { id: retained.rowId, ...retained.projection, privateNote: retained.rowId }, encryptionMode: 'e2ee',
-                    material: null, writePolicy: null, resourceDataKey: dataKey, randomBytes });
+                    material: null, writePolicy: null, resourceDataKey: dataKey, ownerAccountId: accountId, randomBytes });
                 if (row.status !== 'encoded') throw new Error('Expected the sharing row writer to encode the fixture');
                 const { encryptedDataKey } = await sealAccountRecipientDataKey({ purpose: 'collection', dataKey, randomBytes,
                     recipient: { kind: 'other', recipient: projectVerifiedOtherResourceRecipientV1({

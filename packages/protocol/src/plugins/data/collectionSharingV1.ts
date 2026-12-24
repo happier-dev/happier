@@ -79,7 +79,7 @@ export type PluginCollectionSharingListRequestV1 = z.infer<typeof PluginCollecti
 export const PluginCollectionSharingListResponseV1Schema = lazyZodSchema(() => z.strictObject({
   resources: z.array(PluginCollectionSharingResourceV1Schema), nextCursor: z.nullable(z.string()),
   identities: z.optional(z.array(PluginCollectionSharingIdentityV1Schema)),
-  /** Best-effort recipient work for editable encrypted resources on this page. */
+  /** Best-effort recipient work for the reader's own encrypted resources on this page: only an owner delivers a key. */
   recipientKeyCensuses: z.optional(z.array(PluginCollectionSharingCensusResponseV1Schema)
     .check(z.maxLength(PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1))),
   /** Authenticated reader's AccountChange cursor from the recency page snapshot. */
