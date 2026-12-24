@@ -2064,6 +2064,8 @@ export type BundledPluginTranslationKey =
     | 'plugins.channels.surface.webhookEndpointTransferSetupRequiredDescription'
     | 'plugins.channels.surface.webhookEndpointUrl'
     | 'plugins.channels.surface.webhookEndpointUrlCopy'
+    | 'plugins.channels.surface.webhookLeftOnDescription'
+    | 'plugins.channels.surface.webhookLeftOnTitle'
     | 'plugins.channels.text.alertDestination'
     | 'plugins.channels.text.cancelConversationPairing'
     | 'plugins.channels.text.cancelConversationPairingQuestion'
@@ -2411,6 +2413,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.database.connect.openSavedSecret'
     | 'plugins.database.connect.pending'
     | 'plugins.database.connect.remove'
+    | 'plugins.database.connect.removeDetail'
     | 'plugins.database.connect.retainSharedSecret'
     | 'plugins.database.connect.retireTeamLogin'
     | 'plugins.database.connect.section'
@@ -2491,6 +2494,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.database.console.parametersLead'
     | 'plugins.database.console.partial'
     | 'plugins.database.console.read'
+    | 'plugins.database.console.readModeChooseWrite'
     | 'plugins.database.console.readModeRefusal'
     | 'plugins.database.console.result'
     | 'plugins.database.console.resultRow'
@@ -10795,6 +10799,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.channels.surface.webhookEndpointTransferSetupRequiredDescription",
   "plugins.channels.surface.webhookEndpointUrl",
   "plugins.channels.surface.webhookEndpointUrlCopy",
+  "plugins.channels.surface.webhookLeftOnDescription",
+  "plugins.channels.surface.webhookLeftOnTitle",
   "plugins.channels.text.alertDestination",
   "plugins.channels.text.cancelConversationPairing",
   "plugins.channels.text.cancelConversationPairingQuestion",
@@ -11142,6 +11148,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.database.connect.openSavedSecret",
   "plugins.database.connect.pending",
   "plugins.database.connect.remove",
+  "plugins.database.connect.removeDetail",
   "plugins.database.connect.retainSharedSecret",
   "plugins.database.connect.retireTeamLogin",
   "plugins.database.connect.section",
@@ -11222,6 +11229,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.database.console.parametersLead",
   "plugins.database.console.partial",
   "plugins.database.console.read",
+  "plugins.database.console.readModeChooseWrite",
   "plugins.database.console.readModeRefusal",
   "plugins.database.console.result",
   "plugins.database.console.resultRow",

@@ -1171,6 +1171,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_SPECIFIERS: readonly string[] = Ob
     '@happier-dev/protocol/connect/resolveConnectedServicesLaunchAuthV1',
     '@happier-dev/protocol/connect/sessionConnectedServiceAuthSwitch',
     '@happier-dev/protocol/connect/teamResourceConnectedServiceSelectionIdentity',
+    '@happier-dev/protocol/connectivity/ipAddressLiteral',
     '@happier-dev/protocol/connectivity/iroh/endpointDescriptorV1',
     '@happier-dev/protocol/connectivity/iroh/machineAdmissionHandshakeV1',
     '@happier-dev/protocol/connectivity/iroh/machineHandshakeV1',

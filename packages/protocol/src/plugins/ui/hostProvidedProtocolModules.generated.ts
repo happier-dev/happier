@@ -1173,6 +1173,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_IMPORTERS: Readonly<Record<
     '@happier-dev/protocol/connect/resolveConnectedServicesLaunchAuthV1': () => import('../../connect/resolveConnectedServicesLaunchAuthV1.js'),
     '@happier-dev/protocol/connect/sessionConnectedServiceAuthSwitch': () => import('../../connect/sessionConnectedServiceAuthSwitch.js'),
     '@happier-dev/protocol/connect/teamResourceConnectedServiceSelectionIdentity': () => import('../../connect/teamResourceConnectedServiceSelectionIdentity.js'),
+    '@happier-dev/protocol/connectivity/ipAddressLiteral': () => import('../../connectivity/ipAddressLiteral.js'),
     '@happier-dev/protocol/connectivity/iroh/endpointDescriptorV1': () => import('../../connectivity/iroh/endpointDescriptorV1.js'),
     '@happier-dev/protocol/connectivity/iroh/machineAdmissionHandshakeV1': () => import('../../connectivity/iroh/machineAdmissionHandshakeV1.js'),
     '@happier-dev/protocol/connectivity/iroh/machineHandshakeV1': () => import('../../connectivity/iroh/machineHandshakeV1.js'),

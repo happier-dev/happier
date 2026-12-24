@@ -21,6 +21,7 @@ export type PluginWebhooksActionInputById = {
         webhookEndpointId: string;
         expectedRevision: number;
         idempotencyKey: string;
+        onlyIfUnused?: true | undefined;
     };
     readonly "plugin.webhook.endpoint.retarget": {
         webhookEndpointId: string;
@@ -216,7 +217,7 @@ export type PluginWebhooksActionResultById = {
         revokedAt?: number | undefined;
     };
     readonly "plugin.webhook.endpoint.revoke": {
-        kind: 'alreadyRevoked' | 'revoked';
+        kind: 'alreadyRevoked' | 'inUse' | 'revoked';
         webhookEndpointId: string;
         revision: number;
     };

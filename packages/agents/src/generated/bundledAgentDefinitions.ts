@@ -292,6 +292,9 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
   ],
   "cli": {
     "auth": {
+      "environmentVariables": [
+        "AUGMENT_SESSION_AUTH"
+      ],
       "loginLaunches": [
         {
           "args": [
@@ -300,6 +303,7 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
           "kind": "primary"
         }
       ],
+      "missingCredentialState": "unknown",
       "support": "login_terminal"
     },
     "displayName": "Auggie CLI",
@@ -3960,6 +3964,9 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
   "kiro": Object.freeze(({
   "cli": {
     "auth": {
+      "environmentVariables": [
+        "KIRO_API_KEY"
+      ],
       "loginLaunches": [
         {
           "args": [
