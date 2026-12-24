@@ -1014,7 +1014,7 @@ export const en = {
             noRunValue: "No run yet",
             notRecordedInRun: "Not recorded in this run",
             mightNotHaveRun: "Might not have run",
-            triggerNoPayload: "This trigger has no event payload to browse. Declared Workflow inputs are available to its steps.",
+            triggerNoPayload: "This start gives the steps no values of its own. They can still use the workflow’s inputs.",
             result: "Result",
             editJsonSchema: "Edit as JSON Schema",
             invalidJsonSchema: "Enter a valid JSON Schema.",

@@ -2740,7 +2740,7 @@ const enAutomations = {
       everyMatch:
         'Keeps running for selected Events while this trigger is enabled.',
     },
-    lifecycleMatchCount: 'Number of matches',
+    lifecycleMatchCount: 'How many',
     scheduleInterval: ({
       minutes,
       timezone,

@@ -25639,7 +25639,7 @@ const ca = translated(workflowValueReferenceTranslations.ca, {
             noRunValue: "Encara no hi ha cap execució",
             notRecordedInRun: "No s’ha registrat en aquesta execució",
             mightNotHaveRun: "Pot ser que no s’hagi executat",
-            triggerNoPayload: "Aquest activador no té cap càrrega d’esdeveniment per explorar. Les entrades declarades del flux estan disponibles per als seus passos.",
+            triggerNoPayload: "Aquest activador no dona valors propis als passos. Igualment poden fer servir les entrades del flux.",
             result: "Resultat",
             editJsonSchema: "Edita com a JSON Schema",
             invalidJsonSchema: "Introdueix un esquema JSON vàlid.",

@@ -44,6 +44,7 @@ import {
     formatTriggerSummary,
     readNextScheduledRunRefreshAtMs,
 } from './formatTriggerSummary';
+import { useSessionLifecycleScopeNames } from './useSessionLifecycleScopeNames';
 import { readOfflineTriggerEventName } from './readOfflineTriggerEventName';
 import { readTriggerScheduleHold } from './scheduleHoldPresentation';
 import { isSessionLifecycleWhen, carryPullRequestApprovalProfile, readScheduleWhen, readTriggerWhen, type TriggerWhenValue } from './sessionTriggerForm';
@@ -344,6 +345,8 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
         ...pending.flatMap((item) => item.nativeEvent?.machineId ? [item.nativeEvent.machineId] : []),
     ], [pending, placement.machineId, props.set?.placements]);
     const machineNamesById = useMachineDisplayNamesById(referencedMachineIds, { serverId: serverId ?? undefined });
+    const lifecycleSubject = (when: TriggerWhenValue | null) => when !== null && isSessionLifecycleWhen(when) ? when.subject : undefined;
+    const scopeName = useSessionLifecycleScopeNames(rowWhens.map(lifecycleSubject), serverId);
     // The menu's foot says where plugin triggers come from: the trigger set's Machine.
     const catalogMachineName = placement.machineId === null ? null
         : machineNamesById[placement.machineId] ?? t('machine.unnamedMachine');
@@ -632,8 +635,8 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
                     // A session event's summary is its start again ("When a turn ends"), so the chip says where it listens,
                     // from the trigger's stored subject: "When a session finishes a turn in any session" (NF-29).
                     ...(startId !== null && row.trigger.kind === 'sessionLifecycle'
-                        ? (({ word, title: scope }) => ({ detail: scope, detailWord: t(`workflows.sentence.${word}`) }))(
-                            formatSessionLifecycleScope(when !== null && 'subject' in when ? when.subject : undefined))
+                        ? (({ word, title: scope }) => ({ detail: scopeName(lifecycleSubject(when)) ?? scope,
+                            detailWord: t(`workflows.sentence.${word}`) }))(formatSessionLifecycleScope(lifecycleSubject(when)))
                         : { outcome, detail: startId === null ? null
                             : row.trigger.kind === 'pluginEvent' || row.trigger.kind === 'action'
                                 ? formatTriggerSummary(row.trigger, { form: 'detail' })

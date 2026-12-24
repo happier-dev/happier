@@ -25699,7 +25699,7 @@ const fr = translated(workflowValueReferenceTranslations.fr, {
             noRunValue: "Pas encore d'exécution",
             notRecordedInRun: "Non enregistré dans cette exécution",
             mightNotHaveRun: "Peut ne pas avoir été exécutée",
-            triggerNoPayload: "Ce déclencheur n’a pas de données d’événement à parcourir. Les entrées déclarées du workflow sont disponibles pour ses étapes.",
+            triggerNoPayload: "Ce déclencheur ne transmet aucune valeur aux étapes. Elles peuvent toujours utiliser les entrées du workflow.",
             result: "Résultat",
             editJsonSchema: "Modifier comme schéma JSON",
             invalidJsonSchema: "Saisissez un schéma JSON valide.",

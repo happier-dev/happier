@@ -30,6 +30,23 @@ const { FloatingOverlay } = await import('@/components/ui/overlays/FloatingOverl
 
 afterEach(standardCleanup);
 
+it('names the Machine a saved session trigger listens on', async () => {
+  const { storage } = await import('@/sync/domains/state/storage');
+  const { createMachineFixture, createMachineMetadataFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+  const previous = storage.getState();
+  storage.setState({ machineListByServerId: { home: [createMachineFixture({ id: 'oven-machine',
+    metadata: createMachineMetadataFixture({ host: 'oven', displayName: 'Bakery laptop' }) })] }, machineListStatusByServerId: { home: 'idle' } });
+  const screen = await renderScreen(<WorkflowTriggerBlock testID="habit" title="A session finishes a turn" enabled incomplete={false}
+    when={{ kind: 'turnEnds', subject: { kind: 'machine', serverId: 'home', machineId: 'oven-machine' } }}
+    startOptions={[]} onSelectStart={() => {}} onChangeWhen={() => {}} onRemove={() => {}} machineId={null} serverId="home" />);
+  try {
+    expect(screen.getTextContent()).toContain('Bakery laptop');
+  } finally {
+    await screen.unmount();
+    storage.setState(previous, true);
+  }
+});
+
 describe('editing a sentence trigger filter', () => {
   it.each([false, true])('keeps its open editor and unfinished clause through completion changes (rows: %s)', async (rows) => {
     let current: TriggerWhenValue = {

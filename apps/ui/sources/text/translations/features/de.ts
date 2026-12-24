@@ -25118,7 +25118,7 @@ const de = translated(workflowValueReferenceTranslations.de, {
             noRunValue: "Noch kein Lauf",
             notRecordedInRun: "In diesem Lauf nicht aufgezeichnet",
             mightNotHaveRun: "Möglicherweise nicht ausgeführt",
-            triggerNoPayload: "Dieser Auslöser hat keine durchsuchbaren Ereignisdaten. Deklarierte Workflow-Eingaben stehen seinen Schritten zur Verfügung.",
+            triggerNoPayload: "Dieser Auslöser gibt den Schritten keine eigenen Werte mit. Die Eingaben des Workflows können sie trotzdem nutzen.",
             result: "Ergebnis",
             editJsonSchema: "Als JSON-Schema bearbeiten",
             invalidJsonSchema: "Gib ein gültiges JSON-Schema ein.",

@@ -25518,7 +25518,7 @@ const zhHant = translated(workflowValueReferenceTranslations['zh-Hant'], {
             noRunValue: "尚未執行",
             notRecordedInRun: "未在此次執行中記錄",
             mightNotHaveRun: "可能尚未執行",
-            triggerNoPayload: "此觸發器沒有可瀏覽的事件資料。已宣告的工作流程輸入可供其步驟使用。",
+            triggerNoPayload: "此觸發器不會向步驟提供自己的值。步驟仍可使用工作流程的輸入。",
             result: "結果",
             editJsonSchema: "以 JSON Schema 編輯",
             invalidJsonSchema: "請輸入有效的 JSON Schema。",

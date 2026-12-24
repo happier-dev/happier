@@ -25498,7 +25498,7 @@ const zhHans = translated(workflowValueReferenceTranslations.zh, {
             noRunValue: "尚未运行",
             notRecordedInRun: "未在此次运行中记录",
             mightNotHaveRun: "可能尚未运行",
-            triggerNoPayload: "此触发器没有可浏览的事件数据。已声明的工作流输入可供其步骤使用。",
+            triggerNoPayload: "此触发器不会向步骤提供自己的值。步骤仍可使用工作流的输入。",
             result: "结果",
             editJsonSchema: "以 JSON Schema 编辑",
             invalidJsonSchema: "请输入有效的 JSON Schema。",

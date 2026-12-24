@@ -25661,7 +25661,7 @@ const ru = translated(workflowValueReferenceTranslations.ru, {
             noRunValue: "Запусков ещё не было",
             notRecordedInRun: "Не записано в этом запуске",
             mightNotHaveRun: "Возможно, шаг не выполнялся",
-            triggerNoPayload: "У этого триггера нет данных события для просмотра. Объявленные входные данные процесса доступны его шагам.",
+            triggerNoPayload: "Этот триггер не передаёт шагам своих значений. Они по-прежнему могут использовать входные данные процесса.",
             result: "Результат",
             editJsonSchema: "Редактировать как схему JSON",
             invalidJsonSchema: "Введите допустимую схему JSON.",

@@ -25561,7 +25561,7 @@ const es = translated(workflowValueReferenceTranslations.es, {
             noRunValue: "Aún no hay ejecuciones",
             notRecordedInRun: "No se registró en esta ejecución",
             mightNotHaveRun: "Puede que no se haya ejecutado",
-            triggerNoPayload: "Este disparador no tiene datos de evento que explorar. Las entradas declaradas del flujo están disponibles para sus pasos.",
+            triggerNoPayload: "Este disparador no aporta valores propios a los pasos. Aun así pueden usar las entradas del flujo.",
             result: "Resultado",
             editJsonSchema: "Editar como esquema JSON",
             invalidJsonSchema: "Introduce un esquema JSON válido.",

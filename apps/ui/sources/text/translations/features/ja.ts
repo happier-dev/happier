@@ -25558,7 +25558,7 @@ const ja = translated(workflowValueReferenceTranslations.ja, {
             noRunValue: "まだ実行はありません",
             notRecordedInRun: "この実行では記録されていません",
             mightNotHaveRun: "実行されなかった可能性があります",
-            triggerNoPayload: "このトリガーには参照できるイベントデータがありません。宣言されたワークフロー入力は各ステップで使用できます。",
+            triggerNoPayload: "このトリガーから各ステップに渡される値はありません。ワークフローの入力は引き続き使えます。",
             result: "結果",
             editJsonSchema: "JSON Schema として編集",
             invalidJsonSchema: "有効な JSON Schema を入力してください。",

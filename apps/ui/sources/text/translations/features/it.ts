@@ -25622,7 +25622,7 @@ const it = translated(workflowValueReferenceTranslations.it, {
             noRunValue: "Nessuna esecuzione",
             notRecordedInRun: "Non registrato in questa esecuzione",
             mightNotHaveRun: "Potrebbe non essere stato eseguito",
-            triggerNoPayload: "Questo attivatore non ha dati evento da esplorare. Gli input dichiarati del workflow sono disponibili per i suoi passaggi.",
+            triggerNoPayload: "Questo attivatore non passa valori propri ai passaggi. Possono comunque usare gli input del workflow.",
             result: "Risultato",
             editJsonSchema: "Modifica come schema JSON",
             invalidJsonSchema: "Inserisci uno schema JSON valido.",

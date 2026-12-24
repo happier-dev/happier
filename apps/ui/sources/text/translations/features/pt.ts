@@ -25607,7 +25607,7 @@ const pt = translated(workflowValueReferenceTranslations.pt, {
             noRunValue: "Ainda sem execução",
             notRecordedInRun: "Não registrado nesta execução",
             mightNotHaveRun: "Pode não ter sido executada",
-            triggerNoPayload: "Este gatilho não tem dados de evento para explorar. As entradas declaradas do fluxo estão disponíveis para os seus passos.",
+            triggerNoPayload: "Este gatilho não passa valores próprios aos passos. Eles podem usar as entradas do fluxo na mesma.",
             result: "Resultado",
             editJsonSchema: "Editar como esquema JSON",
             invalidJsonSchema: "Introduza um esquema JSON válido.",

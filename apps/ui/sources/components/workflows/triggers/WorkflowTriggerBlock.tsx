@@ -67,6 +67,7 @@ import {
   readActionTriggerSummaryFacts,
   readNextScheduledRunRefreshAtMs,
 } from './formatTriggerSummary';
+import { useSessionLifecycleScopeNames } from './useSessionLifecycleScopeNames';
 import { presentScheduleHold, type ScheduleHold } from './scheduleHoldPresentation';
 import {
   buildTriggerDefinition,
@@ -1073,6 +1074,7 @@ function SessionEventTrackRows(
     demanded: browsingResource,
   });
   const accountReadFailed = resolution.kind === 'unavailable';
+  const scopeName = useSessionLifecycleScopeNames([when.subject], serverId);
 
   const any = 'any-session';
   const back = 'scope-back';
@@ -1086,7 +1088,7 @@ function SessionEventTrackRows(
     ? formatSessionLifecycleScope(undefined).title
     : chosen?.key === chosenKey ? chosen.title
       : sessionItems.find(item => item.id === sourceSessionId)?.title
-        ?? stored?.title ?? formatSessionLifecycleScope(when.subject).title;
+        ?? stored?.title ?? scopeName(when.subject) ?? formatSessionLifecycleScope(when.subject).title;
   const selectedId = browse === null
     ? when.subject ? `scope-${when.subject.kind}` : any
     : sourceSessionId ?? chosenKey;

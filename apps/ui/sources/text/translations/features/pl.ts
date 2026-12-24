@@ -25650,7 +25650,7 @@ const pl = translated(workflowValueReferenceTranslations.pl, {
             noRunValue: "Jeszcze bez uruchomienia",
             notRecordedInRun: "Nie zapisano w tym uruchomieniu",
             mightNotHaveRun: "Mógł się nie wykonać",
-            triggerNoPayload: "Ten wyzwalacz nie ma danych zdarzenia do przeglądania. Zadeklarowane dane wejściowe przepływu są dostępne dla jego kroków.",
+            triggerNoPayload: "Ten wyzwalacz nie przekazuje krokom własnych wartości. Nadal mogą używać danych wejściowych przepływu.",
             result: "Wynik",
             editJsonSchema: "Edytuj jako schemat JSON",
             invalidJsonSchema: "Wpisz poprawny schemat JSON.",
