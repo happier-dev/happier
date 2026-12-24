@@ -940,6 +940,8 @@ export {
   normalizeClaudeTaskEventToWorkStateItem,
   normalizeClaudeTodoWriteTodosToWorkStateItems,
   readClaudeAgentSdkProviderTaskStatus,
+  readClaudeAgentToolResultModelId,
+  readClaudeAssistantModelId,
   readClaudeSlashCommandNames,
   formatClaudePeerMessageText,
   readClaudePeerMessage,

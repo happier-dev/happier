@@ -13,12 +13,14 @@ export {
   normalizeClaudeTaskEventToWorkStateItem,
   normalizeClaudeTodoWriteTodosToWorkStateItems,
   readClaudeAgentSdkProviderTaskStatus,
+  readClaudeAgentToolResultModelId,
   type ClaudeActivityStatusSignal,
   type ClaudeTaskEvent,
   type ClaudeTaskToolInput,
   type ClaudeTaskToolRecord,
   type ClaudeTodoWriteTodo,
 } from './sessionTasks.js';
+export { readClaudeAssistantModelId } from './assistantModel.js';
 export {
   formatClaudePeerMessageText,
   readClaudePeerMessage,

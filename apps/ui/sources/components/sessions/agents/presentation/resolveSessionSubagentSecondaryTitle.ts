@@ -3,6 +3,7 @@ import type { SessionSubagent } from '@/sync/domains/session/subagents/types';
 import { resolveSessionSubagentKindLabelKey } from './resolveSessionSubagentKindLabelKey';
 
 export function resolveSessionSubagentSecondaryTitle(subagent: SessionSubagent): string | null {
+    if (subagent.kind === 'subagent_sidechain' && subagent.display.subtitle?.trim()) return subagent.display.subtitle.trim();
     const teamLabel = subagent.kind === 'agent_team_member'
         ? subagent.display.groupLabel?.trim()
             || subagent.display.groupKey?.trim()

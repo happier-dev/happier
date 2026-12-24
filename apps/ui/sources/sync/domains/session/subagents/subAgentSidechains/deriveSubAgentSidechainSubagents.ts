@@ -13,6 +13,7 @@ import { resolveSubAgentSidechainProviderLabel } from './resolveSubAgentSidechai
 import { isGenericSubAgentToolName } from '@happier-dev/protocol/tools/v2';
 import { isClaudeAsyncAgentLaunchToolResult, normalizeClaudeActivityStatusSignal, readClaudeAgentSdkProviderTaskStatus } from '@happier-dev/protocol';
 import { resolvePendingPermissionRouteForSubAgentTool } from './resolvePendingPermissionRouteForSubAgentTool';
+import { readNativeSubagentIdentity } from './readNativeSubagentIdentity';
 
 function readNonEmptyString(value: unknown): string | null {
     return typeof value === 'string' && value.trim().length > 0 ? value.trim() : null;
@@ -79,22 +80,6 @@ function readSubAgentDisplayTitle(
 function readBoundedNativeString(value: unknown): string | null {
     const normalized = readNonEmptyString(value);
     return normalized && normalized.length <= 512 ? normalized : null;
-}
-
-function readCompletionOnlySubtitle(nativeSubagent: Record<string, unknown>): string | null {
-    const type = readBoundedNativeString(nativeSubagent.customType)
-        ?? readBoundedNativeString(nativeSubagent.type);
-    const model = readBoundedNativeString(nativeSubagent.model);
-    const values = [type, model].filter((value): value is string => value !== null);
-    return values.length > 0 ? values.join(' · ') : null;
-}
-
-/**
- * The model a live sidechain subagent ran on, when its result names it. Read from the result, never
- * the launch input: the input carries what was requested (an alias, or "inherit"), the result what ran.
- */
-function readSidechainResultModel(toolMessage: ToolCallMessage): string | null {
-    return readBoundedNativeString(asRecord(toolMessage.tool.result)?.model);
 }
 
 function deriveCompletionOnlyNativeRef(nativeSubagent: Record<string, unknown>): SessionSubagentNativeRef {
@@ -252,9 +237,11 @@ export function deriveSubAgentSidechainSubagents(params: Readonly<{
             messages: params.messages,
             toolMessage,
         }) ?? defaultToolMessageRouteId;
-        const nativeSubtitle = completionOnlyNativeSubagent
-            ? readCompletionOnlySubtitle(completionOnlyNativeSubagent)
-            : readSidechainResultModel(toolMessage);
+        const nativeRef = completionOnlyNativeSubagent ? deriveCompletionOnlyNativeRef(completionOnlyNativeSubagent) : null;
+        const identity = nativeRef
+            ? { type: nativeRef.customType ?? nativeRef.type, modelId: nativeRef.model }
+            : readNativeSubagentIdentity(toolMessage.tool);
+        const nativeSubtitle = [identity.type, identity.modelId].filter(Boolean).join(' · ');
         subagents.set(id, { message: toolMessage, subagent: {
             id,
             kind: 'subagent_sidechain',
@@ -269,9 +256,7 @@ export function deriveSubAgentSidechainSubagents(params: Readonly<{
                 toolMessageRouteId: toolMessageRouteId ?? toolMessage.id,
                 ...(toolId ? { toolId } : {}),
             },
-            ...(completionOnlyNativeSubagent
-                ? { nativeRef: deriveCompletionOnlyNativeRef(completionOnlyNativeSubagent) }
-                : {}),
+            ...(nativeRef ? { nativeRef } : {}),
             recipient: null,
             capabilities: {
                 canOpen: true,

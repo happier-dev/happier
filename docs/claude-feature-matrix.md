@@ -140,6 +140,12 @@ text, so the UI renders them as a collapsible "Message from" / "Report from" row
 composer history, rollback and voice replies do not treat them as human input. Peer
 input cannot acknowledge a pending human prompt.
 
+Development clients show the native Agent type and initial child model in Running now,
+the agent roster and the transcript card. The transcript reducer keeps the model from
+Claude's Agent response when a later notification replaces its output. For linked
+sidechains with no reported model, the first observed child assistant model supplies
+the label. The parent model and launch aliases cannot establish the child model.
+
 A hand-back whose sender matches an async Agent launch already correlated by the task
 projector is retained until the native lifecycle supplies a terminal outcome (a task
 notification, task-status attachment, or authenticated stopped-agent SendMessage

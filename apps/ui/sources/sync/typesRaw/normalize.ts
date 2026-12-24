@@ -12,7 +12,7 @@ import {
 import { markUnsupportedContentMeta } from '../domains/messages/unsupportedContentMeta';
 import { hasSessionMediaRenderItems } from '../domains/sessionMedia/sessionMediaMessageMeta';
 import { rawRecordSchema, type AgentEvent, type RawAgentContent, type RawRecord, type UsageData } from './schemas';
-import { isSessionToolAnswerDeliveryMeta, normalizeClaudeActivityStatusSignal, readClaudePeerMessage } from '@happier-dev/protocol';
+import { isSessionToolAnswerDeliveryMeta, normalizeClaudeActivityStatusSignal, readClaudeAgentToolResultModelId, readClaudeAssistantModelId, readClaudePeerMessage } from '@happier-dev/protocol';
 import { buildUsageDataFromTokenCountMessage } from './tokenCountUsage';
 
 // Normalized types
@@ -43,6 +43,7 @@ type NormalizedAgentContent =
         tool_use_id: string;
         content: any;
         is_error: boolean;
+        subagentModelId?: string;
         uuid: string;
         parentUUID: string | null;
         permissions?: {
@@ -689,16 +690,18 @@ export function normalizeRawMessage(
                     }
                     const sidechainId = metaSidechainId ?? getOutputSidechainId(raw.content.data) ?? claudeParentToolUseId;
                     const legacyIsSidechain = getOutputIsSidechain(raw.content.data);
-	                  const normalized = {
+                      const isSidechain = Boolean(sidechainId) || legacyIsSidechain || metaIsSidechain;
+                      const sidechainAssistantModelId = isSidechain ? readClaudeAssistantModelId(raw.content.data) : null;
+                      const normalized = {
 	                        id,
 	                        ...(seq !== undefined ? { seq } : {}),
 	                        localId,
 	                        createdAt,
 	                      role: 'agent',
 	                      sidechainId,
-	                      isSidechain: Boolean(sidechainId) || legacyIsSidechain || metaIsSidechain,
+	                      isSidechain,
 	                      content,
-	                      meta: raw.meta,
+                          meta: sidechainAssistantModelId ? { ...raw.meta, sidechainAssistantModelId } : raw.meta,
 	                      usage: raw.content.data.message.usage
 	                  } satisfies NormalizedMessage;
                     return filterNormalizedEventRoleOutput(normalized, opts?.messageRole);
@@ -785,7 +788,11 @@ export function normalizeRawMessage(
 	                        parentUUID: raw.content.data.parentUuid ?? null
 	                    });
 	                } else {
-	                    for (let c of raw.content.data.message.content) {
+	                    // A row-level provider result identifies a single tool call.
+	                    const resultBlocks = raw.content.data.message.content;
+	                    const rowModelId = resultBlocks.filter(block => block.type === 'tool_result').length === 1
+	                        ? readClaudeAgentToolResultModelId(raw.content.data.toolUseResult) : null;
+	                    for (let c of resultBlocks) {
 		                        if (c.type === 'tool_result') {
 		                            const rawResultContent = raw.content.data.toolUseResult ?? c.content;
                                     // Historical failed/stopped results only carried status in origin.
@@ -794,10 +801,12 @@ export function normalizeRawMessage(
                                     const resultContent = nativeTaskStatus === 'failed' || nativeTaskStatus === 'cancelled'
                                         ? { status: nativeTaskStatus, content: toolResultContentToText(rawResultContent) }
                                         : rawResultContent;
+                                    const subagentModelId = rowModelId ?? readClaudeAgentToolResultModelId(c.content);
 		                            content.push({
 		                                ...c,  // WOLOG: Preserve all fields including unknown ones
 	                                type: 'tool-result',
 	                                content: toolResultContentToText(resultContent),
+	                                subagentModelId: subagentModelId ?? undefined,
 	                                is_error: nativeTaskStatus === 'failed' || nativeTaskStatus === 'cancelled' || c.is_error || false,
 		                                uuid: outputUuid,
 		                                parentUUID: raw.content.data.parentUuid ?? null,
@@ -1068,8 +1077,9 @@ export function normalizeRawMessage(
                     meta: raw.meta
                 } satisfies NormalizedMessage;
             }
-              if (raw.content.data.type === 'tool-result') {
+              if (raw.content.data.type === 'tool-result' || raw.content.data.type === 'tool-call-result') {
                   const parsedOutput = maybeParseJsonString(raw.content.data.output);
+                  const subagentModelId = readClaudeAgentToolResultModelId(raw.content.data.output);
                   return {
                       id,
                       ...(seq !== undefined ? { seq } : {}),
@@ -1082,29 +1092,8 @@ export function normalizeRawMessage(
                         type: 'tool-result',
                         tool_use_id: typeof acpDataRecord.callId === 'string' ? acpDataRecord.callId : '',
                         content: parsedOutput,
-                        is_error: typeof acpDataRecord.isError === 'boolean' ? acpDataRecord.isError : false,
-                        uuid: typeof acpDataRecord.id === 'string' ? acpDataRecord.id : id,
-                        parentUUID: null
-                    }],
-                    meta: raw.meta
-                } satisfies NormalizedMessage;
-            }
-            // Handle hyphenated tool-call-result (backwards compatibility)
-              if (raw.content.data.type === 'tool-call-result') {
-                  const parsedOutput = maybeParseJsonString(raw.content.data.output);
-                  return {
-                      id,
-                      ...(seq !== undefined ? { seq } : {}),
-                      localId,
-                      createdAt,
-                      role: 'agent',
-                      isSidechain: structuredSidechain.isSidechain,
-                    ...(structuredSidechain.sidechainId ? { sidechainId: structuredSidechain.sidechainId } : {}),
-                    content: [{
-                        type: 'tool-result',
-                        tool_use_id: typeof acpDataRecord.callId === 'string' ? acpDataRecord.callId : '',
-                        content: parsedOutput,
-                        is_error: false,
+                        ...(subagentModelId ? { subagentModelId } : {}),
+                        is_error: raw.content.data.type === 'tool-result' && acpDataRecord.isError === true,
                         uuid: typeof acpDataRecord.id === 'string' ? acpDataRecord.id : id,
                         parentUUID: null
                     }],
