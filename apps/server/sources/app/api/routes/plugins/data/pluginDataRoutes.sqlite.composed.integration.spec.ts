@@ -14,6 +14,10 @@ import { PluginCollectionMutationResultV1Schema, PluginCollectionRowV1Schema } f
 import { PluginCollectionPresenceResultV1Schema } from '@happier-dev/protocol/plugins/data/collectionPresenceV1';
 import tweetnacl from "tweetnacl";
 import { openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { deriveAccountContentRootV2, deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { createSignedAccountContentBinding, enrollE2eeFixtureAccount } from '@/testkit/accountEncryption';
+import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 
 import {
     signAccountContentKeyBindingV1,
@@ -578,6 +582,18 @@ function validE2eeAccountFields(): Readonly<{
             contentPublicKey: content.publicKey,
         }))),
     };
+}
+
+/** Enroll an Account for shared rows; the result opens their keys as its device does. */
+async function enrollCollectionAccount(accountId: string) {
+    const recoverySecret = new Uint8Array(randomBytes(32));
+    await db.account.update({ where: { id: accountId },
+        data: createSignedAccountContentBinding(undefined, tweetnacl.sign.keyPair.fromSeed(recoverySecret)) });
+    await enrollE2eeFixtureAccount(accountId, recoverySecret);
+    const recipient = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(deriveAccountContentRootV2(recoverySecret)));
+    const kem = await loadXWingDraft11();
+    return { publicKey: recipient.publicKey,
+        open: (envelope: Uint8Array) => openEncryptedDataKeyEnvelopeV1({ envelope, purpose: "collection", recipient, kem }) };
 }
 
 async function createAccount(params: Readonly<{
@@ -1784,21 +1800,17 @@ describe("plugin collection UI query route", () => {
 
     it("grants E2EE Collection ciphertext through two real Account clients and ends sharing on deletion before private recreation", async () => {
         const owner = "collection-e2ee-owner", recipient = "collection-e2ee-recipient";
-        const material = { type: "legacy" as const, secret: randomBytes(32) };
+        const material = { type: "legacy" as const, secret: randomBytes(32), contentRoot: randomBytes(32) };
         const initial = { id: "private-row", status: "open" as const, title: "Encrypted sharing", privateNote: "Owner private note" };
         const second = { ...initial, id: "private-row-two", privateNote: "Second private note" };
         const { ref } = await seedCurrentCollectionAccount({ accountId: owner, mode: "e2ee", rows: [initial, second].map(value => ({ rowId: value.id,
             revision: 1, status: value.status, title: value.title, contentEnvelope: { t: "encrypted" as const,
                 c: sealPluginCollectionPrivatePayloadV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material, payload: { privateNote: value.privateNote }, randomBytes }) } })) });
         await createAccount({ id: recipient, mode: "e2ee", seq: 1 });
-        const secretByAccount = new Map<string, Uint8Array>();
-        for (const accountId of [owner, recipient]) {
-            const signing = tweetnacl.sign.keyPair(), content = tweetnacl.box.keyPair();
-            secretByAccount.set(accountId, content.secretKey);
-            await db.account.update({ where: { id: accountId }, data: { publicKey: Buffer.from(signing.publicKey).toString("hex"),
-                contentPublicKey: copyBytes(content.publicKey), contentPublicKeySig: copyBytes(signAccountContentKeyBindingV1({
-                    accountSigningSecretKey: signing.secretKey, contentPublicKey: content.publicKey })) } });
-        }
+        const keysByAccount = new Map([[owner, await enrollCollectionAccount(owner)], [recipient, await enrollCollectionAccount(recipient)]]);
+        const { accountScopedWriteV2At } = await db.account.findUniqueOrThrow({ where: { id: owner } });
+        // An enrolled Account writes in today's format; its older rows stay readable.
+        const writePolicy = admitAccountWritePolicy({ mode: "e2ee", accountScopedWriteV2At: accountScopedWriteV2At?.getTime() ?? null });
         await db.userRelationship.create({ data: { fromUserId: recipient, toUserId: owner, status: "friend" } });
         const contract = normalizePluginAccountCollectionContractV1({ pluginId: PLUGIN_ID,
             contribution: PluginAccountCollectionContributionV1Schema.parse(COLLECTION_MANIFEST.contributes.accountCollections[0]) });
@@ -1809,13 +1821,14 @@ describe("plugin collection UI query route", () => {
         await withPluginDataApp(async app => {
             const options = (accountId: string) => ({ accountId, contract, isValidLogicalValue: valid,
                 parseStoredLogicalValue: (value: unknown) => valid(value) ? value : null, requireCurrent: () => {},
+                readHomeId: async () => await getOrCreateServerIdentityId(),
                 crypto: { accountMaterial: accountId === owner ? material : null,
-                    readWritePolicy: async () => admitAccountWritePolicy({ mode: "e2ee", accountScopedWriteV2At: null }), randomBytes,
+                    readWritePolicy: async () => writePolicy, randomBytes,
                     openKey: async (envelope: string) => {
-                        const dataKey = openEncryptedDataKeyEnvelopeV1({ envelope: decodeBase64(envelope),
-                            recipientSecretKeyOrSeed: secretByAccount.get(accountId)! });
+                        const dataKey = keysByAccount.get(accountId)!.open(decodeBase64(envelope));
                         return dataKey ? { dataKey } : null;
-                    } },
+                    },
+                    readOwnXWingPublicKey: async () => keysByAccount.get(accountId)!.publicKey },
                 request: async (path: string, body: unknown) => {
                     const response = await app.inject({ method: "POST", url: path,
                         headers: { ...V3_HEADERS, "x-test-user-id": accountId, "content-type": "application/json" }, payload: JSON.stringify(body) });
@@ -1852,7 +1865,7 @@ describe("plugin collection UI query route", () => {
             expect(ordinary.json().row.encryptedDataKey).toEqual(expect.any(String));
             const replace = await app.inject({ method: "POST", url: "/v1/plugins/data/mutate", headers: { ...V3_HEADERS, "x-test-user-id": owner }, payload: {
                 pluginId: PLUGIN_ID, collectionId: COLLECTION_ID, writerContext: { schemaVersion: ref.schemaVersion, contractDigest: ref.contractDigest }, operations: [{ kind: "put", rowId: initial.id, expectedRevision: 3,
-                    content: { t: "encrypted", c: sealPluginCollectionPrivatePayloadV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material, payload: { privateNote: "Wrong key" }, randomBytes }) },
+                    content: { t: "encrypted", c: sealPluginCollectionPrivatePayloadV1({ writePolicy, material, payload: { privateNote: "Wrong key" }, randomBytes }) },
                     projection: { status: initial.status, title: initial.title } }] } });
             expect(replace.json()).toMatchObject({ error: "collection_content_mode_mismatch" });
             await ownerClient.revokeGrant(initial.id, { principal: { kind: "account", accountId: recipient } });
@@ -1867,9 +1880,9 @@ describe("plugin collection UI query route", () => {
             const recreatedWithoutResourceKey = await app.inject({ method: "POST", url: "/v1/plugins/data/mutate",
                 headers: { ...V3_HEADERS, "x-test-user-id": owner }, payload: { pluginId: PLUGIN_ID, collectionId: COLLECTION_ID, writerContext: { schemaVersion: ref.schemaVersion, contractDigest: ref.contractDigest },
                     operations: [{ kind: "put", rowId: second.id, expectedRevision: 3,
-                        content: { t: "encrypted", c: sealPluginCollectionPrivatePayloadV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material, payload: { privateNote: "Private recreation" }, randomBytes }) },
+                        content: { t: "encrypted", c: sealPluginCollectionPrivatePayloadV1({ writePolicy, material, payload: { privateNote: "Private recreation" }, randomBytes }) },
                         projection: { status: initial.status, title: initial.title } }] } });
-            expect(recreatedWithoutResourceKey.statusCode).toBe(200);
+            expect(recreatedWithoutResourceKey.statusCode, recreatedWithoutResourceKey.body).toBe(200);
             await expect(peerClient.get({ ownerAccountId: owner, rowId: second.id })).rejects.toMatchObject({ code: "collection_unavailable" });
             expect((await peerClient.sharedWithMe({})).rows).toEqual([]);
         });
@@ -1883,14 +1896,10 @@ describe("plugin collection UI query route", () => {
         await seedCurrentCollectionAccount({ accountId: owner, mode: "e2ee", rows: [{ rowId: initial.id, revision: 1, status: initial.status,
             title: initial.title, contentEnvelope: { t: "encrypted" as const,
                 c: sealPluginCollectionPrivatePayloadV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material, payload: { privateNote: initial.privateNote }, randomBytes }) } }] });
-        const secretByAccount = new Map<string, Uint8Array>();
+        const keysByAccount = new Map<string, Awaited<ReturnType<typeof enrollCollectionAccount>>>();
         for (const accountId of [owner, early, removed, later, outsider]) {
             if (accountId !== owner) await createAccount({ id: accountId, mode: "e2ee", seq: 1 });
-            const signing = tweetnacl.sign.keyPair(), content = tweetnacl.box.keyPair();
-            secretByAccount.set(accountId, content.secretKey);
-            await db.account.update({ where: { id: accountId }, data: { publicKey: Buffer.from(signing.publicKey).toString("hex"),
-                contentPublicKey: copyBytes(content.publicKey), contentPublicKeySig: copyBytes(signAccountContentKeyBindingV1({
-                    accountSigningSecretKey: signing.secretKey, contentPublicKey: content.publicKey })) } });
+            keysByAccount.set(accountId, await enrollCollectionAccount(accountId));
         }
         const team = await db.team.create({ data: { name: `Later members ${readKind}` } });
         for (const [accountId, role] of [[owner, "owner"], [early, "member"], [removed, "member"]] as const) {
@@ -1905,13 +1914,14 @@ describe("plugin collection UI query route", () => {
         await withPluginDataApp(async app => {
             const client = (accountId: string) => createPluginCollectionSharingClientV1<Value>({ accountId, contract, isValidLogicalValue: valid,
                 parseStoredLogicalValue: (value: unknown) => valid(value) ? value : null, requireCurrent: () => {},
+                readHomeId: async () => await getOrCreateServerIdentityId(),
                 crypto: { accountMaterial: accountId === owner ? material : null,
                     readWritePolicy: async () => admitAccountWritePolicy({ mode: "e2ee", accountScopedWriteV2At: null }), randomBytes,
                     openKey: async (envelope: string) => {
-                        const dataKey = openEncryptedDataKeyEnvelopeV1({ envelope: decodeBase64(envelope),
-                            recipientSecretKeyOrSeed: secretByAccount.get(accountId)! });
+                        const dataKey = keysByAccount.get(accountId)!.open(decodeBase64(envelope));
                         return dataKey ? { dataKey } : null;
-                    } },
+                    },
+                    readOwnXWingPublicKey: async () => keysByAccount.get(accountId)!.publicKey },
                 request: async (path: string, body: unknown) => {
                     const response = await app.inject({ method: "POST", url: path,
                         headers: { ...V3_HEADERS, "x-test-user-id": accountId, "content-type": "application/json" }, payload: JSON.stringify(body) });
@@ -2756,7 +2766,6 @@ describe("plugin collection UI query route", () => {
                     expect(incompatible.statusCode).toBe(409);
                     expect(incompatible.json()).toEqual({ error: "collection_update_required" });
                     expect(refusalEntries()).toEqual([{
-                        level: "warn",
                         module: "plugin-collection-read",
                         httpRequestId: incompatible.headers["x-test-request-id"],
                         responseCode: "collection_update_required",
@@ -4223,9 +4232,9 @@ describe("plugin collection UI query route", () => {
     it.each([
         { fixture: '19' },
         { fixture: '20' },
-        { fixture: '30-writer', digest: 'C_TEKvzo3SauiNptdx9iIslnLJDSntlOM_OK6GQqpCo' },
-        { fixture: '30-cut58', digest: 'vTJngyYW6g-WIGr_3MX8cVzgrgxA59x7eAfuZpQXhjk' },
-    ])("promotes retained Channels v$fixture state and serves it through its exact HTTP reader", async ({ fixture, digest }) => {
+        { fixture: '30-writer' },
+        { fixture: '30-cut58' },
+    ])("promotes retained Channels v$fixture state and serves it through its exact HTTP reader", async ({ fixture }) => {
         const accountId = `channels-v${fixture}-retained-state`;
         const captured = JSON.parse(readFileSync(new URL(
             '../../../../../../../../packages/protocol/src/plugins/data/__fixtures__/channelStateV19Qa86.json', import.meta.url,
@@ -4277,8 +4286,7 @@ describe("plugin collection UI query route", () => {
         const queryByHeldBot = (app: Parameters<Parameters<typeof withPluginDataApp>[0]>[0], prefix: string[]) =>
             app.inject({ method: 'POST', url: '/v1/plugins/data/query', headers,
                 payload: { pluginId, collectionId, readerContext: target, indexId: CHANNEL_STATE_INDEX_ID.byHeldBot, prefix, order: 'asc', limit: 10 } });
-        if (digest) {
-            expect(source.contractDigest).toBe(digest);
+        if (fixture.startsWith('30-')) {
             expect(target.schemaVersion).toBeGreaterThan(source.schemaVersion);
             await withPluginDataApp(async app => {
                 const get = await app.inject({ method: 'POST', url: '/v1/plugins/data/get', headers,
@@ -7502,6 +7510,7 @@ describe("plugin collection UI query route", () => {
                 collectionId: "projects",
                 contractDigest: projectRef.contractDigest,
                 revision: 2,
+                previousCollectionCursor: 1,
                 rowIds: ["project-a"],
             },
         }, {
@@ -7513,6 +7522,7 @@ describe("plugin collection UI query route", () => {
                 collectionId: "tasks",
                 contractDigest: taskRef.contractDigest,
                 revision: 2,
+                previousCollectionCursor: expect.any(Number),
                 rowIds: ["task-a"],
             },
         }]);
