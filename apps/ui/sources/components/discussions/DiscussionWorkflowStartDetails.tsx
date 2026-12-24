@@ -1,5 +1,6 @@
 import * as React from 'react';
 import type { DiscussionAddressV1 } from '@happier-dev/protocol/discussions';
+import { normalizeAuthoredExecutableParticipantSelectionV1 } from '@happier-dev/protocol/discussions/executableParticipants';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { DetailsSurfaceRenderInputV1 } from '@/components/appShell/panes/details/surfaces';
 import { DetailsSurfaceFallback } from '@/components/appShell/panes/details/surfaces/DetailsSurfaceFallback';
@@ -84,6 +85,20 @@ function DiscussionWorkflowStartBody(props: Readonly<{
             && mutation.discussionId === discussionId && mutation.localId !== localId);
         const occupied = otherPosts.some(discussionMutationBlocksComposer);
         if (occupied || !thread?.summary?.capabilities.postMessages || thread.summary.archivedAt !== null) throw new Error('discussion_post_unavailable');
+        // Choosing a Session to answer brings it into the Discussion, exactly as Invite does.
+        // Before the question is posted, so a refused Session leaves no unanswered question behind.
+        const invitations = await Promise.all(Object.values(request.inputs ?? {}).flat()
+            .map(normalizeAuthoredExecutableParticipantSelectionV1)
+            .flatMap(selection => selection?.kind === 'session' ? [selection.session.sessionId] : [])
+            .filter((sessionId, index, all) => all.indexOf(sessionId) === index)
+            .map(sessionId => repository.inviteExecutableParticipant({ discussionId,
+                selection: { kind: 'session', session: { serverId: discussion.serverId, sessionId } } })));
+        for (const invitation of invitations) {
+            if (invitation.kind === 'succeeded') continue;
+            const code = invitation.kind !== 'failed' ? 'approval_required'
+                : invitation.errorCode === 'discussion_access_forbidden' ? 'run_access_denied' : invitation.errorCode;
+            throw new WorkflowActionError({ message: code, rawCode: code });
+        }
         // This is ordinary unaddressed content. Workflow admission owns execution; ordinary Ask must not fan out too.
         const composerText = request.submittedDraft === null
             ? getSessionComposerDraftSnapshot(accountLifetime.scope, draftAddress)?.composer.text.value : undefined;

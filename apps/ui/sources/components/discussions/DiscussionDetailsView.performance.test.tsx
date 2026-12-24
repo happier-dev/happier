@@ -1905,6 +1905,42 @@ it.each([
     await screen.unmount();
 });
 
+it.each([
+    { outcome: 'are welcome', refused: false },
+    { outcome: 'may not read the Discussion', refused: true },
+])('brings the Sessions chosen to answer into the Discussion before it posts the question when they $outcome', async ({ refused }) => {
+    const { DiscussionWorkflowStartDetails } = await import('./DiscussionWorkflowStartDetails');
+    const { WorkflowStartDetailsBody, createWorkflowStartDetailsTab } = await import('@/components/workflows/run/WorkflowStartDetails');
+    const { serverId } = await prepareLongDiscussion();
+    const invitePath = '/v1/discussions/committed-thread/participants/invite';
+    const messagesPath = '/v1/discussions/committed-thread/messages';
+    const invited: unknown[] = [];
+    homes.answer(serverId, `POST ${invitePath}`, { select: body => {
+        invited.push(body);
+        return refused ? { status: 403, body: { error: 'discussion_access_forbidden' } }
+            : { body: { discussionId: 'committed-thread', ownerAccountId: 'alice', access: 'owner', grants: [], changed: true } };
+    } });
+    const tab = { ...createWorkflowStartDetailsTab({ kind: 'catalog', workflow: 'builtin:fresh-opinions' }, 'Fresh opinions',
+        { kind: 'discussion', discussion: { serverId, discussionId: 'committed-thread' } }), isPinned: true, isPreview: false };
+    const scope = { kind: 'global' as const };
+    const screen = await renderScreen(<DiscussionWorkflowStartDetails input={{ tab, active: true, scope, region: 'details', callbacks: {},
+        descriptor: { surfaceId: 'discussion-workflow-start', resourceKey: tab.key, scope, region: 'details', status: 'available' } }} />);
+    await vi.waitFor(() => expect(screen.root.findAllByType(WorkflowStartDetailsBody)).toHaveLength(1));
+    const { prepareOrigin }: React.ComponentProps<typeof WorkflowStartDetailsBody> = screen.root.findByType(WorkflowStartDetailsBody).props;
+    const postsBefore = homes.requestsFor(messagesPath).filter(request => request.method === 'POST').length;
+    const session = (sessionId: string) => ({ kind: 'session', session: { serverId, sessionId } });
+    let failure: unknown;
+    await act(async () => { await prepareOrigin!({ runId: 'chosen-sessions', retainedDraft: '', submittedDraft: 'Which one?',
+        inputs: { question: 'Which one?', participants: [session('one'), session('two')], synthesizer: session('one'), synthesis: true },
+    }).catch(error => { failure = error; }); });
+    expect(invited).toEqual([
+        { participant: { kind: 'session', sessionId: 'one' } }, { participant: { kind: 'session', sessionId: 'two' } }]);
+    expect(homes.requestsFor(messagesPath).filter(request => request.method === 'POST')).toHaveLength(postsBefore + (refused ? 0 : 1));
+    if (refused) expect(failure).toMatchObject({ rawCode: 'run_access_denied' });
+    else expect(failure).toBeUndefined();
+    await screen.unmount();
+});
+
 it.each([false, true])('reveals the original Session composer after a Discussion selection handoff (standalone=%s)', async standaloneSurface => {
     const { storage } = await import('@/sync/domains/state/storage');
     const { router } = await import('expo-router');
