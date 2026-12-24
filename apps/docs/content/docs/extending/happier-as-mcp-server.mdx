@@ -221,8 +221,9 @@ with `status: "open"` and the request ID under both `artifactId` and
 `approvalRequestId`. Open the [Inbox](/sessions/inbox-and-approvals) to decide and
 see the result.
 
-**Approve permission requests** is a separate choice and starts off. Turn it on
-to let the assistant answer permission requests in your sessions. With it off,
+**Approve permission requests** is a separate choice. It starts on with **Full
+access** and off with every other choice. With it on, the assistant can answer
+permission requests in your sessions. With it off,
 you answer them in Happier. Either way, the assistant's own calls can still ask
 for your approval.
 
@@ -800,7 +801,7 @@ In unreleased 0.3 development, Review comment tools (`reviews_comments_*`) act a
 
 Without `--session`, and while no Session is selected, a server signed in with your account can use these tools as you, for one Review at a time: pass its `reviewId`. You can read what you may open in the app, and change only what you may change there. By default, Happier asks you before each change. If you allow one of these tools for MCP without asking, the assistant makes that change in your name without a question. Without a `reviewId`, the call is refused with `review_comment_permission_denied`.
 
-A server started with an API token, and an assistant connected to your Home, can't use Review comment tools.
+A server started with an API token, and an assistant connected to your Home, can use these tools too, if its access includes them. They work on your own computer, for one Review at a time: pass its `reviewId`. Without it, the call is refused with `invalid_parameters`. An assistant can't apply a Review's findings or settle them as a group: do that in the app, or with the CLI while signed in.
 
 ### Session ids and prefixes
 

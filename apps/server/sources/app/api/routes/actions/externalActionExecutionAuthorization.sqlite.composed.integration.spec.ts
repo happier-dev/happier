@@ -6385,6 +6385,99 @@ describe("external Action execution authorization", () => {
         } finally { await app.close(); }
     });
 
+    it('lets a token use exactly the Review comment Actions its grant names, on the Reviews its person can open', async () => {
+        const { registerReviewCommentRoutes } = await import('@/app/reviews/comments/routes');
+        const { executeReviewCommentTransportV1 } = await import('@happier-dev/protocol/reviews/comments/transport');
+        const { REVIEW_COMMENT_RESOURCE_COMMITMENT_DOMAIN_V1 } = await import('@happier-dev/protocol/reviews/comments/content');
+        const { computeCanonicalDomainSeparatedDigest } = await import('@happier-dev/protocol/crypto/canonicalDigest');
+        const fixture = await createFixture({ qualifiedPat: false });
+        const stranger = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
+        const createReview = async (accountId: string) => {
+            const id = crypto.randomUUID();
+            await db.artifact.create({ data: { id, accountId, kind: 'v1:other:review.v1',
+                header: decodeBase64(encodePlainArtifactStoredContent({ kind: 'review.v1' }), 'base64'),
+                body: decodeBase64(encodePlainArtifactStoredContent({}), 'base64'),
+                dataEncryptionKey: decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER, 'base64'),
+                reviewMetadata: { create: { subjectKind: 'comparison', sourceKind: 'direct', state: 'completed',
+                    currentRoundOrdinal: 1, startedAt: new Date(1), finishedAt: new Date(2) } } } });
+            return id;
+        };
+        const [reviewId, foreignReviewId] = [await createReview(fixture.account.id), await createReview(stranger.id)];
+        const ordinary = await db.artifact.create({ data: { id: crypto.randomUUID(), accountId: fixture.account.id,
+            header: decodeBase64(encodePlainArtifactStoredContent({ kind: 'doc.v1' }), 'base64'),
+            body: decodeBase64(encodePlainArtifactStoredContent({}), 'base64'),
+            dataEncryptionKey: decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER, 'base64') } });
+        const { app } = await createApp(fixture.team.id, false, undefined, undefined, false, routes => {
+            registerReviewCommentRoutes(routes);
+            artifactsRoutes(routes);
+        });
+        type CommentAction = 'reviews.comments.create' | 'reviews.comments.list' | 'reviews.comments.get' | 'reviews.comments.reply' | 'reviews.comments.redact';
+        try {
+            const grant = { ...API_TOKEN_FULL_GRANT_V1, actions: { families: [],
+                ids: ['reviews.comments.create', 'reviews.comments.list', 'reviews.comments.get', 'reviews.comments.reply'] } };
+            const pat = await auth.createApiToken({ accountId: fixture.account.id, tokenId: crypto.randomUUID(),
+                label: await preparePlainAccountApiTokenLabel(fixture.account.id, 'Review comments'), grant });
+            const target = { kind: 'machine' as const, machineId: fixture.machine.id };
+            const issue = (actionId: CommentAction, input: Record<string, unknown>, token = pat.token) => mint(app, fixture, actionId,
+                { ...fixture.envelope, requestId: crypto.randomUUID(), target, input }, token);
+            const send = (root: Awaited<ReturnType<typeof issue>>, method: 'GET' | 'POST', path: string, body?: unknown) => app.inject({
+                method, url: path, ...(body === undefined ? {} : { payload: body as Record<string, unknown> }),
+                headers: machineHeaders({ authorizationToken: root.token, effectActionId: root.binding.actionId,
+                    method, path, body, privateKey: fixture.keyPair.secretKey }),
+            });
+            // The installed computer's own client owner makes the calls; only the wire is replaced.
+            const run = async (actionId: CommentAction, input: Record<string, unknown>, root?: Awaited<ReturnType<typeof issue>>) => {
+                const signed = root ?? await issue(actionId, input);
+                const resource = { reviewId: String(input.reviewId), mode: 'plain' as const,
+                    open: async (content: Readonly<{ t: string; v?: unknown }>) => content.v,
+                    seal: async (value: unknown) => ({ t: 'plain' as const, v: value }),
+                    commitment: (purpose: string, canonicalInput: string) => computeCanonicalDomainSeparatedDigest(
+                        REVIEW_COMMENT_RESOURCE_COMMITMENT_DOMAIN_V1, [String(input.reviewId), purpose, canonicalInput]) };
+                return await executeReviewCommentTransportV1({ actionId, input, randomBytes: length => crypto.getRandomValues(new Uint8Array(length)),
+                    actor: { kind: 'user', userId: fixture.account.id },
+                    context: { accountId: fixture.account.id, mode: 'plain', material: null, resource } as never,
+                    request: async request => {
+                        const query = new URLSearchParams(Object.entries(request.query ?? {}).filter(([, value]) => value !== undefined)
+                            .flatMap(([key, value]) => Array.isArray(value) ? value.map(item => [`${key}[]`, String(item)]) : [[key, String(value)]])).toString();
+                        const response = await send(signed, request.method.toUpperCase() as 'GET' | 'POST',
+                            `${request.path}${query ? `?${query}` : ''}`,
+                            request.body && JSON.parse(JSON.stringify(request.body)));
+                        if (response.statusCode !== 200) throw Object.assign(new Error(response.body), { statusCode: response.statusCode });
+                        return response.json();
+                    },
+                });
+            };
+            const createInput = { reviewId, anchor: { kind: 'file', filePath: 'a.ts' }, snapshot: { kind: 'none', capturedAt: 1 },
+                body: 'Check the failure path.', authorIntent: 'open', clientMutationId: crypto.randomUUID() };
+            const created = await run('reviews.comments.create', createInput);
+            expect(created).toMatchObject({ comment: { body: 'Check the failure path.', author: { kind: 'user', userId: fixture.account.id } } });
+            const commentId = (created as { comment: { id: string } }).comment.id;
+            await expect(run('reviews.comments.list', { reviewId })).resolves.toMatchObject({ items: [{ id: commentId, body: 'Check the failure path.' }] });
+            await expect(run('reviews.comments.get', { reviewId, commentId })).resolves.toMatchObject({ comment: { id: commentId } });
+            const reply = { reviewId, parentCommentId: commentId, expectedParentServerRevision: 1, body: 'Added a test.', clientMutationId: crypto.randomUUID() };
+            await expect(run('reviews.comments.reply', reply)).resolves.toMatchObject({ comment: { body: 'Added a test.' } });
+
+            // The computer opens the Review itself for its key, and no other record.
+            const replyRoot = await issue('reviews.comments.reply', reply);
+            expect((await send(replyRoot, 'GET', `/v1/artifacts/${reviewId}`)).statusCode).toBe(200);
+            expect((await send(replyRoot, 'GET', `/v1/artifacts/${ordinary.id}`)).json()).toMatchObject({ authorizationRefusal: 'verification_purpose' });
+            // One admitted Action spends only its own request: a read never writes, and a reply is no new comment or redaction.
+            const listRoot = await issue('reviews.comments.list', { reviewId });
+            await expect(run('reviews.comments.create', { ...createInput, clientMutationId: crypto.randomUUID() }, listRoot))
+                .rejects.toThrow('verification_purpose');
+            const redact = { reviewId, commentId, expectedServerRevision: 1, reason: 'Contains private content.', clientMutationId: crypto.randomUUID() };
+            await expect(run('reviews.comments.redact', redact, replyRoot)).rejects.toThrow('verification_purpose');
+            // Somebody else's Review answers as for its person.
+            await expect(run('reviews.comments.list', { reviewId: foreignReviewId })).rejects.toThrow('review_comment_');
+
+            // Full access carries every comment Action the person has.
+            await expect(run('reviews.comments.redact', redact, await issue('reviews.comments.redact', redact, fixture.pat.token)))
+                .resolves.toMatchObject({ comment: { id: commentId } });
+            await auth.revokeApiToken({ accountId: fixture.account.id, tokenId: pat.tokenId });
+            expect((await send(listRoot, 'GET', `/v1/artifacts/${reviewId}`)).statusCode).toBe(401);
+        } finally { await app.close(); }
+    });
+
     it('spends the admitted mixed Review start on reviewer registration without admitting unrelated effects', async () => {
         const { registerReviewHumanRoutes } = await import('@/app/reviews/reviewHumanRoutes');
         const { ReviewHumanStateV1Schema } = await import('@happier-dev/protocol/reviews/reviewHumanV1');

@@ -159,6 +159,7 @@ export async function dispatchReviewDispatch1(inv: Pick<CoreInvocation, 'actionI
         const requestContext = {
           ...(serverId ? { serverId } : {}),
           ...(reviewCommentPrincipal ? { reviewCommentPrincipal } : {}),
+          ...(ctx.externalActionCredential ? { context: ctx } : {}),
           ...(ctx.signal ? { signal: ctx.signal } : {}),
         };
         if (actionId === 'review.apply') {

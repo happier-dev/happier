@@ -293,7 +293,21 @@ export function createCliActionHost(params: CliActionExecutorParams):
       && needsKnownAccountSettings(actionId, context) ? UNREAD_ACCOUNT_SETTINGS_FAILURE : null;
   const requesterPrivateEffectAuthorityFailure = async (actionId: ActionId, input: unknown, context: ActionExecutorContext | undefined) => {
     const runActionId = readRecord(input)?.actionId;
-    if ((ACTION_ID_FAMILIES_V1.review_comments.some(id => id === actionId) || actionId === 'review.apply'
+    // On its person's own computer, a token or connected assistant uses exactly the Review comment Action
+    // Home signed for it. Its own authority makes every call; Home decides what that person may read or change.
+    const isReviewComment = ACTION_ID_FAMILIES_V1.review_comments.some(id => id === actionId);
+    const signedComment = context?.externalActionCredential && context.externalActionExecutionAuthorization?.binding;
+    const signedReviewComment = signedComment && isReviewComment
+      // A publication claim belongs to the host that publishes, not to a caller.
+      && actionId !== 'reviews.comments.claimPublicationDispatch'
+      && signedComment.actionId === actionId && signedComment.accountId === runtimeAccountId
+      && context.externalActionCredential?.accountId === runtimeAccountId
+      && !context.sessionActionOrigin && !('sessionActionOrigin' in signedComment && signedComment.sessionActionOrigin);
+    // The Review holds the key its comments open with.
+    if (signedReviewComment && typeof readRecord(input)?.reviewId !== 'string') {
+      return { ok: false as const, errorCode: 'invalid_parameters', error: 'Name the Review with reviewId.' };
+    }
+    if (!signedReviewComment && (isReviewComment || actionId === 'review.apply'
       || isReviewTriageRunActionV1(actionId, runActionId)
       // Review record writes spend this executor's Account only without a requester
       // authorization; with one, the transport signs for the requester's own Account.
@@ -304,7 +318,7 @@ export function createCliActionHost(params: CliActionExecutorParams):
       // placement or requester attribution cannot lend that Account to a guest.
       return { ok: false as const, errorCode: 'review_comment_account_custody_denied',
         error: context?.externalActionCredential
-          ? 'A token or connected assistant can’t use Review comments. Use the Happier app, or the Happier CLI while signed in.'
+          ? 'A token or connected assistant can’t do this with a Review here. Use the Happier app, or the Happier CLI while signed in.'
           : 'This action cannot use the installed Account’s Review access from this context.' };
     }
     const authorization = context?.externalActionExecutionAuthorization;

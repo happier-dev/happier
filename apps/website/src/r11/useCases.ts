@@ -3829,7 +3829,7 @@ export const USE_CASES: UseCaseRecord[] = [
             },
             {
                 title: 'Choose what it may do',
-                detail: 'Happier asks before it connects. Read only lets it look things up. Limited lets you pick the actions, sessions, computers and models. Full access allows what you can do yourself. Permission requests stay with you unless you decide otherwise.',
+                detail: 'Happier asks before it connects. Read only lets it look things up. Limited lets you pick the actions, sessions, computers and models. Full access allows what you can do yourself, including answering permission requests, unless you turn that off. With the other choices, permission requests stay with you.',
                 featureSlug: '/features/actions',
                 featureLabel: 'Actions & approvals',
                 shot: {
@@ -3937,7 +3937,7 @@ export const USE_CASES: UseCaseRecord[] = [
             },
             {
                 q: 'Can my assistant approve things for me?',
-                a: 'Not unless you allow it when you connect. By default, permission requests from your sessions wait for you.',
+                a: 'With full access, yes, unless you turn that off when you connect. With the other choices, permission requests from your sessions wait for you until you allow it.',
             },
             {
                 q: 'Does this work with a self-hosted Home?',

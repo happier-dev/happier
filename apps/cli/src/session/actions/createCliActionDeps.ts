@@ -2310,9 +2310,11 @@ export function createCliActionDeps(params: CliActionDepsParams,
       }));
     } } : {}),
     ...(loadReviewCommentAction ? {
-      reviewCommentAction: Object.assign(async ({ actionId, input, reviewCommentPrincipal, signal }: Parameters<NonNullable<ActionExecutorDeps['reviewCommentAction']>>[0]) =>
+      reviewCommentAction: Object.assign(async ({ actionId, input, reviewCommentPrincipal, context, signal }: Parameters<NonNullable<ActionExecutorDeps['reviewCommentAction']>>[0]) =>
         (await loadReviewCommentAction())(actionId, input, {
           ...(reviewCommentPrincipal ? { principal: reviewCommentPrincipal } : {}),
+          ...(context?.externalActionCredential ? { authorizationHeaders: (request: Readonly<{ method: string; path: string; body?: unknown }>) =>
+            requireAccountStorageHeaders(context, actionId, request) } : {}),
           ...(signal ? { signal } : {}),
         }), {
         createBatch: async (...args: Parameters<NonNullable<Awaited<ReturnType<typeof loadReviewCommentAction>>['createBatch']>>) =>

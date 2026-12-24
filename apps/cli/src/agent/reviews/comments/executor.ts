@@ -33,7 +33,10 @@ import type { ReviewCommentResourceCryptoV1 } from '@happier-dev/protocol/review
 export type ReviewCommentActionExecutionOptions = Readonly<{
     signal?: AbortSignal;
     principal?: ReviewCommentPrincipalHeaderV1;
+    /** Signs each request for the admitted requester. The installed Account's own sign-in is then never used. */
+    authorizationHeaders?: ReviewCommentAuthorizationHeaders;
 }>;
+type ReviewCommentAuthorizationHeaders = (request: Readonly<{ method: string; path: string; body?: unknown }>) => Promise<Readonly<Record<string, string>>>;
 
 type ReviewCommentAccountStorage = Readonly<{
     mode: 'plain' | 'e2ee';
@@ -297,25 +300,33 @@ async function executeReviewCommentHttpRequest(params: Readonly<{
     credentials: StoredCredentials;
     request: ReviewCommentHttpRequest;
     principalHeader?: string;
+    authorizationHeaders?: ReviewCommentAuthorizationHeaders;
     signal?: AbortSignal;
 }>): Promise<unknown> {
     const url = `${resolveServerHttpBaseUrl()}${params.request.path}`;
+    const query = params.request.query ? { params: params.request.query } : {};
+    // The path and body that are signed are exactly the ones that are sent.
+    const body = params.request.method === 'get' ? undefined : params.authorizationHeaders
+        ? JSON.parse(JSON.stringify(params.request.body ?? {})) as JsonRecord : params.request.body ?? {};
     const config: AxiosRequestConfig = {
         headers: {
             ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
-            Authorization: `Bearer ${params.credentials.token}`,
+            ...(params.authorizationHeaders
+                ? await params.authorizationHeaders({ method: proofMethodForRequest(params.request.method),
+                    path: axios.getUri({ url: params.request.path, ...query }), ...(body ? { body } : {}) })
+                : { Authorization: `Bearer ${params.credentials.token}` }),
             ...(params.principalHeader ? { [REVIEW_COMMENT_PRINCIPAL_HEADER_V1]: params.principalHeader } : {}),
         },
         timeout: configuration.sessionControlHttpTimeoutMs,
         validateStatus: () => true,
         ...(params.signal ? { signal: params.signal } : {}),
-        ...(params.request.query ? { params: params.request.query } : {}),
+        ...query,
     };
     const response = params.request.method === 'get'
         ? await axios.get(url, config)
         : params.request.method === 'patch'
-            ? await axios.patch(url, params.request.body ?? {}, config)
-            : await axios.post(url, params.request.body ?? {}, config);
+            ? await axios.patch(url, body, config)
+            : await axios.post(url, body, config);
     if (response.status < 200 || response.status >= 300) {
         throwForReviewCommentHttpStatus(response);
     }
@@ -359,6 +370,7 @@ export function createCliReviewCommentActionExecutorFromCredentials(
     const readResource = async (reviewId: string, options?: ReviewCommentActionExecutionOptions): Promise<ReviewCommentResourceCryptoV1> => {
         const held = await createCredentialedAccountArtifactStore(params.credentials).readForUpdate(reviewId,
             { prepareRecipients: false, includeSharedAudience: false,
+                ...(options?.authorizationHeaders ? { authorizationHeaders: options.authorizationHeaders } : {}),
                 ...(options?.signal ? { signal: options.signal } : {}) });
         if (!held) throw createActionExecuteFailureError({ ok: false,
             errorCode: 'review_comment_encryption_material_unavailable', error: 'review_comment_encryption_material_unavailable',
@@ -414,6 +426,7 @@ export function createCliReviewCommentActionExecutorFromCredentials(
                 }) : undefined;
                 if (writeContext) await assertWriteStorage(writeContext, options?.signal);
                 return executeReviewCommentHttpRequest({ credentials: params.credentials, request,
+                    ...(options?.authorizationHeaders ? { authorizationHeaders: options.authorizationHeaders } : {}),
                     ...(principalHeader ? { principalHeader } : {}), ...(options?.signal ? { signal: options.signal } : {}) });
             };
             const reviewId = typeof parsedInput.reviewId === 'string' ? parsedInput.reviewId : undefined;

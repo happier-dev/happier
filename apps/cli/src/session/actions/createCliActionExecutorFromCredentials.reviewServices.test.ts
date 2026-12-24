@@ -352,34 +352,55 @@ it.each([
     }
 });
 
-it('refuses an API token that answers findings, changes a comment or writes a Review record with the installed Account', async () => {
+it('lets an API token use the Review comment Action signed for it, and never the installed Account', async () => {
     const token = `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`;
     const executor = createCliActionExecutor({ token, credentials: { token, encryption: null },
         sessionId: '', mode: 'plain', ctx: null, serverId: 'home', serverHttpBaseUrl: 'https://home.example.test',
         pluginActionExecutionOwner: 'current_process',
+        externalActionMachineRequestPrivateKey: nacl.sign.keyPair().secretKey, externalActionMachineInstallationId: 'installation',
+        serverIdentityId: 'srv_home',
         actionsSettingsProvider: { getActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1 }) } });
     const credential = { principalId: 'owner', credentialId: '00000000-0000-4000-8000-000000000001', grant: API_TOKEN_FULL_GRANT_V1 };
     const get = vi.spyOn(axios, 'get').mockResolvedValue({ status: 404, data: {} });
     const post = vi.spyOn(axios, 'post').mockResolvedValue({ status: 404, data: {} });
+    const transition = { reviewId: 'own-review', commentId: 'comment', expectedState: 'proposed', expectedServerRevision: 1,
+        toState: 'dismissed', reason: 'Not relevant.', clientMutationId: 'token-verdict' } as const;
+    const run = (actionId: 'execution.run.action' | 'reviews.comments.list' | 'reviews.comments.transition' | 'review.apply', input: Readonly<Record<string, unknown>>,
+        signedActionId: string, accountId = 'owner') => {
+        const externalActionExecutionAuthorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-signed-token',
+            binding: { ...credential, principalId: accountId, accountId, custodianAccountId: 'owner', serverIdentityId: 'srv_home', machineId: 'machine',
+                installationId: 'installation', actionId: signedActionId, requestId: 'token-request', target: { kind: 'machine', machineId: 'machine' },
+                accountEncryptionMode: 'plain', admittedMachineRole: 'manage', requestEnvelopeDigest: 'a'.repeat(43) } });
+        return executor.execute(actionId, input, { surface: 'cli', authority: 'account_automation', runtimeAccountId: accountId,
+            externalActionTarget: { kind: 'machine', machineId: 'machine' },
+            externalActionExecutionAuthorization, externalActionCredential: { accountId, ...credential, principalId: accountId } });
+    };
     for (const [actionId, input] of [
         // The token's own finished Review is no exception: only the person gives a verdict.
         ['execution.run.action', { runId: 'own-review-run', actionId: 'review.triage', input: { findings: [{ id: 'finding', commentId: 'comment', status: 'accepted' }] } }],
-        ['reviews.comments.transition', { reviewId: 'own-review', commentId: 'comment', expectedState: 'proposed', expectedServerRevision: 1,
-            toState: 'dismissed', reason: 'Not relevant.', clientMutationId: 'token-verdict' }],
+        ['reviews.comments.transition', transition],
         ['review.apply', { reviewId: 'own-review' }],
     ] as const) {
-        for (const signedActionId of [actionId, 'review.start']) {
-            const externalActionExecutionAuthorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-signed-token',
-                binding: { ...credential, accountId: 'owner', custodianAccountId: 'owner', serverIdentityId: 'srv_home', machineId: 'machine',
-                    installationId: 'installation', actionId: signedActionId, requestId: 'token-request', target: { kind: 'machine', machineId: 'machine' },
-                    accountEncryptionMode: 'plain', admittedMachineRole: 'manage', requestEnvelopeDigest: 'a'.repeat(43) } });
-            await expect(executor.execute(actionId, input, { surface: 'cli', authority: 'account_automation', runtimeAccountId: 'owner',
-                externalActionExecutionAuthorization, externalActionCredential: { accountId: 'owner', ...credential } }), `${actionId} signed for ${signedActionId}`)
+        for (const signedActionId of actionId === 'reviews.comments.transition' ? ['review.start'] : [actionId, 'review.start']) {
+            await expect(run(actionId, input, signedActionId), `${actionId} signed for ${signedActionId}`)
                 // The answer says what is missing: a sign-in, not another token.
                 .resolves.toMatchObject({ ok: false, errorCode: 'review_comment_account_custody_denied', error: expect.stringMatching(/token.*signed in/) });
         }
     }
+    // Another person's computer has no key of theirs, so it can't open their comments.
+    await expect(run('reviews.comments.transition', transition, 'reviews.comments.transition', 'guest'))
+        .resolves.toMatchObject({ ok: false, errorCode: 'review_comment_account_custody_denied' });
+    const { reviewId: _reviewId, ...withoutReview } = transition;
+    await expect(run('reviews.comments.transition', withoutReview, 'reviews.comments.transition'))
+        .resolves.toMatchObject({ ok: false, error: expect.stringContaining('reviewId') });
     expect([...get.mock.calls, ...post.mock.calls]).toEqual([]);
+
+    // Home reads the Review for the token itself: its signed authority goes out, never the installed sign-in.
+    const signed = await run('reviews.comments.list', { reviewId: 'own-review' }, 'reviews.comments.list');
+    const calls = [...get.mock.calls, ...post.mock.calls];
+    expect(calls.length, JSON.stringify(signed)).toBeGreaterThan(0);
+    expect(JSON.stringify(calls)).toContain('home-signed-token');
+    expect(JSON.stringify(calls)).not.toContain(token);
 });
 
 it('keeps host Review services on their captured Home with refreshed Account credentials', async () => {

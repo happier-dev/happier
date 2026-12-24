@@ -2167,6 +2167,8 @@ export type ActionExecutorDeps = Readonly<{
     input: unknown;
     serverId?: string | null;
     reviewCommentPrincipal?: ReviewCommentPrincipalHeaderV1 | null;
+    /** Present for an API token or a connected assistant: its own signed authority makes the calls. */
+    context?: ActionExecutorContext;
     signal?: AbortSignal;
   }>) => Promise<unknown>) & { createBatch?: ReviewCommentCreateBatchExecutorV1 };
   pluginSessionHookManagementAction?: (args: Readonly<

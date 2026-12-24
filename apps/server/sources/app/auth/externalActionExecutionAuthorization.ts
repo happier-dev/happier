@@ -42,6 +42,8 @@ import { PLUGIN_COLLECTION_SHARING_HTTP_PATHS_V1 as collectionSharingPaths,
 } from '@happier-dev/protocol/plugins/data/collectionSharingV1';
 import { readHomeLoginEligibilityEnv } from '@/app/home/settings/homeSettings';
 import { isDiscussionRecipientPreparationActionId } from '@/app/discussions/discussionRecipientPreparationActionIds';
+import { ReviewCommentActionIdV1Schema } from '@happier-dev/protocol/reviews/comments/actions';
+import { ReviewCommentCommitMutationRequestV1Schema, ReviewCommentPrepareMutationRequestV1Schema } from '@happier-dev/protocol/reviews/comments/mutation';
 import { isExecutionRunStartRpcPurpose } from '@happier-dev/protocol/actions/actionSpecs';
 import { homeDomainActionHttpWireInputSchemaV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
 import { TEAM_GROUP_CREATE_ACTION_ID_V1, isTeamGroupUpdateActionIdV1 } from '@happier-dev/protocol/teams/actionIdsV1';
@@ -5469,6 +5471,23 @@ async function isReviewRecordWriteHttpPurpose(proof: ExternalActionExecutionRequ
     return isArtifactJsonUpdateHttpPurpose(proof) && await isStoredReviewHttpPath(proof.path);
 }
 
+/**
+ * A Review comment Action's own calls: the Review whose key opens its comments, the comments, and one change prepared
+ * for exactly this Action. A commit carries the receipt of that prepared change. The routes keep the requester's access.
+ */
+async function isReviewCommentHttpPurpose(actionId: string, proof: ExternalActionExecutionRequestProof): Promise<boolean> {
+    if (isAccountEncryptionCurrentnessHttpRead(proof)) return true;
+    if (readArtifactGetHttpPurpose(proof) !== null) return await isStoredReviewHttpPath(proof.path);
+    const { pathname } = new URL(proof.path, 'http://home.invalid');
+    if (proof.method.toUpperCase() === 'GET') return proof.body === undefined
+        && (/^\/v1\/reviews\/comments\/[^/]+$/u.test(pathname) || actionId === 'reviews.comments.list' && pathname === '/v1/reviews/comments');
+    if (proof.method.toUpperCase() !== 'POST') return false;
+    if (proof.path === '/v1/reviews/comments/mutations/commit') return ReviewCommentCommitMutationRequestV1Schema.safeParse(proof.body).success;
+    if (proof.path !== '/v1/reviews/comments/mutations/prepare') return false;
+    const change = ReviewCommentPrepareMutationRequestV1Schema.safeParse(proof.body);
+    return change.success && change.data.mutation.actionId === actionId;
+}
+
 async function isAccountActionHttpPurpose(verified: VerifiedSignedChildRequest,
     proof: ExternalActionExecutionRequestProof, snapshotBatch: SessionReadBatchRequestV1 | null): Promise<boolean | null> {
     if (verified.signedChildPurpose.klipyMediaPurpose !== null) return verified.signedChildPurpose.klipyMediaPurpose;
@@ -5996,6 +6015,10 @@ async function isAccountActionHttpPurpose(verified: VerifiedSignedChildRequest,
             } catch { return false; }
         }
         return false;
+    }
+    if (ReviewCommentActionIdV1Schema.safeParse(root).success && verified.effectActionId === root && verified.boundMachineSigned) {
+        if (isTargetRestrictedTokenBinding(verified.binding)) return refuseScopedTokenGrant(proof, 'target_not_granted');
+        if (await isReviewCommentHttpPurpose(root, proof)) return true;
     }
     // An unrestricted token (a remote assistant's full OAuth grant included) carries the same Account route
     // rights on its signed original effect; the route still checks the concrete resource and bytes. A token
