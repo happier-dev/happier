@@ -90,7 +90,7 @@ describe('normalizeActionOperationEphemeralIngress', () => {
                 type: 'action-operation-updated', machineId: 'machine-1', content: { t: 'plain', v: snapshot },
             });
             await vi.waitFor(() => expect([...actionOperationStore.getSnapshot().operationsByKey.values()])
-                .toEqual([{ serverId: homes.homes.secondary!.id, snapshot }]));
+                .toEqual([{ serverId: homes.homes.secondary!.id, snapshot, snapshotComplete: true }]));
             rpcSnapshot = { ...snapshot, operationId: 'secondary-retired-script' };
             holdGet = true;
             for (const listener of originalSocket.listeners('ephemeral')) listener({
@@ -193,7 +193,7 @@ describe('normalizeActionOperationEphemeralIngress', () => {
             const beforeOperation = operationReads;
             deliver(snapshot);
             await vi.waitFor(() => expect([...actionOperationStore.getSnapshot().operationsByKey.values()])
-                .toEqual([{ serverId: connection.home.id, snapshot }]));
+                .toEqual([{ serverId: connection.home.id, snapshot, snapshotComplete: true }]));
             // Identity-mode reads share the warm Account observation; the new
             // operation revision still needs exact, fresh Machine authority.
             expect(modeReads).toBe(beforeMode);
@@ -254,7 +254,7 @@ describe('normalizeActionOperationEphemeralIngress', () => {
             });
             return store.getSnapshot();
         };
-        expect([...(await consume('plain-account')).operationsByKey.values()]).toEqual([{ serverId: 'original-home', snapshot }]);
+        expect([...(await consume('plain-account')).operationsByKey.values()]).toEqual([{ serverId: 'original-home', snapshot, snapshotComplete: true }]);
         expect(requests).toHaveLength(1);
         expect(requests[0]).toMatchObject({ serverId: 'original-home', accountId: 'plain-account', machineId: 'machine-1', method: ACTION_OPERATION_RPC_METHODS_V2.get });
         mode = 'e2ee';
@@ -401,7 +401,7 @@ describe('normalizeActionOperationEphemeralIngress', () => {
         }
 
         expect([...store.getSnapshot().operationsByKey.values()]).toStrictEqual(
-            richSnapshots.map(snapshot => ({ serverId: 'home-b', snapshot })),
+            richSnapshots.map(snapshot => ({ serverId: 'home-b', snapshot, snapshotComplete: true })),
         );
         expect(observed).toStrictEqual(richSnapshots);
     });

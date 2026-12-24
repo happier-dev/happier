@@ -4,6 +4,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 
 vi.mock('socket.io-client', async (importOriginal) =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
+import type { HomeCredentialMutationEvent } from '@/auth/storage/tokenStorage';
 import type { ReviewCommentV1} from '@happier-dev/protocol/reviews/comments/v1';
 import type { ReviewFindingsV2 } from '@happier-dev/protocol/messages/structured/reviewFindingsV2';
 
@@ -14,7 +15,6 @@ import { serveActionHomes, type ServedHomeRequest } from '@/dev/testkit/harness/
 import { createArtifactStoreBoundary, createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
-import type { HomeCredentialMutationEvent } from '@/auth/storage/tokenStorage';
 import { invalidateAccountEncryptionModeCache } from '@/sync/api/account/apiAccountEncryptionMode';
 import { resetReviewRunCommentsForTests, readReviewRunComments, subscribeReviewRunComments } from '@/sync/domains/reviews/comments/reviewRunComments';
 import { clearBrowserRecords } from '@/sync/domains/state/browserRecordStorage';
@@ -29,14 +29,16 @@ import { prepareSessionDraftPersistenceStorage } from '@/sync/ops/sessionDrafts/
 // native presentation, secure-storage notifications, HTTP/socket, and IndexedDB are boundaries.
 const credentialObservers = vi.hoisted(() => new Set<(event: HomeCredentialMutationEvent) => void>());
 vi.mock('@/auth/storage/tokenStorage', async (importOriginal) => {
-    const { createTokenStorageModuleMock } = await import('@/dev/testkit/mocks/tokenStorage');
-    return createTokenStorageModuleMock({
-        importOriginal,
-        subscribeHomeCredentialMutations: (observer) => {
+    const original = await importOriginal<typeof import('@/auth/storage/tokenStorage')>();
+    return {
+        ...original,
+        // Real sign-in writes still reach every observer; the set lets a case deliver one more event itself.
+        subscribeHomeCredentialMutations: (observer: (event: HomeCredentialMutationEvent) => void) => {
             credentialObservers.add(observer);
-            return () => { credentialObservers.delete(observer); };
+            const unsubscribe = original.subscribeHomeCredentialMutations(observer);
+            return () => { credentialObservers.delete(observer); unsubscribe(); };
         },
-    });
+    };
 });
 vi.mock('react-native', async () => {
     const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');

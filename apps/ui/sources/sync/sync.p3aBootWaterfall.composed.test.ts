@@ -270,7 +270,11 @@ describe('P3a (cursor-only): parallel /v2/cursor prefetch, strict cursor <= snap
 
         try {
             await upsertAndActivateServer({ serverUrl: home.serverUrl });
-            await restoreConnectionToActiveServer(makeCredentials(home.token));
+            const credentials = makeCredentials(home.token);
+            const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+            const { getActiveServerSnapshot } = await import('./domains/server/serverRuntime');
+            await TokenStorage.setCredentialsForServerUrl(home.serverUrl, { serverId: getActiveServerSnapshot().serverId }, credentials);
+            await restoreConnectionToActiveServer(credentials);
 
             await cursorStarted.promise;
             const budget = setTimeout(() => accountReadsStarted.resolve(), 1_500);

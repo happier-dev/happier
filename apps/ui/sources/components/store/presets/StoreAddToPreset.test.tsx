@@ -150,7 +150,7 @@ it.each(['press', 'command'] as const)('opens the setup row and both recipe choi
     }
     routerPush.mockClear();
     await select('recipe-setup.["setting","workspace",null,null].action', choose);
-    expect(routerPush).toHaveBeenCalledWith(buildPluginDetailRoute('app', pluginId));
+    expect(routerPush).toHaveBeenCalledWith(buildPluginDetailRoute('app', pluginId, null, 'workspace'));
 
     const trigger = screen.root.findAll(node => typeof node.props.testID === 'string'
         && node.props.testID.startsWith('recipe-setup.') && node.props.testID.endsWith('.use')
@@ -223,7 +223,7 @@ it('starts a new preset from the door with the picked item already in it, and Ca
         <StorePresetEditorHandoff choice={{ serverId: 'srv', preset: null, itemName: 'Google Chrome' }} item={item} onReturn={onReturn} />
     </StoreListingPaneTitleContext.Provider>);
     // The person sees why they are here: the picked item joins this new preset's Setup (Store delta 2 fix 5).
-    expect(screen.getTextContent()).toContain('Google Chrome');
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain('Google Chrome'));
     // The listing pane is titled for the editor it handed its room to, never the kind word again.
     expect(setPaneTitle).toHaveBeenLastCalledWith(expect.stringMatching(/\S/));
     // First the same provider picker the Presets page uses, kept in place so the item travels with it.

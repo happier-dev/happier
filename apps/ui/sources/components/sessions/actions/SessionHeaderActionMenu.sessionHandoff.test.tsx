@@ -497,6 +497,7 @@ describe('SessionHeaderActionMenu handoff', () => {
         featureToggles: { 'execution.runs': true },
       },
       sessions: {},
+      sessionCloudTranscriptObservations: {},
       sessionMessages: {},
       sessionListRowsByServerId: {},
       ordinarySessionListMembershipByServerId: {},

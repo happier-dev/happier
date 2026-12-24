@@ -53,7 +53,7 @@ describe('createWindowsRemoteSessionLaunchModeActionChip', () => {
                 visibleChip.props.onPressIn?.();
                 visibleChip.props.onPress();
             } else if (entry === 'focus') {
-                visibleChip.props.onFocus?.();
+                visibleChip.props.onFocus?.({ target: null });
             } else {
                 visibleChip.props.onHoverIn?.();
             }

@@ -266,7 +266,7 @@ describe('Next focus across workspace navigation updates', () => {
                 storage.setState({ sessionMessages: { first: createSessionMessagesFixture({ isLoaded: true }) } });
             });
             await screen.update(tree());
-            expect(focusedControl).toBe('ask-user-question.freeform:0');
+            await waitForHomeGovernance(() => expect(focusedControl).toBe('ask-user-question.freeform:0'));
             expect(focusCount).toBe(1);
             expect(responses).toHaveLength(0);
             await React.act(async () => { screen.changeTextByTestId('ask-user-question.freeform:0', 'River'); });

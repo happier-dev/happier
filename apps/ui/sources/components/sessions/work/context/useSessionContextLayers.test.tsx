@@ -140,7 +140,7 @@ describe('Work admitted Profile context', () => {
         const source = ProjectSourceV1Schema.parse({ id: 'source', revision: 1, name: 'Project',
             repository: { provider: { id: 'happier.scm.forge.github/github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
                 repository: { nameWithOwner: 'acme/project' }, protocol: 'https' },
-            audience: [], createdByAccountId: 'artifact-account', attachments: [{ purpose: 'context', entry: {
+            audience: [], owner: { kind: 'account', accountId: 'artifact-account' }, createdByAccountId: 'artifact-account', attachments: [{ purpose: 'context', entry: {
                 id: 'source.notes', ref: { kind: 'doc', artifactId: 'source-notes' }, enabled: true, placement: 'system_append',
             } }] });
         fixture = await createPlainArtifactHomeFixture('https://work-source-continuity.example', {
@@ -209,7 +209,7 @@ describe('Work admitted Profile context', () => {
         const source = ProjectSourceV1Schema.parse({ id: 'source', revision: 1, name: 'Project',
             repository: { provider: { id: 'happier.scm.forge.github/github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
                 repository: { nameWithOwner: 'acme/project' }, protocol: 'https' },
-            audience: [], createdByAccountId: 'artifact-account', attachments: [{ purpose: 'context', entry: {
+            audience: [], owner: { kind: 'account', accountId: 'artifact-account' }, createdByAccountId: 'artifact-account', attachments: [{ purpose: 'context', entry: {
                 id: 'source.memory', ref: { kind: 'doc', artifactId: 'source-memory' }, enabled: true, placement: 'system_append',
             } }] });
         fixture = await createPlainArtifactHomeFixture('https://work-source-shared.example', {

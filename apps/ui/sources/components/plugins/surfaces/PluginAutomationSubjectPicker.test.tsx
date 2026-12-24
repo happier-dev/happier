@@ -32,7 +32,7 @@ it('borrows the physical Account for a null choice, reads only while open, pages
         reads.push(request.url);
         const second = request.url.searchParams.has('cursor');
         return Response.json({ ok: true, sources: [{ id: second ? 'app-b' : 'app-a', revision: 1,
-            name: second ? 'Second App' : 'First App', audience: [], createdByAccountId: 'author' }],
+            name: second ? 'Second App' : 'First App', audience: [], owner: { kind: 'account', accountId: 'author' }, createdByAccountId: 'author' }],
         coverage: { complete: second, nextCursor: second ? null : 'next-app' } });
     } });
     const account = await captureLazyActionAccountContext(home.homes.addressed!.id);
@@ -88,7 +88,7 @@ it('retires closed demand and replaced targets, and never substitutes an Account
         await vi.waitFor(() => expect(reads).toEqual(['addressed']));
         await act(async () => { menu().props.onOpenChange(false); });
         await act(async () => { pending.resolve(Response.json({ ok: true,
-            sources: [{ id: 'stale', revision: 1, name: 'Stale', audience: [], createdByAccountId: 'author' }],
+            sources: [{ id: 'stale', revision: 1, name: 'Stale', audience: [], owner: { kind: 'account', accountId: 'author' }, createdByAccountId: 'author' }],
             coverage: { complete: true, nextCursor: null } })); });
         expect(menu().props.items).not.toEqual(expect.arrayContaining([expect.objectContaining({ title: 'Stale' })]));
         await act(async () => { await home.switchAccount('addressed', 'replacement'); });

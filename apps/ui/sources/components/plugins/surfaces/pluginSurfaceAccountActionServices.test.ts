@@ -51,7 +51,7 @@ const resultSchema = defineProtocolObject({ accepted: defineProtocolLiteral(true
 it.each([false, true])('admits the current GitHub source in the Account Triage Session relation view (Machine pending=%s)', async machinePending => {
     const { PLUGIN_MANIFEST, TRIAGE_SOURCES_CONTRIBUTION_POINT_REF_V1 } = await import('@happier-dev/plugins-triage/manifest');
     const { GITHUB_PLUGIN } = await import('../../../../../../packages/plugins/scm-github/src/manifest');
-    const { indexTriageAdmittedSourcesV1 } = await import('../../../../../../packages/plugins/triage/src/actions/listEntries');
+    const { indexTriageAdmittedSourcesV1 } = await import('../../../../../../packages/plugins/triage/src/corpus/configuration/accountDataSources');
     const manifests = [PLUGIN_MANIFEST, GITHUB_PLUGIN.manifest].map(value => {
         const parsed = ingestPluginManifestV2(value);
         if (!parsed.ok) throw new Error(JSON.stringify(parsed.diagnostics));

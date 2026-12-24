@@ -832,8 +832,13 @@ describe('AppScopeRightSidebar', () => {
             expect(latestMountFor('detail-panel')?.launchInput).toEqual({ itemId: 'account-a' });
 
             const { restoreConnectionToActiveServer } = await import('@/sync/runtime/orchestration/connectionManager');
+            const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+            const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
             await act(async () => {
-                await restoreConnectionToActiveServer({ token: `e30.${Buffer.from(JSON.stringify({ sub: 'account-b' })).toString('base64url')}.signature` });
+                const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: 'account-b' })).toString('base64url')}.signature` };
+                const { serverUrl } = getActiveServerSnapshot();
+                await TokenStorage.setCredentialsForServerUrl(serverUrl, { serverId: runtime.serverId }, credentials);
+                await restoreConnectionToActiveServer(credentials);
                 // Transport restoration hydrates caches, not the authenticated profile scope.
                 // Drive the canonical Account producer before checking lifetime retirement.
                 storage.getState().activateProfileScope({ serverId: runtime.serverId, accountId: 'account-b' });

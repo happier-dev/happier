@@ -151,7 +151,7 @@ it.each(['existing', 'attach', 'create', 'create-new', 'resume'] as const)('revi
         mergedCommit: 'd'.repeat(40), mergedDocument: 'services:\n  app:\n    image: app:merged\n',
         mergedPublicFiles: [{ path: 'app.conf', content: 'version=merged' }] };
     homes.answer(serverId, `/v1/projects/sources/${source.id}`, { body: { ok: true,
-        source: { id: source.id, revision: source.revision, name: 'App', audience: [], createdByAccountId: scope.accountId,
+        source: { id: source.id, revision: source.revision, name: 'App', audience: [], owner: { kind: 'account', accountId: scope.accountId }, createdByAccountId: scope.accountId,
             ...(repositoryChoice === 'existing' || repositoryChoice === 'resume' ? { repository: selector } : {}) }, canManage: true } });
     homes.answer(serverId, `/v1/deployments/environments/${detail.environment.id}`, { body: { ok: true,
         environment: detail.environment, targetLinks: detail.targetLinks.map(item => item.targetLink) } });

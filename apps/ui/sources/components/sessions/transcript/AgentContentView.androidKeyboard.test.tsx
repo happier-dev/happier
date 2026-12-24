@@ -50,10 +50,7 @@ vi.mock('@/utils/platform/responsive', async (importOriginal) => ({
     useHeaderHeight: () => 0,
 }));
 
-vi.mock('react-native-safe-area-context', () => ({
-    useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),
-    initialWindowMetrics: { insets: { top: 0, bottom: 0, left: 0, right: 0 } },
-}));
+vi.mock('react-native-safe-area-context', async () => (await import('@/dev/testkit/mocks/safeAreaContext')).createSafeAreaContextMock());
 
 vi.mock('react-native-keyboard-controller', () => ({
     KeyboardAvoidingView: (props: any) => React.createElement('KeyboardAvoidingView', props, props.children),
@@ -65,13 +62,15 @@ vi.mock('react-native-keyboard-controller', () => ({
     KeyboardController: { dismiss: nativeKeyboard.dismiss },
 }));
 
-vi.mock('react-native-reanimated', async () => {
+vi.mock('react-native-reanimated', async (importOriginal) => {
     const React = await import('react');
     return {
+        ...(await importOriginal<typeof import('react-native-reanimated')>()),
         __esModule: true,
         default: {
             View: (props: any) => React.createElement('AnimatedView', props, props.children),
             ScrollView: (props: any) => React.createElement('AnimatedScrollView', props, props.children),
+            createAnimatedComponent: (component: unknown) => component,
         },
         useAnimatedStyle: (fn: any) => fn(),
         useSharedValue: (initial: any) => ({ value: initial }),
