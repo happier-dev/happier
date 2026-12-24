@@ -15006,8 +15006,8 @@ Unreleased 0.3 mounted `openNewSession` requests may include one strict
 `postCreateAction` intent. The host retains it in the draft's device-local
 supplement with the host-stamped plugin identity, source contribution and
 authoring Account. After creation returns a Session ID in that Account, the
-App calls the plugin's own Action for the person who pressed Send. Its
-declared question is still asked and later questions go to that person. An
+App calls the plugin's own Action as the press of the person who pressed Send:
+it asks only what a person's press asks, and later questions go to that person. An
 Action of another plugin runs as plugin Account automation. Older development
 supplements that lack the plugin identity or Account discard the intent.
 Supplements with only the plugin and Account remain readable. The browser

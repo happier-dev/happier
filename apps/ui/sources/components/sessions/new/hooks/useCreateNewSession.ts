@@ -13,7 +13,7 @@ import { getErrorMessage } from '@/utils/errors/getErrorMessage';
 import { Modal } from '@/modal';
 import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 import { formatWorktreeIncludeSummary } from '@/components/workspaces/scm/worktrees/worktreeIncludePresentation';
-import { createPluginActionCallerContext, PLUGIN_ACTION_CALLER_AUTHORITY } from '@/components/plugins/surfaces/pluginActionCallerContext';
+import { createPluginActionCallerContext } from '@/components/plugins/surfaces/pluginActionCallerContext';
 import { getMachineSentenceName, readDisplayedMachineName } from '@/utils/sessions/machineDisplayNames';
 import type { SessionSpawnLaunchErrorV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnLaunchErrorV1';
 import { resolveAgentCatalogProjection } from '@/agents/backendCatalog/agentCatalogProjection';
@@ -969,10 +969,10 @@ export function useCreateNewSession(params: Readonly<{
                 const failure = await createDefaultActionExecutor().execute(
                     'action.invoke',
                     bindPluginUiNewSessionPostCreateActionV1(seededAction.intent, input.sessionId),
-                    // A plugin's own Action follows the person's Send, so the App calls it for them and its later questions
-                    // go to that person. It still asks what it declares. Another plugin's Action keeps the plugin as its caller.
+                    // Send is the person's press for a plugin's own Action, so it runs as theirs: asked only what a press of
+                    // that Action asks, with later questions going to them. Another plugin's Action keeps the plugin as its caller.
                     { ...(seededAction.intent.action.pluginId === seededAction.pluginId
-                        ? { authority: PLUGIN_ACTION_CALLER_AUTHORITY, actionCaller: { kind: 'host' as const } }
+                        ? { authority: 'present_user' as const, actionCaller: { kind: 'host' as const } }
                         : createPluginActionCallerContext({
                             pluginId: seededAction.pluginId,
                             ...(seededAction.contributionLocalId === undefined ? {} : { contributionLocalId: seededAction.contributionLocalId }),

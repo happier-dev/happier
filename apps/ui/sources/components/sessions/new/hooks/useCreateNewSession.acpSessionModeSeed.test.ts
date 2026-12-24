@@ -730,9 +730,9 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
       }) as never));
       unmountHook = () => hook.unmount();
       modalShowSpy.mockClear();
-      designPanelReview.pendingTitle = reviewTitle;
       await act(async () => { await hook.getCurrent().handleCreateSession(); });
-      expect(designPanelReview.pendingTitle).toBeUndefined();
+      // Send was the person's yes. Nothing asks them again whether to draw.
+      expect(modalShowSpy.mock.calls.map(([dialog]) => dialog.chrome?.title)).not.toContain(reviewTitle);
       const spawned = sessionSpawnNewRpcSpy.mock.results[0];
       if (spawned?.type !== 'return') throw new Error('Expected the daemon create response');
       const created = await spawned.value;
@@ -863,9 +863,9 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
       const hook = await renderHook(() => useCreateNewSession(buildCreateSessionHookParams({ draftId: route.params.draftId,
         draftScope: scope, targetServerId: scope.serverId, selectedMachineId: 'm1', selectedPath: '/tmp' }) as never));
       unmountHook = () => hook.unmount();
-      designPanelReview.pendingTitle = reviewTitle;
+      // Send was the person's yes for the plugin's own Action. Another plugin's Action still asks them.
+      designPanelReview.pendingTitle = target === 'its own Action' ? undefined : reviewTitle;
       await act(async () => { await hook.getCurrent().handleCreateSession(); });
-      // The question about drawing designs is still the person's to answer.
       expect(designPanelReview.pendingTitle).toBeUndefined();
       expect(requesters, JSON.stringify(modalAlertSpy.mock.calls)).toEqual([
         requester === 'the person' ? { serverId: scope.serverId, accountId: scope.accountId } : undefined,
@@ -947,7 +947,7 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
         contributes: { ...manifest.contributes, actions: manifest.contributes?.actions?.map(action => action.id === actionId
           ? { ...action, dangerLevel: 'writesRemote' as const,
             confirmation: { title: 'Link this Triage entry?' },
-            confirmationWhen: { presentUserUi: false, default: { op: 'eq' as const, path: 'sessionId', value: 'sess_new' } } }
+            confirmationWhen: { presentUserUi: { op: 'eq' as const, path: 'sessionId', value: 'sess_new' } } }
           : action) },
       } : manifest,
       accountLifetime,
