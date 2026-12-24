@@ -34,8 +34,9 @@ import {
 } from "@/app/api/routes/automations/automationWorkerPublisher";
 import { db } from "@/storage/db";
 import { inReadSnapshot, type Tx } from "@/storage/inTx";
+import { workflowRunIdentityWhere } from "@/app/workflows/workflowRunService";
 import { readSessionMachineBindingStateInTx, readSessionMachineEnvelopeInTx } from "@/app/accessKeys/sessionMachineAccessKeyMutations";
-import { readStoredSessionMachineBinding } from "@/app/session/messages/sessionInputAdmission";
+import { readRetainedSessionMachineBinding } from "@/app/session/messages/sessionInputAdmission";
 import { bindRestrictedSessionSocketSigningPathV1, deriveRestrictedSpawnSessionCreationTagV1, readRestrictedSessionRuntimeCallV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import { MANAGED_SESSION_BIRTH_HEADER_V1, readSessionLaunchHeaderV1,
     SESSION_LAUNCH_HEADER_V1 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
@@ -329,7 +330,7 @@ function isRestrictedMachineSessionResumeRoute(request: AuthenticatedRouteReques
 export async function resolveRestrictedMachineSessionDetailAdmissionInTx(
     tx: Tx,
     request: AuthenticatedRouteRequest,
-): Promise<Readonly<{ accountId: string; machineEnvelope: string | null; signedRuntime: boolean }> | undefined> {
+): Promise<Readonly<{ accountId: string; machineEnvelope: string | null; signedRuntime: boolean }> | "session_archived" | undefined> {
     if (!isRestrictedMachineSessionResumeRoute(request)) return undefined;
     const signed = request.restrictedMachineSessionAdmission?.kind === "runtime-detail"
         ? request.restrictedMachineSessionAdmission : undefined;
@@ -338,7 +339,8 @@ export async function resolveRestrictedMachineSessionDetailAdmissionInTx(
     const sessionId = readRecord(request.params)?.sessionId;
     if (!scope || typeof sessionId !== "string") return undefined;
 
-    const session = await readRestrictedMachineSessionPlacementInTx(tx, scope, sessionId);
+    const session = await readRetainedRestrictedMachineSessionPlacementInTx(tx, scope, sessionId);
+    if (session && session.archivedAt !== null) return signed ? "session_archived" : undefined;
     if (!session || (!signed && session.publisherGeneration === 0n)) return undefined;
 
     const envelope = await readSessionMachineEnvelopeInTx(tx, {
@@ -356,7 +358,13 @@ export async function readRunningRestrictedMachineSessionInTx(tx: Tx, scope: Res
     })) ? session : undefined;
 }
 
-export async function readRestrictedMachineSessionPlacementInTx(
+export async function readRestrictedMachineSessionPlacementInTx(...args: Parameters<typeof readRetainedRestrictedMachineSessionPlacementInTx>) {
+    const session = await readRetainedRestrictedMachineSessionPlacementInTx(...args);
+    return session?.archivedAt === null ? session : undefined;
+}
+
+/** The same placement, also of an archived Session: unarchived, it is used there again. */
+async function readRetainedRestrictedMachineSessionPlacementInTx(
     tx: Tx,
     scope: RestrictedMachineSessionPlacement | NonNullable<VerifiedAuthToken["restrictedMachine"]>,
     sessionId: string,
@@ -367,7 +375,7 @@ export async function readRestrictedMachineSessionPlacementInTx(
             publisherGeneration: true, encryptionMode: true },
     });
     if (!session) return undefined;
-    const target = readStoredSessionMachineBinding(session);
+    const target = readRetainedSessionMachineBinding(session);
     if (!target || target.homeId !== scope.homeId || target.machineId !== scope.machineId
         || target.installationId !== scope.installationId) return undefined;
     const bindingState = await readSessionMachineBindingStateInTx(tx, {

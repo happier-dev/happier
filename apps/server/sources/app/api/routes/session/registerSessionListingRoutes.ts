@@ -1786,6 +1786,7 @@ export function registerSessionListingRoutes(app: Fastify) {
                 409: z.union([
                     SESSION_METADATA_PRIVACY_UPGRADE_REQUIRED_RESPONSE_SCHEMA,
                     z.strictObject({ error: z.literal(SESSION_EMBED_KEY_PENDING_ERROR) }),
+                    z.strictObject({ error: z.literal("session_archived") }),
                 ]),
                 426: z.union([
                     OperationUpdateRequiredV1Schema,
@@ -1819,6 +1820,7 @@ export function registerSessionListingRoutes(app: Fastify) {
             const result = await captureReadSnapshot(async tx => {
                 const admission = await resolveRestrictedMachineSessionDetailAdmissionInTx(tx, request);
                 if (!admission) return { status: 403, body: { error: "credential_scope_denied" } } as const;
+                if (admission === "session_archived") return { status: 409, body: { error: admission } } as const;
 
                 if (isStatusProjection) {
                     const statusDetail = await readSessionStatusDetail({

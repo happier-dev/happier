@@ -4431,20 +4431,27 @@ describe("external Action execution authorization", () => {
                 expect(rejoined.statusCode, rejoined.body).toBe(200);
                 expect(rejoined.json()).toMatchObject({ created: false, session: { id: sessionId } });
 
+                const removeAccess = async () => expect(await inTx(tx => removeMachineAccessGrantInTx(tx, { actorAccountId: custodian.accountId,
+                    machineId, principal: { kind: 'team', teamId: fixture.team.id } }))).toMatchObject({ kind: 'removed' });
                 if (end === 'the Session is archived') {
                     await db.session.update({ where: { id: sessionId }, data: { archivedAt: new Date() } });
                 } else if (end === 'the member leaves') {
                     await db.teamMembership.deleteMany({ where: { teamId: fixture.team.id, accountId: requester.id } });
                 } else {
-                    expect(await inTx(tx => removeMachineAccessGrantInTx(tx, { actorAccountId: custodian.accountId, machineId,
-                        principal: { kind: 'team', teamId: fixture.team.id } }))).toMatchObject({ kind: 'removed' });
+                    await removeAccess();
                 }
                 const deniedDetail = await installed('GET', detailPath);
-                expect.soft(deniedDetail.statusCode, deniedDetail.body).toBe(403);
-                expect.soft(deniedDetail.json()).toEqual({ error: 'credential_scope_denied' });
+                // The Machine drops its saved start when access ended, and keeps it for an archived Session.
+                expect.soft([deniedDetail.statusCode, deniedDetail.json()]).toEqual(end === 'the Session is archived'
+                    ? [409, { error: 'session_archived' }] : [403, { error: 'credential_scope_denied' }]);
                 const deniedRejoin = await installed('POST', '/v1/sessions', birth);
                 expect.soft(deniedRejoin.statusCode, deniedRejoin.body).toBeGreaterThanOrEqual(400);
-                if (end !== 'the Session is archived') {
+                if (end === 'the Session is archived') {
+                    // "Archived" is only for a person who may still use the Machine.
+                    await removeAccess();
+                    const afterRemoval = await installed('GET', detailPath);
+                    expect.soft([afterRemoval.statusCode, afterRemoval.json()]).toEqual([403, { error: 'credential_scope_denied' }]);
+                } else {
                     await db.accessKey.deleteMany({ where: { sessionId } });
                     await db.session.delete({ where: { id: sessionId } });
                     const deniedRecreate = await installed('POST', '/v1/sessions', birth);
@@ -5741,6 +5748,14 @@ describe("external Action execution authorization", () => {
                 expect(refused.json()).toMatchObject({ error: 'credential_scope_denied' });
             }
             expect(await db.session.findUnique({ where: { id: sessionId }, select: { archivedAt: true } })).toEqual({ archivedAt });
+            // An archived Session can come back, so the installation learns that it is archived, not that it is gone.
+            const archivedDetail = await installed('GET', detailPath);
+            expect([archivedDetail.statusCode, archivedDetail.json()]).toEqual([409, { error: 'session_archived' }]);
+            expect((await installed('GET', detailPath, undefined, otherBearer)).statusCode).toBe(403);
+            await db.session.update({ where: { id: sessionId }, data: { accountId: fixture.account.id } });
+            const notTheirs = await installed('GET', detailPath);
+            expect([notTheirs.statusCode, notTheirs.json()]).toEqual([403, { error: 'credential_scope_denied' }]);
+            await db.session.update({ where: { id: sessionId }, data: { accountId: requester.id } });
             await db.machine.update({ where: { id: machineId }, data: { revokedAt: new Date() } });
             const revoked = await send();
             expect(revoked.statusCode, revoked.body).toBe(401);

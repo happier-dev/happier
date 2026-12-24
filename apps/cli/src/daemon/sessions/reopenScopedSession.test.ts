@@ -116,6 +116,7 @@ describe('reopening a stopped Session of another person', () => {
   it.each([
     ['the person lost access or deleted the Session', { status: 403, body: { error: 'credential_scope_denied' } }, false],
     ['the Session is gone', { status: 404, body: { error: 'Session not found' } }, false],
+    ['the Session is archived', { status: 409, body: { error: 'session_archived' } }, true],
     ['the Home is not answering', { status: 503, body: { error: 'unavailable' } }, true],
     ['something in between refuses', { status: 403, body: '<html>Forbidden</html>' }, true],
   ] as const)('after a reconnect while %s', async (_name, refusal, kept) => {
