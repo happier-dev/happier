@@ -20474,6 +20474,7 @@ const spanish: TeamsTranslationRoot = {
             joined: ({ when }: { when: string }) => `Se unió el ${when}`,
             managedBy: ({ source }: { source: string }) => `Gestionado mediante ${source}`,
             managedReadOnly: 'Esta membresía se gestiona en su origen. Cámbiala allí.',
+            addedBySignIn: ({ source }: { source: string }) => `${source} añadió a esta persona. Para suspenderla o quitarla, elige primero «Gestionado en Happier».`,
             detailManagedBy: 'Gestionado por',
             managementTitle: 'Origen de gestión',
             managementHelp: 'Cambiar el origen conserva esta membresía, su rol, su estado y su historial de sesiones. Solo cambia quién puede modificarlos.',

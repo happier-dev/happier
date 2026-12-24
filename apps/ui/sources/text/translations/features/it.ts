@@ -20539,6 +20539,7 @@ const italian: TeamsTranslationRoot = {
             joined: ({ when }: { when: string }) => `Iscritto il ${when}`,
             managedBy: ({ source }: { source: string }) => `Gestito tramite ${source}`,
             managedReadOnly: 'Questa iscrizione è gestita alla sua origine. Modificala lì.',
+            addedBySignIn: ({ source }: { source: string }) => `${source} ha aggiunto questa persona. Per sospenderla o rimuoverla, scegli prima «Gestito in Happier».`,
             detailManagedBy: 'Gestito da',
             managementTitle: 'Origine di gestione',
             managementHelp: 'Cambiare origine mantiene questa iscrizione, il ruolo, lo stato e la cronologia delle sessioni. Cambia solo chi può modificarli.',

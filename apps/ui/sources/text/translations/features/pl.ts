@@ -20567,6 +20567,7 @@ const polish: TeamsTranslationRoot = {
             joined: ({ when }: { when: string }) => `Dołączył(a) ${when}`,
             managedBy: ({ source }: { source: string }) => `Zarządzane przez ${source}`,
             managedReadOnly: 'To członkostwo jest zarządzane w swoim źródle. Zmień je tam.',
+            addedBySignIn: ({ source }: { source: string }) => `Tę osobę dodano przez ${source}. Aby ją zawiesić lub usunąć, najpierw wybierz „Zarządzane w Happier”.`,
             detailManagedBy: 'Zarządzane przez',
             managementTitle: 'Źródło zarządzania',
             managementHelp: 'Zmiana źródła zachowuje to członkostwo, jego rolę, status i historię sesji. Zmienia się tylko to, kto może je zmieniać.',

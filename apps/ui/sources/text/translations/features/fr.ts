@@ -20612,6 +20612,7 @@ const french: TeamsTranslationRoot = {
             joined: ({ when }: { when: string }) => `Arrivé le ${when}`,
             managedBy: ({ source }: { source: string }) => `Géré via ${source}`,
             managedReadOnly: 'Cette adhésion est gérée à sa source. Modifie-la là-bas.',
+            addedBySignIn: ({ source }: { source: string }) => `${source} a ajouté cette personne. Pour la suspendre ou la retirer, choisis d’abord « Géré dans Happier ».`,
             detailManagedBy: 'Géré par',
             managementTitle: 'Source de gestion',
             managementHelp: 'Changer la source conserve cette adhésion, son rôle, son statut et son historique de sessions. Seul le responsable des changements change.',

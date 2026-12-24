@@ -20524,6 +20524,7 @@ const portuguese: TeamsTranslationRoot = {
             joined: ({ when }: { when: string }) => `Entrou em ${when}`,
             managedBy: ({ source }: { source: string }) => `Gerido através de ${source}`,
             managedReadOnly: 'Esta adesão é gerida na origem. Altere-a aí.',
+            addedBySignIn: ({ source }: { source: string }) => `${source} adicionou esta pessoa. Para a suspender ou remover, escolha primeiro «Gerido no Happier».`,
             detailManagedBy: 'Gerido por',
             managementTitle: 'Origem de gestão',
             managementHelp: 'Mudar a origem mantém esta adesão, o papel, o estado e o histórico de sessões. Só muda quem os pode alterar.',

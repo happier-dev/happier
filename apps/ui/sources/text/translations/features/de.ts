@@ -20346,6 +20346,7 @@ const german: TeamsTranslationRoot = {
             joined: ({ when }: { when: string }) => `Beigetreten am ${when}`,
             managedBy: ({ source }: { source: string }) => `Verwaltet über ${source}`,
             managedReadOnly: 'Diese Mitgliedschaft wird an ihrer Quelle verwaltet. Ändere sie dort.',
+            addedBySignIn: ({ source }: { source: string }) => `${source} hat diese Person hinzugefügt. Um sie zu sperren oder zu entfernen, wähle zuerst „In Happier verwaltet“.`,
             detailManagedBy: 'Verwaltet von',
             managementTitle: 'Verwaltungsquelle',
             managementHelp: 'Ein Wechsel der Quelle behält diese Mitgliedschaft, ihre Rolle, ihren Status und ihren Session-Verlauf. Nur die Zuständigkeit wechselt.',

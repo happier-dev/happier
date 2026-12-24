@@ -827,6 +827,7 @@ export const english = {
             joined: ({ when }: { when: string }) => `Joined ${when}`,
             managedBy: ({ source }: { source: string }) => `Managed through ${source}`,
             managedReadOnly: 'This membership is managed at its source. Change it there.',
+            addedBySignIn: ({ source }: { source: string }) => `${source} added this person. To suspend or remove them, choose “Managed in Happier” first.`,
             detailManagedBy: 'Managed by',
             managementTitle: 'Management source',
             managementHelp: 'Changing the source keeps this membership, its role, status and session history. Only who may change them moves.',

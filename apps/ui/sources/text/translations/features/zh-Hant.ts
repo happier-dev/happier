@@ -20435,6 +20435,7 @@ const traditionalChinese: TeamsTranslationRoot = {
             joined: ({ when }: { when: string }) => `於 ${when} 加入`,
             managedBy: ({ source }: { source: string }) => `透過 ${source} 管理`,
             managedReadOnly: '此成員資格由其來源管理，請在該處變更。',
+            addedBySignIn: ({ source }: { source: string }) => `此人由 ${source} 新增。若要暫停或移出此人，請先選擇「在 Happier 中管理」。`,
             detailManagedBy: '管理方',
             managementTitle: '管理來源',
             managementHelp: '變更管理來源會保留此成員資格及其角色、狀態與工作階段歷史，只有誰能變更會隨之改變。',

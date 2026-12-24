@@ -20578,6 +20578,7 @@ const russian: TeamsTranslationRoot = {
             joined: ({ when }: { when: string }) => `Присоединился ${when}`,
             managedBy: ({ source }: { source: string }) => `Управляется через ${source}`,
             managedReadOnly: 'Это членство управляется в своём источнике. Измените его там.',
+            addedBySignIn: ({ source }: { source: string }) => `Этого участника добавил источник «${source}». Чтобы приостановить или удалить его, сначала выберите «Управляется в Happier».`,
             detailManagedBy: 'Управляется',
             managementTitle: 'Источник управления',
             managementHelp: 'Смена источника сохраняет это членство, роль, статус и историю сессий. Меняется только то, кто может их изменять.',

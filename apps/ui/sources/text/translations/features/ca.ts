@@ -20552,6 +20552,7 @@ const catalan: TeamsTranslationRoot = {
             joined: ({ when }: { when: string }) => `S’hi va incorporar el ${when}`,
             managedBy: ({ source }: { source: string }) => `Gestionat mitjançant ${source}`,
             managedReadOnly: 'Aquesta afiliació es gestiona al seu origen. Canvia-la allà.',
+            addedBySignIn: ({ source }: { source: string }) => `${source} ha afegit aquesta persona. Per suspendre-la o treure-la, tria primer «Gestionat a Happier».`,
             detailManagedBy: 'Gestionat per',
             managementTitle: 'Origen de gestió',
             managementHelp: 'Canviar l’origen manté aquesta afiliació, el rol, l’estat i l’historial de sessions. Només canvia qui els pot modificar.',

@@ -20475,6 +20475,7 @@ const japanese: TeamsTranslationRoot = {
             joined: ({ when }: { when: string }) => `${when} に参加`,
             managedBy: ({ source }: { source: string }) => `${source} 経由で管理`,
             managedReadOnly: 'このメンバーシップは連携元で管理されています。そちらで変更してください。',
+            addedBySignIn: ({ source }: { source: string }) => `このメンバーは ${source} から追加されました。停止または削除するには、先に「Happier で管理」を選んでください。`,
             detailManagedBy: '管理元',
             managementTitle: '管理元',
             managementHelp: '管理元を変えても、このメンバーシップ、ロール、状態、セッション履歴はそのままです。変更できる相手だけが移ります。',
