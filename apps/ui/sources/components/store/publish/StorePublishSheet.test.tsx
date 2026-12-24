@@ -150,6 +150,10 @@ describe('Publish to Store', () => {
     const screen = await renderScreen(<ModalProvider />);
     try {
       await vi.waitFor(() => expect(screen.getTextContent()).toContain('Public Creator'));
+      // Published before: the button and the notice say this is its next version, not a new listing.
+      expect(screen.getTextContent()).toContain('Publish new version');
+      expect(screen.findByTestId('store.publish.notice')?.props.children)
+        .toBe('This becomes a new version of “Release notes”. It is public and not encrypted.');
       await screen.pressByTestIdAsync('store.publish.primary');
       await vi.waitFor(() => expect(posts).toHaveLength(1));
       expect(posts[0]?.body).toEqual({ version: '2', payload, expectedWorkflowVersion: '4' });

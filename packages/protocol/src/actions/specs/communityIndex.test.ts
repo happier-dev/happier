@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { COMMUNITY_INDEX_ACTION_IDS_V1 } from '../actionIds.js';
+import { COMMUNITY_INDEX_ACTION_IDS_V1, type ActionId } from '../actionIds.js';
 import { getActionSpec } from '../actionSpecs.js';
+import { describeApprovalActionFields } from '../actionApprovalPresentation.js';
 import { bindHomeDomainActionHttpRequestV1 } from '../homeDomainActionFamily.js';
 import { RegistryItemSummaryV1Schema } from '../../registries/registryItemsV1.js';
 
@@ -46,6 +47,20 @@ describe('Community Index Follow & Following producer contract (B7)', () => {
     expect(bindHomeDomainActionHttpRequestV1(id, { slug: 'release-notes' })).toMatchObject({
       method: 'DELETE', path: '/v1/community-index/listings/release-notes/withdraw',
     });
+  });
+
+  it('asks about a listing as a listing, and only names it from the Index that owns it', () => {
+    const listingOf = (actionId: ActionId, actionArgs: Record<string, unknown>) => describeApprovalActionFields({ actionId, actionArgs })
+      .rows.flatMap(row => row.kind === 'value' && row.path === 'slug' ? [row.reference] : []);
+    const slug = 'release-notes';
+    for (const id of [COMMUNITY_INDEX_ACTION_IDS_V1.verificationGrant, COMMUNITY_INDEX_ACTION_IDS_V1.restrict, COMMUNITY_INDEX_ACTION_IDS_V1.purge]) {
+      expect(listingOf(id, { slug, reason: 'Reviewed' })).toEqual([{ kind: 'storeListing', id: slug }]);
+    }
+    expect(listingOf(COMMUNITY_INDEX_ACTION_IDS_V1.withdraw, { slug })).toEqual([{ kind: 'storeListing', id: slug }]);
+    // The same link on this Home can be somebody else's listing.
+    expect(listingOf(COMMUNITY_INDEX_ACTION_IDS_V1.withdraw, { slug, destination: { kind: 'account_service',
+      endpoint: 'https://directory.example.test', serverIdentityId: 'directory-service', accountId: 'connected-publisher' } }))
+      .toEqual([{ kind: 'storeListing', id: slug, elsewhere: true }]);
   });
 
   it('admits creator accountId on RegistryItemSummaryV1.publisher', () => {

@@ -307,13 +307,14 @@ export function StorePublishSheet(
       ) : (
         <ModalCardFooterActions
           cancel={{ onPress: onClose, testID: 'store.publish.cancel' }}
-          status={toFile ? null : byline
+          status={toFile ? null : publishedAs ? t('capabilities.store.community.publish.newVersionNotice', { name: title }) : byline
             ? t('capabilities.store.community.publish.publicNoticeAs', { name: byline })
             : t(publisherFacts ? 'capabilities.store.community.publish.bylineMissing' : 'capabilities.store.community.publish.publicNotice')}
           statusTestID="store.publish.notice"
         >
           <RoundButton
-            title={t(toFile ? 'capabilities.store.community.publish.saveFile' : 'capabilities.store.community.publish.primary')}
+            title={t(toFile ? 'capabilities.store.community.publish.saveFile'
+              : publishedAs ? 'capabilities.store.community.publish.newVersion' : 'capabilities.store.community.publish.primary')}
             testID="store.publish.primary"
             disabled={!canPublish}
             loading={phase.kind === 'publishing'}
@@ -334,6 +335,7 @@ export function StorePublishSheet(
     props.name,
     publish,
     published,
+    publishedAs,
     publisherFacts,
     publishedDestinationId,
     listingTarget,

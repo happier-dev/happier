@@ -106,6 +106,7 @@ import { createActivePluginCollectionClientForContractRef } from '@/sync/api/plu
 import { ensureAddressedPluginAccountAvailability, readPluginAccountAvailability } from '@/sync/domains/plugins/availability/projection';
 import { DATABASE_CONNECTION_COLLECTION_ID_V1 } from '@happier-dev/database-protocol/v1';
 import { DATABASE_PLUGIN_ID_V1 } from '@happier-dev/database-protocol';
+import { COMMUNITY_INDEX_HTTP_PATH_V1, CommunityIndexListingReadV1Schema } from '@happier-dev/protocol/registries';
 import { ReviewCommentGetResponseV1Schema } from '@happier-dev/protocol/reviews/comments/actions';
 import { accountApiTokenLabelBindingV1 } from '@happier-dev/protocol/auth/accountApiTokens';
 import { formatCalendarDate } from '@/utils/datetime/cachedIntlFormatters';
@@ -297,6 +298,10 @@ export async function readApprovalReferenceForConfirmation(reference: ApprovalRe
         sources.reviewCommentName = await readApprovalReviewCommentName(reference.id, account, signal);
         account.assertCurrent();
     }
+    if (reference.kind === 'storeListing' && !reference.elsewhere) {
+        sources.storeListingName = await readApprovalStoreListingName(reference.id, account, signal);
+        account.assertCurrent();
+    }
     if (reference.kind === 'databaseConnection') {
         sources.databaseConnectionName = await readApprovalDatabaseConnectionName(reference, account, signal);
         account.assertCurrent();
@@ -371,6 +376,16 @@ async function readApprovalReviewCommentName(commentId: string, account: LazyAct
         const { comment } = ReviewCommentGetResponseV1Schema.parse(read);
         const title = comment.finding?.title ?? resolveReviewCommentBodyPromptDefault(comment.body)?.trim().split('\n', 1)[0];
         return title?.trim() || null;
+    } catch {
+        return null;
+    }
+}
+
+/** A public listing's title from this Home's own Index; null when it's restricted, gone or can't be read. */
+async function readApprovalStoreListingName(slug: string, account: LazyActionAccountContext, signal?: AbortSignal): Promise<string | null> {
+    try {
+        const response = await account.request(`${COMMUNITY_INDEX_HTTP_PATH_V1}/listings/${encodeURIComponent(slug)}`, { signal });
+        return response.ok ? CommunityIndexListingReadV1Schema.parse(await response.json()).summary.title.trim() || null : null;
     } catch {
         return null;
     }
@@ -665,6 +680,7 @@ function approvalReferenceLookup(reference: ApprovalReference | undefined): Read
     }
     if (reference.kind === 'accountApiToken') return { key, read: account => readApprovalApiTokenName(reference.id, account) };
     if (reference.kind === 'reviewComment') return { key, read: account => readApprovalReviewCommentName(reference.id, account) };
+    if (reference.kind === 'storeListing') return reference.elsewhere ? null : { key, read: account => readApprovalStoreListingName(reference.id, account) };
     if (reference.kind === 'databaseConnection') return { key, read: account => readApprovalDatabaseConnectionName(reference, account) };
     if (reference.kind === 'signInConnection' || reference.kind === 'signInProvider') {
         return { key, read: account => readApprovalSignInIdentityName(reference, account) };
@@ -832,6 +848,8 @@ export function useApprovalReferenceReading(reference: ApprovalReference | undef
         reviewCommentResolving: reference?.kind === 'reviewComment' && lookup.resolving,
         signInIdentityName: signInIdentityName ?? (signInReference ? lookup.value : null),
         signInIdentityResolving: signInReference !== null && !signInIdentityName && lookup.resolving,
+        storeListingName: reference?.kind === 'storeListing' ? lookup.value : null,
+        storeListingResolving: reference?.kind === 'storeListing' && lookup.resolving,
         databaseConnectionName: reference?.kind === 'databaseConnection' ? lookup.value : null,
         databaseConnectionResolving: reference?.kind === 'databaseConnection' && lookup.resolving,
         privateLabelName: privateLabel ? lookup.value : null,
@@ -1009,6 +1027,8 @@ type ApprovalReferenceSources = {
     apiTokenResolving?: boolean;
     reviewCommentName?: string | null;
     reviewCommentResolving?: boolean;
+    storeListingName?: string | null;
+    storeListingResolving?: boolean;
     databaseConnectionName?: string | null;
     databaseConnectionResolving?: boolean;
     privateLabelName?: string | null;
@@ -1116,6 +1136,12 @@ function resolveApprovalReferenceReading(reference: ApprovalReference | undefine
     if (reference?.kind === 'reviewComment') {
         return { text: sources.reviewCommentName ?? t(sources.reviewCommentResolving ? 'common.loading' : 'common.unavailable'),
             named: sources.reviewCommentName != null, ...(sources.reviewCommentResolving ? { resolving: true } : {}) };
+    }
+    if (reference?.kind === 'storeListing') {
+        // The link name is readable and unique, so it names a listing whose title can't be read.
+        const label = t('capabilities.store.community.publish.listingLabel');
+        return sources.storeListingResolving ? { label, text: t('common.loading'), named: false, resolving: true }
+            : { label, text: sources.storeListingName ?? reference.id, named: true };
     }
     if (reference?.kind === 'databaseConnection') {
         return { text: sources.databaseConnectionName ?? t(sources.databaseConnectionResolving ? 'common.loading' : 'common.unavailable'),

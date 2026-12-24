@@ -75,6 +75,10 @@ export type StoreCommunityTranslation = Readonly<{
     publicNotice: string;
     /** The confirmation names the byline it is bound to. */
     publicNoticeAs: (params: Name) => string;
+    listingLabel: string;
+    /** Publishing something already published adds a version to its listing. */
+    newVersion: string;
+    newVersionNotice: (params: Name) => string;
     primary: string;
     liveTitle: (params: Name) => string;
     liveSubtitle: string;
@@ -251,6 +255,9 @@ const en: StoreCommunityTranslation = {
     bylineMissing: 'Add a public byline to publish.',
     publicNotice: 'This copy is public and not encrypted',
     publicNoticeAs: ({ name }) => `This copy is public and not encrypted, listed as “${name}”`,
+    listingLabel: 'Listing',
+    newVersion: 'Publish new version',
+    newVersionNotice: ({ name }) => `This becomes a new version of “${name}”. It is public and not encrypted.`,
     primary: 'Publish',
     liveTitle: ({ name }) => `“${name}” is live`,
     liveSubtitle:
@@ -431,6 +438,9 @@ const ca: StoreCommunityTranslation = {
     bylineMissing: 'Afegeix una signatura pública per publicar.',
     publicNotice: 'Aquesta còpia és pública i no està xifrada',
     publicNoticeAs: ({ name }) => `Aquesta còpia és pública i no està xifrada, publicada com a “${name}”`,
+    listingLabel: 'Anunci',
+    newVersion: 'Publica una versió nova',
+    newVersionNotice: ({ name }) => `Això serà una versió nova de “${name}”. És pública i no està xifrada.`,
     primary: 'Publica',
     liveTitle: ({ name }) => `«${name}» ja és en línia`,
     liveSubtitle:
@@ -610,6 +620,9 @@ const de: StoreCommunityTranslation = {
     bylineMissing: 'Gib zum Veröffentlichen einen öffentlichen Autorennamen an.',
     publicNotice: 'Diese Kopie ist öffentlich und nicht verschlüsselt',
     publicNoticeAs: ({ name }) => `Diese Kopie ist öffentlich und nicht verschlüsselt, veröffentlicht als „${name}“`,
+    listingLabel: 'Eintrag',
+    newVersion: 'Neue Version veröffentlichen',
+    newVersionNotice: ({ name }) => `Dies wird eine neue Version von „${name}“. Sie ist öffentlich und nicht verschlüsselt.`,
     primary: 'Veröffentlichen',
     liveTitle: ({ name }) => `„${name}“ ist online`,
     liveSubtitle:
@@ -789,6 +802,9 @@ const es: StoreCommunityTranslation = {
     bylineMissing: 'Añade una firma pública para publicar.',
     publicNotice: 'Esta copia es pública y no está cifrada',
     publicNoticeAs: ({ name }) => `Esta copia es pública y no está cifrada, publicada como “${name}”`,
+    listingLabel: 'Publicación',
+    newVersion: 'Publicar nueva versión',
+    newVersionNotice: ({ name }) => `Esto será una nueva versión de “${name}”. Es pública y no está cifrada.`,
     primary: 'Publicar',
     liveTitle: ({ name }) => `«${name}» ya está publicado`,
     liveSubtitle:
@@ -968,6 +984,9 @@ const fr: StoreCommunityTranslation = {
     bylineMissing: 'Ajoutez une signature publique pour publier.',
     publicNotice: 'Cette copie est publique et non chiffrée',
     publicNoticeAs: ({ name }) => `Cette copie est publique et non chiffrée, publiée sous “${name}”`,
+    listingLabel: 'Fiche',
+    newVersion: 'Publier une nouvelle version',
+    newVersionNotice: ({ name }) => `Ceci devient une nouvelle version de “${name}”. Elle est publique et non chiffrée.`,
     primary: 'Publier',
     liveTitle: ({ name }) => `« ${name} » est en ligne`,
     liveSubtitle:
@@ -1147,6 +1166,9 @@ const it: StoreCommunityTranslation = {
     bylineMissing: 'Aggiungi una firma pubblica per pubblicare.',
     publicNotice: 'Questa copia è pubblica e non cifrata',
     publicNoticeAs: ({ name }) => `Questa copia è pubblica e non cifrata, pubblicata come “${name}”`,
+    listingLabel: 'Scheda',
+    newVersion: 'Pubblica nuova versione',
+    newVersionNotice: ({ name }) => `Questa diventa una nuova versione di “${name}”. È pubblica e non cifrata.`,
     primary: 'Pubblica',
     liveTitle: ({ name }) => `«${name}» è online`,
     liveSubtitle:
@@ -1326,6 +1348,9 @@ const ja: StoreCommunityTranslation = {
     bylineMissing: '公開するには、公開する表記名を入力してください。',
     publicNotice: 'このコピーは公開され、暗号化されません',
     publicNoticeAs: ({ name }) => `このコピーは公開され、暗号化されません（公開名「${name}」）`,
+    listingLabel: '掲載',
+    newVersion: '新しいバージョンを公開',
+    newVersionNotice: ({ name }) => `「${name}」の新しいバージョンになります。公開され、暗号化されません。`,
     primary: '公開',
     liveTitle: ({ name }) => `「${name}」を公開しました`,
     liveSubtitle:
@@ -1505,6 +1530,9 @@ const pl: StoreCommunityTranslation = {
     bylineMissing: 'Dodaj publiczny podpis, aby opublikować.',
     publicNotice: 'Ta kopia jest publiczna i nieszyfrowana',
     publicNoticeAs: ({ name }) => `Ta kopia jest publiczna i nieszyfrowana, publikowana jako „${name}”`,
+    listingLabel: 'Wpis',
+    newVersion: 'Opublikuj nową wersję',
+    newVersionNotice: ({ name }) => `To będzie nowa wersja „${name}”. Jest publiczna i nieszyfrowana.`,
     primary: 'Opublikuj',
     liveTitle: ({ name }) => `„${name}” jest już opublikowane`,
     liveSubtitle:
@@ -1712,6 +1740,9 @@ const pt: StoreCommunityTranslation = {
     bylineMissing: 'Adicione uma assinatura pública para publicar.',
     publicNotice: 'Esta cópia é pública e não é criptografada',
     publicNoticeAs: ({ name }) => `Esta cópia é pública e não é criptografada, publicada como “${name}”`,
+    listingLabel: 'Listagem',
+    newVersion: 'Publicar nova versão',
+    newVersionNotice: ({ name }) => `Isto se torna uma nova versão de “${name}”. Ela é pública e não é criptografada.`,
     primary: 'Publicar',
     liveTitle: ({ name }) => `“${name}” está no ar`,
     liveSubtitle:
@@ -1891,6 +1922,9 @@ const ru: StoreCommunityTranslation = {
     bylineMissing: 'Чтобы опубликовать, укажите публичную подпись.',
     publicNotice: 'Эта копия публичная и не зашифрована',
     publicNoticeAs: ({ name }) => `Эта копия публичная и не зашифрована, под именем «${name}»`,
+    listingLabel: 'Публикация',
+    newVersion: 'Опубликовать новую версию',
+    newVersionNotice: ({ name }) => `Это станет новой версией «${name}». Она публичная и не зашифрована.`,
     primary: 'Опубликовать',
     liveTitle: ({ name }) => `«${name}» опубликовано`,
     liveSubtitle:
@@ -2090,6 +2124,9 @@ const zhHans: StoreCommunityTranslation = {
     bylineMissing: '填写公开署名后即可发布。',
     publicNotice: '此副本是公开的，且未加密',
     publicNoticeAs: ({ name }) => `此副本是公开的，且未加密，署名为“${name}”`,
+    listingLabel: '条目',
+    newVersion: '发布新版本',
+    newVersionNotice: ({ name }) => `这将成为“${name}”的新版本。它是公开的，且未加密。`,
     primary: '发布',
     liveTitle: ({ name }) => `「${name}」已上线`,
     liveSubtitle:
@@ -2259,6 +2296,9 @@ const zhHant: StoreCommunityTranslation = {
     bylineMissing: '填寫公開署名後即可發布。',
     publicNotice: '此副本是公開的，且未加密',
     publicNoticeAs: ({ name }) => `此副本是公開的，且未加密，署名為「${name}」`,
+    listingLabel: '項目',
+    newVersion: '發佈新版本',
+    newVersionNotice: ({ name }) => `這將成為「${name}」的新版本。它是公開的，且未加密。`,
     primary: '發佈',
     liveTitle: ({ name }) => `「${name}」已上線`,
     liveSubtitle:

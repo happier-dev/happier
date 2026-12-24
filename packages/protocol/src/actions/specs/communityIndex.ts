@@ -49,21 +49,33 @@ const listing = `${root}/listings/:slug`;
 const operator = `${root}/operator`;
 const listingModerationInput = lazyZodSchema(() => z.strictObject({ ...CommunityIndexSlugParamsV1Schema.shape, ...CommunityIndexModerateInputV1Schema.shape }));
 const reportModerationInput = lazyZodSchema(() => z.strictObject({ ...CommunityIndexReportParamsV1Schema.shape, ...CommunityIndexModerateInputV1Schema.shape }));
+const listingApproval = {
+  referenceForField: (path, value, input) => path !== 'slug' || typeof value !== 'string' ? undefined
+    : { kind: 'storeListing', id: value, ...(input && typeof input === 'object' && 'destination' in input && input.destination ? { elsewhere: true } : {}) },
+} as const satisfies PreNormalizedActionSpec['approvalPresentation'];
+/** A first publication names a listing that doesn't exist yet. */
+const newListingApproval = {
+  referenceForField: (path, value) => path === 'slug' && typeof value === 'string' ? { kind: 'storeListing', id: value, elsewhere: true } : undefined,
+} as const satisfies PreNormalizedActionSpec['approvalPresentation'];
 const adoption = {
+  approvalPresentation: listingApproval,
   approval: { result: 'required' }, safety: 'safe', sideEffectClass: 'write', changesAccount: true, mcp: true,
   outputSchema: CommunityIndexAdoptionReceiptV1Schema,
 } as const;
 const moderation = {
+  approvalPresentation: listingApproval,
   approval: { result: 'required' }, safety: 'danger', sideEffectClass: 'danger', changesAccount: true, agent: false, mcp: true,
   outputSchema: CommunityIndexModerationReceiptV1Schema,
 } as const;
 const publication = {
+  approvalPresentation: listingApproval,
   approval: { result: 'required' },
   approvalPolicy: { uiConfirmation: 'policy' },
   safety: 'danger', sideEffectClass: 'danger', changesAccount: true, mcp: true,
 } as const;
 
 const presentUserReport = {
+  approvalPresentation: listingApproval,
   approval: { result: 'required' },
   approvalPolicy: { uiConfirmation: 'policy' },
   safety: 'safe', sideEffectClass: 'write', changesAccount: true, agent: false,
@@ -100,7 +112,7 @@ const adoptStoreItem = {
 
 export const COMMUNITY_INDEX_ACTION_SPECS_V1 = lazyActionSpecArray(() => Object.freeze([
   adoptStoreItem,
-  { ...publisherActionRow(homeDomainActionRow({ ...publication, id: ids.publish, title: 'Publish to Store',
+  { ...publisherActionRow(homeDomainActionRow({ ...publication, approvalPresentation: newListingApproval, id: ids.publish, title: 'Publish to Store',
     description: 'Publish the reviewed plaintext payload and public byline to the selected Community Index.',
     inputHints: { description: 'Publish the reviewed content and public byline to the selected Community Index. The public copy is not encrypted.', fields: [], },
     cliPath: ['store', 'publish'], path: `${root}/listings`,

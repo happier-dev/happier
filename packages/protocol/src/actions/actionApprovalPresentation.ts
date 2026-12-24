@@ -283,6 +283,8 @@ export type ApprovalActionReference =
   | Readonly<{ kind: 'discussion'; id: string }>
   /** A review comment, read by its finding's title or the first line it says. */
   | Readonly<{ kind: 'reviewComment'; id: string }>
+  /** A Store listing, read by its public title. `elsewhere`: it isn't on the reviewing Home's Index, so only its link name says which. */
+  | Readonly<{ kind: 'storeListing'; id: string; elsewhere?: true }>
   /** A saved database connection, read by the name its owner gave it. */
   | Readonly<{ kind: 'databaseConnection'; id: string; ownerAccountId: string }>
   /** A saved Home layout item, read through the presenting Account's existing layout projection. */
