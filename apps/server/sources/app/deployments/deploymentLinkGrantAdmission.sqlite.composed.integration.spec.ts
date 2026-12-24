@@ -1,3 +1,4 @@
+import { resolveDeploymentEnvironmentAdmissionInTx } from './deploymentAdmission';
 import { UNRECORDED_ITEM_RECIPIENTS_V1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
 import { afterAll, assert, beforeAll, describe, expect, it, vi } from 'vitest';
 import * as privacyKit from 'privacy-kit';
@@ -2271,6 +2272,56 @@ describe('Q020 standalone Link View grant admission & carryover across Unlink ->
             expect(linkGuest.binding).toMatchObject({ admittedMachineRole: 'use', deploymentDatabaseAccess: { nativeStatisticsSetup: true,
                 summary: { canRead: true, canWrite: false, reason: 'database_statistics_manage_required' } } });
             await expect(review(linkGuest, 'present_user')).resolves.toMatchObject({ ok: false, errorCode: 'database_statistics_manage_required' });
+        });
+
+        it('refuses the databases of an Environment to a Team guest who may only read its Project Source', async () => {
+            const owner = await e2eeAccount();
+            const member = await e2eeAccount();
+            const sourceReader = await e2eeAccount();
+            const team = await db.team.create({ data: { name: 'Source reader' } });
+            await db.teamMembership.createMany({ data: [
+                { teamId: team.id, accountId: owner.id, role: 'owner' },
+                { teamId: team.id, accountId: member.id, role: 'member' },
+                { teamId: team.id, accountId: sourceReader.id, role: 'guest' },
+            ] });
+            const group = await db.teamGroup.create({ data: { teamId: team.id, name: storedPlainPrivateLabel('Source readers') } });
+            const membership = await db.teamMembership.findUniqueOrThrow({ where: { teamId_accountId: { teamId: team.id, accountId: sourceReader.id } } });
+            await db.teamGroupMembership.create({ data: { teamId: team.id, teamGroupId: group.id, teamMembershipId: membership.id } });
+            const machineOwner = await db.account.create({ data: { encryptionMode: 'plain' } });
+            const machine = await createMachine(machineOwner.id, `inst-source-reader-${crypto.randomUUID()}`);
+            // Both may use the computer, so only the Project decides who reads the database.
+            await db.machine.update({ where: { id: machine.id }, data: {
+                metadata: encodePlainMachineStoredContent({ host: 'controller', platform: 'linux', happyCliVersion: 'test',
+                    homeDir: '/home/owner', happyHomeDir: '/home/owner/.happier' }),
+                dataEncryptionKey: privacyKit.decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64') } });
+            await db.machineGrant.createMany({ data: [
+                { machineId: machine.id, principalKind: 'team', teamId: team.id, accessLevel: 'view', createdByAccountId: machineOwner.id },
+                { machineId: machine.id, principalKind: 'group', teamGroupId: group.id, accessLevel: 'view', createdByAccountId: machineOwner.id },
+            ] });
+            const sourceId = crypto.randomUUID();
+            await db.projectSource.create({ data: { id: sourceId, name: 'source-reader', owner: { kind: 'team', teamId: team.id }, attachments: [],
+                audience: [{ principal: { kind: 'group', teamId: team.id, groupId: group.id }, level: 'view' }],
+                revision: 1, createdByAccountId: owner.id } });
+            const deployed = await seedDeployedEnvironment({ owner, teamId: team.id, sourceId, machine, label: 'source-reader' });
+            const managedContent = await createDeploymentArtifact(owner, team.id, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1,
+                DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1, 'source-reader-managed');
+            const contribution = { pluginId: 'happier.neon', contributionId: 'database' };
+            const managedLink = await db.deploymentTargetLink.create({ data: { environmentId: deployed.environmentId, role: 'data',
+                sourceKind: 'plugin', pluginId: contribution.pluginId, contributionLocalId: contribution.contributionId,
+                targetKind: 'managed', state: 'deployed', createdByAccountId: owner.id, ...managedContent.ref } });
+            const service = dbRead(deployed, deployed.receipt.id, deployed.link.id);
+            const managed = { action: statementAction, input: { ...service.input, target: { kind: 'managed_deployment' as const,
+                environment: service.input.target.environment, targetLinkId: managedLink.id, contribution,
+                platformProjectId: 'project-1', branchId: 'main', database: 'app' } } };
+
+            expect(await inTx(tx => resolveDeploymentEnvironmentAdmissionInTx(tx, sourceReader.id, { serverId, projectSourceId: sourceId }))).toMatchObject({ ok: true });
+            for (const [label, input] of [['service database', service], ['managed database', managed]] as const) {
+                expect(await attempt(member, machine.id, 'action.invoke', input), label).toEqual({ admitted: true, canWrite: false });
+                for (const authority of ['present_user', 'account_automation'] as const) {
+                    expect(await attempt(sourceReader, machine.id, 'action.invoke', input, authority), `${label}, ${authority}`)
+                        .toEqual({ admitted: false, stage: 'mint', code: 'credential_scope_denied' });
+                }
+            }
         });
 
         it('confines a Link grant to its Link, read-only, its lineage, and the current grant; another person never reaches it', async () => {
