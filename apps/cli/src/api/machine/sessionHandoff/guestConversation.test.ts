@@ -11,6 +11,7 @@ import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRu
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { createSessionHandoffPrepareTargetJobStore } from '@/session/handoff/prepare/sessionHandoffPrepareTargetJobStore';
 import { createSessionHandoffSourceExportStore } from '@/session/handoff/state/sessionHandoffSourceExportStore';
+import type { SessionHandoffAgentBundle } from '@/session/handoff/types';
 import { registerMachineSessionHandoffRpcHandlers } from './handlers';
 import { createSessionHandoffPrepareTargetActionHandler } from './prepareTarget';
 
@@ -23,6 +24,7 @@ import { createSessionHandoffPrepareTargetActionHandler } from './prepareTarget'
 const SESSION = 'guest-session';
 const CONVERSATION = 'ses_0199b7a4c3f0AbCdEfGhIjKlMn';
 const REFUSAL = { ok: false, errorCode: 'handoff_guest_unsupported', error: expect.stringMatching(/OpenCode.*own computer/u) };
+const FULL_ACCESS_REFUSAL = { ...REFUSAL, error: expect.stringMatching(/full access.*yet/u) };
 const features = { status: 'ready' as const, features: FeaturesResponseSchema.parse({ capabilities: {}, features: {
   sessions: { enabled: true, handoff: { enabled: true } },
   machines: { enabled: true, transfer: { enabled: true, directPeer: { enabled: true }, serverRouted: { enabled: true } } },
@@ -33,7 +35,7 @@ describe("a guest moves an OpenCode Session on somebody else's computer", () => 
   let activeServerDir: string;
   beforeAll(async () => {
     fixture = await createAdmittedPluginRuntimeFixture({
-      controller: pluginReloadController, runtimeOptions: { pluginIds: ['happier.agent.opencode'] },
+      controller: pluginReloadController, runtimeOptions: { pluginIds: ['happier.agent.opencode', 'happier.agent.claude'] },
     });
   });
   afterAll(async () => { await fixture?.dispose(); });
@@ -77,6 +79,25 @@ describe("a guest moves an OpenCode Session on somebody else's computer", () => 
     return { call: async (method: string, input: unknown, context: RpcHandlerContext) => await handlers.get(method)!(input, context), loadSessionMetadata, stop };
   }
 
+  /** The import job here, up to the Agent's own import. */
+  async function receive(bundle: Readonly<Record<string, unknown>>, context: RpcHandlerContext, member: boolean) {
+    const sourceExportStore = createSessionHandoffSourceExportStore({ activeServerDir });
+    const agentBundle = await sourceExportStore.writeAgentBundleFile({ handoffId: 'move',
+      agentBundle: bundle as SessionHandoffAgentBundle });
+    await sourceExportStore.save({ handoffId: 'move', exportedAtMs: 1, sourceMachineId: 'here', targetMachineId: 'here', agentBundle });
+    const prepareJobStore = createSessionHandoffPrepareTargetJobStore({ activeServerDir });
+    const activePrepareJobs = new Map<string, Promise<void>>();
+    const importConversation = vi.fn(async () => { throw new Error('imported'); });
+    await createSessionHandoffPrepareTargetActionHandler({
+      prepareJobStore, sourceExportStore, activePrepareJobs, prepareTargetJobLeaseOwnerId: 'guest-test', runtimeConfig: { activeServerDir },
+      importSessionBundle: importConversation,
+      prepareMemberImport: async () => member ? { workspaceRoot: activeServerDir, agentUid: 1001, import: importConversation } : undefined,
+    }).handle({ handoffId: 'move', sourceMachineId: 'here', targetMachineId: 'here', sourceSessionStorageMode: 'persisted',
+      negotiatedTransportStrategy: 'direct_peer', targetPath: activeServerDir }, context);
+    await Promise.all(activePrepareJobs.values());
+    return { imported: importConversation, job: await prepareJobStore.read('prepare_move') };
+  }
+
   it.each([
     { actor: 'guest', role: 'use', refused: true },
     { actor: 'guest', role: 'manage', refused: true },
@@ -99,7 +120,7 @@ describe("a guest moves an OpenCode Session on somebody else's computer", () => 
     const result = await computer().call(RPC_METHODS.DAEMON_SESSION_HANDOFF_CAPABILITY_V3_GET,
       { ...ends, targetPath: '/target', sourceSessionStorageMode: 'persisted', agentBundle: { agentId: 'opencode', format: 'v2' } },
       contextOf(actor, role, { handoffPreflight: true, handoffAdmission: ends }));
-    expect(result).toMatchObject(refused ? REFUSAL : { protocolVersion: 3 });
+    expect(result).toMatchObject(!refused ? { protocolVersion: 3 } : role === 'manage' ? FULL_ACCESS_REFUSAL : REFUSAL);
   });
 
   it.each([
@@ -107,24 +128,29 @@ describe("a guest moves an OpenCode Session on somebody else's computer", () => 
     { actor: 'guest', role: 'manage', member: false, refused: true },
     { actor: 'owner', role: 'manage', member: false, refused: false },
   ] as const)('to it: $actor ($role) refused before the import: $refused', async ({ actor, role, member, refused }) => {
-    const sourceExportStore = createSessionHandoffSourceExportStore({ activeServerDir });
-    const agentBundle = await sourceExportStore.writeAgentBundleFile({ handoffId: 'move',
-      agentBundle: { agentId: 'opencode', remoteSessionId: CONVERSATION, exportJsonBase64: 'e30K' } });
-    await sourceExportStore.save({ handoffId: 'move', exportedAtMs: 1, sourceMachineId: 'here', targetMachineId: 'here', agentBundle });
-    const prepareJobStore = createSessionHandoffPrepareTargetJobStore({ activeServerDir });
-    const activePrepareJobs = new Map<string, Promise<void>>();
-    const importConversation = vi.fn(async () => { throw new Error('imported'); });
-    await createSessionHandoffPrepareTargetActionHandler({
-      prepareJobStore, sourceExportStore, activePrepareJobs, prepareTargetJobLeaseOwnerId: 'guest-test', runtimeConfig: { activeServerDir },
-      importSessionBundle: importConversation,
-      prepareMemberImport: async () => member ? { workspaceRoot: activeServerDir, agentUid: 1001, import: importConversation } : undefined,
-    }).handle({ handoffId: 'move', sourceMachineId: 'here', targetMachineId: 'here', sourceSessionStorageMode: 'persisted',
-      negotiatedTransportStrategy: 'direct_peer', targetPath: activeServerDir }, contextOf(actor, role));
-    await Promise.all(activePrepareJobs.values());
+    const { imported, job } = await receive({ agentId: 'opencode', remoteSessionId: CONVERSATION, exportJsonBase64: 'e30K' }, contextOf(actor, role), member);
+    expect(imported).toHaveBeenCalledTimes(refused ? 0 : 1);
+    const refusal = role === 'manage' ? FULL_ACCESS_REFUSAL : REFUSAL;
+    expect(job).toMatchObject(refused
+      ? { lastErrorCode: refusal.errorCode, lastErrorMessage: refusal.error } : { lastErrorMessage: 'imported' });
+  });
 
-    expect(importConversation).toHaveBeenCalledTimes(refused ? 0 : 1);
-    expect(await prepareJobStore.read('prepare_move')).toMatchObject(refused
-      ? { lastErrorCode: REFUSAL.errorCode, lastErrorMessage: REFUSAL.error } : { lastErrorMessage: 'imported' });
+  // Manage has no user of its own there: the import would write into the computer owner's own Claude folder.
+  it.each([
+    { actor: 'guest', role: 'use', member: true, refused: false },
+    { actor: 'guest', role: 'manage', member: false, refused: true },
+    { actor: 'owner', role: 'manage', member: false, refused: false },
+  ] as const)("a Claude conversation of $actor ($role) stays out of the owner's folder, refused: $refused", async ({ actor, role, member, refused }) => {
+    const ends = { sessionId: SESSION, sourceMachineId: 'there', targetMachineId: 'here' };
+    expect(await computer().call(RPC_METHODS.DAEMON_SESSION_HANDOFF_CAPABILITY_V3_GET,
+      { ...ends, targetPath: '/target', sourceSessionStorageMode: 'persisted' },
+      contextOf(actor, role, { handoffPreflight: true, handoffAdmission: ends })))
+      .toMatchObject(refused ? FULL_ACCESS_REFUSAL : { protocolVersion: 3 });
+
+    const { imported, job } = await receive({ agentId: 'claude', remoteSessionId: CONVERSATION, transcriptBase64: 'e30K' }, contextOf(actor, role), member);
+    expect(imported).toHaveBeenCalledTimes(refused ? 0 : 1);
+    expect(job).toMatchObject(refused
+      ? { lastErrorCode: FULL_ACCESS_REFUSAL.errorCode, lastErrorMessage: FULL_ACCESS_REFUSAL.error } : { lastErrorMessage: 'imported' });
   });
 
   it.each(['use', 'manage'] as const)('a guest (%s) learns nothing about conversations that are already there', async role => {

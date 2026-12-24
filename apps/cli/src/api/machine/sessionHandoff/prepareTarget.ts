@@ -72,7 +72,7 @@ export function createSessionHandoffPrepareTargetActionHandler(
       } : undefined,
     ...(params.prepareManagedDirectoryPlacement ? { prepareManagedDirectoryPlacement: request => params.prepareManagedDirectoryPlacement!(request, context) } : {}),
     ...(params.resolveExistingSessionState ? { resolveExistingSessionState: (request, targetPath) => params.resolveExistingSessionState!(request, targetPath, context) } : {}),
-    readImportRefusal: agentId => readSessionHandoffGuestRefusal(context, agentId),
+    readImportRefusal: agentId => readSessionHandoffGuestRefusal(context, 'importBundle', agentId),
     prepareMemberImport: params.prepareMemberImport
       ? () => params.prepareMemberImport!(context)
       : async () => (await import('@/session/handoff/agentBundle/memberImport')).prepareMemberSessionHandoffImport(context),

@@ -164,7 +164,7 @@ export async function prepareSessionHandoffSourceExport(params: ExportPreparatio
 }>): Promise<PreparedSessionHandoffSourceExport> {
   const prepared = await prepareAgentExportRequest(params);
   const { context, memberHandoffRuntime } = params;
-  const refusal = await readSessionHandoffGuestRefusal(context, prepared.agentId);
+  const refusal = await readSessionHandoffGuestRefusal(context, 'exportBundle', prepared.agentId);
   if (refusal) throw createActionExecuteFailureError(refusal);
   if (!memberHandoffRuntime || !context || (!context.requesterSessionBootstrap && !context.machineAdmission)) {
     return prepareHostExport(params, prepared);

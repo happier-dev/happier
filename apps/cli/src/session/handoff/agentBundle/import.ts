@@ -8,6 +8,7 @@ import { readProviderSessionIdSessionState } from '@happier-dev/agents/session/s
 import { resolveLinkedExternalSessionAuthorityV1 } from '@happier-dev/protocol/sessions/external/linked-metadata';
 import type { CurrentCatalogAgentExecutionSurfaces } from '@/agent/runtime/bridges/session/sessionBridgeContract';
 
+import { requiresRequesterWorkspaceCapture } from '@/api/machine/machineRpcAuthorization';
 import type { RpcHandlerContext } from '@/api/rpc/types';
 import { getSessionHostBridge } from '@/agent/runtime/bridges/session/SessionHostBridge';
 import { applyAgentAuthoredSessionStateUpdatesToMetadata } from '@/agent/runtime/state/agentAuthoredSessionStateUpdates';
@@ -123,14 +124,22 @@ export function isSessionHandoffGuest(context: RpcHandlerContext | undefined): b
     || context?.requesterSessionBootstrap?.allowNativeAccountCredentials === false;
 }
 
-/** Whether the Agent keeps a guest's conversation apart from the computer owner's. Each side asks its own Agent. */
+/** Whether a guest's conversation stays apart from the computer owner's. Each side asks its own Agent. */
 export async function readSessionHandoffGuestRefusal(
   context: RpcHandlerContext | undefined,
-  agentId: string,
+  operation: 'exportBundle' | 'importBundle',
+  agentId: string | undefined,
 ): Promise<Readonly<{ ok: false; errorCode: string; error: string }> | null> {
   if (!isSessionHandoffGuest(context)) return null;
+  const admission = context?.machineAdmission;
+  // Only a member import runs as the guest. Any other would write into the computer owner's own Agent folder.
+  if (operation === 'importBundle' && !(admission && requiresRequesterWorkspaceCapture(admission))) {
+    return { ok: false, errorCode: SESSION_HANDOFF_GUEST_UNSUPPORTED,
+      error: 'With full access to somebody else\'s computer, a Session can\'t be moved to it yet. Start a new one there instead.' };
+  }
+  if (!agentId) return null;
   const runtime = await getSessionHostBridge().resolveCurrentExecutionSurfacesForCatalogAgent(agentId);
-  const availability = await runtime?.executionSurfaces.handoff?.evaluateAvailability?.({ operation: 'importBundle', guest: true });
+  const availability = await runtime?.executionSurfaces.handoff?.evaluateAvailability?.({ operation, guest: true });
   // Without a Session an Agent may also answer that it lacks one; only its word about guests counts here.
   return availability?.available === false && availability.reasonCode === 'guest_unsupported'
     ? { ok: false, errorCode: SESSION_HANDOFF_GUEST_UNSUPPORTED,

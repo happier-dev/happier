@@ -46,7 +46,8 @@ vi.mock('node:child_process', async original => ({ ...await original<typeof impo
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); acl.clear(); });
 
 it.skipIf(process.platform !== 'linux')('holds admitted placement before ingress bootstrap disposal while the target job continues', async () => {
-  const session = await createProjectSessionRuntimeFixture({ homeServerIdentityId: 'srv_handoff_placement' });
+  const session = await createProjectSessionRuntimeFixture({ homeServerIdentityId: 'srv_handoff_placement',
+    machineAccess: { custodianAccountId: 'requester', role: 'manage', admitted: true } });
   const runtime = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController, runtimeOptions: { pluginIds: [] } });
   const workspace = await mkdtemp(join(tmpdir(), 'handoff-accepted-root-'));
   let releaseNative!: () => void;

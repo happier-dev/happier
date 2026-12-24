@@ -550,8 +550,9 @@ export function registerMachineSessionHandoffRpcHandlers(params: Readonly<{
       } catch {
         return unavailable;
       }
-      const refusal = request?.data?.agentBundle && (await readSessionHandoffGuestRefusal(context, request.data.agentBundle.agentId)
-        ?? await readSessionHandoffBundleRefusal(request.data.agentBundle));
+      const agentBundle = request?.data?.agentBundle;
+      const refusal = await readSessionHandoffGuestRefusal(context, 'importBundle', agentBundle?.agentId)
+        ?? (agentBundle && await readSessionHandoffBundleRefusal(agentBundle));
       if (refusal) return { ok: false, ...refusal };
     }
     return {
