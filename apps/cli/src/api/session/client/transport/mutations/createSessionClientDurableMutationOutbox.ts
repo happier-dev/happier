@@ -729,13 +729,13 @@ function clearPausedMutation(
     return rest as QueuedSessionClientDurableMutation;
 }
 
-function createSessionAuthPause(error: unknown, env: NodeJS.ProcessEnv): SessionClientDurableMutationPause {
+function createSessionAuthPause(error: unknown, earlierRefusals: number, env: NodeJS.ProcessEnv): SessionClientDurableMutationPause {
     const now = Date.now();
     const status = readAuthenticationStatus(error);
     return {
         reason: 'session_auth_recovery',
         pausedAt: now,
-        resumeAtMs: now + resolveSessionClientDurableMutationRetryDelayMs(0, env),
+        resumeAtMs: now + resolveSessionClientDurableMutationRetryDelayMs(earlierRefusals, env),
         ...(status ? { diagnostic: { status } } : {}),
     };
 }
@@ -1458,6 +1458,8 @@ function createGenericSessionClientDurableMutationOutboxInstance(
         },
     });
     let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    /** Sign-in or access refusals since the last delivery, so a lasting refusal backs off like any other failure. */
+    let refusalsInARow = 0;
     let loadedMutationsNeedPersist = false;
     // Set only when already-observed transcript output remains resident after its admission save failed.
     let mutationsNeedPersistBeforeDelivery = false;
@@ -2799,6 +2801,7 @@ function createGenericSessionClientDurableMutationOutboxInstance(
                     }
                     if (outcome.delivered) {
                         deliveryTiming.delivered += 1;
+                        refusalsInARow = 0;
                         if (awaitedDeliveryMutationCounts.has(mutation.mutationId)) {
                             acknowledgedAwaitedDeliveryMutations.set(mutation.mutationId, {
                                 ...(outcome.committedSequence === undefined ? {} : { committedSequence: outcome.committedSequence }),
@@ -2829,7 +2832,7 @@ function createGenericSessionClientDurableMutationOutboxInstance(
                     if (!turnProgressPolicyRefused && isAuthenticationError(error)) {
                         outcome = {
                             delivered: false,
-                            paused: createSessionAuthPause(error, env),
+                            paused: createSessionAuthPause(error, refusalsInARow++, env),
                         };
                     } else if (mutation.kind === 'registered_session_state_field'
                         && (turnProgressPolicyRefused || code === 'metadata_tuple_conflict')) {

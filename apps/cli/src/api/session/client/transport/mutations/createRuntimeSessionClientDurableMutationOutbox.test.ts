@@ -975,6 +975,53 @@ describe('runtime session client durable mutation outbox', () => {
         }
     });
 
+    it('waits longer after each refusal in a row, and delivers once the Home admits the Session again', async () => {
+        vi.useFakeTimers({ toFake: ['Date'] });
+        vi.stubEnv('HAPPIER_SESSION_MUTATION_OUTBOX_BASE_RETRY_MS', '10000');
+        vi.stubEnv('HAPPIER_SESSION_MUTATION_OUTBOX_MAX_RETRY_MS', '60000');
+        vi.stubEnv('HAPPIER_SESSION_MUTATION_OUTBOX_JITTER_MS', '0');
+        const sessionId = 'refused-by-its-home';
+        let refused = true;
+        const outbox = createRuntimeSessionClientDurableMutationOutbox({
+            token: 'token', sessionId, initiallyActive: false, flushOnReady: false,
+            getSocket: () => ({ connected: true, emit() {}, emitWithAck: async () => ({ ok: false }) }),
+            deliverRegisteredSessionStateFieldMutation: async () => {
+                if (refused) throw createAuthenticationHttpStatusError(403, 'Refused', { error: 'credential_scope_denied' });
+                return true;
+            },
+            requestReconnect: () => undefined,
+        });
+        const readWait = async () => {
+            const [queued] = await loadSessionClientDurableMutationOutbox(sessionId);
+            return queued?.paused ? queued.paused.resumeAtMs! - queued.paused.pausedAt : null;
+        };
+        try {
+            await outbox.setSessionSyncPendingInputServerContract(serverContract('session_sync_v2_pending_input_v1'));
+            await outbox.enqueueRegisteredSessionStateFieldMutation(createRegisteredSessionStateFieldMutation({
+                sessionId, fieldId: 'display.title', source: 'runtime', observedAt: Date.now(),
+                deliveryClass: 'durable_best_effort', op: { kind: 'clear' },
+            }));
+            await outbox.activateDelivery();
+            await outbox.flush('enqueue');
+            const waits = [await readWait()];
+            for (let refusal = 0; refusal < 3; refusal += 1) {
+                vi.setSystemTime(Date.now() + 60_000);
+                await outbox.flush('connect');
+                waits.push(await readWait());
+            }
+            expect(waits).toEqual([10_000, 20_000, 40_000, 60_000]);
+
+            refused = false;
+            vi.setSystemTime(Date.now() + 60_000);
+            await outbox.flush('connect');
+            expect(await loadSessionClientDurableMutationOutbox(sessionId)).toEqual([]);
+        } finally {
+            await outbox.close();
+            vi.unstubAllEnvs();
+            vi.useRealTimers();
+        }
+    });
+
     it('reuses a recovered acknowledgement across a foreground authentication pause', async () => {
         vi.useFakeTimers({ toFake: ['Date'] });
         vi.stubEnv('HAPPIER_SESSION_MUTATION_OUTBOX_BASE_RETRY_MS', '10000');
