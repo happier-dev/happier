@@ -2020,7 +2020,8 @@ describe('useCreateNewSession (projection currentness admission)', () => {
         } finally { release.resolve(); await hook.unmount(); }
     });
 
-    it.each(['deletes the computer', 'keeps the computer', 'is too late', 'is too late in a reopened app'] as const)('stops a creation at its controller when Cancel is pressed and the person %s', async choice => {
+    it.each(['deletes the computer', 'deletes the computer after the composer closed', 'is refused after the composer closed',
+        'keeps the computer', 'is too late', 'is too late in a reopened app'] as const)('stops a creation at its controller when Cancel is pressed and the person %s', async choice => {
         const selection = await createManagedDraft();
         managedMachine = {
             id: 'cancel-paid', homeId: runtime.serverIdentityId, custodianAccountId: 'account-a',
@@ -2031,6 +2032,9 @@ describe('useCreateNewSession (projection currentness admission)', () => {
         };
         const made = managedMachine;
         const tooLate = choice.startsWith('is too late');
+        const closes = choice.endsWith('after the composer closed');
+        const deletes = choice.startsWith('deletes the computer');
+        const answer = createDeferred<boolean>();
         managedStop = { requests: [], settled: createDeferred<void>(), ...(tooLate ? { childSessionId: 'created-session' } : {}) };
         managedDeleteSettings = ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { 'machines.managed.delete': ['ui'] } });
         managedActionHttp = await createExternalActionAccountHttpBoundary({ serverUrl: 'https://session-pane.test',
@@ -2038,6 +2042,7 @@ describe('useCreateNewSession (projection currentness admission)', () => {
             installationId: 'installation', actionId: 'machines.managed.delete', tokenEpoch: 0,
             execute: (input, context) => {
                 managedDeleteRequests.push({ actionId: 'machines.managed.delete', target: context.target, input });
+                if (!deletes) return { kind: 'refused', code: 'native_resource_unavailable' };
                 managedMachine = { ...made, desired: 'delete', intentRevision: 2 };
                 return { kind: 'accepted', managedId: 'cancel-paid', intentRevision: 2, operation: { operationId: 'delete' },
                     machineReferences: { homeId: runtime.serverIdentityId, coverage: 'complete', references: [], unavailable: [] } };
@@ -2050,7 +2055,8 @@ describe('useCreateNewSession (projection currentness admission)', () => {
         const { Modal } = await import('@/modal');
         const { t } = await import('@/text');
         vi.mocked(Modal.alert).mockClear();
-        vi.mocked(Modal.confirm).mockResolvedValue(choice === 'deletes the computer');
+        vi.mocked(Modal.confirm).mockReturnValue(answer.promise);
+        if (!closes) answer.resolve(deletes);
         const retired = vi.fn();
         const enrolled = vi.fn(async () => {});
         const hook = await mount(inputs, false, {
@@ -2073,6 +2079,20 @@ describe('useCreateNewSession (projection currentness admission)', () => {
             await vi.waitFor(() => expect(managedStop?.requests).toEqual([{ operationId: 'bot-install' }]));
             expect(Modal.confirm).not.toHaveBeenCalled();
             expect(retired).not.toHaveBeenCalled();
+            if (closes) {
+                // A narrower window shows another composer, and the old one goes: here while it stops or while it asks.
+                if (!deletes) await hook.unmount();
+                await act(async () => { managedStop!.settled.resolve(); });
+                await vi.waitFor(() => expect(Modal.confirm).toHaveBeenCalledOnce());
+                if (deletes) await hook.unmount();
+                await act(async () => { answer.resolve(true); await send; });
+                expect(managedDeleteRequests).toHaveLength(1);
+                expect(vi.mocked(Modal.alert).mock.calls).toEqual(deletes ? [] : [[expect.any(String), expect.any(String)]]);
+                expect(spawnRequests).toEqual([]);
+                // The draft belongs to the composer now shown.
+                expect(retired).not.toHaveBeenCalled();
+                return;
+            }
             await act(async () => { managedStop!.settled.resolve(); await send; });
             expect(spawnRequests).toEqual([]);
             if (tooLate) {
@@ -2092,6 +2112,7 @@ describe('useCreateNewSession (projection currentness admission)', () => {
             expect(enrolled).not.toHaveBeenCalled();
             expect(hook.params.promptStore.getPrompt()).toBe('Held prompt, edited');
         } finally {
+            answer.resolve(false);
             managedStop.settled.resolve();
             spawnResult.resolve({ type: 'error', code: 'target_unavailable', retryable: false });
             await act(async () => { await send; });

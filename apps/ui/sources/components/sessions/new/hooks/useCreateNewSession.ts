@@ -115,6 +115,7 @@ import { fireAndForget } from '@/utils/system/fireAndForget';
 import { moveSessionApprovalConsentsOnContinue } from '@/sync/ops/actions/moveSessionApprovalConsentsOnContinue';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { useMountedRef } from '@/hooks/ui/useMountedRef';
+import { presentManagedCreationRun } from '@/components/settings/machines/managed/managedCreationProgressPresentation';
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
 import { useNewSessionEmbeddedHost, useNewSessionHostCreationProfile, useNewSessionHostParams, useNewSessionHostSpawnExecutor } from '@/components/sessions/new/navigation/newSessionHost';
 import { isHostBoundNewSessionMachine } from '@/components/sessions/new/modules/canCreateNewSession';
@@ -812,8 +813,9 @@ export function useCreateNewSession(params: Readonly<{
     // not when that existing authority becomes explicitly projected.
     // A handed-off launch survives the unmount; its captured Account still retires it, and a change of
     // authority while this hook stays mounted still cancels it. (`mountedRef` clears first: declared earlier.)
+    // A creation the person cancelled goes on too: another composer can take this one's place while it asks or deletes.
     React.useEffect(() => () => {
-        if (mountedRef.current || !launchOutlivesSurfaceRef.current) launchAbortRef.current?.abort();
+        if (mountedRef.current || !(launchOutlivesSurfaceRef.current || managedCancelRef.current?.signal.aborted)) launchAbortRef.current?.abort();
     }, [
         params.draftId, params.draftScope?.serverId, params.draftScope?.accountId,
         params.targetAccountScope?.serverId ?? params.draftScope?.serverId,
@@ -1064,13 +1066,20 @@ export function useCreateNewSession(params: Readonly<{
             const cancelled = new AbortController();
             if (deletesManagedMachine) cancelled.abort();
             releaseManagedAccountOnRejection = releaseAccount;
-            const isCurrent = () => mountedRef.current && !cancellation.signal.aborted
+            const isCurrent = () => (mountedRef.current || cancelled.signal.aborted) && !cancellation.signal.aborted
                 // What is left belongs to the computer, so unrelated Session authoring may continue.
                 && (cancelled.signal.aborted || readLaunchIntent(latestParamsRef.current) === admittedIntent.signature)
                 && sameStrictJsonValue(managedMachineCreationIntent(latestParamsRef.current.managedMachineSelection), managedMachineCreationIntent(managedDraft))
                 && areServerAccountScopesEqual(latestParamsRef.current.targetAccountScope ?? latestParamsRef.current.draftScope, scope)
                 && (account === null || account.accountLifetime.isCurrent());
             const progress = (value: ManagedMachineCreationProgress) => {
+                if (!mountedRef.current) {
+                    // The card went with its composer, so a Delete that failed says so by itself.
+                    if (!isCurrent() || value.kind !== 'failed' || value.stoppedByPerson) return;
+                    const run = presentManagedCreationRun(readManagedMachineSelectionName(managedDraft) ?? t('managedMachines.picker.newMachine'), value);
+                    if (run?.failure) Modal.alert(run.title, run.failure.cause);
+                    return;
+                }
                 if (isCurrent()) setManagedProgress({ signature: cancelled.signal.aborted ? readLaunchIntent(latestParamsRef.current) : signature,
                     value: keepsEditedDraft && (value.kind === 'acquiring' || value.kind === 'failed') ? { ...value, keepsEdits: true } : value });
             };
@@ -1252,11 +1261,13 @@ export function useCreateNewSession(params: Readonly<{
                     reviewDelete: census => confirmManagedMachineDeleteReview(managedDraft, scope, census),
                     onAcquisitionChange: value => {
                         managedAcquisitionRef.current = value;
-                        if (isCurrent()) submitted.onManagedMachineAcquisitionChange?.(value);
+                        if (mountedRef.current && isCurrent()) submitted.onManagedMachineAcquisitionChange?.(value);
                     }, onProgress: progress, onApprovalPending: managedApproval.requestApproval,
                 });
                 managedCancelRef.current = null;
                 if (isCurrent() && result.kind === 'delete_requested') {
+                    // The composer now shown holds the draft; it reads from the row that the computer goes.
+                    if (!mountedRef.current) { reportAfterCreatedSettlement({ status: 'rejected' }); return; }
                     // Ordinary Delete owns the resource; retire only this composer's existing continuation.
                     retireAttempt(acquisition.requestId);
                     submitted.onManagedMachineDeleteRequested?.();
@@ -1267,7 +1278,7 @@ export function useCreateNewSession(params: Readonly<{
                     return;
                 }
                 if (!isCurrent() || result.kind !== 'enrolled') {
-                    if (isCurrent() && result.kind === 'failed' && result.agentStartFailure) {
+                    if (mountedRef.current && isCurrent() && result.kind === 'failed' && result.agentStartFailure) {
                         const { machineId, agentId } = result.agentStartFailure;
                         const machine = resolveServerScopedMachine(storage.getState(), scope.serverId, machineId);
                         presentMachineAgentStartRefusal({
@@ -1285,8 +1296,8 @@ export function useCreateNewSession(params: Readonly<{
                 }
                 if (cancelled.signal.aborted) {
                     Modal.alert(t('managedMachines.creation.startedTooLateTitle'), t('managedMachines.creation.startedTooLateBody'));
-                    if (deletesManagedMachine) {
-                        opensStartedSessionRef.current = true;
+                    if (deletesManagedMachine || !mountedRef.current) {
+                        opensStartedSessionRef.current = mountedRef.current;
                         reportAfterCreatedSettlement({ status: 'rejected' });
                         return;
                     }
