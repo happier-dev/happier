@@ -32,7 +32,7 @@ import { applyPendingSessionStateChange } from "@/app/session/pending/applyPendi
 import { buildVisiblePendingDiscardedWhere } from './pendingQueueVisibility';
 import { mapPendingMessageRow, projectPendingDeliveryRecovery } from "@/app/session/pending/mapPendingMessageRow";
 import type { MachineReachDenialDetailsV1 } from '@happier-dev/protocol/account/settings/sessionAgentSpawnPolicyV1';
-import { readEffectiveMachineDriveReachInTx, readMachineDriveRefusalInTx, type VerifiedMachineDriveReach } from '@/app/machines/machineDriveReach';
+import { readEffectiveMachineDriveReachInTx, readMachineDriveRefusalInTx, type MachineDriveCaller, type VerifiedMachineDriveReach } from '@/app/machines/machineDriveReach';
 import {
     assertSessionOwnerInTx,
     resolveStructuralSessionAccess,
@@ -828,7 +828,7 @@ export type EnqueuePendingMessageResult =
     | { ok: false; error: "transaction-unavailable"; retryAfterMs: number; correlationId?: string };
 
 export type PendingMessageDriveReach = Readonly<{
-    callerMachineId: string | null;
+    callerMachineId: MachineDriveCaller;
     verifiedDriveReach?: VerifiedMachineDriveReach;
 }>;
 

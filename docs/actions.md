@@ -9560,8 +9560,13 @@ encrypted Account settings: `Account.machineDriveReach` is the Account rule and
 `Machine.driveReach` an optional per-Machine override that wins over it. Home
 resolves the effective rule from the caller Machine's verified sign-in
 (`apps/server/sources/app/machines/machineDriveReach.ts`), so it binds agents,
-the daemon and the Happier CLI on that Machine alike; a terminal sign-in with no
-verified Machine gets an empty rule, a malformed stored rule refuses every target,
+the daemon and the Happier CLI on that Machine alike. A 0.3 terminal sign-in that no
+Machine holds yet gets the Account's default, any Machine, while the person has set
+no limit. An Account rule or a Machine override other than Any machine, or one
+Restricted Machine, gives it an empty rule, and the refusal carries
+`unregisteredComputer` so the CLI says to register this computer. A 0.2 terminal
+sign-in without its proven Machine, or a sign-in and a Session origin that name
+different Machines, always gets the empty rule. A malformed stored rule refuses every target,
 and an app sign-in bound to no Machine is never limited, including the calls the
 app lowers to `account_automation` for Voice or plugin UI. Only that app sign-in can read or change the rules
 (`/v1/account/machine-drive-reach`, `/v1/machines/:id/drive-reach`); any other

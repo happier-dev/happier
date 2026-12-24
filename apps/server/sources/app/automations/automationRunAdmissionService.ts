@@ -1,7 +1,7 @@
 import type { Prisma } from "@prisma/client";
 import { prismaRuntime } from "@/storage/prisma";
 import { randomUUID } from "node:crypto";
-import { projectMachineDriveReachDenial, readEffectiveMachineDriveReachInTx, readRestrictedDriveTargetsInTx } from '../machines/machineDriveReach';
+import { projectMachineDriveReachDenial, readEffectiveMachineDriveReachInTx, readRestrictedDriveTargetsInTx, type MachineDriveCaller } from '../machines/machineDriveReach';
 import { AutomationRunAdmissionCauseSchema, type AutomationRunAdmissionCause, type AutomationRunCause } from '@happier-dev/protocol/automations/run-cause';
 import { AccountArmedWorkflowGrantV1Schema, AutomationCloudGscTargetSchema, AutomationRunExecutionInputV1Schema, toAutomationRunExecutionInputV1Origin } from '@happier-dev/protocol/automations/automationApiV3';
 import { readCloudSocialScheduledPostIds } from './automationCloudSocialTarget';
@@ -447,7 +447,7 @@ function parseAutomationTemplateOnce(templateCiphertext: string): ParsedAutomati
 export async function readAutomationRunNowMachineReachRefusalInTx(tx: Tx, input: Readonly<{
     accountId: string;
     automationId: string;
-    callerMachineId: string | null;
+    callerMachineId: MachineDriveCaller;
 }>) {
     const automation = await tx.automation.findFirst({
         where: { id: input.automationId, accountId: input.accountId, deletedAt: null },

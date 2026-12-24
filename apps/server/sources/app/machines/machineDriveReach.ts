@@ -4,6 +4,7 @@ import {
     type MachineReachV1,
 } from '@happier-dev/protocol';
 import type { Tx } from '@/storage/inTx';
+import { getActivePrismaRuntime } from '@/storage/db';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 
 const unrestricted: MachineReachV1 = Object.freeze({ kind: 'any' });
@@ -15,8 +16,11 @@ export type MachineDrivePolicy = Readonly<{
     restricted: boolean;
 }>;
 
-/** The computer that drives another one, or null when Home can't name it. */
-export type MachineDriveCaller = string | null;
+/**
+ * Who drives a Machine: a registered computer, an Account's own terminal sign-in that no computer holds yet, or
+ * null when Home can't name the computer, such as when the sign-in and the Session's origin name two of them.
+ */
+export type MachineDriveCaller = string | Readonly<{ unregisteredTerminalAccountId: string }> | null;
 
 export type VerifiedMachineDriveReach = Readonly<MachineDrivePolicy & { machineId: string }>;
 
@@ -135,13 +139,35 @@ export function resolveJoinedMachineDriveReach(row: Readonly<{
     });
 }
 
+/**
+ * A terminal sign-in no computer holds yet gets the Account's default: everything. Once the person limits any
+ * computer, Home can't tell whether this one is limited, so the terminal registers first.
+ */
+async function readUnregisteredTerminalDriveReachInTx(reader: Tx, accountId: string): Promise<MachineDrivePolicy> {
+    const account = await reader.account.findUnique({
+        where: { id: accountId },
+        select: { machineDriveReach: true, Machine: {
+            where: { revokedAt: null, replacedByMachineId: null,
+                OR: [{ accessClass: 'restricted' }, { driveReach: { not: getActivePrismaRuntime().DbNull } }] },
+            select: { accessClass: true, driveReach: true },
+        } },
+    });
+    const limited = !account || [account.machineDriveReach, ...account.Machine.map(machine => machine.driveReach)]
+        .some(rule => resolveStoredMachineDriveReach(rule, null).kind !== 'any')
+        || account.Machine.some(machine => machine.accessClass === 'restricted');
+    return limited ? deniedPolicy : unrestrictedPolicy;
+}
+
 /** A caller without a verified Machine cannot inherit a custodial Account's authority. */
 export async function readEffectiveMachineDriveReachInTx(
     reader: Tx,
-    callerMachineId: string | null,
+    callerMachineId: MachineDriveCaller,
     verified?: VerifiedMachineDriveReach,
 ): Promise<MachineDrivePolicy> {
     if (callerMachineId === null) return deniedPolicy;
+    if (typeof callerMachineId !== 'string') {
+        return await readUnregisteredTerminalDriveReachInTx(reader, callerMachineId.unregisteredTerminalAccountId);
+    }
     if (verified !== undefined && verified.machineId === callerMachineId) return verified;
     const row = await reader.machine.findFirst({
         where: { id: callerMachineId, revokedAt: null, replacedByMachineId: null },
@@ -154,10 +180,11 @@ export async function readEffectiveMachineDriveReachInTx(
 export async function readRestrictedDriveTargetsInTx(
     reader: Tx,
     policy: MachineDrivePolicy,
-    callerMachineId: string | null,
+    caller: MachineDriveCaller,
     targetMachineIds: readonly string[],
 ): Promise<ReadonlySet<string> | undefined> {
     if (!policy.restricted || policy.rule.kind === 'own_machine') return undefined;
+    const callerMachineId = typeof caller === 'string' ? caller : null;
     const candidates = targetMachineIds.filter(target => target !== callerMachineId
         && readMachineReachDenialDetailsV1(policy.rule, callerMachineId, target) === null);
     const restrictedTargets = new Set<string>();
@@ -173,20 +200,22 @@ export async function readRestrictedDriveTargetsInTx(
 
 export function projectMachineDriveReachDenial(
     policy: MachineDrivePolicy,
-    callerMachineId: string | null,
+    caller: MachineDriveCaller,
     targetMachineId: string | null,
     restrictedTargets?: ReadonlySet<string>,
 ) {
+    const callerMachineId = typeof caller === 'string' ? caller : null;
     const storedDenial = readMachineReachDenialDetailsV1(policy.rule, callerMachineId, targetMachineId);
     const allowedByClass = !policy.restricted || (targetMachineId !== null
         && (targetMachineId === callerMachineId || restrictedTargets?.has(targetMachineId) === true));
     const details = storedDenial ?? (allowedByClass ? null : { rule: denied });
-    return details ? { kind: 'denied' as const, code: 'machine_reach_denied' as const, details } : null;
+    return details ? { kind: 'denied' as const, code: 'machine_reach_denied' as const,
+        details: caller !== null && typeof caller !== 'string' ? { ...details, unregisteredComputer: true as const } : details } : null;
 }
 
 export async function readMachineDriveRefusalInTx(
     reader: Tx,
-    input: Readonly<{ callerMachineId: string | null; targetMachineId: string | null;
+    input: Readonly<{ callerMachineId: MachineDriveCaller; targetMachineId: string | null;
         policy?: MachineDrivePolicy }>,
 ) {
     const policy = input.policy ?? await readEffectiveMachineDriveReachInTx(reader, input.callerMachineId);
@@ -201,10 +230,12 @@ export async function readMachineDriveRefusalInTx(
  * different Machines, so the caller is known only for ending work on the Machine the Session runs on.
  */
 export function readMachineDriveCallerId(auth: Readonly<{
+    userId?: unknown;
+    authLegacySignIn?: unknown;
     authMachineId?: unknown;
     authTokenKind?: unknown;
     authOtherComputer?: unknown;
-}>, verifiedOriginMachineId?: string, readEndedWorkMachineId?: () => string | null): string | null | undefined {
+}>, verifiedOriginMachineId?: string, readEndedWorkMachineId?: () => string | null): MachineDriveCaller | undefined {
     if (verifiedOriginMachineId !== undefined) {
         return typeof auth.authMachineId === 'string' && auth.authMachineId !== verifiedOriginMachineId
             && readEndedWorkMachineId?.() !== verifiedOriginMachineId ? null : verifiedOriginMachineId;
@@ -213,7 +244,9 @@ export function readMachineDriveCallerId(auth: Readonly<{
     // An app sign-in stays unlimited when it lowers one call to automation (Voice, plugin UI): no Agent runs on a Machine.
     // A sign-in made for another person's computer reaches what the App that started the work reaches; its own
     // Machine access decides there, and it can never be one of this Account's computers.
-    return auth.authTokenKind === 'terminal' && !auth.authOtherComputer ? null : undefined;
+    if (auth.authTokenKind !== 'terminal' || auth.authOtherComputer) return undefined;
+    // A 0.2 sign-in belongs to a computer that proves itself first and then drives only itself.
+    return typeof auth.userId === 'string' && !auth.authLegacySignIn ? { unregisteredTerminalAccountId: auth.userId } : null;
 }
 
 /**
@@ -242,6 +275,8 @@ export function readVerifiedBindingDriveCaller(
  * Signed external-action executions delegate to `readVerifiedBindingDriveCaller`.
  */
 export function readRequestMachineDriveCaller(request: Readonly<{
+    userId?: unknown;
+    authLegacySignIn?: unknown;
     authMachineId?: unknown;
     authTokenKind?: unknown;
     authOtherComputer?: unknown;
@@ -252,7 +287,7 @@ export function readRequestMachineDriveCaller(request: Readonly<{
         sessionActionSource?: Readonly<{ machineId?: unknown }>;
     }>;
 }>): Readonly<{
-    callerMachineId: string | null;
+    callerMachineId: MachineDriveCaller;
     verifiedDriveReach?: VerifiedMachineDriveReach;
 }> | undefined {
     if (request.externalActionExecutionAuthorized === true) {

@@ -324,6 +324,10 @@ describe('core e2e: key-challenge test auth content-key binding', () => {
         expect(await db.$transaction(tx => tx.$executeRawUnsafe(
           'UPDATE "Machine" SET "signInId" = NULL, "installationKeyIsPredecessor" = true WHERE id = ?', machineId,
         ))).toBe(1);
+        // Without any limit the unregistered sign-in could start Sessions; under one it has to register again.
+        expect(await db.$transaction(tx => tx.$executeRawUnsafe(
+          `UPDATE "Account" SET "machineDriveReach" = '{"kind":"own_machine"}' WHERE id = ?`, accountId,
+        ))).toBe(1);
       } finally { await db.$disconnect(); }
       await server.stop();
       server = await startServerLight({ testDir, port, dbProvider: 'sqlite', dataDirMode: 'reuse-existing', extraEnv });

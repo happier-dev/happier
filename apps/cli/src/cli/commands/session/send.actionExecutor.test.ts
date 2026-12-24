@@ -602,6 +602,14 @@ describe('happier session send truthfulness over the canonical admission status'
     } finally { text.restore(); }
     expect(text.text()).toContain('machine_reach_denied');
     expect(text.text()).toContain('own_machine');
+    // A terminal on a computer that isn't registered reads the step that helps.
+    execute.mockResolvedValueOnce({ ok: true, result: { status: 'rejected', code: 'session_input_unauthorized',
+      failureCause, details: { rule: { kind: 'machines', machineIds: [] }, unregisteredComputer: true } } });
+    const unregistered = captureConsoleText();
+    try {
+      await handleSessionCommand(['send', 'sess-1', 'Hello'], credentials);
+    } finally { unregistered.restore(); }
+    expect(unregistered.text()).toContain('happier daemon start');
     process.exitCode = undefined;
   });
 

@@ -13,6 +13,7 @@ import { readSessionAccessProjectionRowInTx, readSessionMachineDriveRefusalInTx,
     type SessionAccessOperationDecision } from '@/app/session/access/sessionAccess';
 import { readStoredCommittedSessionInputMachineTarget, type HomeSessionRuntimePlacement } from '@/app/session/messages/sessionInputAdmission';
 import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
+import type { MachineDriveCaller } from '@/app/machines/machineDriveReach';
 import { db } from '@/storage/db';
 import { resolveCurrentSessionMachineFromServer } from '../externalActionDispatcher';
 
@@ -33,7 +34,7 @@ export async function admitSessionRpc(input: Readonly<{
     tokenAuthentication: SessionAccessAuthentication;
     viewerPrincipal?: VerifiedApiTokenPrincipal;
     verifiedExternalAction?: Pick<VerifiedExternalActionExecutionRequest, 'binding' | 'effectActionId' | 'effectiveAuthority' | 'sessionRpcTarget'> | null;
-    driveCallerMachineId?: string | null;
+    driveCallerMachineId?: MachineDriveCaller;
     io: Server;
     presence?: Parameters<typeof resolveCurrentSessionMachineFromServer>[0]['presence'];
 }>): Promise<SessionRpcAdmissionDecision> {

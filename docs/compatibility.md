@@ -20164,8 +20164,10 @@ Recovery-key login can also re-pair the local installation using
 `happier auth login --force --keep-machine-id --secrets-json-stdin --json`.
 It redeems the Account key for a fresh terminal sign-in and uses the same
 installation proof and Home acknowledgement before writing the new CLI
-credential. A retained terminal bearer without a verified Machine still
-receives the empty Machine reach rule.
+credential. A retained 0.2 terminal bearer without a verified Machine still
+receives the empty Machine reach rule. See
+[Machine reach](actions.md#session-spawn-model-choices-03-development-source) for
+a 0.3 terminal sign-in that no computer holds yet.
 
 A 0.3 Home adds the `sid` claim to newly issued Account, terminal and Account
 Directory sign-ins. The claim identifies the Account's server-side sign-in

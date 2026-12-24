@@ -786,6 +786,7 @@ export function startSocket(app: Fastify, options: Readonly<{
                 ?? verified.predecessorMachine?.machineId
                 ?? (verified.legacySignIn && verifiedMachineInstallationId ? machineId : undefined);
             socket.data.authOtherComputer = verified.otherComputer;
+            socket.data.authLegacySignIn = verified.legacySignIn;
             socket.data.signedCredential = {
                 accountId: verified.userId,
                 tokenEpoch: verified.tokenEpoch,

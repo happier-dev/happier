@@ -8,6 +8,7 @@ import type {
   ActionCliPresentation,
   ActionCliPresentationContext,
 } from '@/cli/actions/commandPresentation';
+import { describeUnregisteredComputerRefusal } from '@/cli/commands/session/shared/projectCliActionFailure';
 import { printJsonEnvelope } from '@/cli/output/jsonEnvelope';
 
 /** Canonical `session.message.send` statuses that are not a delivered send. */
@@ -103,10 +104,13 @@ export const SESSION_SEND_PRESENTATION: ActionCliPresentation = {
     const reason = status === 'failed' ? readString(readRecord(result.runtimeIssueV1).sanitizedPreview) : null;
     const causeText = cause && cause !== code ? `: ${cause}${rule ? `, rule ${rule}` : ''}` : '';
     const needsTakeover = cause === 'takeover_required';
+    const unregisteredComputer = describeUnregisteredComputerRefusal(result.details);
     return {
       errorCode: needsTakeover ? cause : code,
       errorMessage: needsTakeover
         ? 'Your message was not sent. This conversation was started outside Happier: take it over in the app first, then send it again.'
+        : unregisteredComputer
+        ? `Your message was not sent. ${unregisteredComputer}`
         : cause === 'execution_run_not_running'
         ? 'The Run has already finished, so your message was not sent. If it was a Review, ask for a follow-up instead.'
         : startFailure

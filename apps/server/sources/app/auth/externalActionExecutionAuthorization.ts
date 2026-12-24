@@ -529,7 +529,7 @@ type ExternalActionExecutionMachineAdmissionInput = ExternalActionManagedAdmissi
         requesterStart?: Exclude<MachineAdmissionInput['requesterStart'], { kind: 'signed' }>;
         nativePurpose?: 'machine_npm_profile_acquisition';
         carrier?: 'select' | 'home_relay';
-        driveCallerMachineId?: string | null;
+        driveCallerMachineId?: MachineAdmissionInput['driveCallerMachineId'];
     }>;
 
 export type ExternalActionExecutionMachineAdmissionFacts =

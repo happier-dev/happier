@@ -2573,31 +2573,47 @@ describe("external Action execution authorization", () => {
         } finally { await app.close(); }
     });
 
-    it('applies the strictest reach rule to Machine-driving automation without a credential-bound Machine', async () => {
+    it('starts Sessions from a terminal sign-in on an unregistered computer until a limit exists', async () => {
         const fixture = await createFixture({ qualifiedPat: false });
+        // A computer kept from 0.2 without its own sign-in sets no limit of its own.
         await db.machine.update({ where: { id: fixture.machine.id }, data: { signInId: null, installationKeyIsPredecessor: true } });
         const bearer = await auth.createToken(fixture.account.id, undefined, {
-            signIn: { none: 'readiness' }, kind: 'terminal', authority: 'account_automation',
+            signIn: 'new', kind: 'terminal', authority: 'account_automation',
         });
         const { app } = await createApp(fixture.team.id);
         try {
             const actionId = 'session.spawn_new';
-            const envelope = {
-                ...fixture.envelope,
-                input: {
-                    executionTarget: { serverId: await getOrCreateServerIdentityId(), machineId: fixture.machine.id },
-                    directory: { kind: 'path', path: '/repo' },
-                },
-            };
-            const response = await app.inject({
+            const start = async () => app.inject({
                 method: 'POST', url: bindExternalActionExecutionAuthorizationHttpPathV1(actionId),
                 headers: { authorization: `Bearer ${bearer}` },
-                payload: { v: 1, machineId: fixture.machine.id, envelope },
+                payload: { v: 1, machineId: fixture.machine.id, envelope: {
+                    ...fixture.envelope, requestId: crypto.randomUUID(),
+                    input: {
+                        executionTarget: { serverId: await getOrCreateServerIdentityId(), machineId: fixture.machine.id },
+                        directory: { kind: 'path', path: '/repo' },
+                    },
+                } },
             });
-            expect(response.statusCode).toBe(403);
-            expect(response.json()).toMatchObject({
-                code: 'machine_reach_denied', details: { rule: { kind: 'machines', machineIds: [] } },
-            });
+            const admitted = await start();
+            expect(admitted.statusCode, admitted.body).toBe(200);
+
+            const expectRefused = async () => {
+                const refused = await start();
+                expect(refused.statusCode, refused.body).toBe(403);
+                expect(refused.json()).toMatchObject({ code: 'machine_reach_denied',
+                    details: { rule: { kind: 'machines', machineIds: [] }, unregisteredComputer: true } });
+            };
+            await db.account.update({ where: { id: fixture.account.id }, data: { machineDriveReach: { kind: 'own_machine' } } });
+            await expectRefused();
+            await db.account.update({ where: { id: fixture.account.id }, data: { machineDriveReach: { kind: 'any' } } });
+            await db.machine.create({ data: { id: crypto.randomUUID(), accountId: fixture.account.id, accessClass: 'restricted',
+                installationId: crypto.randomUUID(), installationPublicKey: fixture.machine.installationPublicKey,
+                metadata: fixture.machine.metadata, dataEncryptionKey: fixture.machine.dataEncryptionKey } });
+            await expectRefused();
+
+            await db.accountSignIn.deleteMany({ where: { id: (await auth.verifyToken(bearer))!.signIn!.id } });
+            const revoked = await start();
+            expect(revoked.statusCode, revoked.body).toBe(401);
         } finally { await app.close(); }
     });
 
@@ -7600,7 +7616,7 @@ describe("external Action execution authorization", () => {
         const fixture = await createFixture({ qualifiedPat: false });
         const actionId = 'projects.prepare';
         const token = credential === 'terminal'
-            ? await createMachineTerminalTokenForTests({ accountId: fixture.account.id, machineId: fixture.machine.id })
+            ? await auth.createToken(fixture.account.id, undefined, { signIn: { none: "readiness" }, kind: 'terminal', authority: 'account_automation' })
             : (await auth.createApiToken({ accountId: fixture.account.id, tokenId: crypto.randomUUID(),
                 label: plainPrivateLabel('Prepare only'), grant: { ...API_TOKEN_FULL_GRANT_V1,
                     actions: { families: [], ids: [actionId] }, targets: { sessions: [], machines: [fixture.machine.id] } } })).token;
@@ -8707,8 +8723,8 @@ describe("external Action execution authorization", () => {
                 dataEncryptionKey: new Uint8Array(machineKey.dataEncryptionKey),
             } });
         }
-        const token = kind === 'terminal' ? await createMachineTerminalTokenForTests({ accountId: fixture.account.id, machineId: fixture.machine.id })
-            : await auth.createToken(fixture.account.id, undefined, { signIn: { none: "readiness" }, kind, authority: 'present_user' });
+        const token = await auth.createToken(fixture.account.id, undefined, { signIn: { none: "readiness" }, kind,
+            authority: kind === 'account' ? 'present_user' : 'account_automation' });
         const foreign = await db.account.create({ data: mode === 'e2ee'
             ? { encryptionMode: 'e2ee', ...createSignedAccountContentBinding() }
             : { publicKey: null, encryptionMode: 'plain' } });
@@ -11563,7 +11579,7 @@ describe("external Action execution authorization", () => {
         if (!privateEnvironment.ok) throw new Error(privateEnvironment.error);
         const token = kind === 'account'
             ? await auth.createToken(fixture.account.id, undefined, { signIn: { none: "readiness" }, kind, authority: 'present_user' })
-            : await createMachineTerminalTokenForTests({ accountId: fixture.account.id, machineId: fixture.machine.id });
+            : await auth.createToken(fixture.account.id, undefined, { signIn: { none: "readiness" }, kind: 'terminal', authority: 'account_automation' });
         const homeId = await getOrCreateServerIdentityId();
         const source = { machineId: fixture.machine.id, installationId: fixture.machine.installationId! };
         try {
@@ -12290,7 +12306,7 @@ describe("external Action execution authorization", () => {
             show: ['sessions'], scope: 'all_accessible', homeServerIds: ['home'],
         }),
             { storage: 'active', includeInactive: true, mountedHomeServerIds: ['home'] })[0]!.query);
-        const terminal = await createMachineTerminalTokenForTests({ accountId: fixture.account.id, machineId: fixture.machine.id });
+        const terminal = await auth.createToken(fixture.account.id, undefined, { signIn: { none: "readiness" }, kind: 'terminal', authority: 'account_automation' });
         const issue = (root = actionId, credential = terminal) => mint(app, fixture, root, { ...fixture.envelope, requestId: crypto.randomUUID(),
             input: { sessionId: { selector: 'followers', of: session.id } } }, credential);
         try {
@@ -20661,7 +20677,7 @@ describe("external Action execution authorization", () => {
             expect(await resolveMachineAccess({ actorAccountId: fixture.account.id, machineId: fixture.machine.id }))
                 .toMatchObject({ owned: true, encryptionMode: 'e2ee', accessState: 'ready', installationId: fixture.machine.installationId });
         }
-        const token = await createMachineTerminalTokenForTests({ accountId: fixture.account.id, machineId: fixture.machine.id });
+        const token = await auth.createToken(fixture.account.id, undefined, { signIn: { none: "readiness" }, kind: 'terminal', authority: 'account_automation' });
         const actionId = 'session.spawn_new';
         const homeId = await getOrCreateServerIdentityId();
         const input = SessionSpawnNewInputV2Schema.parse({ executionTarget: { serverId: homeId, machineId: fixture.machine.id },
@@ -24875,7 +24891,7 @@ describe("external Action execution authorization", () => {
     it("reads and adopts Found skill bytes through signed encrypted Home RPC and real Account storage", async () => {
         const fixture = await createFixture({ qualifiedPat: false });
         const token = await auth.createToken(fixture.account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
-        const terminal = await createMachineTerminalTokenForTests({ accountId: fixture.account.id, machineId: fixture.machine.id });
+        const terminal = await auth.createToken(fixture.account.id, undefined, { signIn: { none: "readiness" }, kind: 'terminal', authority: 'account_automation' });
         const credentials = { token, encryption: null } as const;
         const home = join(harness.baseDir, fixture.machine.id);
         const path = join(home, '.agents', 'skills', 'native');

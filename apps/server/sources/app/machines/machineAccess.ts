@@ -51,7 +51,7 @@ import { isMachineRecipientWorkPending, readMachineRecipientEnvelope, readMachin
 import { classifyMachineAvailabilityState, readManagedMachineDisconnectedDiagnostic, readMachineOnlineAvailabilityDiagnostic } from './machineStateGuards';
 import { MACHINE_PERMISSION_FACTS_SELECT, contributions, readMachineRoleGraphInTx, projectMachineRoles, projectEffectiveMachineAccessClasses, readMachineRoleGraphForMachinesInTx, projectMachineTeamRoles, expandMachineIdsWithManagedGuestsInTx, readManagedGuestEdgesInTx, closeOverManagedGuests, readMachineCustodianRole, requiresDirectMachineContentGrant, buildDirectGrantRoles } from './machineRole';
 import type { MachinePermissionFacts } from './machineRole';
-import { projectMachineDriveReachDenial, readEffectiveMachineDriveReachInTx, readMachineDriveRefusalInTx, readRestrictedDriveTargetsInTx } from './machineDriveReach';
+import { projectMachineDriveReachDenial, readEffectiveMachineDriveReachInTx, readMachineDriveRefusalInTx, readRestrictedDriveTargetsInTx, type MachineDriveCaller } from './machineDriveReach';
 import { MACHINE_RESOURCE_FACTS_SELECT, MACHINE_ACCESS_FACTS_SELECT, buildMachineAdmissionFactsSelect, machineAccessGrantRelationsSelect } from './machineAccessFactsSelect';
 export { MACHINE_ACCESS_FACTS_SELECT, buildMachineAdmissionFactsSelect } from './machineAccessFactsSelect';
 import { projectTeamGroupNameForRecipient } from '@/app/teams/groups/privateLabels';
@@ -695,7 +695,7 @@ type RequesterStartInput = Readonly<{ kind: 'session'; signIn: 'account' | 'term
 
 export interface MachineAdmissionInput extends MachineActor, Partial<MachineOperationRequesterContext> {
     /** Provided only by a verified ingress on a new Machine-driving admission. */
-    driveCallerMachineId?: string | null;
+    driveCallerMachineId?: MachineDriveCaller;
     requiredRole?: MachineAccessRoleV1;
     requireOnline?: boolean;
     observeOffline?: true;

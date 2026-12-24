@@ -19,7 +19,7 @@ import * as z from 'zod/mini';
 import { buildSessionInputAdmissionReceipt, isSameSessionInputAdmissionIssuer, readStoredSessionInputAdmissionReceipt, SessionInputPermissionModesDisjointError } from "./messages/sessionInputAdmission";
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import type { MachineReachDenialDetailsV1 } from '@happier-dev/protocol/account/settings/sessionAgentSpawnPolicyV1';
-import type { VerifiedMachineDriveReach } from '@/app/machines/machineDriveReach';
+import type { MachineDriveCaller, VerifiedMachineDriveReach } from '@/app/machines/machineDriveReach';
 import { readDatabaseErrorCode } from '@/storage/transactionErrors';
 import { assertSessionCapabilityInTx, assertSessionOwnerInTx, buildSessionDeliveryAccessSelect, isSessionCollaborationEnabled, readSessionAccessProjectionContextInTx, readSessionDeliveryAccessInTx, readSessionMachineDriveRefusalInTx, resolveSessionAccessForOperation, type SessionCapabilityAssertion, type EffectiveSessionAccess, type SessionCapability, type SessionDeliveryAccess, type SessionDeliveryAccessRow } from "@/app/session/access/sessionAccess";
 import { TEAM_PRINCIPAL_ROLES_V1 } from "@happier-dev/protocol/teams";
@@ -1629,7 +1629,7 @@ type CreateSessionMessageParamsBase = Readonly<{
     trustedSurfaceItemReference?: SessionTranscriptSurfaceItemReferenceInputV1;
     trustedToolOutputPart?: StrictSessionStoredMessageContentEnvelope;
     driveReach?: Readonly<{
-        callerMachineId: string | null;
+        callerMachineId: MachineDriveCaller;
         verifiedDriveReach?: VerifiedMachineDriveReach;
         resolveCurrentSessionMachine?: (actor: { accountId: string; sessionId: string }) => Promise<string | null>;
     }>;

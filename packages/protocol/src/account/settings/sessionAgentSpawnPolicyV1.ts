@@ -66,6 +66,8 @@ export type MachineDriveReachFailureV1 = z.infer<typeof MachineDriveReachFailure
 
 export const MachineReachDenialDetailsV1Schema = lazyZodSchema(() => z.strictObject({
   rule: MachineReachV1Schema,
+  /** The caller's terminal sign-in belongs to no registered computer, so a limit can't be matched to it. */
+  unregisteredComputer: z.optional(z.literal(true)),
 }));
 export type MachineReachDenialDetailsV1 = z.infer<typeof MachineReachDenialDetailsV1Schema>;
 

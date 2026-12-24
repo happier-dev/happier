@@ -189,6 +189,59 @@ describe('Session input & Pending queue Machine drive reach (SQLite integration)
         );
     });
 
+    it('lets a terminal sign-in on an unregistered computer message and steer its person\'s Sessions until a limit exists', async () => {
+        const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+        const { machine } = await createBoundMachine({ accountId: owner.id });
+        const { machine: other } = await createBoundMachine({ accountId: owner.id });
+        const session = await createSessionOnMachine({ accountId: owner.id, machineId: machine.id });
+        const token = await auth.createToken(owner.id, undefined, {
+            signIn: 'new', kind: 'terminal', authority: 'account_automation',
+        });
+        await withAuthenticatedTestApp(
+            app => {
+                sessionPendingRoutes(app);
+                registerSessionMessageRoutes(app);
+            },
+            async app => {
+                const post = (path: 'messages' | 'pending', body: Record<string, unknown> = {}) => app.inject({
+                    method: 'POST', url: `/v2/sessions/${session.id}/${path}`,
+                    headers: { authorization: `Bearer ${token}`, ...CONTENT_PROTOCOL_HEADERS },
+                    payload: { localId: randomUUID(), messageRole: 'user',
+                        content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'from a new computer' } } }, ...body },
+                });
+                const sendAll = async () => [
+                    await post('messages'), await post('pending'),
+                    await post('pending', { requestedAction: { v: 1, kind: 'steer_now' } }),
+                ];
+                for (const response of await sendAll()) expect(response.statusCode, response.body).toBe(200);
+
+                const refusal = { error: 'machine_reach_denied',
+                    details: { rule: { kind: 'machines', machineIds: [] }, unregisteredComputer: true } };
+                const setAccountRule = (machineDriveReach: unknown) => db.account.update({
+                    where: { id: owner.id }, data: { machineDriveReach: machineDriveReach as never } });
+                // One Restricted computer may be the one this sign-in is on, whichever computer it reaches for.
+                await db.machine.update({ where: { id: other.id }, data: { accessClass: 'restricted' } });
+                for (const response of await sendAll()) {
+                    expect(response.statusCode, response.body).toBe(403);
+                    expect(response.json()).toEqual(refusal);
+                }
+                await db.machine.update({ where: { id: other.id }, data: { accessClass: 'full',
+                    driveReach: { kind: 'own_machine' } as never } });
+                expect((await post('messages')).json()).toEqual(refusal);
+                await db.machine.update({ where: { id: other.id }, data: { driveReach: { kind: 'any' } as never } });
+                await setAccountRule({ kind: 'own_machine' });
+                expect((await post('messages')).json()).toEqual(refusal);
+                // Choosing Any machine in the App limits nobody.
+                await setAccountRule({ kind: 'any' });
+                for (const response of await sendAll()) expect(response.statusCode, response.body).toBe(200);
+
+                await db.accountSignIn.deleteMany({ where: { id: (await auth.verifyToken(token))!.signIn!.id } });
+                for (const response of await sendAll()) expect(response.statusCode, response.body).toBe(401);
+            },
+            { authentication: 'real' },
+        );
+    });
+
     it('refuses Agent signed external-action execution (sessionActionOrigin on m1 own_machine) from Pending enqueue & Message send into m2, while admitting same-Machine and unbound-app signed execution', async () => {
         const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
         const { machine: m1 } = await createBoundMachine({

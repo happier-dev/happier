@@ -22,6 +22,15 @@ it('carries the API token refusal from the Home to the terminal', () => {
   });
 });
 
+it('tells a terminal on an unregistered computer to register it when the Account limits its computers', () => {
+  const refusal = { ok: false as const, errorCode: 'machine_reach_denied', error: 'machine_reach_denied',
+    details: { rule: { kind: 'machines' as const, machineIds: [] } } };
+  expect(normalizeActionExecuteResult({ ...refusal, details: { ...refusal.details, unregisteredComputer: true } }))
+    .toMatchObject({ ok: false, errorCode: 'machine_reach_denied', errorMessage: expect.stringContaining('happier daemon start') });
+  // A registered computer under a limit gets no such advice.
+  expect(normalizeActionExecuteResult(refusal)).not.toMatchObject({ errorMessage: expect.stringContaining('happier daemon start') });
+});
+
 it.each(['session.pending.retry', 'session.pending.edit', 'session.pending.sendNow', 'session.draft.delete'] as const)(
   'tells the person which app to open when %s has no open app to answer it', actionId => {
     const refusal = clientActionUnavailable(actionId);

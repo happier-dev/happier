@@ -15,8 +15,9 @@ describe('Session message activity snapshot (SQLite integration)', () => {
     }, 180_000);
     afterAll(async () => { await harness?.close(); });
 
-    it('refuses direct Session input from terminal automation without a verified Machine', async () => {
-        const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'e2ee' } });
+    it('refuses direct Session input from terminal automation without a verified Machine under an Account rule', async () => {
+        const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'e2ee',
+            machineDriveReach: { kind: 'own_machine' } } });
         const session = await db.session.create({ data: { accountId: owner.id, tag: randomUUID(), metadata: '{}',
             encryptionMode: 'e2ee' } });
         const token = await auth.createToken(owner.id, undefined, { kind: 'terminal', authority: 'account_automation',

@@ -14,7 +14,7 @@ import {
 import { auth } from '@/app/auth/auth';
 import { PresentUserRequiredResponseSchema, requireNonMachinePresentUserSignIn } from '@/app/api/utils/requirePresentUser';
 import { acquireAccountSessionOwnerMetadataFenceInTx } from '@/app/encryption/accountSessionOwnerMetadataFence';
-import { initializeAccountMachineDriveReachInTx, machineDriveReachFields, readEffectiveMachineDriveReachInTx, resolveMachineDriveReach, resolveStoredMachineDriveReach } from '@/app/machines/machineDriveReach';
+import { initializeAccountMachineDriveReachInTx, machineDriveReachFields, readEffectiveMachineDriveReachInTx, readMachineDriveCallerId, resolveMachineDriveReach, resolveStoredMachineDriveReach } from '@/app/machines/machineDriveReach';
 import { db, getActivePrismaRuntime } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { homeDomainActionPathForMethod } from '../actions/homeDomainActionRoute';
@@ -32,7 +32,7 @@ export function registerMachineDriveReachRoutes(app: Fastify): void {
         preHandler: app.authenticate,
         schema: { response: { 200: z.strictObject({ rule: MachineReachV1Schema }) } },
     }, async request => ({
-        rule: (await readEffectiveMachineDriveReachInTx(db, request.authMachineId ?? null)).rule,
+        rule: (await readEffectiveMachineDriveReachInTx(db, readMachineDriveCallerId(request) ?? null)).rule,
     }));
 
     app.get(homeDomainActionPathForMethod(MACHINE_DRIVE_REACH_GET_ACTION_ID_V1, 'GET'), {

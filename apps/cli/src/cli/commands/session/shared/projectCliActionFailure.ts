@@ -76,6 +76,13 @@ function describeCertificateMappingReview(details: unknown): string | undefined 
   ].join('\n');
 }
 
+/** Home refused because no registered computer holds this terminal's sign-in: starting the daemon registers this one. */
+export function describeUnregisteredComputerRefusal(details: unknown): string | undefined {
+  return isRecord(details) && details.unregisteredComputer === true
+    ? 'Your Account limits which computers agents can use, and this computer isn’t registered yet. Run `happier daemon start` to register this computer, then try again.'
+    : undefined;
+}
+
 export function resolveActionFailureMessage(
   message: string | undefined,
   failureCause?: ActionFailureCauseV1,
@@ -85,6 +92,8 @@ export function resolveActionFailureMessage(
 ): string | undefined {
   const settings = describeAccountRoleSettingsStartRefusalV1({ errorCode, details, failureCause, reviewStart: options?.reviewStart });
   if (settings) return settings.message;
+  const unregisteredComputer = describeUnregisteredComputerRefusal(details);
+  if (unregisteredComputer) return unregisteredComputer;
   if (errorCode === 'home_mtls_mapping_review') return describeCertificateMappingReview(details) ?? message;
   if (errorCode === 'session_crew_unavailable') return 'Could not change this Session’s Crew.';
   if (errorCode === 'role_target_unavailable' && (!message || message === errorCode)) {

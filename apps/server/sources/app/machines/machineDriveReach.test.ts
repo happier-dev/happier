@@ -8,17 +8,19 @@ describe('readMachineDriveCallerId', () => {
     it.each([
         { auth: { authMachineId: 'machine-1', authTokenKind: 'account' }, expected: 'machine-1' },
         { auth: { authMachineId: 'machine-1', authTokenKind: 'terminal' }, expected: 'machine-1' },
-        { auth: { authTokenKind: 'terminal' }, expected: null },
+        { auth: { userId: 'person', authTokenKind: 'terminal' }, expected: { unregisteredTerminalAccountId: 'person' } },
+        { auth: { userId: 'person', authTokenKind: 'terminal', authLegacySignIn: true }, expected: null },
         { auth: { authTokenKind: 'account' }, expected: undefined },
         { auth: { authTokenKind: 'terminal', authOtherComputer: { v: 1, machineId: 'studio' } }, expected: undefined },
     ])('reads $auth.authTokenKind bound to $auth.authMachineId as $expected', ({ auth, expected }) => {
-        expect(readMachineDriveCallerId(auth)).toBe(expected);
+        expect(readMachineDriveCallerId(auth)).toEqual(expected);
     });
 
     it('keeps a verified Session origin unless the signed Machine disagrees', () => {
         expect(readMachineDriveCallerId({ authTokenKind: 'account' }, 'origin')).toBe('origin');
         expect(readMachineDriveCallerId({ authMachineId: 'origin' }, 'origin')).toBe('origin');
-        expect(readMachineDriveCallerId({ authMachineId: 'other' }, 'origin')).toBeNull();
+        // Two different computers never become a terminal without one.
+        expect(readMachineDriveCallerId({ userId: 'person', authTokenKind: 'terminal', authMachineId: 'other' }, 'origin')).toBeNull();
         expect(readMachineDriveCallerId({ authMachineId: 'other' }, 'origin', () => 'elsewhere')).toBeNull();
         expect(readMachineDriveCallerId({ authMachineId: 'other' }, 'origin', () => 'origin')).toBe('origin');
     });
