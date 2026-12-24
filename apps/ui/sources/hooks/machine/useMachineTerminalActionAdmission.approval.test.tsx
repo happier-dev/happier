@@ -7,6 +7,8 @@ import { applyProjectAccountRowsFixture, createDeferred, createRootLayoutFeature
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { decideApprovalAsInbox, installOwnMachineApprovalReplayBoundary, replayApprovedAsDaemon } from '@/dev/testkit/harness/approvalInbox';
 import { restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { createServedTerminalActionRelay, servedMachineActionRelayInstallationPublicKey } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
+import { createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
 
@@ -55,8 +57,24 @@ async function setup() {
     harness.answer(serverId, '/v1/features', { body: features });
     harness.answer(serverId, '/v1/features/authenticated', { body: features });
     await installOwnMachineApprovalReplayBoundary({ harness, serverId, accountId: 'bob', machineId: 'machine' });
-    await harness.requireUiApproval(serverId, 'machines.terminal.open');
     const serverUrl = 'https://project-approval-continuity.test';
+    // An installed daemon publishes its installation key; terminal Actions are sealed to it and relayed by the Home.
+    const machine = { ...createPlainMachineRowFixture({ id: 'machine', accountId: 'bob' }),
+        installationPublicKey: await servedMachineActionRelayInstallationPublicKey() };
+    harness.answer(serverId, '/v1/machines', { body: [machine] });
+    harness.answer(serverId, 'GET /v1/machines/machine', { body: { machine } });
+    const relay = await createServedTerminalActionRelay({ machineIds: ['machine'], machineRpc: request => rpc(request),
+        homes: [{ serverId, serverUrl, serverIdentityId: 'srv_project-approval-continuity', accountId: 'bob' }] });
+    for (const actionId of ['machines.terminal.open', 'machines.terminal.restart', 'machines.terminal.close', 'machines.terminal.list']) {
+        for (const path of [`/v1/actions/${actionId}`, `/v1/actions/${actionId}/execution-authorization`]) {
+            harness.answer(serverId, path, { select: async (body, request) => {
+                const response = await relay.handle({ url: new URL(request.url), method: request.init?.method ?? 'POST',
+                    headers: new Headers(request.init?.headers), body });
+                return response ? { status: response.status, body: await response.json() } : undefined;
+            } });
+        }
+    }
+    await harness.requireUiApproval(serverId, 'machines.terminal.open');
     const credentials = await TokenStorage.getCredentialsForServerUrl(serverUrl);
     if (!credentials) throw new Error('Expected saved Home credentials');
     // Saving a Home does not admit its Account. Restore through real Sync before
@@ -83,6 +101,10 @@ async function setup() {
     const request = { terminalKey, workspace, cwd: workspace.rootPath, cols: 80, rows: 24 };
     return { serverId, scope, workspace, scopeId, memberId, input, request, host };
 }
+
+/** Only another caller's Ask becomes an Inbox Artifact; the person's own Ask is answered in place. */
+const agentCaller = (serverId: string) => ({ surface: 'agent', authority: 'account_automation',
+    actionCaller: { kind: 'host' }, serverId }) as const;
 
 describe('pending terminal creation follows its existing member, not its mounted view', () => {
     let disposeLoader: (() => void) | undefined;
@@ -144,10 +166,7 @@ describe('pending terminal creation follows its existing member, not its mounted
         });
     it('keeps an Agent restart under Ask first when only the UI Machine policy is waived', async () => {
         const fixture = await setup();
-        const scope = fixture.scope;
-        storage.getState().applySettingsForScope(scope, settingsParse({ actionsSettingsV1: { v: 1, actions: {},
-            approvalWaivedSurfaces: { 'machines.terminal.open': ['ui'], 'machines.terminal.restart': ['ui'] },
-        } }), 2);
+        await harness.setActionPolicy(fixture.serverId, ['machines.terminal.open', 'machines.terminal.restart'], 'ui', 'allowed');
         rpc.mockImplementation(async ({ method }: { method: string }) => {
             if (method === RPC_METHODS.DAEMON_TERMINAL_LIST) return { ok: true, terminals: [] };
             if (method === RPC_METHODS.DAEMON_TERMINAL_STREAM_READ_BYTES) return { ok: true, terminalId: 'requester-pty',
@@ -229,7 +248,7 @@ describe('pending terminal creation follows its existing member, not its mounted
             ? physical.promise : Promise.resolve({ ok: true, terminals: [] }));
         const hook = await renderHook(() => useMachineTerminalActionAdmission(fixture.input));
         const interest = new AbortController();
-        const waiting = hook.getCurrent().admit(fixture.request, false, interest.signal);
+        const waiting = hook.getCurrent().admit(fixture.request, false, interest.signal, agentCaller(fixture.serverId));
         await waitForHomeGovernance(() => expect(harness.artifacts(fixture.serverId).list()).toHaveLength(1));
         const artifactId = harness.artifacts(fixture.serverId).list()[0].id;
         const closing = invokeSessionTerminalAction({ actionId: 'session.terminals.close', input: {
@@ -255,7 +274,7 @@ describe('pending terminal creation follows its existing member, not its mounted
     it('reattaches the current requester-owned process after an executed receipt without asking to create it again', async () => {
         const fixture = await setup();
         const first = await renderHook(() => useMachineTerminalActionAdmission(fixture.input));
-        const waiting = first.getCurrent().admit(fixture.request, false, new AbortController().signal);
+        const waiting = first.getCurrent().admit(fixture.request, false, new AbortController().signal, agentCaller(fixture.serverId));
         await waitForHomeGovernance(() => expect(first.getCurrent().approvalPending).toBe(true));
         const artifactId = first.getCurrent().approvalId!;
         expect(await decideApprovalAsInbox(fixture.serverId, artifactId, 'approve')).toMatchObject({ ok: true });
@@ -280,7 +299,7 @@ describe('pending terminal creation follows its existing member, not its mounted
         const fixture = await setup();
         const first = await renderHook(() => useMachineTerminalActionAdmission(fixture.input));
         const interest = new AbortController();
-        const waiting = first.getCurrent().admit(fixture.request, false, interest.signal);
+        const waiting = first.getCurrent().admit(fixture.request, false, interest.signal, agentCaller(fixture.serverId));
         await waitForHomeGovernance(() => expect(first.getCurrent().approvalPending).toBe(true));
         const artifactId = first.getCurrent().approvalId!;
         interest.abort();
@@ -304,7 +323,7 @@ describe('pending terminal creation follows its existing member, not its mounted
         const fixture = await setup();
         const hook = await renderHook(() => useMachineTerminalActionAdmission(fixture.input));
         const interest = new AbortController();
-        const waiting = hook.getCurrent().admit(fixture.request, false, interest.signal);
+        const waiting = hook.getCurrent().admit(fixture.request, false, interest.signal, agentCaller(fixture.serverId));
         try {
             await waitForHomeGovernance(() => expect(hook.getCurrent().approvalPending).toBe(true));
             const artifactId = hook.getCurrent().approvalId!;
@@ -320,7 +339,7 @@ describe('pending terminal creation follows its existing member, not its mounted
         const fixture = await setup();
         const hook = await renderHook(() => useMachineTerminalActionAdmission(fixture.input));
         const interest = new AbortController();
-        const waiting = hook.getCurrent().admit(fixture.request, false, interest.signal);
+        const waiting = hook.getCurrent().admit(fixture.request, false, interest.signal, agentCaller(fixture.serverId));
         await waitForHomeGovernance(() => expect(hook.getCurrent().approvalPending).toBe(true));
         const artifactId = hook.getCurrent().approvalId!;
         const physical = createDeferred<unknown>();
@@ -343,7 +362,7 @@ describe('pending terminal creation follows its existing member, not its mounted
         const fixture = await setup();
         const hook = await renderHook(() => useMachineTerminalActionAdmission(fixture.input));
         const interest = new AbortController();
-        const waiting = hook.getCurrent().admit(fixture.request, false, interest.signal);
+        const waiting = hook.getCurrent().admit(fixture.request, false, interest.signal, agentCaller(fixture.serverId));
         await waitForHomeGovernance(() => expect(hook.getCurrent().approvalPending).toBe(true));
         const artifactId = hook.getCurrent().approvalId!;
         harness.answer(fixture.serverId, `POST /v1/artifacts/${encodeURIComponent(artifactId)}`, { dispatchThenFail: true });
@@ -354,7 +373,7 @@ describe('pending terminal creation follows its existing member, not its mounted
         expect(rpc.mock.calls.some(([request]) => request.method === RPC_METHODS.DAEMON_TERMINAL_CLOSE)).toBe(false);
         interest.abort(); await waiting; await hook.unmount(); await fixture.host.unmount();
     });
-    it('withdraws a UI-issued pending approval on Agent close under the Agent census policy', async () => {
+    it('withdraws a UI-issued pending approval on Agent close only once Agents may decide requests, under the Agent census policy', async () => {
         const fixture = await setup();
         const hook = await renderHook(() => useMachineTerminalActionAdmission(fixture.input));
         const interest = new AbortController();
@@ -388,12 +407,23 @@ describe('pending terminal creation follows its existing member, not its mounted
             // policies distinguish the Agent caller from a borrowed UI caller.
             await harness.setActionPolicy(fixture.serverId, 'machines.terminal.list', 'agent', 'allowed');
             await harness.setActionPolicy(fixture.serverId, 'machines.terminal.list', 'ui', 'off');
-            await act(async () => {
-                expect(await invokeSessionTerminalAction({ actionId: 'session.terminals.close', input: {
+            const closeAsAgent = async () => {
+                const outcome: { result?: Awaited<ReturnType<typeof invokeSessionTerminalAction>> } = {};
+                await act(async () => { outcome.result = await invokeSessionTerminalAction({ actionId: 'session.terminals.close', input: {
                     scopeId: fixture.scopeId, terminalId: fixture.memberId,
                 }, context: { surface: 'agent', authority: 'account_automation', actionCaller: { kind: 'host' },
-                    serverId: fixture.serverId, runtimeAccountId: 'bob', bypassApprovals: true } })).toMatchObject({ ok: true });
-            });
+                    defaultSessionId: 'deciding-agent-session',
+                    serverId: fixture.serverId, runtimeAccountId: 'bob', bypassApprovals: true } }); });
+                return outcome.result;
+            };
+            // An Agent can't close a request it didn't create until the person lets Agents decide requests.
+            expect(await closeAsAgent()).toMatchObject({ ok: false, errorCode: 'present_user_required' });
+            expect(JSON.parse(harness.artifacts(fixture.serverId).readPlainBody(artifactId)!)).toMatchObject({ status: 'open' });
+            expect(readSessionTerminalWorkspaceForScope(fixture.scopeId)?.tabs.flatMap(tab => tab.terminals)
+                .some(member => member.id === fixture.memberId)).toBe(true);
+            await harness.setActionPolicy(fixture.serverId, 'approval.request.decide', 'agent', 'allowed');
+            const closed = await closeAsAgent();
+            expect(closed, JSON.stringify(closed)).toMatchObject({ ok: true });
             expect(JSON.parse(harness.artifacts(fixture.serverId).readPlainBody(artifactId)!)).toMatchObject({
                 status: 'canceled', executionOriginV1: { surface: 'ui', authority: 'present_user' },
             });
@@ -432,6 +462,8 @@ describe('pending terminal creation follows its existing member, not its mounted
                 scopeId: fixture.scopeId, tabId: targetTab,
             } })).toMatchObject({ ok: true });
             acknowledgement.resolve();
+            expect(JSON.parse(harness.artifacts(fixture.serverId).readPlainBody(artifactId)!))
+                .toMatchObject({ actionId: 'machines.terminal.open', actionArgs: { workspace: fixture.workspace } });
             expect(await decideApprovalAsInbox(fixture.serverId, artifactId, 'approve')).toMatchObject({ ok: true });
             const outcome = await split;
             expect(outcome).toMatchObject({ ok: true });
@@ -440,8 +472,9 @@ describe('pending terminal creation follows its existing member, not its mounted
                 .flatMap(tab => tab.terminals).find(member => member.id === outcome.terminalId);
             expect(retained).toMatchObject({ target: { kind: 'workspace_shell', workspace: fixture.workspace } });
             const artifact = JSON.parse(harness.artifacts(fixture.serverId).readPlainBody(artifactId)!);
+            // A finished request drops operands its Action doesn't declare for history (the folder and launch input).
             expect(artifact).toMatchObject({ actionId: 'machines.terminal.open', status: 'executed',
-                actionArgs: { workspace: fixture.workspace }, executionOriginV1: { surface: 'agent' } });
+                actionArgs: null, executionOriginV1: { surface: 'agent' } });
             expect(spawnedTerminalKey).toBe(buildProjectTerminalKey(fixture.scope, fixture.workspace, outcome.terminalId));
             if (retained?.pendingActionApproval) expect(retained.pendingActionApproval.artifactId).toBe(artifactId);
             expect(harness.artifacts(fixture.serverId).list()).toHaveLength(1);
@@ -473,7 +506,7 @@ describe('pending terminal creation follows its existing member, not its mounted
         const fixture = await setup();
         const hook = await renderHook(() => useMachineTerminalActionAdmission(fixture.input));
         const interest = new AbortController();
-        const waiting = hook.getCurrent().admit(fixture.request, false, interest.signal);
+        const waiting = hook.getCurrent().admit(fixture.request, false, interest.signal, agentCaller(fixture.serverId));
         const account = await captureLazyActionAccountContext(fixture.serverId);
         try {
             await waitForHomeGovernance(() => expect(hook.getCurrent().approvalPending).toBe(true));
