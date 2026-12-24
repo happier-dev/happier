@@ -3,6 +3,7 @@ import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/a
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { sameStartedSignIn, sameStoredCredentials, type StoredCredentials } from '@/persistence';
+import { UNREAD_ACCOUNT_SETTINGS_FAILURE } from '@/settings/accountSettings/unreadAccountSettings';
 import { AccountSettingsV2RequestError, bootstrapAccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import { createInvocationSavedSecretOperationContextV1, createRequesterSettingsUnavailableError, type SavedSecretOperationContextV1 } from "@/settings/secrets/savedSecretOperationContext";
 import { refreshSavedSecretCatalogForOperation } from "@/settings/secrets/hydrateSavedSecretCatalog";
@@ -70,14 +71,16 @@ export function createExecutionRunAccountSettingsSnapshotResolver(input: Readonl
             && sameStartedSignIn(credentials, await input.readCredentials())
             && !disposed && input.isOwnerCurrent();
         const snapshot = await bootstrapAccountSettingsContext({ credentials, mode: 'blocking', publication: 'invocation',
-            allowCacheFallback: demand?.allowCacheFallback, signal: demand?.signal, honorAccountSettingsModeEnv: false,
+            allowCacheFallback: demand?.allowCacheFallback !== false, signal: demand?.signal, honorAccountSettingsModeEnv: false,
             shouldCommit: () => !demand?.signal?.aborted && !disposed && input.isOwnerCurrent() }).catch((error: unknown) => {
             if (demand?.allowCacheFallback === false && isHomeUnanswered(error)) {
-                throw createActionExecuteFailureError({ ok: false, errorCode: 'server_unreachable',
-                    error: "Your settings couldn't be read from the Home. Try again when it answers." });
+                throw createActionExecuteFailureError(UNREAD_ACCOUNT_SETTINGS_FAILURE);
             }
             throw error;
         });
+        if (demand?.allowCacheFallback === 'stored' && snapshot.source === 'none') {
+            throw createActionExecuteFailureError(UNREAD_ACCOUNT_SETTINGS_FAILURE);
+        }
         if (!await isCurrent()) throw unavailable('machine_not_current_after_settings');
         if (!operation || operation.readSnapshot() === null || !sameStoredCredentials(operation.credentials, credentials)) {
             await operation?.isCurrent();

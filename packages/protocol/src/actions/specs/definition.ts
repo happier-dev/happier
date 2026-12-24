@@ -474,6 +474,11 @@ export const ActionSpecSchema = lazyZodSchema(() => z.looseObject({
    */
   agentMachineReach: z.optional(z.enum(['drive', 'outside', 'configures'])),
   /**
+   * A Stop that may go on while the Account settings could not be read. It never overrides settings that were read or
+   * stored: a known Off or Ask holds. Never serialized.
+   */
+  allowsUnreadSettings: z.optional(z.literal(true)),
+  /**
    * Whether this effect changes or gives access to what belongs to the executing Account (settings, secrets, sign-ins,
    * connections, sharing, Teams, Machines, plugins, Automations). Work caused by another person never runs it unless the
    * Account's owner approved it. Required on every effect that isn't an App's own (`client`). A function
@@ -724,6 +729,7 @@ export type ActionSpecWithoutApproval = Readonly<{
   deploymentReadScope?: ParsedActionSpec['deploymentReadScope'];
   environmentScopedReads?: ParsedActionSpec['environmentScopedReads'];
   agentMachineReach?: ParsedActionSpec['agentMachineReach'];
+  allowsUnreadSettings?: ParsedActionSpec['allowsUnreadSettings'];
   changesAccount?: ParsedActionSpec['changesAccount'];
   machineRuntimeDemandForInput?: ParsedActionSpec['machineRuntimeDemandForInput'];
   requesterAccountContentDemandForInput?: ParsedActionSpec['requesterAccountContentDemandForInput'];

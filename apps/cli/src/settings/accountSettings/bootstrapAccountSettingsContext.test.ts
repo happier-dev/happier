@@ -1687,7 +1687,7 @@ describe('bootstrapAccountSettingsContext', () => {
     const ttlMs = 60_000;
     const t0 = 1_000_000;
 
-    function createFailingServer() {
+    function createFailingServer({ stored = true } = {}) {
       let failing = false;
       const attemptsAtMs: number[] = [];
       let clock = t0;
@@ -1708,7 +1708,7 @@ describe('bootstrapAccountSettingsContext', () => {
           ttlMs,
           deps: {
             resolveCachePath: () => cachePath,
-            readCache: async () => ({ version: 2, cachedAt: t0, settingsContent: { t: 'encrypted', c: 'cipher' }, settingsVersion: 5 }),
+            readCache: async () => stored ? ({ version: 2, cachedAt: t0, settingsContent: { t: 'encrypted', c: 'cipher' }, settingsVersion: 5 }) : null,
             writeCache: async () => {},
             decryptCiphertext: async () => ({ schemaVersion: 6 }),
             fetchFromServer,
@@ -1777,6 +1777,16 @@ describe('bootstrapAccountSettingsContext', () => {
       await expect(server.read(staleMs + 100, 'auto', false)).rejects.toThrow('502');
       server.fail(false);
       expect((await server.read(staleMs + 200, 'auto', false)).source).toBe('network');
+    });
+
+    it('keeps the defaults of a failed first read only until the pause ends', async () => {
+      const server = createFailingServer({ stored: false });
+      server.fail(true);
+      expect((await server.read(t0)).source).toBe('none');
+      expect((await server.read(t0 + 100)).source).toBe('none');
+      expect(server.attemptsAtMs).toEqual([t0]);
+      server.fail(false);
+      expect((await server.read(t0 + 30_000)).source).toBe('network');
     });
 
     it('lets a forced refresh or a reconnect reset try the server at once during backoff', async () => {

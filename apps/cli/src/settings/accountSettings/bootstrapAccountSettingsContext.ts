@@ -857,12 +857,13 @@ export async function bootstrapAccountSettingsContext(params: Readonly<{
   const existing = active?.scopeKey === scopeKey
     ? contextFromActiveSnapshot(active)
     : null;
+  const backoff = refreshBackoffByScopeKey.get(scopeKey);
   if (
     refresh === 'auto'
     && canReuseHomeProjection
     && existing
-    // A failed read publishes its fallback as active; that is no answer for a caller that accepts none.
-    && (params.allowCacheFallback !== false || existing.source === 'network')
+    // A failed read publishes its fallback as active. That is no answer for a caller that accepts none, and none after the pause.
+    && (existing.source === 'network' || params.allowCacheFallback !== false && (!backoff || nowMs < backoff.nextAttemptAtMs))
     && sameAccountSettingsReadCustody(existing, custody)
     && shouldTreatCacheAsFresh({ version: 2, cachedAt: inMemoryIsCurrent ? inMemory.validatedAtMs : existing.loadedAtMs,
       settingsContent: null, settingsVersion: existing.settingsVersion }, nowMs, ttlMs)
@@ -1099,7 +1100,6 @@ export async function bootstrapAccountSettingsContext(params: Readonly<{
     ? shouldTreatCacheAsFresh(cache, nowMs, ttlMs) && shouldTreatVersionAsFresh(cache.settingsVersion, minSettingsVersion)
     : false;
   const shouldForceFetch = refresh === 'force';
-  const backoff = refreshBackoffByScopeKey.get(scopeKey);
   const refreshBackedOff = !shouldForceFetch && minSettingsVersion === null && params.allowCacheFallback !== false
     && backoff !== undefined && nowMs < backoff.nextAttemptAtMs;
   const logRefreshFailure = (message: string, err: unknown) => {

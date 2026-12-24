@@ -30,6 +30,7 @@ vi.mock('axios', async importOriginal => {
     // Keep Axios configuration and error classification real beneath the HTTP boundary.
     defaults: actual.default.defaults,
     getUri: actual.default.getUri.bind(actual.default),
+    interceptors: actual.default.interceptors,
     get: mockAxiosGet,
     post: mockAxiosPost,
     request: (config: import('axios').AxiosRequestConfig) => {
@@ -584,6 +585,8 @@ describe('Account custody transport compatibility', () => {
     // HTTP and daemon control are the real external boundaries; all source
     // selection, manifest parsing and Action admission beneath them stay real.
     mockAxiosPost.mockRejectedValue(failure);
+    setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({}), rawSettings: {}, settingsVersion: 1,
+      loadedAtMs: Date.now(), settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKeyForToken('token') });
     const definition = ActionDiscoveryDefinitionV1Schema.parse({ id: 'acme.machine-source/actions/read', kindVersion: 1,
       title: 'Read', description: null, safety: 'safe', placements: [], slash: null, bindings: null, examples: null,
       surfaces: { ui: false, voice: false, agent: false, mcp: false, cli: true, rpc: false, api: false, plugin: false },

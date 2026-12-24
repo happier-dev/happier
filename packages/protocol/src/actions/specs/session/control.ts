@@ -94,7 +94,7 @@ function createSessionLifetimeControlActionSpecs() {
     cli: { commands: [{ path: ['session', 'compact'], positionals: ['sessionId'], visibility: 'canonical' }] },
   } satisfies PreNormalizedActionSpec,
   {
-    id: 'session.turn.cancel', executionPlacement: 'session', agentMachineReach: 'outside', approval: {result: 'none'},
+    id: 'session.turn.cancel', executionPlacement: 'session', agentMachineReach: 'outside', allowsUnreadSettings: true, approval: {result: 'none'},
     sessionTarget: { field: 'sessionId', cardinality: 'many' },
     title: 'Stop current turn',
     description: 'Request cancellation of the current turn while keeping the session process available.',
@@ -138,7 +138,7 @@ function createSessionLifetimeControlActionSpecs() {
   } satisfies PreNormalizedActionSpec,
   {
     // Stop ends existing work, so it decides no Machine reach (docs/actions.md).
-    id: 'session.stop', executionPlacement: 'session', agentMachineReach: 'outside', approval: {result: 'none'},
+    id: 'session.stop', executionPlacement: 'session', agentMachineReach: 'outside', allowsUnreadSettings: true, approval: {result: 'none'},
     sessionTarget: { field: 'sessionId', cardinality: 'many' },
     titleKey: "sessionInfo.stopSession",
     title: 'Stop Session',

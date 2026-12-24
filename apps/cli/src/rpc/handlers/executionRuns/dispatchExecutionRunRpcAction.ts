@@ -79,6 +79,7 @@ import {
   readBoundCliApprovalProfile,
   type RuntimeActionSettingsProvider,
 } from '@/settings/actionsSettingsProvider';
+import { needsKnownAccountSettings } from '@/settings/accountSettings/unreadAccountSettings';
 import type { ProtectedSessionRunSettings } from '@/agent/runtime/lifecycle/sessionHostRequesterSettings';
 import type { ExecutionRunPermissionRequestStore } from '@/agent/runtime/bridges/executionRun/executionRunPermissionResponseTarget';
 import {
@@ -1655,9 +1656,9 @@ export function createExecutionRunRpcActionExecutor(
           && 'actionId' in input && typeof input.actionId === 'string'
           && isReviewRunStartActionIdV1(input.actionId));
       const startsWork = createsRun || isAgentStartActionV1(actionId);
-      // A start decided here needs the person's current choices. One its host already decided, and reading,
-      // continuing or stopping a Run, go on while Home is away.
-      const allowCacheFallback = !startsWork || callerContext?.bypassApprovals === true;
+      // While Home is away, a start decided here is refused and another change, such as continuing a Run, needs at least
+      // a stored copy of the choices. What the host already decided, reading and stopping go on.
+      const allowCacheFallback = !needsKnownAccountSettings(actionId, callerContext) || (startsWork ? false : 'stored' as const);
       // Account governance precedes Project custody/preparation. A disabled
       // Action must still report its own policy result without a launch context.
       try {
@@ -1665,7 +1666,11 @@ export function createExecutionRunRpcActionExecutor(
           await params.context.resolveAccountSettings?.(actionId, { allowCacheFallback });
         }
       } catch (error) {
-        if (!startsWork) throw error;
+        if (!startsWork) {
+          const refusal = parseActionExecuteFailure(error);
+          if (refusal) return refusal;
+          throw error;
+        }
         return {
           ...executionRunSetupFailure(error),
           details: withExecutionRunStartFailureDetails(undefined, 'noRunCreated',

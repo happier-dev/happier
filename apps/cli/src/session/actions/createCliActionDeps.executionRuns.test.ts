@@ -745,6 +745,31 @@ describe('createCliActionDeps execution-run plugin bindings', () => {
     if (!sent) expect(result).toMatchObject({ ok: false, errorCode: 'execution_run_target_unavailable' });
   });
 
+  it('continues an attached Run on its own computer as already decided by the host that asked', async () => {
+    await withTempDir('attached-run-send-', async home => {
+      const env = createEnvKeyScope(['HAPPIER_HOME_DIR']);
+      env.patch({ HAPPIER_HOME_DIR: home });
+      reloadConfiguration();
+      enableLocalSessionRpcCalls();
+      const retire = await registerLocalSessionRpcTarget({ sessionId: 'session-1', credentialToken: ownerToken,
+        handleRequest: async () => ({}), cancelRequest: () => {}, readTrustedCaller: async () => null });
+      try {
+        serveSessionRecord({ id: 'session-1', active: true, machineId: 'machine-1' });
+        callSessionRpc.mockResolvedValue({ ok: true });
+        const deps = createCliActionDeps({ token: ownerToken, credentials: { token: ownerToken, encryption: null },
+          sessionId: 'session-1', mode: 'plain', ctx: null, serverId: 'home', serverHttpBaseUrl: 'https://home.test' });
+        const requested = { requestRef: 'turn', requester: { serverId: 'home', accountId: 'owner' },
+          persona: { serverId: 'home', sessionId: 'session-1' }, origin: null };
+        await deps.detachedExecutionRunSend('session-1', { runId: 'run', message: 'Go on', delivery: 'prompt', resume: true }, {
+          runtimeAccountContext: { surface: 'agent', serverId: 'home', runtimeAccountId: 'owner', defaultSessionId: 'session-1',
+            actionCaller: { kind: 'session', sessionId: 'session-1', starterDepth: 0, turnDepth: 0 }, actionRequestAttributionV1: requested } });
+        expect(callSessionRpc).toHaveBeenCalledTimes(1);
+        expect(callSessionRpc).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'session-1',
+          localActionContext: expect.objectContaining({ actionRequestAttributionV1: requested, bypassApprovals: true }) }));
+      } finally { await retire(); env.restore(); reloadConfiguration(); }
+    });
+  });
+
   it('starts an attached Run through the exact local Session owner without discarding its admitted ceilings', async () => {
     await withTempDir('attached-run-admission-', async home => {
       const env = createEnvKeyScope(['HAPPIER_HOME_DIR']);

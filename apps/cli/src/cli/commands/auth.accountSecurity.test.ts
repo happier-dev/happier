@@ -283,7 +283,8 @@ describe('trusted interactive CLI Account Security vertical', () => {
     app.get('/v1/features/authenticated', async () => features);
     const origin = await app.listen({ host: '127.0.0.1', port: 0 });
     vi.unstubAllGlobals();
-    env.patch({ HAPPIER_SERVER_URL: origin, HAPPIER_PUBLIC_SERVER_URL: origin, HAPPIER_WEBAPP_URL: origin });
+    env.patch({ HAPPIER_SERVER_URL: origin, HAPPIER_PUBLIC_SERVER_URL: origin, HAPPIER_WEBAPP_URL: origin,
+      HAPPIER_ACCOUNT_SETTINGS_MODE: 'auto' });
     reloadConfiguration();
     const output = captureConsoleText();
     const password = 'private replacement password';

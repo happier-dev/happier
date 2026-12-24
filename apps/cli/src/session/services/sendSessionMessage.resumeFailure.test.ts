@@ -203,6 +203,7 @@ describe('a message send after Stop', () => {
             resourceMode: 'plain', accessState: 'ready' },
         } } };
         if (url.endsWith('/v1/account/encryption')) return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
+        if (url.endsWith('/v2/account/settings')) return { status: 200, data: { content: { t: 'plain', v: {} }, version: 1 } };
         return readSession?.(url);
       });
       const pending = http.post.getMockImplementation();

@@ -215,6 +215,7 @@ export const WORKFLOW_ACTION_SPECS_V1: readonly PreNormalizedActionSpec[] = lazy
         requesterAccountContentDemandForInput: () => true,
       } : {}),
     ...(actionId === WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID ? { agentMachineReach: 'drive' as const } : {}),
+    ...(actionId === 'workflow.run.cancel' ? { allowsUnreadSettings: true as const } : {}),
     executionPlacement: actionId === 'workflow.run.start' ? 'machine' : 'account',
     // Every Action a Run's step executes opens that Run's own ancestry first (readActionWorkflowInvocationContextV1).
     // A detached Review step reads its Project rows and keeps its Review record under the Run's own signed start.

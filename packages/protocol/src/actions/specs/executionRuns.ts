@@ -795,7 +795,7 @@ function createExecutionRunActionSpecs(): ExecutionRunActionSpecs {
     inputSchema: ExecutionRunStreamCancelInputSchema,
   } satisfies PreNormalizedActionSpec,
   {
-    id: 'execution.run.stop', executionPlacement: 'machine', agentMachineReach: 'outside', approval: {result: 'optional',flow: 'deferred'},
+    id: 'execution.run.stop', executionPlacement: 'machine', agentMachineReach: 'outside', allowsUnreadSettings: true, approval: {result: 'optional',flow: 'deferred'},
     originalExecution: { machineAdmission: 'requester_own_work' },
     requesterAccountContentDemandForInput: input => {
       const stop = ExecutionRunStopInputSchema.safeParse(input);
@@ -832,7 +832,7 @@ function createExecutionRunActionSpecs(): ExecutionRunActionSpecs {
 	    inputSchema: ExecutionRunStopInputSchema,
 	  } satisfies PreNormalizedActionSpec,
   {
-    id: 'execution.run.cancel_turn', executionPlacement: 'machine', agentMachineReach: 'outside', approval: {result: 'optional',flow: 'deferred'},
+    id: 'execution.run.cancel_turn', executionPlacement: 'machine', agentMachineReach: 'outside', allowsUnreadSettings: true, approval: {result: 'optional',flow: 'deferred'},
     originalExecution: { machineAdmission: 'requester_own_work' },
     titleKey: "runPage.menu.cancelResponse",
     title: 'Cancel this response',

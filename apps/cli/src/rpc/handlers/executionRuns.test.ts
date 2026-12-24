@@ -2008,6 +2008,43 @@ describe('executionRuns session RPC handlers', () => {
     expect(await client.call<any, any>(SESSION_RPC_METHODS.EXECUTION_RUN_GET, { runId })).toMatchObject({ run: { status: 'cancelled' } });
   });
 
+  it('refuses to continue a Run while the settings were never read, and still reads and stops it', async () => {
+    vi.spyOn(axios, 'get').mockRejectedValue(new AxiosError('connect ECONNREFUSED', 'ECONNREFUSED'));
+    const settings = createExecutionRunAccountSettingsSnapshotResolver({ machineId: 'execution-run-machine',
+      serverHttpBaseUrl: configuration.serverUrl, readCredentials: async () => transcriptLaunch!.credentials,
+      isOwnerCurrent: () => true, onSettings() {} });
+    onTestFinished(() => settings.dispose());
+    const client = createEncryptedRpcTestClient({
+      scopePrefix: 'sess_1',
+      registerHandlers: (rpc) => {
+        registerExecutionRunHandlers(rpc, {
+          sessionId: 'sess_1',
+          cwd: process.cwd(),
+          parentProvider: 'claude',
+          createBackend: () => createDelayedBackend(JSON.stringify({ findings: [], summary: 'late' }), 50_000),
+          sendAcp: async () => {},
+          resolveAccountSettings: async (_actionId, demand) => (await settings(demand)).settings,
+        });
+      },
+    });
+    const agentStartContext: AgentStartContextV1 = {
+      caller: { kind: 'session', sessionId: 'sess_1', starterDepth: 0, turnDepth: 0 },
+      baseline: { machineId: 'execution-run-machine', directory: process.cwd() },
+      roles: {}, ledSubtreeSessionIds: [], workDepthLimit: 4, callerPermissionCeiling: 'read-only',
+    };
+    const started = await client.manager.invokeLocal(SESSION_RPC_METHODS.EXECUTION_RUN_START, {
+      sessionId: 'sess_1', intent: 'review', modelSelection: null, backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
+      instructions: 'Review.', permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response',
+    }, { localActionContext: { surface: 'agent', bypassApprovals: true, agentStartContext } });
+    expect(started).toMatchObject({ runId: expect.any(String) });
+    const { runId } = started as { runId: string };
+    expect(await client.call<any, any>(SESSION_RPC_METHODS.EXECUTION_RUN_SEND, { sessionId: 'sess_1', runId, message: 'More.', delivery: 'prompt' }))
+      .toMatchObject({ ok: false, errorCode: 'server_unreachable' });
+    expect(await client.call<any, any>(SESSION_RPC_METHODS.EXECUTION_RUN_GET, { runId })).toMatchObject({ run: { runId, status: 'running' } });
+    expect(await client.call<any, any>(SESSION_RPC_METHODS.EXECUTION_RUN_STOP, { runId })).toMatchObject({ ok: true });
+    expect(await client.call<any, any>(SESSION_RPC_METHODS.EXECUTION_RUN_GET, { runId })).toMatchObject({ run: { status: 'cancelled' } });
+  });
+
   it('returns the typed update requirement for the released attached execution.run.send body', async () => {
     const sent: Array<{ body: unknown; meta?: Record<string, unknown> }> = [];
 

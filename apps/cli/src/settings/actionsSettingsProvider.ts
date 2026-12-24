@@ -15,6 +15,8 @@ import { readActionsSettingsOverrideFromEnv } from './actionsSettingsOverride';
 export type RuntimeActionSettingsProvider = Readonly<{
   getActionsSettings: () => ActionsSettingsV1;
   getAccountSettings?: () => AccountSettings | null;
+  /** The settings owner answered that nothing was read and no copy is stored; `getActionsSettings` returns the defaults. */
+  areAccountSettingsUnread?: () => boolean;
   getAccountRoleOverrides?: () => AccountRoleOverridesReadV1;
   getApprovalProfiles?: () => readonly ReadableApprovalProfileV1[] | undefined;
   prepareApprovalProfiles?: (signal?: AbortSignal) => Promise<void>;
@@ -23,6 +25,7 @@ export type RuntimeActionSettingsProvider = Readonly<{
 
 export type ActionSettingsProvider = Readonly<{
   getAccountSettings: () => AccountSettings | null;
+  areAccountSettingsUnread: () => boolean;
   getActionsSettings: () => ActionsSettingsV1;
   getAccountRoleOverrides: () => AccountRoleOverridesReadV1;
   getApprovalProfiles: () => readonly ReadableApprovalProfileV1[] | undefined;
@@ -69,6 +72,7 @@ export function createSnapshotActionSettingsProvider(readSnapshot: () => ActiveA
   return {
     getActionsSettings: () => readSnapshot().settings.actionsSettingsV1,
     getAccountSettings: () => readSnapshot().settings,
+    areAccountSettingsUnread: () => readSnapshot().source === 'none',
     getAccountRoleOverrides: () => readAccountRoleOverridesFromSnapshot(readSnapshot()),
     getApprovalProfiles: () => { const snapshot = readSnapshot(); return snapshot.source === 'none' ? undefined : snapshot.approvalProfileCatalog; },
     ...(operationContext ? {
@@ -138,8 +142,14 @@ export function createActionSettingsProvider(params: Readonly<{
       && !catalogLifetimeRetired()) ? current?.approvalProfileCatalog : undefined;
   };
   const credentials = params.credentials;
+  const readOverride = () => !scopeKey && params.allowEnvironmentOverride !== false ? readActionsSettingsOverrideFromEnv() : null;
   return {
     getAccountSettings,
+    areAccountSettingsUnread: () => {
+      if (getAccountSettings() !== null || readOverride()) return false;
+      const current = getActiveAccountSettingsSnapshot();
+      return current?.source === 'none' && (!scopeKey || current.scopeKey === scopeKey);
+    },
     getApprovalProfiles,
     ...(credentials ? {
       readApprovalProfile: async (id: string, signal?: AbortSignal) => {
@@ -167,9 +177,7 @@ export function createActionSettingsProvider(params: Readonly<{
       const accountSettings = getAccountSettings();
       // AccountSettings was admitted by the Account source. Re-read its current
       // projection without re-parsing and rebuilding the whole policy per check.
-      const override = !scopeKey && params.allowEnvironmentOverride !== false
-        ? readActionsSettingsOverrideFromEnv() : null;
-      return override ?? accountSettings?.actionsSettingsV1 ?? normalizeActionsSettingsV1(undefined);
+      return readOverride() ?? accountSettings?.actionsSettingsV1 ?? normalizeActionsSettingsV1(undefined);
     },
   };
 }

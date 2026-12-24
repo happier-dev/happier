@@ -1,6 +1,7 @@
 import { readRequesterReviewKey, retainRequesterReviewKey } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { openInstalledControllerCodec } from '@/daemon/externalActions/openInstalledControllerCodec';
 import { readExternalActionRequesterPolicy } from '@happier-dev/protocol/actions/actionApprovalPolicy';
+import { needsKnownAccountSettings, UNREAD_ACCOUNT_SETTINGS_FAILURE } from '@/settings/accountSettings/unreadAccountSettings';
 import { createSessionFollowActionDeps } from '@/api/sessionFollowActionDeps';
 import type { CliReceivingMachineSetupPlan } from './cliActionDeps/types';
 import { createSessionReadStateActionDeps } from '@/api/sessionReadStateActionDeps';
@@ -287,6 +288,9 @@ export function createCliActionHost(params: CliActionExecutorParams):
     scopeKey: resolveAccountSettingsScopeKeyForToken(params.token),
   });
   const runtimeAccountId = readAccountIdFromToken(params.token) ?? undefined;
+  const unreadSettingsFailure = (actionId: ActionId, context: ActionExecutorContext) =>
+    actionSettingsProvider.areAccountSettingsUnread?.() && !readExternalActionRequesterPolicy(actionId, context)
+      && needsKnownAccountSettings(actionId, context) ? UNREAD_ACCOUNT_SETTINGS_FAILURE : null;
   const requesterPrivateEffectAuthorityFailure = async (actionId: ActionId, input: unknown, context: ActionExecutorContext | undefined) => {
     const runActionId = readRecord(input)?.actionId;
     if ((ACTION_ID_FAMILIES_V1.review_comments.some(id => id === actionId) || actionId === 'review.apply'
@@ -880,6 +884,8 @@ export function createCliActionHost(params: CliActionExecutorParams):
       const resolvedContext = await measureActionStartPhaseV1(context, 'cli_context', () => resolveContext(context, { actionId, input }));
       if (!resolvedContext) return { kind: 'settled' as const,
         result: actionStartTargetUnavailableV1(context, 'cli_context', 'requester_projection_unavailable') };
+      const unread = unreadSettingsFailure(actionId, resolvedContext);
+      if (unread) return { kind: 'settled' as const, result: unread };
       // The committed Machine registry owns prepared Machine dispatch. The
       // Account route is selected here for other qualified Workflow calls.
       const workflowAction = params.pluginActionExecutionOwner === 'current_process' && params.accountPluginActions
@@ -907,6 +913,8 @@ export function createCliActionHost(params: CliActionExecutorParams):
       if (denied) return denied;
       const resolvedContext = await measureActionStartPhaseV1(context, 'cli_context', () => resolveContext(context, { actionId, input }));
       if (!resolvedContext) return actionStartTargetUnavailableV1(context, 'cli_context', 'requester_projection_unavailable');
+      const unread = unreadSettingsFailure(actionId, resolvedContext);
+      if (unread) return unread;
       return await awaitCliActionResult(() => pluginExecutor.execute(actionId, input, resolvedContext),
         context?.signal, retainAutomaticPaidActionResultAfterStop(actionId, input, resolvedContext));
     },

@@ -34,6 +34,7 @@ it.each([false, true])('executes the Account Action returned by Session tool sea
   app.get('/v1/account/encryption/currentness', async () => ({ mode: 'plain', version: 1,
     signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 }));
   app.get('/v1/account/encryption', async () => ({ mode: 'plain', updatedAt: 1 }));
+  app.get('/v2/account/settings', async () => ({ content: { t: 'plain', v: {} }, version: 1 }));
   await app.ready();
   const restore = installAxiosFastifyAdapter({ app, origin: 'http://action-tool-catalog.test' });
   try {

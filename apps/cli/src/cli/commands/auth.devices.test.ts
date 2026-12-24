@@ -67,7 +67,7 @@ async function withDevicesHome(
     await withConfiguredDaemonTestHome({
       prefix: 'happier-auth-devices-',
       env: { HAPPIER_SERVER_URL: origin, HAPPIER_WEBAPP_URL: origin,
-        HAPPIER_ACCOUNT_SETTINGS_MODE: requireApproval ? 'blocking' : 'never' },
+        HAPPIER_ACCOUNT_SETTINGS_MODE: 'blocking' },
     }, async () => {
       await writeCredentialsTokenOnly({ token });
       await run({ devices, requestedRevokeIds, createdArtifactIds });
