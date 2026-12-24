@@ -13,7 +13,7 @@ import { AccountSettingsPublicationConflict } from '@/app/accountSettings/writeA
 import { readUserKvMutationConflict } from '@/app/kv/kvMutate';
 import { type Fastify } from "../../types";
 import { isMachineCliSignIn } from "@/app/auth/accountSignIns";
-import { isNonMachinePresentUserSignIn, isVerifiedPresentPersonRequest, requirePresentUser, PRESENT_USER_REQUIRED_ERROR, PresentUserRequiredResponseSchema } from "@/app/api/utils/requirePresentUser";
+import { isNonMachinePresentUserSignIn, isVerifiedPresentPersonRequest, requireOwnSignIn, requirePresentUser, PRESENT_USER_REQUIRED_ERROR, PresentUserRequiredResponseSchema } from "@/app/api/utils/requirePresentUser";
 import { requireRouteActionAuthority } from "@/app/api/utils/requireRouteActionAuthority";
 import {
     createSavedSecretResourceInTx,
@@ -497,8 +497,10 @@ export function registerSavedSecretResourceRoutes(app: Fastify): void {
         return reply.send(result.value);
     });
 
+    const requireSharingAuthority = requireRouteActionAuthority("secrets.shared.grants.set", "account");
     routes.post(homeDomainActionPathForMethod("secrets.shared.grants.set", "POST"), {
-        preHandler: [app.authenticate, requireRouteActionAuthority("secrets.shared.grants.set", "account")],
+        preHandler: [app.authenticate, async (request, reply) =>
+            request.authOtherComputer ? requireOwnSignIn(request, reply) : requireSharingAuthority(request, reply)],
         schema: {
             body: SharedSavedSecretGrantsSetInputV1Schema,
             response: {

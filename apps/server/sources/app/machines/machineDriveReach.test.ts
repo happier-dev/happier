@@ -10,6 +10,7 @@ describe('readMachineDriveCallerId', () => {
         { auth: { authMachineId: 'machine-1', authTokenKind: 'terminal' }, expected: 'machine-1' },
         { auth: { authTokenKind: 'terminal' }, expected: null },
         { auth: { authTokenKind: 'account' }, expected: undefined },
+        { auth: { authTokenKind: 'terminal', authOtherComputer: { v: 1, machineId: 'studio' } }, expected: undefined },
     ])('reads $auth.authTokenKind bound to $auth.authMachineId as $expected', ({ auth, expected }) => {
         expect(readMachineDriveCallerId(auth)).toBe(expected);
     });

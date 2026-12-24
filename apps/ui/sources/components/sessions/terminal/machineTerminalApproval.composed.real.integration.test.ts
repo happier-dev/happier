@@ -78,6 +78,7 @@ import { registerAuthPingRoute } from '../../../../../server/sources/app/api/rou
 import { registerAccountApiTokenManagementRoutes } from '../../../../../server/sources/app/api/routes/auth/registerAccountApiTokenManagementRoutes';
 import { auth } from '../../../../../server/sources/app/auth/auth';
 import { initializeServerIdentityCache } from '../../../../../server/sources/app/serverIdentity/serverIdentity';
+import { registerAccountSignInRoutes } from '../../../../../server/sources/app/api/routes/auth/registerAccountSignInRoutes';
 import { accountRoutes } from '../../../../../server/sources/app/api/routes/account/accountRoutes';
 import { sessionRoutes } from '../../../../../server/sources/app/api/routes/session/sessionRoutes';
 import { machinesRoutes } from '../../../../../server/sources/app/api/routes/machines/machinesRoutes';
@@ -372,6 +373,7 @@ describe('Machine terminal approval receipt across Home aliases (real SQLite)', 
         registerAuthPingRoute(app);
         registerAccountApiTokenManagementRoutes(app);
         accountRoutes(app);
+        registerAccountSignInRoutes(app);
         featuresRoutes(app, { homeConnectionDescriptorContinuityStore:
             createFileHomeConnectionDescriptorContinuityStore(join(database.baseDir, 'home-descriptor.json')) });
         artifactsRoutes(app);

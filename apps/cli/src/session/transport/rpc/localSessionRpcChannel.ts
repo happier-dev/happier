@@ -15,7 +15,7 @@ import { AccountActivityDeliveryPresenceV1Schema } from '@happier-dev/protocol/s
 import { z } from 'zod/mini';
 import { SessionCapabilityNoticeV1Schema, type SessionCapabilityNoticeV1 } from '@happier-dev/protocol/sessions/messages/sessionCapabilityNoticeV1';
 import { SessionAccountChangesCheckpointSchema, type SessionAccountChangesCheckpoint } from '@/api/client/accountChangesCheckpoint';
-import { readAuthTokenProvenance, type AuthTokenKind } from '@happier-dev/protocol/auth/authToken';
+import { readAuthTokenProvenance, readOtherComputerSignIn, type AuthTokenKind } from '@happier-dev/protocol/auth/authToken';
 import { resolveSocketRpcCallerAuthority } from '@happier-dev/protocol/actions/invocationAuthority';
 import { EXTERNAL_ACTION_SOCKET_MIN_BUFFER_BYTES_V2 } from '@happier-dev/protocol/actions/externalActionLimits';
 import { projectSocketRpcTargetAcknowledgementV1, SOCKET_RPC_EVENTS, SocketRpcCancellationPayloadSchema } from '@happier-dev/protocol/rpc/socketTransport';
@@ -501,7 +501,8 @@ export async function registerLocalSessionRpcTarget(target: LocalSessionRpcTarge
   const descriptorPath = resolveDescriptorPath(target.sessionId);
   const registered: RegisteredTarget = {
     target, rpcCalls, accountId: accountId ?? '', descriptorPath,
-    authority: resolveSocketRpcCallerAuthority({ credentialKind: readCredentialKind(target.credentialToken) }),
+    authority: resolveSocketRpcCallerAuthority({ credentialKind: hostKind,
+      otherComputer: readOtherComputerSignIn(decodeJwtPayload(target.credentialToken)) }),
   };
   current.targets.set(target.sessionId, registered);
   try {
@@ -810,7 +811,8 @@ export function resolveLocalSessionRpcRoute(input: Readonly<{
   if (input.localActionContext && (descriptor.admittedStartContextVersion !== 1
     || (input.method !== SESSION_RPC_METHODS.EXECUTION_RUN_START && !admittedAutomationPermission
       && !(descriptor.admittedRunTurnContextVersion === 1 && isExecutionRunTurnSessionRpc(input.method))))) return null;
-  const callerAuthority = resolveSocketRpcCallerAuthority({ credentialKind, authorityCeiling: input.authorityCeiling });
+  const callerAuthority = resolveSocketRpcCallerAuthority({ credentialKind,
+    otherComputer: readOtherComputerSignIn(decodeJwtPayload(input.token)), authorityCeiling: input.authorityCeiling });
   const socket: SocketRpcSocket = {
     emit: (event: string, payload?: unknown) => {
       if (event !== SOCKET_RPC_EVENTS.CANCEL) return false;

@@ -18,7 +18,7 @@ import { isDeepStrictEqual } from 'node:util';
 import type { Prisma } from "@prisma/client";
 import { AccountEncryptionMigrateExternalAuthBindingDigestV1Schema } from '@happier-dev/protocol/account/encryptionMigrate';
 import { resolveAccountDisplayLabelV1 } from '@/app/account/profile/accountDisplayProfile';
-import { RestrictedMachineCredentialScopeV1Schema, type RestrictedMachineCredentialScopeV1 } from '@happier-dev/protocol/auth/authToken';
+import { OtherComputerSignInV1Schema, RestrictedMachineCredentialScopeV1Schema, type OtherComputerSignInV1, type RestrictedMachineCredentialScopeV1 } from '@happier-dev/protocol/auth/authToken';
 import { AUTH_TOKEN_AUTHENTICATION_EVIDENCE_MAX_ITEMS, AuthTokenProvenanceSchema, AuthTokenProvenanceV2Schema, readAuthTokenProvenance, AuthTokenAuthenticationEvidenceSnapshotV1Schema, CommunityIndexPublisherCredentialClaimsV1Schema, type AuthTokenAuthority, type AuthTokenKind, type AuthTokenProvenanceAny, type AuthTokenAuthenticationEvidenceV1 } from '@happier-dev/protocol/auth/authToken';
 import { PasswordCredentialMutationDigestV1Schema } from '@happier-dev/protocol/auth/passwordMutationChallenge';
 import { accountApiTokenLabelBindingV1, type AccountApiTokenLabelSourceV1, parseAccountApiTokenBearerV1, AccountApiTokenCreateEncryptionV1Schema, AccountApiTokenEncryptionAccessSchema, type AccountApiTokenCreateEncryptionV1, type AccountApiTokenEncryptionAccess, type AccountApiTokenEncryptionAccessResponseV1, type ParsedAccountApiTokenBearerV1 } from '@happier-dev/protocol/auth/accountApiTokens';
@@ -77,7 +77,7 @@ import {
     resolveCurrentAuthenticationEvidenceInTx,
 } from "./authenticationEvidence";
 import { verifyCurrentMaterializedRunnerPrincipal } from "@/app/ephemeralRunner/materializedRunnerPrincipalCurrentness";
-import { effectiveCredentialAuthority } from "./effectiveCredentialAuthority";
+import { resolveEffectiveCredentialAuthority } from "@happier-dev/protocol/actions/invocationAuthority";
 import { hasCurrentSessionScopedMachineAccessInTx, hasCurrentSessionActionRpcSourceBinding } from "@/app/api/socket/sessionScopedBinding";
 import { buildMachineAdmissionFactsSelect } from "@/app/machines/machineAccess";
 import { decodeMachineStoredContent, withMachineContentSelect } from "@/storage/sessionMachineStoredContent";
@@ -177,6 +177,7 @@ type DecodedAuthToken = Readonly<{
     provenance: AuthTokenProvenanceAny;
     restrictedMachine?: RestrictedMachineCredentialScopeV1;
     managedEnrollment?: ManagedTerminalEnrollmentScope;
+    otherComputer?: OtherComputerSignInV1;
     signInId?: string;
     predecessorMachine?: PredecessorMachineCredentialScopeV1;
     legacySignIn: boolean;
@@ -254,6 +255,8 @@ export type VerifiedAuthToken = Readonly<{
     signIn?: SignedCredentialCurrentness["signIn"];
     predecessorMachine?: SignedCredentialCurrentness["predecessorMachine"];
     restrictedMachine?: RestrictedMachineCredentialScopeV1;
+    /** The Home made this sign-in for another person's computer, where this Account's work runs. */
+    otherComputer?: OtherComputerSignInV1;
     legacySignIn?: true;
     userId: string;
     /** Current signed terminal selector; live sockets subscribe to its Machine owner's withdrawal. */
@@ -2806,11 +2809,13 @@ class AuthModule {
             tokenEpoch: decoded.tokenEpoch,
             extras: decoded.extras,
             ...(decoded.restrictedMachine ? { restrictedMachine: decoded.restrictedMachine } : {}),
+            ...(decoded.otherComputer ? { otherComputer: decoded.otherComputer } : {}),
             authTokenKind: decoded.provenance.kind,
             authTokenMintedAuthority: decoded.provenance.authority,
-            authority: effectiveCredentialAuthority({
+            authority: resolveEffectiveCredentialAuthority({
                 credentialKind: decoded.provenance.kind,
                 mintedAuthority: decoded.provenance.authority,
+                otherComputer: decoded.otherComputer,
             }),
             ...(decoded.provenance.v === 2 ? { authenticationEvidence: decoded.provenance.evidence } : {}),
             ...(ephemeralSessionRunnerPrincipal ? { ephemeralSessionRunnerPrincipal } : {}),
@@ -3113,6 +3118,10 @@ class AuthModule {
             ? undefined : ManagedTerminalEnrollmentScopeSchema.safeParse(publicExtras.managedEnrollment);
         if (managedEnrollment && (!managedEnrollment.success || legacy || sid === undefined
             || readinessProbe === true || provenance.kind !== "terminal")) return null;
+        const otherComputer = publicExtras.otherComputer === undefined
+            ? undefined : OtherComputerSignInV1Schema.safeParse(publicExtras.otherComputer);
+        if (otherComputer && (!otherComputer.success || legacy || sid === undefined
+            || readinessProbe === true || provenance.kind !== "terminal")) return null;
         const legacySignIn = sid === undefined && (legacy || readinessProbe !== true)
             && (provenance.kind === "account" || provenance.kind === "terminal" || provenance.kind === "account_directory");
         return {
@@ -3122,6 +3131,7 @@ class AuthModule {
             ...(predecessorMachine?.success ? { predecessorMachine: predecessorMachine.data } : {}),
             ...(restrictedMachine?.success ? { restrictedMachine: restrictedMachine.data } : {}),
             ...(managedEnrollment?.success ? { managedEnrollment: managedEnrollment.data } : {}),
+            ...(otherComputer?.success ? { otherComputer: otherComputer.data } : {}),
             legacySignIn,
             extras: this.withoutProvenance(
                 this.withoutTokenEpoch(publicExtras),

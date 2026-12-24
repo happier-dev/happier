@@ -1,3 +1,4 @@
+import { createOtherComputerSignInTokenForTests } from '@/dev/testkit/fixtures/otherComputerSignIn';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApprovalRequestSchema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
@@ -227,7 +228,7 @@ describe('requester credential disclosure at the human Action front door', () =>
             const carried = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
             expect(openExternalActionRequesterAccountContextV1({ authorization: carried.executionAuthorization,
                 purpose: { kind: 'external_action' }, machineId, installationId: 'alice-installation', serverIdentityId: homeId,
-                installationPrivateKey: installation.secretKey })).toEqual({ token });
+                installationPrivateKey: installation.secretKey })).toEqual({ token: createOtherComputerSignInTokenForTests('bob', machineId) });
             expect(JSON.stringify(carried)).not.toContain(token);
             const stored = ApprovalRequestSchema.parse(JSON.parse(harness.artifacts(serverId).readPlainBody(artifactId) ?? 'null'));
             // The decision rides to the origin daemon with the Artifact still open; the receiver records the approval.
@@ -712,7 +713,8 @@ describe('requester credential disclosure at the human Action front door', () =>
             const carried = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
             expect(openExternalActionRequesterAccountContextV1({ authorization: carried.executionAuthorization,
                 purpose: { kind: 'external_action' }, machineId: 'alice-machine', installationId: 'alice-installation',
-                serverIdentityId: homeId, installationPrivateKey: installation.secretKey })).toEqual({ token: home.token });
+                serverIdentityId: homeId, installationPrivateKey: installation.secretKey }))
+                .toEqual({ token: createOtherComputerSignInTokenForTests('bob', 'alice-machine') });
             expect(JSON.stringify(carried)).not.toContain(home.token);
             reachedRequesterSender = true;
             requesterIssuedAt = Date.now();

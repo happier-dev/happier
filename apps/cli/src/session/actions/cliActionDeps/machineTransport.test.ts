@@ -1,3 +1,4 @@
+import { answerOtherComputerSignIn, createOtherComputerSignInToken } from '@/testkit/http/otherComputerSignIn';
 import { resolveExternalActionServerRequestHeaders } from '@/api/externalActionExecutionAuthorization';
 import axios from 'axios';
 import nacl from 'tweetnacl';
@@ -240,7 +241,9 @@ it('sends a linked cloud transcript read with the CLI requester sealed to its ex
       access: { custodian: { accountId: 'installed', displayName: 'Installed' }, role: 'use', resourceMode: 'plain', accessState: 'ready' },
     } } };
   });
-  vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+  vi.spyOn(axios, 'post').mockImplementation(async (url, body, config) => {
+    const otherComputerSignIn = answerOtherComputerSignIn(String(url), body, config);
+    if (otherComputerSignIn) return otherComputerSignIn;
     const path = new URL(String(url)).pathname;
     postUrls.push(path);
     const parsed = ExternalActionExecutionAuthorizationRequestV1Schema.safeParse(body);
@@ -272,7 +275,8 @@ it('sends a linked cloud transcript read with the CLI requester sealed to its ex
   expect(openExternalActionRequesterAccountContextV1({
     authorization: receivedAuthorization, purpose: { kind: 'external_action' }, includeInvocation: true,
     machineId, installationId, serverIdentityId, installationPrivateKey: installation.secretKey,
-  })).toMatchObject({ credentials: { token }, invocation: { surface: 'cli', caller: { kind: 'host' } } });
+  })).toMatchObject({ credentials: { token: createOtherComputerSignInToken('requester', machineId) },
+    invocation: { surface: 'cli', caller: { kind: 'host' } } });
   expect(postUrls).toEqual([`/v1/actions/${actionId}/execution-authorization`, `/v1/actions/${actionId}`]);
 });
 

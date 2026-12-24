@@ -17,6 +17,7 @@ import {
 } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 import { installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testHelpers';
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
+import { answerOtherComputerSignInForTests } from '../fixtures/otherComputerSignIn';
 import { createCompactSessionListFetchBoundary } from './sessionReadBatchHttpBoundary';
 import { createUsageQueryBatchHttpBoundary } from './usageQueryBatchHttpBoundary';
 
@@ -237,6 +238,8 @@ export async function serveAccountHomes(params: Readonly<{
         }
         const settingsResponse = settingsByHome.get(home)!.handle(url, init);
         if (settingsResponse) return settingsResponse;
+        const otherComputerSignIn = answerOtherComputerSignInForTests(target, init, authenticatedAccountId);
+        if (otherComputerSignIn) return otherComputerSignIn;
         const answer = await route(request);
         return (!answer || answer.status === 404 ? createEmptyActionAutomationIndexHttpResponse(target.pathname) : null) ?? answer;
     }, { preferExactSnapshot: true });

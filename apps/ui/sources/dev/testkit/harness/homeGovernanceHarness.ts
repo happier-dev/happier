@@ -31,6 +31,7 @@ import { createArtifactStoreBoundary, projectArtifactBoundaryReadRow, type Artif
 import { DeploymentEnvironmentListResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { createPlainAccountEncryptionCurrentnessFixture } from '../fixtures/accountEncryptionCurrentness';
 import { createAccountTokenForTests } from '../fixtures/accountToken';
+import { answerOtherComputerSignInForTests } from '../fixtures/otherComputerSignIn';
 import type { RuntimeFetch } from '@/utils/system/runtimeFetch';
 import { setRuntimeFetch } from '@/utils/system/runtimeFetch';
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
@@ -1006,6 +1007,10 @@ async function answerForEndpointBody(
         if (artifactResponse) return await artifactResponse;
     }
     if (!answer && /^\/v2\/sessions\/[^/]+$/.test(route)) return undefined;
+    // Every Home makes the sign-in this Account's work takes to another person's computer.
+    const otherComputerSignIn = answer ? null
+        : answerOtherComputerSignInForTests(new URL(path, serverUrl), init, record && token ? parseToken(token) : null);
+    if (otherComputerSignIn) return otherComputerSignIn;
     // A Home decides eligibility's `homeAdministration` with the same check as its governance read, so a case that
     // answers only that read is modelling a Home that serves it (its answer may still be a refusal). A case that
     // answers eligibility itself, or neither, keeps its own answer.

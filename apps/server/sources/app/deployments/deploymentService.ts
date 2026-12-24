@@ -38,7 +38,7 @@ import { readDeploymentDomainInventoryInTx, prepareDeploymentTeardownDomainsInTx
 import { admitDeploymentPendingInTx } from './deploymentPendingService';
 import type { ExternalActionExecutionAuthorizationBindingV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { admitDeploymentAcceptedControllerInTx, createDeploymentAcceptedExecution,
-    deploymentAcceptedExecutionColumns, deploymentInProgressStates, isOwnServerDeploymentTarget, readDeploymentAcceptedExecution,
+    deploymentAcceptedExecutionColumns, deploymentInProgressStates, isOwnServerDeploymentTarget, isPersonSessionExecutionBinding, readDeploymentAcceptedExecution,
     type DeploymentReviewedChildAdmission } from './deploymentAcceptedExecution';
 import { readDeploymentTeardownSubjectsInTx } from './deploymentTeardownSubjects';
 import type { ForwardManagedPluginWebhookOperation } from '@/app/api/socket/managedPluginWebhookDispatcher';
@@ -342,8 +342,7 @@ export async function createDeploymentInTx(tx: Tx, actorAccountId: string,
         }
         if (!hostedCredential) return deploymentFailure('unsupported_action');
         const admittedHostedCaller = executionBinding
-            ? 'authentication' in executionBinding && executionBinding.authentication.kind === 'account'
-                && executionBinding.sessionActionOrigin
+            ? isPersonSessionExecutionBinding(executionBinding)
                 && executionBinding.accountId === actorAccountId && executionBinding.serverIdentityId === input.serverId
                 && executionBinding.environmentId === input.environmentId
                 && deploymentOperationForRootActionV1(executionBinding.actionId, executionBinding.deploymentPreparationAdmission) === operation

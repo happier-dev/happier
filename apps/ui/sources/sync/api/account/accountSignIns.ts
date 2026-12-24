@@ -1,14 +1,16 @@
 import {
     ACCOUNT_SIGN_INS_LIST_HTTP_PATH_V1,
+    ACCOUNT_SIGN_INS_OTHER_COMPUTER_HTTP_PATH_V1,
     ACCOUNT_SIGN_INS_REVOKE_HTTP_PATH_V1,
     ACCOUNT_SIGN_INS_REVOKE_LEGACY_HTTP_PATH_V1,
+    AccountSignInForOtherComputerOutputSchema,
     AccountSignInNotFoundSchema,
     AccountSignInsListOutputSchema,
     type AccountSignInsListInputSchema,
     AccountSignInsRevokeOutputSchema,
 } from '@happier-dev/protocol/auth/accountSignIns';
 import { ExternalActionHttpErrorSchema } from '@happier-dev/protocol/actions/externalActionHttpError';
-import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { createActionExecuteFailureError, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { z } from 'zod/mini';
 
 import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
@@ -28,7 +30,9 @@ async function requestAccountSignIns<T>(
     if (!accountContext) return refusal('action_account_scope_changed');
     accountContext.assertCurrent();
     signal?.throwIfAborted();
-    const revoke = path.split('?')[0] !== ACCOUNT_SIGN_INS_LIST_HTTP_PATH_V1;
+    // Asking again for the sign-in of the same computer returns the same one, so it is repeated like a read.
+    const repeatable: readonly string[] = [ACCOUNT_SIGN_INS_LIST_HTTP_PATH_V1, ACCOUNT_SIGN_INS_OTHER_COMPUTER_HTTP_PATH_V1];
+    const revoke = !repeatable.includes(path.split('?')[0] ?? path);
     let issued = false;
     let response: Response;
     try {
@@ -76,4 +80,15 @@ export function revokeLegacyAccountSignIns(options: RequestOptions) {
 
 export function revokeAccountSignIn(input: { signInId: string }, options: RequestOptions) {
     return requestAccountSignIns(ACCOUNT_SIGN_INS_REVOKE_HTTP_PATH_V1, input, AccountSignInsRevokeOutputSchema, options);
+}
+
+/**
+ * The sign-in this Account's work takes to another person's computer, made by the Home for that computer.
+ * The Home's own reason reaches the caller; nothing has started when it refuses.
+ */
+export async function requestOtherComputerSignIn(machineId: string, options: RequestOptions): Promise<string> {
+    const result = await requestAccountSignIns(ACCOUNT_SIGN_INS_OTHER_COMPUTER_HTTP_PATH_V1, { machineId },
+        AccountSignInForOtherComputerOutputSchema, options);
+    if ('token' in result) return result.token;
+    throw createActionExecuteFailureError({ ...result, effectAttempted: false });
 }

@@ -27,13 +27,16 @@ import { projectExternalActionHttpError } from '@happier-dev/protocol/actions/ex
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { openExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import tweetnacl from 'tweetnacl';
+import { createOtherComputerSignInToken } from '@/testkit/http/otherComputerSignIn';
 
 const http = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn() }));
 const sockets = vi.hoisted(() => ({ connect: vi.fn(), refuseMachineRpc: false }));
 // HTTP and Machine RPC are external boundaries; admission and resume logic stay real.
 vi.mock('axios', async importOriginal => {
   const actual = await importOriginal<typeof import('axios')>();
-  return { ...actual, default: { ...actual.default, ...http } };
+  const { answerOtherComputerSignIn } = await import('@/testkit/http/otherComputerSignIn');
+  return { ...actual, default: { ...actual.default, ...http,
+    post: (url: string, body: unknown, config?: Readonly<{ headers?: unknown }>) => answerOtherComputerSignIn(url, body, config) ?? http.post(url, body, config) } };
 });
 vi.mock('@/configuration', async importOriginal => {
   const actual = await importOriginal<typeof import('@/configuration')>();
@@ -227,7 +230,7 @@ describe('a message send after Stop', () => {
             expect(openExternalActionRequesterAccountContextV1({ authorization: executionAuthorization!,
               purpose: { kind: 'external_action' }, machineId: 'machine-1', installationId: 'installation-1',
               serverIdentityId, installationPrivateKey: key.secretKey, includeInvocation: true })).toMatchObject({
-                credentials: { token: credentials.token },
+                credentials: { token: createOtherComputerSignInToken('member', 'machine-1') },
               });
           }
           effects.push('resume dispatch');

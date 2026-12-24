@@ -1052,6 +1052,11 @@ function projectRequesterAccountContextPurpose(input: ExternalActionRequesterAcc
   });
 }
 
+/** Whose Machine controls the admitted wake. The Home names its custodian only when that is not the woken Machine's. */
+export function readManagedFiniteWakeControllerOwnerAccountIdV1(authorization: ExternalActionExecutionAuthorizationV1): string {
+  return authorization.managedFiniteWake?.requesterCredentialDisclosure?.accountId ?? authorization.binding.custodianAccountId;
+}
+
 /** The signed binding proves ownership only for its own installation. */
 export function readRequesterAccountContextTargetOwnerAccountIdV1(
   authorization: ExternalActionExecutionAuthorizationV1,

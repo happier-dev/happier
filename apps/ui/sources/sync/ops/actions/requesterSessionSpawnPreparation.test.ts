@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { ActionExecuteFailureSchema, createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 
-import { buildRequesterSessionCreationContext, readRequesterSessionSpawnDisposition, resolveRequesterSessionSpawnDisposition } from './requesterSessionSpawnPreparation';
+import { buildRequesterSessionCreationContext, readRequesterSessionSpawnDisposition, resolveRequesterSessionSpawnDisposition, serializeRequesterAccountCredentials } from './requesterSessionSpawnPreparation';
 import { encodeBase64 } from '@/encryption/base64';
 
 describe('requester Session spawn credential disposition', () => {
@@ -11,7 +11,7 @@ describe('requester Session spawn credential disposition', () => {
         ['0.2 key pair', { token: 'bob-token', encryption: { publicKey: key(8), machineKey: key(7), contentRoot: key(6) } }],
         ['current content root', { token: 'bob-token', rotatedContent: { contentRoot: key(5), recoveryLocator: key(4) } }],
     ])('sends the sign-in and no Account key from a device that holds a %s', (_name, credentials) => {
-        expect(buildRequesterSessionCreationContext(credentials, undefined)).toEqual({
+        expect(buildRequesterSessionCreationContext(serializeRequesterAccountCredentials(credentials, undefined))).toEqual({
             v: 1, disposition: 'ordinary_requester', credentials: { token: 'bob-token' },
         });
     });

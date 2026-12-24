@@ -10,7 +10,7 @@ import {
     type VerifiedPluginInstallationPublisher,
 } from "@/app/plugins/installations/publisherProof";
 import { authenticateCurrentPluginMaterializationCallerV1, type CurrentPluginMaterializationCallerV1 } from "@/app/plugins/availability/callerMaterialization";
-import { requirePresentUser } from "@/app/api/utils/requirePresentUser";
+import { requireOwnSignIn, requirePresentUser } from "@/app/api/utils/requirePresentUser";
 import {
     createPluginPermissionGrantOperations,
     type PluginPermissionGrantOperations,
@@ -191,7 +191,7 @@ export function registerPluginPermissionGrantRoutes(
     });
 
     app.post("/v1/plugins/permissions/grants/grant", {
-        preHandler: [app.authenticate, requirePresentUser],
+        preHandler: [app.authenticate, requireOwnSignIn],
     }, async (request, reply) => {
         try {
             const userId = requestUserId(request);
@@ -250,7 +250,7 @@ export function registerPluginPermissionGrantRoutes(
     });
 
     app.post("/v1/plugins/permissions/grants/dismissRequest", {
-        preHandler: [app.authenticate, requirePresentUser],
+        preHandler: [app.authenticate, requireOwnSignIn],
     }, async (request, reply) => {
         try {
             const userId = requestUserId(request);

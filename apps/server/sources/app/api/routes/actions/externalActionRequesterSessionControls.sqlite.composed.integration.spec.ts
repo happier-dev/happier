@@ -17,7 +17,9 @@ import { preparePlainAccountApiTokenLabel } from '@/testkit/privateLabelFixture'
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { setEligibleMachineAccessGrantInTx } from '@/testkit/machineAccessGrant.testkit';
+import { fetchOtherComputerSignIn } from '@/testkit/otherComputerSignIn.testkit';
 import { startWorkflowApprovedOperationServer } from '@/testkit/workflowApprovedOperationServer.testkit';
+import { isOtherComputerSignIn } from '../../../../../../cli/src/api/accountSignInForOtherComputer';
 import { runWithServerHttpBaseUrl } from '../../../../../../cli/src/api/client/serverHttpBaseUrl';
 import { encodeRequesterCredentials, type StoredCredentials } from '../../../../../../cli/src/persistence';
 import { registerMachineSessionGoalRpcHandlers } from '../../../../../../cli/src/api/machine/rpcHandlers.sessionGoals';
@@ -132,7 +134,8 @@ async function exerciseStoppedSessionControl(control: 'goal-and-wait' | 'rollbac
                         ownCredentials, isCurrent: () => verify({ authorization: request.authorization,
                             effectActionId: request.authorization.binding.actionId, target: request.authorization.binding.target }),
                         createExecutor: context => {
-                            expect(context.credentials.token === guest.token).toBe(true);
+                            // This Machine works with the sign-in the Home made for it, never with the guest's own.
+                            expect(isOtherComputerSignIn(context.credentials.token)).toBe(true);
                             if (request.authorization.binding.actionId === SESSION_ROLLBACK_ACTION_ID_V1) {
                                 openedRollbacks.push(request.authorization.binding.accountId);
                             }
@@ -156,7 +159,7 @@ async function exerciseStoppedSessionControl(control: 'goal-and-wait' | 'rollbac
                 expect(openedRollbacks).toEqual([]);
                 const guestRollback = await rollbackFromCli(guest);
                 expect(openedRollbacks, `sealed guest sign-in: ${JSON.stringify(guestRollback)}`).toEqual([guest.accountId]);
-                expect(guestRollback).toMatchObject({ ok: false, errorCode: 'action_disabled' });
+                expect(guestRollback, JSON.stringify(guestRollback)).toMatchObject({ ok: false, errorCode: 'action_disabled' });
                 return;
             }
             const getMetadata = async () => await runWithServerHttpBaseUrl(server.baseUrl, async () => {
@@ -204,6 +207,7 @@ async function exerciseStoppedSessionControl(control: 'goal-and-wait' | 'rollbac
                     execution: { ok: false, errorCode: 'requester_account_context_unavailable' },
                 });
 
+                const madeForMachine = { ...guestCredentials, token: await fetchOtherComputerSignIn(server.baseUrl, guest.token, machine.id) };
                 server.setCostPhase('admitted');
                 for (const { actionId, body } of requests) {
                     const issued = await call(bindExternalActionExecutionAuthorizationHttpPathV1(actionId), guest.token, body);
@@ -214,7 +218,7 @@ async function exerciseStoppedSessionControl(control: 'goal-and-wait' | 'rollbac
                         // Retain the guest's real bootstrap under Home's verified admission.
                         const verifyCurrent = () => verify({ authorization, effectActionId: actionId, target: body.envelope.target });
                         admitted = await admitRequesterSessionBootstrap({
-                            bootstrap: { v: 1, disposition: 'ordinary_requester', credentials: await encodeRequesterCredentials(guestCredentials) },
+                            bootstrap: { v: 1, disposition: 'ordinary_requester', credentials: await encodeRequesterCredentials(madeForMachine) },
                             boundary: { serverId: server.homeId, serverHttpBaseUrl: server.baseUrl, happyHomeDir: homeDir },
                             existingSessionId: session.id,
                             context: { signal: new AbortController().signal, callerInputAuthorization: authorization,
@@ -249,7 +253,7 @@ async function exerciseStoppedSessionControl(control: 'goal-and-wait' | 'rollbac
                     }
                     const executionAuthorization = sealExternalActionRequesterAccountContextV1({
                         authorization,
-                        credentials: guestCredentials, purpose: { kind: 'external_action' },
+                        credentials: { token: madeForMachine.token }, purpose: { kind: 'external_action' },
                         installationPublicKey: machine.keys.publicKey,
                         randomBytes: n => Uint8Array.from(crypto.getRandomValues(new Uint8Array(n))),
                         invocation: { caller: { kind: 'host' }, surface: 'ui', authority: 'present_user' },

@@ -90,6 +90,8 @@ type ReviewRequest = Readonly<{
   restricted?: boolean;
   /** An agent Session, not the person, asks for the Review. */
   agentSession?: boolean;
+  /** That Session runs on the sign-in the Home made for this Machine. */
+  guestSignIn?: boolean;
   /** An ordinary Account request names a different person's Session in its private box. */
   unsignedForeignCaller?: boolean;
   /** The Session's own facts as this requester's Home reports them. */
@@ -159,7 +161,8 @@ async function startReview(request: ReviewRequest = {}) {
       dataEncryptionKey: Buffer.from(sealEncryptedDataKeyEnvelopeV1({ suite: 'self', purpose: 'artifact',
         dataKey: reviewKey, contentRoot: material.contentRoot, randomBytes })).toString('base64'),
     } : undefined;
-    const binding = { accountId: requesterId, authentication: { kind: 'account' as const, tokenEpoch: 7 },
+    const authentication = { kind: request.guestSignIn ? 'terminal' as const : 'account' as const, tokenEpoch: 7 };
+    const binding = { accountId: requesterId, authentication,
       serverIdentityId: homeId, actionId, requestId: 'review-request', target };
 
     const { sessionId: reviewedSessionId, ...review } = reviewInput(sessionId);
@@ -177,7 +180,7 @@ async function startReview(request: ReviewRequest = {}) {
       callerPermissionMode: 'default' as const,
       caller: { kind: 'session' as const, sessionId, starterDepth: 0, turnDepth: 0 } };
     const rootAuthorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'review-root', binding: {
-      accountId: requesterId, custodianAccountId, authentication: { kind: 'account', tokenEpoch: 7 },
+      accountId: requesterId, custodianAccountId, authentication,
       accountEncryptionMode: mode, serverIdentityId: homeId, machineId, installationId: installation.installationId,
       actionId, requestId: envelope.requestId, target, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
       ...(request.agentSession ? { sessionActionOrigin,
@@ -433,7 +436,7 @@ async function startReview(request: ReviewRequest = {}) {
       executionAuthorization: request.forgedAdmission ? { ...authorization, requesterHttpProjection: {
         accountId: requesterId, serverId: homeId, serverIdentityId: homeId, admittedSessionId: sessionId } } : authorization,
       principal: { accountId: requesterId, authority: request.agentSession ? 'account_automation' : 'present_user',
-        authentication: { kind: 'account', tokenEpoch: 7 }, ...(request.agentSession ? { sessionActionOrigin } : {}) },
+        authentication, ...(request.agentSession ? { sessionActionOrigin } : {}) },
       placement: { machineId, target },
     }, { authorization: ACTION_API_SERVER_ORIGIN });
     receiverStages.push('signed action returned');
@@ -542,8 +545,12 @@ describe('a Review with a model reviewer sent to the Machine that holds its Sess
     expect(review.launched).toHaveLength(1);
   });
 
-  it.each([false, true])('starts and settles an encrypted restricted Review with scoped custody (agent Session: %s)', async agentSession => {
-    const review = await startReview({ restricted: true, encrypted: true, agentSession, installedAccountId: 'machine-custodian' });
+  it.each([
+    { from: 'the person', agentSession: false, guestSignIn: false },
+    { from: 'an agent Session', agentSession: true, guestSignIn: false },
+    { from: 'an agent Session on another person’s Machine', agentSession: true, guestSignIn: true },
+  ])('starts and settles an encrypted restricted Review with scoped custody from $from', async ({ agentSession, guestSignIn }) => {
+    const review = await startReview({ restricted: true, encrypted: true, agentSession, guestSignIn, installedAccountId: 'machine-custodian' });
     expect(review.execution, JSON.stringify(review.execution)).toMatchObject({ ok: true });
     expect(review.artifacts.size).toBe(1);
     expect(review.launched).toHaveLength(1);

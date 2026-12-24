@@ -95,6 +95,8 @@ import { registerPrivateLabelRecipientCensusRoute } from '@/app/api/routes/accou
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { enableSchemaValidation } from '@/app/api/utils/enableSchemaValidation';
 import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
+import { registerAccountSignInRoutes } from '@/app/api/routes/auth/registerAccountSignInRoutes';
+import { ACCOUNT_SIGN_INS_OTHER_COMPUTER_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountSignIns';
 import { registerSavedSecretResourceRoutes } from '@/app/api/routes/account/registerSavedSecretResourceRoutes';
 import { registerHostedDataViewRemovalRoute } from '@/app/dataViews/hostedDataViewRemovalRoute';
 import { artifactsRoutes } from '@/app/api/routes/artifacts/artifactsRoutes';
@@ -1417,6 +1419,34 @@ describe('signed Account Action transport purpose', () => {
     const signedPost = (actionId: string, path: string, body: Record<string, unknown>) => signedRequest(actionId, 'POST', path, body);
     return { app, owner, guest, machine, ownerToken, makeToken, signedPost, signedRequest };
   }
+
+  it('shares a guest\'s secret for their approved signed Action, not for the bare sign-in that Machine holds', async () => {
+    const { app, guest, owner, machine, signedPost } = await createForeignMachineSecurityMutationFixture();
+    registerSavedSecretResourceRoutes(app);
+    registerAccountSignInRoutes(app);
+    await db.userRelationship.create({ data: { fromUserId: guest.id, toUserId: owner.id, status: 'friend' } });
+    const actionId = 'secrets.shared.grants.set';
+    const path = getActionSpec(actionId).serverTransport!.path;
+    const resourceId = crypto.randomUUID();
+    const input = { resourceId, expectedRevision: 1, accountGrants: [owner.id], teamGrants: [], groupGrants: [] };
+    const sharedWith = async () => (await db.savedSecretAccountGrant.findMany({ where: { resourceId } })).map(grant => grant.accountId);
+    try {
+      expect(await inTx(tx => createSavedSecretResourceInTx(tx, { accountId: guest.id, resourceId, displayName: 'Fixture', kind: 'token',
+        encryptionMode: 'plain', storedContent: { t: 'plain', v: { v: 1, name: 'Fixture', kind: 'token', value: 'test-value' } } })))
+        .toMatchObject({ ok: true });
+      const bare = (token: string, url: string, payload: object) => app.inject({ method: 'POST', url, payload,
+        headers: { ...currentAccountStoredContentCompatibilityHeaders, authorization: `Bearer ${token}` } });
+      const person = await auth.createToken(guest.id, undefined, { signIn: 'new', kind: 'account', authority: 'present_user' });
+      const made = await bare(person, ACCOUNT_SIGN_INS_OTHER_COMPUTER_HTTP_PATH_V1, { machineId: machine.id });
+      expect(made.statusCode, made.body).toBe(200);
+      const refused = await bare(made.json().token, path, input);
+      expect({ status: refused.statusCode, body: refused.json() }).toEqual({ status: 403, body: { error: 'present_user_required' } });
+      expect(await sharedWith()).toEqual([]);
+      const shared = await signedPost(actionId, path, input);
+      expect(shared.statusCode, shared.body).toBe(200);
+      expect(await sharedWith()).toEqual([owner.id]);
+    } finally { await app.close(); }
+  });
 
   it('keeps a document from a person\'s own Session on another person\'s Machine in that person\'s Account', async () => {
     const { app, owner, guest, machine, signedRequest } = await createForeignMachineSecurityMutationFixture();

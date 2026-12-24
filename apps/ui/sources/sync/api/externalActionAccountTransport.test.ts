@@ -1,3 +1,4 @@
+import { createOtherComputerSignInTokenForTests } from '@/dev/testkit/fixtures/otherComputerSignIn';
 import { PROFILE_RECORD_READ_ROUTE_V1, ProfileRecordV1Schema } from '@happier-dev/protocol/profiles/profileRecordV1';
 import { SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
@@ -672,7 +673,7 @@ describe('captured Account Action response decoding', () => {
                 purpose: { kind: 'external_action' }, machineId, installationId, serverIdentityId: binding.serverIdentityId,
                 installationPrivateKey: installation.secretKey });
             if (accessClass === 'restricted') expect(opened).toBeNull();
-            else expect(opened).toMatchObject({ token: account?.credentials.token });
+            else expect(opened).toMatchObject({ token: createOtherComputerSignInTokenForTests(account!.accountId, machineId) });
             return { body: { v: 1, actionId, requestId: envelope.requestId, execution: { ok: true, result: accessClass === 'restricted'
                 ? { type: 'pending', outcome: 'accepted', retryWithSameCreationKey: true, sessionId: 'restricted-session' }
                 : { type: 'success', sessionId: 'full-session' } } } };
@@ -1661,7 +1662,7 @@ describe('captured Account Action response decoding', () => {
         expect(openExternalActionRequesterAccountContextV1(address)).toBeNull();
         const opened = openExternalActionRequesterAccountContextV1({ ...address, installationXWing: { recipient, kem } });
         if (!opened?.workflowRunBirth) throw new Error('Expected the Run key');
-        expect(opened.credentials.token === captured.credentials.token).toBe(true);
+        expect(opened.credentials.token === createOtherComputerSignInTokenForTests(captured.accountId, machineId)).toBe(true);
         expect(opened.credentials.accountXWingPublicKey).toBeDefined();
         const contentRoot = deriveAccountContentRootV2(secret);
         const { runDataKey, dataEncryptionKey } = opened.workflowRunBirth;
@@ -2196,7 +2197,7 @@ describe('captured Account Action response decoding', () => {
                     purpose: { kind: 'managed_finite_wake', target: authorization.managedFiniteWake.target } as const },
             ].filter(target => target.machineId !== row.id || row.access.custodian.accountId !== 'owner')) {
                 const opened = openExternalActionRequesterAccountContextV1({ authorization, serverIdentityId: binding.serverIdentityId, ...destination });
-                expect(opened).toMatchObject({ token: account?.credentials.token });
+                expect(opened).toMatchObject({ token: createOtherComputerSignInTokenForTests(account!.accountId, destination.machineId) });
             }
             expect(JSON.stringify(effect?.input)).not.toContain(account?.credentials.token);
             expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { sessionId: 'created-session' } });

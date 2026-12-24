@@ -2,6 +2,7 @@ import { HomeSessionDefaultsProjectionV1Schema } from '@happier-dev/protocol/hom
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import axios from 'axios';
+import { answerOtherComputerSignIn } from '@/testkit/http/otherComputerSignIn';
 import { onTestFinished, vi } from 'vitest';
 import { ProjectTrustMutationRequestV1Schema, ProjectTrustReadRequestV1Schema, type ProjectTrustContentV1 } from '@happier-dev/protocol/workspaces/projectSetup/projectTrustRowV1';
 import { ApiMachineClient, type ApiMachineClientLifecycleDependencies } from '@/api/apiMachine';
@@ -98,6 +99,8 @@ export async function createInstalledProjectAgentLaunchFixture(options: Readonly
     if (promptRow) return { status: 200, data: f.mutatePromptLibraryRow(decodeURIComponent(promptRow[1]), body) };
     const availability = readBundledPluginAvailabilityHttpFixture(new URL(String(url)).pathname, body);
     if (availability) return { status: 200, data: availability };
+    const otherComputerSignIn = answerOtherComputerSignIn(String(url), body, requestOptions);
+    if (otherComputerSignIn) return otherComputerSignIn;
     if (String(url).endsWith('/v1/machines/machine/admission/verify')) {
       if (!body || typeof body !== 'object' || !('context' in body) || !('proof' in body)) throw new Error('Missing requester admission proof');
       // Home HTTP is the boundary; custody uses the real signer and proof verifier.

@@ -10,7 +10,7 @@ import { readEnvironmentSecretLaunchAdmissionInTx, accessMachineConnectorSecretG
 import { deploymentFailure } from '@/app/deployments/deploymentAdmission';
 import { readTeamOperationAuthenticationFromRequest } from '@/app/teams/actorContext';
 import { inReadSnapshot, inTx } from '@/storage/inTx';
-import { readDeploymentExecutionBindingFromRequest } from '@/app/deployments/deploymentAcceptedExecution';
+import { isPersonSessionExecutionBinding, readDeploymentExecutionBindingFromRequest } from '@/app/deployments/deploymentAcceptedExecution';
 import type { Fastify } from '../../types';
 import { PresentUserRequiredResponseSchema } from '../../utils/requirePresentUser';
 import { isMachineCliSignIn } from '@/app/auth/accountSignIns';
@@ -85,7 +85,8 @@ export function registerEnvironmentSecretLaunchAdmissionRoute(app: Fastify): voi
                 || readDeploymentReviewedChildV1(binding, request.externalActionReviewedChildAdmission,
                     DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1)?.entry.role === DEPLOYMENT_BACKUP_BINDINGS_CHILD_ROLE_V1)
             ? binding : undefined;
-        if ('kind' in request.body && (request.authTokenKind !== 'account' || isMachineCliSignIn(request)) && !managedController) {
+        if ('kind' in request.body && (request.authTokenKind !== 'account' || isMachineCliSignIn(request)) && !managedController
+            && !(binding && isPersonSessionExecutionBinding(binding))) {
             return reply.code(403).send({ ok: false, error: 'deployment_access_denied' });
         }
         const value = await inReadSnapshot(tx => readEnvironmentSecretLaunchAdmissionInTx(tx, request.userId,

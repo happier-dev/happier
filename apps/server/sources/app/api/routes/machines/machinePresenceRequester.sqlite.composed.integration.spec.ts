@@ -24,6 +24,8 @@ import { createTrustedMachineInstallation } from '@/testkit/pluginInstallationPu
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { registerMachineAccessRoutes } from './machineAccessRoutes';
+import { registerAccountSignInRoutes } from '@/app/api/routes/auth/registerAccountSignInRoutes';
+import { makeOtherComputerSignIn } from '@/testkit/otherComputerSignIn.testkit';
 import { createAccountServerActionDeps } from '../../../../../../cli/src/api/accountServerActionDeps';
 import { verifyExternalActionExecutionAuthorizationCurrent } from '../../../../../../cli/src/api/externalActionExecutionAuthorization';
 import { prepareRequesterAccountActionContext } from '../../../../../../cli/src/daemon/sessionEncryption/requesterAccountActionProjection';
@@ -79,6 +81,7 @@ it.each([
     registerAccountEncryptionRoutes(app);
     registerAccountSettingsRoutes(app);
     registerMachineAccessRoutes(app);
+    registerAccountSignInRoutes(app);
     // The currentness observer uses its actual socket transport. Only a live
     // channel is needed; every credential/profile/settings/access decision is HTTP + SQLite.
     const sockets = new SocketServer(app.server, { path: '/v1/updates' });
@@ -103,7 +106,8 @@ it.each([
             credentials: ownerCredentials, serverId: homeId, serverIdentityId: homeId, serverHttpBaseUrl: origin,
             externalActionMachineInstallationId: installationId, externalActionMachineRequestPrivateKey: keys.secretKey }) });
         const sealed = sealExternalActionRequesterAccountContextV1({ authorization: root,
-            credentials: encodeStoredCredentials(requesterCredentials), purpose: { kind: 'external_action' },
+            credentials: encodeStoredCredentials({ ...requesterCredentials,
+                token: actor === 'owner' ? requesterToken : await makeOtherComputerSignIn(app, requesterToken, machine.id) }), purpose: { kind: 'external_action' },
             invocation: { caller: { kind: 'host' }, surface: 'cli', authority: kind === 'account' ? 'present_user' : 'account_automation' },
             installationPublicKey: keys.publicKey, randomBytes: tweetnacl.randomBytes });
         prepared = await prepareRequesterAccountActionContext({ authorization: sealed, purpose: { kind: 'external_action' },

@@ -1,3 +1,4 @@
+import { answerOtherComputerSignInForTests, createOtherComputerSignInTokenForTests } from '@/dev/testkit/fixtures/otherComputerSignIn';
 import { createEmptyActionAutomationIndexHttpResponse } from '@/dev/testkit/fixtures/actionAutomationIndex';
 import { dispatchPluginSurfaceAction } from '@/components/plugins/surfaces/pluginSurfaceActionDispatch';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -256,7 +257,8 @@ describe('default Action original Home selection', () => {
                     const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(JSON.parse(String(init?.body)));
                     expect(openExternalActionRequesterAccountContextV1({ authorization: request.executionAuthorization,
                         purpose: { kind: 'external_action' }, machineId: 'alice-machine', installationId: 'alice-installation',
-                        serverIdentityId: homeId, installationPrivateKey: installation.secretKey })).toEqual({ token });
+                        serverIdentityId: homeId, installationPrivateKey: installation.secretKey }))
+                        .toEqual({ token: createOtherComputerSignInTokenForTests('bob', 'alice-machine') });
                     expect(JSON.stringify(request)).not.toContain(token);
                     if (request.envelope.v !== 1) throw new Error('Expected Plain Account Action');
                     relayedInput = request.envelope.input;
@@ -305,6 +307,8 @@ describe('default Action original Home selection', () => {
                             ? { type: 'pending', retryWithSameCreationKey: true, outcome: 'unknown' }
                             : { ok: true, status: 'opened', sessionId: 'bob-session', serverId: homeId } } });
                 }
+                const otherComputerSignIn = answerOtherComputerSignInForTests(url, init, 'bob');
+                if (otherComputerSignIn) return otherComputerSignIn;
                 throw new Error(`Unexpected requester preparation HTTP effect: ${url.pathname}`);
             }));
             machineRpcBoundary.mockImplementation(async request => {

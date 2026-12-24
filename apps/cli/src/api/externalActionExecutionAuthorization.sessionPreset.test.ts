@@ -1,3 +1,4 @@
+import { answerOtherComputerSignIn, createOtherComputerSignInToken } from '@/testkit/http/otherComputerSignIn';
 import axios from 'axios';
 import nacl from 'tweetnacl';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -123,7 +124,9 @@ it.each([
     }
     throw new Error(`Unexpected Machine inventory or routing read: ${path}`);
   });
-  vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+  vi.spyOn(axios, 'post').mockImplementation(async (url, body, config) => {
+    const otherComputerSignIn = answerOtherComputerSignIn(String(url), body, config);
+    if (otherComputerSignIn) return otherComputerSignIn;
     const path = new URL(String(url)).pathname;
     requests.push(path);
     const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
@@ -142,7 +145,7 @@ it.each([
     const opened = openExternalActionRequesterAccountContextV1({ authorization: request.executionAuthorization,
       purpose: { kind: 'external_action' }, machineId: controller.machineId, installationId: controller.installationId,
       serverIdentityId: 'srv_home', installationPrivateKey: keys.secretKey, includeInvocation: true });
-    expect(opened).toMatchObject({ credentials: { token }, invocation });
+    expect(opened).toMatchObject({ credentials: { token: createOtherComputerSignInToken('member', controller.machineId) }, invocation });
     const execution = { ok: true as const, result: { kind: 'approval_request_created', artifactId: 'session-review', actionId: 'session.spawn_new' } };
     if (request.envelope.v === 2) {
       expect(openExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,

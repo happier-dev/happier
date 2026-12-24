@@ -1,3 +1,4 @@
+import { answerOtherComputerSignIn, createOtherComputerSignInToken } from '@/testkit/http/otherComputerSignIn';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
@@ -1304,6 +1305,8 @@ describe('requester HTTP authority on the existing external Action carrier', () 
     let minted = 0;
     let delivered: ReturnType<typeof ExternalActionExecutionAuthorizationRequestV1Schema.parse> | undefined;
     vi.spyOn(axios, 'post').mockImplementation(async (url, raw, config) => {
+      const otherComputerSignIn = answerOtherComputerSignIn(String(url), raw, config);
+      if (otherComputerSignIn) return otherComputerSignIn;
       const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(JSON.parse(JSON.stringify(raw)));
       if (String(url).endsWith('/execution-authorization')) {
         minted += 1;
@@ -1345,7 +1348,8 @@ describe('requester HTTP authority on the existing external Action carrier', () 
       installationId: 'alice-controller-installation', workflowActionOrigin: { runId, requestId } });
     expect(openExternalActionRequesterAccountContextV1({ authorization: delivered!.executionAuthorization!,
       machineId: controller.machineId, installationId: 'alice-controller-installation', serverIdentityId: 'srv_bob_home',
-      installationPrivateKey: recipient.secretKey, purpose: { kind: 'external_action' } })).toMatchObject({ token });
+      installationPrivateKey: recipient.secretKey, purpose: { kind: 'external_action' } }))
+      .toMatchObject({ token: createOtherComputerSignInToken('bob', controller.machineId) });
   });
 
   it.each(['action_not_admitted', 'action_outcome_unknown', 'project_requester_home_unavailable', 'target_not_local', 'target_unavailable'] as const)('preserves original Account correlation for %s and refuses a mismatched reply', async code => {

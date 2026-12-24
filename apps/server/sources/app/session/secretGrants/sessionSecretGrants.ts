@@ -57,7 +57,10 @@ function storedSessionGrant(row: GrantRow): MachineSessionSecretGrantV1 | null {
 export async function accessSessionSecretGrantsInTx(tx: Tx, actor: Readonly<{
     accountId: string; presentUserIssuer: boolean; installedReaderAccountId?: string;
     restrictedSpawnPublicationProof?: string;
-    /** A person at this Machine's own CLI Account sign-in: it publishes only what its own signed start proves. */
+    /**
+     * A person at their Machine's own CLI Account sign-in, or the sign-in the Home made for their work on the target
+     * Machine: it publishes only what its own signed start proves.
+     */
     machineSignInId?: string;
     /** The issuer's own sign-in; a `pick` is admitted under it. */
     authentication?: SessionAccessAuthentication;
@@ -101,9 +104,12 @@ export async function accessSessionSecretGrantsInTx(tx: Tx, actor: Readonly<{
             const placement = readStoredSessionMachineBinding(session);
             const claims = placement && await auth.verifyExternalActionExecutionAuthorizationClaims(publicationProof);
             const binding = claims?.binding;
-            if (placement && binding && 'authentication' in binding && binding.authentication.kind === 'account'
-                && (actor.presentUserIssuer || claims.requesterSignInId === actor.machineSignInId
-                    && readExternalActionBindingAuthority(binding) === 'present_user')
+            if (placement && binding && 'authentication' in binding
+                && (binding.authentication.kind === 'account' && actor.presentUserIssuer
+                    || actor.machineSignInId !== undefined && claims.requesterSignInId === actor.machineSignInId
+                        // The Home signs this codec for a `terminal` sign-in only on the Machine it was made for.
+                        && (readExternalActionBindingAuthority(binding) === 'present_user'
+                            || binding.authentication.kind === 'terminal' && binding.restrictedSessionSpawnCodec === true))
                 && (machine?.accessClass === 'restricted' || binding.restrictedTarget === true)
                 && binding.actionId === 'session.spawn_new' && binding.accountId === actorAccountId
                 && binding.custodianAccountId === admission.custodianAccountId && binding.serverIdentityId === placement.homeId

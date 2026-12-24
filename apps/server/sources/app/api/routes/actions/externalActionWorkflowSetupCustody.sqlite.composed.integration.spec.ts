@@ -334,7 +334,7 @@ it('keeps installed Workflow Setup admission after the selected receiver grant i
         input: { ...input, machineId: receiver.id, targets: [input.targets[1]] } });
     const origin = { runId, requestId };
     const response = await fetch(`${server.baseUrl}${bindExternalActionExecutionAuthorizationHttpPathV1(actionId)}`, {
-        method: 'POST', headers: { authorization: `Bearer ${server.guest.token}`, 'content-type': 'application/json' },
+        method: 'POST', headers: { authorization: `Bearer ${await server.guest.signInFor(publisher.id)}`, 'content-type': 'application/json' },
         body: JSON.stringify({ v: 1, machineId: publisher.id, envelope, workflowActionOrigin: origin,
             executionAuthorization: parent, installationProof: signMachineInstallationProof({ privateKey: publisher.keys.secretKey,
                 payload: { version: 1, accountId, machineId: publisher.id, installationId: publisher.installationId,

@@ -1,3 +1,4 @@
+import { createOtherComputerSignInToken } from '@/testkit/http/otherComputerSignIn';
 import { createSnapshotCaptureTestRoutes, snapshotReadBoundaryFixture } from '../context/cdp/snapshotMasking.testkit';
 import '../../../../../ui/sources/dev/vitestSetup';
 import { createHash, randomBytes } from 'node:crypto';
@@ -298,7 +299,9 @@ async function setupInstalledRequester(requesterAccountId = 'bob', replayRoute: 
         const boxed = sealExternalActionRequesterAccountContextV1({ authorization: root, purpose: { kind: 'external_action' },
             invocation: { caller: { kind: 'host' }, surface, authority, defaultSessionId: 'session',
                 ...(confirmed.presentUserConfirmation ? { presentUserConfirmation: confirmed.presentUserConfirmation } : {}) },
-            installationPublicKey: decodeBase64(installation.publicKey, 'base64url'), credentials: { token: token(requesterAccountId, surface === 'mcp') },
+            installationPublicKey: decodeBase64(installation.publicKey, 'base64url'), credentials: {
+                // The App sends another person's Machine the sign-in the Home made for it.
+                token: requesterAccountId === 'alice' ? token(requesterAccountId, surface === 'mcp') : createOtherComputerSignInToken(requesterAccountId, 'machine') },
             randomBytes: length => new Uint8Array(randomBytes(length)) });
         if (replayApproved) {
             const prepared = await ingress.prepareRequesterAccountContext!({ authorization: boxed });

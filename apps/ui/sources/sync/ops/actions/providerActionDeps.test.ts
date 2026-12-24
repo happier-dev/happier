@@ -1,3 +1,4 @@
+import { createOtherComputerSignInTokenForTests } from '@/dev/testkit/fixtures/otherComputerSignIn';
 import { PREDECESSOR_ACCOUNT_WRITE_POLICY_FIXTURE } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ProviderConnectionsCatalogV1Schema, ProviderConnectionsRowMutationV1Schema,
@@ -375,7 +376,8 @@ describe('Provider Account source visibility Action', () => {
                 const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
                 expect(openExternalActionRequesterAccountContextV1({ authorization: request.executionAuthorization,
                     purpose: { kind: 'external_action' }, machineId: machine.id, installationId: 'foreign-installation',
-                    serverIdentityId, installationPrivateKey: installation.secretKey })).toEqual({ token: home.token });
+                    serverIdentityId, installationPrivateKey: installation.secretKey }))
+                    .toEqual({ token: createOtherComputerSignInTokenForTests(accountId, machine.id) });
                 expect(JSON.stringify(request)).not.toContain(home.token);
                 if (id === 'providers.connections.enabled.set') {
                     expect(request.envelope).toMatchObject({ target: { kind: 'machine', machineId: machine.id },
@@ -516,7 +518,8 @@ describe('Provider Account source visibility Action', () => {
                 const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
                 expect(openExternalActionRequesterAccountContextV1({ authorization: request.executionAuthorization,
                     purpose: { kind: 'external_action' }, machineId: machine.id, installationId: 'foreign-installation',
-                    serverIdentityId, installationPrivateKey: installation.secretKey })).toEqual({ token: home.token });
+                    serverIdentityId, installationPrivateKey: installation.secretKey }))
+                    .toEqual({ token: createOtherComputerSignInTokenForTests(accountId, machine.id) });
                 expect(JSON.stringify(request)).not.toContain(home.token);
                 return { body: { v: 1, actionId, requestId: request.envelope.requestId,
                     execution: actionId === 'providers.models.refresh' && forwardPending ? pending : { ok: true, result: projected } } };

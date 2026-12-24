@@ -23,7 +23,8 @@ import { readPublishedMachineRowWithLegacyOwnerProof } from '@/api/machine/readP
 import { resolveServerProfileHomeIdentityId } from '@/server/serverProfiles';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
-import { encodeRequesterCredentials, hasStoredSessionCredentialProvenance } from '@/persistence';
+import { hasStoredSessionCredentialProvenance } from '@/persistence';
+import { prepareRequesterCredentials } from '@/api/accountSignInForOtherComputer';
 import { callExactMachineRpc } from '@/session/transport/rpc/machineRpc';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -81,7 +82,8 @@ function createCliTriggerRequesterCustody(params: Readonly<{
           randomBytes: getRandomBytes, request: { kind: 'requester_session_bootstrap_v1', scope: 'workflow_trigger',
             input: { executionTarget: { serverId, machineId }, scopeId,
               ...(automationId ? { automationId } : {}), operation },
-            requesterBootstrap: { v: 1, disposition: 'ordinary_requester', credentials: await encodeRequesterCredentials(credentials) } } });
+            requesterBootstrap: { v: 1, disposition: 'ordinary_requester', credentials: await prepareRequesterCredentials(credentials,
+              { machineId, ownMachine: false, serverHttpBaseUrl: serverUrl, signal: requestSignal }) } } });
         const result = await callExactMachineRpc({ credentials, serverUrl, machineId, method: RPC_METHODS.DAEMON_WORKFLOW_REQUESTER_CUSTODY,
           request, requireCurrentMachine: true, requiredMachineKind: 'persistent', timeoutMs: null,
           waitForResultOnCancel: true, signal: requestSignal });

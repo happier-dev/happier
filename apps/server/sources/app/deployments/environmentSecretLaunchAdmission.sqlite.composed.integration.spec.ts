@@ -35,6 +35,8 @@ import { artifactKeyFields, createEncryptionFixtureAccount, savedSecretKeyEnvelo
 import { observeDeploymentDomainNativeForTest } from '@/testkit/observedDeploymentDomain.testkit';
 import { createAuthenticatedTestApp, withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { accountRoutes } from '@/app/api/routes/account/accountRoutes';
+import { registerAccountSignInRoutes } from '@/app/api/routes/auth/registerAccountSignInRoutes';
+import { ACCOUNT_SIGN_INS_OTHER_COMPUTER_HTTP_PATH_V1, AccountSignInForOtherComputerOutputSchema } from '@happier-dev/protocol/auth/accountSignIns';
 import { registerDeploymentRoutes } from '@/app/api/routes/deployments/deploymentRoutes';
 import { artifactsRoutes } from '@/app/api/routes/artifacts/artifactsRoutes';
 import { createProjectSourceInTx, updateProjectSourceInTx } from '@/app/projects/sources/projectSourceService';
@@ -654,6 +656,58 @@ describe('private installed Environment secret launch transport', () => {
             expect(stale.statusCode).toBe(409);
             await db.teamMembership.deleteMany({ where: { teamId: f.team.id, accountId: f.owner.id } });
             expect((await app.inject(signed())).statusCode).toBe(404);
+        }, { authentication: 'real' });
+    });
+
+    it('prepares variables for a person\'s Session on another person\'s computer, with the sign-in the Home made for it', async () => {
+        const f = await admittedTeamDelivery('plain', true, undefined, 'plugin');
+        // Only a build computer is left, so there is no runtime target to name.
+        const row = await db.deploymentEnvironment.update({ where: { id: f.payload.environmentId }, data: { runtimeTargetLinkId: null } });
+        const session = await db.session.create({ data: { accountId: f.owner.id, tag: crypto.randomUUID(), metadata: '{}', encryptionMode: 'plain' } });
+        await db.accessKey.create({ data: { accountId: f.owner.id, machineId: f.controller.machineId, sessionId: session.id, data: 'opaque-access-key' } });
+        const actionId = 'deployments.bindings.set';
+        const input = { serverId, environmentId: row.id, expectedRevision: row.revision, set: [], remove: [] };
+        const body = { kind: 'clientBindings', serverId, environmentId: row.id, expectedRevision: row.revision };
+        const url = `/v1/deployments/environments/${row.id}/secret-launch-admission`;
+        await withAuthenticatedTestApp(app => { registerDeploymentRoutes(app); registerAccountSignInRoutes(app); }, async app => {
+            const post = (token: string, path: string, payload: object) =>
+                app.inject({ method: 'POST', url: path, payload, headers: { authorization: `Bearer ${token}` } });
+            const person = await auth.createToken(f.owner.id, undefined, { signIn: 'new', kind: 'account', authority: 'present_user' });
+            const made = await post(person, ACCOUNT_SIGN_INS_OTHER_COMPUTER_HTTP_PATH_V1, { machineId: f.controller.machineId });
+            expect(made.statusCode, made.body).toBe(200);
+            const { token: sessionSignIn } = AccountSignInForOtherComputerOutputSchema.parse(made.json());
+            const signed = async (token: string, fromSession: boolean) => {
+                const signIn = await auth.verifyToken(token);
+                if (signIn?.authTokenKind !== 'account' && signIn?.authTokenKind !== 'terminal') throw new Error('Expected a person\'s sign-in');
+                const target = { kind: 'machine' as const, machineId: f.controller.machineId };
+                const envelope = { v: 1 as const, requestId: crypto.randomUUID(), target, input };
+                const authorization = await auth.mintExternalActionExecutionAuthorization({ accountId: f.owner.id, serverIdentityId: serverId,
+                    authentication: { kind: signIn.authTokenKind, tokenEpoch: f.owner.tokenEpoch }, actionId, machineId: target.machineId,
+                    target, requestId: envelope.requestId, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+                    ...(fromSession ? { sessionActionOrigin: { v: 1 as const, sourceTurnId: 'turn', callerPermissionMode: null, requestId: envelope.requestId,
+                        caller: { kind: 'session' as const, sessionId: session.id, starterDepth: 0, turnDepth: 0 } },
+                    sessionActionSource: { machineId: target.machineId, installationId: f.controller.installationId } } : {}),
+                }, { input, resolveCurrentSessionMachine: async () => target.machineId });
+                return app.inject({ method: 'POST', url, payload: body, headers: {
+                    [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: authorization.token,
+                    [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: actionId,
+                    [EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]: encodeExternalActionResolvedTargetV1(target),
+                    [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: signExternalActionMachineRequestV1({ authorizationToken: authorization.token,
+                        effectActionId: actionId, target, installationId: f.controller.installationId, requestId: envelope.requestId,
+                        method: 'POST', path: url, body, privateKey: f.controller.keys.secretKey }),
+                } });
+            };
+            const status = async (response: ReturnType<typeof signed>) => (await response).statusCode;
+            expect({
+                appSession: await status(signed(person, true)),
+                otherComputerSession: await status(signed(sessionSignIn, true)),
+                otherComputerWithoutSession: await status(signed(sessionSignIn, false)),
+                otherComputerUnsigned: (await post(sessionSignIn, url, body)).statusCode,
+            }).toEqual({ appSession: 200, otherComputerSession: 200, otherComputerWithoutSession: 403, otherComputerUnsigned: 403 });
+            const prepared = await signed(sessionSignIn, true);
+            expect(prepared.json()).toMatchObject({ ok: true, bindingPreparation: {
+                runtimeInstallations: [], buildInstallation: { machineId: f.payload.machineId, installationId: f.payload.installationId },
+            } });
         }, { authentication: 'real' });
     });
 

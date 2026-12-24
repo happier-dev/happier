@@ -27,6 +27,7 @@ import { currentAccountStoredContentCompatibilitySocketAuth } from '../../../../
 import { registerAuthPingRoute } from '../../../../../server/sources/app/api/routes/auth/registerAuthPingRoute';
 import { registerAccountApiTokenManagementRoutes } from '../../../../../server/sources/app/api/routes/auth/registerAccountApiTokenManagementRoutes';
 import { registerAccountSecurityRoutes } from '../../../../../server/sources/app/api/routes/auth/registerAccountSecurityRoutes';
+import { registerAccountSignInRoutes } from '../../../../../server/sources/app/api/routes/auth/registerAccountSignInRoutes';
 import { accountRoutes } from '../../../../../server/sources/app/api/routes/account/accountRoutes';
 import { changesRoutes } from '../../../../../server/sources/app/api/routes/changes/changesRoutes';
 import { sessionRoutes } from '../../../../../server/sources/app/api/routes/session/sessionRoutes';
@@ -116,7 +117,7 @@ describe('recipient Project Open through the real UI, Home, installed daemon and
         app = Fastify({ logger: false }) as unknown as AppFastify;
         enableSchemaValidation(app); enableErrorHandlers(app); enableAuthentication(app); enableMonitoring(app); enableOptionalStatics(app);
         registerAuthPingRoute(app); registerAccountApiTokenManagementRoutes(app); registerAccountSecurityRoutes(app);
-        accountRoutes(app); machinesRoutes(app); featuresRoutes(app);
+        accountRoutes(app); registerAccountSignInRoutes(app); machinesRoutes(app); featuresRoutes(app);
         changesRoutes(app); sessionRoutes(app); registerPluginAvailabilityRoutes(app);
         startSocket(app); registerExternalActionRoutes(app);
         app.addHook('preHandler', async request => {

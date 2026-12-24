@@ -28,6 +28,7 @@ import { buildCatalogAppTemplateBindings } from '@happier-dev/protocol/deploymen
 import { ProjectSourcesCreateOutputV1Schema } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { REQUESTER_ACCOUNT_MCP_AGENT_PLUGIN, startRequesterAccountMcpSession } from '@/agent/runtime/session/loop/requesterAccountMcpSession.composed.testkit';
 import { projectAgentRuntimeDaemonServiceTurnWitnessV1 } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceTurnWitness';
+import { isOtherComputerSignIn, requestOtherComputerSignIn } from '@/api/accountSignInForOtherComputer';
 import { ApiClient } from '@/api/api';
 import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { createExternalActionAuthorizedRequestHeaders, prepareExternalActionRequesterAccountAuthorizationResult } from '@/api/externalActionExecutionAuthorization';
@@ -91,6 +92,8 @@ it.skipIf(process.platform !== 'linux').each([
     let activeSession: { id: string; machineId: string } | undefined;
     let sessionBootstrap: import('@/daemon/sessionEncryption/requesterSessionCredentials').AdmittedRequesterSessionBootstrap | undefined;
     const deploymentReads: Array<{ method: string; route: string; requester: boolean; signed: boolean; status: number; review?: true }> = [];
+    // What the Home answered to work that signed in with the sign-in it made for this Machine.
+    const machineSignInRequests: Array<{ method: string; route: string; status: number }> = [];
     const home = await createDeploymentSocketHome({
         configureApp: app => {
             app.resolveCurrentSessionMachine = async ({ accountId, sessionId }: { accountId: string; sessionId: string }) =>
@@ -126,6 +129,9 @@ it.skipIf(process.platform !== 'linux').each([
             });
             app.addHook('onResponse', (request, reply, done) => {
                 const route = request.routeOptions.url;
+                const signIn = (request.headers.authorization ?? '').replace(/^Bearer /, '');
+                if (route && signIn && isOtherComputerSignIn(signIn))
+                    machineSignInRequests.push({ method: request.method, route, status: reply.statusCode });
                 if (route && /^\/v1\/(deployments|projects)\/[a-z\/:A-Z-]+$/.test(route))
                     deploymentReads.push({ method: request.method, route, requester: request.userId === actorAccountId,
                         signed: request.externalActionExecutionAuthorized === true, status: reply.statusCode,
@@ -164,6 +170,10 @@ it.skipIf(process.platform !== 'linux').each([
             token: await auth.createToken(actor.id, undefined, { kind: 'account', authority: 'present_user',
                 signIn: { none: 'readiness' }, authenticationEvidence: [{ kind: 'home_method', methodId: 'key_challenge' }] }),
         });
+        // Work on the other person's Machine runs with the sign-in the Home makes for it; the requester's own
+        // client keeps its own sign-in.
+        const machineCredentials = accountCase === 'same' ? credentials : { ...credentials,
+            token: await requestOtherComputerSignIn(credentials.token, { machineId: home.machineId, serverHttpBaseUrl: home.baseUrl }) };
         const team = await db.team.create({ data: { name: 'Deployment operators' } });
         await db.teamMembership.createMany({ data: [
             { teamId: team.id, accountId: home.accountId, role: 'owner' },
@@ -363,7 +373,7 @@ it.skipIf(process.platform !== 'linux').each([
                     firstTargetLink: { machines: [{ machineId: home.machineId, installationId: home.installationId }] } };
         }
         const agentId = `${REQUESTER_ACCOUNT_MCP_AGENT_PLUGIN.manifest.id}/reader`;
-        const api = await runWithServerHttpBaseUrl(home.baseUrl, () => ApiClient.create(credentials));
+        const api = await runWithServerHttpBaseUrl(home.baseUrl, () => ApiClient.create(machineCredentials));
         const row = await runWithServerHttpBaseUrl(home.baseUrl, () => api.getOrCreateSession({
             tag: randomUUID(), ...createSessionMetadata({ machineId: home.machineId, directory: home.baseDir,
                 flavor: agentId, permissionMode: 'default', runtimeDescriptorV1: { v: 1, agentId, agent: {} },
@@ -375,7 +385,7 @@ it.skipIf(process.platform !== 'linux').each([
         await db.accessKey.create({ data: { sessionId: row.id, accountId: actor.id, machineId: home.machineId, data: 'fixture' } });
         const lease = await acquirePluginRuntimeRegistryLease();
         cleanup.push(() => lease.release());
-        const session = await startRequesterAccountMcpSession({ credentials, snapshot, serverId: home.serverId, homeServerIdentityId: home.serverId,
+        const session = await startRequesterAccountMcpSession({ credentials: machineCredentials, snapshot, serverId: home.serverId, homeServerIdentityId: home.serverId,
             serverHttpBaseUrl: home.baseUrl, accountId: actor.id, custodianAccountId: home.accountId,
             machineId: home.machineId, installationId: home.installationId, sessionId: row.id,
             happyHomeDir: home.baseDir, pluginRuntimeRegistryLease: lease });
@@ -387,7 +397,7 @@ it.skipIf(process.platform !== 'linux').each([
         const witness = projectAgentRuntimeDaemonServiceTurnWitnessV1({ ...activeWitness,
             agentStartCaller: { kind: 'session', sessionId: row.id, starterDepth: 0, turnDepth: 0 } });
         const admittedRole = { actorAccountId: actor.id, custodianAccountId: home.accountId, role: 'manage' } as const;
-        const requester = await prepareRequesterSessionBootstrap({ ownRequestEvidence: { kind: 'admitted' }, machineAdmission: admittedRole, credentials,
+        const requester = await prepareRequesterSessionBootstrap({ ownRequestEvidence: { kind: 'admitted' }, machineAdmission: admittedRole, credentials: machineCredentials,
             attribution: { serverId: home.serverId, accountId: actor.id, machineId: home.machineId, installationId: home.installationId },
             homeServerIdentityId: home.serverId, boundSessionId: row.id,
             boundary: { serverId: home.serverId, serverHttpBaseUrl: home.baseUrl, happyHomeDir: home.baseDir },
@@ -411,7 +421,7 @@ it.skipIf(process.platform !== 'linux').each([
                 runtimeAccountId: actor.id, serverId: home.serverId, serverIdentityId: home.serverId,
                 actionRequestId: requestId, externalActionTarget: machine } as const;
             const executionAuthorization = sealExternalActionRequesterAccountContextV1({ authorization,
-                credentials: await encodeRequesterCredentials(credentials), purpose: { kind: 'external_action' },
+                credentials: await encodeRequesterCredentials(machineCredentials), purpose: { kind: 'external_action' },
                 installationPublicKey: home.keys.publicKey, randomBytes: nacl.randomBytes,
                 invocation: { surface: context.surface, caller: context.actionCaller, authority: context.authority },
             });
@@ -436,7 +446,7 @@ it.skipIf(process.platform !== 'linux').each([
             runActionOperation: daemon.actionOperations.runActionOperation });
         let issuerRefusal: { phase: string; requiredFact: string } | undefined;
         let sessionRole: typeof mountedRole;
-        const issuer = createDaemonSessionAccountActionExecutor({ token: credentials.token, credentials,
+        const issuer = createDaemonSessionAccountActionExecutor({ token: machineCredentials.token, credentials: machineCredentials,
             serverId: home.serverId, serverHttpBaseUrl: home.baseUrl, machineId: home.machineId,
             createExecutor: () => {
                 const executor = createCliActionExecutorFromCredentials({
@@ -452,7 +462,7 @@ it.skipIf(process.platform !== 'linux').each([
             prepareExternalActionAuthorization: async ({ operation, authority, isCallerCurrent, sessionActionOrigin }) => {
                 const issued = await prepareExternalActionRequesterAccountAuthorizationResult({ ...operation, target: machine,
                     sourceMachineId: home.machineId, machineId: home.machineId, accountId: actor.id, accountEncryptionMode: 'plain',
-                    tokenEpochHint: 0, token: credentials.token, serverId: home.serverId, serverIdentityId: home.serverId,
+                    tokenEpochHint: 0, token: machineCredentials.token, serverId: home.serverId, serverIdentityId: home.serverId,
                     serverHttpBaseUrl: home.baseUrl, installationId: home.installationId, privateKey: home.keys.secretKey,
                     sessionActionOrigin, isCurrent: isCallerCurrent, signal: authority.signal });
                 if ('ok' in issued) {
@@ -480,6 +490,7 @@ it.skipIf(process.platform !== 'linux').each([
         if (combined) {
             const readsBeforeDecision = deploymentReads.length;
             const rpcBeforeDecision = daemon.readReceivedMethods().length;
+            const machineSignInsBeforeDecision = machineSignInRequests.length;
             const decision = await executor.execute('approval.request.decide', { artifactId: approval.artifactId, decision: 'approve' },
                 { surface: 'cli', authority: 'present_user', serverId: home.serverId, actionRequestId: randomUUID(),
                     presentUserConfirmation: { actionId: 'approval.request.decide' } });
@@ -491,6 +502,8 @@ it.skipIf(process.platform !== 'linux').each([
             expect(reviewAdmissions, JSON.stringify({ outcome, deploymentReads: deploymentReads.slice(readsBeforeDecision),
                 daemonRequests: daemon.readReceivedMethods().length - rpcBeforeDecision })).toContainEqual(
                 expect.objectContaining({ requester: true, signed: true, status: 200 }));
+            // The daemon carries out the approved Ask with that sign-in, and the Home refuses it nothing.
+            expect(machineSignInRequests.length > machineSignInsBeforeDecision).toBe(accountCase === 'distinct');
             if (checkWrongReviewScope) {
                 expect(reviewScopeRefusals).toEqual([
                     { status: 401, phase: 'verification_purpose' },
@@ -499,6 +512,7 @@ it.skipIf(process.platform !== 'linux').each([
                 ]);
             }
         }
+        expect(machineSignInRequests.filter(({ status }) => status === 401 || status === 403)).toEqual([]);
         if (press) {
             expect(press.ok ? 'ok' : press.errorCode, observations).toBe('action_interactive_review_required');
             const details = press.ok ? undefined : press.details;

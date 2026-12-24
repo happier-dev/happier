@@ -9,6 +9,7 @@ import { createSignedAccountContentBinding } from './accountEncryption';
 import { automationAccountCurrentnessSelect, deriveAutomationAccountCurrentnessWitness } from '@/app/automations/automationAccountCurrentness';
 import { claimAutomationRun } from '@/app/automations/automationClaimService';
 import { materializeWorkflowAcceptedSnapshotFixture } from './workflowAcceptedSnapshot';
+import { fetchOtherComputerSignIn } from './otherComputerSignIn.testkit';
 import { startWorkflowApprovedOperationServer } from './workflowApprovedOperationServer.testkit';
 
 /** Existing real HTTP/auth/storage fixture, with the grant owned by Machine access. */
@@ -27,11 +28,15 @@ export async function startWorkflowSharedMachineServer(input: Readonly<{ content
         }
         const currentness = deriveAutomationAccountCurrentnessWitness(await db.account.findUniqueOrThrow({
             where: { id: guest.id }, select: automationAccountCurrentnessSelect }));
+        const guestToken = await auth.createToken(guest.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         return {
             ...server,
             custodianAccountId: server.accountId,
             guest: { accountId: guest.id, currentness,
-                token: await auth.createToken(guest.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' }) },
+                /** The guest's own App sign-in. */
+                token: guestToken,
+                /** What the guest's work on that shared Machine signs in with, made by this Home. */
+                signInFor: (machineId: string) => fetchOtherComputerSignIn(server.baseUrl, guestToken, machineId) },
             foreign,
             materialize: (definition: WorkflowDefinitionV1, machineId: string) => materializeWorkflowAcceptedSnapshotFixture({
                 definition,

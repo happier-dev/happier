@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fastify from 'fastify';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
+import { createOtherComputerSignInToken, registerOtherComputerSignInRoute } from '@/testkit/http/otherComputerSignIn';
 import { createMachineAccessReadFixture } from '@/daemon/workflows/machineAccessRead.testkit';
 import { deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { WorkflowDefinitionV1Schema, computeAccountEncryptionMigrateKeyFingerprintV1, openAccountScopedBlobCiphertext, createAccountScopedCryptoMaterialSnapshotV1,
@@ -49,6 +50,7 @@ describe('CLI workflow trigger Account codec', () => {
     home.get('/v1/account/encryption/currentness', async () => network.currentness());
     home.get('/v1/artifacts/:artifactId/access/grants', async () => network.grants());
     home.get('/v2/sessions/:sessionId', async () => ({ session: await network.session() }));
+    registerOtherComputerSignInRoute(home);
     await home.ready();
     const restoreHttp = installAxiosFastifyAdapter({ app: home, origin: new URL(resolveServerHttpBaseUrl()).origin });
     closeHome = async () => { restoreHttp(); await home.close(); };
@@ -221,7 +223,8 @@ describe('CLI workflow trigger Account codec', () => {
       expect(network.machineRpc).toHaveBeenCalledOnce();
       const [{ request }] = network.machineRpc.mock.calls[0]!;
       expect(openSessionRequesterBootstrapRpcRequestV1({ request, machineId: project.machineId, installationId: 'installation',
-        installationPrivateKey: installation.secretKey })).toMatchObject({ requesterBootstrap: { credentials: { token } } });
+        installationPrivateKey: installation.secretKey })).toMatchObject({
+        requesterBootstrap: { credentials: { token: createOtherComputerSignInToken('session-requester', project.machineId) } } });
     }
   });
   // A shared Machine receives the requester's sign-in with no consent step (owner ruling 2026-11-23).
@@ -248,7 +251,7 @@ describe('CLI workflow trigger Account codec', () => {
         installationPrivateKey: installation.secretKey })).toMatchObject({
         scope: 'workflow_trigger', input: { executionTarget: { serverId: 'home', machineId },
           operation, scopeId: expect.any(String), automationId: expect.any(String) },
-        requesterBootstrap: { credentials: { token } },
+        requesterBootstrap: { credentials: { token: createOtherComputerSignInToken('requester', machineId) } },
       });
       return { ok: true };
     });
@@ -295,6 +298,7 @@ describe('CLI workflow trigger Account codec', () => {
     app.get('/v2/account/settings', async () => ({ content: { t: 'plain', v: {} }, version: 1 }));
     app.get('/v1/machines/:machineId/access', async () => createMachineAccessReadFixture({
       machineId: 'shared-machine', custodianAccountId: 'machine-owner', effectiveAccessClass: 'full' }));
+    registerOtherComputerSignInRoute(app);
     await app.ready();
     const restore = installAxiosFastifyAdapter({ app, origin });
     const happyHomeDir = await mkdtemp(join(tmpdir(), 'guest-trigger-custody-'));

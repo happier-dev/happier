@@ -1978,7 +1978,9 @@ export const ExternalActionExecutionAuthorizationBindingV1Schema = lazyZodSchema
   if (value.restrictedSpawnBeforeActionSelection !== undefined && !value.restrictedSessionSpawnCodec) {
     context.addIssue({ code: 'custom', path: ['restrictedSpawnBeforeActionSelection'], message: 'Before-Action selection requires a Restricted E2EE spawn' });
   }
-  if ((value.restrictedSessionSpawnCodec || value.fullRequesterStart) && (!('authentication' in value) || value.authentication.kind !== 'account'
+  if ((value.restrictedSessionSpawnCodec || value.fullRequesterStart) && (!('authentication' in value)
+    // The Home signs a sealed Session start for a person, or for their work on that computer (`terminal`).
+    || value.fullRequesterStart && value.authentication.kind !== 'account'
     || value.restrictedSessionSpawnCodec && (value.actionId !== SESSION_SPAWN_NEW_ACTION_ID_V1 || value.accountEncryptionMode !== 'e2ee')
     || value.fullRequesterStart && (value.restrictedTarget || value.restrictedSessionSpawnCodec
       || value.actionId !== WORKFLOW_RUN_START_ACTION_ID_V1 || !value.workflowRequesterConfirmation)
@@ -1990,7 +1992,7 @@ export const ExternalActionExecutionAuthorizationBindingV1Schema = lazyZodSchema
     context.addIssue({ code: 'custom', path: [value.fullRequesterStart ? 'fullRequesterStart' : 'restrictedSessionSpawnCodec'],
       message: 'Home placement requires an exact foreign Account spawn' });
   }
-  if (value.restrictedReviewStartCodec && (!('authentication' in value) || value.authentication.kind !== 'account'
+  if (value.restrictedReviewStartCodec && (!('authentication' in value)
     || value.actionId !== 'review.start' || value.accountEncryptionMode !== 'e2ee'
     || value.accountId === value.custodianAccountId || value.target.kind !== 'machine'
     || value.target.machineId !== value.machineId || value.restrictedSessionSpawnCodec
@@ -2495,6 +2497,8 @@ export type ExternalActionRequesterAccountProjectionV1 = Readonly<{
     invocation?: ExternalActionRequesterInvocationV1;
     installationPublicKey: Uint8Array;
     executorKeyPin?: InstallationKeyPinV1 | null;
+    /** Who owns a destination other than the root's own installation, when the Home named them. */
+    destinationCustodianAccountId?: string;
   }>): Promise<ExternalActionExecutionAuthorizationV1 | null>;
   resolveMachineContentEncryptionContext?(row: MachinePublishedRowV1):
     ExternalActionMachineContentEncryptionContext | Promise<ExternalActionMachineContentEncryptionContext>;

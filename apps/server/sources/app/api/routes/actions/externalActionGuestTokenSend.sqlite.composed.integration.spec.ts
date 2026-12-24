@@ -1,3 +1,4 @@
+import { fetchOtherComputerSignIn } from '@/testkit/otherComputerSignIn.testkit';
 import { randomUUID } from 'node:crypto';
 import { writeFile } from 'node:fs/promises';
 import { expect, it } from 'vitest';
@@ -241,8 +242,10 @@ it.each([
             // The daemon's record of a scoped start:
             // the Home-signed requester of this exact Session on this installation, with no sign-in.
             const { serverIdentityId: scopedHome, accountId: scopedAccount, installationId: scopedInstallation } = authorization.binding;
+            // The shared Machine works with the sign-in this Home made for it, never with the guest's own.
+            const requesterCredentials = { ...credentials, token: await fetchOtherComputerSignIn(server.baseUrl, credentials.token, shared.id) };
             const bootstrap = scoped ? null : await admitRequesterSessionBootstrap({
-                bootstrap: { v: 1, disposition: 'ordinary_requester', credentials: await encodeRequesterCredentials(credentials) },
+                bootstrap: { v: 1, disposition: 'ordinary_requester', credentials: await encodeRequesterCredentials(requesterCredentials) },
                 boundary: { serverId: server.homeId, serverHttpBaseUrl: server.baseUrl, happyHomeDir: homeDir },
                 existingSessionId: sharedSession,
                 context: { signal: new AbortController().signal, callerInputAuthorization: authorization,

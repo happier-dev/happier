@@ -35,7 +35,8 @@ export function registerSessionSecretGrantRoutes(app: Fastify) {
         const restricted = request.restrictedMachineSessionAdmission;
         const proof = request.headers[RESTRICTED_SPAWN_PUBLICATION_PROOF_HEADER];
         const actor = { accountId: request.userId, presentUserIssuer: isNonMachinePresentUserSignIn(request),
-            ...(request.authMachineId && request.authSignInId && isVerifiedPresentPersonRequest(request)
+            ...(request.authSignInId && (request.authMachineId && isVerifiedPresentPersonRequest(request)
+                || request.authOtherComputer?.machineId === request.body.machineId)
                 ? { machineSignInId: request.authSignInId } : {}),
             ...(typeof proof === 'string' ? { restrictedSpawnPublicationProof: proof } : {}),
             ...(request.body.operation === "pick" ? { authentication: readSessionAccessAuthenticationFromRequest(request) } : {}),

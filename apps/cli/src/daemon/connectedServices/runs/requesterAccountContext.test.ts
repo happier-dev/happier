@@ -3,6 +3,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
+import { createOtherComputerSignInToken } from '@/testkit/http/otherComputerSignIn';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
 import { createRequesterSessionControlRuntimeFixture } from '@/daemon/testkit/requesterSessionControlRuntimeFixture';
 import { prepareRequesterSessionBootstrap } from '@/daemon/sessionEncryption/requesterSessionCredentials';
@@ -14,8 +15,7 @@ import { createExecutionRunRequesterAccountAccess } from './requesterAccountCont
 it('borrows the admitted guest Account without retiring its Workflow bootstrap when a consumer releases', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'workflow-requester-runtime-'));
   const channel = await createRequesterCurrentnessSocketHarness();
-  const token = `e30.${Buffer.from(JSON.stringify({ sub: 'guest', tokenEpoch: 1,
-    provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.fixture`;
+  const token = createOtherComputerSignInToken('guest', 'machine');
   // Only Home HTTP and the loopback Account change transport are substituted.
   const get = vi.spyOn(axios, 'get').mockImplementation(async (url: string) => ({ status: 200,
     data: url.endsWith('/profile') ? { id: 'guest' }

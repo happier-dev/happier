@@ -24,7 +24,7 @@ import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCata
 import { applyHttpEntityTagPolicy } from "@/app/api/utils/httpEntityTag";
 import { createScopedHttpEntityTagOnSend } from "@/app/api/utils/httpEntityTagOnSend";
 import { ACCOUNT_STORED_CONTENT_COMPATIBILITY_HTTP_HEADER } from "@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1";
-import { requireNonMachinePresentUserSignIn, PresentUserRequiredResponseSchema } from '@/app/api/utils/requirePresentUser';
+import { PRESENT_USER_REQUIRED_ERROR, requireNonMachinePresentUserSignIn, PresentUserRequiredResponseSchema } from '@/app/api/utils/requirePresentUser';
 import tweetnacl from "tweetnacl";
 import * as privacyKit from "privacy-kit";
 import { parseBooleanEnv } from "@/config/env";
@@ -450,6 +450,8 @@ export function machinesRoutes(app: Fastify, options?: Parameters<typeof registe
             })])
         }
     }, async (request, reply) => {
+        // A sign-in made for another person's computer never makes that computer one of this Account's.
+        if (request.authOtherComputer) return reply.code(403).send({ error: PRESENT_USER_REQUIRED_ERROR });
         const requestHomeEnv = await readRequestHomeEnv(request);
         const userId = request.userId;
         const terminalCredential = request.authTerminalCredential;

@@ -1,3 +1,4 @@
+import { answerOtherComputerSignInForTests } from '@/dev/testkit/fixtures/otherComputerSignIn';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterAll, afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -2152,6 +2153,8 @@ describe('managed Machine detail', () => {
         setRuntimeFetch(async (input, init) => {
             const url = new URL(String(input));
             expect(url.origin).toBe('https://managed-shared-move.test');
+            const otherComputerSignIn = answerOtherComputerSignInForTests(url, init, 'manager');
+            if (otherComputerSignIn) return otherComputerSignIn;
             if (url.pathname === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
             if (url.pathname === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: {} }, version: 1 });
             if (url.pathname === '/v1/machines/managed/actions/get') return Response.json(machine);

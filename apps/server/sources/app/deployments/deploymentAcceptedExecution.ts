@@ -3,6 +3,7 @@ import { DeploymentAcceptedExecutionV1Schema,
 import type { ExternalActionExecutionAuthorizationBindingV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import type { FastifyRequest } from 'fastify';
 import type { Tx } from '@/storage/inTx';
+import { isPresentUserAuthTokenKind } from '@/app/api/utils/requirePresentUser';
 import type { Prisma } from '@prisma/client';
 import { deploymentFailure } from './deploymentAdmission';
 import { deploymentOperationForRootActionV1, deploymentChildEffectActionIdForRootV1 } from '@happier-dev/protocol';
@@ -68,6 +69,12 @@ export function readDeploymentExecutionEffectFromRequest(request: FastifyRequest
 /** Only authentication can supply capture facts; the original root is never rewritten. */
 export function readDeploymentExecutionBindingFromRequest(request: FastifyRequest): ExternalActionExecutionAuthorizationBindingV1 | null {
     return readDeploymentExecutionEffectFromRequest(request)?.binding ?? null;
+}
+
+/** A Session's signed request made with a person's sign-in: their App's, or the one the Home made for that computer. */
+export function isPersonSessionExecutionBinding(binding: ExternalActionExecutionAuthorizationBindingV1): boolean {
+    return 'authentication' in binding && isPresentUserAuthTokenKind(binding.authentication.kind)
+        && binding.sessionActionOrigin !== undefined;
 }
 
 /** Bind the signed controller to this Environment before placement admission. */

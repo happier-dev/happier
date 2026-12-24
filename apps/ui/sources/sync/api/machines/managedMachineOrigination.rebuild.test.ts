@@ -1,3 +1,4 @@
+import { answerOtherComputerSignInForTests, createOtherComputerSignInTokenForTests } from '@/dev/testkit/fixtures/otherComputerSignIn';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { describe, expect, it, onTestFinished } from 'vitest';
 import tweetnacl from 'tweetnacl';
@@ -101,6 +102,8 @@ describe('managed Machine rebuild origination', () => {
             if (path === '/v1/machines/read-batch' && init?.method === 'POST') return createMachineReadBatchResponseFixture(init.body, id => (
                 id === selectedController.machineId ? { ...createPlainMachineRowFixture({ id, accountId: 'alice' }),
                 installationId: selectedController.installationId, installationPublicKey: encodeBase64(installation.publicKey) } : null));
+            const otherComputerSignIn = answerOtherComputerSignInForTests(url, init, accountId);
+            if (otherComputerSignIn) return otherComputerSignIn;
             if (path === `/v1/actions/${actionId}/execution-authorization`) {
                 const request = body as Readonly<{ envelope: unknown; machineId: string }>;
                 const envelope = ExternalActionRequestEnvelopeSchema.parse(request.envelope);
@@ -123,7 +126,8 @@ describe('managed Machine rebuild origination', () => {
             expect(openExternalActionRequesterAccountContextV1({ authorization: carried.executionAuthorization,
                 purpose: { kind: 'external_action' }, machineId: selectedController.machineId,
                 installationId: selectedController.installationId, serverIdentityId: homeId,
-                installationPrivateKey: installation.secretKey })).toEqual(serializeRequesterAccountCredentials(credentials, ownAccountXWingPublicKey));
+                installationPrivateKey: installation.secretKey })).toEqual(serializeRequesterAccountCredentials(
+                { token: createOtherComputerSignInTokenForTests(accountId, selectedController.machineId) }, ownAccountXWingPublicKey));
             effects.push(body);
             const envelope = ExternalActionRequestEnvelopeSchema.parse(carried.envelope);
             const material = openExternalActionInvocationTransportKeyV1({ authorization: ExternalActionExecutionAuthorizationV1Schema.parse(carried.executionAuthorization),

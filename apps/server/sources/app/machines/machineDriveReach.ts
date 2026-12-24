@@ -192,6 +192,7 @@ export async function readMachineDriveRefusalInTx(
 export function readMachineDriveCallerId(auth: Readonly<{
     authMachineId?: unknown;
     authTokenKind?: unknown;
+    authOtherComputer?: unknown;
 }>, verifiedOriginMachineId?: string, readEndedWorkMachineId?: () => string | null): string | null | undefined {
     if (verifiedOriginMachineId !== undefined) {
         return typeof auth.authMachineId === 'string' && auth.authMachineId !== verifiedOriginMachineId
@@ -199,7 +200,9 @@ export function readMachineDriveCallerId(auth: Readonly<{
     }
     if (typeof auth.authMachineId === 'string') return auth.authMachineId;
     // An app sign-in stays unlimited when it lowers one call to automation (Voice, plugin UI): no Agent runs on a Machine.
-    return auth.authTokenKind === 'terminal' ? null : undefined;
+    // A sign-in made for another person's computer reaches what the App that started the work reaches; its own
+    // Machine access decides there, and it can never be one of this Account's computers.
+    return auth.authTokenKind === 'terminal' && !auth.authOtherComputer ? null : undefined;
 }
 
 /**
@@ -230,6 +233,7 @@ export function readVerifiedBindingDriveCaller(
 export function readRequestMachineDriveCaller(request: Readonly<{
     authMachineId?: unknown;
     authTokenKind?: unknown;
+    authOtherComputer?: unknown;
     authAuthority?: unknown;
     externalActionExecutionAuthorized?: unknown;
     externalActionExecutionAuthorizationBinding?: Readonly<{

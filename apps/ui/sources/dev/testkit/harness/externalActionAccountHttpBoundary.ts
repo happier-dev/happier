@@ -49,6 +49,7 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { joinExternalActionInvocationContentV1, openExternalActionRequestV2, prepareExternalActionResponseV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import type { Encryption } from '@/sync/encryption/encryption';
 import { createMachineFixture, createMachineMetadataFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '../fixtures/machineFixtures';
+import { answerOtherComputerSignInForTests } from '../fixtures/otherComputerSignIn';
 import type { HomeGovernanceHarness } from './homeGovernanceHarness';
 import { ActionExecuteFailureSchema, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
@@ -233,6 +234,8 @@ export async function createExternalActionAccountHttpBoundary(params: Readonly<{
             signExternalActionApprovalInputV1({ ...input, privateKey: installation.privateKey }),
         async handle(url: URL, init?: RequestInit): Promise<Response | null> {
             if (url.origin !== new URL(params.serverUrl).origin) return null;
+            const otherComputerSignIn = answerOtherComputerSignInForTests(url, init, params.accountId);
+            if (otherComputerSignIn) return otherComputerSignIn;
             if (url.pathname === '/v1/machines') return Response.json([projectMachineRow(init)]);
             if (url.pathname === `/v1/machines/${encodeURIComponent(machine.id)}` && (init?.method ?? 'GET') === 'GET') {
                 return Response.json({ machine: projectMachineRow(init) });

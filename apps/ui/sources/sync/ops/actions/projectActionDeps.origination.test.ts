@@ -1,3 +1,4 @@
+import { answerOtherComputerSignInForTests, createOtherComputerSignInTokenForTests } from '@/dev/testkit/fixtures/otherComputerSignIn';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { ExternalActionRequestEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
@@ -126,6 +127,8 @@ describe('original Account finite Project admission', () => {
                     ...createPlainSharedMachineRowFixture({ id, custodianAccountId: 'alice' }),
                     active: false, installationId: 'alice-installation', installationPublicKey: encodeBase64(installation.publicKey),
                 } : null);
+            const otherComputerSignIn = answerOtherComputerSignInForTests(url, init, 'bob');
+            if (otherComputerSignIn) return otherComputerSignIn;
             // D24 disclosure belongs to the ordinary share/approval surface;
             // requester transport must not impose another mandatory confirmation.
             expect(disclosure).not.toHaveBeenCalled();
@@ -146,7 +149,8 @@ describe('original Account finite Project admission', () => {
             expect(JSON.stringify(body)).not.toContain(token);
             expect(openExternalActionRequesterAccountContextV1({ authorization: (body as Readonly<{ executionAuthorization: unknown }>).executionAuthorization,
                 purpose: { kind: 'external_action' }, machineId: 'alice-guest', installationId: 'alice-installation',
-                serverIdentityId: homeId, installationPrivateKey: installation.secretKey })).toEqual({ token });
+                serverIdentityId: homeId, installationPrivateKey: installation.secretKey }))
+                .toEqual({ token: createOtherComputerSignInTokenForTests('bob', 'alice-guest') });
             return Response.json({ v: 1, actionId: 'projects.prepare', requestId: 'foreign-finite-request', execution: { ok: true, result } });
         });
         onTestFinished(resetRuntimeFetch);

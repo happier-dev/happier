@@ -1,4 +1,4 @@
-import type { AccountSignIn } from '@happier-dev/protocol/auth/accountSignIns';
+import { OTHER_COMPUTER_SIGN_IN_METHOD_V1, type AccountSignIn } from '@happier-dev/protocol/auth/accountSignIns';
 
 import { getPreferredLanguage, t } from '@/text';
 import { formatCalendarDate } from '@/utils/datetime/cachedIntlFormatters';
@@ -13,6 +13,7 @@ function describeSignInMethod(method: string | null): string | null {
         case 'qr': return t('settingsAccount.deviceSignIns.methods.qr');
         case 'account_directory': return t('settingsAccount.deviceSignIns.methods.accountDirectory');
         case 'upgraded': return t('settingsAccount.deviceSignIns.methods.upgraded');
+        case OTHER_COMPUTER_SIGN_IN_METHOD_V1: return t('settingsAccount.deviceSignIns.methods.otherComputer');
         default: return method;
     }
 }

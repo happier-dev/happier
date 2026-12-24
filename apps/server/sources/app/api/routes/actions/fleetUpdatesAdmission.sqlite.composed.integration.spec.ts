@@ -68,7 +68,7 @@ it('admits every reviewed target together, refusing mixed Manage and Use before 
         target: { kind: 'machine', machineId: receiver.id }, input: input.batches[0]![1] });
     const origin = { runId, requestId };
     const child = await fetch(`${server.baseUrl}${bindExternalActionExecutionAuthorizationHttpPathV1(childAction)}`, {
-        method: 'POST', headers: { authorization: `Bearer ${server.guest.token}`, 'content-type': 'application/json' },
+        method: 'POST', headers: { authorization: `Bearer ${await server.guest.signInFor(controller.id)}`, 'content-type': 'application/json' },
         body: JSON.stringify({ v: 1, machineId: controller.id, envelope, workflowActionOrigin: origin,
             executionAuthorization: managed, installationProof: signMachineInstallationProof({ privateKey: controller.keys.secretKey,
                 payload: { version: 1, accountId: principalAccountId, machineId: controller.id,

@@ -1,3 +1,4 @@
+import { answerOtherComputerSignIn, createOtherComputerSignInToken } from '@/testkit/http/otherComputerSignIn';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import axios from 'axios';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -168,7 +169,9 @@ describe('original CLI Account finite Project admission', () => {
       expect(url).toBe('https://home-a.test/v1/machines');
       return { status: 200, data: [machine] };
     });
-    vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+    vi.spyOn(axios, 'post').mockImplementation(async (url, body, config) => {
+      const otherComputer = answerOtherComputerSignIn(url, body, config);
+      if (otherComputer) return otherComputer;
       const carrier = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
       const envelope = ExternalActionRequestEnvelopeV1Schema.parse(carrier.envelope);
       expect(envelope).toEqual({ v: 1, requestId: 'foreign-finite-request', target: { kind: 'machine', machineId: 'alice-guest' }, input });
@@ -181,7 +184,8 @@ describe('original CLI Account finite Project admission', () => {
       expect(url).toBe('https://home-a.test/v1/actions/projects.prepare');
       expect(openExternalActionRequesterAccountContextV1({ authorization: carrier.executionAuthorization,
         purpose: { kind: 'external_action' }, machineId: 'alice-guest', installationId: 'alice-installation',
-        serverIdentityId: 'srv_finite_home', installationPrivateKey: installation.secretKey })).toEqual(encodeStoredCredentials(credentials));
+        serverIdentityId: 'srv_finite_home', installationPrivateKey: installation.secretKey }))
+        .toEqual({ token: createOtherComputerSignInToken('bob', 'alice-guest') });
       expect(JSON.stringify(body)).not.toContain(token);
       dispatched = true;
       return { status: 200, data: { v: 1, actionId: 'projects.prepare', requestId: envelope.requestId, execution: { ok: true, result } } };

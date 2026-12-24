@@ -112,6 +112,7 @@ import { createManagedMachineControllerClient, type ManagedMachineAcquisitionDri
 import { ManagedMachineV1Schema, isManagedOpaquePresetMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { prepareRequesterAccountActionContext } from '../../../../../../cli/src/daemon/sessionEncryption/requesterAccountActionProjection';
 import { registerAccountProfileRoute } from '../account/registerAccountProfileRoute';
+import { registerAccountSignInRoutes } from '../auth/registerAccountSignInRoutes';
 import { registerAccountEncryptionRoutes } from '../account/registerAccountEncryptionRoutes';
 import { createRequesterCurrentnessSocketHarness } from '../../../../../../cli/src/testkit/backends/requesterCurrentnessSocketHarness';
 import { captureStdout } from '../../../../../../cli/src/testkit/logger/captureOutput';
@@ -317,6 +318,7 @@ describe('composed CLI managed Action origination', () => {
         // Only socket delivery is substituted; routes, admission, auth and dispatch stay real.
         registerExternalActionRoutes(instance, { dispatch: createExternalActionDaemonDispatcher({ io: {} as Server, forwardRpc }) });
         machinesRoutes(instance);
+        registerAccountSignInRoutes(instance);
         configureHttp(instance);
         await instance.ready();
         return instance;

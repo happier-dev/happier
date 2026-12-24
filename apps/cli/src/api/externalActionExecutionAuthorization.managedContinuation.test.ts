@@ -1,3 +1,4 @@
+import { answerOtherComputerSignIn } from '@/testkit/http/otherComputerSignIn';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { resolveAccountProofKeys } from '@/auth/accountProofKeys';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
@@ -658,7 +659,8 @@ describe('managed continuation through the ordinary public Action transport', ()
             custodianAccountId: rootActionId === 'machines.setup.remove' ? 'guest-owner' : root.binding.custodianAccountId,
             requestId: envelope.requestId, accountEncryptionMode: 'plain',
             target, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) } });
-        vi.spyOn(axios, 'post').mockResolvedValue({ status: 200, data: { ok: true } });
+        vi.spyOn(axios, 'post').mockImplementation(async (url, body, config) =>
+            answerOtherComputerSignIn(url, body, config) ?? { status: 200, data: { ok: true } });
         const admitted = await admitRequesterAccountActionContext({ authorization, serverIdentityId: 'srv_home',
             serverId: 'home-profile', credentials: { token: 'requester-token', encryption: null },
             serverHttpBaseUrl: 'https://home.example', isCurrent: async () => true });

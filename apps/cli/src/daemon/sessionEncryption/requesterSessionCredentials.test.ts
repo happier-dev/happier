@@ -160,6 +160,7 @@ import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSch
 import { ManagedWorkspaceRefV2WriteSchema } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { resolveConnectedServicesMaterializationBaseDir } from '../connectedServices/materialize/resolveConnectedServicesMaterializationBaseDir';
 import { normalizeMaterializationKeyForPath } from '../connectedServices/materialize/normalizeMaterializationKeyForPath';
+import { createOtherComputerSignInToken } from '@/testkit/http/otherComputerSignIn';
 import { resolveRequesterSessionRuntimeDirectories } from './requesterSessionRuntimeDirectories';
 
 const socketBoundary = vi.hoisted(() => ({ connect: undefined as
@@ -180,8 +181,7 @@ vi.mock('@/agent/runtime/bridges/executionRun/createExecutionRunBridgeRuntime', 
 
 const attribution = { serverId: 'bob-home', accountId: 'bob', machineId: 'machine', installationId: 'installation' };
 // Home HTTP is the authentication boundary; real requester owners inspect the subject.
-const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: 'bob', tokenEpoch: 1,
-  provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.fixture`, encryption: null } as const;
+const credentials = { token: createOtherComputerSignInToken('bob', attribution.machineId), encryption: null } as const;
 const origin = 'http://requester-home.test';
 let app: FastifyInstance | undefined;
 let restore: (() => void) | undefined;
@@ -1369,7 +1369,7 @@ describe('requester Session lifecycle custody', () => {
     let release!: () => void;
     const held = new Promise<void>(resolve => { release = resolve; });
     const host = await home({ beforeSettingsRead: () => held });
-    const rotated = { ...credentials, token: credentials.token.replace('.fixture', '.rotated') };
+    const rotated = { ...credentials, token: credentials.token.replace('.signature', '.rotated') };
     const pending = Promise.all([credentials, rotated].map(requesterCredentials => prepareRequesterSessionBootstrap({
       ownRequestEvidence: { kind: 'admitted' },
       credentials: requesterCredentials, attribution,

@@ -1,3 +1,4 @@
+import { answerOtherComputerSignInForTests } from '@/dev/testkit/fixtures/otherComputerSignIn';
 import * as React from 'react';
 import tweetnacl from 'tweetnacl';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -525,6 +526,8 @@ describe('comparison review controller — real readiness and admission lifetime
             request: async (url, init) => {
                 const inventory = reviewInventoryResponse(url, init, true);
                 if (inventory) return inventory;
+                const otherComputerSignIn = answerOtherComputerSignInForTests(url, init, 'alice');
+                if (otherComputerSignIn) return otherComputerSignIn;
                 const path = new URL(String(url)).pathname;
                 reviewHttpPaths.push(path);
                 if (path === ACP_CATALOG_ROWS_ROUTE_V1) return Response.json(AcpCatalogRowReadResponseV1Schema.parse({

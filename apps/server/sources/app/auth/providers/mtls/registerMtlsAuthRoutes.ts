@@ -18,7 +18,7 @@ import { auth } from "@/app/auth/auth";
 import { accountDirectoryAuthErrorHandler } from "@/app/accountDirectory/accountDirectoryErrors";
 import { readAuthMtlsFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
 import { acceptsMtlsIdentityBinding, isMtlsForwardedAuthenticationEnabled, readMtlsMappingAdmission, readMtlsRequestEvidence, resolveNewMtlsMappingAdmissionInTx } from "@/app/auth/providers/mtls/mtlsIdentity";
-import { PresentUserRequiredResponseSchema, requirePresentUser } from "@/app/api/utils/requirePresentUser";
+import { PresentUserRequiredResponseSchema, requireOwnSignIn } from "@/app/api/utils/requirePresentUser";
 import {
     applySignedInMtlsIdentityInTx,
     MtlsIdentitySnapshotStaleError,
@@ -285,7 +285,7 @@ type MtlsBrowserStartQuery = Readonly<{
 export function registerMtlsAuthRoutes(app: Fastify): void {
     const authenticateIdentityOperation = async (request: FastifyRequest, reply: FastifyReply) => {
         await app.authenticate(request, reply);
-        if (!reply.sent) await requirePresentUser(request, reply);
+        if (!reply.sent) await requireOwnSignIn(request, reply);
     };
 
     const captureIngressHomePolicy = async (request: FastifyRequest) => {

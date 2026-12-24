@@ -101,7 +101,8 @@ async function createFixture(homeNames: keyof typeof secrets,
       const body = ExternalActionExecutionAuthorizationRequestV1Schema.parse(sent);
       expect(body.restrictedSpawnBeforeActionSelection).toEqual([]);
       return { status: 200, data: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-signed-spawn', binding: {
-        actionId: 'session.spawn_new', authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode: 'e2ee',
+        // What the Home signs for the sign-in the guest's device had it make for this computer.
+        actionId: 'session.spawn_new', authentication: { kind: 'terminal', tokenEpoch: 1 }, accountEncryptionMode: 'e2ee',
         accountId: 'bob', custodianAccountId: 'alice', admittedMachineRole: 'use', serverIdentityId: homeId, machineId,
         installationId: installed.installationId, requestId: body.envelope.requestId, target: { kind: 'machine', machineId },
         requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(body.envelope),

@@ -1171,13 +1171,16 @@ export function registerExternalActionRoutes(
                 && !body.data.workflowActionOrigin && !continuation && !handoffAdmission
                 && !handoffContinuation && !handoffPreflight && !nativeCredentialSpawnChild;
             const signIn = 'authentication' in principal ? principal.authentication.kind : undefined;
+            // On the computer it was made for, and on no other, a sign-in for work there starts a Session as the person's own does.
+            const startSignIn = request.authOtherComputer !== undefined && request.authOtherComputer.machineId === receivingMachineId
+                ? 'account' as const : signIn;
             const personRootStart = isScopedStartAction && directMachineRoot
                 && (actionId.data === REVIEW_START_ACTION_ID_V1 || !body.data.sessionActionOrigin);
-            const freshPersonStart = personRootStart && signIn === 'account';
+            const freshPersonStart = personRootStart && startSignIn === 'account';
             const workflowDisclosure = body.data.workflowRequesterConfirmation?.requesterDisclosure;
             const requesterStart: Exclude<MachineAdmissionInput['requesterStart'], { kind: 'signed' }> = personRootStart && body.data.envelope.v === 2
-                && (signIn === 'account' || signIn === 'terminal')
-                ? { kind: 'session' as const, signIn }
+                && (startSignIn === 'account' || startSignIn === 'terminal')
+                ? { kind: 'session' as const, signIn: startSignIn }
                 : directMachineRoot && !body.data.sessionActionOrigin && actionId.data === WORKFLOW_RUN_START_ACTION_ID_V1
                     && (signIn === 'account' && principal.authority === 'present_user' || signIn !== undefined && isMachineCliSignIn(request))
                     && workflowDisclosure?.effectiveAccessClass === 'full'
@@ -1304,7 +1307,7 @@ export function registerExternalActionRoutes(
                     envelope: body.data.envelope, accountId: principal.accountId, custodianAccountId: admission.custodianAccountId,
                     authenticationKind: 'authentication' in principal ? principal.authentication.kind : undefined });
                 const terminalDatabasePerson = 'authentication' in principal && principal.authentication.kind === 'terminal'
-                    && request.authTokenLegacy === false && request.externalActionExecutionAuthorized !== true
+                    && isVerifiedPresentPersonRequest(request)
                     && request.headers[AUTHORITY_CEILING_HEADER_V1] === undefined
                     && deploymentReadAdmission && 'databaseTarget' in deploymentReadAdmission
                     && readExternalActionBindingAuthority({ authentication: principal.authentication, terminalDatabasePerson: true,

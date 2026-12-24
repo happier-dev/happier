@@ -21,6 +21,8 @@ import { createAuthenticatedTestApp } from '../../testkit/sqliteFastify';
 import { registerAccountEncryptionRoutes } from '../account/registerAccountEncryptionRoutes';
 import { registerAuthPingRoute } from '../auth/registerAuthPingRoute';
 import { featuresRoutes } from '../features/featuresRoutes';
+import { makeOtherComputerSignIn } from '@/testkit/otherComputerSignIn.testkit';
+import { registerAccountSignInRoutes } from '@/app/api/routes/auth/registerAccountSignInRoutes';
 import { machinesRoutes } from './machinesRoutes';
 import { createActionExecutorBoundaryFixture } from '../../../../../../ui/sources/dev/testkit/fixtures/actionExecutorBoundary';
 import { upsertServerProfile } from '../../../../../../ui/sources/sync/domains/server/serverProfiles';
@@ -70,6 +72,7 @@ describe('SQLite Machine access projection → UI requester Account delivery', (
         registerAccountEncryptionRoutes(app);
         featuresRoutes(app);
         machinesRoutes(app);
+        registerAccountSignInRoutes(app);
         const projections: MachineReadBatchResponseV1[] = [];
         app.addHook('onSend', async (request, _reply, payload) => {
             if (request.url === '/v1/machines/read-batch' && typeof payload === 'string') {
@@ -91,11 +94,12 @@ describe('SQLite Machine access projection → UI requester Account delivery', (
             }));
         const origin = await app.listen({ host: '127.0.0.1', port: 0 });
         const profile = await upsertServerProfile({ serverUrl: origin, name: `SQLite ${accessClass} requester custody` });
+        const madeForMachine = await makeOtherComputerSignIn(app, stored.token, machine.id);
         try {
             const executor = createActionExecutor(createActionExecutorBoundaryFixture({ sessionSpawnNew: async ({ admittedInput, signal }) => {
                 if (!admittedInput) throw new Error('Expected canonical admitted Session input');
                 return dispatchSessionSpawnNewToMachine({ payload: admittedInput, signal, requesterBootstrap: {
-                    v: 1, disposition: 'ordinary_requester', credentials: { token: stored.token },
+                    v: 1, disposition: 'ordinary_requester', credentials: { token: madeForMachine },
                 } });
             } }));
             const result = await executeSessionSpawnNewAction({ creationKey: SessionCreationKeyV1Schema.parse(randomUUID()),
@@ -114,10 +118,10 @@ describe('SQLite Machine access projection → UI requester Account delivery', (
             } else {
                 expect(result).toEqual({ ok: true, result: { type: 'pending', retryWithSameCreationKey: true, outcome: 'accepted' } });
                 expect(emitted).toHaveLength(1);
-                expect(JSON.stringify(emitted)).not.toContain(stored.token);
+                expect(JSON.stringify(emitted)).not.toContain(madeForMachine);
                 const opened = openSessionRequesterBootstrapRpcRequestV1({ request: emitted[0], machineId: machine.id,
                     installationId: machine.installationId!, installationPrivateKey: installation.secretKey });
-                expect(opened?.requesterBootstrap.credentials.token === stored.token).toBe(true);
+                expect(opened?.requesterBootstrap.credentials.token === madeForMachine).toBe(true);
             }
         } finally {
             await serverScopedRpcSocketPool.stopAll();

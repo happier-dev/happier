@@ -28,6 +28,7 @@ import { prepareInstalledRequesterAccountActionContext } from '@/daemon/sessionE
 import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
+import { answerOtherComputerSignIn } from '@/testkit/http/otherComputerSignIn';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { reloadConfiguration } from '@/configuration';
 import { encodeStoredCredentials, type StoredCredentials } from '@/persistence';
@@ -137,7 +138,8 @@ export async function createActionOperationCancellationFixture(input: Readonly<{
     if (method === 'POST' && [actionId, 'action.operations.cancel'].some(id => url.endsWith(bindExternalActionExecutionAuthorizationVerifyHttpPathV1(id)))) return {
       status: current ? 200 : 403,
       data: current ? ExternalActionExecutionAuthorizationVerifyResponseV1Schema.parse({ ok: true }) : { code: 'access_denied' } };
-    const result = await input.requestHttp?.(request);
+    const result = (method === 'POST' ? answerOtherComputerSignIn(url, request.body, request.options) : undefined)
+      ?? await input.requestHttp?.(request);
     if (result) return result;
     throw new Error(`Unexpected cancellation HTTP ${method} ${url}`);
   };

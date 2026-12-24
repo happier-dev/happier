@@ -1,4 +1,4 @@
-import type { AccountSignIn, LegacySignInsStatus } from "@happier-dev/protocol/auth/accountSignIns";
+import { OTHER_COMPUTER_SIGN_IN_METHOD_V1, type AccountSignIn, type LegacySignInsStatus } from "@happier-dev/protocol/auth/accountSignIns";
 import { ACCOUNT_SIGN_INS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from "@happier-dev/protocol/changes";
 import type { MachineAccessClassV1 } from "@happier-dev/protocol/machines/machineAccessV1";
 
@@ -69,6 +69,25 @@ export async function createAccountSignInInTx(tx: Tx, input: Readonly<{
         });
     }
     return id;
+}
+
+const OTHER_COMPUTER_METHOD_PREFIX = `${OTHER_COMPUTER_SIGN_IN_METHOD_V1}:`;
+
+/**
+ * The one sign-in this Account has on another person's computer. Every start there reuses it, so the
+ * list keeps one row per computer; ending that row ends all of this Account's work there.
+ */
+export async function ensureOtherComputerSignInInTx(tx: Tx, accountId: string, machineId: string): Promise<string> {
+    const method = `${OTHER_COMPUTER_METHOD_PREFIX}${machineId}`;
+    const current = await tx.accountSignIn.findFirst({ where: { accountId, kind: "terminal", method }, select: { id: true } });
+    return current?.id ?? await createAccountSignInInTx(tx, { accountId, kind: "terminal", method });
+}
+
+/** The stored `method` names the other computer; the public row carries the two apart. */
+function readListedSignInMethod(row: Readonly<{ method: string | null; machineId: string | null }>) {
+    return row.method?.startsWith(OTHER_COMPUTER_METHOD_PREFIX)
+        ? { method: OTHER_COMPUTER_SIGN_IN_METHOD_V1, machineId: row.method.slice(OTHER_COMPUTER_METHOD_PREFIX.length) }
+        : { method: row.method, machineId: row.machineId };
 }
 
 /** One sign-in, every legacy credential (rows with no sign-in), or every sign-in of the Account. */
@@ -151,11 +170,10 @@ export async function listAccountSignIns(
     const signIns = rows.flatMap(row => row.id === null ? [] : [{
         id: row.id,
         kind: row.kind as AccountSignInKind,
-        method: row.method,
+        ...readListedSignInMethod(row),
         label: row.label,
         createdAt: accountSignInTimestampMs(row.createdAt),
         lastSeenAt: row.lastSeenAt === null ? null : accountSignInTimestampMs(row.lastSeenAt),
-        machineId: row.machineId,
         current: row.id === currentSignInId,
     }]);
     return {

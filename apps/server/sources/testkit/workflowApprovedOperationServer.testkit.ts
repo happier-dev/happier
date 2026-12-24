@@ -34,6 +34,7 @@ import { registerWorkflowRunStorageRoutes } from '@/app/api/routes/automations/r
 import { registerExternalActionRoutes } from '@/app/api/routes/actions/registerExternalActionRoutes';
 import { registerRemoteMcpRoutes } from '@/app/api/routes/mcp/registerRemoteMcpRoutes';
 import { registerAccountEncryptionRoutes } from '@/app/api/routes/account/registerAccountEncryptionRoutes';
+import { registerAccountSignInRoutes } from '@/app/api/routes/auth/registerAccountSignInRoutes';
 import { registerAccountProfileRoute } from '@/app/api/routes/account/registerAccountProfileRoute';
 import { registerAccountSettingsRoutes } from '@/app/api/routes/account/registerAccountSettingsRoutes';
 import { registerProjectAccountRowRoutes } from '@/app/api/routes/projects/registerProjectAccountRowRoutes';
@@ -171,6 +172,7 @@ export async function startWorkflowApprovedOperationServer(input: Readonly<{
             registerWorkflowRunStorageRoutes(app);
             registerAccountEncryptionRoutes(app);
             registerAccountProfileRoute(app);
+            registerAccountSignInRoutes(app);
             registerAccountSettingsRoutes(app);
             registerProjectAccountRowRoutes(app);
             registerPromptLibraryRoutes(app);

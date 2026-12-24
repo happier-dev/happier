@@ -1,3 +1,4 @@
+import { answerOtherComputerSignIn } from '@/testkit/http/otherComputerSignIn';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import * as machineTransport from '@/session/transport/rpc/machineRpc';
@@ -83,6 +84,8 @@ describe('Project finite Actions through exact Machine transport', () => {
     });
     const posts = vi.spyOn(axios, 'post').mockImplementation(async (url, body, config) => {
       expect(config?.headers).toMatchObject({ Authorization: `Bearer ${token}` });
+      const otherComputer = answerOtherComputerSignIn(url, body, config);
+      if (otherComputer) return reply(otherComputer.data);
       const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
       const envelope = ExternalActionRequestEnvelopeV1Schema.parse(request.envelope);
       const actionId = url.includes('projects.worktree.ports.reassign') ? 'projects.worktree.ports.reassign' : 'projects.inspect';

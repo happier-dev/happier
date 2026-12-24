@@ -5,7 +5,7 @@ import type { ActionExecutorContext } from './executor/types.js';
 import type { ActionSessionAddressV1 } from './sessionTargetV1.js';
 import type { ApprovalExecutionOriginV1 } from '../approvals/approvalRequestV1.js';
 import { readRecord } from '../inputs/inputRecords.js';
-import { AUTH_TOKEN_KIND_AUTHORITIES, type AuthTokenAuthority, type AuthTokenKind } from '../auth/authToken.js';
+import { AUTH_TOKEN_KIND_AUTHORITIES, type AuthTokenAuthority, type AuthTokenKind, type OtherComputerSignInV1 } from '../auth/authToken.js';
 
 export const AUTHORITY_CEILING_HEADER_V1 =
   'x-happier-authority-ceiling' as const;
@@ -182,13 +182,15 @@ export function pluginActionInvokeConfirmationMismatchV1(context: Pick<ActionExe
 
 /**
  * The signed floor stays unchanged. A terminal (CLI login) is the person's own tool,
- * so its RPC invocations are person-class; every other kind keeps its minted authority.
+ * so its RPC invocations are person-class; every other kind keeps its minted authority. So does
+ * a terminal sign-in made for another person's computer: the person is not the one at it.
  */
 export function resolveEffectiveCredentialAuthority(input: Readonly<{
   credentialKind: AuthTokenKind;
   mintedAuthority: AuthTokenAuthority;
+  otherComputer?: OtherComputerSignInV1 | null;
 }>): AuthTokenAuthority {
-  if (input.credentialKind !== 'terminal') return input.mintedAuthority;
+  if (input.credentialKind !== 'terminal' || input.otherComputer) return input.mintedAuthority;
   return resolveInvocationAuthority({ credential: 'terminal', surface: 'rpc' });
 }
 
@@ -206,10 +208,11 @@ export function narrowCredentialAuthority(authority: AuthTokenAuthority, ceiling
  */
 export function resolveSocketRpcCallerAuthority(input: Readonly<{
   credentialKind: AuthTokenKind | null;
+  otherComputer?: OtherComputerSignInV1 | null;
   authorityCeiling?: unknown;
 }>): 'present_user' | 'account_automation' {
   if (!input.credentialKind) return 'account_automation';
   const effective = resolveEffectiveCredentialAuthority({ credentialKind: input.credentialKind,
-    mintedAuthority: AUTH_TOKEN_KIND_AUTHORITIES[input.credentialKind] });
+    otherComputer: input.otherComputer, mintedAuthority: AUTH_TOKEN_KIND_AUTHORITIES[input.credentialKind] });
   return narrowCredentialAuthority(effective, input.authorityCeiling) === 'present_user' ? 'present_user' : 'account_automation';
 }

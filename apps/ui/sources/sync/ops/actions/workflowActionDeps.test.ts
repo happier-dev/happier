@@ -1,3 +1,4 @@
+import { answerOtherComputerSignInForTests, createOtherComputerSignInTokenForTests } from '@/dev/testkit/fixtures/otherComputerSignIn';
 import type { AgentExecutionTargetV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { emptyPromptLibraryRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
 import { PromptLibraryCatalogKeyV1Schema } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
@@ -513,6 +514,8 @@ async function createHarness(mode: 'plain' | 'e2ee' = 'plain', options: Readonly
         if (target.pathname === '/v1/account/encryption') return json({ mode, updatedAt: 0 });
         if (target.pathname === '/v1/account/profile') return json({ ...profileDefaults, id: accountId });
         if (target.pathname === '/v1/account/authoring-memory') return json({ rows: [] });
+        const otherComputerSignIn = answerOtherComputerSignInForTests(target, init, accountId);
+        if (otherComputerSignIn) return otherComputerSignIn;
         if (target.pathname === '/v1/account/entity-rows/prompt-library' && mode === 'plain') return json({ status: 'listed',
             rows: PromptLibraryCatalogKeyV1Schema.options.map(key => ({ key, revision: 1, content: { t: 'plain', v: emptyPromptLibraryRecordV1(key) } })) });
         if (target.pathname === '/v2/changes') return json({ changes: [], nextCursor: 0 });
@@ -3119,7 +3122,7 @@ describe('UI Workflow Action front door', () => {
             const opened = openSessionRequesterBootstrapRpcRequestV1({ request: retained.payload,
                 machineId: 'machine-a', installationId: 'test-installation', installationPrivateKey: receiver.secretKey });
             expect(opened).toMatchObject({ scope: 'workflow_trigger', input: { scopeId: triggerId, automationId, operation: 'retain' },
-                requesterBootstrap: { credentials: { token: h.account.credentials.token } } });
+                requesterBootstrap: { credentials: { token: createOtherComputerSignInTokenForTests(accountId, 'machine-a') } } });
             expect(h.automationRows.has(automationId)).toBe(true);
             await expect(h.execute('workflow.trigger.update', { automationId, triggerId, expectedRevision: 1,
                 patch: { enabled: false } }, h.context)).resolves.toMatchObject({ ok: true });

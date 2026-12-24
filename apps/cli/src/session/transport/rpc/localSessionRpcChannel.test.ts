@@ -104,11 +104,12 @@ function resolvePeerHelper(): string {
 }
 import { EXTERNAL_ACTION_SOCKET_MIN_BUFFER_BYTES_V2 } from '@happier-dev/protocol/actions/externalActionLimits';
 
-function token(sub: string, kind: 'account' | 'terminal' | 'api_token' | 'ephemeral_session_runner' = 'terminal'): string {
+function token(sub: string, kind: 'account' | 'terminal' | 'api_token' | 'ephemeral_session_runner' = 'terminal',
+  otherComputer?: Readonly<{ v: 1; machineId: string }>): string {
   // Canonical kind→authority pairs (AUTH_TOKEN_KIND_AUTHORITIES).
   const authority = kind === 'account' ? 'present_user'
     : kind === 'ephemeral_session_runner' ? 'session_runtime' : 'account_automation';
-  const payload = Buffer.from(JSON.stringify({ sub, extras: { provenance: { v: 1, kind, authority } } })).toString('base64url');
+  const payload = Buffer.from(JSON.stringify({ sub, extras: { provenance: { v: 1, kind, authority }, ...(otherComputer ? { otherComputer } : {}) } })).toString('base64url');
   return `h.${payload}.s`;
 }
 
@@ -428,6 +429,21 @@ describe('same-machine Session RPC channel (callSessionRpc router)', () => {
       expect(live.seen.at(-1)!.callerAuthority).toBe('account_automation');
       expect(relay.calls).toBe(0);
     } finally { await live.retire(); }
+    // A sign-in made for another person's computer acts there without the person.
+    const made = token('acct-owner', 'terminal', { v: 1, machineId: 'studio' });
+    const guest = await host(SESSION, made);
+    try {
+      for (const caller of [made, OWNER]) {
+        await call(SESSION_RPC_METHODS.EXECUTION_RUN_LIST, {}, { token: caller });
+        expect(guest.seen.at(-1)!.callerAuthority).toBe('account_automation');
+      }
+    } finally { await guest.retire(); }
+    const own = await host();
+    try {
+      await call(SESSION_RPC_METHODS.EXECUTION_RUN_LIST, {}, { token: made });
+      expect(own.seen.at(-1)!.callerAuthority).toBe('account_automation');
+      expect(relay.calls).toBe(0);
+    } finally { await own.retire(); }
     // A restricted host credential (API token, ephemeral runner) never serves locally.
     for (const kind of ['api_token', 'ephemeral_session_runner'] as const) {
       const restricted = await host(SESSION, token('acct-owner', kind));

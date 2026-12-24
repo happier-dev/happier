@@ -2,7 +2,7 @@ import type { FastifyError, FastifyReply } from "fastify";
 import { ACCOUNT_DIRECTORY_HOME_HTTP_PATH_V1, ACCOUNT_DIRECTORY_HOME_LOGIN_ASSERTION_HTTP_PATH_V1, ACCOUNT_DIRECTORY_HOMES_HTTP_PATH_V1, ACCOUNT_DIRECTORY_LINKS_HTTP_PATH_V1, ACCOUNT_DIRECTORY_ME_HTTP_PATH_V1, ACCOUNT_DIRECTORY_PREFERRED_HOME_HTTP_PATH_V1, HOME_LOGIN_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountDirectory';
 import { type Fastify } from "@/app/api/types";
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
-import { requirePresentUser, PresentUserRequiredResponseSchema } from "@/app/api/utils/requirePresentUser";
+import { requireOwnSignIn, requirePresentUser, PresentUserRequiredResponseSchema } from "@/app/api/utils/requirePresentUser";
 import { auth } from "@/app/auth/auth";
 import { createHomeApprovalGate } from "@/app/api/routes/auth/homeApprovalGate";
 import { registerAccountDirectoryPrivateLabelRecipientCensusRoute } from "@/app/api/routes/account/registerPrivateLabelRecipientCensusRoute";
@@ -156,7 +156,7 @@ export function registerAccountDirectoryLinkRoutes(app: Fastify): void {
 
     app.put(ACCOUNT_DIRECTORY_LINKS_HTTP_PATH_V1, {
         errorHandler: accountDirectoryRouteErrorHandler,
-        preHandler: [app.authenticate, requirePresentUser],
+        preHandler: [app.authenticate, requireOwnSignIn],
         config: { connectionAuthFailureError: "invalid_token", rateLimit: resolveApiHotEndpointRateLimit(process.env, "accountDirectory.mutate") },
         schema: { params: AccountDirectoryLinkParamsV1Schema, body: AccountDirectoryLinkPutRequestSchema, response: { ...ACCOUNT_DIRECTORY_BOUNDARY_ERROR_RESPONSES, 200: AccountDirectoryLinkPutResponseV1Schema, 403: PresentUserRequiredResponseSchema, 409: AccountDirectoryRouteErrorResponseV1Schema } },
     }, async (request, reply) => {

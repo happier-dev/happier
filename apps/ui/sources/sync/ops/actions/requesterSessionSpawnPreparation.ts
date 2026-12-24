@@ -10,6 +10,7 @@ import type { AccountProofKeysV1 } from '@happier-dev/protocol/crypto/accountKey
 import { resolveAccountContentSecretKey } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
 import { encodeBase64 } from '@/encryption/base64';
+import { requestOtherComputerSignIn } from '@/sync/api/account/accountSignIns';
 
 import type { LazyActionAccountContext } from './actionAccountContext';
 type RequesterSessionSpawnDisposition = Readonly<{ kind: 'own' }>
@@ -89,7 +90,7 @@ export function resolveRequesterSessionSpawnDisposition(params: Readonly<{
  * requester's new records (an Ask) to once the Home's signed proof names it. No Account key leaves this device; the
  * person's own Machine uses the keys its daemon holds.
  */
-export function serializeRequesterAccountCredentials(credentials: AuthCredentials, ownAccountXWingPublicKey: Uint8Array | undefined) {
+export function serializeRequesterAccountCredentials(credentials: Pick<AuthCredentials, 'token'>, ownAccountXWingPublicKey: Uint8Array | undefined) {
     return SessionRequesterBootstrapCredentialsV1Schema.parse({ token: credentials.token,
         ...(ownAccountXWingPublicKey ? { accountXWingPublicKey: encodeBase64(ownAccountXWingPublicKey, 'base64') } : {}) });
 }
@@ -117,17 +118,32 @@ export function resolveAccountProofKeys(credentials: AuthCredentials, custody: '
     return { contentKey: resolveAccountContentSecretKey(resolveAccountScopedCryptoMaterialFromCredentials(credentials)) };
 }
 
-/** The private spawn wire shape follows the shared requester Account credential codec. */
-export function buildRequesterSessionCreationContext(credentials: AuthCredentials,
-    ownAccountXWingPublicKey: Uint8Array | undefined): SessionRequesterCreationContextV1 {
-    return SessionRequesterCreationContextV1Schema.parse({ v: 1, disposition: 'ordinary_requester',
-        credentials: serializeRequesterAccountCredentials(credentials, ownAccountXWingPublicKey) });
+/**
+ * What the named Machine receives, read right before it is sealed. Another person's Machine gets the sign-in the Home
+ * makes for it; this device's own sign-in goes only to the person's own Machine, and never stands in when the Home refuses.
+ */
+export async function prepareRequesterAccountCredentials(
+    account: LazyActionAccountContext,
+    target: Readonly<{ machineId: string; ownMachine: boolean }>,
+    signal?: AbortSignal,
+) {
+    const [ownAccountXWingPublicKey, token] = await Promise.all([
+        readRequesterAccountXWingPublicKey(account, signal),
+        target.ownMachine ? account.credentials.token : requestOtherComputerSignIn(target.machineId, { accountContext: account, signal }),
+    ]);
+    account.assertCurrent();
+    return serializeRequesterAccountCredentials({ token }, ownAccountXWingPublicKey);
 }
 
-/** Original-Home sign-in preparation, after Action admission and before private Machine dispatch. */
-export async function prepareRequesterSessionForSpawn(context: LazyActionAccountContext): Promise<SessionRequesterCreationContextV1> {
+/** The private spawn wire shape follows the shared requester Account credential codec. */
+export function buildRequesterSessionCreationContext(
+    credentials: ReturnType<typeof serializeRequesterAccountCredentials>): SessionRequesterCreationContextV1 {
+    return SessionRequesterCreationContextV1Schema.parse({ v: 1, disposition: 'ordinary_requester', credentials });
+}
+
+/** Sign-in preparation for another person's Machine, after Action admission and before private Machine dispatch. */
+export async function prepareRequesterSessionForSpawn(context: LazyActionAccountContext, machineId: string,
+    signal?: AbortSignal): Promise<SessionRequesterCreationContextV1> {
     context.assertCurrent();
-    const ownAccountXWingPublicKey = await readRequesterAccountXWingPublicKey(context);
-    context.assertCurrent();
-    return buildRequesterSessionCreationContext(context.credentials, ownAccountXWingPublicKey);
+    return buildRequesterSessionCreationContext(await prepareRequesterAccountCredentials(context, { machineId, ownMachine: false }, signal));
 }

@@ -6,6 +6,7 @@ import {
     AuthTokenProvenanceV2Schema,
     AuthTokenProvenanceSchema,
     readAuthTokenProvenance,
+    readOtherComputerSignIn,
 } from './authToken.js';
 
 describe('auth token provenance contract', () => {
@@ -128,5 +129,15 @@ describe('auth token provenance contract', () => {
             ...snapshot,
             evidence: [...snapshot.evidence, ...snapshot.evidence],
         }).success).toBe(false);
+    });
+
+    it.each([
+        { name: 'normalized extras', payload: { extras: { otherComputer: { v: 1, machineId: 'studio' } } }, machineId: 'studio' },
+        { name: 'the raw claim', payload: { otherComputer: { v: 1, machineId: 'studio' } }, machineId: 'studio' },
+        { name: 'no mark', payload: { extras: { sid: 'sign-in' } }, machineId: undefined },
+        { name: 'an incomplete mark', payload: { otherComputer: { v: 1 } }, machineId: undefined },
+        { name: 'no payload', payload: null, machineId: undefined },
+    ])('reads which other computer a sign-in was made for from $name', ({ payload, machineId }) => {
+        expect(readOtherComputerSignIn(payload)?.machineId).toBe(machineId);
     });
 });

@@ -1,5 +1,6 @@
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { createServer } from 'node:http';
+import { text } from 'node:stream/consumers';
 import { Server } from 'socket.io';
 import { afterEach, describe, expect, it } from 'vitest';
 import { MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
@@ -26,6 +27,7 @@ import { createCliMachineActionTransport } from '@/session/actions/cliActionDeps
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { socketRpcCodec, type SocketRpcContent } from '@happier-dev/sync-client';
 import { createMachineContentCodec } from '@/api/machine/machineStoredContent';
+import { answerOtherComputerSignIn } from '@/testkit/http/otherComputerSignIn';
 import { MachineSetupApplyInputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 
 const homes: Array<Readonly<{ close(): Promise<void> }>> = [];
@@ -51,6 +53,11 @@ async function createHome(ownerToken: string | null, installationPublicKey?: str
         storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER } }));
     } else if (ownerToken === null || request.headers.authorization !== `Bearer ${ownerToken}`) {
       response.writeHead(401).end('{}');
+    } else if (request.method === 'POST') {
+      void text(request).then(body => {
+        const made = answerOtherComputerSignIn(`http://home.invalid${request.url}`, body, { headers: { authorization: `Bearer ${ownerToken}` } });
+        response.writeHead(made?.status ?? 404).end(JSON.stringify(made?.data ?? {}));
+      });
     } else if (request.url === '/v1/account/encryption/currentness') {
       response.end(JSON.stringify({ mode: accountMode, version: 1, signingKeyFingerprint: null,
         contentKeyFingerprint: null, updatedAt: 1 }));

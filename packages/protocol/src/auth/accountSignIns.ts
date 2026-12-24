@@ -6,6 +6,17 @@ export const ACCOUNT_SIGN_INS_LIST_HTTP_PATH_V1 = '/v1/account/sign-ins/list';
 export const ACCOUNT_SIGN_INS_REVOKE_HTTP_PATH_V1 = '/v1/account/sign-ins/revoke';
 export const ACCOUNT_SIGN_INS_REVOKE_LEGACY_HTTP_PATH_V1 = '/v1/account/sign-ins/revoke-legacy';
 export const ACCOUNT_SIGN_INS_LOGOUT_HTTP_PATH_V1 = '/v1/account/sign-ins/logout';
+/** The person's own sign-in asks for the one their work takes to another person's computer. */
+export const ACCOUNT_SIGN_INS_OTHER_COMPUTER_HTTP_PATH_V1 = '/v1/account/sign-ins/other-computer';
+/** `method` of a sign-in made for another person's computer; its `machineId` names that computer. */
+export const OTHER_COMPUTER_SIGN_IN_METHOD_V1 = 'other_computer';
+
+export const AccountSignInForOtherComputerInputSchema = lazyZodSchema(() => z.strictObject({
+  machineId: z.string().check(z.trim(), z.minLength(1), z.maxLength(512)),
+}));
+export const AccountSignInForOtherComputerOutputSchema = lazyZodSchema(() => z.strictObject({
+  token: z.string().check(z.minLength(1)),
+}));
 
 export const RevokeLegacyAccountSignInsInputSchema = lazyZodSchema(() => z.strictObject({}));
 export const AccountSignInsListInputSchema = lazyZodSchema(() => z.strictObject({

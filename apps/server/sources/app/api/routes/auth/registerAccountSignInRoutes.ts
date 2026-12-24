@@ -1,8 +1,11 @@
 import {
     ACCOUNT_SIGN_INS_LIST_HTTP_PATH_V1,
     ACCOUNT_SIGN_INS_LOGOUT_HTTP_PATH_V1,
+    ACCOUNT_SIGN_INS_OTHER_COMPUTER_HTTP_PATH_V1,
     ACCOUNT_SIGN_INS_REVOKE_HTTP_PATH_V1,
     ACCOUNT_SIGN_INS_REVOKE_LEGACY_HTTP_PATH_V1,
+    AccountSignInForOtherComputerInputSchema,
+    AccountSignInForOtherComputerOutputSchema,
     AccountSignInNotFoundSchema,
     AccountSignInsListInputSchema,
     AccountSignInsListOutputSchema,
@@ -11,11 +14,12 @@ import {
     RecordedAccountSignInRequiredSchema,
     RevokeLegacyAccountSignInsInputSchema,
 } from "@happier-dev/protocol/auth/accountSignIns";
+import type { OtherComputerSignInV1 } from "@happier-dev/protocol/auth/authToken";
 import { type Fastify } from "../../types";
 import { auth } from "@/app/auth/auth";
 import { z } from "zod/mini";
-import { requireNonMachinePresentUserSignIn, requirePresentUser, PresentUserRequiredResponseSchema } from "@/app/api/utils/requirePresentUser";
-import { listAccountSignIns, revokeAccountSignInInTx } from "@/app/auth/accountSignIns";
+import { requireNonMachinePresentUserSignIn, requireOwnSignIn, requirePresentUser, PresentUserRequiredResponseSchema } from "@/app/api/utils/requirePresentUser";
+import { ensureOtherComputerSignInInTx, listAccountSignIns, revokeAccountSignInInTx } from "@/app/auth/accountSignIns";
 import { eventRouter } from "@/app/events/eventRouter";
 import { completeAccountContentRootUpgradeInTx, readAccountUpgradeBlockingMachineIdsInTx } from "@/app/encryption/completeAccountContentRootUpgrade";
 import { acquireAccountSessionOwnerMetadataFenceInTx } from "@/app/encryption/accountSessionOwnerMetadataFence";
@@ -32,7 +36,7 @@ async function revoke(accountId: string, signInId: string): Promise<boolean> {
     return removed;
 }
 
-/** Lists and revokes sign-ins for the Account admitted by the request credential. */
+/** Lists, makes and revokes sign-ins for the Account admitted by the request credential. */
 export function registerAccountSignInRoutes(app: Fastify): void {
     const preHandler = [app.authenticate, requirePresentUser];
     const revokeOtherSignIns = [app.authenticate, requireNonMachinePresentUserSignIn];
@@ -54,6 +58,26 @@ export function registerAccountSignInRoutes(app: Fastify): void {
         if (!needsBlockers) return reply.send(result);
         const upgradeBlockingMachineIds = await inReadSnapshot(tx => readAccountUpgradeBlockingMachineIdsInTx(tx, request.userId));
         return reply.send({ ...result, upgradeBlockingMachineIds });
+    });
+
+    // What the person's work on another person's computer signs in with. The Home signs the computer into it, so
+    // the holder keeps this Account's work there and nothing that manages the Account. That computer's own access
+    // is decided where the work is admitted; this answer says nothing about it.
+    app.post(ACCOUNT_SIGN_INS_OTHER_COMPUTER_HTTP_PATH_V1, {
+        preHandler: [app.authenticate, requireOwnSignIn],
+        schema: {
+            body: AccountSignInForOtherComputerInputSchema,
+            response: { 200: AccountSignInForOtherComputerOutputSchema, 403: PresentUserRequiredResponseSchema },
+        },
+    }, async (request, reply) => {
+        const otherComputer: OtherComputerSignInV1 = { v: 1, machineId: request.body.machineId };
+        const token = await inTx(async tx => auth.createTokenInTx(tx, request.userId, { otherComputer }, {
+            signIn: { existing: await ensureOtherComputerSignInInTx(tx, request.userId, otherComputer.machineId) },
+            kind: "terminal",
+            authority: "account_automation",
+            ...(request.authTokenAuthenticationEvidence?.length ? { authenticationEvidence: request.authTokenAuthenticationEvidence } : {}),
+        }));
+        return await reply.send({ token });
     });
 
     app.post(ACCOUNT_SIGN_INS_REVOKE_HTTP_PATH_V1, {

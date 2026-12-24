@@ -45,7 +45,7 @@ import { throwIfAborted } from '@/utils/runtime/abortSignals';
 import { proveSessionRequesterRequestV1, sealSessionRequesterBootstrapRpcRequestV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { decodeEncryptedDataKeyEnvelopeV1Base64 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { ENCRYPTED_DATA_KEY_SELF_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
-import { buildRequesterSessionCreationContext, readRequesterAccountXWingPublicKey, resolveAccountProofKeys } from './requesterSessionSpawnPreparation';
+import { buildRequesterSessionCreationContext, prepareRequesterAccountCredentials, resolveAccountProofKeys } from './requesterSessionSpawnPreparation';
 import { withActionAccountRequestSignal, type LazyActionAccountContext } from './actionAccountContext';
 
 type SpawnArgs = Parameters<NonNullable<ActionExecutorDeps['sessionSpawnNew']>>[0];
@@ -313,14 +313,15 @@ export async function createUiPreparedSessionBirthV1(
                 tag: sessionEncryption.deriveInputEqualityTagV1(serializeSessionInputRequestEqualityIntentV1({
                     requestEnvelope: { v: 1, kind: 'sessionInputRequest', localId, content: { t: 'plain', v: record } }, requestedAction,
                 })) } : undefined;
-            const ownAccountXWingPublicKey = usesOwnRoot ? undefined : await readRequesterAccountXWingPublicKey(account, args.signal);
+            const requesterCredentials = usesOwnRoot ? undefined : await prepareRequesterAccountCredentials(account, {
+                machineId: machine.id, ownMachine: machine.access?.custodian.accountId === account.accountId }, args.signal);
             account.assertCurrent();
-            const requesterBootstrap = usesOwnRoot
+            const requesterBootstrap = !requesterCredentials
                 ? { v: 1 as const, kind: 'own_content_root_v1' as const, installationId }
                 : (() => {
                     const request = {
                         kind: 'requester_session_bootstrap_v1', input: { ...input, teamCredentialBindings },
-                        requesterBootstrap: { ...buildRequesterSessionCreationContext(account.credentials, ownAccountXWingPublicKey),
+                        requesterBootstrap: { ...buildRequesterSessionCreationContext(requesterCredentials),
                             sessionId: birth.sessionId, sessionCreationDisposition: birth.disposition },
                     } as const;
                     return sealSessionRequesterBootstrapRpcRequestV1({

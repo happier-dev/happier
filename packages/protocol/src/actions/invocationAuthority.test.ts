@@ -1,11 +1,16 @@
 import { describe, expect, it } from 'vitest';
-import { resolveInvocationAuthority } from './invocationAuthority.js';
+import { resolveInvocationAuthority, resolveSocketRpcCallerAuthority } from './invocationAuthority.js';
 import { canCredentialDecideV1, resolveCredentialActionAdmissionV1 } from './decisionAuthority.js';
 import { API_TOKEN_FULL_GRANT_V1 } from '../auth/apiTokenGrant.js';
 import { getActionSpec, listActionSpecs } from './actionSpecs.js';
 import { resolveSocketRpcSessionAuthorization } from '../rpc/index.js';
 
 describe('verified invocation authority', () => {
+  it('leaves a sign-in made for another person’s computer at its signed authority', () => {
+    const otherComputer = { v: 1, machineId: 'studio' } as const;
+    expect(resolveSocketRpcCallerAuthority({ credentialKind: 'terminal' })).toBe('present_user');
+    expect(resolveSocketRpcCallerAuthority({ credentialKind: 'terminal', otherComputer })).toBe('account_automation');
+  });
   it('resolves credential and surface without caller claims', () => {
     // A terminal credential is the person's own tool: person-class without any Account policy.
     expect(resolveInvocationAuthority({ credential: 'terminal', surface: 'cli' })).toBe('present_user');

@@ -17,6 +17,8 @@ import type { SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { createAccountTokenForTests, createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
+import { ACCOUNT_SIGN_INS_OTHER_COMPUTER_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountSignIns';
+import { registerAccountSignInRoutes } from '@/app/api/routes/auth/registerAccountSignInRoutes';
 import { eventRouter } from '@/app/events/connectionEventRouter';
 import { evaluateAccountStoredContentCompatibility } from '@/app/clientCompatibility/accountStoredContentCompatibility';
 import { createSocketRoomDiscoveryHarness } from '@/app/api/testkit/socketHarness';
@@ -35,6 +37,7 @@ import { createLiveWorkProducerGroup, createManagedActivityInventory, type LiveW
 import { createAdmittedPluginRuntimeFixture } from '../../../../cli/src/plugins/testkit/admittedRuntime';
 import { pluginReloadController } from '../../../../cli/src/plugins/runtime/reload/singleton';
 import { authorizeResolvedProjectExecLaunchForHost, createProjectNativeToolchainIoForHost } from '../../../../cli/src/plugins/runtime/invocation/services/exec';
+import { isOtherComputerSignIn } from '../../../../cli/src/api/accountSignInForOtherComputer';
 import { ApiMachineClient } from '../../../../cli/src/api/apiMachine';
 import { executeExternalAction } from '../../../../cli/src/daemon/externalActions/executeExternalAction';
 import { projectExternalActionRequesterHttpAuthorization } from '../../../../cli/src/api/externalActionExecutionAuthorization';
@@ -459,6 +462,7 @@ describe('Machine grant withdrawal through requester runtime custody', () => {
         const app = createAuthenticatedTestApp({ authentication: 'real' });
         machinesRoutes(app);
         registerProjectAccountRowRoutes(app);
+        registerAccountSignInRoutes(app);
         if (currentRequester) registerAccountEncryptionRoutes(app);
         if (currentRequester === 'remove-files') registerProjectTrustRoutes(app);
         let projectRowsAtHome = false;
@@ -466,6 +470,9 @@ describe('Machine grant withdrawal through requester runtime custody', () => {
         const actionIo = createSocketRoomDiscoveryHarness(async room => actionDaemon && (room === actionDaemon.id
             || room === `rpc:${actionDaemon.data?.userId}:${actionDaemon.data?.machineId}:${EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1}`) ? [actionDaemon] : []);
         registerExternalActionRoutes(app, { dispatch: createExternalActionDaemonDispatcher({ io: actionIo }) });
+        // Work that runs on another person's Machine holds the sign-in the Home made for that Machine.
+        const hostedToken = foreignSource ? (await app.inject({ method: 'POST', url: ACCOUNT_SIGN_INS_OTHER_COMPUTER_HTTP_PATH_V1,
+            headers: { authorization: `Bearer ${requesterToken}` }, payload: { machineId: 'machine' } })).json<{ token: string }>().token : undefined;
         syncNativeActive.value = true;
         onTestFinished(async () => { syncNativeActive.value = false; syncNative.reset(); await app.close(); });
         const forwarded: SocketRpcRequestPayload[] = [];
@@ -588,9 +595,10 @@ describe('Machine grant withdrawal through requester runtime custody', () => {
                 if (recordPreviewRows && path.startsWith(`${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/`)) {
                     const bearer = config?.headers?.Authorization;
                     previewRowReaders.push(config?.headers?.[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER] ? 'action'
-                        : bearer === `Bearer ${requesterToken}` || (!foreignSource && bearer === `Bearer ${installedToken}`) ? 'requester' : 'other');
+                        : (foreignSource ? !!bearer && isOtherComputerSignIn(bearer.slice('Bearer '.length))
+                            : bearer === `Bearer ${requesterToken}` || bearer === `Bearer ${installedToken}`) ? 'requester' : 'other');
                 }
-                if (!path.endsWith('/admission/verify') && !path.startsWith('/v1/actions/')
+                if (!path.endsWith('/admission/verify') && !path.startsWith('/v1/actions/') && path !== ACCOUNT_SIGN_INS_OTHER_COMPUTER_HTTP_PATH_V1
                     && !(projectRowsAtHome && path.startsWith(`${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/`))
                     && !(currentRequester === 'remove-files' && path.startsWith(`${PROJECT_TRUST_ROUTE_V1}/`))) return undefined;
                 const headers = path.endsWith('/admission/verify')
@@ -742,6 +750,7 @@ describe('Machine grant withdrawal through requester runtime custody', () => {
             machineId: source.id, targetMachineId: target.id, targetWorkspaceRefId: setup.targetRef.id,
             expectedRelationship: graph.relationships[0] };
         const requesterCredentials = { token: requesterToken, encryption: null };
+        const hostedCredentials = { token: hostedToken ?? requesterToken, encryption: null };
         const inspect = async (input: unknown, credentials = requesterCredentials) => await callExactMachineRpc({ machineId: source.id,
             credentials, serverUrl: setup.installed.serverHttpBaseUrl,
             method: RPC_METHODS.DAEMON_WORKSPACE_SYNC_COMMITTED_COPY_INSPECT, request: input });
@@ -769,7 +778,7 @@ describe('Machine grant withdrawal through requester runtime custody', () => {
         }
         const executePreviewViaMcp = async (input = preview): Promise<unknown> => {
             const { mcp } = runWithServerHttpBaseUrl(setup.installed.serverHttpBaseUrl, () => createExternalMcpServer({
-                credentials: requesterCredentials, machineId: source.id, daemonControlTarget: null,
+                credentials: hostedCredentials, machineId: source.id, daemonControlTarget: null,
                 serverFeaturesSnapshot: { status: 'ready', features: FeaturesResponseSchema.parse({ features: {},
                     capabilities: { serverIdentity: { serverIdentityId: setup.installed.homeServerIdentityId } } }) },
             }));
@@ -934,7 +943,7 @@ describe('Machine grant withdrawal through requester runtime custody', () => {
         const features = FeaturesResponseSchema.parse({ features: {},
             capabilities: { serverIdentity: { serverIdentityId: setup.installed.homeServerIdentityId } } });
         const cleanup = runWithServerHttpBaseUrl(setup.installed.serverHttpBaseUrl, () => createExternalMcpServer({
-            credentials: requesterCredentials, machineId: source.id, daemonControlTarget: null,
+            credentials: hostedCredentials, machineId: source.id, daemonControlTarget: null,
             serverFeaturesSnapshot: { status: 'ready', features },
         }));
         const cleanupClient = new Client({ name: 'requester-copy-retirement', version: '1' });

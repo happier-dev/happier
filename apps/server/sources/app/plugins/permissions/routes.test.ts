@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 import { createFakeRouteApp } from "@/app/api/testkit/routeHarness";
-import { requirePresentUser } from "@/app/api/utils/requirePresentUser";
+import { requireOwnSignIn } from "@/app/api/utils/requirePresentUser";
 import { registerApiRoutes } from "@/app/api/api";
 import { registerPluginPermissionGrantRoutes } from "./routes";
 
@@ -31,12 +31,12 @@ describe("plugin permission grant routes", () => {
         ] as const) {
             expect(app.routes.get(route)?.opts.preHandler).toBe(app.authenticate);
         }
-        // Human grant decisions are present-user only.
+        // Human grant decisions need the person’s own sign-in.
         for (const route of [
             "POST /v1/plugins/permissions/grants/grant",
             "POST /v1/plugins/permissions/grants/dismissRequest",
         ] as const) {
-            expect(app.routes.get(route)?.opts.preHandler).toEqual([app.authenticate, requirePresentUser]);
+            expect(app.routes.get(route)?.opts.preHandler).toEqual([app.authenticate, requireOwnSignIn]);
         }
     });
 

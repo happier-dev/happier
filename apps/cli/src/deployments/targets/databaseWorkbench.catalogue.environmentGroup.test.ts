@@ -1,3 +1,4 @@
+import { createOtherComputerSignInToken, registerOtherComputerSignInRoute } from '@/testkit/http/otherComputerSignIn';
 import { describe, expect, it } from 'vitest';
 import fastify from 'fastify';
 import nacl from 'tweetnacl';
@@ -503,6 +504,7 @@ async function createMultiLinkCatalogueHarness(options: Readonly<{
         };
     });
 
+    registerOtherComputerSignInRoute(home);
     const restoreHttp = installAxiosFastifyAdapter({ app: home, origin: options.origin });
 
     const createCatalogService = (seedOverrides: Readonly<{
@@ -667,7 +669,7 @@ describe('Workbench database catalogue environment grouping and local dispatch c
             expect(counters.singleLinkArtifactGets).toHaveLength(0);
             expect(counters.batchArtifactReads).toHaveLength(2);
 
-            // Every child dispatch preserves requester-bob's credentials (never custodian-alice's).
+            // Every child dispatch carries requester-bob's work, with the sign-in the Home made for that controller.
             for (const call of counters.actionDispatchCalls) {
                 expect(call.authorizationHeader).toBe(`Bearer ${harness.requesterToken}`);
                 expect(call.executionAuthorization?.binding.accountId).toBe('requester-bob');
@@ -682,7 +684,7 @@ describe('Workbench database catalogue environment grouping and local dispatch c
                     installationPrivateKey: keyPair.secretKey,
                     includeInvocation: true,
                 });
-                expect(opened?.credentials.token).toBe(harness.requesterToken);
+                expect(opened?.credentials.token).toBe(createOtherComputerSignInToken('requester-bob', call.machineId));
             }
         } finally {
             await harness.dispose();

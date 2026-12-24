@@ -1,3 +1,4 @@
+import { answerOtherComputerSignIn } from '@/testkit/http/otherComputerSignIn';
 import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
 // Transform the Account host graph during collection; the test clock measures execution.
 import '@/plugins/runtime/accountExecutionRuntime';
@@ -978,6 +979,8 @@ describe('paired terminal Action admission', () => {
             let receivingAccount: unknown;
             const dispatched: unknown[] = [];
             vi.spyOn(axios, 'post').mockImplementation(async (url, body, options) => {
+                const otherComputer = answerOtherComputerSignIn(url, body, options);
+                if (otherComputer) return otherComputer;
                 if (url.endsWith(PROFILE_RECORD_READ_ROUTE_V1) && requesterRow && custodianRow) {
                     const row = profileRowOf(options?.headers?.Authorization, requesterRow, custodianRow);
                     return { status: 200, data: ProfileRowReadWithTransferV1Schema.parse({ transferControl,

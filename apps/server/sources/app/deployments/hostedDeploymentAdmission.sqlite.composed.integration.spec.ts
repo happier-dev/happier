@@ -59,6 +59,8 @@ import { registerExternalActionRoutes } from '@/app/api/routes/actions/registerE
 import { registerAutomationActionIndexRoutes } from '@/app/api/routes/automations/registerAutomationActionIndexRoutes';
 import { accountRoutes } from '@/app/api/routes/account/accountRoutes';
 import { registerAuthPingRoute } from '@/app/api/routes/auth/registerAuthPingRoute';
+import { registerAccountSignInRoutes } from '@/app/api/routes/auth/registerAccountSignInRoutes';
+import { ACCOUNT_SIGN_INS_OTHER_COMPUTER_HTTP_PATH_V1, AccountSignInForOtherComputerOutputSchema } from '@happier-dev/protocol/auth/accountSignIns';
 import { machinesRoutes } from '@/app/api/routes/machines/machinesRoutes';
 import { registerSessionCreateOrLoadRoute } from '@/app/api/routes/session/registerSessionCreateOrLoadRoute';
 import { featuresRoutes } from '@/app/api/routes/features/featuresRoutes';
@@ -176,6 +178,7 @@ function hostedDeploymentRoutes(app: Parameters<typeof registerDeploymentRoutes>
     registerDeploymentRoutes(app);
     artifactsRoutes(app);
     accountRoutes(app);
+    registerAccountSignInRoutes(app);
     featuresRoutes(app);
     registerAuthPingRoute(app);
     if (!app.hasDecorator('disconnectAccountSockets')) app.decorate('disconnectAccountSockets', () => {});
@@ -749,6 +752,11 @@ describe('hosted deployment admission', () => {
                 });
                 expect(registered.statusCode, registered.body).toBe(200);
                 const { machine } = registered.json<{ machine: { id: string } }>();
+                // The guest's Session there signs in with what the Home makes for that computer; only the App keeps `person`.
+                const made = await post(ACCOUNT_SIGN_INS_OTHER_COMPUTER_HTTP_PATH_V1, { machineId: machine.id });
+                expect(made.statusCode, made.body).toBe(200);
+                const { token: sessionSignIn } = AccountSignInForOtherComputerOutputSchema.parse(made.json());
+                const sessionCredentials = { token: sessionSignIn, encryption };
                 const birthWritePolicy = admitAccountWritePolicy({ mode, accountScopedWriteV2At: null });
                 const sessionKey = await createResourceDataKey({ suite: 'legacy', purpose: 'session', credentials, mode });
                 const metadata = buildSessionMetadataEnvelopeFields({ credentials, writePolicy: birthWritePolicy, accountEncryptionMode: mode,
@@ -758,7 +766,7 @@ describe('hosted deployment admission', () => {
                 });
                 const { ownerMetadataValue: _ownerMetadataValue, ...metadataFields } = metadata;
                 const born = await app.inject({ method: 'POST', url: '/v1/sessions',
-                    headers: { authorization: `Bearer ${person}`, ...compatibilityHeaders },
+                    headers: { authorization: `Bearer ${sessionSignIn}`, ...compatibilityHeaders },
                     payload: { tag: randomUUID(), ...metadataFields, encryptionMode: mode,
                         dataEncryptionKey: sessionKey.mode === 'e2ee' ? sessionKey.dataEncryptionKey : null },
                 });
@@ -794,7 +802,7 @@ describe('hosted deployment admission', () => {
                 }))).resolves.toMatchObject({ ok: true });
                 const origin = homeOrigin = await app.listen({ host: '127.0.0.1', port: 0 });
                 const { socket: client, transport } = createHappierSocket({
-                    endpoint: origin, token: person, clientType: 'session-scoped', sessionId: session.id, machineId: machine.id,
+                    endpoint: origin, token: sessionSignIn, clientType: 'session-scoped', sessionId: session.id, machineId: machine.id,
                     authExtras: buildCurrentCliClientCompatibilitySocketAuth('session-runner'),
                 });
                 const worker = startDeploymentWorker();
@@ -814,7 +822,7 @@ describe('hosted deployment admission', () => {
                     const caller = { kind: 'session', sessionId: session.id, starterDepth: 0, turnDepth: 0 } as const;
                     const sessionInputSource = { sourceSessionId: session.id, sourceTurnId: 'approved-turn', via: 'action' } as const;
                     const callerPermissionMode = 'default' as const;
-                    const accountStorage = await resolveCliAccountContentStorageContext({ credentials, serverBaseUrl: origin });
+                    const accountStorage = await resolveCliAccountContentStorageContext({ credentials: sessionCredentials, serverBaseUrl: origin });
                     expect(accountStorage.mode).toBe(mode);
                     const actionCrypto = accountStorage.mode === 'e2ee' ? {
                         material: projectExternalActionAccountMaterialV2(accountStorage.material),
@@ -823,7 +831,7 @@ describe('hosted deployment admission', () => {
                     const issued = await prepareExternalActionRequesterAccountAuthorizationResult({
                         accountId: account.id, serverId, serverIdentityId: serverId, serverHttpBaseUrl: origin,
                         actionId, input, machineId: machine.id, sourceMachineId: machine.id, target, requestId,
-                        token: person, tokenEpochHint: account.tokenEpoch, accountEncryptionMode: mode,
+                        token: sessionSignIn, tokenEpochHint: account.tokenEpoch, accountEncryptionMode: mode,
                         ...(actionCrypto ? { actionCrypto } : {}),
                         sessionActionOrigin: { v: 1, caller, sourceTurnId: sessionInputSource.sourceTurnId, callerPermissionMode, requestId },
                         installationId, privateKey: keys.privateKey,
@@ -835,7 +843,7 @@ describe('hosted deployment admission', () => {
                     const signApprovalInput: NonNullable<ActionExecutorContext['signExternalActionApprovalInput']> = proof =>
                         signExternalActionApprovalInputV1({ ...proof, authorizationToken: proof.authorization.token, privateKey: keys.privateKey });
                     const approvals = (token: string) => createCliApprovalsArtifactStore({
-                        credentials: { token, encryption: token === person ? encryption : null },
+                        credentials: { token, encryption: token === custodianToken ? null : encryption },
                         serverId, serverIdentityId: serverId, serverHttpBaseUrl: origin,
                     });
                     const verifyAuthorization = (retained: Parameters<typeof verifyExternalActionExecutionAuthorizationCurrent>[0]['authorization']) =>
@@ -869,7 +877,7 @@ describe('hosted deployment admission', () => {
                                 resolveCurrentPermissionMode: async () => callerPermissionMode,
                                 resolveCurrentSessionAgentSpawnPolicyV1: async (_origin, signal) =>
                                     (await resolveAvailableAccountSettings({
-                                        credentials: { token, encryption: token === person ? encryption : null },
+                                        credentials: { token, encryption: token === custodianToken ? null : encryption },
                                         publication: 'invocation', signal,
                                     }))?.sessionAgentSpawnPolicyV1 ?? null,
                             }),
@@ -883,7 +891,7 @@ describe('hosted deployment admission', () => {
                                     resolveAuthenticatedOwnAccountId: async () => (await fetchAccountProfile({ token: custodianToken, projection: 'self' })).id,
                                     resolveRequesterSessionBootstrap: async (id, attribution) =>
                                         id === session.id && attribution.accountId === account.id
-                                            ? { credentials, attribution, serverHttpBaseUrl: origin, getBoundSessionId: () => session.id,
+                                            ? { credentials: sessionCredentials, attribution, serverHttpBaseUrl: origin, getBoundSessionId: () => session.id,
                                                 isCurrent: isRequesterSessionCurrent, release: async () => {} }
                                             : null,
                                     resolveCurrentMachineExecutionOriginContext: resolveExecutionOrigin,
@@ -909,7 +917,7 @@ describe('hosted deployment admission', () => {
                         runtimeAccountId: account.id, actionCaller: { kind: 'host' }, actionRequestId: randomUUID() } as const;
                     const executor = executorFor(account.id, person);
                     await runWithServerHttpBaseUrl(origin, async () => {
-                        const asked = await executor.execute(actionId, input, { ...reviewer, surface: 'agent', authority: 'account_automation',
+                        const asked = await executorFor(account.id, sessionSignIn).execute(actionId, input, { ...reviewer, surface: 'agent', authority: 'account_automation',
                             sessionId: session.id, actionCaller: caller, actionRequestId: requestId, defaultSessionMachineId: machine.id,
                             sessionInputSource, callerPermissionMode,
                             externalActionExecutionAuthorization: authorization, externalActionTarget: target, originalActionEnvelope: envelope,

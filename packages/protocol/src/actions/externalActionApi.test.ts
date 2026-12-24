@@ -51,6 +51,19 @@ it('preserves the optional Home-admitted Machine role in the closed signed-root 
   expect(schema.safeParse({ ...binding, admittedMachineRole: 'owner' }).success).toBe(false);
 });
 
+it('signs a sealed Session start for a person or for their work on that computer, and for nothing else', () => {
+  const target = { kind: 'machine', machineId: 'shared' };
+  const schema = externalActionApi.ExternalActionExecutionAuthorizationBindingV1Schema;
+  const start = (authentication: unknown) => schema.safeParse({ serverIdentityId: 'home', accountId: 'guest', authentication,
+    accountEncryptionMode: 'e2ee', machineId: 'shared', installationId: 'installed', custodianAccountId: 'owner',
+    actionId: 'session.spawn_new', requestId: 'step', requestEnvelopeDigest: 'a'.repeat(43), target,
+    restrictedTarget: true, restrictedSessionSpawnCodec: true, restrictedSpawnBeforeActionSelection: [] }).success;
+  expect(start({ kind: 'account', tokenEpoch: 1 })).toBe(true);
+  expect(start({ kind: 'terminal', tokenEpoch: 1 })).toBe(true);
+  expect(start({ kind: 'api_token', tokenEpoch: 1 })).toBe(false);
+  expect(start(undefined)).toBe(false);
+});
+
 it('binds the confirmed foreign Workflow Start to its exact Run without an independent timeout', () => {
   const target = { kind: 'machine', machineId: 'controller' };
   const runId = '11111111-1111-4111-8111-111111111111';

@@ -33,12 +33,12 @@ import {
 import { AccountSignInMissingError, auth } from "@/app/auth/auth";
 import { acquireTeamOAuthAdmissionAccountsInTx, requireTeamOAuthAdmissionInTx } from "@/app/teams/memberships/teamOAuthAdmission";
 import { readRequestHomeEnv } from "@/app/home/settings/requestHomeEnv";
-import { PresentUserRequiredResponseSchema, requirePresentUser } from "../../../utils/requirePresentUser";
+import { PresentUserRequiredResponseSchema, requireOwnSignIn } from "../../../utils/requirePresentUser";
 
 export function registerExternalConnectFinalizeRoute(app: Fastify) {
     app.post("/v1/connect/external/:provider/finalize", {
         errorHandler: oauthExternalFinalizeErrorHandler,
-        preHandler: [app.authenticate, requirePresentUser],
+        preHandler: [app.authenticate, requireOwnSignIn],
         schema: {
             params: z.object({ provider: z.string() }),
             body: ExternalOAuthFinalizeConnectRequestSchema,

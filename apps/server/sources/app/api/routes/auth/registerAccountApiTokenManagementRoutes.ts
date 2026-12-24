@@ -22,7 +22,7 @@ import {
     PRESENT_USER_REQUIRED_ERROR,
     PresentUserRequiredResponseSchema,
     requireNonMachinePresentUserSignIn,
-    requirePresentUser,
+    requireOwnSignIn,
 } from "@/app/api/utils/requirePresentUser";
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
 import { hasFullMachineCustody, readRequestMachineDriveReach } from '@/app/machines/machineDriveReach';
@@ -228,7 +228,7 @@ export function registerAccountApiTokenManagementRoutes(app: Fastify): void {
         ACCOUNT_API_TOKENS_REVOKE_HTTP_PATH_V1,
         {
             config: { rateLimit: resolveApiHotEndpointRateLimit(process.env, "auth.apiTokens.mutate") },
-            preHandler: [app.authenticate, requirePresentUser],
+            preHandler: [app.authenticate, requireOwnSignIn],
             attachValidation: true,
             schema: {
                 body: AccountApiTokensRevokeActionInputV1Schema,
@@ -258,7 +258,7 @@ export function registerAccountApiTokenManagementRoutes(app: Fastify): void {
         ACCOUNT_API_TOKENS_REVOKE_ALL_HTTP_PATH_V1,
         {
             config: { rateLimit: resolveApiHotEndpointRateLimit(process.env, "auth.apiTokens.mutate") },
-            preHandler: [app.authenticate, requirePresentUser],
+            preHandler: [app.authenticate, requireOwnSignIn],
             attachValidation: true,
             schema: {
                 body: AccountApiTokensRevokeAllActionInputV1Schema,

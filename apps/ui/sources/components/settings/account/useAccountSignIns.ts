@@ -5,7 +5,7 @@ import {
     ACCOUNT_SIGN_INS_REVOKE_LEGACY_ACTION_ID_V1,
 } from '@happier-dev/protocol/actions/actionIds';
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { AccountSignInsListOutputSchema } from '@happier-dev/protocol/auth/accountSignIns';
+import { AccountSignInsListOutputSchema, OTHER_COMPUTER_SIGN_IN_METHOD_V1 } from '@happier-dev/protocol/auth/accountSignIns';
 
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { Modal } from '@/modal';
@@ -78,7 +78,9 @@ export function useAccountSignIns(scope: AccountSettingsScope | null, noticedSig
         const confirmed = await Modal.confirm(
             id === null ? t('settingsAccount.deviceSignIns.legacyConfirmTitle')
                 : t('settingsAccount.deviceSignIns.confirmTitle', { name }),
-            t(id === null ? 'settingsAccount.deviceSignIns.legacyConsequence' : 'settingsAccount.deviceSignIns.consequence'),
+            t(id === null ? 'settingsAccount.deviceSignIns.legacyConsequence'
+                : activeSnapshot?.rows.some(row => row.id === id && row.method === OTHER_COMPUTER_SIGN_IN_METHOD_V1)
+                    ? 'settingsAccount.deviceSignIns.otherComputerConsequence' : 'settingsAccount.deviceSignIns.consequence'),
             { confirmText: t('settingsAccount.deviceSignIns.signOut'), destructive: true, signal: getSignal() },
         );
         if (!confirmed || !isCurrent()) return;
@@ -96,7 +98,7 @@ export function useAccountSignIns(scope: AccountSettingsScope | null, noticedSig
                     : 'settingsAccount.deviceSignIns.signOutFailed'));
             if (gone || result.errorCode === 'outcome_unknown') await refresh();
         }
-    }, [credentialKey, executeForPresentation, getSignal, isCurrent, refresh, scopeKey]);
+    }, [activeSnapshot, credentialKey, executeForPresentation, getSignal, isCurrent, refresh, scopeKey]);
 
     return { signIns: activeSnapshot?.rows ?? null, legacySignIns: activeSnapshot?.legacySignIns ?? 'none' as const,
         upgradeBlockingMachineIds: activeSnapshot?.upgradeBlockingMachineIds ?? EMPTY_IDS,

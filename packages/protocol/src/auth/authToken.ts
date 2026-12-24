@@ -38,6 +38,31 @@ export const CommunityIndexPublisherCredentialClaimsV1Schema = lazyZodSchema(() 
 }));
 
 /**
+ * Signed into the sign-in that an Account's work takes to another person's computer. Its holder
+ * cannot leave it out, and every renewal keeps it. It is an ordinary `terminal` credential that
+ * stays at its minted `account_automation` authority, so the Account itself is managed elsewhere.
+ */
+export const OtherComputerSignInV1Schema = lazyZodSchema(() => z.strictObject({
+  v: z.literal(1),
+  machineId: AuthTokenEvidenceString,
+}));
+export type OtherComputerSignInV1 = z.infer<typeof OtherComputerSignInV1Schema>;
+
+/**
+ * Read the other-computer mark from a decoded signed-token payload, in the normalized `extras`
+ * or the raw claim. This does not verify the signature: a client uses it to choose what it does,
+ * the Home decides what the credential may do.
+ */
+export function readOtherComputerSignIn(payload: unknown): OtherComputerSignInV1 | null {
+  if (typeof payload !== 'object' || payload === null) return null;
+  const claims = payload as Readonly<Record<string, unknown>>;
+  const extras = typeof claims.extras === 'object' && claims.extras !== null
+    ? claims.extras as Readonly<Record<string, unknown>> : {};
+  const parsed = OtherComputerSignInV1Schema.safeParse(extras.otherComputer ?? claims.otherComputer);
+  return parsed.success ? parsed.data : null;
+}
+
+/**
  * A server-produced authentication fact attached to one ordinary credential.
  * It identifies the exact method or provider identity that authenticated the
  * credential; it carries no Team role, grant, profile, token, or client input.

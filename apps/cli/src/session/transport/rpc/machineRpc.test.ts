@@ -12,6 +12,7 @@ import { API_TOKEN_FULL_GRANT_V1, getActionSpec, ProjectWorkerActionInputSchemas
   encodePlainArtifactStoredContent, decodePlainArtifactStoredContent, FeaturesResponseSchema } from '@happier-dev/protocol';
 import { SessionModelSelectionV1Schema } from '@happier-dev/protocol/providers/selection/v1';
 import { decodeBase64, decrypt, encodeBase64, encrypt, getRandomBytes } from '@/api/encryption';
+import { createOtherComputerSignInToken } from '@/testkit/http/otherComputerSignIn';
 import { createApiSessionSocketStub, createSocketIoManagerStub } from '@/testkit/backends/apiSessionSocketHarness';
 
 type SocketConnection = ReturnType<typeof openSocket>;
@@ -65,11 +66,12 @@ const axiosRequest = vi.hoisted(() => vi.fn());
 vi.mock('socket.io-client', () => ({ io: vi.fn(() => openSocket()) }));
 vi.mock('axios', async (importOriginal) => {
   const axios = await importOriginal<typeof import('axios')>();
+  const { answerOtherComputerSignIn } = await import('@/testkit/http/otherComputerSignIn');
   return {
     ...axios,
     default: Object.assign(axios.default.create(), {
       get: (...args: unknown[]) => axiosGet(...args),
-      post: (...args: unknown[]) => axiosPost(...args),
+      post: (url: string, body: unknown, config?: Readonly<{ headers?: unknown }>) => answerOtherComputerSignIn(url, body, config) ?? axiosPost(url, body, config),
       request: (...args: unknown[]) => axiosRequest(...args),
     }),
   };
@@ -821,7 +823,8 @@ describe('callMachineRpc', () => {
       expect(JSON.stringify(payload)).not.toContain('private-bob-token');
       expect(openSessionRequesterBootstrapRpcRequestV1({ request: payload.params,
         machineId: 'machine-session', installationId: 'installed-current',
-        installationPrivateKey: installation.secretKey })?.requesterBootstrap.credentials).toEqual({ token: 'private-bob-token' });
+        installationPrivateKey: installation.secretKey })?.requesterBootstrap.credentials)
+        .toEqual({ token: createOtherComputerSignInToken('private-bob-token', 'machine-session') });
       ack({ ok: true, result: { sessionId: 'bob-session' } });
     });
     await expect(callExactMachineRpc({ credentials: { token: callerToken, encryption: null },
@@ -1200,7 +1203,8 @@ describe('callMachineRpc', () => {
       expect(request.envelope).toMatchObject({ v: 1, input: expectedSpawnInput });
       const { openExternalActionRequesterAccountContextV1 } = await import('@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1');
       expect(openExternalActionRequesterAccountContextV1({ authorization: request.executionAuthorization, purpose: { kind: 'external_action' },
-        machineId: 'machine-session', installationId: 'installed-current', serverIdentityId: 'srv_home', installationPrivateKey: installation.secretKey })).toEqual({ token });
+        machineId: 'machine-session', installationId: 'installed-current', serverIdentityId: 'srv_home', installationPrivateKey: installation.secretKey }))
+        .toEqual({ token: createOtherComputerSignInToken('bob', 'machine-session') });
       if (callerKind === 'human') expect(openExternalActionRequesterAccountContextV1({
         authorization: request.executionAuthorization, purpose: { kind: 'external_action' },
         machineId: 'machine-session', installationId: 'installed-current', serverIdentityId: 'srv_home',
@@ -1334,7 +1338,8 @@ describe('callMachineRpc', () => {
       if (url === `${serverUrl}/v1/account/encryption/currentness`) return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
       expect(url).toBe(`${serverUrl}/v1/machines/${machineId}`);
       return { data: { machine: { id: machineId, installationId, installationPublicKey: encodeBase64(keys.publicKey),
-        storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER } } };
+        storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
+        access: { custodian: { accountId: custodianAccountId, displayName: '' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' } } } };
     });
     const authorization = await projectRequesterAccountActionAuthorization({ authorization: root, serverIdentityId: serverId,
       bootstrap: { credentials, attribution: { serverId, accountId, machineId, installationId },
@@ -1351,7 +1356,8 @@ describe('callMachineRpc', () => {
       const decoded = await socketRpcCodec.decodeRequestParams(content, packet.params, packet.method);
       expect(await openExternalActionRequesterAccountContextV1({ authorization: sealed, machineId, installationId, serverIdentityId: serverId,
         installationPrivateKey: keys.secretKey, purpose: { kind: 'machine_rpc', method, params: decoded.params, reviewedChild,
-          recipient: { machineId, installationId } } })).toMatchObject({ token: credentials.token });
+          recipient: { machineId, installationId } } }))
+        .toMatchObject({ token: custodianAccountId === accountId ? credentials.token : createOtherComputerSignInToken(accountId, machineId) });
       ack({ ok: true, result: await socketRpcCodec.encodeResponse(content, { deployed: job.deploymentId }, decoded.callId) });
     });
     const port = createHostReviewedChildPortV1({ actionId: rootAction, input: rootInput, reviewAdmitted: true,
@@ -1418,7 +1424,7 @@ describe('callMachineRpc', () => {
       installationId: 'bob-installation', privateKey: source.secretKey } });
     // The same request to a Machine that needs the sign-in does carry it, sealed to that Machine.
     await expect(send()).resolves.toMatchObject({ done: true });
-    expect(opened).toEqual([expect.objectContaining({ token: credentials.token })]);
+    expect(opened).toEqual([expect.objectContaining({ token: createOtherComputerSignInToken('bob', machineId) })]);
 
     sessionStart = 'scoped';
     const refused: unknown = await send().catch((failure: unknown) => failure);

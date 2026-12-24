@@ -6,6 +6,7 @@ import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol
 import { requesterProviderConnectionReaderV1 } from '@happier-dev/protocol/providers/providerActionOwnershipV1';
 import { createActionExecuteFailureError, parseActionExecuteFailure, projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { refuseActionOnSessionWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
+import { prepareRequesterCredentials } from '@/api/accountSignInForOtherComputer';
 import { isAuthenticationError } from '@/api/client/httpStatusError';
 import type { ScopedRequesterSessionCustody } from '@/daemon/sessionEncryption/requesterSessionAccountContextCustody';
 import { requesterTelemetryArtifact, type RequesterAccountActionContext, type TelemetryArtifactAuthorization } from '@/daemon/sessionEncryption/requesterAccountActionContext';
@@ -52,7 +53,7 @@ import { isAccountModeDowngradeUnverifiedError } from '@happier-dev/sync-client'
 import type { ProvenRequesterRequestV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { admitOwnMachineAccount, admitRotatedAccountContent, attachOwnMachineAccountKeys, holdsCurrentAccountKeys, readOlderSourceCredentials, type ProvenOwnLimitedToken } from './ownMachineAccountKeys';
 import { createOwnMachineAccountKeysFailure } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
-import { bindHeldWorkflowRun, bindRequesterSessionCredentialScope, decodeStoredCredentials, encodeRequesterCredentials,
+import { bindHeldWorkflowRun, bindRequesterSessionCredentialScope, decodeStoredCredentials,
   withoutHistoricalAccountKeys, type Credentials, type StoredCredentials, type TokenOnlyCredentials } from '@/persistence';
 import { fetchAccountProfile } from '@/api/accountProfile';
 import { createAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
@@ -815,7 +816,14 @@ async function projectAdmittedAccountCustody(
         if (request.authorization.binding.accountId !== stamp.accountId
           || request.authorization.binding.serverIdentityId !== input.serverIdentityId || !await isCurrent()) return null;
         try {
-          const credentials = await encodeRequesterCredentials(bootstrap.credentials);
+          const { purpose, authorization: { binding } } = request;
+          const recipient = purpose.kind === 'machine_rpc' ? purpose.recipient
+            : purpose.kind === 'workspace_sync_prepare' ? purpose.controller : undefined;
+          const credentials = await prepareRequesterCredentials(bootstrap.credentials, {
+            machineId: recipient?.machineId ?? binding.machineId,
+            ownMachine: (readRequesterAccountContextTargetOwnerAccountIdV1(request.authorization, purpose)
+              ?? request.destinationCustodianAccountId) === stamp.accountId,
+            serverHttpBaseUrl: bootstrap.serverHttpBaseUrl, signal: input.signal });
           const sealed = sealExternalActionRequesterAccountContextV1({ ...request, credentials,
             accountProofKeys: resolveAccountProofKeys(bootstrap.credentials),
             ...(input.invocation ? { invocation: input.invocation } : {}),

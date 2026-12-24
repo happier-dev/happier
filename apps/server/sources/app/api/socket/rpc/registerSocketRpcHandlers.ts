@@ -1717,7 +1717,8 @@ export function registerSocketRpcHandlers(params: Readonly<{
                     || !moveChild && !operationCancellation && originalActionEnvelope.v === 1 && plainParams
                         && (!plainParams.success || !sameStrictJsonValue(originalActionEnvelope.input, plainParams.data))
                     || params.socket.connected !== true || (socketData.authTokenKind !== 'account'
-                        && !(moveChild && socketData.authTokenKind === 'terminal'))
+                        && !((moveChild || socketData.authOtherComputer && (deploymentAccountSender || cancellationAccountSender))
+                            && socketData.authTokenKind === 'terminal'))
                     || socketData.ephemeralRunnerAdmission != null || socketData.apiTokenPrincipal != null
                     || !await hasCurrentSocketCredential(params.userId, params.socket)
                     || (operationCancellation ? !cancellationAccountSender

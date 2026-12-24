@@ -1,3 +1,4 @@
+import { createOtherComputerSignInTokenForTests } from '@/dev/testkit/fixtures/otherComputerSignIn';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -72,7 +73,8 @@ it.each(['own', 'shared'] as const)('routes %s Machine adoption to the daemon Ac
     requesterInvocation: 'credentials',
     tokenEpoch: 0, ...(ownership === 'shared' ? { custodian: { accountId: 'another-owner', displayName: 'Another owner' } } : {}),
     execute: (input, context) => {
-      expect(context.requesterAccountContext.token).toBe(requester!.token);
+      expect(context.requesterAccountContext.token).toBe(ownership === 'own' ? requester!.token
+        : createOtherComputerSignInTokenForTests('adopt-owner', machineId));
       return adoptionTransport({ payload: input });
     } });
   const boundaryFailures: string[] = [];

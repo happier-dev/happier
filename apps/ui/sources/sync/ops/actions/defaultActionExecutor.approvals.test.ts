@@ -1,3 +1,4 @@
+import { createOtherComputerSignInTokenForTests } from '@/dev/testkit/fixtures/otherComputerSignIn';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
@@ -2481,7 +2482,7 @@ describe('createDefaultActionExecutor approvals', () => {
             const carried = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
             expect(openExternalActionRequesterAccountContextV1({ authorization: carried.executionAuthorization,
                 purpose: { kind: 'external_action' }, machineId, installationId, serverIdentityId: 'srv_approval_home',
-                installationPrivateKey: installation.secretKey })).toEqual({ token: credential });
+                installationPrivateKey: installation.secretKey })).toEqual({ token: createOtherComputerSignInTokenForTests('account-a', machineId) });
             if (carried.envelope.v !== 1) throw new Error('expected_plain_account_envelope');
             // The remote HTTP/daemon boundary uses the real canonical Action admission schema.
             const admitted = getActionSpec('approval.request.decide').inputSchema.safeParse(carried.envelope.input);

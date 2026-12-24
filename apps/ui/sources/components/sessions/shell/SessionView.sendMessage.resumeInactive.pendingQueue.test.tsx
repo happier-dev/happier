@@ -1,3 +1,4 @@
+import { answerOtherComputerSignInForTests } from '@/dev/testkit/fixtures/otherComputerSignIn';
 import 'fake-indexeddb/auto';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
@@ -1491,7 +1492,7 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
                         requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
                     } }));
                 }
-                if (path !== '/v1/actions/session.open') return null;
+                if (path !== '/v1/actions/session.open') return answerOtherComputerSignInForTests(input, init, 'account-a');
                 const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(JSON.parse(String(init?.body)));
                 expect(request.envelope).toMatchObject({ input: { sessionId: 's1', intent: 'resume' } });
                 expect(request.executionAuthorization?.requesterAccountContext).toBeDefined();

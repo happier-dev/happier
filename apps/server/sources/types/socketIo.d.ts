@@ -20,6 +20,7 @@ declare module "socket.io" {
         sessionPublisherAuthority?: SessionPublisherAuthorityProjectionV1;
         /** Replaced after the post-connect currentness check; exact to this socket credential. */
         authMachineId?: string | null;
+        authOtherComputer?: import('@/app/auth/auth').VerifiedAuthToken["otherComputer"];
         authAuthority?: "present_user" | "account_automation";
         authTokenAuthenticationEvidence?: readonly AuthTokenAuthenticationEvidenceV1[];
         humanPresenceTypingSessionId?: string;

@@ -159,8 +159,9 @@ import { AUTHORITY_CEILING_HEADER_V1, resolveInvocationAuthority } from '@happie
 import { z } from 'zod/mini';
 import { ExternalActionMachineBootstrapV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { attachSavedProviderDescribeV1, projectExternalActionRequesterInvocationV1, projectExternalActionRequesterInvocationContextV1, savedProviderDescribeTargetV1, openExternalActionInvocationTransportKeyV1, sealExternalActionRequesterAccountContextV1, sealManagedCreationActionCodecV1, type ExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
-import { encodeRequesterCredentials, encodeStoredCredentials, readAccountE2eeCustody } from '@/persistence';
+import { attachSavedProviderDescribeV1, projectExternalActionRequesterInvocationV1, readManagedFiniteWakeControllerOwnerAccountIdV1, projectExternalActionRequesterInvocationContextV1, savedProviderDescribeTargetV1, openExternalActionInvocationTransportKeyV1, sealExternalActionRequesterAccountContextV1, sealManagedCreationActionCodecV1, type ExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { encodeStoredCredentials, readAccountE2eeCustody } from '@/persistence';
+import { prepareRequesterCredentials } from '@/api/accountSignInForOtherComputer';
 import { PQ_ACCOUNT_FOREIGN_MACHINE, createPairedTerminalSessionStartFailure, createPqAccountForeignMachineFailure, hasSessionMachineAccountEnrollment, readSessionMachineEncryptionRefusal } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
 import { resolveAccountProofKeys } from '@/auth/accountProofKeys';
 import { readsAccountContentOnMachineV1 } from '@happier-dev/protocol/actions/agentStartActions';
@@ -2099,7 +2100,8 @@ async function prepareOriginalAccountAction(
           if ('ok' in sealed) return sealed;
           authorization = sealed;
         } else {
-          const credentials = controllerMaterial ? undefined : await encodeRequesterCredentials(input.credentials);
+          const credentials = controllerMaterial ? undefined : await prepareRequesterCredentials(input.credentials, {
+            machineId: root.machineId, ownMachine: !foreignLeaf, serverHttpBaseUrl: homeUrl, signal: input.signal });
           const executorKeyPin = foreignLeaf ? undefined : await readOwnInstalledExecutorKeyPin(installed, input.credentials, mode.mode);
           authorization = credentials
             ? sealExternalActionRequesterAccountContextV1({ authorization: minted.authorization, executorKeyPin, credentials,
@@ -2318,7 +2320,8 @@ async function prepareOriginalAccountAction(
             authorization = sealed;
           } else {
             const { binding: root } = authorization;
-            const credentials = await encodeRequesterCredentials(input.credentials);
+            const credentials = await prepareRequesterCredentials(input.credentials, {
+              machineId: root.machineId, ownMachine: !foreign, serverHttpBaseUrl: homeUrl, signal });
             const providerStorage = invocation?.selectedProviderConnection ? undefined : requesterStorage;
             const sourceConnectionId = providerStorage && requesterProviderConnectionReaderV1(actionId)?.(input.input);
             if (providerStorage && sourceConnectionId) {
@@ -2361,7 +2364,9 @@ async function prepareOriginalAccountAction(
             return fail('requester_account_material_unavailable');
           }
           const purpose = { kind: 'managed_finite_wake', target: wake.target } as const;
-          const credentials = await encodeRequesterCredentials(input.credentials);
+          const credentials = await prepareRequesterCredentials(input.credentials, { machineId: wakeController.machineId,
+            ownMachine: readManagedFiniteWakeControllerOwnerAccountIdV1(authorization) === authorization.binding.accountId,
+            serverHttpBaseUrl: homeUrl, signal });
           const installationPublicKey = decodeBase64(wake.installationPublicKey, 'base64url');
           authorization = sealExternalActionRequesterAccountContextV1({ authorization, purpose, credentials,
             ...(wake.requesterCredentialDisclosure ? {} : { accountProofKeys: resolveAccountProofKeys(input.credentials) }),

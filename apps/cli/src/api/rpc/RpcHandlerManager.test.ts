@@ -1,3 +1,4 @@
+import { createOtherComputerSignInToken } from '@/testkit/http/otherComputerSignIn';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { describe, expect, it, vi } from 'vitest';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
@@ -628,7 +629,8 @@ it.each(['scoped PAT', 'terminal', 'narrowed Account'] as const)(
 it.each(['plain', 'e2ee'] as const)('admits %s requester work through the existing RPC carrier without sending Account keys', async mode => {
   const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(18));
   const machineKey = new Uint8Array(32).fill(7);
-  const credentials: StoredCredentials = { token: `fixture.${Buffer.from(JSON.stringify({ sub: 'bob' })).toString('base64url')}.signature`, encryption: mode === 'plain' ? null
+  // Bob's work on Alice's Machine holds the sign-in the Home made for that Machine.
+  const credentials: StoredCredentials = { token: createOtherComputerSignInToken('bob', 'machine'), encryption: mode === 'plain' ? null
     : { type: 'legacy', secret: new Uint8Array(32).fill(29) } };
   const encodedCredentials = await encodeRequesterCredentials(credentials);
   const accountProofKeys = resolveAccountProofKeys(credentials);

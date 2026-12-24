@@ -217,6 +217,7 @@ export function enableAuthentication(app: Fastify) {
             request.authTerminalPairingClaimConsumed = source.authTerminalPairingClaimConsumed;
             request.authTerminalCredential = source.authTerminalCredential;
             request.authRestrictedMachine = source.authRestrictedMachine;
+            request.authOtherComputer = source.authOtherComputer;
             if (source.apiTokenPrincipal) {
                 stampApiTokenPrincipal(request, source.apiTokenPrincipal);
             } else {
@@ -555,6 +556,7 @@ export function enableAuthentication(app: Fastify) {
         request.authTerminalPairingClaimConsumed = principal.terminalPairingClaimConsumed;
         request.authTerminalCredential = principal.terminalCredential;
         request.authRestrictedMachine = principal.restrictedMachine;
+        request.authOtherComputer = principal.otherComputer;
         if (logDiagnostics) {
             log({ module: 'auth-decorator' }, `Auth success - user: ${principal.accountId}`);
         }

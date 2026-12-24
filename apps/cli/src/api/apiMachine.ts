@@ -5758,6 +5758,7 @@ export class ApiMachineClient {
                 ? await signedAuthorization.requesterAccountProjection?.sealRequesterAccountContext?.({ authorization: signedAuthorization,
                     purpose: { kind: 'workspace_sync_prepare', controller: { machineId: destination.machineId,
                         installationId: destination.installationId }, request: WorkspaceSyncPrepareBetweenRequestV1Schema.parse(input.request) },
+                    destinationCustodianAccountId: verified?.receivingMachineAdmission?.custodianAccountId,
                     installationPublicKey: decodeBase64(destination.installationPublicKey, 'base64url') })
                 : signedAuthorization;
             if (!forwardedAuthorization || !await input.context.verifyMachineAdmissionCurrent?.()) throw unavailable();

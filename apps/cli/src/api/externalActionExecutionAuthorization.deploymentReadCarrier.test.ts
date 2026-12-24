@@ -1,3 +1,4 @@
+import { answerOtherComputerSignIn, createOtherComputerSignInToken } from '@/testkit/http/otherComputerSignIn';
 import axios from 'axios';
 import nacl from 'tweetnacl';
 import { x25519 } from '@noble/curves/ed25519';
@@ -88,8 +89,10 @@ describe('CLI dispatchOriginalAccountAction Link-only Guest deployment read carr
       throw new Error(`Unexpected GET ${targetUrl}`);
     });
 
-    vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+    vi.spyOn(axios, 'post').mockImplementation(async (url, body, config) => {
       const targetUrl = String(url);
+      const otherComputerSignIn = answerOtherComputerSignIn(targetUrl, body, config);
+      if (otherComputerSignIn) return otherComputerSignIn;
       if (targetUrl.endsWith('/v1/actions/action.invoke/execution-authorization')) {
         mintedCount += 1;
         const req = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
@@ -312,6 +315,8 @@ describe('CLI dispatchOriginalAccountAction Link-only Guest deployment read carr
           },
         };
       }
+      const otherComputerSignIn = answerOtherComputerSignIn(String(url), body, config);
+      if (otherComputerSignIn) return otherComputerSignIn;
       relayed = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
       return { status: 409, data: { error: 'invalid_request', code: 'action_not_admitted', requestId } };
     });
@@ -339,6 +344,6 @@ describe('CLI dispatchOriginalAccountAction Link-only Guest deployment read carr
     expect(openExternalActionRequesterAccountContextV1({ authorization: relayed?.executionAuthorization,
       purpose: { kind: 'external_action' }, machineId: hostMachineId, installationId, serverIdentityId,
       installationPrivateKey: machineKeyPair.secretKey, includeInvocation: true }))
-      .toMatchObject({ credentials: { token: credentials.token }, invocation: { authority: 'account_automation' } });
+      .toMatchObject({ credentials: { token: createOtherComputerSignInToken(guestAccountId, hostMachineId) }, invocation: { authority: 'account_automation' } });
   });
 });

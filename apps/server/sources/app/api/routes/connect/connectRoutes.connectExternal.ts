@@ -18,7 +18,7 @@ import { ExternalOAuthErrorResponseSchema, ExternalOAuthParamsResponseSchema, TE
 import { NotFoundSchema } from "../../schemas/notFoundSchema";
 import { resolveWebAppOAuthReturnUrlFromRequestHeaders } from "./oauthExternal/oauthExternalConfig";
 import { readRequestHomeEnv } from "@/app/home/settings/requestHomeEnv";
-import { PresentUserRequiredResponseSchema, requirePresentUser } from "../../utils/requirePresentUser";
+import { PresentUserRequiredResponseSchema, requireOwnSignIn } from "../../utils/requirePresentUser";
 
 export function connectConnectExternalRoutes(app: Fastify) {
     //
@@ -26,7 +26,7 @@ export function connectConnectExternalRoutes(app: Fastify) {
     //
 
     app.get("/v1/connect/external/:provider/params", {
-        preHandler: [app.authenticate, requirePresentUser],
+        preHandler: [app.authenticate, requireOwnSignIn],
         config: { rateLimit: oauthExternalRateLimitConnectParamsPerUser() },
         schema: {
             params: z.object({ provider: z.string() }),
@@ -162,7 +162,7 @@ export function connectConnectExternalRoutes(app: Fastify) {
     });
 
     app.delete("/v1/connect/external/:provider", {
-        preHandler: [app.authenticate, requirePresentUser],
+        preHandler: [app.authenticate, requireOwnSignIn],
         schema: {
             params: z.object({ provider: z.string() }),
             response: {

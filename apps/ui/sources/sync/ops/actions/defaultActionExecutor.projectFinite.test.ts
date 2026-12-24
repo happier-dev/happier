@@ -1,3 +1,4 @@
+import { createOtherComputerSignInTokenForTests } from '@/dev/testkit/fixtures/otherComputerSignIn';
 import { createSessionDraftAccountStorageFixture } from '@/dev/testkit/fixtures/sessionDraftFixtures';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -1290,7 +1291,7 @@ describe('Project finite delivery through the default UI Action host', () => {
             expect(request.envelope).toMatchObject({ requestId, input, target: { kind: 'machine', machineId } });
             mintedEnvelope = request.envelope;
             return { body: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-signed-project-root',
-                ...(managedWake ? { managedFiniteWake: { target: wakeTarget,
+                ...(managedWake ? { managedFiniteWake: { target: wakeTarget, requesterCredentialDisclosure: controller.access.custodian,
                     installationPublicKey: encodeBase64(controllerInstallation.publicKey, 'base64url') } } : {}), binding: {
                 accountId: 'bob', authentication: { kind: 'account', tokenEpoch: 0 }, serverIdentityId: homeId,
                 machineId, installationId: machine.installationId, custodianAccountId: machine.access.custodian.accountId, accountEncryptionMode: 'plain',
@@ -1308,7 +1309,8 @@ describe('Project finite delivery through the default UI Action host', () => {
             expect(JSON.stringify(request)).not.toContain('sessionId');
             expect(openExternalActionRequesterAccountContextV1({ authorization: request.executionAuthorization,
                 purpose: { kind: 'external_action' }, machineId, installationId: machine.installationId,
-                serverIdentityId: homeId, installationPrivateKey: installation.secretKey })).toEqual(guestOwned ? null : { token });
+                serverIdentityId: homeId, installationPrivateKey: installation.secretKey })).toEqual(guestOwned ? null
+                : { token: createOtherComputerSignInTokenForTests('bob', machineId) });
             if (managedWake) {
                 expect(foreignDisclosure).not.toHaveBeenCalled();
                 expect(request.executionAuthorization).toMatchObject({ token: 'home-signed-project-root',
@@ -1319,7 +1321,8 @@ describe('Project finite delivery through the default UI Action host', () => {
                 expect(openExternalActionRequesterAccountContextV1({ authorization: request.executionAuthorization,
                     purpose: { kind: 'managed_finite_wake', target: wakeTarget }, machineId: controller.id,
                     installationId: controller.installationId, serverIdentityId: homeId,
-                    installationPrivateKey: controllerInstallation.secretKey })).toEqual({ token });
+                    installationPrivateKey: controllerInstallation.secretKey }))
+                    .toEqual({ token: createOtherComputerSignInTokenForTests('bob', controller.id) });
                 expect(openExternalActionRequesterAccountContextV1({ authorization: request.executionAuthorization,
                     purpose: { kind: 'managed_finite_wake', target: wakeTarget }, machineId: controller.id,
                     installationId: controller.installationId, serverIdentityId: homeId,

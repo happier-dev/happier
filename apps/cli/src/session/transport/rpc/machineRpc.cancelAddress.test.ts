@@ -10,6 +10,7 @@ import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue'
 import type { MachineInstallationIdentityV1 } from '@happier-dev/protocol';
 import { socketRpcCodec } from '@happier-dev/sync-client';
 import type { ClientToServerEvents } from '@/api/types';
+import { createOtherComputerSignInToken } from '@/testkit/http/otherComputerSignIn';
 import { createActionOperationCancellationFixture } from '@/daemon/actionOperations/actionOperationCancellation.testkit';
 import { createActionOperationStore } from '@/daemon/actionOperations/actionOperationStore';
 import { createActionOperationRunner } from '@/daemon/actionOperations/actionOperationRunner';
@@ -30,6 +31,7 @@ describe('ordinary signed cancellation Machine RPC publisher', () => {
         if (!installation) throw new Error('Missing actual test installation');
         return { status: 200, data: { machine: { id: address.machineId, kind: 'persistent', revokedAt: null,
           replacedByMachineId: null, storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
+          access: { custodian: { accountId: 'custodian', displayName: '' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' },
           installationId: installation.installationId,
           installationPublicKey: Buffer.from(installation.publicKey, 'base64url').toString('base64') } } };
       } });
@@ -71,7 +73,8 @@ describe('ordinary signed cancellation Machine RPC publisher', () => {
         purpose: { kind: 'machine_rpc', method: ACTION_OPERATION_RPC_METHODS_V1.cancel, params: decoded.params },
         machineId: address.machineId, installationId: installation.installationId, serverIdentityId: address.serverId,
         installationPrivateKey: Buffer.from(installation.privateKey, 'base64url'), includeInvocation: true });
-      expect(opened?.credentials.token === fixture.credentials.token, 'sender must reseal actual fresh requester custody').toBe(true);
+      expect(opened?.credentials.token === createOtherComputerSignInToken('requester', address.machineId),
+        'sender must reseal the requester with the sign-in for this Machine').toBe(true);
       expect(sameStrictJsonValue(call.originalActionEnvelope, fixture.envelope),
         'canonical sender must retain the original reviewed cancel envelope').toBe(true);
     } finally { await prepared.dispose(); }

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
-import { ACCOUNT_SIGN_INS_LIST_HTTP_PATH_V1, ACCOUNT_SIGN_INS_REVOKE_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountSignIns';
+import { ACCOUNT_SIGN_INS_LIST_HTTP_PATH_V1, ACCOUNT_SIGN_INS_REVOKE_HTTP_PATH_V1, OTHER_COMPUTER_SIGN_IN_METHOD_V1 } from '@happier-dev/protocol/auth/accountSignIns';
 import {
     ACCOUNT_IDENTITIES_ACCOUNT_CHANGE_ENTITY_ID_V1,
     ACCOUNT_SIGN_INS_ACCOUNT_CHANGE_ENTITY_ID_V1,
@@ -19,6 +19,7 @@ import { renderHook } from '@/dev/testkit/hooks/renderHook';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { publishHomeAccountChange, publishHomeAccountChangeWake } from '@/sync/runtime/orchestration/homeAccountChange';
 import { applyUsageSocketUpdate } from '@/sync/engine/socket/usageUpdates';
+import { t } from '@/text';
 
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ confirmResult: true }).module);
 
@@ -362,5 +363,28 @@ describe('useAccountSignIns Home account-change filtering', () => {
             revokeResponse.resolve();
             await hook.unmount();
         }
+    });
+
+    it('says what ends when the sign-in on another person’s computer is signed out', async () => {
+        const serverId = await harness.addHome({ name: 'Devices Home', serverUrl: 'https://account-sign-ins-other.example',
+            accountId: ACCOUNT_ID, currentAccount: true });
+        await discoverSignInChangeFeed(serverId, true);
+        const row = { kind: 'terminal', label: null, createdAt: 1_000, lastSeenAt: null, current: false };
+        harness.answer(serverId, `POST ${LIST_PATH}`, { body: { legacySignIns: 'none', upgradeBlockingMachineIds: [], signIns: [
+            { ...row, id: 'own', method: 'terminal_pairing', machineId: null },
+            { ...row, id: 'other', method: OTHER_COMPUTER_SIGN_IN_METHOD_V1, machineId: 'studio' },
+        ] } });
+        harness.answer(serverId, `POST ${ACCOUNT_SIGN_INS_REVOKE_HTTP_PATH_V1}`, { body: { status: 'signed_out' } });
+        const hook = await renderHook(() => useAccountSignIns({ serverId, accountId: ACCOUNT_ID }));
+        try {
+            await waitForHomeGovernance(() => expect(hook.getCurrent().signIns).toHaveLength(2));
+            const { Modal } = await import('@/modal');
+            const confirm = vi.mocked(Modal.confirm);
+            confirm.mockClear();
+            await act(async () => { await hook.getCurrent().signOut('other', 'Studio'); });
+            await act(async () => { await hook.getCurrent().signOut('own', 'Laptop'); });
+            expect(confirm.mock.calls.map(call => call[1])).toEqual([
+                t('settingsAccount.deviceSignIns.otherComputerConsequence'), t('settingsAccount.deviceSignIns.consequence')]);
+        } finally { await hook.unmount(); }
     });
 });

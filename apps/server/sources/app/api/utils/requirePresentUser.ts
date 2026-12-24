@@ -69,6 +69,21 @@ export async function requirePresentUser(
     return reply.code(403).send({ error: PRESENT_USER_REQUIRED_ERROR });
 }
 
+/**
+ * A sign-in the Home made for another person's computer runs this Account's work there. It never
+ * opens another way into the Account (another sign-in, a linked identity, a registered Machine or
+ * runner), gives a plugin or person lasting access, or ends an identity or API token.
+ * This covers the sign-in used directly. A signed Action carries no such mark, and that computer
+ * signs it itself: approved work still passes, and the Home does not check the approval here.
+ */
+export async function requireOwnSignIn(
+    request: AuthenticatedRouteRequest & Readonly<{ authOtherComputer?: unknown }>,
+    reply: AuthenticatedRouteReply,
+): Promise<unknown> {
+    if (!request.authOtherComputer) return requirePresentUser(request, reply);
+    return reply.code(403).send({ error: PRESENT_USER_REQUIRED_ERROR });
+}
+
 /** Machine custody cannot exercise the app's administrative authority. */
 export function isNonMachinePresentUserSignIn(request: AuthenticatedRouteRequest & Readonly<{
     authAuthority?: unknown;
@@ -99,9 +114,10 @@ export function isDirectMachineSignIn(request: AuthenticatedRouteRequest & Reado
     authSignInId?: string;
     authTerminalCredential?: unknown;
     authTokenLegacy?: unknown;
+    authOtherComputer?: unknown;
     externalActionExecutionAuthorized?: unknown;
 }>): boolean {
-    return isMachineCliSignIn(request)
+    return isMachineCliSignIn(request) && !request.authOtherComputer
         && request.authTokenLegacy === false && request.authSignInId !== undefined
         && request.authTerminalCredential === undefined && !request.externalActionExecutionAuthorized;
 }

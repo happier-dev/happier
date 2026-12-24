@@ -99,6 +99,7 @@ import { registerTeamCredentialProviderBrokerRoutes } from '@/app/teams/credenti
 import { createTeamDirectActionMaterialFixture } from '@/app/teams/credentials/directActionMaterial.testkit';
 import { PROVIDER_BROKER_OPEN_HTTP_PATH_V1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import { registerAccountProfileRoute } from '@/app/api/routes/account/registerAccountProfileRoute';
+import { registerAccountSignInRoutes } from '@/app/api/routes/auth/registerAccountSignInRoutes';
 import { registerAccountSettingsRoutes } from '@/app/api/routes/account/registerAccountSettingsRoutes';
 import { changesRoutes } from '@/app/api/routes/changes/changesRoutes';
 import { registerAutomationActionIndexRoutes } from '@/app/api/routes/automations/registerAutomationActionIndexRoutes';
@@ -6756,6 +6757,7 @@ describe('deployment children retain their controller Action authority', () => {
                 return payload;
             });
             registerAccountProfileRoute(app);
+            registerAccountSignInRoutes(app);
             registerAccountSettingsRoutes(app);
             registerPluginAvailabilityRoutes(app);
             registerPluginAccountStorageRoutes(app);

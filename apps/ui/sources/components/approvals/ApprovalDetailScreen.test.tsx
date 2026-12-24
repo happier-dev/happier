@@ -1,3 +1,5 @@
+import { parseToken } from '@/utils/auth/parseToken';
+import { createOtherComputerSignInTokenForTests } from '@/dev/testkit/fixtures/otherComputerSignIn';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
@@ -3144,7 +3146,8 @@ describe('ApprovalDetailScreen', () => {
       execute: (input, context) => {
         expect(input).toEqual({ artifactId: currentArtifact.id, decision,
           serverIdentityId: 'srv_approval_home_a', originServerId: 'srv_approval_home_a' });
-        expect(context.requesterAccountContext.token === homes.findByServerUrl('https://provider-settings-account.test')!.token).toBe(true);
+        const approver = parseToken(homes.findByServerUrl('https://provider-settings-account.test')!.token);
+        expect(context.requesterAccountContext.token === createOtherComputerSignInTokenForTests(approver, 'machine-exact')).toBe(true);
         delivered = true;
         commitRemoteArtifact(remoteArtifact);
         return { status: decision === 'approve' ? 'executed' : 'rejected' };

@@ -31,7 +31,7 @@ import { claimEphemeralRunnerActivation } from './activationClaim';
 import { storeRunnerEndpointFacts } from './activationFacts';
 import type { Fastify } from '@/app/api/types';
 import { resolveApiHotEndpointRateLimit } from '@/app/api/utils/apiRateLimitCatalog';
-import { requirePresentUser } from '@/app/api/utils/requirePresentUser';
+import { PresentUserRequiredResponseSchema, requireOwnSignIn, requirePresentUser } from '@/app/api/utils/requirePresentUser';
 import { createServerFeatureGatedRouteApp } from '@/app/features/catalog/serverFeatureGate';
 import { readCachedServerIdentityIdForHotPath } from '@/app/serverIdentity/serverIdentity';
 import { readSessionAccessAuthenticationFromRequest } from '@/app/session/access/sessionAccessAuthentication';
@@ -109,14 +109,14 @@ export function registerEphemeralRunnerRoutes(rawApp: Fastify, env: NodeJS.Proce
         return recipient ? reply.send(recipient) : reply.code(503).send({ error: 'runner_creator_currentness_unavailable' });
     });
     creationApp.post('/v1/ephemeral-runners/activations', {
-        preHandler: [app.authenticate, requirePresentUser],
+        preHandler: [app.authenticate, requireOwnSignIn],
         // Reuse the catalog's interactive proof-creation budget; no route-local limiter.
         config: { rateLimit: resolveApiHotEndpointRateLimit(env, 'auth.pairing.start') },
         schema: {
             body: RunnerActivationCreateRequestV1Schema,
             response: {
                 200: z.strictObject({ status: z.literal('created'), activation: RunnerActivationProjectionV1Schema }),
-                400: ErrorSchema, 403: ErrorSchema, 404: ErrorSchema, 409: ErrorSchema, 503: ErrorSchema,
+                400: ErrorSchema, 403: z.union([ErrorSchema, PresentUserRequiredResponseSchema]), 404: ErrorSchema, 409: ErrorSchema, 503: ErrorSchema,
             },
         },
     }, async (request, reply) => {

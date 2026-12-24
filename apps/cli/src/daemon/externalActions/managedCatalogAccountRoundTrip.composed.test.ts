@@ -5,6 +5,7 @@ import { PROFILE_RECORDS_ROUTE_V1, ProfileRecordV1Schema, ProfileRowMutationV1Sc
   ProfileRowMutationResponseV1Schema, sealProfileRecordContentV1 } from '@happier-dev/protocol/profiles/profileRecordV1';
 import { buildRoleArtifactHeaderV1 } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
 import { resolveCliAccountContentStorageContext } from '@/api/client/accountKvJsonTransport';
+import { registerAccountSignInRoutes } from '../../../../server/sources/app/api/routes/auth/registerAccountSignInRoutes';
 import { registerProfileRowsRoutes } from '../../../../server/sources/app/api/routes/account/registerProfileRowsRoutes';
 import { registerProfileTransferRoutes } from '../../../../server/sources/app/api/routes/account/registerProfileTransferRoutes';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
@@ -751,7 +752,7 @@ describe('managed catalog original Account transport', () => {
     registerConnectedAccountConfigurationRowsRoutes(app);
     registerApiTokenIntrospectionRoute(app); registerAccountApiTokenManagementRoutes(app);
     registerProjectAccountRowRoutes(app);
-    machinesRoutes(app); artifactsRoutes(app); sessionRoutes(app); accessKeysRoutes(app);
+    registerAccountSignInRoutes(app); machinesRoutes(app); artifactsRoutes(app); sessionRoutes(app); accessKeysRoutes(app);
     sessionPendingRoutes(app);
     registerAuthPingRoute(app); registerAccountProfileRoute(app); registerPluginAvailabilityRoutes(app);
     registerProfileRowsRoutes(app); registerProfileTransferRoutes(app);

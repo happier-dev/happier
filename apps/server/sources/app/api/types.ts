@@ -176,6 +176,8 @@ declare module 'fastify' {
         authTerminalCredential?: VerifiedAuthToken["terminalCredential"];
         /** Current installation scope from a server-signed Restricted Machine credential. */
         authRestrictedMachine?: VerifiedAuthToken["restrictedMachine"];
+        /** This sign-in was made by the Home for another person's computer. */
+        authOtherComputer?: VerifiedAuthToken["otherComputer"];
         restrictedMachineRunAdmission?: RestrictedMachineRunAdmission;
         /** Installed Session purpose admitted at HTTP ingress with the exact signed spawn. */
         restrictedMachineSessionAdmission?: RestrictedMachineSessionAdmission;

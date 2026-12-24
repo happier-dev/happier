@@ -47,7 +47,7 @@ import { EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1, ExternalActionAccountAuthenticatio
     type ExternalActionExecutionAuthorizationRequestV1, type ExternalActionExecutionAuthorizationV1,
     type ExternalActionRequestEnvelopeV2, type ExternalActionWorkflowPreparationV1, type ReviewedActionChildHttpProofV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { isExternalActionAuthorizationBoundToEnvelope, encodeReviewedActionChildHttpProofV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
-import { attachSavedProviderDescribeV1, sealExternalActionRequesterAccountContextV1, sealManagedControllerActionCodecV1, isManagedControllerCodecActionV1, isTelemetryCollectorKeyPinRequiredV1, readExecutorKeyPinFromMachineContentV1, readTelemetryEnvironmentContentV1, ExternalActionRequesterInvocationV1Schema, projectExternalActionRequesterInvocationV1, savedProviderDescribeTargetV1,
+import { attachSavedProviderDescribeV1, readManagedFiniteWakeControllerOwnerAccountIdV1, sealExternalActionRequesterAccountContextV1, sealManagedControllerActionCodecV1, isManagedControllerCodecActionV1, isTelemetryCollectorKeyPinRequiredV1, readExecutorKeyPinFromMachineContentV1, readTelemetryEnvironmentContentV1, ExternalActionRequesterInvocationV1Schema, projectExternalActionRequesterInvocationV1, savedProviderDescribeTargetV1,
     type ExternalActionRequesterInvocationV1, type RestrictedSessionBirthV1, type TelemetryCollectorKeyPinV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { computePluginUiSelectedActionInputDigestV1 } from '@happier-dev/protocol/plugins/ui/selectedActionInput';
 import { projectPrivateMountedDatabaseReadInputV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
@@ -103,7 +103,7 @@ import { storage } from '@/sync/domains/state/storageStore';
 import { readSessionListRowForServerId } from '@/sync/domains/session/listing/sessionListRowStateLookup';
 import { hasSessionMachineAccountEnrollment, readSessionMachineEncryptionRefusal } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
 import { readsAccountContentOnMachineV1 } from '@happier-dev/protocol/actions/agentStartActions';
-import { readRequesterAccountXWingPublicKey, resolveAccountProofKeys, serializeRequesterAccountCredentials } from '@/sync/ops/actions/requesterSessionSpawnPreparation';
+import { prepareRequesterAccountCredentials, resolveAccountProofKeys } from '@/sync/ops/actions/requesterSessionSpawnPreparation';
 import { tellRequesterMachineUseOnce } from '@/sync/ops/account/requesterMachineNotice';
 import { PROJECT_FINITE_ACTION_RPC_METHODS_V1 } from '@happier-dev/protocol/actions/projectActionFamily';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -1247,11 +1247,10 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
         } else if (deploymentReadCarrier
             && (buildLogInstallationId === undefined || params.invocation || root.custodianAccountId !== account.accountId)) {
             if (!deploymentReadCarrierInstallationPublicKey) return failure('admission_unavailable');
-            const ownAccountXWingPublicKey = await readRequesterAccountXWingPublicKey(account, params.signal);
-            account.assertCurrent();
-            params.signal?.throwIfAborted();
-            const credentials = serializeRequesterAccountCredentials(account.credentials, ownAccountXWingPublicKey);
             try {
+                const credentials = await prepareRequesterAccountCredentials(account, { machineId: executionAuthorization.binding.machineId,
+                    ownMachine: root.custodianAccountId === account.accountId }, params.signal);
+                params.signal?.throwIfAborted();
                 executionAuthorization = sealExternalActionRequesterAccountContextV1({ authorization: executionAuthorization,
                     credentials, purpose: { kind: 'external_action' }, ...(transportMaterial ? { transportMaterial } : {}),
                     installationPublicKey: decodeBase64(deploymentReadCarrierInstallationPublicKey, 'base64url'),
@@ -1260,6 +1259,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                     executorKeyPin: readOpenedExecutorKeyPin(account, executionAuthorization.binding.machineId),
                     ...(params.invocation ? { invocation: params.invocation } : {}) });
             } catch (error) {
+                if (params.signal?.aborted || isActionAccountScopeChangedError(error)) throw error;
                 const refused = parseActionExecuteFailure(error);
                 if (refused) return refused;
                 throw error;
@@ -1307,14 +1307,13 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                     enrolled: hasSessionMachineAccountEnrollment(identity), scopedStart: workflowRunBirth !== undefined });
                 if (refusal) return refusal;
             }
-            const ownAccountXWingPublicKey = await readRequesterAccountXWingPublicKey(account, params.signal);
-            account.assertCurrent();
-            params.signal?.throwIfAborted();
-            const credentials = serializeRequesterAccountCredentials(account.credentials, ownAccountXWingPublicKey);
             if ((foreignGuest || params.invocation) && !custody.installationPublicKey) return failure('content_unavailable');
             try {
                 // The installation sealer refuses a Home-delivered key that this Account's opened Machine content does not pin.
                 if ((foreignGuest || params.invocation) && custody.installationPublicKey) {
+                    const credentials = await prepareRequesterAccountCredentials(account,
+                        { machineId: executionAuthorization.binding.machineId, ownMachine: !foreignGuest }, params.signal);
+                    params.signal?.throwIfAborted();
                     executionAuthorization = sealExternalActionRequesterAccountContextV1({ authorization: executionAuthorization,
                         credentials, purpose: { kind: 'external_action' }, ...(transportMaterial ? { transportMaterial } : {}),
                         ...(workflowRunBirth ? { workflowRunBirth } : {}), ...(workflowRunSources ? { workflowRunSources } : {}), ...(installationXWing ? { installationXWing } : {}),
@@ -1325,12 +1324,20 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                                 ? 'historical' : 'active') }),
                         ...(params.invocation ? { invocation: params.invocation } : {}) });
                 }
-                if (wake && controllerPublicKey) executionAuthorization = sealExternalActionRequesterAccountContextV1({ authorization: executionAuthorization,
-                    credentials, purpose: { kind: 'managed_finite_wake', target: wake.target }, installationPublicKey: controllerPublicKey, randomBytes: getRandomBytes,
-                    ...(wakeDisclosure ? {} : { accountProofKeys: resolveAccountProofKeys(account.credentials) }),
-                    executorKeyPin: wake.target.controller ? readOpenedExecutorKeyPin(account, wake.target.controller.machineId) : undefined,
-                    ...(params.invocation ? { invocation: params.invocation } : {}) });
+                if (wake?.target.controller && controllerPublicKey) {
+                    const controllerMachineId = wake.target.controller.machineId;
+                    const credentials = await prepareRequesterAccountCredentials(account,
+                        { machineId: controllerMachineId, ownMachine:
+                            readManagedFiniteWakeControllerOwnerAccountIdV1(executionAuthorization) === account.accountId }, params.signal);
+                    params.signal?.throwIfAborted();
+                    executionAuthorization = sealExternalActionRequesterAccountContextV1({ authorization: executionAuthorization,
+                        credentials, purpose: { kind: 'managed_finite_wake', target: wake.target }, installationPublicKey: controllerPublicKey, randomBytes: getRandomBytes,
+                        ...(wakeDisclosure ? {} : { accountProofKeys: resolveAccountProofKeys(account.credentials) }),
+                        executorKeyPin: readOpenedExecutorKeyPin(account, controllerMachineId),
+                        ...(params.invocation ? { invocation: params.invocation } : {}) });
+                }
             } catch (error) {
+                if (params.signal?.aborted || isActionAccountScopeChangedError(error)) throw error;
                 const refused = parseActionExecuteFailure(error);
                 if (refused) return refused;
                 throw error;

@@ -19,6 +19,7 @@ import {
   type ExpectedRunnerMachineContentKeyBindingScope,
 } from '@/api/machine/machineDataEncryptionKey';
 import { appendStoredEncryptionMaterial, type StoredCredentials } from '@/persistence';
+import { requestOtherComputerSignIn } from '@/api/accountSignInForOtherComputer';
 import { resolveSessionControlSocketConnectTimeoutMs } from '@/session/transport/shared/sessionTimeouts';
 import type { SocketRpcAuthorizationContext } from '@happier-dev/protocol/socketRpc';
 import { isRpcMethodNotAvailableError, RpcError } from '@happier-dev/protocol/rpcErrors';
@@ -837,7 +838,7 @@ export async function callExactMachineRpc(params: Readonly<{
         && (request.kind === 'requester_session_bootstrap_v1' || request.kind === 'requester_session_handoff_bootstrap_v1'
           || request.kind === 'requester_session_handoff_preflight_bootstrap_v1'
           || request.kind === 'requester_session_handoff_workspace_capture_v1')) {
-        const privateRequest = request.kind === 'requester_session_bootstrap_v1'
+        let privateRequest = request.kind === 'requester_session_bootstrap_v1'
           ? SessionRequesterBootstrapRpcRequestV1Schema.parse(request) : request.kind === 'requester_session_handoff_bootstrap_v1'
             ? SessionRequesterHandoffBootstrapRpcRequestV1Schema.parse(request)
             : request.kind === 'requester_session_handoff_workspace_capture_v1'
@@ -847,12 +848,12 @@ export async function callExactMachineRpc(params: Readonly<{
         const targetMachineId = privateRequest.kind === 'requester_session_bootstrap_v1'
           ? privateRequest.input.executionTarget.machineId : privateRequest.input.targetMachineId;
         if (params.method !== expectedMethod || targetMachineId !== machineId) throw new MachineRpcTargetNotCurrentError(machineId, 'private_target_mismatch');
-        const bootstrap = privateRequest.requesterBootstrap;
+        let bootstrap = privateRequest.requesterBootstrap;
         // The bootstrap carries the requester's sign-in, and this Machine runs their Sessions without it.
         if (machineTarget.access?.sessionStart === 'scoped') {
           throw createActionExecuteFailureError(refuseActionOnSessionWithoutRequesterSignInV1());
         }
-        await requireMachineRequesterCustodyAccessV1({
+        const custodyAccess = await requireMachineRequesterCustodyAccessV1({
           requesterAccountId: params.externalAction?.context.externalActionExecutionAuthorization?.binding.accountId
             ?? readAccountIdFromToken(params.credentials.token) ?? '',
           machine: machineTarget,
@@ -869,6 +870,15 @@ export async function callExactMachineRpc(params: Readonly<{
         });
         if (expectedMethod === RPC_METHODS.DAEMON_WORKFLOW_REQUESTER_CUSTODY && !('kind' in bootstrap)) {
           throw new MachineRpcTargetNotCurrentError(machineId, 'private_target_mismatch');
+        }
+        if (custodyAccess === 'deliver' && !('kind' in bootstrap)) {
+          // The Account key proof covers the request it was made for, and only the person's own Machine reads it.
+          const { accountKeyProof: _ownMachineProof, ...ordinary } = bootstrap;
+          bootstrap = { ...ordinary, credentials: { ...bootstrap.credentials,
+            token: await requestOtherComputerSignIn(bootstrap.credentials.token, { machineId,
+              serverHttpBaseUrl: params.serverUrl ?? resolveServerHttpBaseUrl(), signal: attemptSignal }) } };
+          privateRequest = { ...privateRequest, requesterBootstrap: bootstrap } as typeof privateRequest;
+          request = privateRequest;
         }
         if ('kind' in bootstrap) {
           if (bootstrap.installationId !== machineTarget.installationId) throw new MachineRpcTargetNotCurrentError(machineId, 'installation_mismatch');
@@ -942,13 +952,14 @@ export async function callExactMachineRpc(params: Readonly<{
             if (!machineTarget.installationId || typeof encodedKey !== 'string') throw new MachineRpcTargetNotCurrentError(machineId, 'installation_key_unavailable');
             const publicKey = decodeBase64(encodedKey, 'base64');
             if (encodeBase64(publicKey, 'base64') !== encodedKey) throw new MachineRpcTargetNotCurrentError(machineId, 'installation_key_invalid');
+            const custodian = machineTarget.access?.custodian;
             const sealed = await seal({ authorization: transportAuthorization,
+              ...(custodian ? { destinationCustodianAccountId: custodian.accountId } : {}),
               ...(externalAction?.invocation ? { invocation: externalAction.invocation } : {}),
               purpose: { kind: 'machine_rpc', method: params.method, params: request,
                 ...((deploymentChild || creationChild || childFamily === 'backup_receiver_setup' || childFamily === 'session_project_files_source') && reviewedChild ? { reviewedChild } : {}),
                 ...(moveChild && !readinessChild ? { recipient: { machineId, installationId: machineTarget.installationId } } : {}) }, installationPublicKey: publicKey });
             if (!sealed || !sealed.requesterAccountContext) throw new Error('Requester Account custody unavailable');
-            const custodian = machineTarget.access?.custodian;
             foreignCustodian = Boolean(requester && custodian && custodian.accountId !== sealed.binding.accountId);
             transportAuthorization = sealed;
           }

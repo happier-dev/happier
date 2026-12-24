@@ -2,6 +2,7 @@ import { createRequesterHopAccount } from '@/testkit/auth/requesterHop';
 import { resolveCliAccountScopedCryptoMaterial } from '@/auth/accountScopedCryptoMaterial';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import axios from 'axios';
+import { answerOtherComputerSignIn } from '@/testkit/http/otherComputerSignIn';
 import { ApiMachineClient, type ApiMachineClientLifecycleDependencies } from '@/api/apiMachine';
 import { ApiClient } from '@/api/api';
 import type { Socket } from 'socket.io-client';
@@ -615,6 +616,8 @@ export async function createRequesterWorkspaceSyncFixture(options: Readonly<{
     readAdditionalHttpPostResponse: async (url, body, config) => {
       const home = await options.readHomePost?.(url, body, config);
       if (home !== undefined) return home;
+      const otherComputerSignIn = answerOtherComputerSignIn(url, body, config);
+      if (otherComputerSignIn) return otherComputerSignIn;
       const artifactPath = new URL(url).pathname;
       const actionId = artifactPath.split('/')[3] ?? '';
       const hasAction = actionId === 'workspace.sync.relationship.create' || isWorkspaceSyncRelationshipControlActionId(actionId);
