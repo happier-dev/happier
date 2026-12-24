@@ -105,7 +105,7 @@ import { deploymentMoveToRepositoryChildRoleV1 } from '../scm/repositoryFilesPul
 import { DeploymentEnvironmentCreationReviewV1Schema, isDeploymentCatalogCreateApplyV1 } from '../deployments/deploymentActionsV1.js';
 import { SESSION_TRANSCRIPT_ACTION_ID_SET, delegatesApprovalClassificationToResolvedAction, isPluginExternalSessionActionId, isHostExternalSessionActionId, isSessionPermissionRemoteActionId, isScmActionId, isActionFamilyId } from './executor/actionFamilies.js';
 import { SHARED_SESSION_TARGET_REASON_V1, resolveSessionIdFromInput, resolveExecutionRunScope, withoutExecutionRunScope, projectSessionReferenceFailure, resolveServerIdForSession, resolveServerIdForExecutionRunScope } from './executor/sessionScope.js';
-import { projectApprovalInvocationResult, projectActionExecutionObservation, projectActionObservationInput, readUnavailableApprovalReplayOrigin, buildApprovalDecisionResult, buildActionExecuteResultFromRecordedApprovalExecution, projectApprovalRequestPluginCaller, buildApprovalOriginSettlement, classifyApprovalExecutionOriginCurrentness, hasDeferredApprovalSessionResult, projectSettledApprovalExecution, projectApprovalResultDeliveryV1, projectThrownApprovalResultDeliveryV1, withApprovalResultDeliveryV1 } from './executor/approvalResults.js';
+import { projectApprovalInvocationResult, projectActionExecutionObservation, projectActionObservationInput, readUnavailableApprovalReplayOrigin, buildApprovalDecisionResult, buildActionExecuteResultFromRecordedApprovalExecution, projectApprovalRequestPluginCaller, buildApprovalOriginSettlement, classifyApprovalExecutionOriginCurrentness, hasDeferredApprovalSessionResult, hasDeferredTargetApprovalSessionResult, buildApprovalSessionResultMessage, type ApprovalSessionResultRequest, projectSettledApprovalExecution, projectApprovalResultDeliveryV1, projectThrownApprovalResultDeliveryV1, withApprovalResultDeliveryV1 } from './executor/approvalResults.js';
 import { resolveBoundSessionSecretRequestTarget } from './executor/sessionSecretRequestTarget.js';
 import { isApprovalRequestV2TerminalStatus } from '../approvals/approvalRequestStatus.js';
 import { parseRetainedApprovalActionInput } from '../approvals/approvalActionInput.js';
@@ -1912,6 +1912,120 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     return failure.errorCode === 'action_failed' ? approvalContextUnavailable() : failure;
   }
 
+  function isApprovalResultReceivingContext(origin: ApprovalSessionResultRequest['executionOriginV1'], context: ActionExecutorContext) {
+    return Boolean(origin.accountId)
+      && context.runtimeAccountId === origin.accountId
+      && (context.serverIdentityId ?? context.serverId) === (origin.serverIdentityId ?? origin.serverId);
+  }
+
+  /** The one publication of a finished request's result to the Session that asked, for built-in and plugin Actions. */
+  async function deliverApprovalSessionResult(artifactId: string, request: ApprovalSessionResultRequest,
+    context: ActionExecutorContext, writeDelivery: (delivery: SessionInputAdmissionResultV1) => Promise<unknown> | undefined,
+    afterDelivery?: (delivery: SessionInputAdmissionResultV1,
+      send: (result: Readonly<Record<string, unknown>>, inputId: string) => Promise<unknown>) => void,
+  ): Promise<ActionExecuteFailure | Readonly<{ delivery: SessionInputAdmissionResultV1 }> | null> {
+    const origin = request.executionOriginV1;
+    // The destination is the admitted caller, never an Action operand or the
+    // deciding person's current Session. Keep the receiving Account/Home.
+    if (!isApprovalResultReceivingContext(origin, context)) {
+      return { ok: false, errorCode: 'approval_context_unavailable', error: 'approval_context_unavailable' };
+    }
+    // A host retries only a result whose own route was away. A present person may also send a refused or unknown one again.
+    if (request.delivery
+      && !(origin.requesterSessionMachineId && canReplayApprovalResultDeliveryV1(request.delivery))
+      && !(context.authority === 'present_user' && canSendApprovalResultAgainV1(request.delivery))) {
+      return { delivery: request.delivery };
+    }
+    const recordDelivery = async (delivery: SessionInputAdmissionResultV1) => {
+      // A repeat that could not reach the computer says nothing about the earlier, possibly received copy.
+      if (request.delivery?.status === 'outcomeUnknown' && isApprovalResultRouteRefusalV1(delivery)) {
+        return { delivery: request.delivery };
+      }
+      try {
+        await writeDelivery(delivery);
+      } catch {
+        // The transport's receipt still answers this decision if Artifact storage is unavailable.
+      }
+      return { delivery };
+    };
+    const localId = `${APPROVAL_RESULT_LOCAL_ID_PREFIX}${artifactId}`;
+    let publication: unknown;
+    try {
+      publication = await deps.approvalRequestOutcomePublication?.({ artifactId, request, context });
+    } catch (error) {
+      const failure = normalizeActionExecutorThrownError(error, 'approval.result.delivery');
+      // The Home can also refuse an offline computer as a whole call, before it forwards anything.
+      return await recordDelivery(isApprovalResultRouteUnavailableV1(failure.errorCode) || isMachineRequestReachabilityFailureV1(error)
+        ? projectApprovalResultDeliveryV1({ ok: false, ...failure }, localId)
+        : projectThrownApprovalResultDeliveryV1(error, localId));
+    }
+    if (publication != null) {
+      const outcome = readApprovalReplayResult(publication);
+      // The origin publisher answers with its own decision result and receipt.
+      if (!outcome.ok) return await recordDelivery(projectApprovalResultDeliveryV1(outcome, localId));
+      const delivered = SessionInputAdmissionResultV1Schema.safeParse(readRecord(outcome.result).delivery);
+      return delivered.success ? { delivery: delivered.data } : null;
+    }
+    if (!deps.sessionSendMessage) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action:session.message.send' };
+    const observed = buildApprovalDecisionResult(request);
+    if (!observed.ok) return observed;
+    const requestedAction = { v: 1, kind: 'enqueue' } as const;
+    const { sessionSendMessage } = deps;
+    const sessionId = origin.caller.sessionId;
+    // The result is owed to the asking Session: the deciding person leaving does not stop it.
+    const send = (result: Readonly<Record<string, unknown>>, inputId: string) => {
+      const message = buildApprovalSessionResultMessage(artifactId, request, result);
+      return sessionSendMessage({
+        context: {
+          surface: 'mcp', authority: 'account_automation', actionCaller: { kind: 'host' },
+          runtimeAccountId: context.runtimeAccountId, serverId: context.serverId,
+          serverIdentityId: context.serverIdentityId,
+          // Resume the admitted requester's work, not the deciding person's cause.
+          ...(origin.actionRequestAttributionV1 ? { actionRequestAttributionV1: origin.actionRequestAttributionV1 } : {}),
+          // Keep restricted transports restricted without borrowing the
+          // reviewer's permission intent, focus or confirmation.
+          externalActionExecutionAuthorization: context.externalActionExecutionAuthorization,
+          externalActionCredential: context.externalActionCredential,
+          rpcSessionAuthorization: context.rpcSessionAuthorization,
+        },
+        sessionId,
+        message,
+        authoredInput: { sessionId, message, localId: inputId,
+          requestedAction, reply: 'none' },
+        inputAdmission: buildTrustedHostSessionInputAdmissionV1('mcp', origin.actionRequestAttributionV1),
+        // Ordinary host input carries no question/reply correlation or human
+        // permission intent. The existing Pending identity joins retries even
+        // after this result has materialized into the parent transcript.
+        localId: inputId, requestedAction,
+        actionCaller: { kind: 'host' }, callerSurface: 'mcp', reply: 'none',
+        serverId: context.serverId ?? origin.serverId,
+      });
+    };
+    let response: unknown;
+    try {
+      response = await send(readRecord(observed.result), localId);
+    } catch (error) {
+      // A typed refusal stays refused; a lost acknowledgement leaves only the delivery uncertain.
+      return await recordDelivery(projectThrownApprovalResultDeliveryV1(error, localId));
+    }
+    // Accepted, held on the Machine path, refused with its cause, or unknown:
+    // each is the Session sender's receipt, beside the unchanged run record.
+    const delivery = projectApprovalResultDeliveryV1(response, localId);
+    const receipt = await recordDelivery(delivery);
+    afterDelivery?.(delivery, send);
+    return receipt;
+  }
+
+  /** A plugin Action's decision owner holds the finished request and its writer; the publication stays this one. */
+  const publishTargetApprovalResult = (context: ActionExecutorContext): NonNullable<Parameters<NonNullable<ActionExecutorDeps['targetActionApprovalReplay']>>[0]['publishResult']> =>
+    async ({ artifactId, request, writeDelivery }) => {
+      // A signed effect receiver answers the deciding Account, which publishes instead.
+      if (context.externalActionExecutionAuthorization || !hasDeferredTargetApprovalSessionResult(request)
+        || !isApprovalRequestV2TerminalStatus(request.status)) return undefined;
+      const settled = await deliverApprovalSessionResult(artifactId, request, context, writeDelivery);
+      return settled && 'delivery' in settled ? settled.delivery : undefined;
+    };
+
   /**
    * Terminal approvals publish through their originating input owner, including receipt replays.
    * A failure means the run itself is not proven; once the run record is terminal, delivery to
@@ -1931,9 +2045,6 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         // A signed effect receiver returns its receipt to the deciding Account;
         // that scoped root cannot authorize an unrelated Session input.
         if (context.externalActionExecutionAuthorization) return null;
-        const isReceivingOriginContext = Boolean(origin.accountId)
-          && context.runtimeAccountId === origin.accountId
-          && (context.serverIdentityId ?? context.serverId) === (origin.serverIdentityId ?? origin.serverId);
         if ((request.status === 'open' && origin.requesterSessionMachineId)
           || (request.status === 'approved' && !request.execution && isApprovalRequestExecutionApproved(request))) {
           // Accepted/blocking replays can still be waiting on another approval.
@@ -1948,7 +2059,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
             && !(origin.requesterSessionMachineId && canReplayApprovalResultDeliveryV1(ackDelivery.data))) {
             // The destination is the admitted caller, never an Action operand or the
             // deciding person's current Session. Keep the receiving Account/Home.
-            if (!isReceivingOriginContext) {
+            if (!isApprovalResultReceivingContext(origin, context)) {
               return { ok: false, errorCode: 'approval_context_unavailable', error: 'approval_context_unavailable' };
             }
             return { delivery: ackDelivery.data };
@@ -1961,98 +2072,11 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           });
         }
         if (!isApprovalRequestV2TerminalStatus(request.status)) return null;
-        // The destination is the admitted caller, never an Action operand or the
-        // deciding person's current Session. Keep the receiving Account/Home.
-        if (!isReceivingOriginContext) {
-          return { ok: false, errorCode: 'approval_context_unavailable', error: 'approval_context_unavailable' };
-        }
-        // A host retries only a result whose own route was away. A present person may also send a refused or unknown one again.
-        if (request.delivery
-          && !(origin.requesterSessionMachineId && canReplayApprovalResultDeliveryV1(request.delivery))
-          && !(context.authority === 'present_user' && canSendApprovalResultAgainV1(request.delivery))) {
-          return { delivery: request.delivery };
-        }
-        const recordDelivery = async (delivery: SessionInputAdmissionResultV1) => {
-          // A repeat that could not reach the computer says nothing about the earlier, possibly received copy.
-          if (request.delivery?.status === 'outcomeUnknown' && isApprovalResultRouteRefusalV1(delivery)) {
-            return { delivery: request.delivery };
-          }
-          if (deps.approvalsUpdate) {
-            try {
-              await deps.approvalsUpdate({ artifactId, request: { ...request, delivery },
-                serverId: context.serverId ?? origin.serverId, expectedStatus: request.status });
-            } catch {
-              // The transport's receipt still answers this decision if Artifact storage is unavailable.
-            }
-          }
-          return { delivery };
-        };
-        const localId = `${APPROVAL_RESULT_LOCAL_ID_PREFIX}${artifactId}`;
-        let publication: unknown;
-        try {
-          publication = await deps.approvalRequestOutcomePublication?.({ artifactId, request, context });
-        } catch (error) {
-          const failure = normalizeActionExecutorThrownError(error, 'approval.result.delivery');
-          // The Home can also refuse an offline computer as a whole call, before it forwards anything.
-          return await recordDelivery(isApprovalResultRouteUnavailableV1(failure.errorCode) || isMachineRequestReachabilityFailureV1(error)
-            ? projectApprovalResultDeliveryV1({ ok: false, ...failure }, localId)
-            : projectThrownApprovalResultDeliveryV1(error, localId));
-        }
-        if (publication != null) {
-          const outcome = readApprovalReplayResult(publication);
-          // The origin publisher answers with its own decision result and receipt.
-          if (!outcome.ok) return await recordDelivery(projectApprovalResultDeliveryV1(outcome, localId));
-          const delivered = SessionInputAdmissionResultV1Schema.safeParse(readRecord(outcome.result).delivery);
-          return delivered.success ? { delivery: delivered.data } : null;
-        }
-        if (!deps.sessionSendMessage) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action:session.message.send' };
-        const observed = buildApprovalDecisionResult(request);
-        if (!observed.ok) return observed;
-        const requestedAction = { v: 1, kind: 'enqueue' } as const;
-        const { sessionSendMessage } = deps;
-        const sessionId = origin.caller.sessionId;
-        // The result is owed to the asking Session: the deciding person leaving does not stop it.
-        const send = (result: Readonly<Record<string, unknown>>, inputId: string) => {
-          const message = JSON.stringify({ artifactId, actionId: request.actionId, ...result });
-          return sessionSendMessage({
-            context: {
-              surface: 'mcp', authority: 'account_automation', actionCaller: { kind: 'host' },
-              runtimeAccountId: context.runtimeAccountId, serverId: context.serverId,
-              serverIdentityId: context.serverIdentityId,
-              // Resume the admitted requester's work, not the deciding person's cause.
-              ...(origin.actionRequestAttributionV1 ? { actionRequestAttributionV1: origin.actionRequestAttributionV1 } : {}),
-              // Keep restricted transports restricted without borrowing the
-              // reviewer's permission intent, focus or confirmation.
-              externalActionExecutionAuthorization: context.externalActionExecutionAuthorization,
-              externalActionCredential: context.externalActionCredential,
-              rpcSessionAuthorization: context.rpcSessionAuthorization,
-            },
-            sessionId,
-            message,
-            authoredInput: { sessionId, message, localId: inputId,
-              requestedAction, reply: 'none' },
-            inputAdmission: buildTrustedHostSessionInputAdmissionV1('mcp', origin.actionRequestAttributionV1),
-            // Ordinary host input carries no question/reply correlation or human
-            // permission intent. The existing Pending identity joins retries even
-            // after this result has materialized into the parent transcript.
-            localId: inputId, requestedAction,
-            actionCaller: { kind: 'host' }, callerSurface: 'mcp', reply: 'none',
-            serverId: context.serverId ?? origin.serverId,
-          });
-        };
-        let response: unknown;
-        try {
-          response = await send(readRecord(observed.result), localId);
-        } catch (error) {
-          // A typed refusal stays refused; a lost acknowledgement leaves only the delivery uncertain.
-          return await recordDelivery(projectThrownApprovalResultDeliveryV1(error, localId));
-        }
-        // Accepted, held on the Machine path, refused with its cause, or unknown:
-        // each is the Session sender's receipt, beside the unchanged run record.
-        const delivery = projectApprovalResultDeliveryV1(response, localId);
-        const receipt = await recordDelivery(delivery);
-        if (request.actionId === MANAGED_ACQUIRE_ACTION_ID_V1 && request.status === 'executed' && request.execution?.ok
-          && (delivery.status === 'accepted' || delivery.status === 'alreadyAccepted' || delivery.status === 'held')) {
+        return await deliverApprovalSessionResult(artifactId, request, context, delivery => deps.approvalsUpdate?.({
+          artifactId, request: { ...request, delivery }, serverId: context.serverId ?? origin.serverId, expectedStatus: request.status,
+        }), (delivery, send) => {
+          if (request.actionId !== MANAGED_ACQUIRE_ACTION_ID_V1 || request.status !== 'executed' || !request.execution?.ok
+            || (delivery.status !== 'accepted' && delivery.status !== 'alreadyAccepted' && delivery.status !== 'held')) return;
           // The receipt request can finish while the admitted Machine operation is still running.
           void continueManagedAgentAcquireApproval({
             input: request.actionArgs, result: request.execution.result, deps,
@@ -2060,10 +2084,9 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
               runtimeAccountId: origin.accountId, serverId: context.serverId ?? origin.serverId ?? undefined,
               serverIdentityId: context.serverIdentityId ?? origin.serverIdentityId ?? undefined,
               actionRequestId: origin.requestId ?? artifactId },
-            deliver: update => send(update, `${localId}:${update.kind}`),
+            deliver: update => send(update, `${APPROVAL_RESULT_LOCAL_ID_PREFIX}${artifactId}:${update.kind}`),
           }).catch(() => { /* The operation remains readable if its source Session is unreachable. */ });
-        }
-        return receipt;
+        });
       }
     }
     if (request.v !== 2 || request.actionId !== 'discussion.reply' || request.status !== 'failed'
@@ -3282,6 +3305,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       return 'ok' in continued ? continued : continued.request;
     },
     resolveBlockingDecisionIfClaimed, executeApprovedActionForRequest,
+    targetActionApprovalReplay: deps.targetActionApprovalReplay, publishTargetApprovalResult,
   });
 
   const createOneShotInvocation = (runOnce: () => Promise<ActionExecuteResult>): ActionPreparedInvocation => {
@@ -9761,7 +9785,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
             decision,
             ...(triggerConsent ? { triggerConsent } : {}),
             ...(requesterPreviewWasRead ? { initialRead: { request: requesterPreviewRead } } : {}),
-            context: ctx,
+            context: ctx, publishResult: publishTargetApprovalResult(ctx),
             ...(ctx.externalActionCredential?.grant ? { callerGrant: ctx.externalActionCredential.grant } : {}),
             ...(ctx.signal ? { signal: ctx.signal } : {}),
           });
@@ -9806,6 +9830,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         if (family.kind === 'target') {
           const replay = await deps.targetActionApprovalReplay?.({ artifactId, decision,
             ...(triggerConsent ? { triggerConsent } : {}), initialRead: { request: family.request }, context: ctx,
+            publishResult: publishTargetApprovalResult(ctx),
             ...(ctx.signal ? { signal: ctx.signal } : {}),
           });
           return replay ?? { ok: false, errorCode: 'approval_invalid', error: 'approval_invalid' };

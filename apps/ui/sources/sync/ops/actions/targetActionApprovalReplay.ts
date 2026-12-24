@@ -1,6 +1,6 @@
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
-import { createTargetActionApprovalDecision } from '@happier-dev/protocol/actions/targetActionApprovalDecision';
+import { createTargetActionApprovalDecision, publishTargetActionApprovalResult } from '@happier-dev/protocol/actions/targetActionApprovalDecision';
 import { resolveApprovalExecutor } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { approvalArtifactBodyMatchesHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { computeOpenedTargetActionAskBodyDigestV1, type OpenedTargetActionAskV1 } from '@happier-dev/protocol/approvals/openedTargetActionAskV1';
@@ -114,6 +114,10 @@ export function createUiTargetActionApprovalReplay(params: Readonly<{
             ...(args.signal ? { signal: args.signal } : {}),
         });
         account.assertResultCurrent(getActionSpec('approval.request.decide').sideEffectClass);
-        return result ?? { ok: false, errorCode: 'approval_origin_unavailable', error: 'approval_origin_unavailable' };
+        // The computer answers this Account; the finished request's result then goes to the Session that asked.
+        if (result) return await publishTargetActionApprovalResult({ artifactId: args.artifactId, result,
+            request: args.publishResult ? await params.read(args.artifactId).catch(() => null) : null,
+            update: params.update, publishResult: args.publishResult });
+        return { ok: false, errorCode: 'approval_origin_unavailable', error: 'approval_origin_unavailable' };
     };
 }

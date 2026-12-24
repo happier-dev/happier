@@ -81,7 +81,7 @@ import { createCliSettingsActionDeps } from './cliActionDeps/settings';
 import { createCliMessageActionDeps } from '@/session/services/cliMessageActionDeps';
 import { UserMessageSchema } from '@/api/types';
 import { APPROVAL_RESULT_LOCAL_ID_PREFIX } from '@happier-dev/protocol/approvals/approvalRequestV1';
-import { buildApprovalDecisionResult } from '@happier-dev/protocol/actions/executor/approvalResults';
+import { buildApprovalDecisionResult, buildApprovalSessionResultMessage } from '@happier-dev/protocol/actions/executor/approvalResults';
 import { createCliArtifactsActionDeps } from './cliActionDeps/artifacts';
 import { createCliCloudSocialPostAction } from './cliActionDeps/cloudSocialPosts';
 import { createCliBotTemplateActionDeps } from './cliActionDeps/botTemplates';
@@ -2567,7 +2567,7 @@ export function createCliActionDeps(params: CliActionDepsParams,
       }));
       const observed = buildApprovalDecisionResult(request);
       if (!observed.ok) return observed;
-      const message = JSON.stringify({ artifactId, actionId: request.actionId, ...readRecord(observed.result) });
+      const message = buildApprovalSessionResultMessage(artifactId, request, readRecord(observed.result));
       if (!stored.success || stored.data.content.type !== 'text' || stored.data.content.text !== message) {
         return { ok: false, errorCode: 'session_input_idempotency_conflict', error: 'session_input_idempotency_conflict' };
       }

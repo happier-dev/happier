@@ -22,14 +22,19 @@ import { projectSessionAccessCapabilitiesV1 } from '@happier-dev/protocol';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { readCarrierMutation } from '@/api/artifacts/accountArtifactStore.testkit';
+import { SessionMessageContentSchema, UserMessageSchema } from '@/api/types';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { startDaemonControlServer } from '@/daemon/controlServer';
+import { configuration } from '@/configuration';
+import { createAgentRuntimeDaemonServiceAuthorityPath, publishAgentRuntimeDaemonServiceAuthority } from '@/daemon/agentRuntime/sessionBridgeAuthorization';
+import { installDaemonMachineAdmissionTransport } from '@/daemon/machineAdmissionTransport';
 import { createInstalledProjectAgentDaemonFixture } from '@/daemon/testkit/installedProjectAgentDaemonFixture';
 import { resetServerFeaturesClientForTests } from '@/features/serverFeaturesClient';
 import { registerAuthoredAccountActionRelease } from '@/plugins/runtime/accountPluginActions.testkit';
 import { createPluginManifestV2Fixture } from '@/plugins/testkit/manifestV2Fixture';
 import { readDaemonSourceDeclarations } from '@/rpc/handlers/daemonSourceDeclarations';
 import { ensureCliActionPolicySettings } from '@/session/actions/ensureCliActionPolicySettings';
+import { openSessionMessageContent } from '@/session/transport/encryption/sessionEncryptionContext';
 import * as machineRpc from '@/session/transport/rpc/machineRpc';
 import { artifactReadResponse } from '@/testkit/http/artifactHome';
 import { executeExternalAction } from './executeExternalAction';
@@ -70,7 +75,8 @@ contributesTo: { [accountPluginId]: { records: { machine: recordProtocol.contrib
 async function sessionPluginChild(options: Readonly<{ requester?: string; approvalProfileId?: string; machineId?: string;
   chain?: 'machine' | 'account'; cancelsChild?: boolean;
   /** The Machine plugin's own `lead` Action uses its `effect` Action of this danger level in the same daemon. */
-  effect?: 'externalSideEffect' | 'writesRemote' | 'destructive'; actionsSettings?: ActionsSettingsV1 }> = {}) {
+  effect?: 'externalSideEffect' | 'writesRemote' | 'destructive'; actionsSettings?: ActionsSettingsV1;
+  runnerAuthority?: boolean }> = {}) {
   onTestFinished(() => {
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
@@ -135,6 +141,21 @@ async function sessionPluginChild(options: Readonly<{ requester?: string; approv
   });
   const owner = h.daemon.externalActionIngressOwner;
   if (!owner) throw new Error('Missing installed external Action owner');
+  if (options.runnerAuthority) {
+    // The Session's live runner authority, as its host publishes it; an answer given after the call returned rechecks it.
+    const authority = { happyHomeDir: h.f.directory, publicReleaseRing: configuration.publicReleaseRing };
+    const bridge = await publishAgentRuntimeDaemonServiceAuthority({ ...authority, path: await createAgentRuntimeDaemonServiceAuthorityPath(authority),
+      sessionId: h.sessionId, runner: h.runner, retainedAgent: h.retainedAgent, httpPort: 43129, capability: 'a'.repeat(43) });
+    h.tracked.agentRuntimeDaemonServiceAuthorityFilePath = bridge.path;
+    h.tracked.agentRuntimeDaemonServiceCapabilityHash = bridge.capabilityDigest;
+  }
+  // The Machine socket on which this daemon hands a message to a Session.
+  const sent: Array<Readonly<{ sessionId: string; localId: string; text: unknown }>> = [];
+  if (options.runnerAuthority) onTestFinished(installDaemonMachineAdmissionTransport({ serverId: configuration.activeServerId, transport: async request => {
+    const message = UserMessageSchema.parse(openSessionMessageContent({ mode: 'plain', ctx: null, content: SessionMessageContentSchema.parse(request.content) }));
+    sent.push({ sessionId: request.sessionId, localId: request.localId, text: message.content.type === 'text' ? JSON.parse(message.content.text) : message.content });
+    return { status: 'accepted', localId: request.localId };
+  } }));
 
   // The Account plugin is the requester's own release, read from Home.
   const app = fastify();
@@ -193,10 +214,12 @@ async function sessionPluginChild(options: Readonly<{ requester?: string; approv
     }
     const machine = machineRows[url.pathname];
     if (machine) return { status: 200, data: { machine } };
+    if (url.pathname.includes('/messages/by-local-id/')) throw Object.assign(new Error('Not found'), { isAxiosError: true,
+      response: { status: 404, data: { error: 'Message not found' } } });
     const response = await homeRead(...args);
     if (url.pathname !== `/v2/sessions/${h.sessionId}`) return response;
     return { ...response, data: { ...response.data, session: { ...response.data.session, metadata: JSON.stringify({
-      ...JSON.parse(response.data.session.metadata), machineId: 'machine',
+      ...JSON.parse(response.data.session.metadata), machineId: 'machine', ...(options.runnerAuthority ? { permissionMode: 'default' } : {}),
       ...(options.approvalProfileId ? { approvalProfileId: options.approvalProfileId } : {}) }) } } };
   });
   vi.mocked(axios.post).mockImplementation(async (...args) => {
@@ -309,7 +332,7 @@ async function sessionPluginChild(options: Readonly<{ requester?: string; approv
     await owner.executor.execute('approval.request.decide', { artifactId: [...asks.keys()][0]!, decision }, {
       surface: 'rpc', authority: 'present_user', runtimeAccountId: 'requester', requesterApprovalDecision: { sessionId: h.sessionId,
         actor: { kind: 'accountUser', accountId, relationship: accountId === 'requester' ? 'owner' : 'sharedApprover' }, isCurrent: async () => true } }));
-  return { invoke, answer, startWithoutSession, start: () => invoke({ pluginId: callingPluginId,
+  return { invoke, answer, sent, startWithoutSession, start: () => invoke({ pluginId: callingPluginId,
     localId: options.chain === 'machine' ? 'chain' : options.chain ? 'first' : 'start' }), effects, relayed, direct, askViewers, readAsk, sessionId: h.sessionId };
 }
 
@@ -473,4 +496,20 @@ it('runs the second Action without an Ask when no Session started it', async () 
   const result = await child.startWithoutSession('lead');
   expect(result, JSON.stringify(result)).toMatchObject({ kind: 'response', response: { execution: { ok: true, result: { lead: { changed: true } } } } });
   expect(child.readAsk()).toBeNull();
+}, 120_000);
+
+it.each(['approve', 'reject'] as const)('tells only the Session that asked, once, what came of a plugin Action after its guest answers %s', async decision => {
+  const ask = await sessionPluginChild({ requester: 'guest', effect: 'destructive', runnerAuthority: true });
+  const asked = await ask.invoke(effectAction);
+  expect(asked, JSON.stringify(asked)).toMatchObject({ ok: true, result: { outcome: { ok: true, result: { kind: 'approval_request_created' } } } });
+  expect(await ask.answer('requester', 'approve')).toMatchObject({ ok: false, errorCode: 'present_user_required' });
+  expect(ask.sent).toEqual([]);
+  const answered = await ask.answer('guest', decision);
+  expect(answered, JSON.stringify(answered)).toMatchObject({ ok: true });
+  await ask.answer('guest', decision);
+  expect(ask.effects).toEqual(decision === 'approve' ? ['effect'] : []);
+  expect(ask.sent).toEqual([{ sessionId: ask.sessionId, localId: expect.stringMatching(/^approval-result:/u),
+    text: expect.objectContaining({ actionId: formatQualifiedPluginActionId(effectAction), ...(decision === 'approve'
+      ? { status: 'executed', execution: expect.objectContaining({ ok: true, result: { changed: true } }) } : { status: 'rejected' }) }) }]);
+  expect(ask.readAsk()).toMatchObject({ status: decision === 'approve' ? 'executed' : 'rejected', delivery: { status: 'accepted' } });
 }, 120_000);

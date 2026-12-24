@@ -9,7 +9,7 @@ import type { AccountAuthorityRetirementReceipt } from '../accountAuthorityRetir
 import type { ApprovalExecutionOriginV1, ApprovalRequest, ApprovalRequestV2 } from '../../approvals/approvalRequestV1.js';
 import type { ApprovalRequestPublicRead } from '../../approvals/approvalRequestPublicRead.js';
 import type { TargetActionApprovalRequestV1 } from '../../approvals/targetActionApprovalRequestV1.js';
-import { resolveApprovalExecutor } from '../../approvals/resolveApprovalExecutor.js';
+import { isTargetApproval, resolveApprovalExecutor } from '../../approvals/resolveApprovalExecutor.js';
 import type { ActionExecuteFailure } from './types.js';
 import { normalizeId } from './inputReading.js';
 import { readApprovalExecutionFailure, ApprovalStaleFailureDetailsSchema, projectApprovalExecutionFailureV2 } from '../../approvals/approvalExecutionFailure.js';
@@ -24,7 +24,7 @@ import { isHomeAuthorizationRefusalCauseV1 } from '../externalActionAuthorizatio
 import { ActionExecuteResultSchema, isActionOutcomeUnknownErrorCodeV1, withActionAutomationNoticesV1 } from '../actionExecutionResult.js';
 import { RpcError } from '../../rpc/errors.js';
 import { isHomeAdmittedPresentUserHostInvocation, isPresentUserHostInvocation } from '../invocationAuthority.js';
-import { rejectUnavailableSessionInputV1, SessionInputAdmissionResultV1Schema, type SessionInputAdmissionResultV1 } from '../../sessions/messages/sessionInputAdmission.js';
+import { rejectUnavailableSessionInputV1, SessionInputAdmissionResultV1Schema, SessionMessageSendResultV1Schema, type SessionInputAdmissionResultV1 } from '../../sessions/messages/sessionInputAdmission.js';
 import { SessionInputAdmissionRejectionCodeV1Schema } from '../../sessions/messages/sessionInputAdmissionRejectionV1.js';
 
 /** Deferred requests formed by a Session send their settlement back to that Session. */
@@ -38,6 +38,26 @@ export function hasDeferredApprovalSessionResult(request: ApprovalRequest): requ
     && request.executionOriginV1.caller.kind === 'session' && !request.executionOriginV1.discussionReplyReturn;
 }
 
+type ApprovalSessionOrigin = ApprovalExecutionOriginV1 & {
+  caller: Extract<ApprovalExecutionOriginV1['caller'], { kind: 'session' }>;
+};
+/** A finished request whose Session asked and went on without waiting. */
+export type ApprovalSessionResultRequest = (ApprovalRequestV2 | TargetActionApprovalRequestV1) & { executionOriginV1: ApprovalSessionOrigin };
+
+/** The same fact for a plugin Action's request, which says by its executor whether its caller still waits. */
+export function hasDeferredTargetApprovalSessionResult(request: TargetActionApprovalRequestV1): request is
+  TargetActionApprovalRequestV1 & { executionOriginV1: ApprovalSessionOrigin } {
+  return resolveApprovalExecutor(request).kind === 'daemon'
+    && (request.executionOriginV1?.surface === 'agent' || request.executionOriginV1?.surface === 'mcp')
+    && request.executionOriginV1.caller.kind === 'session';
+}
+
+/** What the asking Session reads: the public observation of the finished request. */
+export function buildApprovalSessionResultMessage(artifactId: string, request: ApprovalSessionResultRequest,
+  result: Readonly<Record<string, unknown>>): string {
+  return JSON.stringify({ artifactId, actionId: isTargetApproval(request) ? request.qualifiedActionId : request.actionId, ...result });
+}
+
 /**
  * Delivery of an approval result to its asking Session is a fact separate from
  * the run. Every outcome of that delivery is the Session sender's own receipt:
@@ -47,6 +67,9 @@ export function hasDeferredApprovalSessionResult(request: ApprovalRequest): requ
 export function projectApprovalResultDeliveryV1(response: unknown, localId: string): SessionInputAdmissionResultV1 {
   const receipt = SessionInputAdmissionResultV1Schema.safeParse(response);
   if (receipt.success) return receipt.data;
+  // The Session holds the message although it could not start for it; its own Pending row says why.
+  const waiting = SessionMessageSendResultV1Schema.safeParse(response);
+  if (waiting.success && 'startFailure' in waiting.data) return { status: waiting.data.status, localId: waiting.data.localId };
   const failure = ActionExecuteResultSchema.safeParse(response);
   if (!failure.success || failure.data.ok) return { status: 'outcomeUnknown', localId, code: 'invalid_action_output' };
   const code = SessionInputAdmissionRejectionCodeV1Schema.safeParse(failure.data.errorCode);
@@ -179,18 +202,18 @@ export function readUnavailableApprovalReplayOrigin(request: ApprovalRequest): A
   };
 }
 
-export function buildApprovalDecisionResult(request: ApprovalRequest, freshExecution?: Readonly<{
+export function buildApprovalDecisionResult(request: ApprovalRequest | TargetActionApprovalRequestV1, freshExecution?: Readonly<{
   exec: ActionExecuteResult;
   authority: ActionExecutorContext['authority'];
   authorityRetirementReceipt?: AccountAuthorityRetirementReceipt;
 }>): ActionExecuteResult {
   const withNotices = (result: ActionExecuteResult) => withActionAutomationNoticesV1(result,
-    request.v === 2 ? request.automaticChecks?.notices : undefined);
-  const currentActionId = ActionIdSchema.safeParse(request.actionId);
+    isTargetApproval(request) || request.v === 2 ? request.automaticChecks?.notices : undefined);
+  const currentActionId = ActionIdSchema.safeParse(isTargetApproval(request) ? undefined : request.actionId);
   // Deferred execution has no original waiter. Its deciding human receives
   // the fresh result once, including when execution ran through daemon replay.
   // Blocking invocations and recorded reads retain their existing custody.
-  const liveResult = freshExecution?.authority === 'present_user' && request.approval?.flow === 'deferred'
+  const liveResult = freshExecution?.authority === 'present_user' && !isTargetApproval(request) && request.approval?.flow === 'deferred'
     ? freshExecution.authorityRetirementReceipt ?? (currentActionId.success
       && getActionSpec(currentActionId.data).approvalResultCustody === 'live_only' ? freshExecution.exec : undefined)
     : undefined;

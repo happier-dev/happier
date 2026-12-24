@@ -18,6 +18,7 @@ import { createApprovalAutomaticContinuationV1, answerApprovalAutomaticConsentV1
 import type { ApprovalAutomaticContinuationV1 } from './executor/automaticApprovalContinuation.js';
 import { readApprovalExecutionFailure } from '../approvals/approvalExecutionFailure.js';
 import type { ActionAutomationPortV1 } from './executor/actionAutomationAdmission.js';
+import { withApprovalResultDeliveryV1 } from './executor/approvalResults.js';
 import { isApprovalRequestExecutionApproved, isApprovedTargetActionUnclaimed } from '../approvals/approvalAutomaticChecks.js';
 
 /** The existing target Artifact uses the same pending engine as built-in Actions. */
@@ -65,6 +66,18 @@ function failure(errorCode: string, error = errorCode): ActionExecuteResult {
   return { ok: false, errorCode, error };
 }
 
+/** Return a finished request's result to its asking Session, and keep the receipt beside the unchanged record. */
+export async function publishTargetActionApprovalResult(args: Readonly<{
+  artifactId: string; request: TargetActionApprovalRequestV1 | null; result: ActionExecuteResult;
+  update: (args: Readonly<{ artifactId: string; request: TargetActionApprovalRequestV1 }>) => Promise<TargetActionApprovalUpdateResult>;
+  publishResult: Parameters<NonNullable<ActionExecutorDeps['targetActionApprovalReplay']>>[0]['publishResult'];
+}>): Promise<ActionExecuteResult> {
+  const { artifactId, request, update } = args;
+  if (!request) return args.result;
+  return withApprovalResultDeliveryV1(args.result, await args.publishResult?.({ artifactId, request,
+    writeDelivery: delivery => update({ artifactId, request: { ...request, delivery } }) }));
+}
+
 /** One target-Action decision owner; host adapters supply Artifact custody and durable execution. */
 export function createTargetActionApprovalDecision(deps: Readonly<{
   actionAutomations?: ActionAutomationPortV1;
@@ -85,6 +98,23 @@ export function createTargetActionApprovalDecision(deps: Readonly<{
     nextTimestamp: (request: TargetActionApprovalRequestV1) => number;
   }>) => Promise<ActionExecuteResult>;
 }>): NonNullable<ActionExecutorDeps['targetActionApprovalReplay']> {
+  return async args => {
+    // A refused decision publishes nothing; the finished request is the last one this decision read or wrote.
+    const held: { request: TargetActionApprovalRequestV1 | null; wrote: boolean } = { request: null, wrote: false };
+    const result = await createDecision({ ...deps,
+      read: async (artifactId, initialRead) => held.request = await deps.read(artifactId, initialRead),
+      update: async update => {
+        const updated = await deps.update(update);
+        if (updated.ok) Object.assign(held, { request: update.request, wrote: true });
+        return updated;
+      } })(args);
+    if (!result || !held.wrote && !result.ok && result.errorCode !== 'approval_execution_outcome_unknown') return result;
+    return await publishTargetActionApprovalResult({ artifactId: args.artifactId.trim(), request: held.request, result,
+      update: deps.update, publishResult: args.publishResult });
+  };
+}
+
+function createDecision(deps: Parameters<typeof createTargetActionApprovalDecision>[0]): NonNullable<ActionExecutorDeps['targetActionApprovalReplay']> {
   return async ({ artifactId: rawArtifactId, decision, triggerConsent, initialRead, context, callerGrant, signal }) => {
     const actionAutomations = deps.actionAutomations ?? context?.actionAutomationPort;
     const automatic = createTargetActionAutomaticContinuationV1({ ...deps, actionAutomations });

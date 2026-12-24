@@ -207,6 +207,41 @@ it.each(['refused', 'lost', 'settled-success'] as const)('shows the settled plug
     }
 });
 
+it.each(['rejected', 'accepted'] as const)('reads where a plugin Action\u2019s answer went (%s) and offers to send only a lost one again', async status => {
+    const { accountId } = await account.restore({ currentAccount: true, serverIdentityId: 'srv_plugin_home',
+        machines: [createMachineFixture({ id: 'machine-exact' })] });
+    const execution = { executedAtMs: 3, ok: false, errorCode: 'ticket_closed', error: 'ticket_closed' };
+    const artifactId = await storePluginApproval(TargetActionApprovalRequestV1Schema.parse({
+        v: 1, kind: 'plugin_target_action', status: 'failed', createdAtMs: 1, updatedAtMs: 3,
+        createdBy: { surface: 'agent' }, requestedSurface: 'agent', qualifiedActionId: 'acme.tickets/actions/write',
+        input: {}, secretInputPaths: [], inputFields: [], summary: 'Write a ticket',
+        sourceCustody: { kind: 'development', registeredRootId: 'plugin-root' },
+        policyFingerprint: 'a'.repeat(64), subjectFingerprint: 'b'.repeat(64),
+        replayPlacement: { serverId: 'asking-home', machineId: 'machine-exact', defaultSessionId: 'asking-session' },
+        executionOriginV1: { v: 1, authority: 'account_automation', surface: 'agent', serverId: 'asking-home',
+            serverIdentityId: 'srv_plugin_home', accountId, machineId: 'machine-exact', sessionId: 'asking-session', actionId: 'action.invoke',
+            requestId: 'write-ticket', caller: { kind: 'session', sessionId: 'asking-session', starterDepth: 0, turnDepth: 0 } },
+        decision: { kind: 'approve', decidedAtMs: 2 }, execution,
+        delivery: status === 'accepted' ? { status, localId: 'approval-result:ask' }
+            : { status, code: 'session_input_target_unavailable' },
+    }));
+    servePluginDecision(account.serverId, request => ({ body: ExternalActionResponseEnvelopeV1Schema.parse({ v: 1,
+        actionId: decisionSpec.id, requestId: request.requestId,
+        execution: { ok: true, result: { ok: true, status: 'failed', execution } } }) }));
+    const screen = await renderScreen(<ApprovalDetailScreen artifactId={artifactId} />);
+    expect(screen.getTextContent()).toContain(status === 'accepted' ? 'session.askRecord.sent' : 'session.askRecord.notSent');
+    if (status === 'accepted') {
+        expect(screen.findByTestId('approvals.result-send-again')).toBeNull();
+        return;
+    }
+    await screen.pressByTestIdAsync('approvals.result-send-again');
+    await vi.waitFor(() => expect(decisionRequests().map(({ input }) => input)).toEqual([
+        { artifactId, decision: 'approve', serverIdentityId: 'srv_plugin_home', originServerId: 'asking-home' }]));
+    // The earlier failure of the run is not a failure of this press.
+    const { Modal } = await import('@/modal');
+    expect(Modal.alert).not.toHaveBeenCalled();
+});
+
 it.each(['home unavailable', 'executing'] as const)('offers Retry only for an approved request that never ran (%s)', async scenario => {
     const { accountId } = await account.restore({ currentAccount: true, serverIdentityId: 'srv_plugin_home',
         machines: [createMachineFixture({ id: 'machine-exact' })] });

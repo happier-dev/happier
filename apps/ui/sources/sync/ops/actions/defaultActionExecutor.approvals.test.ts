@@ -1306,6 +1306,55 @@ describe('createDefaultActionExecutor approvals', () => {
     const sendAgain = (artifactId: string) => executor.execute('approval.request.decide', { artifactId, decision: 'approve' },
         { ...context(), authority: 'present_user' as const });
 
+    it.each([
+        { name: 'done', decision: 'approve', outcome: { status: 'executed', execution: { executedAtMs: 3, ok: true, result: { ticket: 7 } } } },
+        { name: 'failed', decision: 'approve', outcome: { status: 'failed', execution: { executedAtMs: 3, ok: false, errorCode: 'ticket_closed', error: 'ticket_closed' } } },
+        { name: 'declined', decision: 'reject', outcome: { status: 'rejected' } },
+    ] as const)('returns what the computer answered for a plugin Action to the Session that asked, once ($name)', async ({ decision, outcome }) => {
+        const { buildSettledSignedSessionApprovalOrigin } = await import('@/dev/testkit/fixtures/signedSessionApprovalOrigin');
+        const artifactId = 'plugin-session-ask';
+        // The Session and its computer are the ones of the other finished request.
+        await seedFinishedSessionAsk({ artifactId: 'other-request' });
+        const invoke = { action: { pluginId: 'acme.tickets', localId: 'write' }, input: { title: 'private operand' } };
+        const open = TargetActionApprovalRequestV1Schema.parse({
+            v: 1, kind: 'plugin_target_action', status: 'open', createdAtMs: 1, updatedAtMs: 1,
+            createdBy: { surface: 'agent', sessionId: 's1' }, requestedSurface: 'agent', qualifiedActionId: 'acme.tickets/actions/write',
+            input: invoke.input, secretInputPaths: [], sourceCustody: { kind: 'development', registeredRootId: 'tickets' },
+            policyFingerprint: 'b'.repeat(64), subjectFingerprint: 'c'.repeat(64), summary: 'Write a ticket',
+            replayPlacement: { serverId: homeId, machineId: 'machine-exact', defaultSessionId: 's1' },
+            executionOriginV1: { ...buildSettledSignedSessionApprovalOrigin({ serverId: homeId, serverIdentityId: 'srv_approval_home', accountId: 'account-a',
+                sessionId: 's1', machineId: 'machine-exact', installationId: 'installation-1', installationPrivateKey: installation.secretKey,
+                reason: '', invoke }), sessionId: 's1' },
+        });
+        const content = (request: typeof open) => ({ header: encodePlainArtifactStoredContent(buildTargetActionApprovalArtifactHeaderV1(request)),
+            body: encodePlainArtifactStoredContent({ body: JSON.stringify(request) }) });
+        const artifacts = homes.artifacts(homeId);
+        expect((await artifacts.handle('/v1/artifacts', { method: 'POST', body: JSON.stringify({ id: artifactId, ...content(open),
+            dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER }) }))?.ok).toBe(true);
+        const settled = TargetActionApprovalRequestV1Schema.parse({ ...open, ...outcome, updatedAtMs: 3,
+            decision: { kind: decision, decidedAtMs: 2, authority: 'present_user', decidingAccountId: 'account-a' } });
+        // The computer runs the Action and saves its request before it answers this app.
+        homes.answer(homeId, '/v1/actions/approval.request.decide', { select: async body => {
+            const envelope = ExternalActionRequestEnvelopeV1Schema.parse(body);
+            const saved = await artifacts.handle(`/v1/artifacts/${artifactId}`, { method: 'POST', body: JSON.stringify({ ...content(settled),
+                expectedHeaderVersion: 1, expectedBodyVersion: 1 }) });
+            expect(await saved?.json()).toMatchObject({ success: true });
+            return { body: { v: 1, actionId: 'approval.request.decide', requestId: envelope.requestId,
+                execution: { ok: true, result: { ok: true, ...outcome } } } };
+        } });
+        const queued = answerHomeQueue(artifactId);
+
+        const result = await executor.execute('approval.request.decide', { artifactId, decision }, { ...context(), authority: 'present_user' });
+
+        expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { status: outcome.status, delivery: { status: 'accepted' } } });
+        expect(queued).toEqual([expect.objectContaining({ localId: `approval-result:${artifactId}`, requestedAction: { v: 1, kind: 'enqueue' } })]);
+        const message = JSON.parse((queued[0] as { content: { v: { content: { text: string } } } }).content.v.content.text);
+        expect(message).toMatchObject({ artifactId, actionId: 'acme.tickets/actions/write', status: outcome.status });
+        expect(message.execution?.errorCode).toBe('execution' in outcome && !outcome.execution.ok ? 'ticket_closed' : undefined);
+        expect(JSON.stringify(queued)).not.toContain('private operand');
+        expect(JSON.parse(artifacts.readPlainBody(artifactId)!)).toMatchObject({ status: outcome.status, delivery: { status: 'accepted' } });
+    });
+
     it('keeps a finished result at the Home once while the computer is away, as host input of the Account that asked', async () => {
         const artifactId = 'deferred-session-result';
         await seedFinishedSessionAsk({ artifactId });

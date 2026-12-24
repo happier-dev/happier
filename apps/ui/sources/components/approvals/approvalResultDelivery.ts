@@ -1,5 +1,6 @@
 import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import type { ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import type { TargetActionApprovalRequestV1 } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
 import type { SessionInputAdmissionResultV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 
 import { presentActionFailureOutcome } from '@/components/tools/shell/approvals/approvalFailureOutcome';
@@ -8,9 +9,9 @@ import { describeSessionInputHeldCause } from '@/sync/ops/actions/resolveActionE
 
 /** The stored receipt of where an approved Action's result went, as the approval record carries it. */
 export function readApprovalResultDelivery(
-  request: ApprovalRequest,
+  request: ApprovalRequest | TargetActionApprovalRequestV1,
 ): SessionInputAdmissionResultV1 | undefined {
-  return request.v === 2 ? request.delivery : undefined;
+  return 'delivery' in request ? request.delivery : undefined;
 }
 
 /** A result that did not reach its asking Session: refused, held, or of unknown outcome. Delivered stays quiet. */

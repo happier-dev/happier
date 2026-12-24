@@ -21,6 +21,7 @@ import { InputPathSchema } from '../inputs/inputPredicates.js';
 import { PluginActionConfirmationInputFieldV2Schema } from '../plugins/actions/v2.js';
 import { ApprovalAutomaticChecksV1Schema, isApprovalRequestExecutionApproved } from './approvalAutomaticChecks.js';
 import { AdmittedActionEnvironmentApprovalScopeV1Schema } from '../actions/actionSettings.js';
+import { SessionInputAdmissionResultV1Schema } from '../sessions/messages/sessionInputAdmission.js';
 
 export const TARGET_ACTION_APPROVAL_LIMITS_V1 = Object.freeze({
   artifactJsonBytes: 64 * 1024,
@@ -77,6 +78,8 @@ export const TargetActionApprovalRequestV1Schema = lazyZodSchema(() => z.strictO
   detail: z.optional(z.string().check(z.minLength(1), maxCodeUnits(TARGET_ACTION_APPROVAL_LIMITS_V1.detailUtf16Units))),
   decision: z.optional(ApprovalDecisionV2Schema), execution: z.optional(ApprovalExecutionV2Schema),
   automaticChecks: z.optional(ApprovalAutomaticChecksV1Schema),
+  /** Receipt for returning the result to its asking Session. */
+  delivery: z.optional(SessionInputAdmissionResultV1Schema),
 }).check(z.superRefine((value, ctx) => {
   if (value.requesterConfirmation) {
     const invocation = projectTargetActionApprovalInvocationV1(value);

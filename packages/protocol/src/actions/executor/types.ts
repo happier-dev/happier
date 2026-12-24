@@ -2648,7 +2648,7 @@ export type ActionExecutorDeps = Readonly<{
   /** Rejoin a terminal outcome at its original publisher; null uses this host's input transport. */
   approvalRequestOutcomePublication?: (args: Readonly<{
     artifactId: string;
-    request: StoredApprovalRequestV2;
+    request: import('./approvalResults.js').ApprovalSessionResultRequest;
     context: ActionExecutorContext;
   }>) => Promise<ActionExecuteResult | null>;
   /**
@@ -2690,6 +2690,9 @@ export type ActionExecutorDeps = Readonly<{
     callerGrant?: ApiTokenGrantV1;
     context?: ActionExecutorContext;
     signal?: AbortSignal;
+    /** The executor's one publication to the asking Session, given the finished request and its receipt writer. */
+    publishResult?: (args: Readonly<{ artifactId: string; request: TargetActionApprovalRequestV1;
+      writeDelivery: (delivery: SessionInputAdmissionResultV1) => Promise<unknown> }>) => Promise<SessionInputAdmissionResultV1 | undefined>;
   }>) => Promise<ActionExecuteResult | null>;
   // Local inventory + discovery (voice)
   pathsListRecent?: (args: Readonly<{ machineId?: string; limit?: number }>) => Promise<unknown>;

@@ -6,6 +6,7 @@ import { getActionSpec } from '../actionSpecs.js';
 import type { createActionExecutor } from '../actionExecutor.js';
 import type { ActionExecuteFailure, ActionExecuteResult, ActionExecutorContext, ActionExecutorDeps } from './types.js';
 import { StoredApprovalRequestSchema, isHistoricalPublishApprovalRequestV2, admitApprovalRequesterDecisionV1, type ApprovalRequest } from '../../approvals/approvalRequestV1.js';
+import { TargetActionApprovalRequestV1Schema } from '../../approvals/targetActionApprovalRequestV1.js';
 import { requiresPresentUserExecutionAuthorityForActionInputV1 } from '../decisionAuthority.js';
 import { readPluginInstallApprovalPendingReview } from '../actionApprovalPresentation.js';
 import { isApprovalActionId, isBlockingApprovalRequest } from './approvalOrigins.js';
@@ -38,7 +39,8 @@ export function detachApprovedWorkFromDecider(context: ActionExecutorContext): A
 type Replay = ReturnType<typeof createActionExecutor>['replayApprovedApprovalRequest'];
 
 /** Admission and effect-entry facts for the existing canonical approval execution owner. */
-export function createApprovalReplay(deps: Pick<ActionExecutorDeps, 'approvalsGet' | 'approvalsUpdate'> & Readonly<{
+export function createApprovalReplay(deps: Pick<ActionExecutorDeps, 'approvalsGet' | 'approvalsUpdate' | 'targetActionApprovalReplay'> & Readonly<{
+  publishTargetApprovalResult(context: ActionExecutorContext): NonNullable<Parameters<NonNullable<ActionExecutorDeps['targetActionApprovalReplay']>>[0]['publishResult']>;
   resumeAutomaticApproval(artifactId: string, request: ApprovalRequest, context: ActionExecutorContext): Promise<ApprovalRequest | ActionExecuteFailure>;
   requireDiscussionDraftReviewAuthority(request: ApprovalRequest, context: ActionExecutorContext): Promise<ActionExecuteFailure | null>;
   publishApprovalDecisionResult(artifactId: string, request: ApprovalRequest, context: ActionExecutorContext):
@@ -70,6 +72,19 @@ export function createApprovalReplay(deps: Pick<ActionExecutorDeps, 'approvalsGe
       }
       if (!existingRaw) return { ok: false, effectAttempted: false, errorCode: 'approval_not_found', error: 'approval_not_found' };
       const parsed = StoredApprovalRequestSchema.safeParse(existingRaw);
+      const target = parsed.success ? null : TargetActionApprovalRequestV1Schema.safeParse(existingRaw);
+      if (target?.success && deps.targetActionApprovalReplay && isApprovalRequestV2TerminalStatus(target.data.status)) {
+        // A finished plugin Action only sends its recorded answer; its decision owner never runs it again.
+        const context: ActionExecutorContext = {
+          ...(args.callerAuthority ? { authority: args.callerAuthority } : {}),
+          ...(args.currentAccount ? { runtimeAccountId: args.currentAccount.accountId, serverId: args.currentAccount.serverId,
+            serverIdentityId: args.currentAccount.serverIdentityId } : {}),
+          ...(args.signal ? { signal: args.signal } : {}) };
+        return await deps.targetActionApprovalReplay({ artifactId, context, initialRead: { request: target.data },
+          decision: target.data.status === 'canceled' ? 'cancel' : target.data.decision?.kind ?? 'approve',
+          publishResult: deps.publishTargetApprovalResult(context) })
+          ?? { ok: false, effectAttempted: false, errorCode: 'approval_invalid', error: 'approval_invalid' };
+      }
       if (!parsed.success) return { ok: false, effectAttempted: false, errorCode: 'approval_invalid', error: 'approval_invalid' };
       let request = parsed.data;
       if (isHistoricalPublishApprovalRequestV2(request)) {

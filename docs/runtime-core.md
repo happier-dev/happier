@@ -1474,8 +1474,9 @@ for its transcript anchor: a proven block returns its typed refusal, not an
 outcome-unknown timeout. Missing evidence still means unknown; observing a refusal
 does not resend the input or implicitly recover its native occurrence.
 
-Detached Session-primary Runs use the Session factory's declared
-`sessions.executionRunContextV1.openConversation(request, context)`.
+Detached Session-primary Runs use the Session factory's one opener,
+`sessions.open(request, context)`, or the separate
+`sessions.executionRunContextV1.openConversation` of an Agent that has not moved.
 Opening never submits the initial input. When the Agent supports creating a
 conversation and admitting new turns, bounded and long-lived Runs keep that
 conversation through Run settlement. Bounded Runs can admit an interrupt
@@ -4785,7 +4786,8 @@ and the stable input identity `approval-result:<artifactId>`. An unavailable
 publication route records a typed delivery refusal, unless the Home can keep the
 answer for an away computer ([Pending delivery](pending-delivery.md)). Replaying the same decision
 can deliver after the host returns, and subsequent replays return the saved receipt
-unless a person presses **Send again**.
+unless a person presses **Send again**. Built-in and plugin Actions use this one
+publication: done, failed with its reason, or refused.
 Spawn first-input handoffs preserve the invoking Action's admitted cause, including
 for plugin and automation callers. Original UI, voice and CLI inputs requiring
 Machine admission retain the authenticated Account requester before content

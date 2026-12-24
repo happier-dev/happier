@@ -1,5 +1,6 @@
 import * as React from 'react';
 import type { ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import type { TargetActionApprovalRequestV1 } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
 import { canSendApprovalResultAgainV1 } from '@happier-dev/protocol/approvals/approvalRequestTransition';
 import type { SessionInputAdmissionResultV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 
@@ -9,8 +10,8 @@ import { useServerScopedMachineRecords } from '@/sync/store/hooks';
 import { t } from '@/text';
 import { alertApprovalFailure, type useApprovalDecisionHandler } from '@/components/tools/shell/approvals/useApprovalDecisionHandler';
 
-function readRecordedDecision(request: ApprovalRequest): 'approve' | 'reject' | 'cancel' {
-  if (request.status === 'canceled' || request.v === 2 && request.execution?.ok === false
+function readRecordedDecision(request: ApprovalRequest | TargetActionApprovalRequestV1): 'approve' | 'reject' | 'cancel' {
+  if (request.status === 'canceled' || 'execution' in request && request.execution?.ok === false
     && request.execution.errorCode === 'approval_canceled') return 'cancel';
   return request.status === 'rejected' ? 'reject' : 'approve';
 }
@@ -19,8 +20,8 @@ function readRecordedDecision(request: ApprovalRequest): 'approve' | 'reject' | 
  * The asking computer, when this answer can only travel to it. A signed request's answer goes through its Session
  * instead, which may run on another computer by now.
  */
-function readOnlyDestinationMachineId(request: ApprovalRequest | null): string | undefined {
-  const origin = request?.v === 2 ? request.executionOriginV1 : undefined;
+function readOnlyDestinationMachineId(request: ApprovalRequest | TargetActionApprovalRequestV1 | null): string | undefined {
+  const origin = request && 'executionOriginV1' in request ? request.executionOriginV1 : undefined;
   return origin?.externalActionExecutionAuthorization ? undefined : origin?.requesterSessionMachineId;
 }
 
@@ -30,7 +31,7 @@ function readOnlyDestinationMachineId(request: ApprovalRequest | null): string |
  */
 export function useApprovalResultResend(params: Readonly<{
   artifactId: string;
-  request: ApprovalRequest | null;
+  request: ApprovalRequest | TargetActionApprovalRequestV1 | null;
   /** The Home that holds the request and lists its computers. */
   serverId: string | null | undefined;
   /** The newest receipt this view knows; the stored record may still be catching up. */

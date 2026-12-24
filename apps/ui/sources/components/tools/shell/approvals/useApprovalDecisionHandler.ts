@@ -355,14 +355,14 @@ export function useApprovalDecisionHandler(
         const builtInApproval = 'kind' in approval ? null : approval;
         // Deciding a finished request again only sends its recorded answer: its inputs are cleared, nothing
         // runs, and no live result, link or declined item belongs to this press.
-        if (builtInApproval?.v === 2 && isApprovalRequestV2TerminalStatus(builtInApproval.status)) {
+        if ((!builtInApproval || builtInApproval.v === 2) && isApprovalRequestV2TerminalStatus(approval.status)) {
             const result = await executor.execute('approval.request.decide', { artifactId: artifact.id, decision },
                 { surface: 'ui', ...(serverId ? { serverId } : {}) });
             requireActionSuccess(result);
             if (serverId) publishHomeAccountChange(serverId, [artifact.id], { changeKinds: ['artifact'] });
             const delivery = result.ok && typeof result.result === 'object' && result.result !== null && 'delivery' in result.result
                 ? SessionInputAdmissionResultV1Schema.safeParse(result.result.delivery) : null;
-            options?.onExecution?.(builtInApproval.execution ?? null, delivery?.success ? delivery.data : undefined);
+            options?.onExecution?.('execution' in approval ? approval.execution ?? null : null, delivery?.success ? delivery.data : undefined);
             return true;
         }
         // Missing execution custody cannot record consent. Keep the request open

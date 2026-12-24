@@ -19,12 +19,14 @@ export function buildSettledSignedSessionApprovalOrigin(input: Readonly<{
     installationId: string;
     installationPrivateKey?: Uint8Array;
     reason: string;
+    /** A plugin Action the Session called instead of setting its status. */
+    invoke?: Readonly<{ action: Readonly<{ pluginId: string; localId: string }>; input: Readonly<Record<string, string>> }>;
 }>): ApprovalExecutionOriginV1 {
     const { serverId, serverIdentityId, accountId, sessionId, machineId, installationId } = input;
-    const actionId = 'session.status.set_reason' as const;
+    const actionId = input.invoke ? 'action.invoke' as const : 'session.status.set_reason' as const;
     const requestId = 'signed-session-request';
     const target = { kind: 'machine' as const, machineId };
-    const actionInput = { reason: input.reason };
+    const actionInput = input.invoke ?? { reason: input.reason };
     const caller = { kind: 'session' as const, sessionId, starterDepth: 0, turnDepth: 0 };
     const actionRequestAttributionV1 = { requestRef: 'original-input',
         requester: { serverId: serverIdentityId, accountId: input.requesterAccountId ?? accountId },

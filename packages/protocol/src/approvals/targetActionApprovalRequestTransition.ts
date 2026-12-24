@@ -1,6 +1,7 @@
 import { settleApprovalExecutionOriginReplayInputsV1 } from './approvalRequestV1.js';
 import type { TargetActionApprovalRequestV1 } from './targetActionApprovalRequestV1.js';
-import { preservesApprovalAutomaticChecksV1 } from './approvalRequestTransition.js';
+import { canSendApprovalResultAgainV1, preservesApprovalAutomaticChecksV1 } from './approvalRequestTransition.js';
+import { isApprovalRequestV2TerminalStatus } from './approvalRequestStatus.js';
 import { isApprovalRequestExecutionApproved } from './approvalAutomaticChecks.js';
 import { readSettledApprovalInputCustodyV1 } from './approvalInputCustody.js';
 
@@ -134,6 +135,14 @@ export function admitTargetActionApprovalTransition(
   const invalid = { ok: false, errorCode: 'invalid_transition', error: 'target_action_approval_invalid_transition' } as const;
   if (existing.status === request.status && existing.updatedAtMs === request.updatedAtMs && targetActionApprovalRequestsEqual(existing, request)) {
     return existing.status === 'executing' ? invalid : { ok: true, unchanged: receiptAlreadySettled };
+  }
+  if (!sameTargetValue(existing.delivery, request.delivery)) {
+    // Only the receipt of where a finished result went may join its unchanged record.
+    const { delivery: _delivered, ...before } = existing;
+    const { delivery, ...after } = request;
+    return delivery !== undefined && isApprovalRequestV2TerminalStatus(existing.status)
+      && (existing.delivery === undefined || canSendApprovalResultAgainV1(existing.delivery))
+      && sameTargetValue(before, after) ? { ok: true, unchanged: false } : invalid;
   }
   if (options?.beforeExecution) {
     const refused = existing.status === 'approved' && request.status === 'failed'

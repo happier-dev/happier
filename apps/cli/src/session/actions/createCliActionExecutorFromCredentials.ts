@@ -100,7 +100,7 @@ import { createCliApprovalsArtifactStore } from './approvals/artifactStore';
 import { replayLiveCliApprovalOrigin } from './approvals/replayLiveOrigin';
 import { readPluginInstallApprovalPendingReview } from '@happier-dev/protocol/actions/actionApprovalPresentation';
 import { selectApprovalReplayCredentials } from './approvals/replayCredentials';
-import { createTargetActionApprovalDecision } from '@happier-dev/protocol/actions/targetActionApprovalDecision';
+import { createTargetActionApprovalDecision, publishTargetActionApprovalResult } from '@happier-dev/protocol/actions/targetActionApprovalDecision';
 import { TargetActionApprovalRequestV1Schema } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
 import { normalizeServerIdentityIdCapability } from '@happier-dev/protocol/features/payload/capabilities/serverIdentityCapabilities';
 import { resolveActionSessionListAccessFailure } from '@happier-dev/protocol/actions/executor/sessionListAccess';
@@ -1122,7 +1122,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
       ...(params.targetActionApprovalReplay
         ? { targetActionApprovalReplay: params.targetActionApprovalReplay }
         : !machineAdmissionTransport && params.pluginActionExecutionOwner !== 'current_process'
-          ? { targetActionApprovalReplay: (async ({ artifactId, decision, initialRead, context, callerGrant, signal }) => {
+          ? { targetActionApprovalReplay: (async ({ artifactId, decision, initialRead, context, callerGrant, signal, publishResult }) => {
             // Account live-only decisions use the same Artifact decision owner;
             // Machine custody still returns to its exact admitting daemon.
             const store = createCliApprovalsArtifactStore({ credentials, serverId: approvalServerId,
@@ -1184,12 +1184,17 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
             // admission; the unsigned public decision RPC remains custodian-only.
             const invocation = context ? readExternalActionRequesterInvocation(context) : undefined;
             if (!invocation) return actionFailure('admission_unavailable');
-            return await dispatchOriginalAccountAction({ actionId: 'approval.request.decide',
+            const result = await dispatchOriginalAccountAction({ actionId: 'approval.request.decide',
               input: { artifactId, decision, serverIdentityId: origin.serverIdentityId, originServerId: origin.serverId },
               target: { kind: 'machine', machineId }, requestId: context?.actionRequestId ?? randomUUID(), credentials,
               serverHttpBaseUrl: approvalServerApiUrl, serverIdentityId: origin.serverIdentityId,
               invocation, authority: invocation.authority,
               ...(signal ? { signal } : {}) });
+            // The computer answers this Account; the finished request's result then goes to the Session that asked.
+            return result && await publishTargetActionApprovalResult({ artifactId, result, publishResult,
+              request: publishResult ? await runWithServerHttpBaseUrl(approvalServerApiUrl,
+                () => store.targetActionApprovalsGet({ artifactId })).catch(() => null) : null,
+              update: args => runWithServerHttpBaseUrl(approvalServerApiUrl, () => store.targetActionApprovalsUpdate(args)) });
           }) satisfies NonNullable<ActionExecutorDeps['targetActionApprovalReplay']> }
           : {}),
       admitOpenApprovalDecision: ({ request, context }) => {

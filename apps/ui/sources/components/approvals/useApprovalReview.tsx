@@ -595,10 +595,10 @@ export function useApprovalReview(props: ApprovalReviewInput) {
 
   const resultResend = useApprovalResultResend({
     artifactId: props.artifactId,
-    request: parsed?.kind === 'built_in' ? parsed.request : null,
+    request: parsed?.kind === 'built_in' || parsed?.kind === 'target' ? parsed.request : null,
     serverId: approvalServerId,
     delivery: (recordedAnswer?.artifactId === props.artifactId ? recordedAnswer.delivery : undefined)
-      ?? (parsed?.kind === 'built_in' ? readApprovalResultDelivery(parsed.request) : undefined),
+      ?? (parsed?.kind === 'built_in' || parsed?.kind === 'target' ? readApprovalResultDelivery(parsed.request) : undefined),
     allowed: !homeUnavailable && !approvalRouteUnavailable && (!requesterConfirmation || requesterMayDecide),
     decide: decideActionApproval,
   });
