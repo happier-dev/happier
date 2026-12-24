@@ -2079,7 +2079,7 @@ it('keeps what a page read while its computer is out of reach, and reads anew on
         resourceDeclarations: harness.input.resourcesById });
     let current: Partial<BoundPluginSurfaceFacts> = reachable('machine-a');
     const controller = createBoundPluginSurfaceController({ facts: {
-        pluginId: harness.pluginId, contributionId: 'sites', surfaceId: 'sites', placement: 'appPage',
+        pluginId: harness.pluginId, contributionId: 'sites', surfaceId: 'sites', placement: 'appSurface',
         platform: 'web', channel: 'internal', machineId: null, serverId: harness.input.serverId,
         occurrenceId: harness.input.expectedCallerOccurrenceId, accountLifetime: harness.account.lifetime,
         sessionId: harness.input.sessionId, interactionEnabled: true, daemonInteractionEnabled: true,
