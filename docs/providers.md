@@ -487,9 +487,10 @@ and directs follow-up to the exact returned Devin Session ID.
 
 The paired Machine reads Devin's history and status on explicit Session refresh.
 The ordinary replay writer persists messages by vendor event ID, including
-replies people enter in Devin. The adapter omits an echo when it can match the
-message to a prompt Happier already recorded. Status, pull request links and
-cumulative ACUs keep the Devin organization and Session as provenance.
+replies people enter in Devin. Devin marks messages sent through its API with
+`origin: "api"`; the adapter omits those, because Happier already recorded what
+it sent, also after a restart. Status, pull request links and cumulative ACUs
+keep the Devin organization and Session as provenance.
 Devin waits for input after every reply. That ends the Happier turn, so the next
 message continues the same Devin Session. While Devin waits for approval, the
 refresh tells the person to respond in Devin and keeps the turn open.

@@ -66,7 +66,7 @@ export function readDevinRestMessagePage(value: unknown) {
                 || (row.source !== 'devin' && row.source !== 'user')
                 || typeof row.message !== 'string' || typeof row.created_at !== 'number'
                 || !Number.isFinite(row.created_at)) return invalidResponse();
-            return { eventId: row.event_id, source: row.source, text: row.message, createdAt: row.created_at };
+            return { eventId: row.event_id, source: row.source, text: row.message, createdAt: row.created_at, throughApi: row.origin === 'api' };
         }),
         nextCursor,
         hasMore: value.has_next_page === true,

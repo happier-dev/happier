@@ -18,7 +18,6 @@ import {
 } from './selection.js';
 
 type RestSession = Awaited<ReturnType<ReturnType<typeof createDevinRestSessionClient>['read']>>;
-type RestMessage = Awaited<ReturnType<ReturnType<typeof createDevinRestSessionClient>['readMessages']>>['messages'][number];
 
 type ActiveTurn = {
     id: string;
@@ -27,21 +26,7 @@ type ActiveTurn = {
     replied: boolean;
     /** The finished state Devin gave with this prompt's receipt. It may still be the previous turn's. */
     endedBefore: Pick<RestSession, 'status' | 'statusDetail'> | null;
-    echo: { kind: 'pending'; text: string; submittedAt: number; acceptedAt: number }
-        | { kind: 'matched'; eventId: string }
-        | null;
 };
-
-function correlatePromptEcho(turn: ActiveTurn, history: readonly RestMessage[]): void {
-    const echo = turn.echo;
-    if (echo?.kind !== 'pending') return;
-    // Devin returns Session state on submit. With no message receipt, match only
-    // a unique prompt within the accepted request's vendor timestamp resolution.
-    const matches = history.filter(message => message.source === 'user' && message.text === echo.text
-        && message.createdAt >= echo.submittedAt && message.createdAt <= echo.acceptedAt);
-    if (matches.length === 0) return;
-    turn.echo = matches.length === 1 ? { kind: 'matched', eventId: matches[0].eventId } : null;
-}
 
 const issue = (code: string, message: string): PluginDiagnosticData => ({ code, message, severity: 'error' });
 const providerFailure = (error: unknown) => isPluginError(error)
@@ -121,8 +106,6 @@ export const createDevinCloudRuntime: AgentRuntimeFactory = () => ({
             const { emit } = turn;
             let providerSessionId = request.kind === 'resume' ? request.providerSessionId : null;
             let activeTurn: ActiveTurn | null = null;
-            // A later read repeats earlier messages, so every prompt found once stays left out.
-            const echoedEventIds = new Set<string>();
 
             return {
                 runtimeDescriptorV1: buildDevinCloudDescriptor(environment),
@@ -140,7 +123,6 @@ export const createDevinCloudRuntime: AgentRuntimeFactory = () => ({
                         const session = providerSessionId
                             ? await client.send(providerSessionId, input.input.text, signal)
                             : await client.start({ text: input.input.text, repo: environment.repo }, signal);
-                        const acceptedAt = Math.floor(Date.now() / 1000);
                         if (!providerSessionId) {
                             providerSessionId = session.sessionId;
                             emit({ kind: 'provider-session-id', providerSessionId });
@@ -159,7 +141,6 @@ export const createDevinCloudRuntime: AgentRuntimeFactory = () => ({
                         activeTurn = {
                             id, submittedAt, replied: false,
                             endedBefore: followsUp && state.kind === 'terminal' ? session : null,
-                            echo: { kind: 'pending', text: input.input.text, submittedAt, acceptedAt },
                         };
                         emit({ kind: 'turn-start', startedBy: 'host', turnId: id });
                         // A new Session has only this prompt, so its end is this turn's end.
@@ -211,10 +192,8 @@ export const createDevinCloudRuntime: AgentRuntimeFactory = () => ({
                             || session.statusDetail !== observedTurn.endedBefore.statusDetail)) observedTurn.endedBefore = null;
                         const text = renderVendorResult(session, environment.organizationId, state);
                         const emittedAtMs = session.updatedAt === null ? Date.now() : Math.trunc(session.updatedAt * 1000);
-                        if (observedTurn && observedTurn === activeTurn) correlatePromptEcho(observedTurn, history);
-                        const echo = observedTurn?.echo;
-                        if (echo?.kind === 'matched') echoedEventIds.add(echo.eventId);
-                        const events = [...history.filter(message => !echoedEventIds.has(message.eventId)).map(message => ({
+                        // Happier sends through the API and already holds what it sent, also from before this runtime opened.
+                        const events = [...history.filter(message => message.source === 'devin' || !message.throughApi).map(message => ({
                             ...turn.stamp({
                                 kind: 'transcript-message-committed',
                                 messageId: message.eventId, text: message.text,

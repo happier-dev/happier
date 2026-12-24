@@ -118,8 +118,8 @@ it('lets the person answer in Happier once Devin has replied and waits for them'
     const json = (url: string, body: unknown) => ({ status: 200, headers: {}, finalUrl: url, body: new TextEncoder().encode(JSON.stringify(body)) });
     // The Devin clock counts whole seconds; every message gets its own.
     vi.useFakeTimers({ toFake: ['Date'] });
-    const say = (source: 'devin' | 'user', message: string) => {
-        history.push({ event_id: `event-${history.length}`, source, message, created_at: Math.floor(Date.now() / 1000) });
+    const say = (source: 'devin' | 'user', message: string, origin?: string) => {
+        history.push({ event_id: `event-${history.length}`, source, message, created_at: Math.floor(Date.now() / 1000), ...(origin ? { origin } : {}) });
         vi.setSystemTime(Date.now() + 1000);
     };
     const request: HttpService['request'] = async (input) => {
@@ -129,7 +129,7 @@ it('lets the person answer in Happier once Devin has replied and waits for them'
         if (input.method === 'POST') {
             const body = JSON.parse(new TextDecoder().decode(input.body));
             posts.push(body.prompt ?? body.message);
-            say('user', posts.at(-1)!);
+            say('user', posts.at(-1)!, 'api');
             return json(input.url, state);
         }
         if (!url.pathname.endsWith('/messages')) return json(input.url, state);
@@ -150,8 +150,9 @@ it('lets the person answer in Happier once Devin has replied and waits for them'
     const descriptor = await runtime.sessions!.resolveCloudSourceDescriptor!({
         kind: 'environment', selection: { savedEnvironmentId: 'org/owner/repo' },
     });
-    const session = await runtime.sessions!.open({ kind: 'create', sessionId: 'happier-session', cwd: '/managed',
-        sessionDirectoryKind: 'managed', runtimeDescriptorV1: descriptor!, connectedAccounts: [{ purpose: 'devin-rest', account }] }, context);
+    const opening = { sessionId: 'happier-session', cwd: '/managed', sessionDirectoryKind: 'managed' as const,
+        runtimeDescriptorV1: descriptor!, connectedAccounts: [{ purpose: 'devin-rest', account }] };
+    let session = await runtime.sessions!.open({ ...opening, kind: 'create' }, context);
     try {
         let cursor: string | null = null;
         const send = (id: string, text: string) => session.send({ inputIds: [id], input: { text }, delivery: { kind: 'newTurn', turnId: id } });
@@ -188,6 +189,22 @@ it('lets the person answer in Happier once Devin has replied and waits for them'
         const approval = await read();
         expect(approval.ended).toBeNull();
         expect(approval.text).toContain('Open Devin to respond');
+
+        // After a restart the Session is opened again, and Devin still repeats every earlier message.
+        say('user', 'Typed while closed', 'webapp');
+        await session.dispose();
+        session = await runtime.sessions!.open({ ...opening, kind: 'resume', providerSessionId: 'devin-retained' }, context);
+        cursor = null;
+        detail = 'working';
+        await send('fourth', 'And now?');
+        say('user', 'Typed in Devin', 'webapp');
+        say('devin', 'Done');
+        detail = 'waiting_for_user';
+        const reopened = await read();
+        expect(reopened.ended).toBe('fourth');
+        expect(reopened.text).toContain('Typed while closed');
+        expect(reopened.text).toContain('Typed in Devin');
+        for (const prompt of ['Which branch?', 'And the tag?', 'Push it', 'And now?']) expect(reopened.text).not.toContain(prompt);
     } finally {
         vi.useRealTimers();
         await session.dispose();

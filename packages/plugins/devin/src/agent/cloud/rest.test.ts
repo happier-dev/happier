@@ -67,8 +67,8 @@ async function createSessionFixture({ echoPrompt = false, outcome }: {
                 value = {
                     items: [
                         ...(echoPrompt ? [
-                            { event_id: 'older-prompt', source: 'user', message: followUp.input.text, created_at: promptSubmittedAt - 1 },
-                            { event_id: 'event-1', source: 'user', message: followUp.input.text, created_at: promptSubmittedAt },
+                            { event_id: 'older-prompt', source: 'user', message: followUp.input.text, created_at: promptSubmittedAt - 1, origin: 'webapp' },
+                            { event_id: 'event-1', source: 'user', message: followUp.input.text, created_at: promptSubmittedAt, origin: 'api' },
                             { event_id: 'vendor-reply', source: 'user', message: 'Please use the staging branch', created_at: promptSubmittedAt + 1 },
                         ] : []),
                         { event_id: 'event-2', source: 'devin', message: 'PR ready', created_at: 1700000010 },
@@ -149,7 +149,7 @@ it('continues the exact retained Devin session and reads its terminal result and
     ]);
 });
 
-it('keeps the turn open while Devin waits for approval and omits only the correlated prompt echo', async () => {
+it('keeps the turn open while Devin waits for approval and omits only the prompt Happier sent', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(promptSubmittedAt * 1000);
     const { runtime, context, request, signal, sessionId, setStatusDetail } = await createSessionFixture({ echoPrompt: true });
