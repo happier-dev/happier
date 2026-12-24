@@ -1405,6 +1405,31 @@ describe('serverProfiles', () => {
         expect(cleared?.homeConnectionDescriptor?.revision).toBe(9);
     });
 
+    it.each([
+        { carrier: 'https' as const, runtimeOrigin: 'https://restarted.example.test', sameTarget: true },
+        { carrier: 'iroh' as const, runtimeOrigin: 'http://127.0.0.1:4123', sameTarget: false },
+    ])('keeps the focused Home over $carrier when only its direct Iroh addresses change: $sameTarget', async ({ carrier, runtimeOrigin, sameTarget }) => {
+        process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE = randomScope();
+        const canonicalServerUrl = 'https://restarted.example.test';
+        const descriptorAt = (revision: number, directAddress: string) => ({
+            v: 1 as const, homeServerIdentityId: 'srv_restarted_1', canonicalServerUrl, revision,
+            endpoints: [{ kind: 'https' as const, url: canonicalServerUrl },
+                { kind: 'iroh' as const, endpointId: 'a'.repeat(64), directAddresses: [directAddress] }],
+        });
+        await profiles.adoptHomeProfile({ source: 'qr', descriptor: descriptorAt(1, '192.0.2.10:41000') });
+        profiles.publishActiveServerRuntimeOrigin({ target: profiles.captureActiveServerRuntimeTarget(), leaseId: 'lease', runtimeOrigin, carrier });
+        const before = profiles.getActiveServerSnapshot();
+        expect(before).toMatchObject({ carrier, runtimeOrigin });
+
+        await profiles.reconcileServerProfileHomeConnectionDescriptor({ serverUrl: canonicalServerUrl,
+            observedServerIdentityId: 'srv_restarted_1', descriptor: descriptorAt(2, '192.0.2.10:42000') });
+
+        const after = profiles.getActiveServerSnapshot();
+        expect(after.connectionDescriptorRevision).toBe(2);
+        expect(after.generation === before.generation).toBe(sameTarget);
+        expect(after.runtimeOrigin === runtimeOrigin).toBe(sameTarget);
+    });
+
     it('preserves the adopted Iroh endpoint and revision when a profile is upserted again', async () => {
         process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE = randomScope();
         const adopted = await profiles.adoptHomeProfile({
