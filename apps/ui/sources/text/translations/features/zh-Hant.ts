@@ -16560,6 +16560,7 @@ const runPageTranslations = { 'zh-Hant': {
             run: '執行',
             process: '程序',
         },
+        machineNotShared: '這在工作階段擁有者的電腦上執行，而那台電腦沒有與你共享。請工作階段擁有者來操作。',
         opening: { reading: ({ machine }) => `正在從 ${machine} 讀取。` },
         gone: {
             title: ({ machine }) => `這次執行已不在 ${machine} 上`,

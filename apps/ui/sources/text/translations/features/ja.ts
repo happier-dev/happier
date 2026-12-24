@@ -16600,6 +16600,7 @@ const runPageTranslations = { ja: {
             run: '実行',
             process: 'プロセス',
         },
+        machineNotShared: 'これはセッションの所有者のコンピューターで実行されていて、そのコンピューターはあなたに共有されていません。セッションの所有者に依頼してください。',
         opening: { reading: ({ machine }) => `${machine} から読み込んでいます。` },
         gone: {
             title: ({ machine }) => `この実行は ${machine} にもうありません`,

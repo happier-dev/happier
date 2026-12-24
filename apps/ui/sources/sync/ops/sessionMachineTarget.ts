@@ -3,6 +3,12 @@ import {
     isRpcMethodNotFoundError,
     type RpcErrorCarrier,
 } from '@happier-dev/protocol/rpcErrors';
+import { isSessionMachineNotSharedV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
+import { isSessionAccessRecipient } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
+import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
+import { resolveSessionMachineId } from '@/sync/domains/session/external/resolveSessionMachineId';
+import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import type { Session } from '@/sync/domains/state/storageTypes';
 import { storage } from '@/sync/domains/state/storage';
 import {
     resolveDisplayIdentityForSessionFromState,
@@ -31,6 +37,31 @@ export function readMachineControlTargetForSession(
     session: SessionMachineTargetIdentity,
 ): SessionMachineControlTarget | null {
     return resolveMachineControlTargetForSessionFromState(storage.getState() as SessionMachineTargetState, session);
+}
+
+/** The Machine Home names to a guest it is shared with. */
+export function readSharedSessionMachineId(session: Pick<Session, 'serverId' | 'computerMachineBinding'> | null | undefined): string | null {
+    const binding = session?.computerMachineBinding;
+    return binding && areServerProfileIdentifiersEquivalent(binding.homeId, session.serverId) ? binding.machineId : null;
+}
+
+/** The Machine a message for this Session is handed to. */
+export function resolveSessionMessageMachineId(
+    session: Parameters<typeof readSessionOwnerMetadataView>[0] & Pick<Session, 'serverId' | 'computerMachineBinding'>, target: SessionMachineControlTarget | null,
+): string | null {
+    const known = target?.machineId ?? readSharedSessionMachineId(session);
+    if (known) return known;
+    // The person can't know a folder that another person's Machine makes for their Session; a message needs only the Machine.
+    const metadata = readSessionOwnerMetadataView(session);
+    return metadata?.sessionDirectoryV1 && !metadata.path ? resolveSessionMachineId(metadata) : null;
+}
+
+/** Whether the Home withholds the Session's Machine from this viewer, so nothing there can take their message. */
+export function isSessionMachineNotSharedWithViewer(
+    session: Pick<Session, 'access' | 'accessLevel' | 'runtimePlacement'>, machineId: string | null,
+): boolean {
+    return session.runtimePlacement?.kind !== 'home' && isSessionMachineNotSharedV1({
+        role: isSessionAccessRecipient(session.access, session.accessLevel) ? 'recipient' : 'owner', machineId });
 }
 
 type SessionAuthorityReader = typeof import('@/sync/runtime/orchestration/serverScopedRpc/readSessionSnapshotForAuthority').readSessionSnapshotForAuthority;

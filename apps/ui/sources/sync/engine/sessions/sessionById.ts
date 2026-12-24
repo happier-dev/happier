@@ -1286,6 +1286,8 @@ async function fetchAndApplySessionByIdWithHistory(
   const previousSession = params.getExistingSession?.(sessionId);
   const nextSession = {
     ...rowWithoutOwnerMetadata,
+    // Only this read asks Home for a guest's Machine: none named is an answer, a list row without it isn't.
+    ...(metadataLayoutVersion === 1 && access?.role === 'recipient' ? { computerMachineBinding: row.computerMachineBinding ?? null } : {}),
     ...(responseDocumentAdmission ? { [SESSION_LIST_DOCUMENT_ADMISSION]: responseDocumentAdmission } : {}),
     serverId: typeof params.serverId === 'string' && params.serverId.trim().length > 0 ? params.serverId.trim() : undefined,
     encryptionMode,

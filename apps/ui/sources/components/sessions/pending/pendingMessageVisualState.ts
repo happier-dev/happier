@@ -6,6 +6,7 @@ import { isPendingDeliveryProviderEffectPossibleV1, type PendingDeliveryStatusV1
 import { isContinuationLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
 import { resolvePendingPriorityInvocation, type PendingForegroundState } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import type { SessionInputAdmissionRejectionCodeV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmissionRejectionV1';
+import { SESSION_MACHINE_NOT_SHARED_ERROR_CODE_V1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { followInputNeedsYou, isHostAuthoredInputMeta, isHostOnboardingInputMeta, readHostFollowInputMeta } from '@/sync/domains/session/input/hostAuthoredInput';
 import { followNoticeSourceKey, groupFollowNoticesBySource } from './followNoticeGroups';
@@ -302,7 +303,7 @@ export type ExecutionRunLaunchFailureCode =
     | typeof RPC_ERROR_CODES.OUTCOME_UNKNOWN;
 
 export type SessionInputFailureCode = SessionInputAdmissionRejectionCodeV1 | ExecutionRunLaunchFailureCode
-    | 'session_attachment_upload_checkpoint_stale';
+    | 'session_attachment_upload_checkpoint_stale' | typeof SESSION_MACHINE_NOT_SHARED_ERROR_CODE_V1;
 
 /**
  * The single code → copy owner for target-admission and Run-launch failures. Producers throw errors
@@ -319,6 +320,7 @@ const sessionInputFailureLabelKeys = {
     attachment_unavailable: 'files.transfers.failureReasons.sourceUnavailable',
     session_attachment_upload_checkpoint_stale: 'attachments.alerts.uploadGoneBody',
     session_input_archived: 'session.pendingMessages.admissionRejected.archived',
+    [SESSION_MACHINE_NOT_SHARED_ERROR_CODE_V1]: 'runPage.machineNotShared',
     session_input_unauthorized: 'session.pendingMessages.admissionRejected.unauthorized',
     session_access_forbidden: 'session.pendingMessages.admissionRejected.steerAccessRequired',
     session_input_target_unavailable: 'session.pendingMessages.admissionRejected.targetUnavailable',

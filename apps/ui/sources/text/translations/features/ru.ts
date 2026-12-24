@@ -16692,6 +16692,7 @@ const runPageTranslations = { ru: {
             run: 'Запуск',
             process: 'Процесс',
         },
+        machineNotShared: 'Это выполняется на компьютере владельца сессии, и доступа к нему у вас нет. Попросите владельца сессии сделать это.',
         opening: { reading: ({ machine }) => `Читаем с ${machine}.` },
         gone: {
             title: ({ machine }) => `Этого запуска больше нет на ${machine}`,

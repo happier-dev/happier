@@ -16550,6 +16550,7 @@ const runPageTranslations = { es: {
             run: 'Ejecución',
             process: 'Proceso',
         },
+        machineNotShared: 'Esto se ejecuta en el ordenador de la persona propietaria de la sesión, que no está compartido contigo. Pídele que lo haga.',
         opening: { reading: ({ machine }) => `Leyéndola desde ${machine}.` },
         gone: {
             title: ({ machine }) => `Esta ejecución ya no está en ${machine}`,

@@ -3,6 +3,7 @@ import {
   useSessionMachineTarget,
 } from '@/components/sessions/model/useSessionMachineTarget';
 import { useMachinePresenceSummary } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
+import { readSharedSessionMachineId } from '@/sync/ops/sessionMachineTarget';
 import { t } from '@/text';
 import { useSessionSelector } from '@/sync/store/hooks';
 
@@ -18,10 +19,7 @@ export function useSessionViewerMachineId(
   sessionId: string,
   serverId: string | null,
 ): string | null {
-  const sharedMachineId = useSessionSelector(sessionId, serverId, session => {
-    const binding = session?.computerMachineBinding;
-    return binding && binding.homeId === session?.serverId ? binding.machineId : null;
-  });
+  const sharedMachineId = useSessionSelector(sessionId, serverId, readSharedSessionMachineId);
   const reachable =
     useSessionMachineTarget(sessionId, serverId)?.machineId ?? null;
   const named = useSessionMachineDisplayIdentity(sessionId, serverId).machineId;

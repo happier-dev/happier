@@ -18,12 +18,12 @@ import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServe
 import { resolveMachineReachability } from '@/sync/domains/machines/reachability/machineReachability';
 import { isActionRefusedWithoutRequesterSignInV1, refuseActionOnSessionWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { MachineAvailabilityDiagnosticV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
+import { isSessionMachineNotSharedV1, refuseSessionMachineNotSharedV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { isMachineStartedByWaitingInput } from '@/sync/domains/session/input/pendingActivationWakeDecision';
 import type { HomeResumeIntent } from '@/sync/domains/session/input/types';
-import { resolveSessionMachineId } from '@/sync/domains/session/external/resolveSessionMachineId';
 import { storage } from '@/sync/domains/state/storage';
 import { renewLentConnectedAccountsInContext } from '@/sync/ops/connectedAccounts/renewLentConnectedAccounts';
-import type { readMachineControlTargetForSessionAuthority } from '@/sync/ops/sessionMachineTarget';
+import { resolveSessionMessageMachineId, type readMachineControlTargetForSessionAuthority } from '@/sync/ops/sessionMachineTarget';
 import { SessionSnapshotReadError } from '@/sync/runtime/orchestration/serverScopedRpc/readSessionSnapshotForAuthority';
 import { projectServerScopedSessionSendMessageResult, sendSessionMessageWithServerScope, STALE_SESSION_ATTACHMENTS } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedSessionSendMessage';
 import { throwIfAborted } from '@/utils/runtime/abortSignals';
@@ -44,9 +44,7 @@ export function projectSessionMessageTarget({ session, target }: Awaited<ReturnT
   const metadata = readSessionOwnerMetadataView(session);
   const processStartTime = metadata?.hostProcessStartTimeMs;
   const processFingerprint = metadata?.hostProcessInstanceFingerprint;
-  // The person can't know a folder that another person's Machine makes for their Session; a message needs only the Machine.
-  const machineId = target?.machineId
-    ?? (metadata?.sessionDirectoryV1 && !metadata.path ? resolveSessionMachineId(metadata) : null);
+  const machineId = resolveSessionMessageMachineId(session, target);
   return { sessionId: session.id, machineId, runtimePlacement: session.runtimePlacement, encryptionMode: session.encryptionMode, archived: session.archivedAt != null,
     stopped: session.active === false, start: session[SESSION_OWNER_METADATA_PROJECTION],
     stopHold: metadata ? readSessionExplicitStopV1FromMetadata(metadata) : null,
@@ -286,6 +284,7 @@ export function createSessionMessageDelivery(params: Readonly<{
         if (pendingWithoutSignIn) return await waitForLentStart(asksForStart ? true : undefined);
         return await waitAtHome((pendingForManagedStart || pendingWhileOffline) && asksForStart ? true : undefined);
       }
+      if (!isApprovalResult && isSessionMachineNotSharedV1({ role: isRecipient ? 'recipient' : 'owner', machineId })) return refuseSessionMachineNotSharedV1();
       if (!machineId || hiddenByHome) return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
       // The Home didn't take it, and the transport would refuse it. Say so before anything is read or uploaded there.
       if (isMachineStartedByWaitingInput(machine)) return refuseActionOnSessionWithoutRequesterSignInV1();

@@ -36,6 +36,8 @@ export type RunPageTranslations = Readonly<{
         run: string;
         process: string;
     }>;
+    /** A guest opens work on the owner's computer, which they were not given. */
+    machineNotShared: string;
     opening: Readonly<{ reading: (params: Machine) => string }>;
     gone: Readonly<{
         title: (params: Machine) => string;
@@ -155,6 +157,7 @@ export const runPageTranslationsEnglish = { en: {
             run: 'Run',
             process: 'Process',
         },
+        machineNotShared: 'This runs on the session owner’s computer, which isn’t shared with you. Ask the session owner to do it.',
         opening: { reading: ({ machine }) => `Reading it from ${machine}.` },
         gone: {
             title: ({ machine }) => `This run is no longer on ${machine}`,

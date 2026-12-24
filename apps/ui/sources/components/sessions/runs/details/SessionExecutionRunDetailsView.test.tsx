@@ -50,6 +50,7 @@ import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLo
 import { readComposerText } from '@/dev/testkit/readComposerText';
 import { AgentInput } from '@/components/sessions/agentInput';
 import { getStorage } from '@/sync/domains/state/storageStore';
+import { projectSessionEffectiveAccess } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { settingsDefaults, settingsParse } from '@/sync/domains/settings/settings';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
@@ -179,6 +180,8 @@ let browserRuntime: SessionBrowserContextRuntime | null = null;
 const httpReads: ServedHomeRequest[] = [];
 let httpSessionAvailable = true;
 let machineIds: readonly string[] = ['m1'];
+/** The computer Home names to a guest of the Session: only one that is shared with them. */
+let sharedMachineId: string | null = null;
 let sessionMetadata: ReturnType<typeof createSessionMetadataHttpBoundary>;
 let initialHistoryResponse: Promise<Response> | undefined;
 let messageAcceptance: Promise<void> | undefined;
@@ -366,6 +369,7 @@ beforeEach(async ({ task }) => {
     structuredMeta = undefined;
     httpSessionAvailable = true;
     machineIds = ['m1'];
+    sharedMachineId = null;
     initialHistoryResponse = undefined;
     messageAcceptance = undefined;
     sentMessages.length = 0;
@@ -442,14 +446,21 @@ beforeEach(async ({ task }) => {
             if (request.path === '/v2/sessions/s1') {
                 // The real Session Stop first commits its explicit-stop metadata.
                 // Serve that tuple's CAS through the shared persistence boundary.
-                if (request.method === 'GET' && sessionMetadata.writes.length === 0) sessionMetadata.replaceSession('s1', {
-                    ...createPlainSessionCurrentProjectionRecordFixture({ id: 's1', active: getStorage().getState().sessions.s1?.active ?? true,
-                        metadata: readSessionOwnerMetadataView(getStorage().getState().sessions.s1 ?? {}) ?? { path: '/worktree', host: 'localhost' },
-                    }),
-                    effectiveAccess: { v: 1, level: 'owner', sources: [{ kind: 'owner' }],
-                        capabilities: getStorage().getState().sessions.s1!.access!.capabilities },
-                    ...(commandSuite || walkthroughConversation || task.name.startsWith('clears an admitted Run draft') ? { pendingVersion: 1, pendingCount: 0 } : {}),
-                });
+                if (request.method === 'GET' && sessionMetadata.writes.length === 0) {
+                    const session = getStorage().getState().sessions.s1;
+                    const { ownerMetadata, ...sharedRecord } = createPlainSessionCurrentProjectionRecordFixture({ id: 's1', active: session?.active ?? true,
+                        metadata: readSessionOwnerMetadataView(session ?? {}) ?? { path: '/worktree', host: 'localhost' },
+                    });
+                    const guestAccess = session!.access!.role === 'recipient' ? projectSessionEffectiveAccess(session!.access) : null;
+                    sessionMetadata.replaceSession('s1', {
+                        ...sharedRecord,
+                        // Home keeps the owner's part of the Session from a guest.
+                        ...(guestAccess ? { effectiveAccess: guestAccess, share: { accessLevel: 'edit', canApprovePermissions: guestAccess.capabilities.approveRuntimePermissions },
+                            ...(sharedMachineId ? { computerMachineBinding: { homeId: portableIdentity, machineId: sharedMachineId } } : {}) }
+                            : { ownerMetadata, effectiveAccess: { v: 1, level: 'owner', sources: [{ kind: 'owner' }], capabilities: session!.access!.capabilities } }),
+                        ...(commandSuite || walkthroughConversation || task.name.startsWith('clears an admitted Run draft') ? { pendingVersion: 1, pendingCount: 0 } : {}),
+                    });
+                }
                 return sessionMetadata.handle(request.url, { method: request.method,
                     ...(request.body !== undefined ? { body: JSON.stringify(request.body) } : {}) }) ?? undefined;
             }
@@ -1577,6 +1588,53 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
         expect(screen.getTextContent()).toContain('sessionWork.notify.runFinished');
         expect(screen.findByType(PendingMessagesTranscriptBlock).props.pendingMessages)
             .toEqual([expect.objectContaining({ localId: 'refused-1', text: 'Keep it short' })]);
+    });
+
+    function shareWithGuest(machineId: string | null = null) {
+        sharedMachineId = machineId;
+        const { access, accessLevel } = createSessionFixture({ accessLevel: 'edit', canApprovePermissions: false });
+        getStorage().setState({ sessions: {}, sessionListRowsByServerId: {} });
+        getStorage().getState().applySessions([createSessionFixture({ id: 's1', serverId, active: true, access, accessLevel,
+            metadata: { path: '/repo', flavor: 'codex' } })]);
+    }
+
+    it.each(['before its transcript marker', 'from its transcript marker'] as const)(
+        'tells a guest before they write that the Run is on a computer that isn’t shared with them (opened %s)', async opened => {
+        runState = liveRun({ intent: 'delegate', turnInFlight: true });
+        if (opened === 'from its transcript marker') publishMarker();
+        shareWithGuest();
+        await mount(); await loaded();
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('runPage.machineNotShared'));
+        expect(screen.findAllByType(AgentInput)).toHaveLength(0);
+
+        // What they had already written stays readable, and can't be sent.
+        const { writeExistingSessionDraft } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
+        await act(async () => writeExistingSessionDraft({ scope: { serverId, accountId: 'account-1' }, sessionId: 's1', runId: 'run_1',
+            patch: { text: 'Look at the logs too' } }));
+        await vi.waitFor(() => expect(readComposerText(screen.findByType(AgentInput))).toBe('Look at the logs too'));
+        expect(composer()).toHaveLength(1);
+        expect(composer()[0]!.props.isSendDisabled).toBe(true);
+        expect(screen.getTextContent()).toContain('runPage.machineNotShared');
+        expect(screen.getTextContent()).not.toContain('sessionWork.notify.runFinished');
+    });
+
+    it('says why, and keeps the words, when the computer stops being shared with a guest who is writing', async () => {
+        runState = liveRun({ intent: 'delegate', turnInFlight: true });
+        shareWithGuest('m1');
+        await mount(); await loaded();
+        await vi.waitFor(() => expect(composer().some(node => node.props.canSendMessages === true)).toBe(true));
+        expect(screen.getTextContent()).not.toContain('runPage.machineNotShared');
+        await act(async () => screen.findByType(AgentInput).props.onSend({ inputTextOverride: 'Look at the logs too' }));
+        await vi.waitFor(() => expect(sentMessages, JSON.stringify(vi.mocked(Modal.alert).mock.calls)).toEqual([expect.objectContaining({
+            message: 'Look at the logs too', recipient: { kind: 'execution_run', runId: 'run_1' } })]));
+
+        sharedMachineId = null;
+        const input = screen.findAllByTestId('session-composer-input').find(node => typeof node.props.onChangeText === 'function')!;
+        await act(async () => input.props.onChangeText('Also check the links'));
+        await act(async () => screen.findByType(AgentInput).props.onSend({ inputTextOverride: 'Also check the links' }));
+        await vi.waitFor(() => expect(Modal.alert).toHaveBeenCalledWith('common.error', 'runPage.machineNotShared'));
+        expect(readComposerText(screen.findByType(AgentInput))).toBe('Also check the links');
+        expect(sentMessages).toHaveLength(1);
     });
 
     it('keeps a "Steer now" message in view when the Run cannot take it', async () => {

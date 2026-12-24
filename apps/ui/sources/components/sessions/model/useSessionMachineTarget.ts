@@ -24,7 +24,9 @@ import {
 } from '@/sync/domains/session/resolveMachineTargetForSessionFromState';
 import { getStorage, useStorage } from '@/sync/domains/state/storage';
 import type { StorageSubscriptionScope } from '@/sync/domains/state/storageSubscriptions';
+import { useSessionSelector } from '@/sync/store/hooks';
 import type { Machine } from '@/sync/domains/state/storageTypes';
+import { isSessionMachineNotSharedWithViewer, resolveSessionMessageMachineId } from '@/sync/ops/sessionMachineTarget';
 import { useMachinePresenceSnapshot } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 
 const EMPTY_KEYS: readonly string[] = Object.freeze([]);
@@ -162,6 +164,14 @@ export function useSessionMachineControlTarget(sessionId: string, serverId?: str
                 state, target,
             ), [target]);
     return useSessionTargetSnapshot(target, read);
+}
+
+/** Known before anything is sent: the same answer the message send gives. Unknown until Home was asked which Machine it is. */
+export function useSessionMachineNotShared(sessionId: string | null, serverId?: string | null): boolean {
+    const target = useSessionMachineControlTargetState(sessionId ?? '', serverId);
+    return useSessionSelector(sessionId ?? '', serverId, session => session !== null
+        && session.computerMachineBinding === null
+        && isSessionMachineNotSharedWithViewer(session, resolveSessionMessageMachineId(session, target.status === 'ready' ? target : null)));
 }
 
 export function useSessionMachineControlTargetState(sessionId: string, serverId?: string | null) {

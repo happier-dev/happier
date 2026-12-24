@@ -72,6 +72,7 @@ import { useSessionRecipientState } from '@/components/sessions/agentInput/routi
 import { resolveExecutionRunRequestedActionLabel } from '@/components/sessions/agentInput/routing/executionRunRequestedActionOptions';
 import { useSessionAgentInputRoutingControls } from '@/components/sessions/agentInput/routing/useSessionAgentInputRoutingControls';
 import type { SessionParticipantTarget } from '@/sync/domains/session/participants/participantTargets';
+import { useSessionMachineNotShared } from '@/components/sessions/model/useSessionMachineTarget';
 import { useSessionBrowserContextRuntimeContext } from '@/components/sessions/browser/sessionBrowserContextRuntime';
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
 import { useServerCredentialAccountScopeResolution } from '@/sync/domains/scope/useServerCredentialAccountScopes';
@@ -516,8 +517,10 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
     });
     const walkthroughConversation = state.status === 'loaded' && state.run.intent === 'scm_diff_summary';
     const canSendRunMessages = props.sessionId === null ? actionScopeIsCurrent() : interaction.canSendMessages;
+    // The Session's guest can read this Run, but nothing they write reaches the owner's computer.
+    const machineNotShared = useSessionMachineNotShared(props.sessionId, explicitServerId ?? session?.serverId);
     const executionRunRoutingControls = useSessionAgentInputRoutingControls({
-        isReadOnly: !canSendRunMessages,
+        isReadOnly: !canSendRunMessages || machineNotShared,
         participantTargets: executionRunParticipantTargets,
         recipientState: executionRunRecipientState,
         showExecutionRunRequestedAction: !walkthroughConversation
@@ -667,12 +670,17 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
         && String(getSessionDraftDocumentField(getSessionDraftSnapshot(pendingOutboxScope, attachedDraftAddress)?.document ?? null,
             { kind: 'composer', field: 'text' })?.value ?? '').trim() !== '', [attachedDraftAddress, pendingOutboxScope]);
     const hasAttachedDraft = React.useSyncExternalStore(subscribeAttachedDraft, readHasAttachedDraft, readHasAttachedDraft);
-    // What a person wrote but had not sent stays in the box when the Run finishes first.
+    const canSend = interactionAffordances.canSend && !machineNotShared;
+    // What a person wrote but had not sent stays in the box when the Run finishes first, or was never theirs to write to.
     const keepSendDraft = state.status === 'loaded' && (props.sessionId === null
         ? retainedDraftAddressRef.current === runAddressKey
-        : hasAttachedDraft && !interactionAffordances.canSend && isExecutionRunTerminalStatus(state.run.status));
-    const canShowSendComposer = props.showSendComposer !== false && (interactionAffordances.canSend || keepSendDraft);
+        : hasAttachedDraft && !canSend && (machineNotShared || isExecutionRunTerminalStatus(state.run.status)));
+    const canShowSendComposer = props.showSendComposer !== false && (canSend || keepSendDraft);
     const keptDraftRunFinished = state.status === 'loaded' && keepSendDraft && isExecutionRunTerminalStatus(state.run.status);
+    const keptDraftClosed = keptDraftRunFinished || keepSendDraft && machineNotShared;
+    // Said in place of the composer, wherever the Run itself would take a message.
+    const showMachineNotShared = machineNotShared && props.showSendComposer !== false
+        && (interactionAffordances.canSend || interactionAffordances.canResume);
     // The conversation this Run was started from (Ask Agent), named in the header and shown as the
     // body's context chip. Its source is qualified by the captured Home.
     const discussionOrigin = state.status === 'loaded' ? readRunDiscussionOrigin(state.run.launchOrigin, explicitServerId ?? session?.serverId) : null;
@@ -1151,11 +1159,11 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
                 </View>
             ) : hasStructuredResult ? stepsRow : null}
 
-            {canMutateRunViaSessionRpc && (state.run.status === 'running' || interactionAffordances.canResume) ? (
+            {canMutateRunViaSessionRpc && (state.run.status === 'running' || interactionAffordances.canResume && !machineNotShared) ? (
                 <View style={{ gap: theme.space.s8 }}>
                     {stopFailure && !stopUnconfirmed ? <Text style={{ color: theme.colors.text.secondary }}>{stopFailure.message}</Text> : null}
                     {interactionError ? <Text style={{ color: theme.colors.text.secondary }}>{interactionError}</Text> : null}
-                    {interactionAffordances.canResume ? (
+                    {interactionAffordances.canResume && !machineNotShared ? (
                         <HappierPressable
                             accessibilityRole="button"
                             accessibilityLabel={t('runs.runDetails.resumeRun')}
@@ -1242,7 +1250,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
                     sessionId={props.sessionId}
                     session={session}
                     message={transcriptMessage}
-                    showComposer={canShowSendComposer && !keptDraftRunFinished}
+                    showComposer={canShowSendComposer && !keptDraftClosed}
                     recipientOverride={executionRunParticipantTargets[0]!.recipient}
                     composerInitialLocalId={props.retryInputLocalId}
                     browserContextState={browserContextRuntime?.composerContext.state ?? null}
@@ -1252,7 +1260,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
                     expressionAttachmentDelivery={expressionAttachmentDelivery}
                 />
             ) : null}
-            {(session || props.sessionId === null) && (keptDraftRunFinished || (structuredCard ? hasTargetPending : transcriptMessage?.kind !== 'tool-call')) ? (
+            {(session || props.sessionId === null) && (keptDraftClosed || showMachineNotShared || (structuredCard ? hasTargetPending : transcriptMessage?.kind !== 'tool-call')) ? (
                 <View style={{ gap: theme.space.s10 }}>
                     {props.sessionId !== null && session && transcriptToolId !== null && !structuredCard && transcriptMessage?.kind !== 'tool-call' ? (
                         // Same container the marker branch gives its transcript
@@ -1288,7 +1296,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
                             canPreviewMedia={interaction.canPreviewMedia === true}
                         />
                     ) : null}
-                    {canShowSendComposer && (!structuredCard || keptDraftRunFinished) ? (
+                    {canShowSendComposer && (!structuredCard || keptDraftClosed) ? (
                         <SessionParticipantComposer
                             key={JSON.stringify([
                                 props.serverId ?? session?.serverId ?? '',
@@ -1301,7 +1309,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
                             workspace={props.workspace}
                             serverId={props.serverId ?? session?.serverId}
                             canSendMessages={canSendRunMessages}
-                            isSendDisabled={!interactionAffordances.canSend || keptDraftRunFinished}
+                            isSendDisabled={!canSend || keptDraftClosed}
                             lockSendWhilePending={detachedBoundedRun}
                             submitAccessibilityLabel={props.sessionId === null
                                 ? busyRun ? resolveExecutionRunRequestedActionLabel(requestedRunAction) : t('common.send')
@@ -1320,12 +1328,16 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
                             fixedEngine={walkthroughEngine}
                         />
                     ) : null}
-                    {canShowSendComposer && keptDraftRunFinished ? (
+                    {showMachineNotShared ? (
+                        <Text testID="session-run-details-machine-not-shared" style={{ color: theme.colors.text.secondary, fontSize: 12 }}>
+                            {t('runPage.machineNotShared')}
+                        </Text>
+                    ) : canShowSendComposer && keptDraftRunFinished ? (
                         <Text style={{ color: theme.colors.text.secondary, fontSize: 12 }}>
                             {t('sessionWork.notify.runFinished')}
                         </Text>
                     ) : null}
-                    {canShowSendComposer && !structuredCard && leadTitle ? (
+                    {canShowSendComposer && !keptDraftClosed && !structuredCard && leadTitle ? (
                         <Text testID="session-run-details-replies-foot" numberOfLines={2} style={{ color: theme.colors.text.secondary, fontSize: 12 }}>
                             {t('agentStart.pane.repliesGoTo', { session: leadTitle })}
                         </Text>

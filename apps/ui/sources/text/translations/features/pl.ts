@@ -16682,6 +16682,7 @@ const runPageTranslations = { pl: {
             run: 'Uruchomienie',
             process: 'Proces',
         },
+        machineNotShared: 'To działa na komputerze właściciela sesji, który nie jest ci udostępniony. Poproś właściciela sesji, aby to zrobił.',
         opening: { reading: ({ machine }) => `Odczyt z ${machine}.` },
         gone: {
             title: ({ machine }) => `Tego uruchomienia nie ma już na ${machine}`,

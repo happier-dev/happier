@@ -10,6 +10,7 @@ const home = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(home);
 const { getStorage } = await import('@/sync/domains/state/storage');
 const { useSessionViewerMachine, resolveSessionViewerMachineName } = await import('./useSessionViewerMachine');
+const { useSessionMachineNotShared } = await import('@/components/sessions/model/useSessionMachineTarget');
 const { useSessionComputerScreen } = await import('@/components/computer/useSessionComputerScreen');
 const { useOpenSessionComputerScreen } = await import('@/components/computer/useOpenSessionComputerScreen');
 const { SessionViewerControllerProvider } = await import('./SessionViewerControllerProvider');
@@ -57,6 +58,17 @@ describe('the Machine name the viewer says', () => {
         await act(async () => getStorage().setState({ sessions: { s1: { ...session,
             metadataLayoutVersion: 1, metadata: null, ownerMetadataView: null } } }));
         expect(hook.getCurrent()).toBeNull();
+    });
+    it('says a computer isn’t shared with a guest only once Home was asked, not from a list row', async () => {
+        const guest = (binding?: { homeId: string; machineId: string } | null) => createSessionFixture({ id: 's1', serverId, active: true, accessLevel: 'edit',
+            metadataLayoutVersion: 1, metadata: { path: '', flavor: 'codex' } as never, ownerMetadataView: null, ...(binding === undefined ? {} : { computerMachineBinding: binding }) });
+        getStorage().setState({ sessions: { s1: guest() } });
+        const hook = await renderHook(() => useSessionMachineNotShared('s1', serverId));
+        expect(hook.getCurrent()).toBe(false);
+        await act(async () => getStorage().setState({ sessions: { s1: guest({ homeId: serverId, machineId: 'm1' }) } }));
+        expect(hook.getCurrent()).toBe(false);
+        await act(async () => getStorage().setState({ sessions: { s1: guest(null) } }));
+        expect(hook.getCurrent()).toBe(true);
     });
     it('keeps an offline Computer launcher disabled and refuses another requested Machine', async () => {
         seed({ active: false, activeAt: Date.now() - 120_000 });

@@ -66,7 +66,7 @@ import { readCliActionBoundSessionId, resolveCliActionCallerWorkflowTarget } fro
 import { rejectMissingOrArchivedSessionInputV1, requiresMachineAdmissionForSessionInput, resolveSessionInputTargetMachineId, resolveProtectedSessionInputActionTarget, supportsAccountPendingForCliSessionInput } from '@/session/services/sessionInputAdmissionIdentity';
 export { resolveProtectedSessionInputActionTarget } from '@/session/services/sessionInputAdmissionIdentity';
 import { buildTrustedHostSessionInputAdmissionV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
-import { readSessionAccessProjectionRoleV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
+import { isSessionMachineNotSharedV1, readSessionAccessProjectionRoleV1, refuseSessionMachineNotSharedV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { SESSION_METADATA_LAYOUT_VERSION_V1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import type { FilesystemAccessPolicy } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemAccessPolicy';
 import { loadActionSpecAsync, loadSignedRootActionSpecAsync, resolveActionExecutionPlacementForInput } from '@happier-dev/protocol/actions/actionSpecsAsync';
@@ -1213,7 +1213,12 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
         : {}),
       approvalRequestApprovedReplay: async args => {
         const { artifactId, request, decision, context, requestId, signal, onReplayDispatched } = args;
+        // A decision sent while its Ask is still open goes only to another person's Machine, so a refusal there
+        // leaves the Ask to answer again. That Machine records the approval and claims the Ask before it runs it.
+        const decideOnForeignMachineOnly = request.v === 2 && request.status === 'open' && context.surface === 'cli';
         try {
+        if (decideOnForeignMachineOnly && (resolveApprovalReplayPlacement(request).kind !== 'machine'
+          || readApprovalRequesterDecisionV1(request, 'approve') || readApprovalReplayDecisionAdmission(request) === null)) return null;
         const live = await replayLiveCliApprovalOrigin(args, { token: credentials.token,
           serverUrl: approvalServerApiUrl,
         });
@@ -1262,9 +1267,9 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
             target: { kind: 'machine', machineId }, requestId: requestId ?? randomUUID(), credentials,
             serverHttpBaseUrl: approvalServerApiUrl, serverIdentityId: request.executionOriginV1.serverIdentityId,
             invocation, authority: invocation.authority,
-            ...(decisionAdmission === 'foreign_target_only' ? { foreignTargetOnly: true as const } : {}),
+            ...(decideOnForeignMachineOnly || decisionAdmission === 'foreign_target_only' ? { foreignTargetOnly: true as const } : {}),
             ...(signal ? { signal } : {}) });
-          if (admittedDecision) return admittedDecision;
+          if (admittedDecision || decideOnForeignMachineOnly) return admittedDecision;
         }
         const replay = await callExactMachineRpc({ credentials, serverUrl: approvalServerApiUrl,
           machineId,
@@ -2056,10 +2061,8 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
               accountEncryptionMode: transport.accountEncryptionCurrentness.mode }),
             ...(params.machineId ? { targetMachineId: params.machineId } : {}),
           });
-          // The Home names the Machine only to a guest it is shared with.
-          if (!machineId && readSessionAccessProjectionRoleV1(transport.rawSession) === 'recipient') {
-            return { context, invocation: createOneShotPatInvocation(async () => ({ ...actionFailure('target_unavailable'),
-              error: 'This runs on the Session owner’s computer, which isn’t shared with you. Ask the Session owner to do it.' })) };
+          if (isSessionMachineNotSharedV1({ role: readSessionAccessProjectionRoleV1(transport.rawSession), machineId })) {
+            return { context, invocation: createOneShotPatInvocation(async () => refuseSessionMachineNotSharedV1()) };
           }
           const selectedTarget = context.externalActionTarget;
           if (!machineId || selectedTarget && (selectedTarget.kind === 'machine'

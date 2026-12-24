@@ -16651,6 +16651,7 @@ const runPageTranslations = { ca: {
             run: 'Execució',
             process: 'Procés',
         },
+        machineNotShared: 'Això s’executa a l’ordinador de la persona propietària de la sessió, que no està compartit amb tu. Demana-li que ho faci.',
         opening: { reading: ({ machine }) => `S’està llegint des de ${machine}.` },
         gone: {
             title: ({ machine }) => `Aquesta execució ja no és a ${machine}`,

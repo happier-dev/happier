@@ -150,8 +150,8 @@ export interface Session {
      */
     hasOtherNamedCollaborator?: boolean,
     metadataLayoutVersion?: number,
-    /** Recipient-safe Computer routing supplied by Home only for Machine managers. */
-    computerMachineBinding?: V2SessionRecord['computerMachineBinding'],
+    /** Home names the Session's Machine only to a guest it is shared with; null once Home was read and named none. */
+    computerMachineBinding?: V2SessionRecord['computerMachineBinding'] | null,
     /** Producer-owned memory-only route projection; never changes the Session access role. */
     metadataProjection?: 'sessionOnly' | 'displayOnly',
     metadata: Metadata | null,

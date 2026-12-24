@@ -154,14 +154,14 @@ it.each([
       } else if (grant) {
         // The guest's sealed Fork reaches Home's execution authorization, where Machine
         // admission decides (this fixture's Home answers no authorization).
-        expect(result, JSON.stringify(result)).not.toMatchObject({ errorCode: 'target_unavailable' });
+        expect(result, JSON.stringify(result)).not.toMatchObject({ errorCode: 'session_machine_not_shared' });
         expect(admission.mock.calls.map(([url]) => String(url))).toContainEqual(
           expect.stringContaining(`/v1/actions/${actionId}/execution-authorization`));
       } else {
         // No grant on the Session's Machine: nothing is sent and the routing refusal stands.
         expect(result, JSON.stringify(result)).toMatchObject({
           ok: false,
-          errorCode: 'target_unavailable',
+          errorCode: 'session_machine_not_shared',
           error: expect.stringContaining('Ask the Session owner'),
         });
         expect(admission).not.toHaveBeenCalled();

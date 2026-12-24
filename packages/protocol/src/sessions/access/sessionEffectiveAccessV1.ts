@@ -76,6 +76,20 @@ export function readSessionAccessProjectionRoleV1(input: Readonly<{
     : 'unavailable';
 }
 
+/**
+ * The Home names a Session's computer only to a guest it is shared with. Without that name nothing that runs there,
+ * a Run's next message included, can be reached for them. Every surface asks here instead of deciding it again.
+ */
+export function isSessionMachineNotSharedV1(input: Readonly<{ role: SessionAccessProjectionRoleV1; machineId: string | null | undefined }>): boolean {
+  return input.role === 'recipient' && !input.machineId;
+}
+
+export const SESSION_MACHINE_NOT_SHARED_ERROR_CODE_V1 = 'session_machine_not_shared';
+export function refuseSessionMachineNotSharedV1() {
+  return { ok: false, errorCode: SESSION_MACHINE_NOT_SHARED_ERROR_CODE_V1,
+    error: 'This runs on the Session owner\u2019s computer, which isn\u2019t shared with you. Ask the Session owner to do it.' } as const;
+}
+
 export const SESSION_CAPABILITY_RULES = {
     readTranscript: { level: "view", delegation: false },
     submitAgentInput: { level: "edit", delegation: false },
