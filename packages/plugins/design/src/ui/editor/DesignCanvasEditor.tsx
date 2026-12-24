@@ -439,7 +439,7 @@ function designTextLayer(at: Readonly<{ x: number; y: number }>): { layerId: str
           kind: 'element', namespace: 'html', tag: 'p', children: [textId], attributes: {},
           styles: {
             position: 'absolute', left: `${Math.round(at.x)}px`, top: `${Math.round(at.y)}px`, margin: '0',
-            'font-size': '24px', 'line-height': '32px', 'font-weight': '500', color: '#1C1C1E', 'white-space': 'pre',
+            'font-size': '24px', 'line-height': '1.3', 'font-weight': '500', color: '#1C1C1E', 'white-space': 'pre',
           },
         },
         [textId]: { kind: 'text', text: say('plugins.design.ui.text', 'Text') },
