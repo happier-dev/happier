@@ -9532,6 +9532,9 @@ export async function resolveExecutablePluginRuntimeRegistry(
             }));
         },
         startConfiguredActivation,
+        isKnownUnconfigured: (pluginId, accountId) => Boolean(sessionCredentials)
+            && accountId === readAccountIdFromToken(sessionCredentials.token)
+            && configurationActivationObserver?.isKnownEmpty(pluginId) === true,
         publishDeclaredEventSubscriptions,
         retireLiveSubscriptionConsumers,
         currentGlobalExternalSessionsTarget,

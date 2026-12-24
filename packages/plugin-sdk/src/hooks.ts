@@ -146,6 +146,11 @@ export type HookContribution = Readonly<{
     on: PluginHookIdV1;
     filters?: unknown;
     priority?: number;
+    /**
+     * The hook does not load the plugin while the Account has none of what
+     * `activation.configuration` names. A plugin that already runs gets the hook.
+     */
+    onlyWhenConfigured?: boolean;
     hostAccess?: readonly string[];
 }>;
 

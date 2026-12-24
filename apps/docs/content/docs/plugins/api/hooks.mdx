@@ -12,6 +12,11 @@ options your handler needs. The host derives category, scope, and execution kind
 from the canonical hook catalog; authors do not repeat those facts or choose a
 hook API version.
 
+Set `onlyWhenConfigured: true` when the hook has nothing to do until the
+Account has what the plugin's `activation.configuration` names, such as a row
+in one of its Account Collections. Until then the hook doesn't load the plugin.
+A plugin that already runs still gets the hook.
+
 ## Code-defined hook binding
 
 Declare the hook and handler together with `definePlugin(...)`. Its generated

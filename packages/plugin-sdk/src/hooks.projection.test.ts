@@ -183,6 +183,7 @@ type ExpectedHookContribution = Readonly<{
     on: ExpectedPluginHookId;
     filters?: unknown;
     priority?: number;
+    onlyWhenConfigured?: boolean;
     hostAccess?: readonly string[];
 }>;
 

@@ -50,6 +50,7 @@ type HookRuntimeRegistry = Pick<
   'hookHandlersByHookId'
 > & Readonly<{
   activateContributionsOnDemand?: ResolvedExecutablePluginRuntimeRegistry['activateContributionsOnDemand'];
+  isKnownUnconfigured?: ResolvedExecutablePluginRuntimeRegistry['isKnownUnconfigured'];
   contributes?: Readonly<{
     activationTargets?: readonly ResolvedActivationTarget[];
   }>;
@@ -494,6 +495,12 @@ async function dispatchConcurrentHandler(params: Readonly<{
   return outcome;
 }
 
+function readSessionRequesterAccountId(context: unknown): string | null {
+  const requester = isRecord(context) ? context.sessionRequester : undefined;
+  const attribution = isRecord(requester) ? requester.attribution : undefined;
+  return isRecord(attribution) && typeof attribution.accountId === 'string' ? attribution.accountId : null;
+}
+
 export async function dispatchPluginHookEvent(params: Readonly<{
   runtimeRegistry: HookRuntimeRegistry;
   event: HookEventEnvelopeV1 | unknown;
@@ -550,6 +557,7 @@ export async function dispatchPluginHookEvent(params: Readonly<{
     envelope.eventId,
   );
   const failureMode = hookDefinition?.failureMode ?? null;
+  const requesterAccountId = readSessionRequesterAccountId(params.context);
   const hookActivationDemands: Array<{ pluginId: string; family: 'hooks'; localId: string }> = [];
   const matchingFailClosedDeclarations: Array<Readonly<{
     key: string;
@@ -559,6 +567,8 @@ export async function dispatchPluginHookEvent(params: Readonly<{
   }>> = [];
   for (const { pluginId, declaration } of candidateDeclarations) {
     if (!matchesHookDefinitionFilters(envelope, declaration)) continue;
+    if (declaration.onlyWhenConfigured && requesterAccountId !== null
+      && params.runtimeRegistry.isKnownUnconfigured?.(pluginId, requesterAccountId)) continue;
     hookActivationDemands.push({ pluginId, family: 'hooks', localId: declaration.id });
     if (failureMode === 'failClosed') {
       matchingFailClosedDeclarations.push(Object.freeze({

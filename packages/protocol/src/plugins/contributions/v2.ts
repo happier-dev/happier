@@ -328,6 +328,7 @@ export const PluginHookContributionV2Schema = lazyZodSchema(() => z.pipe(z.stric
   filters: z.optional(PluginHookRegistrationFilterV1Schema),
   executionKind: z.optional(HookExecutionKindV1Schema),
   priority: z.optional(z.number().check(z.int())),
+  onlyWhenConfigured: z.optional(z.boolean()),
   hostAccess: z.optional(z.array(PluginHostAccessRequestIdV2Schema).check(z.minLength(1), z.refine((values) => new Set(values).size === values.length, 'Entries must be unique.'))),
 }), z.transform((declaration) => {
   // The closed hook-id enum and catalog are checked together by catalog.test.

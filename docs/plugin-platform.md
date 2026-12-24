@@ -3003,7 +3003,10 @@ startup demand from `accountCollections: [{ pluginId, collectionId }]`,
 Any source suffices. The bundled Sentry and PostHog issue observers use
 `automationEventSources`, and Triage source attention uses its `source-instances`
 Collection or built-in Review Artifact presence, so a daemon with neither configured sources nor Reviews activates none of them at
-start (owner ruling D1, LEAN-DAEMON). The host reads only physical Collection presence across
+start (owner ruling D1, LEAN-DAEMON). A hook with `onlyWhenConfigured: true` does not load its plugin either while that census
+is known to be empty and the Session's requester is the installed Account; an unknown, failed or repeated read, another
+person's Session and a plugin that already runs behave as without the field. The SEO plugin uses it with its `sites` and
+`keyword-lists` Collections. The host reads only physical Collection presence across
 retained schema versions or the existing exact publisher/materialization source
 census; it does not load the plugin to discover configuration. Existing Account
 Collection, Artifact-kind and Automation source invalidations wake the same contribution-demand

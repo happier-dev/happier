@@ -21,6 +21,8 @@ import { INDEXNOW_ORIGIN, indexNowInput, indexNowReceiptsInput, readIndexNowRece
 import { auditKeywordTargets, removeKeywords, removeKeywordsInput } from './keywords.js';
 import { deployLearningInput, learnDeployImpact } from './deployLearning.js';
 import { composeSeoProjectContext } from './projectContext.js';
+import { keywordLists } from './keywords.js';
+import { sites } from './sites.js';
 import { CRAWL_AFTER_DEPLOY, SEO_DEPLOY_IMPACT_LEARNING, crawlAfterDeploy, deployImpactLearning } from './workflow.js';
 import { beginHistoryImport, exportHistory, finishHistoryImport, historyExportInput, historyImportInput,
     historyLocalInput, importHistory } from './siteHistoryActions.js';
@@ -209,6 +211,8 @@ const sessionProjectAccess = {
 export const plugin = definePlugin({
     ...accountDefinition,
     daemonDatabases: { seo: seoDatabase },
+    // Only an Account with SEO data loads this plugin when the daemon starts.
+    activation: { events: [], configuration: { accountCollections: [sites, keywordLists].map(({ id }) => ({ pluginId: SEO_PLUGIN_ID, collectionId: id })) } },
     connectedAccountDescriptors: { [GSC_SERVICE]: gscAccount, [BING_SERVICE]: bingAccount },
     hostAccess: { required: [accountStorageAccess, sessionProjectAccess, gscNetworkAccess, ...([['crux-api', CRUX_ORIGIN, 'POST'], ['psi-api', PSI_ORIGIN, 'GET'], ['bing-api', BING_ORIGIN, 'GET'], ['indexnow-api', INDEXNOW_ORIGIN, 'POST']] as const)
         .map(([id, origin, method]) => ({ id, capability: 'network' as const, reason: 'Read performance data or publish opted-in URL changes.',
@@ -220,7 +224,7 @@ export const plugin = definePlugin({
     actions,
     hooks: {
         'seo-project-context': {
-            declaration: { on: 'agent.composition.resolve', priority: 50, hostAccess: [sessionProjectAccess.id, accountStorageAccess.id] },
+            declaration: { on: 'agent.composition.resolve', priority: 50, onlyWhenConfigured: true, hostAccess: [sessionProjectAccess.id, accountStorageAccess.id] },
             handler: composeSeoProjectContext,
         },
     },

@@ -195,6 +195,8 @@ export type ResolvedExecutablePluginRuntimeRegistry = Readonly<{
     prepareDevelopmentCollectionMigration?(pluginId: string): Promise<(() => Promise<void>) | undefined>;
     /** Serving registry admission, joined after the incumbent Availability/claim publication attempt. */
     startConfiguredActivation(): Promise<void>;
+    /** The installed Account is known to have none of what the plugin's `activation.configuration` names. */
+    isKnownUnconfigured?(pluginId: string, accountId: string): boolean;
     /**
      * The same runtime owner resolves the exact live target contribution that
      * asserted a mediated permission decision.

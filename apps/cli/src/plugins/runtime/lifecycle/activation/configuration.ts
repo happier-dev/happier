@@ -24,10 +24,15 @@ export async function observePluginConfigurationActivation(params: Readonly<{
     readOccurrenceId(pluginId: string): string | null;
     isCurrent(): boolean;
     signal: AbortSignal;
-}>): Promise<Readonly<{ dispose(): void }>> {
+}>): Promise<Readonly<{
+    dispose(): void;
+    /** The last read found none of what the plugin names, and nothing announced a change since. */
+    isKnownEmpty(pluginId: string): boolean;
+}>> {
     const targets = params.targets.filter(target => target.manifest.activation?.configuration && !target.account);
     const disposers: Array<() => void> = [];
     const pending = new Set(targets);
+    const knownEmpty = new Set<string>();
     const watchedCollections = new Set<string>();
     let disposed = false;
     let running: Promise<void> | null = null;
@@ -36,7 +41,10 @@ export async function observePluginConfigurationActivation(params: Readonly<{
 
     const enqueue = (selected: readonly ActivationTarget[]): void => {
         if (!current()) return;
-        for (const target of selected) if (params.isTargetCurrent(target.pluginId) && !params.isActivated(target.pluginId)) pending.add(target);
+        for (const target of selected) if (params.isTargetCurrent(target.pluginId) && !params.isActivated(target.pluginId)) {
+            pending.add(target);
+            knownEmpty.delete(target.pluginId);
+        }
         if (pending.size > 0) void flush().catch(error => {
             if (current()) logger.warn('[PLUGIN RUNTIME] Configuration activation failed', { error: projectPluginFailureText(error) });
         });
@@ -119,6 +127,8 @@ export async function observePluginConfigurationActivation(params: Readonly<{
             await Promise.all(remainingCollectionTargets.map(probeTargetDemand));
         }
         if (!current()) return;
+        // A change announced during this read queued the plugin again.
+        for (const target of selected) if (!demands.has(target.pluginId) && !pending.has(target)) knownEmpty.add(target.pluginId);
         // One exact declared registration demands the complete existing target.
         // No parallel module loader, activation registry or service owner exists.
         const contributionDemands = selected.flatMap(target => {
@@ -171,7 +181,7 @@ export async function observePluginConfigurationActivation(params: Readonly<{
     try {
         await flush();
         if (params.signal.aborted) dispose();
-        return Object.freeze({ dispose });
+        return Object.freeze({ dispose, isKnownEmpty: (pluginId: string) => current() && knownEmpty.has(pluginId) && !params.isActivated(pluginId) });
     } catch (error) {
         dispose();
         throw error;
