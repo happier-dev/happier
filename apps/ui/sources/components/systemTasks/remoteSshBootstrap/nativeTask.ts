@@ -29,6 +29,7 @@ import { safeBashSingleQuote } from '@happier-dev/cli-common/ssh/shellQuote';
 import { encodeBase64 } from '@/encryption/base64';
 import { isLoopbackHostname } from '@/sync/domains/server/url/serverUrlClassification';
 import { randomUUID } from '@/platform/randomUUID';
+import { withHomeCertificateFetch } from '@/sync/http/withHomeCertificateFetch';
 import { runtimeFetch } from '@/utils/system/runtimeFetch';
 import {
     NATIVE_SSH_BOOTSTRAP_TASK_KIND,
@@ -134,10 +135,10 @@ async function installRemoteCliViaNativeSelfDownload(params: Readonly<{
             ? params.channel
             : 'stable';
     if (params.requireHomePayload) {
-        return await installManagedGuestCliViaRemoteDownload({
+        return await withHomeCertificateFetch(params.homeUrl, params.signal, homeFetchImpl => installManagedGuestCliViaRemoteDownload({
             homeUrl: params.homeUrl, channel, os, arch, remoteHomeDir: params.remoteHomeDir,
             ...(params.guestCli ? { guestCli: params.guestCli } : {}),
-            signal: params.signal, fetchImpl: runtimeFetch,
+            signal: params.signal, ...(homeFetchImpl ? { homeFetchImpl } : {}), fetchImpl: runtimeFetch,
             transferArchive: ({ path, chunks }) => {
                 const exec: DedicatedDaemonBootstrapExec = request => params.runTextCommand(params.daemonUsername
                     ? buildDedicatedDaemonInvocationCommand(request.command) : request.command,
@@ -153,7 +154,7 @@ async function installRemoteCliViaNativeSelfDownload(params: Readonly<{
             },
             runRemoteText: command => params.runTextCommand(params.daemonUsername
                 ? buildDedicatedDaemonInvocationCommand(command) : command),
-        });
+        }));
     }
     const plan = params.resolveInstallPlan
         ? await params.resolveInstallPlan({ channel, os, arch, ...(params.remoteHomeDir ? { remoteHomeDir: params.remoteHomeDir } : {}) })

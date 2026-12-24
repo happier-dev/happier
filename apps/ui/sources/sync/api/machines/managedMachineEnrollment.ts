@@ -19,6 +19,7 @@ import { approveRemoteMachinePairing } from '@/auth/enrollment/approveRemoteMach
 import { createUiManagedAccountSshTask } from './managedMachineAccountSsh';
 import { answerSshSystemTaskPrompt } from '@/components/systemTasks/ssh/answerSshSystemTaskPrompt';
 import { answerManagedCreationEstablish } from '@/components/settings/machines/managed/managedCreationPrompt';
+import { withHomeCertificateFetch } from '@/sync/http/withHomeCertificateFetch';
 import { runtimeFetch } from '@/utils/system/runtimeFetch';
 
 export type UiManagedMachineEnrollmentInput = ManagedMachineEnrollmentInput & Readonly<{
@@ -74,15 +75,15 @@ export async function runUiManagedMachineEnrollment(input: UiManagedMachineEnrol
     };
     return await runManagedMachineEnrollment({ ...input, reviewedChild: input.context.hostReviewedChild }, {
         ...deps,
-        installNativePayload: deps.installNativePayload ?? (installation => installManagedGuestCliViaRemoteDownload({
+        installNativePayload: deps.installNativePayload ?? (installation => withHomeCertificateFetch(installation.homeUrl, installation.signal, homeFetchImpl => installManagedGuestCliViaRemoteDownload({
             homeUrl: installation.homeUrl, channel: installation.channel, os: installation.os, arch: installation.arch,
             ...(installation.guestCli ? { guestCli: installation.guestCli } : {}),
-            remoteHomeDir: installation.remoteHomeDir, signal: installation.signal, fetchImpl: runtimeFetch,
+            remoteHomeDir: installation.remoteHomeDir, signal: installation.signal, ...(homeFetchImpl ? { homeFetchImpl } : {}), fetchImpl: runtimeFetch,
             runRemoteText: command => installation.exec({ command, signal: installation.signal }),
             transferArchive: ({ path, chunks }) => deliverManagedNativeArchive({ chunks, guestPath: path,
                 resource: installation.resource, signal: installation.signal, onProgress: installation.onTransferProgress,
             }, installation),
-        })),
+        }))),
         ...(deps.readBootstrapCredential ? { runSshTask: createUiManagedAccountSshTask({
             credentials: input.credentials, readBootstrapCredential: deps.readBootstrapCredential,
             onInstalled: input.onInstalled, prompt, signal: input.signal,
