@@ -376,18 +376,20 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
         controller: catalogController, provisioner: catalogProvisioner, available: catalogCurrent });
     purposeHandoff.current = { activeHandoff: accountSetup, pendingCredential, binding: catalog.binding,
         controller: catalogController, provisioner: catalogProvisioner, available: catalogCurrent };
+    // A preset reads its choices for the Account and names no controller here, so Connect signs in for the Account too.
+    const connectsWithoutController = accountAcquire || props.presetOnly === true && !catalogController;
     const openAccountSetup = async (purposeId: string) => {
         const binding = catalog.binding;
         const purpose = catalogProvisioner?.credentialPurposes?.find(entry => entry.purpose.purpose === purposeId)?.purpose;
         if (!catalogCurrent || !draft || !binding?.isCurrent() || !catalogProvisioner || !purpose || busy
-            || !accountAcquire && (!catalogController || !scope.selection)) return;
+            || !connectsWithoutController && (!catalogController || !scope.selection)) return;
         const lifetime = captureActiveServerAccountScopeLifetime();
         if (!lifetime) return;
         const credential = draft.credentials?.find(entry => qualifiedPurposeKey(entry.purpose) === qualifiedPurposeKey(purpose));
         const selected = credential && 'account' in credential ? credential.account : null;
         const setup: ConnectedAccountPurposeSetupHandoff = { request: { scope: binding.scope, ...(catalogController ? { machineId: catalogController.machineId } : {}), purpose }, lifetime,
             ...(catalogController ? { controller: catalogController } : {}), occurrenceId: catalogProvisioner.occurrenceId };
-        const selection = accountAcquire ? undefined : scope.selection;
+        const selection = connectsWithoutController ? undefined : scope.selection;
         const services = presentation.purposeServiceRefs(purpose.purpose);
         setAccountSetup(setup);
         try {

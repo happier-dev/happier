@@ -723,6 +723,39 @@ describe('managed provisioner credential purposes', () => {
         await screen.unmount();
     });
 
+    it('opens Connect from a new preset whose choices are read for the person rather than from a computer', async () => {
+        const serverId = await setupHome();
+        const { PLUGIN } = await import('../../../../../../../packages/plugins/machine-e2b/src/manifest');
+        const { PluginPortableReleaseManifestV1Schema } = await import('@happier-dev/protocol/plugins/availability');
+        const { installBundledPluginUiDeclarationsForTests } = await import('@/dev/testkit/mocks/bundledPluginUiAssets');
+        const manifest = PluginPortableReleaseManifestV1Schema.parse(PLUGIN.manifest);
+        onTestFinished(installBundledPluginUiDeclarationsForTests([{ pluginId: manifest.id, pluginVersion: manifest.version,
+            packageName: '@happier-dev/plugins-machine-e2b', displayName: 'E2B', hasMachineProvisioners: true,
+            entriesById: {}, normalizedManifest: manifest }]));
+        const { replacePluginAccountAvailabilityProjection, clearPluginAccountAvailabilityProjection } =
+            await import('@/sync/domains/plugins/availability/projection');
+        onTestFinished(clearPluginAccountAvailabilityProjection);
+        const { resolveServerProfileScopeIdForIdentifier } = await import('@/sync/domains/server/serverProfiles');
+        replacePluginAccountAvailabilityProjection({ scope: { serverId: resolveServerProfileScopeIdForIdentifier(serverId), accountId: 'owner' },
+            snapshot: { availabilityCursor: 1, intentReads: [{ pluginId: manifest.id, response: createEnabledMachinePluginIntentReadFixture(manifest) }],
+                materializations: [], snapshots: [] } });
+        harness.answer(serverId, '/v1/account/entity-rows/connected-accounts/purposes', { body: { status: 'absent' } });
+        const { ManagedMachineConfigurationView } = await import('./ManagedMachineConfigurationView');
+        const { Modal } = await import('@/modal');
+        const consumer = { pluginId: manifest.id, localId: 'e2b' };
+        harness.answer(serverId, '/v4/connect/qualified/accounts', { body: {
+            service: { pluginId: manifest.id, localId: 'e2b-account' }, accounts: [] } });
+        const shownBefore = vi.mocked(Modal.show).mock.calls.length;
+        const screen = await renderAccountScreen(<ManagedMachineConfigurationView serverId={serverId}
+            provisioner={buildQualifiedPluginContributionKey(consumer)} presetOnly />);
+        await waitForHomeGovernance(() => expect(screen.findHostByTestId('managed-config.connect:cloud-api'), screen.getTextContent()).not.toBeNull());
+        await screen.pressByTestIdAsync('managed-config.connect:cloud-api');
+        await waitForHomeGovernance(() => expect(vi.mocked(Modal.show).mock.calls.slice(shownBefore)
+            .find(([config]) => config.chrome?.testID === 'connect-sheet')?.[0]?.props?.request)
+            .toMatchObject({ purpose: { consumer, purpose: 'cloud-api' } }));
+        await screen.unmount();
+    });
+
     it('gives a kind that draws on two accounts one connect card for each, never two the same (REREVIEW-H P2-1)', async () => {
         const serverId = await setupHome();
         await answerNativeCatalog(serverId, () => ({ controller, provisioners: [{ ...provisioner,
