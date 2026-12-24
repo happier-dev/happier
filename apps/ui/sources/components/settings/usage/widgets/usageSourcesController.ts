@@ -235,6 +235,7 @@ function createUsageSourcesOwner(options: UsageSourcesControllerOptions) {
                 // A concurrent command can settle while a metadata read is outstanding.
                 const clearExactError = sourceId !== undefined && exactErrorSourceId === sourceId && snapshot.error === started.error;
                 if (clearExactError) exactErrorSourceId = undefined;
+                if (sourceId === undefined && !started.loaded) refreshRequested = false;
                 publish({ ...snapshot, sources: reconcile(sources), loaded: true,
                     dismissedSources: sourceId === undefined
                         ? reconcile(data.dismissedSources ?? [], snapshot.dismissedSources) : snapshot.dismissedSources,
@@ -277,23 +278,27 @@ function createUsageSourcesOwner(options: UsageSourcesControllerOptions) {
         }
     }
     function drainRefresh() {
-        if (!refreshRequested || operations.size > 0 || !current() || !snapshot.loaded) return;
+        if (!refreshRequested || operations.size > 0 || !current()) return;
+        // Before its first answer a machine is read again only once that read failed: the answer covers any wake during it.
+        if (!snapshot.loaded && !snapshot.machineReadError) return;
         const placement = activePlacements.values().next().value;
         if (!placement) return;
         refreshRequested = false;
-        void run(placement.invoke, USAGE_SOURCE_GET_ACTION_ID, target);
+        void run(placement.invoke, snapshot.loaded ? USAGE_SOURCE_GET_ACTION_ID : USAGE_SOURCE_DISCOVER_ACTION_ID, target);
     }
     // A retained list can be displayed before its mounted Action engine binds.
     // Push reads start with the first explicit demand, never with presentation alone.
     function subscribeWake() {
         if (unsubscribeWake) return;
         const requestRefresh = () => {
-            if (!current() || !snapshot.loaded) return;
+            if (!current()) return;
             refreshRequested = true;
             drainRefresh();
         };
         const offHome = subscribeHomeAccountChange(requestRefresh,
-            { serverIds: [target.serverId], usageSourcesMachineIds: [target.machineId], reconnect: 'refresh' });
+            { serverIds: [target.serverId], usageSourcesMachineIds: [target.machineId],
+                // A page's first connect has nothing to catch up on, unless this machine's first read failed before it.
+                reconnect: { readNotCurrent: event => event.firstConnect !== true || !snapshot.loaded } });
         const key = buildUsageSourceDismissalsKvKey(target.machineId);
         const offDismissals = options.credentials ? subscribeKvPrefixChanges(key, changes => {
             if (changes.some(change => change.key === key || change.key === null)) requestRefresh();
