@@ -106,7 +106,7 @@ export function isUnapprovedWorkForAnotherPersonV1(context: RequesterContext | u
 export function readAccountChangeRefusalV1(context: RequesterContext | undefined) {
   return isUnapprovedWorkForAnotherPersonV1(context) ? {
     ok: false as const, errorCode: 'permission_denied',
-    error: 'This reaches something that belongs to the Session owner\u2019s Account, such as their other Sessions, settings, sign-ins, sharing, Teams or Machines, so it runs only when the Session owner asks for it. Ask the Session owner to send this request. An ordinary message is enough.',
+    error: 'This reaches something that belongs to the Session owner\u2019s Account, such as their other Sessions, settings, sign-ins, sharing, Teams or Machines, so it runs only when the Session owner asks for it. Ask the Session owner to send this request. An ordinary message in the Session is enough.',
   } : null;
 }
 
@@ -114,7 +114,7 @@ export function readAccountChangeRefusalV1(context: RequesterContext | undefined
 export function readHostingAccountRefusalV1(context: RequesterContext | undefined) {
   return isUnapprovedWorkForAnotherPersonV1(context) ? {
     ok: false as const, errorCode: 'permission_denied',
-    error: 'This signs in at a code hosting service, and Happier never uses the Session owner\u2019s hosting account for another person. Reading changes, editing files and switching branches needs no account. Ask the Session owner to send this request as an ordinary message, or do it in a Session you started yourself, where your own hosting account is used.',
+    error: 'This signs in at a code hosting service, and Happier never uses the Session owner\u2019s hosting account for another person. Reading changes, editing files and switching branches needs no account. Ask the Session owner to send this request as an ordinary message in the Session, or do it in a Session you started yourself, where your own hosting account is used.',
   } : null;
 }
 
@@ -122,7 +122,7 @@ export function readHostingAccountRefusalV1(context: RequesterContext | undefine
 export function readCommitNameRefusalV1(context: RequesterContext | undefined) {
   return isUnapprovedWorkForAnotherPersonV1(context) ? {
     ok: false as const, errorCode: 'permission_denied',
-    error: 'This writes a commit or stash, which carries a person\u2019s name, and Happier never uses the Session owner\u2019s name for another person. The changes stay in the files. Ask the Session owner to send this request as an ordinary message, or do it in a Session you started yourself, where your own name is used.',
+    error: 'This writes a commit or stash, which carries a person\u2019s name, and Happier never uses the Session owner\u2019s name for another person. The changes stay in the files. Ask the Session owner to send this request as an ordinary message in the Session, or do it in a Session you started yourself, where your own name is used.',
   } : null;
 }
 

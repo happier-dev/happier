@@ -9,7 +9,7 @@ type ClientActionRequesterContext = Pick<ActionExecutorContext,
 
 const OWNER_TURN_ONLY = {
   ok: false as const, errorCode: 'client_not_available',
-  error: 'This acts in the Session owner\u2019s open Happier app, so it runs only for a message the Session owner sent. Ask the Session owner to send this request. An ordinary message is enough.',
+  error: 'This acts in the Session owner\u2019s open Happier app, so it runs only for a message the Session owner sent. Ask the Session owner to send this request. An ordinary message in the Session is enough.',
 };
 
 /** Another person's work reaches nothing in the Session owner's open App. */
