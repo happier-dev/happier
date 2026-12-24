@@ -45,7 +45,7 @@ import { MANAGED_POWER_SET_ACTION_ID_V1 } from '@happier-dev/protocol/machines/m
 import { canHomeStartManagedMachine, isManagedMachineObservedAsleep } from './managedMachineProjection';
 import { admitManagedControl } from './managedMutations';
 import { readMachineAudienceAccountIdsForMachinesInTx } from '@/app/machines/machineRecipientWork';
-import { ManagedMachineError, hasBoundManagedLifecycle, projectManagedMachine, requireManagedControllerInTx, sameManagedInput, readManagedAdmissionState, readManagedController, resolveManagedMachineRoleInTx, type StoredManagedMachine } from './managedRows';
+import { ManagedMachineError, hasBoundManagedLifecycle, projectManagedMachine, requireManagedControllerInTx, sameManagedInput, readManagedAdmissionState, readManagedController, readManagedEnrollmentAccountId, resolveManagedMachineRoleInTx, type StoredManagedMachine } from './managedRows';
 import { forwardRpcCall } from '@/app/api/socket/rpc/forwardRpcCall';
 import type { RpcAckResponseEmitter } from '@/app/api/socket/rpc/_types';
 import { readMachineDaemonSocketIdentity } from '@/app/machines/machineDaemonPresence';
@@ -54,7 +54,7 @@ import type { PendingActivationHoldReasonV1 } from '@happier-dev/protocol/sessio
 import { resolveManagedFiniteWakeControllerV1, resolveManagedMachineRuntimeV1, resolveManagedWakeAvailabilityV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
 import { isMachineReachableV1 } from '@happier-dev/protocol/machines/machineReachabilityV1';
 import { serializeMachinePresence } from '@/app/machines/machineSerialization';
-import { hasManagedWakeAuthority, isManagedWakeMessageActionId, isManagedWakeOwnPressActionId, readManagedWakeTargetBindingInTx, readManagedWakeTargetBindingsInTx } from './managedWakeBinding';
+import { hasManagedWakeAuthority, isManagedWakeMessageActionId, isManagedWakeOwnPressActionId, mayMemberStillStartInTx, readManagedWakeTargetBindingInTx, readManagedWakeTargetBindingsInTx } from './managedWakeBinding';
 import { readManagedWakeSessionIdsForGuestsInTx, readManagedWakeSessionsInTx, readPendingManagedWakeTargetsInTx,
     readPendingManagedWakeInputTarget, readSessionContextWakePlacementsInTx, type ContextWakePlacementScope } from './managedWakePlacement';
 import { readPendingSessionInputAdmission } from '@/app/session/pending/pendingInputAdmission';
@@ -360,7 +360,9 @@ export async function readManagedPendingActivationHoldReasonInTx(tx: Tx, input: 
         return current.wakeState !== 'asleep' || input.resumeRequested && current.wakeOnAcceptedMessage
             && mayInputStartComputer(input.forEmbedVisitor.sender, current.owners) ? undefined : 'waits_for_person';
     }
-    if (!hasManagedWakeAuthority(current.controllerRole, current.wakeOnAcceptedMessage, 'session-input')) return 'managed_power_required';
+    if (!hasManagedWakeAuthority(current.controllerRole, current.wakeOnAcceptedMessage, 'session-input')) {
+        return current.memberStartEnded ? 'managed_preset_access_ended' : 'managed_power_required';
+    }
     return input.resumeRequested && !(input.startRefused && current.wakeOnAcceptedMessage) ? undefined : 'resume_not_requested';
 }
 
@@ -960,12 +962,16 @@ async function assertManagedWakeOriginCurrentInternalInTx(tx: Tx, input: Readonl
         // A finite Action needs its existing verified authority, never a request-body id.
         throw new ManagedMachineError('admission_unavailable');
     }
-    if (!hasManagedWakeAuthority(await resolveManagedMachineRoleInTx(tx, row, actorAccountId), row.wakeOnAcceptedMessage, target.origin.kind, finiteActionId)
+    const role = await resolveManagedMachineRoleInTx(tx, row, actorAccountId);
+    const wakes = row.wakeOnAcceptedMessage && (role === 'manage' || await mayMemberStillStartInTx(tx, row));
+    if (!hasManagedWakeAuthority(role, wakes, target.origin.kind, finiteActionId)
         || !await resolveEffectiveMachineRoleInTx(tx, { actorAccountId, machineId: target.enrolledMachineId })) throw new ManagedMachineError('permission_denied');
     const guest = await tx.machine.findUnique({ where: { id: target.enrolledMachineId }, select: { revokedAt: true, replacedByMachineId: true } });
     if (classifyMachineAvailabilityState(guest) !== 'available') throw new ManagedMachineError('enrollment_retired');
+    // A computer made for a member starts by itself for that member's work. Anybody else's asks the computer's owner first.
+    const memberAccountId = readManagedEnrollmentAccountId(row);
     return { causedByAccountId: causedByAccountId === undefined ? actorAccountId : causedByAccountId,
-        acceptedWork: row.wakeOnAcceptedMessage && startsByItself };
+        acceptedWork: wakes && startsByItself && (role === 'manage' || memberAccountId === row.custodianAccountId || memberAccountId === actorAccountId) };
 }
 
 export async function readPendingManagedWakeTargetInTx(tx: Tx, sessionId: string): Promise<ManagedWakeTargetV1 | undefined> {

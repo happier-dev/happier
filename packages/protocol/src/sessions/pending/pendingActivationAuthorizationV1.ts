@@ -14,6 +14,8 @@ export const PendingActivationHoldReasonV1Schema = lazyZodSchema(() => z.enum([
   'resume_not_requested', 'managed_power_required',
   /** All an Embed's visitor is told: nobody can answer right now. It names no computer and no cause. */
   'waits_for_person',
+  /** A Team Preset made the computer for this member, who may no longer start from it. */
+  'managed_preset_access_ended',
 ]));
 export type PendingActivationHoldReasonV1 = z.infer<typeof PendingActivationHoldReasonV1Schema>;
 

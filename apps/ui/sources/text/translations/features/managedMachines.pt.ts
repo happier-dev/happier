@@ -996,6 +996,8 @@ export const managedMachines: ManagedMachinesTranslations = {
         startFailed: ({ machine }: { machine: string }) => `${machine} não conseguiu iniciar. Sua mensagem continua na fila.`,
         agentFailed: ({ agent }: { agent: string }) => `${agent} não conseguiu iniciar. Sua mensagem continua na fila.`,
         unknown: ({ machine }: { machine: string }) => `Mensagem na fila · o estado de ${machine} ainda não é conhecido`,
+        presetAccessEnded: "O acesso à predefinição da equipe desta máquina terminou.",
+        presetAccessEndedDetail: "Sua mensagem continua na fila. Peça acesso a um admin da equipe, ou a quem gerencia a máquina para iniciá-la.",
         refusedDetail: "Ela continua na fila. Quem gerencia a máquina pode iniciá-la ou dar a você acesso de gerenciamento.",
     },
     managedController: {

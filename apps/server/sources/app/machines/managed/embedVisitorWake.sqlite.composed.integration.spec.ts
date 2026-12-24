@@ -48,10 +48,18 @@ describe('an Embed\'s visitor and a stopped cloud computer', () => {
         const launch = { provider: { pluginId: 'fixture.compute', localId: 'vm' }, schemaVersion: 1, name: 'Studio', choices: {} };
         const preset = { contentEncryptionMode: 'plain' as const, content: { t: 'plain' as const, v: { v: 1 as const, name: 'Studio', launch } }, recipients: [] };
         const presetId = randomUUID();
-        if (input.homeRun) await db.managedMachinePreset.create({ data: { id: presetId, homeId, custodianAccountId: owner.id, name: '',
+        if (input.homeRun && !input.someoneElses) await db.managedMachinePreset.create({ data: { id: presetId, homeId, custodianAccountId: owner.id, name: '',
             launch: storeOpaquePresetLaunch(preset) as never } });
         const custodian = input.someoneElses ? await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } }) : owner;
+        // Somebody else's computer for this person comes from a Preset of a Team both are in.
+        if (input.someoneElses) {
+            const team = await db.team.create({ data: { name: 'Studio' } });
+            await db.teamMembership.createMany({ data: [{ teamId: team.id, accountId: custodian.id, role: 'owner' }, { teamId: team.id, accountId: owner.id, role: 'member' }] });
+            await db.managedMachinePreset.create({ data: { id: presetId, homeId, teamId: team.id, name: 'Studio',
+                launch: input.homeRun ? storeOpaquePresetLaunch(preset) as never : launch, teamAcquireDelegated: true } });
+        }
         const row = await db.managedMachine.create({ data: { homeId, custodianAccountId: custodian.id,
+            ...(input.someoneElses && !input.homeRun ? { presetId } : {}),
             controllerMachineId: controller?.id ?? null, controllerInstallationId: controller?.installationId ?? null,
             ...(input.homeRun ? { presetId, presetRevision: 0, bootstrapCredentialRef: { kind: 'shared_resource', resourceId: randomUUID(), resourceRevision: 1 } } : {}),
             admittedActionRequestId: randomUUID(), admittedInput: { enrollmentAccountId: owner.id }, allocation: 'bound', creationState: 'active',

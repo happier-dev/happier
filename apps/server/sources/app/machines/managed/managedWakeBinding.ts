@@ -15,7 +15,8 @@ import { resolveDbSqlDialect } from '@/config/databaseProvider';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import type { Tx } from '@/storage/inTx';
 import { ManagedMachineError, hasBoundManagedLifecycle, hasManagedProviderPowerAction, projectManagedMachine, readManagedController,
-    requireManagedControllerFromFacts, resolveManagedMachineRole, type StoredManagedMachine } from './managedRows';
+    readManagedEnrollmentAccountId, requireManagedControllerFromFacts, resolveManagedMachineRole, type StoredManagedMachine } from './managedRows';
+import { requireCapturedMachinePresetAccessInTx } from './machinePresetService';
 
 type WakeActor = Readonly<{ actorAccountId: string; machineId: string }>;
 const WAKE_MACHINE_SELECT = {
@@ -53,6 +54,26 @@ export function hasManagedWakeAuthority(controllerRole: 'manage' | 'use' | null,
         || origin === 'webhook-delivery'
         || origin === 'reply-handoff'
         || origin === 'finite-command' && isManagedWakeMessageActionId(finiteActionId));
+}
+
+/**
+ * A computer that a Team Preset made for a member runs on the Team's account: it starts for that member's work only while
+ * they may start from that Preset. Archiving the Preset ends new computers, not this one. Whoever manages it is not asked.
+ */
+export async function mayMemberStillStartInTx(tx: Tx, row: StoredManagedMachine): Promise<boolean> {
+    const memberAccountId = readManagedEnrollmentAccountId(row);
+    if (memberAccountId === row.custodianAccountId) return true;
+    const preset = row.presetId === null ? null : await tx.managedMachinePreset.findFirst({
+        where: { id: row.presetId, homeId: row.homeId, team: { archivedAt: null } }, select: { id: true, teamId: true } });
+    if (!preset?.teamId) return false;
+    try {
+        await requireCapturedMachinePresetAccessInTx(tx, { accountId: memberAccountId, custodianAccountId: row.custodianAccountId,
+            delegated: true, preset: { id: preset.id, homeId: row.homeId, owner: { kind: 'team', teamId: preset.teamId } } });
+        return true;
+    } catch (error) {
+        if (error instanceof ManagedMachineError) return false;
+        throw error;
+    }
 }
 
 function projectWakeBinding(homeId: string, row: StoredManagedMachine | undefined, guest: WakeMachine | undefined,
@@ -110,12 +131,18 @@ export async function readManagedWakeTargetBindingsInTx(tx: Tx, targets: readonl
     const byMachine = new Map(machines.map(machine => [machine.id, machine]));
     const roles = await resolveEffectiveMachineAccessForMachinesInTx(tx, { machineIds,
         accountIds: [...new Set(targets.map(target => target.actorAccountId))] });
+    /** The member whose start ended, by computer. Only they learn it as the reason; nobody else with Use starts it either. */
+    const ended = new Map<string, string>();
+    for (const row of rows) if (row.wakeOnAcceptedMessage && !await mayMemberStillStartInTx(tx, row)) ended.set(row.id, readManagedEnrollmentAccountId(row));
     return targets.map(target => {
         const row = byGuest.get(target.machineId);
-        return projectWakeBinding(homeId, row, byMachine.get(target.machineId),
+        const binding = projectWakeBinding(homeId, row, byMachine.get(target.machineId),
             row?.controllerMachineId ? byMachine.get(row.controllerMachineId) : undefined,
             roles.get(target.machineId)?.get(target.actorAccountId) ?? null,
             row?.controllerMachineId ? roles.get(row.controllerMachineId)?.get(target.actorAccountId) ?? null : null, target);
+        const endedFor = binding && binding.controllerRole !== 'manage' ? ended.get(binding.binding.managedId) : undefined;
+        return binding && { ...binding, memberStartEnded: endedFor === target.actorAccountId,
+            wakeOnAcceptedMessage: binding.wakeOnAcceptedMessage && endedFor === undefined };
     });
 }
 

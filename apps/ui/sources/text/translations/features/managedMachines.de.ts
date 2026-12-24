@@ -996,6 +996,8 @@ export const managedMachines: ManagedMachinesTranslations = {
         startFailed: ({ machine }: { machine: string }) => `${machine} konnte nicht starten. Deine Nachricht ist weiterhin in der Warteschlange.`,
         agentFailed: ({ agent }: { agent: string }) => `${agent} konnte nicht starten. Deine Nachricht ist weiterhin in der Warteschlange.`,
         unknown: ({ machine }: { machine: string }) => `Nachricht in der Warteschlange · Zustand von ${machine} noch unbekannt`,
+        presetAccessEnded: "Der Zugriff auf die Teamvorlage dieses Rechners ist beendet.",
+        presetAccessEndedDetail: "Deine Nachricht bleibt in der Warteschlange. Bitte einen Team-Admin um Zugriff oder die Person, die den Rechner verwaltet, ihn zu starten.",
         refusedDetail: "Sie bleibt in der Warteschlange. Wer den Rechner verwaltet, kann ihn starten oder dir Verwaltungszugriff geben.",
     },
     managedController: {

@@ -355,7 +355,9 @@ describe('executeManagedMachinePolicyAction', () => {
       ['somebody else\'s', { causedByCustodian: false }],
       ['somebody else\'s with a saved Allow', { causedByCustodian: false, settings: allowPower }],
       ['one that resumes it', { machine: { desired: 'resume' } }],
-    ] as const)('starts the person\'s own computer for an accepted message without a question (%s)', async (_name, input) => {
+      ['on a computer made for a Team member', { causedByCustodian: false, machine: { enrollmentAccountId: 'member' } }],
+      ['on a computer a Team pays for', { causedByCustodian: false, machine: { launch: { ...buildFixture().machine.launch, credentials: [teamCredential] } } }],
+    ] as const)('starts a computer for an accepted message without a question (%s)', async (_name, input) => {
       const { asks, runApproved } = await runPolicy({ settings: { v: 1 }, acceptedWork: true, ...input });
       expect(asks).toEqual([]);
       expect(runApproved).toHaveBeenCalledOnce();
@@ -363,9 +365,8 @@ describe('executeManagedMachinePolicyAction', () => {
 
     it.each([
       ['an accepted message with a saved Ask', { acceptedWork: true, settings: { v: 1, actions: { 'machines.managed.power.set': { approvalRequiredSurfaces: ['cli'] } } } }],
+      ['an accepted message on a Team member\'s computer with a saved Ask', { acceptedWork: true, machine: { enrollmentAccountId: 'member' }, settings: { v: 1, actions: { 'machines.managed.power.set': { approvalRequiredSurfaces: ['cli'] } } } }],
       ['an accepted message on another person\'s computer', { settings: allowPower, acceptedWork: true, own: false }],
-      ['an accepted message on a computer made for a Team member', { settings: allowPower, acceptedWork: true, machine: { enrollmentAccountId: 'member' } }],
-      ['an accepted message on a computer a Team pays for', { settings: allowPower, acceptedWork: true, machine: { launch: { ...buildFixture().machine.launch, credentials: [teamCredential] } } }],
       ['other work with no setting', { settings: { v: 1 } }],
       ['a saved Ask', { settings: { v: 1, actions: { 'machines.managed.power.set': { approvalRequiredSurfaces: ['cli'] } } } }],
       ['Delete with a saved Allow', { settings: allow('machines.managed.delete'), machine: { desired: 'delete' }, retention: true }],

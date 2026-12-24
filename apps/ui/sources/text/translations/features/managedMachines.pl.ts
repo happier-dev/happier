@@ -998,6 +998,8 @@ export const managedMachines: ManagedMachinesTranslations = {
         startFailed: ({ machine }: { machine: string }) => `Nie udało się uruchomić ${machine}. Twoja wiadomość nadal czeka w kolejce.`,
         agentFailed: ({ agent }: { agent: string }) => `Nie udało się uruchomić ${agent}. Twoja wiadomość nadal czeka w kolejce.`,
         unknown: ({ machine }: { machine: string }) => `Wiadomość w kolejce · stan ${machine} nie jest jeszcze znany`,
+        presetAccessEnded: "Dostęp do ustawienia zespołu dla tej maszyny się skończył.",
+        presetAccessEndedDetail: "Wiadomość zostaje w kolejce. Poproś administratora zespołu o dostęp albo osobę zarządzającą maszyną o jej uruchomienie.",
         refusedDetail: "Zostaje w kolejce. Osoba zarządzająca maszyną może ją uruchomić lub dać ci dostęp do zarządzania.",
     },
     managedController: {

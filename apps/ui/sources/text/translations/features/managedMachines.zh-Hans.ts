@@ -996,6 +996,8 @@ export const managedMachines: ManagedMachinesTranslations = {
         startFailed: ({ machine }: { machine: string }) => `${machine} 无法启动。你的消息仍在队列中。`,
         agentFailed: ({ agent }: { agent: string }) => `${agent} 无法启动。你的消息仍在队列中。`,
         unknown: ({ machine }: { machine: string }) => `消息已排队 · 尚不清楚 ${machine} 的状态`,
+        presetAccessEnded: "对这台机器的团队预设的访问权限已结束。",
+        presetAccessEndedDetail: "你的消息会继续排队。请向团队管理员申请访问权限，或请管理这台机器的人启动它。",
         refusedDetail: "消息会继续排队。管理这台机器的人可以启动它，或授予你管理权限。",
     },
     managedController: {

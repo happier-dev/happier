@@ -996,6 +996,8 @@ export const managedMachines: ManagedMachinesTranslations = {
         startFailed: ({ machine }: { machine: string }) => `${machine} no pudo iniciarse. Tu mensaje sigue en cola.`,
         agentFailed: ({ agent }: { agent: string }) => `${agent} no pudo iniciarse. Tu mensaje sigue en cola.`,
         unknown: ({ machine }: { machine: string }) => `Mensaje en cola · aún no se conoce el estado de ${machine}`,
+        presetAccessEnded: "El acceso al ajuste predefinido del equipo de esta máquina terminó.",
+        presetAccessEndedDetail: "Tu mensaje sigue en cola. Pide acceso a un administrador del equipo, o a quien gestiona la máquina que la inicie.",
         refusedDetail: "Sigue en cola. Quien gestiona la máquina puede iniciarla o darte acceso de gestión.",
     },
     managedController: {

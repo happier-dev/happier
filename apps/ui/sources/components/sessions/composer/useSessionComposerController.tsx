@@ -6181,11 +6181,11 @@ export function useSessionComposerController({
             const copy = pendingActivationLineCopy(presentation.kind, pendingQueueMachineName, presentation.holdCause, waitingForOwnerName);
             return {
                 text: presentation.titleKey ? t(presentation.titleKey) : copy.text,
-                detail: presentation.holdReason === 'managed_power_required'
-                    ? t('managedWake.refusedDetail')
-                    : copy.detail,
+                // It says why nothing was sent, so it is never cut.
+                ...(presentation.detailKey ? { wrapText: true } : {}),
+                detail: presentation.detailKey ? t(presentation.detailKey) : copy.detail,
                 action,
-                color: presentation.kind === 'failed' || presentation.holdReason === 'managed_power_required'
+                color: presentation.kind === 'failed' || presentation.detailKey
                     ? theme.colors.state.attention.textForeground : sessionStatus.statusColor,
             };
         }, [connectedServicesAuthRecoveryChip, hasWriteAccess, pendingActivationPresentation, pendingQueueMachineName, sessionDeliveryFailure, sessionStartApprovalId, sessionStatus.statusColor, theme.colors.state.attention.textForeground, waitingForOwnerName]);

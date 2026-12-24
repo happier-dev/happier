@@ -23,6 +23,7 @@ import { setEligibleMachineAccessGrantInTx as setMachineAccessGrantInTx } from '
 import { createMachineTerminalTokenForTests } from '@/testkit/machineTerminal.testkit';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { assertManagedWakeOriginCurrentInTx, prepareManagedFiniteActionWake, readCurrentManagedFiniteWakeCustodyInTx, readManagedWakeTargets, resolveManagedWakeTargetInTx } from './managedWake';
+import { readManagedWakeTargetBindingsInTx } from './managedWakeBinding';
 import { projectManagedMachine } from './managedRows';
 import { createExternalActionDaemonDispatcher, EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1,
     resolveCurrentSessionMachineFromServer, resolveCurrentSessionPublisherFromServer } from '@/app/api/socket/externalActionDispatcher';
@@ -1294,13 +1295,13 @@ describe('finite managed wake original Action authority (real storage)', () => {
     });
 
     it("delivers a member's message to the running computer a Team Preset made, and lets it wait at Home while that computer sleeps", async () => {
-        const test = await setup();
         // The computer runs under the member's Account. The Preset owner's controller made it and isn't shared with the member.
-        const member = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const test = await setupMemberComputer();
+        const { member } = test;
         await db.machine.update({ where: { id: test.guest.id }, data: { accountId: member.id, active: true, lastActiveAt: new Date(),
             operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] },
                 requesterExecutionIsolation: { protocolVersions: [1] }, sessionInputAdmission: { protocolVersions: [1, 2] } } } });
-        await db.managedMachine.update({ where: { id: test.row.id }, data: { desired: 'start', admittedInput: { enrollmentAccountId: member.id },
+        await db.managedMachine.update({ where: { id: test.row.id }, data: { desired: 'start',
             observation: { observedAt: 2, availability: 'present', power: 'running', storage: 'retained' } } });
         const session = await db.session.create({ data: { accountId: member.id, tag: randomUUID(), metadata: '{}',
             encryptionMode: 'plain', active: true, lastActiveAt: new Date() } });
@@ -1747,6 +1748,99 @@ describe('finite managed wake original Action authority (real storage)', () => {
             purpose: { kind: 'accepted-input-start', target: test.target } } });
         expect('causedByCustodian' in prepared).toBe(presser === test.account);
         expect('acceptedWork' in prepared).toBe(acceptedWork);
+    });
+
+    /** A computer that a Team Preset made for a member: the Team pays, the member uses it. */
+    async function setupMemberComputer() {
+        const test = await setup();
+        await publishWakeDeclaration(test);
+        const [member, colleague] = [await db.account.create({ data: { encryptionMode: 'plain' } }), await db.account.create({ data: { encryptionMode: 'plain' } })];
+        const team = await db.team.create({ data: { name: 'Harbour works' } });
+        await db.teamMembership.createMany({ data: [{ teamId: team.id, accountId: test.account.id, role: 'owner' },
+            { teamId: team.id, accountId: member.id, role: 'member' }, { teamId: team.id, accountId: colleague.id, role: 'member' }] });
+        const preset = await db.managedMachinePreset.create({ data: { id: randomUUID(), homeId, teamId: team.id, name: 'Build computer',
+            launch: test.row.launch as Prisma.InputJsonValue, controllerMachineId: test.controller.id,
+            controllerInstallationId: test.controller.installationId, teamAcquireDelegated: true } });
+        await db.machine.update({ where: { id: test.guest.id }, data: { accountId: member.id,
+            operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] },
+                requesterExecutionIsolation: { protocolVersions: [1] }, sessionInputAdmission: { protocolVersions: [1, 2] } } } });
+        await db.managedMachine.update({ where: { id: test.row.id }, data: { admittedInput: { enrollmentAccountId: member.id }, presetId: preset.id } });
+        /** What Home tells the computer's owner about work that waits for it. */
+        const prepareFor = async (actor: typeof member) => prepareManagedPolicy({ custodianAccountId: test.account.id,
+            actionOrigin: await auth.mintExternalActionExecutionAuthorization({ accountId: actor.id,
+                authentication: { kind: 'account', tokenEpoch: actor.tokenEpoch }, serverIdentityId: homeId,
+                machineId: test.guest.id, actionId: SESSION_SPAWN_NEW_ACTION_ID_V1, requestId: test.requestId, requestEnvelopeDigest: 'e'.repeat(43),
+                machineRuntimeDemand: 'required', target: { kind: 'machine', machineId: test.guest.id } }),
+            input: { homeId, managedId: test.row.id, controller: test.target.controller, expectedIntentRevision: test.row.intentRevision,
+                requestId: randomUUID(), purpose: { kind: 'accepted-input-start', target: test.target } } });
+        return { ...test, member, colleague, team, preset, prepareFor };
+    }
+
+    it.each([
+        { now: 'may still create one', starts: true },
+        { now: 'finds the Preset archived', starts: true },
+        { now: 'left the Team', starts: false },
+        { now: 'can no longer start from the Preset', starts: false },
+        { now: 'finds the Preset deleted', starts: false },
+        { now: 'finds the Team archived', starts: false },
+    ] as const)('starts the computer a Team Preset made for a member only while they may start from it (the member $now)', async ({ now, starts }) => {
+        const test = await setupMemberComputer();
+        const { member, team, preset } = test;
+        if (now === 'left the Team') await db.teamMembership.deleteMany({ where: { teamId: team.id, accountId: member.id } });
+        if (now === 'can no longer start from the Preset') await db.managedMachinePreset.update({ where: { id: preset.id }, data: { teamAcquireDelegated: false } });
+        if (now === 'finds the Preset archived') await db.managedMachinePreset.update({ where: { id: preset.id }, data: { archivedAt: new Date() } });
+        if (now === 'finds the Team archived') await db.team.update({ where: { id: team.id }, data: { archivedAt: new Date() } });
+        if (now === 'finds the Preset deleted') await db.managedMachinePreset.delete({ where: { id: preset.id } });
+
+        const session = await db.session.create({ data: { accountId: member.id, tag: randomUUID(), metadata: '{}', encryptionMode: 'plain', active: false } });
+        await inTx(tx => createSessionMachineAccessKeyInTx(tx, { accountId: member.id, sessionId: session.id, machineId: test.guest.id, data: 'private-key-ciphertext' }));
+        const input = { actorUserId: member.id, authentication: createPresentUserSessionAccessAuthentication(),
+            sessionId: session.id, localId: randomUUID(), targetMachineId: test.guest.id, requestedAction: { v: 1, kind: 'enqueue' },
+            content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'are you there' } } } } as const;
+        const envBefore = snapshotEnv();
+        applyEnvValues({ HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional' });
+        try {
+            expect(await enqueuePendingMessage(input)).toMatchObject({ ok: true });
+            expect(await updatePendingRequestedAction({ ...input, resumeWhenAvailable: true })).toMatchObject({ ok: true });
+            // The message stays in every case; the member learns why it waits.
+            expect(await listPendingMessages(input)).toMatchObject({ ok: true, pending: [{ localId: input.localId, status: 'queued' }] });
+            const listed = await listPendingMessages(input);
+            expect(listed.ok && listed.pending[0]?.activationHoldReason).toBe(starts ? undefined : 'managed_preset_access_ended');
+            expect((await readManagedWakeTargets({ actorAccountId: test.account.id, request: { homeId,
+                controller: test.target.controller } })).targets).toHaveLength(starts ? 1 : 0);
+        } finally { restoreEnv(envBefore); }
+
+        if (starts) expect(await test.prepareFor(member)).toMatchObject({ acceptedWork: true });
+        else await expect(test.prepareFor(member)).rejects.toMatchObject({ code: 'permission_denied' });
+    });
+
+    it.each([
+        { kind: 'session-input', session: { homeId, sessionId: 'member-session' }, pendingRequestId: 'message', requestedAt: 1 },
+        { kind: 'webhook-delivery', deliveryId: 'delivery', endpointId: 'endpoint' },
+        { kind: 'reply-handoff', runId: 'run', handoffId: 'handoff', revision: 1 },
+        { kind: 'finite-command', actionRequestId: 'request' },
+    ] as const)('stops starting a computer made for a member for every kind of accepted work once they left the Team ($kind)', async origin => {
+        const test = await setupMemberComputer();
+        const resolve = () => inTx(tx => resolveManagedWakeTargetInTx(tx, { actorAccountId: test.member.id, machineId: test.guest.id, origin,
+            ...(origin.kind === 'finite-command' ? { finiteActionId: SESSION_SPAWN_NEW_ACTION_ID_V1 } : {}) }));
+        expect(await resolve()).toMatchObject({ managedId: test.row.id, origin });
+        await db.teamMembership.deleteMany({ where: { teamId: test.team.id, accountId: test.member.id } });
+        expect(await resolve()).toBeUndefined();
+    });
+
+    it('never starts the computer made for one member by itself for a colleague', async () => {
+        const test = await setupMemberComputer();
+        await expect(test.prepareFor(test.colleague)).rejects.toMatchObject({ code: 'admission_unavailable' });
+        // Even with access to that computer their work asks its owner first.
+        await inTx(tx => setMachineAccessGrantInTx(tx, { actorAccountId: test.member.id, machineId: test.guest.id,
+            principal: { kind: 'account', accountId: test.colleague.id }, level: 'admin' }));
+        expect(await test.prepareFor(test.colleague)).not.toHaveProperty('acceptedWork');
+        expect(await test.prepareFor(test.member)).toMatchObject({ acceptedWork: true });
+        // When the member's start ends, the colleague's doesn't begin, and the member's reason isn't theirs to read.
+        await db.teamMembership.deleteMany({ where: { teamId: test.team.id, accountId: test.member.id } });
+        expect(await inTx(tx => readManagedWakeTargetBindingsInTx(tx, [test.member, test.colleague].map(account => ({
+            actorAccountId: account.id, machineId: test.guest.id }))))).toMatchObject([
+            { memberStartEnded: true, wakeOnAcceptedMessage: false }, { memberStartEnded: false, wakeOnAcceptedMessage: false }]);
     });
 
     it('retains the exact original finite PAT grant and mode instead of requiring a native power grant', async () => {

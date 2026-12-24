@@ -10960,14 +10960,27 @@ When a daemon changes the power of a managed computer by itself, it runs
 `machines.managed.power.set` through this same approval
 (`executeManagedMachinePolicyAction`).
 
-Accepted work starts the person's own computer without an Ask, whoever sent it:
-a message in a Session its sender may write in, a new Session's first message, a
-channel, a webhook, an Automation or a returned answer. The Home says so with
-`acceptedWork` when it prepares the policy (`admitManagedWakeOriginInTx`). Two
-choices win over it. When waking for accepted messages is off for the computer
-(`wakeOnAcceptedMessage`), it isn't started for the work. A saved Ask first for
-the Action on the CLI surface asks. Starting the computer doesn't widen what the
-Agent may do for the sender: the message keeps its own limits.
+Accepted work starts the computer without an Ask, whoever sent it: a message in
+a Session its sender may write in, a new Session's first message, a channel, a
+webhook, an Automation or a returned answer. That includes a computer made for a
+Team member, and one that uses a Team credential: the member may already create
+such a computer from the Preset. The Home says so with `acceptedWork` when it
+prepares the policy (`admitManagedWakeOriginInTx`). Two choices of the person
+whose daemon runs the computer win over it. When waking for accepted messages is
+off for the computer (`wakeOnAcceptedMessage`), it isn't started for the work. A
+saved Ask first for the Action on the CLI surface asks. Starting the computer
+doesn't widen what the Agent may do for the sender: the message keeps its own
+limits.
+
+Accepted work starts a computer made for a Team member only when it runs for that
+member, and only while they may start from its Team Preset: they are in the Team,
+the Team isn't archived and its start right is on for the Preset. An archived
+Preset still counts; it only stops new computers. `mayMemberStillStartInTx` asks
+this about the person the computer was made for. Without that access the work
+stays queued with `managed_preset_access_ended`, a running computer keeps
+running, and Stop, Delete and reading stay allowed. A colleague's work asks the
+person whose daemon runs the computer. People with Manage on the computer aren't
+affected. A scheduled Run starts a computer only for them.
 
 A message from an Embed's visitor (`sentByEmbedVisitor`, see [Embed](embed.md))
 isn't accepted work.
@@ -10984,10 +10997,11 @@ example with a waiting command of theirs. The saved Allow also covers the
 computer's own retention rule. Everything else asks, and only a person may
 answer.
 
-Both rules hold only for the person's own computer. Delete, a computer made for
-another Account and one that uses a Team credential or has no recorded launch
-always ask. The computer is made for the Account in `enrollmentAccountId`, or for
-its custodian when that is absent.
+The saved Allow holds only for the person's own computer. Delete always asks. So
+does a change without `acceptedWork` of a computer made for another Account, or
+of one that uses a Team credential or has no recorded launch. The computer is
+made for the Account in `enrollmentAccountId`, or for its custodian when that is
+absent.
 
 Three changes don't ask, because the person already decided them: the Stop or
 Suspend that an unused rule sets, the Delete that Archive starts for a computer

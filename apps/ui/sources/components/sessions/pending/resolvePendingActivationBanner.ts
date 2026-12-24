@@ -16,8 +16,16 @@ export type PendingActivationBannerPresentation = Readonly<{
     holdReason?: PendingMessage['pendingActivationHoldReason'];
     /** Whose Stop holds a `held` Session. */
     holdCause?: SessionInputHeldCauseV1;
-    titleKey?: 'managedWake.refused';
+    titleKey?: 'managedWake.refused' | 'managedWake.presetAccessEnded';
+    detailKey?: 'managedWake.refusedDetail' | 'managedWake.presetAccessEndedDetail';
 }>;
+
+/** Only somebody else can start the computer: the line says why and whom to ask, and offers no start. */
+const START_REFUSALS: Partial<Record<NonNullable<PendingMessage['pendingActivationHoldReason']>,
+    Required<Pick<PendingActivationBannerPresentation, 'titleKey' | 'detailKey'>>>> = {
+    managed_power_required: { titleKey: 'managedWake.refused', detailKey: 'managedWake.refusedDetail' },
+    managed_preset_access_ended: { titleKey: 'managedWake.presetAccessEnded', detailKey: 'managedWake.presetAccessEndedDetail' },
+};
 
 function isEligiblePendingUserRow(message: PendingMessage): boolean {
     if (message.localId == null || message.messageRole !== 'user') return false;
@@ -69,10 +77,11 @@ export function resolvePendingActivationBanner(input: Readonly<{
         && (!managedWakeProjection || managedWakeProjection.kind === 'unknown' || managedWakeProjection.kind === 'waiting'
             || managedWakeProjection.kind === 'agentStartFailed' && managedWakeProjection.canRequestWake)
         ? rows.find(row => row.pendingActivationHoldReason) : undefined;
+    const startRefusal = held?.pendingActivationHoldReason && START_REFUSALS[held.pendingActivationHoldReason];
     if (held) return {
         kind: input.machineReachable === false ? 'queued_offline' : 'queued', row: held, holdReason: held.pendingActivationHoldReason,
-        ...(held.pendingActivationHoldReason === 'managed_power_required' ? { titleKey: 'managedWake.refused' as const } : {}),
-        primaryAction: input.machineReachable === null || held.pendingActivationHoldReason === 'managed_power_required' ? null : 'process_when_online',
+        ...startRefusal,
+        primaryAction: input.machineReachable === null || startRefusal ? null : 'process_when_online',
         secondaryAction: null, settingsAction: 'settings',
     };
     if (managedWakeProjection) {

@@ -996,6 +996,8 @@ export const managedMachines: ManagedMachinesTranslations = {
         startFailed: ({ machine }: { machine: string }) => `${machine} non è riuscita ad avviarsi. Il tuo messaggio è ancora in coda.`,
         agentFailed: ({ agent }: { agent: string }) => `${agent} non è riuscito ad avviarsi. Il tuo messaggio è ancora in coda.`,
         unknown: ({ machine }: { machine: string }) => `Messaggio in coda · lo stato di ${machine} non è ancora noto`,
+        presetAccessEnded: "L’accesso al preset del team di questa macchina è terminato.",
+        presetAccessEndedDetail: "Il messaggio resta in coda. Chiedi l’accesso a un admin del team, o a chi gestisce la macchina di avviarla.",
         refusedDetail: "Resta in coda. Chi gestisce la macchina può avviarla o darti l’accesso di gestione.",
     },
     managedController: {

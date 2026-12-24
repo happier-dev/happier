@@ -996,6 +996,8 @@ export const managedMachines: ManagedMachinesTranslations = {
         startFailed: ({ machine }: { machine: string }) => `${machine} を起動できませんでした。メッセージはキューに残っています。`,
         agentFailed: ({ agent }: { agent: string }) => `${agent} を起動できませんでした。メッセージはキューに残っています。`,
         unknown: ({ machine }: { machine: string }) => `メッセージは待機中 · ${machine} の状態はまだ不明です`,
+        presetAccessEnded: "このマシンのチームプリセットへのアクセス権がなくなりました。",
+        presetAccessEndedDetail: "メッセージはキューに残ります。チーム管理者にアクセス権を依頼するか、マシンの管理者に起動を依頼してください。",
         refusedDetail: "キューに残ります。このマシンを管理している人が起動するか、管理アクセスを付与できます。",
     },
     managedController: {

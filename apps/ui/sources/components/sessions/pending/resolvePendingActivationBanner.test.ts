@@ -95,6 +95,12 @@ describe('resolvePendingActivationBanner', () => {
         expect(resolvePendingActivationBanner({ ...input, pendingMessages: [{ ...row, pendingDeliveryStatus: 'server_delivering' }] }))
             .toMatchObject({ primaryAction: null, row: null });
     });
+    it('tells a member whose access to the Team Preset ended why the message waits, and offers no start', () => {
+        expect(resolvePendingActivationBanner({ activeAt: 100, active: false, machineReachable: false, canWrite: true,
+            pendingMessages: [{ ...rows[0]!, pendingActivationHoldReason: 'managed_preset_access_ended' }] })).toMatchObject({
+            holdReason: 'managed_preset_access_ended', titleKey: 'managedWake.presetAccessEnded',
+            detailKey: 'managedWake.presetAccessEndedDetail', primaryAction: null });
+    });
     it('says an accepted message is waking its sleeping computer, never just that the computer is offline', () => {
         const row = { ...rows[1]!, source: 'server_pending' as const };
         const managed = {

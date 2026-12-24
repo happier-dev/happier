@@ -1013,6 +1013,8 @@ export const managedMachinesEn = {
         startFailed: ({ machine }: { machine: string }) => `${machine} couldn’t start. Your message is still queued.`,
         agentFailed: ({ agent }: { agent: string }) => `${agent} couldn’t start. Your message is still queued.`,
         unknown: ({ machine }: { machine: string }) => `Message queued · ${machine}’s state isn’t known yet`,
+        presetAccessEnded: "Access to this machine’s Team Preset ended.",
+        presetAccessEndedDetail: "Your message stays queued. Ask a Team admin for access, or whoever manages the machine to start it.",
         refusedDetail: "It stays queued. Someone who manages the machine can start it or give you Manage access.",
     },
     managedController: {
