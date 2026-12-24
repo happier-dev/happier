@@ -507,6 +507,7 @@ export const PLUGIN_SERVICE_DESCRIPTORS = Object.freeze({
             return params.providers?.bind({
                 signal: seed.signal,
                 isCurrent: seed.isOccurrenceCurrent,
+                ...(seed.approvalContext ? { approvalContext: seed.approvalContext } : {}),
             }) ?? null;
         },
     },

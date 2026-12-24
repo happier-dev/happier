@@ -3,6 +3,9 @@ import type { DaemonProviderBindingStatusRequestV1, DaemonProviderModelLoadRespo
 import { DaemonProviderUsageRefreshRequestV1Schema, DaemonProviderUsageRefreshResponseV1Schema } from '@happier-dev/protocol/rpc/providers';
 import { createProviderErrorV1, ProviderErrorV1Schema } from '@happier-dev/protocol/providers/errors';
 import type { ProviderErrorV1 } from '@happier-dev/protocol';
+import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
+import { readAccountChangeRefusalV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
+import { readActionAccountReadRefusalV1 } from '@happier-dev/protocol/actions/executor/accountChangeRefusal';
 import { PluginError } from '@happier-dev/cli-common/plugins/errors';
 import type { PluginCancellationOptions } from '@happier-dev/plugin-sdk';
 import type {
@@ -65,6 +68,8 @@ type RuntimeProviderOperationsMachineServices = MachineProviderRpcServices & Pic
 export type RuntimeProviderOperationsBinding = Readonly<{
   signal: AbortSignal;
   isCurrent(): boolean;
+  /** Whose work this is: these operations answer with the executing Account's own connections. */
+  approvalContext?: ActionExecutorContext;
 }>;
 
 export type RuntimeProviderOperationsProducer = Readonly<{
@@ -114,7 +119,8 @@ export function createCurrentRuntimeProviderOperationsSource(
 ): RuntimeProviderOperationsSource {
   return Object.freeze({
     bind(binding) {
-      const readBound = (): ProvidersService => {
+      const readBound = (refusal = readAccountChangeRefusalV1(binding.approvalContext)): ProvidersService => {
+        if (refusal) throw new PluginError({ code: refusal.errorCode, message: refusal.error });
         const producer = readProducer();
         if (!producer) throw providerOperationsUnavailable();
         return producer.bind(binding);
@@ -133,7 +139,8 @@ export function createCurrentRuntimeProviderOperationsSource(
           probe: async (request, options) =>
             await readBound().catalog.probe(request, options),
           listModels: async (request, options) =>
-            await readBound().catalog.listModels(request, options),
+            await readBound(readActionAccountReadRefusalV1('providers.models.list', request, binding.approvalContext ?? {}))
+              .catalog.listModels(request, options),
           setModelLoad: async (request, options) =>
             await readBound().catalog.setModelLoad(request, options),
           projectModels: async (request, options) =>

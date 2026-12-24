@@ -190,6 +190,7 @@ export type PluginProviderOperationsSource = Readonly<{
     bind(binding: Readonly<{
         signal: AbortSignal;
         isCurrent(): boolean;
+        approvalContext?: ActionExecutorContext;
     }>): PluginServices['providers'] | null;
 }>;
 
