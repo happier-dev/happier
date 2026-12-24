@@ -29,6 +29,8 @@ import { SPAWN_SESSION_ERROR_CODES, type SpawnSessionResult } from '@/session/sh
 import { captureSessionLaunchControlMetadata, createSessionMetadata } from '@/agent/runtime/createSessionMetadata';
 import { buildSessionMetadataEnvelopeFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
 
+import { ConnectedServiceSpawnResumeUnreachableError } from '@/daemon/connectedServices/resolveConnectedServiceAuthForSpawn';
+import { buildSpawnResumeUnreachableErrorResult } from '@/daemon/connectedServices/buildSpawnResumeUnreachableErrorResult';
 import { activatePendingInactiveSession, type PendingInactiveSessionActivationRejected } from './activatePendingInactiveSession';
 import { computeDaemonSpawnRequestKey, createSpawnRequestCoalescer } from '../spawn/spawnRequestCoalescer';
 import { createActivityLog } from '../guard/activityLog';
@@ -337,6 +339,22 @@ describe('activatePendingInactiveSession', () => {
           suggestedActions: ['reconnect_profile', 'open_connected_accounts'] } } }) });
     const failureDetails = { reason: 'spawn-rejected', spawnErrorCode: 'SPAWN_VALIDATION_FAILED',
       runtimeReason: 'connected_service_credential_reconnect_required' };
+    expect(result).toEqual({ status: 'rejected', reason: 'spawn-rejected', failureDetails });
+    expect(JSON.stringify(result)).not.toContain('private');
+  });
+  it.each([
+    { reason: 'codex_continuation_unreachable', runtimeReason: 'codex_continuation_unreachable' },
+    // A failed look or an unproven file is not a lost conversation.
+    { reason: 'resume_reachability_check_failed', runtimeReason: undefined },
+    { reason: 'claude_session_file_not_found', runtimeReason: undefined },
+  ])('settles a Session whose Agent conversation cannot be reopened with that cause ($reason)', async ({ reason, runtimeReason }) => {
+    vi.mocked(fetchSessionByIdCompat).mockResolvedValue(createSession(false));
+    vi.mocked(readPendingQueueV2ActivationEligibilityFromServer).mockResolvedValue('eligible');
+    const result = await activatePendingInactiveSession({ credentials: tokenOnlyCredentials, machineId: 'machine-1',
+      sessionId: 'session-1', requestId: 'pending-after-ui-death', pendingVersion: 9,
+      spawnSessionForInternalResume: async () => buildSpawnResumeUnreachableErrorResult(new ConnectedServiceSpawnResumeUnreachableError({
+        agentId: 'claude', vendorResumeId: 'private-conversation', cwd: '/private/folder', targetMaterializedRoot: '/private/root', reason })) });
+    const failureDetails = { reason: 'spawn-rejected', spawnErrorCode: 'SPAWN_VALIDATION_FAILED', ...(runtimeReason ? { runtimeReason } : {}) };
     expect(result).toEqual({ status: 'rejected', reason: 'spawn-rejected', failureDetails });
     expect(JSON.stringify(result)).not.toContain('private');
   });

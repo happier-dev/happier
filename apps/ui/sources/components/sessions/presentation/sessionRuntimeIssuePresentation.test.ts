@@ -755,6 +755,15 @@ describe('a Session whose Agent account refused queued input: one message and on
             canWrite: true, pendingMessages: [blockedFirstInput] })).not.toHaveProperty('titleKey');
     });
 
+    it('says that a stopped Session\'s Agent conversation is gone and offers a new Session', async () => {
+        await useLanguage('en');
+        const session = { activeAt: 100, active: false, pendingActivationAuthorization: failed,
+            pendingActivationFailureDetails: { ...reconnect, runtimeReason: 'codex_continuation_unreachable' as const } };
+        expect(resolveSessionDeliveryFailure([blockedFirstInput], session, false)).toEqual({
+            message: t('workflows.problem.conversationUnavailable'), recovery: 'new_session' });
+        expect(pendingMessageStatesBlockedReason(getPendingMessageVisualState(blockedFirstInput, { session }))).toBe(false);
+    });
+
     it('never blames an untyped delivery refusal on the Session\'s earlier failure', async () => {
         await useLanguage('en');
         const session = { activeAt: 100, active: false, pendingActivationAuthorization: null, pendingActivationFailureDetails: null,

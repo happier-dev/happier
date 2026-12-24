@@ -26,12 +26,12 @@ import { readSessionAccessProjectionRoleV1 } from '@happier-dev/protocol/session
 import type { AdmittedRequesterSessionBootstrap } from '../sessionEncryption/requesterSessionCredentials';
 import { buildPendingSessionWakeBindingV1, type SessionInputMachineTargetV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import type { CurrentMachineExecutionOriginContext } from '@/api/machine/resolveCurrentMachineExecutionOriginContext';
-import { isSessionSpawnBrokerUnavailable, normalizeSpawnSessionErrorDetail } from '@happier-dev/protocol/spawnSession';
+import { isSessionSpawnBrokerUnavailable, normalizeSpawnSessionErrorDetail, readSpawnSessionRefusalCode } from '@happier-dev/protocol/spawnSession';
 import { readSessionAutoResumeRefusalV1 } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
 import { readConnectedServiceUxDiagnosticFromError } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
 import type { SpawnFailureV1 } from '@happier-dev/protocol/machines/processes/spawnFailureV1';
 import type { RequesterWorkAttributionV1 } from '../lifecycle/requesterWorkAttribution';
-import type { PendingActivationAuthorizationV1, PendingActivationFailureDetailsV1 } from '@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1';
+import { PendingActivationRuntimeFailureReasonV1Schema, type PendingActivationAuthorizationV1, type PendingActivationFailureDetailsV1 } from '@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1';
 import { admitOwnEncryptedPendingWake, type OwnSessionLocalConversation } from '../sessionEncryption/ownMachineAccountKeys';
 import { confirmOwnSessionWakeLaunch, readOwnSessionWakeEvidence } from './ownSessionWakeEvidence';
 
@@ -461,13 +461,13 @@ export function classifyPendingActivationSpawnResult(result: SpawnSessionResult,
   const failureDetail = errorDetail?.kind === 'spawn_failure' ? errorDetail : undefined;
   const failure = failureDetail ? { reason: failureDetail.reason, ...(failureDetail.errno ? { errno: failureDetail.errno } : {}) } : undefined;
   const credentialCause = result.type === 'error' ? readConnectedServiceUxDiagnosticFromError(result)?.code : undefined;
-  const runtimeReason = errorDetail?.kind === 'provider_error' && errorDetail.providerError.code === 'provider_binding_changed'
-    ? errorDetail.providerError.code
-    : errorDetail?.kind === 'launch_error' && errorDetail.code === 'no_eligible_member'
-    ? 'no_eligible_member'
-    : credentialCause === 'connected_service_credential_reconnect_required'
-      || credentialCause === 'connected_service_credential_refresh_unavailable'
-      ? credentialCause : result.type === 'error' ? result.runtimeFailureReason : undefined;
+  // The refusal's own typed cause, whichever detail carries it; the wire's closed list decides what may be told.
+  const runtimeReason = [
+    errorDetail?.kind === 'connected_service_resume_unreachable' ? errorDetail.reason : undefined,
+    readSpawnSessionRefusalCode(errorDetail ?? undefined),
+    credentialCause,
+    result.type === 'error' ? result.runtimeFailureReason : undefined,
+  ].map((cause) => PendingActivationRuntimeFailureReasonV1Schema.safeParse(cause).data).find((cause) => cause !== undefined);
   return { status: 'rejected', ...(failure ? { failure } : {}), failureDetails: {
     reason: result.type === 'error' && result.errorCode === SPAWN_SESSION_ERROR_CODES.SESSION_DIRECTORY_MISSING
       ? 'session-directory-missing' : 'spawn-rejected',

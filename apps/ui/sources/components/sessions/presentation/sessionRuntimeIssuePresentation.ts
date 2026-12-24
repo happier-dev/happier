@@ -446,13 +446,17 @@ export function isSessionNativeConversationUnreachable(cause: string | SpawnSess
     return code === 'codex_continuation_unreachable';
 }
 
+function presentUnreachableConversation(cause: string | null | undefined): SessionActivationFailurePresentation | null {
+    return isSessionNativeConversationUnreachable(cause)
+        ? { message: t('workflows.problem.conversationUnavailable'), recovery: 'new_session' }
+        : null;
+}
+
 /** Native continuation has settled before acceptance; retrying the same conversation cannot recover it. */
 export function presentSessionContinuationFailure(
     issue: SessionRuntimeIssueV1 | null | undefined,
 ): SessionActivationFailurePresentation | null {
-    return isSessionNativeConversationUnreachable(issue?.code)
-        ? { message: t('workflows.problem.conversationUnavailable'), recovery: 'new_session' }
-        : null;
+    return presentUnreachableConversation(issue?.code);
 }
 
 /**
@@ -465,6 +469,8 @@ export function presentSessionActivationFailure(
     runtimeIssue?: SessionRuntimeIssueV1,
 ): SessionActivationFailurePresentation {
     const reason = runtimeIssue?.code ?? details?.runtimeReason;
+    const unreachableConversation = presentUnreachableConversation(reason);
+    if (unreachableConversation) return unreachableConversation;
     if (reason === 'no_eligible_member') return {
         message: t('connectedServices.diagnostics.title.no_eligible_group_member'),
         detail: t('connectedServices.diagnostics.body.no_eligible_group_member'),
