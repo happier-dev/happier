@@ -7,7 +7,7 @@ import type { JsonValue } from '../../identity.js';
 export type SessionToolsActionInputById = {
     readonly "tools.search": {
         query?: string | undefined;
-        limit?: number | undefined;
+        limit?: null | number | undefined;
     };
     readonly "tools.describe": {
         source: string;
@@ -27,6 +27,7 @@ export type SessionToolsActionResultById = {
             tool: string;
             description?: string | undefined;
         }[];
+        more?: number | undefined;
         warnings?: undefined | {
             source: string;
             error: string;
