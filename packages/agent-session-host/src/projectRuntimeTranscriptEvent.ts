@@ -248,14 +248,16 @@ export async function commitRuntimeTurnFailureMarker(params: Readonly<{
   };
 }
 
-/** Foreground calls retain correction custody until their native result arrives. */
+/** Calls retain correction custody until their native result arrives: a revised row keeps its first creation time. */
 export function createRuntimeTranscriptProjector(): (
   params: AdmittedRuntimeTranscriptProjectionParams & Readonly<{ priorProjection?: Promise<void> }>,
 ) => Promise<RuntimeTranscriptProjectionResult> {
   const pendingCalls = new Map<string, {
     sessionId: string;
-    turnId: string;
+    /** Only a foreground call is settled with its turn. */
+    turnId?: string;
     toolCallId: string;
+    createdAtMs: number;
     /** Set while the result row holds only a placeholder: a missing result or a background launch. */
     provisionalResultCreatedAtMs?: number;
   }>();
@@ -280,7 +282,7 @@ export function createRuntimeTranscriptProjector(): (
           // A terminal turn settles the transcript wait, not the external effect.
           // Later native results keep the same projection identity; the existing
           // transcript transport owns revision arbitration.
-          const settlement = await projectRuntimeTranscriptEventNow({ ...params, toolResultCreatedAtMs: event.emittedAtMs, event: {
+          const settlement = await projectRuntimeTranscriptEventNow({ ...params, toolRowCreatedAtMs: event.emittedAtMs, event: {
             kind: 'tool-result', sessionId: call.sessionId, turnId: call.turnId,
             toolCallId: call.toolCallId, sequence: event.sequence, emittedAtMs: event.emittedAtMs,
             isError: true,
@@ -292,19 +294,19 @@ export function createRuntimeTranscriptProjector(): (
           if (settlement.projected) call.provisionalResultCreatedAtMs = event.emittedAtMs;
         }
       }
-      const pendingCall = event.kind === 'tool-result'
+      const pendingCall = event.kind === 'tool-call' || event.kind === 'tool-result'
         ? pendingCalls.get(buildRuntimeToolLocalId(event, 'tool-call'))
         : undefined;
+      const toolRowCreatedAtMs = event.kind === 'tool-call' ? pendingCall?.createdAtMs : pendingCall?.provisionalResultCreatedAtMs;
       const result = await projectRuntimeTranscriptEventNow({ ...params,
-        ...(pendingCall?.provisionalResultCreatedAtMs === undefined ? {} : {
-          toolResultCreatedAtMs: pendingCall.provisionalResultCreatedAtMs,
-        }),
+        ...(toolRowCreatedAtMs === undefined ? {} : { toolRowCreatedAtMs }),
       }, cancellationMarker);
-      if (result.projected && event.kind === 'tool-call' && isForegroundTurnRuntimeTranscriptEvent(event)) {
+      if (result.projected && event.kind === 'tool-call' && !pendingCall) {
         pendingCalls.set(buildRuntimeToolLocalId(event, 'tool-call'), {
-          sessionId: event.sessionId, turnId: event.turnId, toolCallId: event.toolCallId,
+          sessionId: event.sessionId, toolCallId: event.toolCallId, createdAtMs: event.emittedAtMs,
+          ...(isForegroundTurnRuntimeTranscriptEvent(event) ? { turnId: event.turnId } : {}),
         });
-      } else if (result.projected && event.kind === 'tool-result' && isForegroundTurnRuntimeTranscriptEvent(event)) {
+      } else if (result.projected && event.kind === 'tool-result') {
         if (pendingCall && isAsyncSubAgentLaunchToolResult(event.output)) pendingCall.provisionalResultCreatedAtMs ??= event.emittedAtMs;
         else pendingCalls.delete(buildRuntimeToolLocalId(event, 'tool-call'));
       }
@@ -504,8 +506,8 @@ export function projectRuntimeTranscriptEvent(params: Readonly<{
   toolNormalizationSource?: ToolNormalizationSourceV3;
   /** Host-owned yield witness captured before asynchronous transcript projection. */
   questionWaitTurnId?: string | null;
-  /** The first result snapshot's source timestamp, retained for a late native correction. */
-  toolResultCreatedAtMs?: number;
+  /** The first snapshot's source timestamp of this tool row, retained for a later native correction. */
+  toolRowCreatedAtMs?: number;
   event: unknown;
   mcpServerIdentities?: Readonly<Record<string, Readonly<{ usage?: UsageMcpBindingIdentity }>>>;
   /** How often running tools show new output, and the masking of what they show. */
@@ -762,6 +764,7 @@ async function projectRuntimeTranscriptEventContent(
       return { projected: false, reason: 'unsupported_event' };
     }
     const localId = buildRuntimeToolLocalId(event, 'tool-call', params.session);
+    const createdAt = params.toolRowCreatedAtMs ?? event.emittedAtMs;
     const receipt = await commitRequiredRuntimeTranscriptMessage({
       session: params.session,
       provider: params.provider,
@@ -778,7 +781,11 @@ async function projectRuntimeTranscriptEventContent(
       ...(params.toolNormalizationSource ? { toolNormalizationSource: params.toolNormalizationSource } : {}),
       ...(params.historicalSource
         ? resolveCommittedTranscriptObservation(event, params.historicalSource)
-        : { provenance: { kind: 'non_dependent', source: event.sidechainId ? 'sidechain' : 'external' } }),
+        : {
+          createdAt,
+          updatedAt: Math.max(createdAt, event.emittedAtMs),
+          provenance: { kind: 'non_dependent', source: event.sidechainId ? 'sidechain' : 'external' },
+        }),
       eventKind: event.kind,
       ...(holderReplay ? { holderReplay } : {}),
       ...(params.admission === undefined ? {} : { admission: params.admission }),
@@ -812,7 +819,7 @@ async function projectRuntimeTranscriptEventContent(
       assertStreamedTranscriptFlushDurability(summaries, event.kind);
     }
     const localId = buildRuntimeToolLocalId(event, 'tool-result', params.session);
-    const createdAt = params.toolResultCreatedAtMs ?? event.emittedAtMs;
+    const createdAt = params.toolRowCreatedAtMs ?? event.emittedAtMs;
     const receipt = await commitRequiredRuntimeTranscriptMessage({
       session: params.session,
       provider: params.provider,

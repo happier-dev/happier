@@ -182,13 +182,14 @@ describe('projectRuntimeTranscriptEvent tool lifecycle', () => {
     ]);
   });
 
-  it('lets the real result of a background agent revise the row its launch acknowledgement wrote', async () => {
+  // OpenCode publishes its background agents outside any turn, because they outlive it.
+  it.each([{ turnId: 'turn-1' }, { turnId: undefined }])('lets the real result of a background agent revise the row its launch acknowledgement wrote: %j', async ({ turnId }) => {
     const { createRuntimeTranscriptProjector } = await import('./projectRuntimeTranscriptEvent');
     const fixture = createRuntimeToolProjectionFixture();
     const projector = createRuntimeTranscriptProjector();
     const project = (event: Record<string, unknown>) => projector({ session: fixture.session, provider: 'opencode',
       runtimeMessageDeltaBridge: fixture.runtimeMessageDeltaBridge,
-      event: canonicalRuntimeEvent({ sessionId: 'session-1', turnId: 'turn-1', toolCallId: 'launch', ...event }),
+      event: canonicalRuntimeEvent({ sessionId: 'session-1', ...(turnId ? { turnId } : {}), toolCallId: 'launch', ...event }),
     });
     await project({ kind: 'tool-call', emittedAtMs: 10, toolName: 'subagent', input: {} });
     await project({ kind: 'tool-result', emittedAtMs: 20, output: { status: 'async_launched', output: 'Working in the background' } });
@@ -201,6 +202,22 @@ describe('projectRuntimeTranscriptEvent tool lifecycle', () => {
     ]);
     expect([...fixture.durableRows.values()].filter(row => row.type === 'tool-result')).toEqual([
       expect.objectContaining({ callId: 'launch', isError: true, output: { status: 'failed', error: 'Model unavailable' } }),
+    ]);
+  });
+
+  it('keeps the creation time of a call whose name or input arrives later', async () => {
+    const { createRuntimeTranscriptProjector } = await import('./projectRuntimeTranscriptEvent');
+    const fixture = createRuntimeToolProjectionFixture();
+    const projector = createRuntimeTranscriptProjector();
+    const project = (event: Record<string, unknown>) => projector({ session: fixture.session, provider: 'copilot',
+      runtimeMessageDeltaBridge: fixture.runtimeMessageDeltaBridge,
+      event: canonicalRuntimeEvent({ sessionId: 'session-1', turnId: 'turn-1', kind: 'tool-call', toolCallId: 'refined', ...event }),
+    });
+    await project({ emittedAtMs: 10, toolName: 'Bash', input: {} });
+    await project({ emittedAtMs: 20, toolName: 'Bash', input: { command: 'ls' } });
+    expect(fixture.session.enqueueAgentMessageCommitted.mock.calls.map(([, , opts]) => opts)).toEqual([
+      expect.objectContaining({ createdAt: 10, updatedAt: 10 }),
+      expect.objectContaining({ createdAt: 10, updatedAt: 20 }),
     ]);
   });
 

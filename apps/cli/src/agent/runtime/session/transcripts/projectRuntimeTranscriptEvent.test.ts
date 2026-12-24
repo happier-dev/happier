@@ -1274,6 +1274,8 @@ describe('projectRuntimeTranscriptEvent', () => {
           runtimeEventKind: 'tool-call',
           runtimeTurnId: 'turn-1',
         },
+        createdAt: 1,
+        updatedAt: 1,
         provenance: { kind: 'non_dependent', source: 'external' },
       },
     );
@@ -1618,6 +1620,8 @@ describe('projectRuntimeTranscriptEvent', () => {
           runtimeEventKind: 'tool-call',
           runtimeTurnId: 'external-call-1',
         },
+        createdAt: 1,
+        updatedAt: 1,
         provenance: { kind: 'non_dependent', source: 'external' },
       },
     );
