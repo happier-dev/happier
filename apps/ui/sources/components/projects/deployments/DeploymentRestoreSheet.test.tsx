@@ -338,8 +338,11 @@ describe('Environment → Database → Restore: restore a backup (L3B)', () => {
     const result = prepared(environmentId, false);
     await act(async () => showDeploymentRestoreSheet({
       serverId: `srv_${'a'.repeat(32)}`, name: 'Shop', machine: 'Controller',
+      targetLinks: [{ targetLink: createDeploymentTargetLinkHeaderV1({ id: targetLinkId, environmentId }),
+        content: { v: 1, data: { engine: 'postgres', version: '17' } } }],
+      // Before the check, a linked database's backup does not name the database it holds.
       backup: { restoreBackupId: snapshotId, takenAtMs: Date.parse(snapshotTime),
-        service: targetLinkId, database: 'shop', versionLabel: null },
+        service: targetLinkId, database: '', versionLabel: null },
       operands: { environmentId, targetLinkId, machineId: 'controller', installationId: 'installation',
         expectedRevision: 1, source: { kind: 'repository', snapshotId, backupOperationId: 'backup-op' } },
       onApproval() {},
@@ -362,7 +365,10 @@ describe('Environment → Database → Restore: restore a backup (L3B)', () => {
         } } });
       },
     }));
+    expect(screen.getTextContent()).toMatch(/Replaces\s*PostgreSQL 17/);
     await screen.pressByTestIdAsync('project-deployments.restore.check');
+    expect(screen.getTextContent()).toContain('shop on PostgreSQL 17');
+    expect(screen.getTextContent()).not.toContain(targetLinkId);
     expect(screen.findByTestId('project-deployments.restore.confirm')).not.toBeNull();
     expect(screen.getTextContent()).toMatch(/safety backup.*before replacing/i);
     expect(screen.getTextContent()).toMatch(/pause.*writ/i);
@@ -373,6 +379,7 @@ describe('Environment → Database → Restore: restore a backup (L3B)', () => {
     expect(text).toMatch(/archive was applied.*objects.*may still/i);
     expect(text).toMatch(/inspect.*database.*before.*writ/i);
     expect(text).toMatch(/safety backup.*retained/i);
+    expect(text.match(/•/g)).toHaveLength(2);
   });
 
   it('names the folder and its service before a kept folder backup is checked', async () => {

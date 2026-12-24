@@ -36,7 +36,7 @@ import { randomUUID } from '@/platform/randomUUID';
 import { actionOperationStore } from '@/sync/domains/actionOperations/actionOperationStore';
 
 import type { DeploymentEnvironmentReadDetailV1 } from '@happier-dev/deployments';
-import { backupSourceTitle } from './databasePresentation';
+import { backupSourceTitle, managedDatabaseTitle } from './databasePresentation';
 import { DeploymentRestoreMysqlDestinationV1Schema, type DeploymentBackupSourceV1 } from '@happier-dev/deployments/contracts/v1';
 import type { DeploymentUiRestoreInput } from './deploymentActions';
 import { readDeploymentActionError } from './deploymentActionOutcome';
@@ -391,6 +391,8 @@ function DeploymentRestoreSheet(
   const destination = preparation?.destination ?? (target?.source?.kind === 'volume'
     ? { adapter: 'volume-v1' as const, service: target.source.service, volume: target.source.volume }
     : backup ? { adapter: 'postgres-v1' as const, service: backup.service, database: backup.database } : null);
+  // A linked database is stored by its link id, and names the database it holds only once the backup is checked.
+  const linkedDatabase = destination && props.targetLinks?.find(row => row.targetLink.id === destination.service);
   const managedRestore = preparation?.destination.adapter === 'managed-postgres-v1';
   const facts: Array<Readonly<{ key: string; label: string; value: string }>> = destination ? [
     { key: 'backup', label: t('projects.deployments.restoreBackup'), value: uploaded ? t('projects.deployments.settingsSections.restoreExtended.uploaded')
@@ -399,8 +401,10 @@ function DeploymentRestoreSheet(
       ? { key: 'volume', label: t('projects.deployments.settingsSections.restoreExtended.volume'), value: `${destination.service} · ${destination.volume}` }
       : { key: 'database', label: t(destination.adapter === 'mysql-v1' ? 'projects.deployments.settingsSections.restoreExtended.freshTarget'
         : freshRestore ? 'projects.deployments.settingsSections.restoreExtended.freshSource' : 'projects.deployments.restoreDatabase'),
-        value: t('projects.deployments.restoreDatabaseValue', {
-        service: destination.adapter === 'mysql-v1' ? destination.targetName : destination.service,
+        value: linkedDatabase && 'database' in destination && !destination.database ? managedDatabaseTitle(linkedDatabase.content)
+          : t('projects.deployments.restoreDatabaseValue', {
+        service: linkedDatabase ? managedDatabaseTitle(linkedDatabase.content)
+          : destination.adapter === 'mysql-v1' ? destination.targetName : destination.service,
         database: destination.adapter === 'sqlite-v1' ? destination.path : destination.database,
       }) },
     { key: 'machine', label: t('projects.deployments.machine'), value: props.machine },

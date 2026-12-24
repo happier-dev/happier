@@ -228,7 +228,7 @@ export function presentDeploymentRestoreReceiptGuidance(
   return {
     title: snapshotIncomplete ? t('projects.deployments.receipt.restoreSnapshotIncompleteTitle') : undefined,
     reason: snapshotIncomplete ? t('projects.deployments.receipt.restoreSnapshotIncompleteReason') : undefined,
-    points: points.length > 0 ? [points] : undefined,
+    points: points.length > 0 ? points.map(point => [point]) : undefined,
   };
 }
 
