@@ -12,7 +12,7 @@ import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { useHomeAiLaunchProfiles } from '@/sync/store/useAiLaunchProfiles';
 import { retainDeep } from '@/sync/domains/state/structuralSharing';
 
-import { ExecutionRunSecretReferenceOverlayField, resolveExecutionRunSessionLaunchProfile, type ExecutionRunSecretReferenceOverlayState } from './ExecutionRunSecretReferenceOverlayField';
+import { ExecutionRunSecretReferenceOverlayField, readExecutionRunSecretRequirements, resolveExecutionRunSessionLaunchProfile, type ExecutionRunSecretReferenceOverlayState } from './ExecutionRunSecretReferenceOverlayField';
 import type { ExecutionRunLauncherBackendChoice } from './resolveExecutionRunLauncherBackendChoices';
 import type { useExecutionRunLaunchContext } from './useExecutionRunLaunchContext';
 import { useExecutionRunTeamCredentialModel } from './useExecutionRunTeamCredentialModel';
@@ -50,6 +50,8 @@ export async function settleReviewInputSelection(params: Readonly<{
     } };
 }
 
+const NO_SECRETS_ASKED: ExecutionRunSecretReferenceOverlayState = { readiness: { ok: true } };
+
 /** The review launcher's model and Secret controls, scoped to its exact Home and Agent. */
 export function useReviewExecutionRunLaunchOptions(params: Readonly<{
     launcher: ReturnType<typeof useExecutionRunLaunchContext>;
@@ -68,7 +70,7 @@ export function useReviewExecutionRunLaunchOptions(params: Readonly<{
     const { launcher } = params;
     const { actionInput: launchInput, setActionInput: setLaunchInput } = useReviewLauncherEngineConfiguration(params.actionInput, params.setActionInput, Array.isArray(params.actionInput.reviewers));
     const { settings, session, accountBinding, machineId } = launcher;
-    const [secretState, setSecretState] = React.useState<ExecutionRunSecretReferenceOverlayState>({ readiness: { ok: true } });
+    const [secretState, setSecretState] = React.useState(NO_SECRETS_ASKED);
     const sharedSecrets = useFeatureEnabled('teams', { scopeKind: 'spawn', serverId: params.serverId });
     const profiles = useHomeAiLaunchProfiles(accountBinding?.scope ?? null);
     const profile = React.useMemo(() => resolveExecutionRunSessionLaunchProfile(session?.metadata, profiles), [session?.metadata, profiles]);
@@ -125,11 +127,10 @@ export function useReviewExecutionRunLaunchOptions(params: Readonly<{
             teamModelChoice={teamCredential.pickerProps} showTitle={false} multiColumn={false} fillAvailableSpace={false}
             modelOptionOverrides={optionValues} onSelectOptionControlValue={onSelectOptionValue}
             onSelect={onSelectModel} /> : null;
-    const controls = <>
+    const controls = readExecutionRunSecretRequirements(profile).length === 0 ? null :
         <ExecutionRunSecretReferenceOverlayField profile={profile} machineId={machineId} serverId={params.serverId}
             accountScope={accountBinding?.scope ?? null} defaultBindings={defaultSecretBindings}
             personalSecrets={settings.secrets} sharedEnabled={sharedSecrets} editable={!params.busy}
-            initialOverlay={initialSecretOverlay} onChange={onSecretChange} />
-    </>;
-    return { controls, modelChoice, teamCredential, secretState };
+            initialOverlay={initialSecretOverlay} onChange={onSecretChange} />;
+    return { controls, modelChoice, teamCredential, secretState: controls ? secretState : NO_SECRETS_ASKED };
 }

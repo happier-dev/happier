@@ -1287,6 +1287,10 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         await settle();
         const stored = () => screen.findByType(ReviewStartBody).props.input.reviewers;
         expect(stored()).toEqual([{ kind: 'engine', engineId: 'claude', profileId: 'fixture.claude/security', profileSourceCustody }]);
+        // The list reads the chosen review's own facts again; its row then offers the way back.
+        await waitFor(() => expect(screen.findByTestId('contextual-start-change:' + claude)).not.toBeNull());
+        if (offered().length === 0) await screen.pressByTestIdAsync('contextual-start-change:' + claude);
+        await waitFor(() => expect(offered()).toHaveLength(2));
         await screen.pressByTestIdAsync('execution-run-launcher-profile:fixture.claude/review');
         await settle();
         expect(stored()).toEqual([{ kind: 'engine', engineId: 'claude' }]);
@@ -3495,19 +3499,19 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         expect(input().props.value).toBe('Keep this');
     });
 
-    it('names the Reviewer role as loading, never by its raw id, until the Roles catalog answers', async () => {
+    it('offers the Reviewer role once the Roles catalog answers, never by its raw id before', async () => {
         let release!: () => void;
         rolesGate = new Promise((resolve) => { release = resolve; });
         invalidateRoleCatalog();
         try {
             await mount({ intent: 'review' });
-            expect(roleLabel()).toBe(t('common.loading'));
+            expect(screen.findByTestId('review-start-role:reviewer')).toBeNull();
         } finally {
             release();
         }
         await vi.waitFor(async () => {
             await settle();
-            expect(roleLabel()).toBe('roles.builtInNames.reviewer');
+            expect(screen.findByTestId('review-start-role:reviewer')).not.toBeNull();
         });
     });
     it('reads an unanswered Machine as checking, offers no Agent yet, and still names the Session\'s own Agent', async () => {
@@ -3778,7 +3782,7 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         const foot = () => screen.findHostByTestId('execution-run-start-foot')?.findAll(node => typeof node.type === 'string')
             .flatMap(node => node.children.filter(child => typeof child === 'string')).join('');
         await waitFor(() => expect(screen.findByTestId('review-start-role:reviewer')).not.toBeNull());
-        await waitFor(() => expect(foot()).toBe(t('agentStart.reviewerNeeded')));
+        await waitFor(() => expect(foot()).toBe(t('agentStart.chips.reviewerNeeded')));
         const selected = () => [...whoList().props.selection.selectedIds];
         expect(selected()).toEqual([]);
         await screen.pressByTestIdAsync('review-start-role:reviewer');

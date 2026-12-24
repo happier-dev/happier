@@ -27,11 +27,15 @@ import { useUnistyles } from 'react-native-unistyles';
 import type { ReviewReviewerSelectionV1 } from '@happier-dev/protocol/reviews/reviewStart';
 import { t } from '@/text';
 import type { ExecutionRunLauncherBackendChoice } from './resolveExecutionRunLauncherBackendChoices';
-import { type readReviewLauncherCostConsents, readReviewLauncherReviewers, readReviewLauncherSteps, readReviewInventoryItemForReviewer, updateReviewLauncherStepInput, selectReviewLauncherEngines } from './reviewLauncherSelection';
-import { presentReviewLauncherReviewer, readReviewLauncherReviewerReason, type ReviewLauncherInheritedModel } from './reviewLauncherReviewerPresentation';
+import { type readReviewLauncherCostConsents, readReviewLauncherReviewers, readReviewLauncherSteps, readReviewInventoryItemForReviewer, updateReviewLauncherStepInput, selectReviewLauncherEngines, isReviewLauncherRoleReviewer, reviewLauncherRoleRowId } from './reviewLauncherSelection';
+import type { RoleRailItem } from '@/components/roles/rail/rolesRailTypes';
+import { START_AS_ICONS } from '@/components/sessions/new/startAs/startAsPickerTypes';
+import { resolveExecutionRunImplicitRoleIdV1 } from '@happier-dev/protocol/prompts/roles/builtInRolesV1';
+import { presentReviewLauncherReviewer, readReviewLauncherReviewerReason, resolveReviewLauncherRoleChoice, type ReviewLauncherInheritedModel } from './reviewLauncherReviewerPresentation';
 
 const ADMISSIBLE = { who: ['role', 'preset', 'newAgent', 'engine', 'session', 'bot', 'person'], machine: 'fixed', folder: 'fixed' } as const;
 const AUTHORED_REVIEWERS = ['role', 'preset'] as const;
+const NO_ROLES: readonly RoleRailItem[] = [];
 
 type Props = Readonly<{
     input: Record<string, unknown>;
@@ -40,6 +44,10 @@ type Props = Readonly<{
     choices: readonly ExecutionRunLauncherBackendChoice[];
     costConsents?: ReturnType<typeof readReviewLauncherCostConsents>;
     inheritedModel?: ReviewLauncherInheritedModel;
+    /** The Roles that can review, each a row of Who that runs on its own Agent, else on this start's. */
+    roles?: readonly RoleRailItem[];
+    /** The start's own Agent (its Session's), where a Role without an engine reviews first. */
+    ownTargetKey?: string | null;
     transcriptAvailable: boolean;
     /** A Session can take the fixes: the one this start belongs to, or the one that runs what a selection returns. */
     fixable?: boolean;
@@ -48,14 +56,12 @@ type Props = Readonly<{
     walkthrough: boolean;
     disabled: boolean;
     details?: ReadonlyMap<string, () => React.ReactNode>;
-    whoAccessory?: React.ComponentProps<typeof ContextualStartComposerBody>['whoAccessory'];
     consumerSessionId?: string | null;
     /** The opened Session a Session start reviews; its accepted Project decides the Team audience. */
     session?: Extract<ReviewStartProjectSubject, { kind: 'session' }>['session'];
-    stepControls?: (input: Record<string, unknown>, setInput: React.Dispatch<React.SetStateAction<Record<string, unknown>>>, stepIndex: number) => Readonly<{
-        details?: React.ComponentProps<typeof ContextualStartComposerBody>['details'];
-        whoAccessory?: React.ComponentProps<typeof ContextualStartComposerBody>['whoAccessory'];
-    }>;
+    /** The options of a step's chosen reviewers, by their Who row. */
+    stepDetails?: (input: Record<string, unknown>, setInput: React.Dispatch<React.SetStateAction<Record<string, unknown>>>) =>
+        ReadonlyMap<string, () => React.ReactNode>;
     /** Why this roster can't start, said under the reviewers it is about. */
     problem?: string | null;
     narrator?: ReviewStartOptionsProps['narrator'];
@@ -71,8 +77,8 @@ type Props = Readonly<{
         commit?: Readonly<{ renderBase: () => React.ReactNode }> | null;
         /** The comparison captured in Changes, when this start reviews it: the field names it and offers nothing else. */
         capturedComparison?: Readonly<{ label: string; detail?: string | null }> | null }> | null;
-    /** Launch settings the form asks once, inside Advanced. */
-    more?: React.ReactNode;
+    /** The host's own setting inside Advanced. */
+    more?: ReviewStartOptionsProps['more'];
 }>;
 
 export type ReviewStartBranchSubject = Readonly<{
@@ -166,11 +172,11 @@ export function ReviewStartBody(props: Props) {
     const sharedInput = retainShallow(previousInput.current, sharedFields);
     React.useLayoutEffect(() => { previousInput.current = sharedInput; }, [sharedInput]);
     const whoProps = React.useMemo<Props>(() => ({ input: sharedInput, onChange, source: props.source, choices: props.choices,
-        inheritedModel: props.inheritedModel, disabled: props.disabled, details: props.details, whoAccessory: props.whoAccessory,
-        consumerSessionId: props.consumerSessionId, stepControls: props.stepControls,
+        inheritedModel: props.inheritedModel, roles: props.roles, ownTargetKey: props.ownTargetKey, disabled: props.disabled, details: props.details,
+        consumerSessionId: props.consumerSessionId, stepDetails: props.stepDetails,
         transcriptAvailable: props.transcriptAvailable, walkthrough: props.walkthrough }),
-    [sharedInput, onChange, props.source, props.choices, props.inheritedModel, props.disabled, props.details, props.whoAccessory,
-        props.consumerSessionId, props.stepControls, props.transcriptAvailable, props.walkthrough]);
+    [sharedInput, onChange, props.source, props.choices, props.inheritedModel, props.roles, props.ownTargetKey, props.disabled, props.details,
+        props.consumerSessionId, props.stepDetails, props.transcriptAvailable, props.walkthrough]);
     const renderWho = React.useCallback<ReviewStartStepsProps['renderWho']>((stepIndex, step) => <StepWho {...whoProps}
         stepIndex={stepIndex} step={step} participantDiscovery={participantDiscovery} placement={placement}
         startAsChoices={choices} />, [whoProps, participantDiscovery, placement, choices]);
@@ -180,7 +186,8 @@ export function ReviewStartBody(props: Props) {
         const savedRole = reviewer.kind === 'agent' && reviewer.choice.kind === 'role' ? reviewer.choice.roleId : null;
         const savedName = reviewer.kind === 'agent' && reviewer.choice.kind === 'preset' ? reviewer.choice.presetName
             : savedRole ? (choices?.roles.status === 'ready' ? choices.roles.rows.find(row => row.id === savedRole)?.title : null) ?? t('roles.rail.title') : null;
-        return { name: choice?.title ?? savedName ?? labelsByReviewer.get(reviewer) ?? (reviewer.kind === 'engine' ? reviewer.engineId : t('session.collaboration.discussion.controls.whoFilterPeople')),
+        const role = isReviewLauncherRoleReviewer(reviewer, props.roles ?? NO_ROLES) ? props.roles?.find(item => item.roleId === reviewer.roleId) : null;
+        return { name: (role && choice ? `${role.name} · ${choice.title}` : choice?.title) ?? savedName ?? labelsByReviewer.get(reviewer) ?? (reviewer.kind === 'engine' ? reviewer.engineId : t('session.collaboration.discussion.controls.whoFilterPeople')),
             mark: choice ? <SessionAgentCatalogIdentityIcon agentId={choice.agentId} machineId={whereMachineId}
                 serverId={accountLifetime?.scope.serverId ?? null} size={ICON_SIZE.sm} />
                 : <ReviewerKindMark reviewer={reviewer} candidates={participantDiscovery?.candidates.candidates}
@@ -189,7 +196,7 @@ export function ReviewStartBody(props: Props) {
                 ? readReviewInventoryItemForReviewer(props.inventory, reviewer, choice?.reviewInventoryItem)?.capabilities.sessionTranscript === true
                 : reviewer.kind !== 'person',
             warning: choice && reviewer.kind === 'engine' ? readReviewLauncherReviewerReason(reviewer, choice, props.inheritedModel) : undefined };
-    }, [props.choices, props.inventory, props.inheritedModel, labelsByReviewer, participantDiscovery, accountLifetime, whereMachineId, choices]);
+    }, [props.choices, props.inventory, props.inheritedModel, props.roles, labelsByReviewer, participantDiscovery, accountLifetime, whereMachineId, choices]);
     const costs: ReviewStartOptionsProps['costs'] = (props.costConsents ?? [])
         .map(({ stepIndex, reviewerIndex, choice, consent, accepted }) => ({ id: `${stepIndex}:${reviewerIndex}`, engine: choice.title,
             title: consent.title, description: consent.description, accepted,
@@ -250,24 +257,61 @@ export function ReviewStartBody(props: Props) {
 function StepWho(props: Props & Readonly<{ stepIndex: number; step: ReturnType<typeof readReviewLauncherSteps>[number];
     participantDiscovery: ExecutableParticipantDiscovery | null; placement: Placement | null;
     startAsChoices: ParticipantStartAsSources | null }>) {
+    const { theme } = useUnistyles();
     const step = props.step;
+    const roles = props.roles ?? NO_ROLES;
     const enginePositions = new Map<string, number[]>();
+    const rolePositions = new Map<string, number[]>();
     for (const [index, reviewer] of step.reviewers.entries()) {
-        if (reviewer.kind !== 'engine') continue;
+        if (isReviewLauncherRoleReviewer(reviewer, roles)) rolePositions.set(reviewer.roleId, [...rolePositions.get(reviewer.roleId) ?? [], index]);
+        if (reviewer.kind !== 'engine' || isReviewLauncherRoleReviewer(reviewer, roles)) continue;
         const positions = enginePositions.get(reviewer.engineId) ?? [];
         positions.push(index);
         enginePositions.set(reviewer.engineId, positions);
     }
     const changeReviewers = (reviewers: typeof step.reviewers) => props.onChange(previous =>
         updateReviewLauncherStepInput(previous, props.stepIndex, current => ({ ...current, reviewers })));
+    const remove = (position: number) => changeReviewers(step.reviewers.filter((_reviewer, index) => index !== position));
+    const newReviewer = (choice: ExecutionRunLauncherBackendChoice) => readReviewLauncherReviewers(
+        selectReviewLauncherEngines({ reviewers: [] }, [choice.reviewEngineId ?? choice.backendId], props.choices));
+    // The Role a review takes by itself leads the Roles and is the one offered up front; the others wait in Show all.
+    const ownRoleId = resolveExecutionRunImplicitRoleIdV1('review');
+    const roleOptions = [...roles].sort((a, b) => Number(b.roleId === ownRoleId) - Number(a.roleId === ownRoleId)).flatMap(role => {
+        const positions = rolePositions.get(role.roleId) ?? [];
+        const agent = resolveReviewLauncherRoleChoice(role, props.choices, props.ownTargetKey ?? null, props.inheritedModel);
+        const option = (position: number | null) => {
+            const reviewer = position === null ? null : step.reviewers[position];
+            const choice = reviewer?.kind === 'engine'
+                ? props.choices.find(choice => (choice.reviewEngineId ?? choice.backendId) === reviewer.engineId) ?? null : agent;
+            const roster = reviewer?.kind === 'engine' ? step.reviewers
+                : agent ? [...step.reviewers, ...newReviewer(agent).map(added => ({ ...added, roleId: role.roleId }))] : step.reviewers;
+            const at = position ?? roster.length - 1;
+            const shown = roster[at];
+            return { id: positions.length > 1 ? reviewReviewerIdForSelectionV1(at) : reviewLauncherRoleRowId(role.roleId),
+                testID: `review-start-role:${role.roleId}${positions.length > 1 ? `:${at + 1}` : ''}`, label: role.name,
+                // The heading says it is a Role, so the line says what it runs on (lab `review-pane`), or why it can't.
+                subtitle: role.unavailable === 'role' ? t('roles.rail.unavailableRole')
+                    : choice && shown?.kind === 'engine' ? presentReviewLauncherReviewer(shown, at, roster, choice, props.inheritedModel).subtitle
+                        : role.unavailable === 'engine' ? t('roles.rail.chooseEngine') : role.purpose,
+                icon: choice ? <SessionAgentCatalogIdentityIcon agentId={choice.agentId} machineId={props.placement?.executionTarget.machineId ?? null}
+                    serverId={props.source.where?.accountLifetime?.scope.serverId ?? null} size={ICON_SIZE.md} />
+                    : <Icon name={START_AS_ICONS.role} size={ICON_SIZE.md} color={theme.colors.text.secondary} />,
+                disabled: position === null && !agent, pick: role.roleId === ownRoleId && agent !== null,
+                onSelect: () => position !== null ? remove(position)
+                    : agent && changeReviewers([...step.reviewers, ...newReviewer(agent).map(added => ({ ...added, roleId: role.roleId }))]) };
+        };
+        return positions.length > 0 ? positions.map(option) : [option(null)];
+    });
     const source: ContextualStartSource = { ...props.source, where: null,
         busy: props.disabled || props.source.busy,
-        selectedIds: new Set(props.choices.flatMap(choice => {
+        selectedIds: new Set([...props.choices.flatMap(choice => {
             const positions = enginePositions.get(choice.reviewEngineId ?? choice.backendId) ?? [];
             return positions.length > 1 ? positions.map(index => reviewReviewerIdForSelectionV1(index))
                 : positions.length === 1 ? [choice.targetKey] : [];
-        })),
-        sections: props.source.sections.map(entry => ({ category: 'engine' as const,
+        }), ...[...rolePositions].flatMap(([roleId, positions]) => positions.length > 1
+            ? positions.map(index => reviewReviewerIdForSelectionV1(index)) : [reviewLauncherRoleRowId(roleId)])]),
+        sections: [...(roleOptions.length > 0 ? [{ category: 'role' as const, section: { kind: 'static' as const, id: 'review-roles',
+            title: t('newSession.startAs.rolesTitle'), options: roleOptions } }] : []), ...props.source.sections.map(entry => ({ category: 'engine' as const,
             section: entry.section.kind !== 'static' ? entry.section : { ...entry.section,
             title: entry.section.title ?? t('session.collaboration.discussion.controls.whoFilterEngines'),
             options: entry.section.options.flatMap(option => {
@@ -276,7 +320,6 @@ function StepWho(props: Props & Readonly<{ stepIndex: number; step: ReturnType<t
                 const id = choice.reviewEngineId ?? choice.backendId;
                 const positions = enginePositions.get(id) ?? [];
                 if (positions.length === 0 && (choice.disabled || option.onSelect === undefined)) return [option];
-                const remove = (position: number) => changeReviewers(step.reviewers.filter((_reviewer, index) => index !== position));
                 const { openStep: _openStep, ...selection } = option;
                 const present = (position: number) => {
                     const reviewer = step.reviewers[position];
@@ -289,32 +332,41 @@ function StepWho(props: Props & Readonly<{ stepIndex: number; step: ReturnType<t
                 }));
                 return [{ ...selection, ...(positions.length === 1 ? present(positions[0]!) : {}),
                     onSelect: () => positions.length === 1 ? remove(positions[0]!)
-                        : changeReviewers(readReviewLauncherReviewers(selectReviewLauncherEngines({ reviewers: step.reviewers },
-                            [...enginePositions.keys(), id], props.choices))) }];
+                        : changeReviewers([...step.reviewers, ...newReviewer(choice)]) }];
             }),
-        } })),
+        } }))],
     };
     const { steps: _steps, ...shared } = props.input;
     const input = { ...shared, reviewers: step.reviewers };
     const setInput: React.Dispatch<React.SetStateAction<Record<string, unknown>>> = update =>
         props.onChange(previous => updateReviewLauncherStepInput(previous, props.stepIndex, update));
-    const controls = props.stepControls?.(input, setInput, props.stepIndex) ?? { details: props.stepIndex === 0 ? props.details : undefined,
-        whoAccessory: props.stepIndex === 0 ? props.whoAccessory : undefined };
+    const details = props.stepDetails?.(input, setInput) ?? (props.stepIndex === 0 ? props.details : undefined);
     const accountLifetime = props.source.where?.accountLifetime;
     return accountLifetime && props.participantDiscovery ? <ParticipantStepWho {...props} accountLifetime={accountLifetime} source={source}
-        participantDiscovery={props.participantDiscovery} input={input} onChange={setInput} controls={controls} />
-        : <EngineStepWho source={source} stepIndex={props.stepIndex} controls={controls} />;
+        participantDiscovery={props.participantDiscovery} input={input} onChange={setInput} details={details} />
+        : <EngineStepWho source={source} stepIndex={props.stepIndex} details={details} />;
 }
 
-function EngineStepWho(props: Readonly<{ source: ContextualStartSource; stepIndex: number;
-    controls: Pick<React.ComponentProps<typeof ContextualStartComposerBody>, 'details' | 'whoAccessory'> }>) {
+function EngineStepWho(props: Readonly<{ source: ContextualStartSource; stepIndex: number; details: Props['details'] }>) {
     const model = useContextualStartComposer(props.source, ADMISSIBLE);
     return <ContextualStartComposerBody model={model} presentationKey={`review-step:${props.stepIndex}`}
         whoCommandScope={`review.start.step.${props.stepIndex}.who`}
-        whoLabel={t('reviewWalkthrough.start.whoReviews')} {...props.controls} />;
+        whoLabel={t('reviewWalkthrough.start.whoReviews')} details={props.details} />;
 }
 
 const NO_PROJECT_CHANGE = () => undefined;
+
+/**
+ * One list of Roles: the ones that review, then the saved ones that lead a Session. Neither a Session role nor a Preset
+ * says it reviews, so both stay chosen from Show all or their own chip, never among the first picks.
+ */
+function joinReviewSections(saved: ContextualStartSource['sections'], own: ContextualStartSource['sections']): ContextualStartSource['sections'] {
+    const roles = own.find(entry => entry.category === 'role')?.section;
+    const later = saved.map(entry => (entry.category === 'role' || entry.category === 'preset') && entry.section.kind === 'static'
+        ? { ...entry, section: { ...entry.section, options: [...(entry.category === 'role' && roles?.kind === 'static' ? roles.options : []),
+            ...entry.section.options.map(option => ({ ...option, pick: false }))] } } : entry);
+    return [...later, ...own.filter(entry => entry.category !== 'role' || !later.some(other => other.category === 'role'))];
+}
 
 /** Each visible step consumes the same exact-Home participant and recipe owner as second opinions. */
 function ParticipantStepWho(props: Props & Readonly<{
@@ -323,7 +375,6 @@ function ParticipantStepWho(props: Props & Readonly<{
     placement: Placement | null;
     startAsChoices: ParticipantStartAsSources | null;
     stepIndex: number;
-    controls: Pick<React.ComponentProps<typeof ContextualStartComposerBody>, 'details' | 'whoAccessory'>;
 }>) {
     const reviewers = readReviewLauncherSteps(props.input)[0]!.reviewers;
     const selected = reviewers.filter((reviewer): reviewer is AuthoredExecutableParticipantSelectionV1 =>
@@ -370,13 +421,13 @@ function ParticipantStepWho(props: Props & Readonly<{
     // A Review step asks for Focus, not a question: the shared participant source's question field stays out.
     const { question: _question, ...participantFields } = participantSource;
     const source: ContextualStartSource = { ...participantFields, loading: props.source.loading,
-        sections: [...participantSource.sections, ...props.source.sections],
+        sections: joinReviewSections(participantSource.sections, props.source.sections),
         selectedIds: new Set([...participantSource.selectedIds, ...props.source.selectedIds]),
     };
     const model = useContextualStartComposer(source, ADMISSIBLE);
     return <ContextualStartComposerBody model={model} presentationKey={`review-step:${props.stepIndex}`}
         whoCommandScope={`review.start.step.${props.stepIndex}.who`}
-        whoLabel={t('reviewWalkthrough.start.whoReviews')} {...props.controls} />;
+        whoLabel={t('reviewWalkthrough.start.whoReviews')} details={props.details} />;
 }
 
 /**

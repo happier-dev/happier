@@ -13,7 +13,7 @@ export const en = {
     chips: {
         engineTitle: 'Who answers',
         addReviewer: 'Add reviewer',
-        reviewerNeeded: 'Add a reviewer to start',
+        reviewerNeeded: 'Choose a reviewer',
         removeReviewer: ({ name }: { name: string }) => `Remove ${name}`,
         scope: 'What to review',
         advanced: 'Advanced',

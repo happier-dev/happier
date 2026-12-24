@@ -4144,7 +4144,7 @@ const it: typeof en = {
     chips: {
         engineTitle: 'Chi risponde',
         addReviewer: 'Aggiungi revisore',
-        reviewerNeeded: 'Aggiungi un revisore per iniziare',
+        reviewerNeeded: 'Scegli un revisore',
         removeReviewer: ({ name }) => `Rimuovi ${name}`,
         scope: 'Cosa rivedere',
         advanced: 'Avanzate',
@@ -16177,8 +16177,6 @@ const it: ReviewWalkthroughTranslations = {
         sharedWithRefusedTeamMissing: 'Un team con cui è condiviso questo progetto non esiste più. Chiedi a un amministratore del progetto di aggiornarne la condivisione.',
         sharedWithRefusedSourceUnavailable: 'Questo progetto non è disponibile per te su questo Home, quindi la condivisione con il team non può essere verificata.',
         advanced: 'Avanzate',
-        advancedContents: 'Narratore, chiavi e account',
-        advancedContentsWithCost: 'Narratore, chiavi e account, stima dei costi',
         keysAndAccounts: 'Chiavi e account',
         costEstimate: 'Stima dei costi',
         acceptEstimate: ({ engine, estimate }) => `Accetta la stima di ${estimate} di ${engine}`,

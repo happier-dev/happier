@@ -12,7 +12,9 @@ import { backendTargetKeysMatch } from '@/agents/backendCatalog/backendTargetKey
 import { resolveRunNativeModelLabel } from '@/components/sessions/runs/resolveExecutionRunSelectionLabel';
 import { formatMachineAgentExecutionState } from '@/components/machines/agents/machineAgentCopy';
 import { t } from '@/text';
-import type { ExecutionRunLauncherBackendChoice } from './resolveExecutionRunLauncherBackendChoices';
+import type { RoleRailItem } from '@/components/roles/rail/rolesRailTypes';
+import { choiceRunsAgent, isFreshExecutionRunBackendChoice, type ExecutionRunLauncherBackendChoice } from './resolveExecutionRunLauncherBackendChoices';
+import { canReviewLauncherChoiceTakeRole } from './reviewLauncherSelection';
 
 /** What an attached reviewer takes from its Session when it chooses nothing itself. */
 export type ReviewLauncherInheritedModel = Readonly<{
@@ -66,11 +68,25 @@ export function readReviewLauncherReviewerReason(reviewer: ReviewEngineReviewerS
         ? formatMachineAgentExecutionState('needsSignIn') : undefined);
 }
 
+/**
+ * The Agent a Role reviews on: the one its engine names, else the start's own Agent, else the first ready one. Null
+ * when none of them is ready. A review tool with no Sessions of its own runs no role.
+ */
+export function resolveReviewLauncherRoleChoice(role: RoleRailItem, choices: readonly ExecutionRunLauncherBackendChoice[],
+    preferredTargetKey: string | null, inherited?: ReviewLauncherInheritedModel): ExecutionRunLauncherBackendChoice | null {
+    const ready = choices.filter(choice => isFreshExecutionRunBackendChoice(choice)
+        && choice.agentCatalogEntry?.capabilities?.sessions !== undefined && canReviewLauncherChoiceTakeRole(choice, role)
+        && !readReviewLauncherReviewerReason({ kind: 'engine', engineId: choice.reviewEngineId ?? choice.backendId }, choice, inherited));
+    const { agentTargetKey } = role;
+    return (agentTargetKey ? ready.find(choice => choiceRunsAgent(choice, agentTargetKey))
+        : ready.find(choice => choice.targetKey === preferredTargetKey) ?? ready[0]) ?? null;
+}
+
 /** The Who row and its open detail identify the same intentional invocation. */
 export function presentReviewLauncherReviewer(reviewer: ReviewEngineReviewerSelectionV1, index: number,
     reviewers: readonly ReviewReviewerSelectionV1[], choice: ExecutionRunLauncherBackendChoice,
     inheritedModel?: ReviewLauncherInheritedModel): Readonly<{ label: string; subtitle: string }> {
-    const members = reviewers.flatMap((member, position) => member.kind === 'engine' && member.engineId === reviewer.engineId ? [position] : []);
+    const members = reviewers.flatMap((member, position) => member.kind === 'engine' && member.engineId === reviewer.engineId && member.roleId === reviewer.roleId ? [position] : []);
     const label = members.length > 1 ? `${choice.title} ${members.indexOf(index) + 1}` : choice.title;
     const reason = readReviewLauncherReviewerReason(reviewer, choice, inheritedModel);
     const runnerKey = reviewer.runnerAgentTarget ? buildBackendTargetKeyV2(reviewer.runnerAgentTarget) : null;

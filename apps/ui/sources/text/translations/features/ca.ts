@@ -4136,7 +4136,7 @@ const ca: typeof en = {
     chips: {
         engineTitle: 'Qui respon',
         addReviewer: 'Afegeix un revisor',
-        reviewerNeeded: 'Afegeix un revisor per començar',
+        reviewerNeeded: 'Tria un revisor',
         removeReviewer: ({ name }) => `Treu ${name}`,
         scope: 'Què cal revisar',
         advanced: 'Avançat',
@@ -16169,8 +16169,6 @@ const ca: ReviewWalkthroughTranslations = {
         sharedWithRefusedTeamMissing: 'Un equip amb què es comparteix aquest projecte ja no existeix. Demana a un administrador del projecte que n’actualitzi l’ús compartit.',
         sharedWithRefusedSourceUnavailable: 'Aquest projecte no està disponible per a tu en aquest Home, així que no es pot comprovar l’ús compartit amb l’equip.',
         advanced: 'Avançat',
-        advancedContents: 'Narrador, claus i comptes',
-        advancedContentsWithCost: 'Narrador, claus i comptes, cost estimat',
         keysAndAccounts: 'Claus i comptes',
         costEstimate: 'Cost estimat',
         acceptEstimate: ({ engine, estimate }) => `Accepta l’estimació de ${estimate} de ${engine}`,

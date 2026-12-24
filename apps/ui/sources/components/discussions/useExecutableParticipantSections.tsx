@@ -241,6 +241,8 @@ export function useExecutableParticipantSectionsFromDiscovery(input: ExecutableP
       needle.length === 0 || text.toLocaleLowerCase().includes(needle);
     const sessions: ExecutableParticipantSectionOption[] = [];
     let listedSessions = 0;
+    const readinessByMachineId = new Map(launchMachines.map((machine) => [machine.id,
+      resolveMachineSpawnReadiness({ machine, selectedMachineId: machine.id, scope: input.accountLifetime.scope })]));
     const bots: ExecutableParticipantSectionOption[] = [];
     for (const candidate of candidates.candidates) {
       if (candidate.kind !== 'session' || !matches(
@@ -260,7 +262,10 @@ export function useExecutableParticipantSectionsFromDiscovery(input: ExecutableP
         ) } : {}),
         disabled: busy,
         readiness: candidate.readiness,
-        pick: readinessCause(candidate.readiness) === null,
+        // A Session's own readiness is read once it is highlighted; until then its Machine says whether it can answer.
+        // A Bot runs with its Team's setup.
+        pick: readinessCause(candidate.readiness ?? (candidate.bot || !candidate.machineId ? null
+          : readinessByMachineId.get(candidate.machineId))) === null,
         repair: candidate.repair,
         onHighlight: () => onReadinessSessionChange?.(candidate.selection.session.sessionId),
         onPressIn: () => onReadinessSessionChange?.(candidate.selection.session.sessionId),
@@ -312,8 +317,6 @@ export function useExecutableParticipantSectionsFromDiscovery(input: ExecutableP
       }
     }
     const machineById = new Map(launchMachines.map((machine) => [machine.id, machine]));
-    const readinessByMachineId = new Map(launchMachines.map((machine) => [machine.id,
-      resolveMachineSpawnReadiness({ machine, selectedMachineId: machine.id, scope: input.accountLifetime.scope })]));
     const models: ExecutableParticipantSectionOption[] = candidates.candidates.flatMap(candidate => candidate.kind === 'model' && matches(candidate.label)
       ? [{ id: candidate.key, label: candidate.label, subtitle: readinessSubtitle(candidate.readiness, ''), icon: modelMark, disabled: busy,
           readiness: candidate.readiness, pick: readinessCause(candidate.readiness) === null, repair: candidate.repair,

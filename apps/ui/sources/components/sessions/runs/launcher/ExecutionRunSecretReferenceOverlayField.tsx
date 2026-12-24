@@ -39,6 +39,11 @@ export function resolveExecutionRunSessionLaunchProfile(
         ?? getBuiltInProfile(profileId);
 }
 
+/** The secrets a launch profile asks for; without any, there is nothing to choose. */
+export function readExecutionRunSecretRequirements(profile: AIBackendProfile | null) {
+    return (profile?.envVarRequirements ?? []).filter((requirement) => (requirement.kind ?? 'secret') === 'secret');
+}
+
 function normalizeSecretReference(value: string | null | undefined): string | null {
     if (typeof value !== 'string') return null;
     const normalized = value.trim();
@@ -77,9 +82,7 @@ export const ExecutionRunSecretReferenceOverlayField = React.memo((props: Readon
         personalSecrets: props.personalSecrets,
         includeMaterial: false,
     });
-    const requirements = React.useMemo(() => (props.profile?.envVarRequirements ?? []).filter((requirement) => (
-        (requirement.kind ?? 'secret') === 'secret'
-    )), [props.profile]);
+    const requirements = React.useMemo(() => readExecutionRunSecretRequirements(props.profile), [props.profile]);
     const requirementNames = React.useMemo(() => requirements.map((requirement) => requirement.name), [requirements]);
     const machineEnvPresence = useMachineEnvPresence(props.machineId, requirementNames, {
         ttlMs: 2 * 60_000,

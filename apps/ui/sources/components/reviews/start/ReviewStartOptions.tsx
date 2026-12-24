@@ -35,8 +35,8 @@ export type ReviewStartOptionsProps = Readonly<{
   costs: readonly ReviewStartCostConsent[];
   disabled?: boolean;
   onSaveAsWorkflow?: () => void;
-  /** The start's remaining launch settings (launch profiles, report back), asked once here in a sheet. */
-  more?: React.ReactNode;
+  /** The host's own setting (report back to the Session) and the name the folded Advanced gives it. */
+  more?: Readonly<{ label: string; content: React.ReactNode }> | null;
   /** Shared with: the Team audience the new Review gets (lab `teams-start`), after Then. */
   audience?: React.ReactNode;
 }>;
@@ -56,6 +56,15 @@ export function ReviewStartOptions(props: ReviewStartOptionsProps) {
     [],
   );
   const costs = props.costs;
+  const narratorAsked = props.walkthrough ? props.narrator?.plan.narrator ?? null : null;
+  // The folded row names what stands inside it, and there is no row while nothing does.
+  const contents = [
+    narratorAsked ? t('reviewWalkthrough.dialog.narrator') : null,
+    props.credentials ? t('reviewWalkthrough.start.keysAndAccounts') : null,
+    props.more?.label ?? null,
+    props.onSaveAsWorkflow ? t('workflows.run.saveAsWorkflow') : null,
+    costs.length > 0 ? t('reviewWalkthrough.start.costEstimate') : null,
+  ].filter(value => value !== null);
   const onThenChange = props.onThenChange;
   const commands = useCurrentUiContextLocalCommands(props.disabled ? [] : [...(onThenChange ? [{
     key: 'review.start.then',
@@ -128,7 +137,7 @@ export function ReviewStartOptions(props: ReviewStartOptionsProps) {
           />
         }
       />
-      <ExpandableItem
+      {contents.length > 0 ? <ExpandableItem
         testID="review-start-advanced"
         expanded={advanced}
         onExpandedChange={setAdvanced}
@@ -144,20 +153,12 @@ export function ReviewStartOptions(props: ReviewStartOptionsProps) {
               </ReviewLabel>
             }
             accessibilityLabel={t('reviewWalkthrough.start.advanced')}
-            detail={
-              expanded
-                ? undefined
-                : t(
-                    costs.length > 0
-                      ? 'reviewWalkthrough.start.advancedContentsWithCost'
-                      : 'reviewWalkthrough.start.advancedContents',
-                  )
-            }
+            detail={expanded ? undefined : contents.join(' · ')}
           />
         )}
       >
-        {props.walkthrough && props.narrator?.plan.narrator ? (
-          <ReviewStartNarratorRow narrator={props.narrator.plan.narrator} selected={props.narrator.plan.selected}
+        {narratorAsked && props.narrator ? (
+          <ReviewStartNarratorRow narrator={narratorAsked} selected={props.narrator.plan.selected}
             onSelect={engineId => { void commands.invoke('review.start.narrator', { engineId }); }} disabled={props.disabled} />
         ) : null}
         {props.credentials ? (
@@ -169,7 +170,7 @@ export function ReviewStartOptions(props: ReviewStartOptionsProps) {
             rightElement={props.credentials}
           />
         ) : null}
-        {props.more}
+        {props.more?.content}
         {props.onSaveAsWorkflow ? <Item
           testID="review-start-save-as-workflow"
           title={t('workflows.run.saveAsWorkflow')}
@@ -185,7 +186,7 @@ export function ReviewStartOptions(props: ReviewStartOptionsProps) {
             detail={[cost.engine, cost.estimate ?? cost.description].filter(Boolean).join(' · ')}
           />
         ))}
-      </ExpandableItem>
+      </ExpandableItem> : null}
       <ReviewCostConsentRows costs={costs} disabled={props.disabled} />
     </View>
     </HappierBodyEdgeContext.Provider>

@@ -146,6 +146,21 @@ export function readReviewLauncherCostConsents(
     }));
 }
 
+/** A hands-off role needs an Agent that declares a way to keep from changing files; one that declares nothing is asked by the Machine. */
+export function canReviewLauncherChoiceTakeRole(choice: ExecutionRunLauncherBackendChoice, role: RoleRailItem): boolean {
+    const capabilities = choice.agentCatalogEntry?.capabilities;
+    return !role.handsOff || !capabilities || supportsAgentWorkspaceWriteDenial(capabilities.sessions ?? capabilities.executionRuns);
+}
+
+/** A reviewer chosen as a Role: an Agent that runs this one role by name, whatever the start's own role is. */
+export function isReviewLauncherRoleReviewer(reviewer: ReviewReviewerSelectionV1, roles: readonly RoleRailItem[]):
+    reviewer is ReviewEngineReviewerSelectionV1 & Readonly<{ roleId: string }> {
+    return reviewer.kind === 'engine' && reviewer.roleId !== undefined && roles.some(role => role.roleId === reviewer.roleId);
+}
+
+/** The id of a Role's row in Who; its options hang from the same id. */
+export const reviewLauncherRoleRowId = (roleId: string) => `review-role:${roleId}`;
+
 /**
  * The first reviewer the Machine will refuse because its role is hands-off and its Agent declares no way to keep
  * from changing files. The Machine still decides; this only says it before sending.
@@ -159,9 +174,7 @@ export function readReviewLauncherHandsOffRefusal(
         if (reviewer.kind !== 'engine') continue;
         const choice = choices.find(item => (item.reviewEngineId ?? item.backendId) === reviewer.engineId);
         const role = roles.find(item => item.roleId === (reviewer.roleId ?? resolveExecutionRunImplicitRoleIdV1('review')));
-        const capabilities = choice?.agentCatalogEntry?.capabilities;
-        if (choice && role?.handsOff && capabilities
-            && !supportsAgentWorkspaceWriteDenial(capabilities.sessions ?? capabilities.executionRuns)) return { agent: choice.title, role: role.name };
+        if (choice && role && !canReviewLauncherChoiceTakeRole(choice, role)) return { agent: choice.title, role: role.name };
     }
     return null;
 }

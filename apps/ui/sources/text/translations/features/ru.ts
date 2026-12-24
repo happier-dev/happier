@@ -4148,7 +4148,7 @@ const ru: typeof en = {
     chips: {
         engineTitle: 'Кто отвечает',
         addReviewer: 'Добавить рецензента',
-        reviewerNeeded: 'Добавьте рецензента, чтобы начать',
+        reviewerNeeded: 'Выберите рецензента',
         removeReviewer: ({ name }) => `Убрать ${name}`,
         scope: 'Что проверить',
         advanced: 'Дополнительно',
@@ -16212,8 +16212,6 @@ const ru: ReviewWalkthroughTranslations = {
         sharedWithRefusedTeamMissing: 'Команды, с которой поделён этот проект, больше нет. Попросите администратора проекта обновить доступ.',
         sharedWithRefusedSourceUnavailable: 'Этот проект недоступен вам на этом Home, поэтому нельзя проверить доступ для команды.',
         advanced: 'Дополнительно',
-        advancedContents: 'Рассказчик, ключи и аккаунты',
-        advancedContentsWithCost: 'Рассказчик, ключи и аккаунты, оценка стоимости',
         keysAndAccounts: 'Ключи и аккаунты',
         costEstimate: 'Оценка стоимости',
         acceptEstimate: ({ engine, estimate }) => `Принять оценку ${engine}: ${estimate}`,

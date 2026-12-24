@@ -97,8 +97,6 @@ export type ReviewWalkthroughTranslations = {
         sharedWithRefusedTeamMissing: string;
         sharedWithRefusedSourceUnavailable: string;
         advanced: string;
-        advancedContents: string;
-        advancedContentsWithCost: string;
         keysAndAccounts: string;
         costEstimate: string;
         acceptEstimate: (params: Readonly<{ engine: string; estimate: string }>) => string;
@@ -448,8 +446,6 @@ export const en: ReviewWalkthroughTranslations = {
         sharedWithRefusedTeamMissing: 'A Team this Project shares with no longer exists. Ask a Project admin to update its sharing.',
         sharedWithRefusedSourceUnavailable: 'This Project isn\'t available to you on this Home, so its Team sharing can\'t be checked.',
         advanced: 'Advanced',
-        advancedContents: 'Narrator, keys and accounts',
-        advancedContentsWithCost: 'Narrator, keys and accounts, cost estimate',
         keysAndAccounts: 'Keys and accounts',
         costEstimate: 'Cost estimate',
         acceptEstimate: ({ engine, estimate }) => `Accept ${engine}’s ${estimate} estimate`,

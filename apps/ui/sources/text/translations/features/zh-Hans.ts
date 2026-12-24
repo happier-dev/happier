@@ -4040,7 +4040,7 @@ const zhHans: typeof en = {
     chips: {
         engineTitle: '由谁回答',
         addReviewer: '添加审查者',
-        reviewerNeeded: '添加审查者后即可开始',
+        reviewerNeeded: '选择审查者',
         removeReviewer: ({ name }) => `移除 ${name}`,
         scope: '审查范围',
         advanced: '高级',
@@ -16062,8 +16062,6 @@ const zhHans: ReviewWalkthroughTranslations = {
         sharedWithRefusedTeamMissing: '此项目共享的某个团队已不存在。请让项目管理员更新共享设置。',
         sharedWithRefusedSourceUnavailable: '此项目在这个 Home 上对你不可用，因此无法确认团队共享设置。',
         advanced: '高级',
-        advancedContents: '讲解者、密钥和账户',
-        advancedContentsWithCost: '讲解者、密钥和账户、费用估算',
         keysAndAccounts: '密钥和账户',
         costEstimate: '费用估算',
         acceptEstimate: ({ engine, estimate }) => `接受 ${engine} 的 ${estimate} 估算`,

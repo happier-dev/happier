@@ -4095,7 +4095,7 @@ const ja: typeof en = {
     chips: {
         engineTitle: '応答するエージェント',
         addReviewer: 'レビュアーを追加',
-        reviewerNeeded: '開始するにはレビュアーを追加',
+        reviewerNeeded: 'レビュアーを選んでください',
         removeReviewer: ({ name }) => `${name} を外す`,
         scope: 'レビュー対象',
         advanced: '詳細',
@@ -16122,8 +16122,6 @@ const ja: ReviewWalkthroughTranslations = {
         sharedWithRefusedTeamMissing: 'このプロジェクトの共有先のチームは存在しなくなりました。プロジェクト管理者に共有設定の更新を依頼してください。',
         sharedWithRefusedSourceUnavailable: 'このプロジェクトはこのHomeでは利用できないため、チームの共有設定を確認できません。',
         advanced: '詳細設定',
-        advancedContents: 'ナレーター、キーとアカウント',
-        advancedContentsWithCost: 'ナレーター、キーとアカウント、費用の見積もり',
         keysAndAccounts: 'キーとアカウント',
         costEstimate: '費用の見積もり',
         acceptEstimate: ({ engine, estimate }) => `${engine} の見積もり ${estimate} を承認`,

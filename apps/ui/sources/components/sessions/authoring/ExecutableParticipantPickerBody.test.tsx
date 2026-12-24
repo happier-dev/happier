@@ -409,6 +409,36 @@ describe('inline executable participant selection', () => {
       (await import('@/text')).t('session.collaboration.readiness.cause.machineOffline')));
     await screen.unmount();
   });
+  it('offers Sessions on a Machine that is online first and keeps the offline ones under Show all', async () => {
+    const accountLifetime = await captureHome();
+    const home = accountLifetime.scope.serverId;
+    const offline = ['away-1', 'away-2', 'away-3', 'away-4', 'away-5'];
+    const ids = [...offline, 'here-1', 'here-2'];
+    boundary.setRows(home, ids);
+    await publishMachineInventoryForTest(accountLifetime.scope, [
+      createMachineFixture({ id: 'sleeping', active: false, activeAt: 0 }),
+      createMachineFixture({ id: 'awake', active: true, activeAt: Date.now() }),
+    ]);
+    boundary.http.answer(home, '/v2/sessions/query', { body: { sessions: ids.map(id => {
+      const session = createSessionFixture({ id, serverId: home, encryptionMode: 'plain',
+        metadata: { machineId: offline.includes(id) ? 'sleeping' : 'awake', path: '/work', host: 'laptop', flavor: 'codex',
+          summary: { text: `Display ${id}`, updatedAt: 1 } }, access: createSessionAccessFixture('owner') });
+      return { ...createPlainSessionWithDisplayRecordFixture({ id, metadata: session.metadata, metadataVersion: session.metadataVersion }),
+        viewer: createSessionOwnerViewerFixture(session) };
+    }), nextCursor: null, hasNext: false, attentionNextCursor: null, attentionHasNext: false } });
+    const screen = await renderScreen(<InlinePickerHost />);
+    const signal = new AbortController();
+    let result!: ReturnType<typeof openParticipantPicker>;
+    await act(async () => { result = openParticipantPicker({ accountLifetime, multiple: true, signal: signal.signal }); });
+    await vi.waitFor(() => expect(screen.findByTestId('second-opinion.reviewer:here-1')).not.toBeNull());
+    expect(screen.findByTestId('second-opinion.reviewer:here-2')).not.toBeNull();
+    for (const id of offline) expect(screen.findByTestId(`second-opinion.reviewer:${id}`)).toBeNull();
+    await screen.pressByTestIdAsync('second-opinion.reviewers-more');
+    await vi.waitFor(() => expect(screen.findByTestId('second-opinion.reviewer:away-1')).not.toBeNull());
+    await act(async () => signal.abort());
+    await expect(result).resolves.toBeNull();
+    await screen.unmount();
+  });
   it('demands only the highlighted existing Session through the real picker host', async () => {
     const accountLifetime = await captureHome();
     const home = accountLifetime.scope.serverId;

@@ -4148,7 +4148,7 @@ const de: typeof en = {
     chips: {
         engineTitle: 'Wer antwortet',
         addReviewer: 'Reviewer hinzufügen',
-        reviewerNeeded: 'Reviewer hinzufügen, um zu starten',
+        reviewerNeeded: 'Wähle einen Reviewer',
         removeReviewer: ({ name }) => `${name} entfernen`,
         scope: 'Was geprüft wird',
         advanced: 'Erweitert',
@@ -16170,8 +16170,6 @@ const de: ReviewWalkthroughTranslations = {
         sharedWithRefusedTeamMissing: 'Ein Team, mit dem dieses Projekt geteilt ist, gibt es nicht mehr. Bitte einen Projekt-Admin, die Freigabe anzupassen.',
         sharedWithRefusedSourceUnavailable: 'Dieses Projekt ist für dich auf diesem Home nicht verfügbar, daher lässt sich die Team-Freigabe nicht prüfen.',
         advanced: 'Erweitert',
-        advancedContents: 'Erzähler, Schlüssel und Konten',
-        advancedContentsWithCost: 'Erzähler, Schlüssel und Konten, Kostenschätzung',
         keysAndAccounts: 'Schlüssel und Konten',
         costEstimate: 'Kostenschätzung',
         acceptEstimate: ({ engine, estimate }) => `${engine}s Schätzung von ${estimate} akzeptieren`,

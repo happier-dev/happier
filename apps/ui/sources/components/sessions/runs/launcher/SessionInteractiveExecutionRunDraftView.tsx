@@ -17,7 +17,6 @@ import { ScrollView, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { useIsMobileLayoutWidth } from '@/components/sessions/layout/isMobileLayoutWidth';
-import { backendTargetKeysMatch } from '@/agents/backendCatalog/backendTargetKeyV2';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { ProviderBoundModelRefSchema, type ProviderBoundModelRef } from '@happier-dev/protocol/providers/model-selection';
 import type { TeamCredentialProviderModelSelectionV1 } from '@happier-dev/protocol/teams';
@@ -76,7 +75,7 @@ import { executionRunPermissionIntentV1 } from '@happier-dev/protocol/actions/ex
 import { t } from '@/text';
 import { reviewViewRoute } from '@/components/artifacts/artifactViewRoute';
 import { readReviewStartActionResultV1 } from '@happier-dev/protocol/actions/specs/executionRunCompletion';
-import { readReviewLauncherReviewers, readReviewLauncherSteps, selectReviewLauncherEngines, selectReviewLauncherRetryReviewers, reviewLauncherEngineConfiguration, updateReviewLauncherEngineConfiguration, updateReviewLauncherReviewerInput, updateReviewLauncherStepInput, appendReviewLauncherEngineMember } from './reviewLauncherSelection';
+import { readReviewLauncherReviewers, readReviewLauncherSteps, selectReviewLauncherEngines, selectReviewLauncherRetryReviewers, reviewLauncherEngineConfiguration, updateReviewLauncherEngineConfiguration, updateReviewLauncherReviewerInput, updateReviewLauncherStepInput, appendReviewLauncherEngineMember, isReviewLauncherRoleReviewer, reviewLauncherRoleRowId } from './reviewLauncherSelection';
 import { buildExecutionRunActionDraftInputForUi } from '@/sync/domains/actions/buildExecutionRunActionDraftInputForUi';
 import { ExecutionRunLauncherOptions, ExecutionRunProfileOptionFields } from './ExecutionRunLauncherOptions';
 import {
@@ -90,7 +89,8 @@ import { createExecutionRunReportChip, createExecutionRunStartContentChip } from
 import { getExecutionRunStartChipDefinition } from './executionRunStartChipPlacements';
 import { ExecutionRunRouteChoiceContent } from './ExecutionRunRouteChoiceContent';
 import { resolveExecutionRunRouteChoice } from './resolveExecutionRunRouteChoice';
-import { isFreshExecutionRunBackendChoice, type ExecutionRunLauncherBackendChoice } from './resolveExecutionRunLauncherBackendChoices';
+import { ExecutionRunProfilePicker } from './ExecutionRunProfilePicker';
+import { choiceRunsAgent, isFreshExecutionRunBackendChoice, type ExecutionRunLauncherBackendChoice } from './resolveExecutionRunLauncherBackendChoices';
 import { presentMachineAgentSetupListRow } from '@/components/sessions/agentPicker/machineAgentSetupRow';
 import { MachineAgentSetupPane } from '@/components/machines/agents/MachineAgentSetupPane';
 import { useExecutionRunTeamCredentialModel } from './useExecutionRunTeamCredentialModel';
@@ -207,12 +207,6 @@ function isReviewScopeFieldPath(path: string): boolean {
     return path === 'changeType' || path === 'base' || path.startsWith('base.');
 }
 
-/** Whether a backend choice runs the Agent a role's engine names (by canonical target identity). */
-function choiceRunsAgent(choice: ExecutionRunLauncherBackendChoice, agentTargetKey: string): boolean {
-    return backendTargetKeysMatch(choice.targetKey, agentTargetKey)
-        || backendTargetKeysMatch(choice.backendTarget, agentTargetKey);
-}
-
 const stylesheet = StyleSheet.create((theme) => ({
     // The view owns its gutter and its one scroll, so the Details pane and the phone Start sheet frame
     // it the same way (lab flRun `review`/`reviewP`): the start reads from the top, under the header.
@@ -223,6 +217,7 @@ const stylesheet = StyleSheet.create((theme) => ({
     scroll: {
         flex: 1,
     },
+    reviewProfiles: { padding: theme.space.s12, paddingBottom: 0 },
     dock: {
         gap: theme.space.s8,
         paddingHorizontal: theme.space.s16,
@@ -1196,7 +1191,8 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
         ?? t('agentStart.thisFolder');
     const conversationPermissionLabel = !intent && props.sessionId !== null && options.selectedPermissionMode
         ? getPermissionModeLabel(executionRunPermissionIntentV1(options.selectedPermissionMode)) : null;
-    const startFoot = [
+    // A Review's button says what it does, so its line only names what is still missing for it.
+    const startFoot = intent === 'review' ? options.targetRequirement && !blockedReason ? t('agentStart.chips.reviewerNeeded') : null : [
         routeInFoot ? routeChoice?.label : null,
         conversationPermissionLabel ? `${t('agentInput.permissionMode.title')} · ${conversationPermissionLabel}` : null,
         t('agentStart.startsWhenYouSend', { count: 1 }),
@@ -1326,26 +1322,9 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
     [agentPickerInput, inheritedDraftOptionValues, draftModelSelection, intent, machineId, options.backendChoices, options.inheritedDraftSelection, options.selectedBackendTargetKeys, reviewModelChoice, reviewModelTarget,
         options.inheritedDraftTeamCredentialModel, props.sessionId, selectBackend, serverId, setActionInput, setupDetails]);
 
-    const reviewStepControls = React.useCallback<NonNullable<React.ComponentProps<typeof ReviewStartBody>['stepControls']>>((input, setInput, stepIndex) => {
+    const reviewStepDetails = React.useCallback<NonNullable<React.ComponentProps<typeof ReviewStartBody>['stepDetails']>>((input, setInput) => {
         const reviewers = readReviewLauncherReviewers(input);
-        const configuration = reviewLauncherEngineConfiguration(input);
-        const value = typeof configuration.roleId === 'string' ? configuration.roleId : resolveExecutionRunImplicitRoleIdV1('review');
-        const item = roles.find(candidate => candidate.roleId === value);
-        const selected = options.backendChoices.filter(choice => reviewers.some(reviewer => reviewer.kind === 'engine'
-            && reviewer.engineId === (choice.reviewEngineId ?? choice.backendId)));
-        const rail = buildRolesRailPickerOption({ value: value ?? null, roles: offeredRoles, onManageRoles: openRoleSettings,
-            onChange: roleId => setInput(previous => {
-                const role = roles.find(candidate => candidate.roleId === roleId);
-                const follow = role?.agentTargetKey ? options.backendChoices.find(choice => isFreshExecutionRunBackendChoice(choice)
-                    && choiceRunsAgent(choice, role.agentTargetKey!)) : null;
-                const next = follow ? selectReviewLauncherEngines(previous, [follow.reviewEngineId ?? follow.backendId], options.backendChoices) : previous;
-                return { ...next, reviewers: readReviewLauncherReviewers(next).map(reviewer => reviewer.kind === 'engine'
-                    ? { ...reviewer, roleId } : reviewer) };
-            }),
-            describeConsequence: role => role.agentTargetKey && selected.some(choice => !choiceRunsAgent(choice, role.agentTargetKey!))
-                ? t('agentStart.role.replaces', { agent: selected.map(choice => choice.title).join(' + ') }) : null,
-        });
-        const details = new Map(agentDetails);
+        const details = new Map<string, () => React.ReactNode>(setupDetails);
         for (const [index, reviewer] of reviewers.entries()) {
             if (reviewer.kind !== 'engine') continue;
             const choice = options.backendChoices.find(candidate => (candidate.reviewEngineId ?? candidate.backendId) === reviewer.engineId);
@@ -1360,6 +1339,8 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
             const profile = parseQualifiedPluginContributionKey(profileId);
             const profileChoice = options.profileChoices.find(candidate => candidate.id === profileId
                 && (!custody || pluginSourceCustodyV1Equal(candidate.sourceCustody, custody)));
+            // A tool with more than one kind of review (DeepSec's repository security audit) asks which on its own row.
+            const engineProfiles = options.profileChoices.filter(candidate => candidate.compatibleAgentIds.includes(choice.backendId));
             const member = presentReviewLauncherReviewer(reviewer, index, reviewers, choice, reviewInheritedModel);
             // Only a numbered panel member needs its name over the detail; a lone reviewer's row already says it.
             const renderDetail = () => <>{member.label !== choice.title ? <Text variant="label" emphasis="strong"
@@ -1375,6 +1356,12 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
                 signInNeeded={reviewLauncherReviewerNeedsSignIn(reviewer, choice, reviewInheritedModel)
                     ? t('machineAgents.blockSignedOut', { agent: choice.title, machine: machine.name }) : undefined}
                 selectBackend={() => undefined} setActionInput={setEngineInput} />}
+                {engineProfiles.length > 1 ? <View style={styles.reviewProfiles}><ExecutionRunProfilePicker choices={engineProfiles}
+                    selectedId={reviewer.profileId ?? profileId ?? ''} editable={editable} sectionLabel={t('agentStart.chips.scope')}
+                    resolveAccessibilityLabel={title => t('executionRuns.newRun.a11y.selectProfile', { profile: title })}
+                    onSelect={picked => setEngineInput(({ profileId: _profileId, profileSourceCustody: _custody, ...previous }) =>
+                        picked.id === choice.reviewInventoryItem?.profileId ? previous
+                            : { ...previous, profileId: picked.id, profileSourceCustody: picked.sourceCustody })} /></View> : null}
                 {profileChoice ? <ExecutionRunProfileOptionFields profile={profileChoice}
                     options={reviewer.options ?? EMPTY_REVIEW_ENGINE_OPTIONS} editable={editable}
                     predicateContext={{ reviewRunnerSelected: Boolean(reviewer.runnerAgentTarget
@@ -1386,19 +1373,13 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
                 {profile && profileId && serverId ? <ReviewEngineOptionsPluginContent pluginId={profile.pluginId}
                     engineId={reviewer.engineId} profileId={profileId} options={reviewer.options ?? EMPTY_REVIEW_ENGINE_OPTIONS}
                     serverId={serverId} /> : null}</>;
-            details.set(choice.targetKey, renderDetail);
+            // A Role's row holds the options of its own reviewer; the Agent's row stays free for another.
+            details.set(isReviewLauncherRoleReviewer(reviewer, offeredRoles) ? reviewLauncherRoleRowId(reviewer.roleId) : choice.targetKey, renderDetail);
             details.set(reviewReviewerIdForSelectionV1(index), renderDetail);
         }
-        const whoAccessory = selected.length > 0 ? {
-            label: item?.name ?? (rolesStatus === 'loading' ? t('common.loading') : value ?? t('roles.rail.title')),
-            render: (close: () => void) => rail.renderDetailContent?.({ onRequestClose: close }) ?? null,
-        } : stepIndex === 0 ? {
-            label: roleItem?.name ?? (rolesStatus === 'loading' ? t('common.loading') : roleValue ?? t('roles.rail.title')),
-            render: (close: () => void) => rolesRail.renderDetailContent?.({ onRequestClose: close }) ?? null,
-        } : undefined;
-        return { details, whoAccessory };
-    }, [roles, offeredRoles, options.backendChoices, options.profileChoices, openRoleSettings, agentDetails, reviewEngineInventory, reviewInheritedModel, machine.name,
-        props.sessionId, serverId, machineId, editable, rolesStatus, roleItem?.name, roleValue, rolesRail]);
+        return details;
+    }, [offeredRoles, options.backendChoices, options.profileChoices, setupDetails, reviewEngineInventory, reviewInheritedModel, machine.name,
+        props.sessionId, serverId, machineId, editable]);
 
     // What to review, first in every Review start (the sheet, or a Session's pane: lab reviews-1117 `entries`, one form):
     // the action's change areas and the checkout's branch against the base chosen beside it (lab `start-branch`), from
@@ -1438,15 +1419,12 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
             ...(sheetHosted ? { options: { inputTextOverride: t('reviewWalkthrough.dialog.defaultInstructions') } } : {}) });
     });
     // The composer's chips live in the form's own Advanced: one Advanced, no second set. The form already asks
-    // every Review field the person chooses (what, who, Focus, Then, walkthrough, narrator, keys), so only launch
-    // profiles, a Team's model and report back join it; the action's raw field list stays out of the form (U8 R2 SB1).
-    const reviewMore = reviewForm ? <>
-        {renderOptions(['profiles'])}
-        {teamCredential.picker}
-        {props.sessionId !== null ? <Item title={t('agentStart.reportToSession')} mode="info" showChevron={false}
+    // every Review field the person chooses (what, who, Focus, Then, walkthrough, narrator, keys), and each reviewer's
+    // row its model, account and which of its reviews to run, so only report back joins it (U8 R2 SB1).
+    const reviewMore = reviewForm && props.sessionId !== null ? { label: t('agentStart.reportToSession'), content:
+        <Item title={t('agentStart.reportToSession')} mode="info" showChevron={false}
             rightElement={<Switch testID="review-start-report-switch" value={reportToSession} disabled={!editable}
-                onValueChange={next => onPatch({ notifyParentOnCompletion: next })} accessibilityLabel={t('agentStart.reportToSession')} />} /> : null}
-    </> : null;
+                onValueChange={next => onPatch({ notifyParentOnCompletion: next })} accessibilityLabel={t('agentStart.reportToSession')} />} /> } : null;
     // Every review start asks who writes its walkthrough, from the one walkthrough plan (U8 R3 E2).
     const reviewNarrator = React.useMemo(() => ({ plan: comparisonReview.fields.plan,
         onSelect: comparisonReview.fields.onSelectNarrator }), [comparisonReview.fields]);
@@ -1567,7 +1545,7 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
                 </HappierPressable>
             ) : null}
             {startQuestion}
-            {intent === 'review' ? null : <Text testID="execution-run-start-foot" style={styles.foot}>{startFoot}</Text>}
+            {startFoot ? <Text testID="execution-run-start-foot" style={styles.foot}>{startFoot}</Text> : null}
         </>}>
             {/* What this start is, right above the composer where the answer will appear (lab S1/S3).
                 An Ask Agent draft leads with the lead and the selected context instead (collab lab R1). */}
@@ -1625,7 +1603,8 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
             {intent === 'review' && !credentialSelectionOnly ? <ReviewStartBody input={actionInput}
                 onChange={setActionInput} source={contextualSource} choices={options.backendChoices} costConsents={reviewCostConsents}
                 inheritedModel={reviewInheritedModel} inventory={reviewEngineInventory}
-                consumerSessionId={props.sessionId} session={session} stepControls={reviewStepControls}
+                consumerSessionId={props.sessionId} session={session} stepDetails={reviewStepDetails}
+                roles={offeredRoles} ownTargetKey={options.initialBackendChoice?.targetKey ?? null}
                 transcriptAvailable={props.sessionId !== null} fixable={props.sessionId !== null || selectingReviewInput} focusInComposer={!sheetHosted} walkthrough={comparisonReview.fields.walkthrough}
                 disabled={!editable} details={agentDetails}
                 credentials={reviewOptions.controls}

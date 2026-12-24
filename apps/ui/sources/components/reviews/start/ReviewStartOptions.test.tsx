@@ -1,6 +1,8 @@
 import * as React from 'react';
 import { describe, expect, it, vi } from 'vitest';
 
+import { View } from 'react-native';
+import { Item } from '@/components/ui/lists/Item';
 import { renderScreen } from '@/dev/testkit';
 
 import { resolveReviewWalkthroughPlan } from '@/sync/domains/reviews/reviewWalkthroughPlan';
@@ -67,12 +69,28 @@ function Harness(
 }
 
 describe('ReviewStartOptions', () => {
-  it('keeps Then, Walk me through it and a folded Advanced that names its contents', async () => {
+  it('names on the folded Advanced row exactly what stands inside it', async () => {
+    const base = { then: 'report' as const, onThenChange: null, walkthrough: false, onWalkthroughChange: () => undefined, costs: [] };
+    const detail = (screen: Awaited<ReturnType<typeof renderScreen>>) => screen.findAllByType(Item)
+      .find((node) => node.props.testID === 'review-start-advanced:header')?.props.detail;
+    const screen = await renderScreen(<ReviewStartOptions {...base} credentials={<View testID="keys" />}
+      more={{ label: 'Report to this session', content: <View testID="report" /> }} onSaveAsWorkflow={() => undefined} />);
+    expect(detail(screen)).toBe('Keys and accounts · Report to this session · Save as workflow');
+    await screen.update(<ReviewStartOptions {...base} credentials={null}
+      more={{ label: 'Report to this session', content: <View testID="report" /> }} />);
+    expect(detail(screen)).toBe('Report to this session');
+    await screen.pressByTestIdAsync('review-start-advanced:header');
+    expect(screen.findByTestId('report')).not.toBeNull();
+    expect(screen.getTextContent()).not.toContain('Keys and accounts');
+    await screen.unmount();
+  });
+
+  it('keeps Then and Walk me through it, and draws no Advanced while it would hold nothing', async () => {
     const states: Readonly<{ then: string; walkthrough: boolean }>[] = [];
     const screen = await renderScreen(
       <Harness onChange={(state) => states.push(state)} />,
     );
-    expect(screen.getTextContent()).toContain('Narrator, keys and accounts');
+    expect(screen.findByTestId('review-start-advanced:header')).toBeNull();
     await screen.pressByTestIdAsync('review-start-then:fix');
     await screen.pressByTestIdAsync('review-start-walkthrough');
     expect(states.at(-1)).toMatchObject({ then: 'fix', walkthrough: true });
@@ -87,9 +105,7 @@ describe('ReviewStartOptions', () => {
         onChange={(state) => states.push(state)}
       />,
     );
-    expect(screen.getTextContent()).toContain(
-      'Narrator, keys and accounts, cost estimate',
-    );
+    expect(screen.getTextContent()).toContain('Cost estimate');
     expect(screen.getTextContent()).toContain(
       'Accept DeepSec’s $4.80 estimate',
     );
@@ -108,9 +124,11 @@ describe('ReviewStartOptions', () => {
   it('offers the narrator in Advanced whenever Walk me through it is on, for any roster', async () => {
     const chosen: string[] = [];
     const screen = await renderScreen(<Harness narration onNarrator={(engineId) => chosen.push(engineId)} />);
-    await screen.pressByTestIdAsync('review-start-advanced:header');
-    expect(screen.findByTestId('review-start-narrator.trigger')).toBeNull();
+    // Advanced comes with the narrator it asks for, and its folded row names it.
+    expect(screen.findByTestId('review-start-advanced:header')).toBeNull();
     await screen.pressByTestIdAsync('review-start-walkthrough');
+    expect(screen.getTextContent()).toContain('Narrator');
+    await screen.pressByTestIdAsync('review-start-advanced:header');
     expect(screen.findByTestId('review-start-narrator.trigger')).not.toBeNull();
     expect(screen.getTextContent()).toContain('Codex');
     await screen.pressByTestIdAsync('review-start-narrator.trigger');

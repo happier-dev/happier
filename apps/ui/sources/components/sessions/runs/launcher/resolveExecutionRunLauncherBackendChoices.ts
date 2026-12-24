@@ -18,7 +18,7 @@ import type {
 import {
     LEGACY_COMPAT_PRIMARY_AGENT_ID,
 } from '@/agents/backendCatalog/legacyCompatAgents';
-import { resolveBackendTargetKeyV2 } from '@/agents/backendCatalog/backendTargetKeyV2';
+import { backendTargetKeysMatch, resolveBackendTargetKeyV2 } from '@/agents/backendCatalog/backendTargetKeyV2';
 import { resolveReviewEngineTarget, type ExecutionRunsBackendSnapshotEntry } from '@/sync/domains/reviews/reviewEngineCatalog';
 import { resolveExecutionRunAvailableBackends } from '@/sync/domains/executionRuns/resolveExecutionRunAvailableBackends';
 import { findMachineAgentForBackendTargetKey } from '@/agents/machineAgents/machineAgentCatalog';
@@ -57,6 +57,12 @@ type ExecutionRunLauncherReviewRunnerChoice = NonNullable<ReviewEngineListItem['
 /** A choice a person (or a default) may newly pick: run-capable here and ready on the Machine. */
 export function isFreshExecutionRunBackendChoice(choice: ExecutionRunLauncherBackendChoice): boolean {
     return choice.disabled !== true && choice.setup === undefined;
+}
+
+/** Whether a choice runs the Agent a role's engine names (by canonical target identity). */
+export function choiceRunsAgent(choice: ExecutionRunLauncherBackendChoice, agentTargetKey: string): boolean {
+    return backendTargetKeysMatch(choice.targetKey, agentTargetKey)
+        || backendTargetKeysMatch(choice.backendTarget, agentTargetKey);
 }
 
 export function resolveInitialExecutionRunBackendTargetKey(

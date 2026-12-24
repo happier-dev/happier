@@ -4061,7 +4061,7 @@ const zhHant: typeof en = {
     chips: {
         engineTitle: '由誰回答',
         addReviewer: '新增審查者',
-        reviewerNeeded: '新增審查者後即可開始',
+        reviewerNeeded: '選擇審查者',
         removeReviewer: ({ name }) => `移除 ${name}`,
         scope: '審查範圍',
         advanced: '進階',
@@ -16082,8 +16082,6 @@ const zhHant: ReviewWalkthroughTranslations = {
         sharedWithRefusedTeamMissing: '此專案共用的某個團隊已不存在。請專案管理員更新共用設定。',
         sharedWithRefusedSourceUnavailable: '此專案在這個 Home 上對你不可用，因此無法確認團隊共用設定。',
         advanced: '進階',
-        advancedContents: '講解者、金鑰與帳戶',
-        advancedContentsWithCost: '講解者、金鑰與帳戶、費用估算',
         keysAndAccounts: '金鑰與帳戶',
         costEstimate: '費用估算',
         acceptEstimate: ({ engine, estimate }) => `接受 ${engine} 的 ${estimate} 估算`,
