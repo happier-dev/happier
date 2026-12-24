@@ -1593,8 +1593,14 @@ contributed Action, such as the selected Tasks source for Create, Edit or Status
 that Action's own policy decides as the person's UI press in
 `executeContributedAction`. The App applies the same rule before it sends such
 a call to a Machine, so it doesn't ask about a start its declaration lets a
-person make directly. An Agent, an Automation, a page that isn't in front and a
-plugin that calls by itself are never that press. A
+person make directly. A plugin's own page in front that calls one of its own
+Machine Actions with a local effect (`writesLocal`) is such a direct press too,
+also after a setup window the page opened: the App asks only when the declaration
+or a saved Ask does, and tells the Machine that the person decided. An outward or
+destructive Machine Action, such as closing a pull request, still asks there, and
+so does a page on a computer that another person holds. An
+Agent, an Automation, a page that isn't in front and a plugin that calls by
+itself are never that press. A
 Happier-task write is direct by declaration. A
 designed confirmation (Linear, GitHub), an explicit Contextual UI or Trusted
 plugins Ask, all ask. Off on either row refuses before any effect. A review
@@ -1606,6 +1612,8 @@ passes it up, and the pressed Action's executor returns its own review and
 child is admitted once without another policy read. A Machine-placed source
 receives `presentUserIntent: 'confirmed'` only for such a reviewed child. A bare
 press keeps its UI origin there, and the receiving daemon's own policy decides.
+An Action the page calls directly carries `confirmed` after the App's question or
+after a press for which the declaration needs none.
 When a mounted host control runs a Machine contribution directly, Home carries
 the physical requester to that daemon. If its policy asks the requester for
 review, the daemon returns the existing in-flow review to the same App. For

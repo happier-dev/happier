@@ -13603,13 +13603,17 @@ describe('present-user confirmation for daemon-target Actions', () => {
         ['html', 'channels', 'binding/update-v1', 'asks', ''],
         ['html', 'scm-github', 'github/releases/draft-edit', 'asks', ''],
         ['html', 'channels', 'binding/read-v1', 'runs', ''],
-        ['own_page', 'channels', 'binding/update-v1', 'asks', 'narrowing'],
+        ['own_page', 'channels', 'binding/update-v1', 'runs', 'narrowing'],
         ['own_page', 'channels', 'binding/update-v1', 'asks', 'clearing the approval profile'],
-        // Full Execute retains invocation policy even when called from the action's own page.
-        ['own_page', 'channels', 'binding/create-v1', 'asks', ''],
-        ['own_page', 'channels', 'connection/create-v1', 'asks', ''],
-        ['own_page', 'channels', 'connection/create-v1', 'asks', 'durable-push continuation'],
-        ['own_page', 'channels', 'connection/pairing-finalize-v1', 'asks', ''],
+        // The Action's own page in front is the person's press, as when that page asks for admission first,
+        // while the effect stays local. One that reaches outside still asks.
+        ['own_page', 'channels', 'binding/create-v1', 'runs', ''],
+        ['own_page', 'channels', 'connection/create-v1', 'runs', ''],
+        ['own_page', 'channels', 'connection/create-v1', 'runs', 'durable-push continuation'],
+        ['own_page', 'channels', 'connection/pairing-finalize-v1', 'runs', ''],
+        ['own_page', 'scm-github', 'github/pull-request/close-native', 'asks', ''],
+        // Its owner can change what a page on somebody else's computer does.
+        ['own_page', 'channels', 'connection/create-v1', 'asks', 'on another person\'s computer'],
         // An agent's document also retains its caller's confirmation policy.
         ['board_button_agent_caller', 'channels', 'binding/create-v1', 'asks', ''],
         ['html', 'channels', 'binding/create-v1', 'asks', ''],
@@ -13727,6 +13731,7 @@ describe('present-user confirmation for daemon-target Actions', () => {
             };
         } else {
             const requestSurface = { ...COMPOSED_SURFACE, pluginId: identity.pluginId, contributionId: 'channels-page' };
+            await publishPageMachine(home, machineId, variant === 'on another person\'s computer' ? 'computer-owner' : home.accountId);
             const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
             const account = await captureLazyActionAccountContext(home.id);
             onTestFinished(() => account.dispose());
@@ -13755,6 +13760,143 @@ describe('present-user confirmation for daemon-target Actions', () => {
         expect(shown).toHaveBeenCalledTimes(2);
         expect(effects).toEqual([input]);
         expect(approvalRequests).toEqual([]);
+    });
+
+    /** The computer whose plugin page is in front, held by this Account or by another person's. */
+    async function publishPageMachine(home: Readonly<{ id: string; accountId: string }>, machineId: string, ownerAccountId: string) {
+        const [{ createHydratedPlainMachineFixture }, { publishMachineInventoryForTest }] = await Promise.all([
+            import('@/dev/testkit/fixtures/machineFixtures'), import('@/dev/testkit/harness/machinePresence')]);
+        const previous = getStorage().getState();
+        onTestFinished(() => { getStorage().setState({ machines: previous.machines, machineListByServerId: previous.machineListByServerId,
+            machineListStatusByServerId: previous.machineListStatusByServerId }); });
+        await publishMachineInventoryForTest({ serverId: home.id, accountId: home.accountId },
+            [createHydratedPlainMachineFixture({ id: machineId, accountId: ownerAccountId,
+                machine: { activeAt: Date.now(), isShared: ownerAccountId !== home.accountId } })]);
+    }
+
+    it.each([
+        ['the person presses Review in the page\'s menu', { active: true }, { asked: 0, started: 1 }],
+        ['the page is no longer the one in front', { active: false }, { asked: 1, started: 0 }],
+        ['the person chose to be asked', { active: true, savedAsk: true }, { asked: 1, started: 0 }],
+        // Another plugin's page cannot lend the setup it chose, so it is refused before any question.
+        ['another plugin\'s page', { active: true, foreign: true }, { asked: 0, started: 0 }],
+    ] as const)('starts a pull request Review after its setup window without a second question (%s)', async (_label, mode, expected) => {
+        const [{ PLUGIN_MANIFEST }, { TriageEntryActionControls }, { useTriageEntrySessionStart }, { TRIAGE_DEFAULT_ACTIONS_V1 },
+            { TESTKIT_OBSERVED_REVISION, testkitConfiguredInstance }, { testkitLocator }, { PluginUiProvider }] = await Promise.all([
+            import('../../../../../../packages/plugins/triage/src/manifest'),
+            import('../../../../../../packages/plugins/triage/src/ui/header/entryActionControls'),
+            import('../../../../../../packages/plugins/triage/src/ui/header/useEntrySessionStart'),
+            import('../../../../../../packages/plugins/triage/src/settings/actions'),
+            import('../../../../../../packages/plugins/triage/src/sessions/testkit/entrySessionTestkit.test-support'),
+            import('../../../../../../packages/plugins/triage/src/corpus/testkit/observations.test-support'),
+            import('../../../../../../packages/plugin-ui/src/components/PluginUiProvider'),
+        ]);
+        const ingested = ingestPluginManifestV2(PLUGIN_MANIFEST);
+        if (!ingested.ok) throw new Error('Triage manifest must ingest');
+        const identity = { pluginId: ingested.manifest.id, localId: 'sessions/start-entry-v1' };
+        const declared = ingested.manifest.contributes.actions.find(entry => entry.id === identity.localId)!;
+        const review = TRIAGE_DEFAULT_ACTIONS_V1.find(entry => entry.target.kind === 'reviewStart')!;
+        const qualifiedId = buildQualifiedPluginContributionKey(identity);
+        clientActionSchemasByQualifiedId.set(qualifiedId, { inputSchema: { type: 'object' } });
+        onTestFinished(() => { clientActionSchemasByQualifiedId.delete(qualifiedId); });
+        const action = PluginProjectedActionV2Schema.parse({ ...resolveDaemonTargetAction(identity), scopes: declared.scopes,
+            surfaces: declared.surfaces, dangerLevel: declared.dangerLevel, confirmation: declared.confirmation,
+            confirmationWhen: declared.confirmationWhen });
+        const home = rpcHomes.get('server-client-action')!;
+        const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+        const account = await captureLazyActionAccountContext(home.id);
+        onTestFinished(() => account.dispose());
+        if ('savedAsk' in mode) {
+            const previous = getStorage().getState();
+            onTestFinished(() => { getStorage().setState(previous); });
+            getStorage().setState(state => ({ ...state, settings: { ...state.settings, actionsSettingsV1: normalizeActionsSettingsV1({ v: 1,
+                actions: { [formatQualifiedPluginActionId(identity)]: { approvalRequiredSurfaces: ['ui'] } } }) } }));
+        }
+        await publishPageMachine(home, 'machine-1', home.accountId);
+        // The Machine is the boundary: it answers the start the App sent it.
+        const starts: ReturnType<typeof DaemonPluginStructuredMessageActionExecuteRequestSchema.parse>[] = [];
+        daemonRpc.mockImplementation(async (request: Readonly<{ method: string; payload?: unknown }>) => {
+            if (request.method !== RPC_METHODS.DAEMON_PLUGIN_STRUCTURED_MESSAGE_ACTION_EXECUTE) return answerActionSchemasRead(request);
+            starts.push(DaemonPluginStructuredMessageActionExecuteRequestSchema.parse(request.payload));
+            return { ok: true, result: { v: 1, type: 'linkPending', sessionId: 'review-session', disposition: 'created' } };
+        });
+        const entryRef = { source: { pluginId: 'happier.example.source', localId: 'example-forge' },
+            kindId: 'pull-request', collisionScope: 'example/repository', entryId: '17' };
+        const point = { pointId: 'sources', protocol: { id: 'sources', version: 1 } };
+        const contributor = { pluginId: entryRef.source.pluginId, contributionId: entryRef.source.localId,
+            occurrenceId: 'example-forge-occurrence', sourceCustody: CONTRIBUTOR_SOURCE_CUSTODY };
+        // The host mints this handle; the page only passes it back, so its private mark is absent here.
+        const operation = { point, contributor, role: 'prepareReviewWorkspace',
+            action: { pluginId: entryRef.source.pluginId, localId: 'prepare-review-workspace' } };
+        const instance = testkitConfiguredInstance();
+        const pagePluginId = 'foreign' in mode ? 'example.other-plugin' : identity.pluginId;
+        const requestSurface = { ...COMPOSED_SURFACE, pluginId: pagePluginId, contributionId: 'pull-request' };
+        const windows: string[] = [];
+        const host = createPluginSurfaceActionHostApi({ surfaceContext: requestSurface,
+            actionAccountLifetime: account.accountLifetime,
+            callerSourceCustody: TARGET_SOURCE_CUSTODY, targetSourceCustody: TARGET_SOURCE_CUSTODY,
+            callerBinding: { ...mountedCallerBinding({ pluginId: pagePluginId, contributionLocalId: requestSurface.contributionId }),
+                sourceCustody: TARGET_SOURCE_CUSTODY },
+            resolveContributedAction: () => action,
+            contributedAction: { machineId: 'machine-1', serverId: home.id, accountLifetime: account.accountLifetime },
+            // The setup window is the person's own answer: it closes a moment before the start is sent.
+            selectActionInput: async request => {
+                const payload = request.payload as Readonly<{ operation?: unknown; draft?: PluginUiJsonValueV1 }>;
+                await new Promise(resolve => setTimeout(resolve, 5));
+                if (payload.operation === undefined) {
+                    windows.push('setup');
+                    return { kind: 'serverStartDraft', draft: { executionTarget: { serverId: home.id, machineId: 'machine-1' },
+                        agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.opencode', localId: 'opencode' } },
+                        directory: { kind: 'path', path: '/workspaces/example' } } };
+                }
+                windows.push('workspace');
+                return { kind: 'submitted', action: operation.action, input: payload.draft ?? {},
+                    selection: { target: { pluginId: pagePluginId, sourceCustody: TARGET_SOURCE_CUSTODY }, point,
+                        contributor: { pluginId: contributor.pluginId, contributionId: contributor.contributionId,
+                            sourceCustody: contributor.sourceCustody } },
+                    connectedAccount: { kind: 'selected', fieldPath: 'instance.binding.account', ref: instance.binding.account! },
+                    presentation: { connectedAccountLabel: 'Work account', machineDisplayName: 'Development Mac' } } as unknown as PluginUiJsonValueV1;
+            } });
+        const carrier = await physicalHostApiCarrier('react-native', host, () => true, 'plain', requestSurface, mode.active);
+        onTestFinished(async () => { await carrier.dispose(); host.dispose?.(); });
+        const shown = vi.fn((_approve: () => void, decline: () => void) => { decline(); });
+        nestedActionConfirmation.onShow = shown;
+        onTestFinished(() => { nestedActionConfirmation.onShow = null; });
+
+        let phase: ReturnType<typeof useTriageEntrySessionStart>['phase'] | undefined;
+        const Page = () => {
+            const start = useTriageEntrySessionStart();
+            phase = start.phase;
+            return React.createElement(TriageEntryActionControls, { target: { kind: 'entry', sectionId: 'open', entryRef,
+                sourceInstanceId: instance.instance.sourceInstanceId }, actions: TRIAGE_DEFAULT_ACTIONS_V1,
+                workflowSubject: 'pullRequest', viewerIsAuthor: true, reviewPreparation: 'ready',
+                onAction: request => { start.start({ action: request.action, entryRef,
+                    display: { locator: { webUrl: 'https://example.test/pull/17' }, scopeLabel: 'example/repository' },
+                    sourceInstance: { source: entryRef.source, sourceInstanceId: request.sourceInstanceId },
+                    presentation: { label: 'Repair the parser' },
+                    reviewWorkspace: { operation: operation as never, preparation: { instance, entryRef,
+                        lastKnownLocator: testkitLocator(), observed: TESTKIT_OBSERVED_REVISION } } }); } });
+        };
+        const surface = createPluginSurfaceContextFixture({ mount: { kind: 'destination',
+            destination: { pluginId: pagePluginId, localId: requestSurface.contributionId }, container: 'appPage' } });
+        const screen = await renderScreen(React.createElement(PluginUiProvider, { hostApi: carrier.api, context: surface },
+            React.createElement(Page)));
+        onTestFinished(() => screen.unmount());
+        // The overlay itself needs a browser's measurements; its row is chosen through the menu's own callback.
+        const rows = screen.root.findAll(node => typeof node.props.onSelect === 'function' && Array.isArray(node.props.groups ?? node.props.items))
+            .flatMap(menu => [...(menu.props.items ?? []), ...(menu.props.groups ?? []).flatMap((group: Readonly<{ items: unknown[] }>) => group.items)]
+                .map((row: Readonly<{ id: string; label?: string }>) => ({ menu, row })));
+        const reviewRow = rows.find(({ row }) => row.label === review.label);
+        if (!reviewRow) throw new Error(`No menu row named ${review.label}: ${JSON.stringify(rows.map(({ row }) => row))}`);
+        await act(async () => { reviewRow.menu.props.onSelect(reviewRow.row.id); });
+        await act(async () => { await vi.waitFor(() => {
+            if (!phase || !['settled', 'unavailable', 'idle'].includes(phase.kind)) throw new Error(`still ${phase?.kind}`);
+        }, { timeout: 10_000 }); });
+        expect(windows, JSON.stringify(phase)).toEqual(['setup', 'workspace']);
+        expect({ asked: shown.mock.calls.length, started: starts.length }, JSON.stringify(phase)).toEqual(expected);
+        // The Machine receives what it received after the person's yes, so the checkout is decided as before.
+        if (expected.started) expect(starts[0]).toMatchObject({ qualifiedActionId: qualifiedId, presentUserIntent: 'confirmed',
+            selectedActionInputCarrier: { operation } });
     });
 
     it.each([

@@ -62,6 +62,11 @@ export function isUiAccountActionForeignMachine(account: Pick<ActionAccountConte
     return !!machine?.access && machine.access.custodian.accountId !== account.accountId;
 }
 
+/** Whether the Account holds this Machine itself; an unknown one, or one that names no owner, does not count. */
+export function isUiAccountActionOwnMachine(account: Pick<ActionAccountContext, 'serverId' | 'accountId'>, machineId: string): boolean {
+    return ownMachines(account).some(machine => machine.id === machineId);
+}
+
 /** Automatic Account execution stays on an own Machine; explicit native targets retain their reviewed path. */
 export function resolveUiAccountActionFallbackMachineId(account: Pick<ActionAccountContext, 'serverId' | 'accountId'>,
     options?: Readonly<{

@@ -91,8 +91,8 @@ describe('contributed download through the mounted Action dispatcher and platfor
                     return;
                 }
                 expect(actionCalls, JSON.stringify(result)).toBe(1); expect(seenDestinations[0]).toBeTruthy();
-                // A download runs on the Machine, so the page's own press still asks once: the presentUserUi
-                // exemption covers a page's Account Actions only (docs/plugin-platform.md).
+                // This page isn't marked as the one in front, so its call isn't the person's press and asks once
+                // (docs/plugin-platform.md, "confirmationWhen").
                 expect(Modal.show).toHaveBeenCalledTimes(1); expect(Modal.confirm).not.toHaveBeenCalled();
                 expect(harness.rpcRequests.some(request => request.method === 'daemon.filesystem.download')).toBe(false);
                 if (outcome === 'completed') { expect(result).toMatchObject({ success: true, status: 'completed', destinationId: seenDestinations[0], sizeBytes: 3 });

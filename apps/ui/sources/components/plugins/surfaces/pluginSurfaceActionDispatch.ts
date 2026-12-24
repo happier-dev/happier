@@ -139,7 +139,7 @@ import { randomUUID } from '@/platform/randomUUID';
 import { getCurrentAuth } from '@/auth/context/currentAuth';
 import { requestHostedTermsAcceptance } from '@/components/account/auth/requestHostedTermsAcceptance';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
-import { resolveCurrentUiActionMachineId } from '@/sync/ops/actions/accountActionDeps';
+import { isUiAccountActionOwnMachine, resolveCurrentUiActionMachineId } from '@/sync/ops/actions/accountActionDeps';
 import { createUiActionAutomationPortV1 } from '@/sync/ops/actions/actionAutomations';
 import { readMachineTargetForSession } from '@/sync/ops/sessionMachineTarget';
 
@@ -1458,10 +1458,16 @@ async function settleDaemonActionPresentUserIntent(
     // The receiving daemon owns Environment admission. Its typed no-handler
     // refusal can ask this UI for a person's decision on a fresh request.
     if (projectedAction.approvalScope === 'environment' && !requestedByDaemon) return { ok: true };
-    // The own-page policy is available to the person whose Account owns the mount.
-    // Saved Ask still uses the invoking authority.
+    // The own-page policy is available to the person whose Account owns the mount: for the page's
+    // admission, and for its direct call when the effect stays local on their own computer. As on the
+    // CLI, an outward or destructive call still asks; so does a page on a computer another person holds,
+    // who can change what it does. Saved Ask still uses the invoking authority.
     const mountScope = input.actionAccountLifetime?.scope;
-    if (input.admissionOnly && mountScope && isActiveOwnMountedAction(input, identity, hostContext, projectedAction)) {
+    const pressedOnOwnPage = mountScope !== undefined
+        && (input.admissionOnly === true || projectedAction.dangerLevel === 'writesLocal' && input.contributedAction !== undefined
+            && isUiAccountActionOwnMachine(mountScope, input.contributedAction.machineId))
+        && isActiveOwnMountedAction(input, identity, hostContext, projectedAction);
+    if (pressedOnOwnPage) {
         try {
             const mounted = await captureOwnMountedDeclarationAuthority(mountScope.serverId, mountScope, input.signal);
             declarationAuthority = mounted.authority;
@@ -1474,7 +1480,11 @@ async function settleDaemonActionPresentUserIntent(
     }
     if (!requiresContributedActionCurrentIntent(identity, invocationSurface, projectedAction, normalizedInput,
         invocationAuthority, hostContext, undefined, requestedByDaemon, declarationAuthority)) {
-        return { ok: true };
+        // The press itself is the person's decision the declaration asks for. The Machine is told so:
+        // a page's call alone doesn't show it who pressed.
+        return pressedOnOwnPage && declarationAuthority === 'present_user'
+            ? confirmInvocation(fingerprintPluginAccountActionConfirmation({ input: approvedInvocation, pluginId: identity.pluginId }))
+            : { ok: true };
     }
     if (input.hostAction?.context?.interactivePresentation === 'unavailable') {
         return failure('unavailable', 'action_interactive_review_required');
