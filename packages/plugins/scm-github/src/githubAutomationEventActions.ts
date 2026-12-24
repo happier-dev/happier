@@ -15,6 +15,7 @@ import {
 
 import { createGithubApiClient } from './observations/githubApiClient.js';
 import {
+  parseGithubAutomationRepositoryEventSourceConfig,
   replaceGithubAutomationEventHistoryGapWithBaseline,
   type GithubAutomationEventSourceDefinitionV1,
 } from './observations/githubAutomationEventObserver.js';
@@ -23,7 +24,9 @@ import {
   resolveGithubRepositoryWithClient,
 } from './observations/githubRepositoryResolution.js';
 import { parseGithubRepositorySetupInput } from './observations/githubRepositorySetupInput.js';
-import { githubChecksSourceInstanceId, parseGithubChecksSource } from './observations/githubChecksSource.js';
+import { githubChecksSourceInstanceId, isGithubPullRequestChecksEvent, parseGithubChecksSource, projectGithubChecksEventObservation,
+  projectGithubChecksSourceEvents } from './observations/githubChecksSource.js';
+import { readGithubPullRequestChecks } from './triage/checks.js';
 import {
   GITHUB_AUTOMATION_REPOSITORY_SOURCE_CONTRACT_VERSION,
   GITHUB_AUTOMATION_REPOSITORY_SETUP_ACTION_ID,
@@ -229,6 +232,41 @@ export async function setupGithubPullRequestChecksSource(input: unknown, context
     sourceInstanceId: githubChecksSourceInstanceId(repository.repositoryId, checks),
     sourceConfig: { ...config, checks }, displayLabel: `${setup.displayLabel}#${checks.pullRequestNumber} · ${checks.selection} checks`,
   });
+}
+
+/**
+ * Reads one saved checks trigger's current status from GitHub and evaluates that trigger once. Admission is the
+ * watcher's own: the same status is the same occurrence, so it never starts a second Run, then or later.
+ * `credentialRef` repeats the trigger's account because the host grants this call exactly the account in its input.
+ */
+export async function checkGithubPullRequestChecksNow(input: unknown, context: PluginInvocationContext) {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) throwHistoryGapResetInputInvalid();
+  const { credentialRef: _granted, ...raw } = input as Readonly<Record<string, unknown>>;
+  const selector = parseGithubAutomationHistoryGapResetInput(raw);
+  const source = await readCurrentGithubAutomationEventSource({ context, selector });
+  if (source === null || !isGithubPullRequestChecksEvent(source.definition.eventRef)) return { kind: 'stale' as const };
+  const { definition } = source;
+  const { credentialRef, repository, checks } = parseGithubAutomationRepositoryEventSourceConfig(definition.sourceConfig);
+  if (!checks) return { kind: 'stale' as const };
+  const client = await createGithubApiClient(context, credentialRef);
+  const surface = await readGithubPullRequestChecks({ route: repository, headSha: checks.headSha,
+    observation: { pullRequestNumber: checks.pullRequestNumber, selection: checks.selection } }, { client, now: Date.now, signal: context.signal });
+  const { snapshot, events } = projectGithubChecksSourceEvents({
+    repositoryId: repository.repositoryId, nameWithOwner: repository.nameWithOwner }, surface);
+  const event = events.find(candidate => candidate.eventRef.localId === definition.eventRef.localId);
+  if (!event) return { kind: 'notMatched' as const, state: snapshot.state };
+  const { eventRef, occurrenceId, occurredAt, observationReceivedAt, payload } = projectGithubChecksEventObservation(event, definition, Date.now());
+  const admission = await context.services.actions.execute('automation.event.admit',
+    { eventRef, occurrenceId, occurredAt, observationReceivedAt, payload, definitions: [selector] }, { signal: context.signal });
+  if (isPluginActionApprovalRequestCreated(admission)) return { kind: 'notStarted' as const, reason: 'approvalRequested' };
+  const outcome = admission.results[0];
+  switch (outcome?.kind) {
+    case 'admitted': return { kind: 'started' as const, runId: outcome.runId };
+    case 'rejoined': return { kind: 'alreadyRan' as const, runId: outcome.runId };
+    case 'skipped': case 'blocked': return { kind: 'notStarted' as const, reason: outcome.reason };
+    case 'refreshDefinition': return { kind: 'stale' as const };
+    default: return { kind: 'notStarted' as const, reason: 'observed' };
+  }
 }
 
 /**

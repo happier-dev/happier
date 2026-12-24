@@ -73,7 +73,29 @@ export const GITHUB_EVENT_SETUP_ACTIONS_V1 = Object.freeze({
   pluginId: 'happier.scm.forge.github',
   repository: 'automation/setup-repository-event-v1',
   deploymentReview: 'automation/setup-deployment-review-event-v1',
+  /** Reads a saved pull request checks trigger's status once, on demand. */
+  checksNow: 'automation/check-pull-request-checks-now-v1',
 } as const);
+
+const GITHUB_CHECKS_EVENT_LOCAL_IDS_V1: ReadonlySet<string> = new Set([
+  'automation/pull-request-checks-completed-v1',
+  'automation/pull-request-checks-failed-v1',
+  'automation/pull-request-checks-passed-v1',
+]);
+
+export function isGithubChecksEventV1(eventRef: Readonly<{ pluginId: string; localId: string }>): boolean {
+  return eventRef.pluginId === GITHUB_EVENT_SETUP_ACTIONS_V1.pluginId && GITHUB_CHECKS_EVENT_LOCAL_IDS_V1.has(eventRef.localId);
+}
+
+/** What one on-demand check did. `notStarted` carries the Home's own admission reason. */
+export const GithubChecksNowResultV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.enum(['started', 'alreadyRan']), runId: z.string() }),
+  z.strictObject({ kind: z.literal('notMatched'), state: z.string() }),
+  z.strictObject({ kind: z.literal('notStarted'), reason: z.string() }),
+  /** The trigger is off, changed or gone. */
+  z.strictObject({ kind: z.literal('stale') }),
+]));
+export type GithubChecksNowResultV1 = z.infer<typeof GithubChecksNowResultV1Schema>;
 
 /**
  * Builds the exact Action result schema bound to one Automation Event source

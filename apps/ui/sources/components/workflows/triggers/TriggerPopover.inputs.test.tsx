@@ -738,6 +738,109 @@ describe('Run a workflow trigger inputs', () => {
         expect(screen.getTextContent()).not.toContain('workflows.triggers.popover.nextOccurrence');
     });
 
+    it('checks a saved CI trigger once on the Machine that watches it and says what came of it', async () => {
+        const { answerExternalActionAccountForHome } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
+        const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+        const { createHydratedPlainMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+        const { resolveServerProfileScopeIdForIdentifier } = await import('@/sync/domains/server/serverProfiles');
+        const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const { AutomationDefinitionDetailSchema } = await import('@happier-dev/protocol/automations/automationApiV3');
+        const { AutomationSourceSelectorIdV1Schema } = await import('@happier-dev/protocol/automations/automationEventJsonBoundsV1');
+        const { AutomationTriggerIdSchema } = await import('@happier-dev/protocol/automations/automationTriggerIdentity');
+        const { sealAutomationTriggerDefinitionStoredEnvelopeV1 } = await import('@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent');
+        const { createEmptyAccountBootstrapHttpResponse } = await import('@/dev/testkit/fixtures/accountBootstrapHttpBoundary');
+        const { restoreServerAccountForTest } = await import('@/dev/testkit/harness/serverAccountConnectionHarness');
+        const { createAccountTokenForTests } = await import('@/dev/testkit/harness/homeGovernanceHarness');
+        const profileId = await home.addHome({ name: 'CI trigger', serverUrl: 'https://trigger-ci.test',
+            accountId: 'account-a', currentAccount: true, serverIdentityId: 'srv_trigger-ci' });
+        serverId = resolveServerProfileScopeIdForIdentifier(profileId);
+        publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
+        publishAppliedActiveServerRuntimeAvailability(true);
+        getStorage().setState({ profileScope: { serverId, accountId: 'account-a' }, settingsScope: { serverId, accountId: 'account-a' } });
+        home.answer(serverId, '/v1/account/encryption/currentness', { body: createPlainAccountEncryptionCurrentnessFixture() });
+
+        const connection = await restoreServerAccountForTest({ serverUrl: 'https://trigger-ci.test', accountId: 'account-a', serverIdentityId: 'srv_trigger-ci',
+            request: async (url, init) => {
+                const path = new URL(String(url)).pathname;
+                // No other plugin is installed on this Home.
+                return (path.includes('/plugins/availability/') ? createEmptyAccountBootstrapHttpResponse(path, init) : null) ?? await home.request(url, init);
+            },
+            credentials: { token: createAccountTokenForTests('account-a', { currentAccount: true }) } });
+        onTestFinished(() => connection.dispose());
+
+        const eventRef = { pluginId: 'happier.scm.forge.github', localId: 'automation/pull-request-checks-failed-v1' };
+        const credentialRef = { service: { pluginId: eventRef.pluginId, localId: 'github-account' }, accountId: 'acct-1' };
+        const triggerId = AutomationTriggerIdSchema.parse('trigger-ci');
+        const sourceSelectorId = AutomationSourceSelectorIdV1Schema.parse('11111111-1111-4111-8111-111111111111');
+        home.answer(serverId, '/v3/automations/automation-ci', { body: AutomationDefinitionDetailSchema.parse({
+            id: 'automation-ci', name: 'CI', description: null, enabled: true, targetType: 'newSession', existingSessionId: null,
+            templateVersion: 1, lastRunAt: null, createdAt: 1, updatedAt: 2,
+            assignments: [{ machineId: 'watching-machine', enabled: true, priority: 100, updatedAt: null }],
+            triggers: [{ id: triggerId, revision: 3, enabled: true, createdAt: 1, updatedAt: 2, kind: 'pluginEvent',
+                eventRef, sourceSelectorId, sourceContractVersion: 1,
+                observation: { kind: 'checkpointedPull', watcher: { machineId: 'watching-machine', machineInstallationId: 'installation-1',
+                    pluginId: eventRef.pluginId, materializationId: 'github-1' } },
+                sourceStatus: null, sourceCatalogStatus: null,
+                triggerDefinitionEnvelope: JSON.stringify(sealAutomationTriggerDefinitionStoredEnvelopeV1({ mode: 'plain',
+                    binding: { v: 1, automationId: 'automation-ci', triggerId, triggerRevision: 3, triggerKind: 'pluginEvent', eventRef, sourceSelectorId },
+                    definition: { v: 1, sourceInstanceId: 'github:repository:77', sourceConfig: { v: 1, credentialRef },
+                        displayLabel: 'acme/widgets#7', filter: null, maximumObservationAgeMs: null } })) }],
+            executionRecipe: { v: 1, templateVersion: 1, template: { t: 'plain', v: { v: 1, prompt: 'Look at CI.' } }, triggerEvidence: null,
+                target: { kind: 'newSession', spawn: { executionTarget: { serverId: 'srv_trigger-ci', machineId: 'watching-machine' },
+                    directory: { kind: 'path', path: '/workspace' },
+                    agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } } } },
+        }) });
+        const requests: unknown[] = [];
+        let result: unknown = { kind: 'notMatched', state: 'passed' };
+        const boundary = await answerExternalActionAccountForHome(home, serverId, {
+            machineId: 'watching-machine', actionId: 'action.invoke', tokenEpoch: 0,
+            execute: (input) => { requests.push(input); return result; },
+        });
+        await publishMachineInventoryForTest({ serverId, accountId: 'account-a' }, [createHydratedPlainMachineFixture({
+            id: boundary.machine.id, accountId: 'account-a', machine: { activeAt: Date.now() },
+        })]);
+        home.answer(serverId, '/v1/machines', { body: [boundary.machine] });
+        // The watching Machine reports the GitHub plugin's own declaration of this Action.
+        const { PLUGIN_MANIFEST: github } = await import('../../../../../../packages/plugins/scm-github/src/manifest');
+        const { PluginProjectedActionV2Schema } = await import('@happier-dev/protocol/daemon/contributionRegistryProjection');
+        const declared = github.contributes.actions!.find(action => action.id === 'automation/check-pull-request-checks-now-v1')!;
+        machineRpc.mockImplementation(request => {
+            if (request.method === `watching-machine:${RPC_METHODS.DAEMON_PLUGIN_ACTION_SCHEMAS_READ}`) {
+                return { ok: true, inputSchema: declared.inputSchema, outputSchema: declared.resultSchema };
+            }
+            if (request.method !== `watching-machine:${RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE}`) return { error: 'method_not_found' };
+            return { protocolVersion: 1, projection: PluginProjectionV2Schema.parse({ v: 2, generation: 1, installedPackagesById: {}, familiesById: {},
+                actionsById: { [`${eventRef.pluginId}/${declared.id}`]: PluginProjectedActionV2Schema.parse({
+                    id: declared.id, pluginId: eventRef.pluginId, title: 'Run check now', scopes: declared.scopes, surfaces: declared.surfaces,
+                    execution: { target: 'daemon' }, dangerLevel: declared.dangerLevel,
+                    confirmation: { title: 'Run check now' }, confirmationWhen: declared.confirmationWhen,
+                    occurrenceId: 'github-1', available: true,
+                    executionOrigin: { serverIdentityId: 'srv_trigger-ci', materializationRef: {
+                        pluginId: eventRef.pluginId, machineId: 'watching-machine', materializationId: 'github-1' } },
+                }) } }) };
+        });
+
+        const popover = (event: typeof eventRef) => <TriggerPopover testID="ci" anchorRef={React.createRef()}
+            accountLifetime={captureActiveServerAccountScopeLifetime()} serverId={serverId} eventEdit={{ automationId: 'automation-ci', triggerId }}
+            onRequestClose={vi.fn()} whenKinds={['pluginEvent']} sessionId={null} showThen={false}
+            initial={{ when: { kind: 'pluginEvent', value: null, eventRef: event }, enabled: true,
+                then: { kind: 'notifyMe', title: '', message: 'CI', channels: [] } }}
+            workflowOptions={[]} onSubmit={vi.fn<ExistingTriggerSubmit>(async () => {})} />;
+        const screen = await renderScreen(popover(eventRef));
+        await screen.pressByTestIdAsync('ci-check-now');
+        await waitForHomeGovernance(() => expect(screen.findByTestId('ci-check-now-result')).not.toBeNull());
+        expect(screen.getTextContent()).toContain('workflows.triggers.activity.checkNow.passed');
+        expect(requests).toEqual([{ action: { pluginId: eventRef.pluginId, localId: 'automation/check-pull-request-checks-now-v1' },
+            expectedContributorOccurrenceId: 'github-1',
+            input: { automationId: 'automation-ci', triggerId, triggerRevision: 3, sourceSelectorId, credentialRef } }]);
+        result = { kind: 'started', runId: 'run-1' };
+        await screen.pressByTestIdAsync('ci-check-now');
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('workflows.triggers.activity.checkNow.started'));
+
+        const push = await renderScreen(popover({ ...eventRef, localId: 'automation/repository-pushed-v1' }));
+        expect(push.findByTestId('ci-check-now')).toBeNull();
+    });
+
     it('pushes the event step in the same surface and returns without losing the parent draft', async () => {
         const screen = await renderScreen(<TriggerPopover testID="event-step" anchorRef={React.createRef()}
             onRequestClose={vi.fn()} whenKinds={['pluginEvent']} sessionId={null}

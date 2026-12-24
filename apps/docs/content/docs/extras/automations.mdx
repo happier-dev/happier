@@ -419,6 +419,11 @@ pull-request checks-completed trigger. Select the GitHub source and checks to
 watch when configuring the trigger. A passing result stays quiet. A failing
 result for the current PR head starts a read-only Scout to investigate the check logs.
 
+To check without waiting for the next change, open the saved trigger and choose
+**Run check now**. Happier reads the checks once on the computer that watches
+them and starts a run if they match, or tells you why nothing started. The same
+check status never starts a second run.
+
 **Triage session questions** checks the question that triggered the Workflow. A
 question already answered settles as skipped. The starter can answer within the
 attached approval profile. When the classifier abstains, the original question

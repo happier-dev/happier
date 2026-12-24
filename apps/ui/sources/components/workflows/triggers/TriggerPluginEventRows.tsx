@@ -4,6 +4,7 @@ import { StyleSheet } from 'react-native-unistyles';
 import type { AutomationRunPluginEventTriggerEvidenceV1 } from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
 import type { PluginEventAutomationSetupSeed } from '@/components/automations/editor/pluginEventAutomationSetup';
 
+import { isGithubChecksEventV1 } from '@happier-dev/protocol/automations/event-setup-result';
 import { HOME_MONITOR_EVENT_REFS_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { buildServiceCheckHref } from '@/components/projects/deployments/deploymentNavigation';
@@ -19,6 +20,7 @@ import type { WorkflowRetainedEventDraftRef } from '@/sync/domains/workflows/wor
 import { sync } from '@/sync/sync';
 import { t } from '@/text';
 import type { TriggerWhenValue } from './sessionTriggerForm';
+import { TriggerCheckNowRow } from './TriggerCheckNowRow';
 import { TriggerEventDiagnostic } from './TriggerEventDiagnostic';
 
 const styles = StyleSheet.create({
@@ -139,6 +141,10 @@ export function TriggerPluginEventRows(props: Readonly<{
                 title={t(props.when.value || props.eventEdit || props.initialEventEditSeed ? 'workflows.triggers.popover.editEvent' : 'workflows.triggers.popover.configureEvent')}
                 subtitle={props.eventTitle}
                 detail={sourceLabel} onPress={open} />}
+        {/* The saved source is what gets checked, so an edited one offers this again once it is saved. */}
+        {!editing && props.eventEdit && props.when.value === null && eventRef && isGithubChecksEventV1(eventRef)
+            ? <TriggerCheckNowRow key={`${props.eventEdit.automationId}:${props.eventEdit.triggerId}`} testID={`${props.testID}-check-now`}
+                automationId={props.eventEdit.automationId} triggerId={props.eventEdit.triggerId} accountLifetime={props.accountLifetime} /> : null}
         {matchesRetained ? <TriggerEventDiagnostic testID={`${props.testID}-test`} kind="retained"
             retainedEvent={retained} trigger={source} serverId={props.serverId} accountLifetime={props.accountLifetime} disabled={editing} />
             : props.activityEvent ? <TriggerEventDiagnostic testID={`${props.testID}-test`} kind="evidence"

@@ -81,7 +81,7 @@ import {
   type GithubRepositoryEventsCursorV1,
 } from './githubRepositoryEventsCursor.js';
 import { requireGithubAccountStorage } from '../requiredAccountStorage.js';
-import { projectGithubChecksSourceEvents, githubChecksSourceInstanceId, isGithubChecksEvent, parseGithubChecksSource } from './githubChecksSource.js';
+import { projectGithubChecksEventObservation, projectGithubChecksSourceEvents, githubChecksSourceInstanceId, isGithubChecksEvent, parseGithubChecksSource } from './githubChecksSource.js';
 import { readGithubPullRequestChecks } from '../triage/checks.js';
 import type { PluginManifest } from '@happier-dev/plugin-sdk/manifest';
 import { parseGithubDeploymentMonitoringSourceConfig } from './githubProviderContracts.js';
@@ -1058,7 +1058,7 @@ type GithubGroupProviderCandidateV1 =
   | Readonly<{ kind: 'repository'; polled: GithubRepositoryEventsPollResultV1<GithubRepositoryEventFactsV1>;
     previewHeads: PromiseSettledResult<Awaited<ReturnType<typeof readGithubPreviewHeadUpdates>>> | null;
     readOpenPreviewPullRequest?: ReturnType<typeof createGithubOpenPreviewPullRequestReader> }>
-  | Readonly<{ kind: 'checks'; surface: Awaited<ReturnType<typeof readGithubPullRequestChecks>> }>
+  | Readonly<{ kind: 'checks'; surface: Awaited<ReturnType<typeof readGithubPullRequestChecks>>; observationReceivedAt: number }>
   | Readonly<{ kind: 'deployment'; candidate: GithubDeploymentReviewCandidateV1 }>;
 
 /** Raw native facts for one finite Account-bound group, never a row's cursor decision. */
@@ -1100,9 +1100,10 @@ async function readGroupProviderCandidate(input: Readonly<{
     ...(input.deliveredRunId === undefined ? {} : { deliveredRunId: input.deliveredRunId }),
   }, input.context) };
   if (source.checks) {
-    return { kind: 'checks', surface: await readGithubPullRequestChecks({ route: source.repository, headSha: source.checks.headSha,
+    const surface = await readGithubPullRequestChecks({ route: source.repository, headSha: source.checks.headSha,
       observation: { pullRequestNumber: source.checks.pullRequestNumber, selection: source.checks.selection },
-    }, { client, now: input.now, signal: input.context.signal }) };
+    }, { client, now: input.now, signal: input.context.signal });
+    return { kind: 'checks', surface, observationReceivedAt: readObserverNow(input.now) };
   }
   const cursors = eligible.map(member => member.row ? loadCheckpoint({ source: member.source, row: member.row }).cursor : null);
   const cursor = cursors[0] ?? null;
@@ -1293,12 +1294,11 @@ async function runObservedSource(input: Readonly<{
       }, surface);
       const observedAtMs = readObserverNow(input.now);
       const changed = previous?.cursor.evidenceKey !== evidenceKey;
-      const event = events.find((candidate) => candidate.eventRef.localId === source.definition.eventRef.localId);
-      const observations: PluginEventObservationV1[] = row && changed && event ? [{
-        eventRef: event.eventRef, sourceInstanceId: source.definition.sourceInstanceId,
-        sourceContractVersion: source.definition.sourceContractVersion, occurrenceId: event.occurrenceId,
-        occurredAt: observedAtMs, observationReceivedAt: observedAtMs, observedDelta: 1, payload: event.payload,
-      }] : [];
+      const event = events.find((entry) => entry.eventRef.localId === source.definition.eventRef.localId);
+      const observations: PluginEventObservationV1[] = row && changed && event ? [projectGithubChecksEventObservation(event, {
+        sourceInstanceId: source.definition.sourceInstanceId,
+        sourceContractVersion: source.definition.sourceContractVersion,
+      }, candidate.observationReceivedAt)] : [];
       const disposition = await processCheckpointedPluginEventAttemptV1({
         context: input.context, definitions: [input.source.definition], observations, complete: true, isCurrent: input.isDefinitionCurrent,
         save: async () => {

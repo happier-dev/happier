@@ -62,6 +62,7 @@ import {
 import {
   resetGithubRepositoryEventHistoryGap,
   setupGithubRepositoryEventSource,
+  checkGithubPullRequestChecksNow,
   setupGithubPullRequestChecksSource,
   setupGithubDeploymentReviewEventSource,
 } from './githubAutomationEventActions.js';
@@ -69,7 +70,7 @@ import { GITHUB_AUTOMATION_EVENT_CATALOG } from './githubAutomationEvents.js';
 import { GITHUB_DEPLOYMENT_ACTIONS_V1 } from './actions/deploymentReviews.js';
 import { GITHUB_DEPLOYMENT_MONITORING_ACTIONS_V1 } from './actions/deploymentMonitoring.js';
 import { GITHUB_DEPLOYMENT_REVIEW_CATEGORY_ID } from './actions/deploymentReviewProtocol.js';
-import { GITHUB_CHECKS_SETUP_ACTION_ID, GITHUB_CHECKS_WAIT_ACTION_ID, GITHUB_CHECKS_SOURCE_SCHEMA, isGithubChecksEvent } from './observations/githubChecksSource.js';
+import { GITHUB_CHECKS_NOW_ACTION_ID, GITHUB_CHECKS_NOW_RESULT_SCHEMA, GITHUB_CHECKS_SETUP_ACTION_ID, GITHUB_CHECKS_WAIT_ACTION_ID, GITHUB_CHECKS_SOURCE_SCHEMA, isGithubChecksEvent } from './observations/githubChecksSource.js';
 import { waitGithubChecksSource, GITHUB_CHECKS_WAIT_INPUT_SCHEMA, GITHUB_CHECKS_WAIT_RESULT_SCHEMA } from './observations/githubChecksWait.js';
 import {
   GITHUB_AUTOMATION_EVENT_CHECKPOINT_COLLECTION,
@@ -252,6 +253,12 @@ function githubCredentialInputSchema(properties: NonNullable<PluginJsonSchema['p
   }] };
 }
 
+const GITHUB_CHECKS_NOW_INPUT_SCHEMA = {
+  type: 'object', additionalProperties: false,
+  properties: { ...PluginEventAutomationHistoryGapResetActionInputV1JsonSchema.properties, credentialRef: GITHUB_CREDENTIAL_SELECTION_SCHEMA },
+  required: [...PluginEventAutomationHistoryGapResetActionInputV1JsonSchema.required ?? [], 'credentialRef'],
+} satisfies PluginJsonSchema;
+
 const GITHUB_AUTOMATION_REPOSITORY_SOURCE_ATTEMPT_INPUT_SCHEMA = githubCredentialInputSchema({
     definitions: { type: 'array', minItems: 1, items: { type: 'object', additionalProperties: true } },
     deliveredRunId: { type: 'string', pattern: '^[1-9][0-9]*$' },
@@ -278,6 +285,7 @@ type GithubActionSchemas = {
   readonly [GITHUB_WEBHOOK_COMMENT_PERMISSION_ACTION_ID]: readonly [typeof githubWebhookCommentPermissionInput, typeof githubWebhookCommentPermissionResult];
   readonly [GITHUB_CHANNEL_ACTION_IDS.setup]: readonly [PluginJsonSchema, typeof ConversationProvidersContributionProtocolV1.operations.setup.declaration.resultSchema.jsonSchema];
   readonly [GITHUB_CHECKS_WAIT_ACTION_ID]: readonly [typeof GITHUB_CHECKS_WAIT_INPUT_SCHEMA, typeof GITHUB_CHECKS_WAIT_RESULT_SCHEMA];
+  readonly [GITHUB_CHECKS_NOW_ACTION_ID]: readonly [typeof GITHUB_CHECKS_NOW_INPUT_SCHEMA, typeof GITHUB_CHECKS_NOW_RESULT_SCHEMA];
   readonly [GITHUB_CHECKS_SETUP_ACTION_ID]: readonly [PluginJsonSchema, ReturnType<typeof createPluginEventAutomationSetupResultV1JsonSchema>];
   readonly [GITHUB_AUTOMATION_REPOSITORY_SETUP_ACTION_ID]: readonly [PluginJsonSchema, typeof GITHUB_AUTOMATION_REPOSITORY_SETUP_RESULT_SCHEMA];
   readonly [GITHUB_DEPLOYMENT_REVIEW_SETUP_ACTION_ID]: readonly [ReturnType<typeof githubCredentialInputSchema>, ReturnType<typeof createPluginEventAutomationSetupResultV1JsonSchema>];
@@ -764,6 +772,18 @@ function createGithubPlugin(): GithubPlugin {
       description: 'Observes an admitted GitHub checks source checkpoint. Cancellation and timeout stop observation only.',
       surfaces: ['plugin', 'cli', 'mcp', 'agent'], inputSchema: GITHUB_CHECKS_WAIT_INPUT_SCHEMA, resultSchema: GITHUB_CHECKS_WAIT_RESULT_SCHEMA,
       hostAccess: ['automation-event-checkpoint-storage'], run: waitGithubChecksSource,
+    },
+    [GITHUB_CHECKS_NOW_ACTION_ID]: {
+      title: { key: 'plugins.scmGithub.text.runCheckNow', fallback: 'Run check now' },
+      description: 'Reads one saved pull request checks trigger’s current status from GitHub once and starts its Run if the status matches. Repeat the trigger’s own credentialRef.',
+      surfaces: ['plugin', 'ui', 'agent', 'mcp', 'cli'], dangerLevel: 'writesLocal',
+      // The App's own button says what it starts, so a person's press there is the decision.
+      confirmation: { title: { key: 'plugins.scmGithub.text.runCheckNow', fallback: 'Run check now' } },
+      confirmationWhen: { presentUserUi: false },
+      inputSchema: GITHUB_CHECKS_NOW_INPUT_SCHEMA, resultSchema: GITHUB_CHECKS_NOW_RESULT_SCHEMA,
+      hostAccess: ['github-api', GITHUB_CONNECTED_ACCOUNT_PURPOSE],
+      connectedAccountPurposeBindings: [{ path: 'credentialRef', purpose: GITHUB_CONNECTED_ACCOUNT_PURPOSE }],
+      run: checkGithubPullRequestChecksNow,
     },
     [GITHUB_CHECKS_SETUP_ACTION_ID]: {
       title: { key: 'plugins.scmGithub.text.setUpGithubPullRequestChecks', fallback: 'Set up GitHub pull request checks' },

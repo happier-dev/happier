@@ -1346,6 +1346,60 @@ describe('GitHub Automation Event checkpointed-pull observer', () => {
     expect(checkpoints.put).toHaveBeenCalledTimes(puts);
   });
 
+  it('shares one advancing-clock receipt across checks consumers of the same provider read', async () => {
+    const sha = 'a'.repeat(40);
+    const providerOccurredAt = Date.parse('2026-08-10T12:00:00Z');
+    const base = definition({ automationId: 'checks-receipt-a', sourceSelectorId: sourceSelectorA,
+      eventLocalId: GITHUB_AUTOMATION_EVENT_LOCAL_IDS.checksFailed });
+    const source: SourceDefinition = { ...base,
+      sourceInstanceId: `github:repository:77:pull-request:7:head:${sha}:checks:all`,
+      sourceConfig: { ...base.sourceConfig as Readonly<Record<string, JsonValue>>,
+        checks: { pullRequestNumber: 7, headSha: sha, selection: 'all' } },
+    };
+    const definitions = [source, { ...source, automationId: 'checks-receipt-b', triggerId: 'trigger-checks-receipt-b',
+      sourceSelectorId: sourceSelectorB }];
+    const checkpoints = createCheckpointCollection([]);
+    const admissions: AutomationEventAdmitInput[] = [];
+    let clock = providerOccurredAt + 1000;
+    let readBoundaryClock = clock;
+    let conclusion: string | null = null;
+    const request = vi.fn(async () => {
+      readBoundaryClock = clock += 1000;
+      return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify({ data: { repository: { pullRequest: {
+        headRefOid: sha, commits: { nodes: [{ commit: { oid: sha, statusCheckRollup: { contexts: {
+          nodes: [{ __typename: 'CheckRun', id: 'check-1', name: 'build', status: conclusion === null ? 'IN_PROGRESS' : 'COMPLETED',
+            conclusion, isRequired: true, detailsUrl: null, startedAt: null, completedAt: conclusion === null ? null : '2026-08-10T12:00:00Z',
+            checkSuite: { createdAt: '2026-08-10T12:00:00Z' } }], pageInfo: { hasNextPage: false, endCursor: null },
+        } } } }] },
+      } } } })) };
+    });
+    const http = createPluginHttpFixture({ request });
+    const actions = { execute: async (id: string, input: unknown) => {
+      if (id === 'automation.event.sources.list') return sourceListResult(input, '7', definitions);
+      if (id === 'automation.event.source.status.report') return {};
+      if (id === 'automation.event.admit') {
+        admissions.push(AutomationEventAdmitInputV1Schema.parse(input));
+        clock += 100;
+        return { results: [{ kind: 'admitted', runId: `receipt-run-${admissions.length}`, checkpointSafe: true }] };
+      }
+      throw new Error(`Unexpected Action ${id}`);
+    } };
+    // Every clock access advances: per-consumer sampling cannot look like one receipt.
+    const observer = createGithubAutomationEventCheckpointedPullObserver({ now: () => ++clock });
+    const context = sourceAttemptContext(observer, observerBackgroundContext({ actions, collection: checkpoints.collection, http }));
+    await observer.runCycle(context);
+    expect(admissions).toHaveLength(0);
+    conclusion = 'FAILURE';
+    clock += 60_000;
+    await observer.runCycle(context);
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(admissions).toHaveLength(2);
+    const receipts = admissions.map(observation => observation.observationReceivedAt);
+    expect(new Set(receipts).size).toBe(1);
+    expect(receipts[0]).toBeGreaterThan(readBoundaryClock);
+    expect(admissions.every(observation => observation.occurredAt === providerOccurredAt)).toBe(true);
+    expect(checkpoints.rowCount()).toBe(2);
+  });
   it.each(['completed', 'failed', 'passed'] as const)('observes PR checks %s through the admitted source checkpoint', async (kind) => {
     const sha = 'a'.repeat(40);
     const base = definition({ automationId: 'checks-a', sourceSelectorId: sourceSelectorA,
@@ -1380,7 +1434,7 @@ describe('GitHub Automation Event checkpointed-pull observer', () => {
       }
       throw new Error(`unexpected Action ${actionId}`);
     }) };
-    let now = 2000;
+    let now = Date.parse('2026-08-10T12:00:00Z') + 2000;
     const observer = createGithubAutomationEventCheckpointedPullObserver({ now: () => now });
     const context = sourceAttemptContext(observer, observerBackgroundContext({ actions, collection: checkpoints.collection, http }));
     await observer.runCycle(sourceAttemptContext(observer, context));
@@ -1395,6 +1449,7 @@ describe('GitHub Automation Event checkpointed-pull observer', () => {
     await observer.runCycle(sourceAttemptContext(observer, context));
     expect(admissions).toHaveLength(1);
     expect(admissions[0]).toMatchObject({ eventRef: source.eventRef,
+      occurredAt: Date.parse('2026-08-10T12:00:00Z'), observationReceivedAt: now,
       payload: { checks: { headSha: sha, complete: true, passed: kind !== 'failed' } } });
     expect(checkpoints.rowCount()).toBe(2);
     expect(checkpoints.put).toHaveBeenCalledTimes(3);

@@ -9,6 +9,7 @@ import { SessionListQueryResponseV1Schema } from '@happier-dev/protocol/sessions
 import { AccountPetListResponseV1Schema } from '@happier-dev/protocol/pets/accountLibrary';
 import {
     PluginAvailabilityActionHttpPathsV1,
+    PluginAvailabilityIntentsListActionInputV1Schema,
     PluginAvailabilityIntentsListActionOutputV1Schema,
     PluginAvailabilityMaterializationsReadActionOutputV1Schema,
 } from '@happier-dev/protocol/plugins/availability';
@@ -124,8 +125,12 @@ export function createEmptyAccountBootstrapHttpResponse(path: string, init?: Req
             }));
         }
         if (pathname === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intents.list']) {
+            // A Home answers a plugin read by name even when this Account has nothing stored for it.
+            const named = PluginAvailabilityIntentsListActionInputV1Schema.parse(JSON.parse(String(init?.body ?? '{}'))).pluginIds ?? [];
             return Response.json(PluginAvailabilityIntentsListActionOutputV1Schema.parse({
-                availabilityCursor: 0, pluginIds: [], intentReads: [], failedPluginIds: [],
+                availabilityCursor: 0, pluginIds: [], failedPluginIds: [],
+                intentReads: named.map(pluginId => ({ pluginId, response: { availabilityCursor: 0, hostingCapability: { enabled: false },
+                    intent: null, release: null, packageAssets: [], uiArtifacts: [] } })),
             }));
         }
         if (pathname === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.materializations.read']) {

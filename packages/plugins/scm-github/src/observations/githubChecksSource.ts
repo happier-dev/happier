@@ -1,11 +1,13 @@
 import { createHash } from 'node:crypto';
 import { PluginError } from '@happier-dev/plugin-sdk';
+import { GITHUB_EVENT_SETUP_ACTIONS_V1, type PluginEventObservationV1 } from '@happier-dev/plugin-sdk/events';
 import type { PluginJsonSchema } from '@happier-dev/plugin-sdk/protocol';
 import { GITHUB_AUTOMATION_EVENT_LOCAL_IDS, normalizeGithubAutomationEvent, type GithubAutomationEventRepositoryV1, type GithubAutomationEventRefV1, type GithubAutomationEventPayloadV1 } from '../githubAutomationEvents.js';
 import { GITHUB_CHECKS_SNAPSHOT_SCHEMA } from '../githubAutomationEvents.js';
 import { compilePluginJsonSchema, isValidPluginJsonSchemaValue } from '@happier-dev/plugin-sdk/manifest';
 import type { GithubChecksConditionSnapshotV1 } from '../triage/checksCondition.js';
 import type { GithubChecksSurfaceV1 } from '../triage/checks.js';
+import { GITHUB_CHECKS_CONDITION_STATES_V1 } from '../triage/types.js';
 import { readGithubCheckOutcomeV1 } from '../triage/checkOutcome.js';
 import { GITHUB_PLUGIN_ID } from './githubProviderContracts.js';
 
@@ -44,7 +46,18 @@ export function projectGithubChecksSourceEvents(repository: GithubAutomationEven
   return { snapshot, evidenceKey, events };
 }
 
+/** The occurrence keeps GitHub's own time, so the watcher and an on-demand check name the same one. */
+export function projectGithubChecksEventObservation(
+  event: GithubChecksEventObservationV1,
+  source: Pick<PluginEventObservationV1, 'sourceInstanceId' | 'sourceContractVersion'>,
+  observationReceivedAt: number,
+): PluginEventObservationV1 {
+  return { eventRef: event.eventRef, ...source, occurrenceId: event.occurrenceId,
+    occurredAt: event.providerOccurredAtMs ?? observationReceivedAt, observationReceivedAt, observedDelta: 1, payload: event.payload };
+}
+
 export const GITHUB_CHECKS_SETUP_ACTION_ID = 'automation/setup-pull-request-checks-v1';
+export const GITHUB_CHECKS_NOW_ACTION_ID = GITHUB_EVENT_SETUP_ACTIONS_V1.checksNow;
 export const GITHUB_CHECKS_WAIT_ACTION_ID = 'wait/pull-request-checks-v1';
 export const GITHUB_CHECKS_SOURCE_SCHEMA = {
   type: 'object', additionalProperties: false,
@@ -53,6 +66,17 @@ export const GITHUB_CHECKS_SOURCE_SCHEMA = {
     headSha: { type: 'string', pattern: '^[a-fA-F0-9]{40}$' },
     selection: { type: 'string', enum: ['all', 'required'] },
   }, required: ['pullRequestNumber', 'headSha', 'selection'],
+} satisfies PluginJsonSchema;
+export const GITHUB_CHECKS_NOW_RESULT_SCHEMA = {
+  oneOf: [
+    { type: 'object', additionalProperties: false, required: ['kind', 'runId'],
+      properties: { kind: { type: 'string', enum: ['started', 'alreadyRan'] }, runId: { type: 'string', minLength: 1 } } },
+    { type: 'object', additionalProperties: false, required: ['kind', 'state'],
+      properties: { kind: { const: 'notMatched' }, state: { type: 'string', enum: [...GITHUB_CHECKS_CONDITION_STATES_V1] } } },
+    { type: 'object', additionalProperties: false, required: ['kind', 'reason'],
+      properties: { kind: { const: 'notStarted' }, reason: { type: 'string', minLength: 1 } } },
+    { type: 'object', additionalProperties: false, required: ['kind'], properties: { kind: { const: 'stale' } } },
+  ],
 } satisfies PluginJsonSchema;
 export type GithubChecksSourceV1 = Readonly<{ pullRequestNumber: number; headSha: string; selection: 'all' | 'required' }>;
 export function parseGithubChecksSource(value: unknown): GithubChecksSourceV1 {

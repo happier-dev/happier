@@ -2,16 +2,20 @@ import { createPluginHttpFixture } from '@happier-dev/plugin-sdk/testing';
 import { compilePluginJsonSchema } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
 import { describe, expect, it, vi } from 'vitest';
 import { PluginError, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
-import type { PluginActionResultById } from '@happier-dev/plugin-sdk/actions';
+import type { PluginActionInputById, PluginActionResultById } from '@happier-dev/plugin-sdk/actions';
+import { AutomationEventAdmitInputV1Schema } from '@happier-dev/protocol/automations/automationActionSpecsV1';
+import { GithubChecksNowResultV1Schema, isGithubChecksEventV1 } from '@happier-dev/protocol/automations/event-setup-result';
 import {
   createGithubAutomationEventCheckpointRowId,
   createGithubAutomationEventCheckpointRowV1,
 } from './observations/githubAutomationEventCheckpoint.js';
 import {
+  GITHUB_EVENT_SETUP_ACTIONS_V1,
   PluginEventAutomationSetupResultV1Schema,
 } from '@happier-dev/plugin-sdk/events';
 
 import {
+  checkGithubPullRequestChecksNow,
   resetGithubRepositoryEventHistoryGap,
   setupGithubRepositoryEventSource,
   setupGithubPullRequestChecksSource,
@@ -707,5 +711,103 @@ describe('GitHub Automation Event history-gap reset', () => {
       triggerRevision: source.triggerRevision, sourceSelectorId: source.sourceSelectorId,
     }, context)).rejects.toMatchObject({ data: { failureCause: { phase: 'github.automation.baseline', errorClass: 'Error' } } });
 
+  });
+});
+
+describe('GitHub pull request checks, run check now', () => {
+  const sha = 'a'.repeat(40);
+  const selector = { automationId: 'automation-checks', triggerId: 'trigger-checks', triggerRevision: 1,
+    sourceSelectorId: '00000000-0000-4000-8000-000000000009' };
+  const providerTime = Date.parse('2026-08-10T12:00:00Z');
+
+  function harness(input: Readonly<{ conclusion: 'FAILURE' | 'SUCCESS' | null; admission?: unknown; eventLocalId?: string; known?: boolean }>) {
+    const source = {
+      ...selector,
+      eventRef: { pluginId: GITHUB_PLUGIN_ID, localId: input.eventLocalId ?? GITHUB_AUTOMATION_EVENT_LOCAL_IDS.checksFailed },
+      sourceInstanceId: `github:repository:77:pull-request:7:head:${sha}:checks:all`, sourceContractVersion: 1,
+      sourceConfig: { v: 1, credentialRef: GITHUB_ACCOUNT,
+        repository: { v: 1, repositoryId: '77', owner: 'acme', name: 'widgets', nameWithOwner: 'acme/widgets' },
+        checks: { pullRequestNumber: 7, headSha: sha, selection: 'all' } },
+      observationTransport: { kind: 'checkpointedPull', watcherMaterializationRef: {
+        pluginId: GITHUB_PLUGIN_ID, machineId: 'machine-1', materializationId: 'materialization-1' } },
+      filter: null, maximumObservationAgeMs: null,
+    };
+    const admissions: PluginActionInputById['automation.event.admit'][] = [];
+    const request = vi.fn(async () => jsonResponse({ data: { repository: { pullRequest: {
+      headRefOid: sha, commits: { nodes: [{ commit: { oid: sha, statusCheckRollup: { contexts: {
+        nodes: [{ __typename: 'CheckRun', id: 'check-1', name: 'build', status: input.conclusion === null ? 'IN_PROGRESS' : 'COMPLETED',
+          conclusion: input.conclusion, isRequired: true, detailsUrl: null, startedAt: null,
+          completedAt: input.conclusion === null ? null : '2026-08-10T12:00:00Z', checkSuite: { createdAt: '2026-08-10T12:00:00Z' } }],
+        pageInfo: { hasNextPage: false, endCursor: null },
+      } } } }] },
+    } } } }));
+    const context = {
+      plugin: { id: GITHUB_PLUGIN_ID, version: '0.0.0' }, surface: 'ui' as const, signal: new AbortController().signal,
+      services: {
+        actions: { execute: vi.fn(async (id: string, actionInput: unknown) => {
+          if (id === 'automation.event.sources.list') {
+            return { kind: 'page', revision: '7', definitions: input.known === false ? [] : [source], nextCursor: null };
+          }
+          if (id === 'automation.event.admit') {
+            admissions.push(AutomationEventAdmitInputV1Schema.parse(actionInput));
+            return { results: [input.admission ?? { kind: 'admitted', runId: 'run-1', checkpointSafe: true }] };
+          }
+          throw new Error(`unexpected Action ${id}`);
+        }) },
+        connectedAccounts: { materialize: vi.fn(async () => ({ kind: 'httpHeaders' as const, headers: { Authorization: 'Bearer token' } })) },
+        http: createPluginHttpFixture({ request }),
+      },
+    } as unknown as PluginInvocationContext;
+    return { admissions, request, run: () => checkGithubPullRequestChecksNow({ ...selector, credentialRef: GITHUB_ACCOUNT }, context) };
+  }
+
+  it('offers the App one Action whose events and results both sides read alike', () => {
+    const action = PLUGIN_MANIFEST.contributes.actions?.find(({ id }) => id === GITHUB_EVENT_SETUP_ACTIONS_V1.checksNow);
+    if (!action?.resultSchema) throw new Error('Expected the check-now Action');
+    expect(action.surfaces).toContain('ui');
+    const accepts = compilePluginJsonSchema(action.resultSchema);
+    for (const result of [{ kind: 'started', runId: 'run-1' }, { kind: 'alreadyRan', runId: 'run-1' }, { kind: 'notMatched', state: 'passed' },
+      { kind: 'notStarted', reason: 'filtered' }, { kind: 'stale' }]) {
+      expect(accepts(result)).toBe(true);
+      expect(GithubChecksNowResultV1Schema.parse(result)).toEqual(result);
+    }
+    const { checksCompleted, checksFailed, checksPassed, push } = GITHUB_AUTOMATION_EVENT_LOCAL_IDS;
+    expect([checksCompleted, checksFailed, checksPassed, push].map(localId => isGithubChecksEventV1({ pluginId: GITHUB_PLUGIN_ID, localId })))
+      .toEqual([true, true, true, false]);
+  });
+
+  it('starts a Run for the check state GitHub reports now, as the occurrence the watcher would report', async () => {
+    const h = harness({ conclusion: 'FAILURE' });
+    await expect(h.run()).resolves.toEqual({ kind: 'started', runId: 'run-1' });
+    expect(h.request).toHaveBeenCalledTimes(1);
+    expect(h.admissions).toHaveLength(1);
+    expect(h.admissions[0]).toMatchObject({ definitions: [selector], occurredAt: providerTime,
+      eventRef: { pluginId: GITHUB_PLUGIN_ID, localId: GITHUB_AUTOMATION_EVENT_LOCAL_IDS.checksFailed },
+      payload: { checks: { headSha: sha, state: 'failed' } } });
+    expect(h.admissions[0]!.occurrenceId).toContain(`:pull-request:7:head:${sha}:checks:all:`);
+  });
+
+  it('starts nothing and names the current state when the trigger does not match it', async () => {
+    for (const [conclusion, state] of [['SUCCESS', 'passed'], [null, 'pending']] as const) {
+      const h = harness({ conclusion });
+      await expect(h.run()).resolves.toEqual({ kind: 'notMatched', state });
+      expect(h.admissions).toHaveLength(0);
+    }
+  });
+
+  it('passes on what the Home decided', async () => {
+    await expect(harness({ conclusion: 'FAILURE', admission: { kind: 'rejoined', runId: 'run-0', checkpointSafe: true } }).run())
+      .resolves.toEqual({ kind: 'alreadyRan', runId: 'run-0' });
+    await expect(harness({ conclusion: 'FAILURE', admission: { kind: 'skipped', reason: 'filtered', checkpointSafe: true } }).run())
+      .resolves.toEqual({ kind: 'notStarted', reason: 'filtered' });
+    await expect(harness({ conclusion: 'FAILURE', admission: { kind: 'blocked', reason: 'capacity', checkpointSafe: false } }).run())
+      .resolves.toEqual({ kind: 'notStarted', reason: 'capacity' });
+  });
+
+  it('reads nothing from GitHub for a trigger that changed or watches something else', async () => {
+    for (const h of [harness({ conclusion: 'FAILURE', known: false }), harness({ conclusion: 'FAILURE', eventLocalId: GITHUB_AUTOMATION_EVENT_LOCAL_IDS.push })]) {
+      await expect(h.run()).resolves.toEqual({ kind: 'stale' });
+      expect(h.request).not.toHaveBeenCalled();
+    }
   });
 });
