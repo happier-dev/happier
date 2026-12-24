@@ -572,6 +572,8 @@
   "plugins.channels.surface.delete": "Suprimeix la connexió",
   "plugins.channels.surface.deleting": "S'està suprimint…",
   "plugins.channels.surface.connectionDeleted": "S'ha suprimit la connexió.",
+  "plugins.channels.surface.webhookLeftOnTitle": "La seva adreça de webhook encara és activa",
+  "plugins.channels.surface.webhookLeftOnDescription": "La connexió s’ha suprimit i no respon a ningú. Desactiva l’adreça a Configuració, a Plugins i «Connectors webhooks».",
   "plugins.channels.surface.deleteStopPendingTitle": "Esperant la parada del transport",
   "plugins.channels.surface.deleteStopPendingDescription": "L'eliminació està esperant la prova exacta que el transport s'ha aturat. Podeu seguir esperant o acceptar la possible pèrdua de missatges per continuar amb la neteja.",
   "plugins.channels.surface.acceptPossibleLoss": "Accepta la possible pèrdua",

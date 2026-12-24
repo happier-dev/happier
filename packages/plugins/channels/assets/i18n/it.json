@@ -572,6 +572,8 @@
   "plugins.channels.surface.delete": "Elimina connessione",
   "plugins.channels.surface.deleting": "Eliminazione…",
   "plugins.channels.surface.connectionDeleted": "Connessione eliminata.",
+  "plugins.channels.surface.webhookLeftOnTitle": "Il suo indirizzo webhook è ancora attivo",
+  "plugins.channels.surface.webhookLeftOnDescription": "La connessione è eliminata e non risponde a nessuno. Disattiva l’indirizzo nelle Impostazioni, in Plugin e “Webhook plug-in”.",
   "plugins.channels.surface.deleteStopPendingTitle": "In attesa della fermata del trasporto",
   "plugins.channels.surface.deleteStopPendingDescription": "La cancellazione è in attesa della prova esatta dell'interruzione del trasporto. Puoi continuare ad attendere o accettare la possibile perdita di messaggi per continuare la pulizia.",
   "plugins.channels.surface.acceptPossibleLoss": "Accetta la possibile perdita",

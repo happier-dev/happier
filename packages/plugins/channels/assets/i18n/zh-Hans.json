@@ -572,6 +572,8 @@
   "plugins.channels.surface.delete": "删除连接",
   "plugins.channels.surface.deleting": "正在删除...",
   "plugins.channels.surface.connectionDeleted": "连接已删除。",
+  "plugins.channels.surface.webhookLeftOnTitle": "它的 Webhook 地址仍处于开启状态",
+  "plugins.channels.surface.webhookLeftOnDescription": "连接已删除，不再回复任何人。请在“设置”的“插件”中，打开“插件网络钩子”关闭该地址。",
   "plugins.channels.surface.deleteStopPendingTitle": "等待运输站",
   "plugins.channels.surface.deleteStopPendingDescription": "删除正在等待传输停止的确切证据。您可以继续等待，或者接受可能的消息丢失以继续清理。",
   "plugins.channels.surface.acceptPossibleLoss": "接受可能的损失",

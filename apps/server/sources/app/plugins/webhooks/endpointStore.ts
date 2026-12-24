@@ -884,6 +884,7 @@ export async function revokePluginWebhookEndpointV1(params: Readonly<{
     webhookEndpointId: string;
     expectedRevision: number;
     idempotencyKey: string;
+    onlyIfUnused?: true;
     now?: Date;
 }>): Promise<PluginWebhookEndpointRevokeResultV1> {
     const now = params.now ?? new Date();
@@ -909,6 +910,12 @@ export async function revokePluginWebhookEndpointV1(params: Readonly<{
         });
         if (!endpoint) throw new PluginWebhookEndpointStoreError("endpoint_unavailable");
         if (endpoint.revision !== params.expectedRevision) throw new PluginWebhookEndpointStoreError("idempotency_conflict");
+        if (params.onlyIfUnused && await tx.automationTrigger.findFirst({
+            where: { webhookEndpointId: params.webhookEndpointId, deletedAt: null, automation: { accountId: params.accountId } },
+            select: { id: true },
+        })) {
+            return { kind: "inUse", webhookEndpointId: params.webhookEndpointId, revision: endpoint.revision };
+        }
         const revision = endpoint.enabled && endpoint.revokedAt === null
             ? endpoint.revision + 1
             : endpoint.revision;

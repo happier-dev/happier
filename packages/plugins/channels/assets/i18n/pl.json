@@ -572,6 +572,8 @@
   "plugins.channels.surface.delete": "Usuń połączenie",
   "plugins.channels.surface.deleting": "Usuwanie…",
   "plugins.channels.surface.connectionDeleted": "Połączenie usunięte.",
+  "plugins.channels.surface.webhookLeftOnTitle": "Jego adres webhooka jest nadal włączony",
+  "plugins.channels.surface.webhookLeftOnDescription": "Połączenie jest usunięte i nikomu nie odpowiada. Wyłącz adres w Ustawieniach, w sekcji Wtyczki i „Wtyczki webhooków”.",
   "plugins.channels.surface.deleteStopPendingTitle": "Oczekiwanie na przystanek komunikacyjny",
   "plugins.channels.surface.deleteStopPendingDescription": "Usuwanie oczekuje na dokładny dowód zatrzymania transportu. Możesz poczekać lub zaakceptować możliwą utratę wiadomości i kontynuować czyszczenie.",
   "plugins.channels.surface.acceptPossibleLoss": "Zaakceptuj możliwą stratę",

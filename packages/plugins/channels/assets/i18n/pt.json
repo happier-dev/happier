@@ -572,6 +572,8 @@
   "plugins.channels.surface.delete": "Excluir conexão",
   "plugins.channels.surface.deleting": "Excluindo…",
   "plugins.channels.surface.connectionDeleted": "Conexão excluída.",
+  "plugins.channels.surface.webhookLeftOnTitle": "O endereço de webhook ainda está ativo",
+  "plugins.channels.surface.webhookLeftOnDescription": "A conexão foi excluída e não responde a ninguém. Desative o endereço em Configurações, em Plugins e “Plug-in webhooks”.",
   "plugins.channels.surface.deleteStopPendingTitle": "Aguardando parada de transporte",
   "plugins.channels.surface.deleteStopPendingDescription": "A exclusão está aguardando a prova exata de que o transporte foi interrompido. Você pode continuar esperando ou aceitar a possível perda de mensagens para continuar a limpeza.",
   "plugins.channels.surface.acceptPossibleLoss": "Aceite uma possível perda",

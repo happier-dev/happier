@@ -158,6 +158,8 @@ export type ConversationConnectionManagementRow = Readonly<{
   providerPluginId: string;
   selectedMachineId: string;
   selectedTransport: 'checkpointedPull' | 'socket' | 'durablePush';
+  /** The Home's address this connection receives through; it goes when the connection is deleted. */
+  webhookEndpointId?: string;
   integrationPrincipalLabel?: string;
   /**
    * The input modes this connection's provider proved it can deliver on a
@@ -573,6 +575,9 @@ export function projectConversationConnectionManagementRow(
   const selectedTransport = isChannelStateJsonRecord(transport)
     ? ownChannelStateValue(transport, 'kind')
     : undefined;
+  const webhookEndpointId = isChannelStateJsonRecord(transport)
+    ? ownChannelStateValue(transport, 'webhookEndpointId')
+    : undefined;
   const integrationPrincipalLabel = isChannelStateJsonRecord(integrationPrincipal)
     ? ownChannelStateValue(integrationPrincipal, 'label')
     : undefined;
@@ -609,6 +614,7 @@ export function projectConversationConnectionManagementRow(
     providerPluginId: current.providerPluginId,
     selectedMachineId: current.transportOrigin.machineId,
     selectedTransport,
+    ...(typeof webhookEndpointId === 'string' ? { webhookEndpointId } : {}),
     ...(integrationPrincipalLabel === undefined ? {} : { integrationPrincipalLabel }),
     ...(sharedEndpointInputModes === undefined ? {} : { sharedEndpointInputModes }),
     // The provider's own link into a private chat carries the code; its webhook admits only that chat.

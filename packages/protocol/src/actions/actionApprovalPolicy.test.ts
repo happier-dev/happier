@@ -70,6 +70,19 @@ describe('mounted webhook setup approval', () => {
     });
 });
 
+describe('turning off the webhook of a connection the person just deleted', () => {
+  it('asks no second time only for an endpoint nothing else uses', () => {
+    const route = (input: object, mounted: true | undefined) => resolveActionApprovalRouting({
+      actionId: 'plugin.webhook.endpoint.revoke', spec: getActionSpec('plugin.webhook.endpoint.revoke'), settings: EMPTY_SETTINGS, input,
+      context: { surface: 'plugin', authority: 'account_automation', actionCaller: { kind: 'plugin', pluginId: 'happier.channels' },
+        mountedHostedUiEffect: mounted },
+    }).required;
+    expect(route({ onlyIfUnused: true }, true)).toBe(false);
+    expect(route({}, true)).toBe(true);
+    expect(route({ onlyIfUnused: true }, undefined)).toBe(true);
+  });
+});
+
 describe('mounted Design Discussion approval', () => {
   const creation = prepareCanvasDiscussionMutationV1({
     target: { v: 1, ref: { serverId: 'home', artifactId: 'design' },

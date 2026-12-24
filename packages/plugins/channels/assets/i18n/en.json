@@ -572,6 +572,8 @@
   "plugins.channels.surface.delete": "Delete connection",
   "plugins.channels.surface.deleting": "Deleting…",
   "plugins.channels.surface.connectionDeleted": "Connection deleted.",
+  "plugins.channels.surface.webhookLeftOnTitle": "Its webhook address is still on",
+  "plugins.channels.surface.webhookLeftOnDescription": "The connection is deleted and answers nobody. Turn the address off in Settings, under Plugins and “Plugin webhooks”.",
   "plugins.channels.surface.deleteStopPendingTitle": "Waiting for transport stop",
   "plugins.channels.surface.deleteStopPendingDescription": "Deletion is waiting for exact proof that the transport stopped. You can keep waiting, or accept possible message loss to continue cleanup.",
   "plugins.channels.surface.acceptPossibleLoss": "Accept possible loss",

@@ -572,6 +572,8 @@
   "plugins.channels.surface.delete": "Удалить соединение",
   "plugins.channels.surface.deleting": "Удаление…",
   "plugins.channels.surface.connectionDeleted": "Соединение удалено.",
+  "plugins.channels.surface.webhookLeftOnTitle": "Адрес вебхука всё ещё включён",
+  "plugins.channels.surface.webhookLeftOnDescription": "Подключение удалено и никому не отвечает. Отключите адрес в настройках: «Плагины», затем «Плагин вебхуков».",
   "plugins.channels.surface.deleteStopPendingTitle": "Ожидание остановки транспорта",
   "plugins.channels.surface.deleteStopPendingDescription": "Удаление ожидает точных доказательств того, что транспорт остановился. Вы можете продолжать ждать или принять возможную потерю сообщения, чтобы продолжить очистку.",
   "plugins.channels.surface.acceptPossibleLoss": "Примите возможную потерю",

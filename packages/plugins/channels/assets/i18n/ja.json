@@ -572,6 +572,8 @@
   "plugins.channels.surface.delete": "接続の削除",
   "plugins.channels.surface.deleting": "削除中…",
   "plugins.channels.surface.connectionDeleted": "接続が削除されました。",
+  "plugins.channels.surface.webhookLeftOnTitle": "Webhook アドレスはまだ有効です",
+  "plugins.channels.surface.webhookLeftOnDescription": "接続は削除され、誰にも応答しません。設定の「プラグイン」にある「プラグイン Webhook」でアドレスを無効にしてください。",
   "plugins.channels.surface.deleteStopPendingTitle": "輸送停止を待っています",
   "plugins.channels.surface.deleteStopPendingDescription": "削除は、トランスポートが停止したという正確な証拠を待っています。待ち続けることも、メッセージ損失の可能性を受け入れてクリーンアップを続行することもできます。",
   "plugins.channels.surface.acceptPossibleLoss": "損失の可能性を受け入れる",

@@ -206,6 +206,9 @@ picker; account-local editing offers Session target controls only.
   one, choose its machine and transport, test or transfer it, and recover it
   when it needs attention. Linking a new conversation can also start here,
   right after you connect a bot.
+  Deleting a connection also turns off the webhook address made for it, unless
+  something else still receives through it. If that fails, the connection is
+  deleted all the same, and the page tells you where to turn the address off.
 - A session's **External conversations** tab lists the conversations that talk
   to that session. Open a row for **Pause**, **Resume**, **Open in Channels**
   and **Unlink**. When the machine is unavailable, the tab remains read-only.

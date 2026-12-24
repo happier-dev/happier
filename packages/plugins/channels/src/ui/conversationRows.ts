@@ -284,6 +284,7 @@ export function parseConnection(value: unknown): ChannelsConnection | undefined 
   const deletionState = value.deletionState;
   const sharedEndpointInputModes = parseSharedEndpointInputModes(value.sharedEndpointInputModes);
   const privateChatPairing = value.privateChatPairing;
+  const webhookEndpointId = value.webhookEndpointId;
   const bestEffortBeforeDurableAdmission = value.attention.bestEffortBeforeDurableAdmission;
   const oldTransportStopUnconfirmed = value.attention.oldTransportStopUnconfirmed;
   const acceptedPossibleLoss = value.attention.acceptedPossibleLoss;
@@ -306,6 +307,7 @@ export function parseConnection(value: unknown): ChannelsConnection | undefined 
     || (acceptedPossibleLoss && !oldTransportStopUnconfirmed)
     || sharedEndpointInputModes === 'invalid'
     || (privateChatPairing !== undefined && privateChatPairing !== 'available' && privateChatPairing !== 'required')
+    || (webhookEndpointId !== undefined && !isNonEmptyString(webhookEndpointId))
     || (integrationPrincipalLabel !== undefined && !isNonEmptyString(integrationPrincipalLabel))) {
     return undefined;
   }
@@ -320,6 +322,7 @@ export function parseConnection(value: unknown): ChannelsConnection | undefined 
     ...(integrationPrincipalLabel === undefined ? {} : { integrationPrincipalLabel }),
     ...(sharedEndpointInputModes === undefined ? {} : { sharedEndpointInputModes }),
     ...(privateChatPairing === undefined ? {} : { privateChatPairing }),
+    ...(webhookEndpointId === undefined ? {} : { webhookEndpointId }),
     enabled,
     deletionState,
     attention: {

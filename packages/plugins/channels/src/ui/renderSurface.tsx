@@ -3,6 +3,7 @@ import * as React from 'react';
 import { NotificationDestinationPicker } from './notificationDestinationPicker.js';
 import { BindingSelectionActions } from './bindingSelectionActions.js';
 import { useWebhookPairingOffer, type WebhookPairing } from './webhookPairingOffer.js';
+import { releaseConnectionWebhook } from './releaseConnectionWebhook.js';
 import { ConnectionWaitingBanner, useConnectionWaiting, useUntakenWebhookMessages, type UntakenWebhookMessages } from './connectionWaiting.js';
 import { HomeChannelAppPlaceSheet, HomeChannelAppProgress } from './homeChannelApp.js';
 import { useExplicitFreshRereadAfterUnknownOutcome } from './useExplicitFreshRereadAfterUnknownOutcome.js';
@@ -10486,7 +10487,7 @@ function ConnectionRow(props: Readonly<{
   policyOperation?: ConnectionPolicyOperation;
   resolveOperation?: DeliveryResolveOperation;
   providerDependentOperationsAvailable?: boolean;
-  onLifecycleSettled?: (connectionId: string) => void;
+  onLifecycleSettled?: (connectionId: string, webhookReleased: boolean) => void;
   onRefresh: () => void;
   t: Translate;
 }>): React.ReactElement {
@@ -11169,13 +11170,14 @@ function ConnectionHistoryGapNoticeControls(props: Readonly<{
 function ConnectionLifecycleControls(props: Readonly<{
   connection: ChannelsConnection;
   resource: ResourcePresentation;
-  onSettled?: (connectionId: string) => void;
+  onSettled?: (connectionId: string, webhookReleased: boolean) => void;
   onRefresh: () => void;
   t: Translate;
 }>): React.ReactElement | null {
   const deleteAction = useExecutePluginAction(
     CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionDelete,
   );
+  const hostApi = usePluginHostApi();
   const mayDelete = connectionMayDelete(props.connection);
   const outcomeUnknown = deleteAction.execution.status === 'outcomeUnknown';
   const requestRefresh = useExplicitFreshRereadAfterUnknownOutcome({
@@ -11196,12 +11198,13 @@ function ConnectionLifecycleControls(props: Readonly<{
       expectedRevision: props.connection.revision,
     });
     if (settled.status === 'success') {
-      props.onSettled?.(props.connection.connectionId);
+      const webhookReleased = await releaseConnectionWebhook(hostApi, props.connection.webhookEndpointId);
+      props.onSettled?.(props.connection.connectionId, webhookReleased);
     }
     if (settled.status !== 'pending' && settled.status !== 'outcomeUnknown') {
       props.onRefresh();
     }
-  }, [deleteAction, mayDelete, props.connection, props.onRefresh, props.onSettled]);
+  }, [deleteAction, hostApi, mayDelete, props.connection, props.onRefresh, props.onSettled]);
 
   if (!mayDelete) return null;
 
@@ -14513,8 +14516,10 @@ function ConnectionsContent(props: Readonly<{
     ? undefined
     : props.connections.find((connection) => connection.connectionId === props.expandedConnectionId);
   const hasExpandedConnection = expandedConnection !== undefined;
-  const onLifecycleSettled = React.useCallback((connectionId: string) => {
+  const [webhookLeftOn, setWebhookLeftOn] = React.useState(false);
+  const onLifecycleSettled = React.useCallback((connectionId: string, webhookReleased: boolean) => {
     setPendingDeletedConnectionId(connectionId);
+    setWebhookLeftOn(!webhookReleased);
     setAnnounceDeletedConnection(false);
   }, []);
   const untakenMessages = useUntakenWebhookMessages(props.signal);
@@ -14585,6 +14590,17 @@ function ConnectionsContent(props: Readonly<{
   const canConnect = props.targetPluginId !== undefined;
   return (
     <Stack gap="large">
+      {webhookLeftOn ? (
+        <Banner
+          testID="channels-connection-webhook-left-on"
+          tone="warning"
+          title={props.t('plugins.channels.surface.webhookLeftOnTitle', 'Its webhook address is still on')}
+          description={props.t(
+            'plugins.channels.surface.webhookLeftOnDescription',
+            'The connection is deleted and answers nobody. Turn the address off in Settings, under Plugins and “Plugin webhooks”.',
+          )}
+        />
+      ) : null}
       {nothingConnected && canConnect ? (
         <Stack gap="medium">
           {announceDeletedConnection ? (

@@ -378,10 +378,12 @@ export const PluginWebhookEndpointRevokeInputV1Schema = lazyZodSchema(() => z.st
   webhookEndpointId: PluginWebhookEndpointIdV1Schema,
   expectedRevision: PluginWebhookRevisionV1Schema,
   idempotencyKey: PluginWebhookIdempotencyKeyV1Schema,
+  /** Leaves the endpoint alone (`inUse`) while a trigger still receives its events through it. */
+  onlyIfUnused: z.optional(z.literal(true)),
 }));
 
 export const PluginWebhookEndpointRevokeResultV1Schema = lazyZodSchema(() => z.strictObject({
-  kind: z.enum(['revoked', 'alreadyRevoked']),
+  kind: z.enum(['revoked', 'alreadyRevoked', 'inUse']),
   webhookEndpointId: PluginWebhookEndpointIdV1Schema,
   revision: PluginWebhookRevisionV1Schema,
 }));

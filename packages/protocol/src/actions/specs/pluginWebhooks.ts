@@ -101,7 +101,12 @@ export function createPluginWebhookActionSpec(actionId: PluginWebhookActionIdV1)
     // Creating the address and choosing who may write to it are the person's own steps in the page that sets it up.
     ...(actionId === 'plugin.webhook.endpoint.ensure' || actionId === 'plugin.webhook.endpoint.routingPolicy.update'
       ? { approvalPolicy: { mountedHostedUiDirect: true as const } } : {}),
-    ...(actionId === 'plugin.webhook.endpoint.revoke' ? { irreversible: true as const } : {}),
+    ...(actionId === 'plugin.webhook.endpoint.revoke' ? {
+      irreversible: true as const,
+      // The person confirmed deleting what the endpoint was made for; an endpoint something else uses stays.
+      approvalPolicy: { mountedHostedUiDirect: (input: unknown) =>
+        typeof input === 'object' && input !== null && 'onlyIfUnused' in input && input.onlyIfUnused === true },
+    } : {}),
     title: PLUGIN_WEBHOOK_ACTION_TITLES[actionId],
     description: 'Manage one Account-owned webhook endpoint through the canonical Webhook ingress owner.',
     executionPlacement: 'account',

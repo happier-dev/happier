@@ -572,6 +572,8 @@
   "plugins.channels.surface.delete": "Verbindung löschen",
   "plugins.channels.surface.deleting": "Wird gelöscht…",
   "plugins.channels.surface.connectionDeleted": "Verbindung gelöscht.",
+  "plugins.channels.surface.webhookLeftOnTitle": "Die Webhook-Adresse ist noch aktiv",
+  "plugins.channels.surface.webhookLeftOnDescription": "Die Verbindung ist gelöscht und antwortet niemandem. Schalte die Adresse in den Einstellungen unter Plugins und „Plugin-Webhooks“ ab.",
   "plugins.channels.surface.deleteStopPendingTitle": "Warten auf das Beenden des Transports",
   "plugins.channels.surface.deleteStopPendingDescription": "Das Löschen wartet auf den exakten Nachweis, dass der Transport beendet wurde. Du kannst weiter warten oder einen möglichen Nachrichtenverlust akzeptieren, um mit der Bereinigung fortzufahren.",
   "plugins.channels.surface.acceptPossibleLoss": "Möglichen Verlust akzeptieren",

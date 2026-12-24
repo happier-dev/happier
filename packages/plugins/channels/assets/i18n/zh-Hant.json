@@ -572,6 +572,8 @@
   "plugins.channels.surface.delete": "刪除連接",
   "plugins.channels.surface.deleting": "正在刪除...",
   "plugins.channels.surface.connectionDeleted": "連接已刪除。",
+  "plugins.channels.surface.webhookLeftOnTitle": "它的 Webhook 位址仍為開啟",
+  "plugins.channels.surface.webhookLeftOnDescription": "連線已刪除，不再回覆任何人。請在「設定」的「外掛程式」中，開啟「插件網路鉤子」關閉該位址。",
   "plugins.channels.surface.deleteStopPendingTitle": "等待運輸站",
   "plugins.channels.surface.deleteStopPendingDescription": "刪除正在等待傳輸停止的確切證據。您可以繼續等待，或接受可能的訊息遺失以繼續清理。",
   "plugins.channels.surface.acceptPossibleLoss": "接受可能的損失",

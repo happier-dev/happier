@@ -9123,6 +9123,61 @@ describe('Channels connection lifecycle actions', () => {
     }
   });
 
+  it.each([
+    { webhook: 'is turned off', revoke: () => ({ kind: 'revoked', webhookEndpointId: 'wh_ep_connection1', revision: 4 }), leftOn: false },
+    { webhook: 'stays for a trigger that uses it', revoke: () => ({ kind: 'inUse', webhookEndpointId: 'wh_ep_connection1', revision: 3 }), leftOn: false },
+    { webhook: 'could not be turned off', revoke: () => { throw new Error('unavailable'); }, leftOn: true },
+  ])('deletes a connection whose webhook $webhook', async ({ revoke, leftOn }) => {
+    let deleted = false;
+    const actions: unknown[] = [];
+    const executeAction = vi.fn(async ({ action, input }: PluginUiTestkitExecuteActionInput) => {
+      actions.push([action, input]);
+      if (action === CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionDelete) {
+        deleted = true;
+        return { kind: 'deleteFinalizing', connectionId: 'connection-1', revision: 2, authorityEpoch: 2 };
+      }
+      if (action === 'plugin.webhook.endpoint.read') return { webhookEndpointId: 'wh_ep_connection1', revision: 3 };
+      if (action === 'plugin.webhook.endpoint.revoke') return revoke();
+      throw new Error(`Unexpected mounted Action: ${String(action)}`);
+    });
+    const durable = connectionsResourceForTransport('durablePush');
+    const withWebhook = jsonResource({ connections: (JSON.parse(new TextDecoder().decode(durable.bytes)) as { connections: object[] })
+      .connections.map((connection) => ({ ...connection, webhookEndpointId: 'wh_ep_connection1' })) }, 'f');
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'fixture-instance-webhook-release', mountNonce: 'fixture-mount-webhook-release' },
+      authorPlugin: { id: 'happier.channels', version: '0.0.0' },
+      surface: renderSurface,
+      surfaceContext: createChannelsSurfaceContext(),
+      adapter: createChannelsSemanticAdapter(),
+      handlers: {
+        selectActionInput: async () => ({ kind: 'cancelled' as const }),
+        executeAction,
+        readResource: async ({ resource }) => {
+          const localId = resourceFixtureLocalId(resource);
+          if (localId === BINDINGS_RESOURCE.localId) return bindingsResource;
+          if (localId === CONNECTIONS_RESOURCE.localId) return deleted ? jsonResource({ connections: [] }, 'b') : withWebhook;
+          throw new Error(`Unexpected Resource: ${localId}`);
+        },
+      },
+    });
+    try {
+      await pressButtonWithAccessibleLabelFragment('Example conversation');
+      await pressByTestId('channels-connection-delete');
+      await vi.waitFor(() => {
+        expect(document.querySelector('[data-testid="channels-connection-deleted-announcement"]')).not.toBeNull();
+      });
+      expect(actions).toEqual([
+        [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionDelete, { connectionId: 'connection-1', expectedRevision: 1 }],
+        ['plugin.webhook.endpoint.read', { webhookEndpointId: 'wh_ep_connection1' }],
+        ['plugin.webhook.endpoint.revoke', { webhookEndpointId: 'wh_ep_connection1', expectedRevision: 3,
+          idempotencyKey: 'connection-deleted:wh_ep_connection1:3', onlyIfUnused: true }],
+      ]);
+      expect(document.querySelector('[data-testid="channels-connection-webhook-left-on"]') !== null).toBe(leftOn);
+    } finally {
+      await fixture.dispose();
+    }
+  });
+
   it('deletes a current connection through the canonical mounted Action', async () => {
     const executeAction = vi.fn(async ({ action }: PluginUiTestkitExecuteActionInput) => {
       if (action === CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionDelete) {

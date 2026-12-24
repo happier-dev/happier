@@ -494,6 +494,41 @@ describe("plugin webhook endpoint lifecycle store", () => {
         await expect(readWebhookChange()).resolves.toEqual(revokedChange);
     });
 
+    it("keeps an endpoint a trigger still receives through when only an unused one may be revoked", async () => {
+        await seedAccount();
+        const created = await ensurePluginWebhookEndpointV1({
+            accountId: ACCOUNT_ID, input: ensureInput(), contribution: CONTRIBUTION, target: TARGET,
+            publicBaseUrl: "https://happier.example/", randomBytes: deterministicRandomBytes(),
+        });
+        await db.automation.create({ data: {
+            id: "automation-shares-endpoint", accountId: ACCOUNT_ID, name: "On push", enabled: true, templateCiphertext: "{}",
+            triggers: { create: {
+                id: "trigger-shares-endpoint", kind: "pluginEvent", enabled: false, revision: 0,
+                eventPluginId: "acme.github", eventLocalId: "push", observationTransport: "durablePush",
+                sourceSelectorId: "repository", sourceContractVersion: 1, observationStartsAt: new Date(),
+                webhookEndpointId: created.webhookEndpointId, definitionEnvelope: "{}",
+            } },
+        } });
+        const revoke = (idempotencyKey: string) => revokePluginWebhookEndpointV1({
+            accountId: ACCOUNT_ID, webhookEndpointId: created.webhookEndpointId, expectedRevision: 1, idempotencyKey, onlyIfUnused: true,
+        });
+
+        await expect(revoke("connection-deleted-0001")).resolves.toMatchObject({ kind: "inUse", revision: 1 });
+        await expect(db.pluginWebhookEndpoint.findUniqueOrThrow({ where: { id: created.webhookEndpointId } }))
+            .resolves.toMatchObject({ enabled: true, revokedAt: null, revision: 1 });
+
+        await db.automationTrigger.update({ where: { id: "trigger-shares-endpoint" }, data: {
+            deletedAt: new Date(), definitionEnvelope: null, observationTransport: null,
+            webhookEndpointId: null, observationStartsAt: null,
+        } });
+        // The answer above settled nothing: the same request now goes through.
+        await expect(revoke("connection-deleted-0001")).resolves.toMatchObject({ kind: "revoked", revision: 2 });
+        // Events the provider still sends are refused before anything is read or stored.
+        await expect(preparePluginWebhookSignatureVerifierV1({
+            opaqueRouteId: new URL(created.publicUrl).pathname.split("/").at(-1)!, method: "POST", headers: {},
+        })).resolves.toMatchObject({ kind: "rejected", statusCode: 404 });
+    });
+
     it("rotates and explicitly retires Account-route credentials under endpoint revision CAS", async () => {
         await seedAccount();
         const created = await ensurePluginWebhookEndpointV1({
