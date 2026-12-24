@@ -82,7 +82,7 @@ font-family:var(--dce-font);font-size:var(--dce-body-size);line-height:var(--dce
 .dce-btn.primary{background:var(--dce-accent);color:var(--dce-on-accent);font-weight:var(--dce-semi)}
 .dce-btn:disabled{opacity:var(--dce-btn-disabled);cursor:default}
 .dce-seg{display:flex;padding:var(--dce-seg-pad);border-radius:var(--dce-seg-r);background:var(--happier-plugin-color-control,var(--dce-field))}
-.dce-lockseg .dce-seg button{display:block;min-width:0;padding:0 4px;overflow:hidden;text-overflow:ellipsis}
+.dce-lockseg .dce-seg button{display:block;flex:1 1 auto;min-width:0;text-align:center;padding:0 4px;overflow:hidden;text-overflow:ellipsis}
 .dce-seg button:disabled{opacity:var(--dce-seg-disabled);cursor:default}
 .dce-seg button{flex:1;height:var(--dce-seg-item-h);padding:0 var(--dce-seg-item-px);border-radius:var(--dce-seg-item-r);color:var(--dce-text2);font-size:var(--dce-body-size);display:inline-flex;align-items:center;justify-content:center;gap:6px;white-space:nowrap}
 .dce-seg button.on{background:var(--dce-base);color:var(--dce-text);font-weight:var(--dce-semi);box-shadow:0 1px 2px rgba(0,0,0,.08),0 0 0 .5px rgba(0,0,0,.04)}
@@ -149,7 +149,7 @@ font-family:var(--dce-font);font-size:var(--dce-body-size);line-height:var(--dce
 .dce-band>.dce-crumbw:has(>.dce-title){flex:0 1 auto;min-width:0}
 /* The Project chip gives way before the title: its folder, then its name, shortens with dots, and a word with no room for
    them wraps under the chip's one visible line, which leaves the glyph (its tooltip and accessible name carry both). */
-.dce-band>.dce-checkout-identity{flex:0 1000 auto;flex-wrap:wrap;align-content:flex-start;gap:0 6px;min-width:34px;line-height:28px}
+.dce-band>.dce-checkout-identity{flex:0 100000 auto;flex-wrap:wrap;align-content:flex-start;gap:0 6px;min-width:34px;line-height:28px}
 /* the Machine this plugin runs on, drawn by Studio for the host (a canvas page has no host header) */
 /* With room it keeps its width (the title gives way first) up to 240px; a longer name ends in an ellipsis after the glyph, and the
    button's title and accessible name carry it whole. A button is a flex box, so the words sit in their own clipping span. */
