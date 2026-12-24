@@ -158,6 +158,9 @@ const styles = StyleSheet.create((_theme) => ({
     opacity: 0.55,
   },
   chip: {
+    // Long words wrap or truncate inside the column; the rules give way first.
+    flexShrink: 1,
+    minWidth: 0,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,

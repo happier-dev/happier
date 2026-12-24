@@ -37,6 +37,9 @@ const FAILOVER_EVENT = {
         quotaExhaustedCount: 2, exclusionReasons: ['quota_exhausted'],
     },
 } as unknown as AgentEvent;
+const LONG_FAILOVER_EVENT = { ...FAILOVER_EVENT,
+    multiProviderPoolSwitchV1: { ...(FAILOVER_EVENT as { multiProviderPoolSwitchV1?: object }).multiProviderPoolSwitchV1, poolLabel: 'Primary coding pool for the platform and release engineering teams' },
+} as unknown as AgentEvent;
 
 const CODEX_SERVICE = 'happier.agent.codex/openai-codex';
 /** The pool went on by itself: what happened, nothing to do. */
@@ -71,6 +74,7 @@ export function RefinementsSessionSpecimen(props: Readonly<{ frame: string | nul
             <Text variant="meta" style={styles.caption}>Pool failover</Text>
             <SessionTranscriptSourceProvider source={transcriptSource}>
                 <TranscriptEventRow localId={DIVIDER_LOCAL_ID} event={FAILOVER_EVENT} />
+                <TranscriptEventRow localId={DIVIDER_LOCAL_ID} event={LONG_FAILOVER_EVENT} />
             </SessionTranscriptSourceProvider>
         </View> : null}
         {show('reconnect') ? <View style={styles.column}>
