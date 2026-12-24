@@ -1,9 +1,7 @@
 import * as React from 'react';
-import { useUnistyles } from 'react-native-unistyles';
 import type { CrewArtifactV1, CrewRowV1 } from '@happier-dev/protocol/sessions';
 
 import { AgentGlyphSlotMark } from '@/agents/registry/AgentIcon';
-import { Icon } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
 import { t } from '@/text';
 
@@ -19,7 +17,6 @@ export function CrewRosterList({ crew, titleOf, agentIdForRow, metaOf, density, 
     density?: React.ComponentProps<typeof Item>['density'];
     testID?: string;
 }>) {
-    const { theme } = useUnistyles();
     const rows: CrewRows = React.useMemo(() => projectCrewRows(crew), [crew]);
     const topLevel = rows.children.get(undefined) ?? [];
     const members = [...topLevel.filter(row => row.as === 'session'), ...topLevel.filter(row => row.as === 'subagent')];
@@ -34,8 +31,7 @@ export function CrewRosterList({ crew, titleOf, agentIdForRow, metaOf, density, 
                 titleMeta={metaOf?.(row)} subtitle={row.job || undefined} subtitleLines={0}
                 treeGuide={inTree ? { continues, last } : undefined}
                 treeHasChildren={(rows.children.get(row.rowId)?.length ?? 0) > 0 || (isLead && members.length > 0)}
-                icon={agentId ? <AgentGlyphSlotMark agentId={agentId} slotPx={20} />
-                    : <Icon name="users" size={20} color={theme.colors.text.tertiary} />} />
+                icon={<AgentGlyphSlotMark agentId={agentId} slotPx={20} />} />
             {/* What the lead starts shares one level with the crew's other members, so its line runs on to them. */}
             {render(rows.children.get(row.rowId) ?? [], true, inTree ? [...continues, !last] : [], !isLead || members.length === 0)}
         </React.Fragment>;

@@ -28,7 +28,7 @@ export function useCrewRowEngines({ scope, roleEntries, unsavedPresets = NO_PRES
     const { profiles, hasCompleteData } = useHomeAiLaunchProfileCatalog(scope);
     const presentEngine = useRoleEnginePresentation(scope?.serverId);
     const presets = React.useMemo(() => [...profiles, ...unsavedPresets], [profiles, unsavedPresets]);
-    const presetTargets = React.useMemo(() => new Map(presets.flatMap(preset => isLaunchProfileV2(preset) && preset.preferredAgentTargetKey
+    const presetTargets = React.useMemo(() => new Map(presets.flatMap(preset => isLaunchProfileV2(preset)
         ? [[preset.id, preset.preferredAgentTargetKey] as const] : [])), [presets]);
     const roles = React.useMemo(() => new Map(roleEntries.map(entry => [entry.roleId, entry.role])), [roleEntries]);
     const markId = useCrewMarkIds(roleEntries, presetTargets);

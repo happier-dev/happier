@@ -173,7 +173,7 @@ export function CrewRosterRow(props: Readonly<{
             titleMeta={joinHappierFacts(props.engineLabel,
                 row.setup && !(row.setup.kind === 'custom' && props.engineLabel) ? setup : null) || undefined}
             treeGuide={props.treeGuide} treeHasChildren={props.treeHasChildren && !open}
-            icon={props.agentId ? <AgentGlyphSlotMark agentId={props.agentId} slotPx={20} /> : <Icon name="users" size={20} color={theme.colors.text.tertiary} />}
+            icon={<AgentGlyphSlotMark agentId={props.agentId ?? null} slotPx={20} />}
             accessibilityState={{ expanded: open }}
             onPress={props.onOpen}
             bottomElement={problem ? <CrewRowProblem testID={problem.testID} text={problem.text} action={editable && !open ? { label: problem.fix, onPress: props.onOpen } : undefined} /> : undefined}

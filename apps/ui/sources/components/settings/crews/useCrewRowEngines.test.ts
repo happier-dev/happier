@@ -1,4 +1,5 @@
 import { expect, it } from 'vitest';
+import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import type { CrewArtifactV1, CrewRowV1 } from '@happier-dev/protocol/sessions';
 
 import { EMPTY_SESSION_SETUP } from '@/components/sessions/authoring/customAgent/setupAuthoringSelection';
@@ -13,11 +14,12 @@ const runsOn = (preferredAgentTargetKey: string): CrewRowV1['setup'] =>
 const codex = runsOn('agent:happier.agent.codex/codex');
 const codexModel: CrewRowV1['setup'] = { kind: 'custom', setup: { ...EMPTY_SESSION_SETUP, preferredAgentTargetKey: 'agent:happier.agent.codex/codex',
     preferredModelSelection: { v: 2, updatedAt: 1, ref: { source: 'native', agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'small-model' } } } };
+const unsavedPresets = [LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'plain', name: 'Plain', createdAt: 1, updatedAt: 1 })];
 const row = (rowId: string, more: Partial<CrewRowV1> = {}): CrewRowV1 => ({ rowId, as: 'session', label: rowId, job: '', ...more });
 
 /** A row without a Setup starts on the Agent of whoever starts it (`openCrewRunStartV1`), never on the Account's own. */
 it('names the Agent a row will really start on', async () => {
-    const hook = await renderHook(() => useCrewRowEngines({ scope: null, roleEntries: [] }));
+    const hook = await renderHook(() => useCrewRowEngines({ scope: null, roleEntries: [], unsavedPresets }));
     const engines = (crew: CrewArtifactV1) => {
         const rows = projectCrewRows(crew);
         const { agentIdForRow, engineLabelForRow } = hook.getCurrent();
@@ -30,12 +32,16 @@ it('names the Agent a row will really start on', async () => {
         row('parent', { setup: runsOn('agent:happier.agent.claude/claude') }),
         row('child', { parentRowId: 'parent' }),
         row('custom', { setup: codexModel }),
+        row('plain-preset', { setup: { kind: 'preset', presetId: 'plain', presetName: 'Plain' } }),
+        row('closed-preset', { setup: { kind: 'preset', presetId: 'closed', presetName: 'Closed' } }),
         row('own-crew', { setup: { kind: 'crew', crewId: 'other', crewName: 'Other' } }),
     ] })).toEqual({
         lead: ['codex', 'Codex'], member: ['codex', 'Codex'], subagent: ['codex', 'Codex'],
         parent: ['claude', 'Claude'], child: ['claude', 'Claude'],
         // A Custom agent has no name of its own, so its Agent is named in words, not by the mark alone.
-        custom: ['codex', 'Codex · small-model'], 'own-crew': [null, null],
+        custom: ['codex', 'Codex · small-model'],
+        // An open preset that names no Agent leaves it to whoever starts the row; one that is not open says nothing.
+        'plain-preset': ['codex', 'Codex'], 'closed-preset': [null, null], 'own-crew': [null, null],
     });
     // A list without a lead is started by whichever Session uses it, not by the Account's default Agent.
     expect(engines({ name: 'Subagents', members: [row('follows', { as: 'subagent' }), row('own', { as: 'subagent', setup: codex })] })).toEqual({
