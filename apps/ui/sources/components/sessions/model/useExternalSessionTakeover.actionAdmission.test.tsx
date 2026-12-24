@@ -61,7 +61,7 @@ function mount(options: Readonly<{
     refreshNow?: () => Promise<typeof status>;
 }> = {}) {
     const refreshNow = options.refreshNow ?? (async () => status);
-    const runtime = { externalSessionLink: link, status, refreshNow, sessionServerId: serverId };
+    const runtime = { externalSessionLink: link, takeoverRequired: true, status, refreshNow, sessionServerId: serverId };
     return renderHook(() => useExternalSessionTakeover({ sessionId, hasWriteAccess: true,
         externalSessionRuntime: runtime, accountLifetime: options.accountLifetime, targetMachineHomeDir: '/home/user' }));
 }

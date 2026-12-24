@@ -9453,6 +9453,37 @@ describe('SessionView (direct sessions)', () => {
 
   });
 
+  it.each([
+    { name: 'only opened here: asks to take over', startedBy: undefined, takeover: true },
+    { name: 'run by Happier itself: sends', startedBy: 'daemon', takeover: false },
+  ])('$name, with the link in the owner part', async ({ startedBy, takeover }) => {
+    await seatMachineSendRelay();
+    showDirectSessionTakeoverDialogSpy.mockResolvedValue({ action: null });
+    const s1 = storageState.sessions.s1;
+    storageState.sessions.s1 = {
+      ...s1, accessLevel: 'owner', access: createSessionAccessFixture('owner'),
+      metadata: { ...s1.metadata, ...(startedBy ? { startedBy } : {}) },
+    };
+    const screen = await renderSessionViewAndSettle({ routeServerId: canonicalDraftScope.serverId });
+    await act(async () => {
+      await sync.migrateSessionMetadataOwnerLayout('s1', { serverId: canonicalDraftScope.serverId });
+    });
+    await settleDirectSessionView();
+    // The shared part says nothing about the link; only the owner part does.
+    const stored = storage.getState().sessions.s1!;
+    expect(stored.metadataLayoutVersion).toBe(1);
+    expect(JSON.stringify(stored.metadata)).not.toContain('vendor-session-1');
+    expect(JSON.stringify(readSessionOwnerMetadataView(stored))).toContain('vendor-session-1');
+
+    await act(async () => { findAgentInput(screen).props.onChangeText('go on here'); });
+    await act(async () => { await findAgentInput(screen).props.onSend(); });
+    await settleDirectSessionView();
+
+    expect(showDirectSessionTakeoverDialogSpy).toHaveBeenCalledTimes(takeover ? 1 : 0);
+    expect(modalAlertSpy.mock.calls).toEqual([]);
+    await vi.waitFor(() => expect(syncSubmitMessageSpy).toHaveBeenCalledTimes(takeover ? 0 : 1));
+  });
+
   it('keeps the composer text when direct takeover is cancelled from the send prompt', async () => {
     showDirectSessionTakeoverDialogSpy.mockResolvedValueOnce({ action: null });
     const screen = await renderSessionView();

@@ -23,7 +23,7 @@ const featureScopeSpy = vi.hoisted(() => vi.fn());
 const machineReachabilitySpy = vi.hoisted(() => vi.fn((..._args: unknown[]): { machineReachable: boolean; machineReachability: 'reachable' | 'unreachable' | 'unknown' } =>
     ({ machineReachable: true, machineReachability: 'reachable' })));
 const externalSessionRuntimeSpy = vi.hoisted(() => vi.fn((..._args: unknown[]) => ({
-    externalSessionLink: null,
+    takeoverRequired: false,
     status: { runnerActive: true },
 })));
 const sessionMachineTargetState = vi.hoisted(() => ({
@@ -141,13 +141,19 @@ describe('useSessionExecutionRunLaunchability', () => {
         // A Session started outside Happier can start agents only while Happier's runner is attached.
         sessionState.value = createSessionFixture({ id: 'session-1', active: true, serverId: 'server-explicit', metadata: { path: '/tmp/project', host: 'tester.local', flavor: 'claude' } });
         externalSessionRuntimeSpy.mockImplementation(() => ({
-            externalSessionLink: { v: 1 } as any,
+            takeoverRequired: true,
             status: { runnerActive: false },
         }));
         const external = await renderHook(() => useSessionExecutionRunLaunchability('session-1', sessionState.value));
         expect(external.getCurrent()).toMatchObject({ canShowExecutionRunLauncher: false, launchUnavailableReason: 'externalRunnerInactive' });
         await external.unmount();
-        externalSessionRuntimeSpy.mockImplementation(() => ({ externalSessionLink: null, status: { runnerActive: true } }));
+
+        // One that Happier itself ran is an ordinary Session, also while its computer doesn't recognize the runner.
+        externalSessionRuntimeSpy.mockImplementation(() => ({ takeoverRequired: false, status: { runnerActive: false } }));
+        const own = await renderHook(() => useSessionExecutionRunLaunchability('session-1', sessionState.value));
+        expect(own.getCurrent()).toMatchObject({ canShowExecutionRunLauncher: true, launchUnavailableReason: null });
+        await own.unmount();
+        externalSessionRuntimeSpy.mockImplementation(() => ({ takeoverRequired: false, status: { runnerActive: true } }));
     });
 
     it.each([true, false])('tells a person the Session is shared with that only its owner starts agents here (active: %s)', async (active) => {

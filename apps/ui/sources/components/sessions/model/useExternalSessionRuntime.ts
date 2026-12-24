@@ -4,6 +4,7 @@ import {
     type ExternalAgentObservationSnapshotV1,
 } from '@happier-dev/agents';
 import type { ExternalSessionStatusGetResponse } from '@happier-dev/protocol/sessions/external/daemonRpcV1';
+import { isExternalSessionTakeoverRequiredV1 } from '@happier-dev/protocol/sessions/external/linked-metadata';
 import { allSignals, followSignal, useLayoutPresentationSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 
 import { captureActiveServerAccountScopeCurrentness } from '@/sync/domains/scope/activeServerAccountScope';
@@ -48,6 +49,8 @@ type UseExternalSessionRuntimeParams = Readonly<{
 
 export type UseExternalSessionRuntimeResult = Readonly<{
     externalSessionLink: ReturnType<typeof readExternalSessionLink>;
+    /** False for a linked Session Happier itself ran: it goes on like any other Session. */
+    takeoverRequired: boolean;
     externalAgent: ExternalAgentObservationSnapshotV1 | null;
     sessionServerId: string | null;
     status: ExternalSessionRuntimeStatus | null;
@@ -80,6 +83,7 @@ export function useExternalSessionRuntime(params: UseExternalSessionRuntimeParam
         () => readExternalSessionLink(params.metadata),
         [params.metadata],
     );
+    const takeoverRequired = externalSessionLink !== null && isExternalSessionTakeoverRequiredV1(params.metadata);
     const externalAgent = React.useMemo(
         () => readExternalAgentObservationSessionState(params.metadata ?? {}).value,
         [params.metadata],
@@ -460,9 +464,10 @@ export function useExternalSessionRuntime(params: UseExternalSessionRuntimeParam
 
     return React.useMemo(() => ({
         externalSessionLink,
+        takeoverRequired,
         externalAgent,
         sessionServerId,
         status,
         refreshNow,
-    }), [externalSessionLink, externalAgent, sessionServerId, status, refreshNow]);
+    }), [externalSessionLink, takeoverRequired, externalAgent, sessionServerId, status, refreshNow]);
 }

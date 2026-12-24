@@ -16,6 +16,7 @@ const externalSessionRuntimeState = {
         remoteSessionId: string;
         source: 'provider';
     },
+    takeoverRequired: false,
     status: null as null | { runnerActive?: boolean },
     refreshNow: vi.fn(async () => null),
 };
@@ -40,6 +41,7 @@ vi.mock('@/components/sessions/model/useExternalSessionRuntime', () => ({
 beforeEach(() => {
     getStorage().setState(initialStorageState, true);
     externalSessionRuntimeState.externalSessionLink = null;
+    externalSessionRuntimeState.takeoverRequired = false;
     externalSessionRuntimeState.status = null;
     runningExecutionRunsState.current = [];
     useSessionRunningExecutionRunsSpy.mockClear();
@@ -72,6 +74,7 @@ describe('useSessionSubagents', () => {
             remoteSessionId: 'remote-session-1',
             source: 'provider',
         };
+        externalSessionRuntimeState.takeoverRequired = true;
         externalSessionRuntimeState.status = { runnerActive: false };
 
         const now = Date.now();
@@ -182,6 +185,7 @@ describe('useSessionSubagents', () => {
                 remoteSessionId: 'remote-session-1',
                 source: 'provider',
             },
+            takeoverRequired: true,
             status: { runnerActive: true },
             refreshNow: vi.fn(async () => null),
             sessionServerId: 'server-1',

@@ -51,7 +51,9 @@ const { storage } = await import('@/sync/domains/state/storage');
 const { useExternalSessionTakeover } = await import('./useExternalSessionTakeover');
 
 type HookValue = ReturnType<typeof import('./useExternalSessionTakeover')['useExternalSessionTakeover']>;
-type ExternalSessionRuntimeLike = Parameters<typeof import('./useExternalSessionTakeover')['useExternalSessionTakeover']>[0]['externalSessionRuntime'];
+type TakeoverRuntime = Parameters<typeof import('./useExternalSessionTakeover')['useExternalSessionTakeover']>[0]['externalSessionRuntime'];
+/** Conversations begun outside Happier unless a case says otherwise. */
+type ExternalSessionRuntimeLike = Omit<TakeoverRuntime, 'takeoverRequired'> & Partial<Pick<TakeoverRuntime, 'takeoverRequired'>>;
 
 async function renderHarness(
   externalSessionRuntime: ExternalSessionRuntimeLike,
@@ -68,7 +70,7 @@ async function renderHarness(
         sessionId: 's1',
         accountLifetime,
         hasWriteAccess: true,
-        externalSessionRuntime: runtime,
+        externalSessionRuntime: { takeoverRequired: true, ...runtime },
         targetMachineHomeDir: TARGET_HOME_DIRECTORY,
         targetDirectorySuggestion: TARGET_DIRECTORY,
         targetMachinePlatform: 'darwin',
@@ -800,6 +802,28 @@ describe('useExternalSessionTakeover', () => {
     expect(refreshNow).toHaveBeenCalledTimes(1);
     expect(takeoverDialog).not.toHaveBeenCalled();
     expect(requests).toHaveLength(0);
+    await harness.unmount();
+  });
+
+  it.each([
+    ['stopped', status],
+    ['running, not recognized by its computer', { ...status, canTakeOverDirect: false, canTakeOverPersist: false }],
+    ['not known', null],
+  ] as const)('sends into a linked Session Happier itself ran without asking for takeover: %s', async (_label, current) => {
+    const refreshNow = vi.fn(async () => current);
+    const harness = await renderHarness({
+      externalSessionLink, takeoverRequired: false, status: current, refreshNow, sessionServerId: 'server-owned',
+    });
+
+    let ready = false;
+    await act(async () => {
+      ready = await harness.getCurrent().ensureReadyForSend();
+    });
+
+    expect(ready).toBe(true);
+    expect(refreshNow).not.toHaveBeenCalled();
+    expect(takeoverDialog).not.toHaveBeenCalled();
+    expect(modalAlertSpy).not.toHaveBeenCalled();
     await harness.unmount();
   });
 

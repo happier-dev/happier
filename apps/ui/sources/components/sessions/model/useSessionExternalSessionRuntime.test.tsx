@@ -17,6 +17,7 @@ describe('useSessionExternalSessionRuntime', () => {
     it('keeps the owned runtime disabled when a provider supplies the canonical runtime', async () => {
         const providedRuntime = {
             externalSessionLink: null,
+            takeoverRequired: false,
             externalAgent: null,
             sessionServerId: 'server-1',
             status: null,

@@ -9,11 +9,11 @@ export function canLaunchExecutionRunsForSession(input: Readonly<{
     executionRunsSupported: boolean;
     executionRunsBackends: Record<string, unknown> | null | undefined;
     allowWhileInactive?: boolean;
-    hasExternalSessionLink?: boolean;
+    takeoverRequired?: boolean;
     externalSessionRunnerActive?: boolean | null | undefined;
 }>): boolean {
     if (input.session?.active === false && input.allowWhileInactive !== true) return false;
-    if (input.hasExternalSessionLink === true && input.externalSessionRunnerActive !== true) return false;
+    if (input.takeoverRequired === true && input.externalSessionRunnerActive !== true) return false;
     if (input.executionRunsSupported !== true) return false;
     return hasLiveExecutionRunBackends(input.executionRunsBackends);
 }

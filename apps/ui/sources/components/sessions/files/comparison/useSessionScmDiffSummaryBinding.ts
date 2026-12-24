@@ -53,7 +53,7 @@ export function useSessionScmDiffSummaryBinding(params: Readonly<{
     const launch = useSessionExecutionRunLaunchability(params.sessionId, session as Session | null, serverId);
     const external = useSessionExternalSessionRuntime({ sessionId: params.sessionId,
         metadata: session ? readSessionOwnerMetadataView(session) : null, serverId });
-    const canControl = machineReachable && (external.externalSessionLink === null || external.status?.runnerActive === true);
+    const canControl = machineReachable && (!external.takeoverRequired || external.status?.runnerActive === true);
     const canSend = canControl && Boolean(session && deriveTranscriptInteractionFromSession(session).canSendMessages);
     return useScmDiffSummaryBinding({ ...params, serverId, host: { sessionId: params.sessionId }, machine, machineReachable, launch, canControl, canSend });
 }

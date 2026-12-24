@@ -35,7 +35,7 @@ type UseExternalSessionTakeoverParams = Readonly<{
     accountLifetime?: ServerAccountScopeLifetime | null;
     hasWriteAccess: boolean;
     externalSessionRuntime:
-        Pick<UseExternalSessionRuntimeResult, 'externalSessionLink' | 'sessionServerId' | 'status' | 'refreshNow'>;
+        Pick<UseExternalSessionRuntimeResult, 'externalSessionLink' | 'takeoverRequired' | 'sessionServerId' | 'status' | 'refreshNow'>;
     sourceIdentity?: ExternalSessionTakeoverSourceIdentity;
     targetMachineHomeDir?: string | null;
     targetDirectorySuggestion?: string | null;
@@ -271,8 +271,7 @@ export function useExternalSessionTakeover(params: UseExternalSessionTakeoverPar
             && currentTakeoverScopeKeyRef.current === requestScopeKey
             && accountCurrentness.isCurrent()
         );
-        const externalSessionLink = params.externalSessionRuntime.externalSessionLink;
-        if (!externalSessionLink) {
+        if (!params.externalSessionRuntime.takeoverRequired) {
             return isRequestCurrent();
         }
 

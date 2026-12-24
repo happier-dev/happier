@@ -867,6 +867,27 @@ describe('useExternalSessionRuntime', () => {
     await harness.unmount();
   });
 
+  it.each([
+    ['a conversation only opened', {}, true],
+    ['a Session Happier started on this computer', { startedBy: 'daemon' }, false],
+    ['a Session started from a terminal', { startedBy: 'terminal' }, false],
+    ['an ordinary Session', { startedBy: 'daemon', externalSessionV1: undefined }, false],
+    ['an opened Session without a link', { externalSessionV1: undefined }, false],
+  ] as const)('says whether a message needs takeover first: %s', async (_label, change, takeoverRequired) => {
+    const { useExternalSessionRuntime } = await import('./useExternalSessionRuntime');
+    const metadata = {
+      path: '/tmp/workspace', host: 'tester.local', flavor: 'claude',
+      externalSessionV1: {
+        v: 1, agentId: 'claude', machineId: 'machine-1', remoteSessionId: 'remote-1',
+        source: { kind: 'claudeConfig', configDir: '/tmp/claude' }, linkedAtMs: 1,
+      },
+      ...change,
+    };
+    const hook = await renderHook(() => useExternalSessionRuntime({ sessionId: 'session-1', metadata, enabled: false }));
+    expect(hook.getCurrent().takeoverRequired).toBe(takeoverRequired);
+    await hook.unmount();
+  });
+
   it('exposes the canonical session server id from the runtime hook', async () => {
     const harness = await renderHarness();
 
