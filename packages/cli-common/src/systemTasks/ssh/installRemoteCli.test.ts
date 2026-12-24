@@ -31,7 +31,7 @@ describe('personal Home SSH CLI admission', () => {
       await expect(result).rejects.toMatchObject({ code: 'remote_cli_update_required' });
     }
     expect(commands).toEqual([
-      "HAPPIER_PUBLIC_RELEASE_CHANNEL='preview' HAPPIER_RELEASE_RING='preview' '/home/qa user/.happier/cli-preview/current/happier' '--help'",
+      "HAPPIER_FIRST_PARTY_INSTALL_HOME='/home/qa user/.happier' HAPPIER_PUBLIC_RELEASE_CHANNEL='preview' HAPPIER_RELEASE_RING='preview' '/home/qa user/.happier/cli-preview/current/happier' '--help'",
     ]);
   });
 });
