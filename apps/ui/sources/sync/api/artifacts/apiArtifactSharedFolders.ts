@@ -76,9 +76,9 @@ export type ArtifactSharedFolderResult<T> =
 export type SharedFolderKeyPreparationOutcome = Readonly<{
   preparedPairs: number;
   skippedPlain: number;
-  failedArtifactIds: readonly string[];
+  failedArtifactIds: string[];
   /** Items that wait for their owner to choose these people. Trying again changes nothing. */
-  waitingArtifactIds?: readonly string[];
+  waitingArtifactIds?: string[];
   /** Reuses only the failed pairs supplied by the committed folder mutation. */
   retry?: () => Promise<SharedFolderKeyPreparationOutcome>;
 }>;

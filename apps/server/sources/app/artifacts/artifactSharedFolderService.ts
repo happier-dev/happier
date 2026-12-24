@@ -127,7 +127,7 @@ export async function createArtifactSharedFolderInTx(tx: Tx, input: FolderActor 
 async function readAccountDisplayNamesInTx(tx: Tx, accountIds: Iterable<string>): Promise<Map<string, string | null>> {
     const names = new Map<string, string | null>();
     for (const ids of portableQueryChunks({ values: [...new Set(accountIds)].sort(), bindingsPerValue: 1, fixedBindings: 0 })) {
-        const people = await tx.account.findMany({ where: { id: { in: [...ids] } }, select: { id: true, ...ACCOUNT_DISPLAY_PROFILE_SELECT } });
+        const people = await tx.account.findMany({ where: { id: { in: [...ids] } }, select: ACCOUNT_DISPLAY_PROFILE_SELECT });
         for (const person of people) names.set(person.id, resolveAccountDisplayLabelV1(person));
     }
     return names;
