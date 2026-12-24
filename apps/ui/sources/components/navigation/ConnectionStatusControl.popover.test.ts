@@ -2131,6 +2131,23 @@ describe('ConnectionStatusControl (native popover config)', () => {
         await act(async () => screen.tree?.unmount());
     });
 
+    it('offers to add a machine, not the phone itself, in a phone browser', async () => {
+        const previous = globalThis.navigator;
+        vi.stubGlobal('navigator', { userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) Mobile/15E148', maxTouchPoints: 5 });
+        try {
+            const ConnectionStatusControl = await importConnectionStatusControl();
+            const screen = await renderScreen(React.createElement(ConnectionStatusControl, { variant: 'sidebar' }));
+            await act(async () => pressTestInstanceAsync(screen.findByProps({ accessibilityRole: 'button' })));
+            expect(screen.getTextContent()).toContain('settings.addMachine');
+            expect(screen.getTextContent()).not.toContain('setupOnboarding.openSetupAction');
+            routerMocks.push.mockClear();
+            await act(async () => pressTestInstanceAsync(screen.findByTestId('connection-popover-machine-guidance-action')));
+            const { buildMachineAddHref } = await import('@/components/settings/machines/collection/machineCollectionModel');
+            expect(routerMocks.push).toHaveBeenCalledWith(buildMachineAddHref());
+            await act(async () => screen.tree?.unmount());
+        } finally { vi.stubGlobal('navigator', previous); }
+    });
+
     it('reports an unavailable Home with a retry in the first layer', async () => {
         connectionHealthState.kind = 'server_unreachable';
 

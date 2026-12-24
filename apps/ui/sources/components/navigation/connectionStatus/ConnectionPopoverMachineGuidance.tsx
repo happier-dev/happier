@@ -5,6 +5,7 @@ import { useRouter } from 'expo-router';
 
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 import { useLocalDaemonControl } from '@/components/settings/machines/localControl/useLocalDaemonControl';
+import { useMachineAddPaths } from '@/components/machines/add/useMachineAddPaths';
 import { presentThisComputerConnection } from '@/components/settings/machines/localControl/thisComputerConnectionPresentation';
 import {
     useAppAccountIdentity,
@@ -56,6 +57,8 @@ export function ConnectionPopoverMachineGuidance(props: Readonly<{
     const { status } = useLocalDaemonControl();
     const connection = useThisComputerConnection(status);
     const { accountLabel } = useAppAccountIdentity();
+    // A phone has no machine of its own to set up: it adds another one.
+    const offersThisComputer = useMachineAddPaths().some(path => path.id === 'thisComputer');
     const presentation = connection ? presentThisComputerConnection(connection) : null;
 
     const message = presentation
@@ -66,19 +69,19 @@ export function ConnectionPopoverMachineGuidance(props: Readonly<{
         });
     const actionLabel = presentation
         ? t('machine.thisComputer.openThisComputer')
-        : t('setupOnboarding.openSetupAction');
+        : t(offersThisComputer ? 'setupOnboarding.openSetupAction' : 'settings.addMachine');
 
     const onClose = props.onClose;
     const opensThisComputer = presentation != null;
     const handleAction = React.useCallback(() => {
         const result = runGuardedNavigation(() => router.push(opensThisComputer
             ? SETTINGS_ROUTES.machinesThisComputer
-            : buildMachineAddHref({ path: 'thisComputer' })));
+            : buildMachineAddHref(offersThisComputer ? { path: 'thisComputer' } : {})));
         if (result !== true) {
             fireAndForget(result, { tag: 'ConnectionPopoverMachineGuidance.nav' });
         }
         onClose();
-    }, [onClose, opensThisComputer, router]);
+    }, [offersThisComputer, onClose, opensThisComputer, router]);
 
     return (
         <View style={styles.root} testID="connection-popover-machine-guidance">
