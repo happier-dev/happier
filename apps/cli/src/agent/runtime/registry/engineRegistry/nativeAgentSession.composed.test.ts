@@ -2,19 +2,16 @@ import { AgentRuntimeDaemonServiceSessionOpenAttestationV1Schema } from '@/agent
 import { readMachineRegistration, updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { SESSION_HOLDER_ADOPT_ENV_KEY } from '@/subprocess/supervision/sessionHolder';
 import { afterAll, beforeAll, describe, expect, it, onTestFailed, onTestFinished, vi } from 'vitest';
-import { build } from 'esbuild';
-import { bundleCliSourceSidecars, readWorkspacePackages } from '@happier-dev/cli-common/sourceRuntimeEntries';
 import { redactTranscriptSecrets } from '@/api/session/client/transport/transcriptSecretRedaction';
 import { runAddedHostedSession } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 import { ChildProcess, spawn, spawnSync } from 'node:child_process';
-import { createTerminalLauncherFixture } from '@/testkit/process/terminalLauncher';
+import { createBundledTerminalLauncher, createTerminalLauncherFixture } from '@/testkit/process/terminalLauncher';
 import { launchBorrowedTerminalProcess } from '@/terminal/host/borrowedTerminalProcess';
 import { terminateProcessTree } from '@/processes/terminate/terminateProcessTree';
 import { appendFile, mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import { createServer as createHttpServer } from 'node:http';
 import { dirname, join, resolve } from 'node:path';
-import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
 import { createJiti } from 'jiti';
@@ -315,19 +312,13 @@ vi.mock('node:child_process', async (importOriginal) => {
         }),
     };
 });
-let launcherDirectory: string;
+let disposeTerminalLauncher: (() => Promise<void>) | undefined;
 beforeAll(async () => {
-    const repoDir = resolve(dirname(fileURLToPath(import.meta.url)), '../../../../../../..');
-    // Bundled sidecars resolve npm packages from the CLI installation.
-    const cacheDirectory = join(repoDir, 'apps/cli/node_modules/.cache');
-    await mkdir(cacheDirectory, { recursive: true });
-    launcherDirectory = await mkdtemp(join(cacheDirectory, 'happier-composed-launcher-'));
-    await bundleCliSourceSidecars({ repoDir, outputDir: launcherDirectory, build,
-        workspacePackages: await readWorkspacePackages(repoDir),
-        requireFromProject: createRequire(join(repoDir, 'apps/cli/package.json')) });
-    bundledTerminalLauncher.path = join(launcherDirectory, bundledTerminalLauncher.name);
+    const launcher = await createBundledTerminalLauncher();
+    disposeTerminalLauncher = launcher.dispose;
+    bundledTerminalLauncher.path = launcher.path;
 });
-afterAll(async () => { await rm(launcherDirectory, { recursive: true, force: true }); });
+afterAll(async () => { await disposeTerminalLauncher?.(); });
 
 function isProtocolJsonObject(
     value: ProtocolJsonValue,

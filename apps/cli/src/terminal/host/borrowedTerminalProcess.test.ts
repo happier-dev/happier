@@ -12,8 +12,8 @@ import { createWorkspaceSourceResolver, packageNameOfSpecifier, readWorkspacePac
 import { resolveInstalledRuntimePackage } from '@happier-dev/cli-common/workspaceRuntimeDependencies';
 import { readProcessInstanceFingerprintSync } from '@happier-dev/cli-common/processInstance';
 
-import { launchBorrowedTerminalProcess } from './borrowedTerminalProcess';
-import { createTerminalLauncherFixture } from '@/testkit/process/terminalLauncher';
+import { launchBorrowedTerminalProcess, type TerminalSpawnProcess } from './borrowedTerminalProcess';
+import { bundleTerminalLauncher, createBundledTerminalLauncher, createTerminalLauncherFixture } from '@/testkit/process/terminalLauncher';
 import { terminateProcessTree } from '@/processes/terminate/terminateProcessTree';
 import { isPidAlive, waitForProcessExit } from '@/testkit/process/spawn';
 import { bindProcessLogger, Logger } from '@/ui/logger';
@@ -21,6 +21,13 @@ import { waitForCondition } from '@/testkit/async/waitFor';
 import { resolveProcessCustodySupportExecutable } from '@/subprocess/supervision/processCustody';
 
 describe('launchBorrowedTerminalProcess', () => {
+  let bundledLauncher: Awaited<ReturnType<typeof createBundledTerminalLauncher>> | undefined;
+  beforeAll(async () => { bundledLauncher = await createBundledTerminalLauncher(); });
+  afterAll(async () => { await bundledLauncher?.dispose(); });
+  /** Actual OS spawn of the bundled launcher, preserving the production IPC path. */
+  const spawnLauncher: TerminalSpawnProcess = (command, args, options) =>
+    spawn(command, [bundledLauncher!.path, ...args.slice(1)], options);
+
   it('does not spawn when cancellation wins the awaited before-spawn admission', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'happier-borrowed-before-spawn-'));
     const controller = new AbortController();
@@ -98,7 +105,7 @@ describe('launchBorrowedTerminalProcess', () => {
         workingDirectory: directory,
         spawnEnv: { PATH: process.env.PATH ?? '' },
         spawnProcess: (command, args, options) => {
-          launcher = spawn(command, [...args], options); // Real OS boundary; preserve the production IPC path.
+          launcher = spawnLauncher(command, args, options);
           return launcher;
         },
       });
@@ -128,7 +135,7 @@ describe('launchBorrowedTerminalProcess', () => {
         workingDirectory: directory,
         spawnEnv: { PATH: process.env.PATH ?? '' },
         spawnProcess: (command, args, options) => {
-          const child = spawn(command, [...args], options); // Actual OS spawn, preserving native IPC admission.
+          const child = spawnLauncher(command, args, options);
           launcherPid = child.pid;
           return child;
         },
@@ -159,7 +166,7 @@ describe('launchBorrowedTerminalProcess', () => {
     try {
       launched = await launchBorrowedTerminalProcess({
         spawnArgv: [process.execPath, '-e', 'setInterval(() => {}, 1000)'],
-        workingDirectory: directory, spawnEnv: { PATH: process.env.PATH ?? '' },
+        workingDirectory: directory, spawnEnv: { PATH: process.env.PATH ?? '' }, spawnProcess: spawnLauncher,
         terminateProcess: async (child) => {
           launcherPid = child.pid;
           attempts += 1;
@@ -281,11 +288,7 @@ describe('launchBorrowedTerminalProcess', () => {
       // All runtime pairs consume the same read-only current-source assets;
       // each case owns its controller and native process tree.
       assetsDirectory = await mkdtemp(join(tmpdir(), 'happier-borrowed-assets-'));
-      const scriptsDirectory = join(assetsDirectory, 'scripts');
-      await mkdir(scriptsDirectory);
-      for (const filename of ['terminal_launch_spec_runner.cjs', 'process_tree.cjs', 'native_process_exit.cjs']) {
-        await cp(resolve('scripts', filename), join(scriptsDirectory, filename));
-      }
+      runnerPath = await bundleTerminalLauncher(assetsDirectory);
       const nodeModulesDirectory = join(assetsDirectory, 'node_modules');
       await writeFile(join(assetsDirectory, 'package.json'), JSON.stringify({
         type: 'module', imports: { '#process-census': './src/process-census.mjs' },
@@ -317,12 +320,12 @@ describe('launchBorrowedTerminalProcess', () => {
         await cp(helper, fixtureHelperPath);
       }
       // Resolve the emitted dependencies from the actual CLI installation, including
-      // package-local dependencies. The raw cleanup sidecar also consumes cli-common.
+      // package-local dependencies.
       if (!fixtureBuild.metafile) throw new Error('The fixture build did not return its runtime import graph');
-      const dependencyNames = new Set(['@happier-dev/cli-common', ...Object.values(fixtureBuild.metafile.outputs)
+      const dependencyNames = new Set(Object.values(fixtureBuild.metafile.outputs)
         .flatMap(output => output.imports)
         .filter(entry => entry.external && !isBuiltin(entry.path) && !entry.path.startsWith('#'))
-        .map(entry => packageNameOfSpecifier(entry.path))]);
+        .map(entry => packageNameOfSpecifier(entry.path)));
       await Promise.all([...dependencyNames].map(async packageName => {
         const installed = resolveInstalledRuntimePackage({
           packageName, resolveFromPackageJsonPath: resolve('package.json'), dereferenceRootDir: repoRoot,
@@ -332,16 +335,13 @@ describe('launchBorrowedTerminalProcess', () => {
         await symlink(installed.packageDir, linkPath, process.platform === 'win32' ? 'junction' : 'dir');
       }));
       // Validate with a real Node reader: Vitest's resolver can reach packages outside the fixture.
-      const processOwnerUrl = pathToFileURL(createRequire(join(assetsDirectory, 'package.json')).resolve('@happier-dev/cli-common/process')).href;
       const censusUrl = pathToFileURL(join(assetsDirectory, 'src', 'process-census.mjs')).href;
       const closureAdmission = spawnSync(process.execPath, ['--input-type=module', '-e', `
-        await import(${JSON.stringify(processOwnerUrl)});
         const census = await import(${JSON.stringify(censusUrl)});
         const snapshot = await census.readProcessCensus({ freshness: 'fresh', pids: [process.pid], fields: [] });
         if (snapshot.status !== 'ok') throw new Error('Source lifetime census unavailable: ' + snapshot.reason);
       `], { encoding: 'utf8', env: { PATH: process.env.PATH ?? '' } });
       expect(closureAdmission.status, closureAdmission.stderr).toBe(0);
-      runnerPath = join(scriptsDirectory, 'terminal_launch_spec_runner.cjs');
     });
     afterAll(async () => {
       if (assetsDirectory) await rm(assetsDirectory, { recursive: true, force: true });
@@ -592,7 +592,7 @@ describe('launchBorrowedTerminalProcess', () => {
     const launched = await launchBorrowedTerminalProcess({
       spawnArgv: [process.execPath, '-e', 'process.exit(0)'],
       spawnEnv: {}, workingDirectory: tmpdir(),
-      spawnProcess: (_command, args, options) => spawn(launcherRuntime, [...args], options),
+      spawnProcess: (_command, args, options) => spawnLauncher(launcherRuntime, args, options),
     });
     await expect(launched.whenExited).resolves.toEqual({ code: 0, signal: null, nativeExited: true });
   });
@@ -602,6 +602,7 @@ describe('launchBorrowedTerminalProcess', () => {
     try {
       const result = launchBorrowedTerminalProcess({
         spawnArgv: [join(directory, 'missing-native-executable')], spawnEnv: {}, workingDirectory: directory,
+        spawnProcess: spawnLauncher,
       });
       await expect(result).rejects.toThrow();
     } finally { await rm(directory, { recursive: true, force: true }); }
