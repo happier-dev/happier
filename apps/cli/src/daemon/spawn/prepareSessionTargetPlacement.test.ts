@@ -95,6 +95,8 @@ describe('Session placement on a managed target at spawn', () => {
             detectRepo: async () => ({ isRepo: false, rootPath: null, mode: null }),
             repositoryClone: async ({ request: cloneRequest }: { request: { destinationParentPath: string; destinationDirectoryName: string } }) => {
                 const destinationPath = join(cloneRequest.destinationParentPath, cloneRequest.destinationDirectoryName);
+                // The Git owner refuses any folder that already exists, an empty one too.
+                expect(existsSync(destinationPath)).toBe(false);
                 runGit(cloneRequest.destinationParentPath, ['clone', remote, destinationPath]);
                 destinations.push(destinationPath);
                 // This boundary fixture returns the observed Git head; placement's real route verifies the requested branch.
@@ -112,15 +114,37 @@ describe('Session placement on a managed target at spawn', () => {
                 catch (error) { const result = error as { code?: number; stdout?: string; stderr?: string };
                     return { status: result.code ?? 1, stdout: result.stdout ?? '', stderr: result.stderr ?? '' }; }
             }, openChannel: openShellChannel };
-        const launch = (sessionKey: string) => deliverSessionTargetLaunch({ target, sessionKey, runnerEnvironment: {},
+        const launch = (sessionKey: string, retainedGitCheckoutPath?: string) => deliverSessionTargetLaunch({ target, sessionKey, runnerEnvironment: {},
             materializedRoot: null, requestAuthMaterializedRoot: null, agentCommand: null, agent: null,
             workspace: { hostRoot: source, targetRoot: source }, onSessionEnd() {},
             projectFiles: { selection: { kind: 'git_clone', source: { provider: request.provider, repository: request.repository },
-                branch: 'main' }, activeServerDir: root, resolveScmRegistry: async () => registry } });
+                branch: 'main' }, activeServerDir: root, resolveScmRegistry: async () => registry,
+                ...(retainedGitCheckoutPath ? { retainedGitCheckoutPath } : {}) } });
         const first = await launch('first-session');
         const second = await launch('second-session');
         expect(first.workspace?.targetRoot).not.toBe(second.workspace?.targetRoot);
         expect(destinations).toEqual([first.workspace?.targetRoot, second.workspace?.targetRoot]);
+
+        // Reopening runs under another launch key. It goes on in the same folder, on the branch and with the files left there.
+        const checkout = first.workspace!.targetRoot;
+        runGit(checkout, ['switch', '-c', 'own-branch']);
+        await writeFile(join(checkout, 'unsaved.txt'), 'not committed yet');
+        const reopened = await launch('reopen-key', checkout);
+        expect(reopened.workspace?.targetRoot).toBe(checkout);
+        expect(await readFile(join(checkout, 'unsaved.txt'), 'utf8')).toBe('not committed yet');
+        expect(runGit(checkout, ['branch', '--show-current'])).toBe('own-branch');
+        expect(destinations).toHaveLength(2);
+
+        // A folder that is gone is cloned again in its recorded place, so the next reopening finds it.
+        await rm(checkout, { recursive: true });
+        expect((await launch('later-key', checkout)).workspace?.targetRoot).toBe(checkout);
+        expect(destinations).toHaveLength(3);
+
+        // So is one the Agent emptied.
+        await rm(checkout, { recursive: true });
+        await mkdir(checkout);
+        expect((await launch('emptied-key', checkout)).workspace?.targetRoot).toBe(checkout);
+        expect(destinations).toHaveLength(4);
     });
     it.skipIf(process.platform !== 'linux' || !holderExecutable || !helperExecutable)('reuses a requester-bound native repository with separate Session worktrees', async () => {
         const root = await mkdtemp(join(tmpdir(), 'stp-native-worktrees-')); directories.push(root);

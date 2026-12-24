@@ -425,16 +425,23 @@ export function createGitRepositoryCloneOperation(
                     timeoutMs: GIT_REPOSITORY_CLONE_TIMEOUT_MS, env: buildScmNonInteractiveEnv(), signal });
                 if (!origin.success || origin.stdout.trim() !== selected.target.url) return errorResponse(
                     'The managed repository path belongs to a different source.', SCM_OPERATION_ERROR_CODES.INVALID_PATH);
+                // Archiving removes a clean checkout and keeps its branch: the Session gets that branch back, even when
+                // the branch it started from no longer exists.
+                const sessionBranch = await runCommand({ bin: 'git', cwd: repositoryRoot,
+                    args: ['rev-parse', '--verify', '--quiet', '--end-of-options', `refs/heads/${managed.sessionBranchName}^{commit}`],
+                    timeoutMs: GIT_REPOSITORY_CLONE_TIMEOUT_MS, env: buildScmNonInteractiveEnv(), signal });
                 const branch = managed.branch.replace(/^refs\/heads\//, '');
                 const command = { command: 'git', installableKey: GIT_INSTALLABLE_DEP_ID, cwd: repositoryRoot,
                     args: ['fetch', '--no-tags', '--no-write-fetch-head', '--no-recurse-submodules', '--',
                         selected.target.url, `+refs/heads/${branch}:refs/remotes/origin/${branch}`],
                     timeoutMs: GIT_REPOSITORY_CLONE_TIMEOUT_MS, env: buildScmNonInteractiveEnv(), signal };
-                const fetched = selected.relay && transport
-                    ? await transport.run({ repositories: [{ url: selected.target.url, ...selected.relay }], command })
-                    : await runCommand({ ...command, bin: 'git' });
-                if (!fetched.success) return mapCloneCommandFailure(fetched, Boolean(selected.relay));
-                const revision = await runCommand({ bin: 'git', cwd: repositoryRoot,
+                if (!sessionBranch.success) {
+                    const fetched = selected.relay && transport
+                        ? await transport.run({ repositories: [{ url: selected.target.url, ...selected.relay }], command })
+                        : await runCommand({ ...command, bin: 'git' });
+                    if (!fetched.success) return mapCloneCommandFailure(fetched, Boolean(selected.relay));
+                }
+                const revision = sessionBranch.success ? sessionBranch : await runCommand({ bin: 'git', cwd: repositoryRoot,
                     args: ['rev-parse', '--verify', '--quiet', '--end-of-options', `refs/remotes/origin/${branch}^{commit}`],
                     timeoutMs: GIT_REPOSITORY_CLONE_TIMEOUT_MS, env: buildScmNonInteractiveEnv(), signal });
                 if (!revision.success) return errorResponse('Selected branch is unavailable.', SCM_OPERATION_ERROR_CODES.NOT_FOUND);
@@ -455,7 +462,7 @@ export function createGitRepositoryCloneOperation(
                 } else await fs.mkdir(dirname(managed.targetPath), { recursive: true });
                 const worktree = await materializeGitWorkspaceCheckoutAtPath({ repoRoot: repositoryRoot,
                     targetPath: managed.targetPath, displayName: managed.sessionBranchName,
-                    baseRef: revision.stdout.trim(), branchMode: 'new' });
+                    baseRef: revision.stdout.trim(), branchMode: sessionBranch.success ? 'existing' : 'new' });
                 const snapshot = await readSnapshot({ context: { ...context, cwd: worktree.targetPath,
                     detection: { ...context.detection, isRepo: true, rootPath: worktree.targetPath } } });
                 return { success: true, destinationPath: worktree.targetPath, cloneProtocol: selected.target.protocol,

@@ -75,6 +75,18 @@ describe('git repository clone operation', () => {
         } as ScmRepositoryCloneInput });
         expect(refused).toMatchObject({ success: false });
         expect(runGit(firstPath, ['status', '--porcelain'])).toContain('README.md');
+        // Archiving removes a clean checkout but keeps its branch. The same Session gets that branch back,
+        // also when the branch it started from was merged and deleted meanwhile.
+        runGit(firstPath, ['commit', '-am', 'first session work']);
+        const sessionHead = runGit(firstPath, ['rev-parse', 'HEAD']);
+        runGit(join(parent, 'managed-repository'), ['worktree', 'remove', firstPath]);
+        runGit(remotePath, ['branch', '-m', 'main', 'moved']);
+        const restored = await cloneWithRealGitRuntime(clone, { context: makeContext(parent), request: {
+            ...request, managedCheckout: { targetPath: firstPath, sessionBranchName: 'session-one', branch: 'main' },
+        } as ScmRepositoryCloneInput });
+        expect(restored).toMatchObject({ success: true, destinationPath: firstPath, worktreeReused: false });
+        expect(runGit(firstPath, ['rev-parse', 'HEAD'])).toBe(sessionHead);
+        runGit(remotePath, ['branch', '-m', 'moved', 'main']);
         const otherRemote = createBareRemoteRepository();
         const otherClone = getRepositoryCloneOperation({ registry: makeProviderRegistry(makeCloneTargetDescription(otherRemote)) });
         const foreign = await cloneWithRealGitRuntime(otherClone, { context: makeContext(parent), request: {

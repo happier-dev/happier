@@ -2009,6 +2009,7 @@ export async function executeSpawnSessionRequest(
                     try {
                     const committedRecipe = launchSessionAttachPayload?.snapshot?.ownerMetadata?.system?.sessionCreationCorrespondenceV1?.recipe;
                     const retainedOrigin = committedRecipe?.projectFilesOrigin;
+                    const retainedGitCheckout = committedRecipe?.managedGitCheckout;
                     sessionTargetOrigin = retainedOrigin;
                     const managedPlacement = { ...effectiveOptionsForSpawn.managedTargetPlacement,
                         ...(retainedOrigin?.contentPolicyDigest && !isManagedWorkspaceRefV2(retainedOrigin.sourceWorkspace)
@@ -2054,6 +2055,9 @@ export async function executeSpawnSessionRequest(
                             targetRoot: effectiveOptionsForSpawn.managedTargetPlacement.workspaceRoot },
                         ...(projectFiles === null ? {} : { projectFiles: { selection: projectFiles,
                             ...(retainedOrigin ? { retainedCopy: true as const } : {}),
+                            ...(retainedGitCheckout?.targetWorkspace.kind === 'managed'
+                                && retainedGitCheckout.targetWorkspace.managedId === managedPlacement.managedId
+                                ? { retainedGitCheckoutPath: retainedGitCheckout.checkoutPath } : {}),
                             activeServerDir: configuration.activeServerDir,
                             ...(projectFiles?.kind === 'git_clone' && projectFiles.gitHubApp ? {
                                 acquireGitHubAppCloneToken: async (selection, signal) => {

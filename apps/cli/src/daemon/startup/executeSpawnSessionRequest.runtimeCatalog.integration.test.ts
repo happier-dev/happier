@@ -3368,6 +3368,7 @@ describe('executeSpawnSessionRequest', () => {
     'missing managed owner', 'foreign managed requester',
   ] as const)('binds the Git account from the retained Session recipe for %s', async placement => {
     const existingClone = placement === 'managed existing clone';
+    const firstCheckoutPath = '/guest/.happier/workspaces/first-start';
     const withoutProjectFiles = placement === 'managed without Project files';
     const localSeed = placement === 'managed local seed' || withoutProjectFiles;
     const explicitSource = placement === 'managed explicit Copy once' || placement === 'managed explicit Sync';
@@ -3489,6 +3490,12 @@ describe('executeSpawnSessionRequest', () => {
                     },
                     gitAccount,
                   },
+                  // The first start made its checkout under a one-time launch key and recorded where.
+                  ...(existingClone ? { managedGitCheckout: { checkoutPath: firstCheckoutPath,
+                    repository: { kind: 'github', deployment: 'https://github.com', repository: 'owner/enrolled-project' },
+                    targetWorkspace: { v: 2, kind: 'managed', serverId: 'fixture-home', workspaceId: 'first-checkout', managedId: 'guest',
+                      controller: { machineId: 'fixture-machine', installationId: 'fixture-installation' }, rootPath: firstCheckoutPath },
+                  } } : {}),
                 },
               },
             },
@@ -3562,7 +3569,7 @@ describe('executeSpawnSessionRequest', () => {
     // A new guest workspace needs a clone. Stop at the native clone-parent
     // boundary, after the production spawn and SCM dispatch select its account.
     const nativeExec: ManagedSessionTarget['exec'] = vi.fn(async command => {
-      if (command.startsWith('if [ -L ')) return { status: 0, stdout: existingClone || localSeed ? 'reused' : 'copy', stderr: '' };
+      if (command.startsWith('if [ -L ')) return { status: 0, stdout: localSeed || (existingClone && command.includes(firstCheckoutPath)) ? 'reused' : 'copy', stderr: '' };
       if (existingClone || localSeed) return { status: 0, stdout: '', stderr: '' };
       expect(command).toContain('mkdir -p');
       return { status: 1, stdout: '', stderr: '' };
@@ -3629,6 +3636,9 @@ describe('executeSpawnSessionRequest', () => {
       if (existingClone || localSeed) {
         expect(result).toEqual({ type: 'success', sessionId: 'enrolled-session-1' });
         expect(routeSpawnModeAndWaitForWebhook).toHaveBeenCalledOnce();
+        if (existingClone) {
+          expect(JSON.stringify(vi.mocked(routeSpawnModeAndWaitForWebhook).mock.calls[0])).toContain(`\\"targetRoot\\":\\"${firstCheckoutPath}\\"`);
+        }
         return;
       }
       if (explicitSource) {
@@ -3639,7 +3649,7 @@ describe('executeSpawnSessionRequest', () => {
         code: placement === 'managed' ? 'workspace_source_operation_unavailable'
           : 'project_files_connected_account_selection_unavailable',
       } });
-      expect(nativeExec).toHaveBeenCalledTimes(placement === 'managed' ? 2 : 0);
+      expect(nativeExec).toHaveBeenCalledTimes(placement === 'managed' ? 1 : 0);
       if (placement === 'managed') {
         expect(resolveTarget).toHaveBeenLastCalledWith(
           { kind: 'account', account: gitAccount }, expect.anything());

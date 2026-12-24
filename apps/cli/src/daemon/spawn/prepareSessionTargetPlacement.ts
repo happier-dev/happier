@@ -404,6 +404,8 @@ export async function deliverSessionTargetLaunch(input: Readonly<{
     projectFiles?: Readonly<{ selection?: SessionProjectFilesV1; activeServerDir: string;
         /** This Session already works in a copy made at its creation. */
         retainedCopy?: true;
+        /** The Git checkout this Session recorded in this target. It holds the person's work, so a reopened Session goes on there. */
+        retainedGitCheckoutPath?: string;
         resolveScmRegistry?(signal: AbortSignal): Promise<ScmBackendRegistry>;
         acquireGitHubAppCloneToken?: (selection: NonNullable<Extract<SessionProjectFilesV1, { kind: 'git_clone' }>['gitHubApp']>, signal: AbortSignal) => Promise<string>;
         onProgress?(progress: ActionOperationProgressUpdate): void;
@@ -599,12 +601,18 @@ async function prepareSessionTargetWorkspace(
             throw refusal('project_files_mode_unavailable', 'This Project files mode is unavailable for the target');
         }
         const targetPathForRoot = (root: string) => posix.join(input.target.home, '.happier', 'workspaces', createHash('sha256').update(root).digest('hex'));
-        if (input.projectFiles.selection?.kind === 'git_clone') {
+        const retainedGitPath = input.projectFiles.selection?.kind === 'git_clone' ? input.projectFiles.retainedGitCheckoutPath : undefined;
+        if (retainedGitPath && await (await import('@/workspaces/sync/materializeManagedWorkspaceSyncSeed'))
+            .inspectManagedWorkspaceSyncSeedTarget({ target: input.target, targetPath: retainedGitPath, signal }) === 'reused') {
+            workspace = { hostRoot: input.workspace.hostRoot, targetRoot: retainedGitPath };
+        } else if (input.projectFiles.selection?.kind === 'git_clone') {
             const { source } = input.projectFiles.selection;
             const identity = normalizeScmHostingRepositoryIdentity({ kind: source.provider.kind,
                 deployment: source.provider.baseUrl, repository: source.repository.nameWithOwner });
             // A target without a requester-owned repository scope gets a fresh Session clone.
-            const targetPath = targetPathForRoot(JSON.stringify({ repository: identity, branch: input.projectFiles.selection.branch,
+            // A recorded checkout that is gone or emptied is made again in its own place, where the next reopening looks.
+            if (retainedGitPath) await input.target.exec(`rmdir ${safeBashSingleQuote(retainedGitPath)} 2>/dev/null || :`, signal);
+            const targetPath = retainedGitPath ?? targetPathForRoot(JSON.stringify({ repository: identity, branch: input.projectFiles.selection.branch,
                 sessionKey: input.sessionKey }));
             const { materializeManagedProjectClone } = await import('@/scm/rpc/repositoryProvisioningDispatch');
             const materialized = await materializeManagedProjectClone({ target: input.target,

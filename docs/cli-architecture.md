@@ -1695,7 +1695,11 @@ default. A finite repository-presence result can prefer a machine within a pool
 tier, but does not authorize checkout or credentials. A selected Home or Team
 GitHub App repository stays bound to its exact installation and repository IDs;
 the server grants a repository-restricted token through the credential-free
-target Git transport, never through the guest environment.
+target Git transport, never through the guest environment. The Session records
+its checkout path. A reopened Session goes on in that folder as it was left, on
+whichever branch. If the folder is gone, it is cloned again at the same path; a
+branch that archiving kept is checked out again. A GitHub App clone can't be made
+again, because its token is granted only to a new Session.
 
 Archiving a managed sandbox Session wakes its daemon to reopen the exact guest
 target. The SCM owner removes only that Session's clean worktree after current
