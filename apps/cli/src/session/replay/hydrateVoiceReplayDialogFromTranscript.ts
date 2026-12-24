@@ -52,7 +52,7 @@ export async function hydrateVoiceReplayDialogFromTranscript(params: Readonly<{
   transcriptEpoch: number;
   limit: number;
   maxTextChars?: number;
-}>): Promise<{ dialog: HappierReplayDialogItem[]; sourceCutoffSeqInclusive: number; synopsisText?: string | null } | null> {
+}>): Promise<{ dialog: HappierReplayDialogItem[]; sourceCutoffSeqInclusive: number; synopsisText?: string | null; historyIncomplete: boolean } | null> {
   const session = await fetchSessionById({ reason: 'session-replay', token: params.credentials.token, sessionId: params.previousSessionId }).catch((error) => {
     if (isAuthenticationError(error)) throw error;
     return null;
@@ -80,10 +80,12 @@ export async function hydrateVoiceReplayDialogFromTranscript(params: Readonly<{
   const crypto: SessionStoredContentCryptoContext = encryptionMode === 'e2ee' && ctx
     ? { mode: 'e2ee', ctx }
     : { mode: 'plain', ctx: null };
-  const decryptedRows = decryptTranscriptRows({ crypto, rows });
+  let historyIncomplete = false;
+  const decryptedRows = decryptTranscriptRows({ crypto, rows, onUnreadableRow: () => { historyIncomplete = true; } });
   if (decryptedRows.length === 0) {
     return {
       dialog: [],
+      historyIncomplete,
       sourceCutoffSeqInclusive: sessionSeq,
       synopsisText: await tryHydrateSynopsisFromSystemRecord({
         credentials: params.credentials,
@@ -161,6 +163,7 @@ export async function hydrateVoiceReplayDialogFromTranscript(params: Readonly<{
 
   return {
     dialog,
+    historyIncomplete,
     sourceCutoffSeqInclusive: sessionSeq,
     synopsisText: synopsisFromSystemRecord ?? (typeof bestSynopsis?.synopsis === 'string' && bestSynopsis.synopsis.trim().length > 0
       ? bestSynopsis.synopsis.trim()

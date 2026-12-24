@@ -379,9 +379,10 @@ async function prepareExecutionRunManagerStartParams(
   { preparedReviewScmScope, ...params }: ExecutionRunManagerStartParams,
   cwd: string,
   profileCatalog: ExecutionRunProfileContributionCatalog,
-  { engineRegistry, hasExplicitReviewRunnerBinding }: Readonly<{
+  { engineRegistry, hasExplicitReviewRunnerBinding, readReplaySummaryCandidates }: Readonly<{
     engineRegistry?: ExecutionRunProfileCatalogResolution['engineRegistry'];
     hasExplicitReviewRunnerBinding: boolean;
+    readReplaySummaryCandidates?: () => ReturnType<typeof readLlmTaskRunnerCandidatesOnThisMachine>;
   }>,
 ): Promise<ExecutionRunManagerStartParams> {
   const runtimeTarget = resolveExecutionRunRuntimeBackendTarget(params.backendTarget, engineRegistry?.contributions);
@@ -416,7 +417,7 @@ async function prepareExecutionRunManagerStartParams(
     sessionId: params.sessionId,
     request: omitExecutionRunRoleCompositionContext(params) as unknown as ExecutionRunStartRequest,
     hasExplicitReviewRunnerBinding,
-    ...(params.intent === 'voice_agent' ? { promptCredentials: params.promptCredentials } : {}),
+    ...(params.intent === 'voice_agent' ? { promptCredentials: params.promptCredentials, readReplaySummaryCandidates } : {}),
     ...(preparedReviewScmScope ? { preparedReviewScmScope } : {}),
     ...(params.accountSettings ? { accountSettings: params.accountSettings } : {}),
     cwd,
@@ -1824,6 +1825,17 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
   private bindInvocationAccountSettingsSnapshot(ingress?: import('@/api/rpc/types').RpcHandlerContext) {
     const resolver = this.resolveAccountSettingsSnapshot;
     return resolver?.forInvocation ? resolver.forInvocation(ingress) : resolver;
+  }
+
+  /** The settings of whoever asks: their admitted custody, or this host's Account when nobody else is named. */
+  private readRequesterSettingsOperation(
+    authorization: ExternalActionExecutionAuthorizationV1 | undefined,
+    accountSnapshotResolver: AccountSettingsSnapshotResolver | undefined,
+    requesterAccountId = authorization?.binding.accountId,
+  ) {
+    return readRequesterAccountActionContext(authorization)?.savedSecretOperationContext
+      ?? (requesterAccountId === undefined || requesterAccountId === this.runtimeAccountId
+        ? accountSnapshotResolver?.readOperationContext?.() ?? undefined : undefined);
   }
 
   private async prepareBackgroundTaskStart(
@@ -3476,6 +3488,19 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
           engineRegistry: resolution.engineRegistry,
           hasExplicitReviewRunnerBinding: Boolean(request.runnerAgentTarget || request.teamCredentialModel
             || (request.modelSelection && isSessionModelRefSourceBound(request.modelSelection))),
+          readReplaySummaryCandidates: async () => {
+            const authorization = params.requesterExecutionAuthorization ?? readRunRequesterAuthorization(params.projectLaunchContext?.ingress);
+            const requesterAccountId = authorization?.binding.accountId
+              ?? params.projectLaunchContext?.ingress?.machineAdmission?.actorAccountId ?? params.requesterWorkAttributionV1?.accountId;
+            const operation = this.readRequesterSettingsOperation(authorization, accountSnapshotResolver, requesterAccountId);
+            const settings = operation?.readSnapshot()?.settings;
+            // Without the asking person's settings nothing is chosen for them; recent messages remain.
+            if (!settings && requesterAccountId !== undefined && requesterAccountId !== this.runtimeAccountId) {
+              return { candidates: [], unavailableAgents: [] };
+            }
+            return readLlmTaskRunnerCandidatesOnThisMachine({ credentials: params.promptCredentials,
+              savedSecretOperationContext: operation, signal: params.signal }, settings);
+          },
         },
       ).catch((error: unknown) => {
         throw markExecutionRunStartPreparationFailure(error, 'execution_run_profile_preparation_failed');
@@ -3583,8 +3608,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
           if (!sessionId) return;
           const requester = readRequesterAccountActionTransportContext(authorization);
           if (!requester) throw createExecutionRunCodedError('requester_account_context_unavailable', 'Side question context requires the asking Account');
-          const requesterSettings = readRequesterAccountActionContext(authorization)?.savedSecretOperationContext
-            ?? (authorization?.binding.accountId === this.runtimeAccountId ? accountSnapshotResolver?.readOperationContext?.() : undefined);
+          const requesterSettings = this.readRequesterSettingsOperation(authorization, accountSnapshotResolver);
           const settings = replay.strategy === 'summary_plus_recent' ? requesterSettings?.readSnapshot()?.settings : undefined;
           const summaryRunner = settings?.sessionReplaySummaryRunnerV1;
           const cwd = current.cwd ?? this.cwd;

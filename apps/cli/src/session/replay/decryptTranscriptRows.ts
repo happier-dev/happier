@@ -32,6 +32,8 @@ type EncryptedRowLike = Readonly<{
 export function decryptTranscriptRows(params: Readonly<{
   crypto: SessionStoredContentCryptoContext;
   rows: ReadonlyArray<EncryptedRowLike>;
+  /** Called for each row this reader can't open, for a caller that has to say its history is incomplete. */
+  onUnreadableRow?: () => void;
 }>): DecryptedTranscriptRow[] {
   const out: DecryptedTranscriptRow[] = [];
 
@@ -40,7 +42,10 @@ export function decryptTranscriptRows(params: Readonly<{
     const createdAtMs =
       typeof row?.createdAt === 'number' && Number.isFinite(row.createdAt) ? Math.trunc(row.createdAt) : null;
     const content = SessionStoredMessageContentSchema.safeParse(row?.content);
-    if (seq === null || createdAtMs === null || !content.success) continue;
+    if (seq === null || createdAtMs === null || !content.success) {
+      params.onUnreadableRow?.();
+      continue;
+    }
 
     try {
       const decrypted = openSessionStoredContent({ ...params.crypto, content: content.data }) as any;
@@ -60,6 +65,7 @@ export function decryptTranscriptRows(params: Readonly<{
     } catch {
       // Best-effort: a row the canonical opener refuses — wrong envelope kind for
       // this Session's mode, or ciphertext it cannot authenticate — is skipped.
+      params.onUnreadableRow?.();
       continue;
     }
   }

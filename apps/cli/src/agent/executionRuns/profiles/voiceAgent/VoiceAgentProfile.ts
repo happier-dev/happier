@@ -3,7 +3,10 @@ import type { ExecutionRunIntentProfile } from '../ExecutionRunIntentProfile';
 import { configuration } from '@/configuration';
 import { redactTranscriptSecrets } from '@/api/session/client/transport/transcriptSecretRedaction';
 import { VoiceAgentError } from '@/agent/voice/agent/voiceAgentTypes';
+import { readAuthenticationStatus } from '@/api/client/httpStatusError';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+
+const UNREADABLE_HISTORY_CONTEXT = 'The earlier Voice conversation could not be read. If the person refers to it, say so once and carry on. Otherwise don\'t mention it.';
 
 function isVoiceSessionReplay(value: unknown): value is Extract<ExecutionRunReplaySeedRequest, { kind: 'voice_session.v1' }> {
   return Boolean(
@@ -18,7 +21,7 @@ export const VoiceAgentProfile: ExecutionRunIntentProfile = {
   intent: 'voice_agent',
   transcriptMaterialization: 'none',
   buildPrompt: (params) => params.instructions,
-  prepareStartParams: async ({ request, cwd, promptCredentials: credentials }) => {
+  prepareStartParams: async ({ request, cwd, promptCredentials: credentials, readReplaySummaryCandidates }) => {
     if (!isVoiceSessionReplay(request.replay)) {
       return undefined;
     }
@@ -50,18 +53,25 @@ export const VoiceAgentProfile: ExecutionRunIntentProfile = {
           : configuration.replaySeedMaxChars,
       candidateLimit: configuration.replaySeedCandidateLimit,
       summaryRunner: replay.summaryRunner ?? null,
-      summaryExecution: { credentials },
-    }));
+      summaryExecution: { credentials,
+        ...(readReplaySummaryCandidates ? { deps: { readCandidates: readReplaySummaryCandidates } } : {}) },
+    })).catch((error: unknown) => {
+      // Voice starts without its history; only a sign-in the Home rejects outright stops it.
+      if (readAuthenticationStatus(error) === 403) return { status: 'unavailable' } as const;
+      throw error;
+    });
 
     if (replaySeed.status === 'summary_refused') {
       throw new VoiceAgentError(replaySeed.code, replaySeed.message);
     }
 
-    if (replaySeed.status !== 'seeded') {
+    // A new or cleared conversation has nothing to carry over and nothing to mention.
+    if (replaySeed.status === 'no_source_dialog') {
       return undefined;
     }
 
-    const initialContext = [String(request.initialContext ?? '').trim(), replaySeed.seedDraft]
+    const history = replaySeed.status === 'seeded' ? replaySeed.seedDraft : UNREADABLE_HISTORY_CONTEXT;
+    const initialContext = [String(request.initialContext ?? '').trim(), history]
       .filter((value) => value.length > 0)
       .join('\n\n');
 

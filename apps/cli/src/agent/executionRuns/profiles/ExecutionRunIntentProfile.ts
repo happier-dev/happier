@@ -143,6 +143,8 @@ export type ExecutionRunProfilePrepareStartParams = Readonly<{
   accountSettings?: NonNullable<import('@/agent/runtime/bridges/executionRun/executionRunTypes').ExecutionRunManagerStartParams['accountSettings']>;
   /** Host-scoped credentials captured at Run admission, never caller-authored input. */
   promptCredentials?: import('@/persistence').StoredCredentials;
+  /** Agents the asking Account left on here, for an automatic summary of its earlier conversation. */
+  readReplaySummaryCandidates?: () => Promise<import('@/agent/executionRuns/tasks/llmTaskRunner').LlmTaskRunnerMachineCandidates>;
   /** Explicit selections at ingress, before the host resolves defaults and inheritance. */
   hasExplicitReviewRunnerBinding?: boolean;
   /** Trusted host scope, independent of caller-authored intent input. */

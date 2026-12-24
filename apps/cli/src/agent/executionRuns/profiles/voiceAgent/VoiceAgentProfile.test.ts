@@ -99,7 +99,21 @@ describe('VoiceAgentProfile', () => {
         await reply.code(403).send({ error: 'forbidden' });
       }
     });
-    app.get('/v2/sessions/private-session', async (_request, reply) => reply.code(403).send({ error: 'forbidden' }));
+    // The Home answers the same for a Session that is missing and one the person may not read.
+    for (const id of ['private-session', 'missing-session']) {
+      app.get(`/v2/sessions/${id}`, async (_request, reply) => reply.code(404).send({ error: 'Session not found' }));
+    }
+    app.get('/v2/sessions/company-session', async (_request, reply) =>
+      reply.code(403).send({ error: 'team_authentication_required', signInTeamId: 'team' }));
+    app.get('/v2/sessions/sealed-session', () => V2SessionByIdResponseSchema.parse({
+      session: createSessionRecordFixture({ id: 'sealed-session', seq: 1, encryptionMode: 'plain',
+        metadata: JSON.stringify({ flavor: 'voice', path: '/tmp/voice-agent' }) }),
+    }));
+    app.get('/v1/sessions/sealed-session/messages', () => SessionMessagesPageV1Schema.parse({
+      messages: [{ id: 'sealed-message', seq: 1, createdAt: 1, content: { t: 'encrypted', c: 'c2VhbGVk' } }],
+      hasMore: false, nextBeforeSeq: null, nextAfterSeq: null,
+    }));
+    app.get('/v2/sessions/sealed-session/system-records/latest', () => ({ record: null }));
     app.get('/v2/sessions/sess_voice', () => V2SessionByIdResponseSchema.parse({
       session: createSessionRecordFixture({
         id: 'sess_voice', seq: 2, encryptionMode: 'plain',
@@ -145,16 +159,19 @@ describe('VoiceAgentProfile', () => {
     expect(prepared?.initialContext).toContain('Keep the earlier useful conversation.');
     expect(prepared?.initialContext).not.toContain('Discarded conversation');
 
-    await expect(VoiceAgentProfile.prepareStartParams?.({
-      cwd: '/tmp/voice-agent', promptCredentials, request: { ...request, replay: { ...request.replay, previousSessionId: 'private-session' } },
-    })).rejects.toMatchObject({ code: 'forbidden' });
+    const startFrom = (previousSessionId: string) => VoiceAgentProfile.prepareStartParams?.({
+      cwd: '/tmp/voice-agent', promptCredentials, request: { ...request, replay: { ...request.replay, previousSessionId } },
+    });
+    const unread = await startFrom('missing-session');
+    expect(unread?.initialContext).toMatch(/^Operator supplied context\.\n\nThe earlier Voice conversation could not be read\./);
+    expect(unread?.initialContextMode).toBe('first_turn');
+    for (const id of ['private-session', 'company-session', 'sealed-session']) {
+      expect(await startFrom(id), id).toEqual(unread);
+    }
 
-    // The same real reader cannot seed a different epoch or unavailable source.
+    // A conversation that is empty since the person started over is nothing to mention.
     await expect(VoiceAgentProfile.prepareStartParams?.({
       cwd: '/tmp/voice-agent', promptCredentials, request: { ...request, replay: { ...request.replay, transcriptEpoch: 9 } },
-    })).resolves.toBeUndefined();
-    await expect(VoiceAgentProfile.prepareStartParams?.({
-      cwd: '/tmp/voice-agent', promptCredentials, request: { ...request, replay: { ...request.replay, previousSessionId: 'missing-session' } },
     })).resolves.toBeUndefined();
   });
 });

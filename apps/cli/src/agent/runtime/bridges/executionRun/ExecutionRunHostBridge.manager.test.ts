@@ -4215,7 +4215,7 @@ describe('ExecutionRunManager (long-lived runs)', () => {
       expect(address.origin).toBe(serverUrl);
       const token = match[1] === requesterHistory ? requesterToken : ownerToken;
       if (config?.headers?.Authorization !== `Bearer ${token}`) {
-        return { status: 403, data: { error: 'forbidden' }, headers: {} };
+        return { status: 404, data: { error: 'Session not found' }, headers: {} };
       }
       if (!match[2]) return { status: 200, data: { session: createSessionRecordFixture({
         id: match[1], seq: 1, encryptionMode: 'plain',
@@ -4274,8 +4274,8 @@ describe('ExecutionRunManager (long-lived runs)', () => {
       expect(deliveredHistory).toEqual([requesterHistory]);
 
       const other = { ...request, replay: { ...request.replay, previousSessionId: ownerHistory } };
-      await expect(executionRunStart!(sessionId, other, context)).resolves.toMatchObject({ ok: false, errorCode: 'forbidden' });
-      await expect(executionRunEnsureOrStart!(sessionId, { start: other }, context)).resolves.toMatchObject({ ok: false, errorCode: 'forbidden' });
+      await stopStartedRun(await executionRunStart!(sessionId, other, context));
+      await stopStartedRun(await executionRunEnsureOrStart!(sessionId, { start: other }, context));
       expect(deliveredHistory).toEqual([requesterHistory]);
     } finally {
       await manager.dispose();
