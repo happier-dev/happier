@@ -378,6 +378,35 @@ it('publishes combined HTML, CSS and image changes while retaining untouched fil
     expect(reopened.work.frames.frame).toEqual(opened.work.frames.frame);
 });
 
+it('keeps a frame in its own file when a layer or a new image is added to it, so Git shows one readable change', async () => {
+    const io = await checkout();
+    const manifest = await seed(io.port);
+    const opened = await openDesignRepoWork(io.port, ref);
+    const file = manifest.frames.Frame!.file;
+    const frame = opened.work.frames.Frame!;
+    io.writes.length = 0;
+    const withLayer = { ...opened.work, frames: { ...opened.work.frames, Frame: { ...frame, layerTree: { roots: [...frame.layerTree.roots, 'added'],
+        nodes: { ...frame.layerTree.nodes, added: { kind: 'text' as const, text: 'Autumn sale' } } } } } };
+    const first = await saveDesignRepoWork(io.port, { ref, repoSaveBasis: opened.repoSaveBasis, before: opened.work, work: withLayer });
+    expect(io.writes).toEqual([folder + file]);
+
+    const added = createDesignPackageAssetV1('image/png', new Uint8Array([19, 20]));
+    const layered = await openDesignRepoWork(io.port, ref);
+    expect(layered.work.frames.Frame!.layerTree.roots).toEqual([...frame.layerTree.roots, 'added']);
+    const picture = structuredClone(layered.work);
+    const node = picture.frames.Frame!.layerTree.nodes.image;
+    if (node?.kind !== 'element') throw new Error('Expected the image fixture.');
+    node.assetId = added.assetId;
+    picture.assets.push(added.assetId);
+    io.writes.length = 0;
+    await saveDesignRepoWork(io.port, { ref, repoSaveBasis: first.repoSaveBasis, before: layered.work, work: picture, media: { assets: [added] } });
+    expect(io.writes.at(-1)).toBe(folder + file);
+    expect(io.writes).toHaveLength(3);
+    const reopened = await openDesignRepoWork(io.port, ref);
+    expect(reopened.work.frames.Frame!.layerTree.nodes.image).toMatchObject({ assetId: added.assetId });
+    expect(decodeDesignRepoManifest(await readFile(join(root, ref.path))).value.frames.Frame!.file).toBe(file);
+});
+
 it('requires an observed asset hash before replacing its binding, without writing any files', async () => {
     const io = await checkout();
     const manifest = await seed(io.port);
@@ -424,8 +453,8 @@ it('rebinds a retained image from the selected bytes when the scene read omitted
     const receipt = await saveDesignRepoWork(io.port, write);
     const updatedManifest = decodeDesignRepoManifest(await readFile(join(root, ref.path))).value;
     expect(receipt.repoSaveBasis.files[operand]).toBe(computeSha256HexDigest(retained.bytes));
-    expect(io.writes.at(-1)).toBe(ref.path);
-    expect(updatedManifest.frames.Frame?.file).not.toBe(manifest.frames.Frame?.file);
+    expect(io.writes).toEqual([ref.path, framePath]);
+    expect(updatedManifest.frames.Frame?.file).toBe(manifest.frames.Frame?.file);
     expect(updatedManifest.frames.Frame?.assetIds).toEqual([retained.assetId]);
     io.reads.length = 0;
     const reopened = await openDesignRepoWork(io.port, ref, { includeAssets: 'scene' });

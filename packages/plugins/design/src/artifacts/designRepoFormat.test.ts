@@ -63,7 +63,7 @@ it('round trips ordered Work and layer roots, media binding, styles, locks and C
 it('reopens ordinary HTML void elements and named entities in Studio-produced files without changing siblings', async () => {
     const { decodeDesignRepoFrame, encodeDesignRepoFrame } = await import('./designRepoFormat.js');
     const original = work.frames.Frame!;
-    const entry = { id: 'Frame', file: 'frames/one.html', rootOrder: original.layerTree.roots };
+    const entry = { id: 'Frame', file: 'frames/one.html' };
     const encoded = encodeDesignRepoFrame(original, { html: '\r\n', css: '\r\n' });
     const html = text.decode(encoded.html)
         .replace('Hello &amp; welcome', 'Two&nbsp;words &copy;')
@@ -94,7 +94,7 @@ it.each([['p', 'div'], ['li', 'li'], ['tr', 'tr'], ['td', 'td']] as const)(
             } },
         } }).Frame!;
         const bytes = encodeDesignRepoFrame(frame);
-        const opened = decodeDesignRepoFrame({ id: 'Frame', file: 'frames/one.html', rootOrder: frame.layerTree.roots }, bytes.html, bytes.css);
+        const opened = decodeDesignRepoFrame({ id: 'Frame', file: 'frames/one.html' }, bytes.html, bytes.css);
         expect(opened.frame.layerTree).toEqual(frame.layerTree);
         expect(opened.diagnostics).toEqual([]);
     },
@@ -111,7 +111,7 @@ it('retains nested SVG title layers in repo bytes rather than treating them as H
         } },
     } }).Frame!;
     const bytes = encodeDesignRepoFrame(frame);
-    const opened = decodeDesignRepoFrame({ id: 'Frame', file: 'frames/one.html', rootOrder: frame.layerTree.roots }, bytes.html, bytes.css);
+    const opened = decodeDesignRepoFrame({ id: 'Frame', file: 'frames/one.html' }, bytes.html, bytes.css);
     expect(opened.frame.layerTree).toEqual(frame.layerTree);
     expect(opened.diagnostics).toEqual([]);
 });
@@ -136,7 +136,7 @@ it('strips executable tags, event handlers and external URLs through the scene a
     const { decodeDesignRepoFrame } = await import('./designRepoFormat.js');
     const { compileDesignRenderDocument } = await import('../render/compileDesignRenderDocument.js');
     const html = utf8.encode('<h1>Safe</h1>\n<script>bad()</script>\n<img onerror="bad()" src="javascript:bad()">');
-    const entry = { id: 'hero', file: 'frames/hero.html', rootOrder: [], stylesheetFile: 'frames/hero.css' };
+    const entry = { id: 'hero', file: 'frames/hero.html', stylesheetFile: 'frames/hero.css' };
     const css = utf8.encode('h1 { color: red; }\n@import "https://bad.test/style.css";');
     const frame = decodeDesignRepoFrame(entry, html, css);
     expect(frame.diagnostics).toEqual(expect.arrayContaining([
@@ -158,7 +158,7 @@ it('retains authored data attributes and an SVG layer moved outside an SVG root'
     } } } as const;
     const candidate = DesignWorkV1Schema.shape.frames.parse({ Frame: frame }).Frame!;
     const bytes = encodeDesignRepoFrame(candidate);
-    const decoded = decodeDesignRepoFrame({ id: 'Frame', file: 'frames/one.html', rootOrder: ['shape'] }, bytes.html);
+    const decoded = decodeDesignRepoFrame({ id: 'Frame', file: 'frames/one.html' }, bytes.html);
     expect(decoded.diagnostics).toEqual([]);
     expect(decoded.frame.layerTree).toEqual(frame.layerTree);
 });

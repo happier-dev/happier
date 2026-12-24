@@ -14,7 +14,7 @@ const readUtf8 = new TextDecoder('utf-8', { fatal: true });
 const workShape = DesignWorkV1Schema.shape;
 const relativePath = z.string().refine(isPortableRelativePath);
 const frameEntrySchema = z.strictObject({
-    id: designId, viewportId: z.optional(designId), modeId: z.optional(designId), rootOrder: z.array(designId),
+    id: designId, viewportId: z.optional(designId), modeId: z.optional(designId),
     file: relativePath.refine(path => /^frames\/[^/]+\.html$/u.test(path)),
     stylesheetFile: relativePath.refine(path => /^frames\/[^/]+\.css$/u.test(path)).optional(),
     assetIds: z.array(designId).optional(),
@@ -86,7 +86,7 @@ export function createDesignRepoFrameEntries(frames: DesignWorkV1['frames']): De
             for (let suffix = 2; paths.add(file, 'file') !== null; suffix++) file = `${stem}-${suffix}.html`;
         }
         const assetIds = collectDesignFrameAssetIds(frame);
-        return [id, { id, viewportId: frame.viewportId, modeId: frame.modeId, rootOrder: frame.layerTree.roots, file,
+        return [id, { id, viewportId: frame.viewportId, modeId: frame.modeId, file,
             ...(frame.stylesheet ? { stylesheetFile: file.replace(/\.html$/u, '.css') } : {}),
             ...(assetIds.length ? { assetIds } : {}) }];
     }));

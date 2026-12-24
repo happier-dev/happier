@@ -253,7 +253,7 @@ function manifestFields(work: DesignWorkV1) {
 }
 
 function frameMapping(frame: DesignFrameV1) {
-    return { id: frame.frameId, rootOrder: frame.layerTree.roots,
+    return { id: frame.frameId,
         ...(frame.viewportId === undefined ? {} : { viewportId: frame.viewportId }),
         ...(frame.modeId === undefined ? {} : { modeId: frame.modeId }) };
 }
@@ -478,6 +478,14 @@ export function saveDesignRepoWork(checkout: DesignRepoCheckout, input: SaveInpu
     return writeDesignRepoWork(checkout, input);
 }
 
+/** Whether the manifest differs only by images it adds; which images a frame shows is a hint for reading ahead. */
+function onlyAddsAssets(previous: DesignRepoManifest, next: DesignRepoManifest): boolean {
+    const scene = ({ assets: _assets, frames, ...rest }: DesignRepoManifest) => ({ ...rest,
+        frames: Object.fromEntries(Object.entries(frames).map(([id, { assetIds: _assetIds, ...frame }]) => [id, frame])) });
+    return Object.keys(previous.assets).every(assetId => Object.hasOwn(next.assets, assetId))
+        && pluginJsonValuesEqual(scene(previous), scene(next));
+}
+
 async function writeDesignRepoWork(checkout: DesignRepoCheckout, input: SaveInput,
     observed?: ObservedManifest, operands?: Awaited<ReturnType<typeof openDesignRepoManifest>>['operands']): Promise<DesignRepoSaveResult> {
     const { ref, repoSaveBasis, before, work, media } = input;
@@ -577,14 +585,27 @@ async function writeDesignRepoWork(checkout: DesignRepoCheckout, input: SaveInpu
     const manifest = { ...manifestFields(work), title: input.title ?? previous.title, frames, assets, fontFaces,
         ...(previous.designSystemRef ? { designSystemRef: previous.designSystemRef } : {}) };
     const manifestChanged = !pluginJsonValuesEqual(manifest, previous);
-    const single = writes.length === 1 && writes[0]?.replace && !manifestChanged && addedAssets.size === 0 ? writes[0] : undefined;
+    const stageAssets = () => Object.values(assets).flatMap(asset => {
+        const bytes = addedAssets.get(asset.file);
+        if (!bytes) return [];
+        return [stageFile(checkout, write, folder, asset.file, bytes).then(staged => {
+            asset.file = staged.path;
+            pathsToGuard[folder + staged.path] = staged.hash;
+            files[staged.path] = staged.hash;
+        })];
+    });
+    // A change inside one frame keeps its file, so Git shows what changed. New images are listed first: until the
+    // frame follows, the manifest only names images nothing shows yet.
+    const single = writes.length === 1 && writes[0]?.replace && onlyAddsAssets(previous, manifest) ? writes[0] : undefined;
     if (single) {
         const file = single.frame[single.field]!;
         const path = folder + file;
+        await Promise.all(stageAssets());
+        const savedManifest = manifestChanged ? await write(ref.path, encodeDesignRepoManifest(manifest, eol), manifestHash, pathsToGuard) : manifestHash;
         const { [path]: expectedHash, ...operands } = pathsToGuard;
-        const hash = await write(path, single.bytes, expectedHash!, { ...operands, [ref.path]: manifestHash });
+        const hash = await write(path, single.bytes, expectedHash!, { ...operands, [ref.path]: savedManifest });
         files[file] = hash;
-        return { repoSaveBasis: { ...repoSaveBasis, manifestHash, files }, frameRevisions,
+        return { repoSaveBasis: { ...repoSaveBasis, manifestHash: savedManifest, files }, frameRevisions,
             workspaceFileWrite: { workspaceId: ref.workspaceId, path, hash } };
     }
     if (!manifestChanged && writes.length === 0 && !addedAssets.size) return { repoSaveBasis, frameRevisions };
@@ -597,15 +618,7 @@ async function writeDesignRepoWork(checkout: DesignRepoCheckout, input: SaveInpu
             pathsToGuard[folder + staged] = hash;
             files[staged] = hash;
         }),
-        ...Object.values(assets).flatMap(asset => {
-            const bytes = addedAssets.get(asset.file);
-            if (!bytes) return [];
-            return [stageFile(checkout, write, folder, asset.file, bytes).then(staged => {
-                asset.file = staged.path;
-                pathsToGuard[folder + staged.path] = staged.hash;
-                files[staged.path] = staged.hash;
-            })];
-        }),
+        ...stageAssets(),
     ]);
     const savedHash = await write(ref.path, encodeDesignRepoManifest(manifest, eol), manifestHash, pathsToGuard);
     const retained = new Set([...Object.values(frames).flatMap(frameFiles), ...Object.values(assets).map(asset => asset.file)]);
