@@ -956,14 +956,13 @@ describe('createActionExecutor (approvals)', () => {
 
   it.each(['policy', 'explicit', 'missing-admitted-scope', 'other-person'] as const)(
     'replays the built-in Environment Ask with its admitted scope (%s)', async scenario => {
-      const actionId = 'deployments.environments.update';
+      const actionId = 'deployments.cancel';
       const scope = { kind: 'environment' as const, environmentId: 'preview', inheritedEnvironmentId: 'template' };
       const environment = createDeploymentEnvironmentHeaderV1({ id: scope.environmentId, serverId: 'stable-home',
         purpose: 'preview', previewTemplateEnvironmentId: scope.inheritedEnvironmentId,
         previewRepositoryId: 'source-app', previewPullRequestId: '17', previewTargetLinkId: 'template-runtime' });
-      const input = { serverId: environment.serverId, environmentId: environment.id, expectedRevision: environment.revision,
-        contentArtifactId: environment.contentArtifactId, contentHeaderVersion: environment.contentHeaderVersion,
-        contentBodyVersion: environment.contentBodyVersion, patch: { protection: 'production' } };
+      const input = { serverId: environment.serverId, environmentId: environment.id,
+        deploymentId: 'deployment', expectedReceiptRevision: 1 };
       const artifactId = 'environment-ask';
       const effects: ActionExecutorContext[] = [];
       const scopeReads: string[] = [];
@@ -971,7 +970,8 @@ describe('createActionExecutor (approvals)', () => {
       const deploymentAction: NonNullable<ActionExecutorDeps['deploymentAction']> = async (id, _input, context) => {
         expect(id).toBe(actionId);
         effects.push(context);
-        return { ok: true, environmentId: environment.id, revision: environment.revision + 1 };
+        return { ok: true, environmentId: environment.id, revision: environment.revision + 1, deploymentId: 'deployment',
+          deploymentRevision: 1, state: 'outcome_unknown', cancellation: 'pending_controller' };
       };
       const executor = createExecutor({ deploymentAction,
         resolveEnvironmentApprovalScope: createDeploymentApprovalScopeResolverV1(deploymentAction, async ({ context }) => {
@@ -989,10 +989,11 @@ describe('createActionExecutor (approvals)', () => {
           return { ok: true };
         },
       });
-      const source = sharedRequesterContext(actionId, input);
+      const source = { ...sharedRequesterContext(actionId, input),
+        actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, actions: { [actionId]: { approvalRequiredSurfaces: ['agent'] } } }) };
       const created = scenario === 'explicit'
         ? await executor.execute('approval.request.create', { actionId, actionArgs: input,
-            summary: 'Protect the preview Environment', createdBy: { surface: 'agent' } }, source)
+            summary: 'Stop the preview deployment', createdBy: { surface: 'agent' } }, source)
         : await executor.execute(actionId, input, source);
       expect(created, JSON.stringify(created)).toMatchObject({ ok: true, result: { artifactId } });
       expect(stored).toMatchObject({ status: 'open', requesterConfirmation: {
@@ -1394,7 +1395,12 @@ describe('createActionExecutor (approvals)', () => {
     const appends: unknown[] = [];
     const executor = createExecutor({ approvalsCreate: async ({ request }) => {
       requests.push(request); return { artifactId: 'must-not-create' };
-    }, discussionAction: async request => { appends.push(request); return {}; } });
+    }, discussionAction: async request => {
+      // The Session takes part, so only the missing binding can refuse the post.
+      if (request.actionId === 'discussion.participants.list') return { discussionId: 'discussion', ownerAccountId: 'alice', access: 'owner',
+        grants: [], participants: [{ participant: { kind: 'session', sessionId: 's1' }, answerPolicy: 'when_addressed', createdAt: 1 }] };
+      appends.push(request); return {};
+    } });
     const input = getActionSpec('discussion.post').inputSchema.parse({
       discussionId: 'discussion', localId: 'workflow-post', content: { v: 1, parts: [{ t: 'text', text: 'Workflow output' }] },
       mentionedSessionIds: [],
