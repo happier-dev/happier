@@ -827,7 +827,8 @@ export const DeploymentEnvironmentDetail = React.memo(
       <DeploymentEnvironmentAgentActions serverId={props.serverId} environmentId={detail.environment.id}
         controllerMachineId={controllerMachineId ?? undefined}
         preparation={!props.preparationInList && props.lifetime && detail.content.definition.kind === 'repository'
-          ? { lifetime: props.lifetime, projectSourceId: detail.environment.projectSourceId } : undefined}
+          ? { lifetime: props.lifetime, projectSourceId: detail.environment.projectSourceId,
+            ...(ready ? { onReviewMerged: () => { void pressDeploy(); } } : {}) } : undefined}
         compact={props.phone} emphasis={ready ? 'secondary' : 'primary'} placement={ready ? 'section' : 'facts'} />
     ) : null;
     const { review, environmentId } = props;

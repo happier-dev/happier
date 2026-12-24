@@ -47,6 +47,7 @@ import { sessionPullRequestBindingFixture } from '../../../../../../packages/plu
 import { MemoryCollection } from '../../../../../../packages/plugins/channels/src/testkit/memoryCollection';
 import { useDeploymentPreparationRead } from './useDeploymentPreparationRead';
 import type { DeploymentPreparationRead } from './deploymentPreparationRead';
+import { DeploymentPreparationResult } from './DeploymentPreparationResult';
 
 // Global setup has already loaded runtimeFetch with this platform boundary.
 // Keep that same object so the actual placement owner observes the native host.
@@ -162,7 +163,7 @@ const runtime = installSessionPaneRuntimeTestHarness({ features: () => {
         collectionReads++;
         const request = PluginCollectionQueryRequestV1Schema.parse(body);
         if (request.pluginId !== CHANNELS_PLUGIN.manifest.id || request.collectionId !== CHANNEL_STATE_COLLECTION.id) return Response.json({ rows: [], changeCursor: cursor });
-        const page = await rows.query({ index: request.indexId, prefix: request.prefix, order: request.order, limit: request.limit });
+        const page = await rows.query({ index: request.indexId, prefix: request.prefix, prefixes: request.prefixes, order: request.order, limit: request.limit });
         return Response.json({ rows: page.rows.map(stored), changeCursor: cursor });
     }
     if (path === '/v1/plugins/data/get') {
@@ -200,11 +201,14 @@ it('shares the actual Session PR Resource and follows its Channels publication w
     const unpublish = publishCommittedAppShellPluginUiProjection(() => projection);
     const observed: { latest: DeploymentPreparationRead | null; target: ReturnType<typeof usePluginSessionSurfaceTarget>;
         runtime: ReturnType<typeof useSessionPluginRuntime> | null } = { latest: null, target: null, runtime: null };
+    const session = { serverId: runtime.serverId, sessionId: 's1' };
+    const review = vi.fn();
+    const reviewRow = 'project-deployments.prepare.result.review-merged';
     function Probe() {
-        observed.latest = useDeploymentPreparationRead(lifetime!, { serverId: runtime.serverId, sessionId: 's1' });
+        observed.latest = useDeploymentPreparationRead(lifetime!, session);
         observed.target = usePluginSessionSurfaceTarget({ sessionId: 's1', serverId: runtime.serverId, authority: lifetime });
-        observed.runtime = useSessionPluginRuntime({ address: { serverId: runtime.serverId, sessionId: 's1' } });
-        return null;
+        observed.runtime = useSessionPluginRuntime({ address: session });
+        return <DeploymentPreparationResult lifetime={lifetime!} session={session} onReviewMerged={review} />;
     }
     const screen = await renderScreen(<Probe />, { wrapper: runtime.Wrapper });
     let lease: ReturnType<typeof acquirePluginContextualResourceStore> = null;
@@ -235,8 +239,9 @@ it('shares the actual Session PR Resource and follows its Channels publication w
         const workState = SessionWorkStateV1Schema.parse({ v: 1, backendId: 'agent', updatedAt: 10,
             items: [{ id: 'prepare-task', kind: 'task', origin: 'vendor', status: 'active', title: 'Review deployment health', updatedAt: 10 }] });
         await act(async () => {
+            const metadata = { ...ownerMetadata, sessionWorkStateV1: workState };
             storage.getState().applySessions([{ ...owner, metadataVersion: owner.metadataVersion + 1,
-                ownerMetadataView: { ...ownerMetadata, sessionWorkStateV1: workState } }]);
+                metadata, ownerMetadataView: metadata }]);
             storage.getState().applyMessages('s1', [{ id: 'prose', localId: null, seq: 2, createdAt: 20,
                 role: 'agent', isSidechain: false, content: [{ type: 'text', text: 'PR opened; all checks passed',
                     uuid: 'prose', parentUUID: null }] }]);
@@ -244,6 +249,8 @@ it('shares the actual Session PR Resource and follows its Channels publication w
         expect(observed.latest?.workState?.items[0]?.title).toBe('Review deployment health');
         await vi.waitFor(() => expect(entry.getSnapshot()).toMatchObject({ subscription: 'live', pending: 'idle' }));
         expect(collectionReads).toBe(before);
+        // Finished work without a merged pull request is not ready to review.
+        expect(screen.findByTestId(reviewRow)).toBeNull();
         const bindingValue = sessionPullRequestBindingFixture('prepare-pr', 's1', 42, 'merged');
         await rows.put(withChannelStateSessionIdentity(bindingValue, bindingValue.payload.target), { expectedRevision: 'absent' });
         cursor++;
@@ -257,6 +264,11 @@ it('shares the actual Session PR Resource and follows its Channels publication w
         }] }));
         expect(observed.latest?.phase).toBe('pullRequest');
         expect(observed.latest?.validation).toEqual({ kind: 'unreported' });
+        // The merged change leads to the ordinary deployment review; nothing starts by itself.
+        await vi.waitFor(() => expect(screen.findByTestId(reviewRow)).not.toBeNull());
+        expect(review).not.toHaveBeenCalled();
+        await screen.pressByTestIdAsync(reviewRow);
+        expect(review).toHaveBeenCalledOnce();
         release();
         await act(async () => retireActiveServerAccountScopeLifetime());
         expect(observed.latest?.pullRequests).toBeNull();

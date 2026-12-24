@@ -49,6 +49,8 @@ export type DeploymentPreparationContext = Readonly<{
     lifetime: ServerAccountScopeLifetime;
     projectSourceId: string;
     environmentId?: string;
+    /** The ordinary deployment review this page leads to once the prepared change is merged. */
+    onReviewMerged?: () => void;
 }>;
 type PreparationMode = 'prepare' | 'import';
 
@@ -134,7 +136,7 @@ export function DeploymentPreparationEntry(props: DeploymentPreparationContext &
             </CorePluginUiPresentationScope>
         ) : <SectionActionButton testID={`project-deployments.${props.mode}.open`} title={title} icon="sparkle" onPress={open} />}
         {currentHandoff ? <DeploymentPreparationResult session={currentHandoff.session} lifetime={props.lifetime}
-            recognized={currentHandoff.recognized} /> : null}
+            recognized={currentHandoff.recognized} onReviewMerged={props.onReviewMerged} /> : null}
     </>;
 }
 

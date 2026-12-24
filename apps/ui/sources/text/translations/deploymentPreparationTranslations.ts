@@ -330,7 +330,7 @@ const railpackTranslations = {
 } satisfies Record<SupportedLanguage, RailpackCopy>;
 
 type PreparationCopy = Readonly<{
-  resultTitle: string; operationsTitle: string; unverified: string; unverifiedHint: string;
+  resultTitle: string; reviewMerged: string; operationsTitle: string; unverified: string; unverifiedHint: string;
   prepare: string; import: string; importLead: string;
   workspace: string; tool: string; paths: string; noWorkspace: string; noRepository: string;
   askAgentNeedsRepository: string; addRepository: string;
@@ -347,6 +347,7 @@ export const deploymentPreparationTranslations: Record<SupportedLanguage, Prepar
     railpack: railpackTranslations.en,
     framework: "Framework", runtime: "Runtime", listeningPort: "Listening port", healthPath: "Health path", filePresent: "Found", fileAbsent: "Absent",
     resultTitle: "Preparation session",
+    reviewMerged: "Ready to review deployment",
     operationsTitle: "Session operations",
     unverified: "Unverified",
     unverifiedHint: "Validation for this pull request head has not been confirmed. Review the Session’s operations and deployment receipts.",
@@ -376,6 +377,7 @@ export const deploymentPreparationTranslations: Record<SupportedLanguage, Prepar
     railpack: railpackTranslations.ru,
     framework: "Фреймворк", runtime: "Среда выполнения", listeningPort: "Порт", healthPath: "Путь проверки состояния", filePresent: "Найден", fileAbsent: "Отсутствует",
     resultTitle: "Сессия подготовки",
+    reviewMerged: "Можно проверить развёртывание",
     operationsTitle: "Операции сессии",
     unverified: "Не проверено",
     unverifiedHint: "Проверка этой версии pull request не подтверждена. Просмотрите операции сессии и результаты развёртываний.",
@@ -405,6 +407,7 @@ export const deploymentPreparationTranslations: Record<SupportedLanguage, Prepar
     railpack: railpackTranslations.pl,
     framework: "Framework", runtime: "Środowisko uruchomieniowe", listeningPort: "Port nasłuchiwania", healthPath: "Ścieżka kontroli stanu", filePresent: "Znaleziono", fileAbsent: "Brak",
     resultTitle: "Sesja przygotowania",
+    reviewMerged: "Wdrożenie gotowe do sprawdzenia",
     operationsTitle: "Operacje sesji",
     unverified: "Niezweryfikowane",
     unverifiedHint: "Weryfikacja tej wersji pull requestu nie została potwierdzona. Sprawdź operacje sesji i wyniki wdrożeń.",
@@ -434,6 +437,7 @@ export const deploymentPreparationTranslations: Record<SupportedLanguage, Prepar
     railpack: railpackTranslations.es,
     framework: "Framework", runtime: "Entorno de ejecución", listeningPort: "Puerto de escucha", healthPath: "Ruta de comprobación de estado", filePresent: "Encontrado", fileAbsent: "Ausente",
     resultTitle: "Sesión de preparación",
+    reviewMerged: "Despliegue listo para revisar",
     operationsTitle: "Operaciones de la sesión",
     unverified: "Sin verificar",
     unverifiedHint: "No se ha confirmado la validación de esta versión de la solicitud de cambios. Revisa las operaciones de la sesión y los resultados de los despliegues.",
@@ -463,6 +467,7 @@ export const deploymentPreparationTranslations: Record<SupportedLanguage, Prepar
     railpack: railpackTranslations.fr,
     framework: "Framework", runtime: "Environnement d’exécution", listeningPort: "Port d’écoute", healthPath: "Chemin de contrôle de santé", filePresent: "Trouvé", fileAbsent: "Absent",
     resultTitle: "Session de préparation",
+    reviewMerged: "Déploiement prêt à être vérifié",
     operationsTitle: "Opérations de la session",
     unverified: "Non vérifié",
     unverifiedHint: "La validation de cette version de la pull request n’a pas été confirmée. Consultez les opérations de la session et les résultats des déploiements.",
@@ -492,6 +497,7 @@ export const deploymentPreparationTranslations: Record<SupportedLanguage, Prepar
     railpack: railpackTranslations.it,
     framework: "Framework", runtime: "Ambiente di esecuzione", listeningPort: "Porta di ascolto", healthPath: "Percorso di controllo dello stato", filePresent: "Trovato", fileAbsent: "Assente",
     resultTitle: "Sessione di preparazione",
+    reviewMerged: "Distribuzione pronta per la revisione",
     operationsTitle: "Operazioni della sessione",
     unverified: "Non verificato",
     unverifiedHint: "La validazione di questa versione della pull request non è stata confermata. Controlla le operazioni della sessione e i risultati delle distribuzioni.",
@@ -521,6 +527,7 @@ export const deploymentPreparationTranslations: Record<SupportedLanguage, Prepar
     railpack: railpackTranslations.pt,
     framework: "Framework", runtime: "Ambiente de execução", listeningPort: "Porta de escuta", healthPath: "Caminho da verificação de integridade", filePresent: "Encontrado", fileAbsent: "Ausente",
     resultTitle: "Sessão de preparação",
+    reviewMerged: "Implantação pronta para revisão",
     operationsTitle: "Operações da sessão",
     unverified: "Não verificado",
     unverifiedHint: "A validação desta versão da pull request não foi confirmada. Consulte as operações da sessão e os resultados das implantações.",
@@ -550,6 +557,7 @@ export const deploymentPreparationTranslations: Record<SupportedLanguage, Prepar
     railpack: railpackTranslations.ca,
     framework: "Entorn de treball", runtime: "Entorn d’execució", listeningPort: "Port d’escolta", healthPath: "Camí de comprovació d’estat", filePresent: "Trobat", fileAbsent: "Absent",
     resultTitle: "Sessió de preparació",
+    reviewMerged: "Desplegament a punt per revisar",
     operationsTitle: "Operacions de la sessió",
     unverified: "Sense verificar",
     unverifiedHint: "No s’ha confirmat la validació d’aquesta versió de la sol·licitud de canvis. Revisa les operacions de la sessió i els resultats dels desplegaments.",
@@ -579,6 +587,7 @@ export const deploymentPreparationTranslations: Record<SupportedLanguage, Prepar
     railpack: railpackTranslations.de,
     framework: "Framework", runtime: "Laufzeit", listeningPort: "Lauschport", healthPath: "Pfad der Zustandsprüfung", filePresent: "Gefunden", fileAbsent: "Fehlt",
     resultTitle: "Vorbereitungs-Session",
+    reviewMerged: "Deployment zur Prüfung bereit",
     operationsTitle: "Vorgänge der Session",
     unverified: "Nicht verifiziert",
     unverifiedHint: "Die Validierung dieses Pull-Request-Stands wurde nicht bestätigt. Prüfe die Vorgänge der Session und die Deployment-Ergebnisse.",
@@ -608,6 +617,7 @@ export const deploymentPreparationTranslations: Record<SupportedLanguage, Prepar
     railpack: railpackTranslations['zh-Hans'],
     framework: "框架", runtime: "运行时", listeningPort: "监听端口", healthPath: "健康检查路径", filePresent: "已找到", fileAbsent: "不存在",
     resultTitle: "准备会话",
+    reviewMerged: "可以审核部署",
     operationsTitle: "会话操作",
     unverified: "未验证",
     unverifiedHint: "尚未确认此拉取请求当前版本的验证结果。请查看会话操作和部署结果。",
@@ -636,6 +646,7 @@ export const deploymentPreparationTranslations: Record<SupportedLanguage, Prepar
     railpack: railpackTranslations['zh-Hant'],
     framework: "框架", runtime: "執行環境", listeningPort: "監聽連接埠", healthPath: "健康檢查路徑", filePresent: "已找到", fileAbsent: "不存在",
     resultTitle: "準備工作階段",
+    reviewMerged: "可以審查部署",
     operationsTitle: "工作階段操作",
     unverified: "未驗證",
     unverifiedHint: "尚未確認此提取要求目前版本的驗證結果。請查看工作階段操作與部署結果。",
@@ -664,6 +675,7 @@ export const deploymentPreparationTranslations: Record<SupportedLanguage, Prepar
     railpack: railpackTranslations.ja,
     framework: "フレームワーク", runtime: "ランタイム", listeningPort: "待受ポート", healthPath: "ヘルスチェックのパス", filePresent: "検出済み", fileAbsent: "なし",
     resultTitle: "準備セッション",
+    reviewMerged: "デプロイをレビューできます",
     operationsTitle: "セッションの操作",
     unverified: "未検証",
     unverifiedHint: "このプルリクエストの現在のリビジョンは検証が確認されていません。セッションの操作とデプロイ結果を確認してください。",

@@ -238,9 +238,10 @@ const ProjectDeploymentsPage = React.memo(
     // The identity the Prepare sheet needs before it can open a pull request. Both agent ways open one, so without a
     // repository neither is offered anywhere on the page (R16-D4); the Project page's agent row leads to its Source.
     const preparable = readProjectSourceRepositoryIdentityV1(sourceRead.source?.source.repository) !== null;
+    const reviewMerged = () => openNewApp(null, null, { projectSourceId: props.sourceId, projectSourceServerId: props.serverId });
     const preparation = !sourceAvailable && sourceRead.issue ? (sourceRefused ? sourceUnavailable('line', sourceRead.issue) : null) : newWorkEnabled && preparable && props.lifetime ? <>
-      <DeploymentPreparationEntry lifetime={props.lifetime} projectSourceId={props.sourceId} mode="prepare" />
-      <DeploymentPreparationEntry lifetime={props.lifetime} projectSourceId={props.sourceId} mode="import" />
+      <DeploymentPreparationEntry lifetime={props.lifetime} projectSourceId={props.sourceId} mode="prepare" onReviewMerged={reviewMerged} />
+      <DeploymentPreparationEntry lifetime={props.lifetime} projectSourceId={props.sourceId} mode="import" onReviewMerged={reviewMerged} />
     </> : null;
     const router = useRouter();
     const { fontScale } = useWindowDimensions();
@@ -758,8 +759,8 @@ const ProjectDeploymentsPage = React.memo(
                   // Both ways open a pull request: without a repository they cannot succeed, so the row leads to the
                   // Source, where its repository is added (R16-D4).
                   rightElement={preparable ? <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: theme.space.s8 }}>
-                    <DeploymentPreparationEntry lifetime={props.lifetime} projectSourceId={props.sourceId} mode="prepare" emphasis="secondary" />
-                    <DeploymentPreparationEntry lifetime={props.lifetime} projectSourceId={props.sourceId} mode="import" emphasis="plain" />
+                    <DeploymentPreparationEntry lifetime={props.lifetime} projectSourceId={props.sourceId} mode="prepare" emphasis="secondary" onReviewMerged={reviewMerged} />
+                    <DeploymentPreparationEntry lifetime={props.lifetime} projectSourceId={props.sourceId} mode="import" emphasis="plain" onReviewMerged={reviewMerged} />
                   </View> : (
                     <CorePluginUiPresentationScope>
                       <Button testID="project-deployments.project.addRepository" variant="secondary" size="small"
