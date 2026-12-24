@@ -185,7 +185,7 @@ export { resolveEffectiveActionInputFields } from './inputHints.js';
 export { seedInputByFieldHints } from './inputHints.js';
 
 export { databaseActionMetadata, databaseActionOperationClass } from './contracts.js';
-export { databaseActionLocalIdV1, isDatabaseActionIdV1 } from './contracts.js';
+export { databaseActionLocalIdV1, isDatabaseActionIdV1 } from '../database/identities.js';
 
 export { readPluginActionFailureAuthorPayload } from './service.js';
 export { readExecutionRunStartRunCreation } from './service.js';

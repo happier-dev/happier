@@ -40,6 +40,20 @@ const LEAF_ENTRY_BARRELS = new Map([
   ['./ui/icon-tokens', './ui'],
   ['./ui/theme-surfaces', './ui'],
 ]);
+/**
+ * Names two entries both publish because one of them is the light entry a consumer can load alone.
+ * Both must expose the identical implementation, never an alias with the same public name.
+ */
+const SHARED_NAME_ENTRIES = new Map([
+  ['PluginError', ['.', './errors']],
+  ['isPluginError', ['.', './errors']],
+  ['DeploymentTargetPreparationBaseV1ProtocolSchema', ['.', './protocol']],
+  ['computeCanonicalDomainSeparatedDigest', ['.', './protocol']],
+  ['computeSha256HexDigest', ['.', './protocol']],
+  ['createCanonicalJsonSigningInput', ['.', './protocol']],
+  ['databaseActionLocalIdV1', ['./actions', './database']],
+  ['isDatabaseActionIdV1', ['./actions', './database']],
+]);
 const isSameImplementation = (left, right) => left.exportName === right.exportName && left.kind === right.kind
   && left.realm === right.realm && left.sourceModule === right.sourceModule && left.sourceExport === right.sourceExport;
 const RESERVED_AUTHOR_SPECIFIER_NAMESPACES = Object.freeze([
@@ -287,33 +301,13 @@ export function validateApiSurfaceInventory(input) {
         diagnostics.push(`${location} author symbol cannot project a src/host/** source owner`);
       }
       const existingOwner = authorOwnerByName.get(symbol.exportName);
-      // Coordination's approved lightweight errors entry keeps the existing
-      // root API, but must expose the identical implementation, not an alias
-      // to another constructor or recognizer with the same public name.
-      const sharedRootError = (symbol.exportName === 'PluginError' || symbol.exportName === 'isPluginError')
-        && symbol.kind === 'value' && symbol.realm === 'any'
-        && symbol.sourceModule === 'src/errors.ts' && symbol.sourceExport === symbol.exportName
-        && (symbol.specifier === '.' || symbol.specifier === './errors')
-        && existingOwner === (symbol.specifier === '.' ? './errors' : '.')
-        && symbols.some(candidate => candidate.specifier === (symbol.specifier === '.' ? './errors' : '.')
-          && candidate.exportName === symbol.exportName && candidate.kind === symbol.kind
-          && candidate.realm === symbol.realm && candidate.sourceModule === symbol.sourceModule
-          && candidate.sourceExport === symbol.sourceExport);
-      // The preparation schema keeps its existing root export while provider
-      // authors consume the same schema through the lightweight protocol entry.
-      const sharedRootPreparationSchema = symbol.exportName === 'DeploymentTargetPreparationBaseV1ProtocolSchema'
-        && symbol.kind === 'value' && symbol.realm === 'any'
-        && symbol.sourceModule === 'src/deploymentTargets.ts' && symbol.sourceExport === symbol.exportName
-        && (symbol.specifier === '.' || symbol.specifier === './protocol')
-        && existingOwner === (symbol.specifier === '.' ? './protocol' : '.')
-        && symbols.some(candidate => candidate.specifier === (symbol.specifier === '.' ? './protocol' : '.')
-          && candidate.exportName === symbol.exportName && candidate.kind === symbol.kind
-          && candidate.realm === symbol.realm && candidate.sourceModule === symbol.sourceModule
-          && candidate.sourceExport === symbol.sourceExport);
+      const sharedName = SHARED_NAME_ENTRIES.get(symbol.exportName)?.includes(symbol.specifier)
+        && symbols.some(candidate => isRecord(candidate) && candidate.specifier === existingOwner
+          && isSameImplementation(candidate, symbol));
       // The leaf/barrel pairing is checked for exact implementations after this loop.
       const sharedLeafEntry = existingOwner !== undefined
         && (LEAF_ENTRY_BARRELS.get(symbol.specifier) === existingOwner || LEAF_ENTRY_BARRELS.get(existingOwner) === symbol.specifier);
-      if (existingOwner && existingOwner !== symbol.specifier && !sharedRootError && !sharedRootPreparationSchema && !sharedLeafEntry) {
+      if (existingOwner && existingOwner !== symbol.specifier && !sharedName && !sharedLeafEntry) {
         diagnostics.push(
           `author-visible name ${symbol.exportName} appears on both ${existingOwner} and ${symbol.specifier}`,
         );

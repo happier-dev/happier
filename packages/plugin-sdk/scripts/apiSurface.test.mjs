@@ -453,24 +453,27 @@ test('graph-light leaf entries republish only their barrel\'s exact implementati
   }), ApiSurfaceValidationError, 'only declared leaf entries may share a barrel name');
 });
 
-test('the preparation schema leaf preserves its identical public root contract', () => {
-  const exportName = 'DeploymentTargetPreparationBaseV1ProtocolSchema';
-  const inventory = validInventory({
-    entrypoints: [
-      { ...AUTHOR_ENTRYPOINT, specifier: '.', sourceModule: 'src/index.ts',
-        conditions: { types: './dist/index.d.ts', default: './dist/index.js' } },
-      { ...AUTHOR_ENTRYPOINT, specifier: './protocol', sourceModule: 'src/protocol/index.ts',
-        conditions: { types: './dist/protocol/index.d.ts', default: './dist/protocol/index.js' } },
-    ],
-    symbols: ['.', './protocol'].map(specifier => ({
-      specifier, exportName, sourceExport: exportName, sourceModule: 'src/deploymentTargets.ts', kind: 'value', realm: 'any',
-    })),
-  });
-  assert.doesNotThrow(() => validateApiSurfaceInventory(inventory));
-  for (const replacement of [{ sourceModule: 'src/otherTargets.ts' }, { sourceExport: 'OtherPreparation' }, { kind: 'type' }]) {
-    assert.throws(() => validateApiSurfaceInventory({ ...inventory, symbols: inventory.symbols.map(symbol => (
-      symbol.specifier === './protocol' ? { ...symbol, ...replacement } : symbol
-    )) }), ApiSurfaceValidationError);
+test('a name two entries share keeps one identical implementation', () => {
+  const entrypoint = (specifier) => {
+    const directory = specifier === '.' ? '' : `${specifier.slice(2)}/`;
+    return { ...AUTHOR_ENTRYPOINT, specifier, sourceModule: `src/${directory}index.ts`,
+      conditions: { types: `./dist/${directory}index.d.ts`, default: `./dist/${directory}index.js` } };
+  };
+  for (const [exportName, sourceModule, specifiers] of [
+    ['DeploymentTargetPreparationBaseV1ProtocolSchema', 'src/deploymentTargets.ts', ['.', './protocol']],
+    ['computeSha256HexDigest', 'src/identity.ts', ['.', './protocol']],
+    ['databaseActionLocalIdV1', 'src/database/identities.ts', ['./actions', './database']],
+  ]) {
+    const inventory = validInventory({
+      entrypoints: specifiers.map(entrypoint),
+      symbols: specifiers.map(specifier => ({ specifier, exportName, sourceExport: exportName, sourceModule, kind: 'value', realm: 'any' })),
+    });
+    assert.doesNotThrow(() => validateApiSurfaceInventory(inventory));
+    for (const replacement of [{ sourceModule: 'src/otherTargets.ts' }, { sourceExport: 'OtherName' }, { kind: 'type' }]) {
+      assert.throws(() => validateApiSurfaceInventory({ ...inventory, symbols: inventory.symbols.map(symbol => (
+        symbol.specifier === specifiers[1] ? { ...symbol, ...replacement } : symbol
+      )) }), ApiSurfaceValidationError);
+    }
   }
 });
 
