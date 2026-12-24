@@ -17,9 +17,8 @@ afterEach(async () => { standardCleanup(); await fixture?.dispose(); });
 it('keeps the Files companion browsing while promoting a literal file to existing Details', async () => {
     const rootPath = '/files-companion-promotion';
     fixture = await createSessionFilesViewFixture({ rootPath, rpc: request => {
-        if (request.method === RPC_METHODS.DAEMON_FILESYSTEM_LIST_DIRECTORY) {
-            const path = (request.payload as { path: string }).path;
-            return { ok: true, path, truncated: false, entries: [{ name: 'name ', path: `${path}/name `, type: 'file' }] };
+        if (request.method === RPC_METHODS.LIST_DIRECTORY) {
+            return { success: true, truncated: false, entries: [{ name: 'name ', type: 'file' }] };
         }
         if (request.method === RPC_METHODS.SCM_STATUS_SNAPSHOT) return { success: true, snapshot: fileViewSnapshot({ rootPath }) };
         if (request.method === RPC_METHODS.SCM_HISTORY_ENTRIES) return { success: true, headOid: null,
@@ -57,11 +56,10 @@ it('keeps the Files companion browsing while promoting a literal file to existin
 it('keeps the shared visibility choice reachable on a Code folder page', async () => {
     const rootPath = '/code-folder-visibility';
     fixture = await createSessionFilesViewFixture({ rootPath, rpc: request => {
-        if (request.method === RPC_METHODS.DAEMON_FILESYSTEM_LIST_DIRECTORY) {
-            const path = (request.payload as { path: string }).path;
-            return { ok: true, path, truncated: false, gitIgnoreAvailable: true, entries: [
-                { name: 'source.ts', path: `${path}/source.ts`, type: 'file', gitIgnored: false },
-                { name: 'generated.txt', path: `${path}/generated.txt`, type: 'file', gitIgnored: true },
+        if (request.method === RPC_METHODS.LIST_DIRECTORY) {
+            return { success: true, truncated: false, gitIgnoreAvailable: true, entries: [
+                { name: 'source.ts', type: 'file', gitIgnored: false },
+                { name: 'generated.txt', type: 'file', gitIgnored: true },
             ] };
         }
         if (request.method === RPC_METHODS.SCM_STATUS_SNAPSHOT) return { success: true, snapshot: fileViewSnapshot({ rootPath }) };
@@ -92,11 +90,10 @@ it('keeps root creation, upload and View controls usable without a second search
     const rootPath = '/code-root-controls';
     let created = false;
     fixture = await createSessionFilesViewFixture({ rootPath, serverIdentityId: 'srv_code_root_controls', rpc: request => {
-        if (request.method === RPC_METHODS.DAEMON_FILESYSTEM_LIST_DIRECTORY) {
-            const path = (request.payload as { path: string }).path;
-            return { ok: true, path, truncated: false, entries: [
-                { name: 'source.ts', path: `${path}/source.ts`, type: 'file' },
-                ...(created ? [{ name: 'created.ts', path: `${path}/created.ts`, type: 'file' }] : []),
+        if (request.method === RPC_METHODS.LIST_DIRECTORY) {
+            return { success: true, truncated: false, entries: [
+                { name: 'source.ts', type: 'file' },
+                ...(created ? [{ name: 'created.ts', type: 'file' }] : []),
             ] };
         }
         if (request.method === 'daemon.filesystem.writeFile') {
@@ -130,9 +127,9 @@ it('keeps root creation, upload and View controls usable without a second search
     await screen.pressByTestIdAsync('repository-tree-upload-files');
     await vi.waitFor(() => expect(nativeDocumentPickerBoundary).toHaveBeenCalledWith({ multiple: true, type: '*/*' }));
     expect(fixture.requests.filter(request => request.method === 'daemon.filesystem.writeFile')).toHaveLength(1);
-    const listedBeforeRefresh = fixture.requests.filter(request => request.method === RPC_METHODS.DAEMON_FILESYSTEM_LIST_DIRECTORY).length;
+    const listedBeforeRefresh = fixture.requests.filter(request => request.method === RPC_METHODS.LIST_DIRECTORY).length;
     await screen.pressByTestIdAsync('workspace-repository-tree-view');
     await vi.waitFor(() => expect(screen.findByTestId('workspace-repository-tree-refresh')).toBeTruthy());
     await screen.pressByTestIdAsync('workspace-repository-tree-refresh');
-    await vi.waitFor(() => expect(fixture!.requests.filter(request => request.method === RPC_METHODS.DAEMON_FILESYSTEM_LIST_DIRECTORY).length).toBeGreaterThan(listedBeforeRefresh));
+    await vi.waitFor(() => expect(fixture!.requests.filter(request => request.method === RPC_METHODS.LIST_DIRECTORY).length).toBeGreaterThan(listedBeforeRefresh));
 });

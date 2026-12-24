@@ -4,9 +4,6 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { renderScreen } from '@/dev/testkit';
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
-import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
-import { serveSettingWriteHomeForTests } from '@/dev/testkit/harness/settingWriteHome';
-import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import {
   readCollectionRailWidths,
   writeCollectionRailWidth,
@@ -40,14 +37,6 @@ vi.mock('../CommandMenuSurface', () => ({
   CommandMenuSurface: (props: { children: React.ReactNode }) =>
     React.createElement(React.Fragment, null, props.children),
 }));
-
-installDisconnectedServerSocketBoundary();
-vi.mock('socket.io-client', async (importOriginal) =>
-  (
-    await import('@/dev/testkit/harness/serverAccountConnectionHarness')
-  ).createSocketIoClientBoundary(importOriginal),
-);
-await loadSyncSingletonForTests();
 
 const previous = getStorage().getState();
 afterEach(() => {
@@ -97,8 +86,6 @@ async function layoutAt(
 
 describe('a command menu with a preview', () => {
   it('opens the list narrower than the preview, resizes through the shared divider and remembers the width on this device', async () => {
-    // The width is a device setting, written through the person's own Action.
-    await serveSettingWriteHomeForTests();
     writeCollectionRailWidth('promptPicker', null);
     const screen = await renderScreen(menu());
     await layoutAt(screen, 880);

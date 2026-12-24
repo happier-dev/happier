@@ -3,7 +3,7 @@ import { teamErrorHttpStatusV1 } from '@happier-dev/protocol/teams';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { projectPrivateLabelForRecipientV1 } from '@happier-dev/protocol/crypto/privateLabelV1';
 import { createEncryptionFromAuthCredentials } from '@/auth/encryption/createEncryptionFromAuthCredentials';
-import { createLegacyAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { addSealingAccountHomeForTests } from '@/dev/testkit/harness/accountResourceRecipient';
 import { createPrivateLabelClient } from '@/sync/ops/privateLabels/privateLabelClient';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
@@ -183,15 +183,17 @@ describe('TeamGroupDetailScreen', () => {
         const credentials = { token: createAccountTokenForTests('account-ada'), secret: encodeBase64(secret, 'base64url') };
         const encryption = await createEncryptionFromAuthCredentials(credentials);
         if (!encryption) throw new Error('E2EE fixture needs actual key material');
-        const serverId = await harness.addHome({ name: 'Description Home', serverUrl: 'https://description-detail.example',
-            accountId: 'account-ada', teamsEnabled: true, accountEncryptionMode: 'e2ee', credentials });
-        harness.answer(serverId, 'GET /v1/account/encryption/currentness', { body: createLegacyAccountEncryptionCurrentnessFixture({ secret }) });
+        // A label is sealed only to a key its owner signed, so this Home publishes the person's signed recipient.
+        const { serverId, currentness } = await addSealingAccountHomeForTests(harness, { name: 'Description Home',
+            serverUrl: 'https://description-detail.example', serverIdentityId: 'srv_group_description_home',
+            accountId: 'account-ada', teamsEnabled: true, credentials });
         await harness.selectHomes([serverId]);
         harness.answer(serverId, TEAM_GET_PATH, { body: teamSummaryFixture({ capabilities: teamCapabilitiesFixture({ manageGroups: true }) }) });
         harness.answer(serverId, '/v1/account/private-labels/recipient-census', { body: { contentEncryptionMode: 'e2ee',
             recipients: [{ account: { kind: 'account', accountId: 'account-ada', firstName: null, lastName: null, username: null, avatarUrl: null },
                 readiness: { status: 'available', contentPublicKey: encodeBase64(encryption.contentDataKey),
-                    contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(encryption.contentDataKey) }, envelopeStatus: 'missing' }] } });
+                    contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(encryption.contentDataKey) }, envelopeStatus: 'missing',
+                recipientEd25519Pk: currentness.recipientEd25519Pk, signedXWingRecipient: currentness.signedXWingRecipient }] } });
         const description = await createPrivateLabelClient({ serverId, accountId: 'account-ada' }).seal({
             owner: { kind: 'team', teamId: 'team-1' }, binding: { entity: 'team_group', field: 'description', id: 'group-1' },
             value: 'Private Group context' });

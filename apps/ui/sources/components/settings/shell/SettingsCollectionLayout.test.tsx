@@ -5,6 +5,7 @@ import type { ReactTestInstance } from 'react-test-renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { flattenTestStyle, renderScreen } from '@/dev/testkit';
+import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installSettingsViewCommonModuleMocks } from '@/components/settings/settingsViewTestHelpers';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -31,7 +32,12 @@ const { SettingsCollectionLayout } = await import('./SettingsCollectionLayout');
 const { SettingsFloatingControlsHost } = await import('./SettingsModalFloatingControls');
 const { COLLECTION_RAIL_MIN_WIDTH_PX, useHappierCollectionLayout } = await import('@happier-dev/plugin-ui/presentation');
 const { HAPPIER_COLLECTION_RAIL_WIDTH_PX } = await import('@happier-dev/plugin-ui/advanced');
-const { getStorage } = await import('@/sync/domains/state/storageStore');
+const { readCollectionRailWidths, writeCollectionRailWidth } = await import('@/sync/domains/state/paneGeometryUiState');
+/** The widths this device remembers, exactly. */
+function rememberRailWidths(widths: Readonly<Record<string, number>>): void {
+    for (const key of Object.keys(readCollectionRailWidths())) writeCollectionRailWidth(key, null);
+    for (const [key, width] of Object.entries(widths)) writeCollectionRailWidth(key, width);
+}
 const { AppShellTailContext, useAppShellTail } = await import('@/components/navigation/shell/appShellTail');
 
 const modeSeen: Array<string | null> = [];
@@ -111,7 +117,7 @@ describe('SettingsCollectionLayout', () => {
         windowState.fontScale = 1;
         windowState.width = 1200;
         windowState.height = 800;
-        getStorage().getState().applyLocalSettings({ collectionRailWidthsV1: {} });
+        rememberRailWidths({});
     });
 
     it('keeps intrinsic collection chrome safe while the surrounding planes reach the window edge', async () => {
@@ -136,14 +142,14 @@ describe('SettingsCollectionLayout', () => {
     });
 
     it('restores each navigator width and keeps the preference when a narrow pane temporarily clamps it', async () => {
-        getStorage().getState().applyLocalSettings({ collectionRailWidthsV1: { machines: 380, teams: 310 } });
+        rememberRailWidths({ machines: 380, teams: 310 });
         const screen = await renderCollection();
         const railWidth = () => screen.findHostByTestId('settings-machines-layout-resize-handle')?.props['aria-valuenow'];
         await layoutAt(screen, 1200);
         expect(railWidth()).toBeCloseTo(380);
         await layoutAt(screen, 780);
         expect(railWidth()).toBeCloseTo(300);
-        expect(getStorage().getState().localSettings.collectionRailWidthsV1.machines).toBe(380);
+        expect(readCollectionRailWidths().machines).toBe(380);
         await layoutAt(screen, 1200);
         expect(railWidth()).toBeCloseTo(380);
         await screen.update(<SettingsCollectionLayout navigator="teams" rootPathname="/settings/teams"
@@ -154,7 +160,7 @@ describe('SettingsCollectionLayout', () => {
     });
 
     it('persists a divider adjustment and resets the navigator to its role default through the same handle', async () => {
-        getStorage().getState().applyLocalSettings({ collectionRailWidthsV1: { machines: 350, teams: 310 } });
+        rememberRailWidths({ machines: 350, teams: 310 });
         const dividerTarget = new EventTarget();
         const screen = await renderScreen(
             <SettingsCollectionLayout navigator="machines" rootPathname="/settings/machines"
@@ -167,12 +173,12 @@ describe('SettingsCollectionLayout', () => {
         const handle = () => screen.findHostByTestId('settings-machines-layout-resize-handle');
         expect(handle()?.props['aria-valuenow']).toBe(350);
         await act(async () => handle()!.props.onAccessibilityAction({ nativeEvent: { actionName: 'increment' } }));
+        await waitForHomeGovernance(() => expect(handle()!.props['aria-valuenow']).toBeGreaterThan(350));
         const adjusted = handle()!.props['aria-valuenow'];
-        expect(adjusted).toBeGreaterThan(350);
-        expect(getStorage().getState().localSettings.collectionRailWidthsV1.machines).toBe(adjusted);
+        expect(readCollectionRailWidths().machines).toBe(adjusted);
         await act(async () => { dividerTarget.dispatchEvent(new Event('dblclick')); });
-        expect(handle()?.props['aria-valuenow']).toBe(HAPPIER_COLLECTION_RAIL_WIDTH_PX.standard);
-        expect(getStorage().getState().localSettings.collectionRailWidthsV1).toEqual({ teams: 310 });
+        await waitForHomeGovernance(() => expect(handle()?.props['aria-valuenow']).toBe(HAPPIER_COLLECTION_RAIL_WIDTH_PX.standard));
+        expect(readCollectionRailWidths()).toEqual({ teams: 310 });
         await screen.unmount();
         const restored = await renderCollection();
         await layoutAt(restored, 1200);

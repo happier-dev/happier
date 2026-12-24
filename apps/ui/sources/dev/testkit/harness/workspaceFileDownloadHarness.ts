@@ -17,6 +17,7 @@ import { createMachineFixture, createPlainMachineRowFixture } from '../fixtures/
 import { createDesktopSecureStorageBoundary } from '../mocks/desktopSecureStorage';
 import { createDesktopHostInternals } from './desktopHttpHost';
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary } from './serverAccountConnectionHarness';
+import { loadSyncSingletonForTests } from './syncSingletonLoader';
 import { encodeBase64 } from '@/encryption/base64';
 import { createExternalActionAccountHttpBoundary } from './externalActionAccountHttpBoundary';
 import type { RuntimeFetch } from '@/utils/system/runtimeFetch';
@@ -101,6 +102,8 @@ export async function createWorkspaceFileDownloadHarness(options: Readonly<{
         vi.stubGlobal('__TAURI_INTERNALS__', desktop.internals);
     }
     configureWorkspaceDownloadSocketBoundary();
+    // A file Action asks the App's sync owner for its Machine before it reaches the daemon.
+    await loadSyncSingletonForTests();
     const { createHomeGovernanceHarness } = await import('./homeGovernanceHarness');
     const { storage } = await import('@/sync/domains/state/storage');
     const { primeServerFeaturesSnapshot, resetServerFeaturesClientForTests } = await import('@/sync/api/capabilities/serverFeaturesClient');

@@ -2,6 +2,7 @@ import { FilesystemListDirectoryInputSchema, FilesystemListDirectoryOutputSchema
 
 import { answerExternalActionAccountForHome } from './externalActionAccountHttpBoundary';
 import type { HomeGovernanceHarness } from './homeGovernanceHarness';
+import { loadSyncSingletonForTests } from './syncSingletonLoader';
 
 export type FolderListingRequestForTests = ReturnType<typeof FilesystemListDirectoryInputSchema.parse>;
 export type FolderListingForTests = ReturnType<typeof FilesystemListDirectoryOutputSchema.parse>;
@@ -18,6 +19,8 @@ export async function addFolderListingHomeForTests(homes: HomeGovernanceHarness,
         Promise<FolderListingForTests>;
 }>): Promise<string> {
     const { serverIdentityId, machineIds: [machineId, ...others] } = params;
+    // The folder Action asks the App's sync owner for its Machine before it reaches the daemon.
+    await loadSyncSingletonForTests();
     const serverId = await homes.addHome({ name: serverIdentityId, serverIdentityId, currentAccount: true, accountId: 'folder-reader',
         serverUrl: `https://${serverIdentityId.replaceAll('_', '-')}.test`, active: params.active ?? true });
     await answerExternalActionAccountForHome(homes, serverId, {

@@ -875,10 +875,12 @@ it('retains exact WorkBoard option admission across delayed responsive remounts 
     } finally { await screen.unmount(); releaseBoardView(); store.retire(); if (!disconnected) await connection.dispose(); disposeActionLoader(); }
 });
 
-it('shows its stored value while its choices are pending, and after the read is refused', async () => {
+it('shows its stored value without asking for its choices', async () => {
     const disposeActionLoader = await installRealActionExecutorModuleLoader();
     const http = createHomeHubArtifactHttpBoundary('actor');
-    const connection = await restoreServerAccountForTest({ serverUrl: 'https://usage-widget-options.test', accountId: 'actor', request: http.request });
+    const requestedPaths: string[] = [];
+    const connection = await restoreServerAccountForTest({ serverUrl: 'https://usage-widget-options.test', accountId: 'actor',
+        request: async (url, init) => { requestedPaths.push(new URL(String(url)).pathname); return http.request(url, init); } });
     const scope: WidgetSurfaceRefV1 = { serverId: connection.home.id, accountId: 'actor', owner: { kind: 'home' } };
     const definition = WidgetDefinitionV1Schema.parse({ v: 1, id: 'options-reader', name: 'Options reader',
         sizeDeclaration: { sizes: ['medium'], defaultSize: 'medium' },
@@ -899,12 +901,10 @@ it('shows its stored value while its choices are pending, and after the read is 
         return state;
     });
     try {
-        // Choices are needed to pick a value, not to show one: the card never waits on them.
+        // Choices are needed to pick a value, not to show one: only the editor discovers them (c34caf21d10).
         expect(observed[0]).toMatchObject({ status: 'ready' });
-        // This inline definition is not published in the Account catalog, so the real Action refuses
-        // the read after discovery. That refusal says nothing about the stored value.
         await flushHookEffects({ cycles: 3 });
-        await vi.waitFor(() => expect(observed.length).toBeGreaterThan(1));
+        expect(requestedPaths.filter(path => path.includes('/v1/actions/inputs'))).toEqual([]);
         expect(observed.every(state => state.status === 'ready')).toBe(true);
     } finally { await hook.unmount(); await connection.dispose(); disposeActionLoader(); }
 });
