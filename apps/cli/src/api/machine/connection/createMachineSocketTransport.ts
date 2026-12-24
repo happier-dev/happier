@@ -5,6 +5,7 @@ import type { ManagedConnectionTransport } from '@happier-dev/connection-supervi
 import { buildMachineScopedSocketAuth } from '@happier-dev/protocol/machines/ownership/daemonOwnership';
 import { buildAccountChangeRowsSocketAuthV1 } from '@happier-dev/protocol/changes';
 import type { MachineInstallationProofV1 } from '@happier-dev/protocol';
+import type { ManagedActivityPresenceV1 } from '@happier-dev/protocol/machines/managed/activityDecisionV1';
 
 import type { DaemonToServerEvents, ServerToDaemonEvents } from '@/api/machine/socketTypes';
 import { buildCurrentCliClientCompatibilitySocketAuth } from '@/api/clientCompatibility/cliClientCompatibility';
@@ -24,6 +25,8 @@ export function createMachineSocketTransport(params: Readonly<{
   installationPublicKey?: string;
   installationProof?: MachineInstallationProofV1;
   takeover?: boolean;
+  /** Since when this computer is unused. The Home forgets it with each connection. */
+  managedActivity?: ManagedActivityPresenceV1;
   transports?: string[];
   env: NodeJS.ProcessEnv;
 }>): Readonly<{
@@ -41,6 +44,7 @@ export function createMachineSocketTransport(params: Readonly<{
     authExtras: {
       ...buildMachineScopedSocketAuth(params),
       ...buildCurrentCliClientCompatibilitySocketAuth('daemon'),
+      ...(params.managedActivity ? { machineAlive: { time: Date.now(), managedActivity: params.managedActivity } } : {}),
       // The daemon applies the Account change pages the server reads for this socket at fan-out.
       ...buildAccountChangeRowsSocketAuthV1(MACHINE_ACCOUNT_CHANGE_KINDS),
     },

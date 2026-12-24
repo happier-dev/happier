@@ -612,7 +612,63 @@ describe('Machine presence through current C41 recipients (real SQLite)', () => 
                 managedActivity: { kind: 'idle', since: base + clockSkew + 35_000 } });
             expect((await db.machine.findUniqueOrThrow({ where: { id: machine.id } })).managedActivityIdleSince)
                 .toEqual(new Date(base + 35_000));
+
+            // A new connection brings the daemon's own word, which counts work done while it was away.
+            for (const since of [35_000, 45_000]) {
+                now.mockReturnValue(base + 50_000);
+                await observeMachineAliveFromSocket({ userId: owner.id, socket: socket as unknown as Socket,
+                    timestamp: base + clockSkew + 50_000, continuingBeat: false,
+                    managedActivity: { kind: 'idle', since: base + clockSkew + since } });
+                expect((await db.machine.findUniqueOrThrow({ where: { id: machine.id } })).managedActivityIdleSince)
+                    .toEqual(new Date(base + since));
+            }
+            // Connecting takes time the Home counts as use. Losses in a row don't add it up: each starts from the daemon's own time.
+            for (const [index, connectingMs] of [1_300, 1_300, 1_300, 0].entries()) {
+                const connectedAt = base + 60_000 + index * 10_000;
+                now.mockReturnValue(connectedAt);
+                await observeMachineAliveFromSocket({ userId: owner.id, socket: socket as unknown as Socket,
+                    timestamp: connectedAt + clockSkew - connectingMs, continuingBeat: false,
+                    managedActivity: { kind: 'idle', since: base + clockSkew + 45_000 } });
+                expect((await db.machine.findUniqueOrThrow({ where: { id: machine.id } })).managedActivityIdleSince)
+                    .toEqual(new Date(base + 45_000 + connectingMs));
+            }
         } finally { now.mockRestore(); }
+    });
+
+    it('keeps what a daemon says about its use when another of its messages is stored first', async () => {
+        const owner = await db.account.create({ data: { publicKey: `presence-overtaken-${randomUUID()}`, encryptionMode: 'plain' } });
+        const machine = await createMachine(owner.id);
+        const socket = createFakeSocket({ data: { clientType: 'machine-scoped', machineId: machine.id,
+            [VERIFIED_MACHINE_INSTALLATION_ID_SOCKET_DATA_KEY]: machine.installationId } });
+        await observeMachineAliveFromSocket({ userId: owner.id, socket: socket as unknown as Socket,
+            timestamp: Date.now(), continuingBeat: false, managedActivity: { kind: 'unknown', reasons: ['coverage_unknown'] } });
+        const admissions: Array<() => Promise<void> | void> = [];
+        machineUpdateHandler(owner.id, socket as unknown as Socket, { operationSocketBatchLimits: {
+            ok: true, limits: { maxItems: 200, maxSerializedBytes: 524_288 } },
+            isMachineSocketCurrent: async () => { await admissions.shift()?.(); return true; } });
+        const alive = getSocketHandler(socket, 'machine-alive');
+        const say = (managedActivity: { kind: 'busy' } | { kind: 'idle'; since: number }) =>
+            alive({ machineId: machine.id, time: Date.now(), managedActivityChanged: true, managedActivity });
+        const stored = () => db.machine.findUniqueOrThrow({ where: { id: machine.id }, select: { managedActivityKind: true, lastActiveAt: true } });
+        const wakes = vi.fn();
+        const unsubscribe = subscribeHostedPresetWake(wakes);
+        try {
+            const renewedAt = Date.now() + 50;
+            admissions.push(async () => { await persistMachinePresence(db, { accountId: owner.id, machineId: machine.id, timestamp: renewedAt }); });
+            await say({ kind: 'idle', since: Date.now() });
+            expect(await stored()).toEqual({ managedActivityKind: 'idle', lastActiveAt: new Date(renewedAt) });
+            expect(wakes).toHaveBeenCalledWith({ kind: 'machine', machineId: machine.id });
+
+            // Its newer word is never replaced by an older one that was held up.
+            const heldUp = Promise.withResolvers<void>();
+            admissions.push(() => heldUp.promise);
+            const older = say({ kind: 'busy' });
+            await vi.waitFor(() => expect(Date.now()).toBeGreaterThan(renewedAt));
+            await say({ kind: 'idle', since: Date.now() });
+            heldUp.resolve();
+            await older;
+            expect(await stored()).toMatchObject({ managedActivityKind: 'idle' });
+        } finally { unsubscribe(); }
     });
 
     it.each(['all', 'api-memory', 'api-redis', 'all-redis'] as const)('commits each admitted observation before returning and expires at its actual 60-second deadline (%s)', async mode => {

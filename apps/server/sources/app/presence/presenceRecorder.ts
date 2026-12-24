@@ -11,6 +11,8 @@ export interface MachineAliveAdmission {
     recipientAccountIds: string[];
     wasOffline: boolean;
     lastActiveAt: Date;
+    /** Nothing newer came from this connection, so what it says about the computer's use counts although another message renewed it first. */
+    newestOfConnection?: boolean;
     /** This Machine's publication already queued by the semantic writer. */
     accountChanges?: readonly AccountChangePublication[];
     /** Set when the containing semantic writer already persisted active/lastActiveAt atomically under the same lock. */
@@ -30,8 +32,11 @@ export async function recordMachineAliveInTx(
     // Admission may wait for authority or a row lock. An expired beat cannot
     // manufacture a recovery after that wait; future stored facts never regress.
     if (!current || !Number.isFinite(params.timestamp)
-        || params.timestamp + resolvePresenceTimeoutConfig().machineTimeoutMs <= Date.now()
-        || params.timestamp < current.lastActiveAt.getTime()) return null;
+        || params.timestamp + resolvePresenceTimeoutConfig().machineTimeoutMs <= Date.now()) return null;
+    if (params.timestamp < current.lastActiveAt.getTime()) {
+        if (current.wasOffline || !params.managedActivity || !current.newestOfConnection) return null;
+        params = { ...params, timestamp: current.lastActiveAt.getTime() };
+    }
     const presenceAlreadyCurrent = !current.wasOffline
         && params.timestamp === current.lastActiveAt.getTime()
         && params.managedActivity === undefined;

@@ -47,6 +47,8 @@ export async function persistMachinePresence(
     const activityKind = presence.managedActivity?.kind ?? null;
     const activityIdleSince = presence.managedActivity?.kind === 'idle'
         ? new Date(presence.managedActivity.since) : null;
+    // A new connection may follow a restart or work the Home did not hear of, so its own word counts.
+    const continuingKind = currentPublisher ? activityKind : null;
     // Prisma's @updatedAt would turn this observation into a content edit.
     // Leave that column untouched in the same atomic, monotonic presence write;
     // reading and restoring its value could roll back a concurrent content edit.
@@ -58,7 +60,7 @@ export async function persistMachinePresence(
         return await tx.$executeRaw`
             UPDATE "Machine" SET "lastActiveAt" = CAST(${utcObservation} AS timestamp)${currentPublisher ? prismaRuntime.empty : prismaRuntime.sql`, "active" = true`}
                 ${presence.managedActivity === undefined ? prismaRuntime.empty : prismaRuntime.sql`,
-                    "managedActivityIdleSince" = CASE WHEN ${activityKind} = 'idle'
+                    "managedActivityIdleSince" = CASE WHEN ${continuingKind} = 'idle'
                         AND "managedActivityKind" = 'idle' AND "managedActivityIdleSince" IS NOT NULL
                         THEN "managedActivityIdleSince"
                         ELSE ${activityIdleSince === null ? null : activityIdleSince.toISOString()}::timestamp END,
@@ -73,7 +75,7 @@ export async function persistMachinePresence(
         return await tx.$executeRaw`
             UPDATE \`Machine\` SET \`lastActiveAt\` = ${lastActiveAt}${currentPublisher ? prismaRuntime.empty : prismaRuntime.sql`, \`active\` = true`}
                 ${presence.managedActivity === undefined ? prismaRuntime.empty : prismaRuntime.sql`,
-                    \`managedActivityIdleSince\` = CASE WHEN ${activityKind} = 'idle'
+                    \`managedActivityIdleSince\` = CASE WHEN ${continuingKind} = 'idle'
                         AND \`managedActivityKind\` = 'idle' AND \`managedActivityIdleSince\` IS NOT NULL
                         THEN \`managedActivityIdleSince\` ELSE ${activityIdleSince} END,
                     \`managedActivityKind\` = ${activityKind}`}
@@ -87,7 +89,7 @@ export async function persistMachinePresence(
         return await tx.$executeRaw`
             UPDATE "Machine" SET "lastActiveAt" = ${lastActiveAt}${currentPublisher ? prismaRuntime.empty : prismaRuntime.sql`, "active" = true`}
                 ${presence.managedActivity === undefined ? prismaRuntime.empty : prismaRuntime.sql`,
-                    "managedActivityIdleSince" = CASE WHEN ${activityKind} = 'idle'
+                    "managedActivityIdleSince" = CASE WHEN ${continuingKind} = 'idle'
                         AND "managedActivityKind" = 'idle' AND "managedActivityIdleSince" IS NOT NULL
                         THEN "managedActivityIdleSince" ELSE ${activityIdleSince} END,
                     "managedActivityKind" = ${activityKind}`}

@@ -14,6 +14,7 @@ import { createBoundedAgentExternalSessionsContribution } from '@/session/extern
 import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
 import { readOrCreateDeviceLocalSecretStorage } from '@/daemon/deviceLocalSecretStorage';
 import { ExecutionBudgetRegistry } from '@/daemon/executionBudget/ExecutionBudgetRegistry';
+import { createManagedActivityInventory } from '@/daemon/lifecycle/managedActivity';
 import { createUsageObservationPublisher, NATIVE_USAGE_UPLOAD_WINDOW_ROWS } from '../createUsageObservationPublisher';
 import { deriveNativeUsageAccountingIdentity } from './nativeUsageAccountingIdentity';
 import { type NativeUsageCaptureSource, type LegacyNativeUsageCaptureSource } from './nativeUsageCaptureState';
@@ -92,6 +93,62 @@ describe('consented native accounting collector', () => {
                 cursor: 'saved', pending: [pending[1]], error: 'event-storage-rejected',
             });
         } finally {
+            await collector.dispose();
+            await rm(directory, { recursive: true, force: true });
+        }
+    });
+
+    it('repeats what the Home should know after a reconnect without counting as work, and counts reading a changed history', async () => {
+        const directory = await mkdtemp(join(tmpdir(), 'happier-native-reconnect-idle-'));
+        const storage = await readOrCreateDeviceLocalSecretStorage({ path: join(directory, 'device.key') });
+        const authority = { serverId: 'home', accountId: 'account', machineId: 'machine' };
+        const store = createNativeUsageCaptureStore({ path: join(directory, 'capture.sealed'), authority, storage });
+        const source = { agent: { pluginId: 'happier.agent.codex', localId: 'codex' },
+            source: { kind: 'codexHome', home: 'user', homePath: directory }, root: directory, supported: true,
+            cursor: 'saved', coverage: { complete: true }, coverageSequence: 1, pending: [] };
+        await store.seed({ v: 1, authority, sources: [
+            { ...source, sourceId: 'allowed', sourceKey: 'allowed', consented: true },
+            { ...source, sourceId: 'stopped', sourceKey: 'stopped', consented: false },
+        ] });
+        const budgetRegistry = new ExecutionBudgetRegistry();
+        let clock = 1_000;
+        const activity = createManagedActivityInventory({ producers: [budgetRegistry.getLiveWorkProducer()], now: () => clock });
+        const told: string[] = [];
+        let historyChanged = () => {};
+        let holdRead: Promise<void> | undefined;
+        const collector = createNativeUsageCollector({
+            authority, storage, store, budgetRegistry,
+            discoverSources: async () => [], resolveRoot: async () => { throw new Error('No root edit'); },
+            readAccounting: async () => { await holdRead; return { ok: true, value: { outcome: 'unchanged' } }; },
+            subscribeSource: async (_source, changed) => { historyChanged = () => changed(); return { dispose() {} }; },
+            // The Home answers, but keeps no fact: the next connection says each one again.
+            publishNativeBatch: async (_rows, _signal, _links, _held, fact) => {
+                if (fact) told.push(`${fact.sourceRootKey}:${fact.status}`);
+                await new Promise(resolve => setImmediate(resolve));
+                return { acknowledgedCount: 0, coverageConfirmed: false };
+            },
+            deleteHistory: async () => ({ success: true, deletedEventCount: 0 }),
+        });
+        try {
+            await collector.initialize();
+            await collector.flushPending();
+            const idle = await activity.readDecision();
+            expect(idle).toEqual({ kind: 'idle', since: 1_000 });
+            clock = 60_000;
+            told.length = 0;
+            await collector.retryPendingPublication();
+            await vi.waitFor(() => expect(new Set(told)).toEqual(new Set(['allowed:complete', 'stopped:stopped'])));
+            expect(await activity.readDecision()).toEqual(idle);
+
+            let release!: () => void;
+            holdRead = new Promise(resolve => { release = resolve; });
+            historyChanged();
+            expect(await activity.readDecision()).toEqual({ kind: 'busy', reasons: ['finite'] });
+            release();
+            await collector.flushPending();
+            await vi.waitFor(async () => expect(await activity.readDecision()).toEqual({ kind: 'idle', since: 60_000 }));
+        } finally {
+            activity.dispose();
             await collector.dispose();
             await rm(directory, { recursive: true, force: true });
         }

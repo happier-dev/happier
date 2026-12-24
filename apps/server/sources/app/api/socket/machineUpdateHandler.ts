@@ -96,6 +96,8 @@ export async function observeMachineAliveFromSocket(input: Readonly<{
     managedActivityChanged?: true;
     managedActivity?: unknown;
     isCurrent?: () => Promise<boolean>;
+    /** Whether this connection has sent nothing newer meanwhile. */
+    isNewest?: () => boolean;
 }>): Promise<void> {
     const { userId, socket } = input;
     if (!Number.isFinite(input.timestamp) || !socket.connected) return;
@@ -109,9 +111,8 @@ export async function observeMachineAliveFromSocket(input: Readonly<{
     // unavailable ownership service cannot hold a Machine row lock.
     if (input.isCurrent && !await input.isCurrent()) return;
     if (!socket.connected) return;
-    const projectedActivity = input.continuingBeat
-        ? ManagedActivityPresenceV1Schema.safeParse(input.managedActivity) : null;
-    const managedActivity = projectedActivity?.success ? projectedActivity.data : null;
+    const projectedActivity = ManagedActivityPresenceV1Schema.safeParse(input.managedActivity);
+    const managedActivity = projectedActivity.success ? projectedActivity.data : null;
     // Both daemon timestamps share one clock. Preserve their elapsed idle time,
     // while storing the anchor on the Home clock used by hosted retention.
     const serverActivity = managedActivity?.kind === 'idle'
@@ -130,7 +131,7 @@ export async function observeMachineAliveFromSocket(input: Readonly<{
                 || !hasCurrentMachineSocketInstallation(socket, machine.installationId)) return null;
         }
         return { recipientAccountIds: machine.active && input.continuingBeat ? [] : await resolveCurrentMachineRecipientAccountIdsInTx(tx, machineId),
-            wasOffline: !machine.active, lastActiveAt: machine.lastActiveAt };
+            wasOffline: !machine.active, lastActiveAt: machine.lastActiveAt, newestOfConnection: input.isNewest?.() };
     }, input.continuingBeat ? {
         installationId: readVerifiedMachineSocketInstallationIdFromSocketData(socket.data),
     } : undefined);
@@ -832,6 +833,7 @@ export function machineUpdateHandler(
         }
     });
 
+    let receivedBeats = 0;
     async function handleMachineAlive(data: {
         machineId?: string;
         time: number;
@@ -845,11 +847,12 @@ export function machineUpdateHandler(
             machineAliveEventsCounter.inc();
 
             if (!data || typeof data.time !== 'number') return;
+            const beat = ++receivedBeats;
             await observeMachineAliveFromSocket({ userId, socket, timestamp: data.time,
                 machineId: data.machineId, continuingBeat: true,
                 ...(data.workSummaryChanged === true ? { workSummaryChanged: true as const } : {}),
                 ...(data.managedActivityChanged === true ? { managedActivityChanged: true as const } : {}),
-                managedActivity: data.managedActivity,
+                managedActivity: data.managedActivity, isNewest: () => beat === receivedBeats,
                 isCurrent: options.isMachineSocketCurrent });
         } catch {
             log(

@@ -114,6 +114,7 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
         unwrittenCheckpoint?: { rows: ReadonlySet<number>; drainConfirmed: boolean; invalidatedSequence?: number; failure?: string };
         importRun?: ImportRun;
         subscription?: Awaited<ReturnType<NativeUsageCollectorDependencies['subscribeSource']>>; setup?: Promise<void>; task?: Promise<void>;
+        /** Set while the task reads. */ releaseWork?: () => void;
     };
     const active = new Map<string, Lifetime>();
     const lifetime = new AbortController();
@@ -283,9 +284,7 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
         }
     }
     function queueStops(): Promise<void> {
-        const task = publishStops().catch(() => { logger.debug('[USAGE] The Home could not be told about a stopped source yet'); });
-        void task.finally(input.budgetRegistry.retainFiniteTask(task));
-        return task;
+        return publishStops().catch(() => { logger.debug('[USAGE] The Home could not be told about a stopped source yet'); });
     }
 
     async function publish(life: Lifetime, mayFinishInBatch: boolean, heldSessionLinks: Set<string>): Promise<Publication> {
@@ -661,6 +660,11 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
         }
         return undefined;
     }
+    /** Reading a history counts as this computer's work. Saying again what the Home may have missed, on every connection, does not:
+     * the rows stay saved, and an unused computer would never reach its time to sleep. */
+    function countAsWork(life: Lifetime) {
+        if (life.task) life.releaseWork ??= input.budgetRegistry.retainFiniteTask(life.task);
+    }
     function queue(life: Lifetime, read: boolean,
         changes?: Pick<AgentExternalSessionsReadAccountingRequest, 'changedNativeSessionIds' | 'changedNativeInferences'>,
         beforeActivation?: UsageSourceV1) {
@@ -692,7 +696,10 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
         }
         life.dirty ||= read;
         life.publish = true;
-        if (life.task) return life.task;
+        if (life.task) {
+            if (read) countAsWork(life);
+            return life.task;
+        }
         const before = input.onSourceChanged ? beforeActivation ?? projectSource(requireSource(life.sourceId), false, life.unwrittenCheckpoint) : undefined;
         const task = Promise.resolve().then(async () => {
             let continuation = false;
@@ -760,11 +767,17 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
             }
         });
         life.task = task;
-        const release = input.budgetRegistry.retainFiniteTask(task);
+        if (read) countAsWork(life);
         void task.finally(() => {
-            if (life.task === task) life.task = undefined;
-            release();
-            if (isActive(life) && life.publish) void queue(life, false);
+            const releaseWork = life.releaseWork;
+            life.releaseWork = undefined;
+            life.task = undefined;
+            releaseWork?.();
+            if (isActive(life) && life.publish) {
+                void queue(life, false);
+                // A read that arrived at the very end goes on in the next task.
+                if (releaseWork) countAsWork(life);
+            }
             const readingViewObserved = life.readingViewObserved;
             delete life.readingViewObserved;
             // A reader that actually saw "reading" needs the settled view too,

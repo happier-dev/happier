@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import type { Socket } from 'socket.io';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
@@ -8,6 +9,9 @@ import { deleteQualifiedConnectedServiceCredential, mutateQualifiedConnectedServ
 import { updateSavedSecretResourceInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
 import { createSessionMachineAccessKeyInTx } from '@/app/accessKeys/sessionMachineAccessKeyMutations';
 import { machinesRoutes } from '@/app/api/routes/machines/machinesRoutes';
+import { observeMachineAliveFromSocket } from '@/app/api/socket/machineUpdateHandler';
+import { qualifyCurrentAccountStoredContentSocket } from '@/app/api/testkit/accountStoredContentCompatibility';
+import { createAuthenticatedFakeSocket } from '@/app/api/testkit/socketHarness';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { listDaemonAssignments } from '@/app/automations/automationAssignmentService';
 import { createAutomation } from '@/app/automations/automationCrudService';
@@ -33,7 +37,6 @@ beforeEach(async () => {
     harness = await createLightSqliteHarness({ tempDirPrefix: 'hosted-machine-gone-', initAuth: true, initEncrypt: true,
         env: { HAPPIER_SERVER_IDENTITY_ID: homeId, HAPPIER_CANONICAL_SERVER_URL: 'https://home.example.test',
             HAPPIER_PUBLIC_SERVER_URL: 'https://home.example.test', HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional' } });
-    delete process.env.HAPPIER_HOSTED_PRESET_PROVISIONER_URL;
 }, 120_000);
 afterEach(async () => {
     try { await harness?.close(); } finally { restoreEnv(initialEnv); }
@@ -45,7 +48,8 @@ type Failure = 401 | 500 | 'unreachable';
 function createE2bWeb() {
     const sandboxes = new Map<string, { managedId: string; state: 'running' | 'paused'; guest: ReturnType<typeof createHostedPlainGuest> }>();
     const calls: string[] = [];
-    const state: { failure?: Failure; acceptedKey?: string; seesNothing?: boolean; failsWhileDeleting: boolean; created: number } = { failsWhileDeleting: false, created: 0 };
+    const state: { failure?: Failure; acceptedKey?: string; seesNothing?: boolean; failsWhileDeleting: boolean; created: number;
+        /** The plan's longest run ends then, until the sandbox starts again. */ planEndsAt?: number; onConnected?: () => Promise<void> } = { failsWhileDeleting: false, created: 0 };
     const frame = (value: unknown, flags = 0) => {
         const bytes = Buffer.from(JSON.stringify(value)), header = Buffer.alloc(5);
         header[0] = flags;
@@ -76,8 +80,13 @@ function createE2bWeb() {
             if (init?.method === 'DELETE') { sandboxes.delete(id); return new Response(null, { status: 204 }); }
             if (action === 'pause') { sandbox.state = 'paused'; return new Response(null, { status: 204 }); }
             if (action === 'timeout') return new Response(null, { status: 204 });
-            if (action === 'connect') { sandbox.state = 'running'; return Response.json({ sandboxID: id, envdAccessToken: 'guest-token' }); }
-            return Response.json({ sandboxID: id, state: sandbox.state, endAt: new Date(Date.now() + 3_600_000).toISOString(),
+            if (action === 'connect') {
+                sandbox.state = 'running';
+                state.planEndsAt = undefined;
+                await state.onConnected?.();
+                return Response.json({ sandboxID: id, envdAccessToken: 'guest-token' });
+            }
+            return Response.json({ sandboxID: id, state: sandbox.state, endAt: new Date(state.planEndsAt ?? Date.now() + 3_600_000).toISOString(),
                 envdAccessToken: 'guest-token', metadata: { 'happier-managed-id': sandbox.managedId } });
         }
         const sandbox = sandboxes.get(/sandbox-\d+/.exec(hostname)?.[0] ?? '');
@@ -507,6 +516,52 @@ it.each(['start', 'stop', 'silence', 'message', 'renewal'] as const)('records a 
         if (occasion !== 'renewal') await used.look();
         expect(used.e2b.calls).toHaveLength(asked);
         expect(used.e2b.state.created).toBe(1);
+    } finally { await used.worker.stop(); }
+}, 120_000);
+
+it.each(['idle', 'busy'] as const)('puts an unused computer to sleep on time although its renewal lost the connection in between, and leaves one at work on: %s', async kind => {
+    const used = await createUsedComputer();
+    try {
+        await used.worker.stop();
+        const { installationId } = await db.machine.findUniqueOrThrow({ where: { id: used.machineId } });
+        const socket = createAuthenticatedFakeSocket({ data: { clientType: 'machine-scoped', machineId: used.machineId, verifiedMachineInstallationId: installationId } });
+        qualifyCurrentAccountStoredContentSocket(socket);
+        // The preset puts it to sleep after a minute without work; 55 seconds of it are over.
+        const since = Date.now() - 55_000;
+        const managedActivity = kind === 'idle' ? { kind, since } : { kind };
+        const connect = () => observeMachineAliveFromSocket({ userId: used.account.id, socket: socket as unknown as Socket,
+            machineId: used.machineId, timestamp: Date.now(), continuingBeat: false, managedActivity });
+        await connect();
+        await db.managedMachine.update({ where: { id: used.managedId }, data: { observation: { ...(await used.read()).observation as object, observedAt: Date.now() - 60 * 60_000 } } });
+
+        used.e2b.state.planEndsAt = Date.now() + 60_000;
+        let reconnectedAt = 0;
+        used.e2b.state.onConnected = async () => {
+            // Its daemon connects again and says the same as before.
+            await connect();
+            reconnectedAt = Date.now();
+        };
+        const restarted = startHostedPresetWorker({ serverRole: 'all', redisEnabled: false, fetch: used.e2b.request, onError: used.onError });
+        try {
+            await vi.waitFor(() => expect(reconnectedAt).toBeGreaterThan(0), { timeout: 4_000 });
+            await restarted.settled();
+            const states = () => [...used.e2b.sandboxes.values()].map(sandbox => sandbox.state);
+            expect(states()).toEqual(['running']);
+            expect(await db.machine.findUniqueOrThrow({ where: { id: used.machineId } })).toMatchObject({ active: true, managedActivityKind: kind });
+            if (kind === 'busy') {
+                await new Promise(resolve => setTimeout(resolve, since + 63_000 - Date.now()));
+                expect(await used.read()).toMatchObject({ desired: 'start' });
+                expect(states()).toEqual(['running']);
+            } else {
+                await vi.waitFor(async () => {
+                    expect(await used.read()).toMatchObject({ desired: 'stop', observation: { power: 'stopped' } });
+                    expect(states()).toEqual(['paused']);
+                }, { timeout: 20_000, interval: 50 });
+                expect(Date.now() - since).toBeGreaterThanOrEqual(60_000);
+                expect(Date.now() - since).toBeLessThan(65_000);
+            }
+            expect(used.onError.mock.calls).toEqual([]);
+        } finally { await restarted.stop(); }
     } finally { await used.worker.stop(); }
 }, 120_000);
 

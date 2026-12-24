@@ -1397,7 +1397,10 @@ export function startSocket(app: Fastify, options: Readonly<{
         // the observation's existing deadline remains its owner.
         if (connection.connectionType === 'machine-scoped' && !ephemeralRunnerAdmission) {
             try {
-                await observeMachineAliveFromSocket({ userId, socket, timestamp: Date.now(),
+                // The daemon says while connecting since when it is unused; a connection loss is no use of it.
+                const alive: { time?: unknown; managedActivity?: unknown } | undefined = socket.handshake.auth.machineAlive;
+                await observeMachineAliveFromSocket({ userId, socket,
+                    timestamp: typeof alive?.time === 'number' ? alive.time : Date.now(), managedActivity: alive?.managedActivity,
                     machineId: connection.machineId, continuingBeat: false, isCurrent: isMachineSocketCurrent });
             } catch (error) {
                 log({ module: 'presence', error }, 'Connect observation failed');

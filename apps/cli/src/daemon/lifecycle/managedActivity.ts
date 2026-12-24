@@ -209,7 +209,7 @@ function sameRequesterAttribution(
         && previous.installationId === next.installationId;
 }
 
-function sameActivityDecision(
+export function sameActivityDecision(
     previous: ActivityDecisionV1 | undefined,
     next: ActivityDecisionV1,
 ): boolean {

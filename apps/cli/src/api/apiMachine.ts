@@ -43,7 +43,7 @@ import type { QualifiedConnectedAccountServiceRef } from '@happier-dev/protocol/
 import { PluginDomainChangeEntrySchema } from '@happier-dev/protocol/changes/pluginDomain';
 import { ManagedMachinePolicyChangeHintV1Schema } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
 import { ManagedWakeTargetV1Schema } from '@happier-dev/protocol/machines/managed/managedIntentV1';
-import { projectManagedActivityPresenceV1 } from '@happier-dev/protocol/machines/managed/activityDecisionV1';
+import { projectManagedActivityPresenceV1, type ActivityDecisionV1 } from '@happier-dev/protocol/machines/managed/activityDecisionV1';
 import { createActionExecuteFailureError, projectActionFailureCauseV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { areServerProfileIdentifiersEquivalent } from '@happier-dev/protocol/features/payload/capabilities/serverIdentityCapabilities';
 import { isProjectWorkspaceSyncOpenActionV1, isProjectWorkspaceSyncPreparationActionV1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
@@ -420,7 +420,7 @@ import { withProjectMemberWorkspaceSource, inspectProjectSetupFromRuntime, readP
 import type { ManagedActivityRpcOwner } from './machine/rpcHandlers.managedActivity';
 import type { MachineWorkSummaryRpcOwner } from './machine/rpcHandlers.machineWorkSummary';
 import { createAccountServerActionDeps } from './accountServerActionDeps';
-import { createLiveWorkProducerGroup, type LiveWorkInventoryV1 } from '@/daemon/lifecycle/managedActivity';
+import { createLiveWorkProducerGroup, sameActivityDecision, type LiveWorkInventoryV1 } from '@/daemon/lifecycle/managedActivity';
 import { createExecutionBudgetRegistry } from '@/daemon/executionBudget/createExecutionBudgetRegistry';
 import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { MANAGED_ADMISSION_DRAIN_CONFIRM_RPC_METHOD } from '@happier-dev/protocol/machines/managed/managedIntentV1';
@@ -943,6 +943,8 @@ export class ApiMachineClient {
         },
     });
     private readonly machineRuntimeInstallationId = readInstallationIdentityIfExistsSync()?.installationId ?? null;
+    /** What the connection being made tells the Home about this computer's work. */
+    private connectActivity: ActivityDecisionV1 | undefined;
     private managedActivityPublicationCleanup: (() => void) | null = null;
     private machineSecurityHostObservation: Readonly<{
         transportGeneration: number;
@@ -3163,11 +3165,14 @@ export class ApiMachineClient {
         const activity = this.lifecycleDependencies.managedActivity.activity;
         // Busy/idle flips several times per turn and is not Machine content: each real change
         // rides the content-free beat. Readers fetch exact activity (signed RPC, work summary) on demand.
-        this.managedActivityPublicationCleanup = activity.subscribeChanges(change => {
-            if (this.projectionSchedulingClosed || !this.socket?.connected) return;
-            this.socket.emit('machine-alive', { machineId: this.machine.id, time: Date.now(), ...change,
-                managedActivity: projectManagedActivityPresenceV1(activity.getCurrentDecision()) });
-        });
+        this.managedActivityPublicationCleanup = activity.subscribeChanges(change => this.publishManagedActivity(change));
+    }
+
+    private publishManagedActivity(change: Readonly<{ workSummaryChanged?: true; managedActivityChanged?: true }>): void {
+        const managedActivity = this.lifecycleDependencies.managedActivity;
+        if (this.projectionSchedulingClosed || !managedActivity || !this.socket?.connected) return;
+        this.socket.emit('machine-alive', { machineId: this.machine.id, time: Date.now(), ...change,
+            managedActivity: projectManagedActivityPresenceV1(managedActivity.activity.getCurrentDecision()) });
     }
 
     /** Effect dependency consumed only after the daemon's full Action admission. */
@@ -6945,6 +6950,7 @@ export class ApiMachineClient {
                             token: this.token,
                         })
                         : null;
+                    this.connectActivity = this.lifecycleDependencies.managedActivity?.activity.getCurrentDecision();
                     const { socket, transport } = createMachineSocketTransport({
                         serverUrl,
                         token: this.token,
@@ -6958,6 +6964,7 @@ export class ApiMachineClient {
                             : null),
                         ...this.ownershipMetadata,
                         takeover: takeoverOnNextConnect,
+                        ...(this.connectActivity ? { managedActivity: projectManagedActivityPresenceV1(this.connectActivity) } : {}),
                         transports: resolveServerSocketIoTransports(),
                         env: process.env,
                     });
@@ -7149,6 +7156,11 @@ export class ApiMachineClient {
                     }
                     this.startChangesSyncWithRetry({ reason: isReconnect ? 'reconnect' : 'connect' });
                     this.startKeepAlive();
+                    // A change while connecting had no connection to travel on.
+                    const currentActivity = this.lifecycleDependencies.managedActivity?.activity.getCurrentDecision();
+                    if (currentActivity && !sameActivityDecision(this.connectActivity, currentActivity)) {
+                        this.publishManagedActivity({ managedActivityChanged: true });
+                    }
 
                     if (params?.onConnect) {
                         await Promise.resolve(params.onConnect()).catch((error: unknown) => {
