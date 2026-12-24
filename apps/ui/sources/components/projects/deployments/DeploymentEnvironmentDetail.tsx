@@ -2417,6 +2417,8 @@ function ReceiptFactsLine(props: Readonly<{
   sha: string | null;
   facts: readonly string[];
   lead?: Readonly<{ tone: 'danger' | 'warning' | null; text: string }> | null;
+  /** A phone's line also holds how long and when: a failure's reason must not push them off the row. */
+  lines: 1 | 2;
 }>) {
   const parts: React.ReactNode[] = [];
   const push = (node: React.ReactNode) => {
@@ -2430,7 +2432,7 @@ function ReceiptFactsLine(props: Readonly<{
   }
   if (props.sha) push(<Text key="sha" style={styles.mono}>{props.sha}</Text>);
   for (const fact of props.facts) push(fact);
-  return <Text variant="body" style={styles.factsLine} numberOfLines={1}>{parts}</Text>;
+  return <Text variant="body" style={styles.factsLine} numberOfLines={props.lines}>{parts}</Text>;
 }
 
 /** "by you · 2 hours ago · took 49 s": who (the caller's actor label, or nothing when unknown), when, how long. */
@@ -2508,7 +2510,7 @@ const DeploymentReceiptRow = React.memo(function DeploymentReceiptRow(
           />
         ) : undefined
       }
-      subtitle={lead || facts.length > 0 ? <ReceiptFactsLine sha={null} lead={lead} facts={facts} /> : undefined}
+      subtitle={lead || facts.length > 0 ? <ReceiptFactsLine sha={null} lead={lead} facts={facts} lines={props.phone ? 2 : 1} /> : undefined}
       bottomElement={strip ? (
         <DeploymentStepStrip variant="compact" captioned steps={strip} testID={`project-deployments.receipt.row.${receipt.id}.steps`} />
       ) : undefined}

@@ -7,13 +7,13 @@ import {
   useHappierCollection,
   useListMultiSelectionController,
   type CollectionAnatomy,
+  type CollectionRowActions,
 } from '@happier-dev/plugin-ui';
 import { DeploymentVariableFactOptionsV1, type DeploymentVariableFactV1 } from '@happier-dev/protocol/deployments/storedAppInputV1';
 import { isEnvironmentVariableBindingPhaseAllowedV1 } from '@happier-dev/protocol/deployments/deploymentBindingPatchV1';
 import type { DeploymentEnvironmentReadDetailV1, EnvironmentSecretBindingProjectionV1 } from '@happier-dev/deployments';
 
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
-import { IconButton } from '@/components/ui/buttons/IconButton';
 import {
   DropdownMenu,
   type DropdownMenuItem,
@@ -323,6 +323,26 @@ export const DeploymentVariablesPanel = React.memo(
       [editor],
     );
 
+    const rowMenuFor = React.useCallback((row: VariableRow): CollectionRowActions => {
+      const source = row.binding.source;
+      const entry = source.kind === 'secret' ? catalog.find(candidate => candidate.ref === source.ref) : undefined;
+      const phases = editable ? phaseItems(row, '', railpack).filter(phase => !phase.checked) : [];
+      const secondaryActions = [
+        // The resting list (a phone, a narrow pane) has no phase column, so the menu holds "Used at" too.
+        ...phases.map(phase => ({ id: phase.id, label: `${t('projects.deployments.columnUsedAt')}: ${phase.title}` })),
+        ...(entry && props.scope ? [{ id: 'reveal', label: t('secretsSettings.revealValue') }] : []),
+        ...(source.kind === 'secret' && entry?.capabilities.rotate ? [{ id: 'rotate', label: t('secrets.actions.replaceValue') }] : []),
+        ...(editable ? [{ id: 'remove', label: t('projects.deployments.removeVariable'), destructive: true }] : []),
+      ];
+      if (secondaryActions.length === 0) return NO_VARIABLE_ROW_ACTIONS;
+      return { secondaryActions, onSecondaryAction: (id: string) => {
+        if (id === 'remove') remove([row]);
+        else if (id === 'reveal') setDisclosedKey(JSON.stringify([props.environmentId, row.key]));
+        else if (id === 'rotate') { if (source.kind === 'secret') manageSecret(source.ref); }
+        else if (PHASES.includes(id as Phase)) setPhase(row, id as Phase);
+      } };
+    }, [catalog, editable, manageSecret, props.environmentId, props.scope, railpack, remove, setPhase]);
+
     const anatomy = React.useMemo<CollectionAnatomy<VariableRow>>(() => {
       const phaseControl = (row: VariableRow) => (
         <PhaseMenu
@@ -332,25 +352,6 @@ export const DeploymentVariablesPanel = React.memo(
           onSelect={(phase) => setPhase(row, phase)}
         />
       );
-      // The resting list (a phone, a narrow pane) has no phase column, so its ⋯ holds "Used at" too.
-      const rowMenu = (withPhase: boolean) => (row: VariableRow) => {
-        const source = row.binding.source;
-        const entry = source.kind === 'secret' ? catalog.find(entry => entry.ref === source.ref) : undefined;
-        return (
-        <VariableRowMenu
-          row={row}
-          railpack={railpack}
-          disabled={!editable}
-          withPhase={withPhase}
-          onPhase={(phase) => setPhase(row, phase)}
-          onRemove={() => remove([row])}
-          onReveal={entry && props.scope
-            ? () => setDisclosedKey(JSON.stringify([props.environmentId, row.key])) : undefined}
-          onRotate={source.kind === 'secret' && entry?.capabilities.rotate
-            ? () => manageSecret(source.ref) : undefined}
-        />
-        );
-      };
       const source = (row: VariableRow) => (
         <ValueSource
           binding={row.binding}
@@ -391,7 +392,6 @@ export const DeploymentVariablesPanel = React.memo(
                 {providerStatus(row)}
               </View>
               ),
-        action: rowMenu(true),
         fields: [
                 {
                   key: 'usedAt',
@@ -417,15 +417,6 @@ export const DeploymentVariablesPanel = React.memo(
                   // What the provider holds compares against Value from, so Value from keeps its column first.
                   minWidth: 180, priority: 3, control: true,
                 }] : []),
-                {
-                  key: 'menu',
-                  title: '',
-                  render: rowMenu(false),
-                  minWidth: 32,
-                  priority: 6,
-                  align: 'end' as const,
-                  control: true,
-                },
               ],
         accessibilityLabel: (row) =>
           [row.name, phaseLabel(row.phase), deploymentBindingSourceTitle(row.binding, props.environmentName, secretName),
@@ -445,12 +436,7 @@ export const DeploymentVariablesPanel = React.memo(
       railpack,
       props.environmentName,
       secretName,
-      remove,
       setPhase,
-      catalog,
-      props.scope,
-      props.environmentId,
-      manageSecret,
       rotated,
       referenceRows,
       theme.colors.text.secondary,
@@ -814,10 +800,12 @@ export const DeploymentVariablesPanel = React.memo(
           )
         ) : (
           <CoreCollectionScope>
+            <VariableRowMenuContext.Provider value={rowMenuFor}>
             <Collection<VariableRow>
               testID="project-deployments.environment.variables.table"
               model={model}
               anatomy={anatomy}
+              useRowActions={useVariableRowActions}
               accessibilityLabel={t('projects.deployments.variablesTitle')}
               presentation={props.phone ? 'list' : 'table'}
               detail="none"
@@ -838,6 +826,7 @@ export const DeploymentVariablesPanel = React.memo(
                     .then(confirmed => { if (confirmed) remove(targets); });
                 }} />}
             />
+            </VariableRowMenuContext.Provider>
           </CoreCollectionScope>
         )}
         {removalFailure?.rows.map(row => <SurfaceStateCard key={row.key}
@@ -944,71 +933,12 @@ function PhaseMenu(
   );
 }
 
-/** The row's ⋯: its rare operations. On a phone, where the table's phase column is gone, it also holds "Used at". */
-function VariableRowMenu(
-  props: Readonly<{
-    row: VariableRow;
-    railpack: boolean;
-    disabled: boolean;
-    withPhase: boolean;
-    onPhase: (phase: Phase) => void;
-    onRemove: () => void;
-    onReveal?: () => void;
-    onRotate?: () => void;
-  }>,
-) {
-  const { theme } = useUnistyles();
-  const [open, setOpen] = React.useState(false);
-  const id = `project-deployments.environment.variable.${props.row.name}.menu`;
-  const items = React.useMemo(
-    (): readonly DropdownMenuItem[] => [
-      // The three phases lead the menu as its first group, each saying what it means.
-      ...(props.withPhase && !props.disabled
-        ? phaseItems(props.row, `${id}.phase`, props.railpack).map((item) => ({ ...item, category: 'phase' }))
-        : []),
-      ...(props.onReveal ? [{ id: 'reveal', category: 'operations', testID: `${id}.reveal`,
-        title: t('secretsSettings.revealValue') }] : []),
-      ...(props.onRotate ? [{ id: 'rotate', category: 'operations', testID: `${id}.rotate`,
-        title: t('secrets.actions.replaceValue') }] : []),
-      ...(!props.disabled ? [{
-        id: 'remove',
-        category: 'operations',
-        testID: `${id}.remove`,
-        title: t('projects.deployments.removeVariable'),
-        destructive: true,
-        icon: <Icon name="x" size={16} color={theme.colors.text.secondary} />,
-      }] : []),
-    ],
-    [id, props.row, props.withPhase, props.disabled, props.railpack, props.onReveal, props.onRotate, theme.colors.text.secondary],
-  );
-  if (items.length === 0) return null;
-  return (
-    <DropdownMenu
-      open={open}
-      onOpenChange={setOpen}
-      items={items}
-      matchTriggerWidth={false}
-      placement="bottom"
-      popoverAccessibilityLabel={props.row.name}
-      separateCategories
-      onSelect={(itemId) => {
-        if (itemId === 'remove') props.onRemove();
-        else if (itemId === 'reveal') props.onReveal?.();
-        else if (itemId === 'rotate') props.onRotate?.();
-        else if (PHASES.includes(itemId as Phase))
-          props.onPhase(itemId as Phase);
-      }}
-      trigger={({ toggle }) => (
-        <IconButton
-          testID={id}
-          iconName="dots-three"
-          variant="plain"
-          accessibilityLabel={t('common.more')}
-          onPress={toggle}
-        />
-      )}
-    />
-  );
+/** Every ⋯ operation of a row; the list adds Select to the same menu (one ⋯ per row, as the service rows have). */
+const VariableRowMenuContext = React.createContext<((row: VariableRow) => CollectionRowActions) | null>(null);
+const NO_VARIABLE_ROW_ACTIONS: CollectionRowActions = {};
+function useVariableRowActions(row: VariableRow): CollectionRowActions {
+  const menuFor = React.useContext(VariableRowMenuContext);
+  return React.useMemo(() => menuFor?.(row) ?? NO_VARIABLE_ROW_ACTIONS, [menuFor, row]);
 }
 
 function phaseItems(row: VariableRow, idPrefix: string, railpack: boolean): DropdownMenuItem[] {

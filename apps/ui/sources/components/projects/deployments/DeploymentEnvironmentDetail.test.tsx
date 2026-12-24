@@ -4666,9 +4666,8 @@ describe('Project deployments page', () => {
     controller.retire();
   });
 
-  // Skipped (UI8A round 2): the row menu's popover rows are not reachable under renderScreen yet; round 3 drives
-  // this through the menu harness. K1's own editor test covers the Both pair; this proves the page's one write.
-  it.skip('changes a variable to Both and saves the pair in one bindings write', async () => {
+  // The editor's own test covers the Both pair; this proves the page's one write.
+  it('changes a variable to Both and saves the pair in one bindings write', async () => {
     const base = environmentDetailForHome();
     const runtime = { purpose: 'variable' as const, name: 'LOG_LEVEL', phase: 'runtime' as const,
       source: { kind: 'value' as const, value: 'info' } };
@@ -4681,7 +4680,7 @@ describe('Project deployments page', () => {
     const { controller } = controllerFor({ detail });
     const lifetime = { scope: { serverId: scope.serverId, accountId: scope.accountId }, isCurrent: () => true,
       onRetire: () => ({ dispose: () => {} }) };
-    const setBindings = vi.fn(async (input: { environmentId: string; expectedRevision: number; content: { bindings: readonly unknown[] } }) =>
+    const setBindings = vi.fn(async (input: { environmentId: string; expectedRevision: number; set: readonly unknown[]; remove: readonly unknown[] }) =>
       ({ ok: true as const, environmentId: input.environmentId, revision: input.expectedRevision + 1 }));
     const screen = await renderScreen(
       <DeploymentEnvironmentDetail controller={controller} environmentId={detail.environment.id} demand={shown}
@@ -4690,17 +4689,16 @@ describe('Project deployments page', () => {
     );
     await selectEnvironmentTab(screen, 'variables');
     expect(screen.findByTestId('project-deployments.environment.variables.save')).toBeNull();
-    // The test renders before measurement, so the Collection rests as the list: its ⋯ holds "Used at".
-    await screen.pressByTestIdAsync('project-deployments.environment.variable.LOG_LEVEL.menu');
-    await screen.pressByTestIdAsync('project-deployments.environment.variable.LOG_LEVEL.menu.phase.both');
+    const readRow = () => screen.findAll(node => node.props.testID === 'project-deployments.environment.variable.LOG_LEVEL'
+      && Array.isArray(node.props.secondaryActions))[0];
+    await vi.waitFor(() => expect(readRow()).toBeDefined());
+    await act(async () => readRow()!.props.onSecondaryAction('both'));
     await screen.pressByTestIdAsync('project-deployments.environment.variables.save');
     expect(setBindings).toHaveBeenCalledTimes(1);
     const written = setBindings.mock.calls[0]![0];
     expect(written.expectedRevision).toBe(detail.environment.revision);
-    expect(written.content.bindings).toEqual(expect.arrayContaining([
-      { ...runtime, phase: 'build' }, runtime,
-    ]));
-    expect(written.content.bindings).toHaveLength(2);
+    expect(written.set).toContainEqual(expect.objectContaining({ ...runtime, phase: 'build' }));
+    expect(written.remove).toEqual([]);
     controller.retire();
   });
 });

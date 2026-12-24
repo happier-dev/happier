@@ -168,6 +168,12 @@ it('authors a deployment fact in the shared Variables draft without reading secr
   expect(materialReads()).toBe(0);
   await screen.unmount();
 });
+type RowMenu = Readonly<{ secondaryActions: readonly Readonly<{ id: string }>[]; onSecondaryAction: (id: string) => void }>;
+async function rowMenu(screen: Awaited<ReturnType<typeof mount>>['screen'], id: string): Promise<RowMenu> {
+  const read = () => screen.findAll(node => node.props.testID === prefix && Array.isArray(node.props.secondaryActions))[0]?.props as RowMenu | undefined;
+  await vi.waitFor(() => expect(read()?.secondaryActions.map(action => action.id)).toContain(id));
+  return read()!;
+}
 function materialReads() {
   return home!.request.mock.calls.filter(([url]) => new URL(String(url)).pathname === '/v1/account/saved-secrets/resources/materials').length;
 }
@@ -175,9 +181,10 @@ function materialReads() {
 it.each([true, false])('opens disclosure without reading material, then confirms Reveal through the real Action (phone=%s)', async phone => {
   const { screen } = await mount(phone);
   expect(materialReads()).toBe(0);
-  await screen.pressByTestIdAsync(`${prefix}.menu`);
-  await vi.waitFor(() => expect(screen.findHostByTestId(`${prefix}.menu.reveal`)).not.toBeNull());
-  await screen.pressByTestIdAsync(`${prefix}.menu.reveal`);
+  // One ⋯ per row holds every operation; the list itself adds Select to it.
+  const operations = await rowMenu(screen, 'reveal');
+  expect(operations.secondaryActions.map(action => action.id)).toEqual(['build', 'both', 'reveal', 'rotate', 'remove']);
+  await act(async () => operations.onSecondaryAction('reveal'));
   await vi.waitFor(() => expect(screen.findHostByTestId(`${prefix}.value-reveal`)).not.toBeNull());
   expect(materialReads()).toBe(0);
   const { Modal } = await import('@/modal');
@@ -194,11 +201,9 @@ it.each([true, false])('opens disclosure without reading material, then confirms
 
 it('links Rotate to the selected Saved Secret on the Environment Home without reading its value', async () => {
   const { screen, entry, scope } = await mount();
-  const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
-  const menu = screen.findAllByType(DropdownMenu).find(node => node.props.items?.some((item: { id: string }) => item.id === 'rotate'));
-  expect(menu).toBeDefined();
+  const menu = await rowMenu(screen, 'rotate');
   const opened = new Promise<unknown>(resolve => { routing.spies.push.mockImplementationOnce(resolve); });
-  menu!.props.onSelect('rotate');
+  menu.onSecondaryAction('rotate');
   expect(await opened).toEqual(buildCredentialsSecretRoute({
     ref: entry.ref, serverId: scope.serverId,
   }));
