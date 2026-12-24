@@ -331,7 +331,7 @@ describe("external Provider broker ingress network vertical (SQLite)", () => {
         const setPoolMembers = async (members: Array<{ machineId: string; priorityTier: number; enabled: boolean }>) => {
             const updated = await updateMachinePool({
                 accountId: manager.id,
-                input: { poolId: pool.id, expectedRevision: poolRevision, name: pool.name, members },
+                input: { poolId: pool.id, expectedRevision: poolRevision, name: plainPrivateLabel(pool.name), members },
                 io: noDaemonSockets,
             });
             if (!updated.ok) throw new Error(`Pool update refused: ${JSON.stringify(updated.error)}`);
