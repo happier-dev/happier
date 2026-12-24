@@ -408,8 +408,9 @@ export const DeploymentReceiptDetail = React.memo(
     const { deploy, teardown, promote, environmentId } = props;
     const mayDeploy = environmentValue?.environment.capabilities.deploy === true;
     const providerEnvironment = content.platform?.providerEnvironment.selection.kind;
+    // A platform that names no kind (Railway) has no preview or custom environment to tell apart.
     const rollback = mayDeploy && (!platform || (platformTarget?.rollback
-      && (providerEnvironment === 'production' || providerEnvironment === 'script'))) ? props.rollback : null;
+      && (providerEnvironment === undefined || providerEnvironment === 'production' || providerEnvironment === 'script'))) ? props.rollback : null;
     const openedReceipt = {
       ...value,
       deployment: { ...deployment, contentArtifactId: deployment.contentArtifactId ?? '' },

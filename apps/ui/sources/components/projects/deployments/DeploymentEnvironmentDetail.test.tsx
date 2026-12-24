@@ -2057,12 +2057,15 @@ describe('Project deployments page', () => {
     { target: 'workers', promotion: /Send all traffic to this Cloudflare Worker version/, rollbackAvailable: true },
     { target: 'pages-preview', promotion: null, rollbackAvailable: false },
     { target: 'pages-production', promotion: null, rollbackAvailable: true },
+    { target: 'railway', promotion: null, rollbackAvailable: true },
   ])('presents declared rollout Actions from the $target receipt', async ({ target, promotion, rollbackAvailable }) => {
     const vercel = target.startsWith('vercel');
     const workers = target === 'workers';
+    const railway = target === 'railway';
     const { Modal, ModalProvider } = await import('@/modal');
     const { manifest, activateAccount } = vercel
       ? await import('../../../../../../packages/plugins/deploy-vercel/src/index')
+      : railway ? await import('../../../../../../packages/plugins/deploy-railway/src/index')
       : await import('../../../../../../packages/plugins/deploy-cloudflare/src/index');
     const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
     const { installPortableAccountPluginReleaseForTest } = await import('@/dev/testkit/harness/portableAccountPlugin');
@@ -2072,10 +2075,11 @@ describe('Project deployments page', () => {
     const { accountLifetime: lifetime } = await captureLazyActionAccountContext(scope.serverId);
     const installed = await installPortableAccountPluginReleaseForTest({ manifest, activate: activateAccount,
       accountLifetime: lifetime, publishProjection: true });
-    const selection: Record<string, string> = workers ? { kind: 'script', scriptName: 'app' } : target.endsWith('preview')
+    const selection: Record<string, string> = railway ? { projectId: 'account', environmentId: 'environment', serviceId: 'project' }
+      : workers ? { kind: 'script', scriptName: 'app' } : target.endsWith('preview')
       ? { kind: 'preview', gitBranch: 'main' } : { kind: 'production' };
     const providerEnvironment = { kind: 'native' as const, selection };
-    const source = { kind: 'plugin' as const, contribution: { pluginId: manifest.id, localId: vercel ? 'runtime' : workers ? 'workers' : 'pages' } };
+    const source = { kind: 'plugin' as const, contribution: { pluginId: manifest.id, localId: vercel || railway ? 'runtime' : workers ? 'workers' : 'pages' } };
     const base = environmentDetailForHome();
     const native = createDeploymentReceiptDetailV1();
     const sourceIntent = native.content.sourceIntent;
@@ -2084,7 +2088,7 @@ describe('Project deployments page', () => {
       purpose: { consumer: { pluginId: manifest.id, localId: 'inspect' }, purpose: 'deploy.manage' },
       target: { kind: 'account' as const, account: { service: { pluginId: manifest.id, localId: 'account' }, accountId: 'connected' } } };
     const providerIdentity = { providerAccountId: 'account', providerResourceId: 'project',
-      providerEnvironment: workers ? 'script:app' : selection.kind === 'production' ? 'production' : 'preview:main' };
+      providerEnvironment: railway ? 'environment' : workers ? 'script:app' : selection.kind === 'production' ? 'production' : 'preview:main' };
     const makeReceipt = (id: string, sha: string) => createDeploymentReceiptDetailV1({
       deployment: createOpenedReceiptHeaderV1({ id, state: 'succeeded' }),
       content: { machines: [], images: [], machineResults: [], steps: [], sourceMethod: 'upload',
@@ -2096,7 +2100,7 @@ describe('Project deployments page', () => {
     const retained = makeReceipt('retained', 'a'.repeat(40));
     const detail = environmentDetailForHome({ targetLinks: base.targetLinks.map(row => ({
       targetLink: { ...row.targetLink, source, activeDeploymentId: serving.deployment.id, machines: [], members: [],
-        targetKind: vercel ? 'vercel' : workers ? 'cloudflare-workers' : 'cloudflare-pages' },
+        targetKind: railway ? 'railway' : vercel ? 'vercel' : workers ? 'cloudflare-workers' : 'cloudflare-pages' },
       content: { credentialPrincipal, providerIdentity, providerEnvironment },
     })) });
     const { controller } = controllerFor({ detail, receipt: serving, history: [serving, retained] });
