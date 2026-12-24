@@ -64,6 +64,6 @@ describe('Provider dispatch assessment', () => {
     const f = admittedConnection(grant);
     expect(await assessProviderDispatch({ ...f, lifetime: createProviderOperationLifetime({}),
       resolveAddresses: async () => [address] })).toMatchObject(dials
-      ? { ok: true, addresses: [address] } : { ok: false, error: { code: 'provider_authorization_changed' } });
+      ? { ok: true, addresses: [address] } : { ok: false, error: { code: 'provider_not_enabled_on_machine', connectionId, machineId } });
   });
 });

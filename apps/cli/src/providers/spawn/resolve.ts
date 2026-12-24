@@ -146,13 +146,16 @@ type ProviderDispatchGrantAuthorization = (destination: AssessedProviderEndpoint
   Readonly<{ ok: true } | { ok: false; error: ProviderErrorV1 }>;
 
 /** Consent for one Machine covers its exact origin, public or local. Consent for all Machines covers public addresses only. */
-export function matchesProviderDispatchDestination(
+export function refuseProviderDispatchDestination(
   destination: AssessedProviderEndpoint,
   admittedUrl: string,
   admittedScope: AssessedProviderEndpoint['scope'],
-): boolean {
-  return destination.origin === new URL(admittedUrl).origin
-    && (admittedScope === 'machine' || destination.scope === 'account');
+  context: Readonly<{ connectionId: ResolvedProviderConnectionRecord['connectionId']; machineId: string }>,
+): ProviderErrorV1 | null {
+  if (destination.origin !== new URL(admittedUrl).origin) return createProviderErrorV1('provider_authorization_changed', context);
+  // The configured name led to a private address: only this Machine's own consent can cover it.
+  return admittedScope === 'machine' || destination.scope === 'account'
+    ? null : createProviderErrorV1('provider_not_enabled_on_machine', context);
 }
 
 export function captureProviderDispatchGrantAuthorization(input: Readonly<{
@@ -218,9 +221,8 @@ export async function assessProviderDispatch(input: Readonly<{
     return { ok: false, error: createProviderErrorV1('provider_endpoint_unreachable', {
       ...context, failureCause: projectActionFailureCauseV1(error, 'providers.dispatch.resolve_host') }) };
   }
-  if (!matchesProviderDispatchDestination(destination, input.endpoint.normalizedUrl, input.record.scope)) {
-    return { ok: false, error: createProviderErrorV1('provider_authorization_changed', context) };
-  }
+  const refusal = refuseProviderDispatchDestination(destination, input.endpoint.normalizedUrl, input.record.scope, context);
+  if (refusal) return { ok: false, error: refusal };
   const granted = captureProviderDispatchGrantAuthorization({ record: input.record, providerSettings: input.providerSettings,
     endpointTemplateId: input.endpoint.endpointTemplateId })(destination);
   return granted.ok ? { ok: true, destination, addresses: destination.resolvedAddresses } : granted;

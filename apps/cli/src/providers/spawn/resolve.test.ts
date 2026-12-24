@@ -256,7 +256,7 @@ describe('declared Provider usage authorization', () => {
       purpose: 'configuration', privateNetworkConfirmed: true, resolvedAddresses: ['127.0.0.1'],
     });
     await expect(port.authorizeDestination(authorized.ticket, request, privateDestination)).resolves.toMatchObject({
-      ok: false, error: { code: 'provider_authorization_changed' },
+      ok: false, error: { code: 'provider_not_enabled_on_machine' },
     });
     await expect(port.authorize({ ...request, endpointUrl: 'https://unrelated.example' })).resolves.toMatchObject({ ok: false });
 

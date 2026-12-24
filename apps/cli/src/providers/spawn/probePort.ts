@@ -26,7 +26,7 @@ import {
 } from '../managed/resolvePurposeBindingSnapshot';
 
 import {
-  matchesProviderDispatchDestination,
+  refuseProviderDispatchDestination,
   resolveProviderModelLoadAuthorization,
   resolveProviderProbeAuthorization,
   type ProviderModelLoadHostAuthorizationResult,
@@ -294,15 +294,9 @@ export function createRuntimeProviderProbeAuthorizationPort(input: Readonly<{
           }),
         };
       }
-      if (!matchesProviderDispatchDestination(destination, ticket.endpointUrl, ticket.connectionScope)) {
-        return {
-          ok: false,
-          error: createProviderErrorV1('provider_authorization_changed', {
-            connectionId: ticket.connectionId,
-            machineId: ticket.machineId,
-          }),
-        };
-      }
+      const refusal = refuseProviderDispatchDestination(destination, ticket.endpointUrl, ticket.connectionScope,
+        { connectionId: ticket.connectionId, machineId: ticket.machineId });
+      if (refusal) return { ok: false, error: refusal };
       const current = await active(request, scope);
       if (!current.ok) return current;
       return ticket.authorizeDestination?.(destination) ?? { ok: false,
@@ -411,15 +405,9 @@ export function createRuntimeProviderModelLoadAuthorizationPort(input: Readonly<
   return Object.freeze({
     authorize,
     authorizeDestination: async (ticket, request, destination, scope) => {
-      if (!matchesProviderDispatchDestination(destination, ticket.endpointUrl, ticket.connectionScope)) {
-        return {
-          ok: false,
-          error: createProviderErrorV1('provider_authorization_changed', {
-            connectionId: ticket.connectionId,
-            machineId: ticket.machineId,
-          }),
-        };
-      }
+      const refusal = refuseProviderDispatchDestination(destination, ticket.endpointUrl, ticket.connectionScope,
+        { connectionId: ticket.connectionId, machineId: ticket.machineId });
+      if (refusal) return { ok: false, error: refusal };
       if (scope?.lifetime.signal?.aborted) throw new ProviderOperationAbandonedError('cancelled');
       if (!(scope?.isAccountCurrent ? await scope.isAccountCurrent() : Boolean(readLegacyAccount()))) return { ok: false,
         error: createProviderErrorV1('provider_authorization_changed', { connectionId: ticket.connectionId, machineId: ticket.machineId }) };

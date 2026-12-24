@@ -959,6 +959,11 @@ enable operation. If the Machine refuses or cannot answer, the connection stays
 saved and carries the typed reason. Other Machines still need their own
 enablement, and without a selected Machine no Machine is enabled.
 
+A public-looking address can lead to a private one, for example through a
+company network. Consent for all Machines doesn't cover that. The Machine's own
+check then answers `provider_not_enabled_on_machine`, keeps that finding on the
+connection, and the page and model picker lead to **Enable on machine**.
+
 In 0.3 development, Saved Secret readiness is decided by the materializer for
 the admitted Account snapshot. Connection descriptions, model picker projections,
 probes and Session launches consume that materializer; they do not infer readiness

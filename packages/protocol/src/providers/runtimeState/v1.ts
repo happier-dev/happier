@@ -131,7 +131,7 @@ export const ProviderEndpointRuntimeStateV1Schema = lazyZodSchema(() => z.discri
   z.strictObject({
     status: z.literal('unauthorized'),
     ...failedStateShape,
-    errorCode: z.enum(['provider_endpoint_auth_required', 'provider_endpoint_unauthorized']),
+    errorCode: z.enum(['provider_endpoint_auth_required', 'provider_endpoint_unauthorized', 'provider_not_enabled_on_machine']),
   }),
   z.strictObject({
     status: z.literal('invalid_response'),
