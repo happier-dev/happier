@@ -27,5 +27,11 @@
   "machineCrabbox.presentation.coordinatorDescription": "コーディネーター経由のサーバー",
   "plugins.machine.crabbox.actions.install": "Crabbox をインストール",
   "plugin.machineCrabbox.name": "Crabbox マシン",
-  "plugin.machineCrabbox.description": "Happier が SSH で設定する、貸し出し型の Crabbox マシン。"
+  "plugin.machineCrabbox.description": "Happier が SSH で設定する、貸し出し型の Crabbox マシン。",
+  "plugins.machineCrabbox.text.crabboxCoordinator": "Crabboxコーディネーター",
+  "plugins.machineCrabbox.text.coordinatorUrl": "コーディネーターURL",
+  "plugins.machineCrabbox.text.namespace": "名前空間",
+  "plugins.machineCrabbox.text.coordinatorToken": "コーディネータートークン",
+  "plugins.machineCrabbox.text.installCrabboxOnThisComputerQuestion": "このコンピューターにCrabboxをインストールしますか？",
+  "plugins.machineCrabbox.text.downloadTheCompleteVerifiedCrabboxDistributionFor": "このコンピューター向けの、検証済みのCrabbox配布物一式をダウンロードします。"
 }

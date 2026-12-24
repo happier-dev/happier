@@ -13,5 +13,13 @@
   "plugins.machine.agent37.actions.exec": "Exécuter une commande dans l’instance invitée Agent37",
   "plugins.machine.agent37.actions.put-file": "Écrire un fichier dans l’instance invitée Agent37",
   "plugin.machineAgent37.name": "Machines Agent37",
-  "plugin.machineAgent37.description": "Machines Linux persistantes"
+  "plugin.machineAgent37.description": "Machines Linux persistantes",
+  "plugins.machineAgent37.text.retainedDiskIncludingWhileStopped": "Disque conservé, même à l’arrêt",
+  "plugins.machineAgent37.text.manageThisAgent37MachineQuestion": "Gérer cette machine Agent37 ?",
+  "plugins.machineAgent37.text.agent37BillsRunningComputeAndRetainedDisk": "Agent37 facture le calcul en cours et le disque conservé. Arrêter éteint complètement l’instance ; le disque conservé reste facturé. Supprimer retire définitivement l’instance.",
+  "plugins.machineAgent37.text.linuxMachine": "Machine Linux",
+  "plugins.machineAgent37.text.buildThisAgent37TemplateQuestion": "Construire ce modèle Agent37 ?",
+  "plugins.machineAgent37.text.agent37CloudBuildsAreFreeProviderCharges": "Les builds dans le cloud Agent37 sont gratuits. Le fournisseur facture les instances et le stockage conservé ; voir https://www.agent37.com/docs/agents-api/billing. Un build en cours continue après l’annulation jusqu’à ce qu’Agent37 le termine.",
+  "plugins.machineAgent37.text.deleteThisAgent37TemplateQuestion": "Supprimer ce modèle Agent37 ?",
+  "plugins.machineAgent37.text.thisRemovesTheWorkspaceTemplateExistingInstances": "Retire le modèle de l’espace de travail. Les instances existantes gardent leur image. Contacte l’assistance d’Agent37 pour effacer réellement l’image une fois ces instances supprimées."
 }

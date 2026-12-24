@@ -15,5 +15,16 @@
   "plugins.machine.daytona.actions.exec": "Wykonaj polecenie w systemie gościa Daytona",
   "plugins.machine.daytona.actions.put-file": "Zapisz plik w systemie gościa Daytona",
   "plugin.machineDaytona.name": "Maszyny Daytona",
-  "plugin.machineDaytona.description": "Twórz piaskownice Daytona i zarządzaj nimi jak zwykłymi maszynami Happier."
+  "plugin.machineDaytona.description": "Twórz piaskownice Daytona i zarządzaj nimi jak zwykłymi maszynami Happier.",
+  "plugins.machineDaytona.text.manageThisDaytonaSandboxQuestion": "Zarządzać tą piaskownicą Daytona?",
+  "plugins.machineDaytona.text.daytonaChargesForSandboxResourcesStoppingRetains": "Daytona nalicza opłaty za zasoby piaskownicy. Zatrzymanie zachowuje jej system plików; usunięcie kasuje ją trwale.",
+  "plugins.machineDaytona.text.sandboxesThatPersistBetweenSessions": "Piaskownice, które przetrwają między sesjami",
+  "plugins.machineDaytona.text.daytonaAccount": "Konto Daytona",
+  "plugins.machineDaytona.text.aDaytonaOrganizationKeyWithSandboxWrite": "Klucz organizacji Daytona z uprawnieniami do zapisu i usuwania piaskownic.",
+  "plugins.machineDaytona.text.keepThisDaytonaSandboxAvailableQuestion": "Utrzymać tę piaskownicę Daytona dostępną?",
+  "plugins.machineDaytona.text.renewsTheProviderAutoStopTimerWhile": "Odnawia licznik automatycznego zatrzymania dostawcy, dopóki to Uruchomienie Happier jest aktywne. Opłaty Daytona za działanie nadal są naliczane.",
+  "plugins.machineDaytona.text.buildThisDaytonaSnapshotQuestion": "Zbudować tę migawkę Daytona?",
+  "plugins.machineDaytona.text.providerChargesApplyForBuildStorageAnd": "Dostawca nalicza opłaty za kompilację, pamięć i działanie. Aktualne ceny: https://www.daytona.io/pricing.",
+  "plugins.machineDaytona.text.deleteThisDaytonaSnapshotQuestion": "Usunąć tę migawkę Daytona?",
+  "plugins.machineDaytona.text.deletingTheSnapshotPermanentlyRemovesThisPrepared": "Usunięcie migawki trwale kasuje ten przygotowany obraz."
 }

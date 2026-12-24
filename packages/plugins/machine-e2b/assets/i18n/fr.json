@@ -15,5 +15,14 @@
   "plugins.machine.e2b.actions.put-file": "Écrire un fichier dans l’instance invitée E2B",
   "plugins.machine.e2b.fields.size": "Taille",
   "plugin.machineE2b.name": "Machines E2B",
-  "plugin.machineE2b.description": "Bacs à sable Linux"
+  "plugin.machineE2b.description": "Bacs à sable Linux",
+  "plugins.machineE2b.text.manageThisE2bSandboxQuestion": "Gérer ce bac à sable E2B ?",
+  "plugins.machineE2b.text.e2bBillsRunningComputePausePreservesMemory": "E2B facture le calcul en cours. Mettre en pause conserve la mémoire et le disque ; supprimer efface définitivement les deux.",
+  "plugins.machineE2b.text.templateIdOrAlias": "ID ou alias du modèle",
+  "plugins.machineE2b.text.keepThisE2bSandboxAvailableQuestion": "Garder ce bac à sable E2B disponible ?",
+  "plugins.machineE2b.text.movesTheEndThatE2bSetsFor": "Déplace la fin qu’E2B fixe pour un bac à sable en cours. Les frais d’exécution d’E2B continuent.",
+  "plugins.machineE2b.text.buildThisE2bTemplateQuestion": "Construire ce modèle E2B ?",
+  "plugins.machineE2b.text.providerChargesApplyForBuildStorageAnd": "Le fournisseur facture le build, le stockage et l’exécution. Consulte les tarifs actuels sur https://e2b.dev/pricing.",
+  "plugins.machineE2b.text.deleteThisE2bTemplateQuestion": "Supprimer ce modèle E2B ?",
+  "plugins.machineE2b.text.deletingTheTemplatePermanentlyRemovesThisPrepared": "Supprimer le modèle efface définitivement cette image préparée. E2B exige que ses bacs à sable en cours ou en pause soient d’abord supprimés."
 }

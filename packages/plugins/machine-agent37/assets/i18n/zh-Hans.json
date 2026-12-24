@@ -13,5 +13,13 @@
   "plugins.machine.agent37.actions.exec": "在 Agent37 客户机中执行命令",
   "plugins.machine.agent37.actions.put-file": "写入 Agent37 客户机文件",
   "plugin.machineAgent37.name": "Agent37 机器",
-  "plugin.machineAgent37.description": "持久的 Linux 机器"
+  "plugin.machineAgent37.description": "持久的 Linux 机器",
+  "plugins.machineAgent37.text.retainedDiskIncludingWhileStopped": "保留的磁盘（包括停止期间）",
+  "plugins.machineAgent37.text.manageThisAgent37MachineQuestion": "管理此 Agent37 机器？",
+  "plugins.machineAgent37.text.agent37BillsRunningComputeAndRetainedDisk": "Agent37 对运行中的计算资源和保留的磁盘计费。停止属于冷关机，保留的磁盘仍会计费。删除将永久移除该实例。",
+  "plugins.machineAgent37.text.linuxMachine": "Linux 机器",
+  "plugins.machineAgent37.text.buildThisAgent37TemplateQuestion": "构建此 Agent37 模板？",
+  "plugins.machineAgent37.text.agent37CloudBuildsAreFreeProviderCharges": "Agent37 的云端构建免费。实例和保留的存储会产生提供商费用，详见 https://www.agent37.com/docs/agents-api/billing。进行中的构建在取消后仍会继续，直到 Agent37 完成。",
+  "plugins.machineAgent37.text.deleteThisAgent37TemplateQuestion": "删除此 Agent37 模板？",
+  "plugins.machineAgent37.text.thisRemovesTheWorkspaceTemplateExistingInstances": "这会移除该工作区模板。现有实例保留其镜像。若要在删除这些实例后从物理层面清除镜像，请联系 Agent37 支持。"
 }

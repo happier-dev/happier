@@ -103,7 +103,7 @@ export const DOCKER_SANDBOXES_PLUGIN = definePlugin({
   machineRecipes: { 'docker-sandboxes-install': DOCKER_SANDBOXES_INSTALL_RECIPE },
   managedDependencies: { [DOCKER_SANDBOXES_DEPENDENCY_ID]: {
     id: DOCKER_SANDBOXES_DEPENDENCY_ID, title: 'Docker Sandboxes', executable: 'sbx',
-    description: 'User-installed sbx under the Docker subscription license.',
+    description: { key: 'plugins.machineDockerSandboxes.text.userInstalledSbxUnderTheDockerSubscription', fallback: 'User-installed sbx under the Docker subscription license.' },
     sources: [{ kind: 'system', executableNames: ['sbx'], versionArguments: ['version'] }],
   } },
   ui: {
@@ -125,11 +125,11 @@ export const DOCKER_SANDBOXES_PLUGIN = definePlugin({
   actions: {
     'install-runtime': { changesAccount: true, title: { key: 'plugins.machine.docker-sandboxes.actions.install-runtime', fallback: 'Install Docker Sandboxes' }, scopes: ['machine'],
       surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'], dangerLevel: 'writesLocal',
-      confirmation: { title: 'Install Docker Sandboxes', body: 'Review and apply Docker’s native package installation on this computer.' },
+      confirmation: { title: { key: 'plugins.machineDockerSandboxes.text.installDockerSandboxes', fallback: 'Install Docker Sandboxes' }, body: { key: 'plugins.machineDockerSandboxes.text.reviewAndApplyDockersNativePackageInstallation', fallback: 'Review and apply Docker’s native package installation on this computer.' } },
       inputSchema: defineProtocolObject({}, { policy: 'closed' }), resultSchema: defineProtocolJsonValue(),
       async run(_input, context) { return installDockerSandboxes(context); } },
     'prepare-build': { ...actionDefaults, title: { key: 'plugins.machine.docker-sandboxes.actions.prepare-build', fallback: 'Prepare Docker Sandbox template' }, dangerLevel: 'writesLocal',
-      confirmation: { title: 'Prepare Docker Sandbox template', body: 'Builds a dedicated local guest and retains its template until deleted.' },
+      confirmation: { title: { key: 'plugins.machineDockerSandboxes.text.prepareDockerSandboxTemplate', fallback: 'Prepare Docker Sandbox template' }, body: { key: 'plugins.machineDockerSandboxes.text.buildsADedicatedLocalGuestAndRetains', fallback: 'Builds a dedicated local guest and retains its template until deleted.' } },
       inputSchema: DOCKER_SANDBOXES_PREPARATION_SCHEMAS.buildInput, resultSchema: DOCKER_SANDBOXES_PREPARATION_SCHEMAS.buildResult,
       async run(input, context) { return (await provider(context)).buildPreparation(input); } },
     'prepare-inspect': { ...actionDefaults, title: { key: 'plugins.machine.docker-sandboxes.actions.prepare-inspect', fallback: 'Inspect prepared Docker Sandbox template' }, dangerLevel: 'safe',
@@ -137,12 +137,12 @@ export const DOCKER_SANDBOXES_PLUGIN = definePlugin({
       async run(input, context) { return (await provider(context)).inspectPreparation('nativeOperation' in input
         ? { nativeOperation: input.nativeOperation.value } : input); } },
     'prepare-destroy': { ...actionDefaults, title: { key: 'plugins.machine.docker-sandboxes.actions.prepare-destroy', fallback: 'Delete prepared Docker Sandbox template' }, dangerLevel: 'destructive',
-      confirmation: { title: 'Delete prepared Docker Sandbox template', body: 'Deletes only its owned template and dedicated builder.' },
+      confirmation: { title: { key: 'plugins.machineDockerSandboxes.text.deletePreparedDockerSandboxTemplate', fallback: 'Delete prepared Docker Sandbox template' }, body: { key: 'plugins.machineDockerSandboxes.text.deletesOnlyItsOwnedTemplateAndDedicated', fallback: 'Deletes only its owned template and dedicated builder.' } },
       inputSchema: DOCKER_SANDBOXES_PREPARATION_SCHEMAS.destroyInput, resultSchema: DOCKER_SANDBOXES_PREPARATION_SCHEMAS.destroyResult,
       async run(input, context) { return (await provider(context)).destroyPreparation({ artifact: input.artifact?.value,
         nativeOperation: input.nativeOperation?.value }); } },
     'cloud-prepare-build': { ...actionDefaults, hostAccess: ['docker-cloud-api', DOCKER_ACCOUNT_PURPOSE], title: { key: 'plugins.machine.docker-sandboxes.actions.cloud-prepare-build', fallback: 'Prepare Docker cloud image' }, dangerLevel: 'writesRemote', changesAccount: true,
-      confirmation: { title: 'Prepare Docker cloud image', body: 'Docker may bill the builder, snapshot and retained storage.' },
+      confirmation: { title: { key: 'plugins.machineDockerSandboxes.text.prepareDockerCloudImage', fallback: 'Prepare Docker cloud image' }, body: { key: 'plugins.machineDockerSandboxes.text.dockerMayBillTheBuilderSnapshotAnd', fallback: 'Docker may bill the builder, snapshot and retained storage.' } },
       inputSchema: CLOUD_PREPARATION.buildInput, resultSchema: CLOUD_PREPARATION.buildResult,
       async run(input, context) { return createCloudPreparation(createCloudClient(context), () => context.services.machineProvisioners.waitForNativeObservation()).build(input.operationId, input.input); } },
     'cloud-prepare-inspect': { ...actionDefaults, hostAccess: ['docker-cloud-api', DOCKER_ACCOUNT_PURPOSE], title: { key: 'plugins.machine.docker-sandboxes.actions.cloud-prepare-inspect', fallback: 'Inspect Docker cloud preparation' }, dangerLevel: 'safe',
@@ -150,7 +150,7 @@ export const DOCKER_SANDBOXES_PLUGIN = definePlugin({
       async run(input, context) { return createCloudPreparation(createCloudClient(context), () => context.services.machineProvisioners.waitForNativeObservation()).inspect('nativeOperation' in input
         ? input.nativeOperation.value : { operationId: input.operationId, launch: input.launch }); } },
     'cloud-prepare-destroy': { ...actionDefaults, hostAccess: ['docker-cloud-api', DOCKER_ACCOUNT_PURPOSE], title: { key: 'plugins.machine.docker-sandboxes.actions.cloud-prepare-destroy', fallback: 'Delete Docker cloud preparation' }, dangerLevel: 'destructive', changesAccount: true,
-      confirmation: { title: 'Delete Docker cloud preparation', body: 'Permanently deletes the prepared snapshot and its owned builder.' },
+      confirmation: { title: { key: 'plugins.machineDockerSandboxes.text.deleteDockerCloudPreparation', fallback: 'Delete Docker cloud preparation' }, body: { key: 'plugins.machineDockerSandboxes.text.permanentlyDeletesThePreparedSnapshotAndIts', fallback: 'Permanently deletes the prepared snapshot and its owned builder.' } },
       inputSchema: CLOUD_PREPARATION.destroyInput, resultSchema: CLOUD_PREPARATION.destroyResult,
       async run(input, context) { const preparation = createCloudPreparation(createCloudClient(context), () => context.services.machineProvisioners.waitForNativeObservation());
         if (input.nativeOperation) return preparation.destroy(input.nativeOperation.value);
@@ -164,31 +164,31 @@ export const DOCKER_SANDBOXES_PLUGIN = definePlugin({
       async run(_input, context) { return createCloudClient(context).check(); } },
     'cloud-options': { ...actionDefaults, hostAccess: ['docker-cloud-api', DOCKER_ACCOUNT_PURPOSE], title: { key: 'plugins.machine.docker-sandboxes.actions.cloud-options', fallback: 'Docker cloud image' }, dangerLevel: 'safe',
       inputSchema: CloudLaunchSchema, resultSchema: MachineProvisionerOptionsResultV1Schema,
-      inputHints: { fields: [{ path: 'imageRef', title: 'OCI image', widget: 'text', required: true, defaultValue: 'ubuntu:24.04' },
-        { path: 'timeoutSeconds', title: 'Native lifetime (seconds)', widget: 'integer', description: 'Docker applies this lifetime. Omit to use the service policy.' }] },
+      inputHints: { fields: [{ path: 'imageRef', title: { key: 'plugins.machineDockerSandboxes.text.ociImage', fallback: 'OCI image' }, widget: 'text', required: true, defaultValue: 'ubuntu:24.04' },
+        { path: 'timeoutSeconds', title: { key: 'plugins.machineDockerSandboxes.text.nativeLifetimeSeconds', fallback: 'Native lifetime (seconds)' }, widget: 'integer', description: { key: 'plugins.machineDockerSandboxes.text.dockerAppliesThisLifetimeOmitToUse', fallback: 'Docker applies this lifetime. Omit to use the service policy.' } }] },
       async run(launch) { return { base: { launch, guestPlatform: 'linux', retention: CLOUD_RETENTION,
         nativeFacts: { preparationGuest: { target: { os: 'linux', arch: 'x64' }, remoteHomeDir: '/opt/happier' } } },
         dimensions: { size: [], location: [], network: [], duration: [], image: [{ id: launch.imageRef,
           title: launch.imageRef, assignments: [], guestPlatform: 'linux' }] } }; } },
     'cloud-acquire': { ...actionDefaults, hostAccess: ['docker-cloud-api', DOCKER_ACCOUNT_PURPOSE], title: { key: 'plugins.machine.docker-sandboxes.actions.cloud-acquire', fallback: 'Create Docker cloud sandbox' }, dangerLevel: 'writesRemote', changesAccount: true,
-      confirmation: { title: 'Create Docker cloud sandbox', body: 'Docker may bill running compute and retained storage.', confirmLabel: 'Create' },
+      confirmation: { title: { key: 'plugins.machineDockerSandboxes.text.createDockerCloudSandbox', fallback: 'Create Docker cloud sandbox' }, body: { key: 'plugins.machineDockerSandboxes.text.dockerMayBillRunningComputeAndRetained', fallback: 'Docker may bill running compute and retained storage.' }, confirmLabel: 'Create' },
       inputSchema: CLOUD_ROLE.acquireInput, resultSchema: CLOUD_RECONCILIATION.result,
       async run(input, context) { if (!input.managedId) return { kind: 'rejected', code: 'invalid_request' }; return createCloudClient(context).acquire(input.launch, input.managedId); } },
     'cloud-reconcile': { ...actionDefaults, hostAccess: ['docker-cloud-api', DOCKER_ACCOUNT_PURPOSE], title: { key: 'plugins.machine.docker-sandboxes.actions.cloud-reconcile', fallback: 'Recover Docker cloud creation' }, dangerLevel: 'safe',
       inputSchema: CLOUD_RECONCILIATION.input, resultSchema: CLOUD_RECONCILIATION.result,
       async run(input, context) { return createCloudClient(context).recover('nativeOperation' in input ? input.nativeOperation : input.correlation); } },
     'cloud-bootstrap': { ...actionDefaults, hostAccess: ['docker-cloud-api', DOCKER_ACCOUNT_PURPOSE], title: { key: 'plugins.machine.docker-sandboxes.actions.cloud-bootstrap', fallback: 'Prepare Docker cloud bootstrap' }, dangerLevel: 'writesRemote',
-      confirmation: { title: 'Prepare Docker cloud bootstrap' }, inputSchema: CLOUD_ROLE.bootstrapInput, resultSchema: MachineProvisionerBootstrapCarrierV1Schema,
+      confirmation: { title: { key: 'plugins.machineDockerSandboxes.text.prepareDockerCloudBootstrap', fallback: 'Prepare Docker cloud bootstrap' } }, inputSchema: CLOUD_ROLE.bootstrapInput, resultSchema: MachineProvisionerBootstrapCarrierV1Schema,
       async run(input, context) { try { return await createCloudClient(context).bootstrap(input.resource); } catch (error) { return cloudFailure(error); } } },
     'cloud-inspect': { ...actionDefaults, hostAccess: ['docker-cloud-api', DOCKER_ACCOUNT_PURPOSE], title: { key: 'plugins.machine.docker-sandboxes.actions.cloud-inspect', fallback: 'Inspect Docker cloud sandbox' }, dangerLevel: 'safe',
       inputSchema: CLOUD_ROLE.resourceInput, resultSchema: MachineProvisionerObservationV1Schema,
       async run(input, context) { return createCloudClient(context).inspect(input.resource); } },
     'cloud-power': { ...actionDefaults, hostAccess: ['docker-cloud-api', DOCKER_ACCOUNT_PURPOSE], title: { key: 'plugins.machine.docker-sandboxes.actions.cloud-power', fallback: 'Start or stop Docker cloud sandbox' }, dangerLevel: 'writesRemote', changesAccount: true,
-      confirmation: { title: 'Change Docker cloud sandbox power', body: 'Retained cloud storage may remain billed.' },
+      confirmation: { title: { key: 'plugins.machineDockerSandboxes.text.changeDockerCloudSandboxPower', fallback: 'Change Docker cloud sandbox power' }, body: { key: 'plugins.machineDockerSandboxes.text.retainedCloudStorageMayRemainBilled', fallback: 'Retained cloud storage may remain billed.' } },
       inputSchema: CLOUD_ROLE.powerInput, resultSchema: MachineProvisionerPowerResultV1Schema,
       async run(input, context) { try { return await createCloudClient(context).power(input.resource, input.intent); } catch (error) { return { kind: 'unknown', code: cloudCode(error) }; } } },
     'cloud-destroy': { ...actionDefaults, hostAccess: ['docker-cloud-api', DOCKER_ACCOUNT_PURPOSE], title: { key: 'plugins.machine.docker-sandboxes.actions.cloud-destroy', fallback: 'Delete Docker cloud sandbox' }, dangerLevel: 'destructive', changesAccount: true,
-      confirmation: { title: 'Delete Docker cloud sandbox', body: 'Permanently deletes its retained files.', confirmLabel: 'Delete' },
+      confirmation: { title: { key: 'plugins.machineDockerSandboxes.text.deleteDockerCloudSandbox', fallback: 'Delete Docker cloud sandbox' }, body: { key: 'plugins.machineDockerSandboxes.text.permanentlyDeletesItsRetainedFiles', fallback: 'Permanently deletes its retained files.' }, confirmLabel: 'Delete' },
       inputSchema: CLOUD_RECONCILIATION.destroyInput, resultSchema: CLOUD_RECONCILIATION.destroyResult,
       async run(input, context) { const client = createCloudClient(context);
         if ('resource' in input) return client.destroy(input.resource);
@@ -196,15 +196,15 @@ export const DOCKER_SANDBOXES_PLUGIN = definePlugin({
           return found ? client.destroy({ sandboxName: found.name }) : { kind: 'unknown', code: 'docker_cloud_identity_unconfirmed' }; }
         catch (error) { return { kind: 'unknown', code: cloudCode(error) }; } } },
     'cloud-exec': { ...actionDefaults, hostAccess: ['docker-cloud-api', DOCKER_ACCOUNT_PURPOSE], title: { key: 'plugins.machine.docker-sandboxes.actions.cloud-exec', fallback: 'Execute private Docker cloud bootstrap' }, dangerLevel: 'writesRemote',
-      confirmation: { title: 'Execute Docker cloud bootstrap' }, inputSchema: CLOUD_ROLE.execInput, resultSchema: MachineProvisionerNativeExecResultV1Schema,
+      confirmation: { title: { key: 'plugins.machineDockerSandboxes.text.executeDockerCloudBootstrap', fallback: 'Execute Docker cloud bootstrap' } }, inputSchema: CLOUD_ROLE.execInput, resultSchema: MachineProvisionerNativeExecResultV1Schema,
       async run(input, context) { try { return await createCloudClient(context).exec(input); } catch (error) { return cloudFailure(error); } } },
     'cloud-put-file': { ...actionDefaults, hostAccess: ['docker-cloud-api', DOCKER_ACCOUNT_PURPOSE], title: { key: 'plugins.machine.docker-sandboxes.actions.cloud-put-file', fallback: 'Upload private Docker cloud bootstrap file' }, dangerLevel: 'writesRemote',
-      confirmation: { title: 'Upload Docker cloud bootstrap file' }, inputSchema: CLOUD_ROLE.putFileInput, resultSchema: MachineProvisionerPutFileResultV1Schema,
+      confirmation: { title: { key: 'plugins.machineDockerSandboxes.text.uploadDockerCloudBootstrapFile', fallback: 'Upload Docker cloud bootstrap file' } }, inputSchema: CLOUD_ROLE.putFileInput, resultSchema: MachineProvisionerPutFileResultV1Schema,
       async run(input, context) { try { return await createCloudClient(context).putFile(input.resource, input.guestPath, privateBytes(input.bytesBase64), input.mode); }
         catch (error) { return { kind: 'unknown', code: cloudCode(error) }; } } },
     'sign-in': { ...actionDefaults, changesAccount: true, surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'], title: { key: 'plugins.machine.docker-sandboxes.actions.sign-in', fallback: 'Sign in to Docker' }, dangerLevel: 'writesLocal',
       hostAccess: [processAccess, DOCKER_ACCOUNT_PURPOSE],
-      confirmation: { title: 'Sign in to Docker', body: 'Docker stores this login in its native credential store on this Machine. Use Sign out of Docker to remove the native login.', confirmLabel: 'Sign in' },
+      confirmation: { title: { key: 'plugins.machineDockerSandboxes.text.signInToDocker', fallback: 'Sign in to Docker' }, body: { key: 'plugins.machineDockerSandboxes.text.dockerStoresThisLoginInItsNative', fallback: 'Docker stores this login in its native credential store on this Machine. Use Sign out of Docker to remove the native login.' }, confirmLabel: 'Sign in' },
       inputSchema: defineProtocolObject({}, { policy: 'closed' }), resultSchema: defineProtocolLiteral(null),
       async run(_input, context) {
         // Dependency resolution precedes secret acquisition. Only stdin carries
@@ -223,7 +223,7 @@ export const DOCKER_SANDBOXES_PLUGIN = definePlugin({
       },
     },
     'sign-out': { ...actionDefaults, changesAccount: true, surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'], title: { key: 'plugins.machine.docker-sandboxes.actions.sign-out', fallback: 'Sign out of Docker' }, dangerLevel: 'writesLocal',
-      confirmation: { title: 'Sign out of Docker?', body: 'This stops running local Docker Sandboxes and removes the native login from this Machine.', confirmLabel: 'Sign out' },
+      confirmation: { title: { key: 'plugins.machineDockerSandboxes.text.signOutOfDockerQuestion', fallback: 'Sign out of Docker?' }, body: { key: 'plugins.machineDockerSandboxes.text.thisStopsRunningLocalDockerSandboxesAnd', fallback: 'This stops running local Docker Sandboxes and removes the native login from this Machine.' }, confirmLabel: 'Sign out' },
       inputSchema: defineProtocolObject({}, { policy: 'closed' }), resultSchema: defineProtocolLiteral(null),
       async run(_input, context) {
         const executable = await nativeExecutable(context);
@@ -264,7 +264,7 @@ export const DOCKER_SANDBOXES_PLUGIN = definePlugin({
       },
     },
     acquire: { ...actionDefaults, title: { key: 'plugins.machine.docker-sandboxes.actions.acquire', fallback: 'Create Docker Sandbox' }, dangerLevel: 'writesLocal',
-      confirmation: { title: 'Create Docker Sandbox', confirmLabel: 'Create' },
+      confirmation: { title: { key: 'plugins.machineDockerSandboxes.text.createDockerSandbox', fallback: 'Create Docker Sandbox' }, confirmLabel: 'Create' },
       inputSchema: DOCKER_SANDBOXES_ROLE_SCHEMAS.acquireInput, resultSchema: DOCKER_SANDBOXES_RECONCILIATION_SCHEMAS.result,
       async run(input, context) {
         // Dependency refusal is pre-effect; native uncertainty is preserved by
@@ -281,7 +281,7 @@ export const DOCKER_SANDBOXES_PLUGIN = definePlugin({
         return (await provider(context)).reconcile(input); },
     },
     bootstrap: { ...actionDefaults, title: { key: 'plugins.machine.docker-sandboxes.actions.bootstrap', fallback: 'Resolve private Docker Sandbox bootstrap' }, dangerLevel: 'writesLocal',
-      confirmation: { title: 'Prepare Docker Sandbox bootstrap' },
+      confirmation: { title: { key: 'plugins.machineDockerSandboxes.text.prepareDockerSandboxBootstrap', fallback: 'Prepare Docker Sandbox bootstrap' } },
       inputSchema: DOCKER_SANDBOXES_ROLE_SCHEMAS.bootstrapInput, resultSchema: MachineProvisionerBootstrapCarrierV1Schema,
       async run(input, context) { return (await provider(context)).bootstrap(input.resource); },
     },
@@ -293,7 +293,7 @@ export const DOCKER_SANDBOXES_PLUGIN = definePlugin({
       },
     },
     power: { ...actionDefaults, title: { key: 'plugins.machine.docker-sandboxes.actions.power', fallback: 'Change Docker Sandbox power' }, dangerLevel: 'writesLocal',
-      confirmation: { title: 'Change Docker Sandbox power' },
+      confirmation: { title: { key: 'plugins.machineDockerSandboxes.text.changeDockerSandboxPower', fallback: 'Change Docker Sandbox power' } },
       inputSchema: DOCKER_SANDBOXES_ROLE_SCHEMAS.powerInput, resultSchema: MachineProvisionerPowerResultV1Schema,
       async run(input, context) {
         try { return await (await provider(context)).power(input.resource, input.intent); }
@@ -301,7 +301,7 @@ export const DOCKER_SANDBOXES_PLUGIN = definePlugin({
       },
     },
     destroy: { ...actionDefaults, title: { key: 'plugins.machine.docker-sandboxes.actions.destroy', fallback: 'Delete exact Docker Sandbox' }, dangerLevel: 'destructive',
-      confirmation: { title: 'Delete Docker Sandbox', body: 'Deletes the sandbox and all of its retained files.', confirmLabel: 'Delete' },
+      confirmation: { title: { key: 'plugins.machineDockerSandboxes.text.deleteDockerSandbox', fallback: 'Delete Docker Sandbox' }, body: { key: 'plugins.machineDockerSandboxes.text.deletesTheSandboxAndAllOfIts', fallback: 'Deletes the sandbox and all of its retained files.' }, confirmLabel: 'Delete' },
       inputSchema: DOCKER_SANDBOXES_RECONCILIATION_SCHEMAS.destroyInput, resultSchema: MachineProvisionerPowerResultV1Schema,
       async run(input, context) {
         try { return await (await provider(context)).destroy(input); }
@@ -309,7 +309,7 @@ export const DOCKER_SANDBOXES_PLUGIN = definePlugin({
       },
     },
     exec: { ...actionDefaults, title: { key: 'plugins.machine.docker-sandboxes.actions.exec', fallback: 'Execute private Docker Sandbox bootstrap' }, dangerLevel: 'writesLocal',
-      confirmation: { title: 'Execute Docker Sandbox bootstrap' },
+      confirmation: { title: { key: 'plugins.machineDockerSandboxes.text.executeDockerSandboxBootstrap', fallback: 'Execute Docker Sandbox bootstrap' } },
       inputSchema: DOCKER_SANDBOXES_ROLE_SCHEMAS.execInput, resultSchema: MachineProvisionerNativeExecResultV1Schema,
       async run(input, context) {
         const result = await (await provider(context)).exec(input.resource, input.argv,
@@ -319,7 +319,7 @@ export const DOCKER_SANDBOXES_PLUGIN = definePlugin({
       },
     },
     stream: { ...actionDefaults, title: { key: 'plugins.machine.docker-sandboxes.actions.stream', fallback: 'Open a private Docker Sandbox channel' }, dangerLevel: 'writesLocal',
-      confirmation: { title: 'Open a Docker Sandbox channel' },
+      confirmation: { title: { key: 'plugins.machineDockerSandboxes.text.openADockerSandboxChannel', fallback: 'Open a Docker Sandbox channel' } },
       inputSchema: DOCKER_SANDBOXES_ROLE_SCHEMAS.streamInput, resultSchema: MachineProvisionerNativeStreamResultV1Schema,
       async run(input, context) {
         const channel = await (await provider(context)).stream(input.resource, input.argv);
@@ -327,7 +327,7 @@ export const DOCKER_SANDBOXES_PLUGIN = definePlugin({
       },
     },
     'put-file': { ...actionDefaults, title: { key: 'plugins.machine.docker-sandboxes.actions.put-file', fallback: 'Write private Docker Sandbox bootstrap file' }, dangerLevel: 'writesLocal',
-      confirmation: { title: 'Write Docker Sandbox bootstrap file' },
+      confirmation: { title: { key: 'plugins.machineDockerSandboxes.text.writeDockerSandboxBootstrapFile', fallback: 'Write Docker Sandbox bootstrap file' } },
       inputSchema: DOCKER_SANDBOXES_ROLE_SCHEMAS.putFileInput, resultSchema: MachineProvisionerPutFileResultV1Schema,
       async run(input, context) {
         try { return await (await provider(context)).putFile(input.resource, input.guestPath, privateBytes(input.bytesBase64), input.mode); }

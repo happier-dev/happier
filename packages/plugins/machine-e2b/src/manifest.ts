@@ -19,7 +19,7 @@ export { ROLE_SCHEMAS, prepareStoredSchemas } from './machine/schemas.js';
 const defaults = { scopes: ['global'], surfaces: ['cli', 'plugin', 'ui', 'agent', 'mcp'], hostAccess: ['native-api', ACCOUNT_PURPOSE],
   execution: { target: 'account', account: { artifactId: 'account-runtime', exportName: 'activateAccount' } },
 } as const;
-const confirmation = { title: 'Manage this E2B sandbox?', body: 'E2B bills running compute. Pause preserves memory and disk; delete permanently removes both.' };
+const confirmation = { title: { key: 'plugins.machineE2b.text.manageThisE2bSandboxQuestion', fallback: 'Manage this E2B sandbox?' }, body: { key: 'plugins.machineE2b.text.e2bBillsRunningComputePausePreservesMemory', fallback: 'E2B bills running compute. Pause preserves memory and disk; delete permanently removes both.' } };
 const runtime = (context: PluginAccountActionContext | PluginInvocationContext) => createE2bNativeClient(nativeFetch(context), context.signal, context.invokedAtMs);
 const preparationRuntime = (context: PluginAccountActionContext | PluginInvocationContext) => createE2bPreparationClient(nativeFetch(context), context.services.http, context.signal);
 const sizeTitle = (size: E2bTemplateSize) => `${HOSTED_COMPUTE_SIZES[size].cpuCores} vCPU · ${HOSTED_COMPUTE_SIZES[size].memoryGb} GB`;
@@ -27,7 +27,7 @@ const errorCode = (error: unknown) => error instanceof Error && error.message ==
 
 export const MACHINE_PROVISIONER = {
   title: 'E2B', icon: 'cloud', resourceKind: 'e2b-sandbox', schemaVersion: 1, enrollmentRole: 'sandbox',
-  kindTitle: 'Sandbox', description: { key: 'plugin.machineE2b.description', fallback: 'Linux sandboxes' },
+  kindTitle: { key: 'bundledPlugins.shared.sandbox', fallback: 'Sandbox' }, description: { key: 'plugin.machineE2b.description', fallback: 'Linux sandboxes' },
   launchSchema: E2bLaunchSchema.jsonSchema, resourceSchema: E2bResourceSchema.jsonSchema,
   resourceIdPath: 'sandboxId', resourceIdentityPath: 'sandboxId', platforms: ['darwin', 'linux', 'win32'], prerequisites: [], browserReachable: true,
   billing: BILLING, retention: RETENTION,
@@ -85,7 +85,7 @@ export const PLUGIN = definePlugin({
           checklist: ['Open the [API keys tab in the E2B dashboard] for the team that will own your sandboxes.', 'Copy an API key and paste it here.'],
           shapeHint: 'E2B API keys start with e2b_.' },
         credentialFieldKeys: { token: 'token' }, directExport: { contractVersion: CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 },
-        fields: [{ id: 'token', title: 'API key', schema: { type: 'string', minLength: 1 }, secret: true }],
+        fields: [{ id: 'token', title: { key: 'bundledPlugins.shared.apiKey', fallback: 'API key' }, schema: { type: 'string', minLength: 1 }, secret: true }],
       }],
     } }, runtime: connectedAccountRuntime, accountRuntime: connectedAccountPortableRuntime,
   } },
@@ -96,7 +96,7 @@ export const PLUGIN = definePlugin({
         catch (error) { return projectE2bNativeFailure(error, () => ({ available: false, code: errorCode(error), status: 'E2B unavailable' })); } } },
     options: { ...defaults, title: { key: 'plugins.machine.e2b.actions.options', fallback: 'E2B sandbox options' }, dangerLevel: 'safe', inputSchema: E2bOptionsSchema, resultSchema: MachineProvisionerOptionsResultV1Schema,
       inputHints: { fields: [
-        { path: 'templateId', title: 'Template ID or alias', widget: 'text', required: true, defaultValue: E2B_BASE_TEMPLATE },
+        { path: 'templateId', title: { key: 'plugins.machineE2b.text.templateIdOrAlias', fallback: 'Template ID or alias' }, widget: 'text', required: true, defaultValue: E2B_BASE_TEMPLATE },
         // Another template already has the size it was built with.
         { path: 'size', title: { key: 'plugins.machine.e2b.fields.size', fallback: 'Size' }, widget: 'select', required: true, defaultValue: 'small',
           visibleWhen: { op: 'eq', path: 'templateId', value: E2B_BASE_TEMPLATE },
@@ -134,14 +134,14 @@ export const PLUGIN = definePlugin({
       async run(input, context) { try { return await runtime(context).power(input.resource, input.intent); }
         catch (error) { return projectE2bNativeFailure(error, () => ({ kind: 'unknown', code: errorCode(error) })); } } },
     renew: { ...defaults, title: { key: 'plugins.machine.e2b.actions.renew', fallback: 'Keep an active E2B sandbox available' }, confirmation: {
-      title: 'Keep this E2B sandbox available?', body: 'Moves the end that E2B sets for a running sandbox. E2B runtime charges continue.',
+      title: { key: 'plugins.machineE2b.text.keepThisE2bSandboxAvailableQuestion', fallback: 'Keep this E2B sandbox available?' }, body: { key: 'plugins.machineE2b.text.movesTheEndThatE2bSetsFor', fallback: 'Moves the end that E2B sets for a running sandbox. E2B runtime charges continue.' },
     }, dangerLevel: 'writesRemote', changesAccount: true, inputSchema: ROLE_SCHEMAS.renewInput, resultSchema: MachineProvisionerRenewResultV1Schema,
       async run(input, context) { return runtime(context).renew(input.resource, input.deadlineAt); } },
     destroy: { ...defaults, title: { key: 'plugins.machine.e2b.actions.destroy', fallback: 'Delete E2B sandbox' }, dangerLevel: 'destructive', changesAccount: true, confirmation, inputSchema: RECONCILIATION.destroyInput, resultSchema: RECONCILIATION.destroyResult,
       async run(input, context) { try { return await runtime(context).destroy(input); }
         catch (error) { return projectE2bNativeFailure(error, () => ({ kind: 'unknown', code: errorCode(error) })); } } },
     'prepare-build': { ...defaults, title: { key: 'plugins.machine.e2b.actions.prepare-build', fallback: 'Build E2B prepared template' }, dangerLevel: 'writesRemote', changesAccount: true,
-      confirmation: { title: 'Build this E2B template?', body: 'Provider charges apply for build, storage, and runtime. See https://e2b.dev/pricing for current pricing.' },
+      confirmation: { title: { key: 'plugins.machineE2b.text.buildThisE2bTemplateQuestion', fallback: 'Build this E2B template?' }, body: { key: 'plugins.machineE2b.text.providerChargesApplyForBuildStorageAnd', fallback: 'Provider charges apply for build, storage, and runtime. See https://e2b.dev/pricing for current pricing.' } },
       inputSchema: PREPARATION_SCHEMAS.buildInput, resultSchema: PREPARATION_SCHEMAS.buildResult,
       async run(input, context) { return preparationRuntime(context).build(input); } },
     'prepare-inspect': { ...defaults, title: { key: 'plugins.machine.e2b.actions.prepare-inspect', fallback: 'Inspect E2B prepared template' }, dangerLevel: 'safe',
@@ -149,7 +149,7 @@ export const PLUGIN = definePlugin({
       async run(input, context) { return preparationRuntime(context).inspect('nativeOperation' in input
         ? { nativeOperation: input.nativeOperation.value } : input); } },
     'prepare-destroy': { ...defaults, title: { key: 'plugins.machine.e2b.actions.prepare-destroy', fallback: 'Delete E2B prepared template' }, dangerLevel: 'destructive', changesAccount: true,
-      confirmation: { title: 'Delete this E2B template?', body: 'Deleting the template permanently removes this prepared image. E2B requires its running and paused sandboxes to be deleted first.' },
+      confirmation: { title: { key: 'plugins.machineE2b.text.deleteThisE2bTemplateQuestion', fallback: 'Delete this E2B template?' }, body: { key: 'plugins.machineE2b.text.deletingTheTemplatePermanentlyRemovesThisPrepared', fallback: 'Deleting the template permanently removes this prepared image. E2B requires its running and paused sandboxes to be deleted first.' } },
       inputSchema: PREPARATION_SCHEMAS.destroyInput, resultSchema: PREPARATION_SCHEMAS.destroyResult,
       async run(input, context) { return preparationRuntime(context).destroy({
         ...(input.artifact === undefined ? {} : { artifact: input.artifact.value }),

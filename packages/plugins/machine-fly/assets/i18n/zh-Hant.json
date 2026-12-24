@@ -43,5 +43,22 @@
   "plugins.machine.fly.actions.exec": "執行 Fly 的私有初始化 I/O",
   "plugins.machine.fly.actions.put-file": "寫入 Fly 的私有初始化檔案",
   "plugin.machineFly.name": "Fly 機器",
-  "plugin.machineFly.description": "直接控制 Fly Machines，並私密設定。"
+  "plugin.machineFly.description": "直接控制 Fly Machines，並私密設定。",
+  "plugins.machineFly.text.organization": "組織",
+  "plugins.machineFly.text.buildThisFlyImageQuestion": "建置此 Fly 映像檔？",
+  "plugins.machineFly.text.flyChargesApplyWhileTheCleanBuilder": "乾淨的建置器執行期間會產生 Fly 費用。目前價格請見 https://fly.io/docs/about/pricing/。",
+  "plugins.machineFly.text.deleteThisFlyPreparedImageQuestion": "刪除此 Fly 已準備好的映像檔？",
+  "plugins.machineFly.text.thisRemovesTheOwnedBuilderAndThe": "這會移除自有的建置器和已準備好的映像檔登錄應用程式。",
+  "plugins.machineFly.text.createThisFlyMachineQuestion": "建立此 Fly 機器？",
+  "plugins.machineFly.text.thisCreatesTheReviewedPaidMachineAnd": "這會建立已審核的付費機器，以及所選的自有應用程式或磁碟區。",
+  "plugins.machineFly.text.prepareThisFlyMachineForHappierQuestion": "為 Happier 準備此 Fly 機器？",
+  "plugins.machineFly.text.allowHappierToUseThePrivateNative": "允許 Happier 對所管理的這台機器使用私有的原生傳輸。",
+  "plugins.machineFly.text.changeThisFlyMachinesPowerQuestion": "變更此 Fly 機器的電源狀態？",
+  "plugins.machineFly.text.stoppingResetsTheRootFilesystemWhileKeeping": "停止會重設根檔案系統，同時保留其磁碟區。繼續時可能冷啟動，並遺失執行中的記憶體。",
+  "plugins.machineFly.text.deleteThisFlyMachineQuestion": "刪除此 Fly 機器？",
+  "plugins.machineFly.text.thisPermanentlyDeletesTheExactMachineAnd": "這會永久刪除這台機器及其自有的磁碟區和應用程式。原先就已掛載的資源會保留。",
+  "plugins.machineFly.text.runHappierSetupInThisFlyMachineQuestion": "在此 Fly 機器中執行 Happier 設定？",
+  "plugins.machineFly.text.thisRunsTheAdmittedSetupCommandInside": "這會在所管理的這台機器內執行已獲准的設定命令。",
+  "plugins.machineFly.text.writeThisFlyMachinesSetupFileQuestion": "寫入此 Fly 機器的設定檔案？",
+  "plugins.machineFly.text.thisWritesThePrivateSetupPayloadTo": "這會將私有的設定承載寫入所管理的這台機器內經審核的路徑。"
 }

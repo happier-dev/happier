@@ -13,5 +13,13 @@
   "plugins.machine.agent37.actions.exec": "Esegui un comando nell’istanza guest Agent37",
   "plugins.machine.agent37.actions.put-file": "Scrivi un file nell’istanza guest Agent37",
   "plugin.machineAgent37.name": "Macchine Agent37",
-  "plugin.machineAgent37.description": "Macchine Linux persistenti"
+  "plugin.machineAgent37.description": "Macchine Linux persistenti",
+  "plugins.machineAgent37.text.retainedDiskIncludingWhileStopped": "Disco conservato, anche da arrestata",
+  "plugins.machineAgent37.text.manageThisAgent37MachineQuestion": "Gestire questa macchina Agent37?",
+  "plugins.machineAgent37.text.agent37BillsRunningComputeAndRetainedDisk": "Agent37 addebita il calcolo in esecuzione e il disco conservato. Arresta spegne completamente l’istanza; il disco conservato continua a essere addebitato. Elimina rimuove definitivamente l’istanza.",
+  "plugins.machineAgent37.text.linuxMachine": "Macchina Linux",
+  "plugins.machineAgent37.text.buildThisAgent37TemplateQuestion": "Creare questo modello Agent37?",
+  "plugins.machineAgent37.text.agent37CloudBuildsAreFreeProviderCharges": "Le build nel cloud di Agent37 sono gratuite. Il provider addebita le istanze e lo spazio di archiviazione conservato; vedi https://www.agent37.com/docs/agents-api/billing. Una build in corso continua dopo l’annullamento finché Agent37 non la termina.",
+  "plugins.machineAgent37.text.deleteThisAgent37TemplateQuestion": "Eliminare questo modello Agent37?",
+  "plugins.machineAgent37.text.thisRemovesTheWorkspaceTemplateExistingInstances": "Rimuove il modello dallo spazio di lavoro. Le istanze esistenti mantengono la loro immagine. Dopo aver eliminato quelle istanze, contatta l’assistenza di Agent37 per far cancellare fisicamente l’immagine."
 }

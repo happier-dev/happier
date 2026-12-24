@@ -19,5 +19,19 @@
   "plugins.machine.digitalocean.actions.power": "Gestisci l’alimentazione di una risorsa DigitalOcean",
   "plugins.machine.digitalocean.actions.destroy": "Elimina la risorsa DigitalOcean specifica",
   "plugin.machineDigitalocean.name": "Macchine DigitalOcean",
-  "plugin.machineDigitalocean.description": "Gestisci risorse DigitalOcean verificate con le tue credenziali cloud."
+  "plugin.machineDigitalocean.description": "Gestisci risorse DigitalOcean verificate con le tue credenziali cloud.",
+  "plugins.machineDigitalocean.text.signInWithDigitalocean": "Accedi con DigitalOcean",
+  "plugins.machineDigitalocean.text.buildThisDigitaloceanSnapshotQuestion": "Creare questa istantanea DigitalOcean?",
+  "plugins.machineDigitalocean.text.thisCreatesABillableTemporaryDropletAnd": "Crea un Droplet temporaneo a pagamento e conserva un’istantanea a pagamento. Per i prezzi vedi https://www.digitalocean.com/pricing.",
+  "plugins.machineDigitalocean.text.deleteTheseDigitaloceanPreparedResourcesQuestion": "Eliminare queste risorse DigitalOcean preparate?",
+  "plugins.machineDigitalocean.text.thisPermanentlyDeletesTheOwnedTemporaryDroplet": "Elimina definitivamente il Droplet temporaneo gestito da Happier e l’istantanea preparata.",
+  "plugins.machineDigitalocean.text.snapshotThisDigitaloceanDropletQuestion": "Creare un’istantanea di questo Droplet DigitalOcean?",
+  "plugins.machineDigitalocean.text.thisCreatesABillableSnapshotOfThe": "Crea un’istantanea a pagamento del disco root di questo preciso Droplet gestito. I volumi collegati non sono inclusi.",
+  "plugins.machineDigitalocean.text.createThisDigitaloceanDropletQuestion": "Creare questo Droplet DigitalOcean?",
+  "plugins.machineDigitalocean.text.thisCreatesTheReviewedPaidResourceStopped": "Crea la risorsa a pagamento verificata. I Droplet arrestati continuano a essere addebitati.",
+  "plugins.machineDigitalocean.text.prepareThisDigitaloceanDropletForHappierQuestion": "Preparare questo Droplet DigitalOcean per Happier?",
+  "plugins.machineDigitalocean.text.changeThisDigitaloceanDropletsPowerQuestion": "Avviare o arrestare questo Droplet DigitalOcean?",
+  "plugins.machineDigitalocean.text.thisStartsOrStopsTheExactManaged": "Avvia o arresta questa precisa risorsa gestita. I Droplet arrestati continuano a essere addebitati.",
+  "plugins.machineDigitalocean.text.deleteThisDigitaloceanDropletQuestion": "Eliminare questo Droplet DigitalOcean?",
+  "plugins.machineDigitalocean.text.thisPermanentlyDeletesTheExactManagedDroplet": "Elimina definitivamente questo preciso Droplet gestito e i volumi registrati che gli appartengono."
 }

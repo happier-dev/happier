@@ -15,5 +15,16 @@
   "plugins.machine.daytona.actions.exec": "Exécuter une commande dans l’instance invitée Daytona",
   "plugins.machine.daytona.actions.put-file": "Écrire un fichier dans l’instance invitée Daytona",
   "plugin.machineDaytona.name": "Machines Daytona",
-  "plugin.machineDaytona.description": "Créer et gérer des bacs à sable Daytona comme des machines Happier ordinaires."
+  "plugin.machineDaytona.description": "Créer et gérer des bacs à sable Daytona comme des machines Happier ordinaires.",
+  "plugins.machineDaytona.text.manageThisDaytonaSandboxQuestion": "Gérer ce bac à sable Daytona ?",
+  "plugins.machineDaytona.text.daytonaChargesForSandboxResourcesStoppingRetains": "Daytona facture les ressources du bac à sable. L’arrêt conserve son système de fichiers ; la suppression l’efface définitivement.",
+  "plugins.machineDaytona.text.sandboxesThatPersistBetweenSessions": "Des bacs à sable qui persistent entre les sessions",
+  "plugins.machineDaytona.text.daytonaAccount": "Compte Daytona",
+  "plugins.machineDaytona.text.aDaytonaOrganizationKeyWithSandboxWrite": "Une clé d’organisation Daytona avec les droits d’écriture et de suppression des bacs à sable.",
+  "plugins.machineDaytona.text.keepThisDaytonaSandboxAvailableQuestion": "Garder ce bac à sable Daytona disponible ?",
+  "plugins.machineDaytona.text.renewsTheProviderAutoStopTimerWhile": "Prolonge le minuteur d’arrêt automatique du fournisseur tant que cette exécution Happier est active. Les frais d’exécution de Daytona continuent.",
+  "plugins.machineDaytona.text.buildThisDaytonaSnapshotQuestion": "Créer cet instantané Daytona ?",
+  "plugins.machineDaytona.text.providerChargesApplyForBuildStorageAnd": "Le fournisseur facture le build, le stockage et l’exécution. Consulte les tarifs actuels sur https://www.daytona.io/pricing.",
+  "plugins.machineDaytona.text.deleteThisDaytonaSnapshotQuestion": "Supprimer cet instantané Daytona ?",
+  "plugins.machineDaytona.text.deletingTheSnapshotPermanentlyRemovesThisPrepared": "Supprimer l’instantané efface définitivement cette image préparée."
 }

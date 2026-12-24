@@ -20,7 +20,7 @@ export const CRABBOX_OPTIONS_INPUT_HINTS: NonNullable<ActionContribution['inputH
       options: [{ value: 'direct', label: label('direct') }, { value: 'coordinator', label: label('coordinator') }] },
     { path: 'namespace', title: label('namespace'), widget: 'text', required: true },
     { path: 'target', title: label('target'), widget: 'select', required: true, requireExplicitSelection: true,
-      options: [{ value: 'linux', label: 'Linux' }, { value: 'macos', label: 'macOS' }] },
+      options: [{ value: 'linux', label: { key: 'bundledPlugins.shared.linux', fallback: 'Linux' } }, { value: 'macos', label: { key: 'bundledPlugins.shared.macos', fallback: 'macOS' } }] },
     { path: 'nativeImageId', title: label('nativeImageId'), widget: 'text', required: true },
     { path: 'nativeSizeId', title: label('nativeSizeId'), widget: 'text', required: true, visibleWhen: cloud },
     { path: 'ttlSeconds', title: label('ttlSeconds'), widget: 'integer', required: true },

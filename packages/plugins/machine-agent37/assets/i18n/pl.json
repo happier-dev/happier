@@ -13,5 +13,13 @@
   "plugins.machine.agent37.actions.exec": "Wykonaj polecenie w systemie gościa Agent37",
   "plugins.machine.agent37.actions.put-file": "Zapisz plik w systemie gościa Agent37",
   "plugin.machineAgent37.name": "Maszyny Agent37",
-  "plugin.machineAgent37.description": "Trwałe maszyny z Linuksem"
+  "plugin.machineAgent37.description": "Trwałe maszyny z Linuksem",
+  "plugins.machineAgent37.text.retainedDiskIncludingWhileStopped": "Zachowany dysk, także gdy maszyna jest zatrzymana",
+  "plugins.machineAgent37.text.manageThisAgent37MachineQuestion": "Zarządzać tą maszyną Agent37?",
+  "plugins.machineAgent37.text.agent37BillsRunningComputeAndRetainedDisk": "Agent37 nalicza opłaty za działające zasoby obliczeniowe i zachowany dysk. Zatrzymanie to pełne wyłączenie; zachowany dysk nadal jest płatny. Usunięcie trwale kasuje instancję.",
+  "plugins.machineAgent37.text.linuxMachine": "Maszyna z Linuksem",
+  "plugins.machineAgent37.text.buildThisAgent37TemplateQuestion": "Zbudować ten szablon Agent37?",
+  "plugins.machineAgent37.text.agent37CloudBuildsAreFreeProviderCharges": "Kompilacje w chmurze Agent37 są bezpłatne. Opłaty dostawcy dotyczą instancji i zachowanej pamięci; zobacz https://www.agent37.com/docs/agents-api/billing. Trwająca kompilacja po anulowaniu trwa dalej, aż Agent37 ją zakończy.",
+  "plugins.machineAgent37.text.deleteThisAgent37TemplateQuestion": "Usunąć ten szablon Agent37?",
+  "plugins.machineAgent37.text.thisRemovesTheWorkspaceTemplateExistingInstances": "Usuwa to szablon obszaru roboczego. Istniejące instancje zachowują swój obraz. Aby fizycznie usunąć obraz, skontaktuj się z pomocą Agent37 po usunięciu tych instancji."
 }

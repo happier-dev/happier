@@ -19,14 +19,14 @@ export { ROLE_SCHEMAS, prepareStoredSchemas } from './machine/schemas.js';
 const defaults = { scopes: ['global'], surfaces: ['cli', 'plugin', 'ui', 'agent', 'mcp'], hostAccess: ['native-api', ACCOUNT_PURPOSE],
   execution: { target: 'account', account: { artifactId: 'account-runtime', exportName: 'activateAccount' } },
 } as const;
-const confirmation = { title: 'Manage this Agent37 machine?', body: 'Agent37 bills running compute and retained disk. Stop is a cold shutdown; retained disk is still billed. Delete permanently removes the instance.' };
+const confirmation = { title: { key: 'plugins.machineAgent37.text.manageThisAgent37MachineQuestion', fallback: 'Manage this Agent37 machine?' }, body: { key: 'plugins.machineAgent37.text.agent37BillsRunningComputeAndRetainedDisk', fallback: 'Agent37 bills running compute and retained disk. Stop is a cold shutdown; retained disk is still billed. Delete permanently removes the instance.' } };
 const runtime = (context: PluginAccountActionContext | PluginInvocationContext) => createAgent37NativeClient(nativeFetch(context), context.signal, context.invokedAtMs);
 const preparationRuntime = (context: PluginAccountActionContext | PluginInvocationContext) => createAgent37PreparationClient(nativeFetch(context), context.signal);
 const errorCode = (error: unknown) => error instanceof Error && error.message === 'credential_unavailable' ? 'credential_unavailable' : 'agent37_unavailable';
 
 export const MACHINE_PROVISIONER = {
   title: 'Agent37', icon: 'cloud', resourceKind: 'agent37-instance', schemaVersion: 1, enrollmentRole: 'sandbox',
-  kindTitle: 'Linux machine', description: { key: 'plugin.machineAgent37.description', fallback: 'Persistent Linux machines' },
+  kindTitle: { key: 'plugins.machineAgent37.text.linuxMachine', fallback: 'Linux machine' }, description: { key: 'plugin.machineAgent37.description', fallback: 'Persistent Linux machines' },
   launchSchema: Agent37LaunchSchema.jsonSchema, resourceSchema: Agent37ResourceSchema.jsonSchema,
   resourceIdPath: 'instanceId', platforms: ['darwin', 'linux', 'win32'], prerequisites: [], browserReachable: false,
   billing: BILLING, retention: RETENTION,
@@ -85,7 +85,7 @@ export const PLUGIN = definePlugin({
           checklist: ['Open API keys in the [Agent37 dashboard].', 'Choose an existing Saved Secret for the API key, or enter a new key.'],
           shapeHint: 'Use an Agent37 API key.' },
         credentialFieldKeys: { token: 'token' }, directExport: { contractVersion: CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 },
-        fields: [{ id: 'token', title: 'API key', schema: { type: 'string', minLength: 1 }, secret: true }],
+        fields: [{ id: 'token', title: { key: 'bundledPlugins.shared.apiKey', fallback: 'API key' }, schema: { type: 'string', minLength: 1 }, secret: true }],
       }],
     } }, runtime: connectedAccountRuntime, accountRuntime: connectedAccountPortableRuntime,
   } },
@@ -116,14 +116,14 @@ export const PLUGIN = definePlugin({
       async run(input, context) { try { return await runtime(context).destroy(input); }
         catch (error) { return projectMachineProvisionerActionFailure(error, () => ({ kind: 'unknown' as const, code: errorCode(error) })); } } },
     'prepare-build': { ...defaults, title: { key: 'plugins.machine.agent37.actions.prepare-build', fallback: 'Build Agent37 prepared template' }, dangerLevel: 'writesRemote', changesAccount: true,
-      confirmation: { title: 'Build this Agent37 template?', body: 'Agent37 cloud builds are free. Provider charges apply to instances and retained storage; see https://www.agent37.com/docs/agents-api/billing. An active build continues after cancellation until Agent37 finishes it.' },
+      confirmation: { title: { key: 'plugins.machineAgent37.text.buildThisAgent37TemplateQuestion', fallback: 'Build this Agent37 template?' }, body: { key: 'plugins.machineAgent37.text.agent37CloudBuildsAreFreeProviderCharges', fallback: 'Agent37 cloud builds are free. Provider charges apply to instances and retained storage; see https://www.agent37.com/docs/agents-api/billing. An active build continues after cancellation until Agent37 finishes it.' } },
       inputSchema: PREPARATION_SCHEMAS.buildInput, resultSchema: PREPARATION_SCHEMAS.buildResult,
       async run(input, context) { return preparationRuntime(context).build(input); } },
     'prepare-inspect': { ...defaults, title: { key: 'plugins.machine.agent37.actions.prepare-inspect', fallback: 'Inspect Agent37 prepared template' }, dangerLevel: 'safe',
       inputSchema: PREPARATION_SCHEMAS.inspectInput, resultSchema: PREPARATION_SCHEMAS.inspectResult,
       async run(input, context) { return preparationRuntime(context).inspect('nativeOperation' in input ? { nativeOperation: input.nativeOperation.value } : input); } },
     'prepare-destroy': { ...defaults, title: { key: 'plugins.machine.agent37.actions.prepare-destroy', fallback: 'Delete Agent37 prepared template' }, dangerLevel: 'destructive', changesAccount: true,
-      confirmation: { title: 'Delete this Agent37 template?', body: 'This removes the workspace template. Existing instances keep their image. Contact Agent37 support for physical image purge after those instances are deleted.' },
+      confirmation: { title: { key: 'plugins.machineAgent37.text.deleteThisAgent37TemplateQuestion', fallback: 'Delete this Agent37 template?' }, body: { key: 'plugins.machineAgent37.text.thisRemovesTheWorkspaceTemplateExistingInstances', fallback: 'This removes the workspace template. Existing instances keep their image. Contact Agent37 support for physical image purge after those instances are deleted.' } },
       inputSchema: PREPARATION_SCHEMAS.destroyInput, resultSchema: PREPARATION_SCHEMAS.destroyResult,
       async run(input, context) { return preparationRuntime(context).destroy({
         ...(input.artifact === undefined ? {} : { artifact: input.artifact.value }),

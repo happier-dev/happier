@@ -15,5 +15,14 @@
   "plugins.machine.e2b.actions.put-file": "Escribir un archivo en la instancia invitada de E2B",
   "plugins.machine.e2b.fields.size": "Tamaño",
   "plugin.machineE2b.name": "Máquinas de E2B",
-  "plugin.machineE2b.description": "Entornos aislados Linux"
+  "plugin.machineE2b.description": "Entornos aislados Linux",
+  "plugins.machineE2b.text.manageThisE2bSandboxQuestion": "¿Gestionar este entorno aislado de E2B?",
+  "plugins.machineE2b.text.e2bBillsRunningComputePausePreservesMemory": "E2B factura la computación en ejecución. Pausar conserva la memoria y el disco; eliminar borra ambos de forma permanente.",
+  "plugins.machineE2b.text.templateIdOrAlias": "ID o alias de la plantilla",
+  "plugins.machineE2b.text.keepThisE2bSandboxAvailableQuestion": "¿Mantener disponible este entorno aislado de E2B?",
+  "plugins.machineE2b.text.movesTheEndThatE2bSetsFor": "Mueve el momento de finalización que E2B fija para un entorno aislado en ejecución. Los cargos de ejecución de E2B continúan.",
+  "plugins.machineE2b.text.buildThisE2bTemplateQuestion": "¿Compilar esta plantilla de E2B?",
+  "plugins.machineE2b.text.providerChargesApplyForBuildStorageAnd": "El proveedor cobra la compilación, el almacenamiento y la ejecución. Consulta https://e2b.dev/pricing para ver los precios actuales.",
+  "plugins.machineE2b.text.deleteThisE2bTemplateQuestion": "¿Eliminar esta plantilla de E2B?",
+  "plugins.machineE2b.text.deletingTheTemplatePermanentlyRemovesThisPrepared": "Al eliminar la plantilla se borra de forma permanente esta imagen preparada. E2B exige eliminar antes sus entornos aislados en ejecución y en pausa."
 }

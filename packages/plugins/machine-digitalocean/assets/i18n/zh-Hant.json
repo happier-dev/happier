@@ -19,5 +19,19 @@
   "plugins.machine.digitalocean.actions.power": "變更 DigitalOcean 電源狀態",
   "plugins.machine.digitalocean.actions.destroy": "刪除指定的 DigitalOcean 資源",
   "plugin.machineDigitalocean.name": "DigitalOcean 機器",
-  "plugin.machineDigitalocean.description": "使用你的雲端憑證管理已核對的 DigitalOcean 資源。"
+  "plugin.machineDigitalocean.description": "使用你的雲端憑證管理已核對的 DigitalOcean 資源。",
+  "plugins.machineDigitalocean.text.signInWithDigitalocean": "使用 DigitalOcean 登入",
+  "plugins.machineDigitalocean.text.buildThisDigitaloceanSnapshotQuestion": "建置此 DigitalOcean 快照？",
+  "plugins.machineDigitalocean.text.thisCreatesABillableTemporaryDropletAnd": "這會建立一個計費的暫時 Droplet，並保留一個計費的快照。價格請見 https://www.digitalocean.com/pricing。",
+  "plugins.machineDigitalocean.text.deleteTheseDigitaloceanPreparedResourcesQuestion": "刪除這些 DigitalOcean 已準備好的資源？",
+  "plugins.machineDigitalocean.text.thisPermanentlyDeletesTheOwnedTemporaryDroplet": "這會永久刪除自有的暫時 Droplet 和已準備好的快照。",
+  "plugins.machineDigitalocean.text.snapshotThisDigitaloceanDropletQuestion": "為此 DigitalOcean Droplet 建立快照？",
+  "plugins.machineDigitalocean.text.thisCreatesABillableSnapshotOfThe": "這會為所管理的這台 Droplet 的根磁碟建立一個計費的快照。不包括已掛載的磁碟區。",
+  "plugins.machineDigitalocean.text.createThisDigitaloceanDropletQuestion": "建立此 DigitalOcean Droplet？",
+  "plugins.machineDigitalocean.text.thisCreatesTheReviewedPaidResourceStopped": "這會建立已審核的付費資源。已停止的 Droplet 仍會計費。",
+  "plugins.machineDigitalocean.text.prepareThisDigitaloceanDropletForHappierQuestion": "為 Happier 準備此 DigitalOcean Droplet？",
+  "plugins.machineDigitalocean.text.changeThisDigitaloceanDropletsPowerQuestion": "變更此 DigitalOcean Droplet 的電源狀態？",
+  "plugins.machineDigitalocean.text.thisStartsOrStopsTheExactManaged": "這會啟動或停止所管理的這個資源。已停止的 Droplet 仍會計費。",
+  "plugins.machineDigitalocean.text.deleteThisDigitaloceanDropletQuestion": "刪除此 DigitalOcean Droplet？",
+  "plugins.machineDigitalocean.text.thisPermanentlyDeletesTheExactManagedDroplet": "這會永久刪除所管理的這台 Droplet 及其記錄在案的自有磁碟區。"
 }

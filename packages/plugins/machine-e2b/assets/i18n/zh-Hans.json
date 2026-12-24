@@ -15,5 +15,14 @@
   "plugins.machine.e2b.actions.put-file": "写入 E2B 客户机文件",
   "plugins.machine.e2b.fields.size": "大小",
   "plugin.machineE2b.name": "E2B 机器",
-  "plugin.machineE2b.description": "Linux 沙盒"
+  "plugin.machineE2b.description": "Linux 沙盒",
+  "plugins.machineE2b.text.manageThisE2bSandboxQuestion": "管理此 E2B 沙盒？",
+  "plugins.machineE2b.text.e2bBillsRunningComputePausePreservesMemory": "E2B 对运行中的计算资源计费。暂停会保留内存和磁盘；删除则永久移除两者。",
+  "plugins.machineE2b.text.templateIdOrAlias": "模板 ID 或别名",
+  "plugins.machineE2b.text.keepThisE2bSandboxAvailableQuestion": "保持此 E2B 沙盒可用？",
+  "plugins.machineE2b.text.movesTheEndThatE2bSetsFor": "推迟 E2B 为运行中沙盒设定的结束时间。E2B 的运行时费用会继续产生。",
+  "plugins.machineE2b.text.buildThisE2bTemplateQuestion": "构建此 E2B 模板？",
+  "plugins.machineE2b.text.providerChargesApplyForBuildStorageAnd": "构建、存储和运行时会产生提供商费用。当前价格请见 https://e2b.dev/pricing。",
+  "plugins.machineE2b.text.deleteThisE2bTemplateQuestion": "删除此 E2B 模板？",
+  "plugins.machineE2b.text.deletingTheTemplatePermanentlyRemovesThisPrepared": "删除模板会永久移除此已准备好的镜像。E2B 要求先删除其运行中和已暂停的沙盒。"
 }

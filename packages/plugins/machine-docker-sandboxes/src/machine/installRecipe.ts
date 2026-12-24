@@ -21,7 +21,7 @@ export const DOCKER_SANDBOXES_INSTALL_RECIPE: Omit<MachineRecipeV1, 'id'> = {
   steps: [
     { id: 'apt-prerequisites', kind: 'package', manager: 'apt', packages: [{ name: 'ca-certificates' }, { name: 'curl' }], when: aptWhen },
     { id: 'apt-source', kind: 'script', shell: 'sh', when: aptWhen,
-      review: { title: 'Docker package repository', description: 'Configure Docker’s official Ubuntu package repository. Docker Engine is not installed.' },
+      review: { title: { key: 'plugins.machineDockerSandboxes.text.dockerPackageRepository', fallback: 'Docker package repository' }, description: { key: 'plugins.machineDockerSandboxes.text.configureDockersOfficialUbuntuPackageRepositoryDocker', fallback: 'Configure Docker’s official Ubuntu package repository. Docker Engine is not installed.' } },
       body: `set -eu
 . /etc/os-release
 [ "$ID" = ubuntu ]

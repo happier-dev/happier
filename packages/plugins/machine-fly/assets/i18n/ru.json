@@ -43,5 +43,22 @@
   "plugins.machine.fly.actions.exec": "Выполнить операции ввода-вывода для закрытой настройки Fly",
   "plugins.machine.fly.actions.put-file": "Записать файл закрытой настройки Fly",
   "plugin.machineFly.name": "Машины Fly",
-  "plugin.machineFly.description": "Напрямую управляет Fly Machines и настраивает их закрыто."
+  "plugin.machineFly.description": "Напрямую управляет Fly Machines и настраивает их закрыто.",
+  "plugins.machineFly.text.organization": "Организация",
+  "plugins.machineFly.text.buildThisFlyImageQuestion": "Собрать этот образ Fly?",
+  "plugins.machineFly.text.flyChargesApplyWhileTheCleanBuilder": "Плата Fly взимается, пока работает чистый сборщик. Актуальные цены: https://fly.io/docs/about/pricing/.",
+  "plugins.machineFly.text.deleteThisFlyPreparedImageQuestion": "Удалить этот подготовленный образ Fly?",
+  "plugins.machineFly.text.thisRemovesTheOwnedBuilderAndThe": "Удаляет принадлежащий вам сборщик и приложение реестра подготовленного образа.",
+  "plugins.machineFly.text.createThisFlyMachineQuestion": "Создать эту машину Fly?",
+  "plugins.machineFly.text.thisCreatesTheReviewedPaidMachineAnd": "Создаёт проверенную платную машину и выбранное принадлежащее вам приложение или том.",
+  "plugins.machineFly.text.prepareThisFlyMachineForHappierQuestion": "Подготовить эту машину Fly для Happier?",
+  "plugins.machineFly.text.allowHappierToUseThePrivateNative": "Разрешите Happier использовать приватный транспорт для именно этой управляемой машины.",
+  "plugins.machineFly.text.changeThisFlyMachinesPowerQuestion": "Изменить питание этой машины Fly?",
+  "plugins.machineFly.text.stoppingResetsTheRootFilesystemWhileKeeping": "Остановка сбрасывает корневую файловую систему, сохраняя том. Возобновление может быть холодным запуском с потерей памяти работающих процессов.",
+  "plugins.machineFly.text.deleteThisFlyMachineQuestion": "Удалить эту машину Fly?",
+  "plugins.machineFly.text.thisPermanentlyDeletesTheExactMachineAnd": "Безвозвратно удаляет именно эту машину, её том и приложение. Ранее существовавшие подключённые ресурсы сохраняются.",
+  "plugins.machineFly.text.runHappierSetupInThisFlyMachineQuestion": "Выполнить настройку Happier на этой машине Fly?",
+  "plugins.machineFly.text.thisRunsTheAdmittedSetupCommandInside": "Выполняет утверждённую команду настройки внутри именно этой управляемой машины.",
+  "plugins.machineFly.text.writeThisFlyMachinesSetupFileQuestion": "Записать файл настройки этой машины Fly?",
+  "plugins.machineFly.text.thisWritesThePrivateSetupPayloadTo": "Записывает приватные данные настройки по проверенному пути внутри именно этой управляемой машины."
 }

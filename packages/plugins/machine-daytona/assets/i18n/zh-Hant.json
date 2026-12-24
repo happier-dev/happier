@@ -15,5 +15,16 @@
   "plugins.machine.daytona.actions.exec": "在 Daytona 客體系統中執行",
   "plugins.machine.daytona.actions.put-file": "寫入 Daytona 客體系統檔案",
   "plugin.machineDaytona.name": "Daytona 機器",
-  "plugin.machineDaytona.description": "將 Daytona 沙盒當作一般 Happier 機器建立和管理。"
+  "plugin.machineDaytona.description": "將 Daytona 沙盒當作一般 Happier 機器建立和管理。",
+  "plugins.machineDaytona.text.manageThisDaytonaSandboxQuestion": "管理此 Daytona 沙盒？",
+  "plugins.machineDaytona.text.daytonaChargesForSandboxResourcesStoppingRetains": "Daytona 對沙盒資源計費。停止會保留其檔案系統；刪除則永久移除。",
+  "plugins.machineDaytona.text.sandboxesThatPersistBetweenSessions": "在工作階段之間持續保留的沙盒",
+  "plugins.machineDaytona.text.daytonaAccount": "Daytona 帳戶",
+  "plugins.machineDaytona.text.aDaytonaOrganizationKeyWithSandboxWrite": "具有沙盒寫入和刪除權限的 Daytona 組織金鑰。",
+  "plugins.machineDaytona.text.keepThisDaytonaSandboxAvailableQuestion": "保持此 Daytona 沙盒可用？",
+  "plugins.machineDaytona.text.renewsTheProviderAutoStopTimerWhile": "在此 Happier 執行處於使用中期間，延長供應商的自動停止計時器。Daytona 的執行階段費用會持續產生。",
+  "plugins.machineDaytona.text.buildThisDaytonaSnapshotQuestion": "建置此 Daytona 快照？",
+  "plugins.machineDaytona.text.providerChargesApplyForBuildStorageAnd": "建置、儲存和執行階段會產生供應商費用。目前價格請見 https://www.daytona.io/pricing。",
+  "plugins.machineDaytona.text.deleteThisDaytonaSnapshotQuestion": "刪除此 Daytona 快照？",
+  "plugins.machineDaytona.text.deletingTheSnapshotPermanentlyRemovesThisPrepared": "刪除快照會永久移除此已準備好的映像檔。"
 }

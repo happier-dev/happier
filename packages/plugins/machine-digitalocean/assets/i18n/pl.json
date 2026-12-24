@@ -19,5 +19,19 @@
   "plugins.machine.digitalocean.actions.power": "Zmień stan zasilania zasobu DigitalOcean",
   "plugins.machine.digitalocean.actions.destroy": "Usuń wskazany zasób DigitalOcean",
   "plugin.machineDigitalocean.name": "Maszyny DigitalOcean",
-  "plugin.machineDigitalocean.description": "Zarządzaj sprawdzonymi zasobami DigitalOcean przy użyciu swoich danych logowania do chmury."
+  "plugin.machineDigitalocean.description": "Zarządzaj sprawdzonymi zasobami DigitalOcean przy użyciu swoich danych logowania do chmury.",
+  "plugins.machineDigitalocean.text.signInWithDigitalocean": "Zaloguj się przez DigitalOcean",
+  "plugins.machineDigitalocean.text.buildThisDigitaloceanSnapshotQuestion": "Zbudować tę migawkę DigitalOcean?",
+  "plugins.machineDigitalocean.text.thisCreatesABillableTemporaryDropletAnd": "Tworzy płatnego, tymczasowego Droplet i zachowuje płatną migawkę. Ceny: https://www.digitalocean.com/pricing.",
+  "plugins.machineDigitalocean.text.deleteTheseDigitaloceanPreparedResourcesQuestion": "Usunąć te przygotowane zasoby DigitalOcean?",
+  "plugins.machineDigitalocean.text.thisPermanentlyDeletesTheOwnedTemporaryDroplet": "Trwale usuwa należący do Ciebie tymczasowy Droplet i przygotowaną migawkę.",
+  "plugins.machineDigitalocean.text.snapshotThisDigitaloceanDropletQuestion": "Zrobić migawkę tego Droplet DigitalOcean?",
+  "plugins.machineDigitalocean.text.thisCreatesABillableSnapshotOfThe": "Tworzy płatną migawkę dysku głównego dokładnie tego zarządzanego Droplet. Dołączone woluminy nie są uwzględnione.",
+  "plugins.machineDigitalocean.text.createThisDigitaloceanDropletQuestion": "Utworzyć ten Droplet DigitalOcean?",
+  "plugins.machineDigitalocean.text.thisCreatesTheReviewedPaidResourceStopped": "Tworzy sprawdzony, płatny zasób. Zatrzymane Droplety nadal są płatne.",
+  "plugins.machineDigitalocean.text.prepareThisDigitaloceanDropletForHappierQuestion": "Przygotować ten Droplet DigitalOcean dla Happier?",
+  "plugins.machineDigitalocean.text.changeThisDigitaloceanDropletsPowerQuestion": "Zmienić zasilanie tego Droplet DigitalOcean?",
+  "plugins.machineDigitalocean.text.thisStartsOrStopsTheExactManaged": "Uruchamia lub zatrzymuje dokładnie ten zarządzany zasób. Zatrzymane Droplety nadal są płatne.",
+  "plugins.machineDigitalocean.text.deleteThisDigitaloceanDropletQuestion": "Usunąć ten Droplet DigitalOcean?",
+  "plugins.machineDigitalocean.text.thisPermanentlyDeletesTheExactManagedDroplet": "Trwale usuwa dokładnie ten zarządzany Droplet i zapisane należące do niego woluminy."
 }

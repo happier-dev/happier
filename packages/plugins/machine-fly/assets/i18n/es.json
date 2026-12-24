@@ -43,5 +43,22 @@
   "plugins.machine.fly.actions.exec": "Ejecutar E/S privada de arranque de Fly",
   "plugins.machine.fly.actions.put-file": "Escribir el archivo privado de arranque de Fly",
   "plugin.machineFly.name": "Máquinas de Fly",
-  "plugin.machineFly.description": "Controla Fly Machines directamente y las configura en privado."
+  "plugin.machineFly.description": "Controla Fly Machines directamente y las configura en privado.",
+  "plugins.machineFly.text.organization": "Organización",
+  "plugins.machineFly.text.buildThisFlyImageQuestion": "¿Compilar esta imagen de Fly?",
+  "plugins.machineFly.text.flyChargesApplyWhileTheCleanBuilder": "Se aplican cargos de Fly mientras se ejecuta el constructor limpio. Consulta https://fly.io/docs/about/pricing/ para ver los precios actuales.",
+  "plugins.machineFly.text.deleteThisFlyPreparedImageQuestion": "¿Eliminar esta imagen preparada de Fly?",
+  "plugins.machineFly.text.thisRemovesTheOwnedBuilderAndThe": "Se eliminan el constructor propio y la aplicación de registro de la imagen preparada.",
+  "plugins.machineFly.text.createThisFlyMachineQuestion": "¿Crear esta máquina de Fly?",
+  "plugins.machineFly.text.thisCreatesTheReviewedPaidMachineAnd": "Se crea la máquina de pago revisada y cualquier aplicación o volumen propio seleccionado.",
+  "plugins.machineFly.text.prepareThisFlyMachineForHappierQuestion": "¿Preparar esta máquina de Fly para Happier?",
+  "plugins.machineFly.text.allowHappierToUseThePrivateNative": "Permite que Happier use el transporte nativo privado de la máquina gestionada exacta.",
+  "plugins.machineFly.text.changeThisFlyMachinesPowerQuestion": "¿Cambiar el encendido de esta máquina de Fly?",
+  "plugins.machineFly.text.stoppingResetsTheRootFilesystemWhileKeeping": "Al detenerla se restablece el sistema de archivos raíz y se conserva su volumen. Al reanudarla puede haber un arranque en frío y se pierde la memoria en ejecución.",
+  "plugins.machineFly.text.deleteThisFlyMachineQuestion": "¿Eliminar esta máquina de Fly?",
+  "plugins.machineFly.text.thisPermanentlyDeletesTheExactMachineAnd": "Se eliminan de forma permanente la máquina exacta y su volumen y aplicación propios. Los recursos conectados que ya existían se conservan.",
+  "plugins.machineFly.text.runHappierSetupInThisFlyMachineQuestion": "¿Ejecutar la configuración de Happier en esta máquina de Fly?",
+  "plugins.machineFly.text.thisRunsTheAdmittedSetupCommandInside": "Ejecuta el comando de configuración admitido dentro de la máquina gestionada exacta.",
+  "plugins.machineFly.text.writeThisFlyMachinesSetupFileQuestion": "¿Escribir el archivo de configuración de esta máquina de Fly?",
+  "plugins.machineFly.text.thisWritesThePrivateSetupPayloadTo": "Escribe los datos privados de configuración en su ruta revisada dentro de la máquina gestionada exacta."
 }

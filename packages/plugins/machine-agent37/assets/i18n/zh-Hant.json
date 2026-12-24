@@ -13,5 +13,13 @@
   "plugins.machine.agent37.actions.exec": "在 Agent37 客體系統中執行指令",
   "plugins.machine.agent37.actions.put-file": "寫入 Agent37 客體系統檔案",
   "plugin.machineAgent37.name": "Agent37 機器",
-  "plugin.machineAgent37.description": "持久的 Linux 機器"
+  "plugin.machineAgent37.description": "持久的 Linux 機器",
+  "plugins.machineAgent37.text.retainedDiskIncludingWhileStopped": "保留的磁碟（包括停止期間）",
+  "plugins.machineAgent37.text.manageThisAgent37MachineQuestion": "管理此 Agent37 機器？",
+  "plugins.machineAgent37.text.agent37BillsRunningComputeAndRetainedDisk": "Agent37 對執行中的運算資源和保留的磁碟計費。停止屬於冷關機，保留的磁碟仍會計費。刪除將永久移除該執行個體。",
+  "plugins.machineAgent37.text.linuxMachine": "Linux 機器",
+  "plugins.machineAgent37.text.buildThisAgent37TemplateQuestion": "建置此 Agent37 範本？",
+  "plugins.machineAgent37.text.agent37CloudBuildsAreFreeProviderCharges": "Agent37 的雲端建置免費。執行個體和保留的儲存空間會產生供應商費用，詳見 https://www.agent37.com/docs/agents-api/billing。進行中的建置在取消後仍會繼續，直到 Agent37 完成。",
+  "plugins.machineAgent37.text.deleteThisAgent37TemplateQuestion": "刪除此 Agent37 範本？",
+  "plugins.machineAgent37.text.thisRemovesTheWorkspaceTemplateExistingInstances": "這會移除該工作區範本。現有執行個體保留其映像檔。若要在刪除這些執行個體後從實體層面清除映像檔，請聯絡 Agent37 支援團隊。"
 }

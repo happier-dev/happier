@@ -13,5 +13,13 @@
   "plugins.machine.agent37.actions.exec": "Executa una ordre a la instància convidada d'Agent37",
   "plugins.machine.agent37.actions.put-file": "Escriu un fitxer a la instància convidada d'Agent37",
   "plugin.machineAgent37.name": "Màquines Agent37",
-  "plugin.machineAgent37.description": "Màquines Linux persistents"
+  "plugin.machineAgent37.description": "Màquines Linux persistents",
+  "plugins.machineAgent37.text.retainedDiskIncludingWhileStopped": "Disc retingut, també mentre està aturat",
+  "plugins.machineAgent37.text.manageThisAgent37MachineQuestion": "Vols gestionar aquesta màquina d’Agent37?",
+  "plugins.machineAgent37.text.agent37BillsRunningComputeAndRetainedDisk": "Agent37 factura la computació en execució i el disc retingut. Aturar és un apagat en fred; el disc retingut continua facturant-se. Eliminar esborra la instància de manera permanent.",
+  "plugins.machineAgent37.text.linuxMachine": "Màquina Linux",
+  "plugins.machineAgent37.text.buildThisAgent37TemplateQuestion": "Vols compilar aquesta plantilla d’Agent37?",
+  "plugins.machineAgent37.text.agent37CloudBuildsAreFreeProviderCharges": "Les compilacions al núvol d’Agent37 són gratuïtes. El proveïdor cobra les instàncies i l’emmagatzematge retingut; consulta https://www.agent37.com/docs/agents-api/billing. Una compilació activa continua després de cancel·lar-la fins que Agent37 l’acabi.",
+  "plugins.machineAgent37.text.deleteThisAgent37TemplateQuestion": "Vols eliminar aquesta plantilla d’Agent37?",
+  "plugins.machineAgent37.text.thisRemovesTheWorkspaceTemplateExistingInstances": "S’elimina la plantilla de l’espai de treball. Les instàncies existents conserven la seva imatge. Contacta amb el suport d’Agent37 per purgar físicament la imatge quan s’hagin eliminat aquestes instàncies."
 }

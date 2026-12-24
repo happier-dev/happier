@@ -15,5 +15,14 @@
   "plugins.machine.e2b.actions.put-file": "E2B のゲスト環境にファイルを書き込む",
   "plugins.machine.e2b.fields.size": "サイズ",
   "plugin.machineE2b.name": "E2B マシン",
-  "plugin.machineE2b.description": "Linux サンドボックス"
+  "plugin.machineE2b.description": "Linux サンドボックス",
+  "plugins.machineE2b.text.manageThisE2bSandboxQuestion": "このE2Bサンドボックスを管理しますか？",
+  "plugins.machineE2b.text.e2bBillsRunningComputePausePreservesMemory": "E2Bは、実行中のコンピューティングに課金します。一時停止するとメモリとディスクが保持され、削除すると両方が完全に削除されます。",
+  "plugins.machineE2b.text.templateIdOrAlias": "テンプレートIDまたはエイリアス",
+  "plugins.machineE2b.text.keepThisE2bSandboxAvailableQuestion": "このE2Bサンドボックスを使える状態に保ちますか？",
+  "plugins.machineE2b.text.movesTheEndThatE2bSetsFor": "E2Bが実行中のサンドボックスに設定する終了時刻を延長します。E2Bの実行料金は引き続き発生します。",
+  "plugins.machineE2b.text.buildThisE2bTemplateQuestion": "このE2Bテンプレートをビルドしますか？",
+  "plugins.machineE2b.text.providerChargesApplyForBuildStorageAnd": "ビルド、ストレージ、実行にプロバイダーの料金が発生します。最新の料金は https://e2b.dev/pricing を参照してください。",
+  "plugins.machineE2b.text.deleteThisE2bTemplateQuestion": "このE2Bテンプレートを削除しますか？",
+  "plugins.machineE2b.text.deletingTheTemplatePermanentlyRemovesThisPrepared": "テンプレートを削除すると、この準備済みのイメージが完全に削除されます。E2Bでは、先に実行中および一時停止中のサンドボックスを削除する必要があります。"
 }

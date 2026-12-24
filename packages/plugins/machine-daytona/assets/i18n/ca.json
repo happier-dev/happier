@@ -15,5 +15,16 @@
   "plugins.machine.daytona.actions.exec": "Executa a la instància convidada de Daytona",
   "plugins.machine.daytona.actions.put-file": "Escriu un fitxer a la instància convidada de Daytona",
   "plugin.machineDaytona.name": "Màquines Daytona",
-  "plugin.machineDaytona.description": "Crea i gestiona entorns aïllats de Daytona com a màquines normals de Happier."
+  "plugin.machineDaytona.description": "Crea i gestiona entorns aïllats de Daytona com a màquines normals de Happier.",
+  "plugins.machineDaytona.text.manageThisDaytonaSandboxQuestion": "Vols gestionar aquest entorn aïllat de Daytona?",
+  "plugins.machineDaytona.text.daytonaChargesForSandboxResourcesStoppingRetains": "Daytona cobra els recursos de l’entorn aïllat. En aturar-lo es conserva el seu sistema de fitxers; en eliminar-lo s’esborra de manera permanent.",
+  "plugins.machineDaytona.text.sandboxesThatPersistBetweenSessions": "Entorns aïllats que persisteixen entre sessions",
+  "plugins.machineDaytona.text.daytonaAccount": "Compte de Daytona",
+  "plugins.machineDaytona.text.aDaytonaOrganizationKeyWithSandboxWrite": "Una clau d’organització de Daytona amb permisos d’escriptura i eliminació d’entorns aïllats.",
+  "plugins.machineDaytona.text.keepThisDaytonaSandboxAvailableQuestion": "Vols mantenir disponible aquest entorn aïllat de Daytona?",
+  "plugins.machineDaytona.text.renewsTheProviderAutoStopTimerWhile": "Renova el temporitzador d’aturada automàtica del proveïdor mentre aquesta execució de Happier és activa. Els càrrecs d’execució de Daytona continuen.",
+  "plugins.machineDaytona.text.buildThisDaytonaSnapshotQuestion": "Vols compilar aquesta instantània de Daytona?",
+  "plugins.machineDaytona.text.providerChargesApplyForBuildStorageAnd": "El proveïdor cobra la compilació, l’emmagatzematge i l’execució. Consulta https://www.daytona.io/pricing per veure els preus actuals.",
+  "plugins.machineDaytona.text.deleteThisDaytonaSnapshotQuestion": "Vols eliminar aquesta instantània de Daytona?",
+  "plugins.machineDaytona.text.deletingTheSnapshotPermanentlyRemovesThisPrepared": "En eliminar la instantània s’esborra de manera permanent aquesta imatge preparada."
 }

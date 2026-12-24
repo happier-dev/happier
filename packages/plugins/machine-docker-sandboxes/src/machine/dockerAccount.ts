@@ -45,10 +45,10 @@ export const DOCKER_ACCOUNT_DESCRIPTOR = {
       outcomeReconciliation: 'none', credentialOrigin: 'authentication',
       setup: { url: 'https://app.docker.com/settings/personal-access-tokens', createKeyTitle: 'Create Docker personal access token',
         checklist: ['Use a Docker personal access token with Read permission.', 'Select Allow Cloud Sandboxes access to also use Docker cloud.'] },
-      configuration: { scope: 'account', changeBehavior: 'reconnect', fields: [{ id: 'username', title: 'Docker ID', required: true, secret: false,
+      configuration: { scope: 'account', changeBehavior: 'reconnect', fields: [{ id: 'username', title: { key: 'plugins.machineDockerSandboxes.text.dockerId', fallback: 'Docker ID' }, required: true, secret: false,
         schema: { type: 'string', minLength: 1 } }] }, credentialFieldKeys: { token: 'token' },
       directExport: { contractVersion: CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 },
-      fields: [{ id: 'token', title: 'Personal access token', secret: true, schema: { type: 'string', minLength: 1 } }],
+      fields: [{ id: 'token', title: { key: 'bundledPlugins.shared.personalAccessToken', fallback: 'Personal access token' }, secret: true, schema: { type: 'string', minLength: 1 } }],
     }],
   } }, runtime: DOCKER_CONNECTED_ACCOUNT_RUNTIME, accountRuntime: DOCKER_PORTABLE_ACCOUNT_RUNTIME,
 } as const satisfies PluginConnectedAccountDefinition;

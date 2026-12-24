@@ -4,8 +4,8 @@ import { BILLING, RETENTION, LaunchSchema, ResourceSchema, OperationSchema, Prep
   PreparedArtifactSchema, PreparationOperationSchema } from './schemas.js';
 
 export const DOCKER_CLOUD_PROVISIONER = {
-  title: 'Docker cloud', icon: 'cloud', resourceKind: 'docker-cloud-sandbox', schemaVersion: 1, enrollmentRole: 'sandbox',
-  kindTitle: machinePresentationLabel('kind'), description: 'Hosted Docker sandboxes',
+  title: { key: 'plugins.machineDockerSandboxes.text.dockerCloud', fallback: 'Docker cloud' }, icon: 'cloud', resourceKind: 'docker-cloud-sandbox', schemaVersion: 1, enrollmentRole: 'sandbox',
+  kindTitle: machinePresentationLabel('kind'), description: { key: 'plugins.machineDockerSandboxes.text.hostedDockerSandboxes', fallback: 'Hosted Docker sandboxes' },
   launchSchema: LaunchSchema.jsonSchema, resourceSchema: ResourceSchema.jsonSchema, resourceIdPath: 'sandboxName', resourceIdentityPath: 'sandboxName',
   sessionPlacement: { kind: 'remote', supportsAgentNativeSandbox: false },
   platforms: ['darwin', 'linux', 'win32'], prerequisites: [], billing: BILLING, retention: RETENTION,

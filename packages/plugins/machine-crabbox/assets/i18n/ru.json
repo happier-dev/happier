@@ -27,5 +27,11 @@
   "machineCrabbox.presentation.coordinatorDescription": "Серверы вашего координатора",
   "plugins.machine.crabbox.actions.install": "Установить Crabbox",
   "plugin.machineCrabbox.name": "Машины Crabbox",
-  "plugin.machineCrabbox.description": "Арендованные машины Crabbox, которые Happier настраивает по SSH."
+  "plugin.machineCrabbox.description": "Арендованные машины Crabbox, которые Happier настраивает по SSH.",
+  "plugins.machineCrabbox.text.crabboxCoordinator": "Координатор Crabbox",
+  "plugins.machineCrabbox.text.coordinatorUrl": "URL координатора",
+  "plugins.machineCrabbox.text.namespace": "Пространство имён",
+  "plugins.machineCrabbox.text.coordinatorToken": "Токен координатора",
+  "plugins.machineCrabbox.text.installCrabboxOnThisComputerQuestion": "Установить Crabbox на этот компьютер?",
+  "plugins.machineCrabbox.text.downloadTheCompleteVerifiedCrabboxDistributionFor": "Загрузите полный проверенный дистрибутив Crabbox для этого компьютера."
 }

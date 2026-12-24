@@ -15,5 +15,14 @@
   "plugins.machine.e2b.actions.put-file": "Записать файл в гостевую систему E2B",
   "plugins.machine.e2b.fields.size": "Размер",
   "plugin.machineE2b.name": "Машины E2B",
-  "plugin.machineE2b.description": "Песочницы Linux"
+  "plugin.machineE2b.description": "Песочницы Linux",
+  "plugins.machineE2b.text.manageThisE2bSandboxQuestion": "Управлять этой песочницей E2B?",
+  "plugins.machineE2b.text.e2bBillsRunningComputePausePreservesMemory": "E2B берёт плату за работающие вычисления. Приостановка сохраняет память и диск; удаление безвозвратно удаляет и то, и другое.",
+  "plugins.machineE2b.text.templateIdOrAlias": "Идентификатор или псевдоним шаблона",
+  "plugins.machineE2b.text.keepThisE2bSandboxAvailableQuestion": "Оставить эту песочницу E2B доступной?",
+  "plugins.machineE2b.text.movesTheEndThatE2bSetsFor": "Сдвигает срок окончания, который E2B задаёт для работающей песочницы. Плата E2B за работу продолжает взиматься.",
+  "plugins.machineE2b.text.buildThisE2bTemplateQuestion": "Собрать этот шаблон E2B?",
+  "plugins.machineE2b.text.providerChargesApplyForBuildStorageAnd": "Провайдер берёт плату за сборку, хранение и работу. Актуальные цены: https://e2b.dev/pricing.",
+  "plugins.machineE2b.text.deleteThisE2bTemplateQuestion": "Удалить этот шаблон E2B?",
+  "plugins.machineE2b.text.deletingTheTemplatePermanentlyRemovesThisPrepared": "Удаление шаблона безвозвратно удаляет этот подготовленный образ. E2B требует сначала удалить его работающие и приостановленные песочницы."
 }

@@ -15,5 +15,14 @@
   "plugins.machine.e2b.actions.put-file": "寫入 E2B 客體系統檔案",
   "plugins.machine.e2b.fields.size": "大小",
   "plugin.machineE2b.name": "E2B 機器",
-  "plugin.machineE2b.description": "Linux 沙盒"
+  "plugin.machineE2b.description": "Linux 沙盒",
+  "plugins.machineE2b.text.manageThisE2bSandboxQuestion": "管理此 E2B 沙盒？",
+  "plugins.machineE2b.text.e2bBillsRunningComputePausePreservesMemory": "E2B 對執行中的運算資源計費。暫停會保留記憶體和磁碟；刪除則永久移除兩者。",
+  "plugins.machineE2b.text.templateIdOrAlias": "範本 ID 或別名",
+  "plugins.machineE2b.text.keepThisE2bSandboxAvailableQuestion": "保持此 E2B 沙盒可用？",
+  "plugins.machineE2b.text.movesTheEndThatE2bSetsFor": "延後 E2B 為執行中沙盒設定的結束時間。E2B 的執行階段費用會持續產生。",
+  "plugins.machineE2b.text.buildThisE2bTemplateQuestion": "建置此 E2B 範本？",
+  "plugins.machineE2b.text.providerChargesApplyForBuildStorageAnd": "建置、儲存和執行階段會產生供應商費用。目前價格請見 https://e2b.dev/pricing。",
+  "plugins.machineE2b.text.deleteThisE2bTemplateQuestion": "刪除此 E2B 範本？",
+  "plugins.machineE2b.text.deletingTheTemplatePermanentlyRemovesThisPrepared": "刪除範本會永久移除此已準備好的映像檔。E2B 要求先刪除其執行中和已暫停的沙盒。"
 }

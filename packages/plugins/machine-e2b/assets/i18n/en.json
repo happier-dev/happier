@@ -15,5 +15,14 @@
   "plugins.machine.e2b.actions.put-file": "Write E2B guest file",
   "plugins.machine.e2b.fields.size": "Size",
   "plugin.machineE2b.name": "E2B Machines",
-  "plugin.machineE2b.description": "Linux sandboxes"
+  "plugin.machineE2b.description": "Linux sandboxes",
+  "plugins.machineE2b.text.manageThisE2bSandboxQuestion": "Manage this E2B sandbox?",
+  "plugins.machineE2b.text.e2bBillsRunningComputePausePreservesMemory": "E2B bills running compute. Pause preserves memory and disk; delete permanently removes both.",
+  "plugins.machineE2b.text.templateIdOrAlias": "Template ID or alias",
+  "plugins.machineE2b.text.keepThisE2bSandboxAvailableQuestion": "Keep this E2B sandbox available?",
+  "plugins.machineE2b.text.movesTheEndThatE2bSetsFor": "Moves the end that E2B sets for a running sandbox. E2B runtime charges continue.",
+  "plugins.machineE2b.text.buildThisE2bTemplateQuestion": "Build this E2B template?",
+  "plugins.machineE2b.text.providerChargesApplyForBuildStorageAnd": "Provider charges apply for build, storage, and runtime. See https://e2b.dev/pricing for current pricing.",
+  "plugins.machineE2b.text.deleteThisE2bTemplateQuestion": "Delete this E2B template?",
+  "plugins.machineE2b.text.deletingTheTemplatePermanentlyRemovesThisPrepared": "Deleting the template permanently removes this prepared image. E2B requires its running and paused sandboxes to be deleted first."
 }

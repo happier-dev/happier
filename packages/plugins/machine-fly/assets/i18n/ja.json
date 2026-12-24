@@ -43,5 +43,22 @@
   "plugins.machine.fly.actions.exec": "Fly の非公開の初期化 I/O を実行",
   "plugins.machine.fly.actions.put-file": "Fly の非公開の初期化ファイルを書き込む",
   "plugin.machineFly.name": "Fly マシン",
-  "plugin.machineFly.description": "Fly Machines を直接操作し、非公開で設定します。"
+  "plugin.machineFly.description": "Fly Machines を直接操作し、非公開で設定します。",
+  "plugins.machineFly.text.organization": "組織",
+  "plugins.machineFly.text.buildThisFlyImageQuestion": "このFlyイメージをビルドしますか？",
+  "plugins.machineFly.text.flyChargesApplyWhileTheCleanBuilder": "クリーンなビルダーの実行中は、Flyの料金が発生します。最新の料金は https://fly.io/docs/about/pricing/ を参照してください。",
+  "plugins.machineFly.text.deleteThisFlyPreparedImageQuestion": "このFlyの準備済みイメージを削除しますか？",
+  "plugins.machineFly.text.thisRemovesTheOwnedBuilderAndThe": "所有しているビルダーと、準備済みイメージのレジストリアプリを削除します。",
+  "plugins.machineFly.text.createThisFlyMachineQuestion": "このFlyマシンを作成しますか？",
+  "plugins.machineFly.text.thisCreatesTheReviewedPaidMachineAnd": "確認済みの有料マシンと、選択した所有のアプリまたはボリュームを作成します。",
+  "plugins.machineFly.text.prepareThisFlyMachineForHappierQuestion": "このFlyマシンをHappier用に準備しますか？",
+  "plugins.machineFly.text.allowHappierToUseThePrivateNative": "管理対象マシンに対して、プライベートなネイティブ接続をHappierが使うことを許可します。",
+  "plugins.machineFly.text.changeThisFlyMachinesPowerQuestion": "このFlyマシンの電源状態を変更しますか？",
+  "plugins.machineFly.text.stoppingResetsTheRootFilesystemWhileKeeping": "停止するとルートファイルシステムはリセットされますが、ボリュームは保持されます。再開時はコールドスタートになり、実行中のメモリが失われる場合があります。",
+  "plugins.machineFly.text.deleteThisFlyMachineQuestion": "このFlyマシンを削除しますか？",
+  "plugins.machineFly.text.thisPermanentlyDeletesTheExactMachineAnd": "このマシンと、所有しているボリュームおよびアプリを完全に削除します。もとから接続されていたリソースは残ります。",
+  "plugins.machineFly.text.runHappierSetupInThisFlyMachineQuestion": "このFlyマシンでHappierのセットアップを実行しますか？",
+  "plugins.machineFly.text.thisRunsTheAdmittedSetupCommandInside": "承認済みのセットアップコマンドを、管理対象マシンの内部で実行します。",
+  "plugins.machineFly.text.writeThisFlyMachinesSetupFileQuestion": "このFlyマシンのセットアップファイルを書き込みますか？",
+  "plugins.machineFly.text.thisWritesThePrivateSetupPayloadTo": "プライベートなセットアップペイロードを、管理対象マシン内の確認済みパスに書き込みます。"
 }

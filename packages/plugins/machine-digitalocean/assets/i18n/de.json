@@ -19,5 +19,19 @@
   "plugins.machine.digitalocean.actions.power": "Betriebszustand der DigitalOcean-Ressource ändern",
   "plugins.machine.digitalocean.actions.destroy": "Bestimmte DigitalOcean-Ressource löschen",
   "plugin.machineDigitalocean.name": "DigitalOcean-Rechner",
-  "plugin.machineDigitalocean.description": "Geprüfte DigitalOcean-Ressourcen mit deinen Cloud-Zugangsdaten verwalten."
+  "plugin.machineDigitalocean.description": "Geprüfte DigitalOcean-Ressourcen mit deinen Cloud-Zugangsdaten verwalten.",
+  "plugins.machineDigitalocean.text.signInWithDigitalocean": "Mit DigitalOcean anmelden",
+  "plugins.machineDigitalocean.text.buildThisDigitaloceanSnapshotQuestion": "Diese DigitalOcean-Momentaufnahme erstellen?",
+  "plugins.machineDigitalocean.text.thisCreatesABillableTemporaryDropletAnd": "Es wird ein kostenpflichtiges temporäres Droplet erstellt und eine kostenpflichtige Momentaufnahme aufbewahrt. Preise findest du unter https://www.digitalocean.com/pricing.",
+  "plugins.machineDigitalocean.text.deleteTheseDigitaloceanPreparedResourcesQuestion": "Diese vorbereiteten DigitalOcean-Ressourcen löschen?",
+  "plugins.machineDigitalocean.text.thisPermanentlyDeletesTheOwnedTemporaryDroplet": "Das von Happier erstellte temporäre Droplet und die vorbereitete Momentaufnahme werden dauerhaft gelöscht.",
+  "plugins.machineDigitalocean.text.snapshotThisDigitaloceanDropletQuestion": "Momentaufnahme dieses DigitalOcean-Droplets erstellen?",
+  "plugins.machineDigitalocean.text.thisCreatesABillableSnapshotOfThe": "Es wird eine kostenpflichtige Momentaufnahme der Root-Festplatte genau dieses verwalteten Droplets erstellt. Angehängte Volumes sind nicht enthalten.",
+  "plugins.machineDigitalocean.text.createThisDigitaloceanDropletQuestion": "Dieses DigitalOcean-Droplet erstellen?",
+  "plugins.machineDigitalocean.text.thisCreatesTheReviewedPaidResourceStopped": "Die geprüfte kostenpflichtige Ressource wird erstellt. Auch gestoppte Droplets werden weiterhin berechnet.",
+  "plugins.machineDigitalocean.text.prepareThisDigitaloceanDropletForHappierQuestion": "Dieses DigitalOcean-Droplet für Happier vorbereiten?",
+  "plugins.machineDigitalocean.text.changeThisDigitaloceanDropletsPowerQuestion": "Dieses DigitalOcean-Droplet starten oder stoppen?",
+  "plugins.machineDigitalocean.text.thisStartsOrStopsTheExactManaged": "Genau diese verwaltete Ressource wird gestartet oder gestoppt. Auch gestoppte Droplets werden weiterhin berechnet.",
+  "plugins.machineDigitalocean.text.deleteThisDigitaloceanDropletQuestion": "Dieses DigitalOcean-Droplet löschen?",
+  "plugins.machineDigitalocean.text.thisPermanentlyDeletesTheExactManagedDroplet": "Genau dieses verwaltete Droplet und die dafür von Happier erstellten Volumes werden dauerhaft gelöscht."
 }

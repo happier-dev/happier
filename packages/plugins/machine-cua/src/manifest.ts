@@ -43,7 +43,7 @@ function bytes(encoded: string) {
 function roles(id: CuaLocalProvisionerId) {
     return {
         prepareBuild: { ...defaults, title: { key: 'plugins.machine.cua.actions.local-prepare-build', fallback: 'Prepare a clean Cua checkpoint' }, dangerLevel: 'writesLocal' as const,
-            confirmation: { title: 'Build this prepared Cua image?' },
+            confirmation: { title: { key: 'plugins.machineCua.text.buildThisPreparedCuaImageQuestion', fallback: 'Build this prepared Cua image?' } },
             inputSchema: CuaPreparationSchemas.buildInput, resultSchema: CuaPreparationSchemas.buildResult,
             async run(input: ReturnType<typeof CuaPreparationSchemas.buildInput.parse>, context: PluginInvocationContext) {
                 return createCuaPreparation(await nativeClient(context), id, context.invokedAtMs, context.signal).build(input.operationId, input.input);
@@ -55,7 +55,7 @@ function roles(id: CuaLocalProvisionerId) {
                 return createCuaPreparation(await nativeClient(context), id, context.invokedAtMs, context.signal).inspect(value);
             } },
         prepareDestroy: { ...defaults, title: { key: 'plugins.machine.cua.actions.local-prepare-destroy', fallback: 'Delete an owned Cua checkpoint' }, dangerLevel: 'destructive' as const,
-            confirmation: { title: 'Delete this prepared Cua image?' },
+            confirmation: { title: { key: 'plugins.machineCua.text.deleteThisPreparedCuaImageQuestion', fallback: 'Delete this prepared Cua image?' } },
             inputSchema: CuaPreparationSchemas.destroyInput, resultSchema: CuaPreparationSchemas.destroyResult,
             async run(input: ReturnType<typeof CuaPreparationSchemas.destroyInput.parse>, context: PluginInvocationContext) {
                 // The admitted union requires at least one qualified reference.
@@ -63,7 +63,7 @@ function roles(id: CuaLocalProvisionerId) {
                 return createCuaPreparation(await nativeClient(context), id, context.invokedAtMs, context.signal).destroy(value);
             } },
         stream: { ...defaults, title: { key: 'plugins.machine.cua.actions.local-stream', fallback: 'Open a private Cua child channel' }, dangerLevel: 'writesLocal' as const,
-            confirmation: { title: 'Open this Cua child channel?' },
+            confirmation: { title: { key: 'plugins.machineCua.text.openThisCuaChildChannelQuestion', fallback: 'Open this Cua child channel?' } },
             inputSchema: schemas.streamInput, resultSchema: MachineProvisionerNativeStreamResultV1Schema,
             async run(input: ReturnType<typeof schemas.streamInput.parse>, context: PluginInvocationContext) {
                 const channel = await (await provider(id, context)).stream(input.resource, input.argv, context.services.exec);
@@ -111,7 +111,7 @@ function roles(id: CuaLocalProvisionerId) {
                 }
             } },
         acquire: { ...defaults, title: { key: 'plugins.machine.cua.actions.local-acquire', fallback: 'Create Cua local machine' }, dangerLevel: 'writesLocal' as const,
-            confirmation: { title: 'Create this Cua local machine?' },
+            confirmation: { title: { key: 'plugins.machineCua.text.createThisCuaLocalMachineQuestion', fallback: 'Create this Cua local machine?' } },
             inputSchema: schemas.acquireInput, resultSchema: schemas.acquireResult,
             async run(input: Readonly<{ launch: CuaLocalLaunchV1; managedId?: string }>, context: PluginInvocationContext) {
                 // No native effect has occurred when dependency qualification
@@ -124,7 +124,7 @@ function roles(id: CuaLocalProvisionerId) {
                 return prepared.acquire(input.launch, input.managedId);
             } },
         bootstrap: { ...defaults, title: { key: 'plugins.machine.cua.actions.local-bootstrap', fallback: 'Resolve Cua private native bootstrap' }, dangerLevel: 'writesLocal' as const,
-            confirmation: { title: 'Resolve private Cua bootstrap?' },
+            confirmation: { title: { key: 'plugins.machineCua.text.resolvePrivateCuaBootstrapQuestion', fallback: 'Resolve private Cua bootstrap?' } },
             inputSchema: schemas.bootstrapInput, resultSchema: MachineProvisionerBootstrapCarrierV1Schema,
             async run(input: Readonly<{ resource: CuaLocalResourceV1 }>, context: PluginInvocationContext) {
                 return (await provider(id, context)).bootstrap(input.resource);
@@ -136,14 +136,14 @@ function roles(id: CuaLocalProvisionerId) {
                 catch (error) { return projectMachineProvisionerActionFailure(error, () => observeMachineProvisionerNativeRead(context.invokedAtMs, { kind: 'unknown', reason: 'cua_native_unavailable' })); }
             } },
         power: { ...defaults, title: { key: 'plugins.machine.cua.actions.local-power', fallback: 'Change Cua local machine power' }, dangerLevel: 'writesLocal' as const,
-            confirmation: { title: 'Change this Cua machine’s power?' },
+            confirmation: { title: { key: 'plugins.machineCua.text.changeThisCuaMachinesPowerQuestion', fallback: 'Change this Cua machine’s power?' } },
             inputSchema: schemas.powerInput, resultSchema: MachineProvisionerPowerResultV1Schema,
             async run(input: ReturnType<typeof schemas.powerInput.parse>, context: PluginInvocationContext) {
                 try { return await (await provider(id, context)).power(input.resource, input.intent); }
                 catch (error) { return projectMachineProvisionerActionFailure(error, () => ({ kind: 'unknown' as const, code: 'cua_native_unavailable' })); }
             } },
         destroy: { ...defaults, title: { key: 'plugins.machine.cua.actions.local-destroy', fallback: 'Delete exact created Cua local machine' }, dangerLevel: 'destructive' as const,
-            confirmation: { title: 'Delete this Cua local machine?', body: 'The exact created resource and its retained storage will be deleted.' },
+            confirmation: { title: { key: 'plugins.machineCua.text.deleteThisCuaLocalMachineQuestion', fallback: 'Delete this Cua local machine?' }, body: { key: 'plugins.machineCua.text.theExactCreatedResourceAndItsRetained', fallback: 'The exact created resource and its retained storage will be deleted.' } },
             inputSchema: CuaLocalReconciliationSchemas.destroyInput, resultSchema: MachineProvisionerPowerResultV1Schema,
             async run(input: ReturnType<typeof CuaLocalReconciliationSchemas.destroyInput.parse>, context: PluginInvocationContext) {
                 try {
@@ -154,7 +154,7 @@ function roles(id: CuaLocalProvisionerId) {
                 catch (error) { return projectMachineProvisionerActionFailure(error, () => ({ kind: 'unknown' as const, code: 'cua_cleanup_incomplete' })); }
             } },
         exec: { ...defaults, title: { key: 'plugins.machine.cua.actions.local-exec', fallback: 'Execute private Cua bootstrap IO' }, dangerLevel: 'writesLocal' as const,
-            confirmation: { title: 'Run private Cua bootstrap command?' },
+            confirmation: { title: { key: 'plugins.machineCua.text.runPrivateCuaBootstrapCommandQuestion', fallback: 'Run private Cua bootstrap command?' } },
             inputSchema: schemas.execInput, resultSchema: MachineProvisionerNativeExecResultV1Schema,
             async run(input: ReturnType<typeof schemas.execInput.parse>, context: PluginInvocationContext) {
                 const result = await (await provider(id, context)).exec(input.resource, input.argv,
@@ -166,7 +166,7 @@ function roles(id: CuaLocalProvisionerId) {
                     stdoutTruncated: result.stdoutTruncated, stderrTruncated: result.stderrTruncated };
             } },
         putFile: { ...defaults, title: { key: 'plugins.machine.cua.actions.local-put-file', fallback: 'Write private Cua bootstrap file' }, dangerLevel: 'writesLocal' as const,
-            confirmation: { title: 'Write this private Cua bootstrap file?' },
+            confirmation: { title: { key: 'plugins.machineCua.text.writeThisPrivateCuaBootstrapFileQuestion', fallback: 'Write this private Cua bootstrap file?' } },
             inputSchema: schemas.putFileInput, resultSchema: MachineProvisionerPutFileResultV1Schema,
             async run(input: ReturnType<typeof schemas.putFileInput.parse>, context: PluginInvocationContext) {
                 try { return await (await provider(id, context)).putFile(input.resource, input.guestPath, bytes(input.bytesBase64), input.mode); }
@@ -226,7 +226,7 @@ export const CUA_PLUGIN = definePlugin({
     ], optional: [] },
     connectedAccountDescriptors: remoteAccounts,
     managedDependencies: { [dependencyId]: { id: dependencyId, title: 'Cua', executable: 'cua',
-        description: 'Native Cua CLI; native components retain their own license and runtime prerequisites.',
+        description: { key: 'plugins.machineCua.text.nativeCuaCliNativeComponentsRetainTheir', fallback: 'Native Cua CLI; native components retain their own license and runtime prerequisites.' },
         sources: [{ kind: 'system', executableNames: ['cua'], versionArguments: ['--version'], minimumVersion: CUA_CLI_MINIMUM_VERSION }, CUA_CLI_ARCHIVE_SOURCE] } },
     ui: { translations: [
       { locale: "en", resourceId: "i18n-en" },
@@ -247,8 +247,8 @@ export const CUA_PLUGIN = definePlugin({
     actions: {
         [installAction]: { changesAccount: true, scopes: ['machine'], surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'], execution: { target: 'daemon' },
             title: { key: 'plugins.machine.cua.actions.install', fallback: 'Install Cua' }, dangerLevel: 'writesLocal',
-            confirmation: { title: 'Install Cua on this computer?',
-                body: 'Download the verified official Cua CLI release for this computer. Native runtime dependencies and their licenses remain separate; this does not elevate privileges or configure virtualization.', confirmLabel: 'Install' },
+            confirmation: { title: { key: 'plugins.machineCua.text.installCuaOnThisComputerQuestion', fallback: 'Install Cua on this computer?' },
+                body: { key: 'plugins.machineCua.text.downloadTheVerifiedOfficialCuaCliRelease', fallback: 'Download the verified official Cua CLI release for this computer. Native runtime dependencies and their licenses remain separate; this does not elevate privileges or configure virtualization.' }, confirmLabel: 'Install' },
             inputSchema: schemas.checkInput, resultSchema: defineProtocolLiteral(null),
             async run(_input, context) {
                 await context.services.managedServices.dependencies.ensure(dependencyId, { signal: context.signal });

@@ -19,5 +19,19 @@
   "plugins.machine.digitalocean.actions.power": "Alterar estado de energia do recurso da DigitalOcean",
   "plugins.machine.digitalocean.actions.destroy": "Excluir recurso específico da DigitalOcean",
   "plugin.machineDigitalocean.name": "Máquinas DigitalOcean",
-  "plugin.machineDigitalocean.description": "Gerencie recursos DigitalOcean revistos com as suas credenciais de nuvem."
+  "plugin.machineDigitalocean.description": "Gerencie recursos DigitalOcean revistos com as suas credenciais de nuvem.",
+  "plugins.machineDigitalocean.text.signInWithDigitalocean": "Entrar com a DigitalOcean",
+  "plugins.machineDigitalocean.text.buildThisDigitaloceanSnapshotQuestion": "Compilar este instantâneo da DigitalOcean?",
+  "plugins.machineDigitalocean.text.thisCreatesABillableTemporaryDropletAnd": "Isso cria um Droplet temporário cobrado e mantém um instantâneo cobrado. Veja https://www.digitalocean.com/pricing para os preços.",
+  "plugins.machineDigitalocean.text.deleteTheseDigitaloceanPreparedResourcesQuestion": "Excluir estes recursos preparados da DigitalOcean?",
+  "plugins.machineDigitalocean.text.thisPermanentlyDeletesTheOwnedTemporaryDroplet": "Isso exclui permanentemente o Droplet temporário próprio e o instantâneo preparado.",
+  "plugins.machineDigitalocean.text.snapshotThisDigitaloceanDropletQuestion": "Criar um instantâneo deste Droplet da DigitalOcean?",
+  "plugins.machineDigitalocean.text.thisCreatesABillableSnapshotOfThe": "Isso cria um instantâneo cobrado do disco raiz do Droplet gerenciado exato. Os volumes anexados não estão incluídos.",
+  "plugins.machineDigitalocean.text.createThisDigitaloceanDropletQuestion": "Criar este Droplet da DigitalOcean?",
+  "plugins.machineDigitalocean.text.thisCreatesTheReviewedPaidResourceStopped": "Isso cria o recurso pago revisado. Droplets parados continuam sendo cobrados.",
+  "plugins.machineDigitalocean.text.prepareThisDigitaloceanDropletForHappierQuestion": "Preparar este Droplet da DigitalOcean para o Happier?",
+  "plugins.machineDigitalocean.text.changeThisDigitaloceanDropletsPowerQuestion": "Alterar a energia deste Droplet da DigitalOcean?",
+  "plugins.machineDigitalocean.text.thisStartsOrStopsTheExactManaged": "Isso liga ou desliga o recurso gerenciado exato. Droplets parados continuam sendo cobrados.",
+  "plugins.machineDigitalocean.text.deleteThisDigitaloceanDropletQuestion": "Excluir este Droplet da DigitalOcean?",
+  "plugins.machineDigitalocean.text.thisPermanentlyDeletesTheExactManagedDroplet": "Isso exclui permanentemente o Droplet gerenciado exato e os volumes próprios registrados."
 }

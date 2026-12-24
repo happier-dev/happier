@@ -153,7 +153,7 @@ export function createBoatPlugin(resolveSshBootstrap?: typeof resolveMachineProv
     { id: 'ssh-evidence', capability: 'process', reason: 'Observe and verify the managed sandbox host key.',
       scope: { executables: [{ kind: 'systemTool', id: 'ssh-keyscan' }] } },
   ], optional: [] },
-  systemTools: { 'ssh-keyscan': { title: 'OpenSSH host key scanner', executableNames: ['ssh-keyscan'] } },
+  systemTools: { 'ssh-keyscan': { title: { key: 'bundledPlugins.shared.opensshHostKeyScanner', fallback: 'OpenSSH host key scanner' }, executableNames: ['ssh-keyscan'] } },
   connectedAccountDescriptors: { [ACCOUNT_ID]: {
     declaration: { title: 'Boat', ui: { category: 'cloud-machines', shortName: 'Boat' }, authentication: {
       account: defaults.execution.account, defaultModeId: 'token', modes: [{
@@ -170,9 +170,9 @@ export function createBoatPlugin(resolveSshBootstrap?: typeof resolveMachineProv
       credentialFieldKeys: { token: 'token' },
       credentialOrigin: 'authentication',
       directExport: { contractVersion: CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 },
-      fields: [{ id: 'token', title: 'API key', schema: { type: 'string', minLength: 1 }, secret: true }],
+      fields: [{ id: 'token', title: { key: 'bundledPlugins.shared.apiKey', fallback: 'API key' }, schema: { type: 'string', minLength: 1 }, secret: true }],
     }, {
-      id: 'oauth', kind: 'oauthAuthorizationCode', title: 'Sign in with Boat', pkce: 'required',
+      id: 'oauth', kind: 'oauthAuthorizationCode', title: { key: 'plugins.machineBoat.text.signInWithBoat', fallback: 'Sign in with Boat' }, pkce: 'required',
       outcomeReconciliation: 'none', credentialKind: 'oauth', scopes: [...boatOAuthScopes],
     }] } },
     runtime: connectedAccountRuntime,
@@ -180,22 +180,22 @@ export function createBoatPlugin(resolveSshBootstrap?: typeof resolveMachineProv
   } },
   machineProvisioners: { [PROVISIONER_ID]: MACHINE_PROVISIONER },
   actions: {
-    'prepare-build': { ...defaults, title: 'Build Boat prepared snapshot', dangerLevel: 'writesRemote', changesAccount: true,
-      confirmation: { title: 'Build this Boat snapshot?', body: 'Boat charges for the build guest and retained snapshot. See https://docs.boat.dev/pricing for current pricing.' },
+    'prepare-build': { ...defaults, title: { key: 'plugins.machineBoat.text.buildBoatPreparedSnapshot', fallback: 'Build Boat prepared snapshot' }, dangerLevel: 'writesRemote', changesAccount: true,
+      confirmation: { title: { key: 'plugins.machineBoat.text.buildThisBoatSnapshotQuestion', fallback: 'Build this Boat snapshot?' }, body: { key: 'plugins.machineBoat.text.boatChargesForTheBuildGuestAnd', fallback: 'Boat charges for the build guest and retained snapshot. See https://docs.boat.dev/pricing for current pricing.' } },
       inputSchema: PREPARATION_SCHEMAS.buildInput, resultSchema: PREPARATION_SCHEMAS.buildResult,
       async run(input, context) { return preparationRuntime(context).build(input); } },
-    'prepare-inspect': { ...defaults, title: 'Inspect Boat prepared snapshot', dangerLevel: 'safe',
+    'prepare-inspect': { ...defaults, title: { key: 'plugins.machineBoat.text.inspectBoatPreparedSnapshot', fallback: 'Inspect Boat prepared snapshot' }, dangerLevel: 'safe',
       inputSchema: PREPARATION_SCHEMAS.inspectInput, resultSchema: PREPARATION_SCHEMAS.inspectResult,
       async run(input, context) { return preparationRuntime(context).inspect('nativeOperation' in input
         ? { nativeOperation: input.nativeOperation.value } : input); } },
-    'prepare-destroy': { ...defaults, title: 'Delete Boat prepared snapshot', dangerLevel: 'destructive', changesAccount: true,
-      confirmation: { title: 'Delete this Boat snapshot?', body: 'Deleting the snapshot permanently removes the prepared image and its temporary build guest.' },
+    'prepare-destroy': { ...defaults, title: { key: 'plugins.machineBoat.text.deleteBoatPreparedSnapshot', fallback: 'Delete Boat prepared snapshot' }, dangerLevel: 'destructive', changesAccount: true,
+      confirmation: { title: { key: 'plugins.machineBoat.text.deleteThisBoatSnapshotQuestion', fallback: 'Delete this Boat snapshot?' }, body: { key: 'plugins.machineBoat.text.deletingTheSnapshotPermanentlyRemovesThePrepared', fallback: 'Deleting the snapshot permanently removes the prepared image and its temporary build guest.' } },
       inputSchema: PREPARATION_SCHEMAS.destroyInput, resultSchema: PREPARATION_SCHEMAS.destroyResult,
       async run(input, context) { return preparationRuntime(context).destroy({
         ...(input.artifact === undefined ? {} : { artifact: input.artifact.value }),
         ...(input.nativeOperation === undefined ? {} : { nativeOperation: input.nativeOperation.value }),
       }); } },
-    reconcile: { ...defaults, title: 'Recover exact Boat sandbox', dangerLevel: 'safe',
+    reconcile: { ...defaults, title: { key: 'plugins.machineBoat.text.recoverExactBoatSandbox', fallback: 'Recover exact Boat sandbox' }, dangerLevel: 'safe',
       inputSchema: reconciliation.input, resultSchema: reconciliation.result,
       async run(input, context) {
         const operation = 'correlation' in input
@@ -217,7 +217,7 @@ export function createBoatPlugin(resolveSshBootstrap?: typeof resolveMachineProv
         }); }
       },
     },
-    check: { ...defaults, title: 'Check Boat API access', dangerLevel: 'safe',
+    check: { ...defaults, title: { key: 'plugins.machineBoat.text.checkBoatApiAccess', fallback: 'Check Boat API access' }, dangerLevel: 'safe',
       inputSchema: ROLE_SCHEMAS.checkInput, resultSchema: MachineProvisionerCheckResultV1Schema,
       async run(_input, context) {
         try { return boatCheckPresentation(await runtime(context).check()); }
@@ -230,7 +230,7 @@ export function createBoatPlugin(resolveSshBootstrap?: typeof resolveMachineProv
         }); }
       },
     },
-    options: { ...defaults, title: 'Discover Boat sandbox options', dangerLevel: 'safe',
+    options: { ...defaults, title: { key: 'plugins.machineBoat.text.discoverBoatSandboxOptions', fallback: 'Discover Boat sandbox options' }, dangerLevel: 'safe',
       inputSchema: ROLE_SCHEMAS.checkInput, resultSchema: MachineProvisionerOptionsResultV1Schema,
       async run(_input, context): Promise<MachineProvisionerOptionsResultV1> {
         const facts = await runtime(context).options().catch(rethrowNativeFailure);
@@ -245,8 +245,8 @@ export function createBoatPlugin(resolveSshBootstrap?: typeof resolveMachineProv
         } };
       },
     },
-    acquire: { ...defaults, title: 'Create Boat sandbox', dangerLevel: 'destructive', changesAccount: true,
-      confirmation: { title: 'Create this Boat sandbox?', body: 'Boat bills running time per second. Stopping pauses compute billing; plans start at $20/month with the same amount of included usage.' },
+    acquire: { ...defaults, title: { key: 'plugins.machineBoat.text.createBoatSandbox', fallback: 'Create Boat sandbox' }, dangerLevel: 'destructive', changesAccount: true,
+      confirmation: { title: { key: 'plugins.machineBoat.text.createThisBoatSandboxQuestion', fallback: 'Create this Boat sandbox?' }, body: { key: 'plugins.machineBoat.text.boatBillsRunningTimePerSecondStopping', fallback: 'Boat bills running time per second. Stopping pauses compute billing; plans start at $20/month with the same amount of included usage.' } },
       inputSchema: ROLE_SCHEMAS.acquireInput, resultSchema: ROLE_SCHEMAS.acquireResult,
       async run(input, context) {
         if (!input.managedId) return { kind: 'rejected' as const, code: 'invalid_request' as const };
@@ -265,8 +265,8 @@ export function createBoatPlugin(resolveSshBootstrap?: typeof resolveMachineProv
         }
       },
     },
-    bootstrap: { ...defaults, title: 'Prepare Boat sandbox for Happier', dangerLevel: 'writesLocal',
-      confirmation: { title: 'Prepare this Boat sandbox for Happier?', body: 'Happier will configure SSH, verify the host key, and install the ordinary daemon service.' },
+    bootstrap: { ...defaults, title: { key: 'plugins.machineBoat.text.prepareBoatSandboxForHappier', fallback: 'Prepare Boat sandbox for Happier' }, dangerLevel: 'writesLocal',
+      confirmation: { title: { key: 'plugins.machineBoat.text.prepareThisBoatSandboxForHappierQuestion', fallback: 'Prepare this Boat sandbox for Happier?' }, body: { key: 'plugins.machineBoat.text.happierWillConfigureSshVerifyTheHost', fallback: 'Happier will configure SSH, verify the host key, and install the ordinary daemon service.' } },
       inputSchema: ROLE_SCHEMAS.bootstrapInput, resultSchema: MachineProvisionerBootstrapCarrierV1Schema,
       async run(input, context: PluginAccountActionContext | PluginInvocationContext) {
         if (!input.bootstrapPublicKey) throw new Error('credential_unavailable');
@@ -290,7 +290,7 @@ export function createBoatPlugin(resolveSshBootstrap?: typeof resolveMachineProv
         return carrier;
       },
     },
-    inspect: { ...defaults, title: 'Inspect Boat sandbox', dangerLevel: 'safe',
+    inspect: { ...defaults, title: { key: 'plugins.machineBoat.text.inspectBoatSandbox', fallback: 'Inspect Boat sandbox' }, dangerLevel: 'safe',
       inputSchema: ROLE_SCHEMAS.resourceInput, resultSchema: MachineProvisionerObservationV1Schema,
       async run(input, context) {
         try {
@@ -307,15 +307,15 @@ export function createBoatPlugin(resolveSshBootstrap?: typeof resolveMachineProv
           reason: error instanceof BoatNativeError && boatSetupMessage(error.code) ? error.code : 'provider_unavailable', ...failureCause(error) })); }
       },
     },
-    renew: { ...defaults, title: 'Renew Boat sandbox lifetime', dangerLevel: 'destructive', changesAccount: true,
-      confirmation: { title: 'Update this Boat sandbox’s lifetime?', body: 'Happier will align its native auto-stop timer with the selected retention policy.' },
+    renew: { ...defaults, title: { key: 'plugins.machineBoat.text.renewBoatSandboxLifetime', fallback: 'Renew Boat sandbox lifetime' }, dangerLevel: 'destructive', changesAccount: true,
+      confirmation: { title: { key: 'plugins.machineBoat.text.updateThisBoatSandboxsLifetimeQuestion', fallback: 'Update this Boat sandbox’s lifetime?' }, body: { key: 'plugins.machineBoat.text.happierWillAlignItsNativeAutoStop', fallback: 'Happier will align its native auto-stop timer with the selected retention policy.' } },
       inputSchema: ROLE_SCHEMAS.renewInput, resultSchema: MachineProvisionerRenewResultV1Schema,
       async run(input, context) {
         return await runtime(context).renew(input.resource, input.deadlineAt).catch(rethrowNativeFailure);
       },
     },
-    power: { ...defaults, title: 'Change Boat sandbox power', dangerLevel: 'destructive', changesAccount: true,
-      confirmation: { title: 'Change this Boat sandbox’s power?', body: 'Stop snapshots first and pauses compute billing after archival. Resume wakes the same sandbox and its enabled Happier service.' },
+    power: { ...defaults, title: { key: 'plugins.machineBoat.text.changeBoatSandboxPower', fallback: 'Change Boat sandbox power' }, dangerLevel: 'destructive', changesAccount: true,
+      confirmation: { title: { key: 'plugins.machineBoat.text.changeThisBoatSandboxsPowerQuestion', fallback: 'Change this Boat sandbox’s power?' }, body: { key: 'plugins.machineBoat.text.stopSnapshotsFirstAndPausesComputeBilling', fallback: 'Stop snapshots first and pauses compute billing after archival. Resume wakes the same sandbox and its enabled Happier service.' } },
       inputSchema: ROLE_SCHEMAS.powerInput, resultSchema: MachineProvisionerPowerResultV1Schema,
       async run(input, context) {
         if (!['start', 'resume', 'stop'].includes(input.intent)) return { kind: 'refused' as const, code: 'native_unsupported_intent' };
@@ -331,8 +331,8 @@ export function createBoatPlugin(resolveSshBootstrap?: typeof resolveMachineProv
         }
       },
     },
-    destroy: { ...defaults, title: 'Delete Boat sandbox', dangerLevel: 'destructive', changesAccount: true,
-      confirmation: { title: 'Delete this Boat sandbox?', body: 'This permanently deletes the sandbox. Named snapshots remain independent.' },
+    destroy: { ...defaults, title: { key: 'plugins.machineBoat.text.deleteBoatSandbox', fallback: 'Delete Boat sandbox' }, dangerLevel: 'destructive', changesAccount: true,
+      confirmation: { title: { key: 'plugins.machineBoat.text.deleteThisBoatSandboxQuestion', fallback: 'Delete this Boat sandbox?' }, body: { key: 'plugins.machineBoat.text.thisPermanentlyDeletesTheSandboxNamedSnapshots', fallback: 'This permanently deletes the sandbox. Named snapshots remain independent.' } },
       inputSchema: reconciliation.destroyInput, resultSchema: reconciliation.destroyResult,
       async run(input, context) {
         try {

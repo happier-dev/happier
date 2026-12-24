@@ -43,5 +43,22 @@
   "plugins.machine.fly.actions.exec": "Executar I/O de inicialização privada da Fly",
   "plugins.machine.fly.actions.put-file": "Gravar arquivo de inicialização privada da Fly",
   "plugin.machineFly.name": "Máquinas Fly",
-  "plugin.machineFly.description": "Controla as Fly Machines diretamente e configura-as em privado."
+  "plugin.machineFly.description": "Controla as Fly Machines diretamente e configura-as em privado.",
+  "plugins.machineFly.text.organization": "Organização",
+  "plugins.machineFly.text.buildThisFlyImageQuestion": "Compilar esta imagem da Fly?",
+  "plugins.machineFly.text.flyChargesApplyWhileTheCleanBuilder": "As cobranças da Fly se aplicam enquanto o construtor limpo é executado. Veja https://fly.io/docs/about/pricing/ para os preços atuais.",
+  "plugins.machineFly.text.deleteThisFlyPreparedImageQuestion": "Excluir esta imagem preparada da Fly?",
+  "plugins.machineFly.text.thisRemovesTheOwnedBuilderAndThe": "Isso remove o construtor próprio e o app de registro da imagem preparada.",
+  "plugins.machineFly.text.createThisFlyMachineQuestion": "Criar esta máquina da Fly?",
+  "plugins.machineFly.text.thisCreatesTheReviewedPaidMachineAnd": "Isso cria a máquina paga revisada e qualquer app ou volume próprio selecionado.",
+  "plugins.machineFly.text.prepareThisFlyMachineForHappierQuestion": "Preparar esta máquina da Fly para o Happier?",
+  "plugins.machineFly.text.allowHappierToUseThePrivateNative": "Permite que o Happier use o transporte nativo privado da máquina gerenciada exata.",
+  "plugins.machineFly.text.changeThisFlyMachinesPowerQuestion": "Alterar a energia desta máquina da Fly?",
+  "plugins.machineFly.text.stoppingResetsTheRootFilesystemWhileKeeping": "Parar redefine o sistema de arquivos raiz e mantém o volume. Retomar pode fazer uma inicialização a frio e perder a memória em execução.",
+  "plugins.machineFly.text.deleteThisFlyMachineQuestion": "Excluir esta máquina da Fly?",
+  "plugins.machineFly.text.thisPermanentlyDeletesTheExactMachineAnd": "Isso exclui permanentemente a máquina exata e o volume e o app próprios dela. Os recursos anexados que já existiam são mantidos.",
+  "plugins.machineFly.text.runHappierSetupInThisFlyMachineQuestion": "Executar a configuração do Happier nesta máquina da Fly?",
+  "plugins.machineFly.text.thisRunsTheAdmittedSetupCommandInside": "Isso executa o comando de configuração admitido dentro da máquina gerenciada exata.",
+  "plugins.machineFly.text.writeThisFlyMachinesSetupFileQuestion": "Gravar o arquivo de configuração desta máquina da Fly?",
+  "plugins.machineFly.text.thisWritesThePrivateSetupPayloadTo": "Isso grava os dados privados de configuração no caminho revisado dentro da máquina gerenciada exata."
 }

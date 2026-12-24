@@ -15,5 +15,14 @@
   "plugins.machine.e2b.actions.put-file": "Zapisz plik w systemie gościa E2B",
   "plugins.machine.e2b.fields.size": "Rozmiar",
   "plugin.machineE2b.name": "Maszyny E2B",
-  "plugin.machineE2b.description": "Piaskownice z Linuksem"
+  "plugin.machineE2b.description": "Piaskownice z Linuksem",
+  "plugins.machineE2b.text.manageThisE2bSandboxQuestion": "Zarządzać tą piaskownicą E2B?",
+  "plugins.machineE2b.text.e2bBillsRunningComputePausePreservesMemory": "E2B nalicza opłaty za działające zasoby obliczeniowe. Wstrzymanie zachowuje pamięć i dysk; usunięcie trwale kasuje oba.",
+  "plugins.machineE2b.text.templateIdOrAlias": "Identyfikator lub alias szablonu",
+  "plugins.machineE2b.text.keepThisE2bSandboxAvailableQuestion": "Utrzymać tę piaskownicę E2B dostępną?",
+  "plugins.machineE2b.text.movesTheEndThatE2bSetsFor": "Przesuwa koniec, który E2B ustawia dla działającej piaskownicy. Opłaty E2B za działanie nadal są naliczane.",
+  "plugins.machineE2b.text.buildThisE2bTemplateQuestion": "Zbudować ten szablon E2B?",
+  "plugins.machineE2b.text.providerChargesApplyForBuildStorageAnd": "Dostawca nalicza opłaty za kompilację, pamięć i działanie. Aktualne ceny: https://e2b.dev/pricing.",
+  "plugins.machineE2b.text.deleteThisE2bTemplateQuestion": "Usunąć ten szablon E2B?",
+  "plugins.machineE2b.text.deletingTheTemplatePermanentlyRemovesThisPrepared": "Usunięcie szablonu trwale kasuje ten przygotowany obraz. E2B wymaga wcześniejszego usunięcia jego działających i wstrzymanych piaskownic."
 }

@@ -15,5 +15,16 @@
   "plugins.machine.daytona.actions.exec": "Daytona のゲスト環境で実行",
   "plugins.machine.daytona.actions.put-file": "Daytona のゲスト環境にファイルを書き込む",
   "plugin.machineDaytona.name": "Daytona マシン",
-  "plugin.machineDaytona.description": "Daytona のサンドボックスを通常の Happier マシンとして作成・管理します。"
+  "plugin.machineDaytona.description": "Daytona のサンドボックスを通常の Happier マシンとして作成・管理します。",
+  "plugins.machineDaytona.text.manageThisDaytonaSandboxQuestion": "このDaytonaサンドボックスを管理しますか？",
+  "plugins.machineDaytona.text.daytonaChargesForSandboxResourcesStoppingRetains": "Daytonaはサンドボックスのリソースに課金します。停止してもファイルシステムは保持され、削除すると完全に削除されます。",
+  "plugins.machineDaytona.text.sandboxesThatPersistBetweenSessions": "セッションをまたいで保持されるサンドボックス",
+  "plugins.machineDaytona.text.daytonaAccount": "Daytonaアカウント",
+  "plugins.machineDaytona.text.aDaytonaOrganizationKeyWithSandboxWrite": "サンドボックスの書き込みと削除の権限を持つDaytona組織キー。",
+  "plugins.machineDaytona.text.keepThisDaytonaSandboxAvailableQuestion": "このDaytonaサンドボックスを使える状態に保ちますか？",
+  "plugins.machineDaytona.text.renewsTheProviderAutoStopTimerWhile": "このHappierの実行がアクティブな間、プロバイダーの自動停止タイマーを更新します。Daytonaの実行料金は引き続き発生します。",
+  "plugins.machineDaytona.text.buildThisDaytonaSnapshotQuestion": "このDaytonaスナップショットをビルドしますか？",
+  "plugins.machineDaytona.text.providerChargesApplyForBuildStorageAnd": "ビルド、ストレージ、実行にプロバイダーの料金が発生します。最新の料金は https://www.daytona.io/pricing を参照してください。",
+  "plugins.machineDaytona.text.deleteThisDaytonaSnapshotQuestion": "このDaytonaスナップショットを削除しますか？",
+  "plugins.machineDaytona.text.deletingTheSnapshotPermanentlyRemovesThisPrepared": "スナップショットを削除すると、この準備済みのイメージが完全に削除されます。"
 }

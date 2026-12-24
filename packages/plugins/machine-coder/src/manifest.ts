@@ -20,7 +20,7 @@ const failure = <const T>(error: unknown, fallback: T) => projectMachineProvisio
 
 export const MACHINE_PROVISIONER = {
   title: 'Coder', icon: 'terminal', resourceKind: 'coder-workspace', schemaVersion: 1, enrollmentRole: 'personal',
-  kindTitle: 'Workspace', description: { key: 'plugin.machineCoder.description', fallback: 'Workspaces on your Coder deployment' },
+  kindTitle: { key: 'plugins.machineCoder.text.workspace', fallback: 'Workspace' }, description: { key: 'plugin.machineCoder.description', fallback: 'Workspaces on your Coder deployment' },
   launchSchema: CoderLaunchSchema.jsonSchema, resourceSchema: CoderResourceSchema.jsonSchema, resourceIdPath: 'workspaceId',
   sessionPlacement: { kind: 'controller-local', when: { op: 'eq', path: 'workspaceHost', value: 'controller-local' },
     // Template placement does not qualify guest kernel or nested sandbox capabilities.
@@ -92,33 +92,33 @@ export const PLUGIN = definePlugin({
       },
     }] } },
   connectedAccountDescriptors: { [ACCOUNT_SERVICE.localId]: {
-    declaration: { title: 'Coder account', ui: { category: 'cloud-machines', shortName: 'Coder' }, authentication: {
+    declaration: { title: { key: 'plugins.machineCoder.text.coderAccount', fallback: 'Coder account' }, ui: { category: 'cloud-machines', shortName: 'Coder' }, authentication: {
       account: { artifactId: 'connected-account-authentication', exportName: 'activate' },
       defaultModeId: 'token', modes: [{ id: 'token', title: 'User token', kind: 'manual', apiKey: true,
         outcomeReconciliation: 'none', credentialOrigin: 'authentication',
         setup: { url: 'https://coder.com/docs/user-guides/workspace-access/cli', createKeyTitle: 'Read Coder CLI authentication instructions',
           checklist: ['Open your Coder deployment and create a token for the user who will own these workspaces.', 'Enter the deployment URL and paste the user token.'] },
         configuration: { scope: 'account', changeBehavior: 'reconnect', fields: [
-          { id: 'endpoint', title: 'Coder deployment URL', semantic: 'connectedAccountBase', required: true, secret: false, schema: { type: 'string', minLength: 1 } },
+          { id: 'endpoint', title: { key: 'plugins.machineCoder.text.coderDeploymentUrl', fallback: 'Coder deployment URL' }, semantic: 'connectedAccountBase', required: true, secret: false, schema: { type: 'string', minLength: 1 } },
         ] },
         credentialFieldKeys: { token: 'token' }, directExport: { contractVersion: CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 },
-        fields: [{ id: 'token', title: 'User token', secret: true, schema: { type: 'string', minLength: 1 } }],
+        fields: [{ id: 'token', title: { key: 'plugins.machineCoder.text.userToken', fallback: 'User token' }, secret: true, schema: { type: 'string', minLength: 1 } }],
       }, {
-        id: 'first-admin', title: 'Create the first administrator', kind: 'manual', browserReachability: 'unreachable',
+        id: 'first-admin', title: { key: 'plugins.machineCoder.text.createTheFirstAdministrator', fallback: 'Create the first administrator' }, kind: 'manual', browserReachability: 'unreachable',
         outcomeReconciliation: 'none', credentialOrigin: 'authentication',
-        machineSetup: { title: 'Install Coder on a Machine',
+        machineSetup: { title: { key: 'plugins.machineCoder.text.installCoderOnAMachine', fallback: 'Install Coder on a Machine' },
           recipe: { pluginId: 'happier.machine.recipes', recipeId: 'coder', revision: '1' },
           inputPrefill: [{ path: 'accessUrl', source: { kind: 'privateNetworkHttps', provider: { kind: 'builtin', id: 'tailscale' } } }],
           afterApply: { modeId: 'first-admin', configurationFromInputs: { endpoint: 'accessUrl' } } },
         setup: { url: 'https://coder.com/docs/install', checklist: ['Use this after installing Coder on your Machine. Happier creates the first administrator, signs in, and keeps only the returned session token in Connected services. Your password stays with Coder.'] },
         configuration: { scope: 'account', changeBehavior: 'reconnect', fields: [
-          { id: 'endpoint', title: 'Coder deployment URL', semantic: 'connectedAccountBase', required: true, secret: false,
+          { id: 'endpoint', title: { key: 'plugins.machineCoder.text.coderDeploymentUrl', fallback: 'Coder deployment URL' }, semantic: 'connectedAccountBase', required: true, secret: false,
             schema: { type: 'string', minLength: 1 } },
         ] },
         fields: [
-          { id: 'username', title: 'Administrator username', secret: false, schema: { type: 'string', minLength: 1 } },
-          { id: 'email', title: 'Administrator email', secret: false, schema: { type: 'string', minLength: 1 } },
-          { id: 'password', title: 'Administrator password', secret: true, schema: { type: 'string', minLength: 1 } },
+          { id: 'username', title: { key: 'plugins.machineCoder.text.administratorUsername', fallback: 'Administrator username' }, secret: false, schema: { type: 'string', minLength: 1 } },
+          { id: 'email', title: { key: 'plugins.machineCoder.text.administratorEmail', fallback: 'Administrator email' }, secret: false, schema: { type: 'string', minLength: 1 } },
+          { id: 'password', title: { key: 'plugins.machineCoder.text.administratorPassword', fallback: 'Administrator password' }, secret: true, schema: { type: 'string', minLength: 1 } },
         ],
       }],
     } }, runtime: CODER_CONNECTED_ACCOUNT_RUNTIME, accountRuntime: CODER_PORTABLE_ACCOUNT_RUNTIME,
@@ -127,7 +127,7 @@ export const PLUGIN = definePlugin({
   actions: {
     [CODER_CLI_INSTALL_ACTION]: { changesAccount: true, title: { key: 'plugins.machine.coder.actions.install-cli', fallback: 'Install Coder CLI' }, scopes: ['machine'],
       surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'], dangerLevel: 'writesLocal', execution: { target: 'daemon' },
-      confirmation: { title: 'Install Coder CLI on this computer?' },
+      confirmation: { title: { key: 'plugins.machineCoder.text.installCoderCliOnThisComputerQuestion', fallback: 'Install Coder CLI on this computer?' } },
       inputSchema: defineProtocolObject({}, { policy: 'closed' }),
       resultSchema: defineProtocolLiteral(null),
       async run(_input, context) {
@@ -139,15 +139,15 @@ export const PLUGIN = definePlugin({
         catch (error) { return failure(error, { available: false, code: 'provider_unavailable' }); } } },
     options: { ...defaults, title: 'Coder workspace options', dangerLevel: 'safe', inputSchema: CoderOptionsSchema, resultSchema: MachineProvisionerOptionsResultV1Schema,
       inputHints: { fields: [
-        { path: 'organizationId', title: 'Organization ID', widget: 'text', required: true },
-        { path: 'templateId', title: 'Template ID', widget: 'text' },
-        { path: 'templateVersionId', title: 'Template version ID', widget: 'text', description: 'Leave empty to use the template’s active version.' },
-        { path: 'agentName', title: 'Agent name', widget: 'text', required: true, description: 'Select the exact Coder agent; an agent is never chosen automatically.' },
-        { path: 'parameterValues', title: 'Rich parameter values', widget: 'json', description: 'An array of objects with name and value. Supply values required by your template.' },
-        { path: 'presetId', title: 'Template version preset ID', widget: 'text', description: 'Select a preset configured with native prebuilds in Coder to use its pool. Coder builds a fresh workspace when no eligible prebuild is available. Only unsatisfied setup runs afterward; No Setup skips CLI installation.' },
-        { path: 'workspaceHost', title: 'Where this template runs workspaces', widget: 'select',
-          description: 'Choose This Machine only after confirming the selected template creates workspaces on this Machine. A local Coder server does not establish the workspace host. Remote templates run outside this Machine; add them as Machines instead.',
-          options: [{ value: 'unknown', label: 'Not yet checked' }, { value: 'controller-local', label: 'This Machine' }, { value: 'remote', label: 'Another Machine or cloud' }] },
+        { path: 'organizationId', title: { key: 'bundledPlugins.shared.organizationId', fallback: 'Organization ID' }, widget: 'text', required: true },
+        { path: 'templateId', title: { key: 'plugins.machineCoder.text.templateId', fallback: 'Template ID' }, widget: 'text' },
+        { path: 'templateVersionId', title: { key: 'plugins.machineCoder.text.templateVersionId', fallback: 'Template version ID' }, widget: 'text', description: { key: 'plugins.machineCoder.text.leaveEmptyToUseTheTemplatesActive', fallback: 'Leave empty to use the template’s active version.' } },
+        { path: 'agentName', title: { key: 'plugins.machineCoder.text.agentName', fallback: 'Agent name' }, widget: 'text', required: true, description: { key: 'plugins.machineCoder.text.selectTheExactCoderAgentAnAgent', fallback: 'Select the exact Coder agent; an agent is never chosen automatically.' } },
+        { path: 'parameterValues', title: { key: 'plugins.machineCoder.text.richParameterValues', fallback: 'Rich parameter values' }, widget: 'json', description: { key: 'plugins.machineCoder.text.anArrayOfObjectsWithNameAnd', fallback: 'An array of objects with name and value. Supply values required by your template.' } },
+        { path: 'presetId', title: { key: 'plugins.machineCoder.text.templateVersionPresetId', fallback: 'Template version preset ID' }, widget: 'text', description: { key: 'plugins.machineCoder.text.selectAPresetConfiguredWithNativePrebuilds', fallback: 'Select a preset configured with native prebuilds in Coder to use its pool. Coder builds a fresh workspace when no eligible prebuild is available. Only unsatisfied setup runs afterward; No Setup skips CLI installation.' } },
+        { path: 'workspaceHost', title: { key: 'plugins.machineCoder.text.whereThisTemplateRunsWorkspaces', fallback: 'Where this template runs workspaces' }, widget: 'select',
+          description: { key: 'plugins.machineCoder.text.chooseThisMachineOnlyAfterConfirmingThe', fallback: 'Choose This Machine only after confirming the selected template creates workspaces on this Machine. A local Coder server does not establish the workspace host. Remote templates run outside this Machine; add them as Machines instead.' },
+          options: [{ value: 'unknown', label: { key: 'plugins.machineCoder.text.notYetChecked', fallback: 'Not yet checked' } }, { value: 'controller-local', label: { key: 'plugins.machineCoder.text.thisMachine', fallback: 'This Machine' } }, { value: 'remote', label: { key: 'plugins.machineCoder.text.anotherMachineOrCloud', fallback: 'Another Machine or cloud' } }] },
       ] },
       async run(input, context) { return (await import('./machine/options.js')).coderOptions(await runtime(context), input); } },
     acquire: { ...defaults, title: 'Create Coder workspace', dangerLevel: 'writesRemote', confirmation, inputSchema: ROLE_SCHEMAS.acquireInput, resultSchema: RECONCILIATION.result,

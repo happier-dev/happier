@@ -15,5 +15,14 @@
   "plugins.machine.e2b.actions.put-file": "Scrivi un file nell’istanza guest E2B",
   "plugins.machine.e2b.fields.size": "Dimensioni",
   "plugin.machineE2b.name": "Macchine E2B",
-  "plugin.machineE2b.description": "Sandbox Linux"
+  "plugin.machineE2b.description": "Sandbox Linux",
+  "plugins.machineE2b.text.manageThisE2bSandboxQuestion": "Gestire questa sandbox E2B?",
+  "plugins.machineE2b.text.e2bBillsRunningComputePausePreservesMemory": "E2B addebita il calcolo in esecuzione. Metti in pausa conserva memoria e disco; Elimina rimuove definitivamente entrambi.",
+  "plugins.machineE2b.text.templateIdOrAlias": "ID o alias del modello",
+  "plugins.machineE2b.text.keepThisE2bSandboxAvailableQuestion": "Mantenere disponibile questa sandbox E2B?",
+  "plugins.machineE2b.text.movesTheEndThatE2bSetsFor": "Sposta la scadenza che E2B imposta per una sandbox in esecuzione. I costi di esecuzione di E2B continuano.",
+  "plugins.machineE2b.text.buildThisE2bTemplateQuestion": "Creare questo modello E2B?",
+  "plugins.machineE2b.text.providerChargesApplyForBuildStorageAnd": "Il provider addebita build, archiviazione ed esecuzione. Per i prezzi attuali vedi https://e2b.dev/pricing.",
+  "plugins.machineE2b.text.deleteThisE2bTemplateQuestion": "Eliminare questo modello E2B?",
+  "plugins.machineE2b.text.deletingTheTemplatePermanentlyRemovesThisPrepared": "Eliminando il modello si rimuove definitivamente questa immagine preparata. E2B richiede che prima vengano eliminate le sue sandbox in esecuzione e in pausa."
 }

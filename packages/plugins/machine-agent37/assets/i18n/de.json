@@ -13,5 +13,13 @@
   "plugins.machine.agent37.actions.exec": "Befehl im Agent37-Gast ausführen",
   "plugins.machine.agent37.actions.put-file": "Datei im Agent37-Gast schreiben",
   "plugin.machineAgent37.name": "Agent37-Rechner",
-  "plugin.machineAgent37.description": "Dauerhafte Linux-Rechner"
+  "plugin.machineAgent37.description": "Dauerhafte Linux-Rechner",
+  "plugins.machineAgent37.text.retainedDiskIncludingWhileStopped": "Aufbewahrter Speicherplatz, auch im gestoppten Zustand",
+  "plugins.machineAgent37.text.manageThisAgent37MachineQuestion": "Diesen Agent37-Rechner verwalten?",
+  "plugins.machineAgent37.text.agent37BillsRunningComputeAndRetainedDisk": "Agent37 berechnet laufende Rechenleistung und aufbewahrten Speicherplatz. „Stoppen“ fährt die Instanz vollständig herunter; der aufbewahrte Speicherplatz wird weiterhin berechnet. „Löschen“ entfernt die Instanz dauerhaft.",
+  "plugins.machineAgent37.text.linuxMachine": "Linux-Rechner",
+  "plugins.machineAgent37.text.buildThisAgent37TemplateQuestion": "Diese Agent37-Vorlage bauen?",
+  "plugins.machineAgent37.text.agent37CloudBuildsAreFreeProviderCharges": "Cloud-Builds bei Agent37 sind kostenlos. Für Instanzen und aufbewahrten Speicher fallen beim Anbieter Kosten an; siehe https://www.agent37.com/docs/agents-api/billing. Ein laufender Build läuft nach dem Abbrechen weiter, bis Agent37 ihn beendet.",
+  "plugins.machineAgent37.text.deleteThisAgent37TemplateQuestion": "Diese Agent37-Vorlage löschen?",
+  "plugins.machineAgent37.text.thisRemovesTheWorkspaceTemplateExistingInstances": "Die Vorlage wird aus dem Workspace entfernt. Bestehende Instanzen behalten ihr Image. Wenn diese Instanzen gelöscht sind, wende dich an den Support von Agent37, um das Image endgültig löschen zu lassen."
 }

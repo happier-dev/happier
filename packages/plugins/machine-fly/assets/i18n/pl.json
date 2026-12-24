@@ -43,5 +43,22 @@
   "plugins.machine.fly.actions.exec": "Wykonaj operacje wejścia i wyjścia prywatnej inicjalizacji Fly",
   "plugins.machine.fly.actions.put-file": "Zapisz plik prywatnej inicjalizacji Fly",
   "plugin.machineFly.name": "Maszyny Fly",
-  "plugin.machineFly.description": "Steruje bezpośrednio Fly Machines i konfiguruje je prywatnie."
+  "plugin.machineFly.description": "Steruje bezpośrednio Fly Machines i konfiguruje je prywatnie.",
+  "plugins.machineFly.text.organization": "Organizacja",
+  "plugins.machineFly.text.buildThisFlyImageQuestion": "Zbudować ten obraz Fly?",
+  "plugins.machineFly.text.flyChargesApplyWhileTheCleanBuilder": "Opłaty Fly są naliczane, gdy działa czysty builder. Aktualne ceny: https://fly.io/docs/about/pricing/.",
+  "plugins.machineFly.text.deleteThisFlyPreparedImageQuestion": "Usunąć ten przygotowany obraz Fly?",
+  "plugins.machineFly.text.thisRemovesTheOwnedBuilderAndThe": "Usuwa należący do Ciebie builder i aplikację rejestru przygotowanego obrazu.",
+  "plugins.machineFly.text.createThisFlyMachineQuestion": "Utworzyć tę maszynę Fly?",
+  "plugins.machineFly.text.thisCreatesTheReviewedPaidMachineAnd": "Tworzy sprawdzoną, płatną maszynę i wybraną aplikację lub wolumin, które należą do Ciebie.",
+  "plugins.machineFly.text.prepareThisFlyMachineForHappierQuestion": "Przygotować tę maszynę Fly dla Happier?",
+  "plugins.machineFly.text.allowHappierToUseThePrivateNative": "Zezwól Happier na użycie prywatnego transportu dla dokładnie tej zarządzanej maszyny.",
+  "plugins.machineFly.text.changeThisFlyMachinesPowerQuestion": "Zmienić zasilanie tej maszyny Fly?",
+  "plugins.machineFly.text.stoppingResetsTheRootFilesystemWhileKeeping": "Zatrzymanie resetuje system plików root, zachowując wolumin. Wznowienie może być zimnym startem i utratą pamięci działającego procesu.",
+  "plugins.machineFly.text.deleteThisFlyMachineQuestion": "Usunąć tę maszynę Fly?",
+  "plugins.machineFly.text.thisPermanentlyDeletesTheExactMachineAnd": "Trwale usuwa dokładnie tę maszynę oraz jej wolumin i aplikację. Wcześniej istniejące dołączone zasoby zostają zachowane.",
+  "plugins.machineFly.text.runHappierSetupInThisFlyMachineQuestion": "Uruchomić konfigurację Happier na tej maszynie Fly?",
+  "plugins.machineFly.text.thisRunsTheAdmittedSetupCommandInside": "Uruchamia zatwierdzone polecenie konfiguracji wewnątrz dokładnie tej zarządzanej maszyny.",
+  "plugins.machineFly.text.writeThisFlyMachinesSetupFileQuestion": "Zapisać plik konfiguracji tej maszyny Fly?",
+  "plugins.machineFly.text.thisWritesThePrivateSetupPayloadTo": "Zapisuje prywatne dane konfiguracji w sprawdzonej ścieżce wewnątrz dokładnie tej zarządzanej maszyny."
 }

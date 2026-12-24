@@ -15,5 +15,16 @@
   "plugins.machine.daytona.actions.exec": "Esegui un comando nell’istanza guest Daytona",
   "plugins.machine.daytona.actions.put-file": "Scrivi un file nell’istanza guest Daytona",
   "plugin.machineDaytona.name": "Macchine Daytona",
-  "plugin.machineDaytona.description": "Crea e gestisci sandbox Daytona come normali macchine Happier."
+  "plugin.machineDaytona.description": "Crea e gestisci sandbox Daytona come normali macchine Happier.",
+  "plugins.machineDaytona.text.manageThisDaytonaSandboxQuestion": "Gestire questa sandbox Daytona?",
+  "plugins.machineDaytona.text.daytonaChargesForSandboxResourcesStoppingRetains": "Daytona addebita le risorse della sandbox. L’arresto conserva il file system; l’eliminazione lo rimuove definitivamente.",
+  "plugins.machineDaytona.text.sandboxesThatPersistBetweenSessions": "Sandbox che restano tra una sessione e l’altra",
+  "plugins.machineDaytona.text.daytonaAccount": "Account Daytona",
+  "plugins.machineDaytona.text.aDaytonaOrganizationKeyWithSandboxWrite": "Una chiave dell’organizzazione Daytona con permessi di scrittura ed eliminazione delle sandbox.",
+  "plugins.machineDaytona.text.keepThisDaytonaSandboxAvailableQuestion": "Mantenere disponibile questa sandbox Daytona?",
+  "plugins.machineDaytona.text.renewsTheProviderAutoStopTimerWhile": "Rinnova il timer di arresto automatico del provider finché questa esecuzione Happier è attiva. I costi di esecuzione di Daytona continuano.",
+  "plugins.machineDaytona.text.buildThisDaytonaSnapshotQuestion": "Creare questa istantanea Daytona?",
+  "plugins.machineDaytona.text.providerChargesApplyForBuildStorageAnd": "Il provider addebita build, archiviazione ed esecuzione. Per i prezzi attuali vedi https://www.daytona.io/pricing.",
+  "plugins.machineDaytona.text.deleteThisDaytonaSnapshotQuestion": "Eliminare questa istantanea Daytona?",
+  "plugins.machineDaytona.text.deletingTheSnapshotPermanentlyRemovesThisPrepared": "Eliminando l’istantanea si rimuove definitivamente questa immagine preparata."
 }

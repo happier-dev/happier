@@ -43,5 +43,22 @@
   "plugins.machine.fly.actions.exec": "Execute private Fly bootstrap IO",
   "plugins.machine.fly.actions.put-file": "Write private Fly bootstrap file",
   "plugin.machineFly.name": "Fly Machines",
-  "plugin.machineFly.description": "Native Fly Machine control and private buffered bootstrap IO."
+  "plugin.machineFly.description": "Native Fly Machine control and private buffered bootstrap IO.",
+  "plugins.machineFly.text.organization": "Organization",
+  "plugins.machineFly.text.buildThisFlyImageQuestion": "Build this Fly image?",
+  "plugins.machineFly.text.flyChargesApplyWhileTheCleanBuilder": "Fly charges apply while the clean builder runs. See https://fly.io/docs/about/pricing/ for current prices.",
+  "plugins.machineFly.text.deleteThisFlyPreparedImageQuestion": "Delete this Fly prepared image?",
+  "plugins.machineFly.text.thisRemovesTheOwnedBuilderAndThe": "This removes the owned builder and the prepared image registry app.",
+  "plugins.machineFly.text.createThisFlyMachineQuestion": "Create this Fly Machine?",
+  "plugins.machineFly.text.thisCreatesTheReviewedPaidMachineAnd": "This creates the reviewed paid Machine and any selected owned app or volume.",
+  "plugins.machineFly.text.prepareThisFlyMachineForHappierQuestion": "Prepare this Fly Machine for Happier?",
+  "plugins.machineFly.text.allowHappierToUseThePrivateNative": "Allow Happier to use the private native transport for the exact managed Machine.",
+  "plugins.machineFly.text.changeThisFlyMachinesPowerQuestion": "Change this Fly Machine’s power?",
+  "plugins.machineFly.text.stoppingResetsTheRootFilesystemWhileKeeping": "Stopping resets the root filesystem while keeping its volume. Resume may cold-start and lose running memory.",
+  "plugins.machineFly.text.deleteThisFlyMachineQuestion": "Delete this Fly Machine?",
+  "plugins.machineFly.text.thisPermanentlyDeletesTheExactMachineAnd": "This permanently deletes the exact Machine and its owned volume and app. Pre-existing attached resources are retained.",
+  "plugins.machineFly.text.runHappierSetupInThisFlyMachineQuestion": "Run Happier setup in this Fly Machine?",
+  "plugins.machineFly.text.thisRunsTheAdmittedSetupCommandInside": "This runs the admitted setup command inside the exact managed Machine.",
+  "plugins.machineFly.text.writeThisFlyMachinesSetupFileQuestion": "Write this Fly Machine’s setup file?",
+  "plugins.machineFly.text.thisWritesThePrivateSetupPayloadTo": "This writes the private setup payload to its reviewed path inside the exact managed Machine."
 }

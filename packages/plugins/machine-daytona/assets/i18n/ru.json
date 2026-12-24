@@ -15,5 +15,16 @@
   "plugins.machine.daytona.actions.exec": "Выполнить команду в гостевой системе Daytona",
   "plugins.machine.daytona.actions.put-file": "Записать файл в гостевую систему Daytona",
   "plugin.machineDaytona.name": "Машины Daytona",
-  "plugin.machineDaytona.description": "Создавайте песочницы Daytona и управляйте ими как обычными машинами Happier."
+  "plugin.machineDaytona.description": "Создавайте песочницы Daytona и управляйте ими как обычными машинами Happier.",
+  "plugins.machineDaytona.text.manageThisDaytonaSandboxQuestion": "Управлять этой песочницей Daytona?",
+  "plugins.machineDaytona.text.daytonaChargesForSandboxResourcesStoppingRetains": "Daytona берёт плату за ресурсы песочницы. Остановка сохраняет её файловую систему; удаление удаляет её безвозвратно.",
+  "plugins.machineDaytona.text.sandboxesThatPersistBetweenSessions": "Песочницы, которые сохраняются между сессиями",
+  "plugins.machineDaytona.text.daytonaAccount": "Аккаунт Daytona",
+  "plugins.machineDaytona.text.aDaytonaOrganizationKeyWithSandboxWrite": "Ключ организации Daytona с правами на запись и удаление песочниц.",
+  "plugins.machineDaytona.text.keepThisDaytonaSandboxAvailableQuestion": "Оставить эту песочницу Daytona доступной?",
+  "plugins.machineDaytona.text.renewsTheProviderAutoStopTimerWhile": "Продлевает таймер автоматической остановки провайдера, пока этот запуск Happier активен. Плата Daytona за работу продолжает взиматься.",
+  "plugins.machineDaytona.text.buildThisDaytonaSnapshotQuestion": "Собрать этот снимок Daytona?",
+  "plugins.machineDaytona.text.providerChargesApplyForBuildStorageAnd": "Провайдер берёт плату за сборку, хранение и работу. Актуальные цены: https://www.daytona.io/pricing.",
+  "plugins.machineDaytona.text.deleteThisDaytonaSnapshotQuestion": "Удалить этот снимок Daytona?",
+  "plugins.machineDaytona.text.deletingTheSnapshotPermanentlyRemovesThisPrepared": "Удаление снимка безвозвратно удаляет этот подготовленный образ."
 }

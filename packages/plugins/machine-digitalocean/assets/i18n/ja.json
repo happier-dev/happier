@@ -19,5 +19,19 @@
   "plugins.machine.digitalocean.actions.power": "DigitalOcean リソースの稼働状態を変更",
   "plugins.machine.digitalocean.actions.destroy": "指定の DigitalOcean リソースを削除",
   "plugin.machineDigitalocean.name": "DigitalOcean マシン",
-  "plugin.machineDigitalocean.description": "確認済みの DigitalOcean リソースを、あなたのクラウド認証情報で管理します。"
+  "plugin.machineDigitalocean.description": "確認済みの DigitalOcean リソースを、あなたのクラウド認証情報で管理します。",
+  "plugins.machineDigitalocean.text.signInWithDigitalocean": "DigitalOceanでサインイン",
+  "plugins.machineDigitalocean.text.buildThisDigitaloceanSnapshotQuestion": "このDigitalOceanスナップショットをビルドしますか？",
+  "plugins.machineDigitalocean.text.thisCreatesABillableTemporaryDropletAnd": "課金対象の一時的なDropletを作成し、課金対象のスナップショットを保持します。料金は https://www.digitalocean.com/pricing を参照してください。",
+  "plugins.machineDigitalocean.text.deleteTheseDigitaloceanPreparedResourcesQuestion": "これらのDigitalOcean準備済みリソースを削除しますか？",
+  "plugins.machineDigitalocean.text.thisPermanentlyDeletesTheOwnedTemporaryDroplet": "所有している一時的なDropletと準備済みのスナップショットを完全に削除します。",
+  "plugins.machineDigitalocean.text.snapshotThisDigitaloceanDropletQuestion": "このDigitalOcean Dropletのスナップショットを取りますか？",
+  "plugins.machineDigitalocean.text.thisCreatesABillableSnapshotOfThe": "管理対象のDropletのルートディスクについて、課金対象のスナップショットを作成します。アタッチされたボリュームは含まれません。",
+  "plugins.machineDigitalocean.text.createThisDigitaloceanDropletQuestion": "このDigitalOcean Dropletを作成しますか？",
+  "plugins.machineDigitalocean.text.thisCreatesTheReviewedPaidResourceStopped": "確認済みの有料リソースを作成します。停止中のDropletにも課金されます。",
+  "plugins.machineDigitalocean.text.prepareThisDigitaloceanDropletForHappierQuestion": "このDigitalOcean DropletをHappier用に準備しますか？",
+  "plugins.machineDigitalocean.text.changeThisDigitaloceanDropletsPowerQuestion": "このDigitalOcean Dropletの電源状態を変更しますか？",
+  "plugins.machineDigitalocean.text.thisStartsOrStopsTheExactManaged": "管理対象リソースを起動または停止します。停止中のDropletにも課金されます。",
+  "plugins.machineDigitalocean.text.deleteThisDigitaloceanDropletQuestion": "このDigitalOcean Dropletを削除しますか？",
+  "plugins.machineDigitalocean.text.thisPermanentlyDeletesTheExactManagedDroplet": "管理対象のDropletと、記録されている所有ボリュームを完全に削除します。"
 }

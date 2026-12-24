@@ -27,5 +27,11 @@
   "machineCrabbox.presentation.coordinatorDescription": "由你的協調器提供的伺服器",
   "plugins.machine.crabbox.actions.install": "安裝 Crabbox",
   "plugin.machineCrabbox.name": "Crabbox 機器",
-  "plugin.machineCrabbox.description": "由 Happier 透過 SSH 設定的 Crabbox 租用機器。"
+  "plugin.machineCrabbox.description": "由 Happier 透過 SSH 設定的 Crabbox 租用機器。",
+  "plugins.machineCrabbox.text.crabboxCoordinator": "Crabbox 協調器",
+  "plugins.machineCrabbox.text.coordinatorUrl": "協調器 URL",
+  "plugins.machineCrabbox.text.namespace": "命名空間",
+  "plugins.machineCrabbox.text.coordinatorToken": "協調器權杖",
+  "plugins.machineCrabbox.text.installCrabboxOnThisComputerQuestion": "在這台電腦上安裝 Crabbox？",
+  "plugins.machineCrabbox.text.downloadTheCompleteVerifiedCrabboxDistributionFor": "下載適用於這台電腦、經過驗證的完整 Crabbox 發行版。"
 }

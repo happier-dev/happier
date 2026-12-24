@@ -15,5 +15,14 @@
   "plugins.machine.e2b.actions.put-file": "Datei im E2B-Gast schreiben",
   "plugins.machine.e2b.fields.size": "Größe",
   "plugin.machineE2b.name": "E2B-Rechner",
-  "plugin.machineE2b.description": "Linux-Sandboxes"
+  "plugin.machineE2b.description": "Linux-Sandboxes",
+  "plugins.machineE2b.text.manageThisE2bSandboxQuestion": "Diese E2B-Sandbox verwalten?",
+  "plugins.machineE2b.text.e2bBillsRunningComputePausePreservesMemory": "E2B berechnet laufende Rechenleistung. „Pausieren“ bewahrt Arbeitsspeicher und Festplatte; „Löschen“ entfernt beides dauerhaft.",
+  "plugins.machineE2b.text.templateIdOrAlias": "Vorlagen-ID oder Alias",
+  "plugins.machineE2b.text.keepThisE2bSandboxAvailableQuestion": "Diese E2B-Sandbox verfügbar halten?",
+  "plugins.machineE2b.text.movesTheEndThatE2bSetsFor": "Verschiebt das Ende, das E2B für eine laufende Sandbox festlegt. Die Laufzeitkosten bei E2B fallen weiterhin an.",
+  "plugins.machineE2b.text.buildThisE2bTemplateQuestion": "Diese E2B-Vorlage bauen?",
+  "plugins.machineE2b.text.providerChargesApplyForBuildStorageAnd": "Beim Anbieter fallen Kosten für Build, Speicher und Laufzeit an. Aktuelle Preise findest du unter https://e2b.dev/pricing.",
+  "plugins.machineE2b.text.deleteThisE2bTemplateQuestion": "Diese E2B-Vorlage löschen?",
+  "plugins.machineE2b.text.deletingTheTemplatePermanentlyRemovesThisPrepared": "Beim Löschen der Vorlage wird dieses vorbereitete Image dauerhaft entfernt. E2B verlangt, dass ihre laufenden und pausierten Sandboxes vorher gelöscht werden."
 }

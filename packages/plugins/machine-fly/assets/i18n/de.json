@@ -43,5 +43,22 @@
   "plugins.machine.fly.actions.exec": "Private Fly-Bootstrap-E/A ausführen",
   "plugins.machine.fly.actions.put-file": "Private Fly-Bootstrap-Datei schreiben",
   "plugin.machineFly.name": "Fly-Rechner",
-  "plugin.machineFly.description": "Steuert Fly Machines direkt und richtet sie privat ein."
+  "plugin.machineFly.description": "Steuert Fly Machines direkt und richtet sie privat ein.",
+  "plugins.machineFly.text.organization": "Organisation",
+  "plugins.machineFly.text.buildThisFlyImageQuestion": "Dieses Fly-Image bauen?",
+  "plugins.machineFly.text.flyChargesApplyWhileTheCleanBuilder": "Solange die saubere Build-VM läuft, fallen bei Fly Kosten an. Aktuelle Preise findest du unter https://fly.io/docs/about/pricing/.",
+  "plugins.machineFly.text.deleteThisFlyPreparedImageQuestion": "Dieses vorbereitete Fly-Image löschen?",
+  "plugins.machineFly.text.thisRemovesTheOwnedBuilderAndThe": "Die von Happier erstellte Build-VM und die Registry-App des vorbereiteten Images werden entfernt.",
+  "plugins.machineFly.text.createThisFlyMachineQuestion": "Diese Fly Machine erstellen?",
+  "plugins.machineFly.text.thisCreatesTheReviewedPaidMachineAnd": "Die geprüfte kostenpflichtige Machine wird erstellt, bei entsprechender Auswahl auch eine dazugehörige App oder ein dazugehöriges Volume.",
+  "plugins.machineFly.text.prepareThisFlyMachineForHappierQuestion": "Diese Fly Machine für Happier vorbereiten?",
+  "plugins.machineFly.text.allowHappierToUseThePrivateNative": "Erlaube Happier, die private Verbindung von Fly zu genau dieser verwalteten Machine zu nutzen.",
+  "plugins.machineFly.text.changeThisFlyMachinesPowerQuestion": "Diese Fly Machine starten oder stoppen?",
+  "plugins.machineFly.text.stoppingResetsTheRootFilesystemWhileKeeping": "Beim Stoppen wird das Root-Dateisystem zurückgesetzt, das Volume bleibt erhalten. Beim Fortsetzen startet die Machine möglicherweise neu, und der Inhalt des Arbeitsspeichers geht verloren.",
+  "plugins.machineFly.text.deleteThisFlyMachineQuestion": "Diese Fly Machine löschen?",
+  "plugins.machineFly.text.thisPermanentlyDeletesTheExactMachineAnd": "Genau diese Machine sowie das dazugehörige Volume und die dazugehörige App werden dauerhaft gelöscht. Angehängte Ressourcen, die es vorher schon gab, bleiben erhalten.",
+  "plugins.machineFly.text.runHappierSetupInThisFlyMachineQuestion": "Happier-Einrichtung in dieser Fly Machine ausführen?",
+  "plugins.machineFly.text.thisRunsTheAdmittedSetupCommandInside": "Der zugelassene Einrichtungsbefehl wird in genau dieser verwalteten Machine ausgeführt.",
+  "plugins.machineFly.text.writeThisFlyMachinesSetupFileQuestion": "Einrichtungsdatei für diese Fly Machine schreiben?",
+  "plugins.machineFly.text.thisWritesThePrivateSetupPayloadTo": "Die privaten Einrichtungsdaten werden in genau dieser verwalteten Machine unter dem geprüften Pfad gespeichert."
 }

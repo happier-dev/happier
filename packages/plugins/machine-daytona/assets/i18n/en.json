@@ -15,5 +15,16 @@
   "plugins.machine.daytona.actions.exec": "Run in Daytona guest",
   "plugins.machine.daytona.actions.put-file": "Write Daytona guest file",
   "plugin.machineDaytona.name": "Daytona Machines",
-  "plugin.machineDaytona.description": "Create and manage Daytona sandboxes as ordinary Happier Machines."
+  "plugin.machineDaytona.description": "Create and manage Daytona sandboxes as ordinary Happier Machines.",
+  "plugins.machineDaytona.text.manageThisDaytonaSandboxQuestion": "Manage this Daytona sandbox?",
+  "plugins.machineDaytona.text.daytonaChargesForSandboxResourcesStoppingRetains": "Daytona charges for sandbox resources. Stopping retains its filesystem; deleting permanently removes it.",
+  "plugins.machineDaytona.text.sandboxesThatPersistBetweenSessions": "Sandboxes that persist between sessions",
+  "plugins.machineDaytona.text.daytonaAccount": "Daytona account",
+  "plugins.machineDaytona.text.aDaytonaOrganizationKeyWithSandboxWrite": "A Daytona organization key with sandbox write and delete permissions.",
+  "plugins.machineDaytona.text.keepThisDaytonaSandboxAvailableQuestion": "Keep this Daytona sandbox available?",
+  "plugins.machineDaytona.text.renewsTheProviderAutoStopTimerWhile": "Renews the provider auto-stop timer while this Happier Run is active. Daytona runtime charges continue.",
+  "plugins.machineDaytona.text.buildThisDaytonaSnapshotQuestion": "Build this Daytona snapshot?",
+  "plugins.machineDaytona.text.providerChargesApplyForBuildStorageAnd": "Provider charges apply for build, storage, and runtime. See https://www.daytona.io/pricing for current pricing.",
+  "plugins.machineDaytona.text.deleteThisDaytonaSnapshotQuestion": "Delete this Daytona snapshot?",
+  "plugins.machineDaytona.text.deletingTheSnapshotPermanentlyRemovesThisPrepared": "Deleting the snapshot permanently removes this prepared image."
 }

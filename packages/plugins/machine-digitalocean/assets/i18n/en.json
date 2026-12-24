@@ -19,5 +19,19 @@
   "plugins.machine.digitalocean.actions.power": "Change DigitalOcean power",
   "plugins.machine.digitalocean.actions.destroy": "Delete exact DigitalOcean resource",
   "plugin.machineDigitalocean.name": "DigitalOcean Machines",
-  "plugin.machineDigitalocean.description": "Manage exact reviewed DigitalOcean resources through captured cloud credentials."
+  "plugin.machineDigitalocean.description": "Manage exact reviewed DigitalOcean resources through captured cloud credentials.",
+  "plugins.machineDigitalocean.text.signInWithDigitalocean": "Sign in with DigitalOcean",
+  "plugins.machineDigitalocean.text.buildThisDigitaloceanSnapshotQuestion": "Build this DigitalOcean snapshot?",
+  "plugins.machineDigitalocean.text.thisCreatesABillableTemporaryDropletAnd": "This creates a billable temporary Droplet and retains a billable snapshot. See https://www.digitalocean.com/pricing for pricing.",
+  "plugins.machineDigitalocean.text.deleteTheseDigitaloceanPreparedResourcesQuestion": "Delete these DigitalOcean prepared resources?",
+  "plugins.machineDigitalocean.text.thisPermanentlyDeletesTheOwnedTemporaryDroplet": "This permanently deletes the owned temporary Droplet and prepared snapshot.",
+  "plugins.machineDigitalocean.text.snapshotThisDigitaloceanDropletQuestion": "Snapshot this DigitalOcean Droplet?",
+  "plugins.machineDigitalocean.text.thisCreatesABillableSnapshotOfThe": "This creates a billable snapshot of the exact managed Droplet’s root disk. Attached volumes are not included.",
+  "plugins.machineDigitalocean.text.createThisDigitaloceanDropletQuestion": "Create this DigitalOcean Droplet?",
+  "plugins.machineDigitalocean.text.thisCreatesTheReviewedPaidResourceStopped": "This creates the reviewed paid resource. Stopped Droplets remain billable.",
+  "plugins.machineDigitalocean.text.prepareThisDigitaloceanDropletForHappierQuestion": "Prepare this DigitalOcean Droplet for Happier?",
+  "plugins.machineDigitalocean.text.changeThisDigitaloceanDropletsPowerQuestion": "Change this DigitalOcean Droplet’s power?",
+  "plugins.machineDigitalocean.text.thisStartsOrStopsTheExactManaged": "This starts or stops the exact managed resource. Stopped Droplets remain billable.",
+  "plugins.machineDigitalocean.text.deleteThisDigitaloceanDropletQuestion": "Delete this DigitalOcean Droplet?",
+  "plugins.machineDigitalocean.text.thisPermanentlyDeletesTheExactManagedDroplet": "This permanently deletes the exact managed Droplet and its recorded owned volumes."
 }

@@ -83,7 +83,7 @@ export const CRABBOX_MACHINE_PROVISIONER = {
 /** Existing native refs stay native; new Account leases retain their own role binding. */
 export const CRABBOX_COORDINATOR_PROVISIONER = {
   ...CRABBOX_BASE_PROVISIONER,
-  title: 'Crabbox coordinator', bootstrapCredential: { kind: 'ssh' }, description: machinePresentationLabel('coordinatorDescription'),
+  title: { key: 'plugins.machineCrabbox.text.crabboxCoordinator', fallback: 'Crabbox coordinator' }, bootstrapCredential: { kind: 'ssh' }, description: machinePresentationLabel('coordinatorDescription'),
   enrollmentRole: 'server', billing: { location: 'cloud', stoppedBilling: 'unknown' },
   credentialPurposeRequirements: [],
   actions: { check: 'coordinator-check', options: 'coordinator-options', acquire: 'coordinator-acquire',
@@ -142,10 +142,10 @@ export const CRABBOX_PLUGIN = definePlugin({
         'win32-arm64': { assetName: 'crabbox_{version}_windows_arm64.zip', executableSubpath: 'crabbox.exe' },
       },
     }] } },
-  systemTools: { 'ssh-keyscan': { title: 'OpenSSH host key scanner', executableNames: ['ssh-keyscan'] } },
+  systemTools: { 'ssh-keyscan': { title: { key: 'bundledPlugins.shared.opensshHostKeyScanner', fallback: 'OpenSSH host key scanner' }, executableNames: ['ssh-keyscan'] } },
   connectedAccountDescriptors: { [CRABBOX_CONNECTION_SERVICE.localId]: {
     declaration: {
-      title: 'Crabbox coordinator',
+      title: { key: 'plugins.machineCrabbox.text.crabboxCoordinator', fallback: 'Crabbox coordinator' },
       ui: { category: 'cloud-machines' },
       authentication: {
         account: { artifactId: 'connected-account-authentication', exportName: 'activate' },
@@ -156,10 +156,10 @@ export const CRABBOX_PLUGIN = definePlugin({
           credentialFieldKeys: { token: 'token' },
           directExport: { contractVersion: CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 }, outcomeReconciliation: 'none',
           configuration: { scope: 'account', changeBehavior: 'reconnect', fields: [
-            { id: 'endpoint', title: 'Coordinator URL', semantic: 'connectedAccountBase', required: true, secret: false, schema: { type: 'string', minLength: 1 } },
-            { id: 'namespace', title: 'Namespace', required: true, secret: false, schema: { type: 'string', minLength: 1 } },
+            { id: 'endpoint', title: { key: 'plugins.machineCrabbox.text.coordinatorUrl', fallback: 'Coordinator URL' }, semantic: 'connectedAccountBase', required: true, secret: false, schema: { type: 'string', minLength: 1 } },
+            { id: 'namespace', title: { key: 'plugins.machineCrabbox.text.namespace', fallback: 'Namespace' }, required: true, secret: false, schema: { type: 'string', minLength: 1 } },
           ] },
-          fields: [{ id: 'token', title: 'Coordinator token', schema: { type: 'string', minLength: 1 }, secret: true }],
+          fields: [{ id: 'token', title: { key: 'plugins.machineCrabbox.text.coordinatorToken', fallback: 'Coordinator token' }, schema: { type: 'string', minLength: 1 }, secret: true }],
         }],
       },
     },
@@ -210,7 +210,7 @@ export const CRABBOX_PLUGIN = definePlugin({
       inputSchema: CRABBOX_CLOUD_PREPARATION.destroyInput, resultSchema: CRABBOX_CLOUD_PREPARATION.destroyResult,
       async run(input, context) { return (await cloudPreparation(context)).destroy((input.artifact ?? input.nativeOperation!).value); } },
     install: { changesAccount: true, scopes: ['machine'], surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'], execution: { target: 'daemon' }, title: { key: 'plugins.machine.crabbox.actions.install', fallback: 'Install Crabbox' }, dangerLevel: 'writesLocal',
-      confirmation: { title: 'Install Crabbox on this computer?', body: 'Download the complete verified Crabbox distribution for this computer.', confirmLabel: 'Install' },
+      confirmation: { title: { key: 'plugins.machineCrabbox.text.installCrabboxOnThisComputerQuestion', fallback: 'Install Crabbox on this computer?' }, body: { key: 'plugins.machineCrabbox.text.downloadTheCompleteVerifiedCrabboxDistributionFor', fallback: 'Download the complete verified Crabbox distribution for this computer.' }, confirmLabel: 'Install' },
       inputSchema: CRABBOX_ROLE_SCHEMAS.checkInput, resultSchema: defineProtocolLiteral(null),
       async run(_input, context) {
         await context.services.managedServices.dependencies.ensure(CRABBOX_DEPENDENCY_ID, { signal: context.signal });

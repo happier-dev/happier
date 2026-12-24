@@ -15,5 +15,16 @@
   "plugins.machine.daytona.actions.exec": "Executar no sistema convidado do Daytona",
   "plugins.machine.daytona.actions.put-file": "Gravar arquivo no sistema convidado do Daytona",
   "plugin.machineDaytona.name": "Máquinas Daytona",
-  "plugin.machineDaytona.description": "Crie e gerencie sandboxes Daytona como máquinas normais do Happier."
+  "plugin.machineDaytona.description": "Crie e gerencie sandboxes Daytona como máquinas normais do Happier.",
+  "plugins.machineDaytona.text.manageThisDaytonaSandboxQuestion": "Gerenciar este sandbox da Daytona?",
+  "plugins.machineDaytona.text.daytonaChargesForSandboxResourcesStoppingRetains": "A Daytona cobra pelos recursos do sandbox. Parar mantém o sistema de arquivos; excluir o remove permanentemente.",
+  "plugins.machineDaytona.text.sandboxesThatPersistBetweenSessions": "Sandboxes que persistem entre sessões",
+  "plugins.machineDaytona.text.daytonaAccount": "Conta da Daytona",
+  "plugins.machineDaytona.text.aDaytonaOrganizationKeyWithSandboxWrite": "Uma chave de organização da Daytona com permissões de escrita e exclusão de sandboxes.",
+  "plugins.machineDaytona.text.keepThisDaytonaSandboxAvailableQuestion": "Manter este sandbox da Daytona disponível?",
+  "plugins.machineDaytona.text.renewsTheProviderAutoStopTimerWhile": "Renova o temporizador de parada automática do provedor enquanto esta execução do Happier estiver ativa. As cobranças de execução da Daytona continuam.",
+  "plugins.machineDaytona.text.buildThisDaytonaSnapshotQuestion": "Compilar este instantâneo da Daytona?",
+  "plugins.machineDaytona.text.providerChargesApplyForBuildStorageAnd": "O provedor cobra pelo build, pelo armazenamento e pela execução. Veja https://www.daytona.io/pricing para os preços atuais.",
+  "plugins.machineDaytona.text.deleteThisDaytonaSnapshotQuestion": "Excluir este instantâneo da Daytona?",
+  "plugins.machineDaytona.text.deletingTheSnapshotPermanentlyRemovesThisPrepared": "Excluir o instantâneo remove permanentemente esta imagem preparada."
 }

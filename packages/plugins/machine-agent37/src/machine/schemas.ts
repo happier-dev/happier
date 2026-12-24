@@ -47,7 +47,7 @@ export const CONTRIBUTION = { pluginId: 'happier.machine.agent37', localId: 'age
 export const reference = <T>(value: T) => ({ contributionRef: CONTRIBUTION, schemaVersion: 1, value });
 export const DOCS_OBSERVED_AT = Date.UTC(2026, 10, 5);
 export const BILLING = { location: 'cloud', stoppedBilling: 'not-billed', storageCharges: [{
-  label: 'Retained disk, including while stopped', amount: '0.09', currency: 'USD', unit: 'GB-month',
+  label: { key: 'plugins.machineAgent37.text.retainedDiskIncludingWhileStopped', fallback: 'Retained disk, including while stopped' }, amount: '0.09', currency: 'USD', unit: 'GB-month',
   source: 'https://www.agent37.com/docs/agents-api/instance-sizing', observedAt: DOCS_OBSERVED_AT,
 }] } as const;
 export const RETENTION = { supportedIntents: ['start', 'stop', 'delete'] } as const;

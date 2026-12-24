@@ -15,5 +15,14 @@
   "plugins.machine.e2b.actions.put-file": "Escriu un fitxer a la instància convidada d'E2B",
   "plugins.machine.e2b.fields.size": "Mida",
   "plugin.machineE2b.name": "Màquines E2B",
-  "plugin.machineE2b.description": "Entorns aïllats Linux"
+  "plugin.machineE2b.description": "Entorns aïllats Linux",
+  "plugins.machineE2b.text.manageThisE2bSandboxQuestion": "Vols gestionar aquest entorn aïllat d’E2B?",
+  "plugins.machineE2b.text.e2bBillsRunningComputePausePreservesMemory": "E2B factura la computació en execució. Pausar conserva la memòria i el disc; eliminar esborra tots dos de manera permanent.",
+  "plugins.machineE2b.text.templateIdOrAlias": "ID o àlies de la plantilla",
+  "plugins.machineE2b.text.keepThisE2bSandboxAvailableQuestion": "Vols mantenir disponible aquest entorn aïllat d’E2B?",
+  "plugins.machineE2b.text.movesTheEndThatE2bSetsFor": "Mou el moment de finalització que E2B fixa per a un entorn aïllat en execució. Els càrrecs d’execució d’E2B continuen.",
+  "plugins.machineE2b.text.buildThisE2bTemplateQuestion": "Vols compilar aquesta plantilla d’E2B?",
+  "plugins.machineE2b.text.providerChargesApplyForBuildStorageAnd": "El proveïdor cobra la compilació, l’emmagatzematge i l’execució. Consulta https://e2b.dev/pricing per veure els preus actuals.",
+  "plugins.machineE2b.text.deleteThisE2bTemplateQuestion": "Vols eliminar aquesta plantilla d’E2B?",
+  "plugins.machineE2b.text.deletingTheTemplatePermanentlyRemovesThisPrepared": "En eliminar la plantilla s’esborra de manera permanent aquesta imatge preparada. E2B exigeix eliminar abans els seus entorns aïllats en execució i en pausa."
 }

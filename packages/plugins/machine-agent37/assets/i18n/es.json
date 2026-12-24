@@ -13,5 +13,13 @@
   "plugins.machine.agent37.actions.exec": "Ejecutar un comando en la instancia invitada de Agent37",
   "plugins.machine.agent37.actions.put-file": "Escribir un archivo en la instancia invitada de Agent37",
   "plugin.machineAgent37.name": "Máquinas de Agent37",
-  "plugin.machineAgent37.description": "Máquinas Linux persistentes"
+  "plugin.machineAgent37.description": "Máquinas Linux persistentes",
+  "plugins.machineAgent37.text.retainedDiskIncludingWhileStopped": "Disco retenido, también mientras está detenido",
+  "plugins.machineAgent37.text.manageThisAgent37MachineQuestion": "¿Gestionar esta máquina de Agent37?",
+  "plugins.machineAgent37.text.agent37BillsRunningComputeAndRetainedDisk": "Agent37 factura la computación en ejecución y el disco retenido. Detener es un apagado en frío; el disco retenido se sigue facturando. Eliminar borra la instancia de forma permanente.",
+  "plugins.machineAgent37.text.linuxMachine": "Máquina Linux",
+  "plugins.machineAgent37.text.buildThisAgent37TemplateQuestion": "¿Compilar esta plantilla de Agent37?",
+  "plugins.machineAgent37.text.agent37CloudBuildsAreFreeProviderCharges": "Las compilaciones en la nube de Agent37 son gratuitas. El proveedor cobra las instancias y el almacenamiento retenido; consulta https://www.agent37.com/docs/agents-api/billing. Una compilación activa continúa tras cancelarla hasta que Agent37 la termine.",
+  "plugins.machineAgent37.text.deleteThisAgent37TemplateQuestion": "¿Eliminar esta plantilla de Agent37?",
+  "plugins.machineAgent37.text.thisRemovesTheWorkspaceTemplateExistingInstances": "Se elimina la plantilla del espacio de trabajo. Las instancias existentes conservan su imagen. Contacta con el soporte de Agent37 para purgar físicamente la imagen cuando se hayan eliminado esas instancias."
 }

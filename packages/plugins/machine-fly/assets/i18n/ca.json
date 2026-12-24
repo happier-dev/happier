@@ -43,5 +43,22 @@
   "plugins.machine.fly.actions.exec": "Executa l'E/S privada d'arrencada de Fly",
   "plugins.machine.fly.actions.put-file": "Escriu el fitxer privat d'arrencada de Fly",
   "plugin.machineFly.name": "Màquines Fly",
-  "plugin.machineFly.description": "Controla Fly Machines directament i les configura en privat."
+  "plugin.machineFly.description": "Controla Fly Machines directament i les configura en privat.",
+  "plugins.machineFly.text.organization": "Organització",
+  "plugins.machineFly.text.buildThisFlyImageQuestion": "Vols compilar aquesta imatge de Fly?",
+  "plugins.machineFly.text.flyChargesApplyWhileTheCleanBuilder": "S’apliquen càrrecs de Fly mentre s’executa el constructor net. Consulta https://fly.io/docs/about/pricing/ per veure els preus actuals.",
+  "plugins.machineFly.text.deleteThisFlyPreparedImageQuestion": "Vols eliminar aquesta imatge preparada de Fly?",
+  "plugins.machineFly.text.thisRemovesTheOwnedBuilderAndThe": "S’eliminen el constructor propi i l’aplicació de registre de la imatge preparada.",
+  "plugins.machineFly.text.createThisFlyMachineQuestion": "Vols crear aquesta màquina de Fly?",
+  "plugins.machineFly.text.thisCreatesTheReviewedPaidMachineAnd": "Es crea la màquina de pagament revisada i qualsevol aplicació o volum propi seleccionat.",
+  "plugins.machineFly.text.prepareThisFlyMachineForHappierQuestion": "Vols preparar aquesta màquina de Fly per a Happier?",
+  "plugins.machineFly.text.allowHappierToUseThePrivateNative": "Permet que Happier faci servir el transport natiu privat de la màquina gestionada exacta.",
+  "plugins.machineFly.text.changeThisFlyMachinesPowerQuestion": "Vols canviar l’encesa d’aquesta màquina de Fly?",
+  "plugins.machineFly.text.stoppingResetsTheRootFilesystemWhileKeeping": "En aturar-la es restableix el sistema de fitxers arrel i se’n conserva el volum. En reprendre-la pot haver-hi una arrencada en fred i es perd la memòria en execució.",
+  "plugins.machineFly.text.deleteThisFlyMachineQuestion": "Vols eliminar aquesta màquina de Fly?",
+  "plugins.machineFly.text.thisPermanentlyDeletesTheExactMachineAnd": "S’eliminen de manera permanent la màquina exacta i el seu volum i aplicació propis. Els recursos connectats que ja existien es conserven.",
+  "plugins.machineFly.text.runHappierSetupInThisFlyMachineQuestion": "Vols executar la configuració de Happier en aquesta màquina de Fly?",
+  "plugins.machineFly.text.thisRunsTheAdmittedSetupCommandInside": "Executa l’ordre de configuració admesa dins de la màquina gestionada exacta.",
+  "plugins.machineFly.text.writeThisFlyMachinesSetupFileQuestion": "Vols escriure el fitxer de configuració d’aquesta màquina de Fly?",
+  "plugins.machineFly.text.thisWritesThePrivateSetupPayloadTo": "Escriu les dades privades de configuració a la seva ruta revisada dins de la màquina gestionada exacta."
 }

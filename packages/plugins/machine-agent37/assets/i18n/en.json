@@ -13,5 +13,13 @@
   "plugins.machine.agent37.actions.exec": "Execute Agent37 guest command",
   "plugins.machine.agent37.actions.put-file": "Write Agent37 guest file",
   "plugin.machineAgent37.name": "Agent37 Machines",
-  "plugin.machineAgent37.description": "Persistent Linux machines"
+  "plugin.machineAgent37.description": "Persistent Linux machines",
+  "plugins.machineAgent37.text.retainedDiskIncludingWhileStopped": "Retained disk, including while stopped",
+  "plugins.machineAgent37.text.manageThisAgent37MachineQuestion": "Manage this Agent37 machine?",
+  "plugins.machineAgent37.text.agent37BillsRunningComputeAndRetainedDisk": "Agent37 bills running compute and retained disk. Stop is a cold shutdown; retained disk is still billed. Delete permanently removes the instance.",
+  "plugins.machineAgent37.text.linuxMachine": "Linux machine",
+  "plugins.machineAgent37.text.buildThisAgent37TemplateQuestion": "Build this Agent37 template?",
+  "plugins.machineAgent37.text.agent37CloudBuildsAreFreeProviderCharges": "Agent37 cloud builds are free. Provider charges apply to instances and retained storage; see https://www.agent37.com/docs/agents-api/billing. An active build continues after cancellation until Agent37 finishes it.",
+  "plugins.machineAgent37.text.deleteThisAgent37TemplateQuestion": "Delete this Agent37 template?",
+  "plugins.machineAgent37.text.thisRemovesTheWorkspaceTemplateExistingInstances": "This removes the workspace template. Existing instances keep their image. Contact Agent37 support for physical image purge after those instances are deleted."
 }

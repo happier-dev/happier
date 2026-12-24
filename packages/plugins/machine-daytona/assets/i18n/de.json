@@ -15,5 +15,16 @@
   "plugins.machine.daytona.actions.exec": "Im Daytona-Gast ausführen",
   "plugins.machine.daytona.actions.put-file": "Datei im Daytona-Gast schreiben",
   "plugin.machineDaytona.name": "Daytona-Rechner",
-  "plugin.machineDaytona.description": "Daytona-Sandboxes als normale Happier-Rechner anlegen und verwalten."
+  "plugin.machineDaytona.description": "Daytona-Sandboxes als normale Happier-Rechner anlegen und verwalten.",
+  "plugins.machineDaytona.text.manageThisDaytonaSandboxQuestion": "Diese Daytona-Sandbox verwalten?",
+  "plugins.machineDaytona.text.daytonaChargesForSandboxResourcesStoppingRetains": "Daytona berechnet die Ressourcen der Sandbox. Beim Stoppen bleibt ihr Dateisystem erhalten; beim Löschen wird es dauerhaft entfernt.",
+  "plugins.machineDaytona.text.sandboxesThatPersistBetweenSessions": "Sandboxes, die zwischen Sessions bestehen bleiben",
+  "plugins.machineDaytona.text.daytonaAccount": "Daytona-Konto",
+  "plugins.machineDaytona.text.aDaytonaOrganizationKeyWithSandboxWrite": "Ein Schlüssel der Daytona-Organisation mit Schreib- und Löschrechten für Sandboxes.",
+  "plugins.machineDaytona.text.keepThisDaytonaSandboxAvailableQuestion": "Diese Daytona-Sandbox verfügbar halten?",
+  "plugins.machineDaytona.text.renewsTheProviderAutoStopTimerWhile": "Verlängert beim Anbieter den Timer für das automatische Stoppen, solange dieser Happier-Lauf aktiv ist. Die Laufzeitkosten bei Daytona fallen weiterhin an.",
+  "plugins.machineDaytona.text.buildThisDaytonaSnapshotQuestion": "Diese Daytona-Momentaufnahme erstellen?",
+  "plugins.machineDaytona.text.providerChargesApplyForBuildStorageAnd": "Beim Anbieter fallen Kosten für Build, Speicher und Laufzeit an. Aktuelle Preise findest du unter https://www.daytona.io/pricing.",
+  "plugins.machineDaytona.text.deleteThisDaytonaSnapshotQuestion": "Diese Daytona-Momentaufnahme löschen?",
+  "plugins.machineDaytona.text.deletingTheSnapshotPermanentlyRemovesThisPrepared": "Beim Löschen der Momentaufnahme wird dieses vorbereitete Image dauerhaft entfernt."
 }

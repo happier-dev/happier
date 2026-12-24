@@ -19,5 +19,19 @@
   "plugins.machine.digitalocean.actions.power": "Изменить состояние питания ресурса DigitalOcean",
   "plugins.machine.digitalocean.actions.destroy": "Удалить указанный ресурс DigitalOcean",
   "plugin.machineDigitalocean.name": "Машины DigitalOcean",
-  "plugin.machineDigitalocean.description": "Управляйте проверенными ресурсами DigitalOcean с вашими облачными учётными данными."
+  "plugin.machineDigitalocean.description": "Управляйте проверенными ресурсами DigitalOcean с вашими облачными учётными данными.",
+  "plugins.machineDigitalocean.text.signInWithDigitalocean": "Войти через DigitalOcean",
+  "plugins.machineDigitalocean.text.buildThisDigitaloceanSnapshotQuestion": "Собрать этот снимок DigitalOcean?",
+  "plugins.machineDigitalocean.text.thisCreatesABillableTemporaryDropletAnd": "Создаётся платный временный Droplet и сохраняется платный снимок. Цены: https://www.digitalocean.com/pricing.",
+  "plugins.machineDigitalocean.text.deleteTheseDigitaloceanPreparedResourcesQuestion": "Удалить эти подготовленные ресурсы DigitalOcean?",
+  "plugins.machineDigitalocean.text.thisPermanentlyDeletesTheOwnedTemporaryDroplet": "Безвозвратно удаляет принадлежащий вам временный Droplet и подготовленный снимок.",
+  "plugins.machineDigitalocean.text.snapshotThisDigitaloceanDropletQuestion": "Сделать снимок этого Droplet DigitalOcean?",
+  "plugins.machineDigitalocean.text.thisCreatesABillableSnapshotOfThe": "Создаёт платный снимок корневого диска именно этого управляемого Droplet. Подключённые тома не включаются.",
+  "plugins.machineDigitalocean.text.createThisDigitaloceanDropletQuestion": "Создать этот Droplet DigitalOcean?",
+  "plugins.machineDigitalocean.text.thisCreatesTheReviewedPaidResourceStopped": "Создаёт проверенный платный ресурс. Остановленные Droplet по-прежнему оплачиваются.",
+  "plugins.machineDigitalocean.text.prepareThisDigitaloceanDropletForHappierQuestion": "Подготовить этот Droplet DigitalOcean для Happier?",
+  "plugins.machineDigitalocean.text.changeThisDigitaloceanDropletsPowerQuestion": "Изменить питание этого Droplet DigitalOcean?",
+  "plugins.machineDigitalocean.text.thisStartsOrStopsTheExactManaged": "Запускает или останавливает именно этот управляемый ресурс. Остановленные Droplet по-прежнему оплачиваются.",
+  "plugins.machineDigitalocean.text.deleteThisDigitaloceanDropletQuestion": "Удалить этот Droplet DigitalOcean?",
+  "plugins.machineDigitalocean.text.thisPermanentlyDeletesTheExactManagedDroplet": "Безвозвратно удаляет именно этот управляемый Droplet и записанные принадлежащие ему тома."
 }

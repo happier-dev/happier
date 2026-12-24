@@ -13,5 +13,13 @@
   "plugins.machine.agent37.actions.exec": "Executar comando no sistema convidado do Agent37",
   "plugins.machine.agent37.actions.put-file": "Gravar arquivo no sistema convidado do Agent37",
   "plugin.machineAgent37.name": "Máquinas Agent37",
-  "plugin.machineAgent37.description": "Máquinas Linux persistentes"
+  "plugin.machineAgent37.description": "Máquinas Linux persistentes",
+  "plugins.machineAgent37.text.retainedDiskIncludingWhileStopped": "Disco retido, inclusive enquanto parado",
+  "plugins.machineAgent37.text.manageThisAgent37MachineQuestion": "Gerenciar esta máquina da Agent37?",
+  "plugins.machineAgent37.text.agent37BillsRunningComputeAndRetainedDisk": "A Agent37 cobra pela computação em execução e pelo disco retido. Parar é um desligamento a frio; o disco retido continua sendo cobrado. Excluir remove a instância permanentemente.",
+  "plugins.machineAgent37.text.linuxMachine": "Máquina Linux",
+  "plugins.machineAgent37.text.buildThisAgent37TemplateQuestion": "Compilar este modelo da Agent37?",
+  "plugins.machineAgent37.text.agent37CloudBuildsAreFreeProviderCharges": "Os builds na nuvem da Agent37 são gratuitos. O provedor cobra pelas instâncias e pelo armazenamento retido; veja https://www.agent37.com/docs/agents-api/billing. Um build ativo continua após o cancelamento até a Agent37 terminá-lo.",
+  "plugins.machineAgent37.text.deleteThisAgent37TemplateQuestion": "Excluir este modelo da Agent37?",
+  "plugins.machineAgent37.text.thisRemovesTheWorkspaceTemplateExistingInstances": "Isso remove o modelo do espaço de trabalho. As instâncias existentes mantêm a imagem. Fale com o suporte da Agent37 para limpar fisicamente a imagem depois que essas instâncias forem excluídas."
 }

@@ -19,5 +19,19 @@
   "plugins.machine.digitalocean.actions.power": "Canvia l'estat d'engegada a DigitalOcean",
   "plugins.machine.digitalocean.actions.destroy": "Suprimeix el recurs concret de DigitalOcean",
   "plugin.machineDigitalocean.name": "Màquines DigitalOcean",
-  "plugin.machineDigitalocean.description": "Gestiona recursos revisats de DigitalOcean amb les teves credencials del núvol."
+  "plugin.machineDigitalocean.description": "Gestiona recursos revisats de DigitalOcean amb les teves credencials del núvol.",
+  "plugins.machineDigitalocean.text.signInWithDigitalocean": "Inicia la sessió amb DigitalOcean",
+  "plugins.machineDigitalocean.text.buildThisDigitaloceanSnapshotQuestion": "Vols compilar aquesta instantània de DigitalOcean?",
+  "plugins.machineDigitalocean.text.thisCreatesABillableTemporaryDropletAnd": "Es crea un Droplet temporal facturable i es conserva una instantània facturable. Consulta https://www.digitalocean.com/pricing per veure els preus.",
+  "plugins.machineDigitalocean.text.deleteTheseDigitaloceanPreparedResourcesQuestion": "Vols eliminar aquests recursos preparats de DigitalOcean?",
+  "plugins.machineDigitalocean.text.thisPermanentlyDeletesTheOwnedTemporaryDroplet": "S’eliminen de manera permanent el Droplet temporal propi i la instantània preparada.",
+  "plugins.machineDigitalocean.text.snapshotThisDigitaloceanDropletQuestion": "Vols crear una instantània d’aquest Droplet de DigitalOcean?",
+  "plugins.machineDigitalocean.text.thisCreatesABillableSnapshotOfThe": "Es crea una instantània facturable del disc arrel del Droplet gestionat exacte. Els volums connectats no s’inclouen.",
+  "plugins.machineDigitalocean.text.createThisDigitaloceanDropletQuestion": "Vols crear aquest Droplet de DigitalOcean?",
+  "plugins.machineDigitalocean.text.thisCreatesTheReviewedPaidResourceStopped": "Es crea el recurs de pagament revisat. Els Droplets aturats continuen facturant-se.",
+  "plugins.machineDigitalocean.text.prepareThisDigitaloceanDropletForHappierQuestion": "Vols preparar aquest Droplet de DigitalOcean per a Happier?",
+  "plugins.machineDigitalocean.text.changeThisDigitaloceanDropletsPowerQuestion": "Vols canviar l’encesa d’aquest Droplet de DigitalOcean?",
+  "plugins.machineDigitalocean.text.thisStartsOrStopsTheExactManaged": "S’encén o s’apaga el recurs gestionat exacte. Els Droplets aturats continuen facturant-se.",
+  "plugins.machineDigitalocean.text.deleteThisDigitaloceanDropletQuestion": "Vols eliminar aquest Droplet de DigitalOcean?",
+  "plugins.machineDigitalocean.text.thisPermanentlyDeletesTheExactManagedDroplet": "S’eliminen de manera permanent el Droplet gestionat exacte i els volums propis registrats."
 }
