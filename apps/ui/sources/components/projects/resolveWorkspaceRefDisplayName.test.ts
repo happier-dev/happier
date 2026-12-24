@@ -62,3 +62,9 @@ it('keeps duplicate identities unqualified and preserves explicit labels when di
         'happier · /work/solo/happier', 'happier · /work/solo/happier',
     ]);
 });
+
+it('shortens the folder Happier made for a copy, whose name is an identity', () => {
+    const copy = WorkspaceRefV1Schema.parse({ id: 'copy', serverId: 'home', machineId: 'machine', createdAtMs: 0,
+        rootPath: `/home/ana/.happier/session-directories/6bb5abf${'0'.repeat(57)}` });
+    expect(resolveWorkspaceRefDisplayName(copy)).toBe('6bb5abf');
+});

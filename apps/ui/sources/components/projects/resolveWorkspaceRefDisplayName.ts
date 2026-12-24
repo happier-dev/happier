@@ -2,12 +2,16 @@ import { resolveWorkspaceDisplayLabel } from '@/sync/domains/workspaces/workspac
 import type { WorkspaceRefV1 } from '@/sync/domains/workspaces/workspaceRefModel';
 import { resolveWorkspacePathBasenameV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 
+/** A folder Happier makes for one Session is named by a 64-digit identity; people read it as they read a commit. */
+const MANAGED_FOLDER_NAME = /^[a-f0-9]{64}$/;
+
 function projectWorkspaceDisplayFacts(workspaceRef: WorkspaceRefV1) {
     const { id, serverId, machineId, rootPath } = workspaceRef;
+    const folderName = resolveWorkspacePathBasenameV1(String(rootPath ?? '').trim());
     const label = resolveWorkspaceDisplayLabel({
         scope: { serverId, machineId, rootPath },
         workspaceRef,
-        fallbackPathLabel: resolveWorkspacePathBasenameV1(String(rootPath ?? '').trim()) ?? rootPath,
+        fallbackPathLabel: folderName && MANAGED_FOLDER_NAME.test(folderName) ? folderName.slice(0, 7) : folderName ?? rootPath,
     });
     const path = rootPath.replace(/[\\/]+$/, '');
     const parent = path.slice(0, Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\')));
