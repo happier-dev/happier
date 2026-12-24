@@ -98,15 +98,19 @@ than silently starting a new agent conversation.
 ## Messages during a turn
 
 In development source, the backend editor includes **Supports messages during a
-turn**. It defaults to off, and a message you send while the agent works then
-waits in Pending until the turn ends.
+turn**. It defaults to off. With **Steer into the current turn** selected in Message
+sending, messages wait in Pending when the backend cannot take them mid-turn.
 
-Enable it for an agent that accepts a second ACP `session/prompt` while one is
-running and takes it into the running turn. ACP has no way for an agent to
-announce this, so check the agent's documentation. When the agent refuses such
-a message, Happier keeps the running turn and offers the message again later.
-The change applies to sessions started afterwards. See
-[Steering & interrupting](/sessions/steering) for the matching send setting.
+Enable the switch for an agent that accepts a second ACP `session/prompt` into
+an open turn and can confirm it took the new message. For agents that do this
+by superseding the earlier prompt, Happier treats the earlier prompt's reply as
+confirmation. Check your agent's documentation for this behavior. When the
+agent explicitly rejects the new prompt before accepting it, Happier keeps the
+running turn and can retry the message from Pending.
+
+Start a new session to use the updated declaration. An older app can drop the
+setting when it saves the backend, so check the switch after editing from
+another device. See [Steering & interrupting](/sessions/steering) for send options.
 
 ## Authentication
 

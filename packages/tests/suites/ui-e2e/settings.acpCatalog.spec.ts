@@ -54,6 +54,7 @@ async function createConfiguredAcpBackend(params: Readonly<{
   await expect(params.page.getByTestId(resumeSupportId)).not.toBeChecked();
   await expect(params.page.getByTestId(steerSupportId)).not.toBeChecked();
   await params.page.getByTestId(resumeSupportId).click();
+  await params.page.getByTestId(steerSupportId).click();
   await params.page.getByTestId('settings.acpCatalog.backendEditor.save').click();
 }
 
@@ -144,7 +145,7 @@ test.describe('ui e2e: ACP catalog settings', () => {
   });
 
   test('creates and launches a configured ACP backend from the new-session flow', async ({ page }) => {
-    test.setTimeout(180_000);
+    test.setTimeout(360_000);
     if (!server || !uiBaseUrl) throw new Error('missing fixtures');
 
     const testDir = resolve(join(suiteDir, 't2-acp-catalog-new-session'));
@@ -176,10 +177,27 @@ test.describe('ui e2e: ACP catalog settings', () => {
 
     await expect(page.getByTestId('new-session-composer-input')).toHaveCount(1, { timeout: 60_000 });
     await page.getByTestId('new-session-composer-input').fill(`ACP_STUB_USAGE_UPDATE=${sentinel}`);
-    await page.getByTestId('new-session-composer-input').press('Enter');
+    const newSessionSend = page.getByTestId('new-session-composer-send');
+    await expect(newSessionSend).toBeEnabled();
+    await newSessionSend.click();
 
     const transcript = page.getByTestId('transcript-chat-list');
-    await expect(page.locator('textarea[data-testid="session-composer-input"]:visible')).toHaveCount(1, { timeout: 180_000 });
+    const composer = page.locator('textarea[data-testid="session-composer-input"]:visible');
+    const send = page.getByTestId('session-composer-send');
+    await expect(composer).toHaveCount(1, { timeout: 180_000 });
     await expect(transcript.getByText(`ACP_STUB_USAGE_UPDATE_DONE ${sentinel}`)).toHaveCount(1, { timeout: 120_000 });
+
+    const steer = `${sentinel}-steer`;
+    await composer.fill(`ACP_STUB_PRIMARY=${sentinel}`);
+    await expect(send).toBeEnabled();
+    await send.click();
+    await expect(transcript.getByText(`ACP_STUB_RUNNING primary=${sentinel}`)).toBeVisible({ timeout: 60_000 });
+
+    // A new account defaults to adding a busy send to the current turn.
+    // The stub can emit DONE only if it receives the steer while the primary prompt is open.
+    await composer.fill(`ACP_STUB_STEER=${steer}`);
+    await expect(send).toBeEnabled();
+    await send.click();
+    await expect(transcript.getByText(`ACP_STUB_DONE primary=${sentinel} steer=${steer}`)).toBeVisible({ timeout: 60_000 });
   });
 });

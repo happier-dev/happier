@@ -85,6 +85,8 @@ describe('createConfiguredAcpRuntime in-flight steering', () => {
       runtime.beginTurn();
       await runtime.startOrLoad({});
       const primary = runtime.sendPrompt('hello');
+      // Teardown aborts the held prompt if the steering assertion fails.
+      void primary.catch(() => {});
       await expect.poll(() => runtime.supportsInFlightSteer()).toBe(true);
 
       const accepted: string[] = [];
