@@ -263,6 +263,24 @@ describe('SimulatorPreviewPane', () => {
         expect(refreshDevices).toHaveBeenCalledTimes(1);
     });
 
+    it.each([
+        ['android_emulator_acceleration_unavailable', 'simulatorPreview.device.emulatorAccelerationUnavailable'],
+        ['android_emulator_exited', 'simulatorPreview.device.emulatorExited'],
+    ])('says what to do when Start ends with %s', async (errorCode, body) => {
+        const { Modal } = await import('@/modal');
+        const alert = vi.spyOn(Modal, 'alert').mockImplementation(() => undefined);
+        try {
+            const selectDevice = vi.fn();
+            const screen = await renderPane({ ...selectedViewModel(), kind: 'empty', selectedSimulatorId: null, resource: null },
+                { runDeviceOperation: vi.fn(async () => ({ ok: false as const, errorCode, step: 'boot' })), selectDevice });
+            await screen.pressByTestIdAsync('simulator-preview-picker-start:avd_3');
+            expect(alert.mock.calls[0]?.[1]).toBe(body);
+            expect(selectDevice).not.toHaveBeenCalled();
+        } finally {
+            alert.mockRestore();
+        }
+    });
+
     it('offers Start on the device that is open and switched off, and opens it once it boots', async () => {
         const selectDevice = vi.fn();
         const runDeviceOperation = vi.fn(async () => ({ ok: true as const, device: { ...selectedViewModel().resource!, simulatorId: 'sim_3' } }));

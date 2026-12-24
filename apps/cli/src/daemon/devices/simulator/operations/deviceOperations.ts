@@ -2,6 +2,7 @@ import { Buffer } from 'node:buffer';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { projectPluginFailureMessage } from '@happier-dev/protocol/plugins/failureProjection';
 import type { SimulatorAccessibilitySnapshotV1, SimulatorDeviceOperationV1, SimulatorDeviceResourceV1 } from '@happier-dev/protocol';
 
 import { createAndroidSimulatorResource } from '../android/discovery';
@@ -196,6 +197,7 @@ export function createSimulatorDeviceOperations(options: CreateSimulatorDeviceOp
                     : typeof record.code === 'string' ? record.code : 'action_failed',
                 ...(typeof record.exitCode === 'number' ? { exitCode: record.exitCode } : {}),
                 ...(error instanceof Error ? { cause: error.message } : {}),
+                ...(typeof record.nativeErrorText === 'string' ? { nativeErrorText: projectPluginFailureMessage(record.nativeErrorText) } : {}),
             };
         }
     };

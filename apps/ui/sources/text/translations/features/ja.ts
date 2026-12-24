@@ -701,6 +701,8 @@ const simulatorDeviceToolsTranslations = {
     operationFailed: "デバイスで実行できませんでした",
     videoUnsupported: "このブラウザでは動画を再生できません",
     videoUnsupportedBody: "このブラウザではデバイスの動画をデコードできません。最新の Chrome、Edge、Safari かアプリで Happier を開いてください。",
+    emulatorExited: "そのコンピューターの Android エミュレーターは、端末が起動する前に終了しました。そのコンピューターの Android Studio で一度起動すると、原因を確認できます。",
+    emulatorAccelerationUnavailable: "そのコンピューターでは、Happier がハードウェアアクセラレーションを使えないため、まだ Android エミュレーターを実行できません。Linux では、Happier を実行しているユーザーを kvm グループに追加し、そのコンピューターで Happier を再起動してください。",
     appSection: "アプリ",
     appDescription: "バンドル ID またはパッケージ ID でアプリを起動・終了します。",
     appId: "アプリ ID",

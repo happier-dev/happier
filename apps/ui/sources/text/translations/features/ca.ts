@@ -704,6 +704,8 @@ const simulatorDeviceToolsTranslations = {
     operationFailed: "No ha funcionat al dispositiu",
     videoUnsupported: "El vídeo no es pot reproduir aquí",
     videoUnsupportedBody: "Aquest navegador no pot descodificar el vídeo del dispositiu. Obre Happier en un Chrome, Edge o Safari actual, o a l’app.",
+    emulatorExited: "L’emulador d’Android d’aquest ordinador s’ha tancat abans que s’iniciés el telèfon. Inicia’l una vegada a Android Studio en aquest ordinador per veure’n el motiu.",
+    emulatorAccelerationUnavailable: "Aquest ordinador encara no pot executar un emulador d’Android perquè Happier no té accés a l’acceleració per maquinari. A Linux, afegeix al grup kvm l’usuari amb què s’executa Happier i reinicia Happier en aquest ordinador.",
     appSection: "App",
     appDescription: "Obre o tanca una app pel seu ID de bundle o paquet.",
     appId: "ID de l’app",

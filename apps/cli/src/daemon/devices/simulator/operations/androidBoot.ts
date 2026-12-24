@@ -1,5 +1,9 @@
 import { spawn, type SpawnOptions } from 'node:child_process';
+import { closeSync, openSync, readFileSync, rmSync } from 'node:fs';
 import { createServer } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { randomUUID } from 'node:crypto';
 
 import type { SimulatorOperationRunner, SimulatorOperationSignalChild } from '../process';
 import { parseAndroidAvdName } from './inventory';
@@ -9,6 +13,14 @@ export type AndroidEmulatorSpawn = (
 ) => SimulatorOperationSignalChild & Readonly<{
     unref(): unknown;
 }>;
+
+/** The emulator's last error and the line that explains it, or its last line when it names no error. */
+function readEmulatorFailure(output: string): string | undefined {
+    const lines = output.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+    const error = lines.findLastIndex(line => /^(ERROR|FATAL|PANIC)\b/.test(line));
+    const reason = error < 0 ? lines.slice(-1) : lines.slice(error, error + 2);
+    return reason.map(line => line.replace(/^(ERROR|FATAL|PANIC)\s*[|:]\s*/, '')).join(' ') || undefined;
+}
 
 /** The emulator pushes its allocated console port before emulation starts. The adb server then
  * owns readiness for precisely that transport; inventory polling cannot identify a concurrent boot.
@@ -20,6 +32,7 @@ export async function bootAndroidSimulator(input: Readonly<{
     run: SimulatorOperationRunner;
     signal?: AbortSignal;
     env?: Readonly<Record<string, string | undefined>>;
+    platform?: NodeJS.Platform;
     spawn?: AndroidEmulatorSpawn;
 }>): Promise<string> {
     input.signal?.throwIfAborted();
@@ -48,6 +61,12 @@ export async function bootAndroidSimulator(input: Readonly<{
         server.close();
         throw Object.assign(new Error('Emulator console listener has no TCP address'), { code: 'android_emulator_listener_failed' });
     }
+    // A file, not a pipe: the phone keeps running after this daemon ends.
+    const logPath = join(tmpdir(), `happier-emulator-${randomUUID()}.log`);
+    const log = openSync(logPath, 'wx', 0o600);
+    const env = input.env ?? process.env;
+    // Without a display (a server, a container) the windowed emulator cannot start; the phone is shown in the App anyway.
+    const withoutWindow = (input.platform ?? process.platform) === 'linux' && !env.DISPLAY?.trim() && !env.WAYLAND_DISPLAY?.trim();
     let child: ReturnType<AndroidEmulatorSpawn> | undefined;
     let succeeded = false;
     let abort: (() => void) | undefined;
@@ -55,13 +74,18 @@ export async function bootAndroidSimulator(input: Readonly<{
     let onExit: ((code: number | null, signal: NodeJS.Signals | null) => void) | undefined;
     try {
         child = (input.spawn ?? ((command, args, options) => spawn(command, [...args], options)))(input.emulator,
-            ['-avd', input.avdName, '-report-console', `tcp:${address.port}`],
-            { detached: true, stdio: 'ignore', shell: false, windowsHide: true, ...(input.env ? { env: input.env } : {}) });
+            ['-avd', input.avdName, '-report-console', `tcp:${address.port}`, ...(withoutWindow ? ['-no-window'] : [])],
+            { detached: true, stdio: ['ignore', log, log], shell: false, windowsHide: true, ...(input.env ? { env: input.env } : {}) });
         const failed = new Promise<never>((_resolve, reject) => {
             onError = reject;
-            onExit = (exitCode, signal) => reject(Object.assign(new Error('Emulator exited during boot'), {
-                code: 'android_emulator_exited', ...(exitCode !== null ? { exitCode } : {}), ...(signal ? { signal } : {}),
-            }));
+            onExit = (exitCode, signal) => {
+                const nativeErrorText = readEmulatorFailure(readFileSync(logPath, 'utf8'));
+                reject(Object.assign(new Error('Emulator exited during boot'), {
+                    code: /hardware acceleration|\bKVM\b/i.test(nativeErrorText ?? '')
+                        ? 'android_emulator_acceleration_unavailable' : 'android_emulator_exited',
+                    ...(nativeErrorText ? { nativeErrorText } : {}), ...(exitCode !== null ? { exitCode } : {}), ...(signal ? { signal } : {}),
+                }));
+            };
             abort = () => reject(input.signal?.reason ?? new DOMException('Aborted', 'AbortError'));
             child?.once('error', onError);
             child?.once('exit', onExit);
@@ -91,5 +115,8 @@ export async function bootAndroidSimulator(input: Readonly<{
         if (onExit) child?.removeListener('exit', onExit);
         if (!succeeded) child?.kill('SIGTERM');
         server.close();
+        closeSync(log);
+        // Windows keeps an open file; its temporary folder is cleaned by the system.
+        try { rmSync(logPath, { force: true }); } catch { /* The phone still writes to it. */ }
     }
 }

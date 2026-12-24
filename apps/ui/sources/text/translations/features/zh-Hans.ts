@@ -696,6 +696,8 @@ const simulatorDeviceToolsTranslations = {
     operationFailed: "在设备上执行失败",
     videoUnsupported: "此处无法播放视频",
     videoUnsupportedBody: "此浏览器无法解码设备视频。请在最新版 Chrome、Edge、Safari 或 App 中打开 Happier。",
+    emulatorExited: "该电脑上的 Android 模拟器在手机启动前就关闭了。请在该电脑的 Android Studio 中启动一次以查看原因。",
+    emulatorAccelerationUnavailable: "该电脑还无法运行 Android 模拟器，因为 Happier 在那里无法使用硬件加速。在 Linux 上，请将运行 Happier 的用户加入 kvm 组，然后在该电脑上重启 Happier。",
     appSection: "应用",
     appDescription: "按 Bundle ID 或包名启动或停止应用。",
     appId: "应用 ID",
