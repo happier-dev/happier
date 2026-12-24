@@ -356,7 +356,9 @@ describe('BundledConversationSettingsSection', () => {
     await screen.pressByTestIdAsync('computer-voice-share');
     const confirmId = 'web-modal-confirm';
     await vi.waitFor(() => expect(screen.findHostByTestId(confirmId)).toBeTruthy());
-    expect(screen.getTextContent()).toContain('It can’t click or type.');
+    expect(screen.getTextContent()).toContain(t('computerUse.picker.voiceShareScreenshots', { agent: 'Voice' }));
+    // Voice only looks unless the person turns this on.
+    expect(screen.getTextContent()).toContain(t('computerUse.picker.voiceShareUse'));
     expect(feature.readComputerShare()).toBeNull();
     await screen.pressByTestIdAsync(confirmId);
     await vi.waitFor(() => expect(feature.readComputerShare()).toMatchObject({ access: 'see', sourceId: 'machine-source' }));

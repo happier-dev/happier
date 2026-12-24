@@ -54,8 +54,8 @@ it.each(['daemon-refusal', 'native-install'] as const)('shows the driver repair 
         details?.onPress?.();
         if (delivery === 'daemon-refusal') {
             const technicalDetails = alert.mock.calls[1]?.[1];
-            // Public Action settlement owns its invocation ID; the underlying RPC ID survives at the Invoke boundary.
-            expect(technicalDetails).toMatch(/Request ID: [0-9a-f-]{36}/);
+            // The computer that refused names the request, so its log can be found.
+            expect(technicalDetails).toContain(`Request ID: ${failure.requestId}`);
             expect(technicalDetails).toContain('Effect attempted: false');
             expect(technicalDetails).toContain(failure.failureCause.phase);
             expect(technicalDetails).toContain(failure.failureCause.errorCode);

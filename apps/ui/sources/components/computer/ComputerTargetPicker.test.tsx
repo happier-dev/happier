@@ -306,7 +306,8 @@ it('publishes the complete pending choices and cancel, with press parity and ret
         await screen.update(<Picker denied />);
         const unavailable = commands().find(row => row.title === 'computerUse.picker.accessValue')!;
         expect(unavailable.description).toContain('computerUse.permission.denied');
-        await act(async () => { expect(await invoke(unavailable.id)).toMatchObject({ ok: false, errorCode: 'unavailable', error: 'unavailable' }); });
+        await act(async () => { expect(await invoke(unavailable.id)).toMatchObject({ ok: false, errorCode: 'unavailable',
+            error: expect.stringContaining('computerUse.permission.denied') }); });
         await screen.update(<Picker sharing />);
         expect(commands().map(row => row.title).sort()).toEqual(['Sign in to Lumen', 'computerUse.picker.screenLabel:{"index":"1"}',
             'common.cancel', 'computerUse.picker.policyChange'].sort());
