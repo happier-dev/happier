@@ -120,6 +120,12 @@ export function NextPendingNavigationHost() {
                 return { status: 'none' };
             }
             if (selected.kind === 'unavailable') return unavailable(selected.reason);
+            // A failed operation opens as a dialog and then counts as seen. An answer to something else must do
+            // neither, so that move ends at the list, where the failure still has its row.
+            if (selected.kind === 'operation' && options.afterAnswer) {
+                frameRef.current.router.push('/inbox');
+                return { status: 'none' };
+            }
             if (selected.kind === 'item' || selected.kind === 'operation') {
                 // A Needs you pane opens the row beside its list; elsewhere the row's own page opens.
                 if (selected.kind === 'item') {

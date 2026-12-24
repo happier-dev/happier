@@ -81,6 +81,14 @@ describe('mounted app-shell Next navigation', () => {
             await act(async () => { markSessionPendingAnswer(answered, 'write'); });
             await act(async () => { await vi.dynamicImportSettled(); });
             expect(modals.some(modal => modal.visible)).toBe(false);
+            // Deciding something else leads back to the list; the failure keeps its row until the person opens it.
+            let moved!: ReturnType<typeof invokeNextPendingRequest>;
+            await act(async () => { moved = invokeNextPendingRequest({ excluding: answered, afterAnswer: true }); });
+            await act(async () => { await moved; });
+            await act(async () => { await vi.dynamicImportSettled(); });
+            expect(modals.some(modal => modal.visible)).toBe(false);
+            expect(actionOperationStore.getSnapshot().seenAtByOperationKey.has(JSON.stringify([serverId, 'failed-create']))).toBe(false);
+            expect(navigation.routes.at(-1)).toBe('/inbox');
             await act(async () => { void invokeNextPendingRequest({ excluding: answered }); });
             await waitForHomeGovernance(() => expect(modals.some(modal => modal.visible)).toBe(true));
             await act(async () => { await vi.dynamicImportSettled(); });
