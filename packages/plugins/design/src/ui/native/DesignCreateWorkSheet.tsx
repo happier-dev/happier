@@ -6,13 +6,14 @@ import { chooseDesignArtifactOwner, type DesignTeamOwner } from '../designArtifa
 
 import { DESIGN_FRAME_PRESETS } from '../../artifacts/designFramePresets.js';
 import { errorText, type DesignCreateWorkOptions, type DesignFramePresetId } from './designNativeActions.js';
+import { designPresetName } from '../designWorkIntents.js';
 import { say } from '../designText.js';
 
 const formats = () => [
   { value: 'default', label: say('plugins.design.ui.responsiveScreen', 'Responsive screen'), description: say('plugins.design.ui.oneFrameShownAtDesktop', 'One frame, shown at desktop and phone width') },
   ...DESIGN_FRAME_PRESETS.map(({ id, name, width, height }) => ({
     value: id,
-    label: name,
+    label: designPresetName({ id, name }),
     description: `${width} × ${height}`,
   })),
 ];

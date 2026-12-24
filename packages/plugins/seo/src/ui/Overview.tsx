@@ -678,7 +678,7 @@ function HealthSection(
             segments={[
               {
                 id: 'fine',
-                label: 'fine',
+                label: text('plugins.seo.ui.healthFine', 'fine'),
                 value: health.fine,
                 color: theme.colors.text,
               },
@@ -690,13 +690,13 @@ function HealthSection(
               },
               {
                 id: 'critical',
-                label: 'critical',
+                label: text('plugins.seo.ui.healthCritical', 'critical'),
                 value: health.critical,
                 color: theme.colors.danger,
               },
               {
                 id: 'excluded',
-                label: 'excluded',
+                label: text('plugins.seo.ui.healthExcluded', 'excluded'),
                 value: health.excluded,
                 pattern: 'hatched',
                 color: theme.colors.mutedText,

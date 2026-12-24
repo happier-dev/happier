@@ -582,7 +582,7 @@ function TagValuesSection({
             title={row.value}
             {...(row.count === undefined
               ? {}
-              : { subtitle: `${formatNumber(locale, row.count, 'compact')} event(s)` })}
+              : { subtitle: text('plugins.sentry.ui.tagDistributionTotal', '{count} event(s)', { count: formatNumber(locale, row.count, 'compact') }) })}
             {...(row.lastSeenAtMs === undefined
               ? {}
               : { detail: formatTimestamp(locale, row.lastSeenAtMs, 'relative', nowMs) })}

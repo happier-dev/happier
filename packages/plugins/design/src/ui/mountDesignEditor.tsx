@@ -2886,10 +2886,10 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       if (onFailure) return onFailure(error);
       if (!repo) {
         const message = error instanceof Error && !isPluginError(error) ? error.message
-          : await failureText(error, 'The edit was not saved.', input.presentFailure, input.signal);
+          : await failureText(error, say('plugins.design.ui.theEditWasNotSaved', 'The edit was not saved.'), input.presentFailure, input.signal);
         if (!root || input.signal.aborted) return;
         // A failed Action can run again; the queue first reads what is saved, so the same edit lands on that.
-        const retry = isPluginError(error) && write ? { label: 'Retry', run: async () => {
+        const retry = isPluginError(error) && write ? { label: say('plugins.design.ui.retry', 'Retry'), run: async () => {
           input.onStatus('');
           await enqueue(write);
         } } : undefined;

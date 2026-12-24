@@ -15,6 +15,7 @@ import {
   type DesignPanelEngine,
   type DesignPanelProject,
   type DesignViewportsChange,
+  designPresetName,
 } from '../designWorkIntents.js';
 import { DesignIcon } from './designIcons.js';
 import { DesignMenu } from './DesignMenu.js';
@@ -162,7 +163,7 @@ function DesignFormatChecklist({ viewports }: { viewports: DesignWorkViewports }
             type="button"
             role="menuitemcheckbox"
             aria-checked={row.on}
-            aria-label={`${row.name} · ${sizeLabel(row)}`}
+            aria-label={`${designPresetName(row)} · ${sizeLabel(row)}`}
             aria-disabled={row.kept || undefined}
             className="dce-fmtrow"
             onClick={() => {
@@ -172,7 +173,7 @@ function DesignFormatChecklist({ viewports }: { viewports: DesignWorkViewports }
           >
             <FormatShape row={row} />
             <span className="x">
-              <b>{row.name}</b>
+              <b>{designPresetName(row)}</b>
               <span>{PRESET_USES[row.id] ?? row.use} · <span className="num">{sizeLabel(row)}</span></span>
             </span>
             <span className={`dce-fmtcheck${row.on ? ' on' : ''}`} aria-hidden="true">
@@ -183,7 +184,7 @@ function DesignFormatChecklist({ viewports }: { viewports: DesignWorkViewports }
       </div>
       <p className="dce-fmtnote" role="status">
         {kept
-          ? on.length === 1 ? say('plugins.design.ui.keepAtLeastOneFormat', 'Keep at least one format.') : say('plugins.design.ui.aFrameIsDrawnOnly', 'A frame is drawn only in {name}, so it stays.', { name: kept.name })
+          ? on.length === 1 ? say('plugins.design.ui.keepAtLeastOneFormat', 'Keep at least one format.') : say('plugins.design.ui.aFrameIsDrawnOnly', 'A frame is drawn only in {name}, so it stays.', { name: designPresetName(kept) })
           : ''}
       </p>
     </>

@@ -13,7 +13,7 @@ import {
   type KeyboardEvent,
   type ReactNode,
 } from 'react';
-import { designCaptureAltText, designFormatRows } from '../designWorkIntents.js';
+import { designCaptureAltText, designFormatRows, designPresetName } from '../designWorkIntents.js';
 import { encodeBase64 } from '@happier-dev/plugin-sdk/protocol';
 import { isPluginError } from '@happier-dev/plugin-sdk/errors';
 import type { DesignBulkRowOutcome } from '../../actions/designBulkApplyResult.js';
@@ -1533,7 +1533,7 @@ export function DesignFill(props: {
           setAddingFormat(true);
           const viewport = work.viewports.find(viewport => viewport.id === id) ?? { id, name, width, height };
           void onAddFormat(sourceFrameId, viewport).finally(() => setAddingFormat(false));
-        }}>{name}</button>
+        }}>{designPresetName({ id, name })}</button>
       ))}
     </DesignMenu>
   ) : null;

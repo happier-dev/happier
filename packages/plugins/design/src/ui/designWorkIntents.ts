@@ -13,6 +13,7 @@ import { inlineDesignCascade } from '../artifacts/designCode.js';
 import type { DesignRepoSaveBasis } from '../actions/designRepoContracts.js';
 import type { DesignExplorationMode } from '../workflows/designPanelResults.js';
 import type { DesignSocialDraft } from './designStudioRoutes.js';
+import { say } from './designText.js';
 import type { DesignMarkupStroke } from './editor/designEditorParts.js';
 
 /**
@@ -86,6 +87,18 @@ export function designToggledViewport(id: string): DesignViewportsChange {
 
 function isPreset(id: string) {
   return DESIGN_FRAME_PRESETS.some((preset) => preset.id === id);
+}
+
+/** A preset's name in the App language; a Work stores the preset's own `name`. */
+export function designPresetName({ id, name }: Readonly<{ id: string; name: string }>): string {
+  switch (id) {
+    case 'social-landscape-post': return say('plugins.design.ui.presetLandscapePost', 'X and LinkedIn');
+    case 'social-instagram-portrait': return say('plugins.design.ui.presetInstagramPortrait', 'Instagram portrait');
+    case 'social-story-reel': return say('plugins.design.ui.presetStoryReel', 'Story and Reel');
+    case 'social-carousel-square': return say('plugins.design.ui.presetCarouselSquare', 'Square carousel');
+    case 'social-youtube-thumb': return say('plugins.design.ui.presetYoutubeThumb', 'YouTube thumbnail');
+    default: return name;
+  }
 }
 
 function viewportKept(work: Pick<DesignWorkV1, 'viewports'> & { frames: Readonly<Record<string, Readonly<{ viewportId?: string }>>> }, id: string) {
