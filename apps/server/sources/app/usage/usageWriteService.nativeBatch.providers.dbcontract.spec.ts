@@ -286,32 +286,30 @@ describe.skipIf(provider !== 'postgres' && !isMysql)('native Usage batch write o
         },
     );
 
-    it.each(['row', 'transaction', 'overflow'] as const)('settles a native batch after a %s storage failure', async (failureKind) => {
+    it.each(['row', 'transaction'] as const)('settles a native batch after a %s storage failure', async (failureKind) => {
         const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
         const machineId = randomUUID();
         try {
             await db.machine.create({ data: { id: machineId, accountId: account.id, metadata: '{}' } });
-            const event = (externalKey: string, runningTotal?: number) => ({
+            const event = (externalKey: string) => ({
                 subject: { kind: 'native', machineId, agent: { pluginId: 'happier.agent.codex', localId: 'codex' },
                     sourceRootKey: 'fixture-root', nativeSessionKey: 'fixture-session' },
                 observedAt: 10, agentId: 'codex', source: 'codex-native', externalKey,
-                scope: runningTotal === undefined ? 'turn_delta' : 'session_cumulative', isCumulative: runningTotal !== undefined,
-                tokens: { input: runningTotal ?? 1, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: runningTotal ?? 1 },
+                scope: 'turn_delta', isCumulative: false,
+                tokens: { input: 1, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 1 },
                 cost: { reportedUsd: 0, estimatedUsd: 0, currency: 'USD' },
             });
-            const rowRejected = failureKind !== 'transaction';
+            const rowRejected = failureKind === 'row';
             const table = rowRejected ? 'UsageEvent' : 'AccountChange';
             const column = rowRejected ? 'externalKey' : 'entityId';
             const rejectedValue = rowRejected ? 'f2-rejected' : 'usage-accounting';
             const quote = (identifier: string) => isMysql ? '`' + identifier + '`' : '"' + identifier + '"';
-            if (failureKind !== 'overflow') {
-                await db.$executeRawUnsafe(
-                    `ALTER TABLE ${quote(table)} ADD CONSTRAINT usage_f2_fixture CHECK (${quote(column)} <> '${rejectedValue}')`,
-                );
-            }
+            await db.$executeRawUnsafe(
+                `ALTER TABLE ${quote(table)} ADD CONSTRAINT usage_f2_fixture CHECK (${quote(column)} <> '${rejectedValue}')`,
+            );
             try {
                 await withAuthenticatedTestApp(registerAccountUsageRoutes, async app => {
-                    const rejected = event('f2-rejected', failureKind === 'overflow' ? 2 ** 31 : undefined);
+                    const rejected = event('f2-rejected');
                     const response = await app.inject({
                         method: 'POST', url: '/v2/usage-events/batch', headers: { 'x-test-user-id': account.id },
                         payload: { events: [event('f2-prefix'), rejected, event('f2-tail')] },
@@ -325,11 +323,37 @@ describe.skipIf(provider !== 'postgres' && !isMysql)('native Usage batch write o
                             : { acknowledgedCount: 0, failure: { status: 500, error: 'Failed to save usage event' } });
                 });
             } finally {
-                if (failureKind !== 'overflow') {
-                    const dropKind = isMysql ? 'CHECK' : 'CONSTRAINT';
-                    await db.$executeRawUnsafe(`ALTER TABLE ${quote(table)} DROP ${dropKind} usage_f2_fixture`);
-                }
+                const dropKind = isMysql ? 'CHECK' : 'CONSTRAINT';
+                await db.$executeRawUnsafe(`ALTER TABLE ${quote(table)} DROP ${dropKind} usage_f2_fixture`);
             }
+        } finally {
+            await db.machine.deleteMany({ where: { accountId: account.id } });
+            await db.account.delete({ where: { id: account.id } });
+        }
+    });
+
+    it('stores and replays a running total past the 32-bit range', async () => {
+        const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+        const machineId = randomUUID();
+        const total = 2 ** 31 + 1;
+        try {
+            await db.machine.create({ data: { id: machineId, accountId: account.id, metadata: '{}' } });
+            const event = {
+                subject: { kind: 'native', machineId, agent: { pluginId: 'happier.agent.codex', localId: 'codex' },
+                    sourceRootKey: 'fixture-root', nativeSessionKey: 'fixture-session' },
+                observedAt: 10, agentId: 'codex', source: 'codex-native', externalKey: 'running-total',
+                scope: 'session_cumulative', isCumulative: true,
+                tokens: { input: total, output: 0, reasoning: 0, cacheRead: total, cacheWrite: 0, total },
+                cost: { reportedUsd: null, estimatedUsd: null, currency: 'USD' },
+            };
+            await withAuthenticatedTestApp(registerAccountUsageRoutes, async app => {
+                const headers = { 'x-test-user-id': account.id };
+                const post = async () => (await app.inject({ method: 'POST', url: '/v2/usage-events/batch', headers, payload: { events: [event] } })).json();
+                expect(await post()).toEqual({ acknowledgedCount: 1 });
+                expect(await post()).toEqual({ acknowledgedCount: 1 });
+                const response = await app.inject({ method: 'POST', url: '/v2/usage/query', headers, payload: { includeSeries: false } });
+                expect(response.json().totals.tokens).toMatchObject({ total, cacheRead: total });
+            });
         } finally {
             await db.machine.deleteMany({ where: { accountId: account.id } });
             await db.account.delete({ where: { id: account.id } });

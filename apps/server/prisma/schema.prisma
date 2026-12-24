@@ -3192,12 +3192,13 @@ model UsageEvent {
     credentialDeliveryMode         String?
     requestCount                   Int      @default(0)
     isCumulative       Boolean  @default(false)
-    inputTokens        Int?
-    outputTokens       Int?
-    reasoningTokens    Int?
-    cacheReadTokens    Int?
-    cacheWriteTokens   Int?
-    totalTokens        Int?
+    // Float holds a running total past the 32-bit Int range as an exact number.
+    inputTokens        Float?
+    outputTokens       Float?
+    reasoningTokens    Float?
+    cacheReadTokens    Float?
+    cacheWriteTokens   Float?
+    totalTokens        Float?
     reportedCostUsd    Float?
     estimatedCostUsd   Float?
     invoiceCostUsd     Float?
@@ -3205,8 +3206,8 @@ model UsageEvent {
     costSource         String?
     currency           String   @default("USD")
     costBreakdown      String?
-    contextUsedTokens  Int?
-    contextWindowTokens Int?
+    contextUsedTokens  Float?
+    contextWindowTokens Float?
     metadata           Json?
     createdAt          DateTime @default(now())
     updatedAt          DateTime @updatedAt

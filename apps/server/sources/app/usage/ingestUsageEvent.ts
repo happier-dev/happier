@@ -17,21 +17,8 @@ export type UsageEventIngestOutcome =
     | UsageEventIngestRefusal
     | Readonly<{ status: 500; body: Readonly<{ error: 'Failed to save usage event' }> }>;
 
-// Every provider exposes these UsageEvent columns as Prisma Int, even where SQLite can store wider values.
-const MAX_STORED_USAGE_TOKENS = 2 ** 31 - 1;
-
-function exceedsStoredTokenRange(count: number | null | undefined): boolean {
-    return count != null && count > MAX_STORED_USAGE_TOKENS;
-}
-
-function cannotStoreUsageEventCounters(request: UsageEventIngestRequest): boolean {
-    return Object.values(request.tokens).some(exceedsStoredTokenRange)
-        || (request.context !== undefined && Object.values(request.context).some(exceedsStoredTokenRange));
-}
-
 /** The one v2 usage-event ingest owner behind the HTTP route and the Session-socket event. */
 export async function ingestUsageEvent(accountId: string, request: UsageEventIngestRequest): Promise<UsageEventIngestOutcome> {
-    if (cannotStoreUsageEventCounters(request)) return USAGE_EVENT_INGEST_REFUSALS['event-storage-rejected'];
     try {
         const result = await recordUsageEvent(accountId, request);
         if (result.ok) {
@@ -56,10 +43,6 @@ export async function ingestNativeUsageEvents(accountId: string, rows: readonly 
         if (!parsed.success || parsed.data.source === PAID_AUTOMATIC_WORK_USAGE_SOURCE || !parsed.data.subject
             || (sourceCoverage && !isSameNativeUsageCoverageSource(sourceCoverage, parsed.data.subject))) {
             inputRefusal = 'invalid-params';
-            break;
-        }
-        if (cannotStoreUsageEventCounters(parsed.data)) {
-            inputRefusal = 'event-storage-rejected';
             break;
         }
         events.push({ ...parsed.data, subject: parsed.data.subject });

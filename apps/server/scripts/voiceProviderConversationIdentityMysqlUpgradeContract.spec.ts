@@ -21,7 +21,7 @@ describe("MySQL voice identity legacy-upgrade contract sequencing", () => {
 
         expect(sequence.preTarget).toEqual(Object.keys(released.providers.mysql).sort());
         expect(sequence.target).toBe(MYSQL_VOICE_IDENTITY_TARGET_MIGRATION);
-        expect(sequence.remaining).toHaveLength(1);
+        expect(sequence.remaining.filter(name => name.includes("_v03_consolidated"))).toEqual([sequence.remaining[0]]);
         for (const migrationName of [...sequence.preTarget, sequence.target, ...sequence.remaining]) {
             expect(existsSync(join(migrationsDir, migrationName, "migration.sql")), migrationName).toBe(true);
         }

@@ -384,8 +384,11 @@ describe("migrations (released set and provider parity)", () => {
         for (const provider of Object.keys(MIGRATION_PROVIDER_DIRS) as MigrationProvider[]) {
             const names = listMigrationNames(join(root, ...MIGRATION_PROVIDER_DIRS[provider]));
             const unreleased = names.filter(name => !Object.hasOwn(released.providers[provider], name));
-            expect(unreleased, provider).toHaveLength(expectedCount[provider]);
-            expect(unreleased.every(name => name.includes("_v03_consolidated")), provider).toBe(true);
+            const consolidated = unreleased.slice(0, expectedCount[provider]);
+            expect(consolidated, provider).toHaveLength(expectedCount[provider]);
+            expect(consolidated.every(name => name.includes("_v03_consolidated")), provider).toBe(true);
+            // Later steps run after the merged set and never become part of it.
+            expect(unreleased.slice(expectedCount[provider]).filter(name => name.includes("_v03_consolidated")), provider).toEqual([]);
         }
     });
 

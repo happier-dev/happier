@@ -1,0 +1,9 @@
+-- A Session's running token total can pass 2,147,483,647, the largest INTEGER.
+ALTER TABLE "UsageEvent" ALTER COLUMN "inputTokens" TYPE DOUBLE PRECISION,
+    ALTER COLUMN "outputTokens" TYPE DOUBLE PRECISION,
+    ALTER COLUMN "reasoningTokens" TYPE DOUBLE PRECISION,
+    ALTER COLUMN "cacheReadTokens" TYPE DOUBLE PRECISION,
+    ALTER COLUMN "cacheWriteTokens" TYPE DOUBLE PRECISION,
+    ALTER COLUMN "totalTokens" TYPE DOUBLE PRECISION,
+    ALTER COLUMN "contextUsedTokens" TYPE DOUBLE PRECISION,
+    ALTER COLUMN "contextWindowTokens" TYPE DOUBLE PRECISION;

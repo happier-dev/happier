@@ -206,7 +206,7 @@ describe('native usage HTTP admission', () => {
         });
     });
 
-    it('refuses a Codex running total beyond the current SQLite Int32 storage boundary and preserves requests by day and model', async () => {
+    it('stores a Codex running total past the 32-bit range beside the requests it covers, by day and model', async () => {
         const account = await db.account.create({ data: { publicKey: 'codex-mixed-accounting' } });
         const machine = await db.machine.create({ data: { id: 'codex-mixed-machine', accountId: account.id, metadata: 'ciphertext' } });
         const firstDay = Date.UTC(2026, 0, 1);
@@ -224,9 +224,9 @@ describe('native usage HTTP admission', () => {
                 ...(cumulative ? {} : { responseKey: createHash('sha256').update(externalKey).digest('hex'), inferenceKey: externalKey }) },
         });
         const first = event('first-inference', firstDay + 100, 'gpt-5.3-codex', 150_000);
-        const overflow = event('running-total', firstDay + 200, first.modelId, 2 ** 31, true);
+        const runningTotal = event('running-total', firstDay + 200, first.modelId, 2 ** 31, true);
         const next = event('second-inference', secondDay + 100, 'gpt-5.4', 190_000);
-        [first, overflow, next].forEach(row => UsageEventIngestRequestSchema.parse(row));
+        [first, runningTotal, next].forEach(row => UsageEventIngestRequestSchema.parse(row));
         await withAuthenticatedTestApp(registerAccountUsageRoutes, async app => {
             const headers = { 'x-test-user-id': account.id };
             const post = (events: unknown[]) => app.inject({ method: 'POST', url: '/v2/usage-events/batch',
@@ -234,18 +234,11 @@ describe('native usage HTTP admission', () => {
             const readKeys = () => db.usageEvent.findMany({
                 where: { accountId: account.id }, orderBy: { externalKey: 'asc' }, select: { externalKey: true },
             });
-            const prefix = await post([first, overflow, next]);
-            expect(prefix.statusCode).toBe(200);
-            expect(UsageNativeEventIngestBatchResponseSchema.parse(prefix.json())).toEqual({
-                acknowledgedCount: 1, failure: { status: 400, error: 'Usage event could not be stored' },
-            });
-            expect(await readKeys()).toEqual([{ externalKey: first.externalKey }]);
-            const single = await app.inject({ method: 'POST', url: '/v2/usage-events', headers, payload: overflow });
-            expect(single.statusCode).toBe(400);
-            expect(single.json()).toEqual({ error: 'Usage event could not be stored' });
-            expect((await post([next])).json()).toEqual({ acknowledgedCount: 1 });
-            expect((await post([first, next])).json()).toEqual({ acknowledgedCount: 2 });
-            expect(await readKeys()).toEqual([{ externalKey: first.externalKey }, { externalKey: next.externalKey }]);
+            const events = [first, runningTotal, next];
+            expect(UsageNativeEventIngestBatchResponseSchema.parse((await post(events)).json())).toEqual({ acknowledgedCount: 3 });
+            expect((await post(events)).json()).toEqual({ acknowledgedCount: 3 });
+            expect(await readKeys()).toEqual(events.map(({ externalKey }) => ({ externalKey })).sort((left, right) =>
+                left.externalKey.localeCompare(right.externalKey)));
 
             const response = await app.inject({ method: 'POST', url: '/v2/usage/query', headers, payload: {
                 dateRange: { startMs: firstDay, endMs: Date.UTC(2026, 0, 3) }, granularity: 'day',
@@ -253,12 +246,14 @@ describe('native usage HTTP admission', () => {
             } });
             expect(response.statusCode).toBe(200);
             const usage = UsageAnalyticsQueryResponseSchema.parse(response.json());
-            expect(usage.totals.tokens).toMatchObject({ total: 340_000, cacheRead: 340_000 });
+            // The part of the running total no request explains is counted once, without a model.
+            const unexplained = 2 ** 31 - 150_000;
+            expect(usage.totals.tokens).toMatchObject({ total: 2 ** 31 + 190_000, cacheRead: 2 ** 31 + 190_000 });
             expect(usage.series?.map(bucket => [bucket.bucketStartMs, bucket.tokens.total])).toEqual([
-                [firstDay, 150_000], [secondDay, 190_000],
+                [firstDay, 2 ** 31], [secondDay, 190_000],
             ]);
             expect(usage.breakdowns?.model?.map(model => [model.key, model.tokens.total]).sort()).toEqual([
-                ['gpt-5.3-codex', 150_000], ['gpt-5.4', 190_000],
+                ['gpt-5.3-codex', 150_000], ['gpt-5.4', 190_000], ['unknown', unexplained],
             ]);
         });
     });
