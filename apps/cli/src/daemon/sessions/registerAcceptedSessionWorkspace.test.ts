@@ -46,8 +46,9 @@ describe('accepted Session workspace registration', () => {
     { name: 'links a Session in a copied folder to the Project it was copied from', checkStatus: false, copyCase: 'once' },
     { name: 'links a Session in a synced folder to the Project it is synced with', checkStatus: false, copyCase: 'sync' },
     { name: 'publishes the accepted remote checkout for a controller Agent', checkStatus: false, controllerCase: 'exact' },
+    { name: 'links a Session whose Agent works in the server folder to its Project', checkStatus: false, controllerCase: 'exact', agent: 'workspace' },
     { name: 'leaves checkout occupancy unproved for a controller Agent whose accepted address changed', checkStatus: false, controllerCase: 'changed' },
-  ])('$name', async ({ checkStatus, managedCase, copyCase, controllerCase }) => {
+  ])('$name', async ({ checkStatus, managedCase, copyCase, controllerCase, agent }) => {
     const scratch = await mkdtemp(join(tmpdir(), 'happier-accepted-workspace-'));
     const root = await realpath(scratch);
     const directory = join(root, 'packages', 'app');
@@ -216,7 +217,7 @@ describe('accepted Session workspace registration', () => {
             organization: { folderId: null, tagIds: [] },
             agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
             inPlaceWorkspace: { v, kind, workspaceId, serverId, managedId, controller,
-              rootPath: controllerCase === 'exact' ? rootPath : sibling.rootPath, agent: 'controller' } },
+              rootPath: controllerCase === 'exact' ? rootPath : sibling.rootPath, agent: agent === 'workspace' ? agent : 'controller' } },
         });
         await register(createTestMetadata({ path: directory, sessionDirectoryV1: { v: 1, kind: 'managed' },
           sessionCreationCorrespondenceV1: correspondence }), 'accepted-session');

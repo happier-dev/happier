@@ -103,7 +103,7 @@ export function createAcceptedSessionWorkspaceRegistration(input: Readonly<{
       const copiedWorkspace = recipe?.projectFilesOrigin?.targetWorkspace;
       const currentRoot = resolveSessionWorkspaceRootForMachine({ metadata, machineId: input.machineId,
         candidatePath: metadata.path }).machinePath;
-      const retainedWorkspace = inPlaceWorkspace?.agent === 'controller' && inPlaceWorkspace.controller.machineId === input.machineId
+      const retainedWorkspace = inPlaceWorkspace?.controller.machineId === input.machineId
         ? inPlaceWorkspace
         : copiedWorkspace && copiedWorkspace.kind !== 'managed' && copiedWorkspace.machineId === input.machineId
           ? copiedWorkspace
