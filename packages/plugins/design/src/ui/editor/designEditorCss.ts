@@ -82,6 +82,7 @@ font-family:var(--dce-font);font-size:var(--dce-body-size);line-height:var(--dce
 .dce-btn.primary{background:var(--dce-accent);color:var(--dce-on-accent);font-weight:var(--dce-semi)}
 .dce-btn:disabled{opacity:var(--dce-btn-disabled);cursor:default}
 .dce-seg{display:flex;padding:var(--dce-seg-pad);border-radius:var(--dce-seg-r);background:var(--happier-plugin-color-control,var(--dce-field))}
+.dce-lockseg .dce-seg button{display:block;min-width:0;padding:0 4px;overflow:hidden;text-overflow:ellipsis}
 .dce-seg button:disabled{opacity:var(--dce-seg-disabled);cursor:default}
 .dce-seg button{flex:1;height:var(--dce-seg-item-h);padding:0 var(--dce-seg-item-px);border-radius:var(--dce-seg-item-r);color:var(--dce-text2);font-size:var(--dce-body-size);display:inline-flex;align-items:center;justify-content:center;gap:6px;white-space:nowrap}
 .dce-seg button.on{background:var(--dce-base);color:var(--dce-text);font-weight:var(--dce-semi);box-shadow:0 1px 2px rgba(0,0,0,.08),0 0 0 .5px rgba(0,0,0,.04)}
@@ -101,9 +102,9 @@ font-family:var(--dce-font);font-size:var(--dce-body-size);line-height:var(--dce
 /* a repo-backed Work's checkout (lab design-studio-v2-1204 7 · Repo-backed): the folder beside the title, the
    acknowledged save and Commit… in the band; on a phone the title's second line and a strip under the header */
 .dce-checkout-identity{display:inline-flex;align-items:center;gap:6px;flex:0 1 auto;min-width:0;max-width:440px;height:28px;padding:0 10px;border-radius:14px;background:var(--dce-field);color:var(--dce-text2);font-size:var(--dce-meta-size);white-space:nowrap;overflow:hidden}
-.dce-checkout-identity svg{flex:none}
-.dce-checkout-identity b{flex:none;max-width:160px;overflow:hidden;text-overflow:ellipsis;color:var(--dce-text);font-weight:var(--dce-semi)}
-.dce-checkout-identity code{min-width:0;overflow:hidden;text-overflow:ellipsis;font-family:var(--dce-mono);font-size:var(--dce-micro-size)}
+.dce-checkout-identity svg{flex:none;height:28px}
+.dce-checkout-identity b{flex:1000 1 56px;max-width:max-content;min-width:0;overflow:hidden;text-overflow:ellipsis;color:var(--dce-text);font-weight:var(--dce-semi)}
+.dce-checkout-identity code{flex:1 1 48px;max-width:max-content;min-width:0;overflow:hidden;text-overflow:ellipsis;font-family:var(--dce-mono);font-size:var(--dce-micro-size)}
 .dce-checkout-group{display:inline-flex;align-items:center;gap:4px;flex:none}
 .dce-checkout-status{display:inline-flex;align-items:center;gap:5px;margin-right:4px;color:var(--dce-text2);font-size:var(--dce-meta-size);white-space:nowrap}
 .dce-checkout-status code{color:var(--dce-text);font-family:var(--dce-mono);font-size:var(--dce-micro-size)}
@@ -146,6 +147,9 @@ font-family:var(--dce-font);font-size:var(--dce-body-size);line-height:var(--dce
 .dce-band .dce-band-more{display:none}
 /* The title is the first to shorten; every action keeps its place. */
 .dce-band>.dce-crumbw:has(>.dce-title){flex:0 1 auto;min-width:0}
+/* The Project chip gives way before the title: its folder, then its name, shortens with dots, and a word with no room for
+   them wraps under the chip's one visible line, which leaves the glyph (its tooltip and accessible name carry both). */
+.dce-band>.dce-checkout-identity{flex:0 1000 auto;flex-wrap:wrap;align-content:flex-start;gap:0 6px;min-width:34px;line-height:28px}
 /* the Machine this plugin runs on, drawn by Studio for the host (a canvas page has no host header) */
 /* With room it keeps its width (the title gives way first) up to 240px; a longer name ends in an ellipsis after the glyph, and the
    button's title and accessible name carry it whole. A button is a flex box, so the words sit in their own clipping span. */
@@ -176,10 +180,14 @@ button.dce-title:focus-visible{outline:var(--dce-focus-w) solid var(--dce-sel);o
 @container (width < 1540px){
   .dce-band:has(.dce-propchip) .dce-btn.ghost:has(> svg){width:var(--dce-control-h);padding:0;gap:0;justify-content:center;font-size:0}
 }
+/* A repository design adds its Project chip, save state and Commit, so its glyph actions drop their words with the first fold. */
+@container (width < 1240px){
+  .dce-band:has(.dce-checkout-group) .dce-btn.ghost:has(> svg){width:var(--dce-control-h);padding:0;gap:0;justify-content:center;font-size:0}
+  .dce-band .dce-checkout-revision{display:none}
+}
 /* Below the band's full width (title, Undo and redo, Edit with an agent, Share, More, Play, Export / Code: about 860px),
    a ghost action with a glyph keeps only the glyph; its words stay its accessible name. */
 @container (width < 880px){
-  .dce-band .dce-checkout-status code,.dce-band .dce-checkout-identity code{display:none}
   .dce-band .dce-btn.ghost:has(> svg){width:var(--dce-control-h);padding:0;gap:0;justify-content:center;font-size:0}
 }
 .dce input[type=file][hidden],.dce .dce-tools[hidden]{display:none}

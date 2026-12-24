@@ -47,7 +47,7 @@ export function DesignCheckoutStatus({ checkout }: { checkout: DesignCheckoutChr
   return <span className="dce-checkout-status" data-state={checkout.status} role="status"
     title={`Manifest ${checkout.basis.manifestHash}${files ? `\n${files}` : ''}`}>
     {checkout.status === 'saving' ? null : <DesignIcon name={checkout.status === 'unsaved' ? 'warn' : 'check'} size={13} />}
-    {label}{checkout.status === 'saved' ? <> · <code>{(checkout.revision ?? checkout.basis.manifestHash).slice(0, 7)}</code></> : null}
+    {label}{checkout.status === 'saved' ? <span className="dce-checkout-revision"> · <code>{(checkout.revision ?? checkout.basis.manifestHash).slice(0, 7)}</code></span> : null}
   </span>;
 }
 
