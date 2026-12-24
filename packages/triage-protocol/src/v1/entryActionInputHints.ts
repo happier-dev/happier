@@ -6,16 +6,16 @@ const reobserve = 'happier.triage/actions/entries/reobserve-v1';
 const locatorDescription = 'Use the exact entry locator from happier.triage/actions/entries/resolve-resource-v1 (GitHub URL), or the matching connection’s observation.outcome.locator from happier.triage/actions/entries/list-v1. You can refresh it with ' + reobserve + ' by passing it as lastKnownLocator.';
 
 const entryFields = [
-    { path: 'instance', title: 'Configured source instance', widget: 'json', required: true,
+    { path: 'instance', title: { key: 'bundledPlugins.shared.configuredSourceInstance', fallback: 'Configured source instance' }, widget: 'json', required: true,
         description: 'Call ' + entryDetail + ' with v:1, entryRef and sourceInstanceId from the selected entry. Copy the entire result.instance unchanged, including its non-secret configuration token.' },
-    { path: 'localRef', title: 'Source entry reference', widget: 'json', required: true,
-        description: 'Copy kindId, collisionScope and entryId from the selected entryRef into localRef.' },
+    { path: 'localRef', title: { key: 'bundledPlugins.shared.sourceEntryReference', fallback: 'Source entry reference' }, widget: 'json', required: true,
+        description: { key: 'bundledPlugins.shared.copyKindidCollisionscopeAndEntryidFromThe', fallback: 'Copy kindId, collisionScope and entryId from the selected entryRef into localRef.' } },
 ] as const;
 
 const locatorFields = {
-    routingToken: { path: 'routingToken', title: 'Source routing token', widget: 'text', required: true,
+    routingToken: { path: 'routingToken', title: { key: 'bundledPlugins.shared.sourceRoutingToken', fallback: 'Source routing token' }, widget: 'text', required: true,
         description: locatorDescription + ' Copy the locator’s routingToken unchanged.' },
-    lastKnownLocator: { path: 'lastKnownLocator', title: 'Source entry locator', widget: 'json', required: true,
+    lastKnownLocator: { path: 'lastKnownLocator', title: { key: 'bundledPlugins.shared.sourceEntryLocator', fallback: 'Source entry locator' }, widget: 'json', required: true,
         description: locatorDescription + ' Copy the entire locator unchanged.' },
 } as const;
 
@@ -40,7 +40,7 @@ export const triageReviewPublicationPlanInputDescriptionV1 =
 /** The verdict a person confirms before publishing a Review, in the words of the Publish step's own choices. */
 export const triageReviewPublicationVerdictConfirmationFieldV1 = {
     path: 'publicationPlan.verdict.kind',
-    title: 'Verdict',
+    title: { key: 'bundledPlugins.shared.verdict', fallback: 'Verdict' },
     valueLabels: {
         comment: { key: 'plugins.triage.publication.verdict.comment', fallback: 'Comment' },
         approve: { key: 'plugins.triage.publication.verdict.approve', fallback: 'Approve' },

@@ -78,7 +78,7 @@ export function createTailscaleJoinSteps(binding: Readonly<{
 }> = { credentialFile: { kind: 'input', path: 'setupCredentialFile' }, credentialInputPath: 'setupCredentialFile' }): MachineRecipeV1['steps'] {
     return [
             { id: 'tailscale-switch', kind: 'command', executable: 'tailscale', args: ['down'],
-                review: { title: 'Switch Tailscale network', description: 'Disconnect the observed profile before authenticating with the selected key. A failed authentication leaves that profile stopped; its saved login is retained.' },
+                review: { title: { key: 'bundledPlugins.shared.switchTailscaleNetwork', fallback: 'Switch Tailscale network' }, description: { key: 'bundledPlugins.shared.disconnectTheObservedProfileBeforeAuthenticatingWith', fallback: 'Disconnect the observed profile before authenticating with the selected key. A failed authentication leaves that profile stopped; its saved login is retained.' } },
                 when: [{ input: binding.membershipFlagsPath
                     ? { op: 'includes', path: binding.membershipFlagsPath, value: 'switch-network' }
                     : { op: 'truthy', path: binding.switchNetworkInputPath ?? 'switchNetwork' } }],

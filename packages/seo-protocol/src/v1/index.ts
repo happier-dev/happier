@@ -10,10 +10,10 @@ export const dataForSeoKeywordIdeasRef = { pluginId: dataForSeoAccountRef.plugin
 export const dataForSeoKeywordGapRef = { pluginId: dataForSeoAccountRef.pluginId, localId: 'keywords/gap' } as const;
 export const dataForSeoBrokenBacklinksRef = { pluginId: dataForSeoAccountRef.pluginId, localId: 'backlinks/broken' } as const;
 export const dataForSeoKeywordGapConfirmation = {
-    title: 'Run paid keyword gap research', body: 'Run one billable domain comparison on the selected account.',
+    title: { key: 'bundledPlugins.shared.runPaidKeywordGapResearch', fallback: 'Run paid keyword gap research' }, body: { key: 'bundledPlugins.shared.runOneBillableDomainComparisonOnThe', fallback: 'Run one billable domain comparison on the selected account.' },
 } as const;
 export const dataForSeoBrokenBacklinksConfirmation = {
-    title: 'Run paid backlink research', body: 'Read one billable backlink result page on the selected account.',
+    title: { key: 'bundledPlugins.shared.runPaidBacklinkResearch', fallback: 'Run paid backlink research' }, body: { key: 'bundledPlugins.shared.readOneBillableBacklinkResultPageOn', fallback: 'Read one billable backlink result page on the selected account.' },
 } as const;
 const closed = { policy: 'closed' } as const;
 const positive = defineProtocolNumber({ integer: true, minimum: 1 });

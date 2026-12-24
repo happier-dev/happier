@@ -38,13 +38,13 @@ export function createTriageIssueEventSetupInputHintsV1(
 ) {
   const ids = triageIssueWatchOptionIdsV1(source);
   const fields = [{
-    path: 'sourceInstanceId', title: 'Source',
+    path: 'sourceInstanceId', title: { key: 'bundledPlugins.shared.source', fallback: 'Source' },
     description: options?.sourceDescription ?? 'The configured PRs & Issues source to watch.',
     widget: 'select' as const, required: true,
     inputType: { pluginId: source.pluginId, localId: ids.source },
   }, {
-    path: 'checkPeriodSeconds', title: 'Check every (seconds)',
-    description: 'Default: 300 seconds (5 minutes). Provider rate limits may delay a check.',
+    path: 'checkPeriodSeconds', title: { key: 'bundledPlugins.shared.checkEverySeconds', fallback: 'Check every (seconds)' },
+    description: { key: 'bundledPlugins.shared.default300Seconds5MinutesProviderRate', fallback: 'Default: 300 seconds (5 minutes). Provider rate limits may delay a check.' },
     widget: 'number' as const, defaultValue: 300,
   }];
   return { fields: options?.publication === 'commit' ? fields.filter(field => field.path !== 'checkPeriodSeconds') : fields };

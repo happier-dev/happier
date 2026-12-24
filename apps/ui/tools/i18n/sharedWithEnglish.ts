@@ -27,7 +27,7 @@ export const NAMES_IN_EVERY_LANGUAGE: ReadonlyArray<string> = [
     'Sapling', 'shared-secret', 'Shell', 'Sidechain', 'Sigil', 'SQLite', 'Staging', 'Streamable HTTP', 'Sunset Dark',
     'systemd', 'Tab', 'Tailscale', 'Tailscale Funnel', 'Tailscale Serve', 'Tmux', 'tmux', 'Tokyo Night', 'ubuntu',
     'vCPU', 'Web', 'Webhook', 'Windows', 'Windows Terminal', 'WorkOS', 'X-API-Key', 'X-Tenant: engineering',
-    'xi-api-key', 'Zen',
+    'xi-api-key', 'Zen', 'Formula', 'ssh.service (Debian, Ubuntu)', 'sshd.service (Fedora, RHEL)', 'Teams Workflows',
 ];
 
 /** Words a language really has: loanwords the App uses in it, and words spelled as in English. */
@@ -78,6 +78,8 @@ export const WORDS_SHARED_WITH_ENGLISH: Readonly<Record<string, ReadonlySet<stri
         'triage', 'tunnel', 'turn', 'turns', 'updates', 'upload', 'upstream', 'variable', 'version', 'video', 'voice',
         'volume', 'volumes', 'webgl', 'webrtc', 'website', 'widget', 'widgets', 'work', 'workflow', 'workflows',
         'workspace', 'workspaces', 'worktree', 'worktrees', 'yolo', 'zellij', 'zone', 'zoom',
+        'deployment',
+        'labels',
     ]),
     es: new Set([
         'app', 'audio', 'aurora', 'auto', 'avatar', 'backend', 'bio', 'bot', 'bots', 'bucket', 'bytes', 'chat',
@@ -122,6 +124,8 @@ export const WORDS_SHARED_WITH_ENGLISH: Readonly<Record<string, ReadonlySet<stri
         'tokens', 'trace', 'traces', 'transaction', 'transport', 'tunnel', 'type', 'upstream', 'urgent', 'variable',
         'variables', 'version', 'versions', 'via', 'volume', 'volumes', 'webgl', 'webrtc', 'widget', 'widgets',
         'workers', 'workflow', 'workflows', 'workspace', 'worktree', 'worktrees', 'yolo', 'zone', 'zoom',
+        'parent',
+        'verdict',
     ]),
     it: new Set([
         'account', 'app', 'audio', 'aurora', 'auto', 'avatar', 'backend', 'backup', 'badge', 'bio', 'bot', 'branch',
@@ -137,6 +141,7 @@ export const WORDS_SHARED_WITH_ENGLISH: Readonly<Record<string, ReadonlySet<stri
         'server', 'skill', 'skyline', 'snapshot', 'software', 'stack', 'standard', 'steal', 'sticker', 'store',
         'stream', 'swap', 'system', 'tablet', 'tag', 'team', 'token', 'trackpad', 'triage', 'trigger', 'tunnel',
         'upload', 'video', 'volume', 'widget', 'wired', 'workflow', 'workspace', 'worktree', 'zoom',
+        'deployment',
     ]),
     ja: new Set([
         'no',
@@ -162,6 +167,8 @@ export const WORDS_SHARED_WITH_ENGLISH: Readonly<Record<string, ReadonlySet<stri
         'script', 'scripts', 'site', 'sites', 'skyline', 'snapshot', 'snapshots', 'sockets', 'software', 'stashes',
         'status', 'store', 'story', 'swap', 'tablet', 'tag', 'terminal', 'token', 'tokens', 'trackpad', 'upstream',
         'via', 'volume', 'volumes', 'webview', 'widget', 'widgets', 'workers', 'worktree', 'worktrees', 'zoom',
+        'issue',
+        'upload',
     ]),
     ru: new Set([
         'auth', 'basic', 'pull', 'push', 'rebase', 'replay', 'request', 'steal', 'upstream',

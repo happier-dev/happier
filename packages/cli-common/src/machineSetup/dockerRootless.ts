@@ -68,7 +68,7 @@ export function createDockerRootlessSteps<T extends string | { kind: 'targetFact
             requiredFacts: [{ kind: 'init' as const, system: 'systemd' as const }] }),
         { id: 'docker-rootless-install', kind: 'script' as const, shell: 'sh' as const, body: `${launcher}\n`,
             requiredFacts: [{ kind: 'init' as const, system: 'systemd' as const }],
-            review: { title: 'Set up rootless Docker for Happier', description: 'Creates a user Docker service and selects its rootless context. Loads a user-specific AppArmor profile where required. Keeps the shared Docker daemon unchanged.' },
+            review: { title: { key: 'bundledPlugins.shared.setUpRootlessDockerForHappier', fallback: 'Set up rootless Docker for Happier' }, description: { key: 'bundledPlugins.shared.createsAUserDockerServiceAndSelects', fallback: 'Creates a user Docker service and selects its rootless context. Loads a user-specific AppArmor profile where required. Keeps the shared Docker daemon unchanged.' } },
             check: { body: `test -x ${launcher} || exit 1\n${launcher} --check\n`, unsatisfiedExitCodes: [1] } },
     ];
 }
