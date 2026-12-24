@@ -26,6 +26,7 @@ export const NpmRegistryProfileInputV1Schema = lazyZodSchema(() => z.strictObjec
   origin: NpmRegistryOriginV1Schema,
   scopes: z._default(z.array(NpmRegistryScopeV1Schema), []),
   useAsDefault: z._default(z.boolean(), false),
+  /** No longer decides anything: a registry works on whatever network the person named. Kept for stored profiles. */
   allowPrivateNetwork: z._default(z.boolean(), false),
 }).check(z.superRefine((value, ctx) => {
   if (new Set(value.scopes).size !== value.scopes.length) {

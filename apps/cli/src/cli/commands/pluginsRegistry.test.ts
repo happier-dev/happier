@@ -26,11 +26,11 @@ describe('plugins registry CLI', () => {
   it('adds and lists a private registry through the daemon-owned service API', async () => {
     const h = harness();
     await handlePluginsRegistryCommand([
-      'add', 'https://registry.acme.test', '--id', 'registry_acme', '--name', 'Acme', '--scope', '@acme', '--allow-private-network', '--json',
+      'add', 'https://registry.acme.test', '--id', 'registry_acme', '--name', 'Acme', '--scope', '@acme', '--json',
     ], h.deps);
     expect(h.mutate).toHaveBeenCalledWith(expect.objectContaining({
       action: 'add', profileId: 'registry_acme',
-      profile: expect.objectContaining({ origin: 'https://registry.acme.test', scopes: ['@acme'], allowPrivateNetwork: true }),
+      profile: expect.objectContaining({ origin: 'https://registry.acme.test', scopes: ['@acme'] }),
     }));
     await handlePluginsRegistryCommand(['list', '--json'], h.deps);
     expect(h.output.at(-1)).toMatchObject({

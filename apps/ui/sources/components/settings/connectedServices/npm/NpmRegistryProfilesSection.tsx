@@ -371,7 +371,6 @@ export function NpmRegistryProfilesSection({
                     origin: current.origin,
                     scopes: current.scopes,
                     useAsDefault: current.useAsDefault,
-                    allowPrivateNetwork: current.allowPrivateNetwork,
                 },
             });
         if (!profile) return;

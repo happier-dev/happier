@@ -14,7 +14,7 @@ const network = vi.hoisted(() => ({
 }));
 vi.mock('node:dns/promises', async (original) => ({
   ...await original<typeof import('node:dns/promises')>(),
-  // A private answer: only the profile's private-network policy admits it.
+  // A company registry usually has an address on the company's own network.
   lookup: async () => [{ address: '10.0.0.5', family: 4 }],
 }));
 vi.mock('node:https', async (original) => {
@@ -43,7 +43,7 @@ vi.mock('node:https', async (original) => {
 
 const profile = {
   profileId: 'registry_acme', displayName: 'Acme', origin: 'https://registry.acme.test', scopes: ['@acme'],
-  useAsDefault: false, allowPrivateNetwork: true, credentialSecretRef: null, credentialRevision: 0,
+  useAsDefault: false, allowPrivateNetwork: false, credentialSecretRef: null, credentialRevision: 0,
   availability: 'unknown' as const, lastSuccessfulCheckAtMs: null, updatedAtMs: 1,
 };
 
@@ -53,7 +53,7 @@ afterEach(() => {
 });
 
 describe('npm registry profile probe', () => {
-  it('checks the selected origin with ephemeral authorization and private-network policy', async () => {
+  it('checks the selected origin with ephemeral authorization on a private network', async () => {
     network.reply = () => ({ statusCode: 200, body: '{"ok":true}' });
     const probe = createNpmRegistryProfileProbe();
     await expect(probe({ profile, authorizationHeader: 'Bearer boundary-secret' })).resolves.toEqual({ status: 'available' });

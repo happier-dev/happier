@@ -25898,11 +25898,6 @@ const enSettingsPlugins = {
     'Use this registry for unscoped packages that are not routed to another configured source?',
   registriesUseAsDefault: 'Use as default',
   registriesScopedOnly: 'Scoped packages only',
-  registriesPrivateNetworkTitle: 'Private network access',
-  registriesPrivateNetworkBody:
-    'Allow this registry origin to resolve to private or local network addresses? Leave this off for internet-hosted registries.',
-  registriesAllowPrivateNetwork: 'Allow private network',
-  registriesPublicOnly: 'Public addresses only',
   registriesLogin: 'Sign in',
   registriesLoginMachine: "Use this Machine’s npm login",
   registriesLoginBrowser: "Sign in with browser",

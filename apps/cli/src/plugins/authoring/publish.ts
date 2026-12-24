@@ -44,7 +44,7 @@ async function optionalText(path: string): Promise<string | undefined> {
 type RegistryAccess = Parameters<Parameters<ReturnType<typeof createNpmRegistryProfileService>['withAuthorization']>[1]>[0];
 function registryClient(access: RegistryAccess, options: PluginPublicationOptions) {
   return createNpmRegistryHttpsClient({ ...options.npmHttp, registryOrigin: access.profile.origin,
-    allowPrivateNetwork: access.profile.allowPrivateNetwork, authorizationHeader: access.authorizationHeader, signal: options.signal });
+    authorizationHeader: access.authorizationHeader, signal: options.signal });
 }
 
 function privateFailure(error: unknown, signal?: AbortSignal): PluginPublicationEffectResult {

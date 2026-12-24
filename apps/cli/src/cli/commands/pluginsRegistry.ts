@@ -70,7 +70,7 @@ export async function handlePluginsRegistryCommand(
         origin,
         scopes: readValues(args, '--scope'),
         useAsDefault: args.includes('--default'),
-        allowPrivateNetwork: args.includes('--allow-private-network'),
+        allowPrivateNetwork: false,
       },
     }));
     await deps.write({ kind: 'plugins_registry_add', profileId, snapshot: result.snapshot });

@@ -24,7 +24,6 @@ export type NpmRegistryProfileEditorSubject = Readonly<{
     origin: string;
     scopes: readonly string[];
     useAsDefault: boolean;
-    allowPrivateNetwork: boolean;
 }>;
 
 function readSubmittedFieldError(
@@ -39,9 +38,9 @@ function readSubmittedFieldError(
 /**
  * Everything a private registry profile is, answerable in one place.
  *
- * A registry profile is a single decision with five parts — where packages come
- * from, what it is called, which scopes route to it, whether it also serves
- * unscoped packages, and whether it may reach private addresses. Asking those
+ * A registry profile is a single decision with four parts — where packages come
+ * from, what it is called, which scopes route to it, and whether it also serves
+ * unscoped packages. Asking those
  * parts as a chain of modal prompts made each answer unreviewable the moment it
  * was given: the reader could not see the origin while choosing its routing,
  * could not go back, and dismissing any step discarded a profile they had
@@ -65,7 +64,6 @@ export function NpmRegistryProfileEditorModal(props: Readonly<{
     const [displayName, setDisplayName] = React.useState(subject?.displayName ?? '');
     const [scopeInput, setScopeInput] = React.useState((subject?.scopes ?? []).join(', '));
     const [useAsDefault, setUseAsDefault] = React.useState(subject?.useAsDefault ?? false);
-    const [allowPrivateNetwork, setAllowPrivateNetwork] = React.useState(subject?.allowPrivateNetwork ?? false);
     // Issues from the last rejected submission, so a field explains itself only
     // after the reader has actually tried to save it.
     const [submittedIssues, setSubmittedIssues] = React.useState<readonly Readonly<{ path: ReadonlyArray<PropertyKey> }>[]>([]);
@@ -89,7 +87,6 @@ export function NpmRegistryProfileEditorModal(props: Readonly<{
             origin: parsedOrigin.data,
             scopes: scopeInput.split(',').map((scope) => scope.trim()).filter(Boolean),
             useAsDefault,
-            allowPrivateNetwork,
         });
         if (!parsed.success) {
             setSubmittedIssues(parsed.error.issues);
@@ -98,7 +95,7 @@ export function NpmRegistryProfileEditorModal(props: Readonly<{
         setSubmittedIssues([]);
         onResolve(parsed.data);
         onClose();
-    }, [allowPrivateNetwork, displayName, onClose, onResolve, parsedOrigin, scopeInput, useAsDefault]);
+    }, [displayName, onClose, onResolve, parsedOrigin, scopeInput, useAsDefault]);
 
     const cancel = React.useCallback(() => {
         onResolve(null);
@@ -212,18 +209,6 @@ export function NpmRegistryProfileEditorModal(props: Readonly<{
                         rightElement={<Switch value={useAsDefault} onValueChange={setUseAsDefault} />}
                         rightElementOutsidePressable
                         onPress={() => setUseAsDefault((current) => !current)}
-                        showChevron={false}
-                    />
-                    <Item
-                        testID="settings.plugins.registries.editor.allowPrivateNetwork"
-                        title={t('settingsPlugins.registriesPrivateNetworkTitle')}
-                        subtitle={allowPrivateNetwork
-                            ? t('settingsPlugins.registriesAllowPrivateNetwork')
-                            : t('settingsPlugins.registriesPublicOnly')}
-                        subtitleLines={0}
-                        rightElement={<Switch value={allowPrivateNetwork} onValueChange={setAllowPrivateNetwork} />}
-                        rightElementOutsidePressable
-                        onPress={() => setAllowPrivateNetwork((current) => !current)}
                         showChevron={false}
                         showDivider={false}
                     />

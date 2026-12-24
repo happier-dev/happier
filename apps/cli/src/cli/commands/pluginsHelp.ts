@@ -36,7 +36,7 @@ export function renderPluginHelp(): string {
       { label: `${pluginCommand} change status <pendingChangeId> [--json]`, description: 'Inspect a daemon-lifetime plugin change; install decisions are ordinary Inbox approvals' },
       { label: `${pluginCommand} logs <pluginId> [--machine <id>] [--occurrence <id>] [--correlation <id>] [--cursor <byteOffset>] [--limit <1-500>] [--follow] [--json]`, description: 'Read canonical structured logs from one exact current daemon' },
       ...pluginSettingsHelpRows(pluginCommand),
-      { label: `${pluginCommand} registry add <origin> [--id <id>] [--name <name>] [--scope <@scope>] [--default] [--allow-private-network] [--json]`, description: 'Add a private npm registry profile' },
+      { label: `${pluginCommand} registry add <origin> [--id <id>] [--name <name>] [--scope <@scope>] [--default] [--json]`, description: 'Add a private npm registry profile' },
       { label: `${pluginCommand} registry login <profileId> [--json]`, description: 'Store a registry token through a hidden prompt' },
       { label: `${pluginCommand} registry test|logout|remove <profileId> [--json]`, description: 'Test or change one private registry profile' },
       { label: `${pluginCommand} registry list [--json]`, description: 'List private registry profiles and paused sources' },

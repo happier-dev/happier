@@ -406,7 +406,6 @@ describe('npm registry profile service', () => {
     const seen: string[] = [];
     const result = await service.runArtifactRequest({ packageName: '@acme/plugin', selector: 'latest' }, async (access) => {
       seen.push(access.authorizationHeader ?? 'none');
-      expect(access.allowPrivateNetwork).toBe(true);
       if (seen.length === 1) {
         await service.mutate({
           action: 'login', machineId: 'machine-1', profileId: 'registry_acme', expectedRevision: 2,
@@ -441,8 +440,8 @@ describe('npm registry profile service', () => {
         machineId: 'machine-1',
         profileId: 'registry_acme',
         expectedRevision: 1,
-        mutationId: 'mutation-change-network-policy-during-fetch',
-        profile: { ...addRequest.profile, allowPrivateNetwork: false },
+        mutationId: 'mutation-change-routing-during-fetch',
+        profile: { ...addRequest.profile, useAsDefault: true },
       });
       return 'downloaded';
     })).rejects.toMatchObject({ code: 'source_changed' });

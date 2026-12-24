@@ -50,27 +50,10 @@ export function areNetworkAddressesPublic(addresses: readonly string[]): boolean
   });
 }
 
-export function assertPublicNpmNetworkAddresses(
-  addresses: readonly string[],
-  options: Readonly<{ allowPrivateNetwork?: boolean }> = {},
-): void {
-  if (addresses.length === 0) throw new Error('Npm registry DNS lookup returned no addresses');
-  if (options.allowPrivateNetwork) {
-    if (addresses.some((address) => isIP(address) === 0)) {
-      throw new Error('Npm registry DNS resolved to a private, local, reserved, or invalid address');
-    }
-    return;
-  }
-  if (!areNetworkAddressesPublic(addresses)) {
-    throw new Error('Npm registry DNS resolved to a private, local, reserved, or invalid address');
-  }
-}
-
 export function assertSafeNpmHttpsUrl(value: string): URL {
   let url: URL;
   try { url = new URL(value); } catch { throw new Error('Invalid npm registry URL'); }
   if (url.protocol !== 'https:') throw new Error('Npm registry requests require HTTPS');
   if (url.username || url.password) throw new Error('Npm registry URL credentials are forbidden');
-  if (!url.hostname || url.hostname.toLowerCase() === 'localhost') throw new Error('Npm registry URL must use a public host');
   return url;
 }

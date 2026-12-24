@@ -83,7 +83,6 @@ type NpmRegistryProfileArtifactService = Pick<
 type CreateNpmRegistryClient = (options: Readonly<{
   registryOrigin: string;
   authorizationHeader?: string;
-  allowPrivateNetwork?: boolean;
 }>) => NpmRegistryArtifactClient;
 
 export type DaemonNpmPluginChangePreparationContext = Readonly<{
@@ -400,7 +399,6 @@ export function createDaemonNpmPluginChangePreparer(params: Readonly<{
         resolvedRegistryProfileId = access.request.selection.profileId;
         const client = createClient({
           registryOrigin: access.request.registryOrigin,
-          allowPrivateNetwork: access.allowPrivateNetwork,
           ...(access.authorizationHeader ? { authorizationHeader: access.authorizationHeader } : {}),
         });
         return await resolveAndDownloadNpmArtifact({

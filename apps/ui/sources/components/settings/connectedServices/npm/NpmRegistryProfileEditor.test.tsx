@@ -90,7 +90,7 @@ async function renderEditor(params: Readonly<{
 }
 
 describe('NpmRegistryProfileEditorModal', () => {
-    it('reviews origin, name, scopes, routing and network policy together before sending one profile', async () => {
+    it('reviews origin, name, scopes and routing together before sending one profile', async () => {
         const editor = await renderEditor({ mode: 'create' });
 
         await editor.setField('settings.plugins.registries.editor.origin', 'https://registry.acme.test');
@@ -100,8 +100,7 @@ describe('NpmRegistryProfileEditorModal', () => {
 
         expect(editor.control('settings.plugins.registries.editor.useAsDefault')?.props.rightElementOutsidePressable)
             .toBe(true);
-        expect(editor.control('settings.plugins.registries.editor.allowPrivateNetwork')?.props.rightElementOutsidePressable)
-            .toBe(true);
+        expect(editor.control('settings.plugins.registries.editor.allowPrivateNetwork')).toBeNull();
 
         expect(editor.saveButton()?.props.disabled).toBe(false);
         await pressTestInstanceAsync(editor.saveButton(), 'save');
@@ -154,7 +153,6 @@ describe('NpmRegistryProfileEditorModal', () => {
                 origin: 'https://registry.acme.test',
                 scopes: ['@acme'],
                 useAsDefault: true,
-                allowPrivateNetwork: false,
             },
         });
 
@@ -164,7 +162,6 @@ describe('NpmRegistryProfileEditorModal', () => {
         expect(editor.screen.findByTestId('settings.plugins.registries.editor.scopes')?.props.value).toBe('@acme');
 
         await editor.setField('settings.plugins.registries.editor.displayName', 'Acme updated');
-        await editor.toggle('settings.plugins.registries.editor.allowPrivateNetwork');
         await pressTestInstanceAsync(editor.saveButton(), 'save');
 
         expect(editor.onResolve).toHaveBeenCalledWith({
@@ -172,7 +169,7 @@ describe('NpmRegistryProfileEditorModal', () => {
             origin: 'https://registry.acme.test',
             scopes: ['@acme'],
             useAsDefault: true,
-            allowPrivateNetwork: true,
+            allowPrivateNetwork: false,
         });
     });
 

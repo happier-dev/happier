@@ -5,7 +5,7 @@ import type { IncomingHttpHeaders, IncomingMessage } from 'node:http';
 import { resolveUrlConnectionIdentity } from '@/network/urlConnectionIdentity';
 import { awaitPluginAcquisition, createPluginAcquisitionLifetime, pluginAcquisitionAbortError } from '../acquisitionLifetime';
 
-import { assertPublicNpmNetworkAddresses, assertSafeNpmHttpsUrl } from './networkPolicy';
+import { assertSafeNpmHttpsUrl } from './networkPolicy';
 import type { NpmArtifactBodyClient } from './download';
 import type { NpmRegistryJsonClient } from './resolver';
 
@@ -77,7 +77,6 @@ async function openPinnedHttpsResponse(params: Readonly<{
   lookup: NpmDnsLookup;
   request: typeof httpsRequest;
   requiredOrigin: string;
-  allowPrivateNetwork: boolean;
   method?: 'GET' | 'PUT' | 'POST';
   body?: string;
   onRequestSent?: () => void;
@@ -96,10 +95,8 @@ async function openPinnedHttpsResponse(params: Readonly<{
     const { hostname, servername } = resolveUrlConnectionIdentity(current.hostname);
     params.signal?.throwIfAborted();
     const addresses = await awaitPluginAcquisition(params.lookup(hostname), params.signal);
-    assertPublicNpmNetworkAddresses(addresses.map((answer) => answer.address), {
-      allowPrivateNetwork: params.allowPrivateNetwork,
-    });
-    const selected = addresses[0]!;
+    const selected = addresses[0];
+    if (!selected) throw new Error('Npm registry DNS lookup returned no addresses');
     const options: RequestOptions = {
       protocol: 'https:', hostname, port: current.port || undefined,
       path: `${current.pathname}${current.search}`, method: params.method ?? 'GET', headers: params.headers,
@@ -148,7 +145,6 @@ async function openPinnedHttpsResponse(params: Readonly<{
 export function createNpmRegistryHttpsClient(options: Readonly<{
   registryOrigin: string;
   authorizationHeader?: string;
-  allowPrivateNetwork?: boolean;
   timeoutMs?: number | null;
   signal?: AbortSignal;
   lookup?: NpmDnsLookup;
@@ -174,7 +170,6 @@ export function createNpmRegistryHttpsClient(options: Readonly<{
     try {
       const response = await openPinnedHttpsResponse({
         url: input.url, requiredOrigin, signal: lifetime.signal, lookup, request,
-        allowPrivateNetwork: options.allowPrivateNetwork === true,
         headers: { ...input.headers, ...baseHeaders },
         method: input.method, body: input.body, onRequestSent: input.onRequestSent,
       });

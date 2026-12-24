@@ -11,7 +11,6 @@ export function createNpmRegistryProfileProbe(http: Pick<Parameters<typeof creat
     const client = createNpmRegistryHttpsClient({
       ...http,
       registryOrigin: profile.origin,
-      allowPrivateNetwork: profile.allowPrivateNetwork,
       ...(authorizationHeader ? { authorizationHeader } : {}),
       signal,
     });

@@ -51,7 +51,7 @@ export function createCliRegistryBotTemplateReaderV1(options: Readonly<{
         ]);
         return createNpmRegistryProfileService().runArtifactRequest({ ...request.input, explicitProfileId: profileId }, access =>
           resolveAndDownloadNpmArtifact({ ...request, client: createNpmRegistryHttpsClient({ registryOrigin: access.request.registryOrigin,
-            allowPrivateNetwork: access.allowPrivateNetwork, ...(access.authorizationHeader ? { authorizationHeader: access.authorizationHeader } : {}) }) }));
+            ...(access.authorizationHeader ? { authorizationHeader: access.authorizationHeader } : {}) }) }));
       };
       const downloaded = await acquire();
       if (downloaded.source.integrity !== listing.distribution.integrity) throw new RegistryFetchErrorV1({ state: 'invalid_source' });

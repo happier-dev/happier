@@ -261,7 +261,6 @@ describe('createNpmRegistryHttpsClient', () => {
       const seenLookupHostnames: string[] = [];
       const client = createNpmRegistryHttpsClient({
         registryOrigin: testCase.origin,
-        allowPrivateNetwork: true,
         lookup: async (hostname) => {
           seenLookupHostnames.push(hostname);
           return [{ address: testCase.lookupAddress, family: testCase.family }];
@@ -281,25 +280,17 @@ describe('createNpmRegistryHttpsClient', () => {
     }
   });
 
-  it('allows private DNS only when the selected registry profile explicitly permits it', async () => {
-    const request = requestBoundary({ responses: [response('{"ok":true}')], seen: [] });
-    const denied = createNpmRegistryHttpsClient({
-      registryOrigin: 'https://registry.internal.test',
-      lookup: async () => [{ address: '10.0.0.12', family: 4 }],
-      request,
-    });
-    await expect(denied.getJson({
-      url: 'https://registry.internal.test/ping', maxBytes: 1000, headers: { accept: 'application/json' },
-    })).rejects.toThrow(/private|local|reserved/i);
-
-    const allowed = createNpmRegistryHttpsClient({
-      registryOrigin: 'https://registry.internal.test',
-      allowPrivateNetwork: true,
-      lookup: async () => [{ address: '10.0.0.12', family: 4 }],
+  it.each([
+    ['https://registry.internal.test', '10.0.0.12'],
+    ['https://localhost:4873', '127.0.0.1'],
+  ])('reaches the registry a person names on their own network: %s', async (registryOrigin, address) => {
+    const client = createNpmRegistryHttpsClient({
+      registryOrigin,
+      lookup: async () => [{ address, family: 4 }],
       request: requestBoundary({ responses: [response('{"ok":true}')], seen: [] }),
     });
-    await expect(allowed.getJson({
-      url: 'https://registry.internal.test/ping', maxBytes: 1000, headers: { accept: 'application/json' },
+    await expect(client.getJson({
+      url: `${registryOrigin}/ping`, maxBytes: 1000, headers: { accept: 'application/json' },
     })).resolves.toEqual({ ok: true });
   });
 

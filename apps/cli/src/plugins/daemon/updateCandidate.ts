@@ -37,7 +37,7 @@ export async function readInstalledPluginUpdateCandidate(input: Readonly<{
       const profiles = createNpmRegistryProfileService({ happyHomeDir: input.happyHomeDir });
       const candidate = await profiles.runArtifactRequest({ ...update.request, explicitProfileId: update.request.registryProfileId }, async access => {
         const client = (input.createNpmClient ?? createNpmRegistryHttpsClient)({ registryOrigin: access.request.registryOrigin,
-          allowPrivateNetwork: access.allowPrivateNetwork, ...(access.authorizationHeader ? { authorizationHeader: access.authorizationHeader } : {}) });
+          ...(access.authorizationHeader ? { authorizationHeader: access.authorizationHeader } : {}) });
         return await resolveNpmArtifactMetadata({ request: access.request, client, signal: input.signal });
       });
       // The install adapter requires a compatible projection for range-selected updates too.

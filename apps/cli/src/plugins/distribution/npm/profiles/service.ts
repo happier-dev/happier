@@ -83,7 +83,6 @@ function sourceAuthorityEquals(
     left.profileId !== right.profileId
     || left.origin !== right.origin
     || left.useAsDefault !== right.useAsDefault
-    || left.allowPrivateNetwork !== right.allowPrivateNetwork
     || left.credentialSecretRef !== right.credentialSecretRef
     || left.credentialRevision !== right.credentialRevision
     || left.machineNpmConfig?.projectDir !== right.machineNpmConfig?.projectDir
@@ -192,7 +191,6 @@ export function createNpmRegistryProfileService(params: Readonly<{
     operation: (access: Readonly<{
       request: NormalizedNpmArtifactRequest;
       authorizationHeader?: string;
-      allowPrivateNetwork: boolean;
     }>) => Promise<T>,
   ): Promise<T>;
 }> {
@@ -498,7 +496,7 @@ export function createNpmRegistryProfileService(params: Readonly<{
         if (!authorizationHeader) return rpcError('authentication_required');
         signIn = { authorizationHeader, machineNpmConfig: { projectDir } };
       } else if (credential.kind === 'browser') {
-        const client = createNpmRegistryHttpsClient({ ...params.http, registryOrigin: profile.origin, allowPrivateNetwork: profile.allowPrivateNetwork });
+        const client = createNpmRegistryHttpsClient({ ...params.http, registryOrigin: profile.origin });
         if (credential.step === 'start') {
           const { loginUrl, doneUrl } = await startNpmWebLogin(client, profile.origin);
           pending?.controller.abort();
@@ -617,14 +615,12 @@ export function createNpmRegistryProfileService(params: Readonly<{
     operation: (access: Readonly<{
       request: NormalizedNpmArtifactRequest;
       authorizationHeader?: string;
-      allowPrivateNetwork: boolean;
     }>) => Promise<T>,
   ): Promise<T> {
     let access = await withAuthority(async () => await resolveArtifactAccess(input));
     try {
       const result = await operation({
         request: access.request,
-        allowPrivateNetwork: access.profile?.allowPrivateNetwork === true,
         ...(access.authorizationHeader ? { authorizationHeader: access.authorizationHeader } : {}),
       });
       await assertSourceUnchanged(access.profile);
@@ -660,8 +656,7 @@ export function createNpmRegistryProfileService(params: Readonly<{
       try {
         result = await operation({
           request: access.request,
-          allowPrivateNetwork: access.profile?.allowPrivateNetwork === true,
-          ...(access.authorizationHeader ? { authorizationHeader: access.authorizationHeader } : {}),
+            ...(access.authorizationHeader ? { authorizationHeader: access.authorizationHeader } : {}),
         });
       } catch (retryError) {
         if (retryError instanceof NpmRegistryHttpError && retryError.code === 'authentication_failed' && access.profile) {
