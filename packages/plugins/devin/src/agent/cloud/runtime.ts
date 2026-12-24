@@ -112,6 +112,8 @@ export const createDevinCloudRuntime: AgentRuntimeFactory = () => ({
             const { emit } = turn;
             let providerSessionId = request.kind === 'resume' ? request.providerSessionId : null;
             let activeTurn: ActiveTurn | null = null;
+            // A later read repeats earlier messages, so every prompt found once stays left out.
+            const echoedEventIds = new Set<string>();
 
             return {
                 runtimeDescriptorV1: buildDevinCloudDescriptor(environment),
@@ -188,8 +190,8 @@ export const createDevinCloudRuntime: AgentRuntimeFactory = () => ({
                         const emittedAtMs = session.updatedAt === null ? Date.now() : Math.trunc(session.updatedAt * 1000);
                         if (observedTurn && observedTurn === activeTurn) correlatePromptEcho(observedTurn, history);
                         const echo = observedTurn?.echo;
-                        const echoedEventId = echo?.kind === 'matched' ? echo.eventId : undefined;
-                        const events = [...history.filter(message => message.eventId !== echoedEventId).map(message => ({
+                        if (echo?.kind === 'matched') echoedEventIds.add(echo.eventId);
+                        const events = [...history.filter(message => !echoedEventIds.has(message.eventId)).map(message => ({
                             ...turn.stamp({
                                 kind: 'transcript-message-committed',
                                 messageId: message.eventId, text: message.text,

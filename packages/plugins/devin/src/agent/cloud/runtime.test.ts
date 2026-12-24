@@ -116,8 +116,11 @@ it('lets the person answer in Happier once Devin has replied and waits for them'
     const history: Array<Record<string, string | number>> = [];
     const posts: string[] = [];
     const json = (url: string, body: unknown) => ({ status: 200, headers: {}, finalUrl: url, body: new TextEncoder().encode(JSON.stringify(body)) });
+    // The Devin clock counts whole seconds; every message gets its own.
+    vi.useFakeTimers({ toFake: ['Date'] });
     const say = (source: 'devin' | 'user', message: string) => {
         history.push({ event_id: `event-${history.length}`, source, message, created_at: Math.floor(Date.now() / 1000) });
+        vi.setSystemTime(Date.now() + 1000);
     };
     const request: HttpService['request'] = async (input) => {
         const url = new URL(input.url);
@@ -130,8 +133,8 @@ it('lets the person answer in Happier once Devin has replied and waits for them'
             return json(input.url, state);
         }
         if (!url.pathname.endsWith('/messages')) return json(input.url, state);
-        const from = Number(url.searchParams.get('after') ?? 0);
-        return json(input.url, { items: history.slice(from), end_cursor: String(history.length), has_next_page: false });
+        // Seen live: a later read repeats the earlier messages of the Session.
+        return json(input.url, { items: history, end_cursor: null, has_next_page: false });
     };
     const account = { service: { pluginId: 'happier.agent.devin', localId: 'devin-cloud-account' }, accountId: 'fixture' };
     const context = {
@@ -172,7 +175,11 @@ it('lets the person answer in Happier once Devin has replied and waits for them'
         expect(posts).toEqual(['Which branch?', 'And the tag?']);
         expect((await read()).ended).toBeNull();
         say('devin', 'v1');
-        expect((await read()).ended).toBe('second');
+        const next = await read();
+        expect(next.ended).toBe('second');
+        // Both prompts already stand in the transcript as the person's own messages.
+        expect(next.text).not.toContain('Which branch?');
+        expect(next.text).not.toContain('And the tag?');
 
         // Only Devin itself takes an approval, so that turn stays open.
         await send('third', 'Push it');
@@ -182,6 +189,7 @@ it('lets the person answer in Happier once Devin has replied and waits for them'
         expect(approval.ended).toBeNull();
         expect(approval.text).toContain('Open Devin to respond');
     } finally {
+        vi.useRealTimers();
         await session.dispose();
     }
 });
