@@ -1788,6 +1788,15 @@ describe('Work and Coach widget bodies', () => {
     await screen.pressByTestIdAsync('coach.digest.configure');
     expect(screen.findByTestId('coach.digest.editor')).toBeNull();
   });
+  it('closes the digest editor on the press that cancels it', async () => {
+    const digestSlice = resolveUsagePageAggregation({ queries: [query],
+      accounting: [{ query, value: slice.accounting!, status: 'available', asOfMs: 1000 }] }, bundledUsageModelPriceCatalog).results[0]!;
+    const screen = await renderScreen(<UsageCoachWidget {...props} slice={digestSlice} id="usage_coach" testID="coach" />);
+    await screen.pressByTestIdAsync('coach.digest.configure');
+    await vi.waitFor(() => expect(screen.findByTestId('coach.digest.editor-cancel')).toBeTruthy());
+    act(() => screen.pressByTestId('coach.digest.editor-cancel'));
+    expect(screen.findByTestId('coach.digest.editor-cancel')).toBeNull();
+  });
   it('builds Session value rank marks only for the rows the ranking renders', async () => {
     const contributions = Array.from({ length: 60 }, (_, index) => contribution(`rank-${index}`, `s${index}`, `t${index}`));
     const work = allocateFixtureWork({ contributions, evidence: [] });

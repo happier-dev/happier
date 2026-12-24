@@ -611,7 +611,7 @@ function UsageCoachDigestSuggestionRow(props: Readonly<{
         </View>
       )}
       {editing ? (
-        <TriggerPopover anchorRef={anchorRef} onRequestClose={() => { void commands.invoke('close'); }}
+        <TriggerPopover anchorRef={anchorRef} onRequestClose={() => setEditing(false)}
           currentUiContextCommandScope={`${props.testID}.editor`}
           testID={`${props.testID}.editor`} whenKinds={['schedule']} sessionId={null} initial={null}
           workflowOptions={[]} showThen={false} newTitle={t('usage.board.coach.digestTitle')}
