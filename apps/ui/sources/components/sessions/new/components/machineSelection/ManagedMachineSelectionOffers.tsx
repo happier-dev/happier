@@ -92,9 +92,9 @@ export function useManagedMachineConfigurator(input: Readonly<{
     const { binding, serverId, initialConfiguration } = input;
     const hostScope = React.useContext(ManagedMachineCreationScopeContext);
     // Host handlers are per render; only the Account binding and target identify the configurator.
-    const onUse = useEventCallback<ManagedMachineUse>((draft, options) => input.onUse?.(draft, options));
+    const onUse = useEventCallback((...use: Parameters<ManagedMachineUse>) => input.onUse?.(...use));
     const choosesPreset = input.onChoosePreset !== undefined;
-    const choosePreset = useEventCallback<ManagedPresetChoice>(preset => input.onChoosePreset?.(preset));
+    const choosePreset = useEventCallback((...choice: Parameters<ManagedPresetChoice>) => input.onChoosePreset?.(...choice));
     const onConfigure = useEventCallback(() => input.onConfigure?.());
     const startsSession = useEventCallback(() => input.startsSession?.());
     const hostPresents = input.presentConfiguration !== undefined;
