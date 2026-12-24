@@ -516,6 +516,7 @@
   "plugins.database.insights.shapeHiddenTitle": "Texto de la sentencia oculto",
   "plugins.database.insights.shareLabel": "{share} del tiempo",
   "plugins.database.insights.sinceLastLook": "desde tu última visita",
+  "plugins.database.insights.sinceLastLookWithNew": "desde tu última visita · {count} nuevas",
   "plugins.database.insights.sinceLookTitle": "Desde la última visita",
   "plugins.database.insights.size": "Tamaño",
   "plugins.database.insights.sources": "Fuentes de Insights",

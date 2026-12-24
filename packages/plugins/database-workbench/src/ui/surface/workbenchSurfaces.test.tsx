@@ -3189,9 +3189,10 @@ describe('Database workbench surfaces', () => {
       expect(statementSample).toMatchObject({ request: { selection: { page: { rows: WORKBENCH_DISPLAY_PAGE_ROWS } } } });
       await fixture.updatePageLocation('insights');
       await settle();
+      // Opening Insights shows Overview's sample at once and reads the current one once.
       expect(executeAction.mock.calls.filter(([call]) =>
         call.action === databaseActionLocalIdV1(DATABASE_STATS_READ_ACTION_ID_V1)
-        && (call.input as { request?: { group?: string } }).request?.group === 'statements')).toHaveLength(1);
+        && (call.input as { request?: { group?: string } }).request?.group === 'statements')).toHaveLength(2);
       retainAutoRefresh.mockClear();
       await fixture.press(await fixture.getByRole('tab', { name: 'Activity' }));
       expect(retainAutoRefresh.mock.calls).toEqual([[{ intervalMs: 5_000 }]]);

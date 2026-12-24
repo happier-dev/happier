@@ -516,6 +516,7 @@
   "plugins.database.insights.shapeHiddenTitle": "Текст инструкции скрыт",
   "plugins.database.insights.shareLabel": "{share} времени",
   "plugins.database.insights.sinceLastLook": "с прошлого просмотра",
+  "plugins.database.insights.sinceLastLookWithNew": "с прошлого просмотра · новых: {count}",
   "plugins.database.insights.sinceLookTitle": "С прошлого просмотра",
   "plugins.database.insights.size": "Размер",
   "plugins.database.insights.sources": "Источники анализа",

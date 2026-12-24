@@ -86,8 +86,12 @@ const SinceLastLook = React.memo(function SinceLastLook(
   const top = props.views[0];
   if (!summary || !top) return null;
   // The calls figure is what changed since the last look, or (first look) the calls in the statements shown.
+  // Statements the last look did not have are outside that figure, so the caption counts them beside it.
+  const added = changes ? props.views.filter(view => view.isNew).length : 0;
   const scope = changes
-    ? translate('plugins.database.insights.sinceLastLook', 'since your last look')
+    ? added > 0
+      ? translate('plugins.database.insights.sinceLastLookWithNew', 'since your last look · {count} new', { count: added })
+      : translate('plugins.database.insights.sinceLastLook', 'since your last look')
     : translate('plugins.database.insights.inStatementsShown', 'in the statements shown');
   return (
     <ContentInset>

@@ -516,6 +516,7 @@
   "plugins.database.insights.shapeHiddenTitle": "Texte de l’instruction masqué",
   "plugins.database.insights.shareLabel": "{share} du temps",
   "plugins.database.insights.sinceLastLook": "depuis votre dernière consultation",
+  "plugins.database.insights.sinceLastLookWithNew": "depuis votre dernière consultation · {count} nouvelles",
   "plugins.database.insights.sinceLookTitle": "Depuis la dernière visite",
   "plugins.database.insights.size": "Taille",
   "plugins.database.insights.sources": "Sources des constats",

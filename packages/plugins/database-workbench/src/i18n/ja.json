@@ -516,6 +516,7 @@
   "plugins.database.insights.shapeHiddenTitle": "ステートメントのテキストは非表示です",
   "plugins.database.insights.shareLabel": "全体の時間の {share}",
   "plugins.database.insights.sinceLastLook": "前回の確認以降",
+  "plugins.database.insights.sinceLastLookWithNew": "前回の確認以降 · 新規 {count} 件",
   "plugins.database.insights.sinceLookTitle": "前回の確認以降",
   "plugins.database.insights.size": "サイズ",
   "plugins.database.insights.sources": "インサイトの情報源",

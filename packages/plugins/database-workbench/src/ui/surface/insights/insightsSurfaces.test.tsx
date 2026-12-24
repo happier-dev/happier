@@ -797,7 +797,8 @@ describe('Database Insights surfaces', () => {
       await settle();
       expect(await summary()).toHaveLength(1);
       expect((await page.queryAllByRole('group')).map(group => group.name)).toEqual(
-        expect.arrayContaining([expect.stringMatching(/^Calls: 420.*since your last look/i)]),
+        // A statement the last look did not have is counted by name, never left out of a bare total.
+        expect.arrayContaining([expect.stringMatching(/^Calls: 420.*since your last look · 1 new$/i)]),
       );
       await act(async () => { await page.press(await page.getByRole('button', { name: SLOW })); });
       await settle();
@@ -1557,6 +1558,61 @@ describe('Database Insights surfaces', () => {
     } finally {
       await page.dispose();
     }
+  });
+
+  it('reads statements again when Insights opens after Overview already read them', async () => {
+    let calls = 5;
+    let observedAtMs = 1_000;
+    const statementRead = daemon(() => {
+      const observation = statements();
+      if (observation.status !== 'available' || observation.group !== 'statements') throw new Error('Expected statements');
+      return { ...observation, observedAtMs, data: [{ ...observation.data[0]!, calls: String(calls) }] };
+    });
+    const executeAction = async (request: PluginUiTestkitExecuteActionInput): Promise<JsonValue> => {
+      if (request.action === databaseActionLocalIdV1(DATABASE_RELATIONS_LIST_ACTION_ID_V1)) {
+        return { ok: true, operation: 'relations.list', relations: [], completeness: { complete: true } };
+      }
+      if (request.action === databaseActionLocalIdV1(DATABASE_STATS_READ_ACTION_ID_V1)
+        && !JSON.stringify(request.input).includes('"group":"statements"')) throw new Error('Only statements are read here');
+      return statementRead(request);
+    };
+    const statementReads = () => statementRead.mock.calls.filter(([call]) =>
+      call.action === databaseActionLocalIdV1(DATABASE_STATS_READ_ACTION_ID_V1));
+    const idleActivity = { value: null, loading: false, error: null };
+    const observe = vi.fn(() => ({ comparison: { status: 'unavailable', reason: 'previous_sample_required' }, persistenceError: null } as const));
+    const presentationHost: PluginUiPresentationHost = {
+      renderCodeBlock: () => null, renderIcon: () => null, renderMarkdown: () => null, renderPopover: () => null,
+      databaseWorkbench: {
+        activityResource: () => ({
+          getSnapshot: () => idleActivity, subscribe: () => () => {},
+          refresh: async () => {}, retainAutoRefresh: () => () => {}, invalidate: () => {}, dispose: () => {},
+        }),
+        lastLook: () => ({ observe }),
+      },
+    };
+    const page = await createPluginUiTestkit({
+      identity: { instanceId: 'overview-then-insights', mountNonce: 'overview-then-insights' },
+      authorPlugin: { id: 'happier.database', version: '0.0.0' },
+      surface: context => <PluginUiHostPresentationScope environment={projectHappierUiEnvironment(context.surface)}
+        presentationHost={presentationHost}>{renderPage(context)}</PluginUiHostPresentationScope>,
+      launchInput: projectNativeJsonValueForTransport({ scope, descriptor }), subPath: 'overview',
+      surfaceContext: { ...pageContext(), accountScope: { serverId: scope.workspace.serverId, accountId: scope.accountId } },
+      adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      handlers: { ...resourceHandlers(), executeAction, replacePageLocation: async ({ subPath }) => subPath },
+    });
+    const callsFact = async () => (await page.queryAllByRole('group')).find(group => group.name?.startsWith('Calls: '))?.name;
+    try {
+      await settle();
+      expect(statementReads()).toHaveLength(1);
+      calls = 305;
+      observedAtMs = 2_000;
+      const insights = [...document.querySelectorAll<HTMLElement>('[role="button"]')].find(row => row.textContent === 'Insights');
+      await act(async () => { insights!.click(); });
+      await settle();
+      expect(await callsFact()).toMatch(/^Calls: 305/);
+      // Overview's sample is not a look at the statements, so it never becomes the baseline.
+      expect(observe.mock.calls.map(call => (call as unknown as [DatabaseStatsObservationV1])[0].observedAtMs)).not.toContain(1_000);
+    } finally { await page.dispose(); }
   });
 
   it('shows the latest vacuum for automatically maintained PostgreSQL tables', async () => {

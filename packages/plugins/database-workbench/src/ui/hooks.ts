@@ -516,6 +516,23 @@ export function useDatabaseInsights(targetKey: string, request: Exclude<Database
         } }), [snapshot, resource, instance, targetKey, request.group]);
 }
 
+/**
+ * Opening Insights reads the numbers again: another page (Overview, an earlier open) may hold an older sample. That
+ * sample stays on screen until the answer arrives; `earlier` names it, because it is not this look.
+ */
+export function useReadOnOpen(targetKey: string, request: Exclude<DatabaseStatsReadV1, { group: 'activity' }>, presented: boolean) {
+    const instance = useWorkbenchInstance();
+    const resource = instance.stats(targetKey, request);
+    const earlier = useMemo(() => resource.get().data, [resource]);
+    const reread = useRef<typeof resource | null>(null);
+    useEffect(() => {
+        if (!presented || reread.current === resource) return;
+        reread.current = resource;
+        if (earlier !== undefined) resource.invalidate();
+    }, [presented, resource, earlier]);
+    return earlier;
+}
+
 export function useDatabaseTableStats(targetKey: string, schema: string, rows: number) {
     const identity = useMemo(() => ({ targetKey, schema, rows }), [targetKey, schema, rows]);
     const cursor = usePageCursor(identity, 0);

@@ -516,6 +516,7 @@
   "plugins.database.insights.shapeHiddenTitle": "Testo dell’istruzione nascosto",
   "plugins.database.insights.shareLabel": "{share} del tempo",
   "plugins.database.insights.sinceLastLook": "dalla tua ultima consultazione",
+  "plugins.database.insights.sinceLastLookWithNew": "dalla tua ultima consultazione · {count} nuove",
   "plugins.database.insights.sinceLookTitle": "Dall’ultima visita",
   "plugins.database.insights.size": "Dimensione",
   "plugins.database.insights.sources": "Fonti delle analisi",

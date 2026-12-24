@@ -516,6 +516,7 @@
   "plugins.database.insights.shapeHiddenTitle": "Treść instrukcji jest ukryta",
   "plugins.database.insights.shareLabel": "{share} czasu",
   "plugins.database.insights.sinceLastLook": "od ostatniego sprawdzenia",
+  "plugins.database.insights.sinceLastLookWithNew": "od ostatniego sprawdzenia · nowe: {count}",
   "plugins.database.insights.sinceLookTitle": "Od ostatniej wizyty",
   "plugins.database.insights.size": "Rozmiar",
   "plugins.database.insights.sources": "Źródła analiz",

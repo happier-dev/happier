@@ -17,6 +17,7 @@ import { usePluginSurfaceActivity } from '@happier-dev/plugin-ui/hostApi';
 import {
   useDatabaseActivity,
   useDatabaseInsights,
+  useReadOnOpen,
   useStatementsLastLook,
   useWorkbenchInstance,
 } from '../../hooks.js';
@@ -41,6 +42,7 @@ const NO_KEYS: readonly string[] = Object.freeze([]);
 /** Statements read once per open; the comparison is the host's device-local last look (R13). */
 export function useInsightsStatements(targetKey: string, { shownRows, presented = true }: Readonly<{ shownRows?: number; presented?: boolean }> = {}) {
   const stats = useDatabaseInsights(targetKey, STATEMENTS_BY_TOTAL_TIME, presented);
+  const earlier = useReadOnOpen(targetKey, STATEMENTS_BY_TOTAL_TIME, presented);
   const observation = stats.observation as
     | DatabaseStatsObservationV1
     | undefined;
@@ -56,7 +58,7 @@ export function useInsightsStatements(targetKey: string, { shownRows, presented 
   );
   const look = useStatementsLastLook(
     targetKey,
-    presented ? available ?? unavailable ?? undefined : undefined,
+    presented && observation !== earlier ? available ?? unavailable ?? undefined : undefined,
     keys,
   );
   const views = React.useMemo(

@@ -516,6 +516,7 @@
   "plugins.database.insights.shapeHiddenTitle": "Text de la sentència ocult",
   "plugins.database.insights.shareLabel": "{share} del temps",
   "plugins.database.insights.sinceLastLook": "des de l’última consulta",
+  "plugins.database.insights.sinceLastLookWithNew": "des de l’última consulta · {count} de noves",
   "plugins.database.insights.sinceLookTitle": "Des de l’última visita",
   "plugins.database.insights.size": "Mida",
   "plugins.database.insights.sources": "Fonts de les troballes",

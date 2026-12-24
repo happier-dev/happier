@@ -516,6 +516,7 @@
   "plugins.database.insights.shapeHiddenTitle": "语句文本已隐藏",
   "plugins.database.insights.shareLabel": "占总用时的 {share}",
   "plugins.database.insights.sinceLastLook": "自上次查看以来",
+  "plugins.database.insights.sinceLastLookWithNew": "自上次查看以来 · 新增 {count} 条",
   "plugins.database.insights.sinceLookTitle": "自上次查看以来",
   "plugins.database.insights.size": "大小",
   "plugins.database.insights.sources": "洞察数据来源",
