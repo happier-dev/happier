@@ -2,7 +2,7 @@ import { instagramConstraints, facebookConstraints, threadsConstraints } from '.
 import { finishContainer, waitForContainer } from '../providers.js';
 import { missingPostRequirement } from './partRequirements.js';
 import {
-    asObject, field, jsonBody, list, normalizePublicMediaDeliveryUrl, publication, refusal, request,
+    asObject, field, jsonBody, normalizePublicMediaDeliveryUrl, publication, refusal, request,
     type Adapter, type Container, type Grant, type Inspection, type Media, type Transport,
 } from './contract.js';
 
@@ -71,10 +71,11 @@ function containerProvider(io: Transport, { identity, token }: Grant, network: '
         const media = part.media ?? [];
         const urls = await Promise.all(media.map(mediaUrl));
         const quotaPath = ig ? '/content_publishing_limit' : '/threads_publishing_limit';
-        const quota = list((await requestGraph(owner + quotaPath + '?fields=quota_usage,config')).data)[0];
-        const limit = asObject(quota?.config).quota_total;
-        if (typeof quota?.quota_usage !== 'number' || typeof limit !== 'number') throw refusal('provider_unavailable');
-        if (quota.quota_usage >= limit) throw refusal('rate_limited');
+        // Only a look ahead: without an answer the provider itself still refuses a post over its limit.
+        const usage = await requestGraph(owner + quotaPath + '?fields=quota_usage,config').catch(() => null);
+        const quota = usage && Array.isArray(usage.data) ? asObject(usage.data[0]) : {};
+        const limit = asObject(quota.config).quota_total;
+        if (typeof quota.quota_usage === 'number' && typeof limit === 'number' && quota.quota_usage >= limit) throw refusal('rate_limited');
         const edge = owner + (ig ? '/media' : '/threads');
         const first = media[0];
         let fields: Record<string, string>;

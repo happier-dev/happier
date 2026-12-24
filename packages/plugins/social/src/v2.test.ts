@@ -102,6 +102,20 @@ describe('Social provider publication', () => {
         expect(String(io.calls[1]?.body)).toContain(encodeURIComponent(media.deliveryUrl));
     });
 
+    it('still posts when Instagram does not say how much of the quota is used', async () => {
+        const io = fakeHttp([{ data: [] }, { id: 'container' }, { status_code: 'FINISHED' }, { id: 'post' },
+            { permalink: 'https://social.example/post' }]);
+        await expect(publishThread(async () => instagramProvider(io, grant), [{ text: 'Caption', media: [media] }]))
+            .resolves.toMatchObject({ status: 'published', posts: [{ id: 'post' }] });
+    });
+
+    it('still posts when the quota read itself fails', async () => {
+        const io = fakeHttp([{ id: 'container' }, { status_code: 'FINISHED' }, { id: 'post' }, { permalink: 'https://social.example/post' }]);
+        io.http.request.mockRejectedValueOnce(new Error('quota read failed'));
+        await expect(publishThread(async () => instagramProvider(io, grant), [{ text: 'Caption', media: [media] }]))
+            .resolves.toMatchObject({ status: 'published', posts: [{ id: 'post' }] });
+    });
+
     it('makes no container when Instagram has exhausted the rolling quota', async () => {
         const io = fakeHttp([{ data: [{ quota_usage: 100, config: { quota_total: 100 } }] }]);
         await expect(publishThread(async () => instagramProvider(io, grant), [{ text: 'Caption', media: [media] }]))
