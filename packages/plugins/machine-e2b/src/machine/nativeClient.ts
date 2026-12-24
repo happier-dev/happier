@@ -78,17 +78,18 @@ export function createE2bNativeClient(request: typeof fetch, signal: AbortSignal
     if (!envdAccessToken || !/^[a-zA-Z0-9-]+$/u.test(sandboxId)) return;
     guestSessions.set(sandboxId, Promise.resolve({ origin: `https://49983-${sandboxId}.e2b.app`, token: envdAccessToken }));
   }
-  async function fetchGuest(resource: E2bResource): Promise<EnvdSession> {
-    const native = await read(resource);
+  async function fetchGuest(resource: E2bResource, allowWake?: false): Promise<EnvdSession> {
+    let native = await read(resource);
+    if (native?.state === 'paused' && allowWake !== false && (await power(resource, 'resume')).kind === 'confirmed') native = await read(resource);
     if (!native || native.state !== 'running' || !native.envdAccessToken) throw new E2bNativeError({ code: 'e2b_guest_unavailable' });
     // The API key stays at the API origin; this ephemeral token never enters a result.
     if (!/^[a-zA-Z0-9-]+$/u.test(native.sandboxID)) throw invalid();
     return { origin: `https://49983-${native.sandboxID}.e2b.app`, token: native.envdAccessToken };
   }
-  function guest(resource: E2bResource): { promise: Promise<EnvdSession>; cached: boolean } {
+  function guest(resource: E2bResource, allowWake?: false): { promise: Promise<EnvdSession>; cached: boolean } {
     const existing = guestSessions.get(resource.sandboxId);
     if (existing) return { promise: existing, cached: true };
-    const pending = fetchGuest(resource).catch(error => {
+    const pending = fetchGuest(resource, allowWake).catch(error => {
       if (guestSessions.get(resource.sandboxId) === pending) guestSessions.delete(resource.sandboxId);
       throw error;
     });
@@ -101,14 +102,14 @@ export function createE2bNativeClient(request: typeof fetch, signal: AbortSignal
       || error.code === 'e2b_http_401' || error.code === 'e2b_http_403'
       || error.code === 'credential_unavailable';
   }
-  async function withGuestSession<T>(resource: E2bResource, run: (session: EnvdSession) => Promise<T>): Promise<T> {
-    const first = guest(resource);
+  async function withGuestSession<T>(resource: E2bResource, allowWake: false | undefined, run: (session: EnvdSession) => Promise<T>): Promise<T> {
+    const first = guest(resource, allowWake);
     try {
       return await run(await first.promise);
     } catch (error) {
       if (!first.cached || !isGuestAuthRefusal(error)) throw error;
       if (guestSessions.get(resource.sandboxId) === first.promise) guestSessions.delete(resource.sandboxId);
-      return await run(await guest(resource).promise);
+      return await run(await guest(resource, allowWake).promise);
     }
   }
   async function upload(session: EnvdSession, guestPath: string, bytes: Uint8Array) {
@@ -157,7 +158,7 @@ export function createE2bNativeClient(request: typeof fetch, signal: AbortSignal
     } catch (error) { return projectE2bNativeFailure(error, () => observeMachineProvisionerNativeRead(observedAt, { kind: 'unknown', reason: safeCode(error) })); }
   }
   async function exec(input: ReturnType<typeof ROLE_SCHEMAS.execInput.parse>): Promise<MachineProvisionerNativeExecResultV1> {
-    return await withGuestSession(input.resource, async session => {
+    return await withGuestSession(input.resource, input.allowWake, async session => {
       const run = (argv: readonly string[], environment?: Readonly<Record<string, string>>) => executeEnvd(request, signal, session, argv, environment, input.timeoutMs);
       if (input.processConfig) {
         const result = await run(input.processConfig.detachedDaemonStartArgv, input.processConfig.environment);
@@ -199,6 +200,8 @@ export function createE2bNativeClient(request: typeof fetch, signal: AbortSignal
     const current = await read(resource);
     if (!current) return { kind: 'refused', code: 'e2b_resource_absent' };
     if (intent === 'suspend') {
+      // Its guest session, which the read above kept, ends with the pause.
+      evictGuest(resource.sandboxId);
       if (current.state === 'paused') return { kind: 'confirmed' };
       const response = await http(pathOf(resource) + '/pause', 'POST');
       if (response.status === 204) return { kind: 'confirmed' };
@@ -301,7 +304,7 @@ export function createE2bNativeClient(request: typeof fetch, signal: AbortSignal
       try {
         const bytes = decodeBase64(input.bytesBase64);
         const mode = (input.mode ?? 0o600).toString(8);
-        return await withGuestSession(input.resource, async session => {
+        return await withGuestSession(input.resource, input.allowWake, async session => {
           if (bytes.byteLength === 0) {
             const result = await executeEnvd(request, signal, session, [
               'sh', '-c', 'umask 077; mkdir -p -- "$(dirname -- "$1")" && : > "$1" && chmod "$2" -- "$1"', 'sh', input.guestPath, mode,

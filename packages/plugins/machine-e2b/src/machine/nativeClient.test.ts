@@ -184,6 +184,14 @@ describe('E2B native REST leaf', () => {
     expect(await h.client.inspect(resource)).toMatchObject({ availability: 'absent', storage: 'lost' });
     expect(h.requests.filter(r => r.method === 'POST').map(r => new URL(r.url).pathname)).toEqual(['/sandboxes/sandbox-one/pause', '/v2/sandboxes/sandbox-one/connect']);
   });
+  it('starts a computer E2B paused when something is to run in it, unless the caller may not wake it', async () => {
+    const h = vendor();
+    await h.client.power(resource, 'suspend');
+    await expect(h.client.exec({ resource, argv: ['true'], allowWake: false })).rejects.toMatchObject({ code: 'e2b_guest_unavailable' });
+    expect(h.requests.filter(r => r.url.endsWith('/connect'))).toHaveLength(0);
+    expect(await h.client.exec({ resource, argv: ['true'] })).toMatchObject({ termination: { observed: { kind: 'exit', exitCode: 0 } } });
+    expect(h.requests.filter(r => r.url.endsWith('/connect'))).toHaveLength(1);
+  });
   it('recovers an uncertain create from metadata without another allocation; ambiguity stays unknown', async () => {
     const h = vendor({ failCreate: true }); const result = await h.client.acquire(launch, resource.managedId);
     expect(result.kind).toBe('pending');

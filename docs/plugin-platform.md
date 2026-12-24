@@ -6247,7 +6247,10 @@ and Resume, the longest run that every E2B plan accepts, and renewal moves that
 end on halfway through. There is no running duration to choose: the preset's
 retention alone decides when an unused sandbox pauses. E2B silently shortens a
 renewal to the plan's longest run, so the result carries the end read back from
-E2B, and E2B pauses the sandbox there with memory and disk kept. A finite Broker
+E2B, and E2B pauses the sandbox there with memory and disk kept. The Home or another
+device pauses and connects it shortly before that end, which starts E2B's count again.
+A computer that renews itself sends `fromGuest: true`: once paused it could not connect
+again, so it works to that end and renews after somebody wakes it. A finite Broker
 allocation keeps its own time and is deleted when it ends.
 
 An E2B sandbox has the size of its template, and Happier does not fit in the 512 MB
