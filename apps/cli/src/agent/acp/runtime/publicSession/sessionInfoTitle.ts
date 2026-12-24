@@ -13,7 +13,9 @@ export function createAcpSessionInfoTitleUpdater(
   if (!update || typeof update !== 'object' || Array.isArray(update)) return null;
   const record = update as Readonly<Record<string, unknown>>;
   const title = typeof record.title === 'string' ? record.title.trim() : '';
-  if (!title || isHappierSessionTitleInstructionEchoV1(readSessionInputPromptTitleTextV1(title))) return null;
+  // An Agent that names its conversation after the prompt echoes Happier's own framing, not a title.
+  const visible = readSessionInputPromptTitleTextV1(title);
+  if (!title || visible !== title.replace(/\s+/gu, ' ') || isHappierSessionTitleInstructionEchoV1(visible)) return null;
   const updatedAt = typeof record.updatedAt === 'string' ? Date.parse(record.updatedAt) : Number.NaN;
   return metadata => applyDisplayTitleSessionMetadata(metadata, {
     title,

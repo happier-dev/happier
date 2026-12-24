@@ -71,6 +71,8 @@ it('skips echoed host guidance before seeding a native title and preserves user 
     ] }));
     // Kimi Code 2.9.0 can cut the delivered title instruction inside "change_title tool".
     const echoedTitle = framedPrompt.replace(/\s+/gu, ' ').slice(0, 200);
+    // Copilot 1.0.129 names a new conversation after the start of the framed prompt.
+    const framedTitle = '<happier_input_context v="1">\nsource_kind="happierApp"\n</happier_input_context>\n\n<happier_coding_prompt length="4353">\n## Session status\n\nFor work with several distinc...';
     const storage = createSessionClientWithMetadata({ initialMetadata: created.metadata });
     let publications = 0;
     let processedUpdates = 0;
@@ -106,6 +108,7 @@ it('skips echoed host guidance before seeding a native title and preserves user 
             notify({ ...info, title: null });
             notify({ ...info, title: '  ' });
             notify({ ...info, title: echoedTitle });
+            notify({ ...info, title: framedTitle });
             notify(info);
           }
           send({ jsonrpc: '2.0', id: request.id, result: request.method === 'initialize'

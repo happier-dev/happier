@@ -74,8 +74,10 @@ export function findToolNameFromInputFields(
   // `title` is also standard ACP observation metadata. The resolver adds it to
   // the inference view even when it was not part of the provider's raw input,
   // so a concrete domain field such as `command` or `path` must win first.
-  // A real title-only tool still resolves on the second pass.
-  for (const allowMetadataOnly of [false, true]) {
+  // A real title-only tool still resolves on the second pass; a tool that takes a
+  // title among other operands doesn't.
+  const titleOnly = [...inputKeys].every((key) => key === 'title' || key.startsWith('_'));
+  for (const allowMetadataOnly of titleOnly ? [false, true] : [false]) {
     for (const toolPattern of patterns) {
       const fields = toolPattern.inputFields;
       if (!fields || fields.length === 0) continue;

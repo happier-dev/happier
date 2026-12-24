@@ -121,6 +121,23 @@ describe('ACP definition transport tool-name inference', () => {
     })).toBe('bash');
   });
 
+  it('keeps an MCP tool that takes a title among other fields apart from change-title', () => {
+    const transport = createAcpTransportHandlerFromDefinition({
+      backendId: 'acme.provider',
+      toolNameInference: {
+        patterns: [{ name: 'change_title', patterns: ['change_title'], inputFields: ['title'] }],
+        unknownToolNames: ['other'],
+      },
+    });
+    const resolve = (input: Record<string, unknown>, title: string) => transport.determineToolName?.(
+      'other', 'opaque-call-id', buildAcpToolNameResolverInput(input, title),
+      { recentPromptHadChangeTitle: false, toolCallCountSincePrompt: 1 },
+    );
+
+    expect(resolve({ title: 'Which branch?', type: 'decision' }, 'happier-session_needs_you_raise')).toBe('other');
+    expect(resolve({ title: 'Harbour check' }, 'Set the title')).toBe('change_title');
+  });
+
   it('does not treat provider observation titles as change-title input', () => {
     const transport = createAcpTransportHandlerFromDefinition({
       backendId: 'acme.provider',
