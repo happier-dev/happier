@@ -9793,6 +9793,7 @@ export const zhHans: TranslationStructure = {
         agent_cli_not_runnable: "此智能体无法以此成员身份运行。请安装由 Happier 管理的运行时。",
         agent_runtime_daemon_service_generation_not_current: "运行器的智能体代次已不是最新。请在目标机器上重试会话。",
         plugin_disabled: "此智能体插件已禁用。在“插件”中重新启用它以恢复此会话。",
+        backend_disabled: "此智能体已禁用。请在“设置 → 智能体”中启用它，然后重试。",
         native_agent_privileged_effect_authority_unavailable: "运行器的 daemon 授权不可用。请检查目标机器，然后重试会话。",
         native_agent_privileged_effect_outcome_unknown: "无法确认运行器 daemon 的准备情况。重试前请检查会话和目标机器。",
         daemon_draining: "目标机器正在暂时暂停新任务。准备就绪后，请重试会话。",

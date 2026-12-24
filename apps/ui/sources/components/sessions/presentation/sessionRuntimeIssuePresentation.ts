@@ -189,6 +189,7 @@ function resolveSessionStartupFailureCause(
     const startupRecovery = presentSessionStartupFailureRecovery([code]);
     if (startupRecovery) return startupRecovery.cause;
     if (code === SPAWN_SESSION_ERROR_CODES.SESSION_DIRECTORY_MISSING) return t('errors.workspaceFolderMissing');
+    if (code === SPAWN_SESSION_ERROR_CODES.BACKEND_DISABLED) return t('session.startFailure.cause.backend_disabled');
     if (code === 'broker_unavailable') {
         if (failureCause?.actionCause?.errorCode === 'initiator_endpoint_missing') {
             return t('teams.credentials.errors.brokerInitiatorUnavailable');

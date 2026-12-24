@@ -8489,6 +8489,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
               agent_cli_not_runnable: "此代理程式無法以此成員身分執行。請安裝由 Happier 管理的執行環境。",
               agent_runtime_daemon_service_generation_not_current: "執行器的代理程式世代已不是最新。請在目標機器上重試工作階段。",
               plugin_disabled: "此代理程式外掛已停用。請在「外掛」中重新啟用，以繼續此工作階段。",
+              backend_disabled: "此代理程式已停用。請在「設定 → 智慧體」中啟用，然後再試一次。",
               native_agent_privileged_effect_authority_unavailable: "執行器的 daemon 授權無法使用。請檢查目標機器，然後重試工作階段。",
               native_agent_privileged_effect_outcome_unknown: "無法確認執行器 daemon 的準備情況。重試前請檢查工作階段和目標機器。",
               daemon_draining: "目標機器正在暫時暫停新工作。準備就緒後，請重試工作階段。",

@@ -771,8 +771,10 @@ describe('a Session whose Agent account refused queued input: one message and on
             message: () => t('session.collaboration.readiness.cause.agentNotInstalled', { agent: t('newSession.wizardSection.agent') }) },
         { details: { ...reconnect, runtimeReason: 'agent_isolation_unavailable' }, message: () => t('errors.agentIsolationUnavailable') },
         { details: { ...reconnect, runtimeReason: 'plugin_disabled' }, message: () => t('session.startFailure.cause.plugin_disabled') },
-        // Without words of its own a cause keeps the general sentence.
         { details: { reason: 'spawn-rejected', spawnErrorCode: 'backend_disabled' },
+            message: () => t('session.startFailure.cause.backend_disabled') },
+        // Without words of its own a cause keeps the general sentence.
+        { details: { reason: 'spawn-rejected', spawnErrorCode: 'SPAWN_VALIDATION_FAILED' },
             message: () => t('session.pendingMessages.deliveryBlockedReasons.runtimeConfigBlocked') },
     ] as const)('says why the stopped Session did not start ($details)', async ({ details, message }) => {
         await useLanguage('en');

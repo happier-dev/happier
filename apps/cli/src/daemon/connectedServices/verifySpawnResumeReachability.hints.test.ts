@@ -32,7 +32,7 @@ describe('spawn resume hints through every installed reachability hook', () => {
   });
   afterAll(async () => { await runtime?.dispose(); await pluginReloadController.shutdown(); });
 
-  it.each(cases)('$agentId uses only a target-contained matching file and falls back for unusable hints', async ({ agentId, path }) => {
+  it.each(cases)('$agentId uses only a target-contained matching file and still finds it with unusable hints', async ({ agentId, path }) => {
     const root = await mkdtemp(join(tmpdir(), 'spawn-resume-hints-'));
     const target = join(root, 'target');
     const candidate = join(target, path);
@@ -64,7 +64,9 @@ describe('spawn resume hints through every installed reachability hook', () => {
         for (const hint of [join(root, 'stale.jsonl'), outside, wrong]) {
           traversal.mockClear();
           await expect(verify(hint)).resolves.toEqual(expected);
-          expect(traversal.mock.calls.length).toBeGreaterThan(0);
+          // Antigravity names its exact files; the others search their store.
+          if (agentId === 'antigravity') expect(traversal.mock.calls).toHaveLength(0);
+          else expect(traversal.mock.calls.length).toBeGreaterThan(0);
         }
         await rm(candidate);
         // A correct-looking source file must never prove target reachability.
