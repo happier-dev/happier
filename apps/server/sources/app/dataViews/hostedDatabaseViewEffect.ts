@@ -92,7 +92,8 @@ export async function runHostedDatabaseViewEffect(input: HostedDatabaseViewEffec
         const result = await connection.execute({ operation: 'statement.run', mode: 'read', target, statement,
             demand: { rows: view.rowLimit } }, querySignal);
         if (!result.ok) {
-            outcome = result.status === 'cancelled' && deadlineElapsed()
+            // The deadline also closes the socket, so the driver may report a lost connection first.
+            outcome = deadlineElapsed()
                 ? deadlineRefusal
                 : refuse(result.status === 'cancelled' ? 409 : 422, result.code);
         } else if (result.operation !== 'statement.run' || result.results.length !== 1) {
