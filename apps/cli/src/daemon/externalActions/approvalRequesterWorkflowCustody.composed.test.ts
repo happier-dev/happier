@@ -517,8 +517,8 @@ it.each([
         serverHttpBaseUrl: endpoint, savedSecretOperationContext: operation });
       const origin = deps.prepareApprovalExecutionOriginContext!({ targetSessionId: sessionId });
       if (opens) await expect(origin).resolves.toMatchObject({ defaultSessionMachineId: machineId });
-      // The Machine owner's key never opens another person's Session.
-      else await expect(origin).rejects.toMatchObject({ code: 're_link_required' });
+      // The Machine owner's key never opens another person's Session, so nothing in it is read.
+      else await expect(origin).resolves.toEqual({ serverIdentityId: homeId });
     } finally { await replay?.release(); await channel.close(); fetchBoundary.mockRestore(); restore(); await app.close(); }
   });
 });
