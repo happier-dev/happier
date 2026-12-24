@@ -36,8 +36,6 @@ const runtime: PluginDynamicResourceRuntime = {
           : typeof value === 'string' ? value : '';
         if (display) children.push({ kind: 'status', label, value: display });
       }
-    } else if (review?.kind === 'page') {
-      children.push({ kind: 'text', text: 'clawpatch evidence appears with each finding in this Review, including reproduction and regression guidance.' });
     }
     return JSON.stringify(definePluginDeclarativeDocumentV1({ version: 1, root: { kind: 'stack', gap: 'medium', children } }));
   },

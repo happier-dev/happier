@@ -44,7 +44,6 @@ describe('clawpatch contributed presentation', () => {
     { context: { kind: 'engineOptions', engineId: 'happier.review.clawpatch:clawpatch', profileId: 'review',
       options: { provider: 'native', model: 'review-model', featureIds: ['auth', 'checkout'] } },
       expected: ['native', 'review-model', 'auth, checkout'] },
-    { context: { kind: 'page', reviewId: 'review-42' }, expected: ['clawpatch evidence appears with each finding in this Review'] },
   ])('renders demanded $context.kind content through the same Resource', async ({ context, expected }) => {
     const plugin = await createPluginTestkit({ manifest: CLAWPATCH_PLUGIN.manifest, module: CLAWPATCH_PLUGIN });
     try {

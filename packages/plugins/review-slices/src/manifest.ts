@@ -47,8 +47,6 @@ export const CLAWPATCH_PLUGIN = definePlugin({
         title: { key: 'plugins.reviewClawpatch.finding', fallback: 'clawpatch evidence' } },
       { id: 'engine-options', container: 'reviewEngineOptions', target: { kind: 'app' }, renderer: 'review-content-renderer',
         title: { key: 'plugins.reviewClawpatch.options', fallback: 'clawpatch options' } },
-      { id: 'review-overview', container: 'appPage', target: { kind: 'app', context: 'review' }, renderer: 'review-content-renderer',
-        title: { key: 'plugins.reviewClawpatch.page', fallback: 'About clawpatch findings' } },
     ],
     renderers: [{ id: 'review-content-renderer', kind: 'declarative',
       root: { kind: 'text', text: { key: 'plugins.reviewClawpatch.unavailable', fallback: 'clawpatch evidence is unavailable.' } },
