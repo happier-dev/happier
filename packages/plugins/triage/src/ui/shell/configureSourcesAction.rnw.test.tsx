@@ -38,6 +38,13 @@ import { administerConfiguredSourceInstance } from '../../corpus/configuration/a
 import { readStoredActiveConfiguredSourceRows } from '../../corpus/configuration/readConfiguredSourceRows.js';
 import { refreshTriageListWindow } from '../window/mountedWindow.js';
 import { createTriageEphemeralSharedScopeFixture } from '../window/ephemeralSharedScope.test-support.js';
+import { createTriageListEntriesActionHandler } from '../../actions/listEntries.js';
+import type { TriageListEntriesInputV1 } from '../../actions/listEntriesProtocol.js';
+import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
+import { GITHUB_PLUGIN } from '../../../../scm-github/src/manifest.js';
+import { GITHUB_TRIAGE_ACTION_IDS_V1, GITHUB_TRIAGE_SOURCE_DESCRIPTOR_V1 } from '../../../../scm-github/src/triage/contribution.js';
+import { GITHUB_REPOSITORY_RESPONSE, GITHUB_SEARCH_PULL_REQUEST_ITEM, githubSearchResponse } from '../../../../scm-github/src/triage/__fixtures__/githubResponses.js';
+import { createStubGithubTransport, GITHUB_TEST_ACCOUNT, githubChecksBatchResponse } from '../../../../scm-github/src/triage/testkit/githubTriage.test-support.js';
 import { filterMenuItem, pressToolbarMenuItem, toolbarMenuItem } from './toolbarMenus.test-support.js';
 
 /**
@@ -297,6 +304,11 @@ async function mountShell(options: Readonly<{
         accounts?: readonly Readonly<{ service: Readonly<{ pluginId: string; localId: string }>; accountId: string }>[];
         sheet: (request: unknown) => Promise<JsonValue>;
         discover?: () => JsonValue;
+        /** A real source in place of the example one: what it contributes, and its Actions. */
+        source?: Readonly<{
+            contribution: ReturnType<typeof contribution>;
+            execute: (action: unknown, input: JsonValue) => Promise<JsonValue | undefined>;
+        }>;
         corpus: ReturnType<typeof createTestkitCorpusCollections>;
     }>;
 }> = {}): Promise<PluginUiTestkit> {
@@ -305,6 +317,8 @@ async function mountShell(options: Readonly<{
     const accountDataClient = connect ? testAccountDataClient(connect.corpus)
         : options.accountData === true ? testAccountDataClient() : null;
     const ephemeralSharedScope = createTriageEphemeralSharedScopeFixture();
+    const targeted = targetedContributions(options.settingsPageId, options.secondSource === true, connect !== undefined);
+    if (connect?.source) targeted.points[0]!.protocols[0]!.contributions = [connect.source.contribution] as never;
     let fixture!: PluginUiTestkit;
     await act(async () => {
         fixture = await createPluginUiTestkit({
@@ -324,11 +338,7 @@ async function mountShell(options: Readonly<{
                     destination: { pluginId: 'happier.triage', localId: 'triage' },
                     container: 'appPage',
                 },
-                targetedContributions: targetedContributions(
-                    options.settingsPageId,
-                    options.secondSource === true,
-                    connect !== undefined,
-                ) as unknown as ReturnType<typeof createSurfaceContextFixture>['targetedContributions'],
+                targetedContributions: targeted as unknown as ReturnType<typeof createSurfaceContextFixture>['targetedContributions'],
             }),
             adapter: createPluginUiRnwSemanticSurfaceAdapter({ ephemeralSharedScope, overlays: true }),
             handlers: {
@@ -338,7 +348,7 @@ async function mountShell(options: Readonly<{
                     // The person's own press in this page: the host asks nothing.
                     admitAction: async () => true,
                 }),
-                executeAction: async ({ action, input }) => connect && action === 'connectedServices.accounts.list'
+                executeAction: async ({ action, input }) => await connect?.source?.execute(action, input as JsonValue) ?? (connect && action === 'connectedServices.accounts.list'
                     ? { accounts: (connect.accounts ?? []).map(ref => ({ account: { ref } })) } as unknown as JsonValue
                     : connect && pluginJsonValuesEqual(action as unknown as JsonValue, LIST_INSTANCES)
                     ? connect.discover?.() ?? { kind: 'complete', candidates: [forgeDraft()], failures: [] } as unknown as JsonValue
@@ -350,7 +360,7 @@ async function mountShell(options: Readonly<{
                     options.configured === true,
                     options.durableUnreachable === true,
                     options.tasks,
-                ),
+                )),
                 replacePageLocation: ({ subPath }) => subPath,
                 ...(options.canOpenSurface === false ? {} : {
                     openSurface: (input: PluginUiTestkitOpenSurfaceInput) => {
@@ -434,6 +444,70 @@ describe('the unconfigured PRs & Issues screen', () => {
         expect(await storedSources(corpus)).toMatchObject([{ source: { pluginId: SOURCE_PLUGIN_ID, localId: 'example-forge' },
             binding: { account: CONNECTED_ACCOUNT }, token: 'everything' }]);
         expect(opened).toEqual([]);
+    });
+
+    it('lists the pull requests of a GitHub account right after it was connected here', async () => {
+        const corpus = createTestkitCorpusCollections({ accountEncryptionMode: 'e2ee' });
+        // GitHub itself is the only stand-in: discovery, scan and the list pass are the real ones.
+        const transport = createStubGithubTransport({
+            listing: { status: 'complete', accounts: [{ account: GITHUB_TEST_ACCOUNT, displayName: 'Fixture', state: 'connected',
+                connectedAccountOrigins: ['https://api.github.com'], connectedAccountBases: [] }] },
+            respond: (request) => {
+                const url = new URL(request.url);
+                if (url.pathname === '/user') return { status: 200, body: { login: 'octocat' } };
+                if (url.pathname === '/search/issues') return { status: 200, body: githubSearchResponse({
+                    items: url.searchParams.get('q')?.includes('review-requested:@me') ? [GITHUB_SEARCH_PULL_REQUEST_ITEM] : [] }) };
+                if (url.pathname === '/graphql') return githubChecksBatchResponse(request);
+                if (url.pathname.startsWith('/repositories/')) return { status: 200, body: GITHUB_REPOSITORY_RESPONSE };
+                return undefined;
+            },
+        });
+        const github = await createPluginTestkit({ manifest: GITHUB_PLUGIN.manifest, module: GITHUB_PLUGIN,
+            resolveCurrentPluginMaterializationRef: () => null,
+            services: { http: transport.context.services.http, connectedAccounts: transport.context.services.connectedAccounts } });
+        const pluginId = GITHUB_PLUGIN.manifest.id;
+        const listInstances = { pluginId, localId: GITHUB_TRIAGE_ACTION_IDS_V1.listInstances };
+        const base = contribution(pluginId, 'github-forge', 'GitHub', undefined);
+        const invoke = async (localId: string, input: unknown) => (
+            await github.invokeAction(localId, input as JsonValue, { surface: 'plugin' }) as JsonValue);
+        const listContext = { signal: new AbortController().signal, services: {
+            storage: { account: { collection: (definition: PluginAccountCollectionDefinition) => (
+                testAccountDataClient(corpus).collection(definition)), kv: createTestkitAccountKv().kv } },
+            targetedContributions: { observeForSelf: () => ({ dispose: () => undefined, readCurrent: async () => ({ contributions: [{
+                contributor: base.contributor, protocol: base.protocol, descriptor: GITHUB_TRIAGE_SOURCE_DESCRIPTOR_V1, surfaces: {},
+                operations: { scan: GITHUB_TRIAGE_ACTION_IDS_V1.scan, listScopeUnits: GITHUB_TRIAGE_ACTION_IDS_V1.listScopeUnits },
+            }] }) }) },
+            actions: { executeAdmittedTargetedOperation: invoke },
+        } } as unknown as Parameters<ReturnType<typeof createTriageListEntriesActionHandler>>[1];
+        try {
+            const shell = await mountShell({ connect: { corpus,
+                sheet: async () => ({ kind: 'connected', account: GITHUB_TEST_ACCOUNT }) as unknown as JsonValue,
+                source: {
+                    contribution: { ...base, descriptor: GITHUB_TRIAGE_SOURCE_DESCRIPTOR_V1 as never, operations: [{
+                        point: { pointId: TRIAGE_SOURCES_CONTRIBUTION_POINT_ID_V1, protocol: base.protocol },
+                        contributor: base.contributor, role: 'listInstances', action: listInstances,
+                    }] as never },
+                    execute: async (action, input) => pluginJsonValuesEqual(action as JsonValue, listInstances)
+                        ? await invoke(GITHUB_TRIAGE_ACTION_IDS_V1.listInstances, input)
+                        : action === TRIAGE_LIST_ENTRIES_ACTION_LOCAL_ID_V1
+                        ? await createTriageListEntriesActionHandler()(input as unknown as TriageListEntriesInputV1, listContext) as unknown as JsonValue
+                        : undefined,
+                } } });
+            await expect(shell.getByText('Connect a source')).resolves.toBeDefined();
+            expect(transport.requests).toEqual([]);
+
+            await act(async () => { await shell.press(await shell.getByRole('button', { name: 'Connect GitHub' })); });
+            await act(async () => { await vi.waitFor(async () => {
+                await expect(shell.getByText(String(GITHUB_SEARCH_PULL_REQUEST_ITEM.title))).resolves.toBeDefined();
+            }, { timeout: 10_000 }); });
+
+            expect(await storedSources(corpus)).toMatchObject([{ source: { pluginId, localId: 'github-forge' },
+                binding: { account: GITHUB_TEST_ACCOUNT } }]);
+            // Everything the account reaches: no repository narrows the search.
+            expect(transport.requests.filter(({ url }) => url.includes('/search/issues')).every(({ url }) => (
+                !new URL(url).searchParams.get('q')!.includes('repo:')))).toBe(true);
+            expect(opened).toEqual([]);
+        } finally { await github.dispose(); }
     });
 
     it('brings a source the person removed back under its own id, with everything included', async () => {
