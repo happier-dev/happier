@@ -1,5 +1,5 @@
 import { createServer, type Socket } from 'node:net';
-import { createAcpAgentRuntime, readAgentExecutionRunConversationFactory, type AgentRuntime } from '@happier-dev/plugin-sdk/agents/runtime';
+import { createAcpAgentRuntime, type AgentConversationOpener, type AgentRuntime } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { PluginServices } from '@happier-dev/plugin-sdk';
 import { expect, it, vi } from 'vitest';
 import { createClaudeAgentRuntime } from '../../../../../../../packages/plugins/claude/src/agent/runtime/nativeRuntime';
@@ -79,7 +79,7 @@ async function withAcp(acceptsImages: boolean, run: (agent: AgentUnderTest) => P
         await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve); });
         const address = server.address();
         if (!address || typeof address === 'string') throw new Error('Expected TCP address');
-        const runtime = createAcpAgentRuntime({ transport: { kind: 'tcp', host: '127.0.0.1', port: address.port } }, { executionRunContextV1: true });
+        const runtime = createAcpAgentRuntime({ transport: { kind: 'tcp', host: '127.0.0.1', port: address.port } });
         try {
             await run({ agentId: 'acp', cwd, runtime, services: {}, readNativeTurn: () => JSON.stringify(prompts) });
         } finally {
@@ -91,7 +91,8 @@ async function withAcp(acceptsImages: boolean, run: (agent: AgentUnderTest) => P
 
 /** Deliver one Workflow step with a captured image to a background Run of the Agent, then read what it did. */
 async function deliverCapturedImage(agent: AgentUnderTest, settled: (turn: Readonly<{
-    completion: Promise<void>; consumed: readonly number[];
+    delivery: ReturnType<ReturnType<typeof createNativeAgentExecutionRunHostRuntime>['deliverInput']>;
+    consumed: readonly number[];
 }>) => Promise<void>) {
     const runId = `workflow-image-${agent.agentId}`;
     const pluginId = `happier.agent.${agent.agentId}`;
@@ -105,7 +106,7 @@ async function deliverCapturedImage(agent: AgentUnderTest, settled: (turn: Reado
         controllerOccurrenceId: 'controller', callId: 'call', sidechainId: 'sidechain', runtimeRegistry: null,
         directory: agent.cwd, machineId: 'machine', accountSettings: null });
     const host = createNativeAgentExecutionRunHostRuntime({
-        runtime: agent.runtime, executionRunContextV1: readAgentExecutionRunConversationFactory(agent.runtime.sessions), lease, supportsResume: false,
+        runtime: agent.runtime, openRun: (agent.runtime.sessions?.open as AgentConversationOpener | undefined), lease, supportsResume: false,
         services: Promise.resolve(Object.assign({}, createUnavailablePluginServices(), agent.services)),
         options: { cwd: agent.cwd, runId, scope: 'detached', backendId: lease.agentId, permissionMode: 'read-only', start,
             ...(agent.env ? { isolation: { env: { ...agent.env } } } : {}) },
@@ -113,8 +114,8 @@ async function deliverCapturedImage(agent: AgentUnderTest, settled: (turn: Reado
     });
     try {
         const { runtimeId } = await host.provisionRuntime();
-        await host.deliverInput(runtimeId, { text: 'Compare', structuredInput: { v: 1, workflowImageInputCount: 1 } }, { localId: 'judge-input' });
-        await settled({ completion: host.waitForTurnCompletion!(), consumed });
+        const delivery = host.deliverInput(runtimeId, { text: 'Compare', structuredInput: { v: 1, workflowImageInputCount: 1 } }, { localId: 'judge-input' });
+        await settled({ delivery, consumed });
     } finally { await host.dispose(); }
 }
 
@@ -124,8 +125,8 @@ it.each([
     ['an ACP Agent', (run: (agent: AgentUnderTest) => Promise<void>) => withAcp(true, run)],
 ] as const)('shows a Workflow step’s captured image to a background Run of %s', async (_name, withAgent) => {
     await withAgent(async agent => {
-        await deliverCapturedImage(agent, async ({ completion, consumed }) => {
-            completion.catch(() => undefined);
+        await deliverCapturedImage(agent, async ({ delivery, consumed }) => {
+            await expect(delivery).resolves.toMatchObject({ status: 'admitted' });
             await vi.waitFor(() => expect(agent.readNativeTurn()).toContain(PIXELS));
             expect(consumed).toEqual([1]);
         });
@@ -134,8 +135,8 @@ it.each([
 
 it('refuses the image with its reason before an ACP Agent without image support gets a prompt', async () => {
     await withAcp(false, async agent => {
-        await deliverCapturedImage(agent, async ({ completion, consumed }) => {
-            await expect(completion).rejects.toMatchObject({ executionRunErrorCode: 'browser_media_unavailable',
+        await deliverCapturedImage(agent, async ({ delivery, consumed }) => {
+            await expect(delivery).rejects.toMatchObject({ code: 'browser_media_unavailable',
                 message: 'The selected model does not accept image attachments.' });
             expect(agent.readNativeTurn()).toBe('[]');
             expect(consumed).toEqual([]);

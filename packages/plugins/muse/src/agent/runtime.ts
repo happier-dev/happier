@@ -670,7 +670,7 @@ function open(
     : openMuseConversation(request, context, undefined);
 }
 
-const openMuse = Object.assign(open, { acceptsExecutionRunContextV1: true as const });
+const openMuse = open;
 
 export function createMuseAgentRuntime(): AgentRuntime & { sessions: NonNullable<AgentRuntime['sessions']> } {
   const catalog: AgentSessionCatalogControl = {

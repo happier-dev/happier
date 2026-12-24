@@ -3,7 +3,6 @@ import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessi
 import { randomUUID } from 'node:crypto';
 
 import { PluginError, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
-import { readAgentExecutionRunConversationFactory } from '@happier-dev/plugin-sdk/agents/runtime';
 import type {
     AgentCliAuthContributionV1,
     AgentAccountSettingsContributionV1,
@@ -479,7 +478,6 @@ function isAgentRegistration(
 export function assertValidAgentRuntime(
     value: AgentRuntime,
     declaredPrimary: 'sessions' | 'executionRuns' | null,
-    declaresExecutionRunContextV1: boolean,
 ): AgentRuntime {
     if (typeof value !== 'object' || value === null) {
         throw new Error('Agent factory returned an invalid Agent runtime');
@@ -507,14 +505,6 @@ export function assertValidAgentRuntime(
     }
     if (declaredPrimary === 'executionRuns' && !hasExecutionRuns) {
         throw new Error('Agent declaration is execution-run primary but the factory returned no execution-run runtime');
-    }
-    const hasExecutionRunContextV1 = hasSessions
-        && readAgentExecutionRunConversationFactory(sessions) !== undefined;
-    if (declaresExecutionRunContextV1 && !hasExecutionRunContextV1) {
-        throw new Error('Agent declaration declares detached execution-run context v1 but returned no matching runtime facet');
-    }
-    if (!declaresExecutionRunContextV1 && hasExecutionRunContextV1) {
-        throw new Error('Agent runtime returned a detached execution-run context facet without declaring the matching manifest capability');
     }
     return value;
 }
@@ -1290,7 +1280,6 @@ function createLease(params: Readonly<{
     sourceCustody: PluginSourceCustodyV1;
     manifest?: CanonicalPluginManifest;
     declaredPrimary?: 'sessions' | 'executionRuns' | null;
-    declaresExecutionRunContextV1?: boolean;
     startupInstructionsVersions?: readonly [1];
     registration: AgentContributionRuntimeRegistration;
     agentSessionRunnerFactory?: ValidatedAgentSessionRunnerFactoryFactV1;
@@ -1759,7 +1748,6 @@ function createLease(params: Readonly<{
                 return assertValidAgentRuntime(
                     runtime,
                     params.declaredPrimary ?? null,
-                    params.declaresExecutionRunContextV1 === true,
                 );
             })();
             const runtime = await awaitRuntime(runtimePromise, signal);
@@ -1861,9 +1849,6 @@ export function createTargetAgentRuntimeRegistry(params: Readonly<{
             && isPrimaryAgentContributionDefinition(selectedDefinition)
             ? selectedDefinition.primary
             : null;
-        const declaredRuntime = readAgentPrimaryRuntime(selectedDefinition);
-        const declaresExecutionRunContextV1 = !(declaredRuntime?.kind === 'acp' && declaredRuntime.cloud)
-            && readAgentSessionCapabilities(selectedDefinition)?.executionRunContext?.versions.includes(1) === true;
         const occurrenceId = params.readPluginOccurrenceId(candidate.pluginId);
         const sourceCustody = params.readPluginSourceCustody(candidate.pluginId);
         if (!occurrenceId || occurrenceId !== candidate.occurrenceId || !sourceCustody) {
@@ -1881,7 +1866,6 @@ export function createTargetAgentRuntimeRegistry(params: Readonly<{
             sourceCustody,
             manifest: target.manifest,
             declaredPrimary,
-            declaresExecutionRunContextV1,
             ...(startupInstructionsVersions
                 ? { startupInstructionsVersions }
                 : {}),
@@ -2038,9 +2022,6 @@ export function createDeclarativeAcpAgentRuntimeRegistry(params: Readonly<{
         const runtime = normalizePluginDeclarativeAcpRuntime(
             declaration.runtime,
         );
-        const declaresExecutionRunContextV1 = readAgentSessionCapabilities(
-            declaration.agent.richDefinition?.definition,
-        )?.executionRunContext?.versions.includes(1) === true;
         const retainedFacets = retainAgentAuxiliaryRuntimeFacets(existing);
         const externalSessionSources = declaration.agent.richDefinition
             ?.definition.surfaces?.externalSession.sources ?? [];
@@ -2070,7 +2051,6 @@ export function createDeclarativeAcpAgentRuntimeRegistry(params: Readonly<{
             : null;
         const registration: AgentContributionRuntimeRegistration = Object.freeze({
             factory: createHostDeclarativeAcpAgentRuntimeFactory(runtime, {
-                executionRunContextV1: declaresExecutionRunContextV1,
                 ...(cloudBinding && existing?.hasPrimaryRuntime
                     ? { cloudFactory: ({ signal }) => existing.createRuntime({ signal }) }
                     : {}),
@@ -2120,7 +2100,6 @@ export function createDeclarativeAcpAgentRuntimeRegistry(params: Readonly<{
             pluginId: declaration.pluginId,
             pluginVersion: pluginVersion ?? '0.0.0',
             agentId: declaration.agent.id,
-            declaresExecutionRunContextV1,
             ...(acpSessionListingOwner ? { acpSessionListingOwner } : {}),
             declaredPrimary: declaration.agent.richDefinition?.definition !== undefined
                 && isPrimaryAgentContributionDefinition(declaration.agent.richDefinition.definition)

@@ -1,3 +1,4 @@
+import { createFixtureConversationOpener } from '@/testkit/backends/createFixtureConversationOpener';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterEach, beforeEach, expect, onTestFinished, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -131,8 +132,6 @@ type AdmittedSessionRunOptions = Readonly<{
   profile?: boolean;
   profileIntent?: 'memory_hints' | 'review';
   directOwner?: boolean;
-  /** Whose computer the protected child runs on, when that is another Account than the Session's own person. */
-  computerOwnerAccountId?: string;
   machineRunOwner?: boolean;
   /** Native launch authority provided by a contracted Machine OS boundary. */
   machineRunAgentIsolation?: (requester: AdmittedSessionRunFixture['requesterWorkAttributionV1']) =>
@@ -235,8 +234,7 @@ const createTestAgentPlugin = (skills: boolean, options?: AdmittedSessionRunOpti
           ...(options?.nativeSandboxAvailable ? { nativeSandbox: { off: true } } : {}), skills: {
             delivery: skills ? 'session_dir' : 'none', nativeDisable: 'unsupported', liveReload: 'unsupported',
           } } },
-      factory: () => ({ sessions: { open: request => nativeOpen(request),
-        executionRunContextV1: { openConversation: (request, context) => nativeConversationOpen(request, context) } } }),
+      factory: () => ({ sessions: { open: createFixtureConversationOpener(nativeConversationOpen, nativeOpen) } }),
       sessionRunnerFactory: { module: './agent-runtime.mjs', export: 'createRuntime', runtimeApiVersion: 1 },
       ...(options?.agentNativeHome ? { connectedAccountLaunch: agentNativeHomeLaunch } : {}),
     },
@@ -821,9 +819,7 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
     startedWithCliVersion: '0.0.0-test', controlToken });
   let credentials: import('@/persistence').StoredCredentials = { token, encryption: null };
   if (source === 'protected child') {
-    const custody = await createRequesterSessionCredentialCustody({ happyHomeDir: directory, sessionId: 'admitted-session', attribution, credentials,
-      ...(options?.computerOwnerAccountId ? { homeServerIdentityId: 'srv_admitted_home',
-        machineAdmission: { custodianAccountId: options.computerOwnerAccountId, role: 'use' as const, encryptionMode: 'plain' as const } } : {}) });
+    const custody = await createRequesterSessionCredentialCustody({ happyHomeDir: directory, sessionId: 'admitted-session', attribution, credentials });
     vi.stubEnv(REQUESTER_SESSION_ID_ENV, 'admitted-session');
     vi.stubEnv(REQUESTER_SESSION_CREDENTIAL_FILE_ENV, custody.path);
     const child = await readRequesterSessionCredentialsForChild(custody.path);
@@ -881,11 +877,11 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
       replaceExisting,
       files: {
         ...(plugin.manifest.contributes?.executionRunProfiles?.length ? { 'resources/memory.md': 'Contributed memory policy' } : {}),
-        'agent-runtime.mjs': `let open, openConversation;
-          export function configureUnitOpen(callback, conversationCallback) {
-            open = callback; openConversation = conversationCallback; }
-          export function createRuntime() { return { sessions: { open: request => open(request),
-            executionRunContextV1: { openConversation: (request, context) => openConversation(request, context) } } }; }`,
+        'agent-runtime.mjs': `let openSession, openRun;
+          export function configureUnitOpen(session, run) { openSession = session; openRun = run; }
+          export function createRuntime() { return { sessions: {
+            open(request, context) { return 'runId' in request ? openRun(request, context) : openSession(request); }
+          } }; }`,
         'daemon.mjs': `import * as leaf from './agent-runtime.mjs'; let onDispose;
           export function activate(api) {
             api.agents.register('agent', leaf.createRuntime, {
@@ -894,8 +890,8 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
             });
             return () => onDispose();
           }
-          export function createActivationUnitModule(open, openConversation, dispose) { onDispose = dispose;
-            leaf.configureUnitOpen(open, openConversation); return { activate }; }`,
+          export function createActivationUnitModule(openSession, openRun, dispose) { onDispose = dispose;
+            leaf.configureUnitOpen(openSession, openRun); return { activate }; }`,
       },
       // Same actual file-module callback boundary as targetAgents.testkit.ts.
       // The committed module authors registration; only its external SDK leaf is
@@ -973,6 +969,7 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
     const conversation: AgentExecutionRunConversationRuntimeV1 = {
         watch(listener) { emitConversation = listener; return { dispose() {} }; },
         async send(input) {
+          emitConversation?.({ kind: 'input-accepted', inputIds: input.inputIds, delivery: input.delivery });
           emitConversation?.({ kind: 'turn-start', turnId: input.delivery.turnId, startedBy: 'host' });
           return { status: 'admitted' as const };
         },

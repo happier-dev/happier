@@ -150,7 +150,7 @@ describe('Oh My Pi selected Gemini service-account native delivery', () => {
               expect(publications.modelsSource.read().currentModelId).toBe('google-vertex/gemini-2.5-flash');
             } finally { subscription.dispose(); await session.dispose(); }
           } else {
-            const run = await openFiniteAgentConversation({ openConversation: runtime.sessions.open }, { ...common, runId: 'omp-run', profile: { pluginId: 'happier.agent.ohmypi', localId: 'default' },
+            const run = await openFiniteAgentConversation(runtime.sessions.open, { ...common, runId: 'omp-run', profile: { pluginId: 'happier.agent.ohmypi', localId: 'default' },
               input: { text: 'Use selected Vertex account.' } }, context as unknown as AgentExecutionRunRuntimeContextV1);
             const events: AgentExecutionRunEvent[] = []; const subscription = run.watch(event => { events.push(event); });
             try {

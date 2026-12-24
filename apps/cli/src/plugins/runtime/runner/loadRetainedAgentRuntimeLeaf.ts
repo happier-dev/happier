@@ -130,11 +130,6 @@ export async function loadRetainedAgentRuntimeLeaf(params: Readonly<{
     if (attested.bindingKind === 'host_declarative_acp_v1') {
         const factory = createHostDeclarativeAcpAgentRuntimeFactory(
             normalizePluginDeclarativeAcpRuntime(attested.runtime),
-            {
-                executionRunContextV1: readAgentSessionCapabilities(
-                    attested.declaredAgent,
-                )?.executionRunContext?.versions[0] === 1,
-            },
         );
         params.onPreparationComplete?.({
             startedAtMs, bindingProofMs, manifestProjectionMs, loadMode: attested.bindingKind,
@@ -172,7 +167,7 @@ export async function loadRetainedAgentRuntimeLeaf(params: Readonly<{
         return Object.freeze({
             catalogEntry: catalog.catalogEntry,
             async factory(context: Parameters<AgentRuntimeFactory>[0]) {
-                return assertValidAgentRuntime(await factory(context), 'executionRuns', false);
+                return assertValidAgentRuntime(await factory(context), 'executionRuns');
             },
             async dispose() {
                 if (disposed) return;
@@ -218,7 +213,6 @@ export async function loadRetainedAgentRuntimeLeaf(params: Readonly<{
     const pluginFactory = factory as AgentRuntimeFactory;
     const runtimeFactory = runtime?.kind === 'acp' && runtime.cloud
         ? createHostDeclarativeAcpAgentRuntimeFactory(normalizePluginDeclarativeAcpRuntime(runtime), {
-            executionRunContextV1: readAgentSessionCapabilities(attested.declaredAgent)?.executionRunContext?.versions.includes(1) === true,
             cloudFactory: pluginFactory,
         })
         : pluginFactory;

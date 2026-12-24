@@ -1,4 +1,5 @@
-import { readAgentExecutionRunConversationFactory } from '@happier-dev/plugin-sdk/agents/runtime';
+import { openFiniteConversationFixture } from '../../../plugin-sdk/src/testing/finiteConversationFixture.js';
+import type { AgentConversationOpener } from '@happier-dev/plugin-sdk/agents/runtime';
 import { openFiniteAgentConversation } from '../../../plugin-sdk/src/testing/agentExecutionRunContract.test-support.js';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -10,7 +11,6 @@ import type {
   AgentSessionRuntimeContext,
   AgentSessionRuntimeEvent,
 } from '@happier-dev/plugin-sdk/agents/runtime';
-import { createExecutionRunHostBackendFromConversationRuntime } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import type { PluginJsonStreamClient, PluginProtocolClientHandle } from '@happier-dev/plugin-sdk/exec/protocol-clients';
@@ -384,7 +384,7 @@ describe('activate', () => {
 
     expect(PLUGIN_MANIFEST.contributes.agents[0]?.capabilities.sessions.executionRunContext)
       .toEqual({ versions: [1] });
-    const runFactory = readAgentExecutionRunConversationFactory(runtime.sessions);
+    const runFactory = (runtime.sessions?.open as AgentConversationOpener | undefined);
     expect(runFactory).toBeDefined();
     if (!runFactory) throw new Error('Expected Pi execution-run context v1');
 
@@ -583,13 +583,13 @@ describe('activate', () => {
       const session = opening === 'session'
         ? await runtime.sessions!.open(request, sessionContext)
         : await (async () => {
-          const opened = createExecutionRunHostBackendFromConversationRuntime<AgentSessionRuntimeEvent>({
+          const opened = openFiniteConversationFixture<AgentSessionRuntimeEvent>({
             request: {
               kind: 'create', runId: 'pi-child-run', cwd: request.cwd,
               profile: { pluginId: 'happier.execution-runs', localId: 'delegate' },
               input: { text: 'Use the owning Session tools.' },
             },
-            openConversation: async () => await runtime.sessions!.open(request, sessionContext),
+            open: async () => await runtime.sessions!.open(request, sessionContext),
           });
           const promptIndex = await waitForWrittenType(capture, 'prompt');
           await ack(capture, promptIndex);

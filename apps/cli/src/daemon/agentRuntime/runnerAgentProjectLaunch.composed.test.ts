@@ -1,3 +1,4 @@
+import { openFiniteConversationFixture } from '../../../../../packages/plugin-sdk/src/testing/finiteConversationFixture.js';
 import { createPreparedSessionStart } from '@/testkit/preparedSessionStart';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterEach, expect, it, onTestFailed, onTestFinished, vi } from 'vitest';
@@ -27,7 +28,7 @@ import { authorizePluginExecLaunchForHost, createStablePluginExecService, issueA
   type ProjectNativeToolchainIoForHost } from '@/plugins/runtime/invocation/services/exec';
 import { createRunnerAgentProjectLaunchInvocation } from './runnerAgentProjectLaunch';
 import { readStoredCredentialsForServerId, writeStoredCredentialsForServerId } from '@/persistence';
-import { createExecutionRunHostBackendFromConversationRuntime, type AgentExecutionRunRuntimeContextV1,
+import { type AgentExecutionRunRuntimeContextV1,
   type AgentExecutionRunOpenRequest, type AgentExecutionRunConversationEventV1, type AgentRuntime } from '@happier-dev/plugin-sdk/agents/runtime';
 import { definePlugin } from '@happier-dev/plugin-sdk';
 import { createVoiceSessionContextLease } from '@/agent/runtime/bridges/executionRun/testkit/nativeSessionContext';
@@ -969,9 +970,9 @@ it.each(['ensure', 'send'] as const)('uses fresh captured Project custody when %
       executable: { kind: 'systemTool', id: 'runner' }, cwd: { root: 'workspace', relativePath: '' },
     }, { agentIsolation: null, nativeLaunch: context.executionRun.services.nativeLaunch });
     try { nativeEnvironments.push(launch.env); } finally { await launch.release(); }
-    return await createExecutionRunHostBackendFromConversationRuntime({ request,
+    return await openFiniteConversationFixture({ request,
       readCheckpointId: event => event.kind === 'provider-session-id' ? event.providerSessionId : null,
-      openConversation() {
+      open() {
         let listener: ((event: AgentExecutionRunConversationEventV1) => void) | undefined;
         return {
           watch(next) { listener = next; next({ kind: 'provider-session-id', providerSessionId: 'original-provider-thread' });

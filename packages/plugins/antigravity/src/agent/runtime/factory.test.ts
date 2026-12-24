@@ -1,4 +1,4 @@
-import { readAgentConversationOpener } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { AgentConversationOpener } from '@happier-dev/plugin-sdk/agents/runtime';
 import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -70,7 +70,7 @@ async function openAll(values: Record<string, string>, inherited: Record<string,
     } },
   } as unknown as AgentSessionRuntimeContext;
   const sessions = runtime.sessions;
-  const openRun = readAgentConversationOpener(sessions);
+  const openRun = (sessions?.open as AgentConversationOpener | undefined);
   if (!sessions || !openRun) throw new Error('Registered runtimes unavailable');
   const launchEnvironment = { values, unset: [] };
   await sessions.open({ kind: 'create', sessionId: 'fake-create', cwd: '/fake-workspace', launchEnvironment }, context);

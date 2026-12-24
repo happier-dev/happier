@@ -10,6 +10,7 @@ const sessionCapable: AgentSessionCapabilities = {
     open: ['create', 'resume'],
     delivery: ['newTurn', 'steer'],
     cancel: true,
+    executionRunContext: { versions: [1] },
 };
 
 function input(overrides: Partial<ExecutionRunSessionAdapterInput> = {}): ExecutionRunSessionAdapterInput {
@@ -17,7 +18,6 @@ function input(overrides: Partial<ExecutionRunSessionAdapterInput> = {}): Execut
         scope: 'session_owned',
         hasParentSessionCustody: true,
         agentExposesSessionRuntime: true,
-        agentExposesDetachedConversation: true,
         sessionCapabilities: sessionCapable,
         ...overrides,
     };
@@ -31,9 +31,9 @@ describe('selectExecutionRunSessionAdapter', () => {
             'retained_agent_session',
         ],
         [
-            'a detached Run with the declared facet retains its conversation',
+            'a detached Run with declared Run context retains its conversation',
             input({ scope: 'detached', hasParentSessionCustody: false }),
-            'retained_agent_conversation',
+            'retained_agent_session',
         ],
         [
             'a Session-owned Run without exact parent custody stays finite',
@@ -43,11 +43,11 @@ describe('selectExecutionRunSessionAdapter', () => {
         [
             'a detached run never consumes accidentally supplied parent custody',
             input({ scope: 'detached', hasParentSessionCustody: true }),
-            'retained_agent_conversation',
+            'retained_agent_session',
         ],
         [
-            'a finite-only detached facet completes work without requiring a retained conversation',
-            input({ scope: 'detached', hasParentSessionCustody: false, agentExposesDetachedConversation: false }),
+            'an Agent without declared Run context cannot open a detached Run',
+            input({ scope: 'detached', hasParentSessionCustody: false, sessionCapabilities: { ...sessionCapable, executionRunContext: undefined } }),
             'finite_agent_session',
         ],
         [

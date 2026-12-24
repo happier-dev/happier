@@ -1,4 +1,4 @@
-import { readAgentConversationOpener } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { AgentConversationOpener } from '@happier-dev/plugin-sdk/agents/runtime';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -175,7 +175,7 @@ describe('registered Kilo subscription startup', () => {
       if (scope === 'session') {
         await runtime.sessions.open({ ...request, kind: 'create', sessionId: 'fixture' }, context);
       } else {
-        await readAgentConversationOpener(runtime.sessions)!({ ...request, kind: 'create', runId: 'fixture', input: { text: 'Start' },
+        await (runtime.sessions?.open as AgentConversationOpener)({ ...request, kind: 'create', runId: 'fixture', input: { text: 'Start' },
           profile: { pluginId: PLUGIN_MANIFEST.id, localId: 'kilo' } }, context as unknown as AgentExecutionRunRuntimeContextV1);
       }
       if (options?.transport.kind !== 'stdio') throw new Error('Expected native stdio');

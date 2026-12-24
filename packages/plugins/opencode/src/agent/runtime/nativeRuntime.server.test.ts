@@ -1,4 +1,4 @@
-import { readAgentConversationOpener } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { AgentConversationOpener } from '@happier-dev/plugin-sdk/agents/runtime';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -173,7 +173,7 @@ describe('createOpenCodeAgentRuntime server dispatch', () => {
     } as unknown as AgentExecutionRunRuntimeContextV1;
 
     expect(context).not.toHaveProperty('session');
-    await expect(readAgentConversationOpener(runtime.sessions)!(request, context))
+    await expect((runtime.sessions?.open as AgentConversationOpener)(request, context))
       .resolves.toMatchObject({
         send: execution.send,
         cancel: execution.cancel,

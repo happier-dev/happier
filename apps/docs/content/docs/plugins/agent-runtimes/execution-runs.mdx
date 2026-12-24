@@ -93,40 +93,6 @@ is the public helper that owns event ordering, replay, cancellation settlement,
 terminalization, and disposal; supply its `execute` callback and keep
 provider-native details inside the Agent adapter.
 
-In 0.3 development source, `createExecutionRunHostBackendFromConversationRuntime`
-adapts an existing provider conversation through that same Run lifecycle. Its
-optional `observeUsage` callback receives the original active-turn
-`usage-observed` and `skill-usage` events. Usage from another turn, before an
-active turn, or after settlement is ignored. The callback observes usage without
-publishing a second Run event, and a callback failure cannot change the Run's
-outcome. A generic event parameter preserves native event metadata:
-
-```ts
-import {
-  createExecutionRunHostBackendFromConversationRuntime,
-  type AgentExecutionRunConversationAdapterOptionsV1,
-  type AgentExecutionRunConversationEventV1,
-  type AgentExecutionRunConversationRuntimeV1,
-  type AgentExecutionRunOpenRequest,
-} from '@happier-dev/plugin-sdk/agents/runtime';
-
-export function openConversationRun<Event extends AgentExecutionRunConversationEventV1>(
-  request: Extract<AgentExecutionRunOpenRequest, { kind: 'create' | 'resume' }>,
-  conversation: AgentExecutionRunConversationRuntimeV1<Event>,
-  observeUsage?: AgentExecutionRunConversationAdapterOptionsV1<Event>['observeUsage'],
-) {
-  return createExecutionRunHostBackendFromConversationRuntime({
-    request,
-    openConversation: () => conversation,
-    ...(observeUsage ? { observeUsage } : {}),
-  });
-}
-```
-
-The adapter forwards the initial input's `localInputId`, `resultContract`, and
-`causalPermissionAuthority` to the conversation's `send` options, just as it does
-for subsequent sends.
-
 For a Session-capable Agent, register `sessions`. In 0.3 development source,
 the host uses that factory for Runs attached to a Session, including Runs that
 need just one answer. Declare `create` and `newTurn` in the Session open and
@@ -135,20 +101,21 @@ host reports missing open or delivery support with
 `execution_run_protocol_unsupported`. The Agent owns native conversation
 opening and event mapping. The host owns Run completion and cleanup.
 
-An ACP Agent opens Sessions and detached Runs with one function: set
+To support detached Runs, declare `executionRunContext: { versions: [1] }` and
+implement `AgentConversationOpener` on `sessions.open`. ACP Agents can set
 `sessions.open` to `createAcpConversationOpener(prepare)`. `prepare` receives
 the request and the context of either and returns how the process starts.
 `createAcpAgentRuntime` does this for Agents that only need launch options.
-Other Agents can still supply `executionRunContextV1` with an
-`openConversation` member. Opening submits no input. The host derives finite
-execution from that conversation or keeps it open for subsequent turns
-according to the Run's lifecycle. If a provider stop has a different finite outcome,
+If a JavaScript plugin declares detached Run support but implements only the
+Session overload, that code receives a Run request and may fail to open it.
+The opener returns the conversation with no input submitted. The Run lifecycle
+decides how long to keep it open. If a provider stop has a different finite outcome,
 its terminal conversation event can carry the finite failure diagnostic. The
 host projects that diagnostic for the finite Run and preserves the native
 retained turn outcome. The host watches the conversation before submitting its
 first input. OpenCode sends its current provider session identity when a watcher
-attaches and streams subsequent events to that watcher. The finite Run adapter
-owns replay at the Run boundary.
+attaches and streams subsequent events to that watcher. The host owns replay
+at the Run boundary.
 
 One-off helper Runs (retention `ephemeral`, such as a commit message) can be
 isolated by the Agent through the optional `sessions.ephemeralRunIsolation`

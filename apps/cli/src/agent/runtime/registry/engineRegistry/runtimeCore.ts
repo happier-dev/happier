@@ -1,4 +1,4 @@
-import { readAgentExecutionRunConversationFactory, type AgentRuntime } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { AgentConversationOpener, AgentRuntime } from '@happier-dev/plugin-sdk/agents/runtime';
 import { buildActionExecutorContextForRpc } from '@/rpc/handlers/_actionDispatchAdapter';
 import { materializeActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import type {
@@ -663,38 +663,24 @@ export async function resolveBackendRuntimeCore(params: Readonly<{
                         const sessionOpenCapabilities = effectiveSessionCapabilities?.open;
                         const detachedSessionPrimary = options.scope === 'detached'
                             && nativeAgentRuntime.sessions !== undefined;
-                        const executionRunContextV1 = detachedSessionPrimary
-                            ? readAgentExecutionRunConversationFactory(nativeAgentRuntime.sessions)
-                            : undefined;
                         const rolePolicy = decideExecutionRunRolePolicy({
                                 executionRunCapabilities,
                                 workspaceWrites: options.workspaceWrites,
                                 scope: options.scope,
                                 hasParentSessionCustody: host !== undefined && host !== null,
                                 agentExposesSessionRuntime: Boolean(nativeAgentRuntime.sessions),
-                                agentExposesDetachedConversation: executionRunContextV1 !== undefined,
                                 sessionCapabilities: effectiveSessionCapabilities ?? null,
                             });
                         const adapterSelection = rolePolicy.surface;
                         if (rolePolicy.status === 'refused') {
                             throw createExecutionRunCodedError('role_policy_unenforceable', 'This Role must not change files, and this Agent cannot be kept from changing them. Use another Agent or another Role.');
                         }
-                        if (
-                            detachedSessionPrimary
-                            && (
-                                effectiveSessionCapabilities?.executionRunContext?.versions[0] !== 1
-                                || !executionRunContextV1
-                            )
-                        ) {
-                            throw createExecutionRunCodedError(
-                                'execution_run_protocol_unsupported',
-                                `Agent runtime '${nativeIdentity.agentId}' does not support detached execution-run context v1`,
-                            );
-                        }
                         if (adapterSelection === 'finite_agent_session') {
                             throw createExecutionRunCodedError(
                                 'execution_run_protocol_unsupported',
-                                `Agent runtime '${nativeIdentity.agentId}' must declare Session create and newTurn support for an Execution Run`,
+                                detachedSessionPrimary
+                                    ? `Agent runtime '${nativeIdentity.agentId}' must declare Session create, newTurn and execution-run context v1 for a background Run`
+                                    : `Agent runtime '${nativeIdentity.agentId}' must declare Session create and newTurn support for an Execution Run`,
                             );
                         }
                         const transformNativeAgentRequest = async (
@@ -1172,7 +1158,7 @@ export async function resolveBackendRuntimeCore(params: Readonly<{
                             })
                             : null;
                         const effectiveCreateSessionContext = createSessionContext;
-                        if (options.start?.intent === 'voice_agent' && (!host || adapterSelection !== 'retained_agent_session')) {
+                        if (options.start?.intent === 'voice_agent' && (!host || detachedSessionPrimary || adapterSelection !== 'retained_agent_session')) {
                             // Voice's intent policy already fixes long-lived/resumable/streaming, so a
                             // missing custody or capability here is a loud composition defect rather
                             // than a run that should quietly degrade to a finite adapter.
@@ -1188,7 +1174,7 @@ export async function resolveBackendRuntimeCore(params: Readonly<{
                             accountSettings: options.accountSettings,
                             runtimeDescriptorV1: options.runtimeDescriptorV1 ?? params.startupRuntimeDescriptorV1,
                         });
-                        if (adapterSelection === 'retained_agent_session') {
+                        if (adapterSelection === 'retained_agent_session' && options.scope === 'session_owned') {
                             if (!effectiveCreateSessionContext) {
                                 throw new Error(
                                     'Retained Agent Session interaction requires parent Session host custody',
@@ -1210,12 +1196,16 @@ export async function resolveBackendRuntimeCore(params: Readonly<{
                                 createSessionContext: effectiveCreateSessionContext,
                             }));
                         }
+                        // The admission above proves that this Session-primary Agent
+                        // declared the Run overload on its single opener.
+                        const sessions = nativeAgentRuntime.sessions;
+                        const openRun = detachedSessionPrimary && sessions
+                            ? (sessions.open as AgentConversationOpener).bind(sessions) : undefined;
                         const executionRunRuntime = createNativeAgentExecutionRunHostRuntime({
                             readMaxInputUnicodeCharacters,
                             runtime: nativeAgentRuntime,
-                            ...(executionRunContextV1 ? { executionRunContextV1 } : {}),
-                            ...(adapterSelection === 'retained_agent_conversation' ? {
-                                retainedConversation: true, retainedSessionCapabilities: effectiveSessionCapabilities ?? undefined,
+                            ...(openRun ? {
+                                openRun, retainedSessionCapabilities: effectiveSessionCapabilities ?? undefined,
                             } : {}),
                             lease: runtimeLease,
                             options,

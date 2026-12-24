@@ -1,3 +1,4 @@
+import { createFixtureConversationOpener } from '@/testkit/backends/createFixtureConversationOpener';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createProjectAccountRowCipherV1 } from '@happier-dev/protocol/projects/projectAccountRowCipherV1';
 import { once } from 'node:events';
@@ -90,7 +91,7 @@ import { scmDiffSummaryResultStore } from '@/agent/executionRuns/tasks/scmDiffSu
 import { runWithScmAccountScope } from '@/scm/accountScope';
 import { projectExecutionRunPublicState } from '@/agent/runtime/bridges/executionRun/publicState';
 import type { ExecutionRunState } from '@/agent/runtime/bridges/executionRun/executionRunTypes';
-import type { AgentExecutionRunConversationEventV1, AgentSessionExecutionRunRuntimeFactoryV1 } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { AgentExecutionRunConversationEventV1 } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { AgentSessionCapabilities } from '@/plugins/projection/registry/agentContributionDefinition';
 import { NATIVE_TOOL_APPROVAL_ONCE_REQUEST_SOURCE } from '@happier-dev/plugin-sdk/sessions';
 
@@ -592,8 +593,7 @@ describe('resolveBackendRuntimeCore Session-owned Execution Run scope', () => {
     ] } as const;
     // The Agent is the only runtime substitution. The retained adapter, native
     // interaction service, scoped response target and request store are real.
-    const factory: AgentSessionExecutionRunRuntimeFactoryV1 = {
-      async openConversation(_request, context) {
+    const open = createFixtureConversationOpener(async (_request, context) => {
         let publish: ((event: AgentExecutionRunConversationEventV1) => void) | undefined;
         return {
           watch(listener) { publish = listener; return { dispose() { publish = undefined; } }; },
@@ -609,15 +609,12 @@ describe('resolveBackendRuntimeCore Session-owned Execution Run scope', () => {
           },
           async dispose() {},
         };
-      },
-    };
+    });
     const adapter = await resolveBackendRuntimeCore({
       backend, agent, runtimeRegistry: null, executionSurfaces: createEmptyBackendExecutionSurfaces(),
       runtimeOwner: { backendId: AGENT_ID,
         selected: { kind: 'plugin_engine', ownerId: AGENT_ID, provenance: 'external', pluginId: AGENT_ID }, candidates: [] },
-      nativeAgentRuntime: { sessions: {
-        async open() { throw new Error('Detached Run cannot open a Session'); }, executionRunContextV1: factory,
-      } },
+      nativeAgentRuntime: { sessions: { open } },
       nativeAgentRuntimeIdentity: { pluginId: AGENT_ID, pluginVersion: '1.0.0', agentId: AGENT_ID,
         localAgentId: AGENT_ID, occurrenceId: 'detached-consent-lease', isCurrent: () => true },
     });
@@ -649,8 +646,7 @@ describe('resolveBackendRuntimeCore Session-owned Execution Run scope', () => {
     let publish: ((event: AgentExecutionRunConversationEventV1) => void) | undefined;
     // Only the external native Agent is substituted; adapter selection, public
     // projection, saved-result admission and input delivery are production owners.
-    const factory: AgentSessionExecutionRunRuntimeFactoryV1 = {
-      async openConversation() { return {
+    const open = createFixtureConversationOpener(async () => { return {
         watch(listener) { publish = listener; return { dispose() {} }; },
         async send(input) {
           inputs.push({ text: input.input.text, inputIds: input.inputIds });
@@ -662,14 +658,12 @@ describe('resolveBackendRuntimeCore Session-owned Execution Run scope', () => {
           return { status: 'admitted' };
         },
         async dispose() {},
-      }; },
-    };
+      }; });
     const adapter = await resolveBackendRuntimeCore({
       backend, agent, runtimeRegistry: { contributes }, executionSurfaces: createEmptyBackendExecutionSurfaces(),
       runtimeOwner: { backendId: AGENT_ID,
         selected: { kind: 'plugin_engine', ownerId: AGENT_ID, provenance: 'external', pluginId: AGENT_ID }, candidates: [] },
-      nativeAgentRuntime: { sessions: { async open() { throw new Error('Detached Run cannot open a Session'); },
-        executionRunContextV1: factory } },
+      nativeAgentRuntime: { sessions: { open } },
       nativeAgentRuntimeIdentity: { pluginId: AGENT_ID, pluginVersion: '1.0.0', agentId: AGENT_ID,
         generation: 'summary-generation', isCurrent: () => true },
     } as never);
@@ -696,7 +690,7 @@ describe('resolveBackendRuntimeCore Session-owned Execution Run scope', () => {
       const publicRun = projectExecutionRunPublicState(state, controller);
       expect(publicRun.lifecycle?.state).toBe('current');
       expect(resolveExecutionRunInteractionAffordances(publicRun)).toMatchObject({
-        canSend: true, canSteer: false, canFollowUp: false,
+        canSend: true, canSteer: true, canFollowUp: false,
       });
       saved = await asOwner(() => scmDiffSummaryResultStore.create({ cwd, output: ScmDiffSummaryGenerateOutputSchema.parse({
         success: true, sourceKey: 'comparison', runId: state.runId, requestedOutputs: ['summary'],
@@ -1107,8 +1101,7 @@ describe('resolveBackendRuntimeCore Session-owned Execution Run scope', () => {
       },
       nativeAgentRuntime: {
         sessions: {
-          open: sessionOpen,
-          executionRunContextV1: { openConversation: executionRunOpen },
+          open: createFixtureConversationOpener(executionRunOpen, sessionOpen),
         },
       } satisfies AgentRuntime,
       nativeAgentRuntimeIdentity: {

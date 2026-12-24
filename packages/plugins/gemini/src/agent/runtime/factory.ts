@@ -218,7 +218,7 @@ const ephemeralRunIsolation: NonNullable<AgentSessionRuntimeFactory['ephemeralRu
 
 export const createGeminiAgentRuntime = ((_context?: Parameters<AgentRuntimeFactory>[0]) => ({
   sessions: {
-    open: Object.assign(openGeminiConversation, { acceptsExecutionRunContextV1: true as const }) satisfies AgentConversationOpener,
+    open: openGeminiConversation satisfies AgentConversationOpener,
     ephemeralRunIsolation,
   },
 })) satisfies AgentRuntimeFactory;

@@ -1,3 +1,4 @@
+import { createFixtureConversationOpener } from '@/testkit/backends/createFixtureConversationOpener';
 import { ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { createSessionLiveWorkProducer } from '@/daemon/lifecycle/sessionLiveWorkProducer';
@@ -2002,8 +2003,7 @@ it('settles a detached Workflow danger refusal even when its native Agent swallo
   // Only the external native Agent implementation is substituted. It never
   // publishes completion after swallowing its tool error: the host must settle.
   const agentRuntime: import('@happier-dev/plugin-sdk/agents/runtime').AgentRuntime = { sessions: {
-    async open() { throw new Error('Detached Workflow must not open a Session'); },
-    executionRunContextV1: { async openConversation(_request, nativeContext) {
+    open: createFixtureConversationOpener(async (_request, nativeContext) => {
       context = nativeContext;
       let listener: ((event: import('@happier-dev/plugin-sdk/agents/runtime').AgentExecutionRunConversationEventV1) => void) | undefined;
       return {
@@ -2018,7 +2018,7 @@ it('settles a detached Workflow danger refusal even when its native Agent swallo
         watch(next) { listener = next; opened(); return { dispose() { listener = undefined; } }; },
         async dispose() {},
       };
-    } },
+    }),
   } };
   const plugin = definePlugin({ id: pluginId, version: '1.0.0', entrypoints: { daemon: './daemon.mjs' },
     agents: {
@@ -2124,8 +2124,7 @@ it.each(['before-native-admission', 'active'] as const)('persists a delayed nati
   let nativeOpens = 0;
   const agentRuntime: import('@happier-dev/plugin-sdk/agents/runtime').AgentRuntime = {
     sessions: {
-      async open() { throw new Error('Unexpected Session open'); },
-      executionRunContextV1: { async openConversation(_request, context) {
+      open: createFixtureConversationOpener(async (_request, context) => {
         nativeOpens++;
         await provision;
         nativeContext = context;
@@ -2148,7 +2147,7 @@ it.each(['before-native-admission', 'active'] as const)('persists a delayed nati
           watch(next) { listener = next; return { dispose() { listener = undefined; } }; },
           async dispose() {},
         };
-      } },
+      }),
     },
   };
   const plugin = definePlugin({ id: 'acme.permission-reclaim', version: '1.0.0', entrypoints: { daemon: './daemon.mjs' }, agents: {
@@ -3422,7 +3421,7 @@ describe('composed Automation workflow claim and optional receipt', () => {
     } : null;
     const open = vi.fn(async (): Promise<never> => { throw new Error('Agent opened without its required write limit'); });
     const agentRuntime: import('@happier-dev/plugin-sdk/agents/runtime').AgentRuntime = {
-      sessions: { open, executionRunContextV1: { openConversation: open } },
+      sessions: { open },
     };
     const plugin = definePlugin({ id: pluginId, version: '1.0.0', entrypoints: { daemon: './daemon.mjs' },
       agents: {

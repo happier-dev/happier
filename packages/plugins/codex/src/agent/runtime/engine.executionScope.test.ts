@@ -5,7 +5,7 @@ import type {
   AgentExecutionRunRuntimeContextV1,
   AgentRuntimeFactoryContext,
 } from '@happier-dev/plugin-sdk/agents/runtime';
-import { readAgentExecutionRunConversationFactory } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { AgentConversationOpener } from '@happier-dev/plugin-sdk/agents/runtime';
 import { describe, expect, it, vi } from 'vitest';
 
 const { openCodexNativeAppServerConversation } = vi.hoisted(() => ({
@@ -61,7 +61,7 @@ describe('Codex truthful detached execution scope', () => {
     };
 
     const agent = await createCodexAgentRuntime({} as AgentRuntimeFactoryContext);
-    const execution = await openFiniteAgentConversation(readAgentExecutionRunConversationFactory(agent.sessions)!, request, context);
+    const execution = await openFiniteAgentConversation((agent.sessions?.open as AgentConversationOpener), request, context);
     const events: AgentExecutionRunEvent[] = [];
     execution.watch((event) => { events.push(event); });
     await vi.waitFor(() => expect(events.some((event) => event.kind === 'run-complete')).toBe(true));

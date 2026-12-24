@@ -1,4 +1,4 @@
-import { readAgentConversationOpener } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { AgentConversationOpener } from '@happier-dev/plugin-sdk/agents/runtime';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -85,7 +85,7 @@ async function openRun(request: AgentSessionOpenRequest, mode: 'server' | 'acp' 
   boundaries.reset();
   const prepared = prepare(request, mode, external, v2);
   const ctx = context();
-  const runtime = await readAgentConversationOpener(factory().sessions)!({
+  const runtime = await (factory().sessions?.open as AgentConversationOpener)({
     kind: 'resume', checkpointId: 'oc-skill-contract', runId: 'opencode-skill-run', cwd: request.cwd,
     profile: { pluginId: 'happier.agent.opencode', localId: 'opencode' }, skills: request.skills,
     launchEnvironment: prepared.launchEnvironment, configuration: prepared.configuration,

@@ -3308,26 +3308,23 @@ describe('composed finite Run model recovery', () => {
             });
           return createNativeAgentExecutionRunHostRuntime({
             runtime,
-            executionRunContextV1: {
-              openConversation: async (request, context) => {
-                const files =
-                  await context.executionRun.services.nativeHome!.readFiles([
-                    'auth.json',
-                  ]);
-                expect(
-                  JSON.parse(new TextDecoder().decode(files['auth.json']))
-                    .tokens.account_id,
-                ).toBe(`test-account-${failure.profileId}`);
-                expect(
-                  context.executionRun.services.auth?.services
-                    .refreshRuntimeAuth,
-                ).toBeTypeOf('function');
-                expect(context).not.toHaveProperty('session');
-                requests.push(request);
-                return open(request, context);
-              },
+            openRun: async (request, context) => {
+              const files =
+                await context.executionRun.services.nativeHome!.readFiles([
+                  'auth.json',
+                ]);
+              expect(
+                JSON.parse(new TextDecoder().decode(files['auth.json']))
+                  .tokens.account_id,
+              ).toBe(`test-account-${failure.profileId}`);
+              expect(
+                context.executionRun.services.auth?.services
+                  .refreshRuntimeAuth,
+              ).toBeTypeOf('function');
+              expect(context).not.toHaveProperty('session');
+              requests.push(request);
+              return open(request, context);
             },
-            retainedConversation: true,
             services: Promise.resolve(boundaryServices),
             lease,
             createExecutionRunContext: contextFactory,

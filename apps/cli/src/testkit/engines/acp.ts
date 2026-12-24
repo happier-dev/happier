@@ -5,8 +5,6 @@ import { dirname, join } from 'node:path';
 import { PLUGIN_MANIFEST as DEVIN_MANIFEST } from '../../../../../packages/plugins/devin/src/manifest';
 import { createDevinCloudRuntime } from '../../../../../packages/plugins/devin/src/agent/cloud/runtime';
 import { normalizePluginDeclarativeAcpRuntime } from '@/agent/acp/runtime/definition/plugin';
-import { PluginAgentContributionV2Schema } from '@happier-dev/protocol';
-import { readAgentSessionCapabilities } from '@/plugins/projection/registry/agentContributionDefinition';
 import { createHostDeclarativeAcpAgentRuntimeFactory } from '@/plugins/runtime/runner/createHostDeclarativeAcpAgentRuntimeFactory';
 import { createGeminiAgentRuntime } from '../../../../../packages/plugins/gemini/src/agent/runtime/factory';
 import { GEMINI_PLUGIN } from '../../../../../packages/plugins/gemini/src/manifest';
@@ -345,7 +343,6 @@ export const withOhMyPiEngine = acpEngine('ohMyPi', createOhMyPiAgentRuntime, { 
 const devin = DEVIN_MANIFEST.contributes.agents![0]!;
 export const withDevinEngine = acpEngine('devin', createHostDeclarativeAcpAgentRuntimeFactory(
   normalizePluginDeclarativeAcpRuntime(devin.runtime), {
-    executionRunContextV1: readAgentSessionCapabilities(PluginAgentContributionV2Schema.parse(devin))?.executionRunContext?.versions.includes(1) === true,
     cloudFactory: createDevinCloudRuntime,
   },
 ), { models: 'suffix', effortOption: 'reasoning_effort' });

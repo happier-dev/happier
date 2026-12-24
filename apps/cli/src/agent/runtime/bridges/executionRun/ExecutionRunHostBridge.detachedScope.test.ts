@@ -33,7 +33,6 @@ import type {
   AgentExecutionRunConversationRuntimeV1,
   AgentExecutionRunRuntimeContextV1,
   AgentRuntime,
-  AgentSessionExecutionRunRuntimeFactoryV1,
 } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { ExecutionRunHostRuntime } from '@/agent/runtime/bridges/executionRun/executionRunHostRuntime';
 import {
@@ -296,10 +295,10 @@ describe('ExecutionRunHostBridge detached task scope', () => {
     const { createWorkflowProducerBinding } = await import('@/daemon/workflows/workflowScopeBinding');
     const { createExecutionRunRpcActionDeps } = await import('@/rpc/handlers/executionRuns/dispatchExecutionRunRpcAction');
     const sent: Parameters<AgentExecutionRunConversationRuntimeV1['send']>[0][] = [];
-    const opens: Parameters<AgentSessionExecutionRunRuntimeFactoryV1['openConversation']>[0][] = [];
+    const opens: Parameters<NonNullable<Parameters<typeof createNativeAgentExecutionRunHostRuntime>[0]['openRun']>>[0][] = [];
     let publish: ((event: AgentExecutionRunConversationEventV1) => void) | undefined;
-    const factory: AgentSessionExecutionRunRuntimeFactoryV1 = {
-      async openConversation(request) {
+    const factory: { openRun: NonNullable<Parameters<typeof createNativeAgentExecutionRunHostRuntime>[0]['openRun']> } = {
+      async openRun(request) {
         opens.push(request);
         return {
           watch(listener) {
@@ -323,7 +322,7 @@ describe('ExecutionRunHostBridge detached task scope', () => {
     const createNativeRuntime = (options: Parameters<typeof createNativeAgentExecutionRunHostRuntime>[0]['options']) =>
       createNativeAgentExecutionRunHostRuntime({
         runtime: { sessions: { open() { throw new Error('Expected the retained conversation adapter'); } } },
-        options, executionRunContextV1: factory, retainedConversation: true, supportsResume: true,
+        options, openRun: factory.openRun, supportsResume: true,
         lease: { pluginId: 'happier.agent.claude', pluginVersion: '1.0.0', agentId: 'happier.agent.claude/claude',
           localAgentId: 'claude', occurrenceId: 'workflow-per-input', isCurrent: () => true },
       });
@@ -1070,7 +1069,7 @@ describe('ExecutionRunHostBridge detached task scope', () => {
       completeRequest: vi.fn(async () => false),
       retireCompletedRequestsForTurn: vi.fn(async () => undefined),
     };
-    const executionRunContextV1: AgentSessionExecutionRunRuntimeFactoryV1 = { async openConversation(_request, context) {
+    const runFixture: { openRun: NonNullable<Parameters<typeof createNativeAgentExecutionRunHostRuntime>[0]['openRun']> } = { async openRun(_request, context) {
       executionRunContext = context;
       let listener: ((event: AgentExecutionRunConversationEventV1) => void) | undefined;
       return {
@@ -1095,7 +1094,7 @@ describe('ExecutionRunHostBridge detached task scope', () => {
         async dispose() {},
       };
     } };
-    const agentRuntime: AgentRuntime = { sessions: { open: vi.fn(), executionRunContextV1 } };
+    const agentRuntime: AgentRuntime = { sessions: { open: vi.fn() } };
     const lease = {
       pluginId: 'acme.agent', pluginVersion: '1.0.0', agentId: 'acme.agent/default',
       localAgentId: 'default', occurrenceId: 'fixture-occurrence', isCurrent: () => true,
@@ -1118,7 +1117,7 @@ describe('ExecutionRunHostBridge detached task scope', () => {
       });
       return createNativeAgentExecutionRunHostRuntime({
         runtime: agentRuntime,
-        executionRunContextV1,
+        openRun: runFixture.openRun,
         lease,
         options: options as never,
         supportsResume: false,

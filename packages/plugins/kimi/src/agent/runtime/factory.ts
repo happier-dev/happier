@@ -60,5 +60,5 @@ function kimiAcpOptions(request: Pick<AgentSessionOpenRequest, 'providerBinding'
 
 export const createKimiAgentRuntime: AgentRuntimeFactory = () => ({
   surfaces: { terminal: KIMI_TERMINAL_CONTRIBUTION },
-  ...createAcpAgentRuntime((_context, request) => kimiAcpOptions(request), { executionRunContextV1: true }),
+  ...createAcpAgentRuntime((_context, request) => kimiAcpOptions(request)),
 });

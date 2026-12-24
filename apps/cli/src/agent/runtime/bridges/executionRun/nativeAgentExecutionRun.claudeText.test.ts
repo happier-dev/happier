@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { isRecord } from '@happier-dev/plugin-sdk';
 import type { ExecService } from '@happier-dev/plugin-sdk/exec';
-import { readAgentExecutionRunConversationFactory, type AgentExecutionRunRuntimeContextV1, type AgentSessionRuntime } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { AgentConversationOpener, AgentExecutionRunRuntimeContextV1, AgentRuntime, AgentSessionRuntime } from '@happier-dev/plugin-sdk/agents/runtime';
 import { ExecutionRunGetResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { createClaudeNativeRuntime } from '../../../../../../../packages/plugins/claude/src/agent/runtime/nativeRuntime';
 import { createEventsFixture, createPluginContextFixture, createSdkExecFixture, createSessionHooksFixture, createTerminalHostFixture } from '../../../../../../../packages/plugins/claude/src/agent/runtime/engine.testkit';
@@ -395,9 +395,17 @@ it.each([
             hostPreference: 'zellij', launchEnv: {}, permissionMode: 'default',
         }),
     });
-    const realOpen = runtime.sessions!.open;
-    runtime.sessions!.open = async (...args) => { native = await realOpen(...args); return native; };
-    const host = createNativeAgentSessionInteractionHostRuntime({ runtime,
+    const sessionRuntime: AgentRuntime = {
+        ...runtime,
+        sessions: {
+            ...runtime.sessions,
+            async open(request, context) {
+                native = await runtime.sessions.open(request, context);
+                return native;
+            },
+        },
+    };
+    const host = createNativeAgentSessionInteractionHostRuntime({ runtime: sessionRuntime,
         services: createClaudeRunFixtureServices(),
         lease: { pluginId: 'happier.agent.claude', pluginVersion: '1.0.0', agentId: 'claude', localAgentId: 'claude',
             occurrenceId: 'claude-terminal-child', isCurrent: () => true },
@@ -548,7 +556,7 @@ it.each([
         services: { exec, logger: boundary.logger, settings: boundary.settings, storage: boundary.storage },
         protocols: {}, signal: new AbortController().signal,
     } as unknown as AgentExecutionRunRuntimeContextV1;
-    const host = createNativeAgentExecutionRunHostRuntime({ runtime, executionRunContextV1: readAgentExecutionRunConversationFactory(runtime.sessions),
+    const host = createNativeAgentExecutionRunHostRuntime({ runtime, openRun: (runtime.sessions?.open as AgentConversationOpener | undefined),
         lease: { pluginId: 'happier.agent.claude', pluginVersion: '1.0.0', agentId: 'claude', localAgentId: 'claude',
             occurrenceId: 'claude-text-occurrence', isCurrent: () => true },
         options: { cwd: directory, runId, scope: 'detached', backendId: 'claude', permissionMode: 'read_only',

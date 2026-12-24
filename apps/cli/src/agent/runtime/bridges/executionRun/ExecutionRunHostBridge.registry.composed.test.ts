@@ -444,7 +444,7 @@ describe('ExecutionRunHostBridge admitted registry integration', () => {
     });
   });
 
-  it('publishes a detached finite receipt once, with Workflow usage staying in its invocation', async () => {
+  it('publishes a detached finite reply from an installed Agent using its declared opener', async () => {
     const received: unknown[] = [];
     const plan = JSON.stringify({ summary: 'Complete.', sections: [{ title: 'Steps', items: ['Review the change'] }] });
     await withAdmittedSessionRun({ directOwner: true, machineRunOwner: true,
@@ -486,6 +486,10 @@ describe('ExecutionRunHostBridge admitted registry integration', () => {
         const direct = await fixture.start(launch);
         await bridge.waitForTerminal(direct.runId);
         expect(bridge.getPublic(direct.runId)).toMatchObject({ status: 'succeeded' });
+        expect(bridge.get(direct.runId)?.structuredMeta).toMatchObject({
+          kind: 'plan_output.v1', payload: { summary: 'Complete.', sections: [{ title: 'Steps', items: ['Review the change'] }] },
+        });
+        expect(fixture.nativeOpen).not.toHaveBeenCalled();
         await vi.waitFor(() => expect(received).toEqual([expect.objectContaining({
           subject: { kind: 'account_runtime', v: 1 }, tokens: expect.objectContaining({ input: 8, output: 4, reasoning: null }),
         })]));

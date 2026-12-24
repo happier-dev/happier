@@ -1,4 +1,4 @@
-import { readAgentExecutionRunConversationFactory } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { AgentConversationOpener } from '@happier-dev/plugin-sdk/agents/runtime';
 import { openFiniteAgentConversation } from '../../../../../plugin-sdk/src/testing/agentExecutionRunContract.test-support.js';
 import { assertAgentExecutionRunConversationContract } from '../../../../../plugin-sdk/src/testing/agentExecutionRunContract.test-support.js';
 import { hostBoundaries } from './nativeProcess.test-support.js';
@@ -817,7 +817,7 @@ Fatal startup marker: ${launchKey}
   it.each(['deny', 'allow'] as const)('launches a Pi judge run with workspace writes set to %s', async (workspaceWrites) => {
     const boundary = hostBoundaries();
     const runId = 'pi-judge-policy';
-    const run = await openFiniteAgentConversation(readAgentExecutionRunConversationFactory(createPiAgentRuntime().sessions)!, {
+    const run = await openFiniteAgentConversation((createPiAgentRuntime().sessions?.open as AgentConversationOpener), {
       kind: 'create', runId, cwd: '/workspace',
       profile: { pluginId: 'happier.agent.pi', localId: 'default' },
       input: { text: 'Judge whether the work is complete.' },
@@ -841,7 +841,7 @@ Fatal startup marker: ${launchKey}
   it('refuses an exclusive empty tool allowlist before starting a Pi run', async () => {
     const boundary = hostBoundaries();
     const open = (request: Parameters<typeof openFiniteAgentConversation>[1], context: AgentExecutionRunRuntimeContextV1) =>
-      openFiniteAgentConversation(readAgentExecutionRunConversationFactory(createPiAgentRuntime().sessions)!, request, context);
+      openFiniteAgentConversation((createPiAgentRuntime().sessions?.open as AgentConversationOpener), request, context);
     const outcome = open({
       kind: 'create', runId: 'pi-no-tools', cwd: '/workspace',
       profile: { pluginId: 'happier.agent.pi', localId: 'default' },
@@ -872,7 +872,7 @@ Fatal startup marker: ${launchKey}
   it('keeps an admitted finite run alive across Connected Account resync until explicit disposal', async () => {
     const boundary = hostBoundaries();
     const open = (request: Parameters<typeof openFiniteAgentConversation>[1], context: AgentExecutionRunRuntimeContextV1) =>
-      openFiniteAgentConversation(readAgentExecutionRunConversationFactory(createPiAgentRuntime().sessions)!, request, context);
+      openFiniteAgentConversation((createPiAgentRuntime().sessions?.open as AgentConversationOpener), request, context);
     const run = await open({
       kind: 'create', runId: 'pi-account-continuity', cwd: '/workspace',
       profile: { pluginId: 'happier.agent.pi', localId: 'default' },

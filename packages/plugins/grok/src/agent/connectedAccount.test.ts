@@ -1,4 +1,4 @@
-import { readAgentConversationOpener } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { AgentConversationOpener } from '@happier-dev/plugin-sdk/agents/runtime';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import type {
   AgentAcpRuntimeOptions, AgentExecutionRunRuntime, AgentExecutionRunRuntimeContextV1,
@@ -41,7 +41,7 @@ it.each(['subscription', 'api-key'] as const)('uses selected %s for registered S
     workState: { publisher: () => ({ publish: async () => ({ status: 'applied' }) }) },
   } as unknown as AgentSessionRuntimeContext;
   const sessions = runtime.sessions;
-  const openRun = readAgentConversationOpener(sessions);
+  const openRun = (sessions?.open as AgentConversationOpener | undefined);
   if (!sessions || !openRun) throw new Error('Grok Session and finite Run runtimes unavailable');
   const launchEnvironment = { values: { GROK_CONNECTED_ACCOUNT_MODE: mode, XAI_API_KEY: 'fake-ambient-c' }, unset: [] };
   await sessions.open({ kind: 'create', sessionId: 'fake-create', cwd: '/fake-workspace', launchEnvironment }, context);

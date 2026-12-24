@@ -1,3 +1,4 @@
+import { openFiniteConversationFixture } from '../../../../../../plugin-sdk/src/testing/finiteConversationFixture.js';
 import { afterEach, describe, expect, it, type Mock, vi } from 'vitest';
 
 import {
@@ -6,7 +7,7 @@ import {
 } from '@happier-dev/plugin-sdk/testing';
 import type { AgentRuntimeContext, AgentSessionModelsSource } from '@happier-dev/plugin-sdk/agents/runtime';
 import { AgentSessionRuntimeEventSchema, type AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
-import { AgentExecutionRunEventSchema, createExecutionRunHostBackendFromConversationRuntime, type AgentExecutionRunConversationEventV1, type AgentExecutionRunEvent } from '@happier-dev/plugin-sdk/agents/runtime';
+import { AgentExecutionRunEventSchema, type AgentExecutionRunConversationEventV1, type AgentExecutionRunEvent } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { ManagedServiceSnapshot } from '@happier-dev/plugin-sdk/managed-services';
 import type { ConnectedAccountBindingSummary, ConnectedAccountsService } from '@happier-dev/plugin-sdk/connected-accounts';
 import { PluginError } from '@happier-dev/plugin-sdk';
@@ -661,10 +662,10 @@ describe('createOpenCodeServerRuntime', () => {
       operations, executionRunId: 'output-limit-run', disposeOperations: () => operations.resetOrDisposeRuntime(),
     });
     const events: Array<AgentExecutionRunEvent | AgentExecutionRunConversationEventV1> = [];
-    const runtime = finite ? await createExecutionRunHostBackendFromConversationRuntime({
+    const runtime = finite ? await openFiniteConversationFixture({
       request: { kind: 'create', runId: 'output-limit-run', cwd: '/repo',
         profile: { pluginId: 'happier.agent.opencode', localId: 'opencode' }, input: { text: 'hello' } },
-      openConversation: async () => conversation,
+      open: async () => conversation,
     }) : conversation;
     runtime.watch((event: AgentExecutionRunEvent | AgentExecutionRunConversationEventV1) => events.push(event));
     try {
@@ -721,10 +722,10 @@ describe('createOpenCodeServerRuntime', () => {
         finish: 'length', time: { created: Date.now(), completed: Date.now() } },
         parts: [{ type: 'text', text: 'partial response' }] };
     });
-    const runtime = await createExecutionRunHostBackendFromConversationRuntime({
+    const runtime = await openFiniteConversationFixture({
       request: { kind: 'create', runId: 'delayed-output-limit', cwd: '/repo',
         profile: { pluginId: 'happier.agent.opencode', localId: 'opencode' }, input: { text: 'hello' } },
-      openConversation: () => createOpenCodeExecutionRunConversation({ operations, executionRunId: 'delayed-output-limit',
+      open: () => createOpenCodeExecutionRunConversation({ operations, executionRunId: 'delayed-output-limit',
         disposeOperations: () => operations.resetOrDisposeRuntime() }),
     });
     const events: AgentExecutionRunEvent[] = [];
@@ -784,10 +785,10 @@ describe('createOpenCodeServerRuntime', () => {
     });
     const conversationEvents: AgentExecutionRunConversationEventV1[] = [];
     conversation.watch(event => conversationEvents.push(event));
-    const run = await createExecutionRunHostBackendFromConversationRuntime({
+    const run = await openFiniteConversationFixture({
       request: { kind: 'create', runId: 'scope-run', cwd: '/repo',
         profile: { pluginId: 'happier.agent.opencode', localId: 'opencode' }, input: { text: 'hello' } },
-      openConversation: async () => conversation,
+      open: async () => conversation,
     });
     const events: AgentExecutionRunEvent[] = [];
     run.watch(event => events.push(AgentExecutionRunEventSchema.parse(event)));
@@ -6783,8 +6784,8 @@ describe('createOpenCodeServerRuntime', () => {
     const operations = await createStartedRuntime({ ctx, harness, client, env: prepared.request.launchEnvironment?.values,
       ...(isRun ? { executionRunId: runRequest.runId } : {}) });
     const native = isRun
-      ? await createExecutionRunHostBackendFromConversationRuntime({ request: runRequest,
-          openConversation: () => prepared.bindExecutionRun(createOpenCodeExecutionRunConversation({
+      ? await openFiniteConversationFixture({ request: runRequest,
+          open: () => prepared.bindExecutionRun(createOpenCodeExecutionRunConversation({
             operations, executionRunId: runRequest.runId, disposeOperations: () => operations.resetOrDisposeRuntime(),
           })),
           readCheckpointId(event) { return event.kind === 'provider-session-id' ? event.providerSessionId : null; },

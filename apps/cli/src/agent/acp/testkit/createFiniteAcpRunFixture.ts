@@ -1,7 +1,8 @@
+import { openFiniteConversationFixture } from '../../../../../../packages/plugin-sdk/src/testing/finiteConversationFixture.js';
 import {
-  createExecutionRunHostBackendFromConversationRuntime,
   type AgentAcpRuntimeOptions,
   type AgentExecutionRunOpenRequest,
+  type AgentExecutionRunRuntime,
 } from '@happier-dev/plugin-sdk/agents/runtime';
 
 import {
@@ -13,10 +14,10 @@ export function createFiniteAcpRunFixture(
   request: AgentExecutionRunOpenRequest,
   options: AgentAcpRuntimeOptions,
   dependencies: PublicAcpComposerDependencies,
-) {
-  return createExecutionRunHostBackendFromConversationRuntime({
+): Promise<AgentExecutionRunRuntime> {
+  return openFiniteConversationFixture({
     request,
-    openConversation: () => createPublicAcpExecutionRunConversation(request, options, dependencies),
+    open: () => createPublicAcpExecutionRunConversation(request, options, dependencies),
     readCheckpointId: event => event.kind === 'provider-session-id' ? event.providerSessionId : null,
   });
 }

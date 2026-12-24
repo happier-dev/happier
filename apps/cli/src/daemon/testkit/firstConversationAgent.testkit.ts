@@ -72,11 +72,10 @@ export function createFirstConversationAgentFixture(promptMarker: string, option
         if (result.termination.observed?.kind !== 'exit' || result.termination.observed.exitCode !== 0) throw new Error('Native response failed');
         return new TextDecoder().decode(result.stdout);
       }
-      export function factory() { return { sessions: {
-        executionRunContextV1: { ${options.nativeAcp?.executionRuns ? `
-          openConversation(request, context) {
+      ${options.nativeAcp?.executionRuns ? `
+        function openRun(request, context) {
             return context.protocols.acp.openExecutionRunConversationV1(request, acpOptions);
-          },` : `async openConversation(request, { services }) {
+        }` : `async function openRun(request, { services }) {
           ${options.nativeSession
             ? `if (request.kind === 'fork' || request.kind === 'resume' && request.checkpointId !== ${JSON.stringify(options.nativeSession.providerSessionId)}) throw new Error('Native resume changed the provider Session id');`
             : "if (request.kind !== 'create') throw new Error('First conversation must create one native Run');"}
@@ -95,8 +94,9 @@ export function createFirstConversationAgentFixture(promptMarker: string, option
             },
             async cancel(input) { return { status: 'requested', turnId: input.turnId }; }, async dispose() {},
           };
-        }`} },
-        async open(request, context) {
+        }`}
+      export function factory() { return { sessions: { async open(request, context) {
+        if ('runId' in request) return openRun(request, context);
         const { services } = context;
         ${options.nativeStartupExec ? `const nativeLaunch = context.session.services.nativeLaunch;
         if (!nativeLaunch) throw new Error('Host omitted native startup launch authority');

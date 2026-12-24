@@ -1,3 +1,4 @@
+import { createFixtureConversationOpener } from '@/testkit/backends/createFixtureConversationOpener';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import axios from 'axios';
 import { installAxiosRequestMethodAdapter } from '@/testkit/http/axiosAdapter';
@@ -8,7 +9,7 @@ import { PROJECT_ACCOUNT_ROWS_ROUTE_V1, ProjectAccountRowListResponseV1Schema } 
 import { projectAccountRowReadResponse } from '@/testkit/http/projectAccountRows';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import type {
-    AgentRuntime, AgentExecutionRunOpenRequest, AgentSessionSendRequest,
+    AgentRuntime, AgentConversationOpener, AgentExecutionRunOpenRequest, AgentSessionSendRequest,
     AgentExecutionRunConversationEventV1,
     AgentExecutionRunConversationRuntimeV1,
     AgentExecutionRunRuntimeContextV1,
@@ -181,7 +182,7 @@ it('materializes a Project-default MCP service without an explicit managed MCP o
         if (!admitted.ok) throw new Error(admitted.error);
         let nativeOpenCount = 0;
         const native = {
-            async openConversation(request: AgentExecutionRunOpenRequest) {
+            async openRun(request: AgentExecutionRunOpenRequest) {
                 nativeOpenCount += 1;
                 if (request.kind === 'fork') throw new Error('No fork');
                 const config = request.mcpServers?.records;
@@ -223,8 +224,8 @@ it('materializes a Project-default MCP service without an explicit managed MCP o
         const agent = readAgentCatalogSnapshot({ agentId }).agentDefinitionsById.get(agentId);
         expect(agent?.catalogEntry?.toolDelivery).toBe('native_mcp');
         const host = createNativeAgentExecutionRunHostRuntime({
-            runtime: { sessions: { async open() { throw new Error('No Session identity'); }, executionRunContextV1: native } },
-            executionRunContextV1: native, lease, supportsResume: false, retainedConversation: true,
+            runtime: { sessions: { open: createFixtureConversationOpener(native.openRun) } },
+            openRun: native.openRun, lease, supportsResume: false,
             services: Promise.resolve({ ...unavailable, exec }),
             options: { cwd: detachedMcpProjectCwd, runId, scope: 'detached', backendId: lease.agentId, permissionMode: 'yolo', start },
             createExecutionRunContext: createNativeAgentExecutionRunContextLeaseFactory({ lease, runId, start, permissionMode: 'yolo',
@@ -295,24 +296,30 @@ it('keeps a different admitted Project’s default MCP service out of the same d
         });
         let nativeOpenCount = 0;
         const native = {
-            async openConversation(request: AgentExecutionRunOpenRequest) {
+            async openRun(request: AgentExecutionRunOpenRequest) {
                 nativeOpenCount += 1;
                 if (request.kind === 'fork') throw new Error('No fork');
                 const customConfigs = Object.entries(request.mcpServers ?? {}).filter(([name]) => name !== 'happier');
                 expect(customConfigs).toHaveLength(1);
                 const config = customConfigs[0]?.[1];
                 expect(config).toBeDefined();
-                const client = new Client({ name: 'detached-native-agent', version: '1' });
-                try {
-                    await client.connect(new StdioClientTransport({ command: config!.command, args: [...(config!.args ?? [])], env: config!.env }));
-                    await expect(client.callTool({ name: 'ordinary', arguments: { namespace: 'main', key: 'second' } }))
-                        .resolves.toMatchObject({ content: [{ type: 'text', text: '1' }] });
-                    expect(await readFile(projectTwoCalls, 'utf8')).toBe('ordinary\n');
-                    await expect(readFile(projectOneCalls, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
-                } finally { await client.close(); }
+                let publish: ((event: AgentExecutionRunConversationEventV1) => void) | undefined;
                 return {
-                    watch() { return { dispose() {} }; },
-                    async send() { return { status: 'admitted' }; },
+                    watch(listener) { publish = listener; return { dispose() {} }; },
+                    async send(input) {
+                        publish?.({ kind: 'input-accepted', inputIds: input.inputIds, delivery: input.delivery });
+                        publish?.({ kind: 'turn-start', turnId: input.delivery.turnId, startedBy: 'host' });
+                        const client = new Client({ name: 'detached-native-agent', version: '1' });
+                        try {
+                            await client.connect(new StdioClientTransport({ command: config!.command, args: [...(config!.args ?? [])], env: config!.env }));
+                            await expect(client.callTool({ name: 'ordinary', arguments: { namespace: 'main', key: 'second' } }))
+                                .resolves.toMatchObject({ content: [{ type: 'text', text: '1' }] });
+                            expect(await readFile(projectTwoCalls, 'utf8')).toBe('ordinary\n');
+                            await expect(readFile(projectOneCalls, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+                        } finally { await client.close(); }
+                        publish?.({ kind: 'turn-complete', turnId: input.delivery.turnId });
+                        return { status: 'admitted' };
+                    },
                     async dispose() {},
                 } satisfies AgentExecutionRunConversationRuntimeV1;
             },
@@ -320,8 +327,8 @@ it('keeps a different admitted Project’s default MCP service out of the same d
         const agent = readAgentCatalogSnapshot({ agentId }).agentDefinitionsById.get(agentId);
         const start = { intent: 'delegate' } as const;
         const host = createNativeAgentExecutionRunHostRuntime({
-            runtime: { sessions: { async open() { throw new Error('No Session identity'); }, executionRunContextV1: native } },
-            executionRunContextV1: native, lease, supportsResume: false,
+            runtime: { sessions: { open: createFixtureConversationOpener(native.openRun) } },
+            openRun: native.openRun, lease, supportsResume: false,
             services: Promise.resolve({ ...unavailable, exec }),
             options: { cwd: detachedMcpProjectCwd, runId, scope: 'detached', backendId: lease.agentId, permissionMode: 'yolo', start },
             createExecutionRunContext: createNativeAgentExecutionRunContextLeaseFactory({ lease, runId, start, permissionMode: 'yolo',
@@ -333,6 +340,7 @@ it('keeps a different admitted Project’s default MCP service out of the same d
         vi.stubEnv('HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT', '1');
         try {
             await host.provisionRuntime({ initialPrompt: 'Read the Project two MCP record.' });
+            await host.waitForTurnCompletion?.();
             expect(snapshotRequests).toHaveLength(1);
             expect(snapshotRequests[0]).toMatchObject({ mcpServerCatalog: true });
             expect(snapshotRequests[0]?.savedSecretReferences).toBeUndefined();
@@ -401,7 +409,7 @@ it('reads an indexed skill through the native detached Run relay and refuses ano
         const skillSelection = SessionCapabilitySelectionV1Schema.parse({ skills: { forceIncludeSkillIds: ['happier:happier'] } });
         let opened = 0;
         const reads: unknown[] = [];
-        const native = { async openConversation(request: AgentExecutionRunOpenRequest) {
+        const native = { async openRun(request: AgentExecutionRunOpenRequest) {
             opened++;
             if (request.kind === 'fork') throw new Error('No fork');
             expect(request.skills).toBeUndefined();
@@ -436,8 +444,8 @@ it('reads an indexed skill through the native detached Run relay and refuses ano
                 async dispose() {} } satisfies AgentExecutionRunConversationRuntimeV1;
         } };
         const host = createNativeAgentExecutionRunHostRuntime({
-            runtime: { sessions: { async open() { throw new Error('No Session identity'); }, executionRunContextV1: native } },
-            executionRunContextV1: native, lease, supportsResume: false, services: Promise.resolve({ ...createUnavailablePluginServices(), exec }),
+            runtime: { sessions: { open: createFixtureConversationOpener(native.openRun) } },
+            openRun: native.openRun, lease, supportsResume: false, services: Promise.resolve({ ...createUnavailablePluginServices(), exec }),
             options: { cwd: directory, runId, scope: 'detached', backendId: lease.agentId, permissionMode: 'yolo', start: { intent: 'delegate' } },
             createExecutionRunContext: createNativeAgentExecutionRunContextLeaseFactory({ lease, runId, start: { intent: 'delegate' },
                 permissionMode: 'yolo', controllerOccurrenceId: 'controller', callId: 'call', sidechainId: 'sidechain', runtimeRegistry: null,
@@ -551,7 +559,7 @@ it.each([
             : actualFetch(url, init));
     resetServerFeaturesClientForTests();
     const opens: AgentExecutionRunOpenRequest[] = [];
-    const native = { async openConversation(request: AgentExecutionRunOpenRequest) {
+    const native = { async openRun(request: AgentExecutionRunOpenRequest) {
         opens.push(request);
         return {
             watch() { return { dispose() {} }; },
@@ -561,8 +569,8 @@ it.each([
     } };
     const agent = readAgentCatalogSnapshot({ agentId }).agentDefinitionsById.get(agentId);
     const openRun = () => createNativeAgentExecutionRunHostRuntime({
-        runtime: { sessions: { async open() { throw new Error('No Session identity'); }, executionRunContextV1: native } },
-        executionRunContextV1: native, lease, supportsResume: true,
+        runtime: { sessions: { open: createFixtureConversationOpener(native.openRun) } },
+        openRun: native.openRun, lease, supportsResume: true,
         services: Promise.resolve({ ...createUnavailablePluginServices(), exec }),
         options: { cwd: detachedMcpProjectCwd, runId, scope: 'detached', backendId: lease.agentId, permissionMode: 'yolo', start: { intent: 'delegate' } },
         createExecutionRunContext: createNativeAgentExecutionRunContextLeaseFactory({ lease, runId, start: { intent: 'delegate' },
@@ -715,8 +723,11 @@ it('publishes admitted detached Run Action discovery without granting hands-off 
         // Substitute only the external native process boundary. Muse's actual MSP
         // initialize/session-start requests consume the produced detached Run descriptor.
         const context = bound.context;
-        const conversation = await createMuseAgentRuntime().sessions.executionRunContextV1!.openConversation!({
-            kind: 'create', cwd: repository.rootPath, mcpServers: bound.mcpServers,
+        const open = createMuseAgentRuntime().sessions.open as AgentConversationOpener;
+        const conversation = await open({
+            kind: 'create', runId: context.executionRun.id, cwd: repository.rootPath,
+            profile: { pluginId: lease.pluginId, localId: lease.localAgentId },
+            input: { text: 'Inspect the repository' }, mcpServers: bound.mcpServers,
             configuration: { model: { value: null, updatedAtMs: 0 }, mode: { value: null, updatedAtMs: 0 },
                 permissionIntent: { value: 'read-only', updatedAtMs: 0 }, workspaceWrites: 'deny', options: {} },
         }, { ...context, services: { ...context.services, exec: { ...context.services.exec, clients: {
@@ -870,7 +881,7 @@ it.each([
     const lease = { pluginId: 'acme.detached', pluginVersion: '1.0.0', agentId: 'acme.detached/default',
         localAgentId: 'default', occurrenceId: runId, isCurrent: () => true };
     const factory = {
-        async openConversation(request: AgentExecutionRunOpenRequest, context: AgentExecutionRunRuntimeContextV1) {
+        async openRun(request: AgentExecutionRunOpenRequest, context: AgentExecutionRunRuntimeContextV1) {
             if (request.kind === 'fork') throw new Error('No fork');
             // Only the provider-native conversation is a boundary fake. It can
             // finish normally after an unavailable prompt was denied by its SDK.
@@ -878,6 +889,7 @@ it.each([
             return {
                 watch(next) { listener = next; return { dispose() { listener = undefined; } }; },
                 async send(input) {
+                    listener?.({ kind: 'input-accepted', inputIds: input.inputIds, delivery: input.delivery });
                     listener?.({ kind: 'turn-start', turnId: input.delivery.turnId, startedBy: 'host' });
                     if (interaction === 'approval') await context.services.interactions.requestApproval({
                         kind: 'approval', title: 'Write file',
@@ -896,8 +908,8 @@ it.each([
     };
     const start = { intent, runClass: 'bounded', retentionPolicy: 'ephemeral', ioMode: 'request_response' } as const;
     const host = createNativeAgentExecutionRunHostRuntime({
-        runtime: { sessions: { async open() { throw new Error('No Session identity'); }, executionRunContextV1: factory } },
-        executionRunContextV1: factory, lease, supportsResume: false,
+        runtime: { sessions: { open: createFixtureConversationOpener(factory.openRun) } },
+        openRun: factory.openRun, lease, supportsResume: false,
         options: { cwd: '/repo', runId, scope: 'detached', backendId: lease.agentId, permissionMode, start },
         createExecutionRunContext: createNativeAgentExecutionRunContextLeaseFactory({ lease, runId, start, permissionMode,
             controllerOccurrenceId: `${runId}-controller`, callId: `${runId}-call`, sidechainId: `${runId}-sidechain`,
@@ -923,13 +935,14 @@ it.each(['finite', 'retained'] as const)('hands a Workflow step’s captured ima
     } as const;
     const received: unknown[] = [];
     const factory = {
-        async openConversation(_request: AgentExecutionRunOpenRequest, context: AgentExecutionRunRuntimeContextV1): Promise<AgentExecutionRunConversationRuntimeV1> {
+        async openRun(_request: AgentExecutionRunOpenRequest, context: AgentExecutionRunRuntimeContextV1): Promise<AgentExecutionRunConversationRuntimeV1> {
             let listener: ((event: AgentExecutionRunConversationEventV1) => void) | undefined;
             return {
                 watch(next) { listener = next; return { dispose() { listener = undefined; } }; },
                 async send(request) {
                     received.push(...await resolveVerifiedAgentInputImages(
                         readAgentInputImageReferences(request.input.structuredInput), context.executionRun.services.inputFiles));
+                    listener?.({ kind: 'input-accepted', inputIds: request.inputIds, delivery: request.delivery });
                     listener?.({ kind: 'turn-start', turnId: request.delivery.turnId, startedBy: 'host' });
                     listener?.({ kind: 'turn-complete', turnId: request.delivery.turnId });
                     return { status: 'admitted' };
@@ -943,8 +956,8 @@ it.each(['finite', 'retained'] as const)('hands a Workflow step’s captured ima
         runtimeRegistry: null, directory: '/repo', machineId: 'machine', accountSettings: null,
     });
     const host = createNativeAgentExecutionRunHostRuntime({
-        runtime: { sessions: { async open() { throw new Error('No Session identity'); }, executionRunContextV1: factory } },
-        executionRunContextV1: factory, lease, supportsResume: false, retainedConversation: lifetime === 'retained',
+        runtime: { sessions: { open: createFixtureConversationOpener(factory.openRun) } },
+        openRun: factory.openRun, lease, supportsResume: false,
         options: { cwd: '/repo', runId, scope: 'detached', backendId: lease.agentId, permissionMode: 'read-only', start },
         createExecutionRunContext, resolveStructuredInputForDispatch: createExecutionRunContext.resolveStructuredInputForDispatch,
     });
@@ -980,7 +993,7 @@ it.each(['public', 'narrowed', 'no_tools'] as const)('keeps detached %s native a
     const approve = (name: string, input: { readonly [key: string]: JsonValue } = { path: '/repo/a' }) => context.services.interactions.requestApproval({ kind: 'approval', title: 'Native tool',
         subject: { kind: 'tool', name, input } });
     const factory = {
-        async openConversation(_request: AgentExecutionRunOpenRequest, current: AgentExecutionRunRuntimeContextV1): Promise<AgentExecutionRunConversationRuntimeV1> {
+        async openRun(_request: AgentExecutionRunOpenRequest, current: AgentExecutionRunRuntimeContextV1): Promise<AgentExecutionRunConversationRuntimeV1> {
             context = current;
             return {
                 watch(next) { listener = next; return { dispose() { listener = undefined; } }; },
@@ -993,6 +1006,7 @@ it.each(['public', 'narrowed', 'no_tools'] as const)('keeps detached %s native a
                     expect(options).not.toHaveProperty('effectiveCallerPermissionMode');
                     expect(options).toMatchObject({ permissionIntent: 'read-only' });
                     expect(input.causalPermissionAuthority).toEqual(admitted.causalPermissionAuthority);
+                    listener?.({ kind: 'input-accepted', inputIds: input.inputIds, delivery: input.delivery });
                     listener?.({ kind: 'turn-start', turnId: input.delivery.turnId, startedBy: 'host' });
                     await expect(approve('Read')).resolves.toMatchObject({ status: source === 'no_tools' ? 'declined' : 'approved' });
                     await expect(approve('Write')).resolves.toMatchObject({ status: 'declined' });
@@ -1013,8 +1027,8 @@ it.each(['public', 'narrowed', 'no_tools'] as const)('keeps detached %s native a
         },
     };
     const host = createNativeAgentExecutionRunHostRuntime({
-        runtime: { sessions: { async open() { throw new Error('No Session identity'); }, executionRunContextV1: factory } },
-        executionRunContextV1: factory, retainedConversation: true, lease,
+        runtime: { sessions: { open: createFixtureConversationOpener(factory.openRun) } },
+        openRun: factory.openRun, lease,
         options: { cwd: '/repo', runId, scope: 'detached', backendId: lease.agentId, permissionMode,
             start: { intent: 'delegate', runClass: 'long_lived', retentionPolicy: 'resumable', ioMode: 'streaming' } },
         supportsResume: false,
@@ -1043,20 +1057,18 @@ it.each(['public', 'narrowed', 'no_tools'] as const)('keeps detached %s native a
     } finally { await host.dispose(); }
 });
 
-describe.each([
-    { custody: 'accepted', diagnosticCode: 'provider_capacity', lifetimes: ['finite', 'retained'] },
-    { custody: 'custody-unknown', diagnosticCode: 'acp_input_custody_unknown', lifetimes: ['finite', 'retained'] },
-    { custody: 'rejected', diagnosticCode: 'acp_input_rejected_before_effect', lifetimes: ['finite', 'retained'] },
-    { custody: 'custody-unknown', diagnosticCode: 'codex_send_outcome_unknown', lifetimes: ['retained'] },
-    { custody: 'rejected', diagnosticCode: 'provider_capacity', lifetimes: ['retained'] },
-] as const)('detached $custody native input ($diagnosticCode)', ({ custody, diagnosticCode, lifetimes }) => {
-it.each(lifetimes)('recovers only accepted failure, never an unknown-custody input (%s)', async lifetime => {
+it.each([
+    { custody: 'accepted', diagnosticCode: 'provider_capacity' },
+    { custody: 'custody-unknown', diagnosticCode: 'acp_input_custody_unknown' },
+    { custody: 'rejected', diagnosticCode: 'acp_input_rejected_before_effect' },
+    { custody: 'custody-unknown', diagnosticCode: 'codex_send_outcome_unknown' },
+    { custody: 'rejected', diagnosticCode: 'provider_capacity' },
+] as const)('recovers a detached native input only after accepted failure ($custody, $diagnosticCode)', async ({ custody, diagnosticCode }) => {
     const requests: AgentExecutionRunOpenRequest[] = [];
     const sends: AgentSessionSendRequest[] = [];
     const admissions: (AgentInvocationTurnAdmissionWitness | null)[] = [];
-    // This provider-native conversation is the sole external fake. The SDK's
-    // truthful detached conversation adapter and host lifecycle remain real.
-    const openConversation = async (request: AgentExecutionRunOpenRequest): Promise<AgentExecutionRunConversationRuntimeV1> => {
+    // Only the provider transport is simulated.
+    const openRun = async (request: AgentExecutionRunOpenRequest): Promise<AgentExecutionRunConversationRuntimeV1> => {
         requests.push(request);
                 let listener: ((event: AgentExecutionRunConversationEventV1) => void) | undefined;
                 return {
@@ -1090,13 +1102,12 @@ it.each(lifetimes)('recovers only accepted failure, never an unknown-custody inp
                     async dispose() {},
                 };
     };
-    const factory = { openConversation };
-    const runtime: AgentRuntime = { sessions: { async open() { throw new Error('Unexpected Session'); }, executionRunContextV1: factory } };
+    const factory = { openRun };
+    const runtime: AgentRuntime = { sessions: { open: createFixtureConversationOpener(openRun) } };
     const recovery = vi.fn<NonNullable<CreateCliExecutionRunBackendParams['prepareRuntimeFailureRecovery']>>(async () => ({
         status: 'continue', input: 'Continue where you left off', async prepareResume() { return undefined; },
     }));
-    const host = createNativeAgentExecutionRunHostRuntime({ runtime, executionRunContextV1: factory,
-        ...(lifetime === 'retained' ? { retainedConversation: true } : {}),
+    const host = createNativeAgentExecutionRunHostRuntime({ runtime, openRun: factory.openRun,
         lease: { pluginId: 'acme.detached', pluginVersion: '1.0.0', agentId: 'acme.detached/default', localAgentId: 'default', occurrenceId: 'detached-fixture', isCurrent: () => true },
         options: { cwd: '/repo', runId: 'detached-recovery', scope: 'detached', backendId: 'acme.detached/default', permissionMode: 'read_only',
             start: { intent: 'review', runClass: 'bounded', retentionPolicy: 'resumable' }, prepareRuntimeFailureRecovery: recovery },
@@ -1122,17 +1133,12 @@ it.each(lifetimes)('recovers only accepted failure, never an unknown-custody inp
         expect(sends[1]?.inputIds).not.toEqual(sends[0]?.inputIds);
         expect(admissions).toEqual(sends.map(send => expect.objectContaining({ inputId: send.inputIds[0] })));
         expect(host.readActiveTurnAdmissionWitness?.()).toBeNull();
-        if (lifetime === 'finite') {
-            // Reopening resets the SDK's transport correlation. Host admission
-            // remains distinct and joins that native input through inputIds.
-            expect(sends[1]!.delivery.turnId).toBe(sends[0]!.delivery.turnId);
-            expect(admissions[1]!.turnId).not.toBe(admissions[0]!.turnId);
-        }
+        expect(admissions.map(admission => admission?.turnId)).toEqual(sends.map(send => send.delivery.turnId));
+        expect(sends[1]!.delivery.turnId).not.toBe(sends[0]!.delivery.turnId);
         expect(messages.some(message => message.type === 'status' && message.status === 'error')).toBe(false);
         expect(JSON.stringify(messages)).toContain('Partial detached work. ');
         expect(JSON.stringify(messages)).toContain('Detached continuation.');
     } finally { await host.dispose(); }
-});
 });
 
 it.each(['retained', 'finite', 'held-job-wake'] as const)('preserves detached %s conversation lifetime and checkpoint', async kind => {
@@ -1146,9 +1152,8 @@ it.each(['retained', 'finite', 'held-job-wake'] as const)('preserves detached %s
         async send(input, options) {
             sends.push(input);
             expect(options).not.toHaveProperty('effectiveCallerPermissionMode');
-            if (kind !== 'retained') expect(options).not.toHaveProperty('permissionIntent');
-            else expect(options).toMatchObject({ permissionIntent: 'read-only' });
-            if (kind === 'retained') expect(readWitness?.()).toMatchObject({
+            expect(options).toMatchObject({ permissionIntent: 'read-only' });
+            expect(readWitness?.()).toMatchObject({
                 inputId: input.inputIds[0], turnId: input.delivery.turnId,
                 causalPermissionAuthority: input.causalPermissionAuthority,
                 callerPermissionMode: 'read-only',
@@ -1165,7 +1170,7 @@ it.each(['retained', 'finite', 'held-job-wake'] as const)('preserves detached %s
         dispose,
     };
     const factory = {
-        async openConversation(request: AgentExecutionRunOpenRequest, context: AgentExecutionRunRuntimeContextV1) {
+        async openRun(request: AgentExecutionRunOpenRequest, context: AgentExecutionRunRuntimeContextV1) {
             expect(context.scope).toEqual({ kind: 'execution_run', executionRunId: 'detached-lifetime' });
             expect('session' in context).toBe(false);
             opens.push(request); return conversation;
@@ -1173,9 +1178,8 @@ it.each(['retained', 'finite', 'held-job-wake'] as const)('preserves detached %s
     };
     const host = createNativeAgentExecutionRunHostRuntime({
         async bindInvocationServices(input) { readWitness = input.readActiveTurnAdmissionWitness; return input.services; },
-        runtime: { sessions: { async open() { throw new Error('Detached Run must not open a Happier Session'); }, executionRunContextV1: factory } },
-        executionRunContextV1: factory,
-        ...(kind === 'retained' ? { retainedConversation: true as const } : {}),
+        runtime: { sessions: { open: createFixtureConversationOpener(factory.openRun) } },
+        openRun: factory.openRun,
         lease: { pluginId: 'acme.detached', pluginVersion: '1.0.0', agentId: 'acme.detached/default', localAgentId: 'default', occurrenceId: 'retained-fixture', isCurrent: () => true },
         options: { cwd: '/repo', runId: 'detached-lifetime', scope: 'detached', backendId: 'acme.detached/default', permissionMode: 'read_only',
             causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'read-only' },
@@ -1189,15 +1193,16 @@ it.each(['retained', 'finite', 'held-job-wake'] as const)('preserves detached %s
         await host.provisionRuntime({ initialPrompt: 'first' });
         await host.waitForTurnCompletion?.();
         if (kind === 'finite') {
-            await expect(host.deliverInput('detached-lifetime', { text: 'second' }, { localId: 'second' })).rejects.toThrow('already terminated');
             expect(sends.map(send => send.input.text)).toEqual(['first']);
+            expect(readWitness?.()).toBeNull();
+            expect(dispose).not.toHaveBeenCalled();
         } else if (kind === 'held-job-wake') {
             const wake = { localId: 'job-terminal', managedChildJobWake: true } as const;
             await expect(host.deliverInput('detached-lifetime', {
                 text: 'Child succeeded. Log: journalctl --user-unit=job.service',
             }, wake)).resolves.toMatchObject({ status: 'admitted' });
             await host.waitForTurnCompletion?.();
-            expect(opens).toMatchObject([{ kind: 'create' }, { kind: 'resume', checkpointId: 'native-held-job-thread' }]);
+            expect(opens).toMatchObject([{ kind: 'create' }]);
             expect(sends.map(send => send.input.text)).toEqual(['first', 'Child succeeded. Log: journalctl --user-unit=job.service']);
             expect(sends[1]?.inputIds).toEqual(['job-terminal']);
             expect(messages.filter(message => message.type === 'model-output').map(message => message.textDelta)).toEqual(['reply-1', 'reply-2']);
@@ -1214,26 +1219,28 @@ it.each(['retained', 'finite', 'held-job-wake'] as const)('preserves detached %s
             expect(readWitness?.()).toBeNull();
             expect(messages.filter(message => message.type === 'model-output').map(message => message.textDelta)).toEqual(['reply-1', 'reply-2', 'reply-3']);
         }
-        expect(opens).toHaveLength(kind === 'held-job-wake' ? 2 : 1);
+        expect(opens).toHaveLength(1);
     } finally { await host.dispose(); }
-    await vi.waitFor(() => expect(dispose).toHaveBeenCalledTimes(kind === 'held-job-wake' ? 2 : 1));
+    await vi.waitFor(() => expect(dispose).toHaveBeenCalledOnce());
 });
 
 it.each(['unsupported', 'supported', 'pending-custody'] as const)('preserves an idle retained native failure without replaying a completed input (resume=%s)', async resume => {
     let listener: ((event: AgentExecutionRunConversationEventV1) => void) | undefined;
     const send = vi.fn<AgentExecutionRunConversationRuntimeV1['send']>(async input => {
+        listener?.({ kind: 'input-accepted', inputIds: input.inputIds, delivery: input.delivery });
+        listener?.({ kind: 'turn-start', turnId: input.delivery.turnId, startedBy: 'host' });
         listener?.({ kind: 'turn-complete', turnId: input.delivery.turnId });
         return { status: 'admitted' };
     });
     const dispose = vi.fn(async () => {});
-    const openConversation = vi.fn(async (): Promise<AgentExecutionRunConversationRuntimeV1> => ({
+    const openRun = vi.fn(async (): Promise<AgentExecutionRunConversationRuntimeV1> => ({
         watch(next) { listener = next; next({ kind: 'provider-session-id', providerSessionId: 'idle-native-original' });
             return { dispose() { listener = undefined; } }; }, send, dispose,
     }));
     const recovery = vi.fn<NonNullable<CreateCliExecutionRunBackendParams['prepareRuntimeFailureRecovery']>>(async () => ({
         status: 'continue', input: 'must not replay completed work', async prepareResume() { return undefined; },
     }));
-    const factory = { openConversation };
+    const factory = { openRun };
     const lease = { pluginId: 'acme.detached', pluginVersion: '1.0.0', agentId: 'acme.detached/default',
         localAgentId: 'default', occurrenceId: 'idle-fixture', isCurrent: () => true };
     let acknowledgeCustody!: () => void;
@@ -1245,8 +1252,8 @@ it.each(['unsupported', 'supported', 'pending-custody'] as const)('preserves an 
         permissionMode: 'read_only', start: { intent: 'delegate', runClass: 'long_lived', retentionPolicy: 'resumable' },
     }), { onTurnTerminal: () => custody });
     const host = createNativeAgentExecutionRunHostRuntime({
-        runtime: { sessions: { async open() { throw new Error('No Session identity'); }, executionRunContextV1: factory } },
-        executionRunContextV1: factory, retainedConversation: true,
+        runtime: { sessions: { open: createFixtureConversationOpener(factory.openRun) } },
+        openRun: factory.openRun,
         lease,
         ...(resume === 'pending-custody' ? { createExecutionRunContext: contextFactory } : {}),
         options: { cwd: '/repo', runId: 'detached-idle', scope: 'detached', backendId: 'acme.detached/default', permissionMode: 'read_only',
@@ -1267,7 +1274,7 @@ it.each(['unsupported', 'supported', 'pending-custody'] as const)('preserves an 
             await expect(host.waitForTurnCompletion?.()).rejects.toThrow('native_process_exited');
         });
         await expect(host.deliverInput('detached-idle', { text: 'must not run' }, { localId: 'second' })).rejects.toThrow('already terminated');
-        expect(openConversation).toHaveBeenCalledOnce();
+        expect(openRun).toHaveBeenCalledOnce();
         expect(send).toHaveBeenCalledOnce();
     } finally { await host.dispose(); }
     await vi.waitFor(() => expect(dispose).toHaveBeenCalledOnce());

@@ -18622,24 +18622,18 @@ The scoped-clean moving `../0.2` frontier inspected at
 its Action failure carrier accepts `details?: unknown`. Existing results without
 the optional field remain valid. No reverse-development adapter is introduced.
 
-Real Agent Sessions keep the existing Session V1 request, event, context, and
-host-service contract. A Session-primary Agent may additionally declare the
-versioned `executionRunContext: { versions: [1] }` capability and return the
-matching `sessions.executionRunContextV1` runtime facet. Only that facet receives
-the host-stamped `execution_run` scope; it has no `context.session` and exposes
-only host services whose authority is meaningful without a Happier Session.
-
-The declaration and runtime facet are inseparable. In unreleased 0.3 source,
-the facet requires `openConversation` and the host derives a finite Run from it.
-The Session-primary `open` member and the separate ACP finite composer were
-removed in the same source cut. Execution-primary Agents still implement
-`executionRuns.open`. A detached Run fails with the
-existing operation-scoped `execution_run_protocol_unsupported` result before a
-provider effect when either side is absent. Genuine Session operations remain
-available, so older plugins do not need a compatibility adapter and the host must
-never substitute the Run id into a Session V1 field. Composer attachment V1 also
-remains Session-only; the additive V2 resolve callback carries the same truthful
-scope, while SessionMedia continues to reject outside a Session.
+Real Agent Sessions keep the existing Session V1 request, event, context and
+host-service contract. In unreleased 0.3 source, a Session-primary Agent that
+declares `executionRunContext: { versions: [1] }` implements
+`AgentConversationOpener` on `sessions.open`. The Run overload receives
+the host-stamped `execution_run` scope and only services whose authority is
+meaningful without a Happier Session. Session-only Agents still implement
+the Session V1 signature. They can support attached Runs through `create` and
+`newTurn`. A detached Run without the needed declaration fails with
+`execution_run_protocol_unsupported` before a provider effect.
+Execution-primary Agents still implement `executionRuns.open`. Composer
+attachment V1 remains Session-only. The additive V2 resolve callback carries
+the same scoped context, and SessionMedia requires a Session.
 
 The prospective `../0.2` checkout inspected at
 `c4deb153e7d4740f06bfeee94b70cfda95d47068` has no observed execution-run context

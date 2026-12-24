@@ -1,4 +1,4 @@
-import { readAgentExecutionRunConversationFactory } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { AgentConversationOpener } from '@happier-dev/plugin-sdk/agents/runtime';
 import { openFiniteAgentConversation } from '../../../../../../packages/plugin-sdk/src/testing/agentExecutionRunContract.test-support.js';
 import { lstat, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -145,12 +145,12 @@ async function completeThroughNativeFactory(result: Materialized, directory: str
         } finally { subscription.dispose(); await runtime.dispose(); }
       } finally { await context.dispose(); }
     } else {
-      const runs = readAgentExecutionRunConversationFactory(factory.sessions);
+      const runs = (factory.sessions?.open as AgentConversationOpener | undefined);
       if (!runs) throw new Error('Kimi native finite factory missing');
       const context = createAcpExecutionRunRuntimeContextFixture({ pluginId: PLUGIN_MANIFEST.id, agentId: 'kimi',
         executionRunId: 'selected-finite', directory, signal: lifetime.signal, protocols });
       try {
-        const runtime = await openFiniteAgentConversation(runs, { kind: 'create', runId: 'selected-finite', cwd: directory,
+        const runtime = await openFiniteAgentConversation((request, context) => runs(request, context), { kind: 'create', runId: 'selected-finite', cwd: directory,
           profile: { pluginId: 'happier.core', localId: 'delegate' }, input: { text: 'Complete the selected finite turn.' }, launchEnvironment }, context.context);
         const events: AgentExecutionRunEvent[] = [];
         const subscription = runtime.watch(event => { events.push(event); });

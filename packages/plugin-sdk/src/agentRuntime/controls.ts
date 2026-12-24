@@ -6,9 +6,6 @@ import type { SessionRollbackEffects, SessionRollbackMode } from '@happier-dev/p
 import type { AgentSessionCloudLaunchV1 } from '@happier-dev/protocol/runtime';
 import type { QualifiedConnectedAccountPurposeV1 } from '../connectedAccounts.js';
 import type {
-  AgentSessionExecutionRunRuntimeFactoryV1,
-} from './executionRun.js';
-import type {
   WorkStatePublisher,
 } from '../services/sessions.js';
 import type { JsonValue } from '../identity.js';
@@ -326,8 +323,6 @@ export interface AgentSessionRuntimeFactory {
   readonly catalog?: AgentSessionCatalogControl;
   readonly usageLimitRecovery?: AgentSessionUsageLimitRecoveryControl;
   readonly continuation?: AgentSessionContinuationControl;
-  /** Capability-gated detached execution; Session V1 remains unchanged. */
-  readonly executionRunContextV1?: AgentSessionExecutionRunRuntimeFactoryV1;
   /**
    * The Agent's part of a one-off helper Run's isolation (retention `ephemeral`, e.g. a commit
    * message). Called before the Run opens with the launch environment it will open with. `refused`
@@ -349,6 +344,7 @@ export interface AgentSessionRuntimeFactory {
         }>
     >;
   }>;
+  /** Agents declaring Run context implement both overloads of AgentConversationOpener here. */
   open(
     request: AgentSessionOpenRequest,
     context: AgentSessionRuntimeContext,

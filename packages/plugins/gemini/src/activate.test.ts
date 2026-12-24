@@ -1,5 +1,5 @@
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
-import { readAgentExecutionRunConversationFactory } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { AgentConversationOpener } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { AgentSessionRuntimeContext } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { AgentExecutionRunOpenRequest, AgentExecutionRunRuntimeContextV1 } from '@happier-dev/plugin-sdk/agents/runtime';
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
@@ -46,9 +46,9 @@ describe('Gemini native runtime migration', () => {
     const open = vi.fn(async (_request: AgentExecutionRunOpenRequest) => ({
       send: vi.fn(), stop: vi.fn(), watch: () => ({ dispose() {} }), dispose: vi.fn(),
     }));
-    const conversation = readAgentExecutionRunConversationFactory(runtime.sessions);
+    const conversation = (runtime.sessions?.open as AgentConversationOpener | undefined);
     if (!conversation) throw new Error('Gemini cannot open an execution run');
-    const session = await conversation.openConversation({
+    const session = await conversation({
       kind: 'create', runId: 'gemini-tools', cwd: '/workspace', input: { text: 'answer' },
       profile: { pluginId: 'happier.agent.gemini', localId: 'gemini' },
       configuration: { mode: { value: null, updatedAtMs: 0 }, model: { value: null, updatedAtMs: 0 },

@@ -1,5 +1,4 @@
 import type { PluginDiagnosticData } from '../diagnostics.js';
-import { createNativeAgentInputRequest, createNativeAgentTurnInteraction } from '@happier-dev/agents';
 import { isPluginError } from '../errors.js';
 import type { PluginContributionRef } from '../identity.js';
 import type { Disposable } from '../lifecycle.js';
@@ -9,7 +8,6 @@ import { isJsonObject } from '@happier-dev/protocol/json/strictJsonValue';
 import type { AgentExecutionRunEventV1 } from '@happier-dev/protocol/runtime';
 import type { ReviewFindingsV2 } from '@happier-dev/protocol/messages/structured/reviewFindingsV2';
 import type { AgentExecutionRunHostServicesV1, AgentRuntimeContext, AgentSessionRuntimeContext } from './context.js';
-import type { AgentSessionRuntimeFactory } from './controls.js';
 import type {
   AgentLaunchEnvironment,
   AgentPermissionIntent,
@@ -157,47 +155,11 @@ export type AgentExecutionRunRuntimeContextV1 = Omit<AgentRuntimeContext, 'sessi
   }>;
 }>;
 
-/**
- * Additive detached-run facet for Session-primary Agents. Its lifecycle is an
- * Execution Run; it must not call the Session V1 factory with a Run id.
- */
-export interface AgentSessionExecutionRunRuntimeFactoryV1 {
-  /** Opens without submitting input. The host chooses the finite or retained lifetime. */
-  openConversation(
-    request: AgentExecutionRunOpenRequest,
-    context: AgentExecutionRunRuntimeContextV1,
-  ): AgentExecutionRunConversationRuntimeV1 | Promise<AgentExecutionRunConversationRuntimeV1>;
-}
-
 /** A Session-primary Agent's opener when it accepts both host-owned scopes. */
 export interface AgentConversationOpener {
-  readonly acceptsExecutionRunContextV1: true;
   (request: AgentSessionOpenRequest, host: AgentSessionRuntimeContext): AgentSessionRuntime | Promise<AgentSessionRuntime>;
   (request: AgentExecutionRunOpenRequest, host: AgentExecutionRunRuntimeContextV1):
     AgentExecutionRunConversationRuntimeV1 | Promise<AgentExecutionRunConversationRuntimeV1>;
-}
-
-function acceptsExecutionRunContext(open: unknown): open is AgentConversationOpener {
-  return typeof open === 'function' && 'acceptsExecutionRunContextV1' in open && open.acceptsExecutionRunContextV1 === true;
-}
-
-export function readAgentConversationOpener(
-  factory: AgentSessionRuntimeFactory | undefined,
-): AgentConversationOpener | undefined {
-  const open = factory?.open;
-  return acceptsExecutionRunContext(open) ? open : undefined;
-}
-
-export function readAgentExecutionRunConversationFactory(
-  factory: AgentSessionRuntimeFactory | undefined,
-): AgentSessionExecutionRunRuntimeFactoryV1 | undefined {
-  if (!factory) return undefined;
-  const open = readAgentConversationOpener(factory);
-  if (open) {
-    return { openConversation: (request, host) => open.call(factory, request, host) };
-  }
-  const separate = factory.executionRunContextV1;
-  return typeof separate?.openConversation === 'function' ? separate : undefined;
 }
 
 export type AgentExecutionRunConversationEventV1 = AgentSessionRuntimeEvent extends infer Event
@@ -244,19 +206,6 @@ export type AgentExecutionRunConversationSendOptionsV1 = Readonly<{
   resultContract?: AgentExecutionRunResultContractV1;
   /** Exact current admission authority also carried on the native send request. */
   causalPermissionAuthority?: AgentSessionSendRequest['causalPermissionAuthority'];
-}>;
-
-export type AgentExecutionRunConversationAdapterOptionsV1<
-  Event extends AgentExecutionRunConversationEventV1 = AgentExecutionRunConversationEventV1,
-> = Readonly<{
-  /** Opening is host-supplied. Only a create request carries an initial input. */
-  request: AgentExecutionRunOpenRequest;
-  openConversation():
-    | AgentExecutionRunConversationRuntimeV1<Event>
-    | Promise<AgentExecutionRunConversationRuntimeV1<Event>>;
-  readCheckpointId?: (event: Event) => string | null;
-  /** Observes only the active turn's usage, preserving the provider's exact event. */
-  observeUsage?: (event: Extract<Event, { kind: 'usage-observed' | 'skill-usage' }>) => void;
 }>;
 
 type AgentExecutionRunEventInput = AgentExecutionRunEvent extends infer Event
@@ -320,10 +269,9 @@ type AgentExecutionRunLifecycleOptions = Readonly<{
 
 /**
  * The single owner of Execution Run publication, replay, terminalization, and
- * disposal. Session-backed and direct finite projections supply only their
- * distinct admission, cancellation, and native-cleanup operations.
+ * disposal for direct finite execution engines.
  */
-function createExecutionRunLifecycle(
+export function createExecutionRunLifecycle(
   options: AgentExecutionRunLifecycleOptions,
 ): AgentExecutionRunLifecycle {
   const listeners = new Set<(event: AgentExecutionRunEvent) => void>();
@@ -406,7 +354,7 @@ function createExecutionRunLifecycle(
   return lifecycle;
 }
 
-function readPluginErrorDiagnostic(error: unknown): PluginDiagnosticData | undefined {
+export function readPluginErrorDiagnostic(error: unknown): PluginDiagnosticData | undefined {
   if (!isPluginError(error)) return undefined;
   const { details, failureCause, remediation } = error.data;
   return {
@@ -489,196 +437,4 @@ export function createFiniteExecutionRunHostRuntime(
     ...lifecycle.runtime,
     waitForSettlement: () => execution,
   });
-}
-
-function createExecutionRunRuntimeFromConversation<Event extends AgentExecutionRunConversationEventV1>(
-  options: Omit<AgentExecutionRunConversationAdapterOptionsV1<Event>, 'openConversation'>,
-  session: AgentExecutionRunConversationRuntimeV1<Event>,
-): AgentExecutionRunRuntime {
-  const interaction = createNativeAgentTurnInteraction(options.request.runId);
-  let initialLocalInputId = options.request.kind === 'create' ? options.request.localInputId : undefined;
-  let subscription: Disposable | null = null;
-  const disposeAfterTerminal = (): void => {
-    void Promise.resolve().then(async () => await lifecycle.runtime.dispose()).catch(() => {
-      // The terminal Run fact remains authoritative when provider cleanup fails.
-    });
-  };
-  const lifecycle = createExecutionRunLifecycle({
-    runId: options.request.runId,
-    async send({ emit }, input, sendOptions) {
-      if (interaction.read()) return { status: 'unavailable' };
-      const occurrence = interaction.begin(sendOptions?.localInputId ?? initialLocalInputId);
-      initialLocalInputId = undefined;
-      let result: AgentExecutionRunSendResult;
-      try {
-        const causalPermissionAuthority = sendOptions?.causalPermissionAuthority
-          ?? options.request.causalPermissionAuthority;
-        const request = createNativeAgentInputRequest(occurrence, input, { kind: 'newTurn', turnId: occurrence.turnId }, causalPermissionAuthority);
-        result = await interaction.send(occurrence, () => session.send(request, sendOptions));
-      } catch (error) {
-        const diagnostic = readPluginErrorDiagnostic(error);
-        emit({ kind: 'run-failed', ...(diagnostic === undefined ? {} : { diagnostic }) });
-        try {
-          await lifecycle.runtime.dispose();
-        } catch {
-          // Preserve the send failure after cleanup has been attempted.
-        }
-        throw error;
-      }
-      if (result.status === 'admitted') return { status: 'admitted' };
-      emit({
-        kind: 'run-failed',
-        ...(result.diagnostic ? { diagnostic: result.diagnostic } : {}),
-      });
-      try {
-        await lifecycle.runtime.dispose();
-      } catch {
-        // Preserve the provider rejection after cleanup has been attempted.
-      }
-      return { status: result.status, diagnostic: result.diagnostic };
-    },
-    async stop(_lifecycle, stopOptions) {
-      const result = await interaction.cancel(async turnId => await session.cancel?.({ turnId, reason: 'user' }, stopOptions)
-        ?? { status: 'unsupported' as const });
-      if (result?.status === 'notRunning') {
-        await lifecycle.runtime.dispose();
-      }
-      return { status: result?.status ?? 'notRunning' };
-    },
-    async dispose() {
-      try {
-        subscription?.dispose();
-      } finally {
-        await session.dispose();
-      }
-    },
-  });
-  subscription = session.watch((event) => {
-    if (lifecycle.isTerminal()) return;
-    if (event.kind === 'usage-observed' || event.kind === 'skill-usage') {
-      if (event.turnId === undefined ? !interaction.read() : !interaction.observe(event)) {
-        return;
-      }
-      try {
-        if (event.kind === 'usage-observed' && !options.observeUsage) {
-          // Session-backed callers already own publication through their
-          // explicit observer. Detached finite Runs carry the same payload.
-          const { sessionId: _sessionId, sequence: _sequence, emittedAtMs, ...usage } = event as
-            Extract<Event, { kind: 'usage-observed' }> & { sessionId?: string; sequence?: number };
-          lifecycle.emit(usage, emittedAtMs);
-        }
-        // The kind check narrows the generic event to its usage members.
-        options.observeUsage?.(event as Extract<Event, { kind: 'usage-observed' | 'skill-usage' }>);
-      } catch {
-        // Usage publication is observational and cannot change Run lifecycle.
-      }
-      return;
-    }
-    const checkpointId = options.readCheckpointId?.(event);
-    if (checkpointId !== undefined && checkpointId !== null) {
-      lifecycle.emit({ kind: 'checkpoint', checkpointId }, event.emittedAtMs);
-      return;
-    }
-    const occurrence = interaction.observe(event);
-    if (event.kind === 'runtime-ended') {
-      lifecycle.emit({
-        kind: 'run-failed',
-        ...(event.diagnostic ? { diagnostic: event.diagnostic } : {}),
-      }, event.emittedAtMs);
-      disposeAfterTerminal();
-      return;
-    }
-    if (!occurrence) return;
-    if (
-      event.kind === 'input-rejected'
-      || event.kind === 'input-custody-unknown'
-      || event.kind === 'input-delivery-failed'
-    ) {
-      lifecycle.emit({
-        kind: 'run-failed',
-        diagnostic: event.kind === 'input-rejected' ? event.diagnostic : event.issue,
-      }, event.emittedAtMs);
-      disposeAfterTerminal();
-      return;
-    }
-    if (event.kind !== 'message-delta'
-      && event.kind !== 'transcript-message-committed'
-      && event.kind !== 'turn-progress'
-      && event.kind !== 'turn-complete'
-      && event.kind !== 'turn-failed'
-      && event.kind !== 'turn-cancelled') {
-      return;
-    }
-    if ((event.kind === 'message-delta' || event.kind === 'transcript-message-committed')
-      && event.sidechainId !== undefined) return;
-    switch (event.kind) {
-      case 'message-delta':
-        lifecycle.emit({ kind: 'output-delta', channel: event.channel, text: event.text,
-          ...(event.messageId ? { messageId: event.messageId } : {}),
-          ...(event.phase ? { phase: event.phase } : {}) }, event.emittedAtMs);
-        return;
-      case 'transcript-message-committed':
-        if (event.role !== 'assistant') return;
-        lifecycle.emit({ kind: 'output-message-committed', channel: 'assistant',
-          messageId: event.messageId, text: event.text }, event.emittedAtMs);
-        return;
-      case 'turn-progress':
-        lifecycle.emit({ kind: 'run-progress' }, event.emittedAtMs);
-        return;
-      case 'turn-complete':
-        lifecycle.emit(event.lengthStop
-          ? { kind: 'run-failed', diagnostic: event.lengthStop }
-          : { kind: 'run-complete' }, event.emittedAtMs);
-        disposeAfterTerminal();
-        return;
-      case 'turn-failed':
-        lifecycle.emit({ kind: 'run-failed', diagnostic: event.diagnostic }, event.emittedAtMs);
-        disposeAfterTerminal();
-        return;
-      case 'turn-cancelled':
-        lifecycle.emit({
-          kind: 'run-cancelled',
-          ...(event.diagnostic ? { diagnostic: event.diagnostic } : {}),
-        }, event.emittedAtMs);
-        disposeAfterTerminal();
-        return;
-    }
-  });
-  return lifecycle.runtime;
-}
-
-/**
- * Adapts a provider conversation that has no Happier Session identity into the
- * canonical Execution Run lifecycle. This is the truthful path used by
- * versioned protocol composers such as ACP execution-run V1.
- */
-export async function createExecutionRunHostBackendFromConversationRuntime<
-  Event extends AgentExecutionRunConversationEventV1 = AgentExecutionRunConversationEventV1,
->(
-  options: AgentExecutionRunConversationAdapterOptionsV1<Event>,
-): Promise<AgentExecutionRunRuntime> {
-  let conversation: AgentExecutionRunConversationRuntimeV1<Event> | null = null;
-  let runtime: AgentExecutionRunRuntime | null = null;
-  try {
-    conversation = await options.openConversation();
-    runtime = createExecutionRunRuntimeFromConversation(options, conversation);
-    if (options.request.kind === 'create') {
-      const result = await runtime.send(options.request.input, {
-        ...(options.request.localInputId ? { localInputId: options.request.localInputId } : {}),
-        ...(options.request.resultContract ? { resultContract: options.request.resultContract } : {}),
-        ...(options.request.causalPermissionAuthority
-          ? { causalPermissionAuthority: options.request.causalPermissionAuthority }
-          : {}),
-      });
-      if (result.status !== 'admitted') await runtime.dispose();
-    }
-    return runtime;
-  } catch (error) {
-    try {
-      await (runtime?.dispose() ?? conversation?.dispose());
-    } catch {
-      // Preserve the opening or initial admission failure after cleanup.
-    }
-    throw error;
-  }
 }

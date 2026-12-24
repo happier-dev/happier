@@ -1,4 +1,4 @@
-import { readAgentConversationOpener } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { AgentConversationOpener } from '@happier-dev/plugin-sdk/agents/runtime';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -95,7 +95,7 @@ runAgentSkillDeliveryContract({
 
 describe('Grok detached Run skills declaration', () => {
   it('K10 delivers skills through the actual registered Run leaf', async () => {
-    const openRun = readAgentConversationOpener(agentRuntime.sessions);
+    const openRun = (agentRuntime.sessions?.open as AgentConversationOpener | undefined);
     if (!openRun) throw new Error('Grok does not open background Runs.');
     const request: AgentExecutionRunOpenRequest = {
       kind: 'create', runId: 'grok-run', cwd: home,

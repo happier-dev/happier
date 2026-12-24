@@ -33,7 +33,7 @@ it('admits own browser Describe standalone Run through external dispatch', async
         executionRunContext: { versions: [1] } } } }] } }),
     files: { 'daemon.mjs': `import { factory } from './agent.mjs'; export function activate(api) {
       api.agents.register('agent', factory, { sessionRunnerFactory: { module: './agent.mjs', export: 'factory', runtimeApiVersion: 1 } }); }`,
-      'agent.mjs': `      async function openConversation() { let listener; return {
+      'agent.mjs': `      async function openRun() { let listener; return {
         watch(next) { listener = next; return { dispose() { listener = undefined; } }; },
         async send(input) { const turnId = input.delivery.turnId;
           listener?.({ kind: 'input-accepted', inputIds: input.inputIds, delivery: input.delivery });
@@ -42,9 +42,7 @@ it('admits own browser Describe standalone Run through external dispatch', async
           listener?.({ kind: 'turn-complete', turnId }); return { status: 'admitted' }; },
         async cancel() { return { status: 'notRunning' }; }, async dispose() { listener = undefined; }
       }; }
-      export function factory() { return { sessions: { async open() { throw new Error('Detached Run only'); },
-        executionRunContextV1: { openConversation }
-      } }; }` },
+      export function factory() { return { sessions: { open: openRun } }; }` },
   }, undefined, {
     credentials, accountActionCredentials: credentials, requesterCredentials: credentials, ordinaryAccountSession: true,
     externalActionAccountId: 'requester', homeServerIdentityId: homeId,

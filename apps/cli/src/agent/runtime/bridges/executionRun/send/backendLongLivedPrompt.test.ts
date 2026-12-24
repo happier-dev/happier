@@ -19,7 +19,7 @@ import { projectExecutionRunPublicState } from '../publicState';
 import { observeWorkflowDetachedExecutionRunInput } from '@/daemon/workflows/stepExecution';
 import { createNativeAgentExecutionRunHostRuntime } from '../nativeAgentExecutionRun';
 import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
-import { readAgentExecutionRunConversationFactory } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { AgentConversationOpener } from '@happier-dev/plugin-sdk/agents/runtime';
 import { createOpenCodeAgentRuntime } from '../../../../../../../../packages/plugins/opencode/src/agent/runtime/nativeRuntime';
 import { managedServiceHandle } from '../../../../../../../../packages/plugins/opencode/src/agent/runtime/server/assembly.managedServices.testkit';
 
@@ -1069,7 +1069,7 @@ describe('sendBackendLongLivedRun (resume)', () => {
     const lease = { pluginId: 'happier.agent.opencode', pluginVersion: '0.0.0', agentId: 'opencode', localAgentId: 'opencode',
       occurrenceId: 'open-code-custody', isCurrent: () => true };
     const host = createNativeAgentExecutionRunHostRuntime({ runtime: native,
-      executionRunContextV1: readAgentExecutionRunConversationFactory(native.sessions), retainedConversation: true, lease,
+      openRun: (native.sessions?.open as AgentConversationOpener | undefined), lease,
       generationSignal: lifetime.signal, supportsResume: true, options: {
         cwd: '/repo', runId: run.runId, scope: 'detached', backendId: 'opencode', permissionMode: 'read_only',
         isolation: { env: { HAPPIER_OPENCODE_BACKEND_MODE: 'server' } },

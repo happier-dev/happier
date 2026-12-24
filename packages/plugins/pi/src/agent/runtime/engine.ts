@@ -225,7 +225,7 @@ async function openPiConversation(
   }
 }
 
-const open: AgentConversationOpener = Object.assign(openPiConversation, { acceptsExecutionRunContextV1: true as const });
+const open: AgentConversationOpener = openPiConversation;
 
 export const createPiAgentRuntime = ((_context?: Parameters<AgentRuntimeFactory>[0]) => ({
   sessions: { open },

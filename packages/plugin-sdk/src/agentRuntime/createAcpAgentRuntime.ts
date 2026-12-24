@@ -1,7 +1,6 @@
 import { PluginError } from '../errors.js';
 import type { AgentAcpRuntimeComposer, AgentAcpRuntimeOptions } from './acp.js';
 import type { AgentSessionRuntimeContext } from './context.js';
-import type { AgentSessionRuntimeFactory } from './controls.js';
 import type { AgentRuntime } from './runtime.js';
 import type {
   AgentConversationOpener,
@@ -90,7 +89,7 @@ export function createAcpConversationOpener(
     }
     return await launched(request, context, (prepared, runtimeOptions) => context.protocols.acp.open(prepared, runtimeOptions));
   }
-  return Object.assign(open, { acceptsExecutionRunContextV1: true as const });
+  return open;
 }
 
 /** Compose a Session runtime from vendor ACP options using the host protocol. */
@@ -99,11 +98,9 @@ export function createAcpAgentRuntime(
     context: AgentSessionRuntimeContext | AgentExecutionRunRuntimeContextV1,
     request: AgentSessionOpenRequest | AgentExecutionRunOpenRequest,
   ) => AgentAcpRuntimeOptions | Promise<AgentAcpRuntimeOptions>),
-  options: Readonly<{ executionRunContextV1: boolean; openCloudSession?: OpenCloudSession }>,
+  options: Readonly<{ openCloudSession?: OpenCloudSession }> = {},
 ): AgentRuntime {
   const resolveRuntime = typeof runtime === 'function' ? runtime : () => runtime;
   const open = createAcpConversationOpener(async (request, context) => ({ options: await resolveRuntime(context, request) }), options);
-  // Without its mark the opener takes no background Runs.
-  const openSession: AgentSessionRuntimeFactory['open'] = (request, context) => open(request, context);
-  return Object.freeze({ sessions: Object.freeze({ open: options.executionRunContextV1 ? open : openSession }) });
+  return Object.freeze({ sessions: Object.freeze({ open }) });
 }

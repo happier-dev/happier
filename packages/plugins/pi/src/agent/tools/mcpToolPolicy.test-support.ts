@@ -1,4 +1,4 @@
-import { readAgentExecutionRunConversationFactory } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { AgentConversationOpener } from '@happier-dev/plugin-sdk/agents/runtime';
 import { openFiniteAgentConversation } from '../../../../../plugin-sdk/src/testing/agentExecutionRunContract.test-support.js';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -404,7 +404,7 @@ export function createPiMcpToolPolicyContractFixture(options: Readonly<{
   },
   async openRun(request) {
     const open = (request: Parameters<typeof openFiniteAgentConversation>[1], context: AgentExecutionRunRuntimeContextV1) =>
-      openFiniteAgentConversation(readAgentExecutionRunConversationFactory(createPiAgentRuntime().sessions)!, request, context);
+      openFiniteAgentConversation((createPiAgentRuntime().sessions?.open as AgentConversationOpener), request, context);
     return await open({ ...request, mcpServers: addBrokenServer(request.mcpServers),
       mcpServersStrictMode: request.mcpServersStrictMode ?? true,
       launchEnvironment: { values: { PI_CODING_AGENT_DIR: cwd }, unset: [] } },

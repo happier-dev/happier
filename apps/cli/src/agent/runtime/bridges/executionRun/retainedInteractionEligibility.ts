@@ -3,10 +3,9 @@ import type { AgentSessionCapabilities } from '@/plugins/projection/registry/age
 /**
  * Which existing Execution Run adapter owns this run.
  *
- * `retained_agent_session` keeps one Agent Session runtime across turns;
- * `finite_agent_session` projects a Session runtime into a terminalizing finite
- * run; `native_execution_run` belongs to Agents whose genuine owner is native
- * Execution Runs.
+ * `retained_agent_session` keeps one Agent conversation across turns.
+ * `finite_agent_session` identifies an unsupported Session capability for this scope.
+ * `native_execution_run` belongs to execution-primary Agents such as native Review.
  */
 export type ExecutionRunSessionAdapterSelection = import('@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc').ExecutionRunRolePolicySurfaceV1;
 
@@ -21,8 +20,6 @@ export type ExecutionRunSessionAdapterInput = Readonly<{
     hasParentSessionCustody: boolean;
     /** True when the selected Agent runtime exposes a Session runtime at all. */
     agentExposesSessionRuntime: boolean;
-    /** The selected generation exposes the optional detached multi-turn facet. */
-    agentExposesDetachedConversation: boolean;
     /** The selected Agent generation's declared Session capabilities, if any. */
     sessionCapabilities: AgentSessionCapabilities | null;
 }>;
@@ -43,11 +40,11 @@ export function selectExecutionRunSessionAdapter(
         && capabilities.open.includes('create')
         && capabilities.delivery.includes('newTurn');
     if (!retainable) return 'finite_agent_session';
-    if (input.scope === 'detached' && !input.agentExposesDetachedConversation) {
+    if (input.scope === 'detached' && !capabilities.executionRunContext?.versions.includes(1)) {
         return 'finite_agent_session';
     }
     if (input.scope === 'session_owned' && !input.hasParentSessionCustody) {
         return 'finite_agent_session';
     }
-    return input.scope === 'detached' ? 'retained_agent_conversation' : 'retained_agent_session';
+    return 'retained_agent_session';
 }

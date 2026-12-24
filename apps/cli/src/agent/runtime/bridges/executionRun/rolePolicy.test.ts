@@ -6,8 +6,8 @@ import { readAgentExecutionRunCapabilities } from '@/plugins/projection/registry
 
 const base: ExecutionRunSessionAdapterInput = {
     scope: 'detached', hasParentSessionCustody: false,
-    agentExposesSessionRuntime: true, agentExposesDetachedConversation: true,
-    sessionCapabilities: { open: ['create'], delivery: ['newTurn'], cancel: true, workspaceWrites: 'deny' },
+    agentExposesSessionRuntime: true,
+    sessionCapabilities: { open: ['create'], delivery: ['newTurn'], cancel: true, executionRunContext: { versions: [1] }, workspaceWrites: 'deny' },
 };
 
 describe('selected execution surface Role policy', () => {
@@ -19,9 +19,9 @@ describe('selected execution surface Role policy', () => {
             .toEqual({ status: 'enforceable', surface: 'native_execution_run' });
     });
     it.each([
-        { input: base, surface: 'retained_agent_conversation', allowed: true },
-        { input: { ...base, sessionCapabilities: { ...base.sessionCapabilities!, workspaceWrites: undefined } }, surface: 'retained_agent_conversation', allowed: false },
-        { input: { ...base, agentExposesDetachedConversation: false }, surface: 'finite_agent_session', allowed: true },
+        { input: base, surface: 'retained_agent_session', allowed: true },
+        { input: { ...base, sessionCapabilities: { ...base.sessionCapabilities!, workspaceWrites: undefined } }, surface: 'retained_agent_session', allowed: false },
+        { input: { ...base, sessionCapabilities: { ...base.sessionCapabilities!, executionRunContext: undefined } }, surface: 'finite_agent_session', allowed: true },
         { input: { ...base, scope: 'session_owned' as const }, surface: 'finite_agent_session', allowed: true },
         { input: { ...base, agentExposesSessionRuntime: false }, surface: 'native_execution_run', allowed: false },
     ])('uses $surface with denial=$allowed', ({ input, surface, allowed }) => {

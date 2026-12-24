@@ -177,7 +177,7 @@ export async function createManagedRunLaunchFixture(input: Readonly<{ directory?
       unsupportedSendDiagnostic: { code: 'fixture_finite_run', message: 'Fixture Run is finite' }
     });
   }
-  function openConversation(request, context) {
+  function openRun(request, context) {
     if (request.kind !== 'create'${input.resumableConversation ? " && request.kind !== 'resume'" : ''}) throw new Error('Fixture supports create only');
     const listeners = new Set();
     const emit = event => { for (const listener of listeners) listener(event); };
@@ -202,7 +202,8 @@ export async function createManagedRunLaunchFixture(input: Readonly<{ directory?
       async dispose() { listeners.clear(); }
     };
   }
-  export function fixtureAgentRuntimeFactory() { return { sessions: { executionRunContextV1: { openConversation }, async open(request, context) {
+  export function fixtureAgentRuntimeFactory() { return { sessions: { async open(request, context) {
+    if ('runId' in request) return openRun(request, context);
     const listeners = new Set();
     let sequence = 0;
     const emit = event => { const value = { ...event, sequence: ++sequence, sessionId: request.sessionId, emittedAtMs: Date.now() };

@@ -1,3 +1,4 @@
+import { createFixtureConversationOpener } from '@/testkit/backends/createFixtureConversationOpener';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
@@ -205,7 +206,7 @@ else if (args[0] === 'review') {
     } };
     const resumableReview = ReviewModelOutputV1Schema.parse({ reviewOutcome: 'complete',
       summary: 'Resumable review complete', overviewMarkdown: 'No findings.', findings: [], questions: [], assumptions: [] });
-    const openConversation = async (): Promise<AgentExecutionRunConversationRuntimeV1> => {
+    const openRun = async (): Promise<AgentExecutionRunConversationRuntimeV1> => {
       let emit: ((event: AgentExecutionRunConversationEventV1) => void) | null = null;
       return {
         watch(listener) {
@@ -229,8 +230,7 @@ else if (args[0] === 'review') {
       };
     };
     const createResumableRuntime: AgentRuntimeFactory = () => ({ sessions: {
-      async open() { throw new Error('Detached review does not open a Session'); },
-      executionRunContextV1: { openConversation },
+      open: createFixtureConversationOpener(openRun),
     } });
     const resumable = definePlugin({ id: 'test.review-follow-up', version: '0.0.0', displayName: 'Resumable reviewer',
       entrypoints: { daemon: './daemon.mjs' }, agents: { reviewer: {
@@ -491,8 +491,8 @@ else if (args[0] === 'review') {
     let providerOpened = new Promise<void>((resolve) => { resolveProviderOpened = resolve; });
     const finiteTurnAuthorities: SessionExecutionRunBrokerAuthorityResponseV1[] = [];
     // The authored public-SDK leaf stands in for the external provider process.
-    // Its canonical SDK conversation adapter and every host owner remain real.
-    const openConversation = async (request: AgentExecutionRunOpenRequest): Promise<AgentExecutionRunConversationRuntimeV1> => {
+    // The shared conversation and every host owner remain real.
+    const openRun = async (request: AgentExecutionRunOpenRequest): Promise<AgentExecutionRunConversationRuntimeV1> => {
       providerRequests.push(request);
       if (request.kind === 'fork') throw new Error('Fixture does not support fork');
       if (request.kind === 'resume') {
@@ -577,8 +577,7 @@ else if (args[0] === 'review') {
           connectedAccounts: [{ purpose: 'primary', service }],
           capabilities: { sessions: { open: ['create', 'resume'], delivery: ['newTurn'], cancel: true,
             executionRunContext: { versions: [1] } } } },
-        factory: () => ({ sessions: { open: openSession,
-          executionRunContextV1: { openConversation } } }),
+        factory: () => ({ sessions: { open: createFixtureConversationOpener(openRun, openSession) } }),
         sessionRunnerFactory: { module: './agent-runtime.mjs', export: 'createRuntime', runtimeApiVersion: 1 },
       } } });
     const agent = { pluginId: plugin.manifest.id, localId: 'agent' };
@@ -591,20 +590,19 @@ else if (args[0] === 'review') {
         read: () => ({ enabled: false, status: { kind: 'disabled' }, workspaceRoots: [] }),
       } },
       plugins: [{ manifest: plugin.manifest, files: {
-        'agent-runtime.mjs': `let openSession, openConversation, prepare; export function configure(sessionCallback, conversationCallback, prepareCallback) { openSession = sessionCallback; openConversation = conversationCallback; prepare = prepareCallback; }
+        'agent-runtime.mjs': `let openSession, openRun, prepare; export function configure(sessionCallback, conversationCallback, prepareCallback) { openSession = sessionCallback; openRun = conversationCallback; prepare = prepareCallback; }
           export function prepareEnvironment(input) { return prepare(input); }
           export function createRuntime() { return { sessions: {
-            open: request => openSession(request),
-            executionRunContextV1: { openConversation: request => openConversation(request) } } }; }`,
+            open: request => 'runId' in request ? openRun(request) : openSession(request) } }; }`,
         'daemon.mjs': `import * as leaf from './agent-runtime.mjs';
           export function activate(api) { api.agents.register('agent', leaf.createRuntime, {
             sessionRunnerFactory: { module: './agent-runtime.mjs', export: 'createRuntime', runtimeApiVersion: 1 },
             connectedAccountLaunch: { prepareEnvironment: input => leaf.prepareEnvironment(input) } }); }
-          export function configureUnitLeaf(openSession, openConversation, prepare) { leaf.configure(openSession, openConversation, prepare); return { activate }; }`,
+          export function configureUnitLeaf(openSession, openRun, prepare) { leaf.configure(openSession, openRun, prepare); return { activate }; }`,
       }, instantiateCommittedModule(module) {
         const configure = module.configureUnitLeaf;
         if (typeof configure !== 'function') throw new Error('Missing provider boundary fixture');
-        const configured: unknown = configure(openSession, openConversation, prepareCodexConnectedAccountLaunchEnvironment);
+        const configured: unknown = configure(openSession, openRun, prepareCodexConnectedAccountLaunchEnvironment);
         if (!configured || typeof configured !== 'object' || !('activate' in configured)) throw new Error('Missing activation');
         return configured as PluginDaemonModuleNamespace;
       } }] });
@@ -750,6 +748,7 @@ else if (args[0] === 'review') {
         }),
       ]);
       if (intent === 'task') {
+        await vi.waitFor(() => expect(finiteTurnAuthorities).toHaveLength(1));
         expect(finiteTurnAuthorities).toEqual([expect.objectContaining({
           status: 'current', parentSessionId: null, intent: 'task', runtimeState: 'active_turn',
           activeTurnId: expect.any(String),

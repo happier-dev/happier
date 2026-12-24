@@ -249,7 +249,7 @@ export const createOpenCodeAgentRuntime: AgentRuntimeFactory = () => {
     if ('sessionId' in request && !('executionRun' in host)) return openOpenCodeConversation(request, host, controlsOwner.bindActiveSkillsReader);
     throw new Error('OpenCode conversation request must match the admitted host scope');
   }
-  const opener: AgentConversationOpener = Object.assign(open, { acceptsExecutionRunContextV1: true as const });
+  const opener: AgentConversationOpener = open;
   return {
     toolExecution: { capability: 'observable' },
     sessions: {

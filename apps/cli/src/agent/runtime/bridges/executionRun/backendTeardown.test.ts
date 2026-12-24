@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
-import { readAgentExecutionRunConversationFactory, type AgentExecutionRunRuntimeContextV1 } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { AgentConversationOpener, AgentExecutionRunRuntimeContextV1 } from '@happier-dev/plugin-sdk/agents/runtime';
 
 import { createCodexAgentRuntime } from '../../../../../../../packages/plugins/codex/src/agent/runtime/engine';
 import { createStablePluginExecService } from '@/plugins/runtime/invocation/services/exec';
@@ -61,7 +61,7 @@ describe('native Codex bounded backend process lifetime', () => {
         });
         return createNativeAgentExecutionRunHostRuntime({
           runtime,
-          executionRunContextV1: readAgentExecutionRunConversationFactory(runtime.sessions)!,
+          openRun: (runtime.sessions?.open as AgentConversationOpener),
           lease: { pluginId: 'happier.codex', pluginVersion: '1.0.0', agentId: 'codex', localAgentId: 'codex', occurrenceId: runId, isCurrent: () => true },
           options: { cwd: directory, runId, scope: 'detached', backendId: 'codex', permissionMode: 'read_only', start: { intent: 'delegate' } },
           supportsResume: true,

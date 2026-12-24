@@ -53,7 +53,7 @@ it('generates saved Changes revisions with a selected Connected Account through 
   // Observe the external Agent's actual Session configuration. Internal
   // comparison dispatch, Run admission and native Session creation stay real.
   agent.files['agent.mjs'] = `import { appendFileSync } from 'node:fs';\n${agent.files['agent.mjs']}`;
-  for (const opening of ['async open(request, { services }) {', 'async openConversation(request, { services }) {', 'async open(request, context) {']) {
+  for (const opening of ['async open(request, { services }) {', 'async function openRun(request, { services }) {', 'async open(request, context) {']) {
     agent.files['agent.mjs'] = agent.files['agent.mjs'].replace(opening, `${opening}
       appendFileSync(${JSON.stringify(configurationPath)}, JSON.stringify({ configuration: request.configuration }) + '\\n');`);
   }

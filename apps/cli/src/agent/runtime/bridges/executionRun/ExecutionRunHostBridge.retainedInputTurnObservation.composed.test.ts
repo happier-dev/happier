@@ -1,3 +1,4 @@
+import { createFixtureConversationOpener } from '@/testkit/backends/createFixtureConversationOpener';
 import {
     createActionExecutor, createWorkflowAccountRunActionOwner, deriveWorkflowSessionInputLocalIdV2,
     sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1,
@@ -50,7 +51,7 @@ import { ScmDiffSummaryPublicationReceiptSchema } from '@happier-dev/protocol/sc
 import { ScmDiffSummaryGenerateOutputSchema } from '@happier-dev/protocol/scm/diffSummary';
 import { HappierMetaEnvelopeSchema } from '@happier-dev/protocol/messages/structured/HappierMetaEnvelope';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
-import type { AgentSessionRuntimeEvent, AgentExecutionRunConversationEventV1, AgentSessionExecutionRunRuntimeFactoryV1 } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { AgentSessionRuntimeEvent, AgentExecutionRunConversationEventV1 } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { ExecutionRunHostRuntime } from './executionRunHostRuntime';
 import { createNativeAgentExecutionRunHostRuntime, createNativeAgentSessionInteractionHostRuntime } from './nativeAgentExecutionRun';
 import { createNativeSessionBoundary, createVoiceSessionContextLease } from './testkit/nativeSessionContext';
@@ -66,7 +67,7 @@ import { createOpenCodeManagedCustodyFixture } from './testkit/openCodeManagedCu
 import { observeWorkflowDetachedExecutionRunInput } from '@/daemon/workflows/stepExecution';
 import { observeWorkflowDetachedRunRecovery } from '@/daemon/workflows/detachedRunRecovery';
 import { createWorkflowInvocationRecoveryFactWriter } from '@/daemon/workflows/recovery';
-import { readAgentExecutionRunConversationFactory } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { AgentConversationOpener } from '@happier-dev/plugin-sdk/agents/runtime';
 import { createOpenCodeAgentRuntime } from '../../../../../../../packages/plugins/opencode/src/agent/runtime/nativeRuntime';
 import { createOpenCodeServerRuntimeAssembly } from '../../../../../../../packages/plugins/opencode/src/agent/runtime/server/assembly';
 import { createContextFixture as createOpenCodeContextFixture } from '../../../../../../../packages/plugins/opencode/src/agent/runtime/server/assembly.managedServices.testkit';
@@ -312,7 +313,7 @@ function createRetainedOpenCodeBackend(provider: Awaited<ReturnType<typeof creat
         const runtime = await createOpenCodeAgentRuntime({ plugin: { id: 'happier.agent.opencode', version: '0.0.0' },
             agent: { id: 'opencode' }, signal: provider.signal });
         return createNativeAgentExecutionRunHostRuntime({
-            runtime, executionRunContextV1: readAgentExecutionRunConversationFactory(runtime.sessions), retainedConversation: true,
+            runtime, openRun: (runtime.sessions?.open as AgentConversationOpener | undefined),
             lease: { pluginId: 'happier.agent.opencode', pluginVersion: '0.0.0', agentId: 'opencode',
                 localAgentId: 'opencode', occurrenceId: 'opencode-custody-exit', isCurrent: () => !provider.signal.aborted },
             generationSignal: provider.signal, supportsResume: true, services: Promise.resolve(provider.services),
@@ -838,12 +839,12 @@ describe('ExecutionRunHostBridge retained exact input observation', () => {
             const runId = 'codex-input-without-caller-id';
             const providerSessionId = 'fixture-existing-thread';
             const requester = { accountId: 'original-requester', serverId: 'test-home', machineId: 'machine-1', installationId: 'installation-1' };
-            const factory: AgentSessionExecutionRunRuntimeFactoryV1 = {
-                openConversation: request => openConfiguredRun(request.kind === 'resume' ? request.checkpointId : undefined),
+            const factory: { openRun: NonNullable<Parameters<typeof createNativeAgentExecutionRunHostRuntime>[0]['openRun']> } = {
+                openRun: request => openConfiguredRun(request.kind === 'resume' ? request.checkpointId : undefined),
             };
             const backend = createLazyExecutionRunHostRuntime({ resolveRuntime: async () => createNativeAgentExecutionRunHostRuntime({
-                runtime: { sessions: { async open() { throw new Error('Expected detached Codex conversation'); }, executionRunContextV1: factory } },
-                executionRunContextV1: factory, retainedConversation: true, supportsResume: true,
+                runtime: { sessions: { open: createFixtureConversationOpener(factory.openRun) } },
+                openRun: factory.openRun, supportsResume: true,
                 lease: { pluginId: 'happier.agent.codex', pluginVersion: '1.0.0', agentId: 'codex',
                     localAgentId: 'codex', occurrenceId: 'codex-id-less', isCurrent: () => true },
                 options: { cwd: directory, runId, scope: 'detached', backendId: 'codex', permissionMode: 'read_only',
@@ -1148,8 +1149,8 @@ describe('ExecutionRunHostBridge retained exact input observation', () => {
         let publish: ((event: AgentExecutionRunConversationEventV1) => void) | undefined;
         const nativeTurnIds: string[] = [];
         const cancel = vi.fn(async (_input: { turnId: string; reason: string }) => ({ status: 'requested' as const }));
-        const factory: AgentSessionExecutionRunRuntimeFactoryV1 = {
-            async openConversation() { return {
+        const factory: { openRun: NonNullable<Parameters<typeof createNativeAgentExecutionRunHostRuntime>[0]['openRun']> } = {
+            async openRun() { return {
                 watch(listener) { publish = listener; listener({ kind: 'provider-session-id', providerSessionId: 'detached-native' }); return { dispose() {} }; },
                 async send(input) {
                     nativeTurnIds.push(input.delivery.turnId);
@@ -1169,8 +1170,8 @@ describe('ExecutionRunHostBridge retained exact input observation', () => {
             }; },
         };
         const native = createNativeAgentExecutionRunHostRuntime({
-            runtime: { sessions: { async open() { throw new Error('Detached Run cannot open a Session'); }, executionRunContextV1: factory } },
-            executionRunContextV1: factory, retainedConversation: true, supportsResume: true,
+            runtime: { sessions: { open: createFixtureConversationOpener(factory.openRun) } },
+            openRun: factory.openRun, supportsResume: true,
             lease: { pluginId: 'acme.exit', pluginVersion: '1.0.0', agentId: 'acme.exit/default',
                 localAgentId: 'default', occurrenceId: 'detached-exit', isCurrent: () => true },
             options: { cwd: '/repo', runId: 'run-1', scope: 'detached', backendId: 'acme.exit/default', permissionMode: 'read_only',
@@ -1206,7 +1207,7 @@ describe('ExecutionRunHostBridge retained exact input observation', () => {
                     .resolves.toMatchObject({ ok: true, status: 'requested' });
                 expect(cancel).toHaveBeenCalledExactlyOnceWith({ turnId: nativeTurnIds[1], reason: 'user' }, { signal: expect.any(AbortSignal) });
                 expect(manager.getPublic('run-1')?.inputTurns?.current?.state).toBe('active');
-                publish!({ kind: 'turn-cancelled', turnId: nativeTurnIds[1]! });
+                publish!({ kind: 'turn-cancelled', turnId: nativeTurnIds[1]!, cause: 'user' });
                 await vi.waitFor(() => expect(manager.getPublic('run-1')?.inputTurns?.last)
                     .toMatchObject({ state: 'cancelled', inputIds: ['cancel-me'] }));
                 await expect(manager.send('run-1', { message: 'Continue', localInputId: 'next-input' })).resolves.toMatchObject({ ok: true });

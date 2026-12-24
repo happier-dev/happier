@@ -1,4 +1,4 @@
-import { readAgentConversationOpener } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { AgentConversationOpener } from '@happier-dev/plugin-sdk/agents/runtime';
 import { describe, expect, it, vi } from 'vitest';
 import type { AgentExecutionRunRuntimeContextV1 } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { ConnectedAccountBindingEvent } from '@happier-dev/plugin-sdk/connected-accounts';
@@ -31,12 +31,12 @@ describe('OpenCode finite-run admission lifetime', () => {
     const request = { kind: 'create' as const, runId: 'admitted-run', cwd: '/workspace',
       profile: { pluginId: 'happier.agent.opencode', localId: 'default' }, input: { text: 'Work.' },
       runtimeDescriptorV1: { v: 1 as const, agentId: 'opencode', agent: { backendMode: 'acp' } } };
-    const run = await readAgentConversationOpener(runtime.sessions)!(request, context);
+    const run = await (runtime.sessions?.open as AgentConversationOpener)(request, context);
     try {
       expect(dispose).not.toHaveBeenCalled();
       await expect(run.send({ text: 'Continue.' })).resolves.toMatchObject({ status: 'admitted' });
       invalidateBeforeOpen = true;
-      await expect(readAgentConversationOpener(runtime.sessions)!({ ...request, runId: 'next-run' }, context))
+      await expect((runtime.sessions?.open as AgentConversationOpener)({ ...request, runId: 'next-run' }, context))
         .rejects.toThrow('invalidated before opening');
       expect(open).toHaveBeenCalledOnce();
     } finally { await run.dispose(); }

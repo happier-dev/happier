@@ -1,3 +1,4 @@
+import { openFiniteConversationFixture } from '../../../../../../../packages/plugin-sdk/src/testing/finiteConversationFixture.js';
 import { openFiniteAgentConversation } from '../../../../../../../packages/plugin-sdk/src/testing/agentExecutionRunContract.test-support.js';
 import { createFiniteAcpRunFixture } from '../../testkit/createFiniteAcpRunFixture';
 import { describe, expect, it, vi, type Mock } from 'vitest';
@@ -22,7 +23,7 @@ import type {
   AgentRuntimeFactory,
 } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { ExecService } from '@happier-dev/plugin-sdk/exec';
-import { AgentSessionRuntimeEventSchema, createExecutionRunHostBackendFromConversationRuntime, readAgentExecutionRunConversationFactory } from '@happier-dev/plugin-sdk/agents/runtime';
+import { AgentSessionRuntimeEventSchema, type AgentConversationOpener } from '@happier-dev/plugin-sdk/agents/runtime';
 import { createAgentLaunchObserver, type AgentLaunchObserverBoundaries } from '@happier-dev/plugin-sdk/testing';
 import { createCodexAgentRuntime } from '../../../../../../../packages/plugins/codex/src/agent/runtime/engine';
 import { prepareSessionMcpLocalTransport } from '@/mcp/runtime/sessionMcpLocalTransport';
@@ -2538,15 +2539,15 @@ describe('createPublicAcpSession', () => {
         const request = { kind: 'create' as const, cwd: dir, runId: 'cursor-run', profile: { pluginId, localId: agent.id }, launchEnvironment };
         const detached = createAcpExecutionRunRuntimeContextFixture({ pluginId, agentId: agent.id,
           executionRunId: request.runId, directory: dir, signal, services, protocols });
-        const openConversation = (input: string) => sessions.open({ ...request, input: { text: input } }, detached.context);
+        const open = (input: string) => sessions.open({ ...request, input: { text: input } }, detached.context);
         try {
           if (scope === 'finite') {
             for (const [input, expected] of [
               ['text', 'run-complete'], ['empty', 'cursor_empty_provider_response'], ['limited', 'acp_turn_failed'],
               ['billing', 'cursor_payment_method_required'],
             ] as const) {
-              const run = await createExecutionRunHostBackendFromConversationRuntime({
-                request: { ...request, input: { text: input } }, openConversation: () => openConversation(input),
+              const run = await openFiniteConversationFixture({
+                request: { ...request, input: { text: input } }, open: () => open(input),
               });
               const events: AgentExecutionRunEvent[] = [];
               const watch = run.watch(event => events.push(event));
@@ -2567,7 +2568,7 @@ describe('createPublicAcpSession', () => {
           }) : null;
           try {
             const session = attached ? await sessions.open({ kind: 'create', sessionId, cwd: dir, launchEnvironment }, attached.context) : null;
-            const conversation = session ?? await openConversation('initial input belongs to the host');
+            const conversation = session ?? await open('initial input belongs to the host');
             const events: AgentExecutionRunConversationEventV1[] = [];
             const watch = conversation.watch((event: AgentExecutionRunConversationEventV1) => events.push(event));
             try {
@@ -2636,9 +2637,9 @@ describe('createPublicAcpSession', () => {
         localInputId: 'execution-input-1',
         input: { text: 'hello' },
       };
-      const run = await createExecutionRunHostBackendFromConversationRuntime({
+      const run = await openFiniteConversationFixture({
         request,
-        openConversation: () => createPublicAcpExecutionRunConversation(request, fixture.options, fixture.dependencies),
+        open: () => createPublicAcpExecutionRunConversation(request, fixture.options, fixture.dependencies),
         readCheckpointId: event => event.kind === 'provider-session-id' ? event.providerSessionId : null,
       });
       const events: AgentExecutionRunEvent[] = [];
@@ -2686,9 +2687,8 @@ describe('createPublicAcpSession', () => {
         : agent === 'codex' ? await createCodexAgentRuntime({} as Parameters<typeof createCodexAgentRuntime>[0])
         : agent === 'kilo' ? await createKiloAgentRuntime({} as Parameters<typeof createKiloAgentRuntime>[0])
         : agent === 'gemini' ? await createGeminiAgentRuntime({} as Parameters<typeof createGeminiAgentRuntime>[0])
-        : await createHostDeclarativeAcpAgentRuntimeFactory({ ...fixture.options, definition: { mcp: { policy: 'pass_through' } } },
-          { executionRunContextV1: true })({} as Parameters<typeof createCodexAgentRuntime>[0]);
-      const factory = readAgentExecutionRunConversationFactory(runtime.sessions);
+        : await createHostDeclarativeAcpAgentRuntimeFactory({ ...fixture.options, definition: { mcp: { policy: 'pass_through' } } })({} as Parameters<typeof createCodexAgentRuntime>[0]);
+      const factory = (runtime.sessions?.open as AgentConversationOpener | undefined);
       if (!factory) throw new Error(`Missing Run conversation opener for ${pluginId}`);
       const unavailableServices = createUnavailablePluginServices();
       const runHelp: ExecService['run'] = async () => ({
@@ -2710,17 +2710,18 @@ describe('createPublicAcpSession', () => {
         } },
       });
       const { context } = runFixture;
+      const permissionIntent = agent === 'kilo' ? 'read-only' : 'default';
       const request = { kind: 'create' as const, runId: context.executionRun.id,
         cwd: dir, profile: { pluginId, localId: 'default' },
         launchEnvironment: { values: { HAPPIER_CODEX_BACKEND_MODE: 'acp', ...(agent === 'gemini'
           ? { HOME: dir, GEMINI_CLI_HOME: dir, GEMINI_API_KEY: 'fixture-gemini-key' } : {}) }, unset: [] },
         configuration: AgentSessionConfigurationSnapshotV1Schema.parse({
           mode: { value: null, updatedAtMs: 0 }, model: { value: null, updatedAtMs: 0 },
-          permissionIntent: { value: 'default', updatedAtMs: 0 }, options: {},
+          permissionIntent: { value: permissionIntent, updatedAtMs: 0 }, options: {},
         }),
         input: { text: 'initial input belongs to the host' },
       };
-      const conversation = await factory.openConversation!(request, context);
+      const conversation = await factory(request, context);
       const events: AgentExecutionRunConversationEventV1[] = [];
       const subscription = conversation.watch(event => events.push(event));
       try {
@@ -2728,21 +2729,21 @@ describe('createPublicAcpSession', () => {
         for (const [index, turnId] of ['turn-1', 'turn-2', 'turn-3'].entries()) {
           await expect(conversation.send({ inputIds: [turnId], input: { text: turnId },
             delivery: { kind: 'newTurn', turnId },
-          }, agent === 'kilo' ? { permissionIntent: 'default' } : undefined)).resolves.toMatchObject({ status: 'admitted' });
+          }, agent === 'kilo' ? { permissionIntent } : undefined)).resolves.toMatchObject({ status: 'admitted' });
           await vi.waitFor(() => expect(events).toContainEqual(expect.objectContaining({ kind: 'turn-complete', turnId })));
           const output = events.filter(event => event.kind === 'message-delta' && event.turnId === turnId)
             .map(event => event.kind === 'message-delta' ? event.text : '').join('');
           expect(JSON.parse(output)).toMatchObject({ turn: index + 1, previousInput: index === 0 ? null : `turn-${index}`,
-            ...(agent === 'kilo' ? { nativePolicy: { '*': 'ask', read: 'allow', write: 'ask', bash: 'ask' } } : {}),
+            ...(agent === 'kilo' ? { nativePolicy: { '*': 'deny', read: 'allow', write: 'deny', bash: 'deny' } } : {}),
           });
         }
         expect(events.filter(event => event.kind === 'turn-complete')).toHaveLength(3);
         expect(events.every(event => !('sessionId' in event))).toBe(true);
         if (agent === 'kilo') {
-          await expect(conversation.send({ inputIds: ['narrowed-input'], input: { text: 'cannot change launch-only policy' },
-            delivery: { kind: 'newTurn', turnId: 'narrowed-turn' },
-          }, { permissionIntent: 'read-only' })).resolves.toMatchObject({ status: 'unsupported' });
-          expect(events.some(event => 'turnId' in event && event.turnId === 'narrowed-turn')).toBe(false);
+          await expect(conversation.send({ inputIds: ['changed-input'], input: { text: 'cannot change launch-only policy' },
+            delivery: { kind: 'newTurn', turnId: 'changed-turn' },
+          }, { permissionIntent: 'yolo' })).resolves.toMatchObject({ status: 'unsupported' });
+          expect(events.some(event => 'turnId' in event && event.turnId === 'changed-turn')).toBe(false);
         }
         const laterEvents: AgentExecutionRunConversationEventV1[] = [];
         const laterSubscription = conversation.watch(event => laterEvents.push(event));
@@ -2751,7 +2752,7 @@ describe('createPublicAcpSession', () => {
         const olderHostContext = { ...context, protocols: { acp: {
           ...context.protocols.acp, openExecutionRunConversationV1: undefined,
         } } };
-        await expect(Promise.resolve().then(() => factory.openConversation!(request, olderHostContext)))
+        await expect(Promise.resolve().then(() => factory(request, olderHostContext)))
           .rejects.toMatchObject({ code: 'execution_run_protocol_unsupported' });
         if (agent === 'kilo') {
           await conversation.dispose();
@@ -2761,13 +2762,13 @@ describe('createPublicAcpSession', () => {
             { configuration: { ...request.configuration, mode: { value: 'yolo', updatedAtMs: 1 } } },
           ];
           for (const unsafeLaunch of unsafeLaunches) {
-            const overridden = await factory.openConversation!({ ...request, ...unsafeLaunch }, context);
+            const overridden = await factory({ ...request, ...unsafeLaunch }, context);
             const overriddenEvents: AgentExecutionRunConversationEventV1[] = [];
             const overriddenWatch = overridden.watch(event => overriddenEvents.push(event));
             try {
               await expect(overridden.send({ inputIds: ['overridden-input'], input: { text: 'must not prompt' },
                 delivery: { kind: 'newTurn', turnId: 'overridden-turn' },
-              }, { permissionIntent: 'default' })).resolves.toMatchObject({ status: 'unsupported' });
+              }, { permissionIntent })).resolves.toMatchObject({ status: 'unsupported' });
               expect(overriddenEvents.some(event => 'turnId' in event && event.turnId === 'overridden-turn')).toBe(false);
             } finally { overriddenWatch.dispose(); await overridden.dispose(); }
           }
@@ -2818,7 +2819,7 @@ describe('createPublicAcpSession', () => {
         if (!factory) {
           if (declaration.kind !== 'acp') throw new Error(`Missing bundled conversation fixture for ${pluginId}/${localId}`);
           factory = createHostDeclarativeAcpAgentRuntimeFactory(
-            normalizePluginDeclarativeAcpRuntime(declaration), { executionRunContextV1: true },
+            normalizePluginDeclarativeAcpRuntime(declaration),
           );
         }
         const { signal } = fixture.dependencies;
@@ -2848,7 +2849,7 @@ describe('createPublicAcpSession', () => {
           } satisfies typeof unavailable.settings,
         };
         const runtime = await factory({ plugin: { id: pluginId, version: '0.0.0' }, agent: { id: localId }, signal });
-        const open = readAgentExecutionRunConversationFactory(runtime.sessions);
+        const open = (runtime.sessions?.open as AgentConversationOpener | undefined);
         if (!open) throw new Error(`Missing Run conversation opener for ${pluginId}`);
         const runContexts: Array<ReturnType<typeof createAcpExecutionRunRuntimeContextFixture>> = [];
         try {
@@ -2866,7 +2867,7 @@ describe('createPublicAcpSession', () => {
               } },
             });
             runContexts.push(runContext);
-            return open.openConversation(request, runContext.context);
+            return open(request, runContext.context);
           }, kind => ({
             signal,
             request: { kind: 'create', runId: `${localId}-${kind}`, cwd: dir,
@@ -2918,11 +2919,11 @@ describe('createPublicAcpSession', () => {
         const pluginId = 'acme.plugin';
         const agentId = 'raw-policy';
         const runId = 'raw-policy-retained';
-        const runtime = await createHostDeclarativeAcpAgentRuntimeFactory(runtimeOptions, { executionRunContextV1: true })({
+        const runtime = await createHostDeclarativeAcpAgentRuntimeFactory(runtimeOptions)({
           plugin: { id: pluginId, version: '0.0.0' }, agent: { id: agentId }, signal: fixture.dependencies.signal,
         });
-        const host = createNativeAgentExecutionRunHostRuntime({ runtime, executionRunContextV1: readAgentExecutionRunConversationFactory(runtime.sessions),
-          retainedConversation: true, supportsResume: false, generationSignal: fixture.dependencies.signal,
+        const host = createNativeAgentExecutionRunHostRuntime({ runtime, openRun: (runtime.sessions?.open as AgentConversationOpener | undefined),
+          supportsResume: false, generationSignal: fixture.dependencies.signal,
           lease: { pluginId, pluginVersion: '0.0.0', agentId: `${pluginId}/${agentId}`, localAgentId: agentId,
             occurrenceId: runId, isCurrent: () => true },
           options: { cwd: dir, runId, scope: 'detached', backendId: `${pluginId}/${agentId}`, permissionMode: 'default',
@@ -3020,8 +3021,8 @@ describe('createPublicAcpSession', () => {
         }),
       };
       const host = createNativeAgentExecutionRunHostRuntime({
-        runtime, executionRunContextV1: readAgentExecutionRunConversationFactory(runtime.sessions),
-        retainedConversation: true, supportsResume: false, lease, generationSignal: signal,
+        runtime, openRun: (runtime.sessions?.open as AgentConversationOpener | undefined),
+        supportsResume: false, lease, generationSignal: signal,
         options: { cwd: dir, runId, scope: 'detached', backendId: lease.agentId, permissionMode, start },
         services: Promise.resolve(services),
         createExecutionRunContext: createNativeAgentExecutionRunContextLeaseFactory({
@@ -3814,7 +3815,8 @@ describe('createPublicAcpSession', () => {
         } },
       });
       try {
-        const run = await openFiniteAgentConversation(readAgentExecutionRunConversationFactory(factory.sessions)!, { kind: 'create', runId, cwd: dir,
+        const open = factory.sessions?.open as AgentConversationOpener;
+        const run = await openFiniteAgentConversation((request, context) => open(request, context), { kind: 'create', runId, cwd: dir,
           profile: { pluginId, localId: 'default' }, input: { text: 'Plan' }, configuration: {
             mode: { value: 'plan', updatedAtMs: 10 }, model: { value: null, updatedAtMs: 0 },
             permissionIntent: { value: null, updatedAtMs: 0 }, options: {},
@@ -4922,6 +4924,8 @@ describe('createPublicAcpSession', () => {
       const events: unknown[] = [];
       const unsubscribe = operations.subscribeRuntimeEvents(event => events.push(event));
       try {
+        const sameIntentAt = Date.now() + 1;
+        vi.setSystemTime(sameIntentAt);
         const sameIntent = await operations.updateSessionRuntimeConfig({ permissionMode: 'read-only' });
         if (override) {
           expect(sameIntent).toMatchObject({
@@ -4930,12 +4934,16 @@ describe('createPublicAcpSession', () => {
           return;
         }
         expect(sameIntent).toEqual({ status: 'applied', timing: 'current_window' });
+        // Separate configuration revisions even when both requests finish in one clock tick.
+        vi.setSystemTime(sameIntentAt + 1);
         await expect(operations.updateSessionRuntimeConfig({ permissionMode: 'yolo' }))
           .resolves.toMatchObject({ status: 'unsupported', diagnostic: { code: 'acp_permission_intent_update_requires_provider_restart' } });
+        vi.useRealTimers();
         await operations.sendTurnPrompt('first Kilo input', { localId: 'kilo-input', turnId: 'kilo-turn' });
         await operations.waitForTurnCompletion();
         expect(events).toContainEqual(expect.objectContaining({ kind: 'turn-complete', turnId: 'kilo-turn' }));
       } finally {
+        vi.useRealTimers();
         unsubscribe();
         await operations.resetOrDisposeRuntime();
       }
@@ -4981,12 +4989,12 @@ describe('createPublicAcpSession', () => {
             return { native: session, session, disposeContext: () => contextFixture.dispose() };
           } catch (error) { await contextFixture.dispose(); throw error; }
         }
-        const runs = readAgentExecutionRunConversationFactory(sessions);
+        const runs = (sessions?.open as AgentConversationOpener | undefined);
         if (!runs) throw new Error('Expected Gemini native Run');
         const contextFixture = createAcpExecutionRunRuntimeContextFixture({ pluginId: 'happier.agent.gemini', agentId: 'gemini',
           executionRunId: 'gemini-failure', directory: dir, signal, services, protocols });
         try {
-          const native = await openFiniteAgentConversation(runs, { kind: 'create', runId: 'gemini-failure', cwd: dir,
+          const native = await openFiniteAgentConversation((request, context) => runs(request, context), { kind: 'create', runId: 'gemini-failure', cwd: dir,
             profile: { pluginId: 'happier.agent.gemini', localId: 'gemini' },
             input: { text: 'hello' }, localInputId: 'gemini-input',
             launchEnvironment: { values: { HOME: dir, GEMINI_CLI_HOME: dir, GEMINI_API_KEY: 'fixture-gemini-key', PUBLIC_ACP_PROMPT_COUNT_PATH: promptCountPath }, unset: [] } }, contextFixture.context);

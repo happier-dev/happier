@@ -1,4 +1,4 @@
-import { readAgentConversationOpener } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { AgentConversationOpener } from '@happier-dev/plugin-sdk/agents/runtime';
 import { createServer } from 'node:http';
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -74,8 +74,8 @@ describe('FX connected-account native launch', () => {
       : lane === 'session'
         ? runtime.sessions!.open({ ...request, kind: 'create', sessionId: 'default-refusal' }, context as unknown as AgentSessionRuntimeContext)
         : lane === 'run'
-          ? readAgentConversationOpener(runtime.sessions)!(run, context as unknown as AgentExecutionRunRuntimeContextV1)
-          : readAgentConversationOpener(runtime.sessions)!(run, context as unknown as AgentExecutionRunRuntimeContextV1);
+          ? (runtime.sessions?.open as AgentConversationOpener)(run, context as unknown as AgentExecutionRunRuntimeContextV1)
+          : (runtime.sessions?.open as AgentConversationOpener)(run, context as unknown as AgentExecutionRunRuntimeContextV1);
     const failure = await Promise.resolve(opened).catch(error => sanitizeNativeAgentSessionBoundaryError(error, true));
     expect(readSessionPreparationFailureDiagnostic(failure).failureCause).toMatchObject({
       code: 'agent_startup_model_reconciliation_failed', phase: 'client_start',
@@ -108,8 +108,8 @@ describe('FX connected-account native launch', () => {
     else {
       const run: AgentExecutionRunOpenRequest = { ...request, kind: 'create', runId: 'selected-model',
         profile: { pluginId: 'happier.agent.fx', localId: 'default' }, input: { text: 'Hello' } };
-      if (lane === 'run') await readAgentConversationOpener(runtime.sessions)!(run, context as unknown as AgentExecutionRunRuntimeContextV1);
-      else await readAgentConversationOpener(runtime.sessions)!(run, context as unknown as AgentExecutionRunRuntimeContextV1);
+      if (lane === 'run') await (runtime.sessions?.open as AgentConversationOpener)(run, context as unknown as AgentExecutionRunRuntimeContextV1);
+      else await (runtime.sessions?.open as AgentConversationOpener)(run, context as unknown as AgentExecutionRunRuntimeContextV1);
     }
     expect(open).toHaveBeenCalled();
     expect(input.requests).toHaveLength(1);

@@ -57,4 +57,4 @@ async function resolveRuntimeOptions(context: AgentRuntimeContext): Promise<Agen
 }
 
 export const createKiroAgentRuntime: AgentRuntimeFactory = () =>
-  createAcpAgentRuntime(resolveRuntimeOptions, { executionRunContextV1: true });
+  createAcpAgentRuntime(resolveRuntimeOptions);

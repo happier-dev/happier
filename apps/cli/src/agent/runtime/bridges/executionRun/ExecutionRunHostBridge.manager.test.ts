@@ -1,3 +1,5 @@
+import { openFiniteConversationFixture } from '../../../../../../../packages/plugin-sdk/src/testing/finiteConversationFixture.js';
+import { createFixtureConversationOpener } from '@/testkit/backends/createFixtureConversationOpener';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -917,25 +919,22 @@ function createPromptRuntime(
     },
   });
   const agent: AgentRuntime = { sessions: {
-    async open(request) {
+    open: createFixtureConversationOpener(async request => {
+      if (request.kind === 'fork') throw new Error('Fixture fork is not supported');
+      await opts.onProvisionRuntime?.(request.kind === 'resume' ? { resumeRuntimeId: request.checkpointId } : {});
+      return createConversation();
+    }, async request => {
       sessionId = request.sessionId;
       await opts.onProvisionRuntime?.(request.kind === 'resume' ? { resumeRuntimeId: request.providerSessionId } : {});
       return { ...externalSession, functionToolsDelivered: Boolean(request.functionTools?.length) };
-    },
-    executionRunContextV1: {
-      async openConversation(request) {
-        if (request.kind === 'fork') throw new Error('Fixture fork is not supported');
-        await opts.onProvisionRuntime?.(request.kind === 'resume' ? { resumeRuntimeId: request.checkpointId } : {});
-        return createConversation();
-      },
-    },
+    }),
   } };
   const native = createVoiceSessionRuntimeThroughNativeFactory({ runtime: agent, modelId: 'manager-fixture',
     runtimeOptions: { ...factoryInput,
       accountSettings: factoryInput.accountSettings ? accountSettingsParse(factoryInput.accountSettings) : null },
     capabilities: { open: opts.resumeSupported ? ['create', 'resume'] : ['create'], delivery: ['newTurn'], cancel: true,
       // The external fixture has no filesystem effect channel and enforces
-      // read-only roles; its detached facet above is the declared SDK v1 owner.
+      // read-only roles; its opener above handles the declared Run context.
       workspaceWrites: 'deny', executionRunContext: { versions: [1] } } });
   // Inherit the lazy runtime's live accessors; spreading it would snapshot the
   // not-yet-opened completion and input-custody ports as undefined.
@@ -1085,13 +1084,13 @@ describe('ExecutionRunManager (review intent)', () => {
     onTestFinished(() => vi.unstubAllEnvs());
     const [
       { createExecutionRunRuntime }, { createAuthoredAdmittedPluginRuntimeFixture }, { createProjectSessionRuntimeFixture },
-      { createWorkflowRunMachineTransport }, { definePlugin }, { createExecutionRunHostBackendFromConversationRuntime },
+      { createWorkflowRunMachineTransport }, { definePlugin },
       { callSessionMcpTool }, { SESSION_MCP_BEARER_ENV, SESSION_MCP_CONTEXT_FILE_ENV, SessionMcpLocalContextSchema },
       { createCliActionExecutorFromCredentials }, reviewComments, commentPrincipal, commentMutation, artifact, { SESSION_RPC_METHODS },
       { updateMachineRegistration }, { registerExecutionRunActionRpcHandlers }, { createCliActionDeps }, { buildWorkflowActionContext },
     ] = await Promise.all([
       import('./runtime/create'), import('@/plugins/testkit/admittedRuntime'), import('@/daemon/testkit/projectSessionRuntimeFixture'),
-      import('@/daemon/workflows/workflowMachineTransport'), import('@happier-dev/plugin-sdk'), import('@happier-dev/plugin-sdk/agents/runtime'),
+      import('@/daemon/workflows/workflowMachineTransport'), import('@happier-dev/plugin-sdk'),
       import('@/cli/commands/toolsSessionMcp'), import('@/mcp/runtime/sessionMcpLocalContext'),
       import('@/session/actions/createCliActionExecutorFromCredentials'), import('@happier-dev/protocol/reviews/comments/content'),
       import('@happier-dev/protocol/reviews/comments/actions'), import('@happier-dev/protocol/reviews/comments/mutation'),
@@ -1190,7 +1189,7 @@ describe('ExecutionRunManager (review intent)', () => {
         ...JSON.parse(readFileSync(relay.env?.[SESSION_MCP_CONTEXT_FILE_ENV] ?? '', 'utf8')),
         bearerToken: relay.env?.[SESSION_MCP_BEARER_ENV],
       });
-      return createExecutionRunHostBackendFromConversationRuntime({ request, openConversation() {
+      return openFiniteConversationFixture({ request, open() {
         let publish: Parameters<AgentExecutionRunConversationRuntimeV1['watch']>[0] | undefined;
         return {
           watch(listener) { publish = listener; return { dispose() { publish = undefined; } }; },

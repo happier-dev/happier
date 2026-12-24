@@ -1386,7 +1386,7 @@ result can arrive through terminal history before the HTTP response. The adapter
 publishes that result through the existing host cancellation event. Other
 provider errors still publish a failure, even while Stop is in progress.
 
-[`AgentRuntime`](../packages/plugin-sdk/src/agentRuntime/runtime.ts) has two mutually exclusive forms: a Session factory or an execution-only Run factory. A Session-capable Agent does not add an independent Run lifecycle. For Session-owned Runs, the host binds its Session runtime into the shared Execution Run adapter in [`nativeAgentExecutionRun.ts`](../apps/cli/src/agent/runtime/bridges/executionRun/nativeAgentExecutionRun.ts). Detached execution requires the Session factory's declared `executionRunContextV1` facet; it cannot fabricate a parent Session. The shared SDK implementation in [`executionRun.ts`](../packages/plugin-sdk/src/agentRuntime/executionRun.ts) owns correlated Run events, cancellation, terminalization and disposal for the finite/conversation adapters.
+[`AgentRuntime`](../packages/plugin-sdk/src/agentRuntime/runtime.ts) has two mutually exclusive forms. Session-primary Agents use `sessions.open` for Sessions and Runs. The host gives Session-owned work its parent Session context. For a detached Run, the selected Agent declares `executionRunContext: { versions: [1] }` and receives the Run overload's scoped context. The shared turn operations own input admission, cancellation and correlated completion. Execution-primary Agents such as native Review use `executionRuns.open`.
 
 In 0.3 development, the finite SDK adapter exposes `waitForSettlement()` for
 execution and its native cleanup. The host requests Stop, then retains the open
@@ -1474,18 +1474,13 @@ for its transcript anchor: a proven block returns its typed refusal, not an
 outcome-unknown timeout. Missing evidence still means unknown; observing a refusal
 does not resend the input or implicitly recover its native occurrence.
 
-Detached Session-primary Runs use the Session factory's one opener,
-`sessions.open(request, context)`, or the separate
-`sessions.executionRunContextV1.openConversation` of an Agent that has not moved.
-Opening never submits the initial input. When the Agent supports creating a
-conversation and admitting new turns, bounded and long-lived Runs keep that
-conversation through Run settlement. Bounded Runs can admit an interrupt
-replacement or an output repair turn on the same conversation. A provider
-length stop still fails the bounded Run. Agents without the required turn
-capabilities use the finite adapter. Both paths use the
-same bundled or installed Agent opener and native launch preparation. Neither open nor recovery supplies a Happier
-Session identity for a detached Run, and recovery retains canonical credential
-preparation and exact native checkpoint admission.
+Detached Session-primary Runs use `sessions.open(request, context)` with Run
+scope. Opening never submits the initial input. Bounded and long-lived Runs
+keep that conversation through Run settlement. Bounded Runs can admit an
+interrupt replacement or an output repair turn on the same conversation. A
+provider length stop fails the bounded Run. The host checks the Agent's
+declared turn and Run-context capabilities before opening. Reopening retains
+canonical credential preparation and exact native checkpoint admission.
 
 Native Session and Run openings project the admitted configuration through the
 same model applicability rules. Global controls stay in scope. Model-specific

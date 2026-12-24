@@ -1,3 +1,4 @@
+import { createFixtureConversationOpener } from '@/testkit/backends/createFixtureConversationOpener';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -7,7 +8,7 @@ import { ExecutionRunGetResponseSchema } from '@happier-dev/protocol/execution/r
 import { ExecutionRunPermissionRespondInputSchema, type ExecutionRunPermissionRespondActionInput } from '@happier-dev/protocol/actions/specs/executionRuns';
 import { buildSessionUserActionAnswerMap, buildSessionUserActionAnswerDetails, buildSessionUserActionAnswerItems } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
 import { PluginAgentContributionV2Schema } from '@happier-dev/protocol/plugins/contributions/v2';
-import type { AgentExecutionRunRuntimeContextV1, AgentExecutionRunConversationEventV1, AgentRuntime, AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { AgentExecutionRunRuntimeContextV1, AgentExecutionRunConversationEventV1, AgentExecutionRunConversationRuntimeV1, AgentRuntime, AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
 import { registerSessionTranscriptSecret, TRANSCRIPT_SECRET_REDACTED } from '@/api/session/client/transport/transcriptSecretRedaction';
 import { AgentStateRequestStore } from '@/agent/permissions/agentStateRequestStore';
 import type { AgentState } from '@/api/types';
@@ -101,11 +102,12 @@ describe('native Run clarification through the Run and Action owners', () => {
         } });
         const readStore = () => scope === 'attached' ? attachedStore : detachedStore;
         const decisions: unknown[] = [];
-        const openConversation = async (_request: unknown, context: Pick<AgentExecutionRunRuntimeContextV1, 'services'>) => {
+        const openRun = async (_request: unknown, context: Pick<AgentExecutionRunRuntimeContextV1, 'services'>) => {
             let listener: ((event: AgentExecutionRunConversationEventV1) => void) | undefined;
             return {
                 watch(next: (event: AgentExecutionRunConversationEventV1) => void) { listener = next; return { dispose() { listener = undefined; } }; },
-                async send(input: { delivery: { turnId: string } }) {
+                async send(input: Parameters<AgentExecutionRunConversationRuntimeV1['send']>[0]) {
+                    listener?.({ kind: 'input-accepted', inputIds: input.inputIds, delivery: input.delivery });
                     listener?.({ kind: 'turn-start', turnId: input.delivery.turnId, startedBy: 'host' });
                     void (async () => {
                     if (completion === 'claudeChoice') registerSessionTranscriptSecret(reviewQuestionSecret);
@@ -138,30 +140,26 @@ describe('native Run clarification through the Run and Action owners', () => {
         // Only the external Agent SDK is replaced. Registry, profile, native adapter,
         // Run, request-store and Action response dispatch below are production owners.
         const runtime: AgentRuntime = { sessions: {
-            async open(request, context) {
+            open: createFixtureConversationOpener(openRun, async (request, context) => {
                 if (scope !== 'attached') throw new Error('Detached review must not open a Session');
-                const conversation = await openConversation(request, context);
+                const conversation = await openRun(request, context);
                 let next: ((event: AgentSessionRuntimeEvent) => void) | undefined;
                 let sequence = 0;
                 const base = () => ({ sessionId: request.sessionId, sequence: ++sequence, emittedAtMs: Date.now() });
                 return {
                     watch(listener) { next = listener; return conversation.watch(event => {
-                        if (event.kind === 'turn-start' || event.kind === 'message-delta' || event.kind === 'turn-complete' || event.kind === 'turn-failed') {
+                        if (event.kind === 'input-accepted' || event.kind === 'turn-start' || event.kind === 'message-delta' || event.kind === 'turn-complete' || event.kind === 'turn-failed') {
                             listener({ ...event, ...base() });
                         }
                     }); },
                     async send(input) {
-                        next?.({ ...base(), kind: 'input-accepted', inputIds: input.inputIds, delivery: input.delivery });
                         return conversation.send(input);
                     },
                     async cancel(input) { next?.({ ...base(), kind: 'turn-cancelled', turnId: input.turnId, cause: input.reason });
                         return { status: 'requested', turnId: input.turnId }; },
                     dispose: conversation.dispose,
                 };
-            },
-            executionRunContextV1: {
-                openConversation,
-            },
+            }),
         } };
         const engineRegistry = await resolveCliEngineRegistry({ backendId, runnerAgentSessionRuntimeSource: {
             agentContribution: agent,

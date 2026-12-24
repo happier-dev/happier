@@ -1,3 +1,4 @@
+import { createFixtureConversationOpener } from '@/testkit/backends/createFixtureConversationOpener';
 import { expect, it, vi } from 'vitest';
 import type {
     AgentExecutionRunConversationEventV1,
@@ -9,13 +10,9 @@ import { createNativeAgentExecutionRunHostRuntime } from './nativeAgentExecution
 import { readExecutionRunErrorCode } from './errors';
 
 function createRetainedHost(provideConversation: () => AgentExecutionRunConversationRuntimeV1) {
-    const executionRunContextV1 = {
-        openConversation: provideConversation,
-    };
     return createNativeAgentExecutionRunHostRuntime({
-        runtime: { sessions: { async open() { throw new Error('Detached work has no Session'); }, executionRunContextV1 } },
-        executionRunContextV1,
-        retainedConversation: true,
+        runtime: { sessions: { open: createFixtureConversationOpener(provideConversation) } },
+        openRun: provideConversation,
         lease: { pluginId: 'fixture.native', pluginVersion: '1.0.0', agentId: 'fixture.native/default',
             localAgentId: 'default', occurrenceId: 'interaction-fixture', isCurrent: () => true },
         options: { cwd: '/repo', runId: 'native-interaction', scope: 'detached', backendId: 'fixture.native/default',
@@ -47,7 +44,7 @@ it('settles the cancelled detached input, then ignores its late terminal while w
         await host.cancel('native-interaction');
         expect(cancel).toHaveBeenCalledExactlyOnceWith({ turnId: firstTurn, reason: 'user' }, { signal: expect.any(AbortSignal) });
         expect(cancelled).not.toHaveBeenCalled();
-        emit({ kind: 'turn-cancelled', turnId: firstTurn });
+        emit({ kind: 'turn-cancelled', turnId: firstTurn, cause: 'user' });
         await new Promise<void>(resolve => setImmediate(resolve));
         expect(cancelled).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ name: 'AbortError' }));
         await first;

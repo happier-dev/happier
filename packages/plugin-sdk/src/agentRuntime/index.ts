@@ -126,7 +126,6 @@ export type {
 } from './controls.js';
 export type {
   AgentConversationOpener,
-  AgentExecutionRunConversationAdapterOptionsV1,
   AgentExecutionRunConversationEventV1,
   AgentExecutionRunConversationRuntimeV1,
   AgentExecutionRunConversationSendOptionsV1,
@@ -139,15 +138,11 @@ export type {
   AgentExecutionRunRuntime,
   AgentExecutionRunRuntimeContextV1,
   AgentExecutionRunRuntimeFactory,
-  AgentSessionExecutionRunRuntimeFactoryV1,
   AgentExecutionRunSendResult,
   AgentExecutionRunStopResult,
 } from './executionRun.js';
 export {
-  createExecutionRunHostBackendFromConversationRuntime,
   createFiniteExecutionRunHostRuntime,
-  readAgentConversationOpener,
-  readAgentExecutionRunConversationFactory,
 } from './executionRun.js';
 export type { AgentRuntime, AgentRuntimeBase, AgentToolExecutionLifecycle } from './runtime.js';
 export type {

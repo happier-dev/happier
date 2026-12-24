@@ -1,3 +1,4 @@
+import { createFixtureConversationOpener } from '@/testkit/backends/createFixtureConversationOpener';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -228,7 +229,7 @@ describe('native Run transcript custody', () => {
       } : undefined;
       const opens: AgentExecutionRunOpenRequest[] = [];
       const conversation = {
-        async openConversation(request: AgentExecutionRunOpenRequest) {
+        async openRun(request: AgentExecutionRunOpenRequest) {
           opens.push(request);
           let listener: ((event: AgentExecutionRunConversationEventV1) => void) | undefined;
           return {
@@ -250,8 +251,8 @@ describe('native Run transcript custody', () => {
       const lease = { pluginId: 'acme.agent', pluginVersion: '1.0.0', agentId: 'acme.agent/default',
         localAgentId: 'default', occurrenceId: runId, isCurrent: () => true };
       const backend = adapter === 'conversation' ? createNativeAgentExecutionRunHostRuntime({
-        runtime: { sessions: { executionRunContextV1: conversation, async open() { throw new Error('Unexpected Session open'); } } },
-        executionRunContextV1: conversation, retainedConversation: true, ...(fork ? { sessionFork: fork } : {}),
+        runtime: { sessions: { open: createFixtureConversationOpener(conversation.openRun) } },
+        openRun: conversation.openRun, ...(fork ? { sessionFork: fork } : {}),
         lease, supportsResume: true,
         options: { cwd: directory, runId, scope: 'detached', backendId: lease.agentId, permissionMode: 'read_only',
           start: { intent: 'side_question', runClass: 'long_lived', retentionPolicy: 'resumable' } },

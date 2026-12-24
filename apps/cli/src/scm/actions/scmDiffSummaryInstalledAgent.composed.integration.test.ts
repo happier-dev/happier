@@ -75,7 +75,7 @@ it('runs an installed Agent offered by Auto at low effort and reopens its saved 
   agent.files['agent.mjs'] = `import { appendFileSync } from 'node:fs';\n${agent.files['agent.mjs']}`
     .replace('async open(request, context) {', `async open(request, context) {
       appendFileSync(${JSON.stringify(observations)}, JSON.stringify(request.configuration?.options.reasoning_effort?.value) + '\\n');`)
-    .replace('async openConversation(request, { services }) {', `async openConversation(request, { services }) {
+    .replace('async function openRun(request, { services }) {', `async function openRun(request, { services }) {
       appendFileSync(${JSON.stringify(observations)}, JSON.stringify(request.configuration?.options.reasoning_effort?.value) + '\\n');`);
 
   const fixture = await startInstalledDaemonFixture({

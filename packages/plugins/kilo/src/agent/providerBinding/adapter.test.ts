@@ -1,4 +1,4 @@
-import { readAgentConversationOpener } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { AgentConversationOpener } from '@happier-dev/plugin-sdk/agents/runtime';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import type {
   AgentAcpRuntimeOptions,
@@ -336,7 +336,7 @@ describe('registered Kilo Provider binding', () => {
         cancel: async () => ({ status: 'requested' as const }),
         watch: () => ({ dispose() {} }), dispose() {},
       } satisfies AgentExecutionRunConversationRuntimeV1;
-      const openConversation = vi.fn(async (_request: AgentExecutionRunOpenRequest, _options: AgentAcpRuntimeOptions) => conversation);
+      const openRun = vi.fn(async (_request: AgentExecutionRunOpenRequest, _options: AgentAcpRuntimeOptions) => conversation);
       const request: AgentExecutionRunOpenRequest = {
         kind: 'create', runId: 'kilo-run', cwd: '/workspace', profile: { pluginId: PLUGIN_MANIFEST.id, localId: 'default' }, input: { text: 'Run' },
         launchEnvironment: { values: Object.fromEntries(materialized.env.flatMap(entry => entry.value === null ? [] : [[entry.name, entry.value]])),
@@ -346,9 +346,9 @@ describe('registered Kilo Provider binding', () => {
         configuration: { mode: { value: null, updatedAtMs: 1 }, model: { value: 'vendor/model', updatedAtMs: 2 },
           permissionIntent: { value: 'read-only', updatedAtMs: 3 }, options: {} },
       };
-      const context = { protocols: { acp: { openExecutionRunConversationV1: openConversation } } } as unknown as AgentExecutionRunRuntimeContextV1;
-      await readAgentConversationOpener(runtime.sessions)!(request, context);
-      const options = openConversation.mock.calls[0]![1];
+      const context = { protocols: { acp: { openExecutionRunConversationV1: openRun } } } as unknown as AgentExecutionRunRuntimeContextV1;
+      await (runtime.sessions?.open as AgentConversationOpener)(request, context);
+      const options = openRun.mock.calls[0]![1];
       expect(options.definition?.models?.resolveModelUpdate?.({ modelId: 'vendor/model', modelState: null }))
         .toEqual({ modelId: `${input.prepared.adapterBindingKey}/vendor/model` });
     } finally { await activation.dispose(); }

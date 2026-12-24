@@ -9088,14 +9088,13 @@ The shared predicate also checks explicitly forwarded model, Provider-connection
 attachment, source and idempotency operands. It never changes the actual caller's
 public-versus-Plugin input schema or grants authority to author protected fields.
 
-In 0.3 development source, a Session-primary Agent opens detached Runs with the
-same `sessions.open` as its Sessions when that function carries the
-`acceptsExecutionRunContextV1` mark. ACP Agents get such a function from
-`createAcpConversationOpener`. Agents that have not moved supply the separate
-`executionRunContextV1.openConversation(request, context)` instead. Both return
-`AgentExecutionRunConversationRuntimeV1` for a Run. The host derives finite execution from the conversation or keeps it
-open for retained input. Run-primary review tools implement `executionRuns.open`.
-`createAcpAgentRuntime` uses that opener with one launch options resolver.
+In 0.3 development source, a Session-primary Agent declares Run context
+support through `executionRunContext: { versions: [1] }` and implements
+`AgentConversationOpener` on `sessions.open`. The Run overload returns
+`AgentExecutionRunConversationRuntimeV1`. The host owns turn admission and
+Run completion. Run-primary review tools implement `executionRuns.open`.
+ACP Agents can use `createAcpConversationOpener` to prepare native launches or
+`createAcpAgentRuntime` when an options resolver supplies everything needed.
 
 When a retained send supplies `permissionIntent`, apply that native policy
 before input effects or refuse the input. The option carries the host-resolved

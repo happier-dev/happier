@@ -563,7 +563,7 @@ describe('Claude SDK turn failure diagnostics', () => {
             executionRun: { id: 'source-qualified-run', services: {} },
         } as unknown as AgentExecutionRunRuntimeContextV1;
         const runtime = await createClaudeAgentRuntime({ plugin: { id: 'happier.agent.claude', version: '0.0.0' }, agent: { id: 'claude' }, signal: context.signal });
-        const execution = await openFiniteAgentConversation({ openConversation: runtime.sessions.open }, {
+        const execution = await openFiniteAgentConversation(runtime.sessions.open, {
             kind: 'create', runId: 'source-qualified-run', cwd: '/tmp/claude-diagnostics',
             profile: { pluginId: 'happier.agent.claude', localId: 'default' }, input: { text: 'prompt' }, localInputId: 'input-run',
             launchEnvironment: { values: { HAPPIER_CONNECTED_SERVICE_SELECTIONS_JSON: JSON.stringify([

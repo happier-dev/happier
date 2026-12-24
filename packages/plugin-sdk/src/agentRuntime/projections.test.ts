@@ -100,7 +100,6 @@ const APPROVED_VALUE_ONLY_EXPORTS = [
   'ACP_HAPPIER_MCP_BRIDGE_STATIC_APPROVAL_TOOL_NAMES',
   'ACP_WRITE_LIKE_PERMISSION_KINDS',
   'createFiniteExecutionRunHostRuntime',
-  'createExecutionRunHostBackendFromConversationRuntime',
   'AgentExecutionRunEventSchema',
 ] as const;
 
@@ -338,8 +337,6 @@ const SETTLED_ADDITIONAL_PROJECTION_EXPORTS = [
   'isWindowsSystemEnvKey',
   'projectAgentSessionModelsSnapshot',
   'publishAgentSessionInputCustody',
-  'readAgentConversationOpener',
-  'readAgentExecutionRunConversationFactory',
   'readAgentSessionRuntimeRetryAttempt',
   'readCodexAppServerTransport',
   'readDistinctNativeForkChildSessionId',

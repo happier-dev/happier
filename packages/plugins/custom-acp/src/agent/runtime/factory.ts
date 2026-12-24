@@ -11,5 +11,5 @@ const OPTIONS: AgentAcpRuntimeOptions = Object.freeze({
 });
 
 export function createCustomAcpAgentRuntime(): AgentRuntime {
-  return createAcpAgentRuntime(OPTIONS, { executionRunContextV1: true });
+  return createAcpAgentRuntime(OPTIONS);
 }

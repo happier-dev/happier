@@ -1690,15 +1690,15 @@ describe('Goal capabilities selected Role policy read', () => {
       retentionPolicy: 'resumable' as const, workspaceWrites: 'deny' as const };
     // External native runtime facet availability and declarations are the boundary.
     const controls = { ...(supported === null ? {} : { readExecutionRunRolePolicy: () => decideExecutionRunRolePolicy({ ...request,
-        hasParentSessionCustody: false, agentExposesSessionRuntime: true, agentExposesDetachedConversation: true,
-        sessionCapabilities: { open: ['create'], delivery: ['newTurn'], cancel: true,
+        hasParentSessionCustody: false, agentExposesSessionRuntime: true,
+        sessionCapabilities: { open: ['create'], delivery: ['newTurn'], cancel: true, executionRunContext: { versions: [1] },
           ...(supported ? { workspaceWrites: 'deny' } : {}) }, executionRunCapabilities: null }) }) };
     registerSessionControlHandlers(registrar, { sessionRuntimeControls: controls,
       waitForSessionRuntimeControls: async () => { throw new Error('Role admission must never wait for runtime opening'); } });
     const { SessionGoalGetResponseV1Schema } = await import('@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc');
     const result = SessionGoalGetResponseV1Schema.parse(await handlers.get(SESSION_RPC_METHODS.SESSION_GOAL_GET)!({ capabilitiesOnly: true, rolePolicy: request }));
     expect(result).toMatchObject({ rolePolicy: supported === null ? { status: 'undecidable' }
-      : supported ? { status: 'enforceable', surface: 'retained_agent_conversation' }
-      : { status: 'refused', code: 'role_policy_unenforceable', surface: 'retained_agent_conversation' } });
+      : supported ? { status: 'enforceable', surface: 'retained_agent_session' }
+      : { status: 'refused', code: 'role_policy_unenforceable', surface: 'retained_agent_session' } });
   });
 });

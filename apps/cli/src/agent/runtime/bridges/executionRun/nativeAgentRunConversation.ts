@@ -19,6 +19,7 @@ export function createNativeAgentRunConversation(params: Readonly<{
     signal: AbortSignal;
     runtime: AgentExecutionRunConversationRuntimeV1;
     supportsSteer?: boolean;
+    bounded: boolean;
     publish(event: AgentExecutionRunConversationEventV1, runtimeEndedDuringTurn?: boolean): void;
 }>) {
     const { runId, runtime, signal } = params;
@@ -40,8 +41,11 @@ export function createNativeAgentRunConversation(params: Readonly<{
                 // This stream has only a conversation identity scoped to this port.
                 const { emittedAtMs = Date.now(), ...evidence } = event;
                 if (evidence.kind === 'turn-complete') {
-                    const { lengthStop: _lengthStop, ...completion } = evidence;
-                    listener({ ...completion, emittedAtMs, sessionId: runId, sequence: sequence++ });
+                    const { lengthStop, ...completion } = evidence;
+                    const outcome = params.bounded && lengthStop
+                        ? { ...completion, kind: 'turn-failed' as const, diagnostic: lengthStop }
+                        : completion;
+                    listener({ ...outcome, emittedAtMs, sessionId: runId, sequence: sequence++ });
                 } else {
                     listener({ ...evidence, emittedAtMs, sessionId: runId, sequence: sequence++ });
                 }

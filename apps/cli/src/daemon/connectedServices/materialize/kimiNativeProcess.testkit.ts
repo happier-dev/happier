@@ -35,13 +35,13 @@ export function writeKimiNativeProcessFixture(directory: string, route: string, 
         loadSession: true, mcpCapabilities: { http: true, sse: true },
         sessionCapabilities: { list: {}, resume: {}, close: {}, delete: {}, fork: {} },
       } };
-      if (request.method === 'session/new' || request.method === 'session/load') {
+      if (['session/new', 'session/load', 'session/resume'].includes(request.method)) {
         if (!process.env.HAPPIER_KIMI_ACCESS_TOKEN) {
           process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: request.id,
             error: { code: -32000, message: 'Authentication required' } }) + '\\n');
           continue;
         }
-        sessionId = request.method === 'session/load' ? request.params.sessionId : sessionId;
+        if (request.method !== 'session/new') sessionId = request.params.sessionId;
         const sessionDir = join(home, 'sessions', 'wd_fixture', sessionId);
         mkdirSync(join(sessionDir, 'agents', 'main'), { recursive: true });
         writeFileSync(join(sessionDir, 'state.json'), JSON.stringify({ sessionId }));

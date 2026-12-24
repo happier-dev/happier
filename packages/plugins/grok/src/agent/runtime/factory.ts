@@ -35,4 +35,4 @@ export const createGrokAgentRuntime: AgentRuntimeFactory = () =>
     ...('workState' in context ? {
       extensions: createGrokAcpRuntimeExtensions(context),
     } : {}),
-  }), { executionRunContextV1: true });
+  }));

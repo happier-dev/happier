@@ -1,3 +1,4 @@
+import { createFixtureConversationOpener } from '@/testkit/backends/createFixtureConversationOpener';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { PrivateLabelReadV1Schema } from '@happier-dev/protocol/crypto/privateLabelV1';
 import { AUTOMATION_ACTION_INDEX_HTTP_PATH_V1, ActionAutomationIndexV1Schema } from '@happier-dev/protocol/automations/automationActionTriggerV1';
@@ -2020,8 +2021,7 @@ describe('production daemon detached Workflow admission', () => {
     let nativeReady!: () => void;
     const nativeOpened = new Promise<void>(resolve => { nativeReady = resolve; });
     const agentRuntime: AgentRuntime = { sessions: {
-      async open() { throw new Error('Unexpected Session open'); },
-      executionRunContextV1: { async openConversation() {
+      open: createFixtureConversationOpener(async () => {
         nativeOpens++;
         let listener: ((event: AgentExecutionRunConversationEventV1) => void) | undefined;
         return {
@@ -2040,7 +2040,7 @@ describe('production daemon detached Workflow admission', () => {
           watch(next) { listener = next; return { dispose() { listener = undefined; } }; },
           async dispose() {},
         };
-      } },
+      }),
     } };
     const plugin = definePlugin({ id: pluginId, version: '1.0.0', entrypoints: { daemon: './daemon.mjs' }, agents: {
       default: { declaration: { title: 'Detached Workflow fixture', runtime: { kind: 'custom' }, primary: 'sessions',

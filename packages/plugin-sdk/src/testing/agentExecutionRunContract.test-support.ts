@@ -1,30 +1,32 @@
+import { openFiniteConversationFixture } from './finiteConversationFixture.js';
 import assert from 'node:assert/strict';
 
 import {
-  createExecutionRunHostBackendFromConversationRuntime,
   type AgentExecutionRunConversationEventV1,
   type AgentExecutionRunConversationRuntimeV1,
   type AgentExecutionRunEvent,
   type AgentExecutionRunOpenRequest,
   type AgentExecutionRunRuntimeContextV1,
-  type AgentSessionExecutionRunRuntimeFactoryV1,
 } from '../agentRuntime/executionRun.js';
 
 export function openFiniteAgentConversation(
-  factory: AgentSessionExecutionRunRuntimeFactoryV1,
+  open: (
+    request: AgentExecutionRunOpenRequest,
+    context: AgentExecutionRunRuntimeContextV1,
+  ) => AgentExecutionRunConversationRuntimeV1 | Promise<AgentExecutionRunConversationRuntimeV1>,
   request: AgentExecutionRunOpenRequest,
   context: AgentExecutionRunRuntimeContextV1,
 ) {
-  return createExecutionRunHostBackendFromConversationRuntime({
+  return openFiniteConversationFixture({
     request,
-    openConversation: () => factory.openConversation(request, context),
+    open: () => open(request, context),
     readCheckpointId: event => event.kind === 'provider-session-id' ? event.providerSessionId : null,
   });
 }
 
 /** Exercise finite result custody and retained follow-up through an admitted Agent conversation. */
 export async function assertAgentExecutionRunConversationContract(
-  openConversation: (
+  open: (
     request: AgentExecutionRunOpenRequest,
   ) => AgentExecutionRunConversationRuntimeV1 | Promise<AgentExecutionRunConversationRuntimeV1>,
   prepare: (kind: 'finite' | 'retained') => Readonly<{
@@ -34,9 +36,9 @@ export async function assertAgentExecutionRunConversationContract(
   expectReply: (evidence: Readonly<{ kind: 'finite' | 'retained'; input: string; output: string }>) => void,
 ): Promise<void> {
   const finite = prepare('finite');
-  const runtime = await createExecutionRunHostBackendFromConversationRuntime({
+  const runtime = await openFiniteConversationFixture({
     request: finite.request,
-    openConversation: () => openConversation(finite.request),
+    open: () => open(finite.request),
     readCheckpointId: event => event.kind === 'provider-session-id' ? event.providerSessionId : null,
   });
   const finiteEvents: AgentExecutionRunEvent[] = [];
@@ -56,7 +58,7 @@ export async function assertAgentExecutionRunConversationContract(
   }
 
   const retained = prepare('retained');
-  const conversation = await openConversation(retained.request);
+  const conversation = await open(retained.request);
   try {
     for (const [turnId, input] of [['first', retained.request.input.text], ['follow-up', 'second input']] as const) {
       const events: AgentExecutionRunConversationEventV1[] = [];

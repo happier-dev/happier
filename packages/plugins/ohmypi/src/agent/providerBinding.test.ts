@@ -1,4 +1,4 @@
-import { readAgentConversationOpener } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { AgentConversationOpener } from '@happier-dev/plugin-sdk/agents/runtime';
 import { describe, expect, it, vi } from 'vitest';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import type { AgentProviderBindingAdapter, AgentProviderBindingMaterializeInput, AgentSessionOpenRequest, AgentSessionRuntime, AgentSessionRuntimeContext, AgentSessionConfigurationSnapshot, AgentExecutionRunRuntimeContextV1, AgentExecutionRunConversationRuntimeV1, AgentAcpRuntimeOptions } from '@happier-dev/plugin-sdk/agents/runtime';
@@ -124,7 +124,7 @@ describe('Oh My Pi selected Provider binding', () => {
       services: { connectedAccounts: { getBinding: async () => null, materialize: vi.fn(), watch: (_purpose: string, listener: (event: {kind: 'resync'; authorityChanged: boolean}) => void) => {
         queueMicrotask(() => listener({ kind: 'resync', authorityChanged: false })); return { dispose() {} };
       } } } } as unknown as AgentExecutionRunRuntimeContextV1;
-    const opened = await readAgentConversationOpener(runtime.sessions)!(request, context);
+    const opened = await (runtime.sessions?.open as AgentConversationOpener)(request, context);
     expect(openExecutionRunConversationV1).toHaveBeenCalledWith(request, expect.objectContaining({ transport: expect.objectContaining({
       args: ['acp', '--extension', join('/private/binding', 'provider.mjs'), '--model', 'happier-provider/vendor/selected-model'],
     }) }));

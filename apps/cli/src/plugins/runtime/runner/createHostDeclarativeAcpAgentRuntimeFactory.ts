@@ -4,17 +4,17 @@ import type { NormalizedPluginDeclarativeAcpRuntime } from '@/agent/acp/runtime/
 
 export function createHostDeclarativeAcpAgentRuntimeFactory(
     runtime: NormalizedPluginDeclarativeAcpRuntime,
-    options: Readonly<{ executionRunContextV1: boolean; cloudFactory?: AgentRuntimeFactory }>,
+    options: Readonly<{ cloudFactory?: AgentRuntimeFactory }> = {},
 ): AgentRuntimeFactory {
     return async (context) => {
-        if (!options.cloudFactory) return createAcpAgentRuntime(runtime, options);
+        if (!options.cloudFactory) return createAcpAgentRuntime(runtime);
 
         const cloudSessions = (await options.cloudFactory(context)).sessions;
         if (!cloudSessions?.resolveCloudSourceDescriptor || typeof cloudSessions.open !== 'function') {
             throw new Error('Declared Cloud Agent factory must provide Session open and descriptor resolution');
         }
         const resolveCloudDescriptor = cloudSessions.resolveCloudSourceDescriptor.bind(cloudSessions);
-        const local = createAcpAgentRuntime(runtime, { ...options,
+        const local = createAcpAgentRuntime(runtime, {
             openCloudSession: (request, sessionContext) => cloudSessions.open(request, sessionContext) });
         return Object.freeze({ sessions: Object.freeze({
             ...local.sessions!,

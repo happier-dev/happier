@@ -1,11 +1,9 @@
 export { buildAgentAccountUsageRecordId } from './agentRuntime/index.js';
 export { createFiniteExecutionRunHostRuntime } from './agentRuntime/index.js';
-export { createExecutionRunHostBackendFromConversationRuntime } from './agentRuntime/index.js';
 export type {
   AgentTranscriptIdentityCodec,
   AgentTranscriptSourceIdentityRequest,
   AgentTranscriptSourceIdentityResult,
-  AgentExecutionRunConversationAdapterOptionsV1,
   AgentExecutionRunConversationEventV1,
   AgentExecutionRunConversationRuntimeV1,
   AgentExecutionRunConversationSendOptionsV1,
@@ -45,7 +43,6 @@ export type {
   AgentExecutionRunRuntimeFactory,
   AgentExecutionRunRuntimeContextV1,
   AgentExecutionRunHostServicesV1,
-  AgentSessionExecutionRunRuntimeFactoryV1,
   AgentFeatureDecisionService,
   AgentLaunchEnvironment,
   AgentPermissionIntent,

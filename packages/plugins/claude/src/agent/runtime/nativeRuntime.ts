@@ -1521,7 +1521,7 @@ export function createClaudeNativeRuntime(
           },
         };
       },
-      open: Object.assign(open, { acceptsExecutionRunContextV1: true as const }) satisfies AgentConversationOpener,
+      open: open satisfies AgentConversationOpener,
     },
     surfaces: {
       terminal: terminalSurface(),

@@ -2,7 +2,7 @@
 // No ApiSessionClient, Happier Session id, or Session context is created by this draft.
 import { assertAgentExecutionRunConversationContract } from '../../../../plugin-sdk/src/testing/agentExecutionRunContract.test-support.js';
 import { expect, it } from 'vitest';
-import { readAgentExecutionRunConversationFactory } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { AgentConversationOpener } from '@happier-dev/plugin-sdk/agents/runtime';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -163,8 +163,7 @@ async function withDetachedRun(
     // The real host consumes the declared finite/retained facet here.
     // No method-existence assertion or fabricated replacement factory stands before this consumer.
     host = createNativeAgentExecutionRunHostRuntime({ runtime,
-      executionRunContextV1: readAgentExecutionRunConversationFactory(runtime.sessions),
-      ...(lifetime === 'retained' ? { retainedConversation: true } : {}),
+      openRun: (runtime.sessions?.open as AgentConversationOpener | undefined),
       lease, options: { cwd, runId, scope: 'detached', backendId: 'muse',
         permissionMode, start, ...openInputs, ...selectedOptions },
       supportsResume: false, createExecutionRunContext,
@@ -205,7 +204,7 @@ it('runs the SDK finite and retained conversation contract through Muse MSP', as
         protocols: { acp: { async open() { throw new Error('Muse uses MSP'); } } },
       });
       contexts.push(context);
-      return readAgentExecutionRunConversationFactory(runtime.sessions)!.openConversation(request, context.context);
+      return (runtime.sessions?.open as AgentConversationOpener)(request, context.context);
     }, kind => ({
       signal,
       request: { kind: 'create', runId: `muse-${kind}`, cwd, profile: { pluginId, localId: 'muse' },
@@ -294,11 +293,8 @@ it('preserves the native finite usage observation through the existing host work
 
 it('returns the native finite refusal without output or a completed result', async () => {
   await withDetachedRun('finite', async ({ host, messages, close, audit }) => {
-    await host.provisionRuntime({ initialPrompt: 'Refuse this constructed admission.' });
-    // Provision returns the finite terminal handle; its completion fence owns
-    // the native failure result, including failures emitted before watch.
-    await expect(host.waitForTurnCompletion?.())
-      .rejects.toMatchObject({ executionRunErrorCode: 'provider_request_rejected' });
+    await expect(host.provisionRuntime({ initialPrompt: 'Refuse this constructed admission.' }))
+      .rejects.toMatchObject({ code: 'provider_request_rejected' });
     expect(messages.filter(message => message.type === 'model-output')).toEqual([]);
     expect(messages.filter(message => message.type === 'status' && message.status === 'error')).toHaveLength(1);
     expect(messages.filter(message => message.type === 'status' && message.status === 'idle')).toEqual([]);
@@ -314,7 +310,7 @@ it('cancels the finite owning turn through the native interrupt and reports stop
   await withDetachedRun('finite', async ({ host, runId, messages, close, audit }) => {
     await host.provisionRuntime({ initialPrompt: 'Start the captured interruptible turn.' });
     await host.cancel(runId);
-    await host.waitForTurnCompletion?.();
+    await expect(host.waitForTurnCompletion?.()).rejects.toMatchObject({ name: 'AbortError' });
     expect(messages.filter(message => message.type === 'status' && message.status === 'stopped')).toHaveLength(1);
     expect(messages.filter(message => message.type === 'status' && message.status === 'error')).toEqual([]);
     await close();
@@ -332,7 +328,7 @@ it('cancels the finite owning turn through the native interrupt and reports stop
 it('opens no input, watches before sends, and keeps three retained host turns in one native conversation', async () => {
   await withDetachedRun('retained', async ({ host, runId, messages, usage, launchCount, close, audit }) => {
     // Existing host lazily creates the native conversation on first admitted input.
-    // openConversation receives that request but must submit zero input itself:
+    // The opener receives that request but must submit zero input itself:
     // the real host installs its watcher before it calls conversation.send.
     await host.provisionRuntime();
     expect(launchCount()).toBe(0);

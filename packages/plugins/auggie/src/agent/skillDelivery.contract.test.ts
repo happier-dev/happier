@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { readAgentConversationOpener } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { AgentConversationOpener } from '@happier-dev/plugin-sdk/agents/runtime';
 import type {
   AgentAcpRuntimeOptions, AgentExecutionRunOpenRequest, AgentExecutionRunConversationRuntimeV1,
   AgentExecutionRunRuntimeContextV1, AgentRuntime, AgentSessionOpenRequest,
@@ -109,7 +109,7 @@ describe('Auggie detached Run skills declaration', () => {
   });
 
   it('K10 delivers skills through the actual registered Run leaf', async () => {
-    const open = readAgentConversationOpener(agentRuntime.sessions);
+    const open = (agentRuntime.sessions?.open as AgentConversationOpener | undefined);
     if (!open) throw new Error('Auggie does not open background Runs.');
     const request: AgentExecutionRunOpenRequest = {
       kind: 'create', runId: 'auggie-run', cwd: home,

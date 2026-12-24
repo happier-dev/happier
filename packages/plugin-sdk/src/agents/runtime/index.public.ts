@@ -96,7 +96,6 @@ export type { AgentConfigurationScalar } from '../../agentRuntime/projections.js
 export type { AgentExecutionRunEvent } from '../../agentRuntime/projections.js';
 export { AgentExecutionRunEventSchema } from '../../agentRuntime/projections.js';
 export type { AgentConversationOpener } from '../../agentRuntime/projections.js';
-export type { AgentExecutionRunConversationAdapterOptionsV1 } from '../../agentRuntime/projections.js';
 export type { AgentExecutionRunConversationEventV1 } from '../../agentRuntime/projections.js';
 export type { AgentExecutionRunConversationRuntimeV1 } from '../../agentRuntime/projections.js';
 export type { AgentExecutionRunConversationSendOptionsV1 } from '../../agentRuntime/projections.js';
@@ -110,7 +109,6 @@ export type { AgentExecutionRunRuntimeFactory } from '../../agentRuntime/project
 export type { AgentExecutionRunRuntimeContextV1 } from '../../agentRuntime/projections.js';
 export type { AgentExecutionRunHostServicesV1 } from '../../agentRuntime/projections.js';
 export type { AgentExecutionRunHooksServiceV1 } from '../../agentRuntime/projections.js';
-export type { AgentSessionExecutionRunRuntimeFactoryV1 } from '../../agentRuntime/projections.js';
 export type { AgentExecutionRunSendResult } from '../../agentRuntime/projections.js';
 export type { AgentExecutionRunStopResult } from '../../agentRuntime/projections.js';
 export type { AgentFeatureDecisionService } from '../../agentRuntime/projections.js';
@@ -471,8 +469,6 @@ export { createAcpToolNameInferencePreset } from '../../agentRuntime/projections
 export { createAgentSessionPreAdmissionBuffer } from '../../agentRuntime/projections.js';
 export { createAgentSessionPreAdmissionOutput } from '../../agentRuntime/projections.js';
 export { createFiniteExecutionRunHostRuntime } from '../../agentRuntime/projections.js';
-export { readAgentConversationOpener, readAgentExecutionRunConversationFactory } from '../../agentRuntime/projections.js';
-export { createExecutionRunHostBackendFromConversationRuntime } from '../../agentRuntime/projections.js';
 export { isRuntimeConfigUpdateOutcomeApplied, isRuntimeConfigUpdateOutcomeDeferred } from '../../agentRuntime/projections.js';
 export { normalizeAcpPermissionIntent } from '../../agentRuntime/projections.js';
 export { parsePermissionIntentAlias } from '../../agentRuntime/projections.js';

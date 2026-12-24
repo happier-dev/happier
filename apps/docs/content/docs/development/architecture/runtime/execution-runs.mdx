@@ -130,8 +130,9 @@ jobs remain bounded; reconstructing a transcript does not grant live runtime
 authority.
 
 For detached Session-derived work, the selected Agent generation declares
-`executionRunContextV1` and supplies `openConversation`. The host opens through
-this method for both finite work and retained interaction, and submits input
+`executionRunContext: { versions: [1] }` and implements the Run overload on
+`sessions.open`. The host opens that conversation for both bounded and
+long-lived work and submits input
 after establishing its event subscription. Execution-primary review Agents
 provide their own finite runtime through `executionRuns.open`.
 

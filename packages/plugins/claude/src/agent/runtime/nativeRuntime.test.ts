@@ -668,7 +668,7 @@ describe('createClaudeNativeRuntime', () => {
       signal: new AbortController().signal,
     } as unknown as AgentExecutionRunRuntimeContextV1;
 
-    const execution = await openFiniteAgentConversation({ openConversation: runtime.sessions.open }, request, runContext);
+    const execution = await openFiniteAgentConversation(runtime.sessions.open, request, runContext);
     const events: AgentExecutionRunEvent[] = [];
     execution.watch((event) => { events.push(event); });
 
@@ -759,10 +759,10 @@ describe('createClaudeNativeRuntime', () => {
         interactions: { requestApproval } },
       protocols: {}, signal: new AbortController().signal,
     } as unknown as AgentExecutionRunRuntimeContextV1;
-    const facet = { openConversation: runtime.sessions.open };
+    const open = runtime.sessions.open;
     const execution = retained
-      ? await facet.openConversation!(request, runContext)
-      : await openFiniteAgentConversation(facet, request, runContext);
+      ? await open(request, runContext)
+      : await openFiniteAgentConversation(open, request, runContext);
     const observed: AgentExecutionRunEvent[] = [];
     const conversationEvents: AgentExecutionRunConversationEventV1[] = [];
     if (retained) {
@@ -872,7 +872,7 @@ describe('createClaudeNativeRuntime', () => {
       openExecutionRunConversation,
     });
 
-    await expect(openFiniteAgentConversation({ openConversation: runtime.sessions.open }, {
+    await expect(openFiniteAgentConversation(runtime.sessions.open, {
       kind: 'fork',
       runId: 'claude-run-fork',
       cwd: '/repo',

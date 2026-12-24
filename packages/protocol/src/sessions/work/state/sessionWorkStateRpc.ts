@@ -30,7 +30,7 @@ export type SessionWorkStateGetResponseV1 = z.infer<typeof SessionWorkStateGetRe
 
 /** Actual Run surface selected by the host; not an Agent manifest hint. */
 export const ExecutionRunRolePolicySurfaceV1Schema = lazyZodSchema(() => z.enum([
-  'retained_agent_session', 'retained_agent_conversation', 'finite_agent_session', 'native_execution_run',
+  'retained_agent_session', 'finite_agent_session', 'native_execution_run',
 ]));
 export type ExecutionRunRolePolicySurfaceV1 = z.infer<typeof ExecutionRunRolePolicySurfaceV1Schema>;
 

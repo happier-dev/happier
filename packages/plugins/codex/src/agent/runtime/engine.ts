@@ -175,7 +175,7 @@ export const createCodexAgentRuntime = ((_context: Parameters<AgentRuntimeFactor
           environmentOverlay: { HAPPIER_CODEX_BACKEND_MODE: backendMode },
         };
       },
-      open: Object.assign(open, { acceptsExecutionRunContextV1: true as const }) satisfies AgentConversationOpener,
+      open: open satisfies AgentConversationOpener,
     },
     surfaces: {
       handoff: codexHandoffSurface,

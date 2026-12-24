@@ -38,7 +38,7 @@ import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/se
 import { materializeMcpServerConfigRecord } from '@/mcp/servers/materializeMcpServerConfigRecord';
 import { resolveNodeBackedMcpServerCommand } from '@/mcp/runtime/resolveNodeBackedMcpServerCommand';
 import { createPublicAcpExecutionRunConversation, createPublicAcpSession, type PublicAcpComposerDependencies } from '../runtime/publicSession/createPublicAcpSession';
-import { isPrimaryAgentContributionDefinition, readAgentSessionCapabilities } from '@/plugins/projection/registry/agentContributionDefinition';
+import { isPrimaryAgentContributionDefinition } from '@/plugins/projection/registry/agentContributionDefinition';
 
 const require = createRequire(import.meta.url);
 const moduleUrl = (id: string) => JSON.stringify(pathToFileURL(require.resolve(id)).href);
@@ -527,9 +527,7 @@ export async function createDeclarativeAcpMcpPolicyFixtures(vendorForAgent?: (ag
     const vendor = vendorForAgent?.(agent);
     return [createAcpMcpPolicyFixture({ agent, pluginId: entry.pluginId,
       ...(vendor ? { vendor } : {}),
-      factory: createHostDeclarativeAcpAgentRuntimeFactory(runtime, {
-        executionRunContextV1: readAgentSessionCapabilities(agent)?.executionRunContext?.versions.includes(1) === true,
-      }), ...(agent.runtime.definition?.mcp?.nativeSessionConfig
+      factory: createHostDeclarativeAcpAgentRuntimeFactory(runtime), ...(agent.runtime.definition?.mcp?.nativeSessionConfig
         ? { nativeConfig: agent.runtime.definition.mcp.nativeSessionConfig } : {}) })];
   });
 }

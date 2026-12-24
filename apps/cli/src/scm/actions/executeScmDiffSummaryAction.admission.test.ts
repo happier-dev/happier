@@ -1,3 +1,4 @@
+import { createFixtureConversationOpener } from '@/testkit/backends/createFixtureConversationOpener';
 import { readIndexedBundledDeclarationManifest } from '../../plugins/projection/registry/builtIn/declarationAssetFormat.mjs';
 import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/actionExecutor';
@@ -60,7 +61,7 @@ import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import type { PluginDaemonModuleNamespace } from '@/plugins/runtime/types';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { CLAUDE_PLUGIN } from '@happier-dev/plugins-claude/manifest';
-import type { AgentRuntime, AgentExecutionRunConversationEventV1, AgentSessionSendRequest } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { AgentConversationOpener, AgentRuntime, AgentExecutionRunConversationEventV1, AgentSessionSendRequest } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { ExecutionRunHostBridge } from '@/agent/runtime/bridges/executionRun/ExecutionRunHostBridge';
 import { createMutableApiSessionClientFixture, createSessionRecordFixture, type MutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
@@ -199,16 +200,16 @@ describe('SCM generation through real host admission', () => {
                         if (typeof configure !== 'function') throw new Error('Authored activation unit factory is unavailable');
                         // The admitted factory owns one runtime for its occurrence.
                         // Dispatch vendor I/O to the current case without replacing that runtime.
+                        const readSessions = () => {
+                            const sessions = nativeRuntime?.sessions;
+                            if (!sessions) throw new Error('Native runtime may open only in the behavior test');
+                            return sessions;
+                        };
                         const nativeBoundary: AgentRuntime = { sessions: {
-                            open: (request, context) => {
-                                if (!nativeRuntime?.sessions) throw new Error('Native runtime may open only in the behavior test');
-                                return nativeRuntime.sessions.open(request, context);
-                            },
-                            executionRunContextV1: { openConversation: (request, context) => {
-                                const sessions = nativeRuntime?.sessions;
-                                if (!sessions?.executionRunContextV1) throw new Error('Native Run context fixture is unavailable');
-                                return sessions.executionRunContextV1.openConversation(request, context);
-                            } },
+                            open: createFixtureConversationOpener((request, context) => {
+                                const sessions = readSessions();
+                                return (sessions.open as AgentConversationOpener)(request, context);
+                            }, (request, context) => readSessions().open(request, context)),
                         } };
                         const configured: unknown = configure(() => nativeBoundary, realAgent,
                             { subscription, anthropic }, () => getAgentStaticModels('claude', { catalogOnly: true }));
@@ -417,7 +418,10 @@ describe('SCM generation through real host admission', () => {
                     };
                 };
                 nativeRuntime = { sessions: {
-                    async open(request, context) {
+                    open: createFixtureConversationOpener(async request => {
+                        if (request.kind === 'fork') throw new Error('Unexpected fork');
+                        return createNativeConversation();
+                    }, async (request, context) => {
                         // Attached Runs retain the actual parent Session's identity.
                         expect(request.sessionId).toBe(sessionId);
                         observedModel = request.configuration?.model.value ?? undefined;
@@ -464,11 +468,7 @@ describe('SCM generation through real host admission', () => {
                                 return conversation.watch(event => listener({ ...event, sequence: ++sequence,
                                     sessionId: request.sessionId, emittedAtMs: event.emittedAtMs ?? Date.now() }));
                             } };
-                    },
-                    executionRunContextV1: { async openConversation(request) {
-                        if (request.kind === 'fork') throw new Error('Unexpected fork');
-                        return createNativeConversation();
-                    } },
+                    }),
                 } };
                 const pendingInputs = new Map<string, ExecutionRunAdmittedPendingInputV1[]>();
                 const durableAcceptance = new Map<string, DurableProviderInputAcceptanceV1>();
