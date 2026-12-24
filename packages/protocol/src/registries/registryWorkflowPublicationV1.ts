@@ -85,7 +85,7 @@ function projectPortableDefinition(
       else delete block.links;
     }
     if (block.kind === 'loop' && block.repetition.kind === 'items' && block.repetition.items.kind === 'literal') {
-      block.repetition.items.value = omitAuthorsAgentsV1(block.repetition.items.value);
+      Object.assign(block.repetition.items, { value: omitAuthorsAgentsV1(block.repetition.items.value) });
     }
     if (block.kind === 'action') {
       block.input = projectWorkflowActionLocalInputsV1(block.actionId, block.input, true) ?? block.input;
